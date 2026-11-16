@@ -1,0 +1,64 @@
+diff --git a/backend/pikpak/pikpak.go b/backend/pikpak/pikpak.go
+index 754ec0b..eb9b50e 100644
+--- a/backend/pikpak/pikpak.go
++++ b/backend/pikpak/pikpak.go
+@@ -326,6 +326,8 @@ type Fs struct {
+ 	client       *http.Client       // authorized client
+ 	m            configmap.Mapper
+ 	tokenMu      *sync.Mutex // when renewing tokens
++	ts           *oauthutil.TokenSource
++	expiredAt    time.Time // when ts was last expired after "unauthenticated"
+ }
+ 
+ // Object describes a pikpak object
+@@ -459,7 +461,12 @@ func (f *Fs) shouldRetry(ctx context.Context, resp *http.Response, err error) (b
+ 
+ 	switch apiErr := err.(type) {
+ 	case *api.Error:
+-		if apiErr.Reason == "file_rename_uncompleted" {
++		if apiErr.Reason == "unauthenticated" {
++			// "unauthenticated" (16): PikPak stops accepting an access token
++			// minutes before its expiry, but oauthutil refreshes it only
++			// seconds before. Expire it so the retry refreshes it.
++			return f.expireToken(), err
++		} else if apiErr.Reason == "file_rename_uncompleted" {
+ 			// "file_rename_uncompleted" (9): Renaming uncompleted file or folder is not supported
+ 			// This error occurs when you attempt to rename objects
+ 			// right after some server-side changes, e.g. DirMove, Move, Copy
+@@ -492,6 +499,28 @@ func (f *Fs) shouldRetry(ctx context.Context, resp *http.Response, err error) (b
+ 	return authRetry || fserrors.ShouldRetryHTTP(resp, retryErrorCodes), err
+ }
+ 
++// expireToken marks the access token expired so the next call refreshes
++// it, and reports whether to retry. Concurrent calls rejected with the same
++// token share one refresh: the token is expired at most once a minute, so a
++// revoked session, which only a new login fixes, cannot cause a refresh storm.
++func (f *Fs) expireToken() bool {
++	f.tokenMu.Lock()
++	defer f.tokenMu.Unlock()
++	if f.ts == nil {
++		return false
++	}
++	if time.Since(f.expiredAt) < time.Minute {
++		return true
++	}
++	f.expiredAt = time.Now()
++	if err := f.ts.Expire(); err != nil {
++		fs.Errorf(f, "Couldn't expire token: %v", err)
++		return false
++	}
++	fs.Infof(f, "Access token rejected, refreshing it")
++	return true
++}
++
+ // errorHandler parses a non 2xx error response into an error
+ func errorHandler(resp *http.Response) error {
+ 	// Decode error response
+@@ -524,6 +553,7 @@ func (f *Fs) newClientWithPacer(ctx context.Context) (err error) {
+ 	if err != nil {
+ 		return fmt.Errorf("failed to create oauth client: %w", err)
+ 	}
++	f.ts = ts
+ 	token, err := ts.Token()
+ 	if err != nil {
+ 		return err

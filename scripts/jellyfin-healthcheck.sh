@@ -1,6 +1,6 @@
 #!/bin/bash
 # Healthy only when Jellyfin answers and, when PikPak is configured, the
-# PikPak mount can be listed.
+# watchdog read PikPak through the mount in the last 3 minutes.
 curl --noproxy localhost -fsS http://localhost:8096/health >/dev/null || exit 1
 [ -f /run/rclone.skip ] && exit 0
-timeout 20 ls /media/pikpak >/dev/null 2>&1 || { echo "PikPak mount unreadable"; exit 1; }
+[ -n "$(find /run/pikpak.ok -mmin -3 2>/dev/null)" ] || { echo "PikPak mount unreadable"; exit 1; }

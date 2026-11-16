@@ -79,6 +79,8 @@ if [ "$SKIP_RCLONE" = "true" ]; then
     touch /run/rclone.skip
 else
     rm -f /run/rclone.skip
+    # Watchdog state from before a container restart
+    rm -f /run/pikpak.ok /run/jellyfin.paused-by-watchdog
     mkdir -p "$(dirname "$RCLONE_CONF")"
     export PIKPAK_USER
     PIKPAK_PASS_OBSCURED=$(rclone obscure "$PIKPAK_PASS")

@@ -5,25 +5,37 @@
 # internal to the container — no rshared/rslave needed.
 #
 
+# rclone built from source with scripts/rclone-pikpak-unauthenticated.patch:
+# PikPak rejects an access token minutes before its expiry and stock rclone
+# only refreshes it seconds before, so every read in that window failed.
+# Drop the patch once upstream refreshes on "unauthenticated" (16).
+FROM golang:1.26-bookworm AS rclone
+ARG RCLONE_VERSION=v1.76.0
+RUN git clone --depth 1 --branch "$RCLONE_VERSION" https://github.com/rclone/rclone.git /src
+WORKDIR /src
+COPY scripts/rclone-pikpak-unauthenticated.patch /tmp/
+RUN git apply /tmp/rclone-pikpak-unauthenticated.patch && \
+    CGO_ENABLED=0 go build -trimpath \
+        -ldflags "-s -X github.com/rclone/rclone/fs.VersionSuffix=pikpak-auth" \
+        -o /rclone .
+
 # Pinned: a rebuild on :latest upgraded production from 10.11.6 to 12.4 on
 # 2026-11-14 and ran its library migrations unannounced. Bump on purpose.
 FROM ghcr.io/jellyfin/jellyfin:12.4@sha256:fea863d0cd9ec445985d9c75fc6ed64e38a1d2766cf0c250a33d553f4fc1b771
 
-# Install rclone, FUSE, supervisord, and config parsing dependencies
+# Install FUSE, supervisord, and config parsing dependencies
 RUN apt-get update && \
     apt-get install -y --no-install-recommends \
         fuse3 \
         jq \
         ca-certificates \
         curl \
-        unzip \
         supervisor \
-    && curl https://rclone.org/install.sh | bash \
-    && apt-get remove -y unzip \
-    && apt-get autoremove -y \
     && apt-get clean \
     && rm -rf /var/lib/apt/lists/* \
     && echo "user_allow_other" >> /etc/fuse.conf
+
+COPY --from=rclone /rclone /usr/bin/rclone
 
 # Internal FUSE mount point + cache dirs
 RUN mkdir -p /media/pikpak /cache/rclone /cache/jellyfin

@@ -28,4 +28,5 @@ exec rclone mount "pikpak:${PIKPAK_PATH}" /media/pikpak \
     --disable-http2 \
     --fuse-flag="-o,backend=fskit" \
     --disable-http-keep-alives \
+    --rc --rc-addr 127.0.0.1:5572 --rc-no-auth \
     --log-level INFO
