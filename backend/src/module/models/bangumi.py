@@ -13,6 +13,7 @@ because that is the JSON the WebUI reads and sends back.
 
 from typing import TYPE_CHECKING, Optional
 
+from pydantic import field_validator
 from sqlmodel import Field, SQLModel
 
 if TYPE_CHECKING:
@@ -109,3 +110,13 @@ class BangumiUpdate(SQLModel):
     rule_name: Optional[str] = Field(default=None, title="番剧规则名")
     save_path: Optional[str] = Field(default=None, title="番剧保存路径")
     deleted: bool = Field(default=False, title="是否已删除")
+
+    @field_validator("year")
+    @classmethod
+    def _year_is_a_number(cls, year: Optional[str]) -> Optional[str]:
+        if year is not None:
+            try:
+                int(year)
+            except ValueError:
+                raise ValueError("year must be a number, such as 2023") from None
+        return year

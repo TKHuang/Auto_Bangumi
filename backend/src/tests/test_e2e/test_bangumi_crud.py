@@ -162,6 +162,28 @@ class TestUpdateBangumi:
         assert {k: after[k] for k in unchanged} == {k: before[k] for k in unchanged}
         mock_dl.move_torrent.assert_not_awaited()
 
+    def test_invalid_year_is_rejected_before_moving_files(self, authed_client):
+        """Issue 13 item 8."""
+        client, mock_dl, token = authed_client
+        add_non_aggregate_rss(client)
+
+        before = get_all_bangumi(client).json()[0]
+        bangumi_id = before["id"]
+        mock_dl.move_torrent.reset_mock()
+        payload = _bangumi_to_update_payload(before)
+        payload["official_title"] = "Moved Title"
+        payload["year"] = "2023年"
+
+        resp = client.patch(f"/api/v1/bangumi/update/{bangumi_id}", json=payload)
+
+        assert resp.status_code == 422
+        assert resp.json()["detail"][0]["loc"] == ["body", "year"]
+        mock_dl.move_torrent.assert_not_awaited()
+        after = client.get(f"/api/v1/bangumi/get/{bangumi_id}").json()
+        assert (after["official_title"], after["save_path"]) == (
+            before["official_title"], before["save_path"],
+        )
+
     def test_update_nonexistent(self, authed_client):
         """PATCH /bangumi/update/999 returns 404."""
         client, mock_dl, token = authed_client
