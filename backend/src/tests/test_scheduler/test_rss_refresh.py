@@ -12,6 +12,7 @@ from module.scheduler.jobs.rss_refresh import (
     rss_refresh_job,
 )
 from module.services.pipeline.rss_pipeline import FeedItem, PipelineResult
+from module.services.rss_engine import BackfillResult
 
 
 def _mock_async_session_local(session):
@@ -380,11 +381,7 @@ class TestRssRefreshJob:
             mock_pipeline.run_for_feed = AsyncMock(return_value=PipelineResult(items_seen=0))
             mock_pipeline_cls.return_value = mock_pipeline
 
-            mock_download_bangumi.return_value = {
-                "status": True,
-                "message": "Downloaded 12 torrents",
-                "count": 12,
-            }
+            mock_download_bangumi.return_value = BackfillResult(ok=True, message="Downloaded 12 torrents", count=12)
 
             await rss_refresh_job()
 

@@ -11,6 +11,7 @@ from module.domain.models.series import Series
 from module.domain.models.torrent import TorrentState
 from module.domain.value_objects import ResponseModel
 from module.services.collector import SeasonCollectorService
+from module.services.rss_engine import BackfillResult
 from module.services.downloader.interface import TorrentInfo
 
 
@@ -272,11 +273,7 @@ class TestSubscribeSeason:
         new_bangumi.series = series
 
         with patch("module.services.rss_engine.RSSEngine.download_bangumi") as mock_dl:
-            mock_dl.return_value = {
-                "status": True,
-                "message": "Downloaded 2 torrents",
-                "count": 2,
-            }
+            mock_dl.return_value = BackfillResult(ok=True, message="Downloaded 2 torrents", count=2)
 
             result = await SeasonCollectorService.subscribe_season(
                 async_session, mock_downloader, new_bangumi, parser="mikan"
@@ -352,7 +349,7 @@ class TestSubscribeSeason:
         new_bangumi.series = series
 
         with patch("module.services.rss_engine.RSSEngine.download_bangumi") as mock_dl:
-            mock_dl.return_value = {"status": True, "message": "ok", "count": 0}
+            mock_dl.return_value = BackfillResult(ok=True, message="ok", count=0)
             # post-0008: composite-key stub always returns None → no duplicate error
             result = await SeasonCollectorService.subscribe_season(
                 async_session, mock_downloader, new_bangumi, parser="mikan"
@@ -461,11 +458,7 @@ class TestSubscribeSeason:
         new_bangumi.series = series2
 
         with patch("module.services.rss_engine.RSSEngine.download_bangumi") as mock_dl:
-            mock_dl.return_value = {
-                "status": True,
-                "message": "Downloaded 1 torrent",
-                "count": 1,
-            }
+            mock_dl.return_value = BackfillResult(ok=True, message="Downloaded 1 torrent", count=1)
 
             result = await SeasonCollectorService.subscribe_season(
                 async_session,
@@ -514,11 +507,7 @@ class TestSubscribeSeason:
         new_bangumi.series = series
 
         with patch("module.services.rss_engine.RSSEngine.download_bangumi") as mock_dl:
-            mock_dl.return_value = {
-                "status": True,
-                "message": "Downloaded 1 torrent",
-                "count": 1,
-            }
+            mock_dl.return_value = BackfillResult(ok=True, message="Downloaded 1 torrent", count=1)
 
             result = await SeasonCollectorService.subscribe_season(
                 async_session, mock_downloader, new_bangumi, parser="mikan"
@@ -583,11 +572,7 @@ class TestSubscribeBatch:
         bangumi_list = [b1, b2]
 
         with patch("module.services.rss_engine.RSSEngine.download_bangumi") as mock_dl:
-            mock_dl.return_value = {
-                "status": True,
-                "message": "Downloaded torrents",
-                "count": 1,
-            }
+            mock_dl.return_value = BackfillResult(ok=True, message="Downloaded torrents", count=1)
 
             result = await SeasonCollectorService.subscribe_batch(
                 async_session, mock_downloader, bangumi_list, rss.id, parser="mikan"
@@ -643,11 +628,7 @@ class TestSubscribeBatch:
         bangumi_list = [b1]
 
         with patch("module.services.rss_engine.RSSEngine.download_bangumi") as mock_dl:
-            mock_dl.return_value = {
-                "status": True,
-                "message": "Downloaded torrents",
-                "count": 1,
-            }
+            mock_dl.return_value = BackfillResult(ok=True, message="Downloaded torrents", count=1)
 
             result = await SeasonCollectorService.subscribe_batch(
                 async_session, mock_downloader, bangumi_list, rss.id, parser="mikan"
@@ -713,11 +694,7 @@ class TestSubscribeBatch:
         bangumi_list = [b1, b2]
 
         with patch("module.services.rss_engine.RSSEngine.download_bangumi") as mock_dl:
-            mock_dl.return_value = {
-                "status": True,
-                "message": "Downloaded torrents",
-                "count": 1,
-            }
+            mock_dl.return_value = BackfillResult(ok=True, message="Downloaded torrents", count=1)
 
             result = await SeasonCollectorService.subscribe_batch(
                 async_session, mock_downloader, bangumi_list, rss.id, parser="mikan"
@@ -766,11 +743,7 @@ class TestSubscribeBatch:
         b1.series = series
 
         with patch("module.services.rss_engine.RSSEngine.download_bangumi") as mock_dl:
-            mock_dl.return_value = {
-                "status": True,
-                "message": "Downloaded torrents",
-                "count": 1,
-            }
+            mock_dl.return_value = BackfillResult(ok=True, message="Downloaded torrents", count=1)
 
             result = await SeasonCollectorService.subscribe_batch(
                 async_session,

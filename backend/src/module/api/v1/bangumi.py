@@ -14,7 +14,6 @@ from module.concurrency.rename_lock import rename_lock_guard
 from module.database.engine import get_db_session
 from module.domain.bangumi_view import (
     effective_poster,
-    effective_save_path,
     effective_season,
     effective_title,
 )
@@ -23,6 +22,7 @@ from module.domain.value_objects import gen_save_path
 from module.models.bangumi import Bangumi, BangumiUpdate
 from module.repositories.bangumi import BangumiRepository
 from module.repositories.torrent import TorrentRepository
+from module.services.download_submit import submit
 from module.services.downloader.factory import create_downloader
 from module.services.poster import PosterService
 from module.services.renamer import RenamerService
@@ -590,7 +590,6 @@ async def download_torrent(torrent_id: int = Query(...), session: AsyncSession =
         )
 
     downloader = create_downloader(settings, session)
-    _redl_sp = effective_save_path(bangumi)
 
     if torrent.hash:
         try:
@@ -598,19 +597,15 @@ async def download_torrent(torrent_id: int = Query(...), session: AsyncSession =
         except Exception:
             logger.debug(f"Failed to delete old torrent {torrent.hash} before re-download (may not exist)")
 
-    success = await downloader.add_torrents(
-        urls=[torrent.url],
-        save_path=_redl_sp or "",
-        torrent_files=None,
-    )
+    if torrent.bangumi_id != bangumi.id:
+        torrent.bangumi_id = bangumi.id
+        await session.flush()
 
-    if success:
-        torrent.downloaded = True
+    result = await submit(session, downloader, bangumi, [torrent])
+
+    if result.ok:
         torrent.renamed_at = None
         torrent.renamed_file_count = None
-        torrent.pikpak_cloud_path = _redl_sp
-        if torrent.bangumi_id != bangumi.id:
-            torrent.bangumi_id = bangumi.id
         await session.commit()
         return JSONResponse(
             status_code=200,
@@ -706,21 +701,20 @@ async def _activate_pending_bangumi_locked(
         included_hashes=included_hashes,
     )
 
-    if isinstance(download_result, dict) and download_result.get("status"):
+    if download_result.ok:
         return JSONResponse(
             status_code=200,
             content={
-                "msg_en": f"Bangumi activated and {download_result.get('message', '')}",
-                "msg_zh": f"番剧已激活，{download_result.get('message', '')}",
+                "msg_en": f"Bangumi activated and {download_result.message}",
+                "msg_zh": f"番剧已激活，{download_result.message}",
             },
         )
     else:
-        msg = download_result.get("message", "") if isinstance(download_result, dict) else str(download_result)
         return JSONResponse(
             status_code=200,
             content={
-                "msg_en": f"Bangumi activated but download issue: {msg}",
-                "msg_zh": f"番剧已激活，但下载出现问题：{msg}",
+                "msg_en": f"Bangumi activated but download issue: {download_result.message}",
+                "msg_zh": f"番剧已激活，但下载出现问题：{download_result.message}",
             },
         )
 
@@ -863,23 +857,21 @@ async def backfill_source(bangumi_id: int, session: AsyncSession = Depends(get_d
 
     downloader = create_downloader(settings, session)
     result = await AsyncRSSEngine.download_bangumi(session, downloader, bangumi_id)
-    count = result.get("count", 0) if isinstance(result, dict) else 0
-    message = result.get("message", "") if isinstance(result, dict) else str(result)
     title = effective_title(bangumi)
 
-    if isinstance(result, dict) and result.get("status"):
+    if result.ok:
         return JSONResponse(
             status_code=200,
             content={
-                "msg_en": f"Backfilled {title} from source, downloaded {count} torrents",
-                "msg_zh": f"已从来源回补 {title}，下载了 {count} 个种子",
+                "msg_en": f"Backfilled {title} from source, downloaded {result.count} torrents",
+                "msg_zh": f"已从来源回补 {title}，下载了 {result.count} 个种子",
             },
         )
 
     return JSONResponse(
         status_code=200,
         content={
-            "msg_en": f"Backfill finished for {title} with issue: {message}",
-            "msg_zh": f"{title} 回补完成，但出现问题：{message}",
+            "msg_en": f"Backfill finished for {title} with issue: {result.message}",
+            "msg_zh": f"{title} 回补完成，但出现问题：{result.message}",
         },
     )

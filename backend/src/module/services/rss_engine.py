@@ -2,23 +2,31 @@
 
 import asyncio
 import logging
+from dataclasses import dataclass
 
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from module.conf import settings
 from module.domain.filters import excludes_by_filter
 from module.domain.models.bangumi import Bangumi
 from module.domain.models.torrent import Torrent
-from module.domain.value_objects import gen_save_path
 from module.mikan.parser import (
     extract_mikan_ids_from_rss,
 )
 from module.network.request_contents import RequestContent
 from module.repositories.bangumi import BangumiRepository
 from module.repositories.torrent import TorrentRepository
+from module.services.download_submit import submit
 from module.services.downloader.interface import DownloaderProtocol
 
 logger = logging.getLogger(__name__)
+
+
+@dataclass(frozen=True)
+class BackfillResult:
+    ok: bool
+    message: str
+    count: int = 0
+    all_filtered: bool = False
 
 
 class RSSEngine:
@@ -152,11 +160,13 @@ class RSSEngine:
         downloader: DownloaderProtocol,
         bangumi_id: int,
         included_hashes: list[str] | None = None,
-    ) -> dict:
+    ) -> BackfillResult:
         """Download all episodes for bangumi (collection/backfill).
 
-        Uses 3-phase approach: READ → NETWORK → SHORT WRITE to avoid holding
-        DB write locks during slow downloader API calls.
+        READ, then insert and commit the new rows, then NETWORK through
+        ``submit``, then a SHORT WRITE. No DB write lock is held during the
+        slow downloader call, and rows the downloader rejects stay
+        undownloaded for the next RSS refresh to retry.
         """
         bangumi_repo = BangumiRepository(session)
         torrent_repo = TorrentRepository(session)
@@ -164,11 +174,7 @@ class RSSEngine:
         # --- Phase 1: READ (gather data, no writes) ---
         bangumi = await bangumi_repo.get_by_id(bangumi_id)
         if not bangumi:
-            return {
-                "status": False,
-                "message": "Bangumi not found",
-                "count": 0,
-            }
+            return BackfillResult(ok=False, message="Bangumi not found")
 
         def _fetch():
             with RequestContent() as req:
@@ -186,11 +192,7 @@ class RSSEngine:
         all_torrents = await asyncio.to_thread(_fetch)
 
         if not all_torrents:
-            return {
-                "status": False,
-                "message": "No torrents found in RSS feed",
-                "count": 0,
-            }
+            return BackfillResult(ok=False, message="No torrents found in RSS feed")
 
         # Title match: only keep torrents whose name contains this bangumi's
         # canonical title, to avoid cross-contamination when a Mikan per-bangumi
@@ -213,11 +215,7 @@ class RSSEngine:
                 f"[Engine] download_bangumi {bangumi_id}: no torrent in "
                 f"{bangumi.rss_link} matched canonical {_canonical!r}; skipping backfill"
             )
-            return {
-                "status": True,
-                "message": "No torrents matched bangumi title",
-                "count": 0,
-            }
+            return BackfillResult(ok=True, message="No torrents matched bangumi title")
 
         included_hash_set = {
             h.lower() for h in (included_hashes or []) if h
@@ -231,11 +229,9 @@ class RSSEngine:
         ]
 
         if not filtered_torrents:
-            return {
-                "status": False,
-                "message": "All torrents filtered out",
-                "count": 0,
-            }
+            return BackfillResult(
+                ok=False, message="All torrents filtered out", all_filtered=True
+            )
 
         existing_torrents = await torrent_repo.get_by_bangumi(bangumi.id)
         existing_by_hash = {
@@ -260,56 +256,27 @@ class RSSEngine:
                 new_torrents.append(torrent)
 
         if not new_torrents:
-            return {
-                "status": True,
-                "message": "No new torrents to download",
-                "count": 0,
-            }
-
-        _dl_series = bangumi.series
-        _dl_title = _dl_series.canonical_title if _dl_series is not None else ""
-        _dl_season = _dl_series.season if _dl_series is not None else 1
-        _dl_root = _dl_series.root_path if _dl_series is not None else None
-        from pathlib import PurePosixPath
-        _dl_full = (
-            bangumi.path_override
-            or (str(PurePosixPath(_dl_root) / f"Season {_dl_season}") if _dl_root else None)
-        )
-        save_path = _dl_full or gen_save_path(
-            settings.downloader.path, _dl_title, _dl_season,
-        )
+            return BackfillResult(ok=True, message="No new torrents to download")
 
         inserted_count = await torrent_repo.add_all_or_ignore(new_torrents)
         logger.debug(f"[Engine] download_bangumi: inserted {inserted_count}/{len(new_torrents)} torrents")
         await session.commit()
 
         # --- Phase 2: NETWORK I/O (downloader call, no DB transaction) ---
-        urls = [t.url for t in new_torrents]
-        accepted = await downloader.add_torrents(
-            urls=urls,
-            save_path=save_path,
-            torrent_files=None,
-        )
-        if not accepted:
-            return {
-                "status": False,
-                "message": f"Downloader rejected {len(new_torrents)} torrents",
-                "count": 0,
-            }
+        result = await submit(session, downloader, bangumi, new_torrents)
+        if not result.ok:
+            return BackfillResult(
+                ok=False,
+                message=f"Downloader rejected {len(new_torrents)} torrents",
+            )
 
         # --- Phase 3: SHORT write transaction (persist results) ---
-        for torrent in new_torrents:
-            if torrent.hash:
-                await torrent_repo.mark_downloaded_by_hash(
-                    torrent.hash, bangumi.id, save_path
-                )
-
         await bangumi_repo.update_simple(bangumi.id, {"eps_collect": True})
 
         await session.commit()
 
-        return {
-            "status": True,
-            "message": f"Downloaded {len(new_torrents)} torrents",
-            "count": len(new_torrents),
-        }
+        return BackfillResult(
+            ok=True,
+            message=f"Downloaded {len(new_torrents)} torrents",
+            count=len(new_torrents),
+        )

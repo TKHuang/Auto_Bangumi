@@ -23,6 +23,7 @@ from scripts.audit_source_backfill import (  # noqa: E402
 from module.domain.models.bangumi import Bangumi
 from module.domain.models.series import Series
 from module.domain.models.torrent import Torrent
+from module.services.rss_engine import BackfillResult
 
 
 _grp_counter = 0
@@ -168,7 +169,7 @@ async def test_execute_source_backfill_only_runs_for_missing_safe_rows(db_sessio
         return_value=object(),
     ), patch(
         "scripts.audit_source_backfill.RSSEngine.download_bangumi",
-        new=AsyncMock(return_value={"status": True, "count": 2}),
+        new=AsyncMock(return_value=BackfillResult(ok=True, message="Downloaded 2 torrents", count=2)),
     ) as mock_backfill:
         report = await execute_source_backfill(
             db_session,

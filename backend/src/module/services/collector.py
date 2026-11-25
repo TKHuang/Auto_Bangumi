@@ -6,16 +6,14 @@ from typing import Optional
 
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from module.conf import settings
 from module.domain.bangumi_view import (
     effective_poster,
-    effective_save_path,
     effective_season,
     effective_title,
 )
 from module.domain.models.bangumi import Bangumi
 from module.domain.models.torrent import Torrent
-from module.domain.value_objects import ResponseModel, gen_save_path
+from module.domain.value_objects import ResponseModel
 from module.mikan.parser import extract_mikan_ids_from_rss
 from module.repositories.bangumi import BangumiRepository
 from module.repositories.rss import RSSRepository
@@ -25,6 +23,7 @@ from module.services.identity_resolver import (
     find_conflicting_mikan_subscription,
     resolve_series_for_rss,
 )
+from module.services.download_submit import submit
 from module.services.rss_engine import RSSEngine
 
 logger = logging.getLogger(__name__)
@@ -149,36 +148,19 @@ class SeasonCollectorService:
         all_torrents_to_add = new_torrents + already_in_qb_torrents
         await torrent_repo.add_all_or_ignore(all_torrents_to_add)
 
-        save_path = effective_save_path(bangumi) or gen_save_path(
-            settings.downloader.path, _title, _season,
-        )
-
         await session.commit()
 
         # --- Phase 2: NETWORK I/O (no DB transaction held) ---
         successfully_added_hashes: list[str] = []
 
         try:
-            urls = [t.url for t in new_torrents]
-            success = await downloader.add_torrents(
-                urls=urls,
-                save_path=save_path,
-                torrent_files=None,
-            )
+            result = await submit(session, downloader, bangumi, new_torrents)
 
-            if success:
+            if result.ok:
                 logger.info(f"Collections of {_title} Season {_season} completed.")
-                for torrent in new_torrents:
-                    if torrent.hash:
-                        successfully_added_hashes.append(torrent.hash)
+                successfully_added_hashes = result.submitted
 
-                # --- Phase 3: SHORT write transaction (mark downloaded) ---
-                for torrent in new_torrents:
-                    if torrent.hash and bangumi.id is not None:
-                        await torrent_repo.mark_downloaded_by_hash(
-                            torrent.hash, bangumi.id, save_path
-                        )
-
+                # --- Phase 3: SHORT write transaction ---
                 bangumi.eps_collect = True
                 await bangumi_repo.update_simple(bangumi.id, {"eps_collect": True})
                 await session.commit()
@@ -427,18 +409,13 @@ class SeasonCollectorService:
             )
 
             # Track hashes of torrents added by download_bangumi
-            if isinstance(result, dict) and result.get("count", 0) > 0:
+            if result.count > 0:
                 db_torrents = await torrent_repo.get_by_bangumi(created_bangumi.id)
                 if db_torrents:
                     successfully_added_hashes = [t.hash for t in db_torrents if t.hash and t.downloaded]
 
             # If all torrents were filtered out, set pending_review
-            if (
-                isinstance(result, dict)
-                and not result.get("status")
-                and result.get("count") == 0
-                and "filtered out" in result.get("message", "").lower()
-            ):
+            if result.all_filtered:
                 # Mark bangumi as pending review since all torrents were filtered
                 await bangumi_repo.update_pending_review(
                     created_bangumi.id, True, data.filter
@@ -453,15 +430,12 @@ class SeasonCollectorService:
                 await rss_repo.set_status(data.rss_id, "Success")
                 await session.commit()
 
-            # Convert dict result to ResponseModel if needed
-            if isinstance(result, dict):
-                return ResponseModel(
-                    status=result.get("status", False),
-                    status_code=200 if result.get("status") else 406,
-                    msg_en=result.get("message", ""),
-                    msg_zh=result.get("message", ""),
-                )
-            return result
+            return ResponseModel(
+                status=result.ok,
+                status_code=200 if result.ok else 406,
+                msg_en=result.message,
+                msg_zh=result.message,
+            )
 
         except Exception as e:
             logger.error(f"[Collector] Subscription failed: {e}")
@@ -676,18 +650,13 @@ class SeasonCollectorService:
                         download_results.append((bangumi_title, result))
 
                         # Track hashes of torrents added by download_bangumi
-                        if isinstance(result, dict) and result.get("count", 0) > 0:
+                        if result.count > 0:
                             db_torrents = await torrent_repo.get_by_bangumi(bangumi_id)
                             if db_torrents:
                                 successfully_added_hashes.extend([t.hash for t in db_torrents if t.hash and t.downloaded])
 
                         # If all torrents were filtered out, set pending_review
-                        if (
-                            isinstance(result, dict)
-                            and not result.get("status")
-                            and result.get("count") == 0
-                            and "filtered out" in result.get("message", "").lower()
-                        ):
+                        if result.all_filtered:
                             await bangumi_repo.update_pending_review(
                                 bangumi_id, True, None
                             )

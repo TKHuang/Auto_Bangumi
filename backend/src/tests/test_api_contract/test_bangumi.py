@@ -8,6 +8,7 @@ from fastapi.testclient import TestClient
 from module.api.v1.bangumi import router as bangumi_router
 from module.domain.value_objects import ResponseModel
 from module.models.bangumi import Bangumi, BangumiUpdate
+from module.services.rss_engine import BackfillResult
 
 
 @pytest.fixture
@@ -724,7 +725,7 @@ class TestActivatePendingBangumi:
                     mock_b.get_by_id.return_value = _mock_bangumi_obj()
                     dl = AsyncMock()
                     mock_dl.return_value = dl
-                    mock_engine.download_bangumi = AsyncMock(return_value={"status": True, "message": "Downloaded 3 torrents"})
+                    mock_engine.download_bangumi = AsyncMock(return_value=BackfillResult(ok=True, message="Downloaded 3 torrents"))
                     with patch("module.api.v1.bangumi.settings"):
                         response = client.post("/api/v1/bangumi/1/activate", json={"filter": "1080p"})
                     assert response.status_code == 200
@@ -749,10 +750,7 @@ class TestActivatePendingBangumi:
                         dl = AsyncMock()
                         mock_dl.return_value = dl
                         mock_engine.download_bangumi = AsyncMock(
-                            return_value={
-                                "status": True,
-                                "message": "Downloaded 1 torrents",
-                            }
+                            return_value=BackfillResult(ok=True, message="Downloaded 1 torrents")
                         )
 
                         with patch("module.api.v1.bangumi.settings"):
@@ -851,7 +849,7 @@ class TestBackfillSource:
                         rss_link="https://mikanani.me/RSS/Bangumi?bangumiId=1&subgroupid=2"
                     )
                     mock_dl.return_value = AsyncMock()
-                    mock_backfill.return_value = {"status": True, "count": 2, "message": "Downloaded 2 torrents"}
+                    mock_backfill.return_value = BackfillResult(ok=True, count=2, message="Downloaded 2 torrents")
 
                     response = client.post("/api/v1/bangumi/1/backfill-source")
 

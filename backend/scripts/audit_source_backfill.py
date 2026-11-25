@@ -145,7 +145,7 @@ async def execute_source_backfill(
         results.append(audit)
         if execute and audit["missing_hashes"]:
             result = await RSSEngine.download_bangumi(session, downloader, bangumi.id)
-            if isinstance(result, dict) and result.get("status"):
+            if result.ok:
                 executed += 1
 
     return {

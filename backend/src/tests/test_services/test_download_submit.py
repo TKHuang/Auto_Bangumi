@@ -1,0 +1,73 @@
+"""Tests for the single downloader submit path."""
+
+from unittest.mock import AsyncMock, patch
+
+import pytest
+
+from module.conf import settings
+from module.domain.models.bangumi import Bangumi
+from module.domain.models.series import Series
+from module.repositories import BangumiRepository, TorrentRepository
+from module.services.download_submit import resolve_save_path, submit
+
+
+async def _bangumi_with_rows(session, root_path: str = "/mnt/Show") -> Bangumi:
+    series = Series(
+        canonical_title="Show",
+        normalized_title="show",
+        season=2,
+        root_path=root_path,
+        pending_review=False,
+    )
+    session.add(series)
+    await session.flush()
+    bangumi = await BangumiRepository(session).create({
+        "group_name": "Group",
+        "series_id": series.id,
+        "rss_link": "https://example.com/rss",
+        "filter": "",
+    })
+    torrent_repo = TorrentRepository(session)
+    for torrent_hash in ("hash1", "hash2"):
+        await torrent_repo.create({
+            "bangumi_id": bangumi.id,
+            "name": f"Show - {torrent_hash}",
+            "url": f"https://example.com/{torrent_hash}.torrent",
+            "hash": torrent_hash,
+            "downloaded": False,
+        })
+    await session.commit()
+    return await BangumiRepository(session).get_by_id(bangumi.id)
+
+
+def test_resolve_save_path_falls_back_to_generated_path_without_series():
+    bangumi = Bangumi(path_override=None)
+
+    with patch.object(settings.downloader, "path", "/downloads"):
+        assert resolve_save_path(bangumi) == "/downloads/_/Season 1"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("accepted", [True, False], ids=["accepted", "rejected"])
+async def test_submit_marks_downloaded_only_when_accepted(async_session, accepted):
+    bangumi = await _bangumi_with_rows(async_session)
+    torrents = await TorrentRepository(async_session).get_by_bangumi(bangumi.id)
+    downloader = AsyncMock()
+    downloader.add_torrents = AsyncMock(return_value=accepted)
+
+    result = await submit(async_session, downloader, bangumi, torrents)
+    await async_session.commit()
+
+    downloader.add_torrents.assert_awaited_once_with(
+        urls=["https://example.com/hash1.torrent", "https://example.com/hash2.torrent"],
+        save_path="/mnt/Show/Season 2",
+        torrent_files=None,
+    )
+    assert result.ok is accepted
+    assert result.save_path == "/mnt/Show/Season 2"
+    assert result.submitted == (["hash1", "hash2"] if accepted else [])
+    rows = await TorrentRepository(async_session).get_by_bangumi(bangumi.id)
+    assert {row.hash: row.downloaded for row in rows} == {
+        "hash1": accepted,
+        "hash2": accepted,
+    }

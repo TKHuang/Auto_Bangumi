@@ -34,7 +34,7 @@ from ...domain.filters import (
 from ...domain.models.torrent import Torrent
 from ...domain.models.bangumi import Bangumi
 from ...domain.parser.title_parser import TitleParser
-from ...domain.value_objects import BangumiParsingError, gen_save_path
+from ...domain.value_objects import BangumiParsingError
 from ...mikan.client import MikanClient
 from ...mikan.parser import extract_mikan_ids_from_rss
 from ...mikan.resolver import MikanResolver
@@ -42,6 +42,7 @@ from ...repositories.bangumi import BangumiRepository
 from ...repositories.mikan_ref import MikanEpisodeRefRepository
 from ...repositories.rss import RSSRepository
 from ...repositories.torrent import TorrentRepository
+from ...services.download_submit import submit
 from ...services.downloader import create_downloader
 from ...services.pipeline.rss_pipeline import FeedItem, RssPipeline
 from ...services.rss_engine import RSSEngine
@@ -149,12 +150,6 @@ async def _trigger_downloads(
     }
 
     # Phase 2: NETWORK — submit each torrent to the downloader.
-    from module.domain.bangumi_view import (
-        effective_save_path,
-        effective_season,
-        effective_title,
-    )
-    torrent_repo = TorrentRepository(session)
     for torrent in pending_torrents:
         bangumi = bangumi_map.get(torrent.bangumi_id)
         if bangumi is None:
@@ -169,27 +164,12 @@ async def _trigger_downloads(
             )
             continue
 
-        _rr_title = effective_title(bangumi)
-        _rr_season = effective_season(bangumi)
-        save_path = effective_save_path(bangumi) or gen_save_path(
-            settings.downloader.path,
-            _rr_title,
-            _rr_season,
-        )
-
         try:
-            success = await downloader.add_torrents(
-                urls=[torrent.url],
-                save_path=save_path,
-                torrent_files=None,
-            )
-            if success and torrent.hash:
-                await torrent_repo.mark_downloaded_by_hash(
-                    torrent.hash, bangumi.id, save_path
-                )
+            result = await submit(session, downloader, bangumi, [torrent])
+            if result.submitted:
                 logger.debug(
                     "[rss_refresh] triggered download: name=%s save_path=%s",
-                    torrent.name, save_path,
+                    torrent.name, result.save_path,
                 )
         except Exception as exc:
             logger.error(

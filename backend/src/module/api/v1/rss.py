@@ -187,12 +187,7 @@ async def add_rss(
                 downloader = create_downloader(settings, session)
                 download_result = await AsyncRSSEngine.download_bangumi(session, downloader, created.id)
 
-                if (
-                    isinstance(download_result, dict)
-                    and not download_result.get("status")
-                    and download_result.get("count") == 0
-                    and "filtered out" in download_result.get("message", "").lower()
-                ):
+                if download_result.all_filtered:
                     await bangumi_repo.update_pending_review(created.id, True, data.filter)
                     await session.commit()
                     logger.info(

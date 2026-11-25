@@ -362,8 +362,8 @@ class TestDownloadBangumi:
 
         await async_session.commit()
 
-        assert result["status"] is True
-        assert result["count"] == 3
+        assert result.ok is True
+        assert result.count == 3
 
         # Verify all torrents were created
         torrents = await torrent_repo.get_by_bangumi(bangumi.id)
@@ -419,8 +419,8 @@ class TestDownloadBangumi:
         await async_session.commit()
 
         mock_downloader.add_torrents.assert_awaited_once()
-        assert result["status"] is False
-        assert result["count"] == 0
+        assert result.ok is False
+        assert result.count == 0
         torrents = await torrent_repo.get_by_bangumi(bangumi.id)
         assert {t.hash: t.downloaded for t in torrents} == {
             "hash1": False,
@@ -475,7 +475,7 @@ class TestDownloadBangumi:
         await async_session.commit()
 
         # Only 1 torrent should pass filter
-        assert result["count"] == 1
+        assert result.count == 1
 
         torrents = await torrent_repo.get_by_bangumi(bangumi.id)
         assert len(torrents) == 1
@@ -522,8 +522,8 @@ class TestDownloadBangumi:
 
         await async_session.commit()
 
-        assert result["status"] is True
-        assert result["count"] == 1
+        assert result.ok is True
+        assert result.count == 1
 
         torrents = await torrent_repo.get_by_bangumi(bangumi.id)
         assert len(torrents) == 1
@@ -579,8 +579,8 @@ class TestDownloadBangumi:
 
         await async_session.commit()
 
-        assert result["status"] is True
-        assert result["count"] == 1
+        assert result.ok is True
+        assert result.count == 1
 
         torrents = await torrent_repo.get_by_bangumi(bangumi.id)
         assert len(torrents) == 1
@@ -642,8 +642,8 @@ class TestDownloadBangumi:
             repeated = await RSSEngine.download_bangumi(
                 async_session, mock_downloader, bangumi.id, included_hashes=["keep", "drop"]
             )
-            assert repeated["status"] is True
-            assert repeated["count"] == 0
+            assert repeated.ok is True
+            assert repeated.count == 0
             mock_downloader.add_torrents.assert_awaited_once()
 
         rows = await TorrentRepository(async_session).get_by_bangumi(bangumi.id)
@@ -699,8 +699,8 @@ class TestDownloadBangumi:
                 async_session, mock_downloader, bangumi.id
             )
 
-        assert result["status"] is True
-        assert result["count"] == 2
+        assert result.ok is True
+        assert result.count == 2
 
         torrents = await torrent_repo.get_by_bangumi(bangumi.id)
         assert len(torrents) == 2
