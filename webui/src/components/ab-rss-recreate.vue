@@ -5,6 +5,8 @@ import { ruleTemplate } from '#/bangumi';
 import type { RSS } from '#/rss';
 import { needsBangumiRuleReview } from '@/utils/review-status';
 
+type TorrentPreview = Awaited<ReturnType<typeof apiDownload.analysisTorrents>>[number];
+
 const props = withDefaults(
   defineProps<{
     autoDeleteOnCancel?: boolean;
@@ -24,20 +26,16 @@ const show = defineModel<boolean>('show', { default: false });
 const rssId = ref(0);
 const rssItem = ref<RSS | null>(null);
 
-// For single-bangumi mode (non-aggregate RSS)
-const bangumi = ref<BangumiRule | null>(null);
-
-// For multi-bangumi mode (aggregate RSS)
 const bangumiList = ref<BangumiRule[]>([]);
-const isAggregate = computed(() => bangumiList.value.length > 1);
+const isBatch = computed(() => bangumiList.value.length > 1);
 
-// Track which bangumi is currently expanded for preview (aggregate mode)
+// Track which bangumi is currently expanded for preview (batch only)
 const expandedIndex = ref<number | null>(null);
 
 // Track if we're in pending review mode (official_title should be read-only)
 const isPendingReview = ref(false);
 
-// Parsing error state (shown as warning in single-bangumi mode)
+// Parsing error state (shown as warning above the single rule built from partial data)
 const parsingError = reactive({
   hasError: false,
   msgEn: '',
@@ -49,7 +47,6 @@ const subscriptionCompleted = ref(false);
 
 const loading = reactive({
   bangumi: false,
-  torrents: false,
   subscribe: false,
 });
 
@@ -64,144 +61,86 @@ const deleteFilesDialog = reactive<{
 // Request cancellation management
 let abortController: AbortController | null = null;
 
-// Torrents for single-bangumi mode
-const torrents = ref<
-  { name: string; url: string; homepage: string; filter: boolean; hash: string | null }[]
->([]);
-
-// Torrents per bangumi for aggregate mode (keyed by index)
-const aggregateTorrents = ref<
-  Map<
-    number,
-    { name: string; url: string; homepage: string; filter: boolean; hash: string | null }[]
-  >
->(new Map());
-const aggregateTorrentsLoading = ref<Set<number>>(new Set());
+// Torrent previews per bangumi (keyed by index in bangumiList)
+const previews = ref<Map<number, TorrentPreview[]>>(new Map());
+const previewLoading = ref<Set<number>>(new Set());
 
 // Unified loading state for preventing accidental close
 const isAnyLoading = computed(
-  () =>
-    loading.bangumi ||
-    loading.torrents ||
-    loading.subscribe ||
-    aggregateTorrentsLoading.value.size > 0
+  () => loading.bangumi || loading.subscribe || previewLoading.value.size > 0
 );
 
 // Can close dialog only when not loading
 const canClose = computed(() => !isAnyLoading.value);
 
-const torrentsKeep = computed(() => torrents.value.filter((t) => !t.filter));
-const torrentsExclude = computed(() => torrents.value.filter((t) => t.filter));
-
-// Get torrents for a specific bangumi in aggregate mode
-function getAggregateTorrentsKeep(index: number) {
-  const t = aggregateTorrents.value.get(index) || [];
-  return t.filter((t) => !t.filter);
+function previewOf(index: number) {
+  return previews.value.get(index) || [];
 }
 
-function getAggregateTorrentsExclude(index: number) {
-  const t = aggregateTorrents.value.get(index) || [];
-  return t.filter((t) => t.filter);
+function hashesOf(torrents: TorrentPreview[]) {
+  return torrents.map((t) => t.hash).filter((h): h is string => h !== null);
 }
 
-function aggregateRuleNeedsReview(index: number, b: BangumiRule) {
+function ruleNeedsReview(index: number, b: BangumiRule) {
   return needsBangumiRuleReview({
     pendingReview: b.pending_review,
-    previewLoaded: aggregateTorrents.value.has(index),
-    previewLoading: aggregateTorrentsLoading.value.has(index),
-    torrents: aggregateTorrents.value.get(index) || [],
+    previewLoaded: previews.value.has(index),
+    previewLoading: previewLoading.value.has(index),
+    torrents: previewOf(index),
   });
 }
 
-async function getTorrents() {
-  if (rssItem.value?.url && bangumi.value?.filter) {
-    loading.torrents = true;
-    try {
-      const res = await apiDownload.analysisTorrents(
-        rssItem.value,
-        bangumi.value.filter.join(',')
-      );
-      torrents.value = res;
-    } catch (e) {
-      console.error(e);
-    } finally {
-      loading.torrents = false;
-    }
+// A single bangumi previews the RSS itself. In a batch, each bangumi previews
+// its season-specific RSS when it has one, else the RSS filtered by title_raw.
+function previewRequest(
+  b: BangumiRule
+): Parameters<typeof apiDownload.analysisTorrents> | null {
+  const feed = rssItem.value;
+  if (!feed) return null;
+  const filter = b.filter.join(',');
+  if (!isBatch.value) return feed.url ? [feed, filter] : null;
+  const seasonUrl = b.rss_link[0];
+  if (seasonUrl && seasonUrl !== feed.url) {
+    return [{ ...feed, url: seasonUrl }, filter];
   }
+  return feed.url ? [feed, filter, b.title_raw] : null;
 }
 
-async function getAggregateTorrentsForBangumi(index: number) {
+async function loadPreview(index: number) {
   const b = bangumiList.value[index];
   if (!b) return;
+  const request = previewRequest(b);
+  if (!request) return;
 
-  aggregateTorrentsLoading.value.add(index);
+  previewLoading.value.add(index);
   try {
-    // Use the bangumi's season-specific RSS link if available
-    // This is the RSS that will actually be used when eps_complete_from_source is enabled
-    const bangumiRssUrl = b.rss_link?.[0];
-
-    if (bangumiRssUrl && bangumiRssUrl !== rssItem.value?.url) {
-      // Bangumi has a season-specific RSS (different from aggregate RSS)
-      // Use it directly without title_raw filtering since it's already specific
-      const seasonRss: RSS = {
-        ...rssItem.value!,
-        url: bangumiRssUrl,
-      };
-      const res = await apiDownload.analysisTorrents(
-        seasonRss,
-        b.filter.join(',')
-        // No title_raw filter needed - season RSS is already specific to this bangumi
-      );
-      aggregateTorrents.value.set(index, res);
-    } else if (rssItem.value?.url) {
-      // Fallback to aggregate RSS with title_raw filter
-      const res = await apiDownload.analysisTorrents(
-        rssItem.value,
-        b.filter.join(','),
-        b.title_raw
-      );
-      aggregateTorrents.value.set(index, res);
-    }
+    previews.value.set(index, await apiDownload.analysisTorrents(...request));
   } catch (e) {
     console.error(e);
   } finally {
-    aggregateTorrentsLoading.value.delete(index);
+    previewLoading.value.delete(index);
   }
 }
-
-const debouncedGetTorrents = useDebounceFn(getTorrents, 300);
 
 // Create debounced functions per bangumi
-const debouncedGetAggregateTorrents = new Map<number, () => void>();
+const debouncedLoadPreview = new Map<number, () => void>();
 
-function getDebouncedAggregateTorrents(index: number) {
-  if (!debouncedGetAggregateTorrents.has(index)) {
-    debouncedGetAggregateTorrents.set(
+function getDebouncedLoadPreview(index: number) {
+  if (!debouncedLoadPreview.has(index)) {
+    debouncedLoadPreview.set(
       index,
-      useDebounceFn(() => getAggregateTorrentsForBangumi(index), 300)
+      useDebounceFn(() => loadPreview(index), 300)
     );
   }
-  return debouncedGetAggregateTorrents.get(index)!;
+  return debouncedLoadPreview.get(index)!;
 }
 
-watch(
-  () => bangumi.value?.filter,
-  () => {
-    debouncedGetTorrents();
-  },
-  { deep: true }
-);
-
-// Watch for filter changes in aggregate mode
 watch(
   () => bangumiList.value.map((b) => b.filter),
   (newFilters, oldFilters) => {
-    if (!isAggregate.value) return;
-
-    // Find which bangumi's filter changed
     newFilters.forEach((filter, index) => {
       if (JSON.stringify(filter) !== JSON.stringify(oldFilters?.[index])) {
-        getDebouncedAggregateTorrents(index)();
+        getDebouncedLoadPreview(index)();
       }
     });
   },
@@ -258,21 +197,32 @@ function handleParsingFailedError(
     isPendingReview.value = true;
   }
 
-  bangumi.value = {
-    ...ruleTemplate,
-    rss_id: rssId.value,
-    official_title: officialTitle, // Prefill from pending if exists, otherwise empty
-    title_raw: partial.raw_title || '',
-    season: partial.season ?? 1,
-    group_name: partial.group || '',
-    dpi: partial.resolution || '',
-    subtitle: partial.subtitle || '',
-    filter: [], // Empty filter - user can adjust
-    rss_link: rssItem.value?.url ? [rssItem.value.url] : [],
-  };
+  bangumiList.value = [
+    {
+      ...ruleTemplate,
+      rss_id: rssId.value,
+      official_title: officialTitle, // Prefill from pending if exists, otherwise empty
+      title_raw: partial.raw_title || '',
+      season: partial.season ?? 1,
+      group_name: partial.group || '',
+      dpi: partial.resolution || '',
+      subtitle: partial.subtitle || '',
+      filter: [], // Empty filter - user can adjust
+      rss_link: rssItem.value?.url ? [rssItem.value.url] : [],
+    },
+  ];
 
   // Load torrents for preview (may show all since no filter)
-  getTorrents();
+  loadPreview(0);
+}
+
+function resetBangumi() {
+  bangumiList.value = [];
+  previews.value.clear();
+  debouncedLoadPreview.clear();
+  expandedIndex.value = null;
+  parsingError.hasError = false;
+  isPendingReview.value = false;
 }
 
 // Cleanup function to reset state and cancel pending requests
@@ -283,27 +233,14 @@ function cleanupState() {
     abortController = null;
   }
 
-  // Reset data
-  bangumi.value = null;
-  bangumiList.value = [];
-  torrents.value = [];
-  aggregateTorrents.value.clear();
-  debouncedGetAggregateTorrents.clear();
-  expandedIndex.value = null;
-
-  // Reset parsing error state
-  parsingError.hasError = false;
+  resetBangumi();
   parsingError.msgEn = '';
   parsingError.msgZh = '';
 
-  // Reset pending review state
-  isPendingReview.value = false;
-
   // Reset loading states
   loading.bangumi = false;
-  loading.torrents = false;
   loading.subscribe = false;
-  aggregateTorrentsLoading.value.clear();
+  previewLoading.value.clear();
 }
 
 // Watch for dialog close to cleanup
@@ -334,15 +271,25 @@ defineExpose({
   },
 });
 
+// A pending bangumi keeps its official_title (read-only) to prevent duplicates.
+// One bangumi takes the first pending title; a batch matches by title_raw.
+function officialTitleFor(
+  b: BangumiAPI,
+  data: BangumiAPI[],
+  pendingBangumi: BangumiAPI[]
+) {
+  if (data.length === 1) {
+    return pendingBangumi.length > 0
+      ? pendingBangumi[0].official_title
+      : b.official_title;
+  }
+  const match = pendingBangumi.find((p) => p.title_raw === b.title_raw);
+  return match?.official_title || b.official_title;
+}
+
 async function loadBangumi() {
   loading.bangumi = true;
-  bangumi.value = null;
-  bangumiList.value = [];
-  expandedIndex.value = null;
-  aggregateTorrents.value.clear();
-  debouncedGetAggregateTorrents.clear();
-  parsingError.hasError = false;
-  isPendingReview.value = false;
+  resetBangumi();
 
   // Fetch pending bangumi first (outside inner try-catch so it's available in error handling)
   let pendingBangumi: BangumiAPI[] = [];
@@ -351,8 +298,6 @@ async function loadBangumi() {
     const rss = await apiRSS.get();
     rssItem.value = rss.find((r) => r.id === rssId.value) || null;
 
-    // Check if there are existing pending bangumi for this RSS
-    // If so, we'll use their official_title (read-only) to prevent duplicates
     try {
       pendingBangumi = await apiRSS.getPendingBangumi(rssId.value);
     } catch {
@@ -362,58 +307,19 @@ async function loadBangumi() {
     const data = await apiRSS.recreate(rssId.value);
 
     if (data && data.length > 0) {
-      if (data.length === 1) {
-        // Single bangumi - use original behavior (non-aggregate RSS)
-        const first = data[0];
+      bangumiList.value = data.map((b) => ({
+        ...b,
+        official_title: officialTitleFor(b, data, pendingBangumi),
+        filter: b.filter.split(','),
+        rss_link: b.rss_link.split(','),
+      }));
+      isPendingReview.value = pendingBangumi.length > 0;
 
-        // If there's a pending bangumi, use its official_title (read-only)
-        let officialTitle = first.official_title;
-        if (pendingBangumi.length > 0) {
-          officialTitle = pendingBangumi[0].official_title;
-          isPendingReview.value = true;
-        }
-
-        bangumi.value = {
-          ...first,
-          official_title: officialTitle,
-          filter: first.filter.split(','),
-          rss_link: first.rss_link.split(','),
-        };
-        getTorrents();
-      } else {
-        // Multiple bangumi - aggregate RSS mode
-        // For aggregate RSS, also check pending and apply read-only official_title
-        const pendingByTitleRaw = new Map(
-          pendingBangumi.map((b) => [b.title_raw, b])
-        );
-        const hasPending = pendingBangumi.length > 0;
-
-        bangumiList.value = data.map((b) => {
-          // If this bangumi has a pending version, use its official_title
-          const pendingMatch = pendingByTitleRaw.get(b.title_raw);
-          return {
-            ...b,
-            official_title: pendingMatch?.official_title || b.official_title,
-            filter: b.filter.split(','),
-            rss_link: b.rss_link.split(','),
-          };
-        });
-
-        if (hasPending) {
-          isPendingReview.value = true;
-        }
-
-        // Load torrents for all bangumi in parallel
-        await Promise.all(
-          bangumiList.value.map((_, index) =>
-            getAggregateTorrentsForBangumi(index)
-          )
-        );
-
-        // Expand first bangumi by default
-        if (bangumiList.value.length > 0) {
-          expandedIndex.value = 0;
-        }
+      // A batch keeps the skeleton until every preview has loaded
+      const loads = Promise.all(bangumiList.value.map((_, i) => loadPreview(i)));
+      if (isBatch.value) {
+        await loads;
+        expandedIndex.value = 0;
       }
     } else {
       message.info(t('rss.no_new_rules'));
@@ -438,8 +344,12 @@ function toggleExpand(index: number) {
   } else {
     expandedIndex.value = index;
     // Reload torrents when expanding
-    getAggregateTorrentsForBangumi(index);
+    loadPreview(index);
   }
+}
+
+function toggleTorrent(torrent: { filter: boolean }) {
+  torrent.filter = !torrent.filter;
 }
 
 function showDeleteFilesDialog(action: 'subscribe') {
@@ -460,75 +370,54 @@ async function subscribe() {
   }
 }
 
+// One bangumi goes to /rss/subscribe, several to /rss/subscribe/batch
 async function doSubscribe(deleteFiles: boolean) {
-  if (!rssItem.value) return;
+  const rss = rssItem.value;
+  const list = bangumiList.value;
+  if (!rss || list.length === 0) return;
 
-  if (isAggregate.value) {
-    loading.subscribe = true;
-    try {
-      const torrentSelections = bangumiList.value.map((_, index) => ({
-        included_hashes: getAggregateTorrentsKeep(index)
-          .map((t) => t.hash)
-          .filter((h): h is string => h !== null),
-        excluded_hashes: getAggregateTorrentsExclude(index)
-          .map((t) => t.hash)
-          .filter((h): h is string => h !== null),
-      }));
-      await apiDownload.subscribeBatch(
-        bangumiList.value,
-        rssItem.value,
-        deleteFiles,
-        torrentSelections
-      );
-      message.success(
-        t('rss.subscribe_success_count', { count: bangumiList.value.length })
-      );
-      subscriptionCompleted.value = true;
-      emit('subscribed');
-      getAll();
-      show.value = false;
-    } catch (e) {
-      console.error('Batch subscribe failed:', e);
-      message.error(t('notify.update_failed'));
-    } finally {
-      loading.subscribe = false;
-    }
-  } else {
-    if (!bangumi.value) return;
+  const selections = list.map((_, index) => {
+    const torrents = previewOf(index);
+    return {
+      included_hashes: hashesOf(torrents.filter((t) => !t.filter)),
+      excluded_hashes: hashesOf(torrents.filter((t) => t.filter)),
+    };
+  });
 
-    loading.subscribe = true;
-    try {
+  loading.subscribe = true;
+  try {
+    if (list.length === 1) {
+      const [only] = selections;
       await apiDownload.subscribe(
-        bangumi.value,
-        rssItem.value,
+        list[0],
+        rss,
         deleteFiles,
-        torrentsKeep.value
-          .map((t) => t.hash)
-          .filter((h): h is string => h !== null),
-        torrentsExclude.value
-          .map((t) => t.hash)
-          .filter((h): h is string => h !== null),
+        only.included_hashes,
+        only.excluded_hashes
       );
       message.success(t('notify.update_success'));
-      subscriptionCompleted.value = true;
-      emit('subscribed');
-      getAll();
-      show.value = false;
-    } catch (e) {
-      message.error(t('notify.update_failed'));
-    } finally {
-      loading.subscribe = false;
+    } else {
+      await apiDownload.subscribeBatch(list, rss, deleteFiles, selections);
+      message.success(t('rss.subscribe_success_count', { count: list.length }));
     }
+    subscriptionCompleted.value = true;
+    emit('subscribed');
+    getAll();
+    show.value = false;
+  } catch (e) {
+    console.error('Subscribe failed:', e);
+    message.error(t('notify.update_failed'));
+  } finally {
+    loading.subscribe = false;
   }
 }
-
 </script>
 
 <template>
   <ab-popup
     v-model:show="show"
     :title="$t('rss.review_rules')"
-    :css="bangumi || isAggregate ? 'max-w-1000' : 'w-360'"
+    :css="bangumiList.length > 0 ? 'max-w-1000' : 'w-360'"
     :escape-close="canClose"
     :show-progress="isAnyLoading"
   >
@@ -551,12 +440,11 @@ async function doSubscribe(deleteFiles: boolean) {
     </div>
 
     <!-- Empty State -->
-    <div v-else-if="!bangumi && !isAggregate" f-cer h-200>
+    <div v-else-if="bangumiList.length === 0" f-cer h-200>
       <n-empty />
     </div>
 
-    <!-- Single Bangumi Mode (Non-Aggregate RSS) -->
-    <div v-else-if="bangumi && !isAggregate" flex="~ col gap-y-12">
+    <div v-else :class="isBatch ? 'w-full space-y-16' : 'flex flex-col gap-y-12'">
       <!-- Parsing Error Warning -->
       <div
         v-if="parsingError.hasError"
@@ -569,9 +457,7 @@ async function doSubscribe(deleteFiles: boolean) {
           <div i-carbon-warning-alt text="amber-500" text-18 mt-2 shrink-0></div>
           <div>
             <div text="14 amber-700 dark:amber-300" font-medium mb-4>
-              {{
-                $t('rss.manual_input.parsing_failed_title') || 'Parsing Failed'
-              }}
+              {{ $t('rss.manual_input.parsing_failed_title') }}
             </div>
             <div text="13 amber-600 dark:amber-400">
               {{
@@ -585,10 +471,28 @@ async function doSubscribe(deleteFiles: boolean) {
         </div>
       </div>
 
-      <div flex="~ gap-x-12">
-        <div class="w-360" space-y-12>
-          <ab-rule v-model:rule="bangumi" :readonly-official-title="isPendingReview"></ab-rule>
-          <div flex="~ justify-end gap-x-10" mt-16>
+      <div v-if="isBatch" flex="~ justify-between items-center" px-8>
+        <div text="14 gray-700 dark:gray-300" font-medium>
+          {{ $t('rss.found_bangumi_count', { count: bangumiList.length }) }}
+        </div>
+      </div>
+
+      <div :class="{ 'space-y-16 max-h-600 overflow-y-auto px-8 pb-8': isBatch }">
+        <ab-rss-recreate-item
+          v-for="(b, index) in bangumiList"
+          :key="index"
+          v-model:rule="bangumiList[index]"
+          :layout="isBatch ? 'card' : 'full'"
+          :index="index"
+          :expanded="expandedIndex === index"
+          :torrents="previewOf(index)"
+          :loading="previewLoading.has(index)"
+          :needs-review="ruleNeedsReview(index, b)"
+          :readonly-official-title="isPendingReview"
+          @toggle-expand="toggleExpand(index)"
+          @toggle-torrent="toggleTorrent"
+        >
+          <div v-if="!isBatch" flex="~ justify-end gap-x-10" mt-16>
             <ab-button
               size="small"
               :loading="loading.subscribe"
@@ -597,292 +501,18 @@ async function doSubscribe(deleteFiles: boolean) {
               {{ $t('topbar.add.subscribe') }}
             </ab-button>
           </div>
-        </div>
-
-      <div class="w-500" flex="~ col">
-        <div text="14 gray-500" mb-8 flex="~ justify-between items-center">
-          <span>{{ $t('rss.torrent_list') || 'Torrent List' }}</span>
-          <span v-if="loading.torrents" animate-spin>
-            <div i-carbon-renew></div>
-          </span>
-        </div>
-
-        <div flex="~ gap-x-8" flex-1 overflow-hidden>
-          <!-- Keep List -->
-          <div flex="~ col" flex-1 overflow-hidden>
-            <div text="12 gray-400" mb-4 px-4>
-              {{ $t('rss.keep') || 'Keep' }} ({{ torrentsKeep.length }})
-            </div>
-            <div
-              flex-1
-              overflow-y-auto
-              rounded-8
-              bg="green-50 dark:green-900/20"
-              p-8
-              space-y-4
-              max-h-400
-            >
-              <div
-                v-for="torrent in torrentsKeep"
-                :key="torrent.url"
-                text="12 green-700 dark:green-300"
-                p-4
-                rounded-4
-                cursor-pointer
-                hover:bg="green-100 dark:green-800/30"
-                transition-colors
-                @click="torrent.filter = true"
-              >
-                {{ torrent.name }}
-              </div>
-              <div
-                v-if="torrentsKeep.length === 0 && !loading.torrents"
-                text="12 gray-400 center"
-                py-20
-              >
-                {{ $t('rss.no_torrents') || 'No torrents found' }}
-              </div>
-            </div>
-          </div>
-
-          <!-- Exclude List -->
-          <div flex="~ col" flex-1 overflow-hidden>
-            <div text="12 gray-400" mb-4 px-4>
-              {{ $t('rss.exclude') || 'Exclude' }} ({{
-                torrentsExclude.length
-              }})
-            </div>
-            <div
-              flex-1
-              overflow-y-auto
-              rounded-8
-              bg="red-50 dark:red-900/20"
-              p-8
-              space-y-4
-              max-h-400
-            >
-              <div
-                v-for="torrent in torrentsExclude"
-                :key="torrent.url"
-                text="12 red-700 dark:red-300"
-                p-4
-                rounded-4
-                class="opacity-60 line-through"
-                cursor-pointer
-                hover:bg="red-100 dark:red-800/30"
-                hover:opacity-80
-                transition-colors
-                @click="torrent.filter = false"
-              >
-                {{ torrent.name }}
-              </div>
-              <div
-                v-if="torrentsExclude.length === 0 && !loading.torrents"
-                text="12 gray-400 center"
-                py-20
-              >
-                {{ $t('rss.no_torrents') || 'No torrents found' }}
-              </div>
-            </div>
-          </div>
-        </div>
-      </div>
-      </div>
-    </div>
-
-    <!-- Multi-Bangumi Mode (Aggregate RSS) -->
-    <div v-else-if="isAggregate" class="w-full" space-y-16>
-      <!-- Header -->
-      <div flex="~ justify-between items-center" px-8>
-        <div text="14 gray-700 dark:gray-300" font-medium>
-          {{ $t('rss.found_bangumi_count', { count: bangumiList.length }) }}
-        </div>
+        </ab-rss-recreate-item>
       </div>
 
-      <!-- Bangumi List with Preview -->
-      <div space-y-16 max-h-600 overflow-y-auto px-8 pb-8>
-        <div
-          v-for="(b, index) in bangumiList"
-          :key="index"
-          class="bangumi-card"
-          :class="{ expanded: expandedIndex === index }"
-        >
-          <!-- Card Header -->
-          <div
-            flex="~ items-center justify-between gap-x-16"
-            mb-12
-            pb-12
-            border-b="1 solid gray-100 dark:gray-700"
-            cursor-pointer
-            @click="toggleExpand(index)"
-          >
-            <div flex="~ items-center gap-x-12">
-              <div
-                class="expand-icon"
-                :class="{ rotated: expandedIndex === index }"
-              >
-                <svg
-                  xmlns="http://www.w3.org/2000/svg"
-                  viewBox="0 0 24 24"
-                  fill="none"
-                  stroke="currentColor"
-                  stroke-width="2"
-                  stroke-linecap="round"
-                  stroke-linejoin="round"
-                  class="w-16 h-16"
-                >
-                  <polyline points="9 18 15 12 9 6"></polyline>
-                </svg>
-              </div>
-              <div flex="~ items-center gap-x-8" min-w-0>
-                <div text="14 gray-700 dark:gray-300" font-medium truncate>
-                  {{ b.official_title || `${$t('rss.bangumi')} #${index + 1}` }}
-                </div>
-                <span
-                  v-if="aggregateRuleNeedsReview(index, b)"
-                  text="11 amber-700 dark:amber-300"
-                  bg="amber-100 dark:amber-900/30"
-                  px-6
-                  py-2
-                  rounded-4
-                  shrink-0
-                >
-                  {{ $t('rss.needs_review_badge') }}
-                </span>
-              </div>
-            </div>
-            <div text="12 gray-500">
-              {{ getAggregateTorrentsKeep(index).length }}
-              {{ $t('rss.torrents_will_download') || 'torrents' }}
-            </div>
-          </div>
-
-          <!-- Expandable Content -->
-          <div v-show="expandedIndex === index" class="bangumi-content">
-            <div flex="~ gap-x-16">
-              <!-- Edit Form (Left) -->
-              <div class="w-320 shrink-0">
-                <ab-rule v-model:rule="bangumiList[index]" :readonly-official-title="isPendingReview"></ab-rule>
-              </div>
-
-              <!-- Torrent Preview (Right) -->
-              <div flex="~ col" flex-1 overflow-hidden min-w-0>
-                <div
-                  text="14 gray-500"
-                  mb-8
-                  flex="~ justify-between items-center"
-                >
-                  <span>{{ $t('rss.torrent_list') || 'Torrent List' }}</span>
-                  <span v-if="aggregateTorrentsLoading.has(index)" animate-spin>
-                    <div i-carbon-renew></div>
-                  </span>
-                </div>
-
-                <div flex="~ gap-x-8" flex-1 overflow-hidden>
-                  <!-- Keep List -->
-                  <div flex="~ col" flex-1 overflow-hidden>
-                    <div text="12 gray-400" mb-4 px-4>
-                      {{ $t('rss.keep') || 'Keep' }} ({{
-                        getAggregateTorrentsKeep(index).length
-                      }})
-                    </div>
-                    <div
-                      flex-1
-                      overflow-y-auto
-                      rounded-8
-                      bg="green-50 dark:green-900/20"
-                      p-8
-                      space-y-4
-                      max-h-300
-                    >
-                      <div
-                        v-for="torrent in getAggregateTorrentsKeep(index)"
-                        :key="torrent.url"
-                        text="11 green-700 dark:green-300"
-                        p-4
-                        rounded-4
-                        cursor-pointer
-                        hover:bg="green-100 dark:green-800/30"
-                        transition-colors
-                        @click="torrent.filter = true"
-                      >
-                        {{ torrent.name }}
-                      </div>
-                      <div
-                        v-if="
-                          getAggregateTorrentsKeep(index).length === 0 &&
-                          !aggregateTorrentsLoading.has(index)
-                        "
-                        text="12 gray-400 center"
-                        py-20
-                      >
-                        {{ $t('rss.no_torrents') || 'No torrents found' }}
-                      </div>
-                    </div>
-                  </div>
-
-                  <!-- Exclude List -->
-                  <div flex="~ col" flex-1 overflow-hidden>
-                    <div text="12 gray-400" mb-4 px-4>
-                      {{ $t('rss.exclude') || 'Exclude' }} ({{
-                        getAggregateTorrentsExclude(index).length
-                      }})
-                    </div>
-                    <div
-                      flex-1
-                      overflow-y-auto
-                      rounded-8
-                      bg="red-50 dark:red-900/20"
-                      p-8
-                      space-y-4
-                      max-h-300
-                    >
-                      <div
-                        v-for="torrent in getAggregateTorrentsExclude(index)"
-                        :key="torrent.url"
-                        text="11 red-700 dark:red-300"
-                        p-4
-                        rounded-4
-                        class="opacity-60 line-through"
-                        cursor-pointer
-                        hover:bg="red-100 dark:red-800/30"
-                        hover:opacity-80
-                        transition-colors
-                        @click="torrent.filter = false"
-                      >
-                        {{ torrent.name }}
-                      </div>
-                      <div
-                        v-if="
-                          getAggregateTorrentsExclude(index).length === 0 &&
-                          !aggregateTorrentsLoading.has(index)
-                        "
-                        text="12 gray-400 center"
-                        py-20
-                      >
-                        {{ $t('rss.no_torrents') || 'No torrents found' }}
-                      </div>
-                    </div>
-                  </div>
-                </div>
-              </div>
-            </div>
-          </div>
-        </div>
-      </div>
-
-      <!-- Action Buttons -->
       <div
+        v-if="isBatch"
         flex="~ justify-end gap-x-10"
         px-8
         pt-8
         border-t="1 solid gray-200 dark:gray-700"
       >
         <div text="12 gray-500" flex-1 flex="~ items-center">
-          {{
-            $t('rss.will_subscribe_count', { count: bangumiList.length }) ||
-            `Will subscribe ${bangumiList.length} bangumi`
-          }}
+          {{ $t('rss.will_subscribe_count', { count: bangumiList.length }) }}
         </div>
         <ab-button size="small" :loading="loading.subscribe" @click="subscribe">
           {{ $t('topbar.add.subscribe') }}
@@ -924,81 +554,5 @@ async function doSubscribe(deleteFiles: boolean) {
   display: flex;
   flex-direction: column;
   gap: 12px;
-}
-
-/* Content reveal animation */
-.content-reveal {
-  animation: revealContent 0.3s ease-out;
-}
-
-@keyframes revealContent {
-  from {
-    opacity: 0;
-    transform: scale(0.98);
-  }
-  to {
-    opacity: 1;
-    transform: scale(1);
-  }
-}
-
-.bangumi-card {
-  @apply rounded-xl border bg-white dark:bg-gray-800 transition-all duration-200;
-  border: 2px solid rgb(229, 231, 235);
-  padding: 16px 20px;
-  box-shadow: 0 1px 3px 0 rgba(0, 0, 0, 0.1), 0 1px 2px 0 rgba(0, 0, 0, 0.06);
-}
-
-.dark .bangumi-card {
-  border-color: rgb(55, 65, 81);
-  box-shadow: 0 1px 3px 0 rgba(0, 0, 0, 0.3), 0 1px 2px 0 rgba(0, 0, 0, 0.2);
-}
-
-.bangumi-card.expanded {
-  border-color: rgb(59, 130, 246);
-  box-shadow: 0 0 0 3px rgba(59, 130, 246, 0.12),
-    0 4px 6px -1px rgba(0, 0, 0, 0.1);
-}
-
-.dark .bangumi-card.expanded {
-  box-shadow: 0 0 0 3px rgba(59, 130, 246, 0.2),
-    0 4px 6px -1px rgba(0, 0, 0, 0.3);
-}
-
-.bangumi-card:hover {
-  border-color: rgb(156, 163, 175);
-}
-
-.dark .bangumi-card:hover {
-  border-color: rgb(107, 114, 128);
-}
-
-.bangumi-card.expanded:hover {
-  border-color: rgb(59, 130, 246);
-}
-
-.bangumi-content {
-  padding-top: 12px;
-  animation: slideDown 0.2s ease-out;
-}
-
-@keyframes slideDown {
-  from {
-    opacity: 0;
-    transform: translateY(-8px);
-  }
-  to {
-    opacity: 1;
-    transform: translateY(0);
-  }
-}
-
-.expand-icon {
-  transition: transform 0.2s ease;
-  color: rgb(107, 114, 128);
-}
-
-.expand-icon.rotated {
-  transform: rotate(90deg);
 }
 </style>

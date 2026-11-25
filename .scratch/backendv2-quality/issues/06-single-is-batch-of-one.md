@@ -32,3 +32,23 @@ Blocked by: 03
 - 全套：`uv run python -m pytest src/tests -q -p no:cacheprovider` → `1709 passed, 2 skipped, 4 xfailed`（基準是 1701，多出的 8 個都是新測試：issue 10 三個、insert failure 兩個、pending review 一個、renamer 兩個）。
 - `uvx ruff check --select F401,F841,F811,F821 src/module` → `Found 49 errors.`（和基準相同）。
 - `wc -l`：`collector.py` 754 → 640，`renamer.py` 829 → 776。
+
+### 2026-11-25 WebUI 部分（base 616a9b5d）
+
+`ab-rss-recreate.vue` 只剩 `bangumiList`，單筆就是長度 1 的清單。`bangumi` ref、`torrents`/`loading.torrents`、`isAggregate` 和整塊單筆模板都已刪除。每一筆的編輯卡抽成 `ab-rss-recreate-item.vue`，用 `v-for` 渲染。保留／排除兩欄抽成 `ab-torrent-preview.vue`，`ab-ar-manage.vue` 也改用它。兩者真正共用的是種子預覽，規則欄位不共用，因為 `ab-ar-manage` 只編輯 filter，不用 `ab-rule`。
+
+單筆和批次本來的差異都保留下來，改用資料和清單長度表達，不再分成兩份模板：
+
+- 版面：item 的 `layout: 'full' | 'card'` 對應一張樣式表（寬度、間距、預覽高度 400/300、字級 12/11）。`card` 才有標題列、展開／收合和「需要檢查」標記。單筆的訂閱按鈕從 slot 傳進去。
+- 預覽來源：`previewRequest`。單筆直接用 RSS 本身，不帶 `title_raw`；批次有 season RSS 就用它，否則用 RSS 加 `title_raw`。
+- official_title：`officialTitleFor`。單筆取第一筆待審的標題；批次依 `title_raw` 比對。兩者在有待審時都設為唯讀。
+- 載入：批次會等所有預覽載完才拿掉骨架，並預設展開第一筆；單筆不等。
+- 送出：一筆走 `apiDownload.subscribe`（`/rss/subscribe`），多筆走 `subscribeBatch`（`/rss/subscribe/batch`），成功訊息也和以前一樣分開。
+
+證據：
+
+- 改結構前先對舊元件寫特徵測試（`ab-rss-recreate.test.ts` 6 個、`ab-ar-manage.test.ts` 1 個，jsdom + `@vue/test-utils`，mock API 模組），在 616a9b5d 上全部通過，重構後也全部通過。測試釘住的是每一次 `analysisTorrents` 的參數和次數、送出時呼叫哪個 API 和帶的 hash、唯讀旗標、解析失敗警告、展開狀態。變異檢查：把單筆送出改走 batch、或讓單筆預覽帶 `title_raw`，各有 2 個測試失敗。
+- DOM 比對：重構前後各傾印 7 個狀態的 HTML，去掉 `data-v-*` 和註解後做 diff。差異只有兩種：(a) attributify 屬性改成同名 class（例如 `max-h-400=""` 變成 `class="max-h-400"`），build 出來的 CSS 確認兩者宣告相同；(b) 單筆模式多了 3 層沒有樣式的 `div` 包裝。卡片模式的層級完全相同。
+- `pnpm vitest run` 27/27 通過（基準 16/16），`pnpm build`、`vue-tsc --noEmit` 通過，`pnpm lint` 的 9 個問題和基準逐行相同，都在沒動到的檔案裡。
+
+已知差異：`rssItem` 為 null（RSS 清單裡找不到這個 id）時，批次不再用只有 `url` 的物件去打預覽 API。這時送出本來就會直接 return。批次和單筆送出失敗時都會 `console.error`（以前只有批次會），production build 會移除 console。
