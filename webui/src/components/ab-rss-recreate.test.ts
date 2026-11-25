@@ -686,6 +686,25 @@ describe('preview replies applied in request order', () => {
     await flushPromises();
     expect(wrapper!.text()).toContain('ep2');
   });
+
+  it('does not carry a click to another hashless torrent with the same url', async () => {
+    const hashless = (name: string) => ({ ...torrent(name, false), url: 'https://t.test/same', hash: null });
+    let aCount = 0;
+    api.analysisTorrents.mockReset();
+    api.analysisTorrents.mockImplementation(async (_feed, _filter, title) => {
+      if (title !== 'A') return [torrent('b', false)];
+      aCount++;
+      return aCount === 1 ? [hashless('Aone')] : [hashless('Atwo')];
+    });
+    await openRecreate({ data: ['A', 'B'].map((title_raw) => bangumiApi({ title_raw })) });
+    await leaf('Aone').trigger('click');
+    await leaf('rss.bangumi #1').trigger('click');
+    await leaf('rss.bangumi #1').trigger('click');
+    await flushPromises();
+    expect(aCount).toBe(2);
+    expect(wrapper!.text()).toContain('Atwo');
+    expect(wrapper!.text()).not.toContain('rss.exclude (1)');
+  });
 });
 
 describe('issue 13 review follow-ups', () => {

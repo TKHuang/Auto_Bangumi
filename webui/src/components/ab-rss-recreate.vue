@@ -169,7 +169,7 @@ async function loadPreview(index: number) {
         index,
         choices
           ? torrents.map((torrent) => {
-              const filter = choices.get(choiceKey(torrent));
+              const filter = torrent.hash ? choices.get(torrent.hash) : undefined;
               return filter === undefined ? torrent : { ...torrent, filter };
             })
           : torrents
@@ -470,17 +470,16 @@ function toggleExpand(index: number) {
   }
 }
 
-function choiceKey(torrent: { hash?: string | null; url: string }) {
-  return torrent.hash || torrent.url;
-}
-
+// Only a hash names one torrent: two torrents without one can share a url, so
+// a click on one of them is not carried over to a reload.
 function toggleTorrent(
   index: number,
-  torrent: { filter: boolean; url: string; hash?: string | null }
+  torrent: { filter: boolean; hash?: string | null }
 ) {
   torrent.filter = !torrent.filter;
+  if (!torrent.hash) return;
   if (!userChoices.has(index)) userChoices.set(index, new Map());
-  userChoices.get(index)!.set(choiceKey(torrent), torrent.filter);
+  userChoices.get(index)!.set(torrent.hash, torrent.filter);
 }
 
 function showDeleteFilesDialog(action: 'subscribe') {

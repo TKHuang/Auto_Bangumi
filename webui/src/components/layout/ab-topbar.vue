@@ -118,6 +118,9 @@ async function handleRecreateCancel(rssId: number) {
       // Fire-and-forget - don't block UI
     }
     pendingRssId.value = null;
+    // An older subscribe may have refreshed the list while this RSS existed.
+    await getRSS();
+    await refreshPendingCounts(true);
   }
 }
 
