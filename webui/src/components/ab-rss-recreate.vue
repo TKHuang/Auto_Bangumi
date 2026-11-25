@@ -157,11 +157,15 @@ async function loadPreview(index: number) {
 // Create debounced functions per bangumi
 const debouncedLoadPreview = new Map<number, () => void>();
 
+// A debounce scheduled before a list reset belongs to the old list, so it does
+// nothing when it fires after the reset.
 function getDebouncedLoadPreview(index: number) {
   if (!debouncedLoadPreview.has(index)) {
+    const generation = previewGeneration;
     debouncedLoadPreview.set(
       index,
       useDebounceFn(() => {
+        if (generation !== previewGeneration) return;
         editedPreviews.value.delete(index);
         loadPreview(index);
       }, 300)
@@ -338,11 +342,12 @@ function officialTitleFor(
       : b.official_title;
   }
   const feedUrl = rssItem.value?.url;
-  const match =
+  const matches =
     b.rss_link && b.rss_link !== feedUrl
-      ? pendingBangumi.find((p) => p.rss_link === b.rss_link)
-      : undefined;
-  return match?.official_title || b.official_title;
+      ? pendingBangumi.filter((p) => p.rss_link === b.rss_link)
+      : [];
+  // Several pending bangumi on one season feed cannot tell which is which.
+  return (matches.length === 1 && matches[0].official_title) || b.official_title;
 }
 
 async function loadBangumi() {

@@ -29,3 +29,8 @@ Blocked by: 07
 - 2026-11-25 item 4（WebUI）：資料庫自 alembic 0008 起沒有 `title_raw`，改用 `rss_link`（帶 Mikan bangumiId/subgroupid 的 season feed，後端也用它判定身分）配對；等於 RSS 本身網址的不配對。後端未改。紅（81b48321）：`matches each pending bangumi by its season feed` → `expected '' to be 'Stored B'`。綠：35/35。commit `e38dfa15`。
 - 2026-11-25 item 11（WebUI）：watcher 改成和「清單填入時的 filter」比，只有使用者改 filter 才重載；初次開啟每項一個請求。紅（81b48321）：`sends one preview on open, so no later reply overwrites a choice made on it` → `expected [ [ 'h-ep1' ], [] ] to deeply equal [ [], [ 'h-ep1' ] ]`，兩個請求次數測試收到 2/4 筆而非 1/2 筆。綠：37/37（依賴重複請求的 6 個測試改成用「快速改 filter 再改回」或「重複展開卡片」製造同參數請求，另加重開同一 RSS 的舊回覆測試）。commit `7dcfc707`。
 - 2026-11-25 item 6（WebUI）：任何預覽載入中或改 filter 後還在 300ms 防抖時，訂閱按鈕轉圈且點擊不送出。紅（7dcfc707）：`does not subscribe with an edited filter until its preview has loaded` → 送出 `[ [ '1080' ], [ 'h-ep1' ], [ 'h-ep2' ] ]`。綠：38/38。commit `a582f8c7`。
+- 2026-11-25 review_issue13_webui 後續：
+  - item 4 回歸：兩筆待審存同一個季網址時 `.find()` 取第一筆，A、B 都顯示 A。改成只有恰好一筆待審符合時才採用它的標題，否則顯示解析出來的標題（同基準）。紅 `expected [['A','true'],…]`（B 顯示 A），綠。
+  - item 11 回歸：舊視窗改 filter 後 300ms 內關窗再開，舊 debounce 計時器在新視窗又發請求，訂閱卡住、選擇被蓋。debounce 建立時記下 `previewGeneration`，觸發時世代不同就不做事。紅 `expected 2 to be 1`，綠。審查探針 `reopen-orphan` 現在 `newCalls 1`、可關窗、送出 `excluded ['h-new']`（基準是 3 次請求、不能關窗）。
+  - 接受的取捨（不修）：單筆第一次預覽若永遠沒回應，訂閱與關窗都會卡住，要改 filter 或展開卡片重試（`first-pending`）。基準靠的是那個「意外的第二個請求」，item 11 已決定移除；前端加逾時會讓慢的 RSS 分析誤判失敗。
+  - 剩下的 baseline：改 filter 後新預覽明確失敗時，會送出舊預覽的選擇（兩版相同）。

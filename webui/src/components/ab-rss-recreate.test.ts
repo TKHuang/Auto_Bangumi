@@ -569,3 +569,63 @@ describe('preview replies applied in request order', () => {
     expect(api.subscribe.mock.calls[0].slice(3)).toEqual([['h-ep1', 'h-ep2'], []]);
   });
 });
+
+describe('issue 13 review follow-ups', () => {
+  async function reopen(data: BangumiAPI[], feed: RSS) {
+    api.recreate.mockResolvedValue(data);
+    api.rssGet.mockResolvedValue([feed]);
+    await (wrapper!.vm as unknown as { open(id: number): Promise<void> }).open(feed.id);
+    await flushPromises();
+  }
+
+  it('does not take a pending title when several pending bangumi share its season feed', async () => {
+    const season = 'https://mikanani.me/RSS/Bangumi?bangumiId=123&subgroupid=456';
+    api.analysisTorrents.mockReset();
+    api.analysisTorrents.mockResolvedValue([]);
+    await openRecreate({ data: [] });
+    api.getPendingBangumi.mockResolvedValue(
+      ['Stored A', 'Stored B'].map((official_title) =>
+        bangumiApi({ official_title, rss_link: season, title_raw: '' })
+      )
+    );
+    await reopen(
+      [
+        bangumiApi({ title_raw: 'A', official_title: 'A', rss_link: season.replace('123', '999') }),
+        bangumiApi({ title_raw: 'B', official_title: 'B', rss_link: season }),
+      ],
+      { ...rss, aggregate: true }
+    );
+    const shown = wrapper!
+      .findAll('[data-rule]')
+      .map((rule) => [rule.attributes('data-official-title'), rule.attributes('data-readonly')]);
+    expect(shown).toEqual([
+      ['A', 'true'],
+      ['B', 'true'],
+    ]);
+  });
+
+  it('ignores a filter-edit debounce left over from the previous dialog', async () => {
+    const next = { ...rss, id: 8, url: 'https://mikan.test/next' };
+    let nextCalls = 0;
+    api.analysisTorrents.mockReset();
+    api.analysisTorrents.mockImplementation(async (feed) => {
+      if (feed.id !== next.id) return [torrent('old', false)];
+      nextCalls++;
+      return nextCalls === 1 ? [torrent('new', false)] : new Promise(() => {});
+    });
+    await openRecreate({ data: [bangumiApi({ title_raw: 'Solo' })] });
+    await waitDebounce();
+    const form = wrapper!.getComponent(RuleStub);
+    form.vm.$emit('update:rule', { ...form.props('rule'), filter: ['edited old'] });
+    await flushPromises();
+    wrapper!.getComponent(PopupStub).vm.$emit('update:show', false);
+    await flushPromises();
+    await reopen([bangumiApi({ title_raw: 'New', rss_link: next.url, rss_id: next.id })], next);
+    await leaf('new').trigger('click');
+    await waitDebounce();
+    await wrapper!.find('button').trigger('click');
+    await flushPromises();
+    expect(nextCalls).toBe(1);
+    expect(api.subscribe.mock.calls.map((call) => call.slice(3))).toEqual([[[], ['h-new']]]);
+  });
+});
