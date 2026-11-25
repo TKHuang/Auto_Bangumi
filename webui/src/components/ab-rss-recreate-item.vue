@@ -110,7 +110,7 @@ const keepCount = computed(() => props.torrents.filter((t) => !t.filter).length)
             <span v-if="loading" animate-spin>
               <div i-carbon-renew></div>
             </span>
-            <ab-button v-else-if="failed" size="small" @click="emit('retry')">
+            <ab-button v-if="loading || failed" size="small" @click="emit('retry')">
               {{ $t('rss.preview_retry') }}
             </ab-button>
           </div>

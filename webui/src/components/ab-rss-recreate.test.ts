@@ -109,10 +109,12 @@ async function openRecreate({
   data,
   pending = [],
   autoDeleteOnCancel = true,
+  awaitOpen = true,
 }: {
   data: BangumiAPI[];
   pending?: BangumiAPI[];
   autoDeleteOnCancel?: boolean;
+  awaitOpen?: boolean;
 }) {
   api.rssGet.mockResolvedValue([rss]);
   api.getPendingBangumi.mockResolvedValue(pending);
@@ -130,7 +132,8 @@ async function openRecreate({
       mocks: { $t: (key: string, args?: { count: number }) => (args ? `${key}:${args.count}` : key) },
     },
   });
-  await (wrapper.vm as unknown as { open: (id: number) => Promise<void> }).open(rss.id);
+  const opening = (wrapper.vm as unknown as { open: (id: number) => Promise<void> }).open(rss.id);
+  if (awaitOpen) await opening;
   await flushPromises();
   return wrapper;
 }
@@ -697,5 +700,132 @@ describe('a failed preview for an edited filter (issue 13 item 17)', () => {
     await buttonNamed('topbar.add.subscribe')!.trigger('click');
     await flushPromises();
     expect(api.subscribe.mock.calls[0].slice(3)).toEqual([['h-ep3'], ['h-ep4']]);
+  });
+});
+
+describe('a preview that never answers', () => {
+  type Rows = ReturnType<typeof torrent>[];
+  const never = () => new Promise<Rows>(() => {});
+  const popup = () => wrapper!.getComponent(PopupStub);
+  const reopenWith = async (feed: RSS) => {
+    await (wrapper!.vm as unknown as { open(id: number): Promise<void> }).open(feed.id);
+    await flushPromises();
+  };
+
+  it('lets the user close the dialog and drops its reply after reopening', async () => {
+    let finishOld!: (rows: Rows) => void;
+    api.analysisTorrents.mockReset();
+    api.analysisTorrents
+      .mockImplementationOnce(() => new Promise<Rows>((resolve) => { finishOld = resolve; }))
+      .mockResolvedValueOnce([torrent('new', false)]);
+    await openRecreate({ data: [bangumiApi({ title_raw: 'Solo' })] });
+    expect(popup().attributes('escape-close')).toBe('true');
+    popup().vm.$emit('update:show', false);
+    await flushPromises();
+    expect(wrapper!.emitted('cancelled')).toEqual([[rss.id]]);
+    await reopenWith(rss);
+    finishOld([torrent('ForeignExcluded', true)]);
+    await flushPromises();
+    expect(wrapper!.text()).not.toContain('ForeignExcluded');
+    await buttonNamed('topbar.add.subscribe')!.trigger('click');
+    await flushPromises();
+    expect(api.subscribe.mock.calls.map((call) => call.slice(3))).toEqual([[['h-new'], []]]);
+  });
+
+  it('offers a retry and holds subscribe until a preview loads', async () => {
+    api.analysisTorrents.mockReset();
+    api.analysisTorrents.mockImplementationOnce(never).mockResolvedValueOnce([torrent('ep1', false)]);
+    await openRecreate({ data: [bangumiApi({ title_raw: 'Solo' })] });
+    const subscribe = buttonNamed('topbar.add.subscribe')!;
+    await subscribe.trigger('click');
+    await flushPromises();
+    expect(api.subscribe).not.toHaveBeenCalled();
+    expect(subscribe.attributes('loading')).toBe('true');
+    await buttonNamed('rss.preview_retry')!.trigger('click');
+    await flushPromises();
+    expect(subscribe.attributes('loading')).toBe('false');
+    await subscribe.trigger('click');
+    await flushPromises();
+    expect(api.analysisTorrents).toHaveBeenCalledTimes(2);
+    expect(api.subscribe.mock.calls.map((call) => call.slice(3))).toEqual([[['h-ep1'], []]]);
+  });
+
+  function batchWhereFirstPreviewOf(title: string, first: () => Promise<Rows>) {
+    const calls: string[] = [];
+    api.analysisTorrents.mockReset();
+    api.analysisTorrents.mockImplementation(async (_feed, _filter, titleRaw) => {
+      calls.push(titleRaw ?? '');
+      if (titleRaw === title && calls.filter((t) => t === title).length === 1) return first();
+      return [torrent(`${titleRaw || 'Solo'}1`, false)];
+    });
+    return calls;
+  }
+
+  it('lets the user retry or close a batch still waiting for a preview', async () => {
+    const calls = batchWhereFirstPreviewOf('B', never);
+    await openRecreate({
+      data: ['A', 'B'].map((title_raw) => bangumiApi({ title_raw })),
+      awaitOpen: false,
+    });
+    expect(wrapper!.text()).toContain('rss.parsing_torrents');
+    expect(popup().attributes('escape-close')).toBe('true');
+    await buttonNamed('rss.preview_retry')!.trigger('click');
+    await flushPromises();
+    expect(calls).toEqual(['A', 'B', 'B']);
+    expect(wrapper!.text()).not.toContain('rss.parsing_torrents');
+    await wrapper!.findAll('button').at(-1)!.trigger('click');
+    await flushPromises();
+    expect(api.subscribeBatch.mock.calls[0][3]).toEqual([
+      { included_hashes: ['h-A1'], excluded_hashes: [] },
+      { included_hashes: ['h-B1'], excluded_hashes: [] },
+    ]);
+  });
+
+  it('keeps a reopened dialog loading when the batch it replaced settles late', async () => {
+    let finishOld!: (rows: Rows) => void;
+    batchWhereFirstPreviewOf('B', () => new Promise<Rows>((resolve) => { finishOld = resolve; }));
+    await openRecreate({
+      data: ['A', 'B'].map((title_raw) => bangumiApi({ title_raw })),
+      awaitOpen: false,
+    });
+    popup().vm.$emit('update:show', false);
+    await flushPromises();
+    expect(wrapper!.emitted('cancelled')).toEqual([[rss.id]]);
+    let finishRecreate!: (data: BangumiAPI[]) => void;
+    api.recreate.mockImplementationOnce(() => new Promise<BangumiAPI[]>((resolve) => { finishRecreate = resolve; }));
+    const next = { ...rss, id: 8, url: 'https://mikan.test/next' };
+    api.rssGet.mockResolvedValue([next]);
+    void (wrapper!.vm as unknown as { open(id: number): Promise<void> }).open(next.id);
+    await flushPromises();
+    finishOld([torrent('ForeignExcluded', true)]);
+    await flushPromises();
+    expect(wrapper!.text()).toContain('rss.parsing_torrents');
+    finishRecreate([bangumiApi({ title_raw: 'Next', rss_link: next.url, rss_id: next.id })]);
+    await flushPromises();
+    expect(wrapper!.text()).toContain('Solo1');
+    expect(wrapper!.text()).not.toContain('ForeignExcluded');
+  });
+
+  it('drops rules parsed for a dialog closed before they arrived', async () => {
+    const replies: ((data: BangumiAPI[]) => void)[] = [];
+    const pendingParse = () => new Promise<BangumiAPI[]>((resolve) => { replies.push(resolve); });
+    api.recreate.mockImplementationOnce(pendingParse).mockImplementationOnce(pendingParse);
+    api.analysisTorrents.mockReset();
+    api.analysisTorrents.mockResolvedValue([torrent('Solo1', false)]);
+    await openRecreate({ data: [], awaitOpen: false });
+    expect(popup().attributes('escape-close')).toBe('true');
+    popup().vm.$emit('update:show', false);
+    await flushPromises();
+    expect(wrapper!.emitted('cancelled')).toEqual([[rss.id]]);
+    void (wrapper!.vm as unknown as { open(id: number): Promise<void> }).open(rss.id);
+    await flushPromises();
+    replies[0](['Old A', 'Old B'].map((title_raw) => bangumiApi({ title_raw })));
+    await flushPromises();
+    expect(wrapper!.text()).toContain('rss.parsing_torrents');
+    expect(wrapper!.find('[data-rule="Old A"]').exists()).toBe(false);
+    replies[1]([bangumiApi({ title_raw: 'Solo' })]);
+    await flushPromises();
+    expect(wrapper!.find('[data-rule="Solo"]').exists()).toBe(true);
+    expect(api.analysisTorrents).toHaveBeenCalledTimes(1);
   });
 });

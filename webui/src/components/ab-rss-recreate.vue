@@ -1,5 +1,5 @@
 <script lang="ts" setup>
-import { useDebounceFn } from '@vueuse/core';
+import { until, useDebounceFn } from '@vueuse/core';
 import type { BangumiAPI, BangumiRule } from '#/bangumi';
 import { ruleTemplate } from '#/bangumi';
 import type { RSS } from '#/rss';
@@ -89,8 +89,10 @@ const isAnyLoading = computed(
   () => loading.bangumi || loading.subscribe || previewLoading.value.size > 0
 );
 
-// Can close dialog only when not loading
-const canClose = computed(() => !isAnyLoading.value);
+// Closing resets the list generation, so a parse or preview reply that arrives
+// later is dropped. Only a subscribe in flight keeps the dialog open, because
+// closing would report the dialog as cancelled while it subscribes.
+const canClose = computed(() => !loading.subscribe);
 
 // Subscribe sends the keep/exclude choices of the shown previews, so it waits
 // until every edited or reloading preview matches its rule again.
@@ -104,6 +106,12 @@ function previewOf(index: number) {
 
 function hashesOf(torrents: TorrentPreview[]) {
   return torrents.map((t) => t.hash).filter((h): h is string => h !== null);
+}
+
+// Resends every preview still loading, for a reply that never comes. A reply
+// to the older request is applied only if it arrives before the resent one.
+function retryLoadingPreviews() {
+  [...previewLoading.value].forEach((index) => loadPreview(index));
 }
 
 function ruleNeedsReview(index: number, b: BangumiRule) {
@@ -370,12 +378,15 @@ function officialTitleFor(
 async function loadBangumi() {
   loading.bangumi = true;
   resetBangumi();
+  const generation = previewGeneration;
+  const closed = () => generation !== previewGeneration;
 
   // Fetch pending bangumi first (outside inner try-catch so it's available in error handling)
   let pendingBangumi: BangumiAPI[] = [];
 
   try {
     const rss = await apiRSS.get();
+    if (closed()) return;
     rssItem.value = rss.find((r) => r.id === rssId.value) || null;
 
     try {
@@ -385,6 +396,7 @@ async function loadBangumi() {
     }
 
     const data = await apiRSS.recreate(rssId.value);
+    if (closed()) return;
 
     if (data && data.length > 0) {
       setBangumiList(
@@ -397,10 +409,12 @@ async function loadBangumi() {
       );
       isPendingReview.value = pendingBangumi.length > 0;
 
-      // A batch keeps the skeleton until every preview has loaded
-      const loads = Promise.all(bangumiList.value.map((_, i) => loadPreview(i)));
+      // A batch keeps the skeleton until every preview has loaded, including
+      // one resent from the skeleton's retry button.
+      bangumiList.value.forEach((_, i) => loadPreview(i));
       if (isBatch.value) {
-        await loads;
+        await until(() => previewLoading.value.size === 0).toBe(true);
+        if (closed()) return;
         expandedIndex.value = 0;
       }
     } else {
@@ -408,6 +422,7 @@ async function loadBangumi() {
       show.value = false;
     }
   } catch (e) {
+    if (closed()) return;
     // Check if this is a bangumi parsing failed error
     if (isBangumiParsingFailedError(e)) {
       handleParsingFailedError(e, pendingBangumi);
@@ -416,7 +431,7 @@ async function loadBangumi() {
       show.value = false;
     }
   } finally {
-    loading.bangumi = false;
+    if (!closed()) loading.bangumi = false;
   }
 }
 
@@ -510,6 +525,11 @@ async function doSubscribe(deleteFiles: boolean) {
         <span class="text-14 text-gray-500">{{
           $t('rss.parsing_torrents')
         }}</span>
+        <div v-if="previewLoading.size > 0" f-cer mt-8>
+          <ab-button size="small" @click="retryLoadingPreviews">
+            {{ $t('rss.preview_retry') }}
+          </ab-button>
+        </div>
       </div>
       <div class="skeleton-grid">
         <ab-skeleton-card
