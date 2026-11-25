@@ -1418,19 +1418,6 @@ class PikPakDownloader:
             logger.error(f"Failed to rename file in PikPak: {e}")
             return RenameOutcome.ERROR
 
-    async def _find_offline_task_id(self, normalized_hash: str) -> str | None:
-        tasks = await self._get_all_tasks_cached()
-        for task in tasks:
-            file_url = task.get("file_url", "") or task.get("params", {}).get(
-                "url", ""
-            )
-            task_hash = self._extract_hash(file_url)
-
-            if task_hash and task_hash.lower() == normalized_hash:
-                return task.get("id")
-
-        return None
-
     async def _cleanup_lingering_task_files(
         self,
         normalized_hash: str,
