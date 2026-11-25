@@ -652,10 +652,13 @@ class TestUpdateVersionOnlyMovesOnChange:
         assert resp.json()["data"] == stored
         assert client.get(f"/api/v1/bangumi/get/{loaded['id']}").json() == stored
 
-    def test_unchanged_save_reports_a_disable_made_during_its_move(
+    def test_disable_during_a_save_move_waits_for_the_save(
         self, authed_client
     ):
+        """The save holds the bangumi's lock while it moves files, so a disable
+        sent meanwhile runs after the save and the save reports the row it saw."""
         import asyncio
+        import time
         from concurrent.futures import ThreadPoolExecutor
         from threading import Event
 
@@ -675,22 +678,28 @@ class TestUpdateVersionOnlyMovesOnChange:
             return []
 
         mock_dl.move_torrent.side_effect = slow_move
-        with ThreadPoolExecutor(1) as pool:
+        with ThreadPoolExecutor(2) as pool:
             pending = pool.submit(
                 client.patch, f"/api/v1/bangumi/update/{bangumi_id}", json=_edit_from(loaded)
             )
             try:
                 assert entered.wait(6)
-                disabled = client.delete(f"/api/v1/bangumi/disable/{bangumi_id}")
+                disabling = pool.submit(
+                    client.delete, f"/api/v1/bangumi/disable/{bangumi_id}"
+                )
+                time.sleep(0.5)
+                assert not disabling.done()
             finally:
                 release.set()
             save = pending.result(8)
+            disabled = disabling.result(8)
 
         assert disabled.status_code == 200, disabled.text
         assert save.status_code == 200, save.text
+        assert save.json()["data"]["deleted"] is False
         stored = client.get(f"/api/v1/bangumi/get/{bangumi_id}").json()
         assert stored["deleted"] is True
-        assert save.json()["data"] == stored
+        assert stored["version"] > save.json()["data"]["version"]
 
 
 # ---------------------------------------------------------------------------
