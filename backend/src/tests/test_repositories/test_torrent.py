@@ -1003,6 +1003,11 @@ async def _two_groups_one_series(session) -> tuple[int, int]:
     return ids[0], ids[1]
 
 
+async def _ownership(tracked):
+    """Each tracked torrent, and whether its folder is the delete's or move's alone now."""
+    return [(t, await tracked.owns_folder(t)) for t in tracked.torrents]
+
+
 @pytest.mark.anyio
 class TestSharedOwnershipGuards:
     """Deleting one subtitle group must never touch the other group's files."""
@@ -1140,14 +1145,35 @@ class TestTrackedTorrents:
                 "pikpak_cloud_path": "/shared/Season 1",
             })
 
-            alone = await repo.tracked_with_ownership(["ha"])
-            together = await repo.tracked_with_ownership(["ha", "hb"])
+            alone = await _ownership(await repo.tracked_with_ownership(["ha"]))
+            together = await _ownership(await repo.tracked_with_ownership(["ha", "hb"]))
 
-        assert alone == [TrackedTorrent("ha", "/shared/Season 1", owns_folder=False)]
+        assert alone == [(TrackedTorrent("ha", "/shared/Season 1"), False)]
         assert together == [
-            TrackedTorrent("ha", "/shared/Season 1", owns_folder=True),
-            TrackedTorrent("hb", "/shared/Season 1", owns_folder=True),
+            (TrackedTorrent("ha", "/shared/Season 1"), True),
+            (TrackedTorrent("hb", "/shared/Season 1"), True),
         ]
+
+    async def test_ownership_sees_a_torrent_saved_into_the_folder_after_it_was_built(
+        self, async_session
+    ):
+        repo = TorrentRepository(async_session)
+        async with async_session.begin():
+            a, b = await _two_groups_one_series(async_session)
+            await repo.create({
+                "name": "a", "hash": "ha", "bangumi_id": a,
+                "pikpak_cloud_path": "/shared/Season 1",
+            })
+            tracked = await repo.tracked_with_ownership(["ha"])
+            before = await _ownership(tracked)
+            await repo.create({
+                "name": "b", "hash": "hb", "bangumi_id": b,
+                "pikpak_cloud_path": "/shared/Season 1",
+            })
+            after = await _ownership(tracked)
+
+        assert before == [(TrackedTorrent("ha", "/shared/Season 1"), True)]
+        assert after == [(TrackedTorrent("ha", "/shared/Season 1"), False)]
 
     async def test_row_without_bangumi_never_owns_its_folder(self, async_session):
         repo = TorrentRepository(async_session)
@@ -1157,8 +1183,8 @@ class TestTrackedTorrents:
                 "pikpak_cloud_path": "/loose/Season 1",
             })
 
-            assert await repo.tracked_with_ownership(["ha"]) == [
-                TrackedTorrent("ha", "/loose/Season 1", owns_folder=False),
+            assert await _ownership(await repo.tracked_with_ownership(["ha"])) == [
+                (TrackedTorrent("ha", "/loose/Season 1"), False),
             ]
 
     async def test_record_moved_points_the_row_at_the_new_folder(self, async_session):

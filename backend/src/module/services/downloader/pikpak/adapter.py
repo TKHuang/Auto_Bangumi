@@ -14,7 +14,7 @@ from collections.abc import Sequence
 import httpx
 
 from ....conf import settings
-from ....domain.value_objects import TrackedTorrent
+from ....domain.value_objects import OwnedTorrents, TrackedTorrent
 from ..interface import RenameOutcome, TorrentInfo
 from .cloud_fs import CloudFs
 from .session import PikPakSession, pikpak_retry_async
@@ -521,19 +521,19 @@ class PikPakDownloader:
         return deleted_any
 
     async def _cleanup_entire_save_path_if_safe(
-        self, normalized_hash: str, tracked: TrackedTorrent | None
+        self, normalized_hash: str, torrent: TrackedTorrent | None, tracked: OwnedTorrents
     ) -> bool:
         """Delete the whole save_path if the torrent owns that folder."""
-        if not tracked:
+        if not torrent:
             return False
-        if not tracked.owns_folder:
+        if not await tracked.owns_folder(torrent):
             logger.debug(
                 f"Skipping full save_path cleanup for {normalized_hash}: "
                 "path shared by other torrent(s)"
             )
             return False
 
-        current_path = tracked.save_path
+        current_path = torrent.save_path
         folder_id = await self._fs.find_file_id_by_path(current_path)
         if not folder_id:
             return False
@@ -552,7 +552,7 @@ class PikPakDownloader:
     async def torrents_delete(
         self,
         hashes: list[str],
-        tracked: Sequence[TrackedTorrent],
+        tracked: OwnedTorrents,
         delete_files: bool = True,
     ) -> bool:
         """Delete torrents and optionally their files from PikPak.
@@ -563,7 +563,8 @@ class PikPakDownloader:
         Args:
             hashes: List of torrent hashes to delete.
             tracked: Cloud folder of each tracked torrent, used to clean up
-                files PikPak leaves behind.
+                files PikPak leaves behind. A folder is trashed whole only if
+                ``tracked.owns_folder`` says so right before.
             delete_files: If True, also delete the downloaded files.
 
         Returns:
@@ -575,7 +576,7 @@ class PikPakDownloader:
         await self._session.ensure_valid_token()
 
         normalized_hashes = [h.lower() for h in hashes]
-        tracked_by_hash = self._by_hash(tracked)
+        tracked_by_hash = self._by_hash(tracked.torrents)
         hash_to_task_ids: dict[str, list[str]] = {}
         hash_to_task_names: dict[str, list[str]] = {}
         hash_to_task_file_ids: dict[str, list[str]] = {}
@@ -623,10 +624,12 @@ class PikPakDownloader:
                 if deleted_any:
                     logger.debug(f"Removed lingering cloud files for torrent: {h}")
                 else:
-                    await self._cleanup_entire_save_path_if_safe(h, h_tracked)
+                    await self._cleanup_entire_save_path_if_safe(h, h_tracked, tracked)
 
             for h in hashes_without_task:
-                await self._cleanup_entire_save_path_if_safe(h, tracked_by_hash.get(h))
+                await self._cleanup_entire_save_path_if_safe(
+                    h, tracked_by_hash.get(h), tracked
+                )
 
         self._tasks.invalidate()
         return True
@@ -635,7 +638,7 @@ class PikPakDownloader:
     async def move_torrent(
         self,
         hashes: list[str],
-        tracked: Sequence[TrackedTorrent],
+        tracked: OwnedTorrents,
         new_location: str,
     ) -> list[str] | None:
         """Move torrent files to a new location in PikPak cloud.
@@ -647,8 +650,8 @@ class PikPakDownloader:
         Args:
             hashes: List of torrent hashes to move.
             tracked: Cloud folder of each tracked torrent. Untracked hashes
-                are skipped. A folder is moved whole only if its torrent
-                owns it.
+                are skipped. A folder is moved whole only if
+                ``tracked.owns_folder`` says so right before.
             new_location: Destination folder path.
 
         Returns:
@@ -676,7 +679,7 @@ class PikPakDownloader:
         source_folders_to_cleanup: set[str] = set()
         # Track which source folders we've already collected files from
         folders_collected: set[str] = set()
-        tracked_by_hash = self._by_hash(tracked)
+        tracked_by_hash = self._by_hash(tracked.torrents)
 
         for torrent_hash in hashes:
             normalized_hash = torrent_hash.lower()
@@ -696,7 +699,7 @@ class PikPakDownloader:
             source_folders_to_cleanup.add(current_path)
 
             # Find the torrent info to get the name
-            torrents = await self.torrents_info(tracked)
+            torrents = await self.torrents_info(tracked.torrents)
             torrent_name = None
             for t in torrents:
                 if t.hash == normalized_hash:
@@ -728,7 +731,7 @@ class PikPakDownloader:
                 # File not found by name (likely renamed). Collect ALL files from
                 # source folder. Skip path_to_id fallback as it's unreliable for
                 # Chinese filenames and can return folder IDs instead of file IDs.
-                if not h_tracked.owns_folder:
+                if not await tracked.owns_folder(h_tracked):
                     # Folder holds other torrents (e.g. another subtitle group
                     # of the same series). Moving all of it would move theirs.
                     logger.warning(

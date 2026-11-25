@@ -1059,6 +1059,8 @@ class TestDeleteRSSFilesOwnership:
         downloader.torrents_delete.assert_awaited_once()
         hashes, tracked = downloader.torrents_delete.await_args.args
         assert list(hashes) == [self.HASH_OWN]
-        assert [(t.hash, t.save_path, t.owns_folder) for t in tracked] == [
+        assert [
+            (t.hash, t.save_path, await tracked.owns_folder(t)) for t in tracked.torrents
+        ] == [
             (self.HASH_OWN, self.FOLDER, False)
         ]

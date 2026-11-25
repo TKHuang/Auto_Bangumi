@@ -106,10 +106,10 @@ SQLite via `aiosqlite` + SQLAlchemy async. Schema is managed by Alembic. On star
 
 The PikPak package `services/downloader/pikpak/` has one job per file. `session.py` holds the login, token file and `pikpak_retry_async`. `cloud_fs.py` (`CloudFs`) holds path lookup, listing and folder cleanup. `tasks.py` holds the offline task cache (`OfflineTasks`), `task_hash`, task states and the files each task resolves to. `adapter.py` (`PikPakDownloader`) implements the protocol by composing them.
 
-Downloaders never read or write the database. Callers pass the save path of each torrent as `TrackedTorrent(hash, save_path, owns_folder)` (`domain/value_objects.py`), built by `TorrentRepository`:
+Downloaders never read or write the database. Callers pass the save path of each torrent as `TrackedTorrent(hash, save_path)` (`domain/value_objects.py`), built by `TorrentRepository`:
 - `TorrentRepository.tracked(rows)` from rows the caller already holds (renamer, torrent-status endpoints).
 - `tracked_by_hashes(hashes)` when the caller only has hashes. It reads the row `get_by_hash` picks.
-- `tracked_with_ownership(hashes)` for `torrents_delete` and `move_torrent`. `owns_folder` is True only when no torrent outside `hashes` can have files in that folder, so PikPak may trash or move the whole folder.
+- `tracked_with_ownership(hashes)` for `torrents_delete` and `move_torrent`. It returns `OwnedTorrents(torrents, owns_folder)`. `await owns_folder(torrent)` is True only when the torrent belongs to a bangumi and no torrent outside `hashes` can have files in its folder, so PikPak may trash or move the whole folder. It queries when awaited, and PikPak awaits it right before it acts on a folder, so a torrent another subscription saves into the same Season folder meanwhile keeps the folder. Do not compute ownership before the downloader call.
 
 `move_torrent` returns the hashes it moved (None on failure). The caller records the new folder with `TorrentRepository.record_moved`. `torrents_rename_file` takes the `TorrentInfo` from `torrents_info`. qBittorrent ignores `tracked`, because it knows its own paths.
 

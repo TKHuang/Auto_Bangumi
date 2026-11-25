@@ -21,7 +21,7 @@ from .interface import RenameOutcome, TorrentFile, TorrentInfo
 if TYPE_CHECKING:
     from collections.abc import Sequence
 
-    from module.domain.value_objects import TrackedTorrent
+    from module.domain.value_objects import OwnedTorrents, TrackedTorrent
 
     from qbittorrentapi.torrents import TorrentDictionary
 
@@ -210,7 +210,7 @@ class QBittorrentDownloader:
     async def torrents_delete(
         self,
         hashes: list[str],
-        tracked: Sequence[TrackedTorrent],
+        tracked: OwnedTorrents,
         delete_files: bool = True,
     ) -> bool:
         """Delete torrents from qBittorrent."""
@@ -224,7 +224,7 @@ class QBittorrentDownloader:
     async def move_torrent(
         self,
         hashes: list[str],
-        tracked: Sequence[TrackedTorrent],
+        tracked: OwnedTorrents,
         new_location: str,
     ) -> list[str] | None:
         """Move torrent to a new location.

@@ -9,7 +9,7 @@ from module.domain.models.bangumi import Bangumi
 from module.domain.models.rss import RSSItem
 from module.domain.models.series import Series
 from module.domain.models.torrent import Torrent, TorrentState
-from module.domain.value_objects import ResponseModel
+from module.domain.value_objects import ResponseModel, TrackedTorrent
 from module.repositories.rss import RSSRepository
 from module.services.collector import SeasonCollectorService, _tracked_for_rollback
 from module.services.rss_engine import BackfillResult
@@ -785,7 +785,10 @@ async def test_rollback_paths_fall_back_to_none_when_the_transaction_refuses_rea
     repo = AsyncMock()
     repo.tracked_with_ownership.side_effect = RuntimeError("transaction is inactive")
 
-    assert await _tracked_for_rollback(repo, ["h1"]) == []
+    tracked = await _tracked_for_rollback(repo, ["h1"])
+
+    assert tracked.torrents == []
+    assert await tracked.owns_folder(TrackedTorrent("h1", "/any/Season 1")) is False
 
 
 # ---------------------------------------------------------------------------

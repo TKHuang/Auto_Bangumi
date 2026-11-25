@@ -12,7 +12,7 @@ from module.domain.models.torrent import (
     TorrentState,
     normalize_hash,
 )
-from module.domain.value_objects import TrackedTorrent
+from module.domain.value_objects import OwnedTorrents, TrackedTorrent
 
 
 class TorrentRepository:
@@ -136,31 +136,22 @@ class TorrentRepository:
         """Like ``tracked``, reading the row ``get_by_hash`` picks per hash."""
         return self.tracked((await self.get_by_hashes(hashes)).values())
 
-    async def tracked_with_ownership(
-        self, hashes: list[str]
-    ) -> list[TrackedTorrent]:
+    async def tracked_with_ownership(self, hashes: list[str]) -> OwnedTorrents:
         """``tracked_by_hashes`` for a delete or move of exactly ``hashes``.
 
         A torrent owns its folder when it belongs to a bangumi and no torrent
-        outside ``hashes`` can have files there.
+        outside ``hashes`` can have files there. The second part is queried
+        each time the downloader asks, so it sees rows committed meanwhile.
         """
-        rows = await self.get_by_hashes(hashes)
-        shared: dict[str, bool] = {}
-        result: list[TrackedTorrent] = []
-        for row in rows.values():
-            path = row.pikpak_cloud_path
-            if not row.hash or not path:
-                continue
-            if path not in shared:
-                shared[path] = await self.path_shared_with_others(path, hashes)
-            result.append(
-                TrackedTorrent(
-                    hash=row.hash.lower(),
-                    save_path=path,
-                    owns_folder=row.bangumi_id is not None and not shared[path],
-                )
+        rows = (await self.get_by_hashes(hashes)).values()
+        in_bangumi = {t.hash.lower() for t in rows if t.hash and t.bangumi_id is not None}
+
+        async def owns_folder(torrent: TrackedTorrent) -> bool:
+            return torrent.hash in in_bangumi and not await self.path_shared_with_others(
+                torrent.save_path, hashes
             )
-        return result
+
+        return OwnedTorrents(torrents=self.tracked(rows), owns_folder=owns_folder)
 
     async def record_moved(self, hashes: list[str], save_path: str) -> None:
         """Point each hash's row at the folder its files were moved to."""

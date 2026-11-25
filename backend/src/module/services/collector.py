@@ -14,7 +14,7 @@ from module.domain.bangumi_view import (
 )
 from module.domain.models.bangumi import Bangumi
 from module.domain.models.torrent import Torrent
-from module.domain.value_objects import ResponseModel, TrackedTorrent
+from module.domain.value_objects import OwnedTorrents, ResponseModel, TrackedTorrent
 from module.mikan.parser import extract_mikan_ids_from_rss
 from module.repositories.bangumi import BangumiRepository
 from module.repositories.rss import RSSRepository
@@ -32,7 +32,7 @@ logger = logging.getLogger(__name__)
 
 async def _tracked_for_rollback(
     torrent_repo: TorrentRepository, hashes: list[str]
-) -> list[TrackedTorrent]:
+) -> OwnedTorrents:
     """Where the torrents being rolled back were saved.
 
     The failed transaction can refuse reads. The torrents are still removed
@@ -42,7 +42,11 @@ async def _tracked_for_rollback(
         return await torrent_repo.tracked_with_ownership(hashes)
     except Exception as e:
         logger.warning(f"[Collector] Could not read save paths for rollback: {e}")
-        return []
+        return OwnedTorrents(torrents=[], owns_folder=_owns_no_folder)
+
+
+async def _owns_no_folder(_torrent: TrackedTorrent) -> bool:
+    return False
 
 
 async def _undo_submitted(

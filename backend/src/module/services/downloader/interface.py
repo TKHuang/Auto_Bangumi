@@ -9,7 +9,7 @@ from dataclasses import dataclass
 from enum import Enum
 from typing import Protocol
 
-from module.domain.value_objects import TrackedTorrent
+from module.domain.value_objects import OwnedTorrents, TrackedTorrent
 
 
 class RenameOutcome(str, Enum):
@@ -140,14 +140,15 @@ class DownloaderProtocol(Protocol):
     async def torrents_delete(
         self,
         hashes: list[str],
-        tracked: Sequence[TrackedTorrent],
+        tracked: OwnedTorrents,
         delete_files: bool = True,
     ) -> bool:
         """Delete torrents from the downloader.
 
         Args:
             hashes: List of torrent hashes to delete.
-            tracked: Where the database says those torrents' files are.
+            tracked: Where the database says those torrents' files are, and
+                whether a torrent's whole folder may be trashed with it.
             delete_files: If True, also delete downloaded files.
 
         Returns:
@@ -158,14 +159,15 @@ class DownloaderProtocol(Protocol):
     async def move_torrent(
         self,
         hashes: list[str],
-        tracked: Sequence[TrackedTorrent],
+        tracked: OwnedTorrents,
         new_location: str,
     ) -> list[str] | None:
         """Move torrent to a new location.
 
         Args:
             hashes: List of torrent hashes to move.
-            tracked: Where the database says those torrents' files are.
+            tracked: Where the database says those torrents' files are, and
+                whether a torrent's whole folder may be moved with it.
             new_location: New save path for the torrents.
 
         Returns:

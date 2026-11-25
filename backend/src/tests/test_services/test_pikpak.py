@@ -13,7 +13,7 @@ from unittest.mock import AsyncMock, MagicMock, patch
 import pytest
 from pikpakapi.PikpakException import PikpakException
 
-from module.domain.value_objects import TrackedTorrent
+from module.domain.value_objects import OwnedTorrents, TrackedTorrent
 from module.services.downloader.pikpak import session as pikpak_session
 from module.services.downloader.pikpak import tasks as pikpak_tasks
 from module.services.downloader.interface import RenameOutcome, TorrentInfo
@@ -22,9 +22,18 @@ from module.services.downloader.pikpak import PikPakDownloader
 DB_PATH = "/downloads/Bangumi"
 
 
-def track(hashes, path=DB_PATH, owns_folder=False):
+def track(hashes, path=DB_PATH):
     """The database rows for ``hashes``, as a caller passes them in."""
-    return [TrackedTorrent(hash=h, save_path=path, owns_folder=owns_folder) for h in hashes]
+    return [TrackedTorrent(hash=h, save_path=path) for h in hashes]
+
+
+def owned(hashes, path=DB_PATH, owns_folder=False):
+    """``track`` for a delete or move, whose folder check always answers ``owns_folder``."""
+
+    async def check(_torrent):
+        return owns_folder
+
+    return OwnedTorrents(torrents=track(hashes, path), owns_folder=check)
 
 
 def tracked_tasks(mock_instance, path=DB_PATH):
@@ -519,7 +528,7 @@ class TestPikPakDownloaderTorrents:
 
         result = await pikpak_downloader.torrents_delete(
             ["abc123def456abc123def456abc123def456abc1"],
-            track(["abc123def456abc123def456abc123def456abc1"]),
+            owned(["abc123def456abc123def456abc123def456abc1"]),
         )
 
         assert result is True
@@ -538,7 +547,7 @@ class TestPikPakDownloaderTorrents:
             "2222222222222222222222222222222222222222",
         ]
 
-        result = await pikpak_downloader.torrents_delete(hashes, track(hashes))
+        result = await pikpak_downloader.torrents_delete(hashes, owned(hashes))
 
         assert result is True
         mock_instance.offline_list.assert_called()
@@ -571,7 +580,7 @@ class TestPikPakDownloaderTorrents:
         mock_instance.httpx_client.request = AsyncMock(return_value=mock_response)
 
         result = await pikpak_downloader.torrents_delete(
-            [target_hash], track([target_hash]), delete_files=False
+            [target_hash], owned([target_hash]), delete_files=False
         )
 
         assert result is True
@@ -624,7 +633,7 @@ class TestPikPakDownloaderTorrents:
         )
 
         result = await pikpak_downloader.torrents_delete(
-            [target_hash], track([target_hash]), delete_files=True
+            [target_hash], owned([target_hash]), delete_files=True
         )
 
         assert result is True
@@ -657,7 +666,7 @@ class TestPikPakDownloaderTorrents:
         mock_instance.httpx_client.request = AsyncMock(return_value=mock_response)
 
         result = await pikpak_downloader.torrents_delete(
-            [target_hash], track([target_hash]), delete_files=True
+            [target_hash], owned([target_hash]), delete_files=True
         )
 
         assert result is True
@@ -697,7 +706,7 @@ class TestPikPakDownloaderTorrents:
 
         result = await pikpak_downloader.torrents_delete(
             [target_hash],
-            track([target_hash], season_path, owns_folder=True),
+            owned([target_hash], season_path, owns_folder=True),
             delete_files=True,
         )
 
@@ -710,10 +719,12 @@ class TestPikPakDownloaderTorrents:
     ):
         """Another subtitle group's torrent in the same Season folder keeps it."""
         season_path = "downloads/Bangumi/Season 1"
-        (shared,) = track(["a" * 40], season_path, owns_folder=False)
+        tracked = owned(["a" * 40], season_path, owns_folder=False)
 
         with patch.object(pikpak_downloader._fs, "find_file_id_by_path", AsyncMock(return_value="season_id")):
-            assert await pikpak_downloader._cleanup_entire_save_path_if_safe("a" * 40, shared) is False
+            assert await pikpak_downloader._cleanup_entire_save_path_if_safe(
+                "a" * 40, tracked.torrents[0], tracked
+            ) is False
         pikpak_downloader._client.delete_to_trash.assert_not_awaited()
 
     @pytest.mark.asyncio
@@ -1952,7 +1963,7 @@ class TestMoveTorrentSharedFolder:
              patch.object(pikpak_downloader._fs, "list_all_file_ids_in_folder", AsyncMock(return_value=["f1", "f2"])), \
              patch.object(pikpak_downloader._fs, "delete_empty_folder", AsyncMock()):
             moved = await pikpak_downloader.move_torrent(
-                [h], track([h], "/shared/Season 1", owns_folder=not shared), "/new/Season 2"
+                [h], owned([h], "/shared/Season 1", owns_folder=not shared), "/new/Season 2"
             )
 
         assert moved == ([h] if expect_move else [])
