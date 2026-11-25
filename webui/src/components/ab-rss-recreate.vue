@@ -66,8 +66,9 @@ const previews = ref<Map<number, TorrentPreview[]>>(new Map());
 const previewLoading = ref<Set<number>>(new Set());
 // Latest preview request per index. A response is applied only while its
 // request is still the latest, so a reply for a closed dialog or an older
-// filter never lands on the current list.
-const previewRequests = new Map<number, object>();
+// filter never lands on the current list. An identical request already in
+// flight is reused instead of replaced.
+const previewRequests = new Map<number, { key: string }>();
 
 // Unified loading state for preventing accidental close
 const isAnyLoading = computed(
@@ -116,7 +117,9 @@ async function loadPreview(index: number) {
   const request = previewRequest(b);
   if (!request) return;
 
-  const token = {};
+  const key = JSON.stringify(request);
+  if (previewRequests.get(index)?.key === key) return;
+  const token = { key };
   previewRequests.set(index, token);
   previewLoading.value.add(index);
   try {

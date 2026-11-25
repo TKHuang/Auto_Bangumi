@@ -60,3 +60,7 @@ Blocked by: 03
 紅：`ab-rss-recreate.test.ts` 的 `keeps the new batch selections when a previous single preview arrives late` 在 `ba54d834` 失敗，送出 `excluded_hashes: ['h-ForeignExcluded']`。綠：28/28、vue-tsc、build 通過。
 
 同一份審查另列 4 個基準版就有的問題（重建時刪到其他番劇共用的被排除 hash、送出後 DB 寫入失敗沒補償、批次遇下載例外仍回報成功、批次待審標題 `title_raw` 為空導致配錯），記在 issue 13。
+
+### 2026-11-25 第二輪審查（review_step07_pre_issue11）
+
+`b155789a` 的 token 讓「同一參數的第二次預覽」取代第一次：第一次成功回應被丟掉，第二次失敗或還在等時，畫面沒有預覽，送出空選擇。初次開啟本來就會發兩次相同預覽（直接呼叫一次、filter watcher debounce 一次）。修正：同 index 已有相同參數的請求在飛時直接沿用，不再發第二次；參數不同（改 filter、換視窗）仍以最新為準。紅：兩個新測試 `keeps the first preview when its identical duplicate fails/is pending` 失敗。綠：30/30、vue-tsc、build。突變檢查：拿掉 token 判斷時 `previous single preview arrives late` 失敗。舊測試刪掉一條依賴重複請求的 `escape-close` 斷言（父元件仍能透過 `show` 關閉視窗，過期保護仍被該測試覆蓋）。

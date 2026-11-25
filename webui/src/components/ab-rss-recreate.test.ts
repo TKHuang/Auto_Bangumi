@@ -329,7 +329,6 @@ it('keeps the new batch selections when a previous single preview arrives late',
   await openRecreate({data: [bangumiApi({title_raw: 'Old'})]});
   await waitDebounce();
   const popup = wrapper!.getComponent(PopupStub);
-  expect(popup.attributes('escape-close')).toBe('true');
   popup.vm.$emit('update:show', false);
   await flushPromises();
   const nextRss = {...rss, id: 8, url: 'https://mikan.test/next'};
@@ -343,4 +342,38 @@ it('keeps the new batch selections when a previous single preview arrives late',
   await flushPromises();
   const choices = api.subscribeBatch.mock.calls[0][3];
   expect(choices?.[0]).toEqual({included_hashes:['h-New A'],excluded_hashes:[]});
+});
+
+it('keeps the first preview when its identical duplicate fails', async () => {
+  let settle!: (rows: ReturnType<typeof torrent>[]) => void;
+  api.analysisTorrents.mockImplementationOnce(
+    () => new Promise<ReturnType<typeof torrent>[]>((resolve) => { settle = resolve; })
+  );
+  api.analysisTorrents.mockRejectedValueOnce(new Error('temporary feed error'));
+  await openRecreate({ data: [bangumiApi({ title_raw: 'Solo' })] });
+  await waitDebounce();
+  await flushPromises();
+  settle([torrent('ep1', false), torrent('ep2', true)]);
+  await flushPromises();
+  expect(wrapper!.text()).toContain('ep1');
+  await wrapper!.find('button').trigger('click');
+  await flushPromises();
+  expect(api.subscribe.mock.calls[0].slice(3)).toEqual([['h-ep1'], ['h-ep2']]);
+});
+
+it('keeps the first preview while its identical duplicate is pending', async () => {
+  let finishFirst!: (rows: ReturnType<typeof torrent>[]) => void;
+  api.analysisTorrents.mockImplementationOnce(
+    () => new Promise<ReturnType<typeof torrent>[]>((resolve) => { finishFirst = resolve; })
+  );
+  api.analysisTorrents.mockImplementationOnce(() => new Promise<ReturnType<typeof torrent>[]>(() => {}));
+  await openRecreate({ data: [bangumiApi({ title_raw: 'Solo' })] });
+  await waitDebounce();
+  finishFirst([torrent('ep1', false)]);
+  await flushPromises();
+  expect(wrapper!.text()).toContain('ep1');
+  expect(wrapper!.getComponent(PopupStub).attributes('escape-close')).toBe('true');
+  await wrapper!.find('button').trigger('click');
+  await flushPromises();
+  expect(api.subscribe.mock.calls[0].slice(3)).toEqual([['h-ep1'], []]);
 });

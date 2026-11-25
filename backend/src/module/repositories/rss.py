@@ -99,8 +99,10 @@ class RSSRepository:
     async def _collect_cascade_bangumi_ids(self, rss: RSSItem) -> list[int]:
         """Resolve bangumi IDs reachable via this RSS, direct and by URL fallback.
 
-        The fallback matches ``rss.url`` against each comma-separated URL in
-        ``rss_link`` exactly, so subgroup ``12`` never picks up ``123``.
+        The fallback matches ``rss.url`` exactly against the whole
+        ``rss_link`` or one of its comma-separated URLs, so subgroup ``12``
+        never picks up ``123`` and a URL that itself contains commas still
+        matches.
         """
         from module.domain.models.bangumi import Bangumi
 
@@ -117,7 +119,8 @@ class RSSRepository:
             )
         )
         for bangumi_id, rss_link in candidates.all():
-            if rss.url in (link.strip() for link in rss_link.split(",")):
+            links = {rss_link.strip(), *(link.strip() for link in rss_link.split(","))}
+            if rss.url in links:
                 ids.append(bangumi_id)
         return ids
 

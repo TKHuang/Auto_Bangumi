@@ -602,3 +602,37 @@ class TestRSSRepository:
                 await async_session.execute(select(Bangumi.group_name))
             ).scalars().all()
             assert names == ["prefix"]
+
+    async def test_cascade_url_fallback_matches_url_containing_commas(
+        self, async_session
+    ):
+        from sqlalchemy import select
+
+        from module.domain.models import Bangumi
+        from module.domain.models.series import Series
+
+        repo = RSSRepository(async_session)
+        url = "https://feed.test/index?tags=anime,sub"
+
+        async with async_session.begin():
+            rss = RSSItem(name="tags", url=url, parser="mikan")
+            series = Series(
+                canonical_title="T",
+                normalized_title="t",
+                season=1,
+                root_path="/r",
+            )
+            async_session.add_all([rss, series])
+            await async_session.flush()
+            async_session.add(
+                Bangumi(series_id=series.id, group_name="whole", rss_link=url)
+            )
+
+        async with async_session.begin():
+            assert await repo.cascade_delete(rss.id) is True
+
+        async with async_session.begin():
+            names = (
+                await async_session.execute(select(Bangumi.group_name))
+            ).scalars().all()
+            assert names == []

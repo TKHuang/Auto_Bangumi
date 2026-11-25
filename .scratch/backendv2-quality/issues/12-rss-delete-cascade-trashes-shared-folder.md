@@ -36,3 +36,7 @@ Status: resolved
 
 紅：`test_repositories/test_rss.py` 三個新測試在 `ba54d834` 上全失敗（`assert [] == [('aaaa…', 1, None)]`、`assert [] == ['aaaa…']`、`assert [] == ['prefix']`）。
 綠：3 passed；完整後端 1716 passed、2 skipped、4 xfailed；ruff 49。probe 輸出 `single … surviving #torrents 1`、`batch … deleted files ['a']`、`url-prefix … surviving bangumi #1 True`。
+
+### 2026-11-25 第二輪審查（review_step07_pre_issue11）
+
+`7144733b` 的 split 比對把網址本身的逗號當成分隔符，`?tags=anime,sub` 這種 RSS 在 `rss_link` 逐字相同時也配不到，刪除回報成功卻留下番劇與檔案。修正：整串 `rss_link` 精確相等也算命中，再加上逐段精確比對。紅：`test_cascade_url_fallback_matches_url_containing_commas` 失敗 `assert ['whole'] == []`。綠：probe `/tmp/ab-review07-0teuex/rss_review.py` 輸出 `literal-comma … sent_to_downloader ['a']`，`query-prefix` 仍保留；完整後端 1724 passed。
