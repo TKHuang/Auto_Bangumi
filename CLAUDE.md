@@ -102,7 +102,9 @@ SQLite via `aiosqlite` + SQLAlchemy async. Schema is managed by Alembic. On star
 
 ### Downloader Protocol
 
-`services/downloader/interface.py` defines `DownloaderProtocol`. Implementations: `QBittorrentDownloader`, `PikPakDownloader`. `factory.py` creates a new instance per call. PikPak instances share one login through the module-level `_AccountAuth` and the token file, so a new instance reuses the saved session.
+`services/downloader/interface.py` defines `DownloaderProtocol`. Implementations: `QBittorrentDownloader`, `PikPakDownloader`. `factory.py` creates a new instance per call. PikPak instances share one login through the module-level `_AccountAuth` in `pikpak/session.py` and the token file, so a new instance reuses the saved session.
+
+The PikPak package `services/downloader/pikpak/` has one job per file. `session.py` holds the login, token file and `pikpak_retry_async`. `cloud_fs.py` (`CloudFs`) holds path lookup, listing and folder cleanup. `tasks.py` holds the offline task cache (`OfflineTasks`), `task_hash`, task states and the files each task resolves to. `adapter.py` (`PikPakDownloader`) implements the protocol by composing them.
 
 Downloaders never read or write the database. Callers pass the save path of each torrent as `TrackedTorrent(hash, save_path, owns_folder)` (`domain/value_objects.py`), built by `TorrentRepository`:
 - `TorrentRepository.tracked(rows)` from rows the caller already holds (renamer, torrent-status endpoints).

@@ -25,8 +25,8 @@ class CloudFs:
     def invalidate_path_cache(self):
         """Clear pikpakapi's internal folder-path-to-ID cache.
 
-        The singleton PikPakDownloader preserves the pikpakapi client across
-        requests. Its ``_path_id_cache`` maps cloud folder paths to IDs and
+        A PikPakDownloader uses one pikpakapi client for all its calls. The
+        client's ``_path_id_cache`` maps cloud folder paths to IDs and
         never expires, so after a folder is deleted and recreated the cache
         still holds the old (now-invalid) folder ID.
 
