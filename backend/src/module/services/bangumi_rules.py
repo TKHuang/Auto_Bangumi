@@ -81,11 +81,14 @@ def _series_changes(row, data: BangumiUpdate) -> dict:
 def _bangumi_changes(row, data: BangumiUpdate, path: str | None) -> dict:
     """The bangumi columns the request sets to a value other than the
     stored one; ``path`` is the folder a title, season or year edit puts
-    the files in."""
+    the files in. It is a change only when it differs from the folder the
+    files are in now, so a first save of a new bangumi (no
+    ``path_override`` yet) does not pin its default folder."""
     columns = data.model_dump(include=_BANGUMI_COLUMNS & data.model_fields_set)
-    if path is not None:
-        columns["path_override"] = path
-    return {k: v for k, v in columns.items() if getattr(row, k) != v}
+    changed = {k: v for k, v in columns.items() if getattr(row, k) != v}
+    if path is not None and path != row.save_path:
+        changed["path_override"] = path
+    return changed
 
 
 async def owned_hashes(
@@ -147,6 +150,9 @@ async def _update_rule(
             "This bangumi was changed elsewhere. Reload the page and edit again.",
             "该番剧已在别处被修改，请重新加载页面后再编辑。",
         )
+    if not columns and not series_fields:
+        # Nothing to save: no rename lock, no downloader call.
+        return await _saved_response(bangumi_repo, bangumi_id, old_data.title, 0)
 
     async with rename_lock_guard() as lock:
         if lock is None:
@@ -162,16 +168,16 @@ async def _update_rule(
         downloader = create_downloader(settings)
 
         moved = None
-        if path is not None:
+        if "path_override" in columns:
             match_list = await owned_hashes(torrent_repo, old_data)
             if match_list:
                 moved = await downloader.move_torrent(
                     match_list,
                     await torrent_repo.tracked_with_ownership(match_list),
-                    path,
+                    columns["path_override"],
                 )
                 if moved:
-                    await torrent_repo.record_moved(moved, path)
+                    await torrent_repo.record_moved(moved, columns["path_override"])
 
         # The file move can take long; a write that landed meanwhile wins.
         if (columns or series_fields) and not await bangumi_repo.update_if_unchanged(
@@ -212,20 +218,26 @@ async def _update_rule(
         else:
             await session.commit()
 
-        msg_suffix_en = f" (renamed {renamed_count} files)" if renamed_count else ""
-        msg_suffix_zh = f"（重命名了 {renamed_count} 个文件）" if renamed_count else ""
-        # Send the row as stored now, not as this request saw it: another
-        # write may have landed, and a no-op save writes nothing.
-        session.expire_all()
-        saved = await bangumi_repo.get_by_id(bangumi_id)
-        _title = saved.title if saved else title
-        response = _ok(
-            f"Update rule for {_title}{msg_suffix_en}",
-            f"更新 {_title} 规則{msg_suffix_zh}",
-        )
-        if saved:
-            response.data = BangumiRead.from_row(saved).model_dump(mode="json")
-        return response
+        return await _saved_response(bangumi_repo, bangumi_id, title, renamed_count)
+
+
+async def _saved_response(
+    bangumi_repo: BangumiRepository, bangumi_id: int, title: str, renamed_count: int
+) -> ResponseModel:
+    """200 with the row as stored now, not as this request saw it: another
+    write may have landed, and a no-op save writes nothing."""
+    msg_suffix_en = f" (renamed {renamed_count} files)" if renamed_count else ""
+    msg_suffix_zh = f"（重命名了 {renamed_count} 个文件）" if renamed_count else ""
+    bangumi_repo.session.expire_all()
+    saved = await bangumi_repo.get_by_id(bangumi_id)
+    _title = saved.title if saved else title
+    response = _ok(
+        f"Update rule for {_title}{msg_suffix_en}",
+        f"更新 {_title} 规則{msg_suffix_zh}",
+    )
+    if saved:
+        response.data = BangumiRead.from_row(saved).model_dump(mode="json")
+    return response
 
 
 async def delete_rule(

@@ -537,24 +537,33 @@ class TestUpdateVersionRaces:
             ).all()
         assert paths and set(paths) == {new_path}
 
-    def test_slow_filter_save_keeps_a_poster_refresh_made_meanwhile(
+    def test_filter_save_keeps_a_poster_refresh_made_before_it(
         self, authed_client
     ):
-        """D: the body carries the poster it loaded; unchanged, it is not
-        written back over the refresh."""
+        """D: a filter-only save has no file move to wait on and writes no
+        series field, so a poster refresh that landed after the form loaded
+        is kept."""
+        from unittest.mock import patch
+
+        from module.services.poster import PosterService
+
         client, mock_dl, token = authed_client
         add_non_aggregate_rss(client)
         loaded = get_all_bangumi(client).json()[0]
         bangumi_id = loaded["id"]
+        with patch.object(
+            PosterService, "_fetch_mikan_poster", return_value="posters/refresh.jpg"
+        ):
+            refresh = client.post(f"/api/v1/bangumi/refresh/poster/{bangumi_id}")
+        mock_dl.reset_mock()
 
-        save, refresh = self._save_during_poster_refresh(
-            client,
-            mock_dl,
+        save = client.patch(
             f"/api/v1/bangumi/update/{bangumi_id}",
-            _edit_from(loaded, filter="slow"),
+            json={"filter": "slow", "version": loaded["version"]},
         )
 
         assert (refresh.status_code, save.status_code) == (200, 200), save.text
+        assert mock_dl.move_torrent.await_count == 0
         after = client.get(f"/api/v1/bangumi/get/{bangumi_id}").json()
         assert (after["poster_link"], after["filter"]) == ("posters/refresh.jpg", "slow")
 
@@ -652,6 +661,65 @@ class TestUpdateVersionOnlyMovesOnChange:
         assert resp.json()["data"] == stored
         assert client.get(f"/api/v1/bangumi/get/{loaded['id']}").json() == stored
 
+    def test_stale_unchanged_save_calls_no_downloader(self, authed_client):
+        client, mock_dl, token = authed_client
+        add_non_aggregate_rss(client)
+        loaded = get_all_bangumi(client).json()[0]
+        url = f"/api/v1/bangumi/update/{loaded['id']}"
+        assert client.patch(url, json=_edit_from(loaded, filter="HEVC")).status_code == 200
+        stored = client.get(f"/api/v1/bangumi/get/{loaded['id']}").json()
+        mock_dl.reset_mock()
+
+        save = client.patch(url, json=_edit_from(stored, version=0, series_version=0))
+
+        assert save.status_code == 200, save.text
+        assert mock_dl.move_torrent.await_count == 0
+        assert save.json()["data"] == stored
+
+    def test_first_full_form_poster_save_leaves_the_rule_version(self, authed_client):
+        client, mock_dl, token = authed_client
+        add_non_aggregate_rss(client)
+        loaded = get_all_bangumi(client).json()[0]
+        url = f"/api/v1/bangumi/update/{loaded['id']}"
+        mock_dl.reset_mock()
+
+        save = client.patch(url, json=_edit_from(loaded, poster_link="posters/new.jpg"))
+
+        assert save.status_code == 200, save.text
+        after = client.get(f"/api/v1/bangumi/get/{loaded['id']}").json()
+        assert after["version"] == loaded["version"]
+        assert after["series_version"] == loaded["series_version"] + 1
+        assert mock_dl.move_torrent.await_count == 0
+
+    def test_stale_equal_form_of_a_new_rule_is_not_a_conflict(self, authed_client):
+        client, mock_dl, token = authed_client
+        add_non_aggregate_rss(client)
+        loaded = get_all_bangumi(client).json()[0]
+        url = f"/api/v1/bangumi/update/{loaded['id']}"
+        assert client.patch(
+            url, json={"filter": "HEVC", "version": loaded["version"]}
+        ).status_code == 200
+        stored = client.get(f"/api/v1/bangumi/get/{loaded['id']}").json()
+
+        save = client.patch(url, json=_edit_from(stored, version=loaded["version"]))
+
+        assert save.status_code == 200, save.text
+
+    def test_a_padded_year_names_the_same_folder(self, authed_client):
+        client, mock_dl, token = authed_client
+        add_non_aggregate_rss(client)
+        loaded = get_all_bangumi(client).json()[0]
+        url = f"/api/v1/bangumi/update/{loaded['id']}"
+        assert client.patch(url, json=_edit_from(loaded, year="2024")).status_code == 200
+        stored = client.get(f"/api/v1/bangumi/get/{loaded['id']}").json()
+        mock_dl.reset_mock()
+
+        save = client.patch(url, json=_edit_from(stored, year=" 02024 "))
+
+        assert save.status_code == 200, save.text
+        assert mock_dl.move_torrent.await_count == 0
+        assert client.get(f"/api/v1/bangumi/get/{loaded['id']}").json() == stored
+
     def test_disable_during_a_save_move_waits_for_the_save(
         self, authed_client
     ):
@@ -680,7 +748,7 @@ class TestUpdateVersionOnlyMovesOnChange:
         mock_dl.move_torrent.side_effect = slow_move
         with ThreadPoolExecutor(2) as pool:
             pending = pool.submit(
-                client.patch, f"/api/v1/bangumi/update/{bangumi_id}", json=_edit_from(loaded)
+                client.patch, f"/api/v1/bangumi/update/{bangumi_id}", json=_edit_from(loaded, official_title="Moved Title")
             )
             try:
                 assert entered.wait(6)

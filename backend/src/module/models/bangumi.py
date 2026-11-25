@@ -127,7 +127,9 @@ class BangumiUpdate(SQLModel):
             return None
         if year is not None:
             try:
-                int(year)
+                # " 2024 " and "02024" name the same year as "2024"; the
+                # folder name and the series comparison both use this form.
+                return str(int(year))
             except ValueError:
                 raise ValueError("year must be a number, such as 2023") from None
         return year
