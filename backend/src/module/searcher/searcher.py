@@ -1,4 +1,4 @@
-from module.models import Bangumi, RSSItem, Torrent
+from module.models import BangumiCandidate, RSSItem, Torrent
 from module.network import RequestContent
 from module.rss import RSSAnalyser
 
@@ -17,12 +17,12 @@ class SearchTorrent(RequestContent, RSSAnalyser):
         # return torrents
 
     @staticmethod
-    def special_url(data: Bangumi, site: str) -> RSSItem:
+    def special_url(data: BangumiCandidate, site: str) -> RSSItem:
         keywords = [getattr(data, key) for key in SEARCH_KEY if getattr(data, key)]
         url = search_url(site, keywords)
         return url
 
-    def search_season(self, data: Bangumi, site: str = "mikan") -> list[Torrent]:
+    def search_season(self, data: BangumiCandidate, site: str = "mikan") -> list[Torrent]:
         rss_item = self.special_url(data, site)
         torrents = self.search_torrents(rss_item)
         _title_raw = data.title_raw

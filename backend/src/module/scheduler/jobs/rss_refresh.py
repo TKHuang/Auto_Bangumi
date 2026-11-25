@@ -165,7 +165,7 @@ async def _trigger_downloads(
             continue
 
         try:
-            result = await submit(session, downloader, bangumi, [torrent])
+            result = await submit(session, downloader, bangumi.save_path, [torrent])
             if result.ok:
                 await mark_submitted(session, bangumi.id, result)
                 logger.debug(

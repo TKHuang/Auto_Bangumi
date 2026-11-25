@@ -7,7 +7,7 @@ for non-blocking execution.
 import asyncio
 from typing import Any, Optional
 
-from module.models import Bangumi, RSSItem, Torrent
+from module.models import BangumiCandidate, RSSItem, Torrent
 from module.rss import RSSAnalyser
 
 
@@ -24,7 +24,7 @@ class AsyncRSSAnalyserAdapter:
         official_title: Optional[str] = None,
         season: Optional[int] = None,
         group_name: Optional[str] = None,
-    ) -> Bangumi:
+    ) -> BangumiCandidate:
         """Convert an RSS link to a Bangumi object.
         
         Args:
@@ -42,7 +42,7 @@ class AsyncRSSAnalyserAdapter:
 
     async def torrents_to_data(
         self, torrents: list[Torrent], rss: RSSItem, full_parse: bool = True
-    ) -> list[Bangumi]:
+    ) -> list[BangumiCandidate]:
         """Convert multiple torrents to Bangumi objects.
         
         Args:

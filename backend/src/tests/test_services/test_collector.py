@@ -10,6 +10,7 @@ from module.domain.models.rss import RSSItem
 from module.domain.models.series import Series
 from module.domain.models.torrent import Torrent, TorrentState
 from module.domain.value_objects import ResponseModel, TrackedTorrent
+from module.models import BangumiCandidate
 from module.repositories.rss import RSSRepository
 from module.services.collector import SeasonCollectorService, _tracked_for_rollback
 from module.services.rss_engine import BackfillResult
@@ -112,7 +113,7 @@ class TestCollectSeason:
 
         with patch("asyncio.to_thread", return_value=mock_fetch()):
             result = await SeasonCollectorService.collect_season(
-                async_session, mock_downloader, created, link=None
+                async_session, mock_downloader, _posted(series, created), link=None
             )
 
         assert result.status is True
@@ -154,7 +155,7 @@ class TestCollectSeason:
 
         with patch("asyncio.to_thread", return_value=mock_fetch()):
             result = await SeasonCollectorService.collect_season(
-                async_session, mock_downloader, created, link=None
+                async_session, mock_downloader, _posted(series, created), link=None
             )
 
         assert result.status is False
@@ -222,7 +223,7 @@ class TestCollectSeason:
 
         with patch("asyncio.to_thread", return_value=mock_fetch()):
             result = await SeasonCollectorService.collect_season(
-                async_session, mock_downloader, created, link=None
+                async_session, mock_downloader, _posted(series, created), link=None
             )
 
         assert result.status is True
@@ -258,9 +259,9 @@ class TestSubscribeSeason:
         })
         await async_session.commit()
 
-        # Bangumi object passed to subscribe_season (not persisted yet).
-        # Dropped kwargs removed; series property will be None (no series relation loaded).
-        new_bangumi = Bangumi(
+        # The candidate passed to subscribe_season (not persisted yet).
+        new_bangumi = _candidate(
+            series,
             group_name="TestGroup",
             rss_link=rss.url,
             rss_id=rss.id,
@@ -270,8 +271,6 @@ class TestSubscribeSeason:
             subtitle="CHS",
             offset=0,
         )
-        # Attach transient series so official_title / season properties work.
-        new_bangumi.series = series
 
         with patch("module.services.rss_engine.RSSEngine.download_bangumi") as mock_dl:
             mock_dl.return_value = BackfillResult(ok=True, message="Downloaded 2 torrents", count=2)
@@ -337,7 +336,8 @@ class TestSubscribeSeason:
         })
         await async_session.commit()
 
-        new_bangumi = Bangumi(
+        new_bangumi = _candidate(
+            series,
             group_name="TestGroup",
             rss_link=rss2.url,
             rss_id=rss2.id,
@@ -347,7 +347,6 @@ class TestSubscribeSeason:
             subtitle="CHS",
             offset=0,
         )
-        new_bangumi.series = series
 
         with patch("module.services.rss_engine.RSSEngine.download_bangumi") as mock_dl:
             mock_dl.return_value = BackfillResult(ok=True, message="ok", count=0)
@@ -387,10 +386,10 @@ class TestSubscribeSeason:
         })
         await async_session.commit()
 
-        new_bangumi = Bangumi(
+        new_bangumi = _candidate(
+            series,
             group_name="G", rss_link=mikan_link, rss_id=rss2.id, filter="", offset=0,
         )
-        new_bangumi.series = series
 
         with pytest.raises(ValueError, match="already subscribed"):
             await SeasonCollectorService.subscribe_season(
@@ -446,7 +445,8 @@ class TestSubscribeSeason:
 
         series2 = await _add_series(async_session, "Test Anime Updated")
 
-        new_bangumi = Bangumi(
+        new_bangumi = _candidate(
+            series2,
             group_name="TestGroup",
             rss_link=rss.url,
             rss_id=rss.id,
@@ -456,7 +456,6 @@ class TestSubscribeSeason:
             subtitle="CHS",
             offset=0,
         )
-        new_bangumi.series = series2
 
         with patch("module.services.rss_engine.RSSEngine.download_bangumi") as mock_dl:
             mock_dl.return_value = BackfillResult(ok=True, message="Downloaded 1 torrent", count=1)
@@ -495,7 +494,8 @@ class TestSubscribeSeason:
 
         series = await _add_series(async_session, "Recovered Anime")
 
-        new_bangumi = Bangumi(
+        new_bangumi = _candidate(
+            series,
             group_name="TestGroup",
             rss_link="https://example.com/recovered.rss",
             rss_id=999,
@@ -505,7 +505,6 @@ class TestSubscribeSeason:
             subtitle="CHS",
             offset=0,
         )
-        new_bangumi.series = series
 
         with patch("module.services.rss_engine.RSSEngine.download_bangumi") as mock_dl:
             mock_dl.return_value = BackfillResult(ok=True, message="Downloaded 1 torrent", count=1)
@@ -548,7 +547,8 @@ class TestSubscribeBatch:
         })
         await async_session.commit()
 
-        b1 = Bangumi(
+        b1 = _candidate(
+            series1,
             group_name="TestGroup",
             rss_link=rss.url,
             filter="",
@@ -557,9 +557,9 @@ class TestSubscribeBatch:
             subtitle="CHS",
             offset=0,
         )
-        b1.series = series1
 
-        b2 = Bangumi(
+        b2 = _candidate(
+            series2,
             group_name="TestGroup",
             rss_link=rss.url,
             filter="",
@@ -568,7 +568,6 @@ class TestSubscribeBatch:
             subtitle="CHS",
             offset=0,
         )
-        b2.series = series2
 
         bangumi_list = [b1, b2]
 
@@ -615,7 +614,8 @@ class TestSubscribeBatch:
         })
         await async_session.commit()
 
-        b1 = Bangumi(
+        b1 = _candidate(
+            series,
             group_name="TestGroup",
             rss_link=rss.url,
             filter="",
@@ -624,7 +624,6 @@ class TestSubscribeBatch:
             subtitle="CHS",
             offset=0,
         )
-        b1.series = series
 
         bangumi_list = [b1]
 
@@ -670,7 +669,8 @@ class TestSubscribeBatch:
         # Two Bangumi DTOs with different group_names but resolving
         # to the same series via the same rss_link. Non-Mikan URLs yield
         # mikan_subgroup_id=None, so both collapse to identity (series.id, None).
-        b1 = Bangumi(
+        b1 = _candidate(
+            series,
             group_name="VariantA",
             rss_link=rss.url,
             filter="",
@@ -679,9 +679,9 @@ class TestSubscribeBatch:
             subtitle="CHS",
             offset=0,
         )
-        b1.series = series
 
-        b2 = Bangumi(
+        b2 = _candidate(
+            series,
             group_name="VariantB",
             rss_link=rss.url,
             filter="",
@@ -690,7 +690,6 @@ class TestSubscribeBatch:
             subtitle="CHS",
             offset=0,
         )
-        b2.series = series
 
         bangumi_list = [b1, b2]
 
@@ -732,7 +731,8 @@ class TestSubscribeBatch:
         })
         await async_session.commit()
 
-        b1 = Bangumi(
+        b1 = _candidate(
+            series,
             group_name="TestGroup",
             rss_link=rss.url,
             filter="合集,繁体",
@@ -741,7 +741,6 @@ class TestSubscribeBatch:
             subtitle="CHS",
             offset=0,
         )
-        b1.series = series
 
         with patch("module.services.rss_engine.RSSEngine.download_bangumi") as mock_dl:
             mock_dl.return_value = BackfillResult(ok=True, message="Downloaded torrents", count=1)
@@ -840,8 +839,31 @@ async def _rss(session, url: str):
     return rss
 
 
-def _dto(series: Series, rss_link: str, rss_id: int | None = None) -> Bangumi:
-    data = Bangumi(
+def _candidate(series: Series, **fields) -> BangumiCandidate:
+    """The candidate the WebUI posts for ``series``, before it is saved."""
+    return BangumiCandidate(
+        official_title=series.canonical_title,
+        season=series.season,
+        poster_link=series.poster_url,
+        **fields,
+    )
+
+
+def _posted(series: Series, row: Bangumi) -> BangumiCandidate:
+    """The candidate /rss/collect receives for a saved ``row``."""
+    return _candidate(
+        series,
+        id=row.id,
+        rss_id=row.rss_id,
+        group_name=row.group_name,
+        rss_link=row.rss_link,
+        filter=row.filter,
+    )
+
+
+def _dto(series: Series, rss_link: str, rss_id: int | None = None) -> BangumiCandidate:
+    data = _candidate(
+        series,
         group_name="TestGroup",
         rss_link=rss_link,
         rss_id=rss_id,
@@ -851,7 +873,6 @@ def _dto(series: Series, rss_link: str, rss_id: int | None = None) -> Bangumi:
         subtitle="CHS",
         offset=0,
     )
-    data.series = series
     return data
 
 

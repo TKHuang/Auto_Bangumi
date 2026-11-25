@@ -6,8 +6,9 @@ from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
 from module.api.v1.bangumi import router as bangumi_router
+from module.domain.models.bangumi import Bangumi as OrmBangumi
+from module.domain.models.series import Series
 from module.domain.value_objects import ResponseModel
-from module.models.bangumi import Bangumi, BangumiUpdate
 from module.services.rss_engine import BackfillResult
 
 
@@ -57,13 +58,28 @@ def _mock_bangumi_obj(**overrides):
     return m
 
 
+def _orm_bangumi(id=1, official_title="Test Bangumi", season=1):
+    """A transient ORM row with its series, as the repository returns it."""
+    return OrmBangumi(
+        id=id, rss_id=1, group_name="Group", dpi="1080p", source="WEB-DL",
+        subtitle="CHT", eps_collect=False, offset=0, filter="1080p,WEB-DL",
+        rss_link="https://example.com/rss", added=True, rule_name="Test Bangumi",
+        deleted=False, pending_review=False, global_filter_matches=None,
+        series=Series(
+            canonical_title=official_title, season=season, year=2024,
+            root_path="/downloads/Bangumi/Test Bangumi",
+            poster_url="https://example.com/poster.jpg",
+        ),
+    )
+
+
 class TestGetAllBangumi:
 
     @pytest.mark.asyncio
     async def test_get_all_success(self, client):
         mock_list = [
-            _mock_bangumi_obj(id=1, official_title="Test Bangumi 1"),
-            _mock_bangumi_obj(id=2, official_title="Test Bangumi 2", season=2),
+            _orm_bangumi(id=1, official_title="Test Bangumi 1"),
+            _orm_bangumi(id=2, official_title="Test Bangumi 2", season=2),
         ]
         with patch("module.api.v1.bangumi.BangumiRepository") as mock_repo_cls, \
              patch("module.api.v1.bangumi.TorrentRepository") as mock_torrent_cls:
@@ -96,7 +112,7 @@ class TestGetAllBangumi:
         # /get/all must not call the downloader. completed_count is left
         # null so the UI can render a loading indicator instead of a
         # potentially-stale DB value.
-        bangumi = _mock_bangumi_obj(id=1, official_title="Test")
+        bangumi = _orm_bangumi(id=1, official_title="Test")
         t1 = MagicMock(downloaded=True, hash="aaa", renamed_at=None)
         t2 = MagicMock(downloaded=True, hash="bbb", renamed_at=None)
         with patch("module.api.v1.bangumi.BangumiRepository") as mock_repo_cls, \
@@ -251,7 +267,7 @@ class TestGetBangumiById:
         with patch("module.api.v1.bangumi.BangumiRepository") as mock_repo_cls:
             mock_repo = AsyncMock()
             mock_repo_cls.return_value = mock_repo
-            mock_repo.get_by_id.return_value = _mock_bangumi_obj()
+            mock_repo.get_by_id.return_value = _orm_bangumi()
             response = client.get("/api/v1/bangumi/get/1")
             assert response.status_code == 200
 

@@ -16,7 +16,7 @@ import pytest
 
 from module.domain.value_objects import BangumiParsingError
 from module.domain.parser.title_parser import MikanParserResult
-from module.models import Bangumi, RSSItem, Torrent
+from module.models import BangumiCandidate, RSSItem, Torrent
 from module.rss.analyser import RSSAnalyser
 
 
@@ -48,7 +48,7 @@ def test_torrents_to_data_skips_unparseable_in_aggregate():
                 partial_data={"group": None, "season": 1,
                               "resolution": "1080P", "subtitle": None},
             )
-        return Bangumi(
+        return BangumiCandidate(
             official_title=raw.split(" - ")[0].strip("[]"),
             title_raw=raw.split(" - ")[0],
             season=1,

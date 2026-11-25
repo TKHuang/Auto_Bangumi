@@ -7,7 +7,7 @@ from fastapi.testclient import TestClient
 
 from module.api.v1.rss import router as rss_router
 from module.domain.value_objects import ResponseModel
-from module.models import Bangumi
+from module.models import BangumiCandidate
 
 
 @pytest.fixture
@@ -34,7 +34,7 @@ def client(app):
 
 @pytest.fixture
 def mock_bangumi():
-    return Bangumi(
+    return BangumiCandidate(
         id=1, official_title="Test Bangumi",
         title_raw="[Group] Test Bangumi - 01 [1080p]",
         season=1, season_raw="S01", group_name="Group",

@@ -10,7 +10,7 @@ from module.mikan.parser import (
     parse_mikan_page,
     parse_mikan_title_and_poster,
 )
-from module.models import Bangumi
+from module.models import BangumiCandidate
 from module.network import RequestContent
 from module.utils import save_image
 from module.domain.value_objects import BangumiParsingError, Episode
@@ -62,7 +62,7 @@ class TitleParser:
             return title, season, None, None
 
     @staticmethod
-    def tmdb_poster_parser(bangumi: Bangumi):
+    def tmdb_poster_parser(bangumi: BangumiCandidate):
         tmdb_info = tmdb_parser(bangumi.official_title, settings.rss_parser.language)
         if tmdb_info:
             logger.debug(f"TMDB Matched, official title is {tmdb_info.title}")
@@ -74,7 +74,7 @@ class TitleParser:
             logger.warning("Please change bangumi info manually.")
 
     @staticmethod
-    def raw_parser(raw: str) -> Bangumi | None:
+    def raw_parser(raw: str) -> BangumiCandidate | None:
         language = settings.rss_parser.language
         try:
             # use OpenAI ChatGPT to parse raw title and get structured data
@@ -106,7 +106,7 @@ class TitleParser:
                 official_title = title_raw
             _season = episode.season
             logger.debug(f"RAW:{raw} >> {title_raw}")
-            return Bangumi(
+            return BangumiCandidate(
                 official_title=official_title,
                 title_raw=title_raw,
                 season=_season,

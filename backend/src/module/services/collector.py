@@ -7,15 +7,16 @@ from typing import Literal, Optional
 
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from module.domain.bangumi_view import (
-    effective_poster,
-    effective_season,
-    effective_title,
-)
-from module.domain.models.bangumi import Bangumi
+from module.conf import settings
 from module.domain.models.torrent import Torrent
-from module.domain.value_objects import OwnedTorrents, ResponseModel, TrackedTorrent
+from module.domain.value_objects import (
+    OwnedTorrents,
+    ResponseModel,
+    TrackedTorrent,
+    gen_save_path,
+)
 from module.mikan.parser import extract_mikan_ids_from_rss
+from module.models import BangumiCandidate
 from module.repositories.bangumi import BangumiRepository
 from module.repositories.rss import RSSRepository
 from module.repositories.torrent import TorrentRepository
@@ -93,7 +94,7 @@ async def _undo_submitted(
 class SubscribeItem:
     """One bangumi to subscribe, with the user's manual torrent choices."""
 
-    data: Bangumi
+    data: BangumiCandidate
     included_hashes: list[str] = field(default_factory=list)
     excluded_hashes: list[str] = field(default_factory=list)
 
@@ -117,11 +118,11 @@ async def _mark_rss_error(session: AsyncSession, rss_id: int) -> None:
         logger.warning(f"[Collector] Failed to set RSS status to Error: {e}")
 
 
-async def _resolve_rss_id(session: AsyncSession, data: Bangumi, parser: str) -> int:
+async def _resolve_rss_id(session: AsyncSession, data: BangumiCandidate, parser: str) -> int:
     """The RSS row for ``data``: its ``rss_id`` if that row exists, else the
     row with its ``rss_link``, else a new one. Sets ``data.rss_id``."""
     rss_repo = RSSRepository(session)
-    title = effective_title(data)
+    title = data.official_title or ""
 
     if data.rss_id and await rss_repo.get_by_id(data.rss_id) is None:
         logger.warning(
@@ -174,7 +175,7 @@ async def _insert(
     would poison the whole transaction with one IntegrityError.
     """
     data = item.data
-    title = effective_title(data)
+    title = data.official_title or ""
     data.added = True
     data.eps_collect = True
     data.rss_id = rss_id
@@ -183,8 +184,8 @@ async def _insert(
         session,
         rss_link=data.rss_link,
         parsed_title=title,
-        parsed_season=effective_season(data),
-        parsed_poster=effective_poster(data),
+        parsed_season=data.season or 1,
+        parsed_poster=data.poster_link,
     )
     series_id = resolved.series.id
     _, subgroup_id = extract_mikan_ids_from_rss(data.rss_link)
@@ -232,7 +233,7 @@ class SeasonCollectorService:
     async def collect_season(
         session: AsyncSession,
         downloader: DownloaderProtocol,
-        bangumi: Bangumi,
+        bangumi: BangumiCandidate,
         link: Optional[str] = None,
     ) -> ResponseModel:
         """Collect all episodes for a bangumi season.
@@ -246,8 +247,8 @@ class SeasonCollectorService:
         Returns:
             ResponseModel with collection status
         """
-        _title = effective_title(bangumi)
-        _season = effective_season(bangumi)
+        _title = bangumi.official_title or ""
+        _season = bangumi.season or 1
         logger.info(f"Start collecting {_title} Season {_season}...")
 
         bangumi_repo = BangumiRepository(session)
@@ -352,7 +353,10 @@ class SeasonCollectorService:
         successfully_added_hashes: list[str] = []
 
         try:
-            result = await submit(session, downloader, bangumi, new_torrents)
+            save_path = bangumi.save_path or gen_save_path(
+                settings.downloader.path, _title, _season
+            )
+            result = await submit(session, downloader, save_path, new_torrents)
 
             if result.ok:
                 logger.info(f"Collections of {_title} Season {_season} completed.")
@@ -453,7 +457,7 @@ class SeasonCollectorService:
             outcomes: list[SubscribeOutcome] = []
             seen: set[tuple[int, int | None]] = set()
             for item in items:
-                title = effective_title(item.data)
+                title = item.data.official_title or ""
                 try:
                     bangumi_id = await _insert(session, rss_id, item, seen)
                 except Exception as e:
@@ -530,7 +534,7 @@ class SeasonCollectorService:
     async def subscribe_season(
         session: AsyncSession,
         downloader: DownloaderProtocol,
-        data: Bangumi,
+        data: BangumiCandidate,
         parser: str = "mikan",
         delete_files: bool = False,
         included_hashes: list[str] | None = None,
@@ -542,7 +546,7 @@ class SeasonCollectorService:
         when missing. Raises ValueError when another RSS already subscribes
         this Mikan show and fansub group.
         """
-        title = effective_title(data)
+        title = data.official_title or ""
         try:
             rss_id = await _resolve_rss_id(session, data, parser)
             existing = await find_conflicting_mikan_subscription(
@@ -552,7 +556,7 @@ class SeasonCollectorService:
                 group_name = data.group_name or "Unknown"
                 logger.warning(
                     f"[Collector] Bangumi already subscribed from different RSS: "
-                    f"official_title='{title}', season={effective_season(data)}, "
+                    f"official_title='{title}', season={data.season or 1}, "
                     f"group='{group_name}' (existing RSS ID: {existing.rss_id}, "
                     f"new RSS ID: {rss_id})"
                 )
@@ -587,7 +591,7 @@ class SeasonCollectorService:
     async def subscribe_batch(
         session: AsyncSession,
         downloader: DownloaderProtocol,
-        bangumi_list: list[Bangumi],
+        bangumi_list: list[BangumiCandidate],
         rss_id: int,
         parser: str = "mikan",
         delete_files: bool = False,

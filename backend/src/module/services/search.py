@@ -15,7 +15,7 @@ from module.mikan.parser import (
     parse_mikan_bangumi_subgroups,
     parse_mikan_search_page,
 )
-from module.models import Bangumi
+from module.models import BangumiCandidate
 from module.network import RequestContent
 from module.rss import RSSAnalyser
 from module.rss.analyser import _extract_season_from_title
@@ -54,7 +54,7 @@ def _get_html(url: str) -> str:
         return ""
 
 
-def _mikan_hits(hit: MikanSearchHit) -> list[Bangumi]:
+def _mikan_hits(hit: MikanSearchHit) -> list[BangumiCandidate]:
     base_url = settings.mikan.base_url.rstrip("/")
     subgroups = parse_mikan_bangumi_subgroups(_get_html(f"{base_url}/Home/Bangumi/{hit.bangumi_id}"))
     if not subgroups:
@@ -70,7 +70,7 @@ def _mikan_hits(hit: MikanSearchHit) -> list[Bangumi]:
     title = re.sub(r"[/:.\\]", " ", hit.title)
     season = _extract_season_from_title(hit.title) or 1
     return [
-        Bangumi(
+        BangumiCandidate(
             official_title=title,
             title_raw=hit.title,
             season=season,
@@ -83,7 +83,7 @@ def _mikan_hits(hit: MikanSearchHit) -> list[Bangumi]:
     ]
 
 
-async def _search_mikan(keywords: list[str]) -> AsyncIterator[Bangumi]:
+async def _search_mikan(keywords: list[str]) -> AsyncIterator[BangumiCandidate]:
     base_url = settings.mikan.base_url.rstrip("/")
     url = f"{base_url}/Home/Search?{urlencode({'searchstr': ' '.join(keywords)})}"
     page = await asyncio.to_thread(_get_html, url)
@@ -91,7 +91,7 @@ async def _search_mikan(keywords: list[str]) -> AsyncIterator[Bangumi]:
 
     slots = asyncio.Semaphore(max(1, settings.mikan.max_concurrent))
 
-    async def fetch(hit: MikanSearchHit) -> list[Bangumi]:
+    async def fetch(hit: MikanSearchHit) -> list[BangumiCandidate]:
         async with slots:
             return await asyncio.to_thread(_mikan_hits, hit)
 
@@ -105,7 +105,7 @@ async def _search_mikan(keywords: list[str]) -> AsyncIterator[Bangumi]:
             task.cancel()
 
 
-async def _search_torrents(keywords: list[str], provider: str) -> AsyncIterator[Bangumi]:
+async def _search_torrents(keywords: list[str], provider: str) -> AsyncIterator[BangumiCandidate]:
     rss_item = search_url(provider, keywords)
 
     def fetch():

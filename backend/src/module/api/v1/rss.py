@@ -12,10 +12,11 @@ from module.database.engine import get_db_session
 from module.domain.filters import excludes_by_filter
 from module.domain.value_objects import APIResponse, BangumiParsingError, ResponseModel
 from module.models import (
-    Bangumi,
+    BangumiCandidate,
     RSSItem,
     RSSUpdate,
 )
+from module.models.bangumi import BangumiRead
 from module.repositories.bangumi import BangumiRepository
 from module.repositories.rss import RSSRepository
 from module.repositories.series import SeriesRepository
@@ -93,7 +94,7 @@ async def add_rss(
                 return u_response(data)
 
             _, _mikan_subgroup_id = extract_mikan_ids_from_rss(
-                data.rss_link if isinstance(data, Bangumi) else None
+                data.rss_link if isinstance(data, BangumiCandidate) else None
             )
 
             if _mikan_subgroup_id is not None:
@@ -109,7 +110,7 @@ async def add_rss(
                         msg_en=f"This RSS link is already subscribed in bangumi '{_conflict_title}'.",
                         msg_zh=f"此 RSS 链接已在番剧「{_conflict_title}」中訂閱。",
                     ))
-            elif isinstance(data, Bangumi) and not official_title:
+            elif isinstance(data, BangumiCandidate) and not official_title:
                 existing_series = await SeriesRepository(session).find_by_canonical_title(
                     data.official_title
                 )
@@ -124,7 +125,7 @@ async def add_rss(
                         msg_zh=f"番剧「{data.official_title}」已存在（id={existing_series.id}）。",
                     ))
 
-            if isinstance(data, Bangumi) and data.rss_link:
+            if isinstance(data, BangumiCandidate) and data.rss_link:
                 rss_links = data.rss_link.split(",") if data.rss_link else []
                 existing_by_rss = await bangumi_repo.find_by_any_rss_link(rss_links)
                 if existing_by_rss:
@@ -147,7 +148,7 @@ async def add_rss(
             })
             await session.flush()
 
-            if isinstance(data, Bangumi):
+            if isinstance(data, BangumiCandidate):
                 # Resolve or create Series — required since migration 0008
                 # (Bangumi.series_id is NOT NULL).
                 _resolved = await resolve_series_for_rss(
@@ -496,7 +497,7 @@ async def get_torrent(rss_id: int, session: AsyncSession = Depends(get_db_sessio
 
 @router.post(
     path="/recreate/{rss_id}",
-    response_model=list[Bangumi],
+    response_model=list[BangumiCandidate],
     dependencies=[Depends(get_current_user)],
 )
 async def recreate_rss_rules(
@@ -542,7 +543,7 @@ async def recreate_rss_rules(
             logger.info(f"[RSS] Recreate non-aggregate RSS: {rss.name}")
             result = await local_analyser.link_to_data(rss, official_title, season, group_name)
 
-            if isinstance(result, Bangumi):
+            if isinstance(result, BangumiCandidate):
                 return [result]
             else:
                 return JSONResponse(
@@ -577,11 +578,11 @@ async def recreate_rss_rules(
 
 
 @router.post(
-    "/analysis", response_model=Bangumi, dependencies=[Depends(get_current_user)]
+    "/analysis", response_model=BangumiCandidate, dependencies=[Depends(get_current_user)]
 )
 async def analysis(rss: RSSItem):
     data = await analyser.link_to_data(rss)
-    if isinstance(data, Bangumi):
+    if isinstance(data, BangumiCandidate):
         return data
     else:
         return u_response(data)
@@ -597,11 +598,9 @@ async def analysis_torrents(rss: RSSItem, _filter: str | None = None, title_raw:
 @router.post(
     "/collect", response_model=APIResponse, dependencies=[Depends(get_current_user)]
 )
-async def download_collection(data: Bangumi, session: AsyncSession = Depends(get_db_session)):
+async def download_collection(data: BangumiCandidate, session: AsyncSession = Depends(get_db_session)):
     downloader = create_downloader(settings)
-    # Pass the Pydantic schema directly — collect_season only reads attributes,
-    # it does not require an ORM-tracked instance.
-    result = await SeasonCollectorService.collect_season(session, downloader, data, data.rss_link)  # type: ignore[arg-type]
+    result = await SeasonCollectorService.collect_season(session, downloader, data, data.rss_link)
     return u_response(result)
 
 
@@ -609,16 +608,15 @@ async def download_collection(data: Bangumi, session: AsyncSession = Depends(get
     "/subscribe", response_model=APIResponse, dependencies=[Depends(get_current_user)]
 )
 async def subscribe(
-    data: Bangumi, rss: RSSItem, file: bool = False,
+    data: BangumiCandidate, rss: RSSItem, file: bool = False,
     included_hashes: list[str] | None = Body(default=None),
     excluded_hashes: list[str] | None = Body(default=None),
     session: AsyncSession = Depends(get_db_session),
 ):
     downloader = create_downloader(settings)
-    # Pass the Pydantic schema directly — subscribe_season uses it as a DTO.
     try:
         result = await SeasonCollectorService.subscribe_season(
-            session, downloader, data, parser=rss.parser, delete_files=file,  # type: ignore[arg-type]
+            session, downloader, data, parser=rss.parser, delete_files=file,
             included_hashes=included_hashes,
             excluded_hashes=excluded_hashes,
         )
@@ -635,15 +633,14 @@ async def subscribe(
     "/subscribe/batch", response_model=APIResponse, dependencies=[Depends(get_current_user)]
 )
 async def subscribe_batch(
-    bangumi_list: list[Bangumi], rss: RSSItem, file: bool = False,
+    bangumi_list: list[BangumiCandidate], rss: RSSItem, file: bool = False,
     torrent_selections: list[dict[str, list[str]]] | None = Body(default=None),
     session: AsyncSession = Depends(get_db_session),
 ):
     downloader = create_downloader(settings)
-    # Pass Pydantic schemas directly — subscribe_batch uses them as DTOs.
     try:
         result = await SeasonCollectorService.subscribe_batch(
-            session, downloader, bangumi_list, rss.id, parser=rss.parser, delete_files=file,  # type: ignore[arg-type]
+            session, downloader, bangumi_list, rss.id, parser=rss.parser, delete_files=file,
             torrent_selections=torrent_selections,
         )
         return u_response(result)
@@ -682,12 +679,13 @@ async def get_pending_count(rss_id: int, session: AsyncSession = Depends(get_db_
 
 @router.get(
     path="/{rss_id}/pending",
-    response_model=list[Bangumi],
+    response_model=list[BangumiRead],
     dependencies=[Depends(get_current_user)],
 )
 async def get_pending_bangumi(rss_id: int, session: AsyncSession = Depends(get_db_session)):
     bangumi_repo = BangumiRepository(session)
-    return await bangumi_repo.get_pending_review(rss_id=rss_id)
+    rows = await bangumi_repo.get_pending_review(rss_id=rss_id)
+    return [BangumiRead.from_row(row) for row in rows]
 
 
 @router.get(

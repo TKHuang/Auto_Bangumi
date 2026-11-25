@@ -14,7 +14,7 @@ from module.concurrency.rename_lock import rename_lock_guard
 from module.database.engine import get_db_session
 from module.domain.filters import excludes_by_filter
 from module.domain.value_objects import gen_save_path
-from module.models.bangumi import Bangumi, BangumiUpdate
+from module.models.bangumi import BangumiRead, BangumiUpdate
 from module.repositories.bangumi import BangumiRepository
 from module.repositories.torrent import TorrentRepository
 from module.services.download_submit import submit
@@ -72,7 +72,7 @@ async def _match_torrents_list(
 
 
 @router.get(
-    "/get/all", response_model=list[Bangumi], dependencies=[Depends(get_current_user)]
+    "/get/all", response_model=list[BangumiRead], dependencies=[Depends(get_current_user)]
 )
 async def get_all_data(session: AsyncSession = Depends(get_db_session)):
     # DB-only — never call the downloader here. Clients fetch
@@ -85,7 +85,7 @@ async def get_all_data(session: AsyncSession = Depends(get_db_session)):
     schema_bangumi_list = []
 
     for orm_bangumi in orm_bangumi_list:
-        schema_bangumi = Bangumi.model_validate(orm_bangumi)
+        schema_bangumi = BangumiRead.from_row(orm_bangumi)
         # Explicit so the contract is obvious: this endpoint NEVER returns
         # a real completion count; the frontend must call
         # /bangumi/completion-status separately.
@@ -155,7 +155,7 @@ async def get_completion_status(session: AsyncSession = Depends(get_db_session))
 
 @router.get(
     "/get/{bangumi_id}",
-    response_model=Bangumi,
+    response_model=BangumiRead,
     dependencies=[Depends(get_current_user)],
 )
 async def get_data(bangumi_id: int, session: AsyncSession = Depends(get_db_session)):
@@ -166,7 +166,7 @@ async def get_data(bangumi_id: int, session: AsyncSession = Depends(get_db_sessi
             status_code=404,
             content={"msg_en": f"Can't find data with {bangumi_id}", "msg_zh": f"无法找到 id {bangumi_id} 的数据"},
         )
-    return data
+    return BangumiRead.from_row(data)
 
 
 @router.patch(
@@ -620,7 +620,7 @@ async def download_torrent(torrent_id: int = Query(...), session: AsyncSession =
         except Exception:
             logger.debug(f"Failed to delete old torrent {torrent.hash} before re-download (may not exist)")
 
-    result = await submit(session, downloader, bangumi, [torrent])
+    result = await submit(session, downloader, bangumi.save_path, [torrent])
 
     if result.ok:
         torrent.downloaded = True

@@ -263,7 +263,7 @@ async def test_update_missing_is_404(client):
 
 
 async def test_analysis_candidate_json(client):
-    from module.models import Bangumi as Candidate
+    from module.models import BangumiCandidate as Candidate
 
     candidate = Candidate(
         official_title="Frieren", year="2023", title_raw="Sousou no Frieren",

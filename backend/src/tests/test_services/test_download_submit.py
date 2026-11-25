@@ -1,14 +1,13 @@
 """Tests for the single downloader submit path."""
 
-from unittest.mock import AsyncMock, patch
+from unittest.mock import AsyncMock
 
 import pytest
 
-from module.conf import settings
 from module.domain.models.bangumi import Bangumi
 from module.domain.models.series import Series
 from module.repositories import BangumiRepository, TorrentRepository
-from module.services.download_submit import mark_submitted, resolve_save_path, submit
+from module.services.download_submit import mark_submitted, submit
 
 
 async def _bangumi_with_rows(session, root_path: str = "/mnt/Show") -> Bangumi:
@@ -40,13 +39,6 @@ async def _bangumi_with_rows(session, root_path: str = "/mnt/Show") -> Bangumi:
     return await BangumiRepository(session).get_by_id(bangumi.id)
 
 
-def test_resolve_save_path_falls_back_to_generated_path_without_series():
-    bangumi = Bangumi(path_override=None)
-
-    with patch.object(settings.downloader, "path", "/downloads"):
-        assert resolve_save_path(bangumi) == "/downloads/_/Season 1"
-
-
 @pytest.mark.asyncio
 @pytest.mark.parametrize("accepted", [True, False], ids=["accepted", "rejected"])
 async def test_submit_records_nothing_and_mark_records_accepted(async_session, accepted):
@@ -55,7 +47,7 @@ async def test_submit_records_nothing_and_mark_records_accepted(async_session, a
     downloader = AsyncMock()
     downloader.add_torrents = AsyncMock(return_value=accepted)
 
-    result = await submit(async_session, downloader, bangumi, torrents)
+    result = await submit(async_session, downloader, bangumi.save_path, torrents)
 
     downloader.add_torrents.assert_awaited_once_with(
         urls=["https://example.com/hash1.torrent", "https://example.com/hash2.torrent"],

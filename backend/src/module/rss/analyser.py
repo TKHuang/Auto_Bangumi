@@ -4,7 +4,7 @@ import re
 from module.conf import settings
 from module.domain.parser.title_parser import TitleParser
 from module.domain.value_objects import BangumiParsingError, ResponseModel
-from module.models import Bangumi, RSSItem, Torrent
+from module.models import BangumiCandidate, RSSItem, Torrent
 from module.network import RequestContent
 
 logger = logging.getLogger(__name__)
@@ -28,7 +28,7 @@ def _extract_season_from_title(title: str | None) -> int | None:
 
 
 class RSSAnalyser(TitleParser):
-    def _pending_bangumi_from_mikan(self, torrent: Torrent, rss: RSSItem) -> Bangumi | None:
+    def _pending_bangumi_from_mikan(self, torrent: Torrent, rss: RSSItem) -> BangumiCandidate | None:
         if rss.parser != "mikan" or not torrent.homepage:
             return None
 
@@ -55,7 +55,7 @@ class RSSAnalyser(TitleParser):
         season_from_title = _extract_season_from_title(
             result.official_title
         ) or _extract_season_from_title(torrent.name) or 1
-        return Bangumi(
+        return BangumiCandidate(
             official_title=title,
             title_raw=torrent.name,
             season=season_from_title,
@@ -69,7 +69,7 @@ class RSSAnalyser(TitleParser):
 
     def official_title_parser(
         self,
-        bangumi: Bangumi,
+        bangumi: BangumiCandidate,
         rss: RSSItem,
         torrent: Torrent,
         skip_title_update: bool = False,
@@ -80,7 +80,7 @@ class RSSAnalyser(TitleParser):
         it in bangumi.rss_link for use with eps_complete_from_source.
 
         Args:
-            bangumi: Bangumi object to update with parsed metadata.
+            bangumi: BangumiCandidate object to update with parsed metadata.
             rss: RSSItem containing parser configuration.
             torrent: Torrent object with homepage URL.
             skip_title_update: If True, only fetch poster/RSS link but preserve
@@ -181,7 +181,7 @@ class RSSAnalyser(TitleParser):
         official_title: str | None = None,
         season: int | None = None,
         group_name: str | None = None,
-    ) -> Bangumi:
+    ) -> BangumiCandidate:
         """Convert a torrent to a Bangumi object.
 
         Args:
@@ -199,7 +199,7 @@ class RSSAnalyser(TitleParser):
             # Manual override mode: create Bangumi with provided official_title
             # This avoids calling raw_parser which could raise BangumiParsingError
             # title_raw keeps the original torrent name for reference
-            bangumi = Bangumi(
+            bangumi = BangumiCandidate(
                 official_title=official_title,
                 title_raw=torrent.name,
                 season=season if season is not None else 1,
@@ -236,7 +236,7 @@ class RSSAnalyser(TitleParser):
         official_title: str | None = None,
         season: int | None = None,
         group_name: str | None = None,
-    ) -> Bangumi | ResponseModel:
+    ) -> BangumiCandidate | ResponseModel:
         """Convert an RSS link to a Bangumi object.
 
         Args:

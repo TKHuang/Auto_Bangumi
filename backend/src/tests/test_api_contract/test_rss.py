@@ -160,7 +160,7 @@ class TestAddRSS:
     async def test_add_rss_rejects_duplicate_series_title(self, client):
         """When a Series with the same canonical_title already exists,
         add_rss returns 409 (re-enabled in Plan 05 Task 10)."""
-        from module.models import Bangumi as BangumiModel
+        from module.models import BangumiCandidate as BangumiModel
 
         mock_series = MagicMock()
         mock_series.id = 42
@@ -743,29 +743,24 @@ class TestGetPendingBangumi:
     @pytest.mark.asyncio
     async def test_get_pending_bangumi_success(self, client):
         """Test successful retrieval of pending bangumi list."""
-        mock_bangumi1 = MagicMock()
-        for k, v in dict(
-            id=1, official_title="Pending Bangumi 1", pending_review=True,
-            rss_id=1, title_raw="raw1", season=1, season_raw="S01",
-            group_name="G", dpi="1080p", source="WEB", subtitle="CHT",
-            filter="1080p", rss_link="https://example.com/rss", year="2024",
-            poster_link="https://example.com/poster.jpg", added=False,
-            deleted=False, eps_collect=False, offset=0, rule_name="R",
-            save_path="/tmp/test", global_filter_matches=None,
-        ).items():
-            setattr(mock_bangumi1, k, v)
+        from module.domain.models.bangumi import Bangumi as OrmBangumi
+        from module.domain.models.series import Series
 
-        mock_bangumi2 = MagicMock()
-        for k, v in dict(
-            id=2, official_title="Pending Bangumi 2", pending_review=True,
-            rss_id=1, title_raw="raw2", season=1, season_raw="S01",
-            group_name="G", dpi="1080p", source="WEB", subtitle="CHT",
-            filter="1080p", rss_link="https://example.com/rss", year="2024",
-            poster_link="https://example.com/poster.jpg", added=False,
-            deleted=False, eps_collect=False, offset=0, rule_name="R",
-            save_path="/tmp/test", global_filter_matches=None,
-        ).items():
-            setattr(mock_bangumi2, k, v)
+        def _pending(id, title):
+            return OrmBangumi(
+                id=id, pending_review=True, rss_id=1, group_name="G", dpi="1080p",
+                source="WEB", subtitle="CHT", filter="1080p",
+                rss_link="https://example.com/rss", added=False, deleted=False,
+                eps_collect=False, offset=0, rule_name="R",
+                path_override="/tmp/test", global_filter_matches=None,
+                series=Series(
+                    canonical_title=title, season=1, year=2024, root_path="/tmp",
+                    poster_url="https://example.com/poster.jpg",
+                ),
+            )
+
+        mock_bangumi1 = _pending(1, "Pending Bangumi 1")
+        mock_bangumi2 = _pending(2, "Pending Bangumi 2")
 
         with patch("module.api.v1.rss.BangumiRepository") as mock_b_cls:
             mock_b = AsyncMock()
