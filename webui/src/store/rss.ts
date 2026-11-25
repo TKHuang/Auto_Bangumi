@@ -16,6 +16,7 @@ export const useRSSStore = defineStore('rss', () => {
   // fails does not hide an older reply that succeeded.
   let listRequest = 0;
   let appliedRequest = 0;
+  const deletedAfterRequest = new Map<number, number>();
   const pendingCountConcurrency = 4;
 
   const pendingReviewSources = computed(() =>
@@ -30,21 +31,27 @@ export const useRSSStore = defineStore('rss', () => {
     const res = await apiRSS.get();
     if (request < appliedRequest) return;
     appliedRequest = request;
+    // A request sent before an RSS was deleted may still list it.
+    const current = res.filter(
+      (e) => (deletedAfterRequest.get(e.id) ?? 0) < request
+    );
 
     function sort(arr: RSS[]) {
       return arr.sort((a, b) => b.id - a.id);
     }
 
-    const enabled = sort(res.filter((e) => e.enabled));
-    const disabled = sort(res.filter((e) => !e.enabled));
+    const enabled = sort(current.filter((e) => e.enabled));
+    const disabled = sort(current.filter((e) => !e.enabled));
 
     rss.value = [...enabled, ...disabled];
   }
 
-  // After a change the list must reflect (an RSS deleted), a reply to a
-  // request sent before it is out of date even when no newer reply arrives.
-  function dropListRepliesInFlight() {
-    appliedRequest = listRequest + 1;
+  // An RSS deleted now leaves the list at once, and replies to requests sent
+  // before the delete never bring it back; the rest of those replies (an RSS
+  // subscribed meanwhile) still show.
+  function forgetDeleted(id: number) {
+    deletedAfterRequest.set(id, listRequest);
+    rss.value = rss.value.filter((e) => e.id !== id);
   }
 
   async function refreshListAndPending() {
@@ -142,7 +149,7 @@ export const useRSSStore = defineStore('rss', () => {
     pendingReviewTotal,
 
     getAll,
-    dropListRepliesInFlight,
+    forgetDeleted,
     refreshListAndPending,
     refreshPendingCounts,
     updateRSS,

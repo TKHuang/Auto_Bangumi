@@ -79,27 +79,28 @@ describe('rss store getAll', () => {
     expect(store.rss.map(({ id }) => id)).toEqual([8]);
   });
 
-  it('drops a reply sent before a delete even when the reread fails', async () => {
+  it('keeps a deleted RSS out of a reply sent before the delete', async () => {
     let answerOld!: (rows: RSS[]) => void;
     vi.mocked(apiRSS.get)
-      .mockResolvedValueOnce([feed(7)])
+      .mockResolvedValueOnce([feed(7), feed(9)])
       .mockImplementationOnce(() => new Promise<RSS[]>((resolve) => { answerOld = resolve; }))
       .mockRejectedValueOnce(new Error('503'));
     const store = useRSSStore();
     await store.getAll();
     const beforeDelete = store.getAll();
-    store.dropListRepliesInFlight();
-    await expect(store.getAll()).rejects.toThrow('503');
-    answerOld([feed(7), feed(8)]);
-    await beforeDelete;
+    store.forgetDeleted(9);
     expect(store.rss.map(({ id }) => id)).toEqual([7]);
+    await expect(store.getAll()).rejects.toThrow('503');
+    answerOld([feed(7), feed(8), feed(9)]);
+    await beforeDelete;
+    expect(store.rss.map(({ id }) => id)).toEqual([8, 7]);
   });
 
-  it('shows the first reread after a delete', async () => {
-    vi.mocked(apiRSS.get).mockResolvedValueOnce([feed(7)]);
+  it('shows an RSS listed by a request sent after its id was forgotten', async () => {
+    vi.mocked(apiRSS.get).mockResolvedValueOnce([feed(7), feed(9)]);
     const store = useRSSStore();
-    store.dropListRepliesInFlight();
+    store.forgetDeleted(9);
     await store.getAll();
-    expect(store.rss.map(({ id }) => id)).toEqual([7]);
+    expect(store.rss.map(({ id }) => id)).toEqual([9, 7]);
   });
 });
