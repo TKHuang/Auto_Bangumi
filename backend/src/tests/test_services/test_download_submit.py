@@ -87,8 +87,23 @@ async def test_added_leaves_out_what_the_downloader_already_held(
     else:
         downloader.held_hashes = AsyncMock(return_value=held)
 
-    result = await submit(async_session, downloader, bangumi.save_path, torrents)
+    result = await submit(
+        async_session, downloader, bangumi.save_path, torrents, rollback=True
+    )
 
     downloader.held_hashes.assert_awaited_once_with(["hash1", "hash2"])
     assert result.submitted == ["hash1", "hash2"]
     assert result.added == added
+
+
+@pytest.mark.asyncio
+async def test_submit_without_rollback_does_not_ask_the_downloader(async_session):
+    bangumi = await _bangumi_with_rows(async_session)
+    torrents = await TorrentRepository(async_session).get_by_bangumi(bangumi.id)
+    downloader = AsyncMock()
+    downloader.add_torrents = AsyncMock(return_value=True)
+
+    result = await submit(async_session, downloader, bangumi.save_path, torrents)
+
+    downloader.held_hashes.assert_not_awaited()
+    assert (result.submitted, result.added) == (["hash1", "hash2"], [])

@@ -299,7 +299,9 @@ class SeasonCollectorService:
             save_path = bangumi.save_path or gen_save_path(
                 settings.downloader.path, _title, _season
             )
-            result = await submit(session, downloader, save_path, new_torrents)
+            result = await submit(
+                session, downloader, save_path, new_torrents, rollback=True
+            )
 
             if result.ok:
                 logger.info(f"Collections of {_title} Season {_season} completed.")

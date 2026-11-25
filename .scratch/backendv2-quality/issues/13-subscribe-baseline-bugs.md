@@ -53,3 +53,13 @@ Blocked by: 07
   - 修法：下載器協定把沒人用、而且失敗時默默回空集合的 `get_existing_hashes` 換成 `held_hashes(hashes)`（只問這幾個 hash、不分 category、查不到就丟例外）。`submit` 送出前先問，`SubmitResult.added` 只列這次真的新增的；查不到就當作 `added=[]`，回滾什麼都不刪（留下孤兒任務可見又無害，刪掉使用者的檔案救不回來）。`download_bangumi` 與 collector 的回滾都改用 `added`。
   - 同時修了審查列出的 baseline：`download_bangumi` 補償前讀已失效的 `bangumi.id` 拋 `PendingRollbackError`，補償根本沒跑；改用參數 `bangumi_id`。
   - 紅：`test_e2e/test_submit_compensation.py` 三個階段（種子列、番劇 `eps_collect`、collector 的 RSS 狀態）在修正前都失敗（原有任務被刪／新任務留著）。綠：3 passed；另加 `submit` 的 `added` 單元測試與 qBittorrent `held_hashes` 測試；完整後端 1765 passed，ruff 49。step 08 的特徵測試多了一次 `held_hashes` 呼叫（送出前、交易外的唯讀查詢），已更新期望順序。
+- 2026-11-25 recheck_62a4ad39 後續：
+  - **新回歸（已修）**：`held_hashes` 讓每次 `submit` 多一個下載器呼叫。RSS 更新在一個寫入交易裡逐筆 submit、最後才 commit，下載器慢時 WebUI 編輯等 31.8 秒後 `database is locked` 500。改成 `submit(..., rollback=True)` 才查，只有會回滾的 `download_bangumi`、`collect_season` 傳；RSS 更新與重新下載的下載器呼叫次數回到基準。審查者 `lock.py` 探針在主 checkout：`refresh=200 edit=200 seconds=0.0 lookups=0`（同基準）。完整後端 1766 passed。
+  - **接受的剩餘風險（記錄、不修）**：
+    - 查詢與送出之間，使用者剛好從別的用戶端加入同一個 hash，而且之後 DB 寫入又失敗，回滾仍會刪掉它。兩個罕見事件要在同一個幾毫秒內發生；要完全關掉得跨下載器與資料庫加鎖，做不到。
+    - PikPak 任務清單有 60 秒快取，或錯誤任務被同 hash 的新任務取代時，回滾可能把剛加的任務當成「本來就有」而留下。結果是留下孤兒任務，不會刪檔，符合「寧可留下、不要誤刪」。
+  - **仍在的 baseline（兩版相同，未修）**：
+    14. collector 預讀 PikPak 快取的空清單時，使用者剛從別處加入同一筆，DB 寫入失敗會刪掉它（`collector.py:~244`）。
+    15. RSS 更新在一個寫入交易裡逐筆呼叫下載器，下載器慢時其他寫入會等待（`rss_refresh.py:~168`、`:~392`）。
+    16. （step 08 審查）PATCH `/bangumi/update` 送過期 `version` 不會回 409，直接覆蓋（`bangumi_rules.py:~116` 走 `update_simple`）。
+    17. 改 filter 後新預覽明確失敗時，訂閱仍送出舊預覽的選擇（WebUI）。

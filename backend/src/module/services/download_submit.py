@@ -10,7 +10,10 @@ downloader answers and nothing is recorded for a rejected batch.
 ``undo_submitted`` removes an accepted batch again when that WRITE fails.
 It removes only ``SubmitResult.added``: hashes the downloader did not hold
 before this submit. A hash it already held (the user's own task, an earlier
-run) keeps its task and files.
+run) keeps its task and files. Only callers that may roll back pass
+``rollback=True``; that costs one more downloader call, so the others (RSS
+refresh, which holds a write transaction across its submits, and
+re-download) skip it and get ``added=[]``.
 """
 
 import logging
@@ -40,10 +43,12 @@ async def submit(
     downloader: DownloaderProtocol,
     save_path: str,
     torrents: Sequence[Torrent],
+    *,
+    rollback: bool = False,
 ) -> SubmitResult:
     torrent_repo = TorrentRepository(session)
     hashes = [t.hash for t in torrents if t.hash]
-    held = await _held_before_submit(downloader, hashes)
+    held = await _held_before_submit(downloader, hashes) if rollback else None
     ok = await downloader.add_torrents(
         urls=[t.url for t in torrents],
         save_path=save_path,

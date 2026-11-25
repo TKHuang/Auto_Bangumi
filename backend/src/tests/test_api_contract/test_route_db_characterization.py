@@ -59,7 +59,7 @@ class TestRedownloadTorrent:
             '{"msg_en":"Successfully re-added [G] Old Show - 01.mkv to downloader.",'
             '"msg_zh":"成功将 [G] Old Show - 01.mkv 重新添加到下载器。"}'
         )
-        assert [c[0] for c in downloader.method_calls] == ["torrents_delete", "held_hashes", "add_torrents"]
+        assert [c[0] for c in downloader.method_calls] == ["torrents_delete", "add_torrents"]
         assert downloader.torrents_delete.await_args.args[0] == ["aaa"]
         assert downloader.add_torrents.await_args.kwargs["save_path"] == "/dl/Old Show/Season 1"
         db_session.expire_all()
