@@ -184,6 +184,33 @@ async def test_execute_source_backfill_only_runs_for_missing_safe_rows(db_sessio
     assert mock_backfill.await_args.args[2] == safe_missing.id
 
 
+async def test_execute_creates_the_downloader_with_its_real_signature(db_session):
+    """Issue 13 item 10: ``--execute`` crashed with a TypeError."""
+    from module.conf import settings
+
+    safe = await _seed_bangumi(
+        db_session,
+        title="Safe Signature",
+        season=1,
+        rss_link="https://mikanani.me/RSS/Bangumi?bangumiId=302&subgroupid=5",
+    )
+
+    with patch(
+        "scripts.audit_source_backfill.audit_bangumi_source_coverage",
+        new=AsyncMock(return_value={"bangumi_id": safe.id, "missing_hashes": ["h1"]}),
+    ), patch(
+        "scripts.audit_source_backfill.create_downloader", autospec=True
+    ) as mock_factory, patch(
+        "scripts.audit_source_backfill.RSSEngine.download_bangumi",
+        new=AsyncMock(return_value=BackfillResult(ok=True, message="ok", count=1)),
+    ) as mock_backfill:
+        report = await execute_source_backfill(db_session, [safe], execute=True)
+
+    mock_factory.assert_called_once_with(settings)
+    assert mock_backfill.await_args.args[1] is mock_factory.return_value
+    assert report["executed"] == 1
+
+
 @pytest.mark.integration
 async def test_filter_bangumi_rows_by_requested_ids(db_session):
     first = await _seed_bangumi(

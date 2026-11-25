@@ -135,7 +135,7 @@ async def execute_source_backfill(
     execute: bool,
 ) -> dict[str, Any]:
     safe_rows, legacy_rows = classify_bangumi_source(bangumi_rows)
-    downloader = create_downloader(settings, session) if execute else None
+    downloader = create_downloader(settings) if execute else None
 
     results: list[dict[str, Any]] = []
     executed = 0
