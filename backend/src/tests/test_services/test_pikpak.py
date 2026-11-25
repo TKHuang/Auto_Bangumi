@@ -14,7 +14,7 @@ import pytest
 from pikpakapi.PikpakException import PikpakException
 
 from module.domain.value_objects import TrackedTorrent
-from module.services.downloader import pikpak as pikpak_module
+from module.services.downloader.pikpak import adapter as pikpak_module
 from module.services.downloader.interface import RenameOutcome, TorrentInfo
 from module.services.downloader.pikpak import PikPakDownloader
 
@@ -53,7 +53,7 @@ def mock_pikpak_api():
 
     Returns tuple of (MockClass, mock_instance) for configuring test behavior.
     """
-    with patch("module.services.downloader.pikpak.PikPakApi") as MockApi:
+    with patch("module.services.downloader.pikpak.adapter.PikPakApi") as MockApi:
         mock_instance = MagicMock()
 
         mock_instance.login = AsyncMock()
@@ -97,7 +97,7 @@ async def pikpak_downloader(mock_pikpak_api, temp_config_dir):
     MockApi, mock_instance = mock_pikpak_api
 
     with patch(
-        "module.services.downloader.pikpak.TOKEN_FILE",
+        "module.services.downloader.pikpak.adapter.TOKEN_FILE",
         os.path.join(temp_config_dir, "pikpak_token.json"),
     ):
         downloader = PikPakDownloader("test@example.com", "password123")
@@ -123,7 +123,7 @@ async def pikpak_downloader_with_token(mock_pikpak_api, temp_config_dir):
     with open(token_file, "w") as f:
         json.dump(token_data, f)
 
-    with patch("module.services.downloader.pikpak.TOKEN_FILE", token_file):
+    with patch("module.services.downloader.pikpak.adapter.TOKEN_FILE", token_file):
         downloader = PikPakDownloader("test@example.com", "password123")
         yield downloader
 
@@ -173,7 +173,7 @@ class TestPikPakDownloaderInit:
         with open(token_file, "w") as f:
             json.dump(token_data, f)
 
-        with patch("module.services.downloader.pikpak.TOKEN_FILE", token_file):
+        with patch("module.services.downloader.pikpak.adapter.TOKEN_FILE", token_file):
             downloader = PikPakDownloader("test@example.com", "password123")
 
             assert downloader._token_expires_at == 0
@@ -238,7 +238,7 @@ class TestPikPakDownloaderAuth:
         """Test check_host returns False when API is unreachable."""
         import httpx
 
-        with patch("module.services.downloader.pikpak.httpx.AsyncClient") as mock_client_class:
+        with patch("module.services.downloader.pikpak.adapter.httpx.AsyncClient") as mock_client_class:
             # Create a mock that raises an exception when get() is called
             mock_client = AsyncMock()
             mock_client.get = AsyncMock(
@@ -835,7 +835,7 @@ class TestPikPakDownloaderTorrents:
         """Only the torrent list retries transient fetch failures."""
         with patch.object(pikpak_downloader, "_get_all_tasks_cached", AsyncMock(
             side_effect=[RuntimeError("connection reset"), []]
-        )) as fetch, patch("module.services.downloader.pikpak.asyncio.sleep", AsyncMock()):
+        )) as fetch, patch("module.services.downloader.pikpak.adapter.asyncio.sleep", AsyncMock()):
             assert await getattr(pikpak_downloader, view)([]) == expected
         assert fetch.await_count == attempts
 
@@ -1462,8 +1462,8 @@ class TestSharedAccountSession:
             client.login = AsyncMock(side_effect=login)
             return client
 
-        with patch("module.services.downloader.pikpak.PikPakApi", side_effect=make_client), \
-                patch("module.services.downloader.pikpak.TOKEN_FILE", token_file):
+        with patch("module.services.downloader.pikpak.adapter.PikPakApi", side_effect=make_client), \
+                patch("module.services.downloader.pikpak.adapter.TOKEN_FILE", token_file):
             a = PikPakDownloader("test@example.com", "password123")
             b = PikPakDownloader("test@example.com", "password123")
             results = await asyncio.gather(

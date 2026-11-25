@@ -19,14 +19,14 @@ from typing import Any
 import httpx
 from pikpakapi import PikPakApi
 
-from ...conf import settings
-from ...domain.parser.title_parser import TitleParser
-from ...domain.value_objects import (
+from ....conf import settings
+from ....domain.parser.title_parser import TitleParser
+from ....domain.value_objects import (
     MEDIA_EXTENSIONS,
     SUBTITLE_EXTENSIONS,
     TrackedTorrent,
 )
-from .interface import RenameOutcome, TorrentFile, TorrentInfo
+from ..interface import RenameOutcome, TorrentFile, TorrentInfo
 
 logger = logging.getLogger(__name__)
 
