@@ -1248,6 +1248,37 @@ class TestRenameBangumi:
         assert torrent.pikpak_cloud_path == "/data/Bangumi/New Title/Season 2"
 
 
+    @pytest.mark.asyncio
+    async def test_rename_bangumi_skips_already_renamed_torrents(
+        self, db_session, mock_downloader, mock_parser
+    ):
+        series = await _add_series(
+            db_session, title="Test Bangumi",
+            root_path="/data/Bangumi/Old Title",
+        )
+        bangumi = Bangumi(series_id=series.id, group_name="Group")
+        db_session.add(bangumi)
+        await db_session.flush()
+        db_session.add(Torrent(
+            bangumi_id=bangumi.id,
+            name="[Group] Title - 01",
+            url="https://example.com/torrent",
+            hash="abc123",
+            state=TorrentState.RENAMED,
+            renamed_at=datetime.now(),
+            renamed_file_count=1,
+        ))
+        await db_session.flush()
+
+        service = RenamerService(db_session, rename_method="advance")
+        result = await service.rename_bangumi(
+            mock_downloader, bangumi.id, retrigger=False
+        )
+
+        assert result == []
+        mock_downloader.torrents_rename_file.assert_not_awaited()
+
+
 class TestSubtitleRenameNaming:
     @pytest.fixture
     def mock_parser(self):

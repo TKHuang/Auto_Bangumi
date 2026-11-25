@@ -23,7 +23,10 @@ class _FakeTorrentInfo:
 
 
 @pytest.mark.integration
-async def test_rename_records_conflict_when_target_exists(db_session, monkeypatch):
+@pytest.mark.parametrize("method", ["rename_all", "rename_bangumi"])
+async def test_rename_records_conflict_when_target_exists(
+    db_session, monkeypatch, method
+):
     s = Series(
         canonical_title="Demo", normalized_title="demo", season=1,
         root_path="/dl/Demo", pending_review=False, mikan_bangumi_id=1,
@@ -50,12 +53,16 @@ async def test_rename_records_conflict_when_target_exists(db_session, monkeypatc
         ),
     ])
     downloader.torrents_rename_file = AsyncMock(return_value=False)
+    downloader.move_torrent = AsyncMock(return_value=None)
 
     svc = RenamerService(db_session)
     monkeypatch.setattr(svc, "_target_exists_with_different_hash",
                         MagicMock(return_value=True))
 
-    result = await svc.rename_all(downloader)
+    if method == "rename_all":
+        result = await svc.rename_all(downloader)
+    else:
+        result = await svc.rename_bangumi(downloader, bangumi.id)
 
     await db_session.refresh(torrent)
     assert torrent.renamed_at is None

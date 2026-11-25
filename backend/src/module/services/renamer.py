@@ -137,32 +137,17 @@ class RenamerService:
     async def rename_all(
         self, downloader: DownloaderProtocol
     ) -> list[dict[str, Any]]:
-        """Rename all unrenamed torrents using a 3-phase approach to minimize DB lock time.
-
-        Phase 1 (READ): Load unrenamed torrents and bangumi metadata.
-        Phase 2 (NETWORK): Perform all downloader rename API calls (no DB writes).
-        Phase 3 (WRITE): Short DB transaction to persist results (milliseconds).
-        """
+        """Rename every unrenamed torrent: READ them and their bangumi, then
+        ``_rename``."""
         logger.debug("[Renamer] Start rename_all process.")
 
-        # --- Phase 1: READ (no write lock) ---
         unrenamed_torrents = await self.torrent_repo.get_unrenamed()
         if not unrenamed_torrents:
             logger.debug("[Renamer] No unrenamed torrents found.")
             return []
 
-        unrenamed_hashes = {t.hash.lower() for t in unrenamed_torrents if t.hash}
-
         all_torrent_info = await downloader.torrents_info(
             TorrentRepository.tracked(unrenamed_torrents), status_filter="completed"
-        )
-        torrents_to_rename = [
-            t for t in all_torrent_info if t.hash.lower() in unrenamed_hashes
-        ]
-
-        logger.info(
-            f"[Renamer] Processing {len(torrents_to_rename)} unrenamed torrents "
-            f"(filtered from {len(all_torrent_info)} total)"
         )
 
         bangumi_cache: dict[int, Bangumi] = {}
@@ -172,95 +157,13 @@ class RenamerService:
                 if bangumi:
                     bangumi_cache[db_torrent.bangumi_id] = bangumi
 
-        # --- Phase 2: NETWORK I/O (no DB transaction held) ---
-        rename_successes: list[tuple[int, int]] = []
-        rename_conflicts: list[tuple[int, str]] = []
-
-        for torrent_info in torrents_to_rename:
-            db_torrent = next(
-                (t for t in unrenamed_torrents if t.hash and t.hash.lower() == torrent_info.hash.lower()),
-                None,
-            )
-            if not db_torrent:
-                continue
-
-            if not db_torrent.bangumi_id:
-                logger.warning(
-                    f"[Renamer] Torrent {db_torrent.id} has no bangumi_id"
-                )
-                continue
-
-            bangumi = bangumi_cache.get(db_torrent.bangumi_id)
-            if not bangumi:
-                logger.warning(
-                    f"[Renamer] Bangumi {db_torrent.bangumi_id} not found for torrent {db_torrent.id}"
-                )
-                continue
-
-            media_files, subtitle_files = self._classify_files(torrent_info.files)
-
-            logger.info(
-                f"[Renamer] Torrent: name='{torrent_info.name}', "
-                f"hash={torrent_info.hash[:16] if torrent_info.hash else 'None'}..., "
-                f"files={len(torrent_info.files)}, media={len(media_files)}"
-            )
-
-            outcome = await self._rename_torrent_files(
-                torrent_info,
-                db_torrent,
-                bangumi,
-                downloader,
-                all_torrent_info,
-                media_files,
-                subtitle_files,
-                retry_subtitles=False,
-            )
-            if outcome is None:
-                continue
-            success, file_count, conflict_target = outcome
-            if conflict_target is not None:
-                rename_conflicts.append((db_torrent.id, conflict_target))
-                continue
-
-            if success:
-                rename_successes.append((db_torrent.id, file_count))
-                logger.info(
-                    f"[Renamer] Successfully renamed torrent {db_torrent.id} with {file_count} files"
-                )
-            else:
-                logger.warning(
-                    f"[Renamer] Failed to rename torrent {db_torrent.id}"
-                )
-
-        # --- Phase 3: SHORT write transaction (milliseconds) ---
-        renamed_results: list[dict[str, Any]] = []
-        unrenamed_by_id = {t.id: t for t in unrenamed_torrents}
-        if rename_successes:
-            for torrent_id, file_count in rename_successes:
-                db_torrent = unrenamed_by_id.get(torrent_id)
-                if db_torrent:
-                    db_torrent.downloaded = True
-                    db_torrent.renamed_at = datetime.now(timezone.utc)
-                    db_torrent.renamed_file_count = file_count
-                    db_torrent.rename_status = RenameStatus.DONE
-                    db_torrent.rename_conflict_target = None
-
-                renamed_results.append(
-                    {"torrent_id": torrent_id, "file_count": file_count}
-                )
-
-        for torrent_id, target in rename_conflicts:
-            db_torrent = unrenamed_by_id.get(torrent_id)
-            if db_torrent:
-                db_torrent.rename_status = RenameStatus.CONFLICT
-                db_torrent.rename_conflict_target = target
-            renamed_results.append(
-                {"torrent_id": torrent_id, "file_count": 0, "conflict": target}
-            )
-
-        if rename_successes or rename_conflicts:
-            await self.session.commit()
-
+        renamed_results = await self._rename(
+            downloader,
+            unrenamed_torrents,
+            all_torrent_info,
+            bangumi_cache,
+            retry_subtitles=False,
+        )
         logger.debug(
             f"[Renamer] Rename_all process finished. Renamed {len(renamed_results)} torrents."
         )
@@ -272,11 +175,13 @@ class RenamerService:
         bangumi_id: int,
         retrigger: bool = False,
     ) -> list[dict[str, Any]]:
+        """Rename one bangumi's torrents: READ them (``retrigger`` first
+        clears their rename status), move them to the bangumi's current
+        season folder, then ``_rename``."""
         logger.info(
             f"[Renamer] Start rename_bangumi for bangumi_id={bangumi_id}, retrigger={retrigger}"
         )
 
-        # --- Phase 1: READ + short writes for retrigger ---
         bangumi = await self.bangumi_repo.get_by_id(bangumi_id)
         if not bangumi:
             logger.warning(f"[Renamer] Bangumi {bangumi_id} not found")
@@ -309,7 +214,6 @@ class RenamerService:
             f"[Renamer] Found {len(torrents_to_process)} torrents for bangumi {bangumi_id}"
         )
 
-        # --- Phase 2: NETWORK I/O (move + rename, no DB transaction held) ---
         target_save_path = RenamerService.full_save_path(bangumi)
         hashes_to_move = []
         if target_save_path:
@@ -342,29 +246,76 @@ class RenamerService:
                     await self.torrent_repo.tracked_by_hashes(sorted(target_hashes)),
                     status_filter="completed",
                 )
-                torrents_to_process = [
-                    t for t in all_torrent_info if t.hash.lower() in target_hashes
-                ]
+
+        renamed_results = await self._rename(
+            downloader,
+            bangumi_torrents,
+            all_torrent_info,
+            {bangumi.id: bangumi},
+            retry_subtitles=retrigger,
+        )
+        logger.info(
+            f"[Renamer] Rename_bangumi finished for bangumi {bangumi_id}. "
+            f"Renamed {len(renamed_results)} torrents."
+        )
+        return renamed_results
+
+    async def _rename(
+        self,
+        downloader: DownloaderProtocol,
+        db_torrents: list[Torrent],
+        all_torrent_info: list[TorrentInfo],
+        bangumi_by_id: dict[int, Bangumi],
+        *,
+        retry_subtitles: bool,
+    ) -> list[dict[str, Any]]:
+        """Rename the completed torrents of ``db_torrents`` and record it.
+
+        ``all_torrent_info`` is every completed torrent the downloader
+        reported; the conflict check reads all of it. NETWORK, with no DB
+        transaction held: rename each torrent not yet renamed. WRITE: one
+        short commit of the successes and conflicts.
+        """
+        target_hashes = {t.hash.lower() for t in db_torrents if t.hash}
+        torrents_to_rename = [
+            t for t in all_torrent_info if t.hash.lower() in target_hashes
+        ]
+        logger.info(
+            f"[Renamer] Processing {len(torrents_to_rename)} torrents "
+            f"(filtered from {len(all_torrent_info)} total)"
+        )
 
         rename_successes: list[tuple[int, int]] = []
         rename_conflicts: list[tuple[int, str]] = []
 
-        for torrent_info in torrents_to_process:
+        for torrent_info in torrents_to_rename:
             db_torrent = next(
-                (
-                    t
-                    for t in bangumi_torrents
-                    if t.hash and t.hash.lower() == torrent_info.hash.lower()
-                ),
+                (t for t in db_torrents if t.hash and t.hash.lower() == torrent_info.hash.lower()),
                 None,
             )
-            if not db_torrent:
+            if not db_torrent or db_torrent.renamed_at is not None:
                 continue
 
-            if db_torrent.renamed_at is not None:
+            if not db_torrent.bangumi_id:
+                logger.warning(
+                    f"[Renamer] Torrent {db_torrent.id} has no bangumi_id"
+                )
+                continue
+
+            bangumi = bangumi_by_id.get(db_torrent.bangumi_id)
+            if not bangumi:
+                logger.warning(
+                    f"[Renamer] Bangumi {db_torrent.bangumi_id} not found for torrent {db_torrent.id}"
+                )
                 continue
 
             media_files, subtitle_files = self._classify_files(torrent_info.files)
+
+            logger.info(
+                f"[Renamer] Torrent: name='{torrent_info.name}', "
+                f"hash={torrent_info.hash[:16] if torrent_info.hash else 'None'}..., "
+                f"files={len(torrent_info.files)}, media={len(media_files)}"
+            )
 
             outcome = await self._rename_torrent_files(
                 torrent_info,
@@ -374,7 +325,7 @@ class RenamerService:
                 all_torrent_info,
                 media_files,
                 subtitle_files,
-                retry_subtitles=retrigger,
+                retry_subtitles=retry_subtitles,
             )
             if outcome is None:
                 continue
@@ -385,27 +336,27 @@ class RenamerService:
 
             if success:
                 rename_successes.append((db_torrent.id, file_count))
+                logger.info(
+                    f"[Renamer] Successfully renamed torrent {db_torrent.id} with {file_count} files"
+                )
             else:
                 logger.warning(
                     f"[Renamer] Failed to rename torrent {db_torrent.id}"
                 )
 
-        # --- Phase 3: SHORT write transaction (milliseconds) ---
         renamed_results: list[dict[str, Any]] = []
-        torrents_by_id = {t.id: t for t in bangumi_torrents}
-        if rename_successes:
-            for torrent_id, file_count in rename_successes:
-                db_torrent = torrents_by_id.get(torrent_id)
-                if db_torrent:
-                    db_torrent.downloaded = True
-                    db_torrent.renamed_at = datetime.now(timezone.utc)
-                    db_torrent.renamed_file_count = file_count
-                    db_torrent.rename_status = RenameStatus.DONE
-                    db_torrent.rename_conflict_target = None
-
-                renamed_results.append(
-                    {"torrent_id": torrent_id, "file_count": file_count}
-                )
+        torrents_by_id = {t.id: t for t in db_torrents}
+        for torrent_id, file_count in rename_successes:
+            db_torrent = torrents_by_id.get(torrent_id)
+            if db_torrent:
+                db_torrent.downloaded = True
+                db_torrent.renamed_at = datetime.now(timezone.utc)
+                db_torrent.renamed_file_count = file_count
+                db_torrent.rename_status = RenameStatus.DONE
+                db_torrent.rename_conflict_target = None
+            renamed_results.append(
+                {"torrent_id": torrent_id, "file_count": file_count}
+            )
 
         for torrent_id, target in rename_conflicts:
             db_torrent = torrents_by_id.get(torrent_id)
@@ -419,10 +370,6 @@ class RenamerService:
         if rename_successes or rename_conflicts:
             await self.session.commit()
 
-        logger.info(
-            f"[Renamer] Rename_bangumi finished for bangumi {bangumi_id}. "
-            f"Renamed {len(renamed_results)} torrents."
-        )
         return renamed_results
 
     async def _rename_torrent_files(
