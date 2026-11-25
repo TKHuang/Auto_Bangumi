@@ -491,6 +491,24 @@ class TestRSSTorrentStatus:
         assert resp.status_code == 200
         assert resp.json() == []
 
+    def test_downloader_unreachable_matches_bangumi_torrent_status(self, authed_client):
+        """Issue 13 item 13."""
+        client, mock_dl, token = authed_client
+        add_non_aggregate_rss(client)
+        rss_id = get_all_rss(client).json()[0]["id"]
+        bangumi_id = get_all_bangumi(client).json()[0]["id"]
+        mock_dl.torrents_info.side_effect = ConnectionError("downloader offline")
+
+        by_rss = client.get(f"/api/v1/rss/torrent?rss_id={rss_id}")
+        by_bangumi = client.get(f"/api/v1/bangumi/torrent/{bangumi_id}")
+
+        assert by_rss.status_code == 200, by_rss.text
+        assert by_rss.json()
+        assert by_rss.json() == by_bangumi.json()
+        for row in by_rss.json():
+            assert row["status"] == "downloader_unreachable"
+            assert row["downloader_error"] == "ConnectionError: downloader offline"
+
 
 @pytest.mark.e2e
 class TestRecreateRSS:

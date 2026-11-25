@@ -55,6 +55,38 @@ async def completion_counts(session: AsyncSession) -> dict[int, int] | None:
     return result
 
 
+async def _online_torrents(
+    downloader, db_torrents: list, owner: str
+) -> tuple[list, str | None]:
+    """The downloader's state of ``db_torrents``, or the error it raised.
+
+    Downloader queries can fail (auth issues, rate-limit cooldown, network).
+    Callers then show DB-only state with a "downloader_unreachable" marker
+    instead of a 500: the user still wants to see what was collected, and
+    the error message can guide them to fix their downloader config.
+    """
+    try:
+        online = await downloader.torrents_info(
+            TorrentRepository.tracked(db_torrents), status_filter="all"
+        )
+    except Exception as exc:
+        error = f"{type(exc).__name__}: {exc}"
+        logger.warning("[bangumi] torrent status fetch failed for %s: %s", owner, error)
+        return [], error
+    return online, None
+
+
+def _unreachable(db_t, downloader_error: str) -> dict[str, Any]:
+    return {
+        "id": db_t.id, "name": db_t.name, "url": db_t.url,
+        "downloaded": db_t.downloaded,
+        "status": "downloader_unreachable",
+        "progress": 0,
+        "hash": db_t.hash,
+        "downloader_error": downloader_error,
+    }
+
+
 async def bangumi_torrent_status(
     session: AsyncSession, bangumi_id: int
 ) -> list[dict[str, Any]]:
@@ -65,22 +97,9 @@ async def bangumi_torrent_status(
     if not db_torrents:
         return []
 
-    # Downloader queries can fail (auth issues, rate-limit cooldown, network).
-    # Surface DB-only state with a clear "downloader_unreachable" marker rather
-    # than 500-ing — the user still wants to see what's been collected and the
-    # error message can guide them to fix their downloader config.
-    online_torrents = []
-    downloader_error: str | None = None
-    try:
-        online_torrents = await downloader.torrents_info(
-            TorrentRepository.tracked(db_torrents), status_filter="all"
-        )
-    except Exception as exc:
-        downloader_error = f"{type(exc).__name__}: {exc}"
-        logger.warning(
-            "[bangumi] torrent status fetch failed for bangumi=%d: %s",
-            bangumi_id, downloader_error,
-        )
+    online_torrents, downloader_error = await _online_torrents(
+        downloader, db_torrents, f"bangumi={bangumi_id}"
+    )
 
     status_list = []
     for db_t in db_torrents:
@@ -97,14 +116,7 @@ async def bangumi_torrent_status(
                 "progress": matched_online.progress, "hash": matched_online.hash,
             })
         elif downloader_error is not None:
-            status_list.append({
-                "id": db_t.id, "name": db_t.name, "url": db_t.url,
-                "downloaded": db_t.downloaded,
-                "status": "downloader_unreachable",
-                "progress": 0,
-                "hash": db_t.hash,
-                "downloader_error": downloader_error,
-            })
+            status_list.append(_unreachable(db_t, downloader_error))
         else:
             status = "archived" if db_t.renamed_at else "missing"
             status_list.append({
@@ -124,8 +136,8 @@ async def rss_torrent_status(session: AsyncSession, rss_id: int) -> list[dict]:
     if not db_torrents:
         return []
 
-    online_torrents = await downloader.torrents_info(
-        TorrentRepository.tracked(db_torrents), status_filter="all"
+    online_torrents, downloader_error = await _online_torrents(
+        downloader, db_torrents, f"rss={rss_id}"
     )
 
     status_list = []
@@ -142,6 +154,8 @@ async def rss_torrent_status(session: AsyncSession, rss_id: int) -> list[dict]:
                 "downloaded": db_t.downloaded, "status": matched_online.state,
                 "progress": matched_online.progress, "hash": matched_online.hash,
             })
+        elif downloader_error is not None:
+            status_list.append(_unreachable(db_t, downloader_error))
         else:
             status_list.append({
                 "id": db_t.id, "name": db_t.name, "url": db_t.url,
