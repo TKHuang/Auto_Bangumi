@@ -40,12 +40,7 @@ from ...repositories.bangumi import BangumiRepository
 from ...repositories.mikan_ref import MikanEpisodeRefRepository
 from ...repositories.rss import RSSRepository
 from ...repositories.torrent import TorrentRepository
-from ...services.download_submit import (
-    SubmitResult,
-    held_before_submit,
-    submit,
-    undo_submitted,
-)
+from ...services.download_submit import SubmitResult, submit, undo_submitted
 from ...services.downloader import create_downloader
 from ...services.pipeline.rss_pipeline import FeedItem, RssPipeline
 from ...services.rss_engine import RSSEngine
@@ -129,7 +124,8 @@ async def _trigger_downloads(
     answers, and the rest of the run sees what the WebUI wrote meanwhile:
 
     - a bangumi disabled, deleted or sent back to review gets no more
-      submits, and the task added while it was disabled is removed again;
+      submits, and the task this submit added while it was disabled is
+      removed again, never its files;
     - a row the user re-downloaded or moved meanwhile is not overwritten;
     - the next submit of the same hash for another subscription finds where
       this one was saved;
@@ -142,9 +138,6 @@ async def _trigger_downloads(
         return
 
     torrent_ids = [t.id for t in downloadable]
-    held_before = await held_before_submit(
-        downloader, [t.hash for t in downloadable if t.hash]
-    )
     for torrent_id in torrent_ids:
         rows = await torrent_repo.downloadable_with_owner(torrent_id)
         if rows is None:
@@ -161,7 +154,9 @@ async def _trigger_downloads(
             continue
 
         try:
-            result = await submit(session, downloader, bangumi.save_path, [torrent])
+            result = await submit(
+                session, downloader, bangumi.save_path, [torrent], rollback=True
+            )
         except Exception as exc:
             logger.error(
                 "[rss_refresh] download failed for torrent %s: %s",
@@ -175,18 +170,27 @@ async def _trigger_downloads(
             torrent.name, result.save_path,
         )
         await _record_submitted(
-            session, downloader, torrent_id, torrent.name, bangumi.id, result, held_before
+            session, downloader, _Submitted(torrent_id, torrent.hash, bangumi.id),
+            torrent.name, result,
         )
+
+
+@dataclass(frozen=True)
+class _Submitted:
+    """The row a submit was for. SQLite reuses the id of a deleted row, so
+    the write matches all three."""
+
+    torrent_id: int
+    torrent_hash: str | None
+    bangumi_id: int
 
 
 async def _record_submitted(
     session: AsyncSession,
     downloader,
-    torrent_id: int,
+    row: _Submitted,
     torrent_name: str,
-    bangumi_id: int,
     result: SubmitResult,
-    held_before: set[str] | None,
 ) -> None:
     """Record one accepted submit and commit it.
 
@@ -194,9 +198,10 @@ async def _record_submitted(
     session; callers read their rows again before using them.
     """
     torrent_repo = TorrentRepository(session)
+    identity = (row.torrent_id, row.torrent_hash, row.bangumi_id)
     try:
         recorded = await torrent_repo.mark_downloaded_if_downloadable(
-            torrent_id, result.save_path
+            *identity, result.save_path
         )
         await session.commit()
     except Exception as exc:
@@ -207,20 +212,17 @@ async def _record_submitted(
             torrent_name, exc,
         )
         return
-    if recorded or await torrent_repo.is_downloaded(torrent_id):
+    if recorded or await torrent_repo.is_downloaded(*identity):
         return
 
     logger.info(
         "[rss_refresh] bangumi %s stopped downloading while torrent %s was "
-        "submitted; removing it from the downloader",
-        bangumi_id, torrent_name,
+        "submitted; removing the task it added, keeping its files",
+        row.bangumi_id, torrent_name,
     )
-    added = (
-        []
-        if held_before is None
-        else [h for h in result.submitted if h.lower() not in held_before]
+    await undo_submitted(
+        session, downloader, result.added, {row.bangumi_id}, delete_files=False
     )
-    await undo_submitted(session, downloader, added, {bangumi_id})
 
 
 def _supports_source_backfill(rss_link: str | None) -> bool:

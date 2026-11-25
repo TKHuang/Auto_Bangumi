@@ -410,19 +410,24 @@ class TorrentRepository:
         return None if row is None else (row[0], row[1])
 
     async def mark_downloaded_if_downloadable(
-        self, torrent_id: int, save_path: str
+        self,
+        torrent_id: int,
+        torrent_hash: str | None,
+        bangumi_id: int,
+        save_path: str,
     ) -> bool:
         """Record one accepted submit while ``get_downloadable`` still returns it.
 
         A row the user re-downloaded or moved since, or whose bangumi was
-        disabled, is left as it is. Returns whether the row was written.
+        disabled, is left as it is, and so is a new row that reuses the id of
+        a deleted one. Returns whether the row was written.
         """
         from module.domain.models.bangumi import Bangumi
         subscribable = select(Bangumi.id).where(self._subscribable(Bangumi))
         stmt = (
             update(Torrent)
             .where(
-                Torrent.id == torrent_id,
+                self._is_row(torrent_id, torrent_hash, bangumi_id),
                 self._waits_for_downloader(),
                 Torrent.bangumi_id.in_(subscribable),
             )
@@ -432,9 +437,21 @@ class TorrentRepository:
         result = await self.session.execute(stmt)
         return result.rowcount == 1
 
-    async def is_downloaded(self, torrent_id: int) -> bool:
-        stmt = select(Torrent.downloaded).where(Torrent.id == torrent_id)
+    async def is_downloaded(
+        self, torrent_id: int, torrent_hash: str | None, bangumi_id: int
+    ) -> bool:
+        stmt = select(Torrent.downloaded).where(
+            self._is_row(torrent_id, torrent_hash, bangumi_id)
+        )
         return bool((await self.session.execute(stmt)).scalar())
+
+    @staticmethod
+    def _is_row(torrent_id: int, torrent_hash: str | None, bangumi_id: int):
+        return and_(
+            Torrent.id == torrent_id,
+            Torrent.hash == torrent_hash,
+            Torrent.bangumi_id == bangumi_id,
+        )
 
     @staticmethod
     def _waits_for_downloader():

@@ -481,7 +481,9 @@ class SeasonCollectorService:
                 f"[Collector] Subscription for RSS ID {rss_id} failed, "
                 f"rolling back: {e}"
             )
-            await undo_submitted(session, downloader, submitted, created_ids)
+            await undo_submitted(
+                session, downloader, submitted, created_ids, delete_files=True
+            )
             await _mark_rss_error(session, rss_id)
             raise
 

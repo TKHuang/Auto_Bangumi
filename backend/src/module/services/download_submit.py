@@ -9,11 +9,10 @@ submit, inside their own transaction, so no write lock is held while the
 downloader answers and nothing is recorded for a rejected batch.
 ``undo_submitted`` removes an accepted batch again when that WRITE fails.
 It removes only ``SubmitResult.added``: hashes the downloader did not hold
-before this submit. A hash it already held (the user's own task, an earlier
-run) keeps its task and files. Only callers that may roll back pass
-``rollback=True``; that costs one more downloader call, so the others (RSS
-refresh, which asks ``held_before_submit`` once for all its torrents, and
-re-download) skip it and get ``added=[]``.
+right before this submit. A hash it already held (the user's own task, an
+earlier run) keeps its task and files. Only callers that may roll back pass
+``rollback=True``; that costs one more downloader call, so the others
+(re-download) skip it and get ``added=[]``.
 """
 
 import logging
@@ -120,13 +119,15 @@ async def undo_submitted(
     downloader: DownloaderProtocol,
     submitted: list[str],
     owner_ids: set[int],
+    *,
+    delete_files: bool,
 ) -> None:
     """Roll back the failed transaction and remove what was submitted.
 
     Only ``submitted`` hashes are removed (pass ``SubmitResult.added``, the
     hashes the downloader did not hold before), and only those no bangumi outside
     ``owner_ids`` also owns: they share one downloader task. If that cannot
-    be read, nothing is removed.
+    be read, nothing is removed. ``delete_files`` says whether their files go too.
     """
     await session.rollback()
     if not submitted:
@@ -150,7 +151,7 @@ async def undo_submitted(
         await downloader.torrents_delete(
             owned,
             await tracked_for_rollback(torrent_repo, owned),
-            delete_files=True,
+            delete_files=delete_files,
         )
     except Exception as cleanup_error:
         logger.error(f"[Submit] Failed to cleanup downloader: {cleanup_error}")

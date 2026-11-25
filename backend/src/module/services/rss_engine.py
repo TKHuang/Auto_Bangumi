@@ -283,7 +283,9 @@ class RSSEngine:
                 f"[Engine] download_bangumi {bangumi_id}: saving the submitted "
                 f"torrents failed, removing them from the downloader: {e}"
             )
-            await undo_submitted(session, downloader, result.added, {bangumi_id})
+            await undo_submitted(
+                session, downloader, result.added, {bangumi_id}, delete_files=True
+            )
             raise
 
         return BackfillResult(
