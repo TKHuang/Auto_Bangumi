@@ -42,7 +42,7 @@ from ...repositories.bangumi import BangumiRepository
 from ...repositories.mikan_ref import MikanEpisodeRefRepository
 from ...repositories.rss import RSSRepository
 from ...repositories.torrent import TorrentRepository
-from ...services.download_submit import submit
+from ...services.download_submit import mark_submitted, submit
 from ...services.downloader import create_downloader
 from ...services.pipeline.rss_pipeline import FeedItem, RssPipeline
 from ...services.rss_engine import RSSEngine
@@ -165,8 +165,9 @@ async def _trigger_downloads(
             continue
 
         try:
-            result = await submit(session, downloader, bangumi, [torrent])
-            if result.submitted:
+            result = await submit(downloader, bangumi, [torrent])
+            if result.ok:
+                await mark_submitted(session, bangumi.id, result)
                 logger.debug(
                     "[rss_refresh] triggered download: name=%s save_path=%s",
                     torrent.name, result.save_path,

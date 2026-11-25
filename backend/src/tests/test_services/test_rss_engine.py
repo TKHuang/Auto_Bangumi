@@ -422,10 +422,7 @@ class TestDownloadBangumi:
         assert result.ok is False
         assert result.count == 0
         torrents = await torrent_repo.get_by_bangumi(bangumi.id)
-        assert {t.hash: t.downloaded for t in torrents} == {
-            "hash1": False,
-            "hash2": False,
-        }
+        assert not any(t.downloaded for t in torrents)
         refreshed = await bangumi_repo.get_by_id(bangumi.id)
         assert refreshed.eps_collect is False
 

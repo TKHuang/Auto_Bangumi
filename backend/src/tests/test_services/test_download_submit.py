@@ -8,7 +8,7 @@ from module.conf import settings
 from module.domain.models.bangumi import Bangumi
 from module.domain.models.series import Series
 from module.repositories import BangumiRepository, TorrentRepository
-from module.services.download_submit import resolve_save_path, submit
+from module.services.download_submit import mark_submitted, resolve_save_path, submit
 
 
 async def _bangumi_with_rows(session, root_path: str = "/mnt/Show") -> Bangumi:
@@ -49,14 +49,13 @@ def test_resolve_save_path_falls_back_to_generated_path_without_series():
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("accepted", [True, False], ids=["accepted", "rejected"])
-async def test_submit_marks_downloaded_only_when_accepted(async_session, accepted):
+async def test_submit_records_nothing_and_mark_records_accepted(async_session, accepted):
     bangumi = await _bangumi_with_rows(async_session)
     torrents = await TorrentRepository(async_session).get_by_bangumi(bangumi.id)
     downloader = AsyncMock()
     downloader.add_torrents = AsyncMock(return_value=accepted)
 
-    result = await submit(async_session, downloader, bangumi, torrents)
-    await async_session.commit()
+    result = await submit(downloader, bangumi, torrents)
 
     downloader.add_torrents.assert_awaited_once_with(
         urls=["https://example.com/hash1.torrent", "https://example.com/hash2.torrent"],
@@ -66,6 +65,10 @@ async def test_submit_marks_downloaded_only_when_accepted(async_session, accepte
     assert result.ok is accepted
     assert result.save_path == "/mnt/Show/Season 2"
     assert result.submitted == (["hash1", "hash2"] if accepted else [])
+    assert not async_session.dirty and not async_session.new
+
+    await mark_submitted(async_session, bangumi.id, result)
+    await async_session.commit()
     rows = await TorrentRepository(async_session).get_by_bangumi(bangumi.id)
     assert {row.hash: row.downloaded for row in rows} == {
         "hash1": accepted,

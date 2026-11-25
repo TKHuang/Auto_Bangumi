@@ -11,6 +11,14 @@ Blocked by: 02
 
 ## Comments
 
+### 2026-11-25 獨立審查（gpt-6.2-astra）後的修正
+
+審查找到 8 個使用者會碰到的 bug，根本原因都一樣：`submit` 同時負責送下載器和寫資料庫，逼得 `download_bangumi` 改成「先 commit 資料列，再送下載器」，重新下載的路由也要先 flush。修正方式是拆開這兩件事：`submit` 只送下載器，不碰資料庫；`mark_submitted` 由呼叫端在自己的寫入階段呼叫。每個呼叫端都恢復成 03 之前的「讀取 → 送出 → 寫入」順序，`download_bangumi` 也只在下載器接受後才寫入新的資料列。
+
+用審查者的重現腳本對照，修正後和 03 之前的基準版一致：重送競態 1/1、重新綁定時另一個寫入者可以正常寫入、沒有 hash 的種子會被標成已下載並記下路徑、collect_season 寫入失敗時會清掉下載器裡剛加的任務（1 筆送出，1 筆清掉）。只有兩處刻意不同：(a) 下載器拒絕時不會把種子記成已下載，之後每次 refresh 最多重試一次，而且不會寫入任何資料列；基準版第一次被拒就標成完成，在 `grow` 案例中重送次數還會一路變成 4→7→10。(b) 手動勾選的集數被拒時，會向使用者回 406，不再假裝成功。
+
+既有問題另外開了 10 號 ticket。完整後端測試：1694 passed，exit 0。
+
 ## Answer
 
 `services/download_submit.py` 是唯一送出入口。`resolve_save_path(bangumi)` 回傳 `effective_save_path(bangumi) or gen_save_path(settings.downloader.path, effective_title, effective_season)`。`submit(session, downloader, bangumi, torrents)` 呼叫 `add_torrents`，只有下載器接受時才逐一 `mark_downloaded_by_hash`，回傳 `SubmitResult(ok, save_path, submitted)`。它不 commit。

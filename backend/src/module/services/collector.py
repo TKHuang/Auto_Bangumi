@@ -23,7 +23,7 @@ from module.services.identity_resolver import (
     find_conflicting_mikan_subscription,
     resolve_series_for_rss,
 )
-from module.services.download_submit import submit
+from module.services.download_submit import mark_submitted, submit
 from module.services.rss_engine import RSSEngine
 
 logger = logging.getLogger(__name__)
@@ -154,13 +154,14 @@ class SeasonCollectorService:
         successfully_added_hashes: list[str] = []
 
         try:
-            result = await submit(session, downloader, bangumi, new_torrents)
+            result = await submit(downloader, bangumi, new_torrents)
 
             if result.ok:
                 logger.info(f"Collections of {_title} Season {_season} completed.")
                 successfully_added_hashes = result.submitted
 
                 # --- Phase 3: SHORT write transaction ---
+                await mark_submitted(session, bangumi.id, result)
                 bangumi.eps_collect = True
                 await bangumi_repo.update_simple(bangumi.id, {"eps_collect": True})
                 await session.commit()

@@ -15,7 +15,7 @@ from module.mikan.parser import (
 from module.network.request_contents import RequestContent
 from module.repositories.bangumi import BangumiRepository
 from module.repositories.torrent import TorrentRepository
-from module.services.download_submit import submit
+from module.services.download_submit import mark_submitted, submit
 from module.services.downloader.interface import DownloaderProtocol
 
 logger = logging.getLogger(__name__)
@@ -258,12 +258,8 @@ class RSSEngine:
         if not new_torrents:
             return BackfillResult(ok=True, message="No new torrents to download")
 
-        inserted_count = await torrent_repo.add_all_or_ignore(new_torrents)
-        logger.debug(f"[Engine] download_bangumi: inserted {inserted_count}/{len(new_torrents)} torrents")
-        await session.commit()
-
         # --- Phase 2: NETWORK I/O (downloader call, no DB transaction) ---
-        result = await submit(session, downloader, bangumi, new_torrents)
+        result = await submit(downloader, bangumi, new_torrents)
         if not result.ok:
             return BackfillResult(
                 ok=False,
@@ -271,8 +267,10 @@ class RSSEngine:
             )
 
         # --- Phase 3: SHORT write transaction (persist results) ---
+        inserted_count = await torrent_repo.add_all_or_ignore(new_torrents)
+        logger.debug(f"[Engine] download_bangumi: inserted {inserted_count}/{len(new_torrents)} torrents")
+        await mark_submitted(session, bangumi.id, result)
         await bangumi_repo.update_simple(bangumi.id, {"eps_collect": True})
-
         await session.commit()
 
         return BackfillResult(

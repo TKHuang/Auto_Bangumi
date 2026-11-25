@@ -597,15 +597,14 @@ async def download_torrent(torrent_id: int = Query(...), session: AsyncSession =
         except Exception:
             logger.debug(f"Failed to delete old torrent {torrent.hash} before re-download (may not exist)")
 
-    if torrent.bangumi_id != bangumi.id:
-        torrent.bangumi_id = bangumi.id
-        await session.flush()
-
-    result = await submit(session, downloader, bangumi, [torrent])
+    result = await submit(downloader, bangumi, [torrent])
 
     if result.ok:
+        torrent.downloaded = True
         torrent.renamed_at = None
         torrent.renamed_file_count = None
+        torrent.pikpak_cloud_path = result.save_path
+        torrent.bangumi_id = bangumi.id
         await session.commit()
         return JSONResponse(
             status_code=200,

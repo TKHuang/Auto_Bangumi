@@ -1,8 +1,10 @@
 """The one path that hands torrents to the downloader.
 
-``submit`` sends one batch for one bangumi to ``resolve_save_path(bangumi)``
-and marks the torrents downloaded only when the downloader accepts it. It
-never commits: callers own their transaction boundaries.
+``submit`` is the NETWORK phase: it sends one batch for one bangumi to
+``resolve_save_path(bangumi)`` and touches no database state.
+``mark_submitted`` is the WRITE phase: callers run it after an accepted
+submit, inside their own transaction, so no write lock is held while the
+downloader answers and nothing is recorded for a rejected batch.
 """
 
 from collections.abc import Sequence
@@ -39,7 +41,6 @@ def resolve_save_path(bangumi: Bangumi) -> str:
 
 
 async def submit(
-    session: AsyncSession,
     downloader: DownloaderProtocol,
     bangumi: Bangumi,
     torrents: Sequence[Torrent],
@@ -52,9 +53,19 @@ async def submit(
     )
     if not ok:
         return SubmitResult(ok=False, save_path=save_path, submitted=[])
+    return SubmitResult(
+        ok=True,
+        save_path=save_path,
+        submitted=[t.hash for t in torrents if t.hash],
+    )
 
+
+async def mark_submitted(
+    session: AsyncSession, bangumi_id: int, result: SubmitResult
+) -> None:
+    """Record an accepted submit. The torrent rows must already exist."""
     torrent_repo = TorrentRepository(session)
-    submitted = [t.hash for t in torrents if t.hash]
-    for torrent_hash in submitted:
-        await torrent_repo.mark_downloaded_by_hash(torrent_hash, bangumi.id, save_path)
-    return SubmitResult(ok=True, save_path=save_path, submitted=submitted)
+    for torrent_hash in result.submitted:
+        await torrent_repo.mark_downloaded_by_hash(
+            torrent_hash, bangumi_id, result.save_path
+        )
