@@ -644,7 +644,7 @@ describe('preview replies applied in request order', () => {
     expect(await excludeThenSubscribe(second)).toEqual([[], ['h-ep1']]);
   });
 
-  it('shows a card-expand reload sent after a manual exclusion', async () => {
+  it('shows a card-expand reload sent after a manual exclusion and keeps the exclusion', async () => {
     let aCount = 0;
     api.analysisTorrents.mockReset();
     api.analysisTorrents.mockImplementation(async (_feed, _filter, title) => {
@@ -664,8 +664,8 @@ describe('preview replies applied in request order', () => {
     await wrapper!.findAll('button').at(-1)!.trigger('click');
     await flushPromises();
     expect(api.subscribeBatch.mock.calls[0][3]?.[0]).toEqual({
-      included_hashes: ['h-Aone', 'h-Anew'],
-      excluded_hashes: [],
+      included_hashes: ['h-Anew'],
+      excluded_hashes: ['h-Aone'],
     });
   });
 
@@ -1016,6 +1016,26 @@ describe('a subscribe in flight', () => {
     await flushPromises();
     expect(popup().props('show')).toBe(true);
     expect(wrapper!.find('[data-rule="Next"]').exists()).toBe(true);
+    expect(wrapper!.emitted('subscribed')).toEqual([[rss.id]]);
+  });
+
+  it('finishes opening a batch when the dialog is unmounted while its previews load', async () => {
+    api.analysisTorrents.mockReset();
+    api.analysisTorrents.mockImplementation(() => new Promise<never>(() => {}));
+    api.rssGet.mockResolvedValue([rss]);
+    api.getPendingBangumi.mockResolvedValue([]);
+    await openRecreate({
+      data: ['A', 'B'].map((title_raw) => bangumiApi({ title_raw })),
+      awaitOpen: false,
+    });
+    const opening = (wrapper!.vm as unknown as { open: (id: number) => Promise<void> }).open(rss.id);
+    await flushPromises();
+    wrapper!.unmount();
+    wrapper = null;
+    let finished = false;
+    opening.then(() => { finished = true; });
+    await flushPromises();
+    expect(finished).toBe(true);
   });
 
   it('keeps the close lock of a new subscribe when an older one fails', async () => {

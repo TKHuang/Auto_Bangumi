@@ -121,10 +121,12 @@ async function handleRecreateCancel(rssId: number) {
   }
 }
 
-// Handle subscribed event from ab-rss-recreate
-async function handleRecreateSubscribed() {
+// Handle subscribed event from ab-rss-recreate. An older subscribe can answer
+// after the dialog moved on to another RSS; only the RSS it subscribed stops
+// being an orphan to delete on cancel.
+async function handleRecreateSubscribed(rssId: number) {
   console.log('[Topbar] Subscription completed');
-  pendingRssId.value = null;
+  if (pendingRssId.value === rssId) pendingRssId.value = null;
   // Refresh RSS list to show the new entry
   await getRSS();
   await refreshPendingCounts(true);

@@ -19,7 +19,7 @@ const props = withDefaults(
 
 const emit = defineEmits<{
   cancelled: [rssId: number];
-  subscribed: [];
+  subscribed: [rssId: number];
 }>();
 
 const show = defineModel<boolean>('show', { default: false });
@@ -79,14 +79,14 @@ const editedPreviews = ref<Set<number>>(new Set());
 // sent before the reply already shown is dropped, so a slow duplicate never
 // overwrites keep/exclude choices made on a newer preview, while a reload sent
 // later (card expand, filter change) still replaces it.
-// Once the user has clicked a torrent in the shown preview, a reply for the
-// same parameters to a request sent before the click is dropped too: it would
-// only undo the click. A request sent after the click (card expand, filter
-// edited back) asks for a fresh list, so its reply still replaces the preview.
+// A reply for the same parameters as the preview shown keeps the torrents the
+// user clicked, matched by hash, so a retry, a resent request or a card-expand
+// reload shows new episodes without undoing those clicks. A reply for other
+// parameters starts from its own defaults.
 const latestPreviewKey = new Map<number, string>();
 const appliedPreviewKey = new Map<number, string>();
 const appliedPreviewSequence = new Map<number, number>();
-const touchedAtSequence = new Map<number, number>();
+const userChoices = new Map<number, Map<string, boolean>>();
 let previewSequence = 0;
 let previewGeneration = 0;
 
@@ -161,18 +161,21 @@ async function loadPreview(index: number) {
   previewFailed.value.delete(index);
   try {
     const torrents = await apiDownload.analysisTorrents(...request);
-    const keepsChoices =
-      appliedPreviewKey.get(index) === key &&
-      sequence <= (touchedAtSequence.get(index) ?? 0);
-    if (
-      isCurrent() &&
-      !keepsChoices &&
-      sequence > (appliedPreviewSequence.get(index) ?? 0)
-    ) {
-      previews.value.set(index, torrents);
+    if (isCurrent() && sequence > (appliedPreviewSequence.get(index) ?? 0)) {
+      const choices =
+        appliedPreviewKey.get(index) === key ? userChoices.get(index) : undefined;
+      if (!choices) userChoices.delete(index);
+      previews.value.set(
+        index,
+        choices
+          ? torrents.map((torrent) => {
+              const filter = choices.get(choiceKey(torrent));
+              return filter === undefined ? torrent : { ...torrent, filter };
+            })
+          : torrents
+      );
       appliedPreviewSequence.set(index, sequence);
       appliedPreviewKey.set(index, key);
-      touchedAtSequence.delete(index);
       previewFailed.value.delete(index);
     }
   } catch (e) {
@@ -310,7 +313,7 @@ function resetBangumi() {
   latestPreviewKey.clear();
   appliedPreviewKey.clear();
   appliedPreviewSequence.clear();
-  touchedAtSequence.clear();
+  userChoices.clear();
   previewGeneration += 1;
   previewLoading.value.clear();
   previewFailed.value.clear();
@@ -352,6 +355,7 @@ watch(show, (visible) => {
 // An unmounted dialog is closed: its loads still in flight call nothing more.
 onBeforeUnmount(() => {
   previewGeneration += 1;
+  previewLoading.value.clear();
 });
 
 defineExpose({
@@ -466,9 +470,17 @@ function toggleExpand(index: number) {
   }
 }
 
-function toggleTorrent(index: number, torrent: { filter: boolean }) {
+function choiceKey(torrent: { hash?: string | null; url: string }) {
+  return torrent.hash || torrent.url;
+}
+
+function toggleTorrent(
+  index: number,
+  torrent: { filter: boolean; url: string; hash?: string | null }
+) {
   torrent.filter = !torrent.filter;
-  touchedAtSequence.set(index, previewSequence);
+  if (!userChoices.has(index)) userChoices.set(index, new Map());
+  userChoices.get(index)!.set(choiceKey(torrent), torrent.filter);
 }
 
 function showDeleteFilesDialog(action: 'subscribe') {
@@ -526,9 +538,9 @@ async function doSubscribe(deleteFiles: boolean) {
       message.success(t('rss.subscribe_success_count', { count: list.length }));
     }
     getAll();
+    emit('subscribed', rss.id);
     if (replaced()) return;
     subscriptionCompleted.value = true;
-    emit('subscribed');
     show.value = false;
   } catch (e) {
     console.error('Subscribe failed:', e);
