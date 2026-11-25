@@ -239,28 +239,18 @@ class QBittorrentDownloader:
         )
         return []
 
-    async def get_existing_hashes(self, category: str = "Bangumi") -> set[str]:
-        """Get all existing torrent hashes for the given category."""
-        try:
-            torrents: Any = await asyncio.to_thread(
-                self._client.torrents_info,
-                category=category,
-            )
-            hashes: set[str] = set()
-            for t in torrents:
-                try:
-                    t_dict = dict(t)
-                    if not t_dict:
-                        raise ValueError("Empty dict")
-                    hash_val = t_dict.get("hash")
-                except (TypeError, ValueError):
-                    hash_val = getattr(t, "hash", None)
-                if hash_val:
-                    hashes.add(str(hash_val))
-            return hashes
-        except Exception as e:
-            logger.warning(f"[Downloader] Failed to get existing hashes: {e}")
+    async def held_hashes(self, hashes: Sequence[str]) -> set[str]:
+        if not hashes:
             return set()
+        torrents: Any = await asyncio.to_thread(
+            self._client.torrents_info, torrent_hashes=list(hashes)
+        )
+        held: set[str] = set()
+        for t in torrents:
+            hash_val = t.get("hash") if isinstance(t, dict) else getattr(t, "hash", None)
+            if hash_val:
+                held.add(str(hash_val).lower())
+        return held
 
     async def get_hash_status_map(
         self, tracked: Sequence[TrackedTorrent], category: str = "Bangumi"

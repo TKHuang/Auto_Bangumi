@@ -201,7 +201,7 @@ def mock_downloader():
     dl.torrents_rename_file.return_value = True
     dl.torrents_delete.return_value = True
     dl.move_torrent.return_value = []
-    dl.get_existing_hashes.return_value = set()
+    dl.held_hashes.return_value = set()
     dl.get_hash_status_map.return_value = {}
     return dl
 

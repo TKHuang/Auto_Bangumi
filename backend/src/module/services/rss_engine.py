@@ -27,7 +27,7 @@ class BackfillResult:
     message: str
     count: int = 0
     all_filtered: bool = False
-    submitted: list[str] = field(default_factory=list)
+    added: list[str] = field(default_factory=list)
 
 
 class RSSEngine:
@@ -168,8 +168,8 @@ class RSSEngine:
         ``submit``, then a SHORT WRITE. No DB write lock is held during the
         slow downloader call, and rows the downloader rejects stay
         undownloaded for the next RSS refresh to retry. If the SHORT WRITE
-        fails, the torrents this call submitted are removed from the
-        downloader again and the error is raised.
+        fails, the torrents this call added to the downloader (not ones it
+        already held) are removed again and the error is raised.
         """
         bangumi_repo = BangumiRepository(session)
         torrent_repo = TorrentRepository(session)
@@ -281,12 +281,12 @@ class RSSEngine:
                 f"[Engine] download_bangumi {bangumi_id}: saving the submitted "
                 f"torrents failed, removing them from the downloader: {e}"
             )
-            await undo_submitted(session, downloader, result.submitted, {bangumi.id})
+            await undo_submitted(session, downloader, result.added, {bangumi_id})
             raise
 
         return BackfillResult(
             ok=True,
             message=f"Downloaded {len(new_torrents)} torrents",
             count=len(new_torrents),
-            submitted=result.submitted,
+            added=result.added,
         )

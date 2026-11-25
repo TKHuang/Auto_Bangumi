@@ -303,7 +303,7 @@ class SeasonCollectorService:
 
             if result.ok:
                 logger.info(f"Collections of {_title} Season {_season} completed.")
-                successfully_added_hashes = result.submitted
+                successfully_added_hashes = result.added
 
                 # --- Phase 3: SHORT write transaction ---
                 await mark_submitted(session, bangumi.id, result)
@@ -451,7 +451,7 @@ class SeasonCollectorService:
                         outcome.bangumi_id,
                         included_hashes=item.included_hashes,
                     )
-                    submitted.extend(result.submitted)
+                    submitted.extend(result.added)
                     outcomes[index] = replace(outcome, download=result)
                     if result.all_filtered:
                         await bangumi_repo.update_pending_review(

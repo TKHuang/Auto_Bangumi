@@ -787,36 +787,13 @@ class PikPakDownloader:
             logger.error(f"Failed to move files in PikPak: {e}")
             return None
 
-    async def get_existing_hashes(self, category: str | None = None) -> set[str]:
-        """Get all existing torrent hashes from PikPak offline tasks.
-
-        Retrieves all offline download tasks and extracts the torrent hash
-        from each task's magnet URL. Used by SeasonCollector to deduplicate
-        before adding new downloads.
-
-        Args:
-            category: Unused parameter (PikPak uses folders, not categories).
-                     Kept for API compatibility with QbDownloader.
-
-        Returns:
-            Set of lowercase 40-character hex torrent hashes.
-        """
-        try:
-            tasks = await self._tasks.get_all()
-            hashes: set[str] = set()
-
-            for task in tasks:
-                torrent_hash = task_hash(task)
-
-                if torrent_hash:
-                    hashes.add(torrent_hash)
-
-            logger.debug(f"Found {len(hashes)} existing torrent hashes in PikPak")
-            return hashes
-
-        except Exception as e:
-            logger.warning(f"[Downloader] Failed to get existing hashes: {e}")
+    async def held_hashes(self, hashes: Sequence[str]) -> set[str]:
+        """Which of ``hashes`` have an offline task, from the task list."""
+        if not hashes:
             return set()
+        wanted = {h.lower() for h in hashes}
+        tasks = await self._tasks.get_all()
+        return {h for h in (task_hash(task) for task in tasks) if h in wanted}
 
     async def get_hash_status_map(
         self, tracked: Sequence[TrackedTorrent], category: str | None = None

@@ -67,3 +67,28 @@ async def test_submit_records_nothing_and_mark_records_accepted(async_session, a
         "hash1": accepted,
         "hash2": accepted,
     }
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("held", "added"),
+    [({"hash1"}, ["hash2"]), (RuntimeError("down"), [])],
+    ids=["one-already-held", "cannot-tell"],
+)
+async def test_added_leaves_out_what_the_downloader_already_held(
+    async_session, held, added
+):
+    bangumi = await _bangumi_with_rows(async_session)
+    torrents = await TorrentRepository(async_session).get_by_bangumi(bangumi.id)
+    downloader = AsyncMock()
+    downloader.add_torrents = AsyncMock(return_value=True)
+    if isinstance(held, Exception):
+        downloader.held_hashes = AsyncMock(side_effect=held)
+    else:
+        downloader.held_hashes = AsyncMock(return_value=held)
+
+    result = await submit(async_session, downloader, bangumi.save_path, torrents)
+
+    downloader.held_hashes.assert_awaited_once_with(["hash1", "hash2"])
+    assert result.submitted == ["hash1", "hash2"]
+    assert result.added == added

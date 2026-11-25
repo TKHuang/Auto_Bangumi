@@ -8,6 +8,9 @@ check) and never writes.
 submit, inside their own transaction, so no write lock is held while the
 downloader answers and nothing is recorded for a rejected batch.
 ``undo_submitted`` removes an accepted batch again when that WRITE fails.
+It removes only ``SubmitResult.added``: hashes the downloader did not hold
+before this submit. A hash it already held (the user's own task, an earlier
+run) keeps its task and files.
 """
 
 import logging
@@ -29,6 +32,7 @@ class SubmitResult:
     ok: bool
     save_path: str
     submitted: list[str]
+    added: list[str]
 
 
 async def submit(
@@ -38,19 +42,42 @@ async def submit(
     torrents: Sequence[Torrent],
 ) -> SubmitResult:
     torrent_repo = TorrentRepository(session)
+    hashes = [t.hash for t in torrents if t.hash]
+    held = await _held_before_submit(downloader, hashes)
     ok = await downloader.add_torrents(
         urls=[t.url for t in torrents],
         save_path=save_path,
         torrent_files=None,
-        tracked=await torrent_repo.tracked_by_hashes([t.hash for t in torrents if t.hash]),
+        tracked=await torrent_repo.tracked_by_hashes(hashes),
     )
     if not ok:
-        return SubmitResult(ok=False, save_path=save_path, submitted=[])
+        return SubmitResult(ok=False, save_path=save_path, submitted=[], added=[])
     return SubmitResult(
         ok=True,
         save_path=save_path,
-        submitted=[t.hash for t in torrents if t.hash],
+        submitted=hashes,
+        added=[] if held is None else [h for h in hashes if h.lower() not in held],
     )
+
+
+async def _held_before_submit(
+    downloader: DownloaderProtocol, hashes: list[str]
+) -> set[str] | None:
+    """The hashes the downloader already holds, or None when it cannot tell.
+
+    None makes a later rollback remove nothing: a leftover task is visible
+    and harmless, deleting the user's own files is not.
+    """
+    if not hashes:
+        return set()
+    try:
+        return {h.lower() for h in await downloader.held_hashes(hashes)}
+    except Exception as e:
+        logger.warning(
+            f"[Submit] Could not read which torrents the downloader already "
+            f"holds; a rollback will leave them in place: {e}"
+        )
+        return None
 
 
 async def mark_submitted(
@@ -91,7 +118,8 @@ async def undo_submitted(
 ) -> None:
     """Roll back the failed transaction and remove what was submitted.
 
-    Only ``submitted`` hashes are removed, and only those no bangumi outside
+    Only ``submitted`` hashes are removed (pass ``SubmitResult.added``, the
+    hashes the downloader did not hold before), and only those no bangumi outside
     ``owner_ids`` also owns: they share one downloader task. If that cannot
     be read, nothing is removed.
     """

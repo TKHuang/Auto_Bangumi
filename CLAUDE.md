@@ -116,6 +116,8 @@ Downloaders never read or write the database. Callers pass the save path of each
 - `tracked_by_hashes(hashes)` when the caller only has hashes. It reads the row `get_by_hash` picks.
 - `tracked_with_ownership(hashes)` for `torrents_delete` and `move_torrent`. It returns `OwnedTorrents(torrents, owns_folder)`. `await owns_folder(torrent)` is True only when the torrent belongs to a bangumi and no torrent outside `hashes` can have files in its folder, so PikPak may trash or move the whole folder. It queries when awaited, and PikPak awaits it right before it acts on a folder, so a torrent another subscription saves into the same Season folder meanwhile keeps the folder. Do not compute ownership before the downloader call.
 
+`held_hashes(hashes)` says which of the given hashes the downloader already holds, in any state or category, and raises when it cannot tell. `submit` asks it before adding, so `SubmitResult.added` lists only the hashes this call added; a rollback (`undo_submitted`) removes only those, never a task the user or an earlier run already had.
+
 `move_torrent` returns the hashes it moved (None on failure). The caller records the new folder with `TorrentRepository.record_moved`. `torrents_rename_file` takes the `TorrentInfo` from `torrents_info`. qBittorrent ignores `tracked`, because it knows its own paths.
 
 ### WebUI

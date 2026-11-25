@@ -278,3 +278,23 @@ class TestQBittorrentTorrents:
             "/new/path",
             ["abc123"],
         )
+
+
+class TestHeldHashes:
+    @pytest.mark.asyncio
+    async def test_asks_only_for_the_given_hashes_in_any_category(
+        self, downloader, mock_qb_client
+    ):
+        mock_qb_client.torrents_info.return_value = [{"hash": "ABC"}]
+
+        assert await downloader.held_hashes(["abc", "def"]) == {"abc"}
+        mock_qb_client.torrents_info.assert_called_once_with(
+            torrent_hashes=["abc", "def"]
+        )
+
+    @pytest.mark.asyncio
+    async def test_raises_when_qbittorrent_cannot_answer(self, downloader, mock_qb_client):
+        mock_qb_client.torrents_info.side_effect = APIConnectionError("down")
+
+        with pytest.raises(APIConnectionError):
+            await downloader.held_hashes(["abc"])

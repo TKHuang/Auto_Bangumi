@@ -728,8 +728,8 @@ class TestPikPakDownloaderTorrents:
         pikpak_downloader._client.delete_to_trash.assert_not_awaited()
 
     @pytest.mark.asyncio
-    async def test_get_existing_hashes(self, pikpak_downloader, mock_pikpak_api):
-        """Test getting existing torrent hashes."""
+    async def test_held_hashes(self, pikpak_downloader, mock_pikpak_api):
+        """Only the asked hashes that have an offline task come back."""
         _, mock_instance = mock_pikpak_api
         mock_instance.offline_list = AsyncMock(
             return_value={
@@ -746,11 +746,11 @@ class TestPikPakDownloaderTorrents:
             }
         )
 
-        result = await pikpak_downloader.get_existing_hashes()
+        result = await pikpak_downloader.held_hashes(
+            ["ABC123DEF456ABC123DEF456ABC123DEF456ABC1", "f" * 40]
+        )
 
-        assert len(result) == 2
-        assert "abc123def456abc123def456abc123def456abc1" in result
-        assert "def456abc123def456abc123def456abc12345ef" in result
+        assert result == {"abc123def456abc123def456abc123def456abc1"}
 
     @pytest.mark.asyncio
     async def test_get_hash_status_map_treats_task_file_deleted_with_files_as_completed(

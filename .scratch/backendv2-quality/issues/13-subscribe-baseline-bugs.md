@@ -48,3 +48,8 @@ Blocked by: 07
   驗證：後端全套 1743 → 1755 passed / 2 skipped / 4 xfailed（+12 是上面的回歸測試：1、5、7、8、10、13 各一個，2、3、12 各兩個）；WebUI vitest 35 passed；ruff F401/F841/F811/F821 維持 49。
 - 2026-11-25 合併後（主 checkout）：item 8 的驗證把清空年份（WebUI 文字框送 `""`）也擋成 422，而 item 7 送 `year: null` 時路徑去掉年份、資料庫卻留著舊年份。改成空白年份視為 `None`，有送 `year` 就照寫（含清空）。紅：`test_clearing_the_year_stores_no_year` 三個案例（`""`、`"  "`、`None`）失敗（422、422、`'2023' is None`）。綠：完整後端 1758 passed。step 07 釘住舊行為的 `test_update_without_year_keeps_series_year` 改名為 `test_update_with_null_year_clears_series_year`，期望年份為 null（那是 07 作者記下的既有 bug 2）。
 - 2026-11-25 合併後：item 13 讓 `GET /rss/torrent` 在下載器離線時回 DB 資料列，但 `ab-rss-torrents.vue` 沒處理 `downloader_unreachable`，會顯示綠色原字串和 0.0%。比照 `ab-bangumi-torrents.vue` 跳警告、標籤改 warning、隱藏進度。紅：新測試 `ab-rss-torrents.test.ts` 沒有警告。綠：42/42、vue-tsc、build。
+- 2026-11-25 review_issue13_backend 後續：
+  - **新回歸（item 2）**：下載器已有使用者自己加的任務，回補又送同一個 hash，DB 寫入失敗時補償用 `delete_files=True` 把那個原有任務和檔案也刪了。`submit` 把整批都當成「這次新增」。collector 的回滾（基準就有）同樣會刪。
+  - 修法：下載器協定把沒人用、而且失敗時默默回空集合的 `get_existing_hashes` 換成 `held_hashes(hashes)`（只問這幾個 hash、不分 category、查不到就丟例外）。`submit` 送出前先問，`SubmitResult.added` 只列這次真的新增的；查不到就當作 `added=[]`，回滾什麼都不刪（留下孤兒任務可見又無害，刪掉使用者的檔案救不回來）。`download_bangumi` 與 collector 的回滾都改用 `added`。
+  - 同時修了審查列出的 baseline：`download_bangumi` 補償前讀已失效的 `bangumi.id` 拋 `PendingRollbackError`，補償根本沒跑；改用參數 `bangumi_id`。
+  - 紅：`test_e2e/test_submit_compensation.py` 三個階段（種子列、番劇 `eps_collect`、collector 的 RSS 狀態）在修正前都失敗（原有任務被刪／新任務留著）。綠：3 passed；另加 `submit` 的 `added` 單元測試與 qBittorrent `held_hashes` 測試；完整後端 1765 passed，ruff 49。step 08 的特徵測試多了一次 `held_hashes` 呼叫（送出前、交易外的唯讀查詢），已更新期望順序。

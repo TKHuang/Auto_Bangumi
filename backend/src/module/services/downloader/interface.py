@@ -177,14 +177,13 @@ class DownloaderProtocol(Protocol):
         """
         ...
 
-    async def get_existing_hashes(self, category: str | None = None) -> set[str]:
-        """Get hashes of all torrents currently tracked by the downloader.
+    async def held_hashes(self, hashes: Sequence[str]) -> set[str]:
+        """Which of ``hashes`` the downloader already holds, in any state or
+        category, as lowercase hashes.
 
-        Args:
-            category: Optional category/folder filter.
-
-        Returns:
-            Set of lowercase torrent hashes.
+        Raises when the downloader cannot answer: callers that roll back
+        removes only hashes it did not hold before, and guessing "none" would
+        remove the user's own tasks.
         """
         ...
 
@@ -193,7 +192,7 @@ class DownloaderProtocol(Protocol):
     ) -> dict[str, str]:
         """Get a mapping of torrent hashes to their current state.
 
-        Unlike get_existing_hashes() which only returns hash presence,
+        Unlike held_hashes() which only returns hash presence,
         this method includes the downloader-reported state for each torrent
         (e.g. 'completed', 'error', 'downloading').
 
