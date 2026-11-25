@@ -28,7 +28,6 @@ from ...concurrency.registry import build_mikan_limiter_from_settings
 from ...concurrency.rss_lock import RssLockRegistry
 from ...database.engine import AsyncSessionLocal
 from ...domain.filters import (
-    compile_global_filter,
     excludes_by_filter,
     matching_global_filters,
 )
@@ -329,7 +328,6 @@ async def run_refresh_once(rss_id: int | None = None) -> RefreshRunResult:
                     rss_items = [one] if one else []
 
                 global_filter_rules = settings.rss_parser.filter
-                global_filter = compile_global_filter(global_filter_rules)
 
                 for rss in rss_items:
                     if rss.last_status == "Recreating":
@@ -359,14 +357,10 @@ async def run_refresh_once(rss_id: int | None = None) -> RefreshRunResult:
                             )
                             continue
 
-                        globally_filtered = bool(
-                            global_filter and global_filter.search(torrent.name)
+                        global_filter_matches = matching_global_filters(
+                            torrent.name, global_filter_rules
                         )
-                        global_filter_matches = (
-                            matching_global_filters(torrent.name, global_filter_rules)
-                            if globally_filtered
-                            else ()
-                        )
+                        globally_filtered = bool(global_filter_matches)
                         if globally_filtered:
                             logger.debug(
                                 "[rss_refresh] global-filtered candidate: %s", torrent.name

@@ -29,18 +29,19 @@ def excludes_by_filter(name: str, bangumi_filter: str) -> bool:
 
 
 def global_filter_pattern(rules: Sequence[str]) -> str:
-    """Join the global filter rules into one regex alternation."""
-    return "|".join(rules)
+    """Join the non-empty global filter rules into one regex alternation.
 
-
-def compile_global_filter(rules: Sequence[str]) -> re.Pattern[str] | None:
-    """Compile the global filter rules, or None when they join to an empty pattern."""
-    pattern = global_filter_pattern(rules)
-    if not pattern:
-        return None
-    return re.compile(pattern, re.IGNORECASE)
+    An empty rule would add an empty branch that matches every name.
+    """
+    return "|".join(rule for rule in rules if rule)
 
 
 def matching_global_filters(name: str, rules: Sequence[str]) -> tuple[str, ...]:
-    """Return the global filter rules that match ``name``, in configured order."""
-    return tuple(rule for rule in rules if re.search(rule, name, re.IGNORECASE))
+    """Return the global filter rules that match ``name``, in configured order.
+
+    Each rule is matched on its own, so one rule's syntax cannot change how
+    another is read. An empty rule matches nothing.
+    """
+    return tuple(
+        rule for rule in rules if rule and re.search(rule, name, re.IGNORECASE)
+    )

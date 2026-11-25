@@ -117,7 +117,7 @@ Filters are **exclusion** patterns. Torrents matching the regex are **rejected**
 if re.search(bangumi.filter, torrent.name):  # match = reject
 ```
 Global filter applied at RSS fetch time. Per-bangumi filter applied at match time. Comma-separated, converted to `|` regex.
-The rules live in `module/domain/filters.py` (`excludes_by_filter`, `compile_global_filter`, `matching_global_filters`); call them instead of inlining `re.search`.
+The rules live in `module/domain/filters.py` (`excludes_by_filter`, `matching_global_filters`); call them instead of inlining `re.search`. Global rules are matched one by one, so a torrent is globally filtered exactly when `matching_global_filters` is non-empty.
 
 **Analysis ignores filters; download does not (by design).** `RSSAnalyser.link_to_data` only needs one torrent to identify the bangumi. It prefers single-episode torrents and falls back to an *unfiltered* fetch for batch-only feeds (e.g. one `[01-04 合集]` item). The new bangumi still copies the global filter (default contains `\d+-\d`, `合集`, `简`), so that batch torrent is parsed but **not downloaded**. This is intended: the user removes those rules from that bangumi's filter to download the batch. Do not "fix" this by skipping filters at download time.
 

@@ -2,7 +2,6 @@
 
 from module.conf.const import is_mikan_season_rss
 from module.domain.filters import (
-    compile_global_filter,
     excludes_by_filter,
     matching_global_filters,
 )
@@ -27,30 +26,15 @@ class TestExcludesByFilter:
         assert excludes_by_filter("ANIME_720P.mkv", "720p") is True
 
 
-class TestCompileGlobalFilter:
-    def test_empty_rules_returns_none(self):
-        assert compile_global_filter([]) is None
-
-    def test_single_literal_rule(self):
-        pattern = compile_global_filter(["720"])
-        assert pattern is not None
-        assert pattern.search("Some Anime [720p]")
-        assert not pattern.search("Some Anime [1080p]")
-
-    def test_multiple_rules_joined(self):
-        pattern = compile_global_filter(["720", r"\d+-\d"])
-        assert pattern is not None
-        assert pattern.search("Some Anime [720p]")
-        assert pattern.search("Some Anime [01-12]")
-        assert not pattern.search("Some Anime - 01 [1080p]")
-
-    def test_case_insensitive(self):
-        pattern = compile_global_filter(["720p"])
-        assert pattern is not None
-        assert pattern.search("ANIME_720P.mkv")
-
-
 class TestMatchingGlobalFilters:
+    def test_empty_rules_match_nothing(self):
+        assert matching_global_filters("Some Anime [720p]", []) == ()
+
+    def test_any_matching_rule_counts(self):
+        rules = ["720", r"\d+-\d"]
+        assert matching_global_filters("Some Anime [01-12]", rules) == (r"\d+-\d",)
+        assert matching_global_filters("Some Anime - 01 [1080p]", rules) == ()
+
     def test_returns_matching_rules_in_configured_order(self):
         rules = ["720", r"\d+-\d", "合集"]
         assert matching_global_filters("Anime [01-12 合集][720p]", rules) == (
@@ -64,6 +48,14 @@ class TestMatchingGlobalFilters:
 
     def test_case_insensitive(self):
         assert matching_global_filters("ANIME_720P.mkv", ["720p"]) == ("720p",)
+
+    def test_empty_rule_matches_nothing(self):
+        assert matching_global_filters("Anime - 01 [1080p]", [""]) == ()
+
+    def test_rules_do_not_leak_into_each_other(self):
+        # Joined as one regex, "(?x)" turns the next rule's "#" into a comment
+        # and the empty branch left behind matches every title.
+        assert matching_global_filters("Anime S01E01", ["(?x)720", "#"]) == ()
 
 
 class TestIsMikanSeasonRss:

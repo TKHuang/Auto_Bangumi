@@ -103,7 +103,18 @@ class TestRssRefreshJob:
         mock_rss_repo.update_status.assert_called_once_with(1, "Success", None)
 
     @pytest.mark.asyncio
-    async def test_global_filter_drops_matching_torrents(self):
+    @pytest.mark.parametrize(
+        ("rules", "expected_720", "expected_1080"),
+        [
+            (["720"], (True, ("720",)), (False, ())),
+            # Rules are matched one by one: "(?x)" must not turn "#" into a comment.
+            (["(?x)720", "#"], (True, ("(?x)720",)), (False, ())),
+            ([""], (False, ()), (False, ())),
+        ],
+    )
+    async def test_global_filter_drops_matching_torrents(
+        self, rules, expected_720, expected_1080
+    ):
         """Torrents matching global filter still reach the pipeline with a flag."""
         from module.domain.models.torrent import Torrent as OrmTorrent
 
@@ -151,8 +162,7 @@ class TestRssRefreshJob:
                 "module.scheduler.jobs.rss_refresh.RSSEngine.parse_rss_feed",
                 return_value=[torrent_720, torrent_1080],
             ),
-            # Global filter rule that matches "720"
-            patch("module.scheduler.jobs.rss_refresh.settings.rss_parser.filter", ["720"]),
+            patch("module.scheduler.jobs.rss_refresh.settings.rss_parser.filter", rules),
             patch(
                 "module.scheduler.jobs.rss_refresh._parse_torrent_title",
                 return_value=("Anime", 1, None, None),
@@ -177,11 +187,9 @@ class TestRssRefreshJob:
         items = captured_feed_items[0]
         assert len(items) == 2
         assert items[0].raw_name == "Anime S01E01 [720p].mkv"
-        assert items[0].globally_filtered is True
-        assert items[0].global_filter_matches == ("720",)
+        assert (items[0].globally_filtered, items[0].global_filter_matches) == expected_720
         assert items[1].raw_name == "Anime S01E01 [1080p].mkv"
-        assert items[1].globally_filtered is False
-        assert items[1].global_filter_matches == ()
+        assert (items[1].globally_filtered, items[1].global_filter_matches) == expected_1080
 
     @pytest.mark.asyncio
     async def test_fetch_error_is_caught_and_status_updated(self):

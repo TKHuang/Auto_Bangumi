@@ -9,7 +9,6 @@ import string
 from module.conf.const import MIKAN_SEASON_RSS_PATTERN, is_mikan_season_rss
 from module.domain.filters import (
     bangumi_filter_pattern,
-    compile_global_filter,
     excludes_by_filter,
     global_filter_pattern,
     matching_global_filters,
@@ -97,8 +96,7 @@ def outcome(fn, *args):
         return ("re.error",)
 
 def new_globally_filtered(name, rules):
-    gf = compile_global_filter(rules)
-    return bool(gf and gf.search(name))
+    return bool(matching_global_filters(name, rules))
 
 def old_globally_filtered(name, rules):
     return old_is_globally_filtered(name, old_build_global(rules))

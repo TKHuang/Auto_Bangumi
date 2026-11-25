@@ -115,6 +115,13 @@ class TestGetTorrents:
             torrents = rc.get_torrents("http://example.com/rss")
         assert len(torrents) == 3
 
+    def test_empty_global_rule_is_ignored(self):
+        rc = self._setup_rc(SAMPLE_RSS_XML)
+        with patch("module.network.request_contents.settings") as mock_settings:
+            mock_settings.rss_parser.filter = ["", "\\d+-\\d+"]
+            torrents = rc.get_torrents("http://example.com/rss")
+        assert len(torrents) == 2
+
     def test_filter_excludes_matching_torrents(self):
         rc = self._setup_rc(SAMPLE_RSS_XML)
         with patch("module.network.request_contents.settings") as mock_settings:
