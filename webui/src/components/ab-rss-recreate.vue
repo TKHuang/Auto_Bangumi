@@ -1,5 +1,6 @@
 <script lang="ts" setup>
 import { until, useDebounceFn } from '@vueuse/core';
+import { onBeforeUnmount } from 'vue';
 import type { BangumiAPI, BangumiRule } from '#/bangumi';
 import { ruleTemplate } from '#/bangumi';
 import type { RSS } from '#/rss';
@@ -79,12 +80,13 @@ const editedPreviews = ref<Set<number>>(new Set());
 // overwrites keep/exclude choices made on a newer preview, while a reload sent
 // later (card expand, filter change) still replaces it.
 // Once the user has clicked a torrent in the shown preview, a reply for the
-// same parameters is dropped too: it holds the same list and would only undo
-// the click. A reply for other parameters still replaces it.
+// same parameters to a request sent before the click is dropped too: it would
+// only undo the click. A request sent after the click (card expand, filter
+// edited back) asks for a fresh list, so its reply still replaces the preview.
 const latestPreviewKey = new Map<number, string>();
 const appliedPreviewKey = new Map<number, string>();
 const appliedPreviewSequence = new Map<number, number>();
-const touchedPreviews = new Set<number>();
+const touchedAtSequence = new Map<number, number>();
 let previewSequence = 0;
 let previewGeneration = 0;
 
@@ -160,7 +162,8 @@ async function loadPreview(index: number) {
   try {
     const torrents = await apiDownload.analysisTorrents(...request);
     const keepsChoices =
-      touchedPreviews.has(index) && appliedPreviewKey.get(index) === key;
+      appliedPreviewKey.get(index) === key &&
+      sequence <= (touchedAtSequence.get(index) ?? 0);
     if (
       isCurrent() &&
       !keepsChoices &&
@@ -169,7 +172,7 @@ async function loadPreview(index: number) {
       previews.value.set(index, torrents);
       appliedPreviewSequence.set(index, sequence);
       appliedPreviewKey.set(index, key);
-      touchedPreviews.delete(index);
+      touchedAtSequence.delete(index);
       previewFailed.value.delete(index);
     }
   } catch (e) {
@@ -307,7 +310,7 @@ function resetBangumi() {
   latestPreviewKey.clear();
   appliedPreviewKey.clear();
   appliedPreviewSequence.clear();
-  touchedPreviews.clear();
+  touchedAtSequence.clear();
   previewGeneration += 1;
   previewLoading.value.clear();
   previewFailed.value.clear();
@@ -344,6 +347,11 @@ watch(show, (visible) => {
     }
     cleanupState();
   }
+});
+
+// An unmounted dialog is closed: its loads still in flight call nothing more.
+onBeforeUnmount(() => {
+  previewGeneration += 1;
 });
 
 defineExpose({
@@ -460,7 +468,7 @@ function toggleExpand(index: number) {
 
 function toggleTorrent(index: number, torrent: { filter: boolean }) {
   torrent.filter = !torrent.filter;
-  touchedPreviews.add(index);
+  touchedAtSequence.set(index, previewSequence);
 }
 
 function showDeleteFilesDialog(action: 'subscribe') {
@@ -483,11 +491,15 @@ async function subscribe() {
 }
 
 // One bangumi goes to /rss/subscribe, several to /rss/subscribe/batch. Only one
-// subscribe runs at a time, so the close lock lasts until it answers.
+// subscribe runs at a time, so the close lock lasts until it answers. A reply
+// that arrives after open() replaced the dialog belongs to the old feed: it
+// refreshes the list but neither closes nor unlocks the new dialog.
 async function doSubscribe(deleteFiles: boolean) {
   const rss = rssItem.value;
   const list = bangumiList.value;
   if (!rss || list.length === 0 || loading.subscribe) return;
+  const generation = previewGeneration;
+  const replaced = () => generation !== previewGeneration;
 
   const selections = list.map((_, index) => {
     const torrents = previewOf(index);
@@ -513,15 +525,16 @@ async function doSubscribe(deleteFiles: boolean) {
       await apiDownload.subscribeBatch(list, rss, deleteFiles, selections);
       message.success(t('rss.subscribe_success_count', { count: list.length }));
     }
+    getAll();
+    if (replaced()) return;
     subscriptionCompleted.value = true;
     emit('subscribed');
-    getAll();
     show.value = false;
   } catch (e) {
     console.error('Subscribe failed:', e);
     message.error(t('notify.update_failed'));
   } finally {
-    loading.subscribe = false;
+    if (!replaced()) loading.subscribe = false;
   }
 }
 </script>

@@ -643,6 +643,49 @@ describe('preview replies applied in request order', () => {
     await flushPromises();
     expect(await excludeThenSubscribe(second)).toEqual([[], ['h-ep1']]);
   });
+
+  it('shows a card-expand reload sent after a manual exclusion', async () => {
+    let aCount = 0;
+    api.analysisTorrents.mockReset();
+    api.analysisTorrents.mockImplementation(async (_feed, _filter, title) => {
+      if (title !== 'A') return [torrent('b', false)];
+      aCount++;
+      return aCount === 1
+        ? [torrent('Aone', false)]
+        : [torrent('Aone', false), torrent('Anew', false)];
+    });
+    await openRecreate({ data: ['A', 'B'].map((title_raw) => bangumiApi({ title_raw })) });
+    await leaf('Aone').trigger('click');
+    await leaf('rss.bangumi #1').trigger('click');
+    await leaf('rss.bangumi #1').trigger('click');
+    await flushPromises();
+    expect(aCount).toBe(2);
+    expect(wrapper!.text()).toContain('Anew');
+    await wrapper!.findAll('button').at(-1)!.trigger('click');
+    await flushPromises();
+    expect(api.subscribeBatch.mock.calls[0][3]?.[0]).toEqual({
+      included_hashes: ['h-Aone', 'h-Anew'],
+      excluded_hashes: [],
+    });
+  });
+
+  it('shows a reply for a filter edited back after a manual exclusion', async () => {
+    const current = deferred();
+    queuePreviews(
+      Promise.resolve([torrent('ep1', false)]),
+      new Promise<Rows>(() => {}),
+      current.promise
+    );
+    await openRecreate({ data: [bangumiApi({ title_raw: 'Solo' })] });
+    await leaf('ep1').trigger('click');
+    for (const filter of ['1080', '720']) {
+      await editFilter(filter);
+      await waitDebounce();
+    }
+    current.resolve([torrent('ep1', false), torrent('ep2', false)]);
+    await flushPromises();
+    expect(wrapper!.text()).toContain('ep2');
+  });
 });
 
 describe('issue 13 review follow-ups', () => {
@@ -946,5 +989,55 @@ describe('a subscribe in flight', () => {
     await flushPromises();
     expect(buttonNamed('rss.delete_files_no')).toBeUndefined();
     expect(api.subscribe).toHaveBeenCalledTimes(1);
+  });
+
+  async function subscribeThenOpenAnother() {
+    let finishOld!: (reply: Reply) => void;
+    let failOld!: (error: Error) => void;
+    api.subscribe.mockImplementationOnce(
+      () => new Promise<Reply>((resolve, reject) => { finishOld = resolve; failOld = reject; })
+    );
+    api.analysisTorrents.mockReset();
+    api.analysisTorrents.mockResolvedValue([torrent('ep1', false)]);
+    await openRecreate({ data: [bangumiApi({ title_raw: 'Solo' })] });
+    await buttonNamed('topbar.add.subscribe')!.trigger('click');
+    await flushPromises();
+    const next = { ...rss, id: 8, url: 'https://mikan.test/next' };
+    api.rssGet.mockResolvedValue([next]);
+    api.recreate.mockResolvedValue([bangumiApi({ title_raw: 'Next', rss_link: next.url, rss_id: next.id })]);
+    await (wrapper!.vm as unknown as { open: (id: number) => Promise<void> }).open(next.id);
+    await flushPromises();
+    return { finishOld, failOld };
+  }
+
+  it('keeps a dialog opened while an older subscribe answers', async () => {
+    const { finishOld } = await subscribeThenOpenAnother();
+    finishOld({ msg_en: '', msg_zh: '' });
+    await flushPromises();
+    expect(popup().props('show')).toBe(true);
+    expect(wrapper!.find('[data-rule="Next"]').exists()).toBe(true);
+  });
+
+  it('keeps the close lock of a new subscribe when an older one fails', async () => {
+    const { failOld } = await subscribeThenOpenAnother();
+    api.subscribe.mockImplementationOnce(() => new Promise<Reply>(() => {}));
+    await buttonNamed('topbar.add.subscribe')!.trigger('click');
+    await flushPromises();
+    failOld(new Error('old subscribe failed'));
+    await flushPromises();
+    expect(popup().attributes('escape-close')).toBe('false');
+  });
+
+  it('parses nothing after the dialog is unmounted while its pending titles load', async () => {
+    let finishPending!: (pending: BangumiAPI[]) => void;
+    api.getPendingBangumi.mockImplementationOnce(
+      () => new Promise<BangumiAPI[]>((resolve) => { finishPending = resolve; })
+    );
+    await openRecreate({ data: [bangumiApi({ title_raw: 'Solo' })], awaitOpen: false });
+    wrapper!.unmount();
+    wrapper = null;
+    finishPending([]);
+    await flushPromises();
+    expect(api.recreate).not.toHaveBeenCalled();
   });
 });
