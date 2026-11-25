@@ -78,4 +78,28 @@ describe('rss store getAll', () => {
     await newer;
     expect(store.rss.map(({ id }) => id)).toEqual([8]);
   });
+
+  it('drops a reply sent before a delete even when the reread fails', async () => {
+    let answerOld!: (rows: RSS[]) => void;
+    vi.mocked(apiRSS.get)
+      .mockResolvedValueOnce([feed(7)])
+      .mockImplementationOnce(() => new Promise<RSS[]>((resolve) => { answerOld = resolve; }))
+      .mockRejectedValueOnce(new Error('503'));
+    const store = useRSSStore();
+    await store.getAll();
+    const beforeDelete = store.getAll();
+    store.dropListRepliesInFlight();
+    await expect(store.getAll()).rejects.toThrow('503');
+    answerOld([feed(7), feed(8)]);
+    await beforeDelete;
+    expect(store.rss.map(({ id }) => id)).toEqual([7]);
+  });
+
+  it('shows the first reread after a delete', async () => {
+    vi.mocked(apiRSS.get).mockResolvedValueOnce([feed(7)]);
+    const store = useRSSStore();
+    store.dropListRepliesInFlight();
+    await store.getAll();
+    expect(store.rss.map(({ id }) => id)).toEqual([7]);
+  });
 });

@@ -112,6 +112,7 @@ async function handleRecreateCancel(rssId: number) {
   if (pendingRssId.value === rssId) {
     try {
       await apiRSS.delete(rssId);
+      rssStore.dropListRepliesInFlight();
       console.log('[Topbar] Orphan RSS deleted:', rssId);
     } catch (e) {
       console.error('[Topbar] Failed to delete orphan RSS:', e);

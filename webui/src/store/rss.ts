@@ -41,6 +41,17 @@ export const useRSSStore = defineStore('rss', () => {
     rss.value = [...enabled, ...disabled];
   }
 
+  // After a change the list must reflect (an RSS deleted), a reply to a
+  // request sent before it is out of date even when no newer reply arrives.
+  function dropListRepliesInFlight() {
+    appliedRequest = listRequest + 1;
+  }
+
+  async function refreshListAndPending() {
+    await getAll();
+    await refreshPendingCounts(true);
+  }
+
   async function updatePendingCounts() {
     const snapshot = [...rss.value];
     const results: Array<{ id: number; count: number }> = [];
@@ -131,6 +142,8 @@ export const useRSSStore = defineStore('rss', () => {
     pendingReviewTotal,
 
     getAll,
+    dropListRepliesInFlight,
+    refreshListAndPending,
     refreshPendingCounts,
     updateRSS,
     disableRSS,

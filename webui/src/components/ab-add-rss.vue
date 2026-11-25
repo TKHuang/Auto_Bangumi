@@ -14,7 +14,12 @@ const show = defineModel('show', { default: false });
 
 const message = useMessage();
 const { getAll } = useBangumiStore();
-const { getAll: getRSS } = useRSSStore();
+const { refreshListAndPending } = useRSSStore();
+function refreshRSS() {
+  refreshListAndPending().catch((e) =>
+    console.error('[AddRSS] Failed to refresh RSS list:', e)
+  );
+}
 const { t, returnUserLangText } = useMyI18n();
 
 const rssModel = defineModel<RSS>('rss');
@@ -155,7 +160,7 @@ function addRss() {
       },
       onSuccess() {
         show.value = false;
-        getRSS();
+        refreshRSS();
       },
       onFinally() {
         windowState.loading = false;
@@ -176,12 +181,12 @@ function addRss() {
             aggregate: rss.value.aggregate,
           });
           show.value = false;
-          // Do NOT call getRSS() - parent handles refresh after subscription/setup
+          // Do NOT refresh here - parent handles refresh after subscription/setup
         } else {
            // Fallback if no rss_id returned (shouldn't happen with updated API)
            message.success(t('notify.success'));
            show.value = false;
-           getRSS();
+           refreshRSS();
         }
       },
       onError(err) {
