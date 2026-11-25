@@ -991,3 +991,74 @@ class TestGetAggregatePending:
             }
         ]
         mock_collect.assert_awaited_once()
+
+
+@pytest.mark.asyncio
+class TestDeleteRSSFilesOwnership:
+    """Deleting an RSS with files keeps files another subscription still uses."""
+
+    HASH_SHARED = "a" * 40
+    HASH_OWN = "b" * 40
+    FOLDER = "/Old/Season 1"
+
+    async def _seed(self, session, other_row_state):
+        from module.domain.models.bangumi import Bangumi
+        from module.domain.models.rss import RSSItem
+        from module.domain.models.series import Series
+        from module.domain.models.torrent import Torrent
+
+        session.add_all([RSSItem(id=i, url=f"https://example.org/{i}") for i in (1, 2)])
+        session.add(Series(id=1, canonical_title="Old", normalized_title="old", root_path="/Old"))
+        session.add_all([
+            Bangumi(id=i, series_id=1, rss_id=i, mikan_subgroup_id=i) for i in (1, 2)
+        ])
+        session.add(Torrent(
+            id=1, bangumi_id=1, rss_id=1, hash=self.HASH_SHARED,
+            name="[A] Old - 01.mkv", downloaded=True, pikpak_cloud_path=self.FOLDER,
+        ))
+        session.add(Torrent(
+            id=2, bangumi_id=2, rss_id=2, hash=self.HASH_SHARED, name="", url="",
+            downloaded=True, state=other_row_state,
+        ))
+        await session.commit()
+
+    async def _delete_rss_2(self, session):
+        from module.api.v1 import rss as rss_api
+
+        downloader = AsyncMock()
+        with patch.object(rss_api, "create_downloader", return_value=downloader):
+            response = await rss_api.delete_rss(2, True, session)
+        assert response.status_code == 200
+        return downloader
+
+    async def test_excluded_sentinel_does_not_trash_other_rss_folder(self, db_session):
+        from module.domain.models.torrent import Torrent, TorrentState
+
+        await self._seed(db_session, TorrentState.EXCLUDED)
+
+        downloader = await self._delete_rss_2(db_session)
+
+        deleted = [h for call in downloader.torrents_delete.await_args_list for h in call.args[0]]
+        assert self.HASH_SHARED not in deleted
+        survivor = await db_session.get(Torrent, 1)
+        assert survivor is not None
+        assert survivor.pikpak_cloud_path == self.FOLDER
+
+    async def test_hash_owned_by_other_rss_bangumi_is_skipped(self, db_session):
+        from module.domain.models.torrent import Torrent, TorrentState
+
+        await self._seed(db_session, TorrentState.PENDING)
+        db_session.add(Torrent(
+            id=3, bangumi_id=2, rss_id=2, hash=self.HASH_OWN,
+            name="[B] Old - 01.mkv", downloaded=True, pikpak_cloud_path=self.FOLDER,
+        ))
+        await db_session.commit()
+
+        downloader = await self._delete_rss_2(db_session)
+
+        downloader.torrents_delete.assert_awaited_once()
+        hashes, tracked = downloader.torrents_delete.await_args.args
+        assert list(hashes) == [self.HASH_OWN]
+        assert [(t.hash, t.save_path, t.owns_folder) for t in tracked] == [
+            (self.HASH_OWN, self.FOLDER, False)
+        ]

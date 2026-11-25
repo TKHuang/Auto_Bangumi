@@ -117,10 +117,12 @@ class RSSRepository:
         """Collect torrent hashes reachable from this RSS for file deletion.
 
         Includes torrents linked directly by ``rss_id`` and indirectly via
-        descendant bangumi rows (both direct and rss_link fallback). Excluded
-        sentinel rows (empty hash) are filtered out.
+        descendant bangumi rows (both direct and rss_link fallback). EXCLUDED
+        sentinel rows are skipped, and so are hashes a bangumi outside this RSS
+        also owns: they share one downloader task and its files.
         """
-        from module.domain.models.torrent import Torrent
+        from module.domain.models.torrent import Torrent, TorrentState
+        from module.repositories.torrent import TorrentRepository
 
         rss = await self.get_by_id(id)
         if not rss:
@@ -132,6 +134,7 @@ class RSSRepository:
             and_(
                 Torrent.hash.is_not(None),
                 Torrent.hash != "",
+                Torrent.state != TorrentState.EXCLUDED,
                 (Torrent.rss_id == id) | (Torrent.bangumi_id.in_(bangumi_ids)),
             )
         )
@@ -142,7 +145,10 @@ class RSSRepository:
             if raw and raw not in seen:
                 seen.add(raw)
                 hashes.append(raw)
-        return hashes
+        shared = await TorrentRepository(self.session).get_hashes_owned_elsewhere(
+            hashes, set(bangumi_ids)
+        )
+        return [h for h in hashes if h not in shared]
 
     async def cascade_delete(self, id: int) -> bool:
         from module.domain.models.bangumi import Bangumi
