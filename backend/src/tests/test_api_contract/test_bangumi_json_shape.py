@@ -223,11 +223,20 @@ async def test_update_writes_series_and_path_override(client):
     async with _patched_update_route() as (downloader, renamer):
         resp = await client.patch("/api/v1/bangumi/update/1", json=payload)
     assert resp.status_code == 200
+    saved = {
+        **FRIEREN,
+        "rss_id": None, "official_title": "Sousou no Frieren", "year": "2024",
+        "season": 3, "group_name": "SweetSub", "offset": 1,
+        "poster_link": None, "rule_name": None,
+        "save_path": "/downloads/Sousou no Frieren (2024)/Season 3",
+        "version": 2, "series_version": 2,
+    }
     # The message reads the title after the update: old_data is the same
-    # identity-map row the repository just wrote.
+    # identity-map row the repository just wrote. ``data`` is that row.
     assert resp.content == _body({
         "msg_en": "Update rule for Sousou no Frieren",
         "msg_zh": "更新 Sousou no Frieren 规則",
+        "data": saved,
     })
     downloader.move_torrent.assert_awaited_once()
     assert downloader.move_torrent.await_args.args[2] == (
@@ -236,14 +245,7 @@ async def test_update_writes_series_and_path_override(client):
     renamer.return_value.rename_bangumi.assert_awaited_once_with(downloader, 1)
 
     after = await client.get("/api/v1/bangumi/get/1")
-    assert after.content == _body({
-        **FRIEREN,
-        "rss_id": None, "official_title": "Sousou no Frieren", "year": "2024",
-        "season": 3, "group_name": "SweetSub", "offset": 1,
-        "poster_link": None, "rule_name": None,
-        "save_path": "/downloads/Sousou no Frieren (2024)/Season 3",
-        "version": 2, "series_version": 2,
-    })
+    assert after.content == _body(saved)
 
 
 async def test_update_with_null_year_clears_series_year(client):

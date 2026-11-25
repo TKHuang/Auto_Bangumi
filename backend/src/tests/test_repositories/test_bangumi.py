@@ -535,6 +535,44 @@ class TestBangumiRepository:
         count = await repo.disable_many([])
         assert count == 0
 
+    async def test_bulk_updates_bump_version(self, db_session):
+        """A stale edit is refused by version, so every SQL UPDATE that
+        changes a rule must move it."""
+        repo = BangumiRepository(db_session)
+        series = await _add_series(db_session)
+        keep = await repo.create({"series_id": series.id, "group_name": "Keep"})
+        sibling = await repo.create(
+            {"series_id": series.id, "group_name": "Sibling", "mikan_subgroup_id": 2}
+        )
+
+        async def versions():
+            await db_session.refresh(keep)
+            await db_session.refresh(sibling)
+            return keep.version, sibling.version
+
+        assert await versions() == (1, 1)
+        await repo.deactivate_siblings_in_series(series.id, except_bangumi_id=keep.id)
+        assert await versions() == (1, 2)
+        await repo.reset_all()
+        assert await versions() == (2, 3)
+        await repo.disable_many([keep.id])
+        assert await versions() == (3, 3)
+
+    async def test_writing_the_stored_value_does_not_bump_version(self, db_session):
+        repo = BangumiRepository(db_session)
+        series = await _add_series(db_session)
+        bangumi = await repo.create({"series_id": series.id, "group_name": "G"})
+
+        await repo.update_simple(
+            bangumi.id,
+            BangumiPatch(group_name="G"),
+            SeriesPatch(canonical_title=series.canonical_title, season=1),
+        )
+        await db_session.refresh(bangumi)
+        await db_session.refresh(series)
+
+        assert (bangumi.version, series.version) == (1, 1)
+
     async def test_delete_all_deletes_all_bangumi(self, db_session):
         repo = BangumiRepository(db_session)
         s1 = await _add_series(db_session, suffix="1")

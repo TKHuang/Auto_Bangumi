@@ -4,6 +4,7 @@ The routes are called directly with a real session; only the downloader is
 mocked. ``create_downloader`` is patched in every loaded module that imported
 it, so these tests keep pinning behavior wherever the route body lives.
 """
+import json
 import sys
 from contextlib import ExitStack
 from datetime import datetime
@@ -166,8 +167,13 @@ class TestUpdateRule:
             response = await bangumi_api.update_rule(1, data, session=db_session)
 
         assert response.status_code == 200
-        assert response.body.decode() == (
-            '{"msg_en":"Update rule for New Show","msg_zh":"更新 New Show 规則"}'
+        body = json.loads(response.body)
+        assert (body["msg_en"], body["msg_zh"]) == (
+            "Update rule for New Show", "更新 New Show 规則",
+        )
+        assert set(body) == {"msg_en", "msg_zh", "data"}
+        assert (body["data"]["official_title"], body["data"]["save_path"]) == (
+            "New Show", "/dl/New Show/Season 1",
         )
         assert downloader.method_calls[0][0] == "move_torrent"
         hashes, _owned, path = downloader.move_torrent.await_args.args

@@ -190,7 +190,7 @@ class BangumiRepository:
         stmt = (
             update(Bangumi)
             .where(Bangumi.deleted == False)
-            .values(added=False, eps_collect=False)
+            .values(added=False, eps_collect=False, version=Bangumi.version + 1)
         )
         await self.session.execute(stmt)
         await self.session.flush()
@@ -377,7 +377,11 @@ class BangumiRepository:
     async def disable_many(self, ids: list[int]) -> int:
         if not ids:
             return 0
-        stmt = update(Bangumi).where(Bangumi.id.in_(ids)).values(deleted=True)
+        stmt = (
+            update(Bangumi)
+            .where(Bangumi.id.in_(ids))
+            .values(deleted=True, version=Bangumi.version + 1)
+        )
         result = await self.session.execute(stmt)
         await self.session.flush()
         return result.rowcount
@@ -411,6 +415,57 @@ class BangumiRepository:
         _apply(bangumi, patch, series)
         await self.session.flush()
         return True
+
+    async def update_if_unchanged(
+        self, bangumi: Bangumi, patch: BangumiPatch, series: SeriesPatch
+    ) -> bool:
+        """Write ``patch`` and ``series`` only if no one wrote the rows since
+        ``bangumi`` was loaded: the bangumi version, and the series version
+        when ``series`` has fields. Both versions move. Returns False and
+        writes nothing when a version moved."""
+        bangumi_values = patch.model_dump(exclude_unset=True)
+        series_values = series.model_dump(exclude_unset=True)
+        conditions = [Bangumi.id == bangumi.id, Bangumi.version == bangumi.version]
+        if series_values:
+            series_version = (
+                select(Series.version)
+                .where(Series.id == bangumi.series_id)
+                .scalar_subquery()
+            )
+            conditions.append(series_version == bangumi.series.version)
+        # The bangumi UPDATE checks both versions in one statement and takes
+        # SQLite's write lock, so the series UPDATE below cannot miss.
+        result = await self.session.execute(
+            update(Bangumi)
+            .where(*conditions)
+            .values(**bangumi_values, version=Bangumi.version + 1)
+            .execution_options(synchronize_session=False)
+        )
+        if result.rowcount == 0:
+            return False
+        if series_values:
+            result = await self.session.execute(
+                update(Series)
+                .where(Series.id == bangumi.series_id)
+                .values(**series_values, version=Series.version + 1)
+                .execution_options(synchronize_session=False)
+            )
+            if result.rowcount == 0:
+                raise ConcurrentModificationError(
+                    "Series", bangumi.series_id, bangumi.series.version
+                )
+        await self.session.refresh(bangumi.series)
+        await self.session.refresh(bangumi)
+        return True
+
+    async def record_location(self, id: int, path: str) -> None:
+        """Set the save path the files were moved to, whatever else changed."""
+        await self.session.execute(
+            update(Bangumi)
+            .where(Bangumi.id == id)
+            .values(path_override=path, version=Bangumi.version + 1)
+            .execution_options(synchronize_session=False)
+        )
 
     async def get_by_series_and_subgroup(
         self, series_id: int, mikan_subgroup_id: int
@@ -488,7 +543,7 @@ class BangumiRepository:
                 Bangumi.deleted == False,
                 Bangumi.active == True,
             )
-            .values(active=False)
+            .values(active=False, version=Bangumi.version + 1)
         )
         result = await self.session.execute(stmt)
         await self.session.flush()

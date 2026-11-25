@@ -5,7 +5,7 @@ from typing import Any
 
 import sqlalchemy as sa
 from sqlalchemy import MetaData, event
-from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column
+from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column, object_session
 
 
 # Naming conventions for constraints
@@ -73,5 +73,9 @@ class VersionMixin:
 # Event listener to auto-increment version on update
 @event.listens_for(VersionMixin, "before_update", propagate=True)
 def increment_version(mapper: Any, connection: Any, target: VersionMixin) -> None:
-    """Automatically increment version on update."""
+    """Increment version when a column value really changes. The event also
+    fires for rows whose attributes were set to the value they already had."""
+    session = object_session(target)
+    if session is not None and not session.is_modified(target, include_collections=False):
+        return
     target.version += 1

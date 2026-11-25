@@ -304,7 +304,7 @@ class TestUpdateBangumi:
                     with patch("module.services.bangumi_rules.RenamerService") as mock_renamer_cls:
                         mock_b = AsyncMock()
                         mock_b_cls.return_value = mock_b
-                        mock_b.get_by_id.return_value = _mock_bangumi_obj()
+                        mock_b.get_by_id.return_value = _orm_bangumi()
                         mock_t = AsyncMock()
                         mock_t_cls.return_value = mock_t
                         mock_dl.return_value = AsyncMock()

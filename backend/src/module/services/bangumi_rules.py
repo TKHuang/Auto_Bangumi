@@ -7,7 +7,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from module.concurrency.rename_lock import rename_lock_guard
 from module.conf import settings
 from module.domain.value_objects import ResponseModel, gen_save_path
-from module.models.bangumi import BangumiUpdate
+from module.models.bangumi import BangumiRead, BangumiUpdate
 from module.repositories.bangumi import BangumiPatch, BangumiRepository, SeriesPatch
 from module.repositories.torrent import TorrentRepository
 from module.services.downloader.factory import create_downloader
@@ -35,16 +35,43 @@ def _not_found(bangumi_id: int) -> ResponseModel:
     )
 
 
-def _is_stale(row, data: BangumiUpdate) -> bool:
+def _is_stale(row, data: BangumiUpdate, changes_series: bool) -> bool:
     """True when the client sent a version and the row has moved past it.
-    Title, season, year and poster live on the Series, so its version
-    counts too."""
+    Title, season, year and poster live on the Series, which other
+    subtitle groups share, so its version counts only when the request
+    changes one of them."""
     if data.version is not None and data.version != row.version:
         return True
     return (
-        data.series_version is not None
+        changes_series
+        and data.series_version is not None
         and data.series_version != row.series.version
     )
+
+
+def _version_conflict(msg_en: str, msg_zh: str) -> ResponseModel:
+    return ResponseModel(
+        status=False,
+        status_code=409,
+        msg_en=msg_en,
+        msg_zh=msg_zh,
+        error_type="version_conflict",
+    )
+
+
+def _series_changes(row, data: BangumiUpdate) -> dict:
+    """The series fields the request sets to a value other than the stored one."""
+    sent = data.model_fields_set
+    fields = {}
+    if "official_title" in sent:
+        fields["canonical_title"] = data.official_title
+    if "season" in sent:
+        fields["season"] = data.season
+    if "poster_link" in sent:
+        fields["poster_url"] = data.poster_link
+    if "year" in sent:
+        fields["year"] = int(data.year) if data.year is not None else None
+    return {k: v for k, v in fields.items() if getattr(row.series, k) != v}
 
 
 async def owned_hashes(
@@ -79,13 +106,11 @@ async def update_rule(
             msg_zh=f"无法找到 id {bangumi_id} 的数据",
         )
 
-    if _is_stale(old_data, data):
-        return ResponseModel(
-            status=False,
-            status_code=409,
-            msg_en="This bangumi was changed elsewhere. Reload the page and edit again.",
-            msg_zh="该番剧已在别处被修改，请重新加载页面后再编辑。",
-            error_type="version_conflict",
+    series_fields = _series_changes(old_data, data)
+    if _is_stale(old_data, data, bool(series_fields)):
+        return _version_conflict(
+            "This bangumi was changed elsewhere. Reload the page and edit again.",
+            "该番剧已在别处被修改，请重新加载页面后再编辑。",
         )
 
     async with rename_lock_guard() as lock:
@@ -109,6 +134,7 @@ async def update_rule(
         downloader = create_downloader(settings)
 
         columns = data.model_dump(include=_BANGUMI_COLUMNS & sent)
+        moved = None
         if sent & _LOCATION_FIELDS:
             path = gen_save_path(settings.downloader.path, title, season, year)
             match_list = await owned_hashes(torrent_repo, old_data)
@@ -121,19 +147,30 @@ async def update_rule(
                 if moved:
                     await torrent_repo.record_moved(moved, path)
             columns["path_override"] = path
+        columns = {k: v for k, v in columns.items() if getattr(old_data, k) != v}
 
-        series_fields = {}
-        if "official_title" in sent:
-            series_fields["canonical_title"] = data.official_title
-        if "season" in sent:
-            series_fields["season"] = data.season
-        if "poster_link" in sent:
-            series_fields["poster_url"] = data.poster_link
-        if "year" in sent:
-            series_fields["year"] = int(data.year) if data.year is not None else None
-        await bangumi_repo.update_simple(
-            bangumi_id, BangumiPatch(**columns), SeriesPatch(**series_fields)
-        )
+        # The file move can take long; a write that landed meanwhile wins.
+        if (columns or series_fields) and not await bangumi_repo.update_if_unchanged(
+            old_data, BangumiPatch(**columns), SeriesPatch(**series_fields)
+        ):
+            if moved and "path_override" in columns:
+                # The files are in the new folder already; record it so the
+                # rule keeps pointing at them.
+                await bangumi_repo.record_location(bangumi_id, columns["path_override"])
+                await session.commit()
+                return _version_conflict(
+                    "This bangumi was changed elsewhere while saving. Its files "
+                    f"were moved to {columns['path_override']}; the other changes "
+                    "were not saved. Reload the page and edit again.",
+                    "保存时该番剧已在别处被修改。文件已移动到 "
+                    f"{columns['path_override']}，其他修改未保存，请重新加载页面后再编辑。",
+                )
+            await session.commit()
+            return _version_conflict(
+                "This bangumi was changed elsewhere while saving; nothing was "
+                "saved. Reload the page and edit again.",
+                "保存时该番剧已在别处被修改，未保存任何修改，请重新加载页面后再编辑。",
+            )
 
         renamed_count = 0
         if rename_fields_changed:
@@ -154,10 +191,12 @@ async def update_rule(
         msg_suffix_en = f" (renamed {renamed_count} files)" if renamed_count else ""
         msg_suffix_zh = f"（重命名了 {renamed_count} 个文件）" if renamed_count else ""
         _title = old_data.title
-        return _ok(
+        response = _ok(
             f"Update rule for {_title}{msg_suffix_en}",
             f"更新 {_title} 规則{msg_suffix_zh}",
         )
+        response.data = BangumiRead.from_row(old_data).model_dump(mode="json")
+        return response
 
 
 async def delete_rule(

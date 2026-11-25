@@ -347,6 +347,218 @@ class TestUpdateVersionConflict:
         assert after["filter"] == "HEVC"
 
 
+def _add_second_subgroup(bangumi_id: int) -> int:
+    """A second bangumi on the same Series, as another subtitle group."""
+    from sqlalchemy.orm import Session
+
+    from module.database.engine import sync_engine
+    from module.domain.models.bangumi import Bangumi
+
+    with Session(sync_engine) as session:
+        first = session.get(Bangumi, bangumi_id)
+        other = Bangumi(
+            series_id=first.series_id, group_name="Group 2", mikan_subgroup_id=99999
+        )
+        session.add(other)
+        session.commit()
+        return other.id
+
+
+@pytest.mark.e2e
+class TestUpdateVersionRaces:
+    """Issue 13 review of item 16: false 409s and lost writes around a save."""
+
+    def test_saved_row_comes_back_so_the_next_save_is_not_stale(self, authed_client):
+        """A: the tab saves again before its list reload finishes."""
+        client, mock_dl, token = authed_client
+        add_non_aggregate_rss(client)
+        loaded = get_all_bangumi(client).json()[0]
+        bangumi_id = loaded["id"]
+
+        first = client.patch(
+            f"/api/v1/bangumi/update/{bangumi_id}",
+            json=_edit_from(loaded, filter="first"),
+        )
+        assert first.status_code == 200, first.text
+        body = first.json()
+        assert body["msg_en"] and body["msg_zh"]
+        saved = body["data"]
+        assert saved == client.get(f"/api/v1/bangumi/get/{bangumi_id}").json()
+
+        second = client.patch(
+            f"/api/v1/bangumi/update/{bangumi_id}",
+            json=_edit_from(saved, filter="second"),
+        )
+        assert second.status_code == 200, second.text
+        assert client.get(f"/api/v1/bangumi/get/{bangumi_id}").json()["filter"] == "second"
+
+    def test_subgroups_of_one_series_edit_their_own_filters(self, authed_client):
+        """B: an unchanged series in the body is neither written nor checked."""
+        client, mock_dl, token = authed_client
+        add_non_aggregate_rss(client)
+        first = get_all_bangumi(client).json()[0]
+        other_id = _add_second_subgroup(first["id"])
+        other = client.get(f"/api/v1/bangumi/get/{other_id}").json()
+
+        one = client.patch(
+            f"/api/v1/bangumi/update/{first['id']}",
+            json=_edit_from(first, filter="group-one"),
+        )
+        two = client.patch(
+            f"/api/v1/bangumi/update/{other_id}",
+            json=_edit_from(other, filter="group-two"),
+        )
+
+        assert (one.status_code, two.status_code) == (200, 200), two.text
+        after_one = client.get(f"/api/v1/bangumi/get/{first['id']}").json()
+        after_two = client.get(f"/api/v1/bangumi/get/{other_id}").json()
+        assert (after_one["filter"], after_two["filter"]) == ("group-one", "group-two")
+        assert after_two["series_version"] == other["series_version"]
+
+    def test_subgroups_both_changing_the_shared_poster_still_conflict(
+        self, authed_client
+    ):
+        client, mock_dl, token = authed_client
+        add_non_aggregate_rss(client)
+        first = get_all_bangumi(client).json()[0]
+        other_id = _add_second_subgroup(first["id"])
+        other = client.get(f"/api/v1/bangumi/get/{other_id}").json()
+
+        one = client.patch(
+            f"/api/v1/bangumi/update/{first['id']}",
+            json=_edit_from(first, poster_link="posters/winner.jpg"),
+        )
+        two = client.patch(
+            f"/api/v1/bangumi/update/{other_id}",
+            json=_edit_from(other, poster_link="posters/loser.jpg"),
+        )
+
+        assert one.status_code == 200, one.text
+        assert two.status_code == 409
+        assert two.json()["error_type"] == "version_conflict"
+        after = client.get(f"/api/v1/bangumi/get/{other_id}").json()
+        assert after["poster_link"] == "posters/winner.jpg"
+
+    def test_bulk_disable_stops_a_save_loaded_before_it(self, authed_client):
+        """C: the bulk SQL UPDATE bumps version, so the stale save cannot
+        re-enable the rule."""
+        client, mock_dl, token = authed_client
+        add_non_aggregate_rss(client)
+        loaded = get_all_bangumi(client).json()[0]
+        bangumi_id = loaded["id"]
+
+        disabled = client.request(
+            "DELETE", "/api/v1/bangumi/disable", json=[bangumi_id]
+        )
+        assert disabled.status_code == 200, disabled.text
+        resp = client.patch(
+            f"/api/v1/bangumi/update/{bangumi_id}",
+            json=_edit_from(loaded, filter="from-old-tab"),
+        )
+
+        assert resp.status_code == 409
+        assert resp.json()["error_type"] == "version_conflict"
+        after = client.get(f"/api/v1/bangumi/get/{bangumi_id}").json()
+        assert (after["deleted"], after["filter"]) == (True, loaded["filter"])
+
+    @staticmethod
+    def _save_during_poster_refresh(client, mock_dl, url, payload):
+        """Send ``payload`` and land a poster refresh while its file move
+        waits. Returns (save response, refresh response)."""
+        import asyncio
+        from concurrent.futures import ThreadPoolExecutor
+        from threading import Event
+        from unittest.mock import patch
+
+        from module.services.poster import PosterService
+
+        entered, release = Event(), Event()
+
+        async def slow_move(hashes, tracked, path):
+            entered.set()
+            assert await asyncio.to_thread(release.wait, 8)
+            return list(hashes)
+
+        mock_dl.move_torrent.side_effect = slow_move
+        bangumi_id = url.rsplit("/", 1)[1]
+        with ThreadPoolExecutor(1) as pool:
+            pending = pool.submit(client.patch, url, json=payload)
+            try:
+                assert entered.wait(6)
+                with patch.object(
+                    PosterService, "_fetch_mikan_poster", return_value="posters/refresh.jpg"
+                ):
+                    refresh = client.post(f"/api/v1/bangumi/refresh/poster/{bangumi_id}")
+            finally:
+                release.set()
+            return pending.result(8), refresh
+
+    def test_poster_refresh_during_a_slow_save_is_kept(self, authed_client):
+        """D: the final write checks the versions it read; the file move that
+        already happened is still recorded."""
+        client, mock_dl, token = authed_client
+        add_non_aggregate_rss(client)
+        loaded = get_all_bangumi(client).json()[0]
+        bangumi_id = loaded["id"]
+        url = f"/api/v1/bangumi/update/{bangumi_id}"
+
+        save, refresh = self._save_during_poster_refresh(
+            client,
+            mock_dl,
+            url,
+            _edit_from(
+                loaded,
+                official_title="Moved Title",
+                poster_link="posters/slow.jpg",
+                filter="slow",
+            ),
+        )
+
+        assert refresh.status_code == 200, refresh.text
+        assert save.status_code == 409, save.text
+        assert save.json()["error_type"] == "version_conflict"
+        mock_dl.move_torrent.assert_awaited_once()
+        new_path = mock_dl.move_torrent.await_args.args[2]
+        after = client.get(f"/api/v1/bangumi/get/{bangumi_id}").json()
+        assert after["poster_link"] == "posters/refresh.jpg"
+        assert (after["official_title"], after["filter"]) == (
+            loaded["official_title"], loaded["filter"],
+        )
+        assert after["save_path"] == new_path
+        from sqlalchemy import select
+        from sqlalchemy.orm import Session
+
+        from module.database.engine import sync_engine
+        from module.domain.models.torrent import Torrent
+
+        with Session(sync_engine) as session:
+            paths = session.scalars(
+                select(Torrent.pikpak_cloud_path).where(Torrent.bangumi_id == bangumi_id)
+            ).all()
+        assert paths and set(paths) == {new_path}
+
+    def test_slow_filter_save_keeps_a_poster_refresh_made_meanwhile(
+        self, authed_client
+    ):
+        """D: the body carries the poster it loaded; unchanged, it is not
+        written back over the refresh."""
+        client, mock_dl, token = authed_client
+        add_non_aggregate_rss(client)
+        loaded = get_all_bangumi(client).json()[0]
+        bangumi_id = loaded["id"]
+
+        save, refresh = self._save_during_poster_refresh(
+            client,
+            mock_dl,
+            f"/api/v1/bangumi/update/{bangumi_id}",
+            _edit_from(loaded, filter="slow"),
+        )
+
+        assert (refresh.status_code, save.status_code) == (200, 200), save.text
+        after = client.get(f"/api/v1/bangumi/get/{bangumi_id}").json()
+        assert (after["poster_link"], after["filter"]) == ("posters/refresh.jpg", "slow")
+
+
 # ---------------------------------------------------------------------------
 # DELETE (hard)
 # ---------------------------------------------------------------------------
