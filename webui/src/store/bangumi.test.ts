@@ -30,11 +30,11 @@ describe('bangumi store updateRule', () => {
     vi.mocked(useMessage().error).mockClear();
   });
 
-  it('asks the user to reload when the rule was changed elsewhere', async () => {
+  it('shows the server message when the rule was changed elsewhere', async () => {
     vi.mocked(apiBangumi.updateRule).mockRejectedValue({
       status: 409,
       error_type: 'version_conflict',
-      msg_en: 'changed elsewhere',
+      msg_en: 'Its files were moved to /downloads/New/Season 1',
       msg_zh: '',
     });
     const store = useBangumiStore();
@@ -42,8 +42,24 @@ describe('bangumi store updateRule', () => {
 
     await store.updateRule(1, { ...ruleTemplate, id: 1, version: 3 });
 
-    expect(useMessage().error).toHaveBeenCalledWith('notify.version_conflict');
+    expect(useMessage().error).toHaveBeenCalledWith(
+      'Its files were moved to /downloads/New/Season 1'
+    );
     expect(store.editRule.show).toBe(true);
+  });
+
+  it('asks the user to reload when a conflict carries no message', async () => {
+    vi.mocked(apiBangumi.updateRule).mockRejectedValue({
+      status: 409,
+      error_type: 'version_conflict',
+      msg_en: '',
+      msg_zh: '',
+    });
+    const store = useBangumiStore();
+
+    await store.updateRule(1, { ...ruleTemplate, id: 1, version: 3 });
+
+    expect(useMessage().error).toHaveBeenCalledWith('notify.version_conflict');
   });
 
   it('still reports a busy rename as a busy rename', async () => {

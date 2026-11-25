@@ -109,7 +109,8 @@ export const useBangumiStore = defineStore('bangumi', () => {
 
   function showUpdateConflict(error: any) {
     if (error?.status === 409 && error?.error_type === 'version_conflict') {
-      message.error(t('notify.version_conflict'));
+      // The server says what was kept, e.g. where the files were moved.
+      message.error(returnUserLangMsg(error) || t('notify.version_conflict'));
       return;
     }
     showRenameBusy(error);
