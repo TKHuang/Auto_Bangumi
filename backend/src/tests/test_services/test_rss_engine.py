@@ -376,6 +376,60 @@ class TestDownloadBangumi:
         mock_downloader.add_torrents.assert_called()
 
     @pytest.mark.asyncio
+    async def test_download_bangumi_rejected_by_downloader_marks_nothing(
+        self, async_session, mock_downloader
+    ):
+        """A rejected submit must not mark torrents downloaded or report success."""
+        from module.repositories import BangumiRepository, TorrentRepository
+
+        bangumi_repo = BangumiRepository(async_session)
+        torrent_repo = TorrentRepository(async_session)
+
+        series = await _add_series(async_session, "Test Anime")
+        bangumi = await bangumi_repo.create({
+            "group_name": "TestGroup",
+            "series_id": series.id,
+            "rss_link": "https://example.com/rss",
+            "filter": "",
+            "eps_collect": False,
+        })
+        await async_session.commit()
+        mock_downloader.add_torrents.return_value = False
+
+        with patch("module.services.rss_engine.RequestContent") as mock_request:
+            mock_instance = MagicMock()
+            mock_request.return_value.__enter__.return_value = mock_instance
+            mock_instance.get_torrents.return_value = [
+                Torrent(
+                    name="[TestGroup] Test Anime - 01 [1080p]",
+                    url="https://example.com/torrent1.torrent",
+                    hash="hash1",
+                ),
+                Torrent(
+                    name="[TestGroup] Test Anime - 02 [1080p]",
+                    url="https://example.com/torrent2.torrent",
+                    hash="hash2",
+                ),
+            ]
+
+            result = await RSSEngine.download_bangumi(
+                async_session, mock_downloader, bangumi.id
+            )
+
+        await async_session.commit()
+
+        mock_downloader.add_torrents.assert_awaited_once()
+        assert result["status"] is False
+        assert result["count"] == 0
+        torrents = await torrent_repo.get_by_bangumi(bangumi.id)
+        assert {t.hash: t.downloaded for t in torrents} == {
+            "hash1": False,
+            "hash2": False,
+        }
+        refreshed = await bangumi_repo.get_by_id(bangumi.id)
+        assert refreshed.eps_collect is False
+
+    @pytest.mark.asyncio
     async def test_download_bangumi_with_filter(
         self, async_session, mock_downloader
     ):

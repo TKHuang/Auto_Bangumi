@@ -279,18 +279,25 @@ class RSSEngine:
             settings.downloader.path, _dl_title, _dl_season,
         )
 
+        inserted_count = await torrent_repo.add_all_or_ignore(new_torrents)
+        logger.debug(f"[Engine] download_bangumi: inserted {inserted_count}/{len(new_torrents)} torrents")
+        await session.commit()
+
         # --- Phase 2: NETWORK I/O (downloader call, no DB transaction) ---
         urls = [t.url for t in new_torrents]
-        await downloader.add_torrents(
+        accepted = await downloader.add_torrents(
             urls=urls,
             save_path=save_path,
             torrent_files=None,
         )
+        if not accepted:
+            return {
+                "status": False,
+                "message": f"Downloader rejected {len(new_torrents)} torrents",
+                "count": 0,
+            }
 
         # --- Phase 3: SHORT write transaction (persist results) ---
-        inserted_count = await torrent_repo.add_all_or_ignore(new_torrents)
-        logger.debug(f"[Engine] download_bangumi: inserted {inserted_count}/{len(new_torrents)} torrents")
-
         for torrent in new_torrents:
             if torrent.hash:
                 await torrent_repo.mark_downloaded_by_hash(
