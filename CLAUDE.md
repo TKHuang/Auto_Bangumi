@@ -92,8 +92,13 @@ API (api/v1/)  →  Services (services/)  →  Repositories (repositories/)  →
   - `rss_engine.py` — RSS feed parsing, torrent matching, filter logic
   - `collector.py` — Season subscription, bangumi creation, download orchestration
   - `renamer.py` — File rename to S01E01 format
+  - `bangumi_rules.py` — Update, delete, disable and enable a saved bangumi, with the downloader moves and deletes that go with it; re-rename
+  - `bangumi_download.py` — Re-download one torrent, activate a pending bangumi, backfill from its source feed
+  - `rss_feeds.py` — Add a feed (and its bangumi), delete feeds with their files, preview a pending bangumi's torrents
+  - `torrent_status.py` — Saved torrent rows joined with the downloader's live state (completion counts, per-bangumi and per-feed status)
+  - `poster.py` — Poster fetch and refresh (`refresh_stale_posters`, `refresh_poster_of`)
   - `downloader/` — Protocol-based abstraction. Factory creates qBittorrent or PikPak.
-- **API** (`api/v1/`): FastAPI routers. Auth via OAuth2 form-data (username/password), JWT tokens.
+- **API** (`api/v1/`): FastAPI routers. Auth via OAuth2 form-data (username/password), JWT tokens. A route parses the request, calls one service function and maps its result to the response. Services return `ResponseModel` (the route sends it with `u_response`) or a small dataclass; they never import FastAPI. Keep the commit points inside the service where they are.
 - **Scheduler** (`scheduler/`): APScheduler v4 (alpha) wrapping `AsyncScheduler`. Two recurring jobs: `rss_refresh` and `rename`.
 
 ### Database
@@ -153,6 +158,7 @@ When users manually deselect torrents during RSS subscription, sentinel rows are
 - **Test isolation**: E2E tests use `_reset_database()` which disposes the engine and deletes the DB file per test.
 - **APScheduler hang fix**: E2E conftest patches `AsyncScheduler.stop` with a no-op to prevent cancel-scope issues in TestClient teardown.
 - **RequestContent patching**: Must patch `RequestContent` in ALL consuming modules, not just the source module.
+- **Patch where the name is looked up**: route bodies live in `services/`, so a test patches `module.services.<module>.BangumiRepository` / `.create_downloader`, not `module.api.v1.*`. A new module that calls `create_downloader` must also be added to the patch list in `tests/test_e2e/conftest.py`.
 - **Fixtures**: `backend/src/tests/fixtures/` has sample RSS XML, config JSON, and HTML pages.
 - **Auth in tests**: OAuth2 form-data: `POST /api/v1/auth/login` with `username=admin&password=adminadmin`.
 
