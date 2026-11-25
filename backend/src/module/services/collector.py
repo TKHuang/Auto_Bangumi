@@ -7,6 +7,7 @@ from typing import Literal, Optional
 
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from module.concurrency.bangumi_lock import bangumi_locks
 from module.conf import settings
 from module.domain.models.torrent import Torrent
 from module.domain.value_objects import ResponseModel, gen_save_path
@@ -383,6 +384,7 @@ class SeasonCollectorService:
 
             old_tasks: list[tuple[list[str], str]] = []
             existing = await bangumi_repo.get_by_rss(rss_id)
+            old_ids = [b.id for b in existing]
             for bangumi in existing:
                 db_torrents = await torrent_repo.get_visible_by_bangumi(bangumi.id)
                 hash_list = [t.hash for t in db_torrents if t.hash]
@@ -393,7 +395,7 @@ class SeasonCollectorService:
                 # removing them now would FK-violate those inserts. Series GC
                 # belongs to the user-initiated bangumi DELETE only.
                 deleted_count = await bangumi_repo.delete_many(
-                    [b.id for b in existing], gc_series=False
+                    old_ids, gc_series=False
                 )
                 logger.info(
                     f"[Collector] Deleted {deleted_count} bangumi from RSS ID "
@@ -424,24 +426,27 @@ class SeasonCollectorService:
                 f"for RSS ID {rss_id}"
             )
 
-            for hash_list, title in old_tasks:
-                shared = await torrent_repo.get_hashes_owned_elsewhere(
-                    hash_list, created_ids
-                )
-                hash_list = [
-                    h for h in hash_list if TorrentRepository._norm(h) not in shared
-                ]
-                if not hash_list:
-                    continue
-                await downloader.torrents_delete(
-                    hash_list,
-                    await torrent_repo.tracked_with_ownership(hash_list),
-                    delete_files=delete_files,
-                )
-                logger.info(
-                    f"[Collector] Deleted {len(hash_list)} torrents for {title} "
-                    f"(delete_files={delete_files})"
-                )
+            # A refresh submit for an old bangumi may still be in flight;
+            # its lock lets it land first, so its task goes too.
+            async with bangumi_locks(old_ids):
+                for hash_list, title in old_tasks:
+                    shared = await torrent_repo.get_hashes_owned_elsewhere(
+                        hash_list, created_ids
+                    )
+                    hash_list = [
+                        h for h in hash_list if TorrentRepository._norm(h) not in shared
+                    ]
+                    if not hash_list:
+                        continue
+                    await downloader.torrents_delete(
+                        hash_list,
+                        await torrent_repo.tracked_with_ownership(hash_list),
+                        delete_files=delete_files,
+                    )
+                    logger.info(
+                        f"[Collector] Deleted {len(hash_list)} torrents for {title} "
+                        f"(delete_files={delete_files})"
+                    )
 
             for index, (item, outcome) in enumerate(zip(items, outcomes)):
                 if outcome.bangumi_id is None:
@@ -481,9 +486,7 @@ class SeasonCollectorService:
                 f"[Collector] Subscription for RSS ID {rss_id} failed, "
                 f"rolling back: {e}"
             )
-            await undo_submitted(
-                session, downloader, submitted, created_ids, delete_files=True
-            )
+            await undo_submitted(session, downloader, submitted, created_ids)
             await _mark_rss_error(session, rss_id)
             raise
 

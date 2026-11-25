@@ -6,6 +6,7 @@ from dataclasses import dataclass
 
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from module.concurrency.bangumi_lock import bangumi_locks
 from module.conf import settings
 from module.domain.filters import excludes_by_filter
 from module.domain.value_objects import ResponseModel
@@ -202,24 +203,33 @@ async def _cascade_delete_files(
 
 
 async def delete_feed(session: AsyncSession, rss_id: int, delete_files: bool) -> bool:
+    """Delete the feed with its bangumi, holding their locks so a refresh
+    submit in flight is recorded first and its task removed with the rest."""
     rss_repo = RSSRepository(session)
-    if delete_files:
-        await _cascade_delete_files(rss_repo, rss_id, session)
-    result = await rss_repo.cascade_delete(rss_id)
-    await session.commit()
-    return result
+    async with bangumi_locks(await rss_repo.cascade_bangumi_ids(rss_id)):
+        if delete_files:
+            await _cascade_delete_files(rss_repo, rss_id, session)
+        result = await rss_repo.cascade_delete(rss_id)
+        await session.commit()
+        return result
 
 
 async def delete_feeds(session: AsyncSession, rss_ids: list[int], delete_files: bool) -> int:
     rss_repo = RSSRepository(session)
-    deleted = 0
-    for rss_id in rss_ids:
-        if delete_files:
-            await _cascade_delete_files(rss_repo, rss_id, session)
-        if await rss_repo.cascade_delete(rss_id):
-            deleted += 1
-    await session.commit()
-    return deleted
+    owners = [
+        bangumi_id
+        for rss_id in rss_ids
+        for bangumi_id in await rss_repo.cascade_bangumi_ids(rss_id)
+    ]
+    async with bangumi_locks(owners):
+        deleted = 0
+        for rss_id in rss_ids:
+            if delete_files:
+                await _cascade_delete_files(rss_repo, rss_id, session)
+            if await rss_repo.cascade_delete(rss_id):
+                deleted += 1
+        await session.commit()
+        return deleted
 
 
 async def pending_torrent_preview(

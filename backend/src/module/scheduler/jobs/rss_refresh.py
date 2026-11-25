@@ -23,6 +23,7 @@ from typing import Optional
 from sqlalchemy.ext.asyncio import AsyncSession  # type: ignore[unused-import]  # used in type hints below
 
 from ...conf import settings
+from ...concurrency.bangumi_lock import bangumi_locks
 from ...concurrency.registry import build_mikan_limiter_from_settings
 from ...concurrency.rss_lock import RssLockRegistry
 from ...database.engine import AsyncSessionLocal
@@ -40,7 +41,7 @@ from ...repositories.bangumi import BangumiRepository
 from ...repositories.mikan_ref import MikanEpisodeRefRepository
 from ...repositories.rss import RSSRepository
 from ...repositories.torrent import TorrentRepository
-from ...services.download_submit import SubmitResult, submit, undo_submitted
+from ...services.download_submit import SubmitResult, submit
 from ...services.downloader import create_downloader
 from ...services.pipeline.rss_pipeline import FeedItem, RssPipeline
 from ...services.rss_engine import RSSEngine
@@ -118,14 +119,16 @@ async def _trigger_downloads(
 ) -> None:
     """Send every torrent ``get_downloadable`` returns to the downloader.
 
-    One torrent at a time: READ it again, NETWORK through ``submit`` with no
-    write pending, then a SHORT WRITE of that one row, committed before the
-    next submit. So no SQLite write lock is held while the downloader
-    answers, and the rest of the run sees what the WebUI wrote meanwhile:
+    One torrent at a time, holding its bangumi's lock: READ it again,
+    NETWORK through ``submit`` with no write pending, then a SHORT WRITE of
+    that one row, committed before the lock is released. So no SQLite write
+    lock is held while the downloader answers, and the rest of the run sees
+    what the WebUI wrote meanwhile:
 
-    - a bangumi disabled, deleted or sent back to review gets no more
-      submits, and the task this submit added while it was disabled is
-      removed again, never its files;
+    - a disable, delete or move of the bangumi waits for the one submit in
+      flight, then sees it recorded and acts on its task with the user's
+      own choice of keeping or deleting files; later rows of that bangumi
+      get no more submits;
     - a row the user re-downloaded or moved meanwhile is not overwritten;
     - the next submit of the same hash for another subscription finds where
       this one was saved;
@@ -137,42 +140,49 @@ async def _trigger_downloads(
     if not downloadable:
         return
 
-    torrent_ids = [t.id for t in downloadable]
-    for torrent_id in torrent_ids:
-        rows = await torrent_repo.downloadable_with_owner(torrent_id)
-        if rows is None:
-            continue
-        torrent, bangumi = rows
+    owners = [(t.id, t.bangumi_id) for t in downloadable]
+    for torrent_id, bangumi_id in owners:
+        async with bangumi_locks([bangumi_id]):
+            await _submit_one(session, downloader, torrent_id, bangumi_id)
 
-        if excludes_by_filter(torrent.name, bangumi.filter):
-            logger.debug(
-                "[rss_refresh] skip filtered torrent: bangumi=%s name=%s filter=%s",
-                bangumi.id,
-                torrent.name,
-                bangumi.filter,
-            )
-            continue
 
-        try:
-            result = await submit(
-                session, downloader, bangumi.save_path, [torrent], rollback=True
-            )
-        except Exception as exc:
-            logger.error(
-                "[rss_refresh] download failed for torrent %s: %s",
-                torrent.name, exc,
-            )
-            continue
-        if not result.ok:
-            continue
+async def _submit_one(
+    session: AsyncSession, downloader, torrent_id: int, bangumi_id: int
+) -> None:
+    """Submit and record one torrent. The caller holds ``bangumi_id``'s lock."""
+    rows = await TorrentRepository(session).downloadable_with_owner(torrent_id)
+    if rows is None:
+        return
+    torrent, bangumi = rows
+    if bangumi.id != bangumi_id:
+        return
+
+    if excludes_by_filter(torrent.name, bangumi.filter):
         logger.debug(
-            "[rss_refresh] triggered download: name=%s save_path=%s",
-            torrent.name, result.save_path,
+            "[rss_refresh] skip filtered torrent: bangumi=%s name=%s filter=%s",
+            bangumi.id,
+            torrent.name,
+            bangumi.filter,
         )
-        await _record_submitted(
-            session, downloader, _Submitted(torrent_id, torrent.hash, bangumi.id),
-            torrent.name, result,
+        return
+
+    try:
+        result = await submit(session, downloader, bangumi.save_path, [torrent])
+    except Exception as exc:
+        logger.error(
+            "[rss_refresh] download failed for torrent %s: %s",
+            torrent.name, exc,
         )
+        return
+    if not result.ok:
+        return
+    logger.debug(
+        "[rss_refresh] triggered download: name=%s save_path=%s",
+        torrent.name, result.save_path,
+    )
+    await _record_submitted(
+        session, _Submitted(torrent_id, torrent.hash, bangumi.id), torrent.name, result
+    )
 
 
 @dataclass(frozen=True)
@@ -187,7 +197,6 @@ class _Submitted:
 
 async def _record_submitted(
     session: AsyncSession,
-    downloader,
     row: _Submitted,
     torrent_name: str,
     result: SubmitResult,
@@ -195,13 +204,14 @@ async def _record_submitted(
     """Record one accepted submit and commit it.
 
     A failed write is rolled back, which expires every ORM object in the
-    session; callers read their rows again before using them.
+    session; callers read their rows again before using them. A row that
+    changed without the bangumi's lock (a re-download that recorded it
+    first) is left as it is, and so is the task.
     """
     torrent_repo = TorrentRepository(session)
-    identity = (row.torrent_id, row.torrent_hash, row.bangumi_id)
     try:
         recorded = await torrent_repo.mark_downloaded_if_downloadable(
-            *identity, result.save_path
+            row.torrent_id, row.torrent_hash, row.bangumi_id, result.save_path
         )
         await session.commit()
     except Exception as exc:
@@ -212,17 +222,12 @@ async def _record_submitted(
             torrent_name, exc,
         )
         return
-    if recorded or await torrent_repo.is_downloaded(*identity):
-        return
-
-    logger.info(
-        "[rss_refresh] bangumi %s stopped downloading while torrent %s was "
-        "submitted; removing the task it added, keeping its files",
-        row.bangumi_id, torrent_name,
-    )
-    await undo_submitted(
-        session, downloader, result.added, {row.bangumi_id}, delete_files=False
-    )
+    if not recorded:
+        logger.info(
+            "[rss_refresh] torrent %s changed while it was submitted; its row "
+            "and task are left as they are",
+            torrent_name,
+        )
 
 
 def _supports_source_backfill(rss_link: str | None) -> bool:

@@ -4,6 +4,7 @@ import logging
 
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from module.concurrency.bangumi_lock import bangumi_locks
 from module.concurrency.rename_lock import rename_lock_guard
 from module.conf import settings
 from module.domain.value_objects import ResponseModel, gen_save_path
@@ -105,6 +106,16 @@ async def owned_hashes(
 
 
 async def update_rule(
+    session: AsyncSession, bangumi_id: int, data: BangumiUpdate
+) -> ResponseModel:
+    """Save the rule. A change of title, season or year moves its files and
+    holds the bangumi's lock, so a refresh submit in flight lands first."""
+    moves = bool(data.model_fields_set & _LOCATION_FIELDS)
+    async with bangumi_locks([bangumi_id] if moves else []):
+        return await _update_rule(session, bangumi_id, data)
+
+
+async def _update_rule(
     session: AsyncSession, bangumi_id: int, data: BangumiUpdate
 ) -> ResponseModel:
     bangumi_repo = BangumiRepository(session)
@@ -220,6 +231,13 @@ async def update_rule(
 async def delete_rule(
     session: AsyncSession, bangumi_id: int, delete_files: bool
 ) -> ResponseModel:
+    async with bangumi_locks([bangumi_id]):
+        return await _delete_rule(session, bangumi_id, delete_files)
+
+
+async def _delete_rule(
+    session: AsyncSession, bangumi_id: int, delete_files: bool
+) -> ResponseModel:
     bangumi_repo = BangumiRepository(session)
     torrent_repo = TorrentRepository(session)
 
@@ -273,6 +291,13 @@ async def _delete_files_of(
 async def delete_rules(
     session: AsyncSession, bangumi_ids: list[int], delete_files: bool
 ) -> ResponseModel:
+    async with bangumi_locks(bangumi_ids):
+        return await _delete_rules(session, bangumi_ids, delete_files)
+
+
+async def _delete_rules(
+    session: AsyncSession, bangumi_ids: list[int], delete_files: bool
+) -> ResponseModel:
     bangumi_repo = BangumiRepository(session)
     torrent_repo = TorrentRepository(session)
 
@@ -286,6 +311,13 @@ async def delete_rules(
 
 
 async def disable_rule(
+    session: AsyncSession, bangumi_id: int, delete_files: bool
+) -> ResponseModel:
+    async with bangumi_locks([bangumi_id]):
+        return await _disable_rule(session, bangumi_id, delete_files)
+
+
+async def _disable_rule(
     session: AsyncSession, bangumi_id: int, delete_files: bool
 ) -> ResponseModel:
     bangumi_repo = BangumiRepository(session)
@@ -317,6 +349,13 @@ async def disable_rule(
 
 
 async def disable_rules(
+    session: AsyncSession, bangumi_ids: list[int], delete_files: bool
+) -> ResponseModel:
+    async with bangumi_locks(bangumi_ids):
+        return await _disable_rules(session, bangumi_ids, delete_files)
+
+
+async def _disable_rules(
     session: AsyncSession, bangumi_ids: list[int], delete_files: bool
 ) -> ResponseModel:
     bangumi_repo = BangumiRepository(session)

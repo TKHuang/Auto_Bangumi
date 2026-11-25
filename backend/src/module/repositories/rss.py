@@ -124,6 +124,11 @@ class RSSRepository:
                 ids.append(bangumi_id)
         return ids
 
+    async def cascade_bangumi_ids(self, id: int) -> list[int]:
+        """The bangumi ``cascade_delete`` removes with this RSS."""
+        rss = await self.get_by_id(id)
+        return await self._collect_cascade_bangumi_ids(rss) if rss else []
+
     async def collect_cascade_hashes(self, id: int) -> list[str]:
         """Collect torrent hashes reachable from this RSS for file deletion.
 
