@@ -1038,6 +1038,57 @@ class TestWriteFailsAfterSubmit:
         assert _deleted_hashes(mock_downloader) == [["d"]]
 
 
+class TestBatchDownloadError:
+    """Issue 13 item 3."""
+
+    @staticmethod
+    def _fail_download_of(bangumi_title: str):
+        from module.repositories.bangumi import BangumiRepository
+
+        async def download(session, downloader, bangumi_id, included_hashes=None):
+            bangumi = await BangumiRepository(session).get_by_id(bangumi_id)
+            if bangumi.title == bangumi_title:
+                raise ConnectionError("downloader offline")
+            return BackfillResult(ok=True, message="ok", count=1)
+
+        return patch(
+            "module.services.rss_engine.RSSEngine.download_bangumi", side_effect=download
+        )
+
+    @pytest.mark.asyncio
+    async def test_reports_the_bangumi_whose_download_raised(
+        self, async_session, mock_downloader
+    ):
+        ok_series = await _add_series(async_session, "Anime Ok")
+        bad_series = await _add_series(async_session, "Anime Bad")
+        rss = await _rss(async_session, "https://example.com/rss/agg")
+
+        with self._fail_download_of("Anime Bad"):
+            result = await SeasonCollectorService.subscribe_batch(
+                async_session,
+                mock_downloader,
+                [_dto(ok_series, rss.url), _dto(bad_series, rss.url)],
+                rss.id,
+            )
+
+        assert (result.status, result.status_code) == (True, 200)
+        assert result.msg_en == "Subscribed 1/2 bangumi. Failed: Anime Bad"
+        assert result.msg_zh == "订阅了 1/2 个番剧。失败：Anime Bad"
+
+    @pytest.mark.asyncio
+    async def test_every_download_raised(self, async_session, mock_downloader):
+        series = await _add_series(async_session, "Anime Bad")
+        rss = await _rss(async_session, "https://example.com/rss/one")
+
+        with self._fail_download_of("Anime Bad"):
+            result = await SeasonCollectorService.subscribe_batch(
+                async_session, mock_downloader, [_dto(series, rss.url)], rss.id
+            )
+
+        assert (result.status, result.status_code) == (False, 500)
+        assert result.msg_en == "Failed to subscribe any bangumi."
+
+
 class TestRecreateRemovesOldTasks:
 
     @pytest.mark.asyncio

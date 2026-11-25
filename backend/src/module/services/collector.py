@@ -42,11 +42,13 @@ class SubscribeItem:
 
 @dataclass(frozen=True)
 class SubscribeOutcome:
-    """``bangumi_id`` is set only when ``kind`` is "subscribed". ``download``
-    stays None when the download was not attempted or raised."""
+    """``bangumi_id`` is set when ``kind`` is "subscribed" or
+    "download_failed": the bangumi was saved, and "download_failed" means its
+    download raised. ``download`` stays None when the download was not
+    attempted or raised."""
 
     title: str
-    kind: Literal["subscribed", "duplicate", "failed"]
+    kind: Literal["subscribed", "duplicate", "failed", "download_failed"]
     bangumi_id: int | None = None
     download: BackfillResult | None = None
 
@@ -466,6 +468,7 @@ class SeasonCollectorService:
                     logger.error(
                         f"[Collector] Failed to download torrents for {outcome.title}: {e}"
                     )
+                    outcomes[index] = replace(outcomes[index], kind="download_failed")
 
             await rss_repo.set_status(rss_id, "Success")
             await session.commit()
@@ -574,7 +577,9 @@ class SeasonCollectorService:
 
         total = len(bangumi_list)
         success_count = sum(o.kind == "subscribed" for o in outcomes)
-        failed_titles = [o.title for o in outcomes if o.kind == "failed"]
+        failed_titles = [
+            o.title for o in outcomes if o.kind in ("failed", "download_failed")
+        ]
         if success_count == total:
             return ResponseModel(
                 status=True,
