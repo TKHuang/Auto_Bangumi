@@ -15,6 +15,24 @@ async function getTorrents() {
     const result = await apiRSS.getTorrent(rssId.value);
     console.log('RSS Torrents result:', result);
     torrents.value = result || [];
+    // Backend returns DB-only rows when the downloader is unreachable, as
+    // ab-bangumi-torrents does; say so instead of showing 0% progress.
+    const unreachable = torrents.value.find(
+      (row: any) => row?.status === 'downloader_unreachable'
+    );
+    if (unreachable) {
+      const detail = unreachable.downloader_error || '';
+      message.warning(
+        returnUserLangText({
+          en: detail
+            ? `Downloader unreachable: ${detail}`
+            : 'Downloader unreachable; showing database state only.',
+          'zh-CN': detail
+            ? `下载器无法连线：${detail}`
+            : '下载器无法连线，仅显示数据库内容。',
+        })
+      );
+    }
   } catch (e) {
     console.error('Error fetching torrents:', e);
     torrents.value = [];
@@ -82,13 +100,15 @@ watch([show, rssId], async ([newShow, newId]) => {
           </div>
           <div class="flex gap-x-8 mt-4 text-12 text-gray-500">
             <n-tag
-              :type="torrent.status === 'missing' ? 'error' : torrent.status === 'archived' ? 'warning' : 'success'"
+              :type="torrent.status === 'missing' ? 'error' : torrent.status === 'archived' || torrent.status === 'downloader_unreachable' ? 'warning' : 'success'"
               size="small"
               round
             >
               {{ torrent.status }}
             </n-tag>
-            <span v-if="torrent.status !== 'missing'">
+            <span
+              v-if="torrent.status !== 'missing' && torrent.status !== 'downloader_unreachable'"
+            >
               {{ (torrent.progress * 100).toFixed(1) }}%
             </span>
           </div>

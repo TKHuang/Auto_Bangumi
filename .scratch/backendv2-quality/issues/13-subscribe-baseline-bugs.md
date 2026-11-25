@@ -47,3 +47,4 @@ Blocked by: 07
   13. （來自 08）紅 `assert 500 == 200` → 綠：`GET /rss/torrent` 回每筆 `downloader_unreachable`，內容和 `/bangumi/torrent/{id}` 完全相同。`4fd53b14`
   驗證：後端全套 1743 → 1755 passed / 2 skipped / 4 xfailed（+12 是上面的回歸測試：1、5、7、8、10、13 各一個，2、3、12 各兩個）；WebUI vitest 35 passed；ruff F401/F841/F811/F821 維持 49。
 - 2026-11-25 合併後（主 checkout）：item 8 的驗證把清空年份（WebUI 文字框送 `""`）也擋成 422，而 item 7 送 `year: null` 時路徑去掉年份、資料庫卻留著舊年份。改成空白年份視為 `None`，有送 `year` 就照寫（含清空）。紅：`test_clearing_the_year_stores_no_year` 三個案例（`""`、`"  "`、`None`）失敗（422、422、`'2023' is None`）。綠：完整後端 1758 passed。step 07 釘住舊行為的 `test_update_without_year_keeps_series_year` 改名為 `test_update_with_null_year_clears_series_year`，期望年份為 null（那是 07 作者記下的既有 bug 2）。
+- 2026-11-25 合併後：item 13 讓 `GET /rss/torrent` 在下載器離線時回 DB 資料列，但 `ab-rss-torrents.vue` 沒處理 `downloader_unreachable`，會顯示綠色原字串和 0.0%。比照 `ab-bangumi-torrents.vue` 跳警告、標籤改 warning、隱藏進度。紅：新測試 `ab-rss-torrents.test.ts` 沒有警告。綠：42/42、vue-tsc、build。
