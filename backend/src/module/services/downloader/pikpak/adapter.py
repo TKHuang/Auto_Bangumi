@@ -398,27 +398,9 @@ class PikPakDownloader:
 
         logger.info(f"Renaming file in PikPak: {full_old_path} -> {full_new_path}")
 
-        file_id = await self._fs.find_file_id_by_path(full_old_path, warn_on_miss=False)
+        file_id = await self._fs.resolve_file_id(full_old_path)
         if not file_id:
-            file_id, kind = await self._fs.find_file_or_folder_id_by_name(
-                os.path.dirname(full_old_path),
-                os.path.basename(full_old_path),
-            )
-            if kind != "drive#file":
-                file_id = None
-        if not file_id:
-            target_file_id = await self._fs.find_file_id_by_path(
-                full_new_path,
-                warn_on_miss=False,
-            )
-            if not target_file_id:
-                target_file_id, target_kind = await self._fs.find_file_or_folder_id_by_name(
-                    os.path.dirname(full_new_path),
-                    os.path.basename(full_new_path),
-                )
-                if target_kind != "drive#file":
-                    target_file_id = None
-            if target_file_id:
+            if await self._fs.resolve_file_id(full_new_path):
                 logger.debug(f"File already has target name: {full_new_path}")
                 return RenameOutcome.OK
             # Re-rename: file was previously renamed, use PikPak task's file_id
@@ -432,17 +414,7 @@ class PikPakDownloader:
         # A move followed by a failed rename leaves the source file stranded in
         # the destination folder under its old name. Probe the final path before
         # moving so a collision is a true no-op.
-        target_file_id = await self._fs.find_file_id_by_path(
-            full_new_path,
-            warn_on_miss=False,
-        )
-        if not target_file_id:
-            target_file_id, target_kind = await self._fs.find_file_or_folder_id_by_name(
-                os.path.dirname(full_new_path),
-                os.path.basename(full_new_path),
-            )
-            if target_kind != "drive#file":
-                target_file_id = None
+        target_file_id = await self._fs.resolve_file_id(full_new_path)
         if target_file_id:
             if target_file_id == file_id:
                 logger.debug(f"File already has target name: {full_new_path}")

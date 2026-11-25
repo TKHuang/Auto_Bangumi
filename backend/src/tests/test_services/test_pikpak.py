@@ -1258,6 +1258,41 @@ class TestPikPakRenameFile:
         )
 
     @pytest.mark.asyncio
+    async def test_rename_file_never_renames_a_folder_found_by_name(
+        self, pikpak_downloader, mock_pikpak_api
+    ):
+        """A name match that is a folder is not the file to rename."""
+        _, mock_instance = mock_pikpak_api
+
+        old_name = "[Group] Title - 01 [1080p]"
+        new_name = "Title S01E01.mkv"
+
+        async def path_to_id_side_effect(path, create=False):
+            if path.startswith("/downloads/Bangumi"):
+                return [{"id": "folder_id", "name": "downloads/Bangumi"}]
+            return None
+
+        mock_instance.path_to_id = AsyncMock(side_effect=path_to_id_side_effect)
+        mock_instance.file_list = AsyncMock(
+            return_value={
+                "files": [
+                    {"id": "folder_named_like_file", "name": old_name, "kind": "drive#folder"}
+                ]
+            }
+        )
+        mock_instance.offline_list = AsyncMock(return_value={"tasks": []})
+        mock_instance.file_rename = AsyncMock()
+
+        result = await pikpak_downloader.torrents_rename_file(
+            completed("abc123def456abc123def456abc123def456abc1"),
+            old_name,
+            new_name,
+        )
+
+        assert result is RenameOutcome.ERROR
+        mock_instance.file_rename.assert_not_awaited()
+
+    @pytest.mark.asyncio
     async def test_rename_file_skips_partial_resolution_warning_when_target_exists(
         self, pikpak_downloader, mock_pikpak_api, caplog
     ):

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import os
 
 from pikpakapi import PikPakApi
 
@@ -179,6 +180,20 @@ class CloudFs:
         except Exception as e:
             logger.debug(f"Error finding file by name: {e}")
             return None, ""
+
+    async def resolve_file_id(self, path: str) -> str | None:
+        """Find the file at ``path`` by full path, then by name in its folder.
+
+        Returns None when nothing is found or the name match is a folder.
+        """
+        file_id = await self.find_file_id_by_path(path, warn_on_miss=False)
+        if file_id:
+            return file_id
+        file_id, kind = await self.find_file_or_folder_id_by_name(
+            os.path.dirname(path),
+            os.path.basename(path),
+        )
+        return file_id if kind == "drive#file" else None
 
     async def list_files_in_folder(
         self,
