@@ -1,6 +1,6 @@
 # Bangumi 型別邊界
 
-Status: ready-for-agent
+Status: resolved
 Blocked by: 04, 06
 
 來源：`spec.md` 發現 4、`review/03_bangumi_model_boundary.md`。
@@ -72,3 +72,40 @@ candidate_save_path(data: BangumiCandidate) -> str     # collect_season 用
 ```
 
 `BangumiCandidate` 的決定：沿用扁平 DTO、改名，不另外設計新型別。理由：`/rss/analysis`、`/rss/recreate`、搜尋 SSE 會把它原樣送給 WebUI，WebUI 再原樣送回 `/rss/subscribe`、`/rss/collect`。它的 JSON 就是 API 合約（包含 `torrent_count: 0`、`completed_count: null`），換成新欄位集合會改到 WebUI 看到的形狀。`BangumiRead` 和它共用同一組欄位（同一個 base），因為 WebUI 用同一個 `BangumiAPI` 型別讀兩者；分成兩個 class 是為了讓「從資料庫列來的」和「還沒存的」在型別上分開，`from_row` 只在 `BangumiRead` 上。
+
+### 「series 沒載入」的預設值
+
+舊的 `effective_*` 在 `series is None` 時退回預設值（標題 `""`、季數 `1`、年份和海報 `None`、`save_path` 退回 `path_override` 或 `None`，`resolve_save_path` 再退回 `gen_save_path`）。新的 property 直接讀 `self.series`，`None` 會丟 `AttributeError`。真實程式走不到 `None`（推論，證據如下），所以照審查建議不留預設值：
+
+- `bangumi.series_id` 在 0007 建了外鍵 `fk_bangumi_series`，0008 改成 NOT NULL。
+- `database/engine.py:37`、`:47` 每條連線都開 `PRAGMA foreign_keys=ON`，所以 series 被刪不掉、也不會懸空。
+- repository 每個回傳 `Bangumi` 的讀取都 `selectinload(Bangumi.series)`。真的「沒載入」（lazy）在 async 下本來就丟 `MissingGreenlet`，前後一樣。
+
+只有測試會建出 `series=None` 的物件。刪掉的這類測試：`test_poster_needs_refresh.py::test_no_series_is_stale`、`test_rss.py` 聚合 pending 的 no-series 那一半、`test_download_submit.py::test_resolve_save_path_falls_back_to_generated_path_without_series`、`test_bangumi_view.py::TestOrmWithoutSeries`。
+
+### 找到但沒修的既有 bug（都在 base `94986fc2` 就存在）
+
+1. `PATCH /bangumi/update/{id}` 的 `year` 不是數字（例如 `"2023年"`）時，`int()` 丟 `ValueError`，伺服器回 500，而且這時 torrent 已經被 `move_torrent` 搬走、資料庫沒寫。已測：在 base 和 head 用同一個探測測試都得到 `ValueError` 且 `move_torrent` 被呼叫 1 次。
+2. 同一個路由每次都把 `gen_save_path(official_title, season, year)` 寫進 `path_override`，所以任何一次編輯都會把資料夾釘死；送 `year: null` 時路徑會變成沒有年份的 `/downloads/Frieren/Season 2`，series 的年份卻還在。已測：`test_bangumi_json_shape.py::test_update_without_year_keeps_series_year` 釘住這個行為。這是 review 02 提過的同一件事。
+3. `/rss/collect`：WebUI 送出前會拿掉 `id`（`webui/src/api/download.ts:53`），所以 `collect_season` 收到的候選 `id=None`，新 torrent 存成 `bangumi_id=None`，`update_simple(None, ...)` 什麼都不做，`eps_collect` 不會被設成 True。推論（讀程式），沒測。
+4. 更新成功的訊息用的是更新後的標題（`old_data` 和被更新的是同一個 identity-map 物件），例如改名後顯示「Update rule for Sousou no Frieren」。已測並釘住。
+
+### 不確定行為完全相同的地方
+
+- `BangumiCandidate` 的 `official_title or ""`、`season or 1`：照抄舊 `effective_*` 對 DTO 的寫法，所以相同。推論。
+- `/bangumi/update` 拆成 patch 後，寫入的欄位和值與舊 `update_dict` 一一對應（`title_raw`、`season_raw` 照舊丟掉；`year` 為 None 時不寫；`poster_link` 為 None 時照舊把 `poster_url` 清成 None）。已測：兩個 update characterization 測試。
+- `year` 不是數字時，舊程式在寫了一半欄位之後才丟錯，新程式在寫任何欄位之前丟錯。因為兩邊都沒 commit，資料庫結果相同。推論。
+- OpenAPI schema 的元件名稱從 `Bangumi` 變成 `BangumiRead` / `BangumiCandidate`。端點的 JSON 不變（已測），WebUI 不讀 OpenAPI（`webui/` 裡沒有 openapi 相關程式）。推論。
+- `webui/types/bangumi.ts:2` 的註解還寫著「`Bangumi` in backend/src/module/models/bangumi.py」，現在叫 `BangumiRead` / `BangumiCandidate`。照指示沒動 `webui/`。
+
+## Answer
+
+一個 ORM 型別加三個 wire 型別，各只有一處轉換：
+
+- ORM `Bangumi`（`domain/models/bangumi.py`）新增 `title`、`season`、`year`、`poster`、`save_path` property。所有傳 ORM 的 `effective_*` 呼叫端改用 property，`domain/bangumi_view.py` 整個刪掉。
+- `models/bangumi.py`：`BangumiRead.from_row(row)` 是唯一的 ORM→JSON 路徑；`_flatten_orm`、`_orm_bangumi_to_flat`、MagicMock 分支都刪了。`/bangumi/get/all`、`/bangumi/get/{id}`、`/rss/{id}/pending` 改成明確呼叫 `from_row`。
+- 還沒存進資料庫的番劇用 `BangumiCandidate`：沿用原本的扁平 DTO 改名，不另外設計。理由是它的 JSON 就是 `/rss/analysis`、`/rss/recreate`、搜尋與 `/rss/subscribe`、`/rss/collect` 的合約，WebUI 收到後會原樣送回來；換成新的欄位集合就會改到 WebUI 看到的形狀。`BangumiRead` 和它共用同一組欄位（`_BangumiFields`），但是兩個不同的 class。collector 的候選路徑改讀 `official_title or ""`、`season or 1`、`poster_link`。
+- 寫入改成 `BangumiPatch` / `SeriesPatch`（`repositories/bangumi.py`），`update_simple(id, patch, series)` 只寫有給的欄位，未知欄位直接被 pydantic 擋下。`_apply_update_dict`、`_SERIES_MAPPED_KEYS`、`_DROPPED_INTERMEDIATES` 都刪了。
+- `download_submit.submit` 改收明確的 `save_path`，`resolve_save_path` 刪掉：ORM 呼叫端傳 `bangumi.save_path`，`collect_season` 用候選的 `save_path` 或 `gen_save_path`，和以前一樣。
+
+驗證：新增 `src/tests/test_api_contract/test_bangumi_json_shape.py`（10 個測試），逐位元組比對 `/bangumi/get/all`、`/bangumi/get/{id}`、`/bangumi/update/{id}`（含更新後讀回）、`/rss/{id}/pending`、`/rss/aggregate/pending/{id}`、`/rss/analysis` 的 JSON，涵蓋有海報／沒海報、有／沒 `path_override`、`year` 為 null。這 10 個在 base 和每個 commit 都通過。完整測試從 1723 passed 變成 1732 passed（2 skipped、4 xfailed 不變）；`ruff --select F401,F841,F811,F821 src/module` 維持 49，清單只差 `Bangumi`→`BangumiCandidate` 的改名。

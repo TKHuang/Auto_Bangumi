@@ -130,6 +130,16 @@ The rules live in `module/domain/filters.py` (`excludes_by_filter`, `matching_gl
 
 **Analysis ignores filters; download does not (by design).** `RSSAnalyser.link_to_data` only needs one torrent to identify the bangumi. It prefers single-episode torrents and falls back to an *unfiltered* fetch for batch-only feeds (e.g. one `[01-04 合集]` item). The new bangumi still copies the global filter (default contains `\d+-\d`, `合集`, `简`), so that batch torrent is parsed but **not downloaded**. This is intended: the user removes those rules from that bangumi's filter to download the batch. Do not "fix" this by skipping filters at download time.
 
+### Bangumi types
+
+One ORM row type and three wire shapes, with one conversion each way:
+- ORM `domain/models/bangumi.py` `Bangumi`: title, season, year and poster live on its `Series`. Read them through the properties `title`, `season`, `year`, `poster` and `save_path` (`path_override`, else `<series.root_path>/Season N`). Every repository read `selectinload`s `series`; the properties need it.
+- `models/bangumi.py` `BangumiRead`: one saved row as the API returns it. Build it only with `BangumiRead.from_row(row)`; never return an ORM row to a `response_model`.
+- `BangumiCandidate`: a bangumi not in the database yet (parser and analyser output, search results, `/rss/subscribe` and `/rss/collect` bodies). It carries the flat fields (`official_title`, `season`, `poster_link`, `save_path`, ...) and shares its JSON shape with `BangumiRead`, because the WebUI reads both as one type and posts candidates back.
+- `BangumiUpdate`: the PATCH `/bangumi/update/{id}` body. The route splits it into `BangumiPatch` (bangumi columns, `save_path` goes to `path_override`) and `SeriesPatch` (`canonical_title`, `season`, `year`, `poster_url`) from `repositories/bangumi.py`. `update_simple` / `update` write only the fields a patch was given.
+
+`submit` (`services/download_submit.py`) takes the save path explicitly: `bangumi.save_path` for a row, the candidate's `save_path` or a generated path in `collect_season`.
+
 ### TorrentState
 
 The `state` field on Torrent has 10 enum values but only `EXCLUDED` is actively used. All normal torrents stay at `PENDING` (the default). Real-time download status comes from querying the downloader API directly via `downloader.torrents_info()`. **Any query returning user-visible torrents must filter `state != EXCLUDED`** — use `get_visible_by_bangumi()` or `get_visible_by_rss()` instead of `get_by_bangumi()` / `get_by_rss()`.
