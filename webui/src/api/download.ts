@@ -50,9 +50,8 @@ export const apiDownload = {
    * @param bangumiData - Bangumi 数据
    */
   async collection(bangumiData: BangumiRule) {
-    const { id: _, ...rest } = bangumiData;
     const postData = {
-      ...rest,
+      ...bangumiData,
       filter: bangumiData.filter.join(','),
       rss_link: bangumiData.rss_link.join(','),
     };
