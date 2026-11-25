@@ -50,4 +50,32 @@ describe('rss store getAll', () => {
     await store.getAll();
     expect(store.rss.map(({ id }) => id)).toEqual([8, 7]);
   });
+
+  it('shows an older reply when the newer request fails', async () => {
+    let answerOld!: (rows: RSS[]) => void;
+    vi.mocked(apiRSS.get)
+      .mockImplementationOnce(() => new Promise<RSS[]>((resolve) => { answerOld = resolve; }))
+      .mockRejectedValueOnce(new Error('503'));
+    const store = useRSSStore();
+    const older = store.getAll();
+    await expect(store.getAll()).rejects.toThrow('503');
+    answerOld([feed(1), feed(8)]);
+    await older;
+    expect(store.rss.map(({ id }) => id)).toEqual([8, 1]);
+  });
+
+  it('shows an older reply that answers before the newer one', async () => {
+    let answerNew!: (rows: RSS[]) => void;
+    vi.mocked(apiRSS.get)
+      .mockResolvedValueOnce([feed(7)])
+      .mockImplementationOnce(() => new Promise<RSS[]>((resolve) => { answerNew = resolve; }));
+    const store = useRSSStore();
+    const older = store.getAll();
+    const newer = store.getAll();
+    await older;
+    expect(store.rss.map(({ id }) => id)).toEqual([7]);
+    answerNew([feed(8)]);
+    await newer;
+    expect(store.rss.map(({ id }) => id)).toEqual([8]);
+  });
 });

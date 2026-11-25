@@ -135,13 +135,16 @@ async function handleRecreateSubscribed(rssId: number) {
   console.log('[Topbar] Subscription completed');
   if (pendingRssId.value === rssId) pendingRssId.value = null;
   // Refresh RSS list to show the new entry
-  await getRSS();
-  await refreshPendingCounts(true);
+  await refreshPendingReviews();
 }
 
 async function refreshPendingReviews() {
-  await getRSS();
-  await refreshPendingCounts(true);
+  try {
+    await getRSS();
+    await refreshPendingCounts(true);
+  } catch (e) {
+    console.error('[Topbar] Failed to refresh RSS list:', e);
+  }
 }
 
 const refreshPendingCountsAfterReview = () => refreshPendingCounts(true);

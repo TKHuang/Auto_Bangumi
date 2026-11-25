@@ -10,10 +10,12 @@ export const useRSSStore = defineStore('rss', () => {
   const pendingCounts = ref<Record<number, number>>({});
   let pendingRefresh: Promise<void> | null = null;
   let pendingRefreshRequested = false;
-  // Several callers refresh the list at once (subscribe, cancel, page load);
-  // only the reply to the latest request is shown, so an older slow reply never
-  // brings back a deleted RSS or hides a new one.
+  // Several callers refresh the list at once (subscribe, cancel, page load).
+  // A reply older than the one already shown is dropped, so a slow old reply
+  // never brings back a deleted RSS or hides a new one; a newer request that
+  // fails does not hide an older reply that succeeded.
   let listRequest = 0;
+  let appliedRequest = 0;
   const pendingCountConcurrency = 4;
 
   const pendingReviewSources = computed(() =>
@@ -26,7 +28,8 @@ export const useRSSStore = defineStore('rss', () => {
   async function getAll() {
     const request = ++listRequest;
     const res = await apiRSS.get();
-    if (request !== listRequest) return;
+    if (request < appliedRequest) return;
+    appliedRequest = request;
 
     function sort(arr: RSS[]) {
       return arr.sort((a, b) => b.id - a.id);
