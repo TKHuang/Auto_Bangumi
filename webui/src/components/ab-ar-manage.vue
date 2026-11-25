@@ -587,93 +587,13 @@ watch(show, (visible) => {
                   </span>
                 </div>
 
-                <div flex="~ gap-x-8" flex-1 overflow-hidden>
-                  <!-- Keep List -->
-                  <div flex="~ col" flex-1 overflow-hidden>
-                    <div text="12 gray-400" mb-4 px-4>
-                      {{ $t('rss.keep') }} ({{
-                        getTorrentsKeep(item.id).length
-                      }})
-                    </div>
-                    <div
-                      flex-1
-                      overflow-y-auto
-                      rounded-8
-                      bg="green-50 dark:green-900/20"
-                      p-8
-                      space-y-4
-                      max-h-200
-                    >
-                      <div
-                        v-for="torrent in getTorrentsKeep(item.id)"
-                        :key="torrent.url"
-                        text="11 green-700 dark:green-300"
-                        p-4
-                        rounded-4
-                        cursor-pointer
-                        hover:bg="green-100 dark:green-800/30"
-                        transition-colors
-                        @click="toggleTorrentFilter(item.id, torrent.url)"
-                      >
-                        {{ torrent.name }}
-                      </div>
-                      <div
-                        v-if="
-                          getTorrentsKeep(item.id).length === 0 &&
-                          !torrentPreviewLoading.has(item.id)
-                        "
-                        text="12 gray-400 center"
-                        py-20
-                      >
-                        {{ $t('rss.no_torrents') }}
-                      </div>
-                    </div>
-                  </div>
-
-                  <!-- Exclude List -->
-                  <div flex="~ col" flex-1 overflow-hidden>
-                    <div text="12 gray-400" mb-4 px-4>
-                      {{ $t('rss.exclude') }} ({{
-                        getTorrentsExclude(item.id).length
-                      }})
-                    </div>
-                    <div
-                      flex-1
-                      overflow-y-auto
-                      rounded-8
-                      bg="red-50 dark:red-900/20"
-                      p-8
-                      space-y-4
-                      max-h-200
-                    >
-                      <div
-                        v-for="torrent in getTorrentsExclude(item.id)"
-                        :key="torrent.url"
-                        text="11 red-700 dark:red-300"
-                        p-4
-                        rounded-4
-                        class="opacity-60 line-through"
-                        cursor-pointer
-                        hover:bg="red-100 dark:red-800/30"
-                        hover:opacity-80
-                        transition-colors
-                        @click="toggleTorrentFilter(item.id, torrent.url)"
-                      >
-                        {{ torrent.name }}
-                      </div>
-                      <div
-                        v-if="
-                          getTorrentsExclude(item.id).length === 0 &&
-                          !torrentPreviewLoading.has(item.id)
-                        "
-                        text="12 gray-400 center"
-                        py-20
-                      >
-                        {{ $t('rss.no_torrents') }}
-                      </div>
-                    </div>
-                  </div>
-                </div>
+                <ab-torrent-preview
+                  :torrents="torrentPreviews.get(item.id) || []"
+                  :loading="torrentPreviewLoading.has(item.id)"
+                  :max-height="200"
+                  :row-size="11"
+                  @toggle="(torrent) => toggleTorrentFilter(item.id, torrent.url)"
+                />
               </div>
             </div>
           </div>
