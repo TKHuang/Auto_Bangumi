@@ -119,8 +119,12 @@ async function handleRecreateCancel(rssId: number) {
     }
     pendingRssId.value = null;
     // An older subscribe may have refreshed the list while this RSS existed.
-    await getRSS();
-    await refreshPendingCounts(true);
+    try {
+      await getRSS();
+      await refreshPendingCounts(true);
+    } catch (e) {
+      console.error('[Topbar] Failed to refresh RSS list after cancel:', e);
+    }
   }
 }
 
