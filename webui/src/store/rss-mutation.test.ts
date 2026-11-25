@@ -38,5 +38,24 @@ describe('rss store after a batch delete', () => {
     await flushPromises();
     expect(apiRSS.get).toHaveBeenCalledTimes(1);
     expect(store.rss).toEqual([]);
+    expect(store.selectedRSS).toEqual([]);
+  });
+
+  it('does not read the list again after another change fails', async () => {
+    vi.mocked(apiRSS.disableMany).mockRejectedValueOnce({ status: 503 });
+    const store = useRSSStore();
+    store.selectedRSS = [1];
+    await store.disableSelected();
+    await flushPromises();
+    expect(apiRSS.get).not.toHaveBeenCalled();
+  });
+
+  it('does not read the list again after a delete refused as unauthorized', async () => {
+    vi.mocked(apiRSS.deleteMany).mockRejectedValueOnce({ status: 401 });
+    const store = useRSSStore();
+    store.selectedRSS = [1];
+    await store.deleteSelected();
+    await flushPromises();
+    expect(apiRSS.get).not.toHaveBeenCalled();
   });
 });

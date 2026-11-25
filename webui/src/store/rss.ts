@@ -44,6 +44,10 @@ export const useRSSStore = defineStore('rss', () => {
     const disabled = sort(current.filter((e) => !e.enabled));
 
     rss.value = [...enabled, ...disabled];
+    const listed = new Set(rss.value.map(({ id }) => id));
+    if (selectedRSS.value.some((id) => !listed.has(id))) {
+      selectedRSS.value = selectedRSS.value.filter((id) => listed.has(id));
+    }
   }
 
   // An RSS deleted now leaves the list at once, and replies to requests sent
@@ -124,10 +128,14 @@ export const useRSSStore = defineStore('rss', () => {
       selectedRSS.value = [];
       await refreshAfterMutation();
     },
-    // A batch can fail after some of it was saved (a batch delete commits
-    // each feed), so the list is read again either way.
-    onError() {
-      void refreshAfterMutation();
+  };
+  // A batch delete commits feed by feed, so one that fails partway has
+  // deleted some feeds already: read the list again. Not after a 401, where
+  // the read would fail too and show a second error.
+  const deleteOpts = {
+    ...opts,
+    onError(error: { status?: number } | undefined) {
+      if (error?.status !== 401) void refreshAfterMutation();
     },
   };
 
@@ -142,7 +150,7 @@ export const useRSSStore = defineStore('rss', () => {
 
   const { execute: updateRSS } = useApi(apiRSS.update, opts);
   const { execute: disableRSS } = useApi(apiRSS.disableMany, opts);
-  const { execute: deleteRSS } = useApi(apiRSS.deleteMany, opts);
+  const { execute: deleteRSS } = useApi(apiRSS.deleteMany, deleteOpts);
   const { execute: enableRSS } = useApi(apiRSS.enableMany, opts);
   const { execute: refreshRSS } = useApi(apiRSS.refresh, opts);
 
