@@ -117,6 +117,33 @@ class TestRedownloadTorrent:
         assert response.status_code == 200
         downloader.add_torrents.assert_awaited_once()
 
+    async def test_hash_the_matched_bangumi_already_has_leaves_downloader_alone(
+        self, db_session
+    ):
+        """Issue 13 item 5."""
+        from module.api.v1 import bangumi as bangumi_api
+
+        await _seed(db_session, bangumi_id_on_torrent=False)
+        db_session.add(Torrent(
+            id=2, bangumi_id=1, hash="aaa", name="[G] Old Show - 01.mkv",
+            url="https://example.com/1.torrent", downloaded=True,
+        ))
+        await db_session.commit()
+        downloader = AsyncMock()
+        downloader.add_torrents.return_value = True
+        with ExitStack() as stack:
+            _patch_downloader(stack, downloader)
+            response = await bangumi_api.download_torrent(torrent_id=1, session=db_session)
+
+        assert response.status_code == 409
+        assert response.body.decode() == (
+            '{"msg_en":"Old Show already has this torrent. Re-download it from that bangumi.",'
+            '"msg_zh":"Old Show 已有这个种子，请从该番剧重新下载。"}'
+        )
+        assert downloader.method_calls == []
+        db_session.expire_all()
+        assert (await db_session.get(Torrent, 1)).bangumi_id is None
+
 
 class TestUpdateRule:
     async def test_title_change_moves_files_records_path_and_clears_rename(self, db_session):

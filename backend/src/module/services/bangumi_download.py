@@ -53,6 +53,17 @@ async def redownload_torrent(session: AsyncSession, torrent_id: int) -> Response
             "未找到或匹配到关联的番剧规则。",
         )
 
+    if (
+        torrent.hash
+        and torrent.bangumi_id != bangumi.id
+        and not await torrent_repo.check_new_by_hash([torrent.hash], bangumi.id)
+    ):
+        return _response(
+            409,
+            f"{bangumi.title} already has this torrent. Re-download it from that bangumi.",
+            f"{bangumi.title} 已有这个种子，请从该番剧重新下载。",
+        )
+
     downloader = create_downloader(settings)
 
     if torrent.hash:
