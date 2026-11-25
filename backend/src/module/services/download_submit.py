@@ -12,8 +12,8 @@ It removes only ``SubmitResult.added``: hashes the downloader did not hold
 before this submit. A hash it already held (the user's own task, an earlier
 run) keeps its task and files. Only callers that may roll back pass
 ``rollback=True``; that costs one more downloader call, so the others (RSS
-refresh, which records its submits after the last one, and re-download)
-skip it and get ``added=[]``.
+refresh, which asks ``held_before_submit`` once for all its torrents, and
+re-download) skip it and get ``added=[]``.
 """
 
 import logging
@@ -48,7 +48,7 @@ async def submit(
 ) -> SubmitResult:
     torrent_repo = TorrentRepository(session)
     hashes = [t.hash for t in torrents if t.hash]
-    held = await _held_before_submit(downloader, hashes) if rollback else None
+    held = await held_before_submit(downloader, hashes) if rollback else None
     ok = await downloader.add_torrents(
         urls=[t.url for t in torrents],
         save_path=save_path,
@@ -65,7 +65,7 @@ async def submit(
     )
 
 
-async def _held_before_submit(
+async def held_before_submit(
     downloader: DownloaderProtocol, hashes: list[str]
 ) -> set[str] | None:
     """The hashes the downloader already holds, or None when it cannot tell.

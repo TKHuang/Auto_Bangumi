@@ -20,7 +20,6 @@ import logging
 from dataclasses import dataclass
 from typing import Optional
 
-from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession  # type: ignore[unused-import]  # used in type hints below
 
 from ...conf import settings
@@ -32,7 +31,6 @@ from ...domain.filters import (
     matching_global_filters,
 )
 from ...domain.models.torrent import Torrent
-from ...domain.models.bangumi import Bangumi
 from ...domain.parser.title_parser import TitleParser
 from ...domain.value_objects import BangumiParsingError
 from ...mikan.client import MikanClient
@@ -42,7 +40,12 @@ from ...repositories.bangumi import BangumiRepository
 from ...repositories.mikan_ref import MikanEpisodeRefRepository
 from ...repositories.rss import RSSRepository
 from ...repositories.torrent import TorrentRepository
-from ...services.download_submit import SubmitResult, mark_submitted, submit
+from ...services.download_submit import (
+    SubmitResult,
+    held_before_submit,
+    submit,
+    undo_submitted,
+)
 from ...services.downloader import create_downloader
 from ...services.pipeline.rss_pipeline import FeedItem, RssPipeline
 from ...services.rss_engine import RSSEngine
@@ -118,46 +121,35 @@ async def _trigger_downloads(
     session: AsyncSession,
     downloader,
 ) -> None:
-    """Trigger downloader for all torrent rows that are not yet downloaded.
+    """Send every torrent ``get_downloadable`` returns to the downloader.
 
-    READ, then NETWORK through ``submit`` with no write pending, then one
-    SHORT WRITE that the caller commits. No SQLite write lock is held while
-    the downloader answers, so a WebUI write never waits for it. Rows the
-    downloader rejects stay undownloaded for the next refresh to retry.
+    One torrent at a time: READ it again, NETWORK through ``submit`` with no
+    write pending, then a SHORT WRITE of that one row, committed before the
+    next submit. So no SQLite write lock is held while the downloader
+    answers, and the rest of the run sees what the WebUI wrote meanwhile:
 
-    Only enqueues torrents whose owning bangumi is **subscribable now**:
-    ``active=True``, ``deleted=False``, ``pending_review=False``. Without
-    this filter a user disabling/un-subscribing a rule between RSS pipeline
-    write and downloader trigger would still see new episodes pulled into
-    their downloader, then the user would have to manually delete them.
+    - a bangumi disabled, deleted or sent back to review gets no more
+      submits, and the task added while it was disabled is removed again;
+    - a row the user re-downloaded or moved meanwhile is not overwritten;
+    - the next submit of the same hash for another subscription finds where
+      this one was saved;
+    - a write that fails (``database is locked``) loses only its own row,
+      which stays undownloaded for the next refresh, like a rejected submit.
     """
-    pending_torrents = await TorrentRepository(session).get_downloadable()
-
-    if not pending_torrents:
+    torrent_repo = TorrentRepository(session)
+    downloadable = await torrent_repo.get_downloadable()
+    if not downloadable:
         return
 
-    # Gather unique bangumi IDs and load bangumi rows in one round-trip.
-    bangumi_ids = {t.bangumi_id for t in pending_torrents if t.bangumi_id}
-    if not bangumi_ids:
-        return
-
-    from sqlalchemy.orm import joinedload
-    bangumi_stmt = (
-        select(Bangumi)
-        .options(joinedload(Bangumi.series, innerjoin=True))
-        .where(Bangumi.id.in_(bangumi_ids))
+    torrent_ids = [t.id for t in downloadable]
+    held_before = await held_before_submit(
+        downloader, [t.hash for t in downloadable if t.hash]
     )
-    bangumi_result = await session.execute(bangumi_stmt)
-    bangumi_map: dict[int, Bangumi] = {
-        b.id: b for b in bangumi_result.scalars().all()
-    }
-
-    # Phase 2: NETWORK — submit each torrent to the downloader.
-    accepted: list[tuple[int, SubmitResult]] = []
-    for torrent in pending_torrents:
-        bangumi = bangumi_map.get(torrent.bangumi_id)
-        if bangumi is None:
+    for torrent_id in torrent_ids:
+        rows = await torrent_repo.downloadable_with_owner(torrent_id)
+        if rows is None:
             continue
+        torrent, bangumi = rows
 
         if excludes_by_filter(torrent.name, bangumi.filter):
             logger.debug(
@@ -170,21 +162,65 @@ async def _trigger_downloads(
 
         try:
             result = await submit(session, downloader, bangumi.save_path, [torrent])
-            if result.ok:
-                accepted.append((bangumi.id, result))
-                logger.debug(
-                    "[rss_refresh] triggered download: name=%s save_path=%s",
-                    torrent.name, result.save_path,
-                )
         except Exception as exc:
             logger.error(
                 "[rss_refresh] download failed for torrent %s: %s",
                 torrent.name, exc,
             )
+            continue
+        if not result.ok:
+            continue
+        logger.debug(
+            "[rss_refresh] triggered download: name=%s save_path=%s",
+            torrent.name, result.save_path,
+        )
+        await _record_submitted(
+            session, downloader, torrent_id, torrent.name, bangumi.id, result, held_before
+        )
 
-    # Phase 3: SHORT WRITE — record the accepted submits.
-    for bangumi_id, result in accepted:
-        await mark_submitted(session, bangumi_id, result)
+
+async def _record_submitted(
+    session: AsyncSession,
+    downloader,
+    torrent_id: int,
+    torrent_name: str,
+    bangumi_id: int,
+    result: SubmitResult,
+    held_before: set[str] | None,
+) -> None:
+    """Record one accepted submit and commit it.
+
+    A failed write is rolled back, which expires every ORM object in the
+    session; callers read their rows again before using them.
+    """
+    torrent_repo = TorrentRepository(session)
+    try:
+        recorded = await torrent_repo.mark_downloaded_if_downloadable(
+            torrent_id, result.save_path
+        )
+        await session.commit()
+    except Exception as exc:
+        await session.rollback()
+        logger.error(
+            "[rss_refresh] could not record submitted torrent %s; the next "
+            "refresh submits it again: %s",
+            torrent_name, exc,
+        )
+        return
+    if recorded or await torrent_repo.is_downloaded(torrent_id):
+        return
+
+    logger.info(
+        "[rss_refresh] bangumi %s stopped downloading while torrent %s was "
+        "submitted; removing it from the downloader",
+        bangumi_id, torrent_name,
+    )
+    added = (
+        []
+        if held_before is None
+        else [h for h in result.submitted if h.lower() not in held_before]
+    )
+    await undo_submitted(session, downloader, added, {bangumi_id})
 
 
 def _supports_source_backfill(rss_link: str | None) -> bool:
@@ -231,6 +267,25 @@ async def _run_eps_completion(
                 bangumi.id,
                 result,
             )
+
+
+@dataclass(frozen=True)
+class _Feed:
+    """The fields of one RSS row the refresh loop reads.
+
+    Copied up front: a rolled-back write while an earlier feed is refreshed
+    expires every ORM object in the session, and reading an expired row
+    outside the greenlet raises ``MissingGreenlet``.
+    """
+
+    id: int
+    name: str
+    url: str
+    last_status: str | None
+
+    @classmethod
+    def of(cls, row) -> "_Feed":
+        return cls(id=row.id, name=row.name, url=row.url, last_status=row.last_status)
 
 
 _rss_refresh_lock = asyncio.Lock()
@@ -311,10 +366,11 @@ async def run_refresh_once(rss_id: int | None = None) -> RefreshRunResult:
 
                 rss_repo = RSSRepository(session)
                 if rss_id is None:
-                    rss_items = await rss_repo.get_enabled()
+                    rss_rows = await rss_repo.get_enabled()
                 else:
                     one = await rss_repo.get_by_id(rss_id)
-                    rss_items = [one] if one else []
+                    rss_rows = [one] if one else []
+                rss_items = [_Feed.of(row) for row in rss_rows]
 
                 global_filter_rules = settings.rss_parser.filter
 

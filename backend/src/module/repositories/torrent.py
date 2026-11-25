@@ -379,21 +379,80 @@ class TorrentRepository:
         stmt = (
             select(Torrent)
             .join(Bangumi, Bangumi.id == Torrent.bangumi_id)
-            .where(
-                and_(
-                    Torrent.downloaded == False,  # noqa: E712
-                    Torrent.state != TorrentState.EXCLUDED,
-                    Torrent.bangumi_id.is_not(None),
-                    Torrent.url.is_not(None),
-                    Torrent.url != "",
-                    Bangumi.active == True,  # noqa: E712
-                    Bangumi.deleted == False,  # noqa: E712
-                    Bangumi.pending_review == False,  # noqa: E712
-                )
-            )
+            .where(self._waits_for_downloader(), self._subscribable(Bangumi))
         )
         result = await self.session.execute(stmt)
         return list(result.scalars().all())
+
+    async def downloadable_with_owner(self, torrent_id: int):
+        """``(torrent, bangumi)`` while ``get_downloadable`` still returns the
+        torrent, else None.
+
+        Reads both rows again, so a disable, re-download or move committed
+        since ``get_downloadable`` is seen, and the bangumi's save path and
+        filter are the current ones.
+        """
+        from sqlalchemy.orm import joinedload
+
+        from module.domain.models.bangumi import Bangumi
+        stmt = (
+            select(Torrent, Bangumi)
+            .join(Bangumi, Bangumi.id == Torrent.bangumi_id)
+            .options(joinedload(Bangumi.series, innerjoin=True))
+            .where(
+                Torrent.id == torrent_id,
+                self._waits_for_downloader(),
+                self._subscribable(Bangumi),
+            )
+            .execution_options(populate_existing=True)
+        )
+        row = (await self.session.execute(stmt)).first()
+        return None if row is None else (row[0], row[1])
+
+    async def mark_downloaded_if_downloadable(
+        self, torrent_id: int, save_path: str
+    ) -> bool:
+        """Record one accepted submit while ``get_downloadable`` still returns it.
+
+        A row the user re-downloaded or moved since, or whose bangumi was
+        disabled, is left as it is. Returns whether the row was written.
+        """
+        from module.domain.models.bangumi import Bangumi
+        subscribable = select(Bangumi.id).where(self._subscribable(Bangumi))
+        stmt = (
+            update(Torrent)
+            .where(
+                Torrent.id == torrent_id,
+                self._waits_for_downloader(),
+                Torrent.bangumi_id.in_(subscribable),
+            )
+            .values(downloaded=True, pikpak_cloud_path=save_path)
+            .execution_options(synchronize_session="fetch")
+        )
+        result = await self.session.execute(stmt)
+        return result.rowcount == 1
+
+    async def is_downloaded(self, torrent_id: int) -> bool:
+        stmt = select(Torrent.downloaded).where(Torrent.id == torrent_id)
+        return bool((await self.session.execute(stmt)).scalar())
+
+    @staticmethod
+    def _waits_for_downloader():
+        return and_(
+            Torrent.downloaded == False,  # noqa: E712
+            Torrent.state != TorrentState.EXCLUDED,
+            Torrent.bangumi_id.is_not(None),
+            Torrent.url.is_not(None),
+            Torrent.url != "",
+        )
+
+    @staticmethod
+    def _subscribable(bangumi):
+        return and_(
+            bangumi.active == True,  # noqa: E712
+            bangumi.deleted == False,  # noqa: E712
+            bangumi.pending_review == False,  # noqa: E712
+        )
 
     @staticmethod
     def is_excluded(torrent: Torrent) -> bool:
