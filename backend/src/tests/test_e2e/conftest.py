@@ -292,6 +292,7 @@ def e2e_client(mock_downloader, fixture_request_content):
         patch("module.api.v1.bangumi.create_downloader", **_dl_patch_target),
         patch("module.api.v1.rss.create_downloader", **_dl_patch_target),
         patch("module.api.v1.check.create_downloader", **_dl_patch_target),
+        patch("module.services.bangumi_rules.create_downloader", **_dl_patch_target),
         patch("module.scheduler.jobs.rename.create_downloader", **_dl_patch_target),
         patch("module.scheduler.jobs.rss_refresh.create_downloader", **_dl_patch_target),
         # Patch RequestContent everywhere it's imported so all modules use the mock

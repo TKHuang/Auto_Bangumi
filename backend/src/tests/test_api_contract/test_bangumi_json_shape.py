@@ -202,9 +202,9 @@ async def _patched_update_route():
     downloader.move_torrent = AsyncMock(return_value=None)
     renamer = MagicMock()
     renamer.return_value.rename_bangumi = AsyncMock(return_value=[])
-    with patch("module.api.v1.bangumi.create_downloader", return_value=downloader), \
-         patch("module.api.v1.bangumi.RenamerService", renamer), \
-         patch("module.api.v1.bangumi.settings") as settings:
+    with patch("module.services.bangumi_rules.create_downloader", return_value=downloader), \
+         patch("module.services.bangumi_rules.RenamerService", renamer), \
+         patch("module.services.bangumi_rules.settings") as settings:
         settings.downloader.path = "/downloads"
         settings.bangumi_manage.rename_method = "pn"
         yield downloader, renamer

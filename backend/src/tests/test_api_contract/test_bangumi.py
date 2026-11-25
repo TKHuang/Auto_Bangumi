@@ -294,10 +294,10 @@ class TestUpdateBangumi:
             "eps_collect": False, "offset": 0, "rule_name": "Updated Bangumi",
             "save_path": "/downloads", "rss_id": 1,
         }
-        with patch("module.api.v1.bangumi.BangumiRepository") as mock_b_cls:
-            with patch("module.api.v1.bangumi.TorrentRepository") as mock_t_cls:
-                with patch("module.api.v1.bangumi.create_downloader") as mock_dl:
-                    with patch("module.api.v1.bangumi.RenamerService") as mock_renamer_cls:
+        with patch("module.services.bangumi_rules.BangumiRepository") as mock_b_cls:
+            with patch("module.services.bangumi_rules.TorrentRepository") as mock_t_cls:
+                with patch("module.services.bangumi_rules.create_downloader") as mock_dl:
+                    with patch("module.services.bangumi_rules.RenamerService") as mock_renamer_cls:
                         mock_b = AsyncMock()
                         mock_b_cls.return_value = mock_b
                         mock_b.get_by_id.return_value = _mock_bangumi_obj()
@@ -309,7 +309,7 @@ class TestUpdateBangumi:
                         mock_renamer = AsyncMock()
                         mock_renamer_cls.return_value = mock_renamer
                         mock_renamer.rename_bangumi.return_value = [{"torrent_id": 1, "file_count": 2}]
-                        with patch("module.api.v1.bangumi.settings"):
+                        with patch("module.services.bangumi_rules.settings"):
                             response = client.patch("/api/v1/bangumi/update/1", json=update_data)
                         assert response.status_code == 200
                         data = response.json()
@@ -327,13 +327,13 @@ class TestUpdateBangumi:
             "eps_collect": False, "offset": 0, "rule_name": "Updated Bangumi",
             "save_path": "/downloads", "rss_id": 1,
         }
-        with patch("module.api.v1.bangumi.BangumiRepository") as mock_b_cls:
-            with patch("module.api.v1.bangumi.TorrentRepository"):
-                with patch("module.api.v1.bangumi.create_downloader"):
+        with patch("module.services.bangumi_rules.BangumiRepository") as mock_b_cls:
+            with patch("module.services.bangumi_rules.TorrentRepository"):
+                with patch("module.services.bangumi_rules.create_downloader"):
                     mock_b = AsyncMock()
                     mock_b_cls.return_value = mock_b
                     mock_b.get_by_id.return_value = None
-                    with patch("module.api.v1.bangumi.settings"):
+                    with patch("module.services.bangumi_rules.settings"):
                         response = client.patch("/api/v1/bangumi/update/999", json=update_data)
                     assert response.status_code == 404
 
@@ -348,7 +348,7 @@ class TestUpdateBangumi:
             "eps_collect": False, "offset": 0, "rule_name": "Updated Bangumi",
             "save_path": "/downloads", "rss_id": 1,
         }
-        with patch("module.api.v1.bangumi.BangumiRepository") as mock_b_cls:
+        with patch("module.services.bangumi_rules.BangumiRepository") as mock_b_cls:
             with patch("module.concurrency.rename_lock.try_acquire_rename_lock", new=AsyncMock(return_value=None)):
                 mock_b = AsyncMock()
                 mock_b_cls.return_value = mock_b
@@ -365,8 +365,8 @@ class TestDeleteBangumi:
 
     @pytest.mark.asyncio
     async def test_delete_success(self, client):
-        with patch("module.api.v1.bangumi.BangumiRepository") as mock_b_cls:
-            with patch("module.api.v1.bangumi.TorrentRepository"):
+        with patch("module.services.bangumi_rules.BangumiRepository") as mock_b_cls:
+            with patch("module.services.bangumi_rules.TorrentRepository"):
                 mock_b = AsyncMock()
                 mock_b_cls.return_value = mock_b
                 mock_b.get_by_id.return_value = _mock_bangumi_obj()
@@ -379,8 +379,8 @@ class TestDeleteManyBangumi:
 
     @pytest.mark.asyncio
     async def test_delete_many_success(self, client):
-        with patch("module.api.v1.bangumi.BangumiRepository") as mock_b_cls:
-            with patch("module.api.v1.bangumi.TorrentRepository"):
+        with patch("module.services.bangumi_rules.BangumiRepository") as mock_b_cls:
+            with patch("module.services.bangumi_rules.TorrentRepository"):
                 mock_b = AsyncMock()
                 mock_b_cls.return_value = mock_b
                 mock_b.delete_many.return_value = 3
@@ -413,10 +413,10 @@ class TestDeleteManyBangumi:
             t.hash = h
             db_torrents.append(t)
 
-        with patch("module.api.v1.bangumi.BangumiRepository") as mock_b_cls, \
-             patch("module.api.v1.bangumi.TorrentRepository") as mock_t_cls, \
-             patch("module.api.v1.bangumi.create_downloader") as mock_dl, \
-             patch("module.api.v1.bangumi.settings"):
+        with patch("module.services.bangumi_rules.BangumiRepository") as mock_b_cls, \
+             patch("module.services.bangumi_rules.TorrentRepository") as mock_t_cls, \
+             patch("module.services.bangumi_rules.create_downloader") as mock_dl, \
+             patch("module.services.bangumi_rules.settings"):
             mock_b = AsyncMock()
             mock_b_cls.return_value = mock_b
             mock_b.get_by_id.return_value = _bangumi
@@ -461,10 +461,10 @@ class TestDeleteManyBangumi:
         sibling.hash = "sibling1111"
         sibling.save_path = "/downloads/Bangumi/Test/Season 1"
 
-        with patch("module.api.v1.bangumi.BangumiRepository") as mock_b_cls, \
-             patch("module.api.v1.bangumi.TorrentRepository") as mock_t_cls, \
-             patch("module.api.v1.bangumi.create_downloader") as mock_dl, \
-             patch("module.api.v1.bangumi.settings"):
+        with patch("module.services.bangumi_rules.BangumiRepository") as mock_b_cls, \
+             patch("module.services.bangumi_rules.TorrentRepository") as mock_t_cls, \
+             patch("module.services.bangumi_rules.create_downloader") as mock_dl, \
+             patch("module.services.bangumi_rules.settings"):
             mock_b = AsyncMock()
             mock_b_cls.return_value = mock_b
             mock_b.get_by_id.return_value = _bangumi
@@ -490,10 +490,10 @@ class TestDeleteManyBangumi:
         """
         own, shared = MagicMock(hash="own1111"), MagicMock(hash="shared2222")
 
-        with patch("module.api.v1.bangumi.BangumiRepository") as mock_b_cls, \
-             patch("module.api.v1.bangumi.TorrentRepository") as mock_t_cls, \
-             patch("module.api.v1.bangumi.create_downloader") as mock_dl, \
-             patch("module.api.v1.bangumi.settings"):
+        with patch("module.services.bangumi_rules.BangumiRepository") as mock_b_cls, \
+             patch("module.services.bangumi_rules.TorrentRepository") as mock_t_cls, \
+             patch("module.services.bangumi_rules.create_downloader") as mock_dl, \
+             patch("module.services.bangumi_rules.settings"):
             mock_b = AsyncMock()
             mock_b_cls.return_value = mock_b
             mock_b.get_by_id.return_value = _mock_bangumi_obj(id=2)
@@ -521,8 +521,8 @@ class TestDisableBangumi:
 
     @pytest.mark.asyncio
     async def test_disable_success(self, client):
-        with patch("module.api.v1.bangumi.BangumiRepository") as mock_b_cls:
-            with patch("module.api.v1.bangumi.TorrentRepository"):
+        with patch("module.services.bangumi_rules.BangumiRepository") as mock_b_cls:
+            with patch("module.services.bangumi_rules.TorrentRepository"):
                 mock_b = AsyncMock()
                 mock_b_cls.return_value = mock_b
                 mock_b.get_by_id.return_value = _mock_bangumi_obj()
@@ -535,8 +535,8 @@ class TestDisableManyBangumi:
 
     @pytest.mark.asyncio
     async def test_disable_many_success(self, client):
-        with patch("module.api.v1.bangumi.BangumiRepository") as mock_b_cls:
-            with patch("module.api.v1.bangumi.TorrentRepository"):
+        with patch("module.services.bangumi_rules.BangumiRepository") as mock_b_cls:
+            with patch("module.services.bangumi_rules.TorrentRepository"):
                 mock_b = AsyncMock()
                 mock_b_cls.return_value = mock_b
                 mock_b.disable_many.return_value = 3
@@ -549,7 +549,7 @@ class TestEnableBangumi:
 
     @pytest.mark.asyncio
     async def test_enable_success(self, client):
-        with patch("module.api.v1.bangumi.BangumiRepository") as mock_b_cls:
+        with patch("module.services.bangumi_rules.BangumiRepository") as mock_b_cls:
             mock_b = AsyncMock()
             mock_b_cls.return_value = mock_b
             mock_b.get_by_id.return_value = _mock_bangumi_obj()
@@ -835,14 +835,14 @@ class TestRetriggerRename:
     )
     @pytest.mark.asyncio
     async def test_retrigger_rename_variants(self, client, rename_result, expected_substr):
-        with patch("module.api.v1.bangumi.create_downloader") as mock_dl:
-            with patch("module.api.v1.bangumi.RenamerService") as mock_renamer_cls:
+        with patch("module.services.bangumi_rules.create_downloader") as mock_dl:
+            with patch("module.services.bangumi_rules.RenamerService") as mock_renamer_cls:
                 dl = AsyncMock()
                 mock_dl.return_value = dl
                 mock_renamer = AsyncMock()
                 mock_renamer_cls.return_value = mock_renamer
                 mock_renamer.rename_bangumi = AsyncMock(return_value=rename_result)
-                with patch("module.api.v1.bangumi.settings"):
+                with patch("module.services.bangumi_rules.settings"):
                     response = client.post("/api/v1/bangumi/1/retrigger-rename")
                 assert response.status_code == 200
                 data = response.json()

@@ -7,20 +7,19 @@ from fastapi.responses import JSONResponse
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from module.api.middleware.auth import get_current_user
+from module.api.response import u_response
 from module.conf import settings
 from module.conf.const import is_mikan_season_rss
 from module.concurrency.activation_lock import try_acquire_bangumi_activation_lock
-from module.concurrency.rename_lock import rename_lock_guard
 from module.database.engine import get_db_session
 from module.domain.filters import excludes_by_filter
-from module.domain.value_objects import gen_save_path
 from module.models.bangumi import BangumiRead, BangumiUpdate
-from module.repositories.bangumi import BangumiPatch, BangumiRepository, SeriesPatch
+from module.services import bangumi_rules
+from module.repositories.bangumi import BangumiRepository
 from module.repositories.torrent import TorrentRepository
 from module.services.download_submit import submit
 from module.services.downloader.factory import create_downloader
 from module.services.poster import PosterService
-from module.services.renamer import RenamerService
 from module.services.rss_engine import RSSEngine as AsyncRSSEngine
 
 logger = logging.getLogger(__name__)
@@ -28,8 +27,11 @@ logger = logging.getLogger(__name__)
 router = APIRouter(prefix="/bangumi", tags=["bangumi"])
 
 
-def _gen_save_path(data) -> str:
-    return gen_save_path(settings.downloader.path, data.official_title, data.season, getattr(data, "year", None))
+def _no_ids():
+    return JSONResponse(
+        status_code=404,
+        content={"msg_en": "No IDs provided", "msg_zh": "未提供 ID"},
+    )
 
 
 def _poster_needs_refresh(bangumi) -> bool:
@@ -52,23 +54,6 @@ def _poster_needs_refresh(bangumi) -> bool:
     if isinstance(poster, str) and poster.startswith(("http://", "https://")):
         return False
     return True
-
-
-async def _match_torrents_list(
-    torrent_repo, bangumi, owner_ids: set[int] | None = None
-) -> list[str]:
-    # Match by DB ownership only. Bangumi of the same series from other
-    # subtitle groups share save_path, so a save_path match
-    # would delete or move their torrents too. Hashes that a bangumi outside
-    # owner_ids also owns are skipped: they share one downloader task.
-    if not bangumi.id:
-        return []
-    db_torrents = await torrent_repo.get_visible_by_bangumi(bangumi.id)
-    hashes = [t.hash for t in db_torrents if t.hash]
-    if owner_ids is None:
-        owner_ids = {bangumi.id}
-    shared = await torrent_repo.get_hashes_owned_elsewhere(hashes, owner_ids)
-    return [h for h in hashes if h not in shared]
 
 
 @router.get(
@@ -178,97 +163,7 @@ async def update_rule(
     data: BangumiUpdate,
     session: AsyncSession = Depends(get_db_session),
 ):
-    bangumi_repo = BangumiRepository(session)
-    torrent_repo = TorrentRepository(session)
-
-    old_data = await bangumi_repo.get_by_id(bangumi_id)
-    if not old_data:
-        return JSONResponse(
-            status_code=404,
-            content={"msg_en": f"Can't find data with {bangumi_id}", "msg_zh": f"无法找到 id {bangumi_id} 的数据"},
-        )
-
-    async with rename_lock_guard() as lock:
-        if lock is None:
-            return JSONResponse(
-                status_code=409,
-                content={
-                    "msg_en": "Rename is already in progress. Please try Apply again shortly.",
-                    "msg_zh": "当前正在执行重命名，请稍后再试。",
-                },
-            )
-
-        _old_season = old_data.season
-        _old_title = old_data.title
-        rename_fields_changed = (
-            _old_season != data.season or _old_title != data.official_title
-        )
-
-        downloader = create_downloader(settings)
-        match_list = await _match_torrents_list(torrent_repo, old_data)
-
-        path = _gen_save_path(data)
-        if match_list:
-            moved = await downloader.move_torrent(
-                match_list,
-                await torrent_repo.tracked_with_ownership(match_list),
-                path,
-            )
-            if moved:
-                await torrent_repo.record_moved(moved, path)
-
-        bangumi_patch = BangumiPatch(
-            rss_id=data.rss_id,
-            group_name=data.group_name,
-            dpi=data.dpi,
-            source=data.source,
-            subtitle=data.subtitle,
-            eps_collect=data.eps_collect,
-            offset=data.offset,
-            filter=data.filter,
-            rss_link=data.rss_link,
-            added=data.added,
-            rule_name=data.rule_name,
-            deleted=data.deleted,
-            path_override=path,
-        )
-        series_fields = {
-            "canonical_title": data.official_title,
-            "season": data.season,
-            "poster_url": data.poster_link,
-        }
-        if data.year is not None:
-            series_fields["year"] = int(data.year)
-        await bangumi_repo.update_simple(
-            bangumi_id, bangumi_patch, SeriesPatch(**series_fields)
-        )
-
-        renamed_count = 0
-        if rename_fields_changed:
-            await torrent_repo.clear_rename_status(bangumi_id)
-            logger.info(f"[API] Cleared rename status (season/title changed for bangumi {bangumi_id})")
-            await session.commit()
-
-            # Trigger immediate re-rename so renamed_at gets set right away
-            renamer = RenamerService(
-                session, rename_method=settings.bangumi_manage.rename_method
-            )
-            renamed_results = await renamer.rename_bangumi(downloader, bangumi_id)
-            renamed_count = sum(r.get("file_count", 0) for r in renamed_results)
-            logger.info(f"[API] Re-renamed {renamed_count} files for bangumi {bangumi_id}")
-        else:
-            await session.commit()
-
-        msg_suffix_en = f" (renamed {renamed_count} files)" if renamed_count else ""
-        msg_suffix_zh = f"（重命名了 {renamed_count} 个文件）" if renamed_count else ""
-        _title = old_data.title
-        return JSONResponse(
-            status_code=200,
-            content={
-                "msg_en": f"Update rule for {_title}{msg_suffix_en}",
-                "msg_zh": f"更新 {_title} 规則{msg_suffix_zh}",
-            },
-        )
+    return u_response(await bangumi_rules.update_rule(session, bangumi_id, data))
 
 
 @router.delete(
@@ -276,41 +171,7 @@ async def update_rule(
     dependencies=[Depends(get_current_user)],
 )
 async def delete_rule(bangumi_id: int, file: bool = False, session: AsyncSession = Depends(get_db_session)):
-    bangumi_repo = BangumiRepository(session)
-    torrent_repo = TorrentRepository(session)
-
-    data = await bangumi_repo.get_by_id(bangumi_id)
-    if not data:
-        return JSONResponse(
-            status_code=404,
-            content={"msg_en": f"Can't find id {bangumi_id}", "msg_zh": f"无法找到 id {bangumi_id}"},
-        )
-
-    _title = data.title
-    torrent_msg_en = ""
-    torrent_msg_zh = ""
-    if file:
-        downloader = create_downloader(settings)
-        hash_list = await _match_torrents_list(torrent_repo, data)
-        if hash_list:
-            await downloader.torrents_delete(
-                hash_list,
-                await torrent_repo.tracked_with_ownership(hash_list),
-                delete_files=True,
-            )
-            torrent_msg_en = f"Delete rule and torrents for {_title}"
-            torrent_msg_zh = f"删除 {_title} 规则和种子"
-
-    await bangumi_repo.delete_one(bangumi_id)
-    await session.commit()
-
-    return JSONResponse(
-        status_code=200,
-        content={
-            "msg_en": f"Delete rule for {_title}. {torrent_msg_en}",
-            "msg_zh": f"删除 {_title} 规则。{torrent_msg_zh}",
-        },
-    )
+    return u_response(await bangumi_rules.delete_rule(session, bangumi_id, file))
 
 
 @router.delete(
@@ -318,36 +179,9 @@ async def delete_rule(bangumi_id: int, file: bool = False, session: AsyncSession
     dependencies=[Depends(get_current_user)],
 )
 async def delete_many_rule(bangumi_id: list[int] = Body(...), file: bool = False, session: AsyncSession = Depends(get_db_session)):
-    bangumi_repo = BangumiRepository(session)
-    torrent_repo = TorrentRepository(session)
-
     if not bangumi_id:
-        return JSONResponse(
-            status_code=404,
-            content={"msg_en": "No IDs provided", "msg_zh": "未提供 ID"},
-        )
-
-    if file:
-        downloader = create_downloader(settings)
-        owner_ids = set(bangumi_id)
-        for _id in bangumi_id:
-            data = await bangumi_repo.get_by_id(_id)
-            if data:
-                hash_list = await _match_torrents_list(torrent_repo, data, owner_ids)
-                if hash_list:
-                    await downloader.torrents_delete(
-                        hash_list,
-                        await torrent_repo.tracked_with_ownership(hash_list),
-                        delete_files=True,
-                    )
-
-    count = await bangumi_repo.delete_many(bangumi_id)
-    await session.commit()
-
-    return JSONResponse(
-        status_code=200,
-        content={"msg_en": f"Deleted {count} rules", "msg_zh": f"已删除 {count} 条规则"},
-    )
+        return _no_ids()
+    return u_response(await bangumi_rules.delete_rules(session, bangumi_id, file))
 
 
 @router.delete(
@@ -355,41 +189,7 @@ async def delete_many_rule(bangumi_id: list[int] = Body(...), file: bool = False
     dependencies=[Depends(get_current_user)],
 )
 async def disable_rule(bangumi_id: int, file: bool = False, session: AsyncSession = Depends(get_db_session)):
-    bangumi_repo = BangumiRepository(session)
-    torrent_repo = TorrentRepository(session)
-
-    data = await bangumi_repo.get_by_id(bangumi_id)
-    if not data:
-        return JSONResponse(
-            status_code=404,
-            content={"msg_en": f"Can't find id {bangumi_id}", "msg_zh": f"无法找到 id {bangumi_id}"},
-        )
-
-    await bangumi_repo.update_simple(bangumi_id, BangumiPatch(deleted=True))
-    await session.commit()
-
-    _title = data.title
-    if file:
-        downloader = create_downloader(settings)
-        hash_list = await _match_torrents_list(torrent_repo, data)
-        if hash_list:
-            await downloader.torrents_delete(
-                hash_list,
-                await torrent_repo.tracked_with_ownership(hash_list),
-                delete_files=True,
-            )
-            return JSONResponse(
-                status_code=200,
-                content={
-                    "msg_en": f"Delete rule and torrents for {_title}",
-                    "msg_zh": f"删除 {_title} 规则和种子",
-                },
-            )
-
-    return JSONResponse(
-        status_code=200,
-        content={"msg_en": f"Disable rule for {_title}", "msg_zh": f"禁用 {_title} 规则"},
-    )
+    return u_response(await bangumi_rules.disable_rule(session, bangumi_id, file))
 
 
 @router.delete(
@@ -397,36 +197,9 @@ async def disable_rule(bangumi_id: int, file: bool = False, session: AsyncSessio
     dependencies=[Depends(get_current_user)],
 )
 async def disable_many_rule(bangumi_id: list[int] = Body(...), file: bool = False, session: AsyncSession = Depends(get_db_session)):
-    bangumi_repo = BangumiRepository(session)
-    torrent_repo = TorrentRepository(session)
-
     if not bangumi_id:
-        return JSONResponse(
-            status_code=404,
-            content={"msg_en": "No IDs provided", "msg_zh": "未提供 ID"},
-        )
-
-    if file:
-        downloader = create_downloader(settings)
-        owner_ids = set(bangumi_id)
-        for _id in bangumi_id:
-            data = await bangumi_repo.get_by_id(_id)
-            if data:
-                hash_list = await _match_torrents_list(torrent_repo, data, owner_ids)
-                if hash_list:
-                    await downloader.torrents_delete(
-                        hash_list,
-                        await torrent_repo.tracked_with_ownership(hash_list),
-                        delete_files=True,
-                    )
-
-    count = await bangumi_repo.disable_many(bangumi_id)
-    await session.commit()
-
-    return JSONResponse(
-        status_code=200,
-        content={"msg_en": f"Disabled {count} rules", "msg_zh": f"已禁用 {count} 条规则"},
-    )
+        return _no_ids()
+    return u_response(await bangumi_rules.disable_rules(session, bangumi_id, file))
 
 
 @router.patch(
@@ -434,22 +207,7 @@ async def disable_many_rule(bangumi_id: list[int] = Body(...), file: bool = Fals
     dependencies=[Depends(get_current_user)],
 )
 async def enable_rule(bangumi_id: int, session: AsyncSession = Depends(get_db_session)):
-    bangumi_repo = BangumiRepository(session)
-    data = await bangumi_repo.get_by_id(bangumi_id)
-    if not data:
-        return JSONResponse(
-            status_code=404,
-            content={"msg_en": f"Can't find id {bangumi_id}", "msg_zh": f"无法找到 id {bangumi_id}"},
-        )
-
-    await bangumi_repo.update_simple(bangumi_id, BangumiPatch(deleted=False))
-    await session.commit()
-
-    _title = data.title
-    return JSONResponse(
-        status_code=200,
-        content={"msg_en": f"Enable rule for {_title}", "msg_zh": f"启用 {_title} 规则"},
-    )
+    return u_response(await bangumi_rules.enable_rule(session, bangumi_id))
 
 
 @router.delete(
@@ -749,29 +507,7 @@ async def _activate_pending_bangumi_locked(
     dependencies=[Depends(get_current_user)],
 )
 async def retrigger_rename(bangumi_id: int, session: AsyncSession = Depends(get_db_session)):
-    async with rename_lock_guard() as lock:
-        if lock is None:
-            return JSONResponse(
-                status_code=409,
-                content={
-                    "msg_en": "Rename is already in progress. Please try again shortly.",
-                    "msg_zh": "当前正在执行重命名，请稍后再试。",
-                },
-            )
-
-        downloader = create_downloader(settings)
-        renamer = RenamerService(
-            session, rename_method=settings.bangumi_manage.rename_method
-        )
-        renamed_results = await renamer.rename_bangumi(downloader, bangumi_id, retrigger=True)
-        renamed_count = sum(r.get("file_count", 0) for r in renamed_results)
-        return JSONResponse(
-            status_code=200,
-            content={
-                "msg_en": f"Re-rename completed, renamed {renamed_count} files",
-                "msg_zh": f"重新重命名完成，重命名了 {renamed_count} 个文件",
-            },
-        )
+    return u_response(await bangumi_rules.retrigger_rename(session, bangumi_id))
 
 
 @router.get(

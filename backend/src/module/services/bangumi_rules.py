@@ -1,0 +1,291 @@
+"""Change a saved bangumi rule and the downloader files that belong to it."""
+
+import logging
+
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from module.concurrency.rename_lock import rename_lock_guard
+from module.conf import settings
+from module.domain.value_objects import ResponseModel, gen_save_path
+from module.models.bangumi import BangumiUpdate
+from module.repositories.bangumi import BangumiPatch, BangumiRepository, SeriesPatch
+from module.repositories.torrent import TorrentRepository
+from module.services.downloader.factory import create_downloader
+from module.services.renamer import RenamerService
+
+logger = logging.getLogger(__name__)
+
+
+def _ok(msg_en: str, msg_zh: str) -> ResponseModel:
+    return ResponseModel(status=True, status_code=200, msg_en=msg_en, msg_zh=msg_zh)
+
+
+def _not_found(bangumi_id: int) -> ResponseModel:
+    return ResponseModel(
+        status=False,
+        status_code=404,
+        msg_en=f"Can't find id {bangumi_id}",
+        msg_zh=f"无法找到 id {bangumi_id}",
+    )
+
+
+async def owned_hashes(
+    torrent_repo: TorrentRepository, bangumi, owner_ids: set[int] | None = None
+) -> list[str]:
+    # Match by DB ownership only. Bangumi of the same series from other
+    # subtitle groups share save_path, so a save_path match
+    # would delete or move their torrents too. Hashes that a bangumi outside
+    # owner_ids also owns are skipped: they share one downloader task.
+    if not bangumi.id:
+        return []
+    db_torrents = await torrent_repo.get_visible_by_bangumi(bangumi.id)
+    hashes = [t.hash for t in db_torrents if t.hash]
+    if owner_ids is None:
+        owner_ids = {bangumi.id}
+    shared = await torrent_repo.get_hashes_owned_elsewhere(hashes, owner_ids)
+    return [h for h in hashes if h not in shared]
+
+
+async def update_rule(
+    session: AsyncSession, bangumi_id: int, data: BangumiUpdate
+) -> ResponseModel:
+    bangumi_repo = BangumiRepository(session)
+    torrent_repo = TorrentRepository(session)
+
+    old_data = await bangumi_repo.get_by_id(bangumi_id)
+    if not old_data:
+        return ResponseModel(
+            status=False,
+            status_code=404,
+            msg_en=f"Can't find data with {bangumi_id}",
+            msg_zh=f"无法找到 id {bangumi_id} 的数据",
+        )
+
+    async with rename_lock_guard() as lock:
+        if lock is None:
+            return ResponseModel(
+                status=False,
+                status_code=409,
+                msg_en="Rename is already in progress. Please try Apply again shortly.",
+                msg_zh="当前正在执行重命名，请稍后再试。",
+            )
+
+        _old_season = old_data.season
+        _old_title = old_data.title
+        rename_fields_changed = (
+            _old_season != data.season or _old_title != data.official_title
+        )
+
+        downloader = create_downloader(settings)
+        match_list = await owned_hashes(torrent_repo, old_data)
+
+        path = gen_save_path(
+            settings.downloader.path, data.official_title, data.season, data.year
+        )
+        if match_list:
+            moved = await downloader.move_torrent(
+                match_list,
+                await torrent_repo.tracked_with_ownership(match_list),
+                path,
+            )
+            if moved:
+                await torrent_repo.record_moved(moved, path)
+
+        bangumi_patch = BangumiPatch(
+            rss_id=data.rss_id,
+            group_name=data.group_name,
+            dpi=data.dpi,
+            source=data.source,
+            subtitle=data.subtitle,
+            eps_collect=data.eps_collect,
+            offset=data.offset,
+            filter=data.filter,
+            rss_link=data.rss_link,
+            added=data.added,
+            rule_name=data.rule_name,
+            deleted=data.deleted,
+            path_override=path,
+        )
+        series_fields = {
+            "canonical_title": data.official_title,
+            "season": data.season,
+            "poster_url": data.poster_link,
+        }
+        if data.year is not None:
+            series_fields["year"] = int(data.year)
+        await bangumi_repo.update_simple(
+            bangumi_id, bangumi_patch, SeriesPatch(**series_fields)
+        )
+
+        renamed_count = 0
+        if rename_fields_changed:
+            await torrent_repo.clear_rename_status(bangumi_id)
+            logger.info(f"[API] Cleared rename status (season/title changed for bangumi {bangumi_id})")
+            await session.commit()
+
+            # Trigger immediate re-rename so renamed_at gets set right away
+            renamer = RenamerService(
+                session, rename_method=settings.bangumi_manage.rename_method
+            )
+            renamed_results = await renamer.rename_bangumi(downloader, bangumi_id)
+            renamed_count = sum(r.get("file_count", 0) for r in renamed_results)
+            logger.info(f"[API] Re-renamed {renamed_count} files for bangumi {bangumi_id}")
+        else:
+            await session.commit()
+
+        msg_suffix_en = f" (renamed {renamed_count} files)" if renamed_count else ""
+        msg_suffix_zh = f"（重命名了 {renamed_count} 个文件）" if renamed_count else ""
+        _title = old_data.title
+        return _ok(
+            f"Update rule for {_title}{msg_suffix_en}",
+            f"更新 {_title} 规則{msg_suffix_zh}",
+        )
+
+
+async def delete_rule(
+    session: AsyncSession, bangumi_id: int, delete_files: bool
+) -> ResponseModel:
+    bangumi_repo = BangumiRepository(session)
+    torrent_repo = TorrentRepository(session)
+
+    data = await bangumi_repo.get_by_id(bangumi_id)
+    if not data:
+        return _not_found(bangumi_id)
+
+    _title = data.title
+    torrent_msg_en = ""
+    torrent_msg_zh = ""
+    if delete_files:
+        downloader = create_downloader(settings)
+        hash_list = await owned_hashes(torrent_repo, data)
+        if hash_list:
+            await downloader.torrents_delete(
+                hash_list,
+                await torrent_repo.tracked_with_ownership(hash_list),
+                delete_files=True,
+            )
+            torrent_msg_en = f"Delete rule and torrents for {_title}"
+            torrent_msg_zh = f"删除 {_title} 规则和种子"
+
+    await bangumi_repo.delete_one(bangumi_id)
+    await session.commit()
+
+    return _ok(
+        f"Delete rule for {_title}. {torrent_msg_en}",
+        f"删除 {_title} 规则。{torrent_msg_zh}",
+    )
+
+
+async def _delete_files_of(
+    bangumi_repo: BangumiRepository,
+    torrent_repo: TorrentRepository,
+    bangumi_ids: list[int],
+) -> None:
+    downloader = create_downloader(settings)
+    owner_ids = set(bangumi_ids)
+    for _id in bangumi_ids:
+        data = await bangumi_repo.get_by_id(_id)
+        if data:
+            hash_list = await owned_hashes(torrent_repo, data, owner_ids)
+            if hash_list:
+                await downloader.torrents_delete(
+                    hash_list,
+                    await torrent_repo.tracked_with_ownership(hash_list),
+                    delete_files=True,
+                )
+
+
+async def delete_rules(
+    session: AsyncSession, bangumi_ids: list[int], delete_files: bool
+) -> ResponseModel:
+    bangumi_repo = BangumiRepository(session)
+    torrent_repo = TorrentRepository(session)
+
+    if delete_files:
+        await _delete_files_of(bangumi_repo, torrent_repo, bangumi_ids)
+
+    count = await bangumi_repo.delete_many(bangumi_ids)
+    await session.commit()
+
+    return _ok(f"Deleted {count} rules", f"已删除 {count} 条规则")
+
+
+async def disable_rule(
+    session: AsyncSession, bangumi_id: int, delete_files: bool
+) -> ResponseModel:
+    bangumi_repo = BangumiRepository(session)
+    torrent_repo = TorrentRepository(session)
+
+    data = await bangumi_repo.get_by_id(bangumi_id)
+    if not data:
+        return _not_found(bangumi_id)
+
+    await bangumi_repo.update_simple(bangumi_id, BangumiPatch(deleted=True))
+    await session.commit()
+
+    _title = data.title
+    if delete_files:
+        downloader = create_downloader(settings)
+        hash_list = await owned_hashes(torrent_repo, data)
+        if hash_list:
+            await downloader.torrents_delete(
+                hash_list,
+                await torrent_repo.tracked_with_ownership(hash_list),
+                delete_files=True,
+            )
+            return _ok(
+                f"Delete rule and torrents for {_title}",
+                f"删除 {_title} 规则和种子",
+            )
+
+    return _ok(f"Disable rule for {_title}", f"禁用 {_title} 规则")
+
+
+async def disable_rules(
+    session: AsyncSession, bangumi_ids: list[int], delete_files: bool
+) -> ResponseModel:
+    bangumi_repo = BangumiRepository(session)
+    torrent_repo = TorrentRepository(session)
+
+    if delete_files:
+        await _delete_files_of(bangumi_repo, torrent_repo, bangumi_ids)
+
+    count = await bangumi_repo.disable_many(bangumi_ids)
+    await session.commit()
+
+    return _ok(f"Disabled {count} rules", f"已禁用 {count} 条规则")
+
+
+async def enable_rule(session: AsyncSession, bangumi_id: int) -> ResponseModel:
+    bangumi_repo = BangumiRepository(session)
+    data = await bangumi_repo.get_by_id(bangumi_id)
+    if not data:
+        return _not_found(bangumi_id)
+
+    await bangumi_repo.update_simple(bangumi_id, BangumiPatch(deleted=False))
+    await session.commit()
+
+    _title = data.title
+    return _ok(f"Enable rule for {_title}", f"启用 {_title} 规则")
+
+
+async def retrigger_rename(session: AsyncSession, bangumi_id: int) -> ResponseModel:
+    async with rename_lock_guard() as lock:
+        if lock is None:
+            return ResponseModel(
+                status=False,
+                status_code=409,
+                msg_en="Rename is already in progress. Please try again shortly.",
+                msg_zh="当前正在执行重命名，请稍后再试。",
+            )
+
+        downloader = create_downloader(settings)
+        renamer = RenamerService(
+            session, rename_method=settings.bangumi_manage.rename_method
+        )
+        renamed_results = await renamer.rename_bangumi(downloader, bangumi_id, retrigger=True)
+        renamed_count = sum(r.get("file_count", 0) for r in renamed_results)
+        return _ok(
+            f"Re-rename completed, renamed {renamed_count} files",
+            f"重新重命名完成，重命名了 {renamed_count} 个文件",
+        )
