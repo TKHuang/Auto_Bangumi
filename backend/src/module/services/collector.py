@@ -7,7 +7,6 @@ from typing import Optional
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from module.conf import settings
-from module.conf.const import MIKAN_SEASON_RSS_PATTERN
 from module.domain.bangumi_view import (
     effective_poster,
     effective_save_path,
@@ -29,23 +28,6 @@ from module.services.identity_resolver import (
 from module.services.rss_engine import RSSEngine
 
 logger = logging.getLogger(__name__)
-
-
-def _is_mikan_season_rss(rss_link: str) -> bool:
-    """Check if the RSS link is a Mikan season-specific RSS.
-
-    A season-specific RSS has both bangumiId and subgroupid parameters,
-    which limits results to a specific season from a specific subgroup.
-
-    Args:
-        rss_link: The RSS link to check.
-
-    Returns:
-        True if it's a Mikan season-specific RSS link.
-    """
-    if not rss_link:
-        return False
-    return bool(MIKAN_SEASON_RSS_PATTERN.search(rss_link))
 
 
 class SeasonCollectorService:

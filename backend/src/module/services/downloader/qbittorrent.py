@@ -241,65 +241,6 @@ class QBittorrentDownloader:
             return str(save_path) if save_path else None
         return None
 
-    async def rss_add_feed(self, url: str, item_path: str) -> None:
-        """Add RSS feed to qBittorrent."""
-        try:
-            await asyncio.to_thread(self._client.rss_add_feed, url, item_path)
-        except Conflict409Error:
-            logger.warning(f"[Downloader] RSS feed {url} already exists")
-
-    async def rss_remove_item(self, item_path: str) -> None:
-        """Remove RSS item from qBittorrent."""
-        try:
-            await asyncio.to_thread(self._client.rss_remove_item, item_path)
-        except Conflict409Error:
-            logger.warning(f"[Downloader] RSS item {item_path} does not exist")
-
-    async def rss_get_feeds(self) -> dict[str, Any]:
-        """Get all RSS feeds from qBittorrent."""
-        return await asyncio.to_thread(self._client.rss_items)
-
-    async def rss_set_rule(self, rule_name: str, rule_def: dict[str, Any]) -> None:
-        """Set RSS download rule in qBittorrent."""
-        await asyncio.to_thread(self._client.rss_set_rule, rule_name, rule_def)
-
-    async def get_download_rule(self) -> dict[str, Any]:
-        """Get all RSS download rules from qBittorrent."""
-        return await asyncio.to_thread(self._client.rss_rules)
-
-    async def remove_rule(self, rule_name: str) -> None:
-        """Remove RSS download rule from qBittorrent."""
-        await asyncio.to_thread(self._client.rss_remove_rule, rule_name)
-
-    async def add_category(self, category: str) -> None:
-        """Add category to qBittorrent."""
-        await asyncio.to_thread(self._client.torrents_createCategory, name=category)
-
-    async def set_category(self, hash: str, category: str) -> None:
-        """Set category for a torrent."""
-        try:
-            await asyncio.to_thread(
-                self._client.torrents_set_category,
-                category,
-                hashes=hash,
-            )
-        except Conflict409Error:
-            logger.warning(f"[Downloader] Category {category} does not exist")
-            await self.add_category(category)
-            await asyncio.to_thread(
-                self._client.torrents_set_category,
-                category,
-                hashes=hash,
-            )
-
-    async def add_tag(self, hash: str, tag: str) -> None:
-        """Add tag to a torrent."""
-        await asyncio.to_thread(
-            self._client.torrents_add_tags,
-            tags=tag,
-            hashes=hash,
-        )
-
     async def get_existing_hashes(self, category: str = "Bangumi") -> set[str]:
         """Get all existing torrent hashes for the given category."""
         try:
@@ -347,7 +288,3 @@ class QBittorrentDownloader:
         except Exception as e:
             logger.warning(f"[Downloader] Failed to get hash status map: {e}")
             return {}
-
-    async def check_connection(self) -> str:
-        """Check connection and return qBittorrent version."""
-        return await asyncio.to_thread(self._client.app_version)

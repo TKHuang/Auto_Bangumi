@@ -102,7 +102,7 @@ SQLite via `aiosqlite` + SQLAlchemy async. Schema is managed by Alembic. On star
 
 ### Downloader Protocol
 
-`services/downloader/interface.py` defines `DownloaderProtocol`. Implementations: `QBittorrentDownloader`, `PikPakDownloader`. Factory in `factory.py` (PikPak instances are cached for auth token reuse).
+`services/downloader/interface.py` defines `DownloaderProtocol`. Implementations: `QBittorrentDownloader`, `PikPakDownloader`. `factory.py` creates a new instance per call. PikPak instances share one login through the module-level `_AccountAuth` and the token file, so a new instance reuses the saved session.
 
 ### WebUI
 

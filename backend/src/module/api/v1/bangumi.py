@@ -603,7 +603,6 @@ async def download_torrent(torrent_id: int = Query(...), session: AsyncSession =
 
     downloader = create_downloader(settings, session)
     _redl_sp = effective_save_path(bangumi)
-    save_path_before = _redl_sp
 
     if torrent.hash:
         try:
@@ -624,8 +623,6 @@ async def download_torrent(torrent_id: int = Query(...), session: AsyncSession =
         torrent.pikpak_cloud_path = _redl_sp
         if torrent.bangumi_id != bangumi.id:
             torrent.bangumi_id = bangumi.id
-        if not save_path_before and _redl_sp:
-            await bangumi_repo.update_simple(bangumi.id, {"save_path": _redl_sp})
         await session.commit()
         return JSONResponse(
             status_code=200,

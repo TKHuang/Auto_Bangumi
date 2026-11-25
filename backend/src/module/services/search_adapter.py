@@ -1,7 +1,7 @@
-"""Async adapters for sync search and RSS analysis operations.
+"""Async adapter for sync RSS analysis operations.
 
-Provides thin async wrappers around SearchTorrent and RSSAnalyser
-using asyncio.to_thread for non-blocking execution.
+Provides a thin async wrapper around RSSAnalyser using asyncio.to_thread
+for non-blocking execution.
 """
 
 import asyncio
@@ -9,43 +9,6 @@ from typing import Any, Optional
 
 from module.models import Bangumi, RSSItem, Torrent
 from module.rss import RSSAnalyser
-from module.searcher import SearchTorrent
-
-
-class AsyncSearchAdapter:
-    """Async wrapper around sync SearchTorrent."""
-
-    @staticmethod
-    async def search_season(data: Bangumi, site: str = "mikan") -> list[Torrent]:
-        """Search for torrents matching a bangumi season.
-        
-        Args:
-            data: Bangumi object with metadata
-            site: Search provider (default: 'mikan')
-            
-        Returns:
-            List of matching Torrent objects
-        """
-        def _sync():
-            with SearchTorrent() as st:
-                return st.search_season(data, site)
-        return await asyncio.to_thread(_sync)
-
-    @staticmethod
-    async def get_torrents(url: str, filter_pattern: str = "") -> list[Torrent]:
-        """Get torrents from RSS URL with optional filtering.
-        
-        Args:
-            url: RSS URL to fetch torrents from
-            filter_pattern: Regex pattern to filter torrents
-            
-        Returns:
-            List of Torrent objects
-        """
-        def _sync():
-            with SearchTorrent() as st:
-                return st.get_torrents(url, filter_pattern)
-        return await asyncio.to_thread(_sync)
 
 
 class AsyncRSSAnalyserAdapter:

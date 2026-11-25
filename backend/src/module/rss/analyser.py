@@ -2,20 +2,12 @@ import logging
 import re
 
 from module.conf import settings
-from module.conf.const import MIKAN_SEASON_RSS_PATTERN
 from module.domain.parser.title_parser import TitleParser
 from module.domain.value_objects import BangumiParsingError, ResponseModel
 from module.models import Bangumi, RSSItem, Torrent
 from module.network import RequestContent
 
 logger = logging.getLogger(__name__)
-
-
-def _is_mikan_season_rss(rss_link: str) -> bool:
-    """Check if the RSS link is a Mikan season-specific RSS."""
-    if not rss_link:
-        return False
-    return bool(MIKAN_SEASON_RSS_PATTERN.search(rss_link))
 
 
 def _extract_season_from_title(title: str | None) -> int | None:
@@ -33,27 +25,6 @@ def _extract_season_from_title(title: str | None) -> int | None:
         return parsed.season if parsed and parsed.season != 1 else None
     except Exception:
         return None
-
-
-def _needs_season_rss_update(bangumi: Bangumi) -> bool:
-    """Check if a bangumi needs its season-specific RSS link updated.
-
-    A bangumi needs update if:
-    1. It has no rss_link, OR
-    2. Its first rss_link entry is not a valid Mikan season-specific RSS
-
-    Args:
-        bangumi: The bangumi to check.
-
-    Returns:
-        True if the bangumi needs its season RSS updated.
-    """
-    if not bangumi.rss_link:
-        return True
-
-    # Get the first RSS link (the primary one used by eps_complete_from_source)
-    first_rss_link = bangumi.rss_link.split(",")[0]
-    return not _is_mikan_season_rss(first_rss_link)
 
 
 class RSSAnalyser(TitleParser):
