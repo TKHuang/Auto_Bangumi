@@ -319,3 +319,28 @@ describe('ab-rss-recreate with several bangumi', () => {
     expect(api.analysisTorrents.mock.calls).toEqual([[{ ...rss, url: seasonUrl }, '720,简']]);
   });
 });
+
+it('keeps the new batch selections when a previous single preview arrives late', async () => {
+  let finishOld!: (rows: ReturnType<typeof torrent>[]) => void;
+  api.analysisTorrents.mockImplementationOnce(
+    () => new Promise<ReturnType<typeof torrent>[]>((resolve) => { finishOld = resolve; })
+  );
+  api.analysisTorrents.mockImplementation(async (_rss, _filter, raw) => [torrent(raw || 'Old', false)]);
+  await openRecreate({data: [bangumiApi({title_raw: 'Old'})]});
+  await waitDebounce();
+  const popup = wrapper!.getComponent(PopupStub);
+  expect(popup.attributes('escape-close')).toBe('true');
+  popup.vm.$emit('update:show', false);
+  await flushPromises();
+  const nextRss = {...rss, id: 8, url: 'https://mikan.test/next'};
+  api.rssGet.mockResolvedValue([nextRss]);
+  api.recreate.mockResolvedValue(['New A','New B'].map(title_raw => bangumiApi({title_raw, rss_link: nextRss.url, rss_id: nextRss.id})));
+  await (wrapper!.vm as unknown as {open: (id:number)=>Promise<void>}).open(nextRss.id);
+  await waitDebounce();
+  finishOld([torrent('ForeignExcluded', true)]);
+  await flushPromises();
+  await wrapper!.findAll('button').at(-1)!.trigger('click');
+  await flushPromises();
+  const choices = api.subscribeBatch.mock.calls[0][3];
+  expect(choices?.[0]).toEqual({included_hashes:['h-New A'],excluded_hashes:[]});
+});

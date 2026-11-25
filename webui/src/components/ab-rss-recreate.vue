@@ -64,6 +64,10 @@ let abortController: AbortController | null = null;
 // Torrent previews per bangumi (keyed by index in bangumiList)
 const previews = ref<Map<number, TorrentPreview[]>>(new Map());
 const previewLoading = ref<Set<number>>(new Set());
+// Latest preview request per index. A response is applied only while its
+// request is still the latest, so a reply for a closed dialog or an older
+// filter never lands on the current list.
+const previewRequests = new Map<number, object>();
 
 // Unified loading state for preventing accidental close
 const isAnyLoading = computed(
@@ -112,13 +116,21 @@ async function loadPreview(index: number) {
   const request = previewRequest(b);
   if (!request) return;
 
+  const token = {};
+  previewRequests.set(index, token);
   previewLoading.value.add(index);
   try {
-    previews.value.set(index, await apiDownload.analysisTorrents(...request));
+    const torrents = await apiDownload.analysisTorrents(...request);
+    if (previewRequests.get(index) === token) {
+      previews.value.set(index, torrents);
+    }
   } catch (e) {
     console.error(e);
   } finally {
-    previewLoading.value.delete(index);
+    if (previewRequests.get(index) === token) {
+      previewRequests.delete(index);
+      previewLoading.value.delete(index);
+    }
   }
 }
 
@@ -219,6 +231,8 @@ function handleParsingFailedError(
 function resetBangumi() {
   bangumiList.value = [];
   previews.value.clear();
+  previewRequests.clear();
+  previewLoading.value.clear();
   debouncedLoadPreview.clear();
   expandedIndex.value = null;
   parsingError.hasError = false;
@@ -240,7 +254,6 @@ function cleanupState() {
   // Reset loading states
   loading.bangumi = false;
   loading.subscribe = false;
-  previewLoading.value.clear();
 }
 
 // Watch for dialog close to cleanup

@@ -52,3 +52,11 @@ Blocked by: 03
 - `pnpm vitest run` 27/27 通過（基準 16/16），`pnpm build`、`vue-tsc --noEmit` 通過，`pnpm lint` 的 9 個問題和基準逐行相同，都在沒動到的檔案裡。
 
 已知差異：`rssItem` 為 null（RSS 清單裡找不到這個 id）時，批次不再用只有 `url` 的物件去打預覽 API。這時送出本來就會直接 return。批次和單筆送出失敗時都會 `console.error`（以前只有批次會），production build 會移除 console。
+
+### 2026-11-25 審查（review_step06）後續修正
+
+審查發現 06b 新增的回歸：關閉單筆視窗後開另一個 RSS 的批次視窗，舊的預覽回應晚到會寫進新清單 index 0，送出時新番劇帶著舊 RSS 的排除 hash。根因是 `loadPreview` 回來時沒確認這個請求還是不是該 index 最新的那個。修法：`previewRequests` 每個 index 記最新請求的 token，回應只在 token 仍是最新時才寫入；`resetBangumi` 一起清 token 和 `previewLoading`（原本只有 `cleanupState` 清 loading，晚到的回應會讓 loading 卡住）。
+
+紅：`ab-rss-recreate.test.ts` 的 `keeps the new batch selections when a previous single preview arrives late` 在 `ba54d834` 失敗，送出 `excluded_hashes: ['h-ForeignExcluded']`。綠：28/28、vue-tsc、build 通過。
+
+同一份審查另列 4 個基準版就有的問題（重建時刪到其他番劇共用的被排除 hash、送出後 DB 寫入失敗沒補償、批次遇下載例外仍回報成功、批次待審標題 `title_raw` 為空導致配錯），記在 issue 13。
