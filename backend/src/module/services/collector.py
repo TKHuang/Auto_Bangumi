@@ -44,6 +44,46 @@ async def _tracked_for_rollback(
         return []
 
 
+async def _undo_submitted(
+    session: AsyncSession,
+    downloader: DownloaderProtocol,
+    submitted: list[str],
+    owner_ids: set[int],
+) -> None:
+    """Roll back a failed subscribe and remove what it sent to the downloader.
+
+    Only hashes this call submitted are removed, and only those no bangumi
+    outside ``owner_ids`` also owns: they share one downloader task. If that
+    cannot be read, nothing is removed.
+    """
+    await session.rollback()
+    if not submitted:
+        return
+    torrent_repo = TorrentRepository(session)
+    try:
+        shared = await torrent_repo.get_hashes_owned_elsewhere(submitted, owner_ids)
+    except Exception as e:
+        logger.error(
+            f"[Collector] Could not read torrent owners, leaving "
+            f"{len(submitted)} submitted torrents in the downloader: {e}"
+        )
+        return
+    owned = [h for h in submitted if TorrentRepository._norm(h) not in shared]
+    if not owned:
+        return
+    logger.warning(
+        f"[Collector] Rolling back - removing {len(owned)} torrents from downloader"
+    )
+    try:
+        await downloader.torrents_delete(
+            owned,
+            await _tracked_for_rollback(torrent_repo, owned),
+            delete_files=True,
+        )
+    except Exception as cleanup_error:
+        logger.error(f"[Collector] Failed to cleanup downloader: {cleanup_error}")
+
+
 class SeasonCollectorService:
     """Service for collecting full seasons and managing subscriptions."""
 
@@ -257,6 +297,7 @@ class SeasonCollectorService:
         _data_poster = effective_poster(data)
 
         successfully_added_hashes: list[str] = []
+        created_ids: set[int] = set()
 
         try:
             data.added = True
@@ -394,6 +435,7 @@ class SeasonCollectorService:
                 "pending_review": False,
                 "active": True,
             })
+            created_ids.add(created_bangumi.id)
 
             if excluded_hashes:
                 await torrent_repo.exclude_hashes(
@@ -424,19 +466,13 @@ class SeasonCollectorService:
                     f"(delete_files={delete_files})"
                 )
 
-            successfully_added_hashes: list[str] = []
             result = await RSSEngine.download_bangumi(
                 session,
                 downloader,
                 created_bangumi.id,
                 included_hashes=included_hashes,
             )
-
-            # Track hashes of torrents added by download_bangumi
-            if result.count > 0:
-                db_torrents = await torrent_repo.get_by_bangumi(created_bangumi.id)
-                if db_torrents:
-                    successfully_added_hashes = [t.hash for t in db_torrents if t.hash and t.downloaded]
+            successfully_added_hashes = list(result.submitted)
 
             # If all torrents were filtered out, set pending_review
             if result.all_filtered:
@@ -463,23 +499,9 @@ class SeasonCollectorService:
 
         except Exception as e:
             logger.error(f"[Collector] Subscription failed: {e}")
-
-            # COMPENSATE: Remove torrents from downloader first
-            if successfully_added_hashes:
-                logger.warning(
-                    f"[Collector] Rolling back - removing {len(successfully_added_hashes)} torrents from downloader"
-                )
-                try:
-                    await downloader.torrents_delete(
-                        successfully_added_hashes,
-                        await _tracked_for_rollback(torrent_repo, successfully_added_hashes),
-                        delete_files=True,
-                    )
-                except Exception as cleanup_error:
-                    logger.error(f"[Collector] Failed to cleanup downloader: {cleanup_error}")
-
-            # Then rollback database
-            await session.rollback()
+            await _undo_submitted(
+                session, downloader, successfully_added_hashes, created_ids
+            )
 
             if data.rss_id:
                 try:
@@ -537,6 +559,7 @@ class SeasonCollectorService:
         rss_repo = RSSRepository(session)
 
         successfully_added_hashes: list[str] = []
+        created_ids: set[int] = set()
 
         try:
             await rss_repo.set_status(rss_id, "Recreating")
@@ -631,6 +654,7 @@ class SeasonCollectorService:
                         "pending_review": False,
                         "active": True,
                     })
+                    created_ids.add(created.id)
                     if excluded_hashes:
                         await torrent_repo.exclude_hashes(
                             excluded_hashes,
@@ -678,12 +702,7 @@ class SeasonCollectorService:
                             included_hashes=included_hashes,
                         )
                         download_results.append((bangumi_title, result))
-
-                        # Track hashes of torrents added by download_bangumi
-                        if result.count > 0:
-                            db_torrents = await torrent_repo.get_by_bangumi(bangumi_id)
-                            if db_torrents:
-                                successfully_added_hashes.extend([t.hash for t in db_torrents if t.hash and t.downloaded])
+                        successfully_added_hashes.extend(result.submitted)
 
                         # If all torrents were filtered out, set pending_review
                         if result.all_filtered:
@@ -727,23 +746,9 @@ class SeasonCollectorService:
 
         except Exception as e:
             logger.error(f"[Collector] Batch subscription failed: {e}")
-
-            # COMPENSATE: Remove torrents from downloader first
-            if successfully_added_hashes:
-                logger.warning(
-                    f"[Collector] Rolling back - removing {len(successfully_added_hashes)} torrents from downloader"
-                )
-                try:
-                    await downloader.torrents_delete(
-                        successfully_added_hashes,
-                        await _tracked_for_rollback(torrent_repo, successfully_added_hashes),
-                        delete_files=True,
-                    )
-                except Exception as cleanup_error:
-                    logger.error(f"[Collector] Failed to cleanup downloader: {cleanup_error}")
-
-            # Then rollback database
-            await session.rollback()
+            await _undo_submitted(
+                session, downloader, successfully_added_hashes, created_ids
+            )
 
             try:
                 await rss_repo.set_status(rss_id, "Error")

@@ -2,7 +2,7 @@
 
 import asyncio
 import logging
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -27,6 +27,7 @@ class BackfillResult:
     message: str
     count: int = 0
     all_filtered: bool = False
+    submitted: list[str] = field(default_factory=list)
 
 
 class RSSEngine:
@@ -277,4 +278,5 @@ class RSSEngine:
             ok=True,
             message=f"Downloaded {len(new_torrents)} torrents",
             count=len(new_torrents),
+            submitted=result.submitted,
         )

@@ -1,15 +1,16 @@
 """Tests for Season Collector Service."""
 
 import pytest
-from unittest.mock import AsyncMock, patch
+from unittest.mock import AsyncMock, MagicMock, patch
 
 from sqlalchemy import text
 
 from module.domain.models.bangumi import Bangumi
 from module.domain.models.rss import RSSItem
 from module.domain.models.series import Series
-from module.domain.models.torrent import TorrentState
+from module.domain.models.torrent import Torrent, TorrentState
 from module.domain.value_objects import ResponseModel
+from module.repositories.rss import RSSRepository
 from module.services.collector import SeasonCollectorService, _tracked_for_rollback
 from module.services.rss_engine import BackfillResult
 from module.services.downloader.interface import TorrentInfo
@@ -785,3 +786,157 @@ async def test_rollback_paths_fall_back_to_none_when_the_transaction_refuses_rea
     repo.tracked_with_ownership.side_effect = RuntimeError("transaction is inactive")
 
     assert await _tracked_for_rollback(repo, ["h1"]) == []
+
+
+# ---------------------------------------------------------------------------
+# Issue 10: rollback deletes only what this call sent to the downloader
+# ---------------------------------------------------------------------------
+
+
+def _feed(*hashes: str) -> list[Torrent]:
+    return [
+        Torrent(
+            name=f"[TestGroup] Anime Comp - {index:02d} [1080p]",
+            url=f"https://example.com/{torrent_hash}.torrent",
+            hash=torrent_hash,
+        )
+        for index, torrent_hash in enumerate(hashes, start=1)
+    ]
+
+
+def _fail_on_success_status():
+    """Make the final ``set_status(..., "Success")`` write fail."""
+    original = RSSRepository.set_status
+
+    async def set_status(self, rss_id, status):
+        if status == "Success":
+            raise RuntimeError("status write failed")
+        return await original(self, rss_id, status)
+
+    return patch.object(RSSRepository, "set_status", set_status)
+
+
+def _patch_feed(*hashes: str):
+    request = patch("module.services.rss_engine.RequestContent")
+    mock_request = request.start()
+    mock_instance = MagicMock()
+    mock_request.return_value.__enter__.return_value = mock_instance
+    mock_instance.get_torrents.return_value = _feed(*hashes)
+    return request
+
+
+async def _rss(session, url: str):
+    rss = await RSSRepository(session).create({
+        "name": "Comp RSS",
+        "url": url,
+        "aggregate": False,
+        "parser": "mikan",
+        "enabled": True,
+    })
+    await session.commit()
+    return rss
+
+
+def _dto(series: Series, rss_link: str, rss_id: int | None = None) -> Bangumi:
+    data = Bangumi(
+        group_name="TestGroup",
+        rss_link=rss_link,
+        rss_id=rss_id,
+        filter="",
+        dpi="1080P",
+        source="WEB-DL",
+        subtitle="CHS",
+        offset=0,
+    )
+    data.series = series
+    return data
+
+
+def _deleted_hashes(downloader) -> list[list[str]]:
+    return [call.args[0] for call in downloader.torrents_delete.await_args_list]
+
+
+class TestSubscribeCompensation:
+
+    @pytest.mark.asyncio
+    async def test_single_rollback_skips_excluded_hashes(
+        self, async_session, mock_downloader
+    ):
+        series = await _add_series(async_session, "Anime Comp")
+        rss = await _rss(async_session, "https://example.com/rss/comp")
+        request = _patch_feed("b", "c")
+        try:
+            with _fail_on_success_status(), pytest.raises(RuntimeError):
+                await SeasonCollectorService.subscribe_season(
+                    async_session,
+                    mock_downloader,
+                    _dto(series, rss.url, rss.id),
+                    excluded_hashes=["c"],
+                )
+        finally:
+            request.stop()
+
+        mock_downloader.add_torrents.assert_awaited_once()
+        assert _deleted_hashes(mock_downloader) == [["b"]]
+
+    @pytest.mark.asyncio
+    async def test_batch_rollback_skips_excluded_hashes(
+        self, async_session, mock_downloader
+    ):
+        series = await _add_series(async_session, "Anime Comp")
+        rss = await _rss(async_session, "https://example.com/rss/comp")
+        request = _patch_feed("b", "c")
+        try:
+            with _fail_on_success_status(), pytest.raises(RuntimeError):
+                await SeasonCollectorService.subscribe_batch(
+                    async_session,
+                    mock_downloader,
+                    [_dto(series, rss.url)],
+                    rss.id,
+                    torrent_selections=[{"excluded_hashes": ["c"]}],
+                )
+        finally:
+            request.stop()
+
+        mock_downloader.add_torrents.assert_awaited_once()
+        assert _deleted_hashes(mock_downloader) == [["b"]]
+
+    @pytest.mark.asyncio
+    async def test_rollback_keeps_hashes_another_bangumi_owns(
+        self, async_session, mock_downloader
+    ):
+        from module.repositories.bangumi import BangumiRepository
+        from module.repositories.torrent import TorrentRepository
+
+        series = await _add_series(async_session, "Anime Comp")
+        other_rss = await _rss(async_session, "https://example.com/rss/other")
+        other = await BangumiRepository(async_session).create({
+            "series_id": series.id,
+            "group_name": "OtherGroup",
+            "rss_link": other_rss.url,
+            "rss_id": other_rss.id,
+            "filter": "",
+        })
+        await TorrentRepository(async_session).create({
+            "name": "[OtherGroup] Anime Comp - 01",
+            "url": "https://example.com/b.torrent",
+            "hash": "b",
+            "bangumi_id": other.id,
+            "rss_id": other_rss.id,
+            "downloaded": True,
+        })
+        await async_session.commit()
+
+        rss = await _rss(async_session, "https://example.com/rss/comp")
+        request = _patch_feed("b", "d")
+        try:
+            with _fail_on_success_status(), pytest.raises(RuntimeError):
+                await SeasonCollectorService.subscribe_season(
+                    async_session,
+                    mock_downloader,
+                    _dto(series, rss.url, rss.id),
+                )
+        finally:
+            request.stop()
+
+        assert _deleted_hashes(mock_downloader) == [["d"]]
