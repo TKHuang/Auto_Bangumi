@@ -295,8 +295,11 @@ class RenamerService:
             return []
 
         target_hashes = {t.hash.lower() for t in bangumi_torrents if t.hash}
+        # A hash another subscription downloaded keeps its save path on that
+        # subscription's row, so read the row get_by_hash picks, not ours.
         all_torrent_info = await downloader.torrents_info(
-            TorrentRepository.tracked(bangumi_torrents), status_filter="completed"
+            await self.torrent_repo.tracked_by_hashes(sorted(target_hashes)),
+            status_filter="completed",
         )
         torrents_to_process = [
             t for t in all_torrent_info if t.hash.lower() in target_hashes
@@ -336,7 +339,7 @@ class RenamerService:
                     f"[Renamer] Successfully moved {len(hashes_to_move)} torrents"
                 )
                 all_torrent_info = await downloader.torrents_info(
-                    TorrentRepository.tracked(bangumi_torrents),
+                    await self.torrent_repo.tracked_by_hashes(sorted(target_hashes)),
                     status_filter="completed",
                 )
                 torrents_to_process = [

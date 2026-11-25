@@ -227,13 +227,17 @@ class QBittorrentDownloader:
         tracked: Sequence[TrackedTorrent],
         new_location: str,
     ) -> list[str] | None:
-        """Move torrent to a new location."""
+        """Move torrent to a new location.
+
+        qBittorrent tracks its own paths, so there is nothing for the caller
+        to record: return no hashes.
+        """
         await asyncio.to_thread(
             self._client.torrents_set_location,
             new_location,
             hashes,
         )
-        return list(hashes)
+        return []
 
     async def get_existing_hashes(self, category: str = "Bangumi") -> set[str]:
         """Get all existing torrent hashes for the given category."""

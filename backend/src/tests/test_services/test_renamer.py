@@ -1105,6 +1105,41 @@ class TestRenameBangumi:
         assert result[0]["torrent_id"] == torrent.id
 
     @pytest.mark.asyncio
+    async def test_rename_bangumi_uses_saved_path_of_a_shared_hash(
+        self, db_session, mock_downloader, mock_parser
+    ):
+        """A hash another subscription downloaded keeps that row's save path."""
+        from module.domain.value_objects import TrackedTorrent
+
+        series = await _add_series(
+            db_session, title="Test Bangumi",
+            root_path="/data/Bangumi/Test Bangumi/Season 1",
+        )
+        first = Bangumi(series_id=series.id, group_name="Group", mikan_subgroup_id=1)
+        second = Bangumi(series_id=series.id, group_name="Group", mikan_subgroup_id=2)
+        db_session.add_all([first, second])
+        await db_session.flush()
+        db_session.add_all([
+            Torrent(
+                bangumi_id=first.id, name="[Group] Title - 01",
+                url="https://example.com/torrent", hash="abc123",
+                downloaded=True, pikpak_cloud_path="/cloud/Season 1",
+            ),
+            Torrent(
+                bangumi_id=second.id, name="[Group] Title - 01",
+                url="https://example.com/torrent", hash="abc123",
+                downloaded=True, pikpak_cloud_path=None,
+            ),
+        ])
+        await db_session.flush()
+
+        service = RenamerService(db_session, rename_method="advance")
+        await service.rename_bangumi(mock_downloader, second.id, retrigger=False)
+
+        tracked = mock_downloader.torrents_info.await_args_list[0].args[0]
+        assert tracked == [TrackedTorrent(hash="abc123", save_path="/cloud/Season 1")]
+
+    @pytest.mark.asyncio
     async def test_rename_bangumi_with_retrigger(
         self, db_session, mock_downloader, mock_parser
     ):

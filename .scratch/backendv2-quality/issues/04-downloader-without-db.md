@@ -9,6 +9,14 @@ Blocked by: 03
 
 ## Comments
 
+### 2026-11-25 獨立審查（gpt-6.2-astra）後的處理
+
+- 已修正（`fix(downloader)` commit）：qBittorrent 搬移後不再把本機路徑寫進 `pikpak_cloud_path`，`move_torrent` 改成回傳 `[]`，表示「這個下載器自己記路徑，沒有東西要記」。之前切回 PikPak 後，可能會照著本機路徑把無關的雲端資料夾刪掉。
+- 已修正：同一個 hash 由另一個訂閱下載時，`rename_bangumi` 改回讀取 `get_by_hash` 會選中的那一列（有路徑的那一列），所以不會漏改那一集。這個回歸是我在 brief 裡要求「用自己的列」造成的。
+- 兩項都先寫測試確認失敗再修正；審查者的 `shared.py` 和 `switch.py` 重現腳本都回到基準版的行為。
+- 待修：整個資料夾的擁有權判斷時間太早，見 11 號 ticket，要等 05 完成後再修。
+- 既有問題：刪除 RSS 的串聯刪除會刪掉共用的資料夾，見 12 號 ticket。
+
 ### Sketch (before code, base 94624f78)
 
 Trace: PikPak reads the DB in six protocol paths, not only the three in the review. `add_torrents` (redownload check, path per hash), `torrents_info`, `torrents_rename_file` (via `get_torrent_path`), `torrents_delete` (path per hash, plus `bangumi_id` and `path_shared_with_others` before trashing a whole folder), `move_torrent` (path per hash, `path_shared_with_others`, and a DB **write** of the new path after the move), `get_hash_status_map` (path per task). Every one of these reads uses `get_by_hash`/`get_by_hashes`, which pick the preferred row per hash.

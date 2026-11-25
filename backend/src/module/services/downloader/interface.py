@@ -169,8 +169,9 @@ class DownloaderProtocol(Protocol):
             new_location: New save path for the torrents.
 
         Returns:
-            The hashes whose files are now in ``new_location``, so the caller
-            can record the new path. None if the move failed.
+            The hashes whose tracked save path is now ``new_location``, so the
+            caller can record it. A downloader that tracks its own paths
+            (qBittorrent) returns []. None if the move failed.
         """
         ...
 
