@@ -64,3 +64,4 @@ Blocked by: 07
     16. （step 08 審查）PATCH `/bangumi/update` 送過期 `version` 不會回 409，直接覆蓋（`bangumi_rules.py:~116` 走 `update_simple`）。
     17. 改 filter 後新預覽明確失敗時，訂閱仍送出舊預覽的選擇（WebUI）。
 - 2026-11-25 item 14 修正：PikPak 的 `held_hashes` 改讀即時任務清單（`OfflineTasks.get_all(fresh=True)`），不再用 60 秒快取，回滾判斷「本來就有」不會因舊快取而把使用者剛加的任務當成這次新增而刪掉，也不會把剛刪掉的任務當成還在而留下。紅：`test_held_hashes_reads_past_the_task_cache` 回 `set()`。綠：完整後端 1767 passed。仍剩「查詢到送出之間的極短空檔」，未量測，記為已知風險。
+- 2026-11-25 review_item1_and_2e72a88f 後續：`OfflineTasks.get_all` 只讀 PikPak 任務清單的第一頁，忽略 `next_page_token`。使用者的原任務被擠到第二頁時，`held_hashes` 看不到它，回滾就連檔案一起刪（審查者 `collector-page-return`）。改成讀完每一頁，同一個 page token 出現兩次就丟例外（回滾因此什麼都不刪）。紅：`test_held_hashes_reads_every_page_of_tasks` 回 `set()`。綠：完整後端 1768 passed，ruff 49。同一修正也讓其他讀任務清單的地方（狀態、檔案定位）看到第二頁以後的任務。

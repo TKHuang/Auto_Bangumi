@@ -770,6 +770,26 @@ class TestPikPakDownloaderTorrents:
         assert await pikpak_downloader.held_hashes([added_elsewhere]) == {added_elsewhere}
 
     @pytest.mark.asyncio
+    async def test_held_hashes_reads_every_page_of_tasks(
+        self, pikpak_downloader, mock_pikpak_api
+    ):
+        """A task on the second page of the task list still counts as held."""
+        _, mock_instance = mock_pikpak_api
+        on_page_two = "abc123def456abc123def456abc123def456abc1"
+        pages = {
+            None: {"tasks": [{"id": "a", "file_url": "magnet:?xt=urn:btih:" + "f" * 40}],
+                   "next_page_token": "p2"},
+            "p2": {"tasks": [{"id": "b", "file_url": f"magnet:?xt=urn:btih:{on_page_two}"}],
+                   "next_page_token": ""},
+        }
+        mock_instance.offline_list = AsyncMock(
+            side_effect=lambda next_page_token=None, **_kw: pages[next_page_token]
+        )
+
+        assert await pikpak_downloader.held_hashes([on_page_two]) == {on_page_two}
+        assert mock_instance.offline_list.await_count == 2
+
+    @pytest.mark.asyncio
     async def test_get_hash_status_map_treats_task_file_deleted_with_files_as_completed(
         self, pikpak_downloader, mock_pikpak_api
     ):

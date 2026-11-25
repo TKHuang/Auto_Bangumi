@@ -114,8 +114,20 @@ class OfflineTasks:
             return self._task_cache
 
         await self._session.ensure_valid_token()
-        result = await self._session.client.offline_list(phase=ALL_PHASES)
-        tasks = result.get("tasks", [])
+        tasks: list[dict] = []
+        page_token: str | None = None
+        seen_tokens: set[str] = set()
+        while True:
+            result = await self._session.client.offline_list(
+                phase=ALL_PHASES, next_page_token=page_token
+            )
+            tasks.extend(result.get("tasks", []))
+            page_token = result.get("next_page_token") or None
+            if page_token is None:
+                break
+            if page_token in seen_tokens:
+                raise RuntimeError(f"PikPak returned page token {page_token!r} twice")
+            seen_tokens.add(page_token)
         self._task_cache = tasks
         self._task_cache_time = time.time()
         logger.debug(f"Refreshed offline task cache: {len(tasks)} tasks")
