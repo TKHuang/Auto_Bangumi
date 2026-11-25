@@ -141,7 +141,11 @@ async def _update_rule(
     else:
         year = str(old_data.year) if old_data.year is not None else None
     path = None
-    if sent & _LOCATION_FIELDS:
+    old_year = str(old_data.year) if old_data.year is not None else None
+    # Only a new title, season or year names a new folder. A form that sends
+    # them unchanged (the WebUI always does) keeps the files where they are,
+    # including a folder the user picked by hand.
+    if (title, season, year) != (old_data.title, old_data.season, old_year):
         path = gen_save_path(settings.downloader.path, title, season, year)
     columns = _bangumi_changes(old_data, data, path)
     series_fields = _series_changes(old_data, data)

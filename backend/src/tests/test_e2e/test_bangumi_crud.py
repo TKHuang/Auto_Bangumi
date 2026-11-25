@@ -719,6 +719,30 @@ class TestUpdateVersionOnlyMovesOnChange:
         assert save.status_code == 422, save.text
         assert mock_dl.move_torrent.await_count == 0
 
+    def test_a_filter_edit_keeps_a_folder_picked_by_hand(self, authed_client):
+        from sqlalchemy.orm import Session
+
+        from module.database.engine import sync_engine
+        from module.domain.models import Bangumi
+
+        client, mock_dl, token = authed_client
+        add_non_aggregate_rss(client)
+        bangumi_id = get_all_bangumi(client).json()[0]["id"]
+        with Session(sync_engine) as session:
+            session.get(Bangumi, bangumi_id).path_override = "/mine/Show"
+            session.commit()
+        loaded = client.get(f"/api/v1/bangumi/get/{bangumi_id}").json()
+        mock_dl.reset_mock()
+
+        save = client.patch(
+            f"/api/v1/bangumi/update/{bangumi_id}", json=_edit_from(loaded, filter="HEVC")
+        )
+
+        assert save.status_code == 200, save.text
+        assert mock_dl.move_torrent.await_count == 0
+        after = client.get(f"/api/v1/bangumi/get/{bangumi_id}").json()
+        assert (after["save_path"], after["filter"]) == ("/mine/Show", "HEVC")
+
     def test_a_padded_year_names_the_same_folder(self, authed_client):
         client, mock_dl, token = authed_client
         add_non_aggregate_rss(client)
