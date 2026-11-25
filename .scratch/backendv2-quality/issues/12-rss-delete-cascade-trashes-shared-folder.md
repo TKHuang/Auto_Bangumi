@@ -26,3 +26,13 @@ Status: resolved
 沒處理的相鄰問題：`cascade_delete` 會刪掉所有 `rss_id == 這個 RSS` 的種子資料列，就算那一列屬於別的 RSS 的番劇。這是讀程式碼的推論，沒有驗證會不會真的出現這種資料列。只影響資料庫，不影響檔案，不在這張 ticket 範圍內。
 
 ## Comments
+
+### 2026-11-25 審查發現的後續修正
+
+審查者（review_step05_issue12）用 `/tmp/ab-independent05-uQHZtc/probe.py` 重現兩個問題，都在 `RSSRepository` 修：
+
+1. **`cascade_delete` 刪掉別的番劇的種子列。** 合併番劇後會出現 `(bangumi_id, rss_id) = (1, 2)`。刪 RSS 2 時這一列被刪，保留的番劇少一集；批次刪除 `[2, 1]` 時，RSS 1 再也找不到這個 hash，`deleted files []`。修法：只刪 `rss_id == id` 且 `bangumi_id` 為空或屬於本 RSS 番劇的列，其他列只把 `rss_id` 清成 NULL。
+2. **URL fallback 用 `instr` 前綴比對**，subgroup `12` 會配到 `123`。現在 SQL 先篩候選，再對 `rss_link.split(",")` 精確比對。
+
+紅：`test_repositories/test_rss.py` 三個新測試在 `ba54d834` 上全失敗（`assert [] == [('aaaa…', 1, None)]`、`assert [] == ['aaaa…']`、`assert [] == ['prefix']`）。
+綠：3 passed；完整後端 1716 passed、2 skipped、4 xfailed；ruff 49。probe 輸出 `single … surviving #torrents 1`、`batch … deleted files ['a']`、`url-prefix … surviving bangumi #1 True`。

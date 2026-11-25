@@ -472,3 +472,133 @@ class TestRSSRepository:
                 )
             ).scalar_one_or_none()
             assert survivor is not None
+
+    async def test_cascade_delete_keeps_torrents_of_another_rss_bangumi(
+        self, async_session
+    ):
+        from sqlalchemy import select
+
+        from module.domain.models import Bangumi
+        from module.domain.models.series import Series
+        from module.domain.models.torrent import Torrent
+
+        repo = RSSRepository(async_session)
+
+        async with async_session.begin():
+            rss_keep = RSSItem(name="keep", url="https://x/keep", parser="mikan")
+            rss_gone = RSSItem(name="gone", url="https://x/gone", parser="mikan")
+            series = Series(
+                canonical_title="T",
+                normalized_title="t",
+                season=1,
+                root_path="/r",
+            )
+            async_session.add_all([rss_keep, rss_gone, series])
+            await async_session.flush()
+            survivor = Bangumi(
+                series_id=series.id, rss_id=rss_keep.id, group_name="A"
+            )
+            async_session.add(survivor)
+            await async_session.flush()
+            async_session.add_all([
+                Torrent(
+                    name="merged",
+                    hash="a" * 40,
+                    bangumi_id=survivor.id,
+                    rss_id=rss_gone.id,
+                ),
+                Torrent(name="unbound", hash="b" * 40, rss_id=rss_gone.id),
+            ])
+
+        async with async_session.begin():
+            assert await repo.cascade_delete(rss_gone.id) is True
+
+        async with async_session.begin():
+            rows = (await async_session.execute(select(Torrent))).scalars().all()
+            assert [(t.hash, t.bangumi_id, t.rss_id) for t in rows] == [
+                ("a" * 40, survivor.id, None)
+            ]
+
+    async def test_cascade_delete_then_owner_rss_still_finds_merged_hash(
+        self, async_session
+    ):
+        from module.domain.models import Bangumi
+        from module.domain.models.series import Series
+        from module.domain.models.torrent import Torrent
+
+        repo = RSSRepository(async_session)
+
+        async with async_session.begin():
+            rss_keep = RSSItem(name="keep", url="https://x/keep", parser="mikan")
+            rss_gone = RSSItem(name="gone", url="https://x/gone", parser="mikan")
+            series = Series(
+                canonical_title="T",
+                normalized_title="t",
+                season=1,
+                root_path="/r",
+            )
+            async_session.add_all([rss_keep, rss_gone, series])
+            await async_session.flush()
+            survivor = Bangumi(
+                series_id=series.id, rss_id=rss_keep.id, group_name="A"
+            )
+            async_session.add(survivor)
+            await async_session.flush()
+            async_session.add(
+                Torrent(
+                    name="merged",
+                    hash="a" * 40,
+                    bangumi_id=survivor.id,
+                    rss_id=rss_gone.id,
+                )
+            )
+
+        async with async_session.begin():
+            assert await repo.collect_cascade_hashes(rss_gone.id) == []
+            assert await repo.cascade_delete(rss_gone.id) is True
+
+        async with async_session.begin():
+            assert await repo.collect_cascade_hashes(rss_keep.id) == ["a" * 40]
+
+    async def test_cascade_url_fallback_matches_whole_urls_only(
+        self, async_session
+    ):
+        from sqlalchemy import select
+
+        from module.domain.models import Bangumi
+        from module.domain.models.series import Series
+
+        repo = RSSRepository(async_session)
+        base = "https://mikanani.me/RSS/Bangumi?bangumiId=1&subgroupid="
+
+        async with async_session.begin():
+            rss = RSSItem(name="g12", url=base + "12", parser="mikan")
+            series = Series(
+                canonical_title="T",
+                normalized_title="t",
+                season=1,
+                root_path="/r",
+            )
+            async_session.add_all([rss, series])
+            await async_session.flush()
+            async_session.add_all([
+                Bangumi(
+                    series_id=series.id,
+                    group_name="prefix",
+                    rss_link=base + "123",
+                ),
+                Bangumi(
+                    series_id=series.id,
+                    group_name="listed",
+                    rss_link=f"https://x/other,{base}12",
+                ),
+            ])
+
+        async with async_session.begin():
+            assert await repo.cascade_delete(rss.id) is True
+
+        async with async_session.begin():
+            names = (
+                await async_session.execute(select(Bangumi.group_name))
+            ).scalars().all()
+            assert names == ["prefix"]

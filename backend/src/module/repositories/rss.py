@@ -1,7 +1,7 @@
 from datetime import datetime, timezone
 from typing import Optional
 
-from sqlalchemy import and_, delete, func, select
+from sqlalchemy import and_, delete, func, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from module.domain.models.rss import RSSItem
@@ -97,20 +97,28 @@ class RSSRepository:
         return list(result.scalars().all())
 
     async def _collect_cascade_bangumi_ids(self, rss: RSSItem) -> list[int]:
-        """Resolve bangumi IDs reachable via this RSS, direct and by URL fallback."""
+        """Resolve bangumi IDs reachable via this RSS, direct and by URL fallback.
+
+        The fallback matches ``rss.url`` against each comma-separated URL in
+        ``rss_link`` exactly, so subgroup ``12`` never picks up ``123``.
+        """
         from module.domain.models.bangumi import Bangumi
 
-        direct = select(Bangumi.id).where(Bangumi.rss_id == rss.id)
-        fallback = select(Bangumi.id).where(
-            and_(
-                Bangumi.rss_id.is_(None),
-                func.instr(Bangumi.rss_link, rss.url) > 0,
+        direct = await self.session.execute(
+            select(Bangumi.id).where(Bangumi.rss_id == rss.id)
+        )
+        ids: list[int] = list(direct.scalars().all())
+        candidates = await self.session.execute(
+            select(Bangumi.id, Bangumi.rss_link).where(
+                and_(
+                    Bangumi.rss_id.is_(None),
+                    func.instr(Bangumi.rss_link, rss.url) > 0,
+                )
             )
         )
-        ids: list[int] = []
-        for stmt in (direct, fallback):
-            result = await self.session.execute(stmt)
-            ids.extend(result.scalars().all())
+        for bangumi_id, rss_link in candidates.all():
+            if rss.url in (link.strip() for link in rss_link.split(",")):
+                ids.append(bangumi_id)
         return ids
 
     async def collect_cascade_hashes(self, id: int) -> list[str]:
@@ -159,11 +167,20 @@ class RSSRepository:
         if not rss:
             return False
 
+        bangumi_ids = await self._collect_cascade_bangumi_ids(rss)
         await self.session.execute(
-            delete(Torrent).where(Torrent.rss_id == id)
+            delete(Torrent).where(
+                and_(
+                    Torrent.rss_id == id,
+                    Torrent.bangumi_id.is_(None)
+                    | Torrent.bangumi_id.in_(bangumi_ids),
+                )
+            )
+        )
+        await self.session.execute(
+            update(Torrent).where(Torrent.rss_id == id).values(rss_id=None)
         )
 
-        bangumi_ids = await self._collect_cascade_bangumi_ids(rss)
         affected_series_ids: set[int] = set()
         if bangumi_ids:
             series_rows = await self.session.execute(
