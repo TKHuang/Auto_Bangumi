@@ -78,9 +78,13 @@ const editedPreviews = ref<Set<number>>(new Set());
 // sent before the reply already shown is dropped, so a slow duplicate never
 // overwrites keep/exclude choices made on a newer preview, while a reload sent
 // later (card expand, filter change) still replaces it.
+// Once the user has clicked a torrent in the shown preview, a reply for the
+// same parameters is dropped too: it holds the same list and would only undo
+// the click. A reply for other parameters still replaces it.
 const latestPreviewKey = new Map<number, string>();
 const appliedPreviewKey = new Map<number, string>();
 const appliedPreviewSequence = new Map<number, number>();
+const touchedPreviews = new Set<number>();
 let previewSequence = 0;
 let previewGeneration = 0;
 
@@ -155,10 +159,17 @@ async function loadPreview(index: number) {
   previewFailed.value.delete(index);
   try {
     const torrents = await apiDownload.analysisTorrents(...request);
-    if (isCurrent() && sequence > (appliedPreviewSequence.get(index) ?? 0)) {
+    const keepsChoices =
+      touchedPreviews.has(index) && appliedPreviewKey.get(index) === key;
+    if (
+      isCurrent() &&
+      !keepsChoices &&
+      sequence > (appliedPreviewSequence.get(index) ?? 0)
+    ) {
       previews.value.set(index, torrents);
       appliedPreviewSequence.set(index, sequence);
       appliedPreviewKey.set(index, key);
+      touchedPreviews.delete(index);
       previewFailed.value.delete(index);
     }
   } catch (e) {
@@ -296,6 +307,7 @@ function resetBangumi() {
   latestPreviewKey.clear();
   appliedPreviewKey.clear();
   appliedPreviewSequence.clear();
+  touchedPreviews.clear();
   previewGeneration += 1;
   previewLoading.value.clear();
   previewFailed.value.clear();
@@ -394,6 +406,7 @@ async function loadBangumi() {
     } catch {
       // Ignore errors - proceed with fresh parse
     }
+    if (closed()) return;
 
     const data = await apiRSS.recreate(rssId.value);
     if (closed()) return;
@@ -445,8 +458,9 @@ function toggleExpand(index: number) {
   }
 }
 
-function toggleTorrent(torrent: { filter: boolean }) {
+function toggleTorrent(index: number, torrent: { filter: boolean }) {
   torrent.filter = !torrent.filter;
+  touchedPreviews.add(index);
 }
 
 function showDeleteFilesDialog(action: 'subscribe') {
@@ -460,7 +474,7 @@ async function confirmDeleteFiles(deleteFiles: boolean) {
 }
 
 async function subscribe() {
-  if (previewsPending.value) return;
+  if (previewsPending.value || loading.subscribe) return;
   if (props.autoDeleteOnCancel) {
     await doSubscribe(false);
   } else {
@@ -468,11 +482,12 @@ async function subscribe() {
   }
 }
 
-// One bangumi goes to /rss/subscribe, several to /rss/subscribe/batch
+// One bangumi goes to /rss/subscribe, several to /rss/subscribe/batch. Only one
+// subscribe runs at a time, so the close lock lasts until it answers.
 async function doSubscribe(deleteFiles: boolean) {
   const rss = rssItem.value;
   const list = bangumiList.value;
-  if (!rss || list.length === 0) return;
+  if (!rss || list.length === 0 || loading.subscribe) return;
 
   const selections = list.map((_, index) => {
     const torrents = previewOf(index);
@@ -594,7 +609,7 @@ async function doSubscribe(deleteFiles: boolean) {
           :needs-review="ruleNeedsReview(index, b)"
           :readonly-official-title="isPendingReview"
           @toggle-expand="toggleExpand(index)"
-          @toggle-torrent="toggleTorrent"
+          @toggle-torrent="(torrent) => toggleTorrent(index, torrent)"
           @retry="loadPreview(index)"
         >
           <div v-if="!isBatch" flex="~ justify-end gap-x-10" mt-16>
