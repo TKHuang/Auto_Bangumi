@@ -1,0 +1,18 @@
+# 訂閱流程裡基準版就有的使用者可見問題
+
+Status: ready-for-agent
+Blocked by: 07
+
+來源：03 審查（review_step03）、06 審查（review_step06）、06a 作者回報。以下在重構前後兩版都能重現，不是這次重構造成的。
+
+1. **重建訂閱並勾選刪檔，會刪到別的番劇還在用的任務。** 舊訂閱的被排除 hash 也在刪除清單裡。`collector.py:~433`。06 審查輸出 `old excluded shared [['c']] {'delete_files': True}`。修法同 issue 10/12：排除 EXCLUDED，並用 `get_hashes_owned_elsewhere` 去掉其他番劇擁有的 hash。
+2. **下載器接受後，資料庫寫入失敗不補償。** 單筆訂閱報錯，任務留在下載器。`rss_engine.py:~273`，輸出 `after submit 1 compensated []`。
+3. **批次訂閱遇到下載例外仍回報全部成功。** `collector.py:~505`，輸出 `200 Successfully subscribed 1 bangumi.`。
+4. **批次待審標題配錯。** 待審 API 回傳的 `title_raw` 都是空字串（`models/bangumi.py:59` 序列化），WebUI 用 `title_raw` 配對（`ab-rss-recreate.vue:~286`），顯示 `Parsed B` 而非儲存的 `Stored B`。
+5. **重新下載撞 `(hash, bangumi_id)` 唯一鍵**：目標番劇已有同 hash 時，先刪掉下載任務和檔案再因 IntegrityError 中止（03 審查 `collision`，`api/v1/bangumi.py:~602`）。
+
+重現：06 審查的測試在 `/tmp/auto-step06-review.2PxqqT/ba54d834/`（後端 `pytest -s -k test_review_...`、WebUI `check-step06.test.ts`）。03 審查在 `/tmp/ab-review03.lqTICJ/probe.py`。
+
+每一項先寫失敗的回歸測試再修。
+
+## Comments
