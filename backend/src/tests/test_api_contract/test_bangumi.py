@@ -65,8 +65,9 @@ def _orm_bangumi(id=1, official_title="Test Bangumi", season=1):
         subtitle="CHT", eps_collect=False, offset=0, filter="1080p,WEB-DL",
         rss_link="https://example.com/rss", added=True, rule_name="Test Bangumi",
         deleted=False, pending_review=False, global_filter_matches=None,
+        version=1,
         series=Series(
-            canonical_title=official_title, season=season, year=2024,
+            canonical_title=official_title, season=season, year=2024, version=1,
             root_path="/downloads/Bangumi/Test Bangumi",
             poster_url="https://example.com/poster.jpg",
         ),

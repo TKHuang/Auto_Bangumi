@@ -35,6 +35,18 @@ def _not_found(bangumi_id: int) -> ResponseModel:
     )
 
 
+def _is_stale(row, data: BangumiUpdate) -> bool:
+    """True when the client sent a version and the row has moved past it.
+    Title, season, year and poster live on the Series, so its version
+    counts too."""
+    if data.version is not None and data.version != row.version:
+        return True
+    return (
+        data.series_version is not None
+        and data.series_version != row.series.version
+    )
+
+
 async def owned_hashes(
     torrent_repo: TorrentRepository, bangumi, owner_ids: set[int] | None = None
 ) -> list[str]:
@@ -65,6 +77,15 @@ async def update_rule(
             status_code=404,
             msg_en=f"Can't find data with {bangumi_id}",
             msg_zh=f"无法找到 id {bangumi_id} 的数据",
+        )
+
+    if _is_stale(old_data, data):
+        return ResponseModel(
+            status=False,
+            status_code=409,
+            msg_en="This bangumi was changed elsewhere. Reload the page and edit again.",
+            msg_zh="该番剧已在别处被修改，请重新加载页面后再编辑。",
+            error_type="version_conflict",
         )
 
     async with rename_lock_guard() as lock:

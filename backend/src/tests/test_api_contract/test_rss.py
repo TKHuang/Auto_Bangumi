@@ -753,8 +753,10 @@ class TestGetPendingBangumi:
                 rss_link="https://example.com/rss", added=False, deleted=False,
                 eps_collect=False, offset=0, rule_name="R",
                 path_override="/tmp/test", global_filter_matches=None,
+                version=1,
                 series=Series(
                     canonical_title=title, season=1, year=2024, root_path="/tmp",
+                    version=1,
                     poster_url="https://example.com/poster.jpg",
                 ),
             )

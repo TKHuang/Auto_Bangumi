@@ -3,7 +3,8 @@
 These run the real routers against a real SQLite DB: a Bangumi row with its
 Series loaded, as every repository read returns it. The expected bodies are
 byte-for-byte what the API returned before the Bangumi type boundary change
-(ticket 07), key order included.
+(ticket 07), key order included, plus the ``version`` and ``series_version``
+keys added on purpose for stale-edit detection (ticket 13 item 16).
 """
 import json
 from contextlib import asynccontextmanager
@@ -36,6 +37,7 @@ FRIEREN = {
     "save_path": "/data/Bangumi/Frieren (2023)/Season 2", "deleted": False,
     "pending_review": False, "global_filter_matches": None,
     "torrent_count": 0, "completed_count": None,
+    "version": 1, "series_version": 1,
 }
 CUSTOM = {
     "id": 2, "rss_id": 1, "official_title": "", "year": None,
@@ -45,6 +47,7 @@ CUSTOM = {
     "added": False, "rule_name": None, "save_path": "/custom/path",
     "deleted": False, "pending_review": False, "global_filter_matches": None,
     "torrent_count": 0, "completed_count": None,
+    "version": 1, "series_version": 1,
 }
 PENDING = {
     "id": 3, "rss_id": 2, "official_title": "Dandadan", "year": None,
@@ -55,6 +58,7 @@ PENDING = {
     "save_path": "/data/Bangumi/Dandadan/Season 1", "deleted": False,
     "pending_review": True, "global_filter_matches": "合集, 简",
     "torrent_count": 0, "completed_count": None,
+    "version": 1, "series_version": 1,
 }
 
 
@@ -238,6 +242,7 @@ async def test_update_writes_series_and_path_override(client):
         "season": 3, "group_name": "SweetSub", "offset": 1,
         "poster_link": None, "rule_name": None,
         "save_path": "/downloads/Sousou no Frieren (2024)/Season 3",
+        "version": 2, "series_version": 2,
     })
 
 
@@ -252,7 +257,25 @@ async def test_update_with_null_year_clears_series_year(client):
     assert after.content == _body({
         **FRIEREN, "filter": "1080", "year": None,
         "save_path": "/downloads/Frieren/Season 2",
+        "version": 2, "series_version": 2,
     })
+
+
+async def test_update_from_a_stale_version_is_409(client):
+    async with _patched_update_route() as (downloader, renamer):
+        resp = await client.patch(
+            "/api/v1/bangumi/update/1",
+            json=_update_payload(FRIEREN, official_title="Stale", series_version=0),
+        )
+    assert resp.status_code == 409
+    assert resp.content == _body({
+        "msg_en": "This bangumi was changed elsewhere. Reload the page and edit again.",
+        "msg_zh": "该番剧已在别处被修改，请重新加载页面后再编辑。",
+        "error_type": "version_conflict",
+    })
+    downloader.move_torrent.assert_not_awaited()
+    after = await client.get("/api/v1/bangumi/get/1")
+    assert after.content == _body(FRIEREN)
 
 
 async def test_update_missing_is_404(client):

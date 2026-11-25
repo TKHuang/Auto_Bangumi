@@ -158,7 +158,9 @@ class TestUpdateBangumi:
 
         after = client.get(f"/api/v1/bangumi/get/{bangumi_id}").json()
         assert after["filter"] == "1080"
-        unchanged = set(before) - {"filter", "torrent_count", "completed_count"}
+        unchanged = set(before) - {
+            "filter", "torrent_count", "completed_count", "version",
+        }
         assert {k: after[k] for k in unchanged} == {k: before[k] for k in unchanged}
         mock_dl.move_torrent.assert_not_awaited()
 
@@ -235,6 +237,114 @@ class TestUpdateBangumi:
         }
         resp = client.patch("/api/v1/bangumi/update/999", json=payload)
         assert resp.status_code == 404
+
+
+def _edit_from(loaded: dict, **changes) -> dict:
+    """The body the WebUI sends: the row it loaded, with its versions."""
+    payload = _bangumi_to_update_payload(loaded)
+    payload["version"] = loaded["version"]
+    payload["series_version"] = loaded["series_version"]
+    payload.update(changes)
+    return payload
+
+
+@pytest.mark.e2e
+class TestUpdateVersionConflict:
+    """Issue 13 item 16: two tabs edit the same bangumi."""
+
+    def test_second_edit_from_the_same_load_gets_409_and_the_first_survives(
+        self, authed_client
+    ):
+        client, mock_dl, token = authed_client
+        add_non_aggregate_rss(client)
+        loaded = get_all_bangumi(client).json()[0]
+        bangumi_id = loaded["id"]
+
+        first = client.patch(
+            f"/api/v1/bangumi/update/{bangumi_id}",
+            json=_edit_from(loaded, filter="1080p"),
+        )
+        assert first.status_code == 200, first.text
+        mock_dl.move_torrent.reset_mock()
+
+        second = client.patch(
+            f"/api/v1/bangumi/update/{bangumi_id}",
+            json=_edit_from(loaded, official_title="Tab B Title", filter="HEVC"),
+        )
+
+        assert second.status_code == 409
+        body = second.json()
+        assert body["error_type"] == "version_conflict"
+        assert "reload" in body["msg_en"].lower()
+        assert body["msg_zh"]
+        mock_dl.move_torrent.assert_not_awaited()
+        after = client.get(f"/api/v1/bangumi/get/{bangumi_id}").json()
+        assert after["filter"] == "1080p"
+        assert (after["official_title"], after["save_path"]) == (
+            loaded["official_title"], loaded["save_path"],
+        )
+
+    def test_poster_only_edit_also_stops_a_stale_edit(self, authed_client):
+        """The poster lives on Series, so only series_version catches it."""
+        client, mock_dl, token = authed_client
+        add_non_aggregate_rss(client)
+        loaded = get_all_bangumi(client).json()[0]
+        bangumi_id = loaded["id"]
+
+        first = client.patch(
+            f"/api/v1/bangumi/update/{bangumi_id}",
+            json=_edit_from(loaded, poster_link="posters/new.jpg"),
+        )
+        assert first.status_code == 200, first.text
+
+        second = client.patch(
+            f"/api/v1/bangumi/update/{bangumi_id}",
+            json=_edit_from(loaded, filter="HEVC"),
+        )
+
+        assert second.status_code == 409
+        after = client.get(f"/api/v1/bangumi/get/{bangumi_id}").json()
+        assert after["poster_link"] == "posters/new.jpg"
+        assert after["filter"] == loaded["filter"]
+
+    def test_edit_after_reload_succeeds(self, authed_client):
+        client, mock_dl, token = authed_client
+        add_non_aggregate_rss(client)
+        loaded = get_all_bangumi(client).json()[0]
+        bangumi_id = loaded["id"]
+        assert client.patch(
+            f"/api/v1/bangumi/update/{bangumi_id}",
+            json=_edit_from(loaded, official_title="Renamed Once"),
+        ).status_code == 200
+
+        reloaded = client.get(f"/api/v1/bangumi/get/{bangumi_id}").json()
+        resp = client.patch(
+            f"/api/v1/bangumi/update/{bangumi_id}",
+            json=_edit_from(reloaded, filter="HEVC"),
+        )
+
+        assert resp.status_code == 200, resp.text
+        after = client.get(f"/api/v1/bangumi/get/{bangumi_id}").json()
+        assert (after["official_title"], after["filter"]) == ("Renamed Once", "HEVC")
+
+    def test_edit_without_version_still_writes(self, authed_client):
+        """Old tabs and other clients send no version: last write wins, as before."""
+        client, mock_dl, token = authed_client
+        add_non_aggregate_rss(client)
+        loaded = get_all_bangumi(client).json()[0]
+        bangumi_id = loaded["id"]
+        assert client.patch(
+            f"/api/v1/bangumi/update/{bangumi_id}",
+            json=_edit_from(loaded, filter="1080p"),
+        ).status_code == 200
+
+        payload = _bangumi_to_update_payload(loaded)
+        payload["filter"] = "HEVC"
+        resp = client.patch(f"/api/v1/bangumi/update/{bangumi_id}", json=payload)
+
+        assert resp.status_code == 200, resp.text
+        after = client.get(f"/api/v1/bangumi/get/{bangumi_id}").json()
+        assert after["filter"] == "HEVC"
 
 
 # ---------------------------------------------------------------------------

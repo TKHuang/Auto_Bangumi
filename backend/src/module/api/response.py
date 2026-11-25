@@ -4,10 +4,10 @@ from module.domain.value_objects import ResponseModel
 
 
 def u_response(response_model: ResponseModel):
-    return JSONResponse(
-        status_code=response_model.status_code,
-        content={
-            "msg_en": response_model.msg_en,
-            "msg_zh": response_model.msg_zh,
-        },
-    )
+    content = {
+        "msg_en": response_model.msg_en,
+        "msg_zh": response_model.msg_zh,
+    }
+    if response_model.error_type is not None:
+        content["error_type"] = response_model.error_type
+    return JSONResponse(status_code=response_model.status_code, content=content)

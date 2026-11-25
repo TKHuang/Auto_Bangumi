@@ -59,6 +59,9 @@ class BangumiCandidate(_BangumiFields):
 class BangumiRead(_BangumiFields):
     """One saved bangumi row as the API returns it."""
 
+    version: int = Field(default=1, title="番剧版本")
+    series_version: int = Field(default=1, title="系列版本")
+
     @classmethod
     def from_row(cls, row: "Bangumi") -> "BangumiRead":
         """Flatten ``row``; ``row.series`` must be loaded."""
@@ -85,6 +88,8 @@ class BangumiRead(_BangumiFields):
             deleted=row.deleted,
             pending_review=row.pending_review,
             global_filter_matches=row.global_filter_matches,
+            version=row.version,
+            series_version=row.series.version,
         )
 
 
@@ -110,6 +115,10 @@ class BangumiUpdate(SQLModel):
     rule_name: Optional[str] = Field(default=None, title="番剧规则名")
     save_path: Optional[str] = Field(default=None, title="番剧保存路径")
     deleted: bool = Field(default=False, title="是否已删除")
+    # The versions the client loaded. When sent and stale, the update is
+    # refused with 409 instead of overwriting a newer edit.
+    version: Optional[int] = Field(default=None, title="番剧版本")
+    series_version: Optional[int] = Field(default=None, title="系列版本")
 
     @field_validator("year")
     @classmethod
