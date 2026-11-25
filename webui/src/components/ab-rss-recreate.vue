@@ -299,7 +299,10 @@ defineExpose({
 });
 
 // A pending bangumi keeps its official_title (read-only) to prevent duplicates.
-// One bangumi takes the first pending title; a batch matches by title_raw.
+// One bangumi takes the first pending title. A batch matches by rss_link, the
+// season feed that carries the bangumi's Mikan identity: saved rows have no
+// title_raw (the pending API returns ""), and the feed's own URL is shared by
+// every bangumi without a season feed, so it identifies none of them.
 function officialTitleFor(
   b: BangumiAPI,
   data: BangumiAPI[],
@@ -310,7 +313,11 @@ function officialTitleFor(
       ? pendingBangumi[0].official_title
       : b.official_title;
   }
-  const match = pendingBangumi.find((p) => p.title_raw === b.title_raw);
+  const feedUrl = rssItem.value?.url;
+  const match =
+    b.rss_link && b.rss_link !== feedUrl
+      ? pendingBangumi.find((p) => p.rss_link === b.rss_link)
+      : undefined;
   return match?.official_title || b.official_title;
 }
 

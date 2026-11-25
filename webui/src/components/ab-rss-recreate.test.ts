@@ -259,7 +259,7 @@ describe('ab-rss-recreate with several bangumi', () => {
     api.analysisTorrents.mockImplementation(previewFor);
     await openRecreate({
       data,
-      pending: [bangumiApi({ title_raw: 'B', official_title: 'Pending B' })],
+      pending: [bangumiApi({ title_raw: '', official_title: 'Pending B', rss_link: seasonUrl })],
     });
     await waitDebounce();
 
@@ -304,6 +304,24 @@ describe('ab-rss-recreate with several bangumi', () => {
       ],
     ]);
     expect(api.message.success).toHaveBeenCalledWith('rss.subscribe_success_count');
+  });
+
+  it('matches each pending bangumi by its season feed, as the pending API returns no title_raw', async () => {
+    api.analysisTorrents.mockImplementation(previewFor);
+    await openRecreate({
+      data,
+      pending: [
+        bangumiApi({ title_raw: '', official_title: 'Stored Feed', rss_link: rss.url }),
+        bangumiApi({ title_raw: '', official_title: 'Stored B', rss_link: seasonUrl }),
+      ],
+    });
+
+    expect(wrapper!.find('[data-rule="A"]').attributes('data-official-title')).toBe('Title A');
+    expect(wrapper!.find('[data-rule="B"]').attributes('data-official-title')).toBe('Stored B');
+    await wrapper!.findAll('button').at(-1)!.trigger('click');
+    await flushPromises();
+    const sent = api.subscribeBatch.mock.calls[0][0].map((b: BangumiRule) => b.official_title);
+    expect(sent).toEqual(['Title A', 'Stored B']);
   });
 
   it('expands one card at a time and reloads its preview on expand', async () => {
