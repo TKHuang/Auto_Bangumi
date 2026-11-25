@@ -834,16 +834,6 @@ class PikPakDownloader:
                 )
                 return torrent_record.pikpak_cloud_path
 
-        # If not in database, try to find from offline tasks
-        logger.debug(
-            f"Hash {normalized_hash} not in database, searching offline tasks"
-        )
-        torrents = await self.torrents_info()
-        for t in torrents:
-            if t.hash == normalized_hash:
-                logger.debug(f"Found path from offline task: {t.save_path}")
-                return t.save_path
-
         logger.warning(f"Could not find path for torrent hash: {hash}")
         return None
 
@@ -1514,19 +1504,6 @@ class PikPakDownloader:
 
         return None
 
-    async def _find_offline_tasks(self, normalized_hash: str) -> list[dict[str, Any]]:
-        """Find all offline tasks matching a torrent hash."""
-        tasks = await self._get_all_tasks_cached()
-        matched: list[dict[str, Any]] = []
-        for task in tasks:
-            file_url = task.get("file_url", "") or task.get("params", {}).get(
-                "url", ""
-            )
-            task_hash = self._extract_hash(file_url)
-            if task_hash and task_hash.lower() == normalized_hash:
-                matched.append(task)
-        return matched
-
     async def _cleanup_lingering_task_files(
         self,
         normalized_hash: str,
@@ -1639,76 +1616,6 @@ class PikPakDownloader:
             logger.debug(f"Delete tasks response: {response.text}")
         self._invalidate_task_cache()
 
-    async def _delete_single_torrent(
-        self, torrent_hash: str, delete_files: bool = True
-    ) -> None:
-        """Delete a single torrent and optionally its files from PikPak."""
-        normalized_hash = torrent_hash.lower()
-        logger.info(
-            f"Deleting torrent from PikPak: {normalized_hash} (delete_files={delete_files})"
-        )
-
-        task_ids: list[str] = []
-        task_names: list[str] = []
-        task_file_ids: list[str] = []
-        files_deleted = False
-        task_deleted = False
-
-        try:
-            tasks = await self._find_offline_tasks(normalized_hash)
-            task_ids = [task.get("id") for task in tasks if task.get("id")]
-            task_names = [task.get("file_name") or task.get("name", "") for task in tasks]
-            task_file_ids = [task.get("file_id") for task in tasks if task.get("file_id")]
-        except Exception as e:
-            logger.debug(f"Error finding offline task: {e}")
-
-        if task_ids:
-            try:
-                await self._delete_tasks_direct(task_ids, delete_files=delete_files)
-                task_deleted = True
-                logger.info(
-                    f"Deleted {len(task_ids)} task(s) for torrent: {normalized_hash} "
-                    f"(delete_files={delete_files})"
-                )
-            except Exception as e:
-                logger.debug(f"Error deleting task: {e}")
-
-        if delete_files:
-            if task_deleted:
-                files_deleted = await self._cleanup_lingering_task_files(
-                    normalized_hash, task_names, task_file_ids
-                )
-
-        # If no task cleanup succeeded, try to delete the completed file directly.
-        if not files_deleted and delete_files:
-            current_path = await self.get_torrent_path(normalized_hash)
-            if current_path:
-                torrents = await self.torrents_info()
-                for t in torrents:
-                    if t.hash == normalized_hash:
-                        file_path = f"{current_path}/{t.name}".replace("//", "/")
-                        file_id = await self._find_file_id_by_path(file_path)
-                        if file_id:
-                            try:
-                                logger.debug(f"Deleting file {file_id} to trash")
-                                await self._client.delete_to_trash(ids=[file_id])
-                                files_deleted = True
-                                logger.info(
-                                    f"Deleted completed file for torrent: {normalized_hash}"
-                                )
-                            except Exception as e:
-                                logger.debug(f"Error deleting file to trash: {e}")
-                        break
-            if not files_deleted:
-                files_deleted = await self._cleanup_entire_save_path_if_safe(
-                    normalized_hash
-                )
-
-        if task_deleted or files_deleted:
-            logger.debug(f"Torrent deletion complete for: {normalized_hash}")
-        else:
-            logger.warning(f"Could not verify deletion for {normalized_hash}")
-
     @pikpak_retry_async(max_retries=3, initial_delay=5.0)
     async def torrents_delete(
         self, hashes: list[str], delete_files: bool = True
@@ -1781,27 +1688,6 @@ class PikPakDownloader:
                     await self._cleanup_entire_save_path_if_safe(h, normalized_hashes)
 
         if hashes_without_task and delete_files:
-            file_ids_to_trash: list[str] = []
-            torrents = await self.torrents_info()
-            for h in hashes_without_task:
-                current_path = await self.get_torrent_path(h)
-                if not current_path:
-                    continue
-                for t in torrents:
-                    if t.hash == h:
-                        file_path = f"{current_path}/{t.name}".replace("//", "/")
-                        file_id = await self._find_file_id_by_path(file_path)
-                        if file_id:
-                            file_ids_to_trash.append(file_id)
-                        break
-
-            if file_ids_to_trash:
-                logger.info(f"Batch trashing {len(file_ids_to_trash)} files")
-                try:
-                    await self._client.delete_to_trash(ids=file_ids_to_trash)
-                except Exception as e:
-                    logger.error(f"Batch file trash failed: {e}")
-
             for h in hashes_without_task:
                 await self._cleanup_entire_save_path_if_safe(h, normalized_hashes)
 
