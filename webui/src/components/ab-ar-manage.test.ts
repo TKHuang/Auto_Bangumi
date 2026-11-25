@@ -1,0 +1,98 @@
+// @vitest-environment jsdom
+/* eslint-disable vue/one-component-per-file */
+import { defineComponent, h } from 'vue';
+import { flushPromises, mount } from '@vue/test-utils';
+import { describe, expect, it, vi } from 'vitest';
+import AbArManage from './ab-ar-manage.vue';
+import { apiBangumi } from '@/api/bangumi';
+import { apiRSS } from '@/api/rss';
+import { axios } from '@/utils/axios';
+import { ruleTemplate } from '#/bangumi';
+
+vi.mock('@/utils/axios', () => ({ axios: { get: vi.fn() } }));
+vi.mock('@/api/rss', () => ({ apiRSS: { getPendingTorrentPreview: vi.fn() } }));
+vi.mock('@/api/bangumi', () => ({ apiBangumi: { activatePending: vi.fn() } }));
+vi.mock('@/hooks/useMessage', () => {
+  const message = { success: vi.fn(), error: vi.fn(), warning: vi.fn() };
+  return { useMessage: () => message };
+});
+vi.mock('@/hooks/useMyI18n', () => ({ useMyI18n: () => ({ t: (key: string) => key }) }));
+
+const PopupStub = defineComponent({
+  props: { show: Boolean },
+  setup(props, { slots }) {
+    return () => (props.show ? h('section', slots.default?.()) : null);
+  },
+});
+
+function buttonStub() {
+  return defineComponent({
+    emits: ['click'],
+    setup(_, { slots, emit }) {
+      return () => h('button', { onClick: () => emit('click') }, slots.default?.());
+    },
+  });
+}
+
+function torrent(name: string, filter: boolean) {
+  return { name, url: `https://t.test/${name}`, homepage: '', filter, hash: `h-${name}` };
+}
+
+function leaf(wrapper: ReturnType<typeof mount>, name: string) {
+  const node = wrapper
+    .findAll('div')
+    .find((div) => div.element.children.length === 0 && div.text() === name);
+  if (!node) throw new Error(`no element with text ${name}`);
+  return node;
+}
+
+describe('ab-ar-manage torrent preview', () => {
+  it('moves a clicked torrent between keep and exclude and activates with those hashes', async () => {
+    vi.mocked(axios.get).mockResolvedValue({
+      data: {
+        bangumi: [
+          { ...ruleTemplate, id: 11, official_title: 'Pending One', filter: '720', rss_link: '', global_filter_matches: [] },
+        ],
+        pending_count: 1,
+        active_count: 0,
+      },
+    });
+    vi.mocked(apiRSS.getPendingTorrentPreview).mockResolvedValue([torrent('p1', false), torrent('p2', false)]);
+    vi.mocked(apiBangumi.activatePending).mockResolvedValue({ msg_en: '', msg_zh: '' });
+
+    const wrapper = mount(AbArManage, {
+      props: { rssId: 3, rssName: 'Feed', show: false },
+      global: {
+        stubs: {
+          'ab-popup': PopupStub,
+          'ab-button': buttonStub(),
+          'n-button': buttonStub(),
+          NCheckbox: true,
+          NDynamicTags: true,
+          'n-tag': true,
+          'n-empty': true,
+        },
+        mocks: { $t: (key: string, args?: { count: number }) => (args ? `${key}:${args.count}` : key) },
+      },
+    });
+    await wrapper.setProps({ show: true });
+    await flushPromises();
+
+    await wrapper.find('span.truncate').trigger('click');
+    await flushPromises();
+    expect(vi.mocked(apiRSS.getPendingTorrentPreview).mock.calls).toEqual([[3, 11, '720']]);
+    expect(wrapper.text()).toContain('rss.torrent_preview');
+    expect(wrapper.text()).toContain('rss.keep (2)');
+    expect(wrapper.text()).toContain('rss.exclude (0)');
+    await leaf(wrapper, 'p2').trigger('click');
+    expect(wrapper.text()).toContain('rss.keep (1)');
+    expect(wrapper.text()).toContain('rss.exclude (1)');
+
+    await wrapper.findAll('button').find((b) => b.text() === 'rss.select_all')!.trigger('click');
+    await wrapper.findAll('button').at(-1)!.trigger('click');
+    await flushPromises();
+
+    expect(vi.mocked(apiBangumi.activatePending).mock.calls).toEqual([[11, '720', ['h-p1'], ['h-p2']]]);
+    wrapper.unmount();
+  });
+});
