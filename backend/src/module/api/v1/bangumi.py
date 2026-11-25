@@ -9,18 +9,13 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from module.api.middleware.auth import get_current_user
 from module.api.response import u_response
 from module.conf import settings
-from module.conf.const import is_mikan_season_rss
-from module.concurrency.activation_lock import try_acquire_bangumi_activation_lock
 from module.database.engine import get_db_session
-from module.domain.filters import excludes_by_filter
 from module.models.bangumi import BangumiRead, BangumiUpdate
-from module.services import bangumi_rules
+from module.services import bangumi_download, bangumi_rules
 from module.repositories.bangumi import BangumiRepository
 from module.repositories.torrent import TorrentRepository
-from module.services.download_submit import submit
 from module.services.downloader.factory import create_downloader
 from module.services.poster import PosterService
-from module.services.rss_engine import RSSEngine as AsyncRSSEngine
 
 logger = logging.getLogger(__name__)
 
@@ -335,76 +330,7 @@ async def get_torrent_status(bangumi_id: int, session: AsyncSession = Depends(ge
     dependencies=[Depends(get_current_user)],
 )
 async def download_torrent(torrent_id: int = Query(...), session: AsyncSession = Depends(get_db_session)):
-    torrent_repo = TorrentRepository(session)
-    bangumi_repo = BangumiRepository(session)
-
-    torrent = await torrent_repo.get_by_id(torrent_id)
-    if not torrent:
-        return JSONResponse(
-            status_code=404,
-            content={"msg_en": "Torrent not found in database.", "msg_zh": "数据库中未找到该种子。"},
-        )
-
-    if torrent_repo.is_excluded(torrent):
-        return JSONResponse(
-            status_code=400,
-            content={
-                "msg_en": "Cannot download an excluded torrent.",
-                "msg_zh": "无法下载已排除的种子。",
-            },
-        )
-
-    bangumi = None
-    if torrent.bangumi_id:
-        bangumi = await bangumi_repo.get_by_id(torrent.bangumi_id)
-
-    if not bangumi:
-        matched = await bangumi_repo.match_torrent(torrent.name)
-        if matched and not excludes_by_filter(torrent.name, matched.filter):
-            bangumi = matched
-
-    if not bangumi:
-        return JSONResponse(
-            status_code=404,
-            content={"msg_en": "Associated Bangumi rule not found or matched.", "msg_zh": "未找到或匹配到关联的番剧规则。"},
-        )
-
-    downloader = create_downloader(settings)
-
-    if torrent.hash:
-        try:
-            await downloader.torrents_delete(
-                [torrent.hash],
-                await torrent_repo.tracked_with_ownership([torrent.hash]),
-                delete_files=True,
-            )
-        except Exception:
-            logger.debug(f"Failed to delete old torrent {torrent.hash} before re-download (may not exist)")
-
-    result = await submit(session, downloader, bangumi.save_path, [torrent])
-
-    if result.ok:
-        torrent.downloaded = True
-        torrent.renamed_at = None
-        torrent.renamed_file_count = None
-        torrent.pikpak_cloud_path = result.save_path
-        torrent.bangumi_id = bangumi.id
-        await session.commit()
-        return JSONResponse(
-            status_code=200,
-            content={
-                "msg_en": f"Successfully re-added {torrent.name} to downloader.",
-                "msg_zh": f"成功将 {torrent.name} 重新添加到下载器。",
-            },
-        )
-    else:
-        return JSONResponse(
-            status_code=404,
-            content={
-                "msg_en": f"Failed to add {torrent.name} to downloader. It might already exist.",
-                "msg_zh": f"添加 {torrent.name} 失败，可能已存在。",
-            },
-        )
+    return u_response(await bangumi_download.redownload_torrent(session, torrent_id))
 
 
 @router.post(
@@ -418,88 +344,11 @@ async def activate_pending_bangumi(
     excluded_hashes: list[str] | None = Body(default=None, embed=True),
     session: AsyncSession = Depends(get_db_session),
 ):
-    activation_lock = await try_acquire_bangumi_activation_lock(bangumi_id)
-    if activation_lock is None:
-        return JSONResponse(
-            status_code=409,
-            content={
-                "msg_en": "Bangumi activation is already running.",
-                "msg_zh": "该番剧正在激活中，请稍后再试。",
-            },
+    return u_response(
+        await bangumi_download.activate_pending(
+            session, bangumi_id, filter, included_hashes, excluded_hashes
         )
-
-    try:
-        return await _activate_pending_bangumi_locked(
-            bangumi_id,
-            filter,
-            included_hashes,
-            excluded_hashes,
-            session,
-        )
-    finally:
-        activation_lock.release()
-
-
-async def _activate_pending_bangumi_locked(
-    bangumi_id: int,
-    filter: str | None,
-    included_hashes: list[str] | None,
-    excluded_hashes: list[str] | None,
-    session: AsyncSession,
-):
-    bangumi_repo = BangumiRepository(session)
-    torrent_repo = TorrentRepository(session)
-    success, message = await bangumi_repo.activate_pending(bangumi_id, filter)
-    if not success:
-        return JSONResponse(
-            status_code=400,
-            content={"msg_en": message, "msg_zh": "该番剧不在待审核状态"},
-        )
-
-    if excluded_hashes:
-        bangumi = await bangumi_repo.get_by_id(bangumi_id)
-        await torrent_repo.exclude_hashes(
-            excluded_hashes,
-            bangumi_id,
-            rss_id=bangumi.rss_id if bangumi else None,
-        )
-
-    await session.commit()
-
-    bangumi = await bangumi_repo.get_by_id(bangumi_id)
-    if not bangumi:
-        return JSONResponse(
-            status_code=500,
-            content={
-                "msg_en": "Internal error: bangumi not found after activation",
-                "msg_zh": "内部错误：激活后未找到番剧",
-            },
-        )
-
-    downloader = create_downloader(settings)
-    download_result = await AsyncRSSEngine.download_bangumi(
-        session,
-        downloader,
-        bangumi_id,
-        included_hashes=included_hashes,
     )
-
-    if download_result.ok:
-        return JSONResponse(
-            status_code=200,
-            content={
-                "msg_en": f"Bangumi activated and {download_result.message}",
-                "msg_zh": f"番剧已激活，{download_result.message}",
-            },
-        )
-    else:
-        return JSONResponse(
-            status_code=200,
-            content={
-                "msg_en": f"Bangumi activated but download issue: {download_result.message}",
-                "msg_zh": f"番剧已激活，但下载出现问题：{download_result.message}",
-            },
-        )
 
 
 @router.post(
@@ -596,43 +445,4 @@ async def retry_rename_conflict(
     dependencies=[Depends(get_current_user)],
 )
 async def backfill_source(bangumi_id: int, session: AsyncSession = Depends(get_db_session)):
-    bangumi_repo = BangumiRepository(session)
-    bangumi = await bangumi_repo.get_by_id(bangumi_id)
-    if not bangumi:
-        return JSONResponse(
-            status_code=404,
-            content={
-                "msg_en": f"Can't find data with {bangumi_id}",
-                "msg_zh": f"无法找到 id {bangumi_id} 的数据",
-            },
-        )
-
-    if not is_mikan_season_rss(bangumi.rss_link):
-        return JSONResponse(
-            status_code=400,
-            content={
-                "msg_en": "Backfill from source requires a season-specific Mikan RSS link.",
-                "msg_zh": "来源回补需要 season-specific 的 Mikan RSS 链接。",
-            },
-        )
-
-    downloader = create_downloader(settings)
-    result = await AsyncRSSEngine.download_bangumi(session, downloader, bangumi_id)
-    title = bangumi.title
-
-    if result.ok:
-        return JSONResponse(
-            status_code=200,
-            content={
-                "msg_en": f"Backfilled {title} from source, downloaded {result.count} torrents",
-                "msg_zh": f"已从来源回补 {title}，下载了 {result.count} 个种子",
-            },
-        )
-
-    return JSONResponse(
-        status_code=200,
-        content={
-            "msg_en": f"Backfill finished for {title} with issue: {result.message}",
-            "msg_zh": f"{title} 回补完成，但出现问题：{result.message}",
-        },
-    )
+    return u_response(await bangumi_download.backfill_from_source(session, bangumi_id))

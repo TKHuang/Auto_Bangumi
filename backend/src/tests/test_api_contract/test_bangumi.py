@@ -694,9 +694,9 @@ class TestDownloadTorrent:
     async def test_download_torrent_variants(
         self, client, torrent_hash, delete_side_effect, expect_delete_called, expect_delete_args
     ):
-        with patch("module.api.v1.bangumi.TorrentRepository") as mock_t_cls:
-            with patch("module.api.v1.bangumi.BangumiRepository") as mock_b_cls:
-                with patch("module.api.v1.bangumi.create_downloader") as mock_dl, \
+        with patch("module.services.bangumi_download.TorrentRepository") as mock_t_cls:
+            with patch("module.services.bangumi_download.BangumiRepository") as mock_b_cls:
+                with patch("module.services.bangumi_download.create_downloader") as mock_dl, \
                         patch("module.services.download_submit.TorrentRepository", return_value=AsyncMock()):
                     mock_t = AsyncMock()
                     mock_t_cls.return_value = mock_t
@@ -716,7 +716,7 @@ class TestDownloadTorrent:
                     mock_dl.return_value = dl
                     dl.add_torrents = AsyncMock(return_value=True)
                     dl.torrents_delete = AsyncMock(side_effect=delete_side_effect, return_value=True)
-                    with patch("module.api.v1.bangumi.settings"):
+                    with patch("module.services.bangumi_download.settings"):
                         response = client.post("/api/v1/bangumi/torrent/download", params={"torrent_id": 1})
                     assert response.status_code == 200
                     assert "msg_en" in response.json()
@@ -738,9 +738,9 @@ class TestActivatePendingBangumi:
 
     @pytest.mark.asyncio
     async def test_activate_success(self, client):
-        with patch("module.api.v1.bangumi.BangumiRepository") as mock_b_cls:
-            with patch("module.api.v1.bangumi.create_downloader") as mock_dl:
-                with patch("module.api.v1.bangumi.AsyncRSSEngine") as mock_engine:
+        with patch("module.services.bangumi_download.BangumiRepository") as mock_b_cls:
+            with patch("module.services.bangumi_download.create_downloader") as mock_dl:
+                with patch("module.services.bangumi_download.RSSEngine") as mock_engine:
                     mock_b = AsyncMock()
                     mock_b_cls.return_value = mock_b
                     mock_b.activate_pending.return_value = (True, "Activated")
@@ -748,7 +748,7 @@ class TestActivatePendingBangumi:
                     dl = AsyncMock()
                     mock_dl.return_value = dl
                     mock_engine.download_bangumi = AsyncMock(return_value=BackfillResult(ok=True, message="Downloaded 3 torrents"))
-                    with patch("module.api.v1.bangumi.settings"):
+                    with patch("module.services.bangumi_download.settings"):
                         response = client.post("/api/v1/bangumi/1/activate", json={"filter": "1080p"})
                     assert response.status_code == 200
                     data = response.json()
@@ -757,10 +757,10 @@ class TestActivatePendingBangumi:
 
     @pytest.mark.asyncio
     async def test_activate_applies_manual_torrent_selections(self, client):
-        with patch("module.api.v1.bangumi.BangumiRepository") as mock_b_cls:
-            with patch("module.api.v1.bangumi.TorrentRepository") as mock_t_cls:
-                with patch("module.api.v1.bangumi.create_downloader") as mock_dl:
-                    with patch("module.api.v1.bangumi.AsyncRSSEngine") as mock_engine:
+        with patch("module.services.bangumi_download.BangumiRepository") as mock_b_cls:
+            with patch("module.services.bangumi_download.TorrentRepository") as mock_t_cls:
+                with patch("module.services.bangumi_download.create_downloader") as mock_dl:
+                    with patch("module.services.bangumi_download.RSSEngine") as mock_engine:
                         mock_b = AsyncMock()
                         mock_b_cls.return_value = mock_b
                         mock_b.activate_pending.return_value = (True, "Activated")
@@ -775,7 +775,7 @@ class TestActivatePendingBangumi:
                             return_value=BackfillResult(ok=True, message="Downloaded 1 torrents")
                         )
 
-                        with patch("module.api.v1.bangumi.settings"):
+                        with patch("module.services.bangumi_download.settings"):
                             response = client.post(
                                 "/api/v1/bangumi/1/activate",
                                 json={
@@ -800,7 +800,7 @@ class TestActivatePendingBangumi:
 
     @pytest.mark.asyncio
     async def test_activate_not_pending(self, client):
-        with patch("module.api.v1.bangumi.BangumiRepository") as mock_b_cls:
+        with patch("module.services.bangumi_download.BangumiRepository") as mock_b_cls:
             mock_b = AsyncMock()
             mock_b_cls.return_value = mock_b
             mock_b.activate_pending.return_value = (False, "Bangumi not in pending review status")
@@ -811,10 +811,10 @@ class TestActivatePendingBangumi:
     @pytest.mark.asyncio
     async def test_activate_returns_conflict_when_already_running(self, client):
         with patch(
-            "module.api.v1.bangumi.try_acquire_bangumi_activation_lock",
+            "module.services.bangumi_download.try_acquire_bangumi_activation_lock",
             new=AsyncMock(return_value=None),
-        ), patch("module.api.v1.bangumi.BangumiRepository") as mock_b_cls, patch(
-            "module.api.v1.bangumi.AsyncRSSEngine"
+        ), patch("module.services.bangumi_download.BangumiRepository") as mock_b_cls, patch(
+            "module.services.bangumi_download.RSSEngine"
         ) as mock_engine:
             response = client.post("/api/v1/bangumi/1/activate")
 
@@ -862,9 +862,9 @@ class TestBackfillSource:
 
     @pytest.mark.asyncio
     async def test_backfill_source_success(self, client):
-        with patch("module.api.v1.bangumi.BangumiRepository") as mock_b_cls:
-            with patch("module.api.v1.bangumi.create_downloader") as mock_dl:
-                with patch("module.api.v1.bangumi.AsyncRSSEngine.download_bangumi") as mock_backfill:
+        with patch("module.services.bangumi_download.BangumiRepository") as mock_b_cls:
+            with patch("module.services.bangumi_download.create_downloader") as mock_dl:
+                with patch("module.services.bangumi_download.RSSEngine.download_bangumi") as mock_backfill:
                     mock_b = AsyncMock()
                     mock_b_cls.return_value = mock_b
                     mock_b.get_by_id.return_value = _mock_bangumi_obj(
@@ -882,7 +882,7 @@ class TestBackfillSource:
 
     @pytest.mark.asyncio
     async def test_backfill_source_rejects_non_season_rss(self, client):
-        with patch("module.api.v1.bangumi.BangumiRepository") as mock_b_cls:
+        with patch("module.services.bangumi_download.BangumiRepository") as mock_b_cls:
             mock_b = AsyncMock()
             mock_b_cls.return_value = mock_b
             mock_b.get_by_id.return_value = _mock_bangumi_obj(

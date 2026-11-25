@@ -611,7 +611,7 @@ class TestDownloadBangumi:
         with patch.object(settings.bangumi_manage, "eps_complete", True), \
              patch.object(settings.bangumi_manage, "eps_complete_from_source", True), \
              patch("module.services.rss_engine.RequestContent") as request, \
-             patch("module.api.v1.bangumi.create_downloader", return_value=mock_downloader):
+             patch("module.services.bangumi_download.create_downloader", return_value=mock_downloader):
             request.return_value.__enter__.return_value.get_torrents.side_effect = (
                 lambda *args, **kwargs: [Torrent(**item) for item in feed]
             )
