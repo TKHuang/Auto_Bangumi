@@ -1,0 +1,227 @@
+"""Pin what the heavy bangumi routes write to a real SQLite database.
+
+The routes are called directly with a real session; only the downloader is
+mocked. ``create_downloader`` is patched in every loaded module that imported
+it, so these tests keep pinning behavior wherever the route body lives.
+"""
+import sys
+from contextlib import ExitStack
+from datetime import datetime
+from unittest.mock import AsyncMock, patch
+
+import pytest
+
+from module.domain.models.bangumi import Bangumi
+from module.domain.models.series import Series
+from module.domain.models.torrent import Torrent
+
+pytestmark = pytest.mark.asyncio
+
+
+def _patch_downloader(stack: ExitStack, downloader) -> None:
+    for name, mod in list(sys.modules.items()):
+        if name.startswith(("module.api.", "module.services.")) and hasattr(
+            mod, "create_downloader"
+        ):
+            stack.enter_context(
+                patch.object(mod, "create_downloader", return_value=downloader)
+            )
+
+
+async def _seed(session, *, bangumi_id_on_torrent=True):
+    session.add(Series(
+        id=1, canonical_title="Old Show", normalized_title="old show",
+        season=1, root_path="/dl/Old Show",
+    ))
+    session.add(Bangumi(id=1, series_id=1, rss_id=None, filter=""))
+    session.add(Torrent(
+        id=1, bangumi_id=1 if bangumi_id_on_torrent else None, hash="aaa",
+        name="[G] Old Show - 01.mkv", url="https://example.com/1.torrent",
+        downloaded=False, renamed_at=datetime(2026, 1, 1), renamed_file_count=3,
+        pikpak_cloud_path="/stale",
+    ))
+    await session.commit()
+
+
+class TestRedownloadTorrent:
+    async def test_success_resets_rename_state_and_records_path(self, db_session):
+        from module.api.v1 import bangumi as bangumi_api
+
+        await _seed(db_session)
+        downloader = AsyncMock()
+        downloader.add_torrents.return_value = True
+        with ExitStack() as stack:
+            _patch_downloader(stack, downloader)
+            response = await bangumi_api.download_torrent(torrent_id=1, session=db_session)
+
+        assert response.status_code == 200
+        assert response.body.decode() == (
+            '{"msg_en":"Successfully re-added [G] Old Show - 01.mkv to downloader.",'
+            '"msg_zh":"成功将 [G] Old Show - 01.mkv 重新添加到下载器。"}'
+        )
+        assert [c[0] for c in downloader.method_calls] == ["torrents_delete", "add_torrents"]
+        assert downloader.torrents_delete.await_args.args[0] == ["aaa"]
+        assert downloader.add_torrents.await_args.kwargs["save_path"] == "/dl/Old Show/Season 1"
+        db_session.expire_all()
+        row = await db_session.get(Torrent, 1)
+        assert (row.downloaded, row.renamed_at, row.renamed_file_count) == (True, None, None)
+        assert row.pikpak_cloud_path == "/dl/Old Show/Season 1"
+        assert row.bangumi_id == 1
+
+    async def test_matches_bangumi_by_title_when_unlinked(self, db_session):
+        from module.api.v1 import bangumi as bangumi_api
+
+        await _seed(db_session, bangumi_id_on_torrent=False)
+        downloader = AsyncMock()
+        downloader.add_torrents.return_value = True
+        with ExitStack() as stack:
+            _patch_downloader(stack, downloader)
+            response = await bangumi_api.download_torrent(torrent_id=1, session=db_session)
+
+        assert response.status_code == 200
+        db_session.expire_all()
+        assert (await db_session.get(Torrent, 1)).bangumi_id == 1
+
+    async def test_rejected_submit_leaves_row_alone(self, db_session):
+        from module.api.v1 import bangumi as bangumi_api
+
+        await _seed(db_session)
+        downloader = AsyncMock()
+        downloader.add_torrents.return_value = False
+        with ExitStack() as stack:
+            _patch_downloader(stack, downloader)
+            response = await bangumi_api.download_torrent(torrent_id=1, session=db_session)
+
+        assert response.status_code == 404
+        assert response.body.decode() == (
+            '{"msg_en":"Failed to add [G] Old Show - 01.mkv to downloader. It might already exist.",'
+            '"msg_zh":"添加 [G] Old Show - 01.mkv 失败，可能已存在。"}'
+        )
+        await db_session.rollback()
+        row = await db_session.get(Torrent, 1)
+        assert (row.downloaded, row.renamed_file_count, row.pikpak_cloud_path) == (
+            False, 3, "/stale",
+        )
+
+    async def test_delete_failure_still_submits(self, db_session):
+        from module.api.v1 import bangumi as bangumi_api
+
+        await _seed(db_session)
+        downloader = AsyncMock()
+        downloader.torrents_delete.side_effect = RuntimeError("gone")
+        downloader.add_torrents.return_value = True
+        with ExitStack() as stack:
+            _patch_downloader(stack, downloader)
+            response = await bangumi_api.download_torrent(torrent_id=1, session=db_session)
+
+        assert response.status_code == 200
+        downloader.add_torrents.assert_awaited_once()
+
+
+class TestUpdateRule:
+    async def test_title_change_moves_files_records_path_and_clears_rename(self, db_session):
+        from module.api.v1 import bangumi as bangumi_api
+        from module.conf import settings
+        from module.models.bangumi import BangumiUpdate
+
+        await _seed(db_session)
+        downloader = AsyncMock()
+        downloader.move_torrent.return_value = ["aaa"]
+        downloader.torrents_info.return_value = []
+        data = BangumiUpdate(
+            official_title="New Show", season=1, title_raw="Old Show",
+            group_name="G", filter="", rss_link="", eps_collect=False, offset=0,
+            added=False, deleted=False,
+        )
+        with ExitStack() as stack:
+            _patch_downloader(stack, downloader)
+            stack.enter_context(patch.object(settings.downloader, "path", "/dl"))
+            response = await bangumi_api.update_rule(1, data, session=db_session)
+
+        assert response.status_code == 200
+        assert response.body.decode() == (
+            '{"msg_en":"Update rule for New Show","msg_zh":"更新 New Show 规則"}'
+        )
+        assert downloader.method_calls[0][0] == "move_torrent"
+        hashes, _owned, path = downloader.move_torrent.await_args.args
+        assert (hashes, path) == (["aaa"], "/dl/New Show/Season 1")
+        db_session.expire_all()
+        row = await db_session.get(Torrent, 1)
+        assert row.pikpak_cloud_path == "/dl/New Show/Season 1"
+        assert row.renamed_at is None
+        assert (await db_session.get(Bangumi, 1)).path_override == "/dl/New Show/Season 1"
+        assert (await db_session.get(Series, 1)).canonical_title == "New Show"
+
+
+class TestAddRss:
+    def _candidate(self, filter_):
+        from module.models import BangumiCandidate
+
+        return BangumiCandidate(
+            official_title="Feed Show", season=1, title_raw="Feed Show",
+            group_name="G", filter=filter_, rss_link="https://example.com/feed",
+            eps_collect=False, offset=0, added=False, deleted=False,
+        )
+
+    async def _add(self, session, candidate, downloader, feed, **kwargs):
+        from module.api.v1 import rss as rss_api
+        from module.domain.models.torrent import Torrent as FeedTorrent
+        from module.models import RSSItem
+
+        with ExitStack() as stack:
+            _patch_downloader(stack, downloader)
+            analyser = stack.enter_context(patch.object(rss_api, "analyser"))
+            analyser.link_to_data = AsyncMock(return_value=candidate)
+            request = stack.enter_context(patch("module.services.rss_engine.RequestContent"))
+            request.return_value.__enter__.return_value.get_torrents.return_value = [
+                FeedTorrent(**item) for item in feed
+            ]
+            return await rss_api.add_rss(
+                RSSItem(name="Feed", url="https://example.com/feed", aggregate=False),
+                official_title=None, season=None, group_name=None,
+                session=session, **kwargs,
+            )
+
+    async def test_creates_bangumi_and_downloads(self, db_session):
+        from sqlalchemy import select
+
+        downloader = AsyncMock()
+        downloader.add_torrents.return_value = True
+        feed = [{"name": "Feed Show - 01 [1080p]", "url": "https://example.com/1", "hash": "h1"}]
+        response = await self._add(db_session, self._candidate(""), downloader, feed)
+
+        assert response.status_code == 200
+        assert response.body.decode() == '{"msg_en":"RSS added successfully.","msg_zh":"RSS 添加成功。"}'
+        db_session.expire_all()
+        bangumi = (await db_session.execute(select(Bangumi))).scalar_one()
+        assert (bangumi.pending_review, bangumi.active, bangumi.rss_id) == (False, True, 1)
+        row = (await db_session.execute(select(Torrent))).scalar_one()
+        assert (row.hash, row.downloaded, row.bangumi_id) == ("h1", True, bangumi.id)
+        downloader.add_torrents.assert_awaited_once()
+
+    async def test_all_filtered_sets_pending_review(self, db_session):
+        from sqlalchemy import select
+
+        downloader = AsyncMock()
+        feed = [{"name": "Feed Show - 01 [720p]", "url": "https://example.com/1", "hash": "h1"}]
+        response = await self._add(db_session, self._candidate("720"), downloader, feed)
+
+        assert response.status_code == 200
+        db_session.expire_all()
+        bangumi = (await db_session.execute(select(Bangumi))).scalar_one()
+        assert (bangumi.pending_review, bangumi.filter) == (True, "720")
+        downloader.add_torrents.assert_not_awaited()
+
+    async def test_skip_bangumi_returns_rss_id(self, db_session):
+        from sqlalchemy import select
+
+        response = await self._add(
+            db_session, self._candidate(""), AsyncMock(), [], skip_bangumi=True
+        )
+
+        assert response.status_code == 200
+        assert response.body.decode() == (
+            '{"status":true,"msg_en":"RSS added successfully.","msg_zh":"RSS 添加成功。","rss_id":1}'
+        )
+        db_session.expire_all()
+        assert (await db_session.execute(select(Bangumi))).scalars().all() == []
