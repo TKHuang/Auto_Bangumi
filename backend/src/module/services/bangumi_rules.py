@@ -20,7 +20,6 @@ _BANGUMI_COLUMNS = {
     "rss_id", "group_name", "dpi", "source", "subtitle", "eps_collect", "offset",
     "filter", "rss_link", "added", "rule_name", "deleted",
 }
-_LOCATION_FIELDS = {"official_title", "season", "year"}
 
 
 def _ok(msg_en: str, msg_zh: str) -> ResponseModel:
@@ -112,15 +111,38 @@ async def update_rule(
     session: AsyncSession, bangumi_id: int, data: BangumiUpdate
 ) -> ResponseModel:
     """Save the rule. A change of title, season or year moves its files and
-    holds the bangumi's lock, so a refresh submit in flight lands first."""
-    moves = bool(data.model_fields_set & _LOCATION_FIELDS)
-    async with bangumi_locks([bangumi_id] if moves else []):
-        return await _update_rule(session, bangumi_id, data)
+    holds the bangumi's lock, so a refresh submit in flight lands first. Any
+    other save takes no lock and never waits for the downloader."""
+    current = await BangumiRepository(session).get_by_id(bangumi_id)
+    moves = current is not None and _new_location(current, data) is not None
+    session.expire_all()
+    if not moves:
+        result = await _update_rule(session, bangumi_id, data, holds_lock=False)
+        if result is not None:
+            return result
+        session.expire_all()
+    async with bangumi_locks([bangumi_id]):
+        return await _update_rule(session, bangumi_id, data, holds_lock=True)
+
+
+def _new_location(row, data: BangumiUpdate) -> tuple[str, int, str | None] | None:
+    """(title, season, year) when the request changes one of them, else None.
+    The WebUI always sends all three, so presence alone is not a change."""
+    sent = data.model_fields_set
+    title = data.official_title if "official_title" in sent else row.title
+    season = data.season if "season" in sent else row.season
+    old_year = str(row.year) if row.year is not None else None
+    year = data.year if "year" in sent else old_year
+    if (title, season, year) == (row.title, row.season, old_year):
+        return None
+    return title, season, year
 
 
 async def _update_rule(
-    session: AsyncSession, bangumi_id: int, data: BangumiUpdate
-) -> ResponseModel:
+    session: AsyncSession, bangumi_id: int, data: BangumiUpdate, *, holds_lock: bool
+) -> ResponseModel | None:
+    """None when the save turns out to move files without holding the lock
+    (another request changed the row since ``update_rule`` looked)."""
     bangumi_repo = BangumiRepository(session)
     torrent_repo = TorrentRepository(session)
 
@@ -133,20 +155,14 @@ async def _update_rule(
             msg_zh=f"无法找到 id {bangumi_id} 的数据",
         )
 
-    sent = data.model_fields_set
-    title = data.official_title if "official_title" in sent else old_data.title
-    season = data.season if "season" in sent else old_data.season
-    if "year" in sent:
-        year = data.year
-    else:
-        year = str(old_data.year) if old_data.year is not None else None
-    path = None
-    old_year = str(old_data.year) if old_data.year is not None else None
     # Only a new title, season or year names a new folder. A form that sends
-    # them unchanged (the WebUI always does) keeps the files where they are,
-    # including a folder the user picked by hand.
-    if (title, season, year) != (old_data.title, old_data.season, old_year):
-        path = gen_save_path(settings.downloader.path, title, season, year)
+    # them unchanged keeps the files where they are, including a folder the
+    # user picked by hand.
+    location = _new_location(old_data, data)
+    if location is not None and not holds_lock:
+        return None
+    title, season, _year = location or (old_data.title, old_data.season, None)
+    path = gen_save_path(settings.downloader.path, *location) if location else None
     columns = _bangumi_changes(old_data, data, path)
     series_fields = _series_changes(old_data, data)
     if _is_stale(old_data, data, bool(columns), bool(series_fields)):
@@ -247,7 +263,7 @@ async def _saved_response(
 async def delete_rule(
     session: AsyncSession, bangumi_id: int, delete_files: bool
 ) -> ResponseModel:
-    async with bangumi_locks([bangumi_id]):
+    async with bangumi_locks([bangumi_id] if delete_files else []):
         return await _delete_rule(session, bangumi_id, delete_files)
 
 
@@ -307,7 +323,7 @@ async def _delete_files_of(
 async def delete_rules(
     session: AsyncSession, bangumi_ids: list[int], delete_files: bool
 ) -> ResponseModel:
-    async with bangumi_locks(bangumi_ids):
+    async with bangumi_locks(bangumi_ids if delete_files else []):
         return await _delete_rules(session, bangumi_ids, delete_files)
 
 
@@ -329,7 +345,7 @@ async def _delete_rules(
 async def disable_rule(
     session: AsyncSession, bangumi_id: int, delete_files: bool
 ) -> ResponseModel:
-    async with bangumi_locks([bangumi_id]):
+    async with bangumi_locks([bangumi_id] if delete_files else []):
         return await _disable_rule(session, bangumi_id, delete_files)
 
 
@@ -367,7 +383,7 @@ async def _disable_rule(
 async def disable_rules(
     session: AsyncSession, bangumi_ids: list[int], delete_files: bool
 ) -> ResponseModel:
-    async with bangumi_locks(bangumi_ids):
+    async with bangumi_locks(bangumi_ids if delete_files else []):
         return await _disable_rules(session, bangumi_ids, delete_files)
 
 

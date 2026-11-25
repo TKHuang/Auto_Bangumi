@@ -203,10 +203,12 @@ async def _cascade_delete_files(
 
 
 async def delete_feed(session: AsyncSession, rss_id: int, delete_files: bool) -> bool:
-    """Delete the feed with its bangumi, holding their locks so a refresh
-    submit in flight is recorded first and its task removed with the rest."""
+    """Delete the feed with its bangumi. Deleting files holds their locks so
+    a refresh submit in flight is recorded first and its task removed with
+    the rest; keeping files touches no downloader and waits for none."""
     rss_repo = RSSRepository(session)
-    async with bangumi_locks(await rss_repo.cascade_bangumi_ids(rss_id)):
+    owners = await rss_repo.cascade_bangumi_ids(rss_id) if delete_files else []
+    async with bangumi_locks(owners):
         if delete_files:
             await _cascade_delete_files(rss_repo, rss_id, session)
         result = await rss_repo.cascade_delete(rss_id)
@@ -220,7 +222,7 @@ async def delete_feeds(session: AsyncSession, rss_ids: list[int], delete_files: 
         bangumi_id
         for rss_id in rss_ids
         for bangumi_id in await rss_repo.cascade_bangumi_ids(rss_id)
-    ]
+    ] if delete_files else []
     async with bangumi_locks(owners):
         deleted = 0
         for rss_id in rss_ids:
@@ -228,7 +230,9 @@ async def delete_feeds(session: AsyncSession, rss_ids: list[int], delete_files: 
                 await _cascade_delete_files(rss_repo, rss_id, session)
             if await rss_repo.cascade_delete(rss_id):
                 deleted += 1
-        await session.commit()
+            # Commit each feed: the next feed's file delete awaits the
+            # downloader, which must not happen with a write pending.
+            await session.commit()
         return deleted
 
 

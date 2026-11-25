@@ -416,20 +416,18 @@ class TorrentRepository:
         bangumi_id: int,
         save_path: str,
     ) -> bool:
-        """Record one accepted submit while ``get_downloadable`` still returns it.
+        """Record one accepted submit on the row still waiting for it.
 
-        A row the user re-downloaded or moved since, or whose bangumi was
-        disabled, is left as it is, and so is a new row that reuses the id of
-        a deleted one. Returns whether the row was written.
+        A row the user re-downloaded or moved since is left as it is, and so
+        is a new row that reuses the id of a deleted one. A bangumi disabled
+        meanwhile while keeping its files still gets the row recorded: the
+        downloader holds the task. Returns whether the row was written.
         """
-        from module.domain.models.bangumi import Bangumi
-        subscribable = select(Bangumi.id).where(self._subscribable(Bangumi))
         stmt = (
             update(Torrent)
             .where(
                 self._is_row(torrent_id, torrent_hash, bangumi_id),
                 self._waits_for_downloader(),
-                Torrent.bangumi_id.in_(subscribable),
             )
             .values(downloaded=True, pikpak_cloud_path=save_path)
             .execution_options(synchronize_session="fetch")

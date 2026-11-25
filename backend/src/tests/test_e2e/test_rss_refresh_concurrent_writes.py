@@ -344,8 +344,9 @@ def deleted_task_params(wire):
 def test_keep_files_stop_while_refresh_submits_removes_no_task(
     authed_client, action, user_task
 ):
-    """The stop waits for the submit in flight, then keeps every task: the
-    refresh's own and one the user added for the same hash at any point."""
+    """A stop that keeps files does not wait for the submit in flight and
+    removes no task: neither the refresh's own nor one the user added for the
+    same hash at any point. The accepted submit is still recorded."""
     client, dl, _ = authed_client
     urls = list(seed(client))
     wire, in_flight, offline = pikpak_with_mocked_cloud(dl, urls, user_task=user_task)
