@@ -169,6 +169,8 @@
     "no_torrents_hint": "No torrents found. Please refresh this RSS feed first.",
     "torrent_list": "Torrent List",
     "no_torrents": "No torrents found",
+    "preview_failed": "Could not load the torrent preview. Subscribing now downloads what the filter allows.",
+    "preview_retry": "Reload preview",
     "keep": "Keep",
     "exclude": "Exclude",
     "found_bangumi_count": "Found {count} bangumi",

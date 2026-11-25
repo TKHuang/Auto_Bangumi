@@ -169,6 +169,8 @@
     "no_torrents_hint": "未找到种子。请先刷新此 RSS 订阅。",
     "torrent_list": "种子列表",
     "no_torrents": "未找到种子",
+    "preview_failed": "种子预览加载失败。现在订阅会按过滤规则下载。",
+    "preview_retry": "重新加载预览",
     "keep": "保留",
     "exclude": "排除",
     "found_bangumi_count": "找到 {count} 个番剧",

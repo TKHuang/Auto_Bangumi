@@ -10,6 +10,7 @@ const props = defineProps<{
   expanded: boolean;
   torrents: PreviewTorrent[];
   loading: boolean;
+  failed?: boolean;
   needsReview: boolean;
   readonlyOfficialTitle: boolean;
 }>();
@@ -17,6 +18,7 @@ const props = defineProps<{
 const emit = defineEmits<{
   'toggle-expand': [];
   'toggle-torrent': [torrent: PreviewTorrent];
+  retry: [];
 }>();
 
 const rule = defineModel<BangumiRule>('rule', { required: true });
@@ -108,6 +110,13 @@ const keepCount = computed(() => props.torrents.filter((t) => !t.filter).length)
             <span v-if="loading" animate-spin>
               <div i-carbon-renew></div>
             </span>
+            <ab-button v-else-if="failed" size="small" @click="emit('retry')">
+              {{ $t('rss.preview_retry') }}
+            </ab-button>
+          </div>
+
+          <div v-if="failed" text="12 amber-600 dark:amber-400" mb-8>
+            {{ $t('rss.preview_failed') }}
           </div>
 
           <ab-torrent-preview

@@ -154,6 +154,16 @@ function isShown(name: string) {
 
 const waitDebounce = () => new Promise((resolve) => setTimeout(resolve, 350));
 
+function buttonNamed(text: string) {
+  return wrapper!.findAll('button').find((b) => b.text() === text);
+}
+
+async function editFilterOf(index: number, filter: string) {
+  const form = wrapper!.findAllComponents(RuleStub)[index];
+  form.vm.$emit('update:rule', { ...form.props('rule'), filter: [filter] });
+  await flushPromises();
+}
+
 beforeEach(() => {
   vi.clearAllMocks();
   api.subscribe.mockResolvedValue({ msg_en: '', msg_zh: '' });
@@ -379,6 +389,26 @@ describe('ab-rss-recreate with several bangumi', () => {
     expect(isShown('b1')).toBe(true);
     expect(isShown('a1')).toBe(false);
     expect(api.analysisTorrents.mock.calls).toEqual([[{ ...rss, url: seasonUrl }, '720,简']]);
+  });
+
+  it('sends no choices for a card whose preview failed for its edited filter', async () => {
+    api.analysisTorrents.mockImplementation((feed, filter, titleRaw) =>
+      filter === '1080' ? Promise.reject(new Error('feed error')) : previewFor(feed, filter, titleRaw)
+    );
+    await openRecreate({ data });
+    await editFilterOf(1, '1080');
+    await waitDebounce();
+    await flushPromises();
+    expect(wrapper!.text()).not.toContain('b1');
+    expect(wrapper!.text()).toContain('rss.preview_failed');
+    await wrapper!.findAll('button').at(-1)!.trigger('click');
+    await flushPromises();
+    const [list, , , selections] = api.subscribeBatch.mock.calls[0];
+    expect(list.map((b: BangumiRule) => b.filter)).toEqual([['720'], ['1080']]);
+    expect(selections).toEqual([
+      { included_hashes: ['h-a1'], excluded_hashes: ['h-a2'] },
+      { included_hashes: [], excluded_hashes: [] },
+    ]);
   });
 });
 
@@ -627,5 +657,45 @@ describe('issue 13 review follow-ups', () => {
     await flushPromises();
     expect(nextCalls).toBe(1);
     expect(api.subscribe.mock.calls.map((call) => call.slice(3))).toEqual([[[], ['h-new']]]);
+  });
+});
+
+describe('a failed preview for an edited filter (issue 13 item 17)', () => {
+  it('drops the old preview, so subscribe sends no choices made for the old filter', async () => {
+    api.analysisTorrents.mockReset();
+    api.analysisTorrents
+      .mockResolvedValueOnce([torrent('ep1', false), torrent('ep2', true)])
+      .mockRejectedValueOnce(new Error('feed error'));
+    await openRecreate({ data: [bangumiApi({ title_raw: 'Solo' })] });
+    await leaf('ep2').trigger('click');
+    await editFilterOf(0, '1080');
+    await waitDebounce();
+    await flushPromises();
+    expect(wrapper!.text()).not.toContain('ep1');
+    expect(wrapper!.text()).toContain('rss.preview_failed');
+    await buttonNamed('topbar.add.subscribe')!.trigger('click');
+    await flushPromises();
+    expect(api.subscribe.mock.calls.map((call) => [call[0].filter, call[3], call[4]])).toEqual([
+      [['1080'], [], []],
+    ]);
+  });
+
+  it('reloads the failed preview from its retry button', async () => {
+    api.analysisTorrents.mockReset();
+    api.analysisTorrents
+      .mockResolvedValueOnce([torrent('ep1', false)])
+      .mockRejectedValueOnce(new Error('feed error'))
+      .mockResolvedValueOnce([torrent('ep3', false), torrent('ep4', true)]);
+    await openRecreate({ data: [bangumiApi({ title_raw: 'Solo' })] });
+    await editFilterOf(0, '1080');
+    await waitDebounce();
+    await flushPromises();
+    await buttonNamed('rss.preview_retry')!.trigger('click');
+    await flushPromises();
+    expect(api.analysisTorrents.mock.calls.map((call) => call[1])).toEqual(['720', '1080', '1080']);
+    expect(wrapper!.text()).not.toContain('rss.preview_failed');
+    await buttonNamed('topbar.add.subscribe')!.trigger('click');
+    await flushPromises();
+    expect(api.subscribe.mock.calls[0].slice(3)).toEqual([['h-ep3'], ['h-ep4']]);
   });
 });

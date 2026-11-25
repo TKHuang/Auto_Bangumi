@@ -64,6 +64,10 @@ let abortController: AbortController | null = null;
 // Torrent previews per bangumi (keyed by index in bangumiList)
 const previews = ref<Map<number, TorrentPreview[]>>(new Map());
 const previewLoading = ref<Set<number>>(new Set());
+// Indexes whose latest preview request failed and that show no preview for
+// their current parameters, so subscribe sends no keep/exclude choices for them
+// and the backend downloads exactly what the filter allows.
+const previewFailed = ref<Set<number>>(new Set());
 // Indexes whose filter was edited and whose reload still waits for the debounce
 const editedPreviews = ref<Set<number>>(new Set());
 // Parameters of the latest preview request per index, and a counter bumped on
@@ -75,6 +79,7 @@ const editedPreviews = ref<Set<number>>(new Set());
 // overwrites keep/exclude choices made on a newer preview, while a reload sent
 // later (card expand, filter change) still replaces it.
 const latestPreviewKey = new Map<number, string>();
+const appliedPreviewKey = new Map<number, string>();
 const appliedPreviewSequence = new Map<number, number>();
 let previewSequence = 0;
 let previewGeneration = 0;
@@ -139,14 +144,24 @@ async function loadPreview(index: number) {
     generation === previewGeneration && latestPreviewKey.get(index) === key;
   latestPreviewKey.set(index, key);
   previewLoading.value.add(index);
+  previewFailed.value.delete(index);
   try {
     const torrents = await apiDownload.analysisTorrents(...request);
     if (isCurrent() && sequence > (appliedPreviewSequence.get(index) ?? 0)) {
       previews.value.set(index, torrents);
       appliedPreviewSequence.set(index, sequence);
+      appliedPreviewKey.set(index, key);
+      previewFailed.value.delete(index);
     }
   } catch (e) {
     console.error(e);
+    // A preview shown for other parameters must not survive a failed reload:
+    // subscribe would send its choices with the new filter.
+    if (isCurrent() && appliedPreviewKey.get(index) !== key) {
+      previews.value.delete(index);
+      appliedPreviewKey.delete(index);
+      previewFailed.value.add(index);
+    }
   } finally {
     if (isCurrent()) {
       previewLoading.value.delete(index);
@@ -271,9 +286,11 @@ function resetBangumi() {
   setBangumiList([]);
   previews.value.clear();
   latestPreviewKey.clear();
+  appliedPreviewKey.clear();
   appliedPreviewSequence.clear();
   previewGeneration += 1;
   previewLoading.value.clear();
+  previewFailed.value.clear();
   editedPreviews.value.clear();
   debouncedLoadPreview.clear();
   expandedIndex.value = null;
@@ -553,10 +570,12 @@ async function doSubscribe(deleteFiles: boolean) {
           :expanded="expandedIndex === index"
           :torrents="previewOf(index)"
           :loading="previewLoading.has(index)"
+          :failed="previewFailed.has(index)"
           :needs-review="ruleNeedsReview(index, b)"
           :readonly-official-title="isPendingReview"
           @toggle-expand="toggleExpand(index)"
           @toggle-torrent="toggleTorrent"
+          @retry="loadPreview(index)"
         >
           <div v-if="!isBatch" flex="~ justify-end gap-x-10" mt-16>
             <ab-button
