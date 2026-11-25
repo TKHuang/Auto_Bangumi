@@ -4,6 +4,7 @@ from sqlalchemy import select
 from module.domain.models import Torrent, TorrentState
 from module.domain.models.bangumi import Bangumi
 from module.domain.models.series import Series
+from module.domain.value_objects import TrackedTorrent
 from module.repositories.torrent import TorrentRepository
 
 
@@ -1094,3 +1095,81 @@ class TestSharedOwnershipGuards:
             assert await repo.path_shared_with_others("/shared/Season 1", ["ha1", "ha2"]) is False
             # Deleting only one of them: the other one still owns the folder.
             assert await repo.path_shared_with_others("/shared/Season 1", ["ha1"]) is True
+
+
+@pytest.mark.anyio
+class TestTrackedTorrents:
+    """What callers hand the downloader instead of letting it read the DB."""
+
+    async def test_tracked_keeps_rows_with_a_hash_and_a_save_path(self, async_session):
+        rows = [
+            Torrent(name="a", hash="AA", pikpak_cloud_path="/s/Season 1"),
+            Torrent(name="b", hash="bb", pikpak_cloud_path=None),
+            Torrent(name="c", hash=None, pikpak_cloud_path="/s/Season 1"),
+        ]
+
+        assert TorrentRepository.tracked(rows) == [
+            TrackedTorrent(hash="aa", save_path="/s/Season 1"),
+        ]
+
+    async def test_tracked_by_hashes_reads_the_row_get_by_hash_picks(self, async_session):
+        repo = TorrentRepository(async_session)
+        async with async_session.begin():
+            a, b = await _two_groups_one_series(async_session)
+            await repo.create({"name": "x", "hash": "h1", "bangumi_id": a})
+            await repo.create({
+                "name": "x", "hash": "h1", "bangumi_id": b,
+                "pikpak_cloud_path": "/shared/Season 1",
+            })
+
+            picked = await repo.get_by_hash("h1")
+            assert await repo.tracked_by_hashes(["h1", "missing"]) == [
+                TrackedTorrent(hash="h1", save_path=picked.pikpak_cloud_path),
+            ]
+
+    async def test_tracked_with_ownership_owns_only_an_unshared_folder(self, async_session):
+        repo = TorrentRepository(async_session)
+        async with async_session.begin():
+            a, b = await _two_groups_one_series(async_session)
+            await repo.create({
+                "name": "a", "hash": "ha", "bangumi_id": a,
+                "pikpak_cloud_path": "/shared/Season 1",
+            })
+            await repo.create({
+                "name": "b", "hash": "hb", "bangumi_id": b,
+                "pikpak_cloud_path": "/shared/Season 1",
+            })
+
+            alone = await repo.tracked_with_ownership(["ha"])
+            together = await repo.tracked_with_ownership(["ha", "hb"])
+
+        assert alone == [TrackedTorrent("ha", "/shared/Season 1", owns_folder=False)]
+        assert together == [
+            TrackedTorrent("ha", "/shared/Season 1", owns_folder=True),
+            TrackedTorrent("hb", "/shared/Season 1", owns_folder=True),
+        ]
+
+    async def test_row_without_bangumi_never_owns_its_folder(self, async_session):
+        repo = TorrentRepository(async_session)
+        async with async_session.begin():
+            await repo.create({
+                "name": "a", "hash": "ha", "bangumi_id": None,
+                "pikpak_cloud_path": "/loose/Season 1",
+            })
+
+            assert await repo.tracked_with_ownership(["ha"]) == [
+                TrackedTorrent("ha", "/loose/Season 1", owns_folder=False),
+            ]
+
+    async def test_record_moved_points_the_row_at_the_new_folder(self, async_session):
+        repo = TorrentRepository(async_session)
+        async with async_session.begin():
+            bangumi_id = await _create_series_and_bangumi(async_session)
+            torrent = await repo.create({
+                "name": "a", "hash": "ha", "bangumi_id": bangumi_id,
+                "pikpak_cloud_path": "/old/Season 1",
+            })
+
+            await repo.record_moved(["ha", "unknown"], "/new/Season 2")
+
+            assert torrent.pikpak_cloud_path == "/new/Season 2"

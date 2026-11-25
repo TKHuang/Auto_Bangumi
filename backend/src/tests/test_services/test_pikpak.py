@@ -13,9 +13,32 @@ from unittest.mock import AsyncMock, MagicMock, patch
 import pytest
 from pikpakapi.PikpakException import PikpakException
 
+from module.domain.value_objects import TrackedTorrent
 from module.services.downloader import pikpak as pikpak_module
-from module.services.downloader.interface import RenameOutcome
+from module.services.downloader.interface import RenameOutcome, TorrentInfo
 from module.services.downloader.pikpak import PikPakDownloader
+
+DB_PATH = "/downloads/Bangumi"
+
+
+def track(hashes, path=DB_PATH, owns_folder=False):
+    """The database rows for ``hashes``, as a caller passes them in."""
+    return [TrackedTorrent(hash=h, save_path=path, owns_folder=owns_folder) for h in hashes]
+
+
+def tracked_tasks(mock_instance, path=DB_PATH):
+    """Track every mocked offline task at ``path``."""
+    tasks = mock_instance.offline_list.return_value.get("tasks", [])
+    urls = (t.get("file_url") or t.get("params", {}).get("url", "") for t in tasks)
+    matches = (pikpak_module.MAGNET_HASH_PATTERN.search(url) for url in urls)
+    return track(sorted({m.group(1).lower() for m in matches if m}), path)
+
+
+def completed(torrent_hash, save_path=DB_PATH):
+    return TorrentInfo(
+        hash=torrent_hash, name="", state="completed", progress=1.0,
+        save_path=save_path, size=0, files=[],
+    )
 
 
 @pytest.fixture(autouse=True)
@@ -69,20 +92,7 @@ def temp_config_dir():
 
 
 @pytest.fixture
-def mock_database():
-    """Create a mock TorrentRepository for PikPak tests."""
-    with patch("module.services.downloader.pikpak.TorrentRepository") as MockRepo:
-        mock_repo_instance = AsyncMock()
-        default_torrent = MagicMock()
-        default_torrent.pikpak_cloud_path = "/downloads/Bangumi"
-        default_torrent.renamed_at = None
-        mock_repo_instance.get_by_hash = AsyncMock(return_value=default_torrent)
-        MockRepo.return_value = mock_repo_instance
-        yield MockRepo, mock_repo_instance
-
-
-@pytest.fixture
-async def pikpak_downloader(mock_pikpak_api, mock_database, temp_config_dir):
+async def pikpak_downloader(mock_pikpak_api, temp_config_dir):
     """Create a PikPakDownloader instance with mocked dependencies."""
     MockApi, mock_instance = mock_pikpak_api
 
@@ -90,13 +100,12 @@ async def pikpak_downloader(mock_pikpak_api, mock_database, temp_config_dir):
         "module.services.downloader.pikpak.TOKEN_FILE",
         os.path.join(temp_config_dir, "pikpak_token.json"),
     ):
-        mock_session = AsyncMock()
-        downloader = PikPakDownloader("test@example.com", "password123", session=mock_session)
+        downloader = PikPakDownloader("test@example.com", "password123")
         yield downloader
 
 
 @pytest.fixture
-async def pikpak_downloader_with_token(mock_pikpak_api, mock_database, temp_config_dir):
+async def pikpak_downloader_with_token(mock_pikpak_api, temp_config_dir):
     """Create a PikPakDownloader with pre-existing valid token."""
     MockApi, mock_instance = mock_pikpak_api
 
@@ -115,8 +124,7 @@ async def pikpak_downloader_with_token(mock_pikpak_api, mock_database, temp_conf
         json.dump(token_data, f)
 
     with patch("module.services.downloader.pikpak.TOKEN_FILE", token_file):
-        mock_session = AsyncMock()
-        downloader = PikPakDownloader("test@example.com", "password123", session=mock_session)
+        downloader = PikPakDownloader("test@example.com", "password123")
         yield downloader
 
 
@@ -146,7 +154,7 @@ class TestPikPakDownloaderInit:
 
     @pytest.mark.asyncio
     async def test_init_with_expired_token(
-        self, mock_pikpak_api, temp_config_dir, mock_database
+        self, mock_pikpak_api, temp_config_dir
     ):
         """Test initialization loads expired token."""
         MockApi, mock_instance = mock_pikpak_api
@@ -260,7 +268,7 @@ class TestPikPakDownloaderTorrents:
 
     @pytest.mark.asyncio
     async def test_add_torrents_single_url(
-        self, pikpak_downloader, mock_pikpak_api, mock_database
+        self, pikpak_downloader, mock_pikpak_api
     ):
         """Test adding a single magnet URL."""
         _, mock_instance = mock_pikpak_api
@@ -297,6 +305,32 @@ class TestPikPakDownloaderTorrents:
         """Test add_torrents returns False when no URLs provided."""
         result = await pikpak_downloader.add_torrents(urls=None)
         assert result is False
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("tracked_earlier, expect_delete", [(True, True), (False, False)])
+    async def test_add_torrents_clears_completed_task_whose_folder_is_empty(
+        self, pikpak_downloader, mock_pikpak_api, tracked_earlier, expect_delete
+    ):
+        """A redownload removes the old completed task once its files are gone."""
+        _, mock_instance = mock_pikpak_api
+        h = "abc123def456abc123def456abc123def456abc1"
+        mock_instance.offline_list = AsyncMock(return_value={"tasks": [{
+            "id": "old_task", "phase": "PHASE_TYPE_COMPLETE",
+            "file_url": f"magnet:?xt=urn:btih:{h}",
+        }]})
+        tracked = track([h], "/downloads/Bangumi/Show/Season 1") if tracked_earlier else ()
+
+        with patch.object(pikpak_downloader, "_list_files_in_folder", AsyncMock(return_value=[])) as listing, \
+             patch.object(pikpak_downloader, "_delete_tasks_direct", AsyncMock()) as delete_tasks:
+            assert await pikpak_downloader.add_torrents(
+                urls=[f"magnet:?xt=urn:btih:{h}"], save_path="Show/Season 1", tracked=tracked,
+            ) is True
+
+        if expect_delete:
+            listing.assert_awaited_once_with("/downloads/Bangumi/Show/Season 1")
+            delete_tasks.assert_awaited_once_with(task_ids=["old_task"], delete_files=False)
+        else:
+            delete_tasks.assert_not_awaited()
 
     @pytest.mark.asyncio
     async def test_add_torrents_torrent_files_not_supported(
@@ -337,7 +371,7 @@ class TestPikPakDownloaderTorrents:
             }
         )
 
-        result = await pikpak_downloader.torrents_info(status_filter="completed")
+        result = await pikpak_downloader.torrents_info(tracked_tasks(mock_instance), status_filter="completed")
 
         assert len(result) == 1
         assert result[0].name == "Test Episode 01.mkv"
@@ -364,7 +398,7 @@ class TestPikPakDownloaderTorrents:
             }
         )
 
-        result = await pikpak_downloader.torrents_info(status_filter="downloading")
+        result = await pikpak_downloader.torrents_info(tracked_tasks(mock_instance), status_filter="downloading")
 
         assert len(result) == 1
         assert result[0].state == "downloading"
@@ -409,7 +443,7 @@ class TestPikPakDownloaderTorrents:
             }
         )
 
-        result = await pikpak_downloader.torrents_info(status_filter="all")
+        result = await pikpak_downloader.torrents_info(tracked_tasks(mock_instance), status_filter="all")
 
         assert len(result) == 1
         assert result[0].state == "completed"
@@ -454,7 +488,7 @@ class TestPikPakDownloaderTorrents:
             }
         )
 
-        result = await pikpak_downloader.torrents_info(status_filter="all")
+        result = await pikpak_downloader.torrents_info(tracked_tasks(mock_instance), status_filter="all")
 
         assert len(result) == 1
         assert result[0].state == "error"
@@ -483,7 +517,8 @@ class TestPikPakDownloaderTorrents:
         mock_instance.httpx_client.request = AsyncMock(return_value=mock_response)
 
         result = await pikpak_downloader.torrents_delete(
-            ["abc123def456abc123def456abc123def456abc1"]
+            ["abc123def456abc123def456abc123def456abc1"],
+            track(["abc123def456abc123def456abc123def456abc1"]),
         )
 
         assert result is True
@@ -502,7 +537,7 @@ class TestPikPakDownloaderTorrents:
             "2222222222222222222222222222222222222222",
         ]
 
-        result = await pikpak_downloader.torrents_delete(hashes)
+        result = await pikpak_downloader.torrents_delete(hashes, track(hashes))
 
         assert result is True
         mock_instance.offline_list.assert_called()
@@ -534,7 +569,9 @@ class TestPikPakDownloaderTorrents:
         mock_response = MagicMock(status_code=200, text="OK")
         mock_instance.httpx_client.request = AsyncMock(return_value=mock_response)
 
-        result = await pikpak_downloader.torrents_delete([target_hash], delete_files=False)
+        result = await pikpak_downloader.torrents_delete(
+            [target_hash], track([target_hash]), delete_files=False
+        )
 
         assert result is True
         mock_instance.httpx_client.request.assert_awaited_once()
@@ -585,7 +622,9 @@ class TestPikPakDownloaderTorrents:
             }
         )
 
-        result = await pikpak_downloader.torrents_delete([target_hash], delete_files=True)
+        result = await pikpak_downloader.torrents_delete(
+            [target_hash], track([target_hash]), delete_files=True
+        )
 
         assert result is True
         mock_instance.delete_to_trash.assert_awaited_once_with(ids=["file_1"])
@@ -616,27 +655,21 @@ class TestPikPakDownloaderTorrents:
         mock_response = MagicMock(status_code=200, text="OK")
         mock_instance.httpx_client.request = AsyncMock(return_value=mock_response)
 
-        result = await pikpak_downloader.torrents_delete([target_hash], delete_files=True)
+        result = await pikpak_downloader.torrents_delete(
+            [target_hash], track([target_hash]), delete_files=True
+        )
 
         assert result is True
         mock_instance.delete_to_trash.assert_awaited_once_with(ids=["folder_123"])
 
     @pytest.mark.asyncio
     async def test_torrents_delete_fallback_deletes_entire_save_path_for_sole_owner(
-        self, pikpak_downloader, mock_pikpak_api, mock_database
+        self, pikpak_downloader, mock_pikpak_api
     ):
         """Test delete_files can wipe the whole save_path when one hash owns it."""
         _, mock_instance = mock_pikpak_api
-        _, mock_repo = mock_database
         target_hash = "abc123def456abc123def456abc123def456abc1"
         season_path = "downloads/Bangumi/Season 1"
-
-        torrent_record = MagicMock()
-        torrent_record.bangumi_id = 7
-        torrent_record.hash = target_hash
-        torrent_record.pikpak_cloud_path = season_path
-        mock_repo.get_by_hash = AsyncMock(return_value=torrent_record)
-        mock_repo.path_shared_with_others = AsyncMock(return_value=False)
 
         mock_instance.offline_list = AsyncMock(
             return_value={
@@ -661,26 +694,26 @@ class TestPikPakDownloaderTorrents:
         )
         mock_instance.file_list = AsyncMock(return_value={"files": []})
 
-        result = await pikpak_downloader.torrents_delete([target_hash], delete_files=True)
+        result = await pikpak_downloader.torrents_delete(
+            [target_hash],
+            track([target_hash], season_path, owns_folder=True),
+            delete_files=True,
+        )
 
         assert result is True
         mock_instance.delete_to_trash.assert_awaited_once_with(ids=["season_id"])
-        # Every hash of this delete call is "own"; only other torrents block.
-        mock_repo.path_shared_with_others.assert_awaited_with(season_path, [target_hash])
 
     @pytest.mark.asyncio
     async def test_cleanup_entire_save_path_skips_path_shared_with_other_bangumi(
-        self, pikpak_downloader, mock_database
+        self, pikpak_downloader
     ):
         """Another subtitle group's torrent in the same Season folder keeps it."""
-        _, mock_repo = mock_database
         season_path = "downloads/Bangumi/Season 1"
-        own = MagicMock(bangumi_id=7, hash="a" * 40, pikpak_cloud_path=season_path)
-        mock_repo.get_by_hash = AsyncMock(return_value=own)
-        mock_repo.path_shared_with_others = AsyncMock(return_value=True)
+        (shared,) = track(["a" * 40], season_path, owns_folder=False)
 
-        assert await pikpak_downloader._cleanup_entire_save_path_if_safe("a" * 40) is False
-        mock_repo.path_shared_with_others.assert_awaited_once_with(season_path, ["a" * 40])
+        with patch.object(pikpak_downloader, "_find_file_id_by_path", AsyncMock(return_value="season_id")):
+            assert await pikpak_downloader._cleanup_entire_save_path_if_safe("a" * 40, shared) is False
+        pikpak_downloader._client.delete_to_trash.assert_not_awaited()
 
     @pytest.mark.asyncio
     async def test_get_existing_hashes(self, pikpak_downloader, mock_pikpak_api):
@@ -745,7 +778,7 @@ class TestPikPakDownloaderTorrents:
             }
         )
 
-        result = await pikpak_downloader.get_hash_status_map()
+        result = await pikpak_downloader.get_hash_status_map(tracked_tasks(mock_instance))
 
         assert result[target_hash] == "completed"
 
@@ -787,7 +820,7 @@ class TestPikPakDownloaderTorrents:
             }
         )
 
-        result = await pikpak_downloader.get_hash_status_map()
+        result = await pikpak_downloader.get_hash_status_map(tracked_tasks(mock_instance))
 
         assert result[target_hash] == "error"
 
@@ -803,22 +836,18 @@ class TestPikPakDownloaderTorrents:
         with patch.object(pikpak_downloader, "_get_all_tasks_cached", AsyncMock(
             side_effect=[RuntimeError("connection reset"), []]
         )) as fetch, patch("module.services.downloader.pikpak.asyncio.sleep", AsyncMock()):
-            assert await getattr(pikpak_downloader, view)() == expected
+            assert await getattr(pikpak_downloader, view)([]) == expected
         assert fetch.await_count == attempts
 
     @pytest.mark.asyncio
-    @pytest.mark.parametrize("batch_lookup", [True, False])
     async def test_task_views_preserve_untracked_states_and_filter_before_dedup(
-        self, pikpak_downloader, mock_database, batch_lookup
+        self, pikpak_downloader
     ):
         """Shared path lookup must retain each public view's selection rules."""
         from module.services.downloader.interface import TorrentFile
 
-        _, repo = mock_database
         tracked, untracked = "a" * 40, "b" * 40
-        row = MagicMock(pikpak_cloud_path="/downloads/Bangumi")
-        repo.get_by_hashes.return_value = {tracked: row} if batch_lookup else {}
-        repo.get_by_hash.side_effect = lambda h: row if h == tracked else None
+        paths = track([tracked])
         tasks = [
             {"id": "error", "file_url": f"magnet:?xt=urn:btih:{tracked}", "phase": "PHASE_TYPE_ERROR"},
             {"id": "first", "name": "First", "params": {"url": f"magnet:?xt=urn:btih:{tracked.upper()}"}, "phase": "PHASE_TYPE_COMPLETE"},
@@ -830,47 +859,40 @@ class TestPikPakDownloaderTorrents:
              patch.object(pikpak_downloader, "_resolve_task_files", AsyncMock(return_value=[
                  TorrentFile(name="Episode.mkv", size=1, path="Episode.mkv")
              ])):
-            infos = await pikpak_downloader.torrents_info()
-            states = await pikpak_downloader.get_hash_status_map()
-            errors = await pikpak_downloader.torrents_info(status_filter="error")
+            infos = await pikpak_downloader.torrents_info(paths)
+            states = await pikpak_downloader.get_hash_status_map(paths)
+            errors = await pikpak_downloader.torrents_info(paths, status_filter="error")
 
         assert [(info.hash, info.name, info.state) for info in infos] == [
             (tracked, "First", "completed"),
         ]
         assert states == {tracked: "completed", untracked: "stalledDL"}
         assert [(info.hash, info.state) for info in errors] == [(tracked, "error")]
-        if batch_lookup:
-            repo.get_by_hash.assert_not_awaited()
-        else:
-            assert repo.get_by_hash.await_count > 0
 
     @pytest.mark.asyncio
-    @pytest.mark.parametrize("cloud_paths", [{}, {"A" * 40: "/caller", "legacy-task": "/legacy"}])
-    async def test_supplied_cloud_paths_bypass_database_even_when_empty(
-        self, pikpak_downloader, mock_database, cloud_paths
-    ):
-        """Caller paths are authoritative, including an explicitly empty map."""
-        _, repo = mock_database
+    @pytest.mark.parametrize("paths", [
+        [],
+        [TrackedTorrent("A" * 40, "/caller"), TrackedTorrent("legacy-task", "/legacy")],
+    ])
+    async def test_caller_paths_are_the_only_paths(self, pikpak_downloader, paths):
+        """Caller paths are authoritative, including an explicitly empty list."""
         tasks = [
             {"id": "tracked", "file_url": f"magnet:?xt=urn:btih:{'a' * 40}", "phase": "PHASE_TYPE_PENDING"},
             {"id": "legacy-task", "phase": "PHASE_TYPE_PENDING"},
         ]
         with patch.object(pikpak_downloader, "_get_all_tasks_cached", AsyncMock(return_value=tasks)), \
              patch.object(pikpak_downloader, "_resolve_task_files", AsyncMock(return_value=[])):
-            infos = await pikpak_downloader.torrents_info(cloud_paths=cloud_paths)
+            infos = await pikpak_downloader.torrents_info(paths)
 
         assert {info.hash: info.save_path for info in infos} == {
-            key.lower(): path for key, path in cloud_paths.items()
+            t.hash.lower(): t.save_path for t in paths
         }
-        repo.get_by_hashes.assert_not_awaited()
-        repo.get_by_hash.assert_not_awaited()
 
     @pytest.mark.asyncio
     async def test_torrents_info_summarizes_untracked_tasks_without_warning_spam(
-        self, pikpak_downloader, mock_pikpak_api, mock_database, caplog
+        self, pikpak_downloader, mock_pikpak_api, caplog
     ):
         _, mock_instance = mock_pikpak_api
-        _, mock_repo = mock_database
 
         tracked_hash = "abc123def456abc123def456abc123def456abc1"
         untracked_hash = "def456abc123def456abc123def456abc123def4"
@@ -903,12 +925,11 @@ class TestPikPakDownloaderTorrents:
             }
         )
 
-        tracked_row = MagicMock()
-        tracked_row.pikpak_cloud_path = "/downloads/Bangumi/Tracked Show/Season 1"
-        mock_repo.get_by_hashes = AsyncMock(return_value={tracked_hash: tracked_row})
-
         with caplog.at_level(logging.WARNING):
-            result = await pikpak_downloader.torrents_info(status_filter="all")
+            result = await pikpak_downloader.torrents_info(
+                track([tracked_hash], "/downloads/Bangumi/Tracked Show/Season 1"),
+                status_filter="all",
+            )
 
         assert len(result) == 1
         assert result[0].hash == tracked_hash
@@ -948,7 +969,7 @@ class TestCollectionTorrentDetection:
             }
         )
 
-        result = await pikpak_downloader.torrents_info(status_filter="completed")
+        result = await pikpak_downloader.torrents_info(tracked_tasks(mock_instance), status_filter="completed")
 
         assert len(result) == 1
         assert len(result[0].files) == 1
@@ -1001,7 +1022,7 @@ class TestCollectionTorrentDetection:
 
         mock_instance.file_list = AsyncMock(side_effect=file_list_side_effect)
 
-        result = await pikpak_downloader.torrents_info(status_filter="completed")
+        result = await pikpak_downloader.torrents_info(tracked_tasks(mock_instance), status_filter="completed")
 
         assert len(result) == 1
         files = result[0].files
@@ -1057,7 +1078,7 @@ class TestCollectionTorrentDetection:
 
         mock_instance.file_list = AsyncMock(side_effect=file_list_side_effect)
 
-        result = await pikpak_downloader.torrents_info(status_filter="completed")
+        result = await pikpak_downloader.torrents_info(tracked_tasks(mock_instance), status_filter="completed")
 
         assert len(result) == 1
         assert [f.name for f in result[0].files] == [
@@ -1078,7 +1099,7 @@ class TestCollectionTorrentDetection:
         )
         mock_instance.path_to_id = AsyncMock(return_value=None)
 
-        result = await pikpak_downloader.torrents_info(status_filter="completed")
+        result = await pikpak_downloader.torrents_info(tracked_tasks(mock_instance), status_filter="completed")
 
         assert len(result) == 1
         assert result[0].state == "missing"
@@ -1108,7 +1129,7 @@ class TestCollectionTorrentDetection:
             }
         )
 
-        result = await pikpak_downloader.torrents_info(status_filter="completed")
+        result = await pikpak_downloader.torrents_info(tracked_tasks(mock_instance), status_filter="completed")
 
         assert len(result) == 1
         assert len(result[0].files) == 1
@@ -1182,7 +1203,7 @@ class TestPikPakRenameFile:
         )
 
         result = await pikpak_downloader.torrents_rename_file(
-            "abc123def456abc123def456abc123def456abc1",
+            completed("abc123def456abc123def456abc123def456abc1"),
             old_path,
             new_path,
         )
@@ -1224,7 +1245,7 @@ class TestPikPakRenameFile:
         mock_instance.file_rename = AsyncMock(return_value={"id": "file_id"})
 
         result = await pikpak_downloader.torrents_rename_file(
-            "abc123def456abc123def456abc123def456abc1",
+            completed("abc123def456abc123def456abc123def456abc1"),
             old_name,
             new_name,
         )
@@ -1270,7 +1291,7 @@ class TestPikPakRenameFile:
 
         with caplog.at_level(logging.WARNING):
             result = await pikpak_downloader.torrents_rename_file(
-                "abc123def456abc123def456abc123def456abc1",
+                completed("abc123def456abc123def456abc123def456abc1"),
                 old_name,
                 new_name,
             )
@@ -1412,7 +1433,7 @@ class TestSharedAccountSession:
 
     @pytest.mark.asyncio
     async def test_revoked_session_recovers_with_one_login_for_concurrent_tasks(
-        self, mock_database, temp_config_dir
+        self, temp_config_dir
     ):
         """Two tasks hit "invalid refresh token" together: one logs in, the
         other adopts the saved session, and both calls then succeed."""
@@ -1446,8 +1467,8 @@ class TestSharedAccountSession:
             a = PikPakDownloader("test@example.com", "password123")
             b = PikPakDownloader("test@example.com", "password123")
             results = await asyncio.gather(
-                a.torrents_info(status_filter="all"),
-                b.torrents_info(status_filter="all"),
+                a.torrents_info([], status_filter="all"),
+                b.torrents_info([], status_filter="all"),
             )
 
         assert len(logins) == 1
@@ -1552,7 +1573,7 @@ class TestInvalidatePathCache:
         with patch.object(
             pikpak_downloader, "_invalidate_path_cache"
         ) as mock_invalidate:
-            await pikpak_downloader.torrents_info()
+            await pikpak_downloader.torrents_info([])
             mock_invalidate.assert_called_once()
 
 
@@ -1620,7 +1641,7 @@ class TestCollectionRetriggerRootFiles:
 
         mock_instance.file_list = AsyncMock(side_effect=file_list_side_effect)
 
-        result = await pikpak_downloader.torrents_info(status_filter="completed")
+        result = await pikpak_downloader.torrents_info(tracked_tasks(mock_instance), status_filter="completed")
 
         assert len(result) == 1
         files = result[0].files
@@ -1719,8 +1740,8 @@ class TestCollectionRetriggerRootFiles:
         mock_instance.file_list = AsyncMock(side_effect=file_list_side_effect)
 
         result = await pikpak_downloader.torrents_info(
+            track([torrent_hash], "Bangumi/令和的斑小姐/Season 1"),
             status_filter="completed",
-            cloud_paths={torrent_hash: "Bangumi/令和的斑小姐/Season 1"},
         )
 
         assert [file.name for file in result[0].files] == [
@@ -1768,7 +1789,7 @@ class TestCollectionRetriggerRootFiles:
 
         mock_instance.file_list = AsyncMock(side_effect=file_list_side_effect)
 
-        result = await pikpak_downloader.torrents_info(status_filter="completed")
+        result = await pikpak_downloader.torrents_info(tracked_tasks(mock_instance), status_filter="completed")
 
         files = result[0].files
         names = [f.name for f in files]
@@ -1819,7 +1840,7 @@ class TestCollectionRetriggerRootFiles:
 
         mock_instance.file_list = AsyncMock(side_effect=file_list_side_effect)
 
-        result = await pikpak_downloader.torrents_info(status_filter="completed")
+        result = await pikpak_downloader.torrents_info(tracked_tasks(mock_instance), status_filter="completed")
 
         files = result[0].files
         assert len(files) == 2
@@ -1882,25 +1903,24 @@ class TestMoveTorrentSharedFolder:
     @pytest.mark.asyncio
     @pytest.mark.parametrize("shared, expect_move", [(True, False), (False, True)])
     async def test_whole_folder_fallback_only_when_folder_not_shared(
-        self, pikpak_downloader, mock_pikpak_api, mock_database, shared, expect_move
+        self, pikpak_downloader, mock_pikpak_api, shared, expect_move
     ):
         _, mock_instance = mock_pikpak_api
-        _, mock_repo = mock_database
         h = "a" * 40
-        mock_repo.path_shared_with_others = AsyncMock(return_value=shared)
         torrent = MagicMock(hash=h)
         torrent.name = "Raw Name [01]"
 
         with patch.object(pikpak_downloader, "_ensure_valid_token", AsyncMock()), \
              patch.object(pikpak_downloader, "_get_or_create_folder", AsyncMock(return_value="dest")), \
-             patch.object(pikpak_downloader, "get_torrent_path", AsyncMock(return_value="/shared/Season 1")), \
              patch.object(pikpak_downloader, "torrents_info", AsyncMock(return_value=[torrent])), \
              patch.object(pikpak_downloader, "_find_file_or_folder_id_by_name", AsyncMock(return_value=(None, None))), \
              patch.object(pikpak_downloader, "_list_all_file_ids_in_folder", AsyncMock(return_value=["f1", "f2"])), \
              patch.object(pikpak_downloader, "_delete_empty_folder", AsyncMock()):
-            assert await pikpak_downloader.move_torrent([h], "/new/Season 2") is True
+            moved = await pikpak_downloader.move_torrent(
+                [h], track([h], "/shared/Season 1", owns_folder=not shared), "/new/Season 2"
+            )
 
-        mock_repo.path_shared_with_others.assert_awaited_once_with("/shared/Season 1", [h])
+        assert moved == ([h] if expect_move else [])
         if expect_move:
             mock_instance.file_batch_move.assert_awaited_once()
         else:

@@ -32,14 +32,11 @@ async def rename_job() -> None:
 
     try:
         # Use proper async context manager for session lifecycle.
-        # The renamer passes cloud_paths to torrents_info, so the
-        # downloader won't do DB queries during the rename cycle
-        # (prevents session conflicts with concurrent scheduler jobs).
         async with AsyncSessionLocal() as session:
             rename_method = settings.bangumi_manage.rename_method
             renamer = RenamerService(session, rename_method=rename_method)
 
-            downloader = create_downloader(settings, session=session)
+            downloader = create_downloader(settings)
 
             await renamer.rename_all(downloader)
 

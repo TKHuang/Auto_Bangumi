@@ -13,7 +13,7 @@ from module.domain.bangumi_view import (
 )
 from module.domain.models.bangumi import Bangumi
 from module.domain.models.torrent import Torrent
-from module.domain.value_objects import ResponseModel
+from module.domain.value_objects import ResponseModel, TrackedTorrent
 from module.mikan.parser import extract_mikan_ids_from_rss
 from module.repositories.bangumi import BangumiRepository
 from module.repositories.rss import RSSRepository
@@ -27,6 +27,21 @@ from module.services.download_submit import mark_submitted, submit
 from module.services.rss_engine import RSSEngine
 
 logger = logging.getLogger(__name__)
+
+
+async def _tracked_for_rollback(
+    torrent_repo: TorrentRepository, hashes: list[str]
+) -> list[TrackedTorrent]:
+    """Where the torrents being rolled back were saved.
+
+    The failed transaction can refuse reads. The torrents are still removed
+    from the downloader then, only without the folder cleanup.
+    """
+    try:
+        return await torrent_repo.tracked_with_ownership(hashes)
+    except Exception as e:
+        logger.warning(f"[Collector] Could not read save paths for rollback: {e}")
+        return []
 
 
 class SeasonCollectorService:
@@ -101,7 +116,9 @@ class SeasonCollectorService:
 
         # Pre-filter against downloader existing hashes
         already_in_qb_torrents = []
-        qb_torrents = await downloader.torrents_info()
+        qb_torrents = await downloader.torrents_info(
+            await torrent_repo.tracked_by_hashes([t.hash for t in new_torrents if t.hash])
+        )
         qb_existing_hashes = {t.hash.lower() for t in qb_torrents if t.hash}
 
         if qb_existing_hashes:
@@ -154,7 +171,7 @@ class SeasonCollectorService:
         successfully_added_hashes: list[str] = []
 
         try:
-            result = await submit(downloader, bangumi, new_torrents)
+            result = await submit(session, downloader, bangumi, new_torrents)
 
             if result.ok:
                 logger.info(f"Collections of {_title} Season {_season} completed.")
@@ -189,7 +206,11 @@ class SeasonCollectorService:
                     f"[Collector] Rolling back - removing {len(successfully_added_hashes)} torrents from downloader"
                 )
                 try:
-                    await downloader.torrents_delete(successfully_added_hashes, delete_files=True)
+                    await downloader.torrents_delete(
+                        successfully_added_hashes,
+                        await _tracked_for_rollback(torrent_repo, successfully_added_hashes),
+                        delete_files=True,
+                    )
                 except Exception as cleanup_error:
                     logger.error(f"[Collector] Failed to cleanup downloader: {cleanup_error}")
 
@@ -394,7 +415,9 @@ class SeasonCollectorService:
             # --- Phase 2: NETWORK I/O (delete old + download new, no DB transaction held) ---
             for hash_list, title in hashes_to_delete_from_downloader:
                 await downloader.torrents_delete(
-                    hash_list, delete_files=delete_files
+                    hash_list,
+                    await torrent_repo.tracked_with_ownership(hash_list),
+                    delete_files=delete_files,
                 )
                 logger.info(
                     f"[Collector] Deleted {len(hash_list)} torrents for {title} "
@@ -447,7 +470,11 @@ class SeasonCollectorService:
                     f"[Collector] Rolling back - removing {len(successfully_added_hashes)} torrents from downloader"
                 )
                 try:
-                    await downloader.torrents_delete(successfully_added_hashes, delete_files=True)
+                    await downloader.torrents_delete(
+                        successfully_added_hashes,
+                        await _tracked_for_rollback(torrent_repo, successfully_added_hashes),
+                        delete_files=True,
+                    )
                 except Exception as cleanup_error:
                     logger.error(f"[Collector] Failed to cleanup downloader: {cleanup_error}")
 
@@ -630,7 +657,9 @@ class SeasonCollectorService:
             # --- Phase 2: NETWORK I/O (delete old torrents from downloader) ---
             for hash_list, title in hashes_to_delete_from_downloader:
                 await downloader.torrents_delete(
-                    hash_list, delete_files=delete_files
+                    hash_list,
+                    await torrent_repo.tracked_with_ownership(hash_list),
+                    delete_files=delete_files,
                 )
                 logger.info(
                     f"[Collector] Deleted {len(hash_list)} torrents for {title} "
@@ -705,7 +734,11 @@ class SeasonCollectorService:
                     f"[Collector] Rolling back - removing {len(successfully_added_hashes)} torrents from downloader"
                 )
                 try:
-                    await downloader.torrents_delete(successfully_added_hashes, delete_files=True)
+                    await downloader.torrents_delete(
+                        successfully_added_hashes,
+                        await _tracked_for_rollback(torrent_repo, successfully_added_hashes),
+                        delete_files=True,
+                    )
                 except Exception as cleanup_error:
                     logger.error(f"[Collector] Failed to cleanup downloader: {cleanup_error}")
 

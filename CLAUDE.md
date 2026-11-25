@@ -104,6 +104,13 @@ SQLite via `aiosqlite` + SQLAlchemy async. Schema is managed by Alembic. On star
 
 `services/downloader/interface.py` defines `DownloaderProtocol`. Implementations: `QBittorrentDownloader`, `PikPakDownloader`. `factory.py` creates a new instance per call. PikPak instances share one login through the module-level `_AccountAuth` and the token file, so a new instance reuses the saved session.
 
+Downloaders never read or write the database. Callers pass the save path of each torrent as `TrackedTorrent(hash, save_path, owns_folder)` (`domain/value_objects.py`), built by `TorrentRepository`:
+- `TorrentRepository.tracked(rows)` from rows the caller already holds (renamer, torrent-status endpoints).
+- `tracked_by_hashes(hashes)` when the caller only has hashes. It reads the row `get_by_hash` picks.
+- `tracked_with_ownership(hashes)` for `torrents_delete` and `move_torrent`. `owns_folder` is True only when no torrent outside `hashes` can have files in that folder, so PikPak may trash or move the whole folder.
+
+`move_torrent` returns the hashes it moved (None on failure). The caller records the new folder with `TorrentRepository.record_moved`. `torrents_rename_file` takes the `TorrentInfo` from `torrents_info`. qBittorrent ignores `tracked`, because it knows its own paths.
+
 ### WebUI
 
 Vue 3 + Vite + UnoCSS. Pages in `webui/src/pages/`, API clients in `webui/src/api/`. i18n with `en.json`/`zh-CN.json`.

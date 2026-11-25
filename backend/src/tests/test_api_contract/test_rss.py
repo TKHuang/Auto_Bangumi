@@ -233,7 +233,10 @@ class TestDeleteRSS:
         """When file=true, cascade deletion also trashes downloader files."""
         hashes = ["aaaa1111", "bbbb2222", "cccc3333"]
         with patch("module.api.v1.rss.RSSRepository") as mock_repo_cls, \
+             patch("module.api.v1.rss.TorrentRepository") as mock_t_cls, \
              patch("module.api.v1.rss.create_downloader") as mock_create_dl:
+            mock_t = AsyncMock()
+            mock_t_cls.return_value = mock_t
             mock_repo = AsyncMock()
             mock_repo_cls.return_value = mock_repo
             mock_repo.collect_cascade_hashes.return_value = hashes
@@ -250,6 +253,8 @@ class TestDeleteRSS:
             dl.torrents_delete.assert_awaited_once()
             args, kwargs = dl.torrents_delete.call_args
             assert list(args[0]) == hashes
+            assert args[1] is mock_t.tracked_with_ownership.return_value
+            mock_t.tracked_with_ownership.assert_awaited_once_with(hashes)
             assert kwargs.get("delete_files") is True
             mock_repo.cascade_delete.assert_awaited_once_with(1)
 
@@ -257,7 +262,10 @@ class TestDeleteRSS:
     async def test_delete_rss_without_files_skips_downloader(self, client):
         """When file is omitted/false, the downloader must not be touched."""
         with patch("module.api.v1.rss.RSSRepository") as mock_repo_cls, \
+             patch("module.api.v1.rss.TorrentRepository") as mock_t_cls, \
              patch("module.api.v1.rss.create_downloader") as mock_create_dl:
+            mock_t = AsyncMock()
+            mock_t_cls.return_value = mock_t
             mock_repo = AsyncMock()
             mock_repo_cls.return_value = mock_repo
             mock_repo.cascade_delete.return_value = True
@@ -290,7 +298,10 @@ class TestDeleteManyRSS:
     async def test_delete_many_rss_with_files_calls_torrents_delete_per_id(self, client):
         """Batch delete with file=true must delete files for every RSS id."""
         with patch("module.api.v1.rss.RSSRepository") as mock_repo_cls, \
+             patch("module.api.v1.rss.TorrentRepository") as mock_t_cls, \
              patch("module.api.v1.rss.create_downloader") as mock_create_dl:
+            mock_t = AsyncMock()
+            mock_t_cls.return_value = mock_t
             mock_repo = AsyncMock()
             mock_repo_cls.return_value = mock_repo
             mock_repo.collect_cascade_hashes.side_effect = [

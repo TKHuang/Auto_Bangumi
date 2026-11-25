@@ -184,7 +184,7 @@ async def add_rss(
                 })
                 await session.commit()
 
-                downloader = create_downloader(settings, session)
+                downloader = create_downloader(settings)
                 download_result = await AsyncRSSEngine.download_bangumi(session, downloader, created.id)
 
                 if download_result.all_filtered:
@@ -256,9 +256,13 @@ async def _cascade_delete_files_for_rss(
     hashes = await rss_repo.collect_cascade_hashes(rss_id)
     if not hashes:
         return
-    downloader = create_downloader(settings, session)
+    downloader = create_downloader(settings)
     try:
-        await downloader.torrents_delete(hashes, delete_files=True)
+        await downloader.torrents_delete(
+            hashes,
+            await TorrentRepository(session).tracked_with_ownership(hashes),
+            delete_files=True,
+        )
     except Exception as e:
         logger.error(f"Failed to delete torrent files for RSS {rss_id}: {e}")
 
@@ -463,19 +467,14 @@ async def refresh_rss(rss_id: int):
 )
 async def get_torrent(rss_id: int, session: AsyncSession = Depends(get_db_session)):
     torrent_repo = TorrentRepository(session)
-    downloader = create_downloader(settings, session)
+    downloader = create_downloader(settings)
 
     db_torrents = await torrent_repo.get_visible_by_rss(rss_id)
     if not db_torrents:
         return []
 
-    cloud_paths = {
-        t.hash.lower(): t.pikpak_cloud_path
-        for t in db_torrents
-        if t.hash and t.pikpak_cloud_path
-    }
     online_torrents = await downloader.torrents_info(
-        status_filter="all", cloud_paths=cloud_paths,
+        TorrentRepository.tracked(db_torrents), status_filter="all"
     )
 
     status_list = []
@@ -605,7 +604,7 @@ async def analysis_torrents(rss: RSSItem, _filter: str | None = None, title_raw:
     "/collect", response_model=APIResponse, dependencies=[Depends(get_current_user)]
 )
 async def download_collection(data: Bangumi, session: AsyncSession = Depends(get_db_session)):
-    downloader = create_downloader(settings, session)
+    downloader = create_downloader(settings)
     # Pass the Pydantic schema directly — collect_season only reads attributes,
     # it does not require an ORM-tracked instance.
     result = await SeasonCollectorService.collect_season(session, downloader, data, data.rss_link)  # type: ignore[arg-type]
@@ -621,7 +620,7 @@ async def subscribe(
     excluded_hashes: list[str] | None = Body(default=None),
     session: AsyncSession = Depends(get_db_session),
 ):
-    downloader = create_downloader(settings, session)
+    downloader = create_downloader(settings)
     # Pass the Pydantic schema directly — subscribe_season uses it as a DTO.
     try:
         result = await SeasonCollectorService.subscribe_season(
@@ -646,7 +645,7 @@ async def subscribe_batch(
     torrent_selections: list[dict[str, list[str]]] | None = Body(default=None),
     session: AsyncSession = Depends(get_db_session),
 ):
-    downloader = create_downloader(settings, session)
+    downloader = create_downloader(settings)
     # Pass Pydantic schemas directly — subscribe_batch uses them as DTOs.
     try:
         result = await SeasonCollectorService.subscribe_batch(

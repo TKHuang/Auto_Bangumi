@@ -12,20 +12,21 @@ import logging
 import os
 import re
 import time
+from collections.abc import Sequence
 from dataclasses import dataclass, field
-from typing import TYPE_CHECKING, Any
+from typing import Any
 
 import httpx
 from pikpakapi import PikPakApi
 
 from ...conf import settings
 from ...domain.parser.title_parser import TitleParser
-from ...domain.value_objects import MEDIA_EXTENSIONS, SUBTITLE_EXTENSIONS
-from ...repositories.torrent import TorrentRepository
+from ...domain.value_objects import (
+    MEDIA_EXTENSIONS,
+    SUBTITLE_EXTENSIONS,
+    TrackedTorrent,
+)
 from .interface import RenameOutcome, TorrentFile, TorrentInfo
-
-if TYPE_CHECKING:
-    from sqlalchemy.ext.asyncio import AsyncSession
 
 logger = logging.getLogger(__name__)
 
@@ -167,9 +168,7 @@ class PikPakDownloader:
 
     supports_torrent_files: bool = False
 
-    def __init__(
-        self, username: str, password: str, session: AsyncSession | None = None
-    ):
+    def __init__(self, username: str, password: str):
         """Initialize PikPak client with credentials.
 
         Attempts to load an existing token from file. If valid, uses it directly.
@@ -179,11 +178,9 @@ class PikPakDownloader:
         Args:
             username: PikPak account email/username.
             password: PikPak account password.
-            session: Optional async database session for repository access.
         """
         self._username = username
         self._password = password
-        self.session = session
 
         self._token_expires_at: int = 0
         self._task_cache: list[dict] | None = None
@@ -507,7 +504,13 @@ class PikPakDownloader:
         logger.error(f"Failed to get or create folder: {path}")
         return None
 
-    async def _delete_existing_tasks_for_redownload(self, hashes: list[str]) -> None:
+    @staticmethod
+    def _by_hash(tracked: Sequence[TrackedTorrent]) -> dict[str, TrackedTorrent]:
+        return {t.hash.lower(): t for t in tracked if t.hash and t.save_path}
+
+    async def _delete_existing_tasks_for_redownload(
+        self, hashes: list[str], tracked: dict[str, TrackedTorrent]
+    ) -> None:
         """Delete existing offline tasks with error status to allow redownload.
 
         When user explicitly requests redownload, any existing task with the same
@@ -516,6 +519,7 @@ class PikPakDownloader:
 
         Args:
             hashes: List of lowercase torrent hashes to check for existing tasks.
+            tracked: Where earlier downloads of those hashes were saved.
         """
         if not hashes:
             return
@@ -550,17 +554,9 @@ class PikPakDownloader:
                             )
                     elif phase == "PHASE_TYPE_COMPLETE":
                         # Check if files still exist for this task
-                        save_path = None
-                        if self.session:
-                            repo = TorrentRepository(self.session)
-                            torrent_record = await repo.get_by_hash(task_hash.lower())
-                            save_path = (
-                                torrent_record.pikpak_cloud_path
-                                if torrent_record
-                                else None
-                            )
-                        if save_path:
-                            files = await self._list_files_in_folder(save_path)
+                        earlier = tracked.get(task_hash.lower())
+                        if earlier:
+                            files = await self._list_files_in_folder(earlier.save_path)
                             if not files:
                                 # Files deleted, allow redownload
                                 if task_id:
@@ -588,6 +584,7 @@ class PikPakDownloader:
         urls: list[str] | None = None,
         save_path: str | None = None,
         torrent_files: list[bytes] | None = None,
+        tracked: Sequence[TrackedTorrent] = (),
     ) -> bool:
         """Add torrent/magnet URLs for download to PikPak cloud.
 
@@ -599,6 +596,9 @@ class PikPakDownloader:
             save_path: Destination folder path within configured download folder.
             torrent_files: Ignored - PikPak doesn't support torrent file uploads,
                 only magnet URLs.
+            tracked: Where earlier downloads of these torrents were saved.
+                A completed task whose folder is now empty is deleted so
+                PikPak accepts the new download.
 
         Returns:
             True if all downloads were added successfully.
@@ -648,7 +648,9 @@ class PikPakDownloader:
                 logger.warning(f"Could not extract hash from URL: {url[:50]}...")
 
         if hashes_to_track:
-            await self._delete_existing_tasks_for_redownload(hashes_to_track)
+            await self._delete_existing_tasks_for_redownload(
+                hashes_to_track, self._by_hash(tracked)
+            )
 
         async def _add_single(url: str) -> None:
             logger.info(f"Adding download to PikPak: {url[:80]}...")
@@ -662,49 +664,27 @@ class PikPakDownloader:
         self._invalidate_task_cache()
         return True
 
-    async def _get_cloud_paths(self, torrent_hashes: list[str]) -> dict[str, str]:
-        """Load tracked paths once, retaining the existing per-hash fallback."""
-        if not self.session or not torrent_hashes:
-            return {}
-
-        repo = TorrentRepository(self.session)
-        paths: dict[str, str] = {}
-        if hasattr(repo, "get_by_hashes"):
-            torrent_rows = await repo.get_by_hashes(torrent_hashes)
-            if isinstance(torrent_rows, dict):
-                paths = {
-                    torrent_hash: row.pikpak_cloud_path
-                    for torrent_hash, row in torrent_rows.items()
-                    if row.pikpak_cloud_path
-                }
-        if not paths:
-            for torrent_hash in torrent_hashes:
-                torrent_record = await repo.get_by_hash(torrent_hash)
-                if torrent_record and torrent_record.pikpak_cloud_path:
-                    paths[torrent_hash] = torrent_record.pikpak_cloud_path
-        return paths
-
     @pikpak_retry_async(max_retries=3, initial_delay=5.0)
     async def torrents_info(
         self,
+        tracked: Sequence[TrackedTorrent],
         status_filter: str | None = None,
         category: str | None = None,
         tag: str | None = None,
-        cloud_paths: dict[str, str] | None = None,
     ) -> list[TorrentInfo]:
         """Get info about offline download tasks in PikPak.
 
         Maps PikPak offline task phases to qBittorrent-compatible states.
 
+        Tasks whose hash is not in ``tracked`` are skipped: their files
+        cannot be located.
+
         Args:
+            tracked: Cloud folder of each torrent the caller tracks.
             status_filter: Filter by status (all, completed, downloading, etc.).
                           For PikPak, maps to phase types.
             category: Unused (PikPak uses folders, not categories).
             tag: Unused (PikPak doesn't support tags).
-            cloud_paths: Pre-built hash→cloud_path map. When provided, avoids
-                        DB queries inside this method (prevents session conflicts
-                        between concurrent scheduler jobs). Callers should build
-                        this from their own DB query before calling.
 
         Returns:
             List of TorrentInfo objects with hash, name, state, progress, save_path, files.
@@ -713,25 +693,7 @@ class PikPakDownloader:
 
         all_tasks = await self._get_all_tasks_cached()
         torrents: list[TorrentInfo] = []
-        save_paths_by_hash: dict[str, str] = {}
-
-        if cloud_paths is not None:
-            save_paths_by_hash = {
-                torrent_hash.lower(): path
-                for torrent_hash, path in cloud_paths.items()
-                if torrent_hash and path
-            }
-        elif self.session:
-            task_hashes = []
-            for task in all_tasks:
-                file_url = task.get("file_url", "") or task.get("params", {}).get(
-                    "url", ""
-                )
-                torrent_hash = self._extract_hash(file_url)
-                if torrent_hash:
-                    task_hashes.append(torrent_hash.lower())
-
-            save_paths_by_hash = await self._get_cloud_paths(task_hashes)
+        tracked_by_hash = self._by_hash(tracked)
 
         skipped_untracked: list[str] = []
 
@@ -756,21 +718,15 @@ class PikPakDownloader:
             if isinstance(progress, int):
                 progress = progress / 100.0
 
-            # Resolve cloud path: prefer caller-supplied map, fall back to DB
             torrent_hash_lower = torrent_hash.lower() if torrent_hash else ""
-            save_path: str | None = None
-
-            save_path = save_paths_by_hash.get(torrent_hash_lower)
-
-            # Skip torrents without cloud path (not tracked in database)
-            if not save_path:
+            tracked_torrent = tracked_by_hash.get(torrent_hash_lower)
+            if not tracked_torrent:
                 skipped_untracked.append(task.get("name", "Unknown"))
                 continue
+            save_path = tracked_torrent.save_path
 
-            files: list[TorrentFile] = []
-            if save_path:
-                files = await self._resolve_task_files(task, save_path, state)
-                state = self._normalize_task_state(task, state, files)
+            files = await self._resolve_task_files(task, save_path, state)
+            state = self._normalize_task_state(task, state, files)
 
             if status_filter == "completed" and state not in {"completed", "missing"}:
                 continue
@@ -804,7 +760,7 @@ class PikPakDownloader:
             sample = ", ".join(skipped_untracked[:3])
             suffix = " ..." if len(skipped_untracked) > 3 else ""
             logger.debug(
-                "Skipped %d PikPak tasks without DB cloud path: %s%s",
+                "Skipped %d untracked PikPak tasks: %s%s",
                 len(skipped_untracked),
                 sample,
                 suffix,
@@ -812,30 +768,6 @@ class PikPakDownloader:
 
         logger.debug(f"Found {len(torrents)} offline tasks in PikPak (after dedup)")
         return torrents
-
-    async def get_torrent_path(self, hash: str) -> str | None:
-        """Get the cloud folder path for a torrent by its hash.
-
-        Args:
-            hash: 40-character hex torrent hash.
-
-        Returns:
-            Cloud path where the torrent was downloaded, or None if not found.
-        """
-        normalized_hash = hash.lower()
-
-        # Check database for cloud path
-        if self.session:
-            repo = TorrentRepository(self.session)
-            torrent_record = await repo.get_by_hash(normalized_hash)
-            if torrent_record and torrent_record.pikpak_cloud_path:
-                logger.debug(
-                    f"Found path for hash {normalized_hash}: {torrent_record.pikpak_cloud_path}"
-                )
-                return torrent_record.pikpak_cloud_path
-
-        logger.warning(f"Could not find path for torrent hash: {hash}")
-        return None
 
     async def _get_task_file_id(self, torrent_hash: str) -> str | None:
         """Get the PikPak file_id from the offline task matching this torrent hash."""
@@ -1341,7 +1273,7 @@ class PikPakDownloader:
 
     @pikpak_retry_async(max_retries=3, initial_delay=5.0)
     async def torrents_rename_file(
-        self, hash: str, old_path: str, new_path: str
+        self, torrent: TorrentInfo, old_path: str, new_path: str
     ) -> RenameOutcome:
         """Rename (and optionally move) a file in PikPak cloud storage.
 
@@ -1367,13 +1299,8 @@ class PikPakDownloader:
         # Ensure token is valid before making API calls
         await self._ensure_valid_token()
 
-        # Get the base path for this torrent
-        base_path = await self.get_torrent_path(hash)
-        if not base_path:
-            logger.warning(
-                f"Cannot rename: torrent path not found for hash {hash}"
-            )
-            return RenameOutcome.ERROR
+        hash = torrent.hash
+        base_path = torrent.save_path
 
         # Build full cloud paths
         full_old_path = f"{base_path}/{old_path}".replace("//", "/")
@@ -1507,6 +1434,7 @@ class PikPakDownloader:
     async def _cleanup_lingering_task_files(
         self,
         normalized_hash: str,
+        current_path: str | None,
         task_names: list[str],
         task_file_ids: list[str] | None = None,
     ) -> bool:
@@ -1529,7 +1457,6 @@ class PikPakDownloader:
             except Exception as e:
                 logger.debug(f"Error deleting lingering file_id '{file_id}': {e}")
 
-        current_path = await self.get_torrent_path(normalized_hash)
         if not current_path:
             return deleted_any
 
@@ -1551,28 +1478,19 @@ class PikPakDownloader:
         return deleted_any
 
     async def _cleanup_entire_save_path_if_safe(
-        self, normalized_hash: str, deleting: list[str] | None = None
+        self, normalized_hash: str, tracked: TrackedTorrent | None
     ) -> bool:
-        """Delete the whole save_path if only ``deleting`` hashes own that path."""
-        if not self.session:
+        """Delete the whole save_path if the torrent owns that folder."""
+        if not tracked:
             return False
-
-        repo = TorrentRepository(self.session)
-        torrent_record = await repo.get_by_hash(normalized_hash)
-        if not torrent_record or not torrent_record.pikpak_cloud_path:
-            return False
-
-        if getattr(torrent_record, "bangumi_id", None) is None:
-            return False
-
-        current_path = torrent_record.pikpak_cloud_path
-        if await repo.path_shared_with_others(current_path, deleting or [normalized_hash]):
+        if not tracked.owns_folder:
             logger.debug(
                 f"Skipping full save_path cleanup for {normalized_hash}: "
                 "path shared by other torrent(s)"
             )
             return False
 
+        current_path = tracked.save_path
         folder_id = await self._find_file_id_by_path(current_path)
         if not folder_id:
             return False
@@ -1618,7 +1536,10 @@ class PikPakDownloader:
 
     @pikpak_retry_async(max_retries=3, initial_delay=5.0)
     async def torrents_delete(
-        self, hashes: list[str], delete_files: bool = True
+        self,
+        hashes: list[str],
+        tracked: Sequence[TrackedTorrent],
+        delete_files: bool = True,
     ) -> bool:
         """Delete torrents and optionally their files from PikPak.
 
@@ -1627,6 +1548,8 @@ class PikPakDownloader:
 
         Args:
             hashes: List of torrent hashes to delete.
+            tracked: Cloud folder of each tracked torrent, used to clean up
+                files PikPak leaves behind.
             delete_files: If True, also delete the downloaded files.
 
         Returns:
@@ -1638,6 +1561,7 @@ class PikPakDownloader:
         await self._ensure_valid_token()
 
         normalized_hashes = [h.lower() for h in hashes]
+        tracked_by_hash = self._by_hash(tracked)
         hash_to_task_ids: dict[str, list[str]] = {}
         hash_to_task_names: dict[str, list[str]] = {}
         hash_to_task_file_ids: dict[str, list[str]] = {}
@@ -1677,25 +1601,31 @@ class PikPakDownloader:
         ]
         if delete_files:
             for h in normalized_hashes:
+                h_tracked = tracked_by_hash.get(h)
                 deleted_any = await self._cleanup_lingering_task_files(
                     h,
+                    h_tracked.save_path if h_tracked else None,
                     hash_to_task_names.get(h, []),
                     hash_to_task_file_ids.get(h, []),
                 )
                 if deleted_any:
                     logger.debug(f"Removed lingering cloud files for torrent: {h}")
                 else:
-                    await self._cleanup_entire_save_path_if_safe(h, normalized_hashes)
+                    await self._cleanup_entire_save_path_if_safe(h, h_tracked)
 
-        if hashes_without_task and delete_files:
             for h in hashes_without_task:
-                await self._cleanup_entire_save_path_if_safe(h, normalized_hashes)
+                await self._cleanup_entire_save_path_if_safe(h, tracked_by_hash.get(h))
 
         self._invalidate_task_cache()
         return True
 
     @pikpak_retry_async(max_retries=3, initial_delay=5.0)
-    async def move_torrent(self, hashes: list[str], new_location: str) -> bool:
+    async def move_torrent(
+        self,
+        hashes: list[str],
+        tracked: Sequence[TrackedTorrent],
+        new_location: str,
+    ) -> list[str] | None:
         """Move torrent files to a new location in PikPak cloud.
 
         Moves ALL files for each torrent (including multi-file torrents with
@@ -1704,10 +1634,14 @@ class PikPakDownloader:
 
         Args:
             hashes: List of torrent hashes to move.
+            tracked: Cloud folder of each tracked torrent. Untracked hashes
+                are skipped. A folder is moved whole only if its torrent
+                owns it.
             new_location: Destination folder path.
 
         Returns:
-            True on success.
+            The hashes whose files are now in ``new_location``, or None if
+            the move failed.
         """
         # Ensure token is valid before making API calls
         await self._ensure_valid_token()
@@ -1722,7 +1656,7 @@ class PikPakDownloader:
         dest_folder_id = await self._get_or_create_folder(full_path)
         if not dest_folder_id:
             logger.error(f"Failed to create destination folder: {full_path}")
-            return False
+            return None
 
         # Collect file IDs to move (use set to avoid duplicates)
         file_ids: set[str] = set()
@@ -1730,26 +1664,27 @@ class PikPakDownloader:
         source_folders_to_cleanup: set[str] = set()
         # Track which source folders we've already collected files from
         folders_collected: set[str] = set()
+        tracked_by_hash = self._by_hash(tracked)
 
         for torrent_hash in hashes:
             normalized_hash = torrent_hash.lower()
 
-            # Get the current path for this torrent
-            current_path = await self.get_torrent_path(normalized_hash)
-            logger.debug(
-                f"[DEBUG] move_torrent: hash={normalized_hash[:8]}..., current_path={current_path}"
-            )
-            if not current_path:
+            h_tracked = tracked_by_hash.get(normalized_hash)
+            if not h_tracked:
                 logger.warning(
                     f"Cannot move: path not found for hash {normalized_hash}"
                 )
                 continue
+            current_path = h_tracked.save_path
+            logger.debug(
+                f"[DEBUG] move_torrent: hash={normalized_hash[:8]}..., current_path={current_path}"
+            )
 
             # Track source folder for cleanup after move
             source_folders_to_cleanup.add(current_path)
 
             # Find the torrent info to get the name
-            torrents = await self.torrents_info()
+            torrents = await self.torrents_info(tracked)
             torrent_name = None
             for t in torrents:
                 if t.hash == normalized_hash:
@@ -1781,9 +1716,7 @@ class PikPakDownloader:
                 # File not found by name (likely renamed). Collect ALL files from
                 # source folder. Skip path_to_id fallback as it's unreliable for
                 # Chinese filenames and can return folder IDs instead of file IDs.
-                if self.session and await TorrentRepository(
-                    self.session
-                ).path_shared_with_others(current_path, hashes):
+                if not h_tracked.owns_folder:
                     # Folder holds other torrents (e.g. another subtitle group
                     # of the same series). Moving all of it would move theirs.
                     logger.warning(
@@ -1816,7 +1749,7 @@ class PikPakDownloader:
 
         if not file_ids_list:
             logger.warning("No files found to move")
-            return True  # No files to move is not an error
+            return []  # No files to move is not an error
 
         # Move all files in one batch operation
         logger.info(f"Moving {len(file_ids_list)} files to: {full_path}")
@@ -1826,17 +1759,6 @@ class PikPakDownloader:
             )
             logger.debug(f"Move result: {result}")
 
-            if self.session:
-                repo = TorrentRepository(self.session)
-                for h in hashes_to_update:
-                    torrent_record = await repo.get_by_hash(h)
-                    if torrent_record:
-                        torrent_record.pikpak_cloud_path = full_path
-                        logger.debug(
-                            f"Updated path for {torrent_record.name}: {full_path}"
-                        )
-                await self.session.flush()
-
             logger.info(f"Successfully moved files to: {full_path}")
 
             # Clean up empty source folders
@@ -1845,10 +1767,10 @@ class PikPakDownloader:
                 if source_folder != full_path:
                     await self._delete_empty_folder(source_folder)
 
-            return True
+            return hashes_to_update
         except Exception as e:
             logger.error(f"Failed to move files in PikPak: {e}")
-            return False
+            return None
 
     async def get_existing_hashes(self, category: str | None = None) -> set[str]:
         """Get all existing torrent hashes from PikPak offline tasks.
@@ -1884,7 +1806,9 @@ class PikPakDownloader:
             logger.warning(f"[Downloader] Failed to get existing hashes: {e}")
             return set()
 
-    async def get_hash_status_map(self, category: str | None = None) -> dict[str, str]:
+    async def get_hash_status_map(
+        self, tracked: Sequence[TrackedTorrent], category: str | None = None
+    ) -> dict[str, str]:
         """Get a mapping of torrent hashes to their PikPak phase state.
 
         Returns:
@@ -1894,17 +1818,7 @@ class PikPakDownloader:
         try:
             tasks = await self._get_all_tasks_cached()
             result: dict[str, str] = {}
-            task_by_hash: dict[str, dict[str, Any]] = {}
-
-            for task in tasks:
-                file_url = task.get("file_url", "") or task.get("params", {}).get(
-                    "url", ""
-                )
-                torrent_hash = self._extract_hash(file_url)
-                if torrent_hash:
-                    task_by_hash[torrent_hash.lower()] = task
-
-            cloud_paths_by_hash = await self._get_cloud_paths(list(task_by_hash))
+            tracked_by_hash = self._by_hash(tracked)
 
             for task in tasks:
                 file_url = task.get("file_url", "") or task.get("params", {}).get(
@@ -1914,10 +1828,11 @@ class PikPakDownloader:
                 if torrent_hash:
                     phase = task.get("phase", "")
                     state = PHASE_STATE_MAP.get(phase, "unknown")
-                    save_path = cloud_paths_by_hash.get(torrent_hash.lower())
-                    files: list[TorrentFile] = []
-                    if save_path:
-                        files = await self._resolve_task_files(task, save_path, state)
+                    h_tracked = tracked_by_hash.get(torrent_hash.lower())
+                    if h_tracked:
+                        files = await self._resolve_task_files(
+                            task, h_tracked.save_path, state
+                        )
                         state = self._normalize_task_state(task, state, files)
                     key = torrent_hash.lower()
                     # Same hash may appear in multiple tasks (error + completed).

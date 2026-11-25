@@ -161,6 +161,23 @@ class SubtitleFile(BaseModel):
     episode_type: EpisodeType | None = Field(None)
 
 
+@dataclass(frozen=True)
+class TrackedTorrent:
+    """A torrent the database tracks, and the folder its files were saved to.
+
+    Callers build these from the rows they hold and pass them to the
+    downloader, so a downloader never reads the database.
+
+    ``owns_folder`` is True when no torrent outside the current request can
+    have files in ``save_path``. Only then may a delete or move act on the
+    whole folder.
+    """
+
+    hash: str
+    save_path: str
+    owns_folder: bool = False
+
+
 # ==================== Bangumi Domain Models ====================
 
 

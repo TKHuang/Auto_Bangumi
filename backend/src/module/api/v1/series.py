@@ -110,7 +110,7 @@ async def patch_series(
         _apply_patch(s, updates)
         await session.commit()
         await session.refresh(s)
-        downloader = create_downloader(settings, session)
+        downloader = create_downloader(settings)
         renamer = RenamerService(session, rename_method=settings.bangumi_manage.rename_method)
         for bangumi in await BangumiRepository(session).list_by_series(s.id):
             if bangumi.path_override:

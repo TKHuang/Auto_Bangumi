@@ -259,7 +259,7 @@ class RSSEngine:
             return BackfillResult(ok=True, message="No new torrents to download")
 
         # --- Phase 2: NETWORK I/O (downloader call, no DB transaction) ---
-        result = await submit(downloader, bangumi, new_torrents)
+        result = await submit(session, downloader, bangumi, new_torrents)
         if not result.ok:
             return BackfillResult(
                 ok=False,

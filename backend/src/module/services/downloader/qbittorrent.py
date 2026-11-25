@@ -19,6 +19,10 @@ from qbittorrentapi.exceptions import (
 from .interface import RenameOutcome, TorrentFile, TorrentInfo
 
 if TYPE_CHECKING:
+    from collections.abc import Sequence
+
+    from module.domain.value_objects import TrackedTorrent
+
     from qbittorrentapi.torrents import TorrentDictionary
 
 logger = logging.getLogger(__name__)
@@ -85,6 +89,7 @@ class QBittorrentDownloader:
         urls: list[str] | None = None,
         save_path: str | None = None,
         torrent_files: list[bytes] | None = None,
+        tracked: Sequence[TrackedTorrent] = (),
     ) -> bool:
         """Add torrents to qBittorrent."""
         resp = await asyncio.to_thread(
@@ -101,15 +106,14 @@ class QBittorrentDownloader:
 
     async def torrents_info(
         self,
+        tracked: Sequence[TrackedTorrent],
         status_filter: str | None = None,
         category: str | None = None,
         tag: str | None = None,
-        cloud_paths: dict[str, str] | None = None,
     ) -> list[TorrentInfo]:
         """Get torrent information from qBittorrent.
 
-        cloud_paths is accepted for interface compatibility with PikPak
-        but unused — qBittorrent manages its own file paths.
+        qBittorrent knows its own save paths, so ``tracked`` is not used.
         """
         torrents: Any = await asyncio.to_thread(
             self._client.torrents_info,
@@ -170,7 +174,7 @@ class QBittorrentDownloader:
         return result
 
     async def torrents_rename_file(
-        self, hash: str, old_path: str, new_path: str
+        self, torrent: TorrentInfo, old_path: str, new_path: str
     ) -> RenameOutcome:
         """Rename a file within a torrent.
 
@@ -182,7 +186,7 @@ class QBittorrentDownloader:
         try:
             await asyncio.to_thread(
                 self._client.torrents_rename_file,
-                torrent_hash=hash,
+                torrent_hash=torrent.hash,
                 old_path=old_path,
                 new_path=new_path,
             )
@@ -204,7 +208,10 @@ class QBittorrentDownloader:
             return RenameOutcome.ERROR
 
     async def torrents_delete(
-        self, hashes: list[str], delete_files: bool = True
+        self,
+        hashes: list[str],
+        tracked: Sequence[TrackedTorrent],
+        delete_files: bool = True,
     ) -> bool:
         """Delete torrents from qBittorrent."""
         await asyncio.to_thread(
@@ -214,32 +221,19 @@ class QBittorrentDownloader:
         )
         return True
 
-    async def move_torrent(self, hashes: list[str], new_location: str) -> bool:
+    async def move_torrent(
+        self,
+        hashes: list[str],
+        tracked: Sequence[TrackedTorrent],
+        new_location: str,
+    ) -> list[str] | None:
         """Move torrent to a new location."""
         await asyncio.to_thread(
             self._client.torrents_set_location,
             new_location,
             hashes,
         )
-        return True
-
-    async def get_torrent_path(self, hash: str) -> str | None:
-        """Get the save path of a torrent."""
-        torrents: Any = await asyncio.to_thread(
-            self._client.torrents_info,
-            hashes=hash,
-        )
-        if torrents:
-            t = torrents[0]
-            try:
-                t_dict = dict(t)
-                if not t_dict:
-                    raise ValueError("Empty dict")
-                save_path = t_dict.get("save_path")
-            except (TypeError, ValueError):
-                save_path = getattr(t, "save_path", None)
-            return str(save_path) if save_path else None
-        return None
+        return list(hashes)
 
     async def get_existing_hashes(self, category: str = "Bangumi") -> set[str]:
         """Get all existing torrent hashes for the given category."""
@@ -264,7 +258,9 @@ class QBittorrentDownloader:
             logger.warning(f"[Downloader] Failed to get existing hashes: {e}")
             return set()
 
-    async def get_hash_status_map(self, category: str = "Bangumi") -> dict[str, str]:
+    async def get_hash_status_map(
+        self, tracked: Sequence[TrackedTorrent], category: str = "Bangumi"
+    ) -> dict[str, str]:
         """Get a mapping of torrent hashes to their qBittorrent state."""
         try:
             torrents: Any = await asyncio.to_thread(

@@ -27,7 +27,7 @@ from module.domain.value_objects import (
 )
 from module.repositories.bangumi import BangumiRepository
 from module.repositories.torrent import TorrentRepository
-from module.services.downloader.interface import RenameOutcome
+from module.services.downloader.interface import RenameOutcome, TorrentInfo
 
 if TYPE_CHECKING:
     from module.services.downloader.interface import DownloaderProtocol
@@ -153,17 +153,8 @@ class RenamerService:
 
         unrenamed_hashes = {t.hash.lower() for t in unrenamed_torrents if t.hash}
 
-        # Build cloud_paths map from already-loaded DB records so torrents_info
-        # doesn't need to query the DB (prevents session conflicts with
-        # concurrent scheduler jobs like rss_refresh).
-        cloud_paths = {
-            t.hash.lower(): t.pikpak_cloud_path
-            for t in unrenamed_torrents
-            if t.hash and t.pikpak_cloud_path
-        }
-
         all_torrent_info = await downloader.torrents_info(
-            status_filter="completed", cloud_paths=cloud_paths,
+            TorrentRepository.tracked(unrenamed_torrents), status_filter="completed"
         )
         torrents_to_rename = [
             t for t in all_torrent_info if t.hash.lower() in unrenamed_hashes
@@ -304,7 +295,9 @@ class RenamerService:
             return []
 
         target_hashes = {t.hash.lower() for t in bangumi_torrents if t.hash}
-        all_torrent_info = await downloader.torrents_info(status_filter="completed")
+        all_torrent_info = await downloader.torrents_info(
+            TorrentRepository.tracked(bangumi_torrents), status_filter="completed"
+        )
         torrents_to_process = [
             t for t in all_torrent_info if t.hash.lower() in target_hashes
         ]
@@ -328,18 +321,24 @@ class RenamerService:
             logger.info(
                 f"[Renamer] Moving {len(hashes_to_move)} torrents to '{target_save_path}'"
             )
-            move_success = await downloader.move_torrent(
-                hashes_to_move, target_save_path
+            moved = await downloader.move_torrent(
+                hashes_to_move,
+                await self.torrent_repo.tracked_with_ownership(hashes_to_move),
+                target_save_path,
             )
-            if not move_success:
+            if moved is None:
                 logger.error(
                     f"[Renamer] Failed to move torrents to '{target_save_path}'"
                 )
             else:
+                await self.torrent_repo.record_moved(moved, target_save_path)
                 logger.info(
                     f"[Renamer] Successfully moved {len(hashes_to_move)} torrents"
                 )
-                all_torrent_info = await downloader.torrents_info(status_filter="completed")
+                all_torrent_info = await downloader.torrents_info(
+                    TorrentRepository.tracked(bangumi_torrents),
+                    status_filter="completed",
+                )
                 torrents_to_process = [
                     t for t in all_torrent_info if t.hash.lower() in target_hashes
                 ]
@@ -425,7 +424,7 @@ class RenamerService:
 
     async def _rename_torrent_files(
         self,
-        torrent_info: Any,
+        torrent_info: TorrentInfo,
         db_torrent: Torrent,
         bangumi: Bangumi,
         downloader: DownloaderProtocol,
@@ -482,7 +481,7 @@ class RenamerService:
 
     async def _rename_single_file(
         self,
-        torrent_info: Any,
+        torrent_info: TorrentInfo,
         media_path: str,
         source_torrent_name: str,
         bangumi: Bangumi,
@@ -542,7 +541,7 @@ class RenamerService:
             return False, 0, new_path
 
         outcome = await downloader.torrents_rename_file(
-            torrent_info.hash, media_path, new_path
+            torrent_info, media_path, new_path
         )
         if outcome == RenameOutcome.OK:
             return True, 1, None
@@ -623,7 +622,7 @@ class RenamerService:
 
     async def _rename_collection(
         self,
-        torrent_info: Any,
+        torrent_info: TorrentInfo,
         media_files: list[str],
         bangumi: Bangumi,
         downloader: DownloaderProtocol,
@@ -725,7 +724,7 @@ class RenamerService:
         renamed_count = 0
         for media_path, new_path in rename_plan:
             outcome = await downloader.torrents_rename_file(
-                torrent_info.hash, media_path, new_path
+                torrent_info, media_path, new_path
             )
             if outcome == RenameOutcome.OK:
                 renamed_count += 1
@@ -759,7 +758,7 @@ class RenamerService:
 
     async def _rename_subtitles(
         self,
-        torrent_info: Any,
+        torrent_info: TorrentInfo,
         subtitle_files: list[str],
         bangumi: Bangumi,
         downloader: DownloaderProtocol,
@@ -790,7 +789,7 @@ class RenamerService:
                 continue
 
             outcome = await downloader.torrents_rename_file(
-                torrent_info.hash, subtitle_path, new_path
+                torrent_info, subtitle_path, new_path
             )
             if outcome == RenameOutcome.CONFLICT:
                 logger.warning(

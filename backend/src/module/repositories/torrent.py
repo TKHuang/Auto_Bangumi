@@ -1,3 +1,4 @@
+from collections.abc import Iterable
 from datetime import datetime, timezone
 from typing import Optional
 
@@ -11,6 +12,7 @@ from module.domain.models.torrent import (
     TorrentState,
     normalize_hash,
 )
+from module.domain.value_objects import TrackedTorrent
 
 
 class TorrentRepository:
@@ -120,6 +122,53 @@ class TorrentRepository:
             if torrent.hash and torrent.hash not in torrents_by_hash:
                 torrents_by_hash[torrent.hash] = torrent
         return torrents_by_hash
+
+    @staticmethod
+    def tracked(torrents: Iterable[Torrent]) -> list[TrackedTorrent]:
+        """The rows that have a save path, as the downloader takes them."""
+        return [
+            TrackedTorrent(hash=t.hash.lower(), save_path=t.pikpak_cloud_path)
+            for t in torrents
+            if t.hash and t.pikpak_cloud_path
+        ]
+
+    async def tracked_by_hashes(self, hashes: list[str]) -> list[TrackedTorrent]:
+        """Like ``tracked``, reading the row ``get_by_hash`` picks per hash."""
+        return self.tracked((await self.get_by_hashes(hashes)).values())
+
+    async def tracked_with_ownership(
+        self, hashes: list[str]
+    ) -> list[TrackedTorrent]:
+        """``tracked_by_hashes`` for a delete or move of exactly ``hashes``.
+
+        A torrent owns its folder when it belongs to a bangumi and no torrent
+        outside ``hashes`` can have files there.
+        """
+        rows = await self.get_by_hashes(hashes)
+        shared: dict[str, bool] = {}
+        result: list[TrackedTorrent] = []
+        for row in rows.values():
+            path = row.pikpak_cloud_path
+            if not row.hash or not path:
+                continue
+            if path not in shared:
+                shared[path] = await self.path_shared_with_others(path, hashes)
+            result.append(
+                TrackedTorrent(
+                    hash=row.hash.lower(),
+                    save_path=path,
+                    owns_folder=row.bangumi_id is not None and not shared[path],
+                )
+            )
+        return result
+
+    async def record_moved(self, hashes: list[str], save_path: str) -> None:
+        """Point each hash's row at the folder its files were moved to."""
+        for torrent_hash in hashes:
+            torrent = await self.get_by_hash(torrent_hash)
+            if torrent:
+                torrent.pikpak_cloud_path = save_path
+        await self.session.flush()
 
     async def create(self, data: dict) -> Torrent:
         torrent = Torrent(**data)

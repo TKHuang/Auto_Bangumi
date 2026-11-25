@@ -4,9 +4,12 @@ Defines the contract for downloader implementations (qBittorrent, PikPak, etc.)
 using Protocol for structural subtyping.
 """
 
+from collections.abc import Sequence
 from dataclasses import dataclass
 from enum import Enum
 from typing import Protocol
+
+from module.domain.value_objects import TrackedTorrent
 
 
 class RenameOutcome(str, Enum):
@@ -80,6 +83,7 @@ class DownloaderProtocol(Protocol):
         urls: list[str] | None = None,
         save_path: str | None = None,
         torrent_files: list[bytes] | None = None,
+        tracked: Sequence[TrackedTorrent] = (),
     ) -> bool:
         """Add torrents to the downloader.
 
@@ -87,6 +91,7 @@ class DownloaderProtocol(Protocol):
             urls: List of torrent URLs or magnet links.
             save_path: Directory to save downloaded files.
             torrent_files: List of torrent file contents (bytes).
+            tracked: Where earlier downloads of these torrents were saved.
 
         Returns:
             True if torrents were added successfully, False otherwise.
@@ -95,19 +100,19 @@ class DownloaderProtocol(Protocol):
 
     async def torrents_info(
         self,
+        tracked: Sequence[TrackedTorrent],
         status_filter: str | None = None,
         category: str | None = None,
         tag: str | None = None,
-        cloud_paths: dict[str, str] | None = None,
     ) -> list[TorrentInfo]:
         """Get information about torrents.
 
         Args:
+            tracked: The torrents to report on. A downloader may return
+                others too, so callers match results by hash.
             status_filter: Filter by torrent state (e.g., "completed", "downloading").
             category: Filter by category name.
             tag: Filter by tag.
-            cloud_paths: Pre-built hash→path map. PikPak uses this to avoid
-                        DB queries; qBittorrent ignores it.
 
         Returns:
             List of TorrentInfo objects matching the filters.
@@ -115,12 +120,12 @@ class DownloaderProtocol(Protocol):
         ...
 
     async def torrents_rename_file(
-        self, hash: str, old_path: str, new_path: str
-    ) -> "RenameOutcome":
+        self, torrent: TorrentInfo, old_path: str, new_path: str
+    ) -> RenameOutcome:
         """Rename a file within a torrent.
 
         Args:
-            hash: Torrent hash.
+            torrent: The torrent, as ``torrents_info`` returned it.
             old_path: Current file path within the torrent.
             new_path: New file path.
 
@@ -133,12 +138,16 @@ class DownloaderProtocol(Protocol):
         ...
 
     async def torrents_delete(
-        self, hashes: list[str], delete_files: bool = True
+        self,
+        hashes: list[str],
+        tracked: Sequence[TrackedTorrent],
+        delete_files: bool = True,
     ) -> bool:
         """Delete torrents from the downloader.
 
         Args:
             hashes: List of torrent hashes to delete.
+            tracked: Where the database says those torrents' files are.
             delete_files: If True, also delete downloaded files.
 
         Returns:
@@ -147,16 +156,21 @@ class DownloaderProtocol(Protocol):
         ...
 
     async def move_torrent(
-        self, hashes: list[str], new_location: str
-    ) -> bool:
+        self,
+        hashes: list[str],
+        tracked: Sequence[TrackedTorrent],
+        new_location: str,
+    ) -> list[str] | None:
         """Move torrent to a new location.
 
         Args:
             hashes: List of torrent hashes to move.
+            tracked: Where the database says those torrents' files are.
             new_location: New save path for the torrents.
 
         Returns:
-            True if move was successful, False otherwise.
+            The hashes whose files are now in ``new_location``, so the caller
+            can record the new path. None if the move failed.
         """
         ...
 
@@ -171,7 +185,9 @@ class DownloaderProtocol(Protocol):
         """
         ...
 
-    async def get_hash_status_map(self, category: str | None = None) -> dict[str, str]:
+    async def get_hash_status_map(
+        self, tracked: Sequence[TrackedTorrent], category: str | None = None
+    ) -> dict[str, str]:
         """Get a mapping of torrent hashes to their current state.
 
         Unlike get_existing_hashes() which only returns hash presence,
@@ -179,20 +195,10 @@ class DownloaderProtocol(Protocol):
         (e.g. 'completed', 'error', 'downloading').
 
         Args:
+            tracked: Where the database says the torrents' files are.
             category: Optional category/folder filter.
 
         Returns:
             Dict mapping lowercase torrent hash to state string.
-        """
-        ...
-
-    async def get_torrent_path(self, hash: str) -> str | None:
-        """Get the save path of a torrent.
-
-        Args:
-            hash: Torrent hash.
-
-        Returns:
-            Save path of the torrent, or None if not found.
         """
         ...

@@ -10,7 +10,7 @@ from module.domain.models.rss import RSSItem
 from module.domain.models.series import Series
 from module.domain.models.torrent import TorrentState
 from module.domain.value_objects import ResponseModel
-from module.services.collector import SeasonCollectorService
+from module.services.collector import SeasonCollectorService, _tracked_for_rollback
 from module.services.rss_engine import BackfillResult
 from module.services.downloader.interface import TorrentInfo
 
@@ -776,3 +776,12 @@ class TestSubscribeBatch:
         excluded = [t for t in torrents if t.hash == "skiphash"]
         assert len(excluded) == 1
         assert excluded[0].state == TorrentState.EXCLUDED
+
+
+@pytest.mark.asyncio
+async def test_rollback_paths_fall_back_to_none_when_the_transaction_refuses_reads():
+    """The downloader rollback still runs, only without folder cleanup."""
+    repo = AsyncMock()
+    repo.tracked_with_ownership.side_effect = RuntimeError("transaction is inactive")
+
+    assert await _tracked_for_rollback(repo, ["h1"]) == []

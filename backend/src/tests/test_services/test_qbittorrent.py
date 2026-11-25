@@ -14,8 +14,15 @@ from qbittorrentapi.exceptions import (
     Forbidden403Error,
 )
 
-from module.services.downloader.interface import RenameOutcome
+from module.services.downloader.interface import RenameOutcome, TorrentInfo
 from module.services.downloader.qbittorrent import QBittorrentDownloader
+
+
+def _torrent(torrent_hash: str) -> TorrentInfo:
+    return TorrentInfo(
+        hash=torrent_hash, name="", state="completed", progress=1.0,
+        save_path="/downloads", size=0, files=[],
+    )
 
 
 @pytest.fixture
@@ -183,6 +190,7 @@ class TestQBittorrentTorrents:
         mock_qb_client.torrents_info.return_value = [mock_torrent]
 
         result = await downloader.torrents_info(
+            [],
             status_filter="downloading",
             category="Bangumi",
         )
@@ -200,7 +208,7 @@ class TestQBittorrentTorrents:
         """torrents_rename_file returns True on success."""
         mock_qb_client.torrents_rename_file.return_value = None
         result = await downloader.torrents_rename_file(
-            hash="abc123",
+            torrent=_torrent("abc123"),
             old_path="old_name.mp4",
             new_path="new_name.mp4",
         )
@@ -216,7 +224,7 @@ class TestQBittorrentTorrents:
         """torrents_rename_file returns CONFLICT on Conflict409Error."""
         mock_qb_client.torrents_rename_file.side_effect = Conflict409Error("Already exists")
         result = await downloader.torrents_rename_file(
-            hash="abc123",
+            torrent=_torrent("abc123"),
             old_path="old_name.mp4",
             new_path="new_name.mp4",
         )
@@ -228,6 +236,7 @@ class TestQBittorrentTorrents:
         mock_qb_client.torrents_delete.return_value = None
         result = await downloader.torrents_delete(
             hashes=["abc123", "def456"],
+            tracked=[],
             delete_files=True,
         )
         assert result is True
@@ -242,6 +251,7 @@ class TestQBittorrentTorrents:
         mock_qb_client.torrents_delete.return_value = None
         result = await downloader.torrents_delete(
             hashes=["abc123"],
+            tracked=[],
             delete_files=False,
         )
         assert result is True
@@ -256,9 +266,10 @@ class TestQBittorrentTorrents:
         mock_qb_client.torrents_set_location.return_value = None
         result = await downloader.move_torrent(
             hashes=["abc123"],
+            tracked=[],
             new_location="/new/path",
         )
-        assert result is True
+        assert result == ["abc123"]
         mock_qb_client.torrents_set_location.assert_called_once_with(
             "/new/path",
             ["abc123"],

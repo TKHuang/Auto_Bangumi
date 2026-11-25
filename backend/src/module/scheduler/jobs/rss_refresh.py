@@ -165,7 +165,7 @@ async def _trigger_downloads(
             continue
 
         try:
-            result = await submit(downloader, bangumi, [torrent])
+            result = await submit(session, downloader, bangumi, [torrent])
             if result.ok:
                 await mark_submitted(session, bangumi.id, result)
                 logger.debug(
@@ -280,7 +280,7 @@ async def run_refresh_once(rss_id: int | None = None) -> RefreshRunResult:
     """
     try:
         async with AsyncSessionLocal() as session:
-            downloader = create_downloader(settings, session=session)
+            downloader = create_downloader(settings)
             limiter = build_mikan_limiter_from_settings()
             lock_registry = _get_rss_lock_registry()
 

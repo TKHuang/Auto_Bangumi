@@ -455,7 +455,9 @@ class TestRenameAll:
             downloader
         )
 
-        downloader.torrents_rename_file.assert_awaited_once_with(
+        downloader.torrents_rename_file.assert_awaited_once()
+        (torrent, old_path, new_path), _ = downloader.torrents_rename_file.await_args
+        assert (torrent.hash, old_path, new_path) == (
             "single04",
             source_path,
             "Test Bangumi S01E04.mp4",
@@ -511,7 +513,9 @@ class TestRenameAll:
             downloader
         )
 
-        downloader.torrents_rename_file.assert_awaited_once_with(
+        downloader.torrents_rename_file.assert_awaited_once()
+        (torrent, old_path, new_path), _ = downloader.torrents_rename_file.await_args
+        assert (torrent.hash, old_path, new_path) == (
             torrent_hash,
             source_path,
             "令和的斑小姐 S01E03.mp4",
@@ -601,7 +605,7 @@ class TestRenameAll:
             def __init__(self):
                 self.files = dict(source_files)
 
-            async def torrents_info(self, **_kwargs):
+            async def torrents_info(self, _tracked, **_kwargs):
                 return [
                     TorrentInfo(
                         hash="ambiguous04",
@@ -617,7 +621,7 @@ class TestRenameAll:
                     )
                 ]
 
-            async def torrents_rename_file(self, _hash, old_path, new_path):
+            async def torrents_rename_file(self, _torrent, old_path, new_path):
                 self.files[new_path] = self.files.pop(old_path)
                 return RenameOutcome.OK
 
@@ -678,7 +682,7 @@ class TestRenameAll:
                     alternate_path: case["alternate_size"],
                 }
 
-            async def torrents_info(self, **_kwargs):
+            async def torrents_info(self, _tracked, **_kwargs):
                 return [
                     TorrentInfo(
                         hash=torrent_hash,
@@ -694,7 +698,7 @@ class TestRenameAll:
                     )
                 ]
 
-            async def torrents_rename_file(self, _hash, old_path, new_path):
+            async def torrents_rename_file(self, _torrent, old_path, new_path):
                 if old_path not in self.files or new_path in self.files:
                     return RenameOutcome.CONFLICT
                 self.files[new_path] = self.files.pop(old_path)
@@ -758,7 +762,7 @@ class TestRenameAll:
             def __init__(self):
                 self.files = {**media, **subtitles, **other}
 
-            async def torrents_info(self, **_kwargs):
+            async def torrents_info(self, _tracked, **_kwargs):
                 return [
                     TorrentInfo(
                         hash=torrent_hash, name=root, state="completed", progress=1.0,
@@ -771,7 +775,7 @@ class TestRenameAll:
                     )
                 ]
 
-            async def torrents_rename_file(self, _hash, old_path, new_path):
+            async def torrents_rename_file(self, _torrent, old_path, new_path):
                 if old_path not in self.files or new_path in self.files:
                     return RenameOutcome.CONFLICT
                 self.files[new_path] = self.files.pop(old_path)
@@ -1050,7 +1054,7 @@ class TestRenameBangumi:
             )
         ]
         downloader.torrents_rename_file = AsyncMock(return_value=RenameOutcome.OK)
-        downloader.move_torrent = AsyncMock(return_value=True)
+        downloader.move_torrent = AsyncMock(return_value=["abc123"])
         return downloader
 
     @pytest.fixture
@@ -1204,7 +1208,9 @@ class TestRenameBangumi:
         mock_downloader.move_torrent.assert_called_once()
         call_args = mock_downloader.move_torrent.call_args[0]
         assert "abc123" in call_args[0]
-        assert call_args[1] == "/data/Bangumi/New Title/Season 2"
+        assert call_args[2] == "/data/Bangumi/New Title/Season 2"
+        await db_session.refresh(torrent)
+        assert torrent.pikpak_cloud_path == "/data/Bangumi/New Title/Season 2"
 
 
 class TestSubtitleRenameNaming:

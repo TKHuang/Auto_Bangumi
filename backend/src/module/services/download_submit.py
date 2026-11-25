@@ -1,7 +1,9 @@
 """The one path that hands torrents to the downloader.
 
 ``submit`` is the NETWORK phase: it sends one batch for one bangumi to
-``resolve_save_path(bangumi)`` and touches no database state.
+``resolve_save_path(bangumi)``. It only reads the database (where earlier
+downloads of these torrents were saved, for the downloader's redownload
+check) and never writes.
 ``mark_submitted`` is the WRITE phase: callers run it after an accepted
 submit, inside their own transaction, so no write lock is held while the
 downloader answers and nothing is recorded for a rejected batch.
@@ -41,15 +43,18 @@ def resolve_save_path(bangumi: Bangumi) -> str:
 
 
 async def submit(
+    session: AsyncSession,
     downloader: DownloaderProtocol,
     bangumi: Bangumi,
     torrents: Sequence[Torrent],
 ) -> SubmitResult:
     save_path = resolve_save_path(bangumi)
+    torrent_repo = TorrentRepository(session)
     ok = await downloader.add_torrents(
         urls=[t.url for t in torrents],
         save_path=save_path,
         torrent_files=None,
+        tracked=await torrent_repo.tracked_by_hashes([t.hash for t in torrents if t.hash]),
     )
     if not ok:
         return SubmitResult(ok=False, save_path=save_path, submitted=[])

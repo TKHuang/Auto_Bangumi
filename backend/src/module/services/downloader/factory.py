@@ -7,22 +7,17 @@ from typing import TYPE_CHECKING
 from .interface import DownloaderProtocol
 
 if TYPE_CHECKING:
-    from sqlalchemy.ext.asyncio import AsyncSession
-
     from module.conf import Config
 
-def create_downloader(
-    config: Config, session: AsyncSession | None = None
-) -> DownloaderProtocol:
+
+def create_downloader(config: Config) -> DownloaderProtocol:
     """Create a downloader instance based on configuration.
 
-    PikPak downloader instances are created per call so request-scoped
-    database sessions never leak across concurrent requests. PikPak auth
-    tokens still persist through the token file on disk.
+    A new instance is created per call. PikPak instances share one login
+    through the token file on disk.
 
     Args:
         config: Application configuration containing downloader settings.
-        session: Optional async database session (required for PikPak).
 
     Returns:
         A downloader instance implementing DownloaderProtocol.
@@ -47,7 +42,6 @@ def create_downloader(
         return PikPakDownloader(
             username=config.downloader.username,
             password=config.downloader.password,
-            session=session,
         )
     else:
         raise ValueError(

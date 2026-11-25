@@ -117,9 +117,21 @@ async def get_completion_status(session: AsyncSession = Depends(get_db_session))
 
     error_states = {"error", "missing"}
 
+    torrents_by_bangumi: dict[int, list] = {}
+    for orm_bangumi in await bangumi_repo.get_active():
+        if orm_bangumi.id:
+            torrents_by_bangumi[orm_bangumi.id] = (
+                await torrent_repo.get_visible_by_bangumi(orm_bangumi.id)
+            )
+    hashes = [
+        t.hash for torrents in torrents_by_bangumi.values() for t in torrents if t.hash
+    ]
+
     try:
-        downloader = create_downloader(settings, session)
-        hash_status_map = await downloader.get_hash_status_map()
+        downloader = create_downloader(settings)
+        hash_status_map = await downloader.get_hash_status_map(
+            await torrent_repo.tracked_by_hashes(hashes)
+        )
     except Exception:
         await session.rollback()
         logger.warning("Failed to query downloader for completion status")
@@ -131,7 +143,6 @@ async def get_completion_status(session: AsyncSession = Depends(get_db_session))
             },
         )
 
-    orm_bangumi_list = await bangumi_repo.get_active()
     result: dict[int, int] = {}
 
     def _is_completed(t) -> bool:
@@ -141,11 +152,8 @@ async def get_completion_status(session: AsyncSession = Depends(get_db_session))
             return hash_status_map[t.hash.lower()] not in error_states
         return bool(t.renamed_at)
 
-    for orm_bangumi in orm_bangumi_list:
-        if not orm_bangumi.id:
-            continue
-        torrents = await torrent_repo.get_visible_by_bangumi(orm_bangumi.id)
-        result[orm_bangumi.id] = sum(1 for t in torrents if _is_completed(t))
+    for bangumi_id, torrents in torrents_by_bangumi.items():
+        result[bangumi_id] = sum(1 for t in torrents if _is_completed(t))
 
     return result
 
@@ -201,13 +209,18 @@ async def update_rule(
             _old_season != data.season or _old_title != data.official_title
         )
 
-        downloader = create_downloader(settings, session)
+        downloader = create_downloader(settings)
         match_list = await _match_torrents_list(torrent_repo, old_data)
 
         path = _gen_save_path(data)
         if match_list:
-            # move_torrent records the new cloud path for each hash it moved.
-            await downloader.move_torrent(match_list, path)
+            moved = await downloader.move_torrent(
+                match_list,
+                await torrent_repo.tracked_with_ownership(match_list),
+                path,
+            )
+            if moved:
+                await torrent_repo.record_moved(moved, path)
 
         update_dict = {
             "official_title": data.official_title,
@@ -279,10 +292,14 @@ async def delete_rule(bangumi_id: int, file: bool = False, session: AsyncSession
     torrent_msg_en = ""
     torrent_msg_zh = ""
     if file:
-        downloader = create_downloader(settings, session)
+        downloader = create_downloader(settings)
         hash_list = await _match_torrents_list(torrent_repo, data)
         if hash_list:
-            await downloader.torrents_delete(hash_list, delete_files=True)
+            await downloader.torrents_delete(
+                hash_list,
+                await torrent_repo.tracked_with_ownership(hash_list),
+                delete_files=True,
+            )
             torrent_msg_en = f"Delete rule and torrents for {_title}"
             torrent_msg_zh = f"删除 {_title} 规则和种子"
 
@@ -313,14 +330,18 @@ async def delete_many_rule(bangumi_id: list[int] = Body(...), file: bool = False
         )
 
     if file:
-        downloader = create_downloader(settings, session)
+        downloader = create_downloader(settings)
         owner_ids = set(bangumi_id)
         for _id in bangumi_id:
             data = await bangumi_repo.get_by_id(_id)
             if data:
                 hash_list = await _match_torrents_list(torrent_repo, data, owner_ids)
                 if hash_list:
-                    await downloader.torrents_delete(hash_list, delete_files=True)
+                    await downloader.torrents_delete(
+                        hash_list,
+                        await torrent_repo.tracked_with_ownership(hash_list),
+                        delete_files=True,
+                    )
 
     count = await bangumi_repo.delete_many(bangumi_id)
     await session.commit()
@@ -351,10 +372,14 @@ async def disable_rule(bangumi_id: int, file: bool = False, session: AsyncSessio
 
     _title = effective_title(data)
     if file:
-        downloader = create_downloader(settings, session)
+        downloader = create_downloader(settings)
         hash_list = await _match_torrents_list(torrent_repo, data)
         if hash_list:
-            await downloader.torrents_delete(hash_list, delete_files=True)
+            await downloader.torrents_delete(
+                hash_list,
+                await torrent_repo.tracked_with_ownership(hash_list),
+                delete_files=True,
+            )
             return JSONResponse(
                 status_code=200,
                 content={
@@ -384,14 +409,18 @@ async def disable_many_rule(bangumi_id: list[int] = Body(...), file: bool = Fals
         )
 
     if file:
-        downloader = create_downloader(settings, session)
+        downloader = create_downloader(settings)
         owner_ids = set(bangumi_id)
         for _id in bangumi_id:
             data = await bangumi_repo.get_by_id(_id)
             if data:
                 hash_list = await _match_torrents_list(torrent_repo, data, owner_ids)
                 if hash_list:
-                    await downloader.torrents_delete(hash_list, delete_files=True)
+                    await downloader.torrents_delete(
+                        hash_list,
+                        await torrent_repo.tracked_with_ownership(hash_list),
+                        delete_files=True,
+                    )
 
     count = await bangumi_repo.disable_many(bangumi_id)
     await session.commit()
@@ -488,17 +517,12 @@ async def refresh_poster_by_id(bangumi_id: int, session: AsyncSession = Depends(
 )
 async def get_torrent_status(bangumi_id: int, session: AsyncSession = Depends(get_db_session)):
     torrent_repo = TorrentRepository(session)
-    downloader = create_downloader(settings, session)
+    downloader = create_downloader(settings)
 
     db_torrents = await torrent_repo.get_visible_by_bangumi(bangumi_id)
     if not db_torrents:
         return []
 
-    cloud_paths = {
-        t.hash.lower(): t.pikpak_cloud_path
-        for t in db_torrents
-        if t.hash and t.pikpak_cloud_path
-    }
     # Downloader queries can fail (auth issues, rate-limit cooldown, network).
     # Surface DB-only state with a clear "downloader_unreachable" marker rather
     # than 500-ing — the user still wants to see what's been collected and the
@@ -507,7 +531,7 @@ async def get_torrent_status(bangumi_id: int, session: AsyncSession = Depends(ge
     downloader_error: str | None = None
     try:
         online_torrents = await downloader.torrents_info(
-            status_filter="all", cloud_paths=cloud_paths,
+            TorrentRepository.tracked(db_torrents), status_filter="all"
         )
     except Exception as exc:
         downloader_error = f"{type(exc).__name__}: {exc}"
@@ -589,15 +613,19 @@ async def download_torrent(torrent_id: int = Query(...), session: AsyncSession =
             content={"msg_en": "Associated Bangumi rule not found or matched.", "msg_zh": "未找到或匹配到关联的番剧规则。"},
         )
 
-    downloader = create_downloader(settings, session)
+    downloader = create_downloader(settings)
 
     if torrent.hash:
         try:
-            await downloader.torrents_delete([torrent.hash], delete_files=True)
+            await downloader.torrents_delete(
+                [torrent.hash],
+                await torrent_repo.tracked_with_ownership([torrent.hash]),
+                delete_files=True,
+            )
         except Exception:
             logger.debug(f"Failed to delete old torrent {torrent.hash} before re-download (may not exist)")
 
-    result = await submit(downloader, bangumi, [torrent])
+    result = await submit(session, downloader, bangumi, [torrent])
 
     if result.ok:
         torrent.downloaded = True
@@ -692,7 +720,7 @@ async def _activate_pending_bangumi_locked(
             },
         )
 
-    downloader = create_downloader(settings, session)
+    downloader = create_downloader(settings)
     download_result = await AsyncRSSEngine.download_bangumi(
         session,
         downloader,
@@ -733,7 +761,7 @@ async def retrigger_rename(bangumi_id: int, session: AsyncSession = Depends(get_
                 },
             )
 
-        downloader = create_downloader(settings, session)
+        downloader = create_downloader(settings)
         renamer = RenamerService(
             session, rename_method=settings.bangumi_manage.rename_method
         )
@@ -854,7 +882,7 @@ async def backfill_source(bangumi_id: int, session: AsyncSession = Depends(get_d
             },
         )
 
-    downloader = create_downloader(settings, session)
+    downloader = create_downloader(settings)
     result = await AsyncRSSEngine.download_bangumi(session, downloader, bangumi_id)
     title = effective_title(bangumi)
 
