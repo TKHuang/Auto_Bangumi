@@ -26,3 +26,6 @@ Blocked by: 07
 - 2026-11-25 recheck_4d2b76ef（兩版相同）：
   11. **初次開啟重建視窗會發兩個相同預覽**（直接呼叫 + filter watcher 在清單初始化時也觸發）。第二個較晚回來時會蓋掉使用者在第一份預覽上的保留／排除。根治方式是讓 watcher 只回應使用者改 filter，但會少掉一次「意外的重試」，需要一起決定。
   12. **編輯系列時另一個請求刪掉最後一筆訂閱和系列，`PATCH /api/v1/series/{id}` 回 500**（`api/v1/series.py:96`，`refresh(s)` 二次讀取）。重現：`/tmp/ab-recheck-do5rwn/route.sh`。
+- 2026-11-25 item 4（WebUI）：資料庫自 alembic 0008 起沒有 `title_raw`，改用 `rss_link`（帶 Mikan bangumiId/subgroupid 的 season feed，後端也用它判定身分）配對；等於 RSS 本身網址的不配對。後端未改。紅（81b48321）：`matches each pending bangumi by its season feed` → `expected '' to be 'Stored B'`。綠：35/35。commit `e38dfa15`。
+- 2026-11-25 item 11（WebUI）：watcher 改成和「清單填入時的 filter」比，只有使用者改 filter 才重載；初次開啟每項一個請求。紅（81b48321）：`sends one preview on open, so no later reply overwrites a choice made on it` → `expected [ [ 'h-ep1' ], [] ] to deeply equal [ [], [ 'h-ep1' ] ]`，兩個請求次數測試收到 2/4 筆而非 1/2 筆。綠：37/37（依賴重複請求的 6 個測試改成用「快速改 filter 再改回」或「重複展開卡片」製造同參數請求，另加重開同一 RSS 的舊回覆測試）。commit `7dcfc707`。
+- 2026-11-25 item 6（WebUI）：任何預覽載入中或改 filter 後還在 300ms 防抖時，訂閱按鈕轉圈且點擊不送出。紅（7dcfc707）：`does not subscribe with an edited filter until its preview has loaded` → 送出 `[ [ '1080' ], [ 'h-ep1' ], [ 'h-ep2' ] ]`。綠：38/38。commit `a582f8c7`。
