@@ -705,6 +705,20 @@ class TestUpdateVersionOnlyMovesOnChange:
 
         assert save.status_code == 200, save.text
 
+    @pytest.mark.parametrize("year", ["0", "-2024", "999999999999999999999999"])
+    def test_a_year_out_of_range_is_refused_before_any_move(self, authed_client, year):
+        client, mock_dl, token = authed_client
+        add_non_aggregate_rss(client)
+        loaded = get_all_bangumi(client).json()[0]
+        mock_dl.reset_mock()
+
+        save = client.patch(
+            f"/api/v1/bangumi/update/{loaded['id']}", json=_edit_from(loaded, year=year)
+        )
+
+        assert save.status_code == 422, save.text
+        assert mock_dl.move_torrent.await_count == 0
+
     def test_a_padded_year_names_the_same_folder(self, authed_client):
         client, mock_dl, token = authed_client
         add_non_aggregate_rss(client)
