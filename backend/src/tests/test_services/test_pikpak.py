@@ -14,8 +14,8 @@ import pytest
 from pikpakapi.PikpakException import PikpakException
 
 from module.domain.value_objects import TrackedTorrent
-from module.services.downloader.pikpak import adapter as pikpak_module
 from module.services.downloader.pikpak import session as pikpak_session
+from module.services.downloader.pikpak import tasks as pikpak_tasks
 from module.services.downloader.interface import RenameOutcome, TorrentInfo
 from module.services.downloader.pikpak import PikPakDownloader
 
@@ -31,7 +31,7 @@ def tracked_tasks(mock_instance, path=DB_PATH):
     """Track every mocked offline task at ``path``."""
     tasks = mock_instance.offline_list.return_value.get("tasks", [])
     urls = (t.get("file_url") or t.get("params", {}).get("url", "") for t in tasks)
-    matches = (pikpak_module.MAGNET_HASH_PATTERN.search(url) for url in urls)
+    matches = (pikpak_tasks.MAGNET_HASH_PATTERN.search(url) for url in urls)
     return track(sorted({m.group(1).lower() for m in matches if m}), path)
 
 
@@ -322,7 +322,7 @@ class TestPikPakDownloaderTorrents:
         tracked = track([h], "/downloads/Bangumi/Show/Season 1") if tracked_earlier else ()
 
         with patch.object(pikpak_downloader._fs, "list_files_in_folder", AsyncMock(return_value=[])) as listing, \
-             patch.object(pikpak_downloader, "_delete_tasks_direct", AsyncMock()) as delete_tasks:
+             patch.object(pikpak_downloader._tasks, "delete", AsyncMock()) as delete_tasks:
             assert await pikpak_downloader.add_torrents(
                 urls=[f"magnet:?xt=urn:btih:{h}"], save_path="Show/Season 1", tracked=tracked,
             ) is True
@@ -834,7 +834,7 @@ class TestPikPakDownloaderTorrents:
         self, pikpak_downloader, view, attempts, expected
     ):
         """Only the torrent list retries transient fetch failures."""
-        with patch.object(pikpak_downloader, "_get_all_tasks_cached", AsyncMock(
+        with patch.object(pikpak_downloader._tasks, "get_all", AsyncMock(
             side_effect=[RuntimeError("connection reset"), []]
         )) as fetch, patch("module.services.downloader.pikpak.session.asyncio.sleep", AsyncMock()):
             assert await getattr(pikpak_downloader, view)([]) == expected
@@ -856,8 +856,8 @@ class TestPikPakDownloaderTorrents:
             {"id": "untracked", "file_url": f"magnet:?xt=urn:btih:{untracked}", "phase": "PHASE_TYPE_PENDING"},
             {"id": "no-magnet", "phase": "PHASE_TYPE_RUNNING"},
         ]
-        with patch.object(pikpak_downloader, "_get_all_tasks_cached", AsyncMock(return_value=tasks)), \
-             patch.object(pikpak_downloader, "_resolve_task_files", AsyncMock(return_value=[
+        with patch.object(pikpak_downloader._tasks, "get_all", AsyncMock(return_value=tasks)), \
+             patch("module.services.downloader.pikpak.adapter.resolve_task_files", AsyncMock(return_value=[
                  TorrentFile(name="Episode.mkv", size=1, path="Episode.mkv")
              ])):
             infos = await pikpak_downloader.torrents_info(paths)
@@ -881,8 +881,8 @@ class TestPikPakDownloaderTorrents:
             {"id": "tracked", "file_url": f"magnet:?xt=urn:btih:{'a' * 40}", "phase": "PHASE_TYPE_PENDING"},
             {"id": "legacy-task", "phase": "PHASE_TYPE_PENDING"},
         ]
-        with patch.object(pikpak_downloader, "_get_all_tasks_cached", AsyncMock(return_value=tasks)), \
-             patch.object(pikpak_downloader, "_resolve_task_files", AsyncMock(return_value=[])):
+        with patch.object(pikpak_downloader._tasks, "get_all", AsyncMock(return_value=tasks)), \
+             patch("module.services.downloader.pikpak.adapter.resolve_task_files", AsyncMock(return_value=[])):
             infos = await pikpak_downloader.torrents_info(paths)
 
         assert {info.hash: info.save_path for info in infos} == {
@@ -1144,20 +1144,20 @@ class TestPikPakDownloaderHashExtraction:
     async def test_extract_hash_from_magnet(self, pikpak_downloader):
         """Test extracting hash from standard magnet link."""
         url = "magnet:?xt=urn:btih:abc123def456abc123def456abc123def456abc1&dn=test"
-        result = pikpak_downloader._extract_hash(url)
+        result = pikpak_tasks.extract_hash(url)
         assert result == "abc123def456abc123def456abc123def456abc1"
 
     @pytest.mark.asyncio
     async def test_extract_hash_case_insensitive(self, pikpak_downloader):
         """Test hash extraction is case insensitive."""
         url = "magnet:?xt=URN:BTIH:ABC123DEF456ABC123DEF456ABC123DEF456ABC1&dn=test"
-        result = pikpak_downloader._extract_hash(url)
+        result = pikpak_tasks.extract_hash(url)
         assert result.lower() == "abc123def456abc123def456abc123def456abc1"
 
     @pytest.mark.asyncio
     async def test_extract_hash_no_match(self, pikpak_downloader):
         """Test hash extraction returns None for invalid URLs."""
-        result = pikpak_downloader._extract_hash("https://example.com/not-a-magnet")
+        result = pikpak_tasks.extract_hash("https://example.com/not-a-magnet")
         assert result is None
 
 
