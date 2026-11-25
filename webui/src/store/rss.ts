@@ -122,14 +122,23 @@ export const useRSSStore = defineStore('rss', () => {
     showMessage: true,
     async onSuccess() {
       selectedRSS.value = [];
-      try {
-        await getAll();
-        await refreshPendingCounts(true);
-      } catch (error) {
-        console.error('[RSS] Failed to refresh after mutation:', error);
-      }
+      await refreshAfterMutation();
+    },
+    // A batch can fail after some of it was saved (a batch delete commits
+    // each feed), so the list is read again either way.
+    onError() {
+      void refreshAfterMutation();
     },
   };
+
+  async function refreshAfterMutation() {
+    try {
+      await getAll();
+      await refreshPendingCounts(true);
+    } catch (error) {
+      console.error('[RSS] Failed to refresh after mutation:', error);
+    }
+  }
 
   const { execute: updateRSS } = useApi(apiRSS.update, opts);
   const { execute: disableRSS } = useApi(apiRSS.disableMany, opts);
