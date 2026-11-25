@@ -213,6 +213,35 @@ describe('ab-rss-recreate with one bangumi', () => {
     expect(api.analysisTorrents).toHaveBeenCalledTimes(1);
   });
 
+  it('does not subscribe with an edited filter until its preview has loaded', async () => {
+    type Rows = ReturnType<typeof torrent>[];
+    let finishEdited!: (rows: Rows) => void;
+    api.analysisTorrents.mockReset();
+    api.analysisTorrents
+      .mockResolvedValueOnce([torrent('ep1', false), torrent('ep2', true)])
+      .mockImplementationOnce(() => new Promise<Rows>((resolve) => { finishEdited = resolve; }));
+    await openRecreate({ data: [bangumiApi({ title_raw: 'Solo' })] });
+    const form = wrapper!.getComponent(RuleStub);
+    form.vm.$emit('update:rule', { ...form.props('rule'), filter: ['1080'] });
+    await flushPromises();
+    const button = wrapper!.find('button');
+    await button.trigger('click');
+    await waitDebounce();
+    await button.trigger('click');
+    await flushPromises();
+    expect(api.subscribe.mock.calls.map((call) => [call[0].filter, call[3], call[4]])).toEqual([]);
+    expect(button.attributes('loading')).toBe('true');
+
+    finishEdited([torrent('ep3', false)]);
+    await flushPromises();
+    expect(button.attributes('loading')).toBe('false');
+    await button.trigger('click');
+    await flushPromises();
+    expect(api.subscribe).toHaveBeenCalledTimes(1);
+    const [rule, , , included, excluded] = api.subscribe.mock.calls[0];
+    expect([rule.filter, included, excluded]).toEqual([['1080'], ['h-ep3'], []]);
+  });
+
   it('takes the first pending official title and makes it read-only', async () => {
     api.analysisTorrents.mockResolvedValue([]);
     await openRecreate({

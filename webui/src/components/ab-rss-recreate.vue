@@ -64,6 +64,8 @@ let abortController: AbortController | null = null;
 // Torrent previews per bangumi (keyed by index in bangumiList)
 const previews = ref<Map<number, TorrentPreview[]>>(new Map());
 const previewLoading = ref<Set<number>>(new Set());
+// Indexes whose filter was edited and whose reload still waits for the debounce
+const editedPreviews = ref<Set<number>>(new Set());
 // Parameters of the latest preview request per index, and a counter bumped on
 // every list reset. A response is applied only when it was sent for the
 // current list with the latest parameters, so a reply for a closed dialog or
@@ -84,6 +86,12 @@ const isAnyLoading = computed(
 
 // Can close dialog only when not loading
 const canClose = computed(() => !isAnyLoading.value);
+
+// Subscribe sends the keep/exclude choices of the shown previews, so it waits
+// until every edited or reloading preview matches its rule again.
+const previewsPending = computed(
+  () => previewLoading.value.size > 0 || editedPreviews.value.size > 0
+);
 
 function previewOf(index: number) {
   return previews.value.get(index) || [];
@@ -153,7 +161,10 @@ function getDebouncedLoadPreview(index: number) {
   if (!debouncedLoadPreview.has(index)) {
     debouncedLoadPreview.set(
       index,
-      useDebounceFn(() => loadPreview(index), 300)
+      useDebounceFn(() => {
+        editedPreviews.value.delete(index);
+        loadPreview(index);
+      }, 300)
     );
   }
   return debouncedLoadPreview.get(index)!;
@@ -175,6 +186,7 @@ watch(
   (filters) => {
     filters.forEach((filter, index) => {
       if (filter !== seenFilters[index]) {
+        editedPreviews.value.add(index);
         getDebouncedLoadPreview(index)();
       }
     });
@@ -258,6 +270,7 @@ function resetBangumi() {
   appliedPreviewSequence.clear();
   previewGeneration += 1;
   previewLoading.value.clear();
+  editedPreviews.value.clear();
   debouncedLoadPreview.clear();
   expandedIndex.value = null;
   parsingError.hasError = false;
@@ -410,6 +423,7 @@ async function confirmDeleteFiles(deleteFiles: boolean) {
 }
 
 async function subscribe() {
+  if (previewsPending.value) return;
   if (props.autoDeleteOnCancel) {
     await doSubscribe(false);
   } else {
@@ -542,7 +556,7 @@ async function doSubscribe(deleteFiles: boolean) {
           <div v-if="!isBatch" flex="~ justify-end gap-x-10" mt-16>
             <ab-button
               size="small"
-              :loading="loading.subscribe"
+              :loading="loading.subscribe || previewsPending"
               @click="subscribe"
             >
               {{ $t('topbar.add.subscribe') }}
@@ -561,7 +575,11 @@ async function doSubscribe(deleteFiles: boolean) {
         <div text="12 gray-500" flex-1 flex="~ items-center">
           {{ $t('rss.will_subscribe_count', { count: bangumiList.length }) }}
         </div>
-        <ab-button size="small" :loading="loading.subscribe" @click="subscribe">
+        <ab-button
+          size="small"
+          :loading="loading.subscribe || previewsPending"
+          @click="subscribe"
+        >
           {{ $t('topbar.add.subscribe') }}
         </ab-button>
       </div>
