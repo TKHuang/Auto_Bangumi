@@ -96,8 +96,8 @@ class TestAddRSS:
     async def test_add_rss_skip_bangumi(self, client):
         """Test adding RSS with skip_bangumi flag."""
         new_rss = _mock_rss_obj(id=10)
-        with patch("module.api.v1.rss.RSSRepository") as mock_rss_cls:
-            with patch("module.api.v1.rss.BangumiRepository"):
+        with patch("module.services.rss_feeds.RSSRepository") as mock_rss_cls:
+            with patch("module.services.rss_feeds.BangumiRepository"):
                 mock_rss_repo = AsyncMock()
                 mock_rss_cls.return_value = mock_rss_repo
                 mock_rss_repo.create.return_value = new_rss
@@ -122,8 +122,8 @@ class TestAddRSS:
     async def test_add_rss_with_manual_input(self, client):
         """Test adding RSS with manual override."""
         new_rss = _mock_rss_obj(id=10)
-        with patch("module.api.v1.rss.RSSRepository") as mock_rss_cls:
-            with patch("module.api.v1.rss.BangumiRepository") as mock_b_cls:
+        with patch("module.services.rss_feeds.RSSRepository") as mock_rss_cls:
+            with patch("module.services.rss_feeds.BangumiRepository") as mock_b_cls:
                 with patch("module.api.v1.rss.analyser") as mock_analyser:
                     mock_rss_repo = AsyncMock()
                     mock_rss_cls.return_value = mock_rss_repo
@@ -170,9 +170,9 @@ class TestAddRSS:
         mock_data.official_title = "My Show"
         mock_data.rss_link = None
 
-        with patch("module.api.v1.rss.RSSRepository"):
-            with patch("module.api.v1.rss.BangumiRepository"):
-                with patch("module.api.v1.rss.SeriesRepository") as mock_series_cls:
+        with patch("module.services.rss_feeds.RSSRepository"):
+            with patch("module.services.rss_feeds.BangumiRepository"):
+                with patch("module.services.rss_feeds.SeriesRepository") as mock_series_cls:
                     with patch("module.api.v1.rss.analyser") as mock_analyser:
                         mock_series_repo = AsyncMock()
                         mock_series_cls.return_value = mock_series_repo
@@ -201,7 +201,7 @@ class TestDeleteRSS:
     @pytest.mark.asyncio
     async def test_delete_rss_success(self, client):
         """Test successful RSS deletion."""
-        with patch("module.api.v1.rss.RSSRepository") as mock_repo_cls:
+        with patch("module.services.rss_feeds.RSSRepository") as mock_repo_cls:
             mock_repo = AsyncMock()
             mock_repo_cls.return_value = mock_repo
             mock_repo.cascade_delete.return_value = True
@@ -216,7 +216,7 @@ class TestDeleteRSS:
     @pytest.mark.asyncio
     async def test_delete_rss_failed(self, client):
         """Test failed RSS deletion."""
-        with patch("module.api.v1.rss.RSSRepository") as mock_repo_cls:
+        with patch("module.services.rss_feeds.RSSRepository") as mock_repo_cls:
             mock_repo = AsyncMock()
             mock_repo_cls.return_value = mock_repo
             mock_repo.cascade_delete.return_value = False
@@ -231,9 +231,9 @@ class TestDeleteRSS:
     async def test_delete_rss_with_files_calls_torrents_delete(self, client):
         """When file=true, cascade deletion also trashes downloader files."""
         hashes = ["aaaa1111", "bbbb2222", "cccc3333"]
-        with patch("module.api.v1.rss.RSSRepository") as mock_repo_cls, \
-             patch("module.api.v1.rss.TorrentRepository") as mock_t_cls, \
-             patch("module.api.v1.rss.create_downloader") as mock_create_dl:
+        with patch("module.services.rss_feeds.RSSRepository") as mock_repo_cls, \
+             patch("module.services.rss_feeds.TorrentRepository") as mock_t_cls, \
+             patch("module.services.rss_feeds.create_downloader") as mock_create_dl:
             mock_t = AsyncMock()
             mock_t_cls.return_value = mock_t
             mock_repo = AsyncMock()
@@ -260,9 +260,9 @@ class TestDeleteRSS:
     @pytest.mark.asyncio
     async def test_delete_rss_without_files_skips_downloader(self, client):
         """When file is omitted/false, the downloader must not be touched."""
-        with patch("module.api.v1.rss.RSSRepository") as mock_repo_cls, \
-             patch("module.api.v1.rss.TorrentRepository") as mock_t_cls, \
-             patch("module.api.v1.rss.create_downloader") as mock_create_dl:
+        with patch("module.services.rss_feeds.RSSRepository") as mock_repo_cls, \
+             patch("module.services.rss_feeds.TorrentRepository") as mock_t_cls, \
+             patch("module.services.rss_feeds.create_downloader") as mock_create_dl:
             mock_t = AsyncMock()
             mock_t_cls.return_value = mock_t
             mock_repo = AsyncMock()
@@ -282,7 +282,7 @@ class TestDeleteManyRSS:
     @pytest.mark.asyncio
     async def test_delete_many_rss_success(self, client):
         """Test successful batch RSS deletion."""
-        with patch("module.api.v1.rss.RSSRepository") as mock_repo_cls:
+        with patch("module.services.rss_feeds.RSSRepository") as mock_repo_cls:
             mock_repo = AsyncMock()
             mock_repo_cls.return_value = mock_repo
             mock_repo.cascade_delete.return_value = True
@@ -296,9 +296,9 @@ class TestDeleteManyRSS:
     @pytest.mark.asyncio
     async def test_delete_many_rss_with_files_calls_torrents_delete_per_id(self, client):
         """Batch delete with file=true must delete files for every RSS id."""
-        with patch("module.api.v1.rss.RSSRepository") as mock_repo_cls, \
-             patch("module.api.v1.rss.TorrentRepository") as mock_t_cls, \
-             patch("module.api.v1.rss.create_downloader") as mock_create_dl:
+        with patch("module.services.rss_feeds.RSSRepository") as mock_repo_cls, \
+             patch("module.services.rss_feeds.TorrentRepository") as mock_t_cls, \
+             patch("module.services.rss_feeds.create_downloader") as mock_create_dl:
             mock_t = AsyncMock()
             mock_t_cls.return_value = mock_t
             mock_repo = AsyncMock()
@@ -888,11 +888,11 @@ class TestGetAggregatePending:
         filtered_torrent.hash = "filtered"
 
         with patch(
-            "module.api.v1.rss.AsyncRSSEngine.collect_pending_candidates_from_source",
+            "module.services.rss_feeds.RSSEngine.collect_pending_candidates_from_source",
             new_callable=AsyncMock,
-        ) as mock_collect, patch("module.api.v1.rss.RSSRepository") as mock_r_cls:
-            with patch("module.api.v1.rss.BangumiRepository") as mock_b_cls:
-                with patch("module.api.v1.rss.TorrentRepository") as mock_t_cls:
+        ) as mock_collect, patch("module.services.rss_feeds.RSSRepository") as mock_r_cls:
+            with patch("module.services.rss_feeds.BangumiRepository") as mock_b_cls:
+                with patch("module.services.rss_feeds.TorrentRepository") as mock_t_cls:
                     mock_collect.return_value = 0
                     mock_r = AsyncMock()
                     mock_r_cls.return_value = mock_r
@@ -945,12 +945,12 @@ class TestGetAggregatePending:
         with patch.object(settings.bangumi_manage, "eps_complete", True), \
              patch.object(settings.bangumi_manage, "eps_complete_from_source", True), \
              patch(
-                 "module.api.v1.rss.AsyncRSSEngine.collect_pending_candidates_from_source",
+                 "module.services.rss_feeds.RSSEngine.collect_pending_candidates_from_source",
                  new_callable=AsyncMock,
              ) as mock_collect, \
-             patch("module.api.v1.rss.RSSRepository") as mock_r_cls, \
-             patch("module.api.v1.rss.BangumiRepository") as mock_b_cls, \
-             patch("module.api.v1.rss.TorrentRepository") as mock_t_cls:
+             patch("module.services.rss_feeds.RSSRepository") as mock_r_cls, \
+             patch("module.services.rss_feeds.BangumiRepository") as mock_b_cls, \
+             patch("module.services.rss_feeds.TorrentRepository") as mock_t_cls:
             mock_collect.return_value = 1
 
             mock_r = AsyncMock()
@@ -1013,9 +1013,10 @@ class TestDeleteRSSFilesOwnership:
 
     async def _delete_rss_2(self, session):
         from module.api.v1 import rss as rss_api
+        from module.services import rss_feeds
 
         downloader = AsyncMock()
-        with patch.object(rss_api, "create_downloader", return_value=downloader):
+        with patch.object(rss_feeds, "create_downloader", return_value=downloader):
             response = await rss_api.delete_rss(2, True, session)
         assert response.status_code == 200
         return downloader

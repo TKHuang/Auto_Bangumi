@@ -1,0 +1,264 @@
+"""Add and delete RSS feeds, with the bangumi and files that hang off them."""
+
+import asyncio
+import logging
+from dataclasses import dataclass
+
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from module.conf import settings
+from module.domain.filters import excludes_by_filter
+from module.domain.value_objects import ResponseModel
+from module.mikan.parser import extract_mikan_ids_from_rss
+from module.models import BangumiCandidate, RSSItem
+from module.network.request_contents import RequestContent
+from module.repositories.bangumi import BangumiRepository
+from module.repositories.rss import RSSRepository
+from module.repositories.series import SeriesRepository
+from module.repositories.torrent import TorrentRepository
+from module.services.downloader.factory import create_downloader
+from module.services.identity_resolver import (
+    find_conflicting_mikan_subscription,
+    resolve_series_for_rss,
+)
+from module.services.rss_engine import RSSEngine
+from module.services.search_adapter import AsyncRSSAnalyserAdapter
+
+logger = logging.getLogger(__name__)
+
+
+@dataclass(frozen=True)
+class FeedAdded:
+    """The feed was saved. ``rss_id`` is set only when the bangumi step was skipped."""
+
+    rss_id: int | None = None
+
+
+@dataclass(frozen=True)
+class PreviewRejected:
+    status_code: int
+    detail: str
+
+
+async def add_feed(
+    session: AsyncSession,
+    analyser: AsyncRSSAnalyserAdapter,
+    rss: RSSItem,
+    official_title: str | None,
+    season: int | None,
+    group_name: str | None,
+    skip_bangumi: bool,
+) -> FeedAdded | ResponseModel:
+    """Save the feed and, for a non-aggregate feed, its bangumi.
+
+    Returns the analyser's or a conflict's ``ResponseModel`` when the feed is
+    rejected. Raises ``BangumiParsingError`` when the analyser cannot parse it.
+    """
+    rss_repo = RSSRepository(session)
+    bangumi_repo = BangumiRepository(session)
+
+    if rss.name:
+        rss_name = rss.name
+    else:
+        def _fetch_title():
+            with RequestContent() as req:
+                return req.get_rss_title(rss.url)
+        rss_name = await asyncio.to_thread(_fetch_title) or rss.url
+
+    if skip_bangumi:
+        new_rss = await rss_repo.create({
+            "url": rss.url, "name": rss_name,
+            "aggregate": rss.aggregate, "parser": rss.parser, "enabled": True,
+        })
+        await session.commit()
+        return FeedAdded(rss_id=new_rss.id)
+
+    if not rss.aggregate:
+        data = await analyser.link_to_data(rss, official_title, season, group_name)
+        if isinstance(data, ResponseModel) and not data.status:
+            return data
+
+        _, _mikan_subgroup_id = extract_mikan_ids_from_rss(
+            data.rss_link if isinstance(data, BangumiCandidate) else None
+        )
+
+        if _mikan_subgroup_id is not None:
+            # Same rule as subscribe_season: same show + fansub group.
+            conflict = await find_conflicting_mikan_subscription(
+                session, rss_link=data.rss_link, exclude_rss_id=None
+            )
+            if conflict is not None:
+                _conflict_title = conflict.title
+                return ResponseModel(
+                    status=False,
+                    status_code=409,
+                    msg_en=f"This RSS link is already subscribed in bangumi '{_conflict_title}'.",
+                    msg_zh=f"此 RSS 链接已在番剧「{_conflict_title}」中訂閱。",
+                )
+        elif isinstance(data, BangumiCandidate) and not official_title:
+            existing_series = await SeriesRepository(session).find_by_canonical_title(
+                data.official_title
+            )
+            if existing_series is not None:
+                return ResponseModel(
+                    status=False,
+                    status_code=409,
+                    msg_en=(
+                        f"Series '{data.official_title}' already exists "
+                        f"(id={existing_series.id})."
+                    ),
+                    msg_zh=f"番剧「{data.official_title}」已存在（id={existing_series.id}）。",
+                )
+
+        if isinstance(data, BangumiCandidate) and data.rss_link:
+            rss_links = data.rss_link.split(",") if data.rss_link else []
+            existing_by_rss = await bangumi_repo.find_by_any_rss_link(rss_links)
+            if existing_by_rss:
+                _exist_title = existing_by_rss.title
+                return ResponseModel(
+                    status=False,
+                    status_code=409,
+                    msg_en=f"This RSS link is already subscribed in bangumi '{_exist_title}'.",
+                    msg_zh=f"此 RSS 链接已在番剧「{_exist_title}」中訂閱。",
+                )
+
+        new_rss = await rss_repo.create({
+            "url": rss.url, "name": rss_name,
+            "aggregate": rss.aggregate, "parser": rss.parser, "enabled": True,
+        })
+        await session.flush()
+
+        if isinstance(data, BangumiCandidate):
+            # Resolve or create Series — required since migration 0008
+            # (Bangumi.series_id is NOT NULL).
+            _resolved = await resolve_series_for_rss(
+                session,
+                rss_link=data.rss_link or rss.url,
+                parsed_title=data.official_title or "",
+                parsed_season=data.season,
+                parsed_poster=data.poster_link,
+            )
+            _series_id = _resolved.series.id
+
+            created = await bangumi_repo.create({
+                "series_id": _series_id,
+                "group_name": data.group_name or "Unknown",
+                "dpi": data.dpi,
+                "source": data.source,
+                "subtitle": data.subtitle,
+                "rss_link": data.rss_link,
+                "rss_id": new_rss.id,
+                "mikan_subgroup_id": _mikan_subgroup_id,
+                "filter": data.filter or "",
+                "eps_collect": False,
+                "offset": data.offset,
+                "added": False,
+                "deleted": False,
+                "pending_review": False,
+                "active": True,
+            })
+            await session.commit()
+
+            downloader = create_downloader(settings)
+            download_result = await RSSEngine.download_bangumi(session, downloader, created.id)
+
+            if download_result.all_filtered:
+                await bangumi_repo.update_pending_review(created.id, True, data.filter)
+                await session.commit()
+                logger.info(
+                    f"[RSS] Bangumi {data.official_title} set to pending review "
+                    f"(all torrents filtered by: {data.filter})"
+                )
+
+        else:
+            await session.commit()
+
+        return FeedAdded()
+    else:
+        new_rss = await rss_repo.create({
+            "url": rss.url, "name": rss_name,
+            "aggregate": rss.aggregate, "parser": rss.parser, "enabled": True,
+        })
+        await session.commit()
+        return FeedAdded()
+
+
+async def _cascade_delete_files(
+    rss_repo: RSSRepository, rss_id: int, session: AsyncSession
+) -> None:
+    """Trash PikPak/qBittorrent files for every torrent reachable from this RSS."""
+    hashes = await rss_repo.collect_cascade_hashes(rss_id)
+    if not hashes:
+        return
+    downloader = create_downloader(settings)
+    try:
+        await downloader.torrents_delete(
+            hashes,
+            await TorrentRepository(session).tracked_with_ownership(hashes),
+            delete_files=True,
+        )
+    except Exception as e:
+        logger.error(f"Failed to delete torrent files for RSS {rss_id}: {e}")
+
+
+async def delete_feed(session: AsyncSession, rss_id: int, delete_files: bool) -> bool:
+    rss_repo = RSSRepository(session)
+    if delete_files:
+        await _cascade_delete_files(rss_repo, rss_id, session)
+    result = await rss_repo.cascade_delete(rss_id)
+    await session.commit()
+    return result
+
+
+async def delete_feeds(session: AsyncSession, rss_ids: list[int], delete_files: bool) -> int:
+    rss_repo = RSSRepository(session)
+    deleted = 0
+    for rss_id in rss_ids:
+        if delete_files:
+            await _cascade_delete_files(rss_repo, rss_id, session)
+        if await rss_repo.cascade_delete(rss_id):
+            deleted += 1
+    await session.commit()
+    return deleted
+
+
+async def pending_torrent_preview(
+    session: AsyncSession, rss_id: int, bangumi_id: int, _filter: str | None
+) -> list[dict] | PreviewRejected:
+    rss_repo = RSSRepository(session)
+    bangumi_repo = BangumiRepository(session)
+    torrent_repo = TorrentRepository(session)
+
+    rss = await rss_repo.get_by_id(rss_id)
+    if not rss:
+        return PreviewRejected(404, "RSS feed not found")
+    if not rss.aggregate:
+        return PreviewRejected(400, "This endpoint only works for aggregate RSS feeds")
+
+    bangumi = await bangumi_repo.get_by_id(bangumi_id)
+    if not bangumi or bangumi.rss_id != rss_id or not bangumi.pending_review:
+        return PreviewRejected(404, "Pending bangumi not found")
+
+    filter_value = bangumi.filter if _filter is None else _filter
+
+    if (
+        settings.bangumi_manage.eps_complete
+        and settings.bangumi_manage.eps_complete_from_source
+    ):
+        inserted = await RSSEngine.collect_pending_candidates_from_source(
+            session, bangumi_id
+        )
+        if inserted:
+            await session.commit()
+
+    torrents = await torrent_repo.get_visible_by_bangumi(bangumi_id)
+    return [
+        {
+            "name": torrent.name,
+            "url": torrent.url,
+            "homepage": torrent.homepage,
+            "filter": excludes_by_filter(torrent.name, filter_value),
+            "hash": torrent.hash,
+        }
+        for torrent in torrents
+    ]

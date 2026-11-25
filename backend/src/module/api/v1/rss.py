@@ -1,4 +1,3 @@
-import asyncio
 import logging
 
 from fastapi import APIRouter, Body, Depends, Query
@@ -9,7 +8,6 @@ from module.api.middleware.auth import get_current_user
 from module.api.response import u_response
 from module.conf import settings
 from module.database.engine import get_db_session
-from module.domain.filters import excludes_by_filter
 from module.domain.value_objects import APIResponse, BangumiParsingError, ResponseModel
 from module.models import (
     BangumiCandidate,
@@ -19,17 +17,15 @@ from module.models import (
 from module.models.bangumi import BangumiRead
 from module.repositories.bangumi import BangumiRepository
 from module.repositories.rss import RSSRepository
-from module.repositories.series import SeriesRepository
-from module.repositories.torrent import TorrentRepository
 from module.services.collector import SeasonCollectorService
 from module.services.downloader.factory import create_downloader
-from module.mikan.parser import extract_mikan_ids_from_rss
-from module.services.identity_resolver import (
-    find_conflicting_mikan_subscription,
-    resolve_series_for_rss,
+from module.services.rss_feeds import (
+    PreviewRejected,
+    add_feed,
+    delete_feed,
+    delete_feeds,
+    pending_torrent_preview,
 )
-from module.network.request_contents import RequestContent
-from module.services.rss_engine import RSSEngine as AsyncRSSEngine
 from module.services.search_adapter import AsyncRSSAnalyserAdapter
 from module.services.torrent_status import rss_torrent_status
 
@@ -37,6 +33,26 @@ logger = logging.getLogger(__name__)
 router = APIRouter(prefix="/rss", tags=["rss"])
 
 analyser = AsyncRSSAnalyserAdapter()
+
+
+def _parsing_error_response(e: BangumiParsingError) -> JSONResponse:
+    return JSONResponse(
+        status_code=422,
+        content={
+            "status": False,
+            "status_code": 422,
+            "error_type": "bangumi_parsing_failed",
+            "msg_en": e.msg_en,
+            "msg_zh": e.msg_zh,
+            "partial_data": {
+                "raw_title": e.raw_title,
+                "group": e.partial_data.get("group"),
+                "season": e.partial_data.get("season"),
+                "resolution": e.partial_data.get("resolution"),
+                "subtitle": e.partial_data.get("subtitle"),
+            },
+        },
+    )
 
 
 def _rss_update_to_dict(data: RSSUpdate) -> dict:
@@ -66,162 +82,23 @@ async def add_rss(
     skip_bangumi: bool = False,
     session: AsyncSession = Depends(get_db_session),
 ):
-    rss_repo = RSSRepository(session)
-    bangumi_repo = BangumiRepository(session)
-
-    if rss.name:
-        rss_name = rss.name
-    else:
-        def _fetch_title():
-            with RequestContent() as req:
-                return req.get_rss_title(rss.url)
-        rss_name = await asyncio.to_thread(_fetch_title) or rss.url
-
     try:
-        if skip_bangumi:
-            new_rss = await rss_repo.create({
-                "url": rss.url, "name": rss_name,
-                "aggregate": rss.aggregate, "parser": rss.parser, "enabled": True,
-            })
-            await session.commit()
-            return JSONResponse(
-                status_code=200,
-                content={"status": True, "msg_en": "RSS added successfully.", "msg_zh": "RSS 添加成功。", "rss_id": new_rss.id},
-            )
-
-        if not rss.aggregate:
-            data = await analyser.link_to_data(rss, official_title, season, group_name)
-            if isinstance(data, ResponseModel) and not data.status:
-                return u_response(data)
-
-            _, _mikan_subgroup_id = extract_mikan_ids_from_rss(
-                data.rss_link if isinstance(data, BangumiCandidate) else None
-            )
-
-            if _mikan_subgroup_id is not None:
-                # Same rule as subscribe_season: same show + fansub group.
-                conflict = await find_conflicting_mikan_subscription(
-                    session, rss_link=data.rss_link, exclude_rss_id=None
-                )
-                if conflict is not None:
-                    _conflict_title = conflict.title
-                    return u_response(ResponseModel(
-                        status=False,
-                        status_code=409,
-                        msg_en=f"This RSS link is already subscribed in bangumi '{_conflict_title}'.",
-                        msg_zh=f"此 RSS 链接已在番剧「{_conflict_title}」中訂閱。",
-                    ))
-            elif isinstance(data, BangumiCandidate) and not official_title:
-                existing_series = await SeriesRepository(session).find_by_canonical_title(
-                    data.official_title
-                )
-                if existing_series is not None:
-                    return u_response(ResponseModel(
-                        status=False,
-                        status_code=409,
-                        msg_en=(
-                            f"Series '{data.official_title}' already exists "
-                            f"(id={existing_series.id})."
-                        ),
-                        msg_zh=f"番剧「{data.official_title}」已存在（id={existing_series.id}）。",
-                    ))
-
-            if isinstance(data, BangumiCandidate) and data.rss_link:
-                rss_links = data.rss_link.split(",") if data.rss_link else []
-                existing_by_rss = await bangumi_repo.find_by_any_rss_link(rss_links)
-                if existing_by_rss:
-                    _exist_title = existing_by_rss.title
-                    return u_response(ResponseModel(
-                        status=False,
-                        status_code=409,
-                        msg_en=f"This RSS link is already subscribed in bangumi '{_exist_title}'.",
-                        msg_zh=f"此 RSS 链接已在番剧「{_exist_title}」中訂閱。",
-                    ))
-
-            new_rss = await rss_repo.create({
-                "url": rss.url, "name": rss_name,
-                "aggregate": rss.aggregate, "parser": rss.parser, "enabled": True,
-            })
-            await session.flush()
-
-            if isinstance(data, BangumiCandidate):
-                # Resolve or create Series — required since migration 0008
-                # (Bangumi.series_id is NOT NULL).
-                _resolved = await resolve_series_for_rss(
-                    session,
-                    rss_link=data.rss_link or rss.url,
-                    parsed_title=data.official_title or "",
-                    parsed_season=data.season,
-                    parsed_poster=data.poster_link,
-                )
-                _series_id = _resolved.series.id
-
-                created = await bangumi_repo.create({
-                    "series_id": _series_id,
-                    "group_name": data.group_name or "Unknown",
-                    "dpi": data.dpi,
-                    "source": data.source,
-                    "subtitle": data.subtitle,
-                    "rss_link": data.rss_link,
-                    "rss_id": new_rss.id,
-                    "mikan_subgroup_id": _mikan_subgroup_id,
-                    "filter": data.filter or "",
-                    "eps_collect": False,
-                    "offset": data.offset,
-                    "added": False,
-                    "deleted": False,
-                    "pending_review": False,
-                    "active": True,
-                })
-                await session.commit()
-
-                downloader = create_downloader(settings)
-                download_result = await AsyncRSSEngine.download_bangumi(session, downloader, created.id)
-
-                if download_result.all_filtered:
-                    await bangumi_repo.update_pending_review(created.id, True, data.filter)
-                    await session.commit()
-                    logger.info(
-                        f"[RSS] Bangumi {data.official_title} set to pending review "
-                        f"(all torrents filtered by: {data.filter})"
-                    )
-
-            else:
-                await session.commit()
-
-            return JSONResponse(
-                status_code=200,
-                content={"msg_en": "RSS added successfully.", "msg_zh": "RSS 添加成功。"},
-            )
-        else:
-            new_rss = await rss_repo.create({
-                "url": rss.url, "name": rss_name,
-                "aggregate": rss.aggregate, "parser": rss.parser, "enabled": True,
-            })
-            await session.commit()
-            return JSONResponse(
-                status_code=200,
-                content={"msg_en": "RSS added successfully.", "msg_zh": "RSS 添加成功。"},
-            )
-
-    except BangumiParsingError as e:
-        return JSONResponse(
-            status_code=422,
-            content={
-                "status": False,
-                "status_code": 422,
-                "error_type": "bangumi_parsing_failed",
-                "msg_en": e.msg_en,
-                "msg_zh": e.msg_zh,
-                "partial_data": {
-                    "raw_title": e.raw_title,
-                    "group": e.partial_data.get("group"),
-                    "season": e.partial_data.get("season"),
-                    "resolution": e.partial_data.get("resolution"),
-                    "subtitle": e.partial_data.get("subtitle"),
-                },
-            },
+        result = await add_feed(
+            session, analyser, rss, official_title, season, group_name, skip_bangumi
         )
+    except BangumiParsingError as e:
+        return _parsing_error_response(e)
+    if isinstance(result, ResponseModel):
+        return u_response(result)
+    if result.rss_id is not None:
+        return JSONResponse(
+            status_code=200,
+            content={"status": True, "msg_en": "RSS added successfully.", "msg_zh": "RSS 添加成功。", "rss_id": result.rss_id},
+        )
+    return JSONResponse(
+        status_code=200,
+        content={"msg_en": "RSS added successfully.", "msg_zh": "RSS 添加成功。"},
+    )
 
 
 @router.post(
@@ -240,24 +117,6 @@ async def enable_many_rss(rss_ids: list[int], session: AsyncSession = Depends(ge
     ))
 
 
-async def _cascade_delete_files_for_rss(
-    rss_repo: RSSRepository, rss_id: int, session: AsyncSession
-) -> None:
-    """Trash PikPak/qBittorrent files for every torrent reachable from this RSS."""
-    hashes = await rss_repo.collect_cascade_hashes(rss_id)
-    if not hashes:
-        return
-    downloader = create_downloader(settings)
-    try:
-        await downloader.torrents_delete(
-            hashes,
-            await TorrentRepository(session).tracked_with_ownership(hashes),
-            delete_files=True,
-        )
-    except Exception as e:
-        logger.error(f"Failed to delete torrent files for RSS {rss_id}: {e}")
-
-
 @router.delete(
     path="/delete/{rss_id}",
     dependencies=[Depends(get_current_user)],
@@ -267,12 +126,7 @@ async def delete_rss(
     file: bool = False,
     session: AsyncSession = Depends(get_db_session),
 ):
-    rss_repo = RSSRepository(session)
-    if file:
-        await _cascade_delete_files_for_rss(rss_repo, rss_id, session)
-    result = await rss_repo.cascade_delete(rss_id)
-    await session.commit()
-    if result:
+    if await delete_feed(session, rss_id, file):
         return JSONResponse(
             status_code=200,
             content={"msg_en": "Delete RSS successfully.", "msg_zh": "删除 RSS 成功。"},
@@ -294,14 +148,7 @@ async def delete_many_rss(
     file: bool = False,
     session: AsyncSession = Depends(get_db_session),
 ):
-    rss_repo = RSSRepository(session)
-    deleted = 0
-    for rss_id in rss_ids:
-        if file:
-            await _cascade_delete_files_for_rss(rss_repo, rss_id, session)
-        if await rss_repo.cascade_delete(rss_id):
-            deleted += 1
-    await session.commit()
+    deleted = await delete_feeds(session, rss_ids, file)
     return u_response(ResponseModel(
         status=True, status_code=200,
         msg_en=f"Deleted {deleted} RSS feeds.", msg_zh=f"已删除 {deleted} 个 RSS 订阅。",
@@ -517,23 +364,7 @@ async def recreate_rss_rules(
                 )
 
     except BangumiParsingError as e:
-        return JSONResponse(
-            status_code=422,
-            content={
-                "status": False,
-                "status_code": 422,
-                "error_type": "bangumi_parsing_failed",
-                "msg_en": e.msg_en,
-                "msg_zh": e.msg_zh,
-                "partial_data": {
-                    "raw_title": e.raw_title,
-                    "group": e.partial_data.get("group"),
-                    "season": e.partial_data.get("season"),
-                    "resolution": e.partial_data.get("resolution"),
-                    "subtitle": e.partial_data.get("subtitle"),
-                },
-            },
-        )
+        return _parsing_error_response(e)
     except Exception as e:
         logger.error(f"[RSS] Recreate rules failed: {e}")
         return JSONResponse(
@@ -719,49 +550,10 @@ async def get_pending_torrent_preview(
     _filter: str | None = Query(default=None),
     session: AsyncSession = Depends(get_db_session),
 ):
-    rss_repo = RSSRepository(session)
-    bangumi_repo = BangumiRepository(session)
-    torrent_repo = TorrentRepository(session)
-
-    rss = await rss_repo.get_by_id(rss_id)
-    if not rss:
+    result = await pending_torrent_preview(session, rss_id, bangumi_id, _filter)
+    if isinstance(result, PreviewRejected):
         return JSONResponse(
-            status_code=404,
-            content={"detail": "RSS feed not found"},
+            status_code=result.status_code,
+            content={"detail": result.detail},
         )
-    if not rss.aggregate:
-        return JSONResponse(
-            status_code=400,
-            content={"detail": "This endpoint only works for aggregate RSS feeds"},
-        )
-
-    bangumi = await bangumi_repo.get_by_id(bangumi_id)
-    if not bangumi or bangumi.rss_id != rss_id or not bangumi.pending_review:
-        return JSONResponse(
-            status_code=404,
-            content={"detail": "Pending bangumi not found"},
-        )
-
-    filter_value = bangumi.filter if _filter is None else _filter
-
-    if (
-        settings.bangumi_manage.eps_complete
-        and settings.bangumi_manage.eps_complete_from_source
-    ):
-        inserted = await AsyncRSSEngine.collect_pending_candidates_from_source(
-            session, bangumi_id
-        )
-        if inserted:
-            await session.commit()
-
-    torrents = await torrent_repo.get_visible_by_bangumi(bangumi_id)
-    return [
-        {
-            "name": torrent.name,
-            "url": torrent.url,
-            "homepage": torrent.homepage,
-            "filter": excludes_by_filter(torrent.name, filter_value),
-            "hash": torrent.hash,
-        }
-        for torrent in torrents
-    ]
+    return result
