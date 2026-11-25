@@ -22,11 +22,6 @@ from typing import Optional
 
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from module.domain.bangumi_view import (
-    effective_save_path,
-    effective_season,
-    effective_title,
-)
 from module.domain.models.bangumi import Bangumi
 from module.domain.models.merge_history import BangumiMergeHistory
 from module.domain.models.torrent import Torrent, TorrentState
@@ -36,9 +31,9 @@ from module.repositories.torrent import TorrentRepository
 
 
 def _serialize_bangumi(b: Bangumi) -> dict:
-    _title = effective_title(b, default=None)
-    _season = effective_season(b)
-    _save_path = effective_save_path(b)
+    _title = b.title
+    _season = b.season
+    _save_path = b.save_path
     return {
         "id": b.id,
         "rss_id": b.rss_id,

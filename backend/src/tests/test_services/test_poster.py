@@ -5,6 +5,7 @@ from unittest.mock import AsyncMock, MagicMock, patch
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from module.domain.models import Bangumi, TorrentState
+from module.domain.models.series import Series
 from module.repositories import BangumiRepository
 from module.services.poster import PosterService
 
@@ -27,19 +28,14 @@ def _make_bangumi_mock(
     season: int = 1,
     poster_url: str | None = None,
     version: int = 1,
-) -> MagicMock:
-    """Create a MagicMock bangumi with a properly configured series sub-mock."""
-    series_mock = MagicMock()
-    series_mock.canonical_title = title
-    series_mock.season = season
-    series_mock.poster_url = poster_url
-
-    bangumi = MagicMock()
-    bangumi.id = id
-    bangumi.version = version
-    bangumi.series = series_mock
-    bangumi.rss_id = None
-    return bangumi
+) -> Bangumi:
+    """A transient ORM bangumi with its series attached."""
+    return Bangumi(
+        id=id,
+        version=version,
+        rss_id=None,
+        series=Series(canonical_title=title, season=season, poster_url=poster_url),
+    )
 
 
 class TestFetchPoster:

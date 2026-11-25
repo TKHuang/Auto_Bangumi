@@ -2,10 +2,12 @@
 
 Identity is driven by (series_id, mikan_subgroup_id) for Mikan-sourced rows
 and (series_id, rss_id) for fallback rows. Display-side fields like
-canonical_title, save_path, year, poster_url live on Series and are accessed
-via bangumi.series directly.
+canonical_title, year, poster_url live on Series. The read properties
+``title``, ``season``, ``year``, ``poster`` and ``save_path`` compute them from
+``series`` and ``path_override``; callers must load ``Bangumi.series``.
 """
 
+from pathlib import PurePosixPath
 from typing import TYPE_CHECKING, Optional
 
 from sqlalchemy import (
@@ -100,3 +102,25 @@ class Bangumi(Base, TimestampMixin, VersionMixin):
 
     series: Mapped["Series"] = relationship("Series", lazy="select")
 
+    @property
+    def title(self) -> str:
+        return self.series.canonical_title or ""
+
+    @property
+    def season(self) -> int:
+        return self.series.season if self.series.season is not None else 1
+
+    @property
+    def year(self) -> Optional[int]:
+        return self.series.year
+
+    @property
+    def poster(self) -> Optional[str]:
+        return self.series.poster_url
+
+    @property
+    def save_path(self) -> str:
+        """``path_override`` when set, else ``<series.root_path>/Season N``."""
+        if self.path_override:
+            return self.path_override
+        return str(PurePosixPath(self.series.root_path) / f"Season {self.season}")

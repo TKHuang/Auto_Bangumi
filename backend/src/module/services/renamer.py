@@ -10,11 +10,6 @@ from typing import TYPE_CHECKING, Any, Optional
 
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from module.domain.bangumi_view import (
-    effective_save_path,
-    effective_season,
-    effective_title,
-)
 from module.domain.models.bangumi import Bangumi
 from module.domain.models.torrent import RenameStatus, Torrent
 from module.domain.parser.title_parser import TitleParser
@@ -443,8 +438,8 @@ class RenamerService:
         conflict_target is a non-None target path string when a rename was
         skipped due to a collision (spec §10.3).
         """
-        _season = effective_season(bangumi)
-        _title = effective_title(bangumi)
+        _season = bangumi.season
+        _title = bangumi.title
         ep = self.parser.torrent_parser(
             torrent_name=torrent_info.name,
             torrent_path=media_path,
@@ -521,7 +516,7 @@ class RenamerService:
         Uses path_override directly when set; otherwise appends
         ``Season {season}`` to the series root_path.
         """
-        return effective_save_path(bangumi)
+        return bangumi.save_path
 
     @staticmethod
     def _apply_offset(
@@ -586,8 +581,8 @@ class RenamerService:
         file inside one torrent is independently scrapable; the user will
         see both renamed entries and one stuck-on-conflict entry.
         """
-        _season = effective_season(bangumi)
-        _title = effective_title(bangumi)
+        _season = bangumi.season
+        _title = bangumi.title
         _offset = bangumi.offset or 0
         rename_plan: list[tuple[str, str]] = []
         for media_path in media_files:
@@ -713,8 +708,8 @@ class RenamerService:
         bangumi: Bangumi,
         downloader: DownloaderProtocol,
     ) -> tuple[RenameOutcome, Optional[str]]:
-        _season = effective_season(bangumi)
-        _title = effective_title(bangumi)
+        _season = bangumi.season
+        _title = bangumi.title
         _offset = bangumi.offset or 0
         subtitle_method = "subtitle_" + self.rename_method
         overall = RenameOutcome.OK

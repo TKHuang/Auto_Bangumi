@@ -12,11 +12,6 @@ from module.conf.const import is_mikan_season_rss
 from module.concurrency.activation_lock import try_acquire_bangumi_activation_lock
 from module.concurrency.rename_lock import rename_lock_guard
 from module.database.engine import get_db_session
-from module.domain.bangumi_view import (
-    effective_poster,
-    effective_season,
-    effective_title,
-)
 from module.domain.filters import excludes_by_filter
 from module.domain.value_objects import gen_save_path
 from module.models.bangumi import Bangumi, BangumiUpdate
@@ -49,7 +44,7 @@ def _poster_needs_refresh(bangumi) -> bool:
     own origin and 404s. Only a present `posters/*` cache file or a full
     `http(s)://` URL renders, so anything else needs a refresh.
     """
-    poster = effective_poster(bangumi)
+    poster = bangumi.poster
     if not poster:
         return True
     if isinstance(poster, str) and poster.startswith("posters/"):
@@ -63,7 +58,7 @@ async def _match_torrents_list(
     torrent_repo, bangumi, owner_ids: set[int] | None = None
 ) -> list[str]:
     # Match by DB ownership only. Bangumi of the same series from other
-    # subtitle groups share effective_save_path, so a save_path match
+    # subtitle groups share save_path, so a save_path match
     # would delete or move their torrents too. Hashes that a bangumi outside
     # owner_ids also owns are skipped: they share one downloader task.
     if not bangumi.id:
@@ -203,8 +198,8 @@ async def update_rule(
                 },
             )
 
-        _old_season = effective_season(old_data)
-        _old_title = effective_title(old_data)
+        _old_season = old_data.season
+        _old_title = old_data.title
         rename_fields_changed = (
             _old_season != data.season or _old_title != data.official_title
         )
@@ -263,7 +258,7 @@ async def update_rule(
 
         msg_suffix_en = f" (renamed {renamed_count} files)" if renamed_count else ""
         msg_suffix_zh = f"（重命名了 {renamed_count} 个文件）" if renamed_count else ""
-        _title = effective_title(old_data)
+        _title = old_data.title
         return JSONResponse(
             status_code=200,
             content={
@@ -288,7 +283,7 @@ async def delete_rule(bangumi_id: int, file: bool = False, session: AsyncSession
             content={"msg_en": f"Can't find id {bangumi_id}", "msg_zh": f"无法找到 id {bangumi_id}"},
         )
 
-    _title = effective_title(data)
+    _title = data.title
     torrent_msg_en = ""
     torrent_msg_zh = ""
     if file:
@@ -370,7 +365,7 @@ async def disable_rule(bangumi_id: int, file: bool = False, session: AsyncSessio
     await bangumi_repo.update_simple(bangumi_id, {"deleted": True})
     await session.commit()
 
-    _title = effective_title(data)
+    _title = data.title
     if file:
         downloader = create_downloader(settings)
         hash_list = await _match_torrents_list(torrent_repo, data)
@@ -447,7 +442,7 @@ async def enable_rule(bangumi_id: int, session: AsyncSession = Depends(get_db_se
     await bangumi_repo.update_simple(bangumi_id, {"deleted": False})
     await session.commit()
 
-    _title = effective_title(data)
+    _title = data.title
     return JSONResponse(
         status_code=200,
         content={"msg_en": f"Enable rule for {_title}", "msg_zh": f"启用 {_title} 规则"},
@@ -803,7 +798,7 @@ async def list_rename_conflicts(
             continue
         b = await bangumi_repo.get_by_id(row.bangumi_id)
         if b is not None:
-            bangumi_titles[row.bangumi_id] = effective_title(b) or ""
+            bangumi_titles[row.bangumi_id] = b.title
 
     return JSONResponse(
         status_code=200,
@@ -884,7 +879,7 @@ async def backfill_source(bangumi_id: int, session: AsyncSession = Depends(get_d
 
     downloader = create_downloader(settings)
     result = await AsyncRSSEngine.download_bangumi(session, downloader, bangumi_id)
-    title = effective_title(bangumi)
+    title = bangumi.title
 
     if result.ok:
         return JSONResponse(

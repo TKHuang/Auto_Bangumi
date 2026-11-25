@@ -8,13 +8,13 @@ as stale so the refresh path re-fetches it. The '/images/...' case is the
 '躲在超市后门抽烟的两人' regression: the old predicate returned False for it,
 so the button silently skipped the broken cover.
 """
-from types import SimpleNamespace
-
 from module.api.v1.bangumi import _poster_needs_refresh
+from module.domain.models.bangumi import Bangumi
+from module.domain.models.series import Series
 
 
 def _bangumi(poster):
-    return SimpleNamespace(series=SimpleNamespace(poster_url=poster))
+    return Bangumi(series=Series(poster_url=poster))
 
 
 def test_none_poster_is_stale():
@@ -23,10 +23,6 @@ def test_none_poster_is_stale():
 
 def test_empty_poster_is_stale():
     assert _poster_needs_refresh(_bangumi("")) is True
-
-
-def test_no_series_is_stale():
-    assert _poster_needs_refresh(SimpleNamespace(series=None)) is True
 
 
 def test_bare_mikan_relative_path_is_stale():

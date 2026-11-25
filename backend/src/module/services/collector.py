@@ -437,7 +437,7 @@ class SeasonCollectorService:
                 db_torrents = await torrent_repo.get_by_bangumi(bangumi.id)
                 hash_list = [t.hash for t in db_torrents if t.hash]
                 if hash_list:
-                    old_tasks.append((hash_list, effective_title(bangumi)))
+                    old_tasks.append((hash_list, bangumi.title))
             if existing:
                 # gc_series=False: the inserts below reuse these series rows;
                 # removing them now would FK-violate those inserts. Series GC

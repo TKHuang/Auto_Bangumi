@@ -9,12 +9,6 @@ from module.api.middleware.auth import get_current_user
 from module.api.response import u_response
 from module.conf import settings
 from module.database.engine import get_db_session
-from module.domain.bangumi_view import (
-    effective_poster,
-    effective_season,
-    effective_title,
-    effective_year,
-)
 from module.domain.filters import excludes_by_filter
 from module.domain.value_objects import APIResponse, BangumiParsingError, ResponseModel
 from module.models import (
@@ -108,7 +102,7 @@ async def add_rss(
                     session, rss_link=data.rss_link, exclude_rss_id=None
                 )
                 if conflict is not None:
-                    _conflict_title = effective_title(conflict)
+                    _conflict_title = conflict.title
                     return u_response(ResponseModel(
                         status=False,
                         status_code=409,
@@ -724,16 +718,16 @@ async def get_pending_bangumi_list(rss_id: int, session: AsyncSession = Depends(
         bangumi_data.append({
             "id": bangumi.id,
             "rss_id": bangumi.rss_id,
-            "official_title": effective_title(bangumi, default=None),
-            "year": effective_year(bangumi),
-            "season": effective_season(bangumi),
+            "official_title": bangumi.title,
+            "year": bangumi.year,
+            "season": bangumi.season,
             "group_name": bangumi.group_name,
             "dpi": bangumi.dpi,
             "source": bangumi.source,
             "subtitle": bangumi.subtitle,
             "filter": bangumi.filter,
             "rss_link": bangumi.rss_link,
-            "poster_link": effective_poster(bangumi),
+            "poster_link": bangumi.poster,
             "pending_review": bangumi.pending_review,
             "global_filter_matches": (
                 [m.strip() for m in bangumi.global_filter_matches.split(",")]
