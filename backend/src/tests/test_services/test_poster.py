@@ -7,6 +7,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from module.domain.models import Bangumi, TorrentState
 from module.domain.models.series import Series
 from module.repositories import BangumiRepository
+from module.repositories.bangumi import SeriesPatch
 from module.services.poster import PosterService
 
 
@@ -200,7 +201,7 @@ class TestRefreshPoster:
 
         assert result["success"] is True
         mock_fetch.assert_not_called()
-        mock_update.assert_called_once_with(1, {"poster_link": "posters/mikan.jpg"})
+        mock_update.assert_called_once_with(1, series=SeriesPatch(poster_url="posters/mikan.jpg"))
 
     @pytest.mark.asyncio
     async def test_refresh_poster_falls_back_to_tmdb_when_mikan_fails(self, poster_service):
@@ -225,4 +226,4 @@ class TestRefreshPoster:
             result = await poster_service.refresh_poster(1)
 
         assert result["poster_link"] == "posters/tmdb.jpg"
-        mock_update.assert_called_once_with(1, {"poster_link": "posters/tmdb.jpg"})
+        mock_update.assert_called_once_with(1, series=SeriesPatch(poster_url="posters/tmdb.jpg"))

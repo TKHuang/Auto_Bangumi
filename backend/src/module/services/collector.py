@@ -17,7 +17,7 @@ from module.domain.value_objects import (
 )
 from module.mikan.parser import extract_mikan_ids_from_rss
 from module.models import BangumiCandidate
-from module.repositories.bangumi import BangumiRepository
+from module.repositories.bangumi import BangumiPatch, BangumiRepository
 from module.repositories.rss import RSSRepository
 from module.repositories.torrent import TorrentRepository
 from module.services.downloader.interface import DownloaderProtocol
@@ -325,7 +325,7 @@ class SeasonCollectorService:
             # Add them to database for tracking, mark as collected
             logger.info(f"All episodes for {_title} already in downloader.")
             bangumi.eps_collect = True
-            await bangumi_repo.update_simple(bangumi.id, {"eps_collect": True})
+            await bangumi_repo.update_simple(bangumi.id, BangumiPatch(eps_collect=True))
             await session.flush()
 
             if already_in_qb_torrents:
@@ -365,7 +365,7 @@ class SeasonCollectorService:
                 # --- Phase 3: SHORT write transaction ---
                 await mark_submitted(session, bangumi.id, result)
                 bangumi.eps_collect = True
-                await bangumi_repo.update_simple(bangumi.id, {"eps_collect": True})
+                await bangumi_repo.update_simple(bangumi.id, BangumiPatch(eps_collect=True))
                 await session.commit()
 
                 return ResponseModel(

@@ -1,5 +1,6 @@
 from typing import Optional
 
+from pydantic import BaseModel, ConfigDict
 from sqlalchemy import and_, delete, func, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
@@ -7,6 +8,53 @@ from sqlalchemy.orm import selectinload
 from module.domain.models.bangumi import Bangumi
 from module.domain.models.series import Series
 from module.repositories.exceptions import ConcurrentModificationError
+
+
+class BangumiPatch(BaseModel):
+    """Bangumi columns to write. Only the fields passed in are written."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    rss_id: Optional[int] = None
+    group_name: Optional[str] = None
+    dpi: Optional[str] = None
+    source: Optional[str] = None
+    subtitle: Optional[str] = None
+    eps_collect: Optional[bool] = None
+    offset: Optional[int] = None
+    filter: Optional[str] = None
+    rss_link: Optional[str] = None
+    added: Optional[bool] = None
+    rule_name: Optional[str] = None
+    deleted: Optional[bool] = None
+    path_override: Optional[str] = None
+
+
+class SeriesPatch(BaseModel):
+    """Columns of the bangumi's Series to write. Only the fields passed in
+    are written."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    canonical_title: Optional[str] = None
+    season: Optional[int] = None
+    year: Optional[int] = None
+    poster_url: Optional[str] = None
+
+
+def _apply(
+    bangumi: Bangumi,
+    patch: Optional[BangumiPatch],
+    series: Optional[SeriesPatch],
+) -> None:
+    """Write ``patch`` to ``bangumi`` and ``series`` to ``bangumi.series``,
+    which the caller loaded."""
+    if patch is not None:
+        for key, value in patch.model_dump(exclude_unset=True).items():
+            setattr(bangumi, key, value)
+    if series is not None:
+        for key, value in series.model_dump(exclude_unset=True).items():
+            setattr(bangumi.series, key, value)
 
 
 class BangumiRepository:
@@ -29,48 +77,6 @@ class BangumiRepository:
         result = await self.session.execute(stmt)
         return list(result.scalars().all())
 
-    # Fields that map to Series or path_override (not direct Bangumi columns).
-    # These are translated during update; legacy callers may still pass them.
-    _SERIES_MAPPED_KEYS: frozenset[str] = frozenset(
-        {"official_title", "season", "year", "poster_link", "save_path"}
-    )
-    # Parser intermediates that are silently dropped (not stored anywhere).
-    _DROPPED_INTERMEDIATES: frozenset[str] = frozenset({"title_raw", "season_raw"})
-
-    def _apply_update_dict(self, bangumi: "Bangumi", data: dict) -> None:
-        """Apply an update dict to a Bangumi ORM instance.
-
-        Mapping:
-        - save_path      → path_override
-        - poster_link    → series.poster_url  (if series is loaded)
-        - official_title → series.canonical_title  (if series is loaded)
-        - season         → series.season  (if series is loaded)
-        - year           → series.year  (if series is loaded)
-        - title_raw, season_raw → silently dropped (parser intermediates)
-        - everything else → setattr if column exists
-        """
-        for key, value in data.items():
-            if key in ("id", "version"):
-                continue
-            if key == "save_path":
-                bangumi.path_override = value
-            elif key == "poster_link":
-                if bangumi.series is not None:
-                    bangumi.series.poster_url = value
-            elif key == "official_title":
-                if bangumi.series is not None:
-                    bangumi.series.canonical_title = value
-            elif key == "season":
-                if bangumi.series is not None and value is not None:
-                    bangumi.series.season = int(value)
-            elif key == "year":
-                if bangumi.series is not None and value is not None:
-                    bangumi.series.year = int(value)
-            elif key in self._DROPPED_INTERMEDIATES:
-                pass
-            elif hasattr(bangumi, key):
-                setattr(bangumi, key, value)
-
     async def create(self, data: dict) -> Bangumi:
         if "group_name" in data and not data["group_name"]:
             data["group_name"] = "Unknown"
@@ -78,17 +84,18 @@ class BangumiRepository:
             series = await self.session.get(Series, data["series_id"])
             if series is not None:
                 _inherit_series_defaults(data, series)
-        # Drop legacy keys that no longer exist as Bangumi columns.
-        _drop = self._SERIES_MAPPED_KEYS | self._DROPPED_INTERMEDIATES
-        filtered = {k: v for k, v in data.items() if k not in _drop}
-        bangumi = Bangumi(**filtered)
+        bangumi = Bangumi(**data)
         self.session.add(bangumi)
         await self.session.flush()
         await self.session.refresh(bangumi)
         return bangumi
 
     async def update(
-        self, id: int, data: dict, expected_version: int
+        self,
+        id: int,
+        expected_version: int,
+        patch: Optional[BangumiPatch] = None,
+        series: Optional[SeriesPatch] = None,
     ) -> Bangumi:
         bangumi = await self.get_by_id(id)
         if not bangumi:
@@ -97,7 +104,7 @@ class BangumiRepository:
         if bangumi.version != expected_version:
             raise ConcurrentModificationError("Bangumi", id, expected_version)
 
-        self._apply_update_dict(bangumi, data)
+        _apply(bangumi, patch, series)
 
         await self.session.flush()
         await self.session.refresh(bangumi)
@@ -388,11 +395,16 @@ class BangumiRepository:
         await self.session.flush()
         return len(bangumi_list)
 
-    async def update_simple(self, id: int, data: dict) -> bool:
+    async def update_simple(
+        self,
+        id: int,
+        patch: Optional[BangumiPatch] = None,
+        series: Optional[SeriesPatch] = None,
+    ) -> bool:
         bangumi = await self.get_by_id(id)
         if not bangumi:
             return False
-        self._apply_update_dict(bangumi, data)
+        _apply(bangumi, patch, series)
         await self.session.flush()
         return True
 

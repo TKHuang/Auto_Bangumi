@@ -15,7 +15,7 @@ from module.database.engine import get_db_session
 from module.domain.filters import excludes_by_filter
 from module.domain.value_objects import gen_save_path
 from module.models.bangumi import BangumiRead, BangumiUpdate
-from module.repositories.bangumi import BangumiRepository
+from module.repositories.bangumi import BangumiPatch, BangumiRepository, SeriesPatch
 from module.repositories.torrent import TorrentRepository
 from module.services.download_submit import submit
 from module.services.downloader.factory import create_downloader
@@ -217,28 +217,31 @@ async def update_rule(
             if moved:
                 await torrent_repo.record_moved(moved, path)
 
-        update_dict = {
-            "official_title": data.official_title,
-            "title_raw": data.title_raw,
+        bangumi_patch = BangumiPatch(
+            rss_id=data.rss_id,
+            group_name=data.group_name,
+            dpi=data.dpi,
+            source=data.source,
+            subtitle=data.subtitle,
+            eps_collect=data.eps_collect,
+            offset=data.offset,
+            filter=data.filter,
+            rss_link=data.rss_link,
+            added=data.added,
+            rule_name=data.rule_name,
+            deleted=data.deleted,
+            path_override=path,
+        )
+        series_fields = {
+            "canonical_title": data.official_title,
             "season": data.season,
-            "season_raw": data.season_raw,
-            "group_name": data.group_name,
-            "dpi": data.dpi,
-            "source": data.source,
-            "subtitle": data.subtitle,
-            "eps_collect": data.eps_collect,
-            "offset": data.offset,
-            "filter": data.filter,
-            "rss_link": data.rss_link,
-            "poster_link": data.poster_link,
-            "added": data.added,
-            "rule_name": data.rule_name,
-            "save_path": path,
-            "deleted": data.deleted,
-            "year": data.year,
-            "rss_id": data.rss_id,
+            "poster_url": data.poster_link,
         }
-        await bangumi_repo.update_simple(bangumi_id, update_dict)
+        if data.year is not None:
+            series_fields["year"] = int(data.year)
+        await bangumi_repo.update_simple(
+            bangumi_id, bangumi_patch, SeriesPatch(**series_fields)
+        )
 
         renamed_count = 0
         if rename_fields_changed:
@@ -362,7 +365,7 @@ async def disable_rule(bangumi_id: int, file: bool = False, session: AsyncSessio
             content={"msg_en": f"Can't find id {bangumi_id}", "msg_zh": f"无法找到 id {bangumi_id}"},
         )
 
-    await bangumi_repo.update_simple(bangumi_id, {"deleted": True})
+    await bangumi_repo.update_simple(bangumi_id, BangumiPatch(deleted=True))
     await session.commit()
 
     _title = data.title
@@ -439,7 +442,7 @@ async def enable_rule(bangumi_id: int, session: AsyncSession = Depends(get_db_se
             content={"msg_en": f"Can't find id {bangumi_id}", "msg_zh": f"无法找到 id {bangumi_id}"},
         )
 
-    await bangumi_repo.update_simple(bangumi_id, {"deleted": False})
+    await bangumi_repo.update_simple(bangumi_id, BangumiPatch(deleted=False))
     await session.commit()
 
     _title = data.title

@@ -1,10 +1,11 @@
 """BangumiRepository tests (post-0008: series_id required, legacy cols dropped)."""
 import pytest
+from pydantic import ValidationError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from module.domain.models import Bangumi
 from module.domain.models.series import Series
-from module.repositories.bangumi import BangumiRepository
+from module.repositories.bangumi import BangumiPatch, BangumiRepository, SeriesPatch
 from module.repositories.exceptions import ConcurrentModificationError
 
 
@@ -152,8 +153,8 @@ class TestBangumiRepository:
 
         updated = await repo.update(
             bangumi.id,
-            {"group_name": "UpdatedGroup"},
             expected_version=initial_version,
+            patch=BangumiPatch(group_name="UpdatedGroup"),
         )
 
         assert updated.group_name == "UpdatedGroup"
@@ -164,10 +165,12 @@ class TestBangumiRepository:
         series = await _add_series(db_session)
 
         bangumi = await repo.create({"series_id": series.id, "group_name": "G"})
-        await repo.update(bangumi.id, {"group_name": "Updated"}, bangumi.version)
+        await repo.update(bangumi.id, bangumi.version, BangumiPatch(group_name="Updated"))
 
         with pytest.raises(ConcurrentModificationError):
-            await repo.update(bangumi.id, {"group_name": "Updated Again"}, expected_version=1)
+            await repo.update(
+                bangumi.id, expected_version=1, patch=BangumiPatch(group_name="Updated Again")
+            )
 
     async def test_soft_delete_sets_deleted_flag(self, db_session):
         repo = BangumiRepository(db_session)
@@ -549,7 +552,7 @@ class TestBangumiRepository:
         series = await _add_series(db_session)
 
         bangumi = await repo.create({"series_id": series.id, "group_name": "G"})
-        success = await repo.update_simple(bangumi.id, {"group_name": "Updated"})
+        success = await repo.update_simple(bangumi.id, BangumiPatch(group_name="Updated"))
 
         assert success is True
 
@@ -558,20 +561,46 @@ class TestBangumiRepository:
 
     async def test_update_simple_returns_false_when_not_found(self, db_session):
         repo = BangumiRepository(db_session)
-        success = await repo.update_simple(99999, {"group_name": "Updated"})
+        success = await repo.update_simple(99999, BangumiPatch(group_name="Updated"))
         assert success is False
 
-    async def test_update_simple_ignores_id_and_version(self, db_session):
+    async def test_patch_rejects_id_and_version(self):
+        with pytest.raises(ValidationError):
+            BangumiPatch(id=99999)
+        with pytest.raises(ValidationError):
+            BangumiPatch(version=99999)
+
+    async def test_update_simple_writes_only_the_fields_passed(self, db_session):
+        repo = BangumiRepository(db_session)
+        series = await _add_series(db_session)
+
+        bangumi = await repo.create({
+            "series_id": series.id, "group_name": "G", "dpi": "1080p",
+            "path_override": "/old",
+        })
+        await repo.update_simple(bangumi.id, BangumiPatch(dpi=None, offset=2))
+
+        found = await repo.get_by_id(bangumi.id)
+        assert (found.group_name, found.dpi, found.offset, found.path_override) == (
+            "G", None, 2, "/old"
+        )
+
+    async def test_update_simple_writes_series_patch(self, db_session):
         repo = BangumiRepository(db_session)
         series = await _add_series(db_session)
 
         bangumi = await repo.create({"series_id": series.id, "group_name": "G"})
-        original_id = bangumi.id
-        await repo.update_simple(bangumi.id, {"id": 99999, "version": 99999, "group_name": "Updated"})
+        await repo.update_simple(
+            bangumi.id,
+            BangumiPatch(path_override="/new"),
+            SeriesPatch(canonical_title="New", season=3, poster_url=None),
+        )
 
-        found = await repo.get_by_id(original_id)
-        assert found.id == original_id
-        assert found.group_name == "Updated"
+        found = await repo.get_by_id(bangumi.id)
+        assert (found.title, found.season, found.poster, found.save_path) == (
+            "New", 3, None, "/new"
+        )
+        assert found.year == series.year
 
     async def test_get_by_mikan_bangumi_url_returns_match(self, db_session):
         repo = BangumiRepository(db_session)

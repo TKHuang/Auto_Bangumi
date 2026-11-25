@@ -10,6 +10,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from module.conf.config import settings
 from module.domain.parser.title_parser import TitleParser
 from module.repositories import BangumiRepository, RSSRepository, TorrentRepository
+from module.repositories.bangumi import SeriesPatch
 
 if TYPE_CHECKING:
     from module.domain.models import Bangumi  # noqa: F401
@@ -108,7 +109,7 @@ class PosterService:
                 poster_link = await self.fetch_poster(_title, _season)
             if poster_link:
                 await self.bangumi_repo.update_simple(
-                    bangumi.id, {"poster_link": poster_link}
+                    bangumi.id, series=SeriesPatch(poster_url=poster_link)
                 )
                 logger.info(f"Updated poster for {_title}: {poster_link}")
                 return {

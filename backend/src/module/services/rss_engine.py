@@ -13,7 +13,7 @@ from module.mikan.parser import (
     extract_mikan_ids_from_rss,
 )
 from module.network.request_contents import RequestContent
-from module.repositories.bangumi import BangumiRepository
+from module.repositories.bangumi import BangumiPatch, BangumiRepository
 from module.repositories.torrent import TorrentRepository
 from module.services.download_submit import mark_submitted, submit
 from module.services.downloader.interface import DownloaderProtocol
@@ -271,7 +271,7 @@ class RSSEngine:
         inserted_count = await torrent_repo.add_all_or_ignore(new_torrents)
         logger.debug(f"[Engine] download_bangumi: inserted {inserted_count}/{len(new_torrents)} torrents")
         await mark_submitted(session, bangumi.id, result)
-        await bangumi_repo.update_simple(bangumi.id, {"eps_collect": True})
+        await bangumi_repo.update_simple(bangumi.id, BangumiPatch(eps_collect=True))
         await session.commit()
 
         return BackfillResult(
