@@ -34,3 +34,15 @@ Blocked by: 07
   - item 11 回歸：舊視窗改 filter 後 300ms 內關窗再開，舊 debounce 計時器在新視窗又發請求，訂閱卡住、選擇被蓋。debounce 建立時記下 `previewGeneration`，觸發時世代不同就不做事。紅 `expected 2 to be 1`，綠。審查探針 `reopen-orphan` 現在 `newCalls 1`、可關窗、送出 `excluded ['h-new']`（基準是 3 次請求、不能關窗）。
   - 接受的取捨（不修）：單筆第一次預覽若永遠沒回應，訂閱與關窗都會卡住，要改 filter 或展開卡片重試（`first-pending`）。基準靠的是那個「意外的第二個請求」，item 11 已決定移除；前端加逾時會讓慢的 RSS 分析誤判失敗。
   - 剩下的 baseline：改 filter 後新預覽明確失敗時，會送出舊預覽的選擇（兩版相同）。
+- 2026-11-25 後端項目實作（基準 `81b48321`；4、6、11 由另一個 agent 處理，Status 不動）：
+  1. 紅 `assert [['a', 's', 'c']] == [['a']]`（`TestRecreateRemovesOldTasks`）→ 綠 passed；06 審查探針改成 `torrents_delete` 完全沒被呼叫（基準 `[['c']]`）。舊任務改用 `get_visible_by_bangumi`，commit 後再用 `get_hashes_owned_elsewhere` 去掉別的番劇擁有的 hash。`fd1cf6bf`
+  2. 紅單筆與批次都 `assert [] == [['d']]`（`TestWriteFailsAfterSubmit`）→ 綠 2 passed；探針 `after submit 1 compensated [['b']]`。`download_bangumi` 第三階段失敗時自己 rollback，刪掉這次送出、別的番劇沒擁有的 hash（補償邏輯從 collector 搬到 `download_submit.undo_submitted`，兩邊共用）。`b1eaaab1`
+  3. 紅 `'Successfully subscribed 2 bangumi.' == 'Subscribed 1/2 bangumi. Failed: Anime Bad'`、`(True, 200) == (False, 500)`（`TestBatchDownloadError`）→ 綠 2 passed。下載丟例外的項目標成 `download_failed`，沿用既有的部分成功訊息；全部失敗就是既有的 500「未能订阅任何番剧」，和單筆訂閱報錯一致（番劇列仍已存檔，下次 RSS 更新會補下載）。`7b767401`
+  5. 紅 `sqlite3.IntegrityError: UNIQUE constraint failed: torrent.hash, torrent.bangumi_id`（先刪任務再送出才撞）→ 綠：回 409 `Old Show already has this torrent. Re-download it from that bangumi.`，下載器零呼叫。`91f85e85`
+  7. 紅 `{'rss_id': None} != {'rss_id': 1}`、`{'rss_link': ''} != {...}` 等（`test_partial_patch_writes_only_the_fields_sent`）→ 綠 passed。只寫 `model_fields_set` 裡的欄位；沒送標題、季、年份時不搬檔也不改 `path_override`。WebUI 送整個物件，行為不變（既有 update 測試全過）。`8af132a9`
+  8. 紅 `assert 500 == 422`（`test_invalid_year_is_rejected_before_moving_files`）→ 綠 passed：`BangumiUpdate.year` 驗證器只接受 `int()` 能轉的字串，回 FastAPI 預設 422 `detail[0].loc == ["body","year"]`，`move_torrent` 沒被呼叫。`f08f4e79`
+  9. 紅 vitest `expected "spy" to be called with ... + id: 7`（`webui/src/api/download.test.ts`）→ 綠 1 passed。修在 WebUI：後端 `collect_season` 的契約本來就是「已存番劇帶 id」（`_posted` 測試 helper），用 rss/標題反查在聚合 RSS 和同名多季時會猜錯；而且 `collection()` 目前沒有任何呼叫者（收集按鈕已移除，見 `collect-button-removal.test.ts`）。`1665ea26`
+  10. 紅 `TypeError: too many positional arguments`（`autospec` 的 `create_downloader`）→ 綠 passed；空 DB 上實跑 `--execute` 輸出 `"executed": 0` 不再崩潰。`0589396a`
+  12. 紅兩種 PATCH（`poster_url`、`canonical_title`）都 `assert 500 == 404`（`test_series_edit_during_delete.py`，改自 `route.sh`）→ 綠 2 passed。`refresh` 找不到資料列時回既有的 404 `series not found`。`87fb780b`
+  13. （來自 08）紅 `assert 500 == 200` → 綠：`GET /rss/torrent` 回每筆 `downloader_unreachable`，內容和 `/bangumi/torrent/{id}` 完全相同。`4fd53b14`
+  驗證：後端全套 1743 → 1755 passed / 2 skipped / 4 xfailed（+12 是上面的回歸測試：1、5、7、8、10、13 各一個，2、3、12 各兩個）；WebUI vitest 35 passed；ruff F401/F841/F811/F821 維持 49。
