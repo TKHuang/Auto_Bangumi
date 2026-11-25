@@ -122,6 +122,7 @@
     "please_update": "Please Update AutoBangumi!",
     "rss_link": "RSS Link",
     "rename_busy": "Background rename is running. Please try again shortly.",
+    "version_conflict": "This bangumi was changed in another tab or by another user. Reload the page and edit again.",
     "success": "Success!",
     "update_failed": "Update Failed!",
     "update_success": "Update Success!"

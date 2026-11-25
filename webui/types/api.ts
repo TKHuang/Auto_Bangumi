@@ -21,6 +21,7 @@ export interface ApiError {
   status: StatusCode;
   msg_en: string;
   msg_zh: string;
+  error_type?: string;
 }
 
 export interface ApiSuccess {

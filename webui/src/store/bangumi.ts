@@ -91,6 +91,14 @@ export const useBangumiStore = defineStore('bangumi', () => {
     }
   }
 
+  function showUpdateConflict(error: any) {
+    if (error?.status === 409 && error?.error_type === 'version_conflict') {
+      message.error(t('notify.version_conflict'));
+      return;
+    }
+    showRenameBusy(error);
+  }
+
   const opts = {
     showMessage: true,
     onSuccess() {
@@ -100,7 +108,7 @@ export const useBangumiStore = defineStore('bangumi', () => {
 
   const { execute: updateRule } = useApi(apiBangumi.updateRule, {
     ...opts,
-    onError: showRenameBusy,
+    onError: showUpdateConflict,
   });
   const { execute: enableRule } = useApi(apiBangumi.enableRule, opts);
   const { execute: disableRule } = useApi(apiBangumi.disableRule, opts);

@@ -28,6 +28,9 @@ export interface BangumiRule {
   // /bangumi/get/all endpoint returns null; the slow /completion-status
   // call patches in real numbers when it resolves.
   completed_count: number | null;
+  // Saved rows only. Sent back on update so a stale edit gets a 409.
+  version?: number;
+  series_version?: number;
 }
 
 export interface BangumiAPI extends Omit<BangumiRule, 'filter' | 'rss_link'> {

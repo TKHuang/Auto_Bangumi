@@ -1,6 +1,6 @@
 import Axios from 'axios';
 import type { AxiosError, AxiosResponse } from 'axios';
-import type { ApiSuccess, StatusCode } from '#/api';
+import type { ApiError, StatusCode } from '#/api';
 
 export const axios = Axios.create({
   withCredentials: true,
@@ -8,10 +8,11 @@ export const axios = Axios.create({
 
 axios.interceptors.response.use(
   (res: AxiosResponse) => res,
-  (err: AxiosError<ApiSuccess>) => {
+  (err: AxiosError<Omit<ApiError, 'status'>>) => {
     const status = err.response?.status as StatusCode;
     const msg_en = err.response?.data.msg_en ?? '';
     const msg_zh = err.response?.data.msg_zh ?? '';
+    const error_type = err.response?.data.error_type;
     const suppressErrorMessage = Boolean((err.config as any)?.suppressErrorMessage);
 
     const message = useMessage();
@@ -70,6 +71,7 @@ axios.interceptors.response.use(
       status,
       msg_en,
       msg_zh,
+      ...(error_type ? { error_type } : {}),
     };
 
     return Promise.reject(error);
