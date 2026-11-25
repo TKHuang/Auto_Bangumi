@@ -146,6 +146,7 @@ One ORM row type and three wire shapes, with one conversion each way:
 - `BangumiUpdate`: the PATCH `/bangumi/update/{id}` body. The route splits it into `BangumiPatch` (bangumi columns, `save_path` goes to `path_override`) and `SeriesPatch` (`canonical_title`, `season`, `year`, `poster_url`) from `repositories/bangumi.py`. `update_simple` / `update` write only the fields a patch was given.
 
 `submit` (`services/download_submit.py`) takes the save path explicitly: `bangumi.save_path` for a row, the candidate's `save_path` or a generated path in `collect_season`.
+Never await the downloader with a write pending: read, commit, `submit`, then a short write (`mark_submitted`) and commit. SQLite has one write lock, and a WebUI write that waits for it past `busy_timeout` fails with `database is locked`.
 
 ### TorrentState
 
