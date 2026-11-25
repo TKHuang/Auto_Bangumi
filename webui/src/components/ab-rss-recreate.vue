@@ -64,11 +64,13 @@ let abortController: AbortController | null = null;
 // Torrent previews per bangumi (keyed by index in bangumiList)
 const previews = ref<Map<number, TorrentPreview[]>>(new Map());
 const previewLoading = ref<Set<number>>(new Set());
-// Latest preview request per index. A response is applied only while its
-// request is still the latest, so a reply for a closed dialog or an older
-// filter never lands on the current list. An identical request already in
-// flight is reused instead of replaced.
-const previewRequests = new Map<number, { key: string }>();
+// Parameters of the latest preview request per index, and a counter bumped on
+// every list reset. A response is applied only when it was sent for the
+// current list with the latest parameters, so a reply for a closed dialog or
+// an older filter never lands on the current list, while any reply for the
+// current parameters still counts.
+const latestPreviewKey = new Map<number, string>();
+let previewGeneration = 0;
 
 // Unified loading state for preventing accidental close
 const isAnyLoading = computed(
@@ -118,20 +120,20 @@ async function loadPreview(index: number) {
   if (!request) return;
 
   const key = JSON.stringify(request);
-  if (previewRequests.get(index)?.key === key) return;
-  const token = { key };
-  previewRequests.set(index, token);
+  const generation = previewGeneration;
+  const isCurrent = () =>
+    generation === previewGeneration && latestPreviewKey.get(index) === key;
+  latestPreviewKey.set(index, key);
   previewLoading.value.add(index);
   try {
     const torrents = await apiDownload.analysisTorrents(...request);
-    if (previewRequests.get(index) === token) {
+    if (isCurrent()) {
       previews.value.set(index, torrents);
     }
   } catch (e) {
     console.error(e);
   } finally {
-    if (previewRequests.get(index) === token) {
-      previewRequests.delete(index);
+    if (isCurrent()) {
       previewLoading.value.delete(index);
     }
   }
@@ -234,7 +236,8 @@ function handleParsingFailedError(
 function resetBangumi() {
   bangumiList.value = [];
   previews.value.clear();
-  previewRequests.clear();
+  latestPreviewKey.clear();
+  previewGeneration += 1;
   previewLoading.value.clear();
   debouncedLoadPreview.clear();
   expandedIndex.value = null;

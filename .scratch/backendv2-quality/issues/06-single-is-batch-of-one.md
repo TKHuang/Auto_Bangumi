@@ -64,3 +64,9 @@ Blocked by: 03
 ### 2026-11-25 第二輪審查（review_step07_pre_issue11）
 
 `b155789a` 的 token 讓「同一參數的第二次預覽」取代第一次：第一次成功回應被丟掉，第二次失敗或還在等時，畫面沒有預覽，送出空選擇。初次開啟本來就會發兩次相同預覽（直接呼叫一次、filter watcher debounce 一次）。修正：同 index 已有相同參數的請求在飛時直接沿用，不再發第二次；參數不同（改 filter、換視窗）仍以最新為準。紅：兩個新測試 `keeps the first preview when its identical duplicate fails/is pending` 失敗。綠：30/30、vue-tsc、build。突變檢查：拿掉 token 判斷時 `previous single preview arrives late` 失敗。舊測試刪掉一條依賴重複請求的 `escape-close` 斷言（父元件仍能透過 `show` 關閉視窗，過期保護仍被該測試覆蓋）。
+
+### 2026-11-25 第三輪（recheck_0d6a3715）
+
+`0d6a3715` 合併相同請求後，第一次失敗就沒有第二次機會（`edge-first-fails` 送出 `[[],[]]`，基準有預覽）。改成：請求照舊每次都發，回應只要「同一個清單世代（`previewGeneration`，每次 reset +1）且參數等於該 index 最新參數」就套用，loading 也只由這種回應解除。這樣任一個相同參數的請求成功就會顯示（同基準），換視窗或改 filter 的舊回應仍被擋下。新測試 `shows the identical duplicate preview when the first request fails` 先紅後綠；31/31、vue-tsc、build 通過。recheck 探針：`edge-first-fails` 與基準相同；`edge-filter` 送出目前 filter 的結果（基準送出舊結果）；`edge-reopen` 舊回應不再顯示，也不會提早解除新視窗 loading。
+
+`edge-submit-pending`（新預覽未回來時按訂閱會帶舊選擇）是基準就有的，記到 issue 13。

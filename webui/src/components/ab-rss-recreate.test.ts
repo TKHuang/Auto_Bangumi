@@ -377,3 +377,19 @@ it('keeps the first preview while its identical duplicate is pending', async () 
   await flushPromises();
   expect(api.subscribe.mock.calls[0].slice(3)).toEqual([['h-ep1'], []]);
 });
+
+it('shows the identical duplicate preview when the first request fails', async () => {
+  let failFirst!: (error: Error) => void;
+  api.analysisTorrents.mockImplementationOnce(
+    () => new Promise<ReturnType<typeof torrent>[]>((_resolve, reject) => { failFirst = reject; })
+  );
+  api.analysisTorrents.mockResolvedValueOnce([torrent('ep', false)]);
+  await openRecreate({ data: [bangumiApi({ title_raw: 'Solo' })] });
+  await waitDebounce();
+  failFirst(new Error('temporary feed error'));
+  await flushPromises();
+  expect(wrapper!.text()).toContain('ep');
+  await wrapper!.find('button').trigger('click');
+  await flushPromises();
+  expect(api.subscribe.mock.calls[0].slice(3)).toEqual([['h-ep'], []]);
+});

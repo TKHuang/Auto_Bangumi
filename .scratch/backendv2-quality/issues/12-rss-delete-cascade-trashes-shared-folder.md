@@ -40,3 +40,7 @@ Status: resolved
 ### 2026-11-25 第二輪審查（review_step07_pre_issue11）
 
 `7144733b` 的 split 比對把網址本身的逗號當成分隔符，`?tags=anime,sub` 這種 RSS 在 `rss_link` 逐字相同時也配不到，刪除回報成功卻留下番劇與檔案。修正：整串 `rss_link` 精確相等也算命中，再加上逐段精確比對。紅：`test_cascade_url_fallback_matches_url_containing_commas` 失敗 `assert ['whole'] == []`。綠：probe `/tmp/ab-review07-0teuex/rss_review.py` 輸出 `literal-comma … sent_to_downloader ['a']`，`query-prefix` 仍保留；完整後端 1724 passed。
+
+### 2026-11-25 第三輪（recheck_0d6a3715）
+
+已知、不再處理的邊角：若有第三個 RSS 的網址剛好逐字等於某番劇整串 `rss_link`（例如 `A,B`），整串比對會把那個番劇算給第三個 RSS。單看字串無法分辨「清單」與「含逗號的單一網址」，基準版 `instr` 也同樣命中。另一個基準就有的：`?tags=anime` 會命中 `rss_link` 為 `?tags=anime,sub` 的舊番劇（逗號切開後的第一段相等）。兩者都只影響 `rss_id` 為空的舊資料。

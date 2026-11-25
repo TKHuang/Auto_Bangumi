@@ -16,3 +16,4 @@ Blocked by: 07
 每一項先寫失敗的回歸測試再修。
 
 ## Comments
+- 2026-11-25 recheck：6. **新預覽還沒回來就按訂閱，會送出舊選擇配新規則**（`ab-rss-recreate.vue:~395`，`edge-submit-pending` 兩版都送出 `h-ep`）。
