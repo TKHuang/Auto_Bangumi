@@ -7,8 +7,6 @@ from unittest.mock import AsyncMock, MagicMock, patch
 
 import module.scheduler.jobs.rss_refresh as _rss_refresh_module
 from module.scheduler.jobs.rss_refresh import (
-    _build_global_filter_pattern,
-    _is_globally_filtered,
     _parse_torrent_title,
     _trigger_downloads,
     rss_refresh_job,
@@ -49,49 +47,6 @@ def _reset_rss_refresh_lock():
 
 
 # ---------------------------------------------------------------------------
-# Unit tests for helper functions
-# ---------------------------------------------------------------------------
-
-
-class TestBuildGlobalFilterPattern:
-    def test_empty_filter_list_returns_none(self):
-        with patch("module.scheduler.jobs.rss_refresh.settings") as mock_settings:
-            mock_settings.rss_parser.filter = []
-            result = _build_global_filter_pattern()
-        assert result is None
-
-    def test_single_literal_filter(self):
-        with patch("module.scheduler.jobs.rss_refresh.settings") as mock_settings:
-            mock_settings.rss_parser.filter = ["720"]
-            result = _build_global_filter_pattern()
-        assert result is not None
-        assert "720" in result
-
-    def test_multiple_filters_joined(self):
-        with patch("module.scheduler.jobs.rss_refresh.settings") as mock_settings:
-            mock_settings.rss_parser.filter = ["720", r"\d+-\d"]
-            result = _build_global_filter_pattern()
-        assert result is not None
-        # Should contain both patterns
-        assert "720" in result
-        assert r"\d+-\d" in result
-
-
-class TestIsGloballyFiltered:
-    def test_no_pattern_never_filters(self):
-        assert _is_globally_filtered("Some Anime [1080p]", None) is False
-
-    def test_match_returns_true(self):
-        assert _is_globally_filtered("Some Anime [720p]", "720") is True
-
-    def test_no_match_returns_false(self):
-        assert _is_globally_filtered("Some Anime [1080p]", "720") is False
-
-    def test_case_insensitive(self):
-        assert _is_globally_filtered("ANIME_720P.mkv", "720p") is True
-
-
-# ---------------------------------------------------------------------------
 # Integration tests for rss_refresh_job
 # ---------------------------------------------------------------------------
 
@@ -123,7 +78,7 @@ class TestRssRefreshJob:
             patch("module.scheduler.jobs.rss_refresh.RSSRepository") as mock_rss_repo_cls,
             patch("module.scheduler.jobs.rss_refresh.RssPipeline") as mock_pipeline_cls,
             patch("module.scheduler.jobs.rss_refresh.RSSEngine.parse_rss_feed", return_value=[]),
-            patch("module.scheduler.jobs.rss_refresh._build_global_filter_pattern", return_value=None),
+            patch("module.scheduler.jobs.rss_refresh.settings.rss_parser.filter", []),
         ):
             # Set up context manager for MikanClient
             mock_mikan_client = AsyncMock()
@@ -196,11 +151,8 @@ class TestRssRefreshJob:
                 "module.scheduler.jobs.rss_refresh.RSSEngine.parse_rss_feed",
                 return_value=[torrent_720, torrent_1080],
             ),
-            # Global filter pattern that matches "720"
-            patch(
-                "module.scheduler.jobs.rss_refresh._build_global_filter_pattern",
-                return_value="720",
-            ),
+            # Global filter rule that matches "720"
+            patch("module.scheduler.jobs.rss_refresh.settings.rss_parser.filter", ["720"]),
             patch(
                 "module.scheduler.jobs.rss_refresh._parse_torrent_title",
                 return_value=("Anime", 1, None, None),
@@ -226,8 +178,10 @@ class TestRssRefreshJob:
         assert len(items) == 2
         assert items[0].raw_name == "Anime S01E01 [720p].mkv"
         assert items[0].globally_filtered is True
+        assert items[0].global_filter_matches == ("720",)
         assert items[1].raw_name == "Anime S01E01 [1080p].mkv"
         assert items[1].globally_filtered is False
+        assert items[1].global_filter_matches == ()
 
     @pytest.mark.asyncio
     async def test_fetch_error_is_caught_and_status_updated(self):
@@ -257,10 +211,7 @@ class TestRssRefreshJob:
                 "module.scheduler.jobs.rss_refresh.RSSEngine.parse_rss_feed",
                 side_effect=Exception("Network error"),
             ),
-            patch(
-                "module.scheduler.jobs.rss_refresh._build_global_filter_pattern",
-                return_value=None,
-            ),
+            patch("module.scheduler.jobs.rss_refresh.settings.rss_parser.filter", []),
         ):
             mock_mikan_client = AsyncMock()
             mock_mikan_cls.return_value.__aenter__ = AsyncMock(return_value=mock_mikan_client)
@@ -308,7 +259,7 @@ class TestRssRefreshJob:
             patch("module.scheduler.jobs.rss_refresh.RSSRepository") as mock_rss_repo_cls,
             patch("module.scheduler.jobs.rss_refresh.RssPipeline") as mock_pipeline_cls,
             patch("module.scheduler.jobs.rss_refresh.RSSEngine.parse_rss_feed", return_value=[]),
-            patch("module.scheduler.jobs.rss_refresh._build_global_filter_pattern", return_value=None),
+            patch("module.scheduler.jobs.rss_refresh.settings.rss_parser.filter", []),
         ):
             mock_mikan_client = AsyncMock()
             mock_mikan_cls.return_value.__aenter__ = AsyncMock(return_value=mock_mikan_client)
@@ -394,7 +345,6 @@ class TestRssRefreshJob:
             patch("module.scheduler.jobs.rss_refresh.RSSEngine.parse_rss_feed", return_value=[]),
             patch("module.scheduler.jobs.rss_refresh.RSSEngine.download_bangumi", new_callable=AsyncMock) as mock_download_bangumi,
             patch("module.scheduler.jobs.rss_refresh._trigger_downloads", new_callable=AsyncMock) as mock_trigger_downloads,
-            patch("module.scheduler.jobs.rss_refresh._build_global_filter_pattern", return_value=None),
             patch("module.scheduler.jobs.rss_refresh.settings") as mock_settings,
         ):
             mock_create_downloader.return_value = AsyncMock()

@@ -8,6 +8,15 @@ MIKAN_SEASON_RSS_PATTERN = re.compile(
     r"mikanani\.me/RSS/Bangumi\?.*bangumiId=\d+.*subgroupid=\d+", re.IGNORECASE
 )
 
+
+def is_mikan_season_rss(rss_link: str) -> bool:
+    """Return True when the first link of a comma-separated rss_link is a Mikan season RSS."""
+    if not rss_link:
+        return False
+    first_rss_link = rss_link.split(",")[0]
+    return bool(MIKAN_SEASON_RSS_PATTERN.search(first_rss_link))
+
+
 ENV_TO_ATTR = {
     "program": {
         "AB_INTERVAL_TIME": ("rss_time", lambda e: int(e)),

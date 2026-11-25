@@ -17,7 +17,6 @@ from __future__ import annotations
 
 import asyncio
 import logging
-import re
 from dataclasses import dataclass
 from typing import Optional
 
@@ -28,6 +27,11 @@ from ...conf import settings
 from ...concurrency.registry import build_mikan_limiter_from_settings
 from ...concurrency.rss_lock import RssLockRegistry
 from ...database.engine import AsyncSessionLocal
+from ...domain.filters import (
+    compile_global_filter,
+    excludes_by_filter,
+    matching_global_filters,
+)
 from ...domain.models.torrent import Torrent
 from ...domain.models.bangumi import Bangumi
 from ...domain.parser.title_parser import TitleParser
@@ -54,39 +58,6 @@ def _get_rss_lock_registry() -> RssLockRegistry:
     if _rss_lock_registry is None:
         _rss_lock_registry = RssLockRegistry()
     return _rss_lock_registry
-
-
-def _build_global_filter_pattern() -> Optional[str]:
-    """Compile global exclusion filter from settings into a single regex pattern.
-
-    Returns None when there is no global filter configured.
-    """
-    filters = settings.rss_parser.filter
-    if not filters:
-        return None
-    return "|".join(re.escape(f) if not _is_regex(f) else f for f in filters)
-
-
-def _is_regex(pattern: str) -> bool:
-    """Heuristic: treat pattern as raw regex when it contains regex metacharacters."""
-    return bool(re.search(r"[\\^$.*+?{}|\[\]()]", pattern))
-
-
-def _is_globally_filtered(torrent_name: str, global_pattern: Optional[str]) -> bool:
-    """Return True when `torrent_name` matches the global exclusion pattern."""
-    if not global_pattern:
-        return False
-    return bool(re.search(global_pattern, torrent_name, re.IGNORECASE))
-
-
-def _matching_global_filters(torrent_name: str) -> tuple[str, ...]:
-    """Return configured global filters that match `torrent_name`."""
-    matches: list[str] = []
-    for pattern in settings.rss_parser.filter:
-        regex = pattern if _is_regex(pattern) else re.escape(pattern)
-        if re.search(regex, torrent_name, re.IGNORECASE):
-            matches.append(pattern)
-    return tuple(matches)
 
 
 def _build_feed_item(
@@ -190,16 +161,14 @@ async def _trigger_downloads(
         if bangumi is None:
             continue
 
-        if bangumi.filter:
-            pattern = bangumi.filter.replace(",", "|")
-            if re.search(pattern, torrent.name, re.IGNORECASE):
-                logger.debug(
-                    "[rss_refresh] skip filtered torrent: bangumi=%s name=%s filter=%s",
-                    bangumi.id,
-                    torrent.name,
-                    bangumi.filter,
-                )
-                continue
+        if excludes_by_filter(torrent.name, bangumi.filter):
+            logger.debug(
+                "[rss_refresh] skip filtered torrent: bangumi=%s name=%s filter=%s",
+                bangumi.id,
+                torrent.name,
+                bangumi.filter,
+            )
+            continue
 
         _rr_title = effective_title(bangumi)
         _rr_season = effective_season(bangumi)
@@ -359,7 +328,8 @@ async def run_refresh_once(rss_id: int | None = None) -> RefreshRunResult:
                     one = await rss_repo.get_by_id(rss_id)
                     rss_items = [one] if one else []
 
-                global_filter_pattern = _build_global_filter_pattern()
+                global_filter_rules = settings.rss_parser.filter
+                global_filter = compile_global_filter(global_filter_rules)
 
                 for rss in rss_items:
                     if rss.last_status == "Recreating":
@@ -389,11 +359,11 @@ async def run_refresh_once(rss_id: int | None = None) -> RefreshRunResult:
                             )
                             continue
 
-                        globally_filtered = _is_globally_filtered(
-                            torrent.name, global_filter_pattern
+                        globally_filtered = bool(
+                            global_filter and global_filter.search(torrent.name)
                         )
                         global_filter_matches = (
-                            _matching_global_filters(torrent.name)
+                            matching_global_filters(torrent.name, global_filter_rules)
                             if globally_filtered
                             else ()
                         )

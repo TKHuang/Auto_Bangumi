@@ -1,5 +1,4 @@
 import logging
-import re
 from pathlib import Path
 from typing import Any, Optional
 
@@ -9,7 +8,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from module.api.middleware.auth import get_current_user
 from module.conf import settings
-from module.conf.const import MIKAN_SEASON_RSS_PATTERN
+from module.conf.const import is_mikan_season_rss
 from module.concurrency.activation_lock import try_acquire_bangumi_activation_lock
 from module.concurrency.rename_lock import rename_lock_guard
 from module.database.engine import get_db_session
@@ -19,6 +18,7 @@ from module.domain.bangumi_view import (
     effective_season,
     effective_title,
 )
+from module.domain.filters import excludes_by_filter
 from module.domain.value_objects import gen_save_path
 from module.models.bangumi import Bangumi, BangumiUpdate
 from module.repositories.bangumi import BangumiRepository
@@ -57,13 +57,6 @@ def _poster_needs_refresh(bangumi) -> bool:
     if isinstance(poster, str) and poster.startswith(("http://", "https://")):
         return False
     return True
-
-
-def _is_mikan_season_rss(rss_link: str) -> bool:
-    if not rss_link:
-        return False
-    first_rss_link = rss_link.split(",")[0]
-    return bool(MIKAN_SEASON_RSS_PATTERN.search(first_rss_link))
 
 
 async def _match_torrents_list(
@@ -587,13 +580,8 @@ async def download_torrent(torrent_id: int = Query(...), session: AsyncSession =
 
     if not bangumi:
         matched = await bangumi_repo.match_torrent(torrent.name)
-        if matched:
-            if matched.filter == "":
-                bangumi = matched
-            else:
-                _filter = matched.filter.replace(",", "|")
-                if not re.search(_filter, torrent.name, re.IGNORECASE):
-                    bangumi = matched
+        if matched and not excludes_by_filter(torrent.name, matched.filter):
+            bangumi = matched
 
     if not bangumi:
         return JSONResponse(
@@ -864,7 +852,7 @@ async def backfill_source(bangumi_id: int, session: AsyncSession = Depends(get_d
             },
         )
 
-    if not _is_mikan_season_rss(bangumi.rss_link):
+    if not is_mikan_season_rss(bangumi.rss_link):
         return JSONResponse(
             status_code=400,
             content={

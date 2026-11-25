@@ -65,7 +65,7 @@ class SeasonCollectorService:
                 if not link:
                     return st.search_season(bangumi)
                 else:
-                    return st.get_torrents(link, bangumi.filter.replace(",", "|"))
+                    return st.get_torrents(link, bangumi.filter)
 
         legacy_torrents = await asyncio.to_thread(_fetch_torrents)
 

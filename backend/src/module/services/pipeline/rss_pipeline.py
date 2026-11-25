@@ -18,7 +18,6 @@ resolution (Branch A: no homepage → skip resolver entirely).
 from __future__ import annotations
 
 import logging
-import re
 from dataclasses import dataclass
 from datetime import datetime
 from typing import Optional
@@ -27,6 +26,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from module.concurrency.rss_lock import RssLockRegistry
 from module.conf import settings
+from module.domain.filters import excludes_by_filter
 from module.mikan.parser import MikanRef, build_season_rss_url
 from module.mikan.resolver import MikanResolver
 from module.repositories.bangumi import BangumiRepository
@@ -213,27 +213,25 @@ async def finalize_resolved_item(
                 filter_value,
             )
             return
-    elif bangumi.filter:
-        pattern = bangumi.filter.replace(",", "|")
-        if re.search(pattern, item.raw_name, re.IGNORECASE):
-            if bangumi.pending_review:
-                await torrent_repo.create_or_ignore({
-                    "bangumi_id": bangumi.id,
-                    "rss_id": item.rss_id,
-                    "name": item.raw_name,
-                    "url": item.url,
-                    "hash": item.info_hash,
-                    "homepage": item.homepage,
-                    "mikan_bangumi_id": mikan_ref.mikan_bangumi_id,
-                    "mikan_subgroup_id": mikan_ref.mikan_subgroup_id,
-                })
-            logger.debug(
-                "[pipeline] skip torrent excluded by bangumi filter: hash=%s bangumi=%s filter=%s",
-                item.info_hash,
-                bangumi.id,
-                bangumi.filter,
-            )
-            return
+    elif excludes_by_filter(item.raw_name, bangumi.filter):
+        if bangumi.pending_review:
+            await torrent_repo.create_or_ignore({
+                "bangumi_id": bangumi.id,
+                "rss_id": item.rss_id,
+                "name": item.raw_name,
+                "url": item.url,
+                "hash": item.info_hash,
+                "homepage": item.homepage,
+                "mikan_bangumi_id": mikan_ref.mikan_bangumi_id,
+                "mikan_subgroup_id": mikan_ref.mikan_subgroup_id,
+            })
+        logger.debug(
+            "[pipeline] skip torrent excluded by bangumi filter: hash=%s bangumi=%s filter=%s",
+            item.info_hash,
+            bangumi.id,
+            bangumi.filter,
+        )
+        return
 
     await torrent_repo.create_or_ignore({
         "bangumi_id": bangumi.id,

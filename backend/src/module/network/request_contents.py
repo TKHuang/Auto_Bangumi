@@ -5,6 +5,7 @@ import xml.etree.ElementTree as ET
 import defusedxml.ElementTree as DefusedET
 
 from module.conf import settings
+from module.domain.filters import bangumi_filter_pattern, global_filter_pattern
 from module.models import Torrent
 
 from .request_url import RequestURL
@@ -17,12 +18,12 @@ class RequestContent(RequestURL):
     def _get_filter(self, _filter: str = None) -> str | None:
         # Handle filter: None uses default, empty string means no filter
         if _filter is None:
-            return "|".join(settings.rss_parser.filter)
+            return global_filter_pattern(settings.rss_parser.filter)
         elif _filter == "":
             # Empty string means don't filter anything
             return None
         else:
-            return _filter.replace(",", "|")
+            return bangumi_filter_pattern(_filter)
 
     def get_torrents(
         self,

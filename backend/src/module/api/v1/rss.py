@@ -15,6 +15,7 @@ from module.domain.bangumi_view import (
     effective_title,
     effective_year,
 )
+from module.domain.filters import excludes_by_filter
 from module.domain.value_objects import APIResponse, BangumiParsingError, ResponseModel
 from module.models import (
     Bangumi,
@@ -808,9 +809,7 @@ async def get_pending_torrent_preview(
             "name": torrent.name,
             "url": torrent.url,
             "homepage": torrent.homepage,
-            "filter": AsyncRSSEngine.torrent_excluded_by_filter(
-                torrent.name, filter_value
-            ),
+            "filter": excludes_by_filter(torrent.name, filter_value),
             "hash": torrent.hash,
         }
         for torrent in torrents

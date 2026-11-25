@@ -2,11 +2,11 @@
 
 import asyncio
 import logging
-import re
 
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from module.conf import settings
+from module.domain.filters import excludes_by_filter
 from module.domain.models.bangumi import Bangumi
 from module.domain.models.torrent import Torrent
 from module.domain.value_objects import gen_save_path
@@ -147,14 +147,6 @@ class RSSEngine:
         return torrents
 
     @staticmethod
-    def torrent_excluded_by_filter(torrent_name: str, bangumi_filter: str) -> bool:
-        """Shared exclusion rule for matching, pending preview and download."""
-        if not bangumi_filter:
-            return False
-        pattern = bangumi_filter.replace(",", "|")
-        return bool(re.search(pattern, torrent_name, re.IGNORECASE))
-
-    @staticmethod
     async def download_bangumi(
         session: AsyncSession,
         downloader: DownloaderProtocol,
@@ -235,7 +227,7 @@ class RSSEngine:
             torrent
             for torrent in title_matched
             if (torrent.hash and torrent.hash.lower() in included_hash_set)
-            or not RSSEngine.torrent_excluded_by_filter(torrent.name, bangumi.filter)
+            or not excludes_by_filter(torrent.name, bangumi.filter)
         ]
 
         if not filtered_torrents:

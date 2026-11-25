@@ -1,6 +1,6 @@
 # 收斂過濾規則與 Mikan 連結判斷的 helper
 
-Status: ready-for-agent
+Status: resolved
 Blocked by: 01
 
 來源：`spec.md` 發現 5、`review/02_download_paths_and_filters.md` 發現 2、3、4。
@@ -10,3 +10,26 @@ Blocked by: 01
 - `is_mikan_season_rss` 只留一份，採用「只看第一個連結」的語意，放在 `conf/const.py` 的 `MIKAN_SEASON_RSS_PATTERN` 旁邊。
 
 ## Comments
+
+## Answer
+
+三條規則各只剩一份，行為不變（範圍見下方「已知差異」）。
+
+- 番劇過濾：`module/domain/filters.py` 的 `excludes_by_filter(name, bangumi_filter)`。空字串一律代表「不排除」。呼叫點改成它：`services/rss_engine.py`（`download_bangumi`）、`api/v1/rss.py`（待審預覽）、`scheduler/jobs/rss_refresh.py`（`_trigger_downloads`）、`api/v1/bangumi.py`（重新下載）、`services/pipeline/rss_pipeline.py`（`finalize_resolved_item`）。`RSSEngine.torrent_excluded_by_filter` 已刪除。`collector.py` 改成直接傳 `bangumi.filter`，因為 `_get_filter` 本來就會把逗號換成 `|`，先換一次是多餘的。
+- 全域過濾：`compile_global_filter(rules)` 每次 refresh 只編譯一次；合併後是空字串時回傳 None。`matching_global_filters(name, rules)` 提供 `global_filter_matches`。`request_contents._get_filter` 改用 `global_filter_pattern` 和 `bangumi_filter_pattern`，三種輸入的語意不變。`_build_global_filter_pattern`、`_is_regex`、`_is_globally_filtered`、`_matching_global_filters` 已刪除。
+- Mikan：`module/conf/const.py` 的 `is_mikan_season_rss`，緊鄰 `MIKAN_SEASON_RSS_PATTERN`，維持「只看第一個連結」。
+
+### 證據
+
+- 等價比對：`review/02_filter_equivalence.py` 原樣複製了 HEAD 39d72c54 的舊實作，用 60000 組隨機輸入和新 helper 比對。番劇過濾（三種舊寫法）、`global_filter_matches`、`_get_filter`、Mikan 判斷都是 0 個差異。全域判斷有 1 個差異，在下方說明。
+- 這個腳本抓到一個差異，已經修正：全域規則是 `[""]` 時（`AB_NOT_CONTAIN=""` 會產生這個值），舊版不過濾任何東西。第一版的 `compile_global_filter` 卻會排除全部，現在改成依合併後的字串判斷。
+- 測試：`uv run python -m pytest src/tests -q -p no:cacheprovider` 結果是 1686 passed, 2 skipped, 4 xfailed。baseline 1677 是在 HEAD 副本上用同一份預設設定重跑得到的。差 +9 的來源：`test_rss_refresh.py` 刪掉 7 個測舊私有函式的單元測試（`TestBuildGlobalFilterPattern` 3 個、`TestIsGloballyFiltered` 4 個），新增 `tests/test_domain/test_filters.py` 共 16 個，涵蓋原本那 7 個情境，並補上 `excludes_by_filter`、`matching_global_filters`、`is_mikan_season_rss` 的測試。整合測試原本 patch `_build_global_filter_pattern`，現在改 patch `settings.rss_parser.filter`，720p 那個案例另外檢查 `global_filter_matches == ("720",)`。
+- `uvx ruff check --select F401,F841,F811,F821 src/module` 回報 49 個錯誤，和 baseline 相同。
+- 用 `rg` 檢查，已找不到 `_is_regex`、`_build_global_filter_pattern`、`torrent_excluded_by_filter`、`_is_mikan_season_rss`。`replace(",", "|")` 只剩 `domain/filters.py` 和 `tests/test_e2e/conftest.py` 裡的 fake。
+
+### 已知差異（只發生在設定裡有不合法的 regex 時）
+
+- 有一條全域規則本身就是不合法的 regex（例如單獨一個 `[`）時，它的括號會把後面的規則吞進同一個字元類別。舊版會對不含特殊字元的規則做 `re.escape`，所以吞進去的內容不一樣，結果也可能不同。比對中 44914 組「每條規則各自合法」的規則組合是 0 個差異，唯一的差異就出在這種情況。審查時「`_is_regex` 沒有作用」的結論只對單條規則成立，對串接後的整條 pattern 不完全成立。
+- 規則不合法時，`re.error` 現在會在 refresh 開始編譯時就拋出，不再等到處理第一個有 hash 的種子。兩種情況都由 `run_refresh_once` 最外層的 `except` 接住，回傳 `ok=False`。唯一的差別是：沒有任何種子要處理的那次 refresh，以前回 `ok=True`，現在回 `ok=False`。
+
+另外發現一個 HEAD 就有的 bug，已開 `09-empty-global-filter-drops-all.md` 追蹤，這次沒有修。
