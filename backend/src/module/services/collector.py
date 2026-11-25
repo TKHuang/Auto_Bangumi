@@ -9,12 +9,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from module.conf import settings
 from module.domain.models.torrent import Torrent
-from module.domain.value_objects import (
-    OwnedTorrents,
-    ResponseModel,
-    TrackedTorrent,
-    gen_save_path,
-)
+from module.domain.value_objects import ResponseModel, gen_save_path
 from module.mikan.parser import extract_mikan_ids_from_rss
 from module.models import BangumiCandidate
 from module.repositories.bangumi import BangumiPatch, BangumiRepository
@@ -25,69 +20,15 @@ from module.services.identity_resolver import (
     find_conflicting_mikan_subscription,
     resolve_series_for_rss,
 )
-from module.services.download_submit import mark_submitted, submit
+from module.services.download_submit import (
+    mark_submitted,
+    submit,
+    tracked_for_rollback,
+    undo_submitted,
+)
 from module.services.rss_engine import BackfillResult, RSSEngine
 
 logger = logging.getLogger(__name__)
-
-
-async def _tracked_for_rollback(
-    torrent_repo: TorrentRepository, hashes: list[str]
-) -> OwnedTorrents:
-    """Where the torrents being rolled back were saved.
-
-    The failed transaction can refuse reads. The torrents are still removed
-    from the downloader then, only without the folder cleanup.
-    """
-    try:
-        return await torrent_repo.tracked_with_ownership(hashes)
-    except Exception as e:
-        logger.warning(f"[Collector] Could not read save paths for rollback: {e}")
-        return OwnedTorrents(torrents=[], owns_folder=_owns_no_folder)
-
-
-async def _owns_no_folder(_torrent: TrackedTorrent) -> bool:
-    return False
-
-
-async def _undo_submitted(
-    session: AsyncSession,
-    downloader: DownloaderProtocol,
-    submitted: list[str],
-    owner_ids: set[int],
-) -> None:
-    """Roll back a failed subscribe and remove what it sent to the downloader.
-
-    Only hashes this call submitted are removed, and only those no bangumi
-    outside ``owner_ids`` also owns: they share one downloader task. If that
-    cannot be read, nothing is removed.
-    """
-    await session.rollback()
-    if not submitted:
-        return
-    torrent_repo = TorrentRepository(session)
-    try:
-        shared = await torrent_repo.get_hashes_owned_elsewhere(submitted, owner_ids)
-    except Exception as e:
-        logger.error(
-            f"[Collector] Could not read torrent owners, leaving "
-            f"{len(submitted)} submitted torrents in the downloader: {e}"
-        )
-        return
-    owned = [h for h in submitted if TorrentRepository._norm(h) not in shared]
-    if not owned:
-        return
-    logger.warning(
-        f"[Collector] Rolling back - removing {len(owned)} torrents from downloader"
-    )
-    try:
-        await downloader.torrents_delete(
-            owned,
-            await _tracked_for_rollback(torrent_repo, owned),
-            delete_files=True,
-        )
-    except Exception as cleanup_error:
-        logger.error(f"[Collector] Failed to cleanup downloader: {cleanup_error}")
 
 
 @dataclass(frozen=True)
@@ -393,7 +334,7 @@ class SeasonCollectorService:
                 try:
                     await downloader.torrents_delete(
                         successfully_added_hashes,
-                        await _tracked_for_rollback(torrent_repo, successfully_added_hashes),
+                        await tracked_for_rollback(torrent_repo, successfully_added_hashes),
                         delete_files=True,
                     )
                 except Exception as cleanup_error:
@@ -535,7 +476,7 @@ class SeasonCollectorService:
                 f"[Collector] Subscription for RSS ID {rss_id} failed, "
                 f"rolling back: {e}"
             )
-            await _undo_submitted(session, downloader, submitted, created_ids)
+            await undo_submitted(session, downloader, submitted, created_ids)
             await _mark_rss_error(session, rss_id)
             raise
 

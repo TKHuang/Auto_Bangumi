@@ -15,7 +15,7 @@ from module.mikan.parser import (
 from module.network.request_contents import RequestContent
 from module.repositories.bangumi import BangumiPatch, BangumiRepository
 from module.repositories.torrent import TorrentRepository
-from module.services.download_submit import mark_submitted, submit
+from module.services.download_submit import mark_submitted, submit, undo_submitted
 from module.services.downloader.interface import DownloaderProtocol
 
 logger = logging.getLogger(__name__)
@@ -167,7 +167,9 @@ class RSSEngine:
         READ, then insert and commit the new rows, then NETWORK through
         ``submit``, then a SHORT WRITE. No DB write lock is held during the
         slow downloader call, and rows the downloader rejects stay
-        undownloaded for the next RSS refresh to retry.
+        undownloaded for the next RSS refresh to retry. If the SHORT WRITE
+        fails, the torrents this call submitted are removed from the
+        downloader again and the error is raised.
         """
         bangumi_repo = BangumiRepository(session)
         torrent_repo = TorrentRepository(session)
@@ -268,11 +270,19 @@ class RSSEngine:
             )
 
         # --- Phase 3: SHORT write transaction (persist results) ---
-        inserted_count = await torrent_repo.add_all_or_ignore(new_torrents)
-        logger.debug(f"[Engine] download_bangumi: inserted {inserted_count}/{len(new_torrents)} torrents")
-        await mark_submitted(session, bangumi.id, result)
-        await bangumi_repo.update_simple(bangumi.id, BangumiPatch(eps_collect=True))
-        await session.commit()
+        try:
+            inserted_count = await torrent_repo.add_all_or_ignore(new_torrents)
+            logger.debug(f"[Engine] download_bangumi: inserted {inserted_count}/{len(new_torrents)} torrents")
+            await mark_submitted(session, bangumi.id, result)
+            await bangumi_repo.update_simple(bangumi.id, BangumiPatch(eps_collect=True))
+            await session.commit()
+        except Exception as e:
+            logger.error(
+                f"[Engine] download_bangumi {bangumi_id}: saving the submitted "
+                f"torrents failed, removing them from the downloader: {e}"
+            )
+            await undo_submitted(session, downloader, result.submitted, {bangumi.id})
+            raise
 
         return BackfillResult(
             ok=True,

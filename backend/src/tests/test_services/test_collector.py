@@ -12,7 +12,8 @@ from module.domain.models.torrent import Torrent, TorrentState
 from module.domain.value_objects import ResponseModel, TrackedTorrent
 from module.models import BangumiCandidate
 from module.repositories.rss import RSSRepository
-from module.services.collector import SeasonCollectorService, _tracked_for_rollback
+from module.services.collector import SeasonCollectorService
+from module.services.download_submit import tracked_for_rollback
 from module.services.rss_engine import BackfillResult
 from module.services.downloader.interface import TorrentInfo
 
@@ -784,7 +785,7 @@ async def test_rollback_paths_fall_back_to_none_when_the_transaction_refuses_rea
     repo = AsyncMock()
     repo.tracked_with_ownership.side_effect = RuntimeError("transaction is inactive")
 
-    tracked = await _tracked_for_rollback(repo, ["h1"])
+    tracked = await tracked_for_rollback(repo, ["h1"])
 
     assert tracked.torrents == []
     assert await tracked.owns_folder(TrackedTorrent("h1", "/any/Season 1")) is False
@@ -963,6 +964,77 @@ class TestSubscribeCompensation:
         finally:
             request.stop()
 
+        assert _deleted_hashes(mock_downloader) == [["d"]]
+
+
+def _fail_after_submit():
+    """Make the WRITE that follows an accepted submit fail."""
+
+    async def fail(*args):
+        raise RuntimeError("post-submit persist failed")
+
+    return patch("module.services.rss_engine.mark_submitted", fail)
+
+
+async def _owned_by_other_bangumi(session, series: Series, torrent_hash: str) -> None:
+    from module.repositories.bangumi import BangumiRepository
+    from module.repositories.torrent import TorrentRepository
+
+    other_rss = await _rss(session, "https://example.com/rss/other")
+    other = await BangumiRepository(session).create({
+        "series_id": series.id,
+        "group_name": "OtherGroup",
+        "rss_link": other_rss.url,
+        "rss_id": other_rss.id,
+        "filter": "",
+    })
+    await TorrentRepository(session).create({
+        "name": "[OtherGroup] Anime Comp - 01",
+        "url": f"https://example.com/{torrent_hash}.torrent",
+        "hash": torrent_hash,
+        "bangumi_id": other.id,
+        "rss_id": other_rss.id,
+        "downloaded": True,
+    })
+    await session.commit()
+
+
+class TestWriteFailsAfterSubmit:
+    """Issue 13 item 2."""
+
+    @pytest.mark.asyncio
+    async def test_single_removes_what_it_submitted(self, async_session, mock_downloader):
+        series = await _add_series(async_session, "Anime Comp")
+        await _owned_by_other_bangumi(async_session, series, "b")
+        rss = await _rss(async_session, "https://example.com/rss/comp")
+        request = _patch_feed("b", "d")
+        try:
+            with _fail_after_submit(), pytest.raises(RuntimeError):
+                await SeasonCollectorService.subscribe_season(
+                    async_session, mock_downloader, _dto(series, rss.url, rss.id)
+                )
+        finally:
+            request.stop()
+
+        mock_downloader.add_torrents.assert_awaited_once()
+        assert _deleted_hashes(mock_downloader) == [["d"]]
+        assert mock_downloader.torrents_delete.await_args.kwargs["delete_files"] is True
+
+    @pytest.mark.asyncio
+    async def test_batch_removes_what_it_submitted(self, async_session, mock_downloader):
+        series = await _add_series(async_session, "Anime Comp")
+        await _owned_by_other_bangumi(async_session, series, "b")
+        rss = await _rss(async_session, "https://example.com/rss/comp")
+        request = _patch_feed("b", "d")
+        try:
+            with _fail_after_submit():
+                await SeasonCollectorService.subscribe_batch(
+                    async_session, mock_downloader, [_dto(series, rss.url)], rss.id
+                )
+        finally:
+            request.stop()
+
+        mock_downloader.add_torrents.assert_awaited_once()
         assert _deleted_hashes(mock_downloader) == [["d"]]
 
 
