@@ -23,15 +23,13 @@ from ....domain.value_objects import (
     TrackedTorrent,
 )
 from ..interface import RenameOutcome, TorrentFile, TorrentInfo
+from .cloud_fs import CloudFs
 from .session import PikPakSession, pikpak_retry_async
 
 logger = logging.getLogger(__name__)
 
 # Regex pattern to extract torrent hash from magnet links
 MAGNET_HASH_PATTERN = re.compile(r"urn:btih:([a-fA-F0-9]{40})", re.IGNORECASE)
-
-# Maximum folder recursion depth to prevent infinite loops
-MAX_FOLDER_DEPTH = 20
 
 TASK_CACHE_TTL = 60
 
@@ -75,6 +73,7 @@ class PikPakDownloader:
     def __init__(self, username: str, password: str):
         self._session = PikPakSession(username, password)
         self._client = self._session.client
+        self._fs = CloudFs(self._client)
         self._task_cache: list[dict] | None = None
         self._task_cache_time: float = 0
 
@@ -96,21 +95,6 @@ class PikPakDownloader:
     def _invalidate_task_cache(self):
         self._task_cache = None
         self._task_cache_time = 0
-
-    def _invalidate_path_cache(self):
-        """Clear pikpakapi's internal folder-path-to-ID cache.
-
-        The singleton PikPakDownloader preserves the pikpakapi client across
-        requests. Its ``_path_id_cache`` maps cloud folder paths to IDs and
-        never expires, so after a folder is deleted and recreated the cache
-        still holds the old (now-invalid) folder ID.
-
-        Call this at the start of every rename/listing cycle so that
-        ``path_to_id`` will re-query PikPak for fresh IDs.
-        """
-        if hasattr(self._client, "_path_id_cache"):
-            self._client._path_id_cache.clear()
-            logger.debug("[PikPak] Cleared _path_id_cache")
 
     @pikpak_retry_async(max_retries=3, initial_delay=10.0)
     async def auth(self) -> bool:
@@ -189,39 +173,6 @@ class PikPakDownloader:
 
         return None
 
-    async def _get_or_create_folder(self, path: str) -> str | None:
-        """Get or create nested folder structure in PikPak cloud.
-
-        Creates all intermediate folders if they don't exist.
-
-        Args:
-            path: Folder path like "/downloads/Bangumi/Anime/SeriesName".
-
-        Returns:
-            Folder ID of the leaf folder, or None if creation fails.
-        """
-        # Ensure path starts with / for path_to_id
-        if not path.startswith("/"):
-            path = f"/{path}"
-
-        logger.debug(f"Getting or creating folder: {path}")
-        try:
-            path_ids = await self._client.path_to_id(path, create=True)
-        except Exception as e:
-            if "cannot be repeated" in str(e):
-                logger.debug(f"Folder already exists (concurrent create): {path}")
-                path_ids = await self._client.path_to_id(path, create=False)
-            else:
-                raise
-
-        if path_ids:
-            folder_id = path_ids[-1].get("id")
-            logger.debug(f"Folder ready: {path} -> {folder_id}")
-            return folder_id
-
-        logger.error(f"Failed to get or create folder: {path}")
-        return None
-
     @staticmethod
     def _by_hash(tracked: Sequence[TrackedTorrent]) -> dict[str, TrackedTorrent]:
         return {t.hash.lower(): t for t in tracked if t.hash and t.save_path}
@@ -274,7 +225,7 @@ class PikPakDownloader:
                         # Check if files still exist for this task
                         earlier = tracked.get(task_hash.lower())
                         if earlier:
-                            files = await self._list_files_in_folder(earlier.save_path)
+                            files = await self._fs.list_files_in_folder(earlier.save_path)
                             if not files:
                                 # Files deleted, allow redownload
                                 if task_id:
@@ -351,7 +302,7 @@ class PikPakDownloader:
         full_path = save_path or settings.downloader.path
 
         # Create folder structure first
-        folder_id = await self._get_or_create_folder(full_path)
+        folder_id = await self._fs.get_or_create_folder(full_path)
         if not folder_id:
             raise RuntimeError(f"Failed to create folder: {full_path}")
 
@@ -407,7 +358,7 @@ class PikPakDownloader:
         Returns:
             List of TorrentInfo objects with hash, name, state, progress, save_path, files.
         """
-        self._invalidate_path_cache()
+        self._fs.invalidate_path_cache()
 
         all_tasks = await self._get_all_tasks_cached()
         torrents: list[TorrentInfo] = []
@@ -496,257 +447,6 @@ class PikPakDownloader:
             if task_hash and task_hash.lower() == torrent_hash.lower():
                 return task.get("file_id")
         return None
-
-    async def _find_file_id_by_path(
-        self,
-        cloud_path: str,
-        *,
-        warn_on_miss: bool = True,
-    ) -> str | None:
-        """Find a file ID by its full cloud path.
-
-        Validates full path resolution to avoid returning a parent folder ID
-        when the target file doesn't exist (which would cause file_rename to
-        rename the folder, corrupting directory structure).
-
-        Args:
-            cloud_path: Full path like "/downloads/Bangumi/Series/S01E01.mkv".
-
-        Args:
-            warn_on_miss: When False, partial/missing resolution is logged at
-                debug level instead of warning. Use this for probe-style checks
-                where the caller has a fallback path and doesn't want noisy logs.
-
-        Returns:
-            File ID if found, None otherwise.
-        """
-        # Ensure path starts with /
-        if not cloud_path.startswith("/"):
-            cloud_path = f"/{cloud_path}"
-
-        # Use path_to_id to resolve the path - it returns list of {id, name} dicts
-        logger.debug(f"Looking up file ID for path: {cloud_path}")
-        try:
-            path_info = await self._client.path_to_id(cloud_path, create=False)
-            if path_info:
-                returned_path = "/".join([p.get("name", "") for p in path_info])
-                requested_path = cloud_path.lstrip("/")
-
-                if returned_path != requested_path:
-                    log_fn = logger.warning if warn_on_miss else logger.debug
-                    log_fn(
-                        f"Partial path resolution in _find_file_id_by_path: "
-                        f"requested '{cloud_path}' but resolved to "
-                        f"'/{returned_path}'. Returning None to prevent "
-                        f"operating on wrong file/folder."
-                    )
-                    return None
-
-                file_id = path_info[-1].get("id")
-                logger.debug(f"Found file ID: {file_id} for path: {cloud_path}")
-                return file_id
-        except Exception as e:
-            logger.debug(f"path_to_id failed for {cloud_path}: {e}")
-
-        log_fn = logger.warning if warn_on_miss else logger.debug
-        log_fn(f"Could not find file ID for path: {cloud_path}")
-        return None
-
-    async def _find_file_or_folder_id_by_name(
-        self, parent_folder_path: str, name: str
-    ) -> tuple[str | None, str]:
-        """Find a file or folder ID by exact name match in parent folder.
-
-        More reliable than path_to_id for similar filenames, especially
-        with Chinese characters where path_to_id may return incorrect results.
-
-        Args:
-            parent_folder_path: Parent folder path (e.g., "AB" or "/AB").
-            name: Exact filename or folder name to find.
-
-        Returns:
-            Tuple of (file_id, kind) where kind is 'drive#file' or 'drive#folder'.
-            Returns (None, "") if not found.
-        """
-        # Ensure path starts with /
-        if not parent_folder_path.startswith("/"):
-            parent_folder_path = f"/{parent_folder_path}"
-
-        logger.debug(
-            f"Looking up file/folder by name: '{name}' in folder: {parent_folder_path}"
-        )
-
-        try:
-            # Get folder ID first
-            path_info = await self._client.path_to_id(
-                parent_folder_path, create=False
-            )
-            if not path_info:
-                logger.debug(f"Parent folder not found: {parent_folder_path}")
-                return None, ""
-
-            folder_id = path_info[-1].get("id")
-            if not folder_id:
-                return None, ""
-
-            # List files in folder
-            result = await self._client.file_list(parent_id=folder_id)
-            files = result.get("files", [])
-
-            # Match by exact filename
-            for f in files:
-                if f.get("name") == name:
-                    file_id = f.get("id")
-                    kind = f.get("kind", "")
-                    logger.debug(f"Found {kind}: id={file_id} for name='{name}'")
-                    return file_id, kind
-
-            logger.debug(f"File/folder not found: '{name}' in {parent_folder_path}")
-            return None, ""
-
-        except Exception as e:
-            logger.debug(f"Error finding file by name: {e}")
-            return None, ""
-
-    async def _list_files_in_folder(
-        self,
-        folder_path: str,
-        _visited_ids: set[str] | None = None,
-        _depth: int = 0,
-    ) -> list[TorrentFile]:
-        """List all files in a PikPak cloud folder.
-
-        Recursively lists files, returning media/subtitle files for the Renamer.
-        Includes cycle detection to prevent infinite recursion from circular
-        folder references.
-
-        Args:
-            folder_path: Cloud folder path like "/downloads/Bangumi/Series Name/Season 1".
-            _visited_ids: Internal set of already-visited folder IDs (for cycle detection).
-            _depth: Internal recursion depth counter.
-
-        Returns:
-            List of TorrentFile objects with file names.
-        """
-        if _visited_ids is None:
-            _visited_ids = set()
-
-        # Safety: prevent infinite recursion
-        if _depth > MAX_FOLDER_DEPTH:
-            logger.warning(
-                f"Max folder depth ({MAX_FOLDER_DEPTH}) exceeded at: {folder_path}"
-            )
-            return []
-
-        files: list[TorrentFile] = []
-
-        try:
-            # Get folder ID from path
-            if not folder_path.startswith("/"):
-                folder_path = f"/{folder_path}"
-
-            path_info = await self._client.path_to_id(folder_path, create=False)
-            if not path_info:
-                logger.debug(f"Folder not found: {folder_path}")
-                return files
-
-            # Validate we got the full path, not a partial match (stale path detection)
-            returned_path = "/".join([p.get("name", "") for p in path_info])
-            requested_path = folder_path.lstrip("/")
-
-            if returned_path != requested_path:
-                logger.warning(
-                    f"Stale path detected: requested '{folder_path}' "
-                    f"but PikPak only resolved to '/{returned_path}'. "
-                    f"Folder may have been moved or deleted."
-                )
-                return files  # Fail fast - don't list wrong folder
-
-            folder_id = path_info[-1].get("id")
-            if not folder_id:
-                return files
-
-            # Cycle detection: skip if we've already visited this folder
-            if folder_id in _visited_ids:
-                logger.warning(
-                    f"Circular folder reference detected: {folder_path} "
-                    f"(folder_id={folder_id} already visited)"
-                )
-                return files
-
-            _visited_ids.add(folder_id)
-
-            # List files in the folder
-            result = await self._client.file_list(parent_id=folder_id)
-            file_list = result.get("files", [])
-
-            for f in file_list:
-                file_name = f.get("name", "")
-                file_kind = f.get("kind", "")
-
-                # Include files (not folders)
-                if file_kind == "drive#file":
-                    files.append(
-                        TorrentFile(name=file_name, size=0, path=file_name)
-                    )
-                elif file_kind == "drive#folder":
-                    # Recursively list files in subfolders
-                    sub_path = f"{folder_path}/{file_name}"
-                    sub_files = await self._list_files_in_folder(
-                        sub_path, _visited_ids, _depth + 1
-                    )
-                    # Prepend subfolder name to file paths
-                    for sf in sub_files:
-                        files.append(
-                            TorrentFile(
-                                name=f"{file_name}/{sf.name}", size=0, path=f"{file_name}/{sf.path}"
-                            )
-                        )
-
-        except Exception as e:
-            logger.warning(f"[PikPak] Error listing files in {folder_path}: {e}")
-
-        return files
-
-    async def _list_direct_files_in_folder(
-        self, folder_path: str
-    ) -> list[TorrentFile]:
-        """List only direct (non-recursive) files in a PikPak cloud folder.
-
-        Unlike _list_files_in_folder, this does NOT recurse into subfolders.
-        Used to find media files that were moved from a collection subfolder
-        to the save_path root by a previous rename cycle.
-
-        Args:
-            folder_path: Cloud folder path to list.
-
-        Returns:
-            List of TorrentFile objects for files directly in the folder.
-        """
-        files: list[TorrentFile] = []
-        try:
-            if not folder_path.startswith("/"):
-                folder_path = f"/{folder_path}"
-
-            path_info = await self._client.path_to_id(folder_path, create=False)
-            if not path_info:
-                return files
-
-            folder_id = path_info[-1].get("id")
-            if not folder_id:
-                return files
-
-            result = await self._client.file_list(parent_id=folder_id)
-            for f in result.get("files", []):
-                if f.get("kind") == "drive#file":
-                    file_name = f.get("name", "")
-                    files.append(
-                        TorrentFile(name=file_name, size=0, path=file_name)
-                    )
-        except Exception as e:
-            logger.debug(f"[PikPak] Error listing direct files in {folder_path}: {e}")
-
-        return files
 
     @staticmethod
     def _task_display_name(task: dict[str, Any]) -> str:
@@ -839,156 +539,6 @@ class PikPakDownloader:
         ]
         return matched
 
-    async def _list_all_file_ids_in_folder(
-        self,
-        folder_path: str,
-        _visited_ids: set[str] | None = None,
-        _depth: int = 0,
-    ) -> list[str]:
-        """Recursively collect all file IDs in a folder and its subfolders.
-
-        Unlike _list_files_in_folder which returns TorrentFile objects,
-        this returns the actual PikPak file IDs needed for move/delete operations.
-        Includes cycle detection to prevent infinite recursion from circular
-        folder references.
-
-        Args:
-            folder_path: Cloud folder path like "/downloads/Bangumi/Series Name/Season 1".
-            _visited_ids: Internal set of already-visited folder IDs (for cycle detection).
-            _depth: Internal recursion depth counter.
-
-        Returns:
-            List of file IDs for all files (not folders) in the tree.
-        """
-        if _visited_ids is None:
-            _visited_ids = set()
-
-        # Safety: prevent infinite recursion
-        if _depth > MAX_FOLDER_DEPTH:
-            logger.warning(
-                f"Max folder depth ({MAX_FOLDER_DEPTH}) exceeded at: {folder_path}"
-            )
-            return []
-
-        file_ids: list[str] = []
-
-        try:
-            # Ensure path starts with /
-            if not folder_path.startswith("/"):
-                folder_path = f"/{folder_path}"
-
-            path_info = await self._client.path_to_id(folder_path, create=False)
-            if not path_info:
-                logger.debug(f"Folder not found: {folder_path}")
-                return file_ids
-
-            folder_id = path_info[-1].get("id")
-            if not folder_id:
-                return file_ids
-
-            # Cycle detection: skip if we've already visited this folder
-            if folder_id in _visited_ids:
-                logger.warning(
-                    f"Circular folder reference detected: {folder_path} "
-                    f"(folder_id={folder_id} already visited)"
-                )
-                return file_ids
-
-            _visited_ids.add(folder_id)
-
-            # List files in the folder
-            result = await self._client.file_list(parent_id=folder_id)
-            file_list = result.get("files", [])
-
-            for f in file_list:
-                file_id = f.get("id")
-                file_kind = f.get("kind", "")
-                file_name = f.get("name", "")
-
-                if file_kind == "drive#file":
-                    # It's a file - collect its ID
-                    if file_id:
-                        file_ids.append(file_id)
-                elif file_kind == "drive#folder":
-                    # It's a folder - recurse into it
-                    sub_path = f"{folder_path}/{file_name}"
-                    sub_ids = await self._list_all_file_ids_in_folder(
-                        sub_path, _visited_ids, _depth + 1
-                    )
-                    file_ids.extend(sub_ids)
-
-        except Exception as e:
-            logger.debug(f"Error listing file IDs in {folder_path}: {e}")
-
-        return file_ids
-
-    async def _delete_empty_folder(
-        self, folder_path: str, retries: int = 3, delay: float = 1.0
-    ) -> bool:
-        """Delete a folder if it's empty.
-
-        Checks if the folder has any files or subfolders, and deletes it
-        only if it's completely empty. Used for cleanup after move operations.
-
-        Since PikPak's batch move is async, this method retries with delays
-        to allow the move operation to complete before checking.
-
-        Args:
-            folder_path: Cloud folder path to check and potentially delete.
-            retries: Number of times to retry if folder is not empty.
-            delay: Seconds to wait between retries.
-
-        Returns:
-            True if folder was deleted or didn't exist, False if not empty.
-        """
-        # Ensure path starts with /
-        if not folder_path.startswith("/"):
-            folder_path = f"/{folder_path}"
-
-        for attempt in range(retries):
-            try:
-                # Get folder ID
-                path_info = await self._client.path_to_id(folder_path, create=False)
-                if not path_info:
-                    logger.debug(f"Folder not found (already deleted?): {folder_path}")
-                    return True
-
-                folder_id = path_info[-1].get("id")
-                if not folder_id:
-                    return True
-
-                # Check if folder is empty
-                result = await self._client.file_list(parent_id=folder_id)
-                files = result.get("files", [])
-
-                if files:
-                    if attempt < retries - 1:
-                        # PikPak move is async, wait and retry
-                        logger.debug(
-                            f"Folder not empty yet ({len(files)} items), "
-                            f"waiting {delay}s for async move to complete... "
-                            f"(attempt {attempt + 1}/{retries})"
-                        )
-                        await asyncio.sleep(delay)
-                        continue
-                    else:
-                        logger.debug(
-                            f"Folder not empty, skipping deletion: {folder_path} ({len(files)} items)"
-                        )
-                        return False
-
-                # Folder is empty, delete it
-                logger.info(f"Deleting empty source folder: {folder_path}")
-                await self._client.delete_to_trash(ids=[folder_id])
-                logger.debug(f"Successfully deleted empty folder: {folder_path}")
-                return True
-
-            except Exception as e:
-                logger.debug(f"Error checking/deleting folder {folder_path}: {e}")
-                return False
-
-        return False
-
     @pikpak_retry_async(max_retries=3, initial_delay=5.0)
     async def torrents_rename_file(
         self, torrent: TorrentInfo, old_path: str, new_path: str
@@ -1026,21 +576,21 @@ class PikPakDownloader:
 
         logger.info(f"Renaming file in PikPak: {full_old_path} -> {full_new_path}")
 
-        file_id = await self._find_file_id_by_path(full_old_path, warn_on_miss=False)
+        file_id = await self._fs.find_file_id_by_path(full_old_path, warn_on_miss=False)
         if not file_id:
-            file_id, kind = await self._find_file_or_folder_id_by_name(
+            file_id, kind = await self._fs.find_file_or_folder_id_by_name(
                 os.path.dirname(full_old_path),
                 os.path.basename(full_old_path),
             )
             if kind != "drive#file":
                 file_id = None
         if not file_id:
-            target_file_id = await self._find_file_id_by_path(
+            target_file_id = await self._fs.find_file_id_by_path(
                 full_new_path,
                 warn_on_miss=False,
             )
             if not target_file_id:
-                target_file_id, target_kind = await self._find_file_or_folder_id_by_name(
+                target_file_id, target_kind = await self._fs.find_file_or_folder_id_by_name(
                     os.path.dirname(full_new_path),
                     os.path.basename(full_new_path),
                 )
@@ -1060,12 +610,12 @@ class PikPakDownloader:
         # A move followed by a failed rename leaves the source file stranded in
         # the destination folder under its old name. Probe the final path before
         # moving so a collision is a true no-op.
-        target_file_id = await self._find_file_id_by_path(
+        target_file_id = await self._fs.find_file_id_by_path(
             full_new_path,
             warn_on_miss=False,
         )
         if not target_file_id:
-            target_file_id, target_kind = await self._find_file_or_folder_id_by_name(
+            target_file_id, target_kind = await self._fs.find_file_or_folder_id_by_name(
                 os.path.dirname(full_new_path),
                 os.path.basename(full_new_path),
             )
@@ -1090,7 +640,7 @@ class PikPakDownloader:
         # If parents differ, we need to move the file first
         if old_parent != new_parent:
             logger.debug(f"File needs to be moved from {old_parent} to {new_parent}")
-            target_folder_id = await self._get_or_create_folder(new_parent)
+            target_folder_id = await self._fs.get_or_create_folder(new_parent)
             if not target_folder_id:
                 logger.error(f"Failed to get/create target folder: {new_parent}")
                 return RenameOutcome.ERROR
@@ -1105,7 +655,7 @@ class PikPakDownloader:
 
                 # Try to clean up the source folder if it's now empty
                 # This will only succeed after all files have been moved out
-                await self._delete_empty_folder(old_parent)
+                await self._fs.delete_empty_folder(old_parent)
             except Exception as e:
                 logger.error(f"Failed to move file in PikPak: {e}")
                 return RenameOutcome.ERROR
@@ -1166,7 +716,7 @@ class PikPakDownloader:
             return deleted_any
 
         for name in {n for n in task_names if n}:
-            file_id, _kind = await self._find_file_or_folder_id_by_name(
+            file_id, _kind = await self._fs.find_file_or_folder_id_by_name(
                 current_path, name
             )
             if not file_id:
@@ -1196,7 +746,7 @@ class PikPakDownloader:
             return False
 
         current_path = tracked.save_path
-        folder_id = await self._find_file_id_by_path(current_path)
+        folder_id = await self._fs.find_file_id_by_path(current_path)
         if not folder_id:
             return False
 
@@ -1358,7 +908,7 @@ class PikPakDownloader:
         full_path = new_location
 
         # Ensure destination folder exists
-        dest_folder_id = await self._get_or_create_folder(full_path)
+        dest_folder_id = await self._fs.get_or_create_folder(full_path)
         if not dest_folder_id:
             logger.error(f"Failed to create destination folder: {full_path}")
             return None
@@ -1408,7 +958,7 @@ class PikPakDownloader:
                 f"[DEBUG] move_torrent: looking for '{torrent_name}' in '{current_path}'"
             )
 
-            source_id, kind = await self._find_file_or_folder_id_by_name(
+            source_id, kind = await self._fs.find_file_or_folder_id_by_name(
                 current_path, torrent_name
             )
             logger.debug(f"[DEBUG] move_torrent: source_id={source_id}, kind={kind}")
@@ -1433,7 +983,7 @@ class PikPakDownloader:
                     logger.debug(
                         f"[DEBUG] move_torrent: file not found by name, collecting all files from '{current_path}'"
                     )
-                    sub_ids = await self._list_all_file_ids_in_folder(current_path)
+                    sub_ids = await self._fs.list_all_file_ids_in_folder(current_path)
                     logger.debug(f"[DEBUG] move_torrent: sub_ids from folder={sub_ids}")
                     if sub_ids:
                         file_ids.update(sub_ids)
@@ -1470,7 +1020,7 @@ class PikPakDownloader:
             for source_folder in source_folders_to_cleanup:
                 # Don't delete if source and destination are the same
                 if source_folder != full_path:
-                    await self._delete_empty_folder(source_folder)
+                    await self._fs.delete_empty_folder(source_folder)
 
             return hashes_to_update
         except Exception as e:
@@ -1595,7 +1145,7 @@ class PikPakDownloader:
                 # After collection rename, PikPak's task may go stale because
                 # its original folder/file_id disappeared, while the moved files
                 # still exist in the save_path root.
-                root_files = await self._list_direct_files_in_folder(save_path)
+                root_files = await self._fs.list_direct_files_in_folder(save_path)
                 if self._task_represents_single_file(task):
                     matched_root_files = self._filter_root_files_for_task(task, root_files)
                     if matched_root_files:
@@ -1605,7 +1155,7 @@ class PikPakDownloader:
                     return root_files
                 if task_file_name:
                     collection_path = f"{save_path}/{task_file_name}"
-                    raw_files = await self._list_files_in_folder(collection_path)
+                    raw_files = await self._fs.list_files_in_folder(collection_path)
                     return [
                         TorrentFile(
                             name=f"{task_file_name}/{f.name}",
@@ -1614,7 +1164,7 @@ class PikPakDownloader:
                         )
                         for f in raw_files
                     ]
-                return await self._list_files_in_folder(save_path)
+                return await self._fs.list_files_in_folder(save_path)
 
         return []
 
@@ -1641,7 +1191,7 @@ class PikPakDownloader:
         elif task_file_name:
             collection_path = f"{save_path}/{task_file_name}"
             logger.info(f"[PikPak] Collection detected, listing: {collection_path}")
-            raw_files = await self._list_files_in_folder(collection_path)
+            raw_files = await self._fs.list_files_in_folder(collection_path)
             files = [
                 TorrentFile(
                     name=f"{task_file_name}/{f.name}",
@@ -1653,7 +1203,7 @@ class PikPakDownloader:
             # On retrigger, media files from a previous rename cycle
             # may have been moved to save_path root (parent folder).
             # Scan root for direct files and merge any not already found.
-            root_files = await self._list_direct_files_in_folder(save_path)
+            root_files = await self._fs.list_direct_files_in_folder(save_path)
             task_episode = self._episode_key_for_name(
                 self._task_display_name(task)
             )
@@ -1665,6 +1215,6 @@ class PikPakDownloader:
                     files.append(rf)
         else:
             logger.info(f"[PikPak] No file_name, listing save_path: {save_path}")
-            files = await self._list_files_in_folder(save_path)
+            files = await self._fs.list_files_in_folder(save_path)
         logger.info(f"[PikPak] Task '{task.get('name')}': found {len(files)} files")
         return files

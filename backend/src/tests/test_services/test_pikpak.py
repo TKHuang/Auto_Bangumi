@@ -321,7 +321,7 @@ class TestPikPakDownloaderTorrents:
         }]})
         tracked = track([h], "/downloads/Bangumi/Show/Season 1") if tracked_earlier else ()
 
-        with patch.object(pikpak_downloader, "_list_files_in_folder", AsyncMock(return_value=[])) as listing, \
+        with patch.object(pikpak_downloader._fs, "list_files_in_folder", AsyncMock(return_value=[])) as listing, \
              patch.object(pikpak_downloader, "_delete_tasks_direct", AsyncMock()) as delete_tasks:
             assert await pikpak_downloader.add_torrents(
                 urls=[f"magnet:?xt=urn:btih:{h}"], save_path="Show/Season 1", tracked=tracked,
@@ -712,7 +712,7 @@ class TestPikPakDownloaderTorrents:
         season_path = "downloads/Bangumi/Season 1"
         (shared,) = track(["a" * 40], season_path, owns_folder=False)
 
-        with patch.object(pikpak_downloader, "_find_file_id_by_path", AsyncMock(return_value="season_id")):
+        with patch.object(pikpak_downloader._fs, "find_file_id_by_path", AsyncMock(return_value="season_id")):
             assert await pikpak_downloader._cleanup_entire_save_path_if_safe("a" * 40, shared) is False
         pikpak_downloader._client.delete_to_trash.assert_not_awaited()
 
@@ -1518,7 +1518,7 @@ class TestStalePathDetection:
             }
         )
 
-        files = await pikpak_downloader._list_files_in_folder(
+        files = await pikpak_downloader._fs.list_files_in_folder(
             "/Bangumi/Title/Season 4"
         )
 
@@ -1547,7 +1547,7 @@ class TestStalePathDetection:
             }
         )
 
-        files = await pikpak_downloader._list_files_in_folder(
+        files = await pikpak_downloader._fs.list_files_in_folder(
             "/Bangumi/Title/Season 4"
         )
 
@@ -1561,7 +1561,7 @@ class TestInvalidatePathCache:
     @pytest.mark.asyncio
     async def test_invalidate_path_cache_clears_cache(self, pikpak_downloader):
         pikpak_downloader._client._path_id_cache = {"/some/path": {"id": "old_id"}}
-        pikpak_downloader._invalidate_path_cache()
+        pikpak_downloader._fs.invalidate_path_cache()
         assert pikpak_downloader._client._path_id_cache == {}
 
     @pytest.mark.asyncio
@@ -1571,8 +1571,7 @@ class TestInvalidatePathCache:
         _, mock_instance = mock_pikpak_api
         mock_instance.offline_list = AsyncMock(return_value={"tasks": []})
 
-        with patch.object(
-            pikpak_downloader, "_invalidate_path_cache"
+        with patch.object(pikpak_downloader._fs, "invalidate_path_cache"
         ) as mock_invalidate:
             await pikpak_downloader.torrents_info([])
             mock_invalidate.assert_called_once()
@@ -1869,7 +1868,7 @@ class TestListDirectFilesInFolder:
             }
         )
 
-        files = await pikpak_downloader._list_direct_files_in_folder("/Season 2")
+        files = await pikpak_downloader._fs.list_direct_files_in_folder("/Season 2")
 
         assert len(files) == 2
         assert files[0].name == "ep01.mkv"
@@ -1882,7 +1881,7 @@ class TestListDirectFilesInFolder:
         _, mock_instance = mock_pikpak_api
         mock_instance.path_to_id = AsyncMock(return_value=None)
 
-        files = await pikpak_downloader._list_direct_files_in_folder("/nonexistent")
+        files = await pikpak_downloader._fs.list_direct_files_in_folder("/nonexistent")
 
         assert files == []
 
@@ -1893,7 +1892,7 @@ class TestListDirectFilesInFolder:
         _, mock_instance = mock_pikpak_api
         mock_instance.path_to_id = AsyncMock(side_effect=Exception("API error"))
 
-        files = await pikpak_downloader._list_direct_files_in_folder("/broken")
+        files = await pikpak_downloader._fs.list_direct_files_in_folder("/broken")
 
         assert files == []
 
@@ -1912,11 +1911,11 @@ class TestMoveTorrentSharedFolder:
         torrent.name = "Raw Name [01]"
 
         with patch.object(pikpak_downloader._session, "ensure_valid_token", AsyncMock()), \
-             patch.object(pikpak_downloader, "_get_or_create_folder", AsyncMock(return_value="dest")), \
+             patch.object(pikpak_downloader._fs, "get_or_create_folder", AsyncMock(return_value="dest")), \
              patch.object(pikpak_downloader, "torrents_info", AsyncMock(return_value=[torrent])), \
-             patch.object(pikpak_downloader, "_find_file_or_folder_id_by_name", AsyncMock(return_value=(None, None))), \
-             patch.object(pikpak_downloader, "_list_all_file_ids_in_folder", AsyncMock(return_value=["f1", "f2"])), \
-             patch.object(pikpak_downloader, "_delete_empty_folder", AsyncMock()):
+             patch.object(pikpak_downloader._fs, "find_file_or_folder_id_by_name", AsyncMock(return_value=(None, None))), \
+             patch.object(pikpak_downloader._fs, "list_all_file_ids_in_folder", AsyncMock(return_value=["f1", "f2"])), \
+             patch.object(pikpak_downloader._fs, "delete_empty_folder", AsyncMock()):
             moved = await pikpak_downloader.move_torrent(
                 [h], track([h], "/shared/Season 1", owns_folder=not shared), "/new/Season 2"
             )
