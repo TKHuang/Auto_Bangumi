@@ -413,3 +413,67 @@ it('keeps a manual exclusion when an older identical preview arrives after it', 
   await flushPromises();
   expect(api.subscribe.mock.calls[0].slice(3)).toEqual([[], ['h-ep1']]);
 });
+
+describe('preview replies applied in request order', () => {
+  type Rows = ReturnType<typeof torrent>[];
+  function pendingRows() {
+    let finish!: (rows: Rows) => void;
+    const promise = new Promise<Rows>((resolve) => { finish = resolve; });
+    return { resolve: finish, promise };
+  }
+
+  it('shows a card-expand reload that returns after the automatic preview', async () => {
+    const automatic = pendingRows();
+    const expanded = pendingRows();
+    let bCount = 0;
+    api.analysisTorrents.mockReset();
+    api.analysisTorrents.mockImplementation(async (_feed, _filter, title) => {
+      if (title !== 'B') return [torrent('a', false)];
+      bCount++;
+      if (bCount === 1) return [torrent('ep1', false)];
+      return (bCount === 2 ? automatic : expanded).promise;
+    });
+    await openRecreate({ data: ['A', 'B'].map((title_raw) => bangumiApi({ title_raw })) });
+    await waitDebounce();
+    await leaf('rss.bangumi #2').trigger('click');
+    automatic.resolve([torrent('ep1', false)]);
+    await flushPromises();
+    expanded.resolve([torrent('ep1', false), torrent('ep2', false)]);
+    await flushPromises();
+    expect(wrapper!.text()).toContain('ep2');
+    await wrapper!.findAll('button').at(-1)!.trigger('click');
+    await flushPromises();
+    expect(api.subscribeBatch.mock.calls[0][3]?.[1]).toEqual({
+      included_hashes: ['h-ep1', 'h-ep2'],
+      excluded_hashes: [],
+    });
+  });
+
+  it('shows the latest reply after the filter returns to an earlier value', async () => {
+    const older = pendingRows();
+    const current = pendingRows();
+    let count720 = 0;
+    api.analysisTorrents.mockReset();
+    api.analysisTorrents.mockImplementation(async (_feed, filter) => {
+      if (filter !== '720') return new Promise<Rows>(() => {});
+      count720++;
+      if (count720 === 1) return [torrent('ep1', false)];
+      return (count720 === 2 ? older : current).promise;
+    });
+    await openRecreate({ data: [bangumiApi({ title_raw: 'Solo' })] });
+    await waitDebounce();
+    const form = wrapper!.getComponent(RuleStub);
+    for (const filter of ['1080', '720']) {
+      form.vm.$emit('update:rule', { ...form.props('rule'), filter: [filter] });
+      await waitDebounce();
+    }
+    older.resolve([torrent('ep1', false)]);
+    await flushPromises();
+    current.resolve([torrent('ep1', false), torrent('ep2', false)]);
+    await flushPromises();
+    expect(wrapper!.text()).toContain('ep2');
+    await wrapper!.find('button').trigger('click');
+    await flushPromises();
+    expect(api.subscribe.mock.calls[0].slice(3)).toEqual([['h-ep1', 'h-ep2'], []]);
+  });
+});

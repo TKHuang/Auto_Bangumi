@@ -74,3 +74,9 @@ Blocked by: 03
 ### 2026-11-25 第四輪（review_step07）
 
 `4a3f8a62` 讓任何相同參數的回應都能套用，結果較晚到的舊回應會蓋掉使用者在已套用預覽上做的保留／排除。修法：每個請求有遞增序號；一筆回應被套用時記下當下已發出的最大序號，之後只接受在那之後才發出的請求（例如展開卡片時的重新載入）。第一個失敗時第二個仍可套用。紅：`keeps a manual exclusion when an older identical preview arrives after it` 送出 `[['h-ep1'], []]`。綠：32/32、vue-tsc、build；兩位審查者的 5 個 edge 探針結果都符合預期（`choice-after-duplicate submitted [[],["h-ep1"]]`）。
+
+### 2026-11-25 第五輪（recheck_4d2b76ef）
+
+`4d2b76ef` 套用回應時把門檻設成「當下已發出的最大序號」，連使用者剛發出的展開重載、改回舊 filter 的請求都被丟掉（`audit-expand` 看不到第 2 集、`audit-cycle-pending` 只送第 1 集）。改成門檻是「已套用那筆回應自己的序號」：只丟比畫面上那份更早發出的回應。紅：`preview replies applied in request order` 兩個測試失敗。綠：34/34、vue-tsc、eslint、build；兩位審查者的 8 個探針全部符合預期。
+
+已知剩下（同 `616a9b5d`，記在 issue 13）：初次開啟會發兩個相同預覽，若第一個先回、使用者改完選擇後第二個才回，第二個（較新的請求）會蓋掉選擇。

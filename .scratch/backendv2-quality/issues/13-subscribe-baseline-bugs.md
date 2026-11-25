@@ -23,3 +23,6 @@ Blocked by: 07
   9. **`/rss/collect` 用 WebUI 格式送出時，新種子 `bangumi_id=NULL`、`eps_collect` 不變**（`webui/src/api/download.ts:53` 拿掉 id）。
   10. **稽核工具 `--execute` 呼叫 `create_downloader()` 參數數量錯誤，TypeError**（`backend/scripts/audit_source_backfill.py:138`）。
   重現：`/tmp/ab-step07-review-3y553A/flow.sh`、`integrity.sh`。
+- 2026-11-25 recheck_4d2b76ef（兩版相同）：
+  11. **初次開啟重建視窗會發兩個相同預覽**（直接呼叫 + filter watcher 在清單初始化時也觸發）。第二個較晚回來時會蓋掉使用者在第一份預覽上的保留／排除。根治方式是讓 watcher 只回應使用者改 filter，但會少掉一次「意外的重試」，需要一起決定。
+  12. **編輯系列時另一個請求刪掉最後一筆訂閱和系列，`PATCH /api/v1/series/{id}` 回 500**（`api/v1/series.py:96`，`refresh(s)` 二次讀取）。重現：`/tmp/ab-recheck-do5rwn/route.sh`。
