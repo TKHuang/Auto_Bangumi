@@ -183,8 +183,6 @@ config/
 backend/config/
 # dev data directories
 data/
-.sisyphus/
-.gstack/
 # .claude/: local tool state, except shared project skills
 .claude/*
 !.claude/skills/
