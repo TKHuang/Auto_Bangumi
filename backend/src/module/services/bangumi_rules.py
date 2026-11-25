@@ -15,6 +15,12 @@ from module.services.renamer import RenamerService
 
 logger = logging.getLogger(__name__)
 
+_BANGUMI_COLUMNS = {
+    "rss_id", "group_name", "dpi", "source", "subtitle", "eps_collect", "offset",
+    "filter", "rss_link", "added", "rule_name", "deleted",
+}
+_LOCATION_FIELDS = {"official_title", "season", "year"}
+
 
 def _ok(msg_en: str, msg_zh: str) -> ResponseModel:
     return ResponseModel(status=True, status_code=200, msg_en=msg_en, msg_zh=msg_zh)
@@ -70,51 +76,42 @@ async def update_rule(
                 msg_zh="当前正在执行重命名，请稍后再试。",
             )
 
-        _old_season = old_data.season
-        _old_title = old_data.title
-        rename_fields_changed = (
-            _old_season != data.season or _old_title != data.official_title
-        )
+        sent = data.model_fields_set
+        title = data.official_title if "official_title" in sent else old_data.title
+        season = data.season if "season" in sent else old_data.season
+        if "year" in sent:
+            year = data.year
+        else:
+            year = str(old_data.year) if old_data.year is not None else None
+        rename_fields_changed = old_data.season != season or old_data.title != title
 
         downloader = create_downloader(settings)
-        match_list = await owned_hashes(torrent_repo, old_data)
 
-        path = gen_save_path(
-            settings.downloader.path, data.official_title, data.season, data.year
-        )
-        if match_list:
-            moved = await downloader.move_torrent(
-                match_list,
-                await torrent_repo.tracked_with_ownership(match_list),
-                path,
-            )
-            if moved:
-                await torrent_repo.record_moved(moved, path)
+        columns = data.model_dump(include=_BANGUMI_COLUMNS & sent)
+        if sent & _LOCATION_FIELDS:
+            path = gen_save_path(settings.downloader.path, title, season, year)
+            match_list = await owned_hashes(torrent_repo, old_data)
+            if match_list:
+                moved = await downloader.move_torrent(
+                    match_list,
+                    await torrent_repo.tracked_with_ownership(match_list),
+                    path,
+                )
+                if moved:
+                    await torrent_repo.record_moved(moved, path)
+            columns["path_override"] = path
 
-        bangumi_patch = BangumiPatch(
-            rss_id=data.rss_id,
-            group_name=data.group_name,
-            dpi=data.dpi,
-            source=data.source,
-            subtitle=data.subtitle,
-            eps_collect=data.eps_collect,
-            offset=data.offset,
-            filter=data.filter,
-            rss_link=data.rss_link,
-            added=data.added,
-            rule_name=data.rule_name,
-            deleted=data.deleted,
-            path_override=path,
-        )
-        series_fields = {
-            "canonical_title": data.official_title,
-            "season": data.season,
-            "poster_url": data.poster_link,
-        }
-        if data.year is not None:
+        series_fields = {}
+        if "official_title" in sent:
+            series_fields["canonical_title"] = data.official_title
+        if "season" in sent:
+            series_fields["season"] = data.season
+        if "poster_link" in sent:
+            series_fields["poster_url"] = data.poster_link
+        if "year" in sent and data.year is not None:
             series_fields["year"] = int(data.year)
         await bangumi_repo.update_simple(
-            bangumi_id, bangumi_patch, SeriesPatch(**series_fields)
+            bangumi_id, BangumiPatch(**columns), SeriesPatch(**series_fields)
         )
 
         renamed_count = 0

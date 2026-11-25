@@ -142,6 +142,26 @@ class TestUpdateBangumi:
         updated = client.get(f"/api/v1/bangumi/get/{bangumi_id}").json()
         assert updated["filter"] == "1080p,HEVC"
 
+    def test_partial_patch_writes_only_the_fields_sent(self, authed_client):
+        """Issue 13 item 7: unsent fields keep their stored value."""
+        client, mock_dl, token = authed_client
+        add_non_aggregate_rss(client)
+
+        before = get_all_bangumi(client).json()[0]
+        bangumi_id = before["id"]
+        mock_dl.move_torrent.reset_mock()
+
+        resp = client.patch(
+            f"/api/v1/bangumi/update/{bangumi_id}", json={"filter": "1080"}
+        )
+        assert resp.status_code == 200
+
+        after = client.get(f"/api/v1/bangumi/get/{bangumi_id}").json()
+        assert after["filter"] == "1080"
+        unchanged = set(before) - {"filter", "torrent_count", "completed_count"}
+        assert {k: after[k] for k in unchanged} == {k: before[k] for k in unchanged}
+        mock_dl.move_torrent.assert_not_awaited()
+
     def test_update_nonexistent(self, authed_client):
         """PATCH /bangumi/update/999 returns 404."""
         client, mock_dl, token = authed_client
