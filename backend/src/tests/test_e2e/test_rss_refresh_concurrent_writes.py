@@ -353,8 +353,13 @@ def test_keep_files_stop_while_refresh_submits_never_deletes_files(
     assert wire.delete_to_trash.await_count == 0
 
 
-def test_reused_torrent_id_is_not_marked_by_an_old_submit(authed_client):
+def test_reused_torrent_id_is_not_marked_by_an_old_submit(authed_client, monkeypatch):
     client, dl, _ = authed_client
+    from module.conf import settings
+
+    # A local config_dev.json with more global rules filters every torrent of the
+    # second feed, which then goes to pending review and is not in get/all.
+    monkeypatch.setattr(settings.rss_parser, "filter", ["720", r"\d+-\d"])
     seed(client)
     dl.add_torrents.return_value = False
     assert add_non_aggregate_rss(
