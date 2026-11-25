@@ -20,11 +20,12 @@ from .cloud_fs import CloudFs
 from .session import PikPakSession, pikpak_retry_async
 from .tasks import (
     PHASE_STATE_MAP,
-    _TASK_STATE_PRIORITY,
     OfflineTasks,
     extract_hash,
     normalize_task_state,
+    outranks,
     resolve_task_files,
+    task_hash,
 )
 
 logger = logging.getLogger(__name__)
@@ -127,12 +128,9 @@ class PikPakDownloader:
             tasks_to_delete: list[str] = []
 
             for task in tasks:
-                file_url = task.get("file_url", "") or task.get("params", {}).get(
-                    "url", ""
-                )
-                task_hash = extract_hash(file_url)
+                torrent_hash = task_hash(task)
 
-                if task_hash and task_hash.lower() in hash_set:
+                if torrent_hash and torrent_hash in hash_set:
                     task_id = task.get("id")
                     phase = task.get("phase", "")
 
@@ -142,11 +140,11 @@ class PikPakDownloader:
                         if task_id:
                             tasks_to_delete.append(task_id)
                             logger.info(
-                                f"Will delete error task for redownload: {task_hash[:16]}..."
+                                f"Will delete error task for redownload: {torrent_hash[:16]}..."
                             )
                     elif phase == "PHASE_TYPE_COMPLETE":
                         # Check if files still exist for this task
-                        earlier = tracked.get(task_hash.lower())
+                        earlier = tracked.get(torrent_hash)
                         if earlier:
                             files = await self._fs.list_files_in_folder(earlier.save_path)
                             if not files:
@@ -155,7 +153,7 @@ class PikPakDownloader:
                                     tasks_to_delete.append(task_id)
                                     logger.info(
                                         f"Will delete task (files missing) for redownload: "
-                                        f"{task_hash[:16]}..."
+                                        f"{torrent_hash[:16]}..."
                                     )
 
             if tasks_to_delete:
@@ -290,11 +288,7 @@ class PikPakDownloader:
         skipped_untracked: list[str] = []
 
         for task in all_tasks:
-            # Extract torrent hash from the original magnet URL
-            file_url = task.get("file_url", "") or task.get("params", {}).get(
-                "url", ""
-            )
-            torrent_hash = extract_hash(file_url)
+            torrent_hash = task_hash(task)
 
             if not torrent_hash:
                 # Try to extract from task ID or other fields
@@ -344,7 +338,7 @@ class PikPakDownloader:
         deduped: dict[str, TorrentInfo] = {}
         for ti in torrents:
             key = ti.hash.lower()
-            if key not in deduped or _TASK_STATE_PRIORITY.get(ti.state, 99) < _TASK_STATE_PRIORITY.get(deduped[key].state, 99):
+            if key not in deduped or outranks(ti.state, deduped[key].state):
                 deduped[key] = ti
         torrents = list(deduped.values())
 
@@ -588,10 +582,8 @@ class PikPakDownloader:
 
         tasks = await self._tasks.get_all()
         for task in tasks:
-            file_url = task.get("file_url", "") or task.get("params", {}).get("url", "")
-            task_hash = extract_hash(file_url)
-            if task_hash and task_hash.lower() in normalized_hashes:
-                normalized = task_hash.lower()
+            normalized = task_hash(task)
+            if normalized and normalized in normalized_hashes:
                 task_id = task.get("id")
                 if task_id:
                     hash_to_task_ids.setdefault(normalized, []).append(task_id)
@@ -811,13 +803,10 @@ class PikPakDownloader:
             hashes: set[str] = set()
 
             for task in tasks:
-                file_url = task.get("file_url", "") or task.get("params", {}).get(
-                    "url", ""
-                )
-                torrent_hash = extract_hash(file_url)
+                torrent_hash = task_hash(task)
 
                 if torrent_hash:
-                    hashes.add(torrent_hash.lower())
+                    hashes.add(torrent_hash)
 
             logger.debug(f"Found {len(hashes)} existing torrent hashes in PikPak")
             return hashes
@@ -841,24 +830,20 @@ class PikPakDownloader:
             tracked_by_hash = self._by_hash(tracked)
 
             for task in tasks:
-                file_url = task.get("file_url", "") or task.get("params", {}).get(
-                    "url", ""
-                )
-                torrent_hash = extract_hash(file_url)
+                torrent_hash = task_hash(task)
                 if torrent_hash:
                     phase = task.get("phase", "")
                     state = PHASE_STATE_MAP.get(phase, "unknown")
-                    h_tracked = tracked_by_hash.get(torrent_hash.lower())
+                    h_tracked = tracked_by_hash.get(torrent_hash)
                     if h_tracked:
                         files = await resolve_task_files(
                             self._fs, task, h_tracked.save_path, state
                         )
                         state = normalize_task_state(task, state, files)
-                    key = torrent_hash.lower()
                     # Same hash may appear in multiple tasks (error + completed).
                     # Keep the best state (completed > error).
-                    if key not in result or _TASK_STATE_PRIORITY.get(state, 99) < _TASK_STATE_PRIORITY.get(result[key], 99):
-                        result[key] = state
+                    if torrent_hash not in result or outranks(state, result[torrent_hash]):
+                        result[torrent_hash] = state
 
             logger.debug(f"Found {len(result)} hash-status entries in PikPak")
             return result

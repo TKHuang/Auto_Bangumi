@@ -76,6 +76,20 @@ def extract_hash(url: str) -> str | None:
     return None
 
 
+def task_hash(task: dict[str, Any]) -> str | None:
+    """The lowercase torrent hash in the URL an offline task was created from."""
+    return extract_hash(task.get("file_url", "") or task.get("params", {}).get("url", ""))
+
+
+def outranks(state: str, other: str) -> bool:
+    """Whether ``state`` is a better view of a torrent than ``other``.
+
+    One hash can have several tasks (a completed task and an error retry);
+    callers keep the best state: completed, then downloading, then error.
+    """
+    return _TASK_STATE_PRIORITY.get(state, 99) < _TASK_STATE_PRIORITY.get(other, 99)
+
+
 class OfflineTasks:
     """The account's offline download tasks, cached for TASK_CACHE_TTL seconds."""
 
@@ -106,9 +120,8 @@ class OfflineTasks:
         """Get the PikPak file_id from the offline task matching this torrent hash."""
         tasks = await self.get_all()
         for task in tasks:
-            file_url = task.get("file_url", "") or task.get("params", {}).get("url", "")
-            task_hash = extract_hash(file_url)
-            if task_hash and task_hash.lower() == torrent_hash.lower():
+            found = task_hash(task)
+            if found and found == torrent_hash.lower():
                 return task.get("file_id")
         return None
 
