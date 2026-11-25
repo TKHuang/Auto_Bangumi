@@ -2,7 +2,8 @@
 
 import asyncio
 import logging
-from typing import Optional
+from dataclasses import dataclass, field, replace
+from typing import Literal, Optional
 
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -24,7 +25,7 @@ from module.services.identity_resolver import (
     resolve_series_for_rss,
 )
 from module.services.download_submit import mark_submitted, submit
-from module.services.rss_engine import RSSEngine
+from module.services.rss_engine import BackfillResult, RSSEngine
 
 logger = logging.getLogger(__name__)
 
@@ -82,6 +83,142 @@ async def _undo_submitted(
         )
     except Exception as cleanup_error:
         logger.error(f"[Collector] Failed to cleanup downloader: {cleanup_error}")
+
+
+@dataclass(frozen=True)
+class SubscribeItem:
+    """One bangumi to subscribe, with the user's manual torrent choices."""
+
+    data: Bangumi
+    included_hashes: list[str] = field(default_factory=list)
+    excluded_hashes: list[str] = field(default_factory=list)
+
+
+@dataclass(frozen=True)
+class SubscribeOutcome:
+    """``bangumi_id`` is set only when ``kind`` is "subscribed". ``download``
+    stays None when the download was not attempted or raised."""
+
+    title: str
+    kind: Literal["subscribed", "duplicate", "failed"]
+    bangumi_id: int | None = None
+    download: BackfillResult | None = None
+
+
+async def _mark_rss_error(session: AsyncSession, rss_id: int) -> None:
+    try:
+        await RSSRepository(session).set_status(rss_id, "Error")
+        await session.commit()
+    except Exception as e:
+        logger.warning(f"[Collector] Failed to set RSS status to Error: {e}")
+
+
+async def _resolve_rss_id(session: AsyncSession, data: Bangumi, parser: str) -> int:
+    """The RSS row for ``data``: its ``rss_id`` if that row exists, else the
+    row with its ``rss_link``, else a new one. Sets ``data.rss_id``."""
+    rss_repo = RSSRepository(session)
+    title = effective_title(data)
+
+    if data.rss_id and await rss_repo.get_by_id(data.rss_id) is None:
+        logger.warning(
+            "[Collector] RSS ID %s missing for %s; rebuilding RSS "
+            "identity from rss_link=%s",
+            data.rss_id,
+            title,
+            data.rss_link,
+        )
+        data.rss_id = None
+    if data.rss_id:
+        return data.rss_id
+
+    for rss_item in await rss_repo.get_all():
+        if rss_item.url == data.rss_link:
+            data.rss_id = rss_item.id
+            # The RSS may carry the channel title ("搜索結果:X") it was
+            # created with before the bangumi title was parsed.
+            if title and rss_item.name != title:
+                rss_item.name = title
+                await session.flush()
+                logger.debug(f"[Collector] Updated RSS name to '{title}'")
+            logger.debug(f"[Collector] Found existing RSS with ID {data.rss_id}")
+            return rss_item.id
+
+    new_rss = await rss_repo.create({
+        "url": data.rss_link,
+        "name": title,
+        "aggregate": False,
+        "parser": parser,
+        "enabled": True,
+    })
+    data.rss_id = new_rss.id
+    await session.flush()
+    logger.debug(f"[Collector] Created new RSS with ID {data.rss_id}")
+    return new_rss.id
+
+
+async def _insert(
+    session: AsyncSession,
+    rss_id: int,
+    item: SubscribeItem,
+    seen: set[tuple[int, int | None]],
+) -> int | None:
+    """Insert ``item`` as a bangumi of ``rss_id`` and return its id.
+
+    Returns None when ``seen`` already holds its (series_id,
+    mikan_subgroup_id) identity: aggregate feeds can expose two torrent name
+    variants of one identity (spec §6.2 partial UNIQUE), and inserting both
+    would poison the whole transaction with one IntegrityError.
+    """
+    data = item.data
+    title = effective_title(data)
+    data.added = True
+    data.eps_collect = True
+    data.rss_id = rss_id
+
+    resolved = await resolve_series_for_rss(
+        session,
+        rss_link=data.rss_link,
+        parsed_title=title,
+        parsed_season=effective_season(data),
+        parsed_poster=effective_poster(data),
+    )
+    series_id = resolved.series.id
+    _, subgroup_id = extract_mikan_ids_from_rss(data.rss_link)
+    if (series_id, subgroup_id) in seen:
+        logger.info(
+            "[Collector] Skip duplicate identity in batch: "
+            "series_id=%s subgroup_id=%s (title=%s)",
+            series_id, subgroup_id, title,
+        )
+        return None
+    seen.add((series_id, subgroup_id))
+
+    created = await BangumiRepository(session).create({
+        "series_id": series_id,
+        "mikan_subgroup_id": subgroup_id,
+        "group_name": data.group_name or "Unknown",
+        "dpi": data.dpi,
+        "source": data.source,
+        "subtitle": data.subtitle,
+        "rss_link": data.rss_link,
+        "rss_id": rss_id,
+        "filter": data.filter or "",
+        "eps_collect": True,
+        "offset": data.offset,
+        "added": True,
+        "deleted": False,
+        "pending_review": False,
+        "active": True,
+    })
+    if item.excluded_hashes:
+        await TorrentRepository(session).exclude_hashes(
+            item.excluded_hashes, created.id, rss_id=rss_id
+        )
+        logger.info(
+            f"[Collector] Inserted {len(item.excluded_hashes)} excluded torrents "
+            f"for {title}"
+        )
+    return created.id
 
 
 class SeasonCollectorService:
@@ -259,203 +396,81 @@ class SeasonCollectorService:
             raise
 
     @staticmethod
-    async def subscribe_season(
+    async def subscribe(
         session: AsyncSession,
         downloader: DownloaderProtocol,
-        data: Bangumi,
-        parser: str = "mikan",
-        delete_files: bool = False,
-        included_hashes: list[str] | None = None,
-        excluded_hashes: list[str] | None = None,
-    ) -> ResponseModel:
-        """Subscribe to a single bangumi.
+        rss_id: int,
+        items: list[SubscribeItem],
+        *,
+        delete_files: bool,
+        partial: bool,
+    ) -> list[SubscribeOutcome]:
+        """Replace every bangumi of ``rss_id`` with ``items`` and download them.
 
-        For non-aggregate RSS, this method handles single bangumi recreation:
-        - Deletes existing bangumi from this RSS (typically just 1)
-        - Deletes corresponding torrents from downloader
-        - Inserts the new bangumi
-        - Downloads torrents
+        WRITE: delete the RSS's bangumi and insert ``items`` in one commit.
+        NETWORK, with no transaction held: remove the old bangumi's downloader
+        tasks (``delete_files`` keeps or deletes their files), then download
+        each new bangumi. Returns one outcome per item, in order.
 
-        Args:
-            session: Async database session
-            downloader: Downloader client
-            data: Bangumi object to subscribe
-            parser: Parser type (default: "mikan")
-            delete_files: If True, delete downloaded files when removing old torrents.
-                         If False (default), only remove torrents but keep files.
-
-        Returns:
-            ResponseModel with subscription status
+        With ``partial``, an item that fails to insert or download is
+        reported and the others go on. Otherwise its error aborts the call.
+        Any abort rolls back the transaction, removes the torrents this call
+        submitted, marks the RSS Error, and raises.
         """
         bangumi_repo = BangumiRepository(session)
         torrent_repo = TorrentRepository(session)
         rss_repo = RSSRepository(session)
-
-        # Resolve series-level display fields (works for both ORM and Pydantic DTO).
-        _data_title = effective_title(data)
-        _data_season = effective_season(data)
-        _data_poster = effective_poster(data)
-
-        successfully_added_hashes: list[str] = []
+        submitted: list[str] = []
         created_ids: set[int] = set()
 
         try:
-            data.added = True
-            data.eps_collect = True
+            await rss_repo.set_status(rss_id, "Recreating")
+            await session.flush()
 
-            if data.rss_id:
-                existing_rss = await rss_repo.get_by_id(data.rss_id)
-                if existing_rss is None:
-                    logger.warning(
-                        "[Collector] RSS ID %s missing for %s; rebuilding RSS "
-                        "identity from rss_link=%s",
-                        data.rss_id,
-                        _data_title,
-                        data.rss_link,
-                    )
-                    data.rss_id = None
-
-            # FAIL-FAST: Handle RSS operations BEFORE any deletion
-            # This prevents data loss if RSS operations fail
-            if not data.rss_id:
-                # Check if an RSS with this URL already exists (might have bangumi)
-                all_rss = await rss_repo.get_all()
-                existing_rss_item = None
-                for rss_item in all_rss:
-                    if rss_item.url == data.rss_link:
-                        existing_rss_item = rss_item
-                        data.rss_id = rss_item.id
-                        # Update RSS name if it doesn't match the resolved title
-                        # (e.g. RSS was created with channel title "搜索結果:X"
-                        # before the actual bangumi title was parsed)
-                        if _data_title and rss_item.name != _data_title:
-                            rss_item.name = _data_title
-                            await session.flush()
-                            logger.debug(
-                                f"[Collector] Updated RSS name to '{_data_title}'"
-                            )
-                        logger.debug(f"[Collector] Found existing RSS with ID {data.rss_id}")
-                        break
-
-                # If no existing RSS, create it
-                if not existing_rss_item:
-                    # Add the RSS feed (can fail - better to fail before deletion)
-                    new_rss = await rss_repo.create({
-                        "url": data.rss_link,
-                        "name": _data_title,
-                        "aggregate": False,
-                        "parser": parser,
-                        "enabled": True,
-                    })
-                    data.rss_id = new_rss.id
-                    await session.flush()
-                    logger.debug(f"[Collector] Created new RSS with ID {data.rss_id}")
-
-            # Check if there's a duplicate from a DIFFERENT RSS source using
-            # series-based identity (replaces legacy composite-key lookup).
-            _resolved = await resolve_series_for_rss(
-                session,
-                rss_link=data.rss_link,
-                parsed_title=_data_title,
-                parsed_season=_data_season,
-                parsed_poster=_data_poster,
-            )
-            _series_id = _resolved.series.id
-            _, _mikan_subgroup_id = extract_mikan_ids_from_rss(data.rss_link)
-            existing_active: Optional[Bangumi] = None
-            if _mikan_subgroup_id is not None:
-                existing_active = await find_conflicting_mikan_subscription(
-                    session, rss_link=data.rss_link, exclude_rss_id=data.rss_id
-                )
-            else:
-                existing_active = await bangumi_repo.get_by_series_and_rss(
-                    _series_id, data.rss_id
-                )
-
-            if existing_active and existing_active.rss_id != data.rss_id:
-                # Different RSS source - this is a conflict
-                existing_rss = (
-                    await rss_repo.get_by_id(existing_active.rss_id)
-                    if existing_active.rss_id
-                    else None
-                )
-                group_name = data.group_name if data.group_name else "Unknown"
-                logger.warning(
-                    f"[Collector] Bangumi already subscribed from different RSS: "
-                    f"official_title='{_data_title}', season={_data_season}, group='{group_name}' "
-                    f"(existing RSS ID: {existing_active.rss_id}, new RSS ID: {data.rss_id})"
-                )
-                raise ValueError(
-                    f"Bangumi '{_data_title}' (group: {group_name}) is already subscribed "
-                    f"from another RSS source (ID: {existing_active.rss_id}). Delete the existing subscription first."
-                )
-
-            hashes_to_delete_from_downloader: list[tuple[list[str], str]] = []
-
-            if data.rss_id:
-                await rss_repo.set_status(data.rss_id, "Recreating")
-                await session.flush()
-
-                existing_bangumi = await bangumi_repo.get_by_rss(data.rss_id)
-                if existing_bangumi:
-                    logger.info(
-                        f"[Collector] Deleting {len(existing_bangumi)} existing bangumi "
-                        f"from RSS ID {data.rss_id} before inserting: {_data_title}"
-                    )
-                    for bangumi in existing_bangumi:
-                        db_torrents = await torrent_repo.get_by_bangumi(bangumi.id)
-                        if db_torrents:
-                            hash_list = [t.hash for t in db_torrents if t.hash]
-                            if hash_list:
-                                _existing_title = effective_title(bangumi)
-                                hashes_to_delete_from_downloader.append(
-                                    (hash_list, _existing_title)
-                                )
-                    bangumi_ids = [b.id for b in existing_bangumi]
-                    # gc_series=False: the immediate next step inserts a new
-                    # bangumi against the same series_id; cleaning the series
-                    # row mid-flight would FK-violate that insert. Series GC
-                    # belongs to user-initiated bangumi DELETE only.
-                    await bangumi_repo.delete_many(bangumi_ids, gc_series=False)
-
-            created_bangumi = await bangumi_repo.create({
-                "series_id": _series_id,
-                "mikan_subgroup_id": _mikan_subgroup_id,
-                "group_name": data.group_name or "Unknown",
-                "dpi": data.dpi,
-                "source": data.source,
-                "subtitle": data.subtitle,
-                "rss_link": data.rss_link,
-                "rss_id": data.rss_id,
-                "filter": data.filter or "",
-                "eps_collect": True,
-                "offset": data.offset,
-                "added": True,
-                "deleted": False,
-                "pending_review": False,
-                "active": True,
-            })
-            created_ids.add(created_bangumi.id)
-
-            if excluded_hashes:
-                await torrent_repo.exclude_hashes(
-                    excluded_hashes,
-                    created_bangumi.id,
-                    rss_id=data.rss_id,
+            old_tasks: list[tuple[list[str], str]] = []
+            existing = await bangumi_repo.get_by_rss(rss_id)
+            for bangumi in existing:
+                db_torrents = await torrent_repo.get_by_bangumi(bangumi.id)
+                hash_list = [t.hash for t in db_torrents if t.hash]
+                if hash_list:
+                    old_tasks.append((hash_list, effective_title(bangumi)))
+            if existing:
+                # gc_series=False: the inserts below reuse these series rows;
+                # removing them now would FK-violate those inserts. Series GC
+                # belongs to the user-initiated bangumi DELETE only.
+                deleted_count = await bangumi_repo.delete_many(
+                    [b.id for b in existing], gc_series=False
                 )
                 logger.info(
-                    f"[Collector] Inserted {len(excluded_hashes)} excluded torrents "
-                    f"for {_data_title}"
+                    f"[Collector] Deleted {deleted_count} bangumi from RSS ID "
+                    f"{rss_id} before inserting {len(items)} new ones"
                 )
+
+            outcomes: list[SubscribeOutcome] = []
+            seen: set[tuple[int, int | None]] = set()
+            for item in items:
+                title = effective_title(item.data)
+                try:
+                    bangumi_id = await _insert(session, rss_id, item, seen)
+                except Exception as e:
+                    if not partial:
+                        raise
+                    logger.error("[Collector] Failed to insert %s: %r", title, e)
+                    outcomes.append(SubscribeOutcome(title, "failed"))
+                    continue
+                if bangumi_id is None:
+                    outcomes.append(SubscribeOutcome(title, "duplicate"))
+                    continue
+                created_ids.add(bangumi_id)
+                outcomes.append(SubscribeOutcome(title, "subscribed", bangumi_id))
 
             await session.commit()
             logger.info(
-                f"[Collector] Successfully committed bangumi for {_data_title} "
-                f"(RSS ID: {data.rss_id})"
+                f"[Collector] Committed {len(created_ids)}/{len(items)} bangumi "
+                f"for RSS ID {rss_id}"
             )
 
-            # --- Phase 2: NETWORK I/O (delete old + download new, no DB transaction held) ---
-            for hash_list, title in hashes_to_delete_from_downloader:
+            for hash_list, title in old_tasks:
                 await downloader.torrents_delete(
                     hash_list,
                     await torrent_repo.tracked_with_ownership(hash_list),
@@ -466,54 +481,103 @@ class SeasonCollectorService:
                     f"(delete_files={delete_files})"
                 )
 
-            result = await RSSEngine.download_bangumi(
-                session,
-                downloader,
-                created_bangumi.id,
-                included_hashes=included_hashes,
-            )
-            successfully_added_hashes = list(result.submitted)
+            for index, (item, outcome) in enumerate(zip(items, outcomes)):
+                if outcome.bangumi_id is None:
+                    continue
+                try:
+                    result = await RSSEngine.download_bangumi(
+                        session,
+                        downloader,
+                        outcome.bangumi_id,
+                        included_hashes=item.included_hashes,
+                    )
+                    submitted.extend(result.submitted)
+                    outcomes[index] = replace(outcome, download=result)
+                    if result.all_filtered:
+                        await bangumi_repo.update_pending_review(
+                            outcome.bangumi_id, True, item.data.filter
+                        )
+                        await session.commit()
+                        logger.info(
+                            f"[Collector] Bangumi {outcome.title} set to pending "
+                            f"review (all torrents filtered by: {item.data.filter})"
+                        )
+                except Exception as e:
+                    if not partial:
+                        raise
+                    logger.error(
+                        f"[Collector] Failed to download torrents for {outcome.title}: {e}"
+                    )
 
-            # If all torrents were filtered out, set pending_review
-            if result.all_filtered:
-                # Mark bangumi as pending review since all torrents were filtered
-                await bangumi_repo.update_pending_review(
-                    created_bangumi.id, True, data.filter
-                )
-                await session.commit()
-                logger.info(
-                    f"[Collector] Bangumi {_data_title} set to pending review "
-                    f"(all torrents filtered by: {data.filter})"
-                )
-
-            if data.rss_id:
-                await rss_repo.set_status(data.rss_id, "Success")
-                await session.commit()
-
-            return ResponseModel(
-                status=result.ok,
-                status_code=200 if result.ok else 406,
-                msg_en=result.message,
-                msg_zh=result.message,
-            )
+            await rss_repo.set_status(rss_id, "Success")
+            await session.commit()
+            return outcomes
 
         except Exception as e:
-            logger.error(f"[Collector] Subscription failed: {e}")
-            await _undo_submitted(
-                session, downloader, successfully_added_hashes, created_ids
-            )
-
-            if data.rss_id:
-                try:
-                    await rss_repo.set_status(data.rss_id, "Error")
-                    await session.commit()
-                except Exception as rss_err:
-                    logger.warning(f"[Collector] Failed to set RSS status to Error: {rss_err}")
             logger.error(
-                f"[Collector] Failed to subscribe bangumi {_data_title}: {e}. "
-                f"All changes rolled back."
+                f"[Collector] Subscription for RSS ID {rss_id} failed, "
+                f"rolling back: {e}"
             )
+            await _undo_submitted(session, downloader, submitted, created_ids)
+            await _mark_rss_error(session, rss_id)
             raise
+
+    @staticmethod
+    async def subscribe_season(
+        session: AsyncSession,
+        downloader: DownloaderProtocol,
+        data: Bangumi,
+        parser: str = "mikan",
+        delete_files: bool = False,
+        included_hashes: list[str] | None = None,
+        excluded_hashes: list[str] | None = None,
+    ) -> ResponseModel:
+        """Subscribe one bangumi: ``subscribe`` with one item, all or nothing.
+
+        The RSS comes from ``data.rss_id`` or ``data.rss_link`` and is created
+        when missing. Raises ValueError when another RSS already subscribes
+        this Mikan show and fansub group.
+        """
+        title = effective_title(data)
+        try:
+            rss_id = await _resolve_rss_id(session, data, parser)
+            existing = await find_conflicting_mikan_subscription(
+                session, rss_link=data.rss_link, exclude_rss_id=rss_id
+            )
+            if existing:
+                group_name = data.group_name or "Unknown"
+                logger.warning(
+                    f"[Collector] Bangumi already subscribed from different RSS: "
+                    f"official_title='{title}', season={effective_season(data)}, "
+                    f"group='{group_name}' (existing RSS ID: {existing.rss_id}, "
+                    f"new RSS ID: {rss_id})"
+                )
+                raise ValueError(
+                    f"Bangumi '{title}' (group: {group_name}) is already subscribed "
+                    f"from another RSS source (ID: {existing.rss_id}). Delete the existing subscription first."
+                )
+        except Exception as e:
+            logger.error(f"[Collector] Failed to subscribe bangumi {title}: {e}")
+            await session.rollback()
+            if data.rss_id:
+                await _mark_rss_error(session, data.rss_id)
+            raise
+
+        [outcome] = await SeasonCollectorService.subscribe(
+            session,
+            downloader,
+            rss_id,
+            [SubscribeItem(data, included_hashes or [], excluded_hashes or [])],
+            delete_files=delete_files,
+            partial=False,
+        )
+        result = outcome.download
+        return ResponseModel(
+            status=result.ok,
+            status_code=200 if result.ok else 406,
+            msg_en=result.message,
+            msg_zh=result.message,
+        )
 
     @staticmethod
     async def subscribe_batch(
@@ -525,27 +589,9 @@ class SeasonCollectorService:
         delete_files: bool = False,
         torrent_selections: list[dict[str, list[str]]] | None = None,
     ) -> ResponseModel:
-        """Subscribe to multiple bangumi in a single atomic transaction.
-
-        This method is designed for recreation scenarios where multiple bangumi
-        need to be subscribed from a single RSS feed. It:
-        1. Deletes all existing bangumi from the RSS ID ONCE
-        2. Deletes corresponding torrents from downloader
-        3. Inserts all new bangumi in a single transaction
-        4. Downloads torrents for each bangumi
-
-        Args:
-            session: Async database session
-            downloader: Downloader client
-            bangumi_list: List of Bangumi objects to subscribe
-            rss_id: The RSS ID these bangumi belong to
-            parser: Parser type (default: "mikan")
-            delete_files: If True, delete downloaded files when removing old torrents.
-                         If False (default), only remove torrents but keep files.
-
-        Returns:
-            ResponseModel with success/failure counts
-        """
+        """Subscribe ``bangumi_list`` to ``rss_id``: ``subscribe`` with
+        partial success. ``torrent_selections[i]`` holds the manual choices
+        for ``bangumi_list[i]``."""
         if not bangumi_list:
             return ResponseModel(
                 status=False,
@@ -554,206 +600,41 @@ class SeasonCollectorService:
                 msg_zh="未提供任何番剧进行批量订阅。",
             )
 
-        bangumi_repo = BangumiRepository(session)
-        torrent_repo = TorrentRepository(session)
-        rss_repo = RSSRepository(session)
+        selections = torrent_selections or []
+        items = []
+        for index, data in enumerate(bangumi_list):
+            selection = selections[index] if index < len(selections) else {}
+            items.append(SubscribeItem(
+                data,
+                included_hashes=[h for h in selection.get("included_hashes", []) if h],
+                excluded_hashes=[h for h in selection.get("excluded_hashes", []) if h],
+            ))
 
-        successfully_added_hashes: list[str] = []
-        created_ids: set[int] = set()
+        outcomes = await SeasonCollectorService.subscribe(
+            session, downloader, rss_id, items, delete_files=delete_files, partial=True
+        )
 
-        try:
-            await rss_repo.set_status(rss_id, "Recreating")
-            await session.flush()
-
-            hashes_to_delete_from_downloader: list[tuple[list[str], str]] = []
-
-            existing_bangumi = await bangumi_repo.get_by_rss(rss_id)
-            if existing_bangumi:
-                logger.info(
-                    f"[Collector] Batch recreation: deleting ALL {len(existing_bangumi)} existing bangumi "
-                    f"from RSS ID {rss_id} before inserting {len(bangumi_list)} new ones"
-                )
-                for bangumi in existing_bangumi:
-                    db_torrents = await torrent_repo.get_by_bangumi(bangumi.id)
-                    if db_torrents:
-                        hash_list = [t.hash for t in db_torrents if t.hash]
-                        if hash_list:
-                            _b_title = effective_title(bangumi)
-                            hashes_to_delete_from_downloader.append(
-                                (hash_list, _b_title)
-                            )
-                bangumi_ids = [b.id for b in existing_bangumi]
-                # gc_series=False: same reasoning as subscribe_season — the
-                # follow-up batch insert reuses the same series_ids and would
-                # FK-violate if we GC them now.
-                deleted_count = await bangumi_repo.delete_many(
-                    bangumi_ids, gc_series=False,
-                )
-                logger.info(f"[Collector] Deleted {deleted_count} bangumi for batch recreation")
-
-            success_count = 0
-            failed_titles: list[str] = []
-            created_entries: list[tuple[int, str, list[str]]] = []
-            # Aggregate feeds can expose two torrent name variants that both
-            # resolve to the same (series_id, mikan_subgroup_id) identity
-            # (spec §6.2 partial UNIQUE). Deduplicate within the batch so a
-            # single IntegrityError doesn't poison the entire session's
-            # transaction.
-            seen_identities: set[tuple[int, int | None]] = set()
-
-            for index, data in enumerate(bangumi_list):
-                _d_title = effective_title(data)
-                _d_season = effective_season(data)
-                _d_poster = effective_poster(data)
-                selection = (
-                    torrent_selections[index]
-                    if torrent_selections and index < len(torrent_selections)
-                    else {}
-                )
-                included_hashes = [h for h in selection.get("included_hashes", []) if h]
-                excluded_hashes = [h for h in selection.get("excluded_hashes", []) if h]
-                try:
-                    data.added = True
-                    data.eps_collect = True
-                    data.rss_id = rss_id
-
-                    _b_resolved = await resolve_series_for_rss(
-                        session,
-                        rss_link=data.rss_link,
-                        parsed_title=_d_title,
-                        parsed_season=_d_season,
-                        parsed_poster=_d_poster,
-                    )
-                    _b_series_id = _b_resolved.series.id
-                    _, _b_mikan_subgroup_id = extract_mikan_ids_from_rss(data.rss_link)
-
-                    identity = (_b_series_id, _b_mikan_subgroup_id)
-                    if identity in seen_identities:
-                        logger.info(
-                            "[Collector] Skip duplicate identity in batch: "
-                            "series_id=%s subgroup_id=%s (title=%s)",
-                            _b_series_id, _b_mikan_subgroup_id, _d_title,
-                        )
-                        continue
-                    seen_identities.add(identity)
-
-                    created = await bangumi_repo.create({
-                        "series_id": _b_series_id,
-                        "mikan_subgroup_id": _b_mikan_subgroup_id,
-                        "group_name": data.group_name or "Unknown",
-                        "dpi": data.dpi,
-                        "source": data.source,
-                        "subtitle": data.subtitle,
-                        "rss_link": data.rss_link,
-                        "rss_id": rss_id,
-                        "filter": data.filter or "",
-                        "eps_collect": True,
-                        "offset": data.offset,
-                        "added": True,
-                        "deleted": False,
-                        "pending_review": False,
-                        "active": True,
-                    })
-                    created_ids.add(created.id)
-                    if excluded_hashes:
-                        await torrent_repo.exclude_hashes(
-                            excluded_hashes,
-                            created.id,
-                            rss_id=rss_id,
-                        )
-
-                    created_entries.append((created.id, _d_title, included_hashes))
-                    success_count += 1
-                    logger.info(f"[Collector] Batch insert: {_d_title}")
-                except Exception as e:
-                    logger.error(
-                        "[Collector] Failed to insert %s: %r",
-                        _d_title, e,
-                    )
-                    failed_titles.append(_d_title)
-
-            await session.commit()
-            logger.info(
-                f"[Collector] Batch recreation committed: {success_count}/{len(bangumi_list)} bangumi "
-                f"for RSS ID {rss_id}"
+        total = len(bangumi_list)
+        success_count = sum(o.kind == "subscribed" for o in outcomes)
+        failed_titles = [o.title for o in outcomes if o.kind == "failed"]
+        if success_count == total:
+            return ResponseModel(
+                status=True,
+                status_code=200,
+                msg_en=f"Successfully subscribed {success_count} bangumi.",
+                msg_zh=f"成功订阅 {success_count} 个番剧。",
             )
-
-            # --- Phase 2: NETWORK I/O (delete old torrents from downloader) ---
-            for hash_list, title in hashes_to_delete_from_downloader:
-                await downloader.torrents_delete(
-                    hash_list,
-                    await torrent_repo.tracked_with_ownership(hash_list),
-                    delete_files=delete_files,
-                )
-                logger.info(
-                    f"[Collector] Deleted {len(hash_list)} torrents for {title} "
-                    f"(delete_files={delete_files})"
-                )
-
-            download_results = []
-
-            for bangumi_id, bangumi_title, included_hashes in created_entries:
-                if bangumi_title not in failed_titles:
-                    try:
-                        result = await RSSEngine.download_bangumi(
-                            session,
-                            downloader,
-                            bangumi_id,
-                            included_hashes=included_hashes,
-                        )
-                        download_results.append((bangumi_title, result))
-                        successfully_added_hashes.extend(result.submitted)
-
-                        # If all torrents were filtered out, set pending_review
-                        if result.all_filtered:
-                            await bangumi_repo.update_pending_review(
-                                bangumi_id, True, None
-                            )
-                            await session.commit()
-                            logger.info(
-                                f"[Collector] Bangumi {bangumi_title} set to pending review "
-                                f"(all torrents filtered out)"
-                            )
-                    except Exception as e:
-                        logger.error(
-                            f"[Collector] Failed to download torrents for {bangumi_title}: {e}"
-                        )
-
-            await rss_repo.set_status(rss_id, "Success")
-            await session.commit()
-
-            if success_count == len(bangumi_list):
-                return ResponseModel(
-                    status=True,
-                    status_code=200,
-                    msg_en=f"Successfully subscribed {success_count} bangumi.",
-                    msg_zh=f"成功订阅 {success_count} 个番剧。",
-                )
-            elif success_count > 0:
-                return ResponseModel(
-                    status=True,
-                    status_code=200,
-                    msg_en=f"Subscribed {success_count}/{len(bangumi_list)} bangumi. Failed: {', '.join(failed_titles)}",
-                    msg_zh=f"订阅了 {success_count}/{len(bangumi_list)} 个番剧。失败：{', '.join(failed_titles)}",
-                )
-            else:
-                return ResponseModel(
-                    status=False,
-                    status_code=500,
-                    msg_en="Failed to subscribe any bangumi.",
-                    msg_zh="未能订阅任何番剧。",
-                )
-
-        except Exception as e:
-            logger.error(f"[Collector] Batch subscription failed: {e}")
-            await _undo_submitted(
-                session, downloader, successfully_added_hashes, created_ids
+        elif success_count > 0:
+            return ResponseModel(
+                status=True,
+                status_code=200,
+                msg_en=f"Subscribed {success_count}/{total} bangumi. Failed: {', '.join(failed_titles)}",
+                msg_zh=f"订阅了 {success_count}/{total} 个番剧。失败：{', '.join(failed_titles)}",
             )
-
-            try:
-                await rss_repo.set_status(rss_id, "Error")
-                await session.commit()
-            except Exception as rss_err:
-                logger.warning(f"[Collector] Failed to set RSS status to Error: {rss_err}")
-            logger.error(f"[Collector] Batch subscription failed: {e}. All changes rolled back.")
-            raise
+        else:
+            return ResponseModel(
+                status=False,
+                status_code=500,
+                msg_en="Failed to subscribe any bangumi.",
+                msg_zh="未能订阅任何番剧。",
+            )

@@ -940,3 +940,100 @@ class TestSubscribeCompensation:
             request.stop()
 
         assert _deleted_hashes(mock_downloader) == [["d"]]
+
+
+def _fail_to_resolve(title: str):
+    """Make series resolution raise for one title only."""
+    from module.services import collector
+
+    original = collector.resolve_series_for_rss
+
+    async def resolve(session, *, parsed_title, **kwargs):
+        if parsed_title == title:
+            raise RuntimeError("resolver down")
+        return await original(session, parsed_title=parsed_title, **kwargs)
+
+    return patch.object(collector, "resolve_series_for_rss", resolve)
+
+
+class TestSubscribeInsertFailure:
+
+    @pytest.mark.asyncio
+    async def test_batch_reports_the_item_that_failed_and_downloads_the_rest(
+        self, async_session, mock_downloader
+    ):
+        from module.repositories.bangumi import BangumiRepository
+
+        ok_series = await _add_series(async_session, "Anime Ok")
+        bad_series = await _add_series(async_session, "Anime Bad")
+        rss = await _rss(async_session, "https://example.com/rss/agg")
+
+        with _fail_to_resolve("Anime Bad"), patch(
+            "module.services.rss_engine.RSSEngine.download_bangumi"
+        ) as mock_dl:
+            mock_dl.return_value = BackfillResult(ok=True, message="ok", count=1)
+            result = await SeasonCollectorService.subscribe_batch(
+                async_session,
+                mock_downloader,
+                [_dto(ok_series, rss.url), _dto(bad_series, rss.url)],
+                rss.id,
+            )
+
+        assert (result.status, result.status_code) == (True, 200)
+        assert result.msg_en == "Subscribed 1/2 bangumi. Failed: Anime Bad"
+        [subscribed] = await BangumiRepository(async_session).get_by_rss(rss.id)
+        mock_dl.assert_awaited_once()
+        assert mock_dl.await_args.args[2] == subscribed.id
+        assert (await RSSRepository(async_session).get_by_id(rss.id)).last_status == "Success"
+
+    @pytest.mark.asyncio
+    async def test_single_insert_failure_rolls_back_and_keeps_the_old_bangumi(
+        self, async_session, mock_downloader
+    ):
+        from module.repositories.bangumi import BangumiRepository
+
+        series = await _add_series(async_session, "Anime Bad")
+        rss = await _rss(async_session, "https://example.com/rss/single")
+        old = await BangumiRepository(async_session).create({
+            "series_id": series.id,
+            "group_name": "OldGroup",
+            "rss_link": rss.url,
+            "rss_id": rss.id,
+            "filter": "",
+        })
+        await async_session.commit()
+
+        with _fail_to_resolve("Anime Bad"), pytest.raises(RuntimeError):
+            await SeasonCollectorService.subscribe_season(
+                async_session, mock_downloader, _dto(series, rss.url, rss.id)
+            )
+
+        [kept] = await BangumiRepository(async_session).get_by_rss(rss.id)
+        assert kept.id == old.id
+        assert (await RSSRepository(async_session).get_by_id(rss.id)).last_status == "Error"
+        mock_downloader.torrents_delete.assert_not_awaited()
+        mock_downloader.add_torrents.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_batch_pending_review_records_the_filter_like_single(
+    async_session, mock_downloader
+):
+    from module.repositories.bangumi import BangumiRepository
+
+    series = await _add_series(async_session, "Anime Filtered")
+    rss = await _rss(async_session, "https://example.com/rss/filtered")
+    data = _dto(series, rss.url)
+    data.filter = "合集,简"
+
+    with patch("module.services.rss_engine.RSSEngine.download_bangumi") as mock_dl:
+        mock_dl.return_value = BackfillResult(
+            ok=False, message="All torrents filtered out", all_filtered=True
+        )
+        await SeasonCollectorService.subscribe_batch(
+            async_session, mock_downloader, [data], rss.id
+        )
+
+    [bangumi] = await BangumiRepository(async_session).get_by_rss(rss.id)
+    assert bangumi.pending_review is True
+    assert bangumi.global_filter_matches == "合集,简"
