@@ -2,6 +2,14 @@ import { omit } from 'radash';
 import type { BangumiAPI, BangumiRule } from '#/bangumi';
 import type { ApiSuccess } from '#/api';
 
+function toRule(bangumi: BangumiAPI): BangumiRule {
+  return {
+    ...bangumi,
+    filter: bangumi.filter.split(','),
+    rss_link: bangumi.rss_link.split(','),
+  };
+}
+
 export const apiBangumi = {
   /**
    * 获取所有 bangumi 数据
@@ -9,12 +17,7 @@ export const apiBangumi = {
    */
   async getAll() {
     const { data } = await axios.get<BangumiAPI[]>('api/v1/bangumi/get/all');
-    const result: BangumiRule[] = data.map((bangumi) => ({
-      ...bangumi,
-      filter: bangumi.filter.split(','),
-      rss_link: bangumi.rss_link.split(','),
-    }));
-    return result;
+    return data.map(toRule);
   },
 
   /**
@@ -37,33 +40,32 @@ export const apiBangumi = {
     const { data } = await axios.get<BangumiAPI>(
       `api/v1/bangumi/get/${bangumiId}`
     );
-    const result: BangumiRule = {
-      ...data,
-      filter: data.filter.split(','),
-      rss_link: data.rss_link.split(','),
-    };
-    return result;
+    return toRule(data);
   },
 
   /**
    * 更新指定 bangumiId 的规则
    * @param bangumiId - 需要更新的 bangumi 的 id
    * @param bangumiRule
-   * @returns axios 请求返回的数据
+   * @returns 返回消息，以及保存后的规则（含新版本号）
    */
-  async updateRule(bangumiId: number, bangumiRule: BangumiRule) {
+  async updateRule(
+    bangumiId: number,
+    bangumiRule: BangumiRule
+  ): Promise<ApiSuccess & { data?: BangumiRule }> {
     const rule: BangumiAPI = {
       ...bangumiRule,
       filter: bangumiRule.filter.join(','),
       rss_link: bangumiRule.rss_link.join(','),
     };
     const post = omit(rule, ['id']);
-    const { data } = await axios.patch<ApiSuccess>(
+    const { data } = await axios.patch<ApiSuccess & { data?: BangumiAPI }>(
       `api/v1/bangumi/update/${bangumiId}`,
       post,
       { suppressErrorMessage: true } as any
     );
-    return data;
+    const { data: saved, ...msg } = data;
+    return saved ? { ...msg, data: toRule(saved) } : msg;
   },
 
   /**

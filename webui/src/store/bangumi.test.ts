@@ -58,4 +58,43 @@ describe('bangumi store updateRule', () => {
 
     expect(useMessage().error).toHaveBeenCalledWith('notify.rename_busy');
   });
+
+  it('holds the saved row before the list reload answers', async () => {
+    const loaded = {
+      ...ruleTemplate,
+      id: 1,
+      version: 1,
+      series_version: 1,
+      torrent_count: 3,
+    };
+    vi.mocked(apiBangumi.getAll).mockResolvedValueOnce([loaded]);
+    vi.mocked(apiBangumi.getCompletionStatus).mockResolvedValueOnce({ '1': 2 });
+    const store = useBangumiStore();
+    await store.getAll();
+    await new Promise((resolve) => setTimeout(resolve));
+    vi.mocked(apiBangumi.getAll).mockReturnValueOnce(new Promise(() => {}));
+    vi.mocked(apiBangumi.updateRule).mockResolvedValue({
+      msg_en: 'ok',
+      msg_zh: '',
+      data: {
+        ...loaded,
+        filter: ['first'],
+        version: 2,
+        torrent_count: 0,
+        completed_count: null,
+      },
+    });
+
+    store.openEditPopup(store.bangumi![0]);
+    await store.updateRule(1, { ...store.editRule.item, filter: ['first'] });
+
+    expect(store.bangumi![0]).toMatchObject({
+      filter: ['first'],
+      version: 2,
+      torrent_count: 3,
+      completed_count: 2,
+    });
+    store.openEditPopup(store.bangumi![0]);
+    expect(store.editRule.item.version).toBe(2);
+  });
 });

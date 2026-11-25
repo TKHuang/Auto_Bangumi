@@ -85,6 +85,22 @@ export const useBangumiStore = defineStore('bangumi', () => {
     getAll();
   }
 
+  // The list reload can answer after the user reopens the card; hold the
+  // saved row (and its new versions) until then. The counts come from
+  // other calls, so the card keeps the ones it has.
+  function keepSaved(saved: BangumiRule) {
+    if (!bangumi.value) return;
+    bangumi.value = bangumi.value.map((b) =>
+      b.id === saved.id
+        ? {
+            ...saved,
+            torrent_count: b.torrent_count,
+            completed_count: b.completed_count,
+          }
+        : b
+    );
+  }
+
   function showRenameBusy(error: any) {
     if (error?.status === 409) {
       message.error(t('notify.rename_busy'));
@@ -107,7 +123,11 @@ export const useBangumiStore = defineStore('bangumi', () => {
   };
 
   const { execute: updateRule } = useApi(apiBangumi.updateRule, {
-    ...opts,
+    showMessage: true,
+    onSuccess(res) {
+      if (res.data) keepSaved(res.data);
+      refreshData();
+    },
     onError: showUpdateConflict,
   });
   const { execute: enableRule } = useApi(apiBangumi.enableRule, opts);

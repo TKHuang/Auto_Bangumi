@@ -21,4 +21,32 @@ describe('apiBangumi.updateRule', () => {
     expect(body).toMatchObject({ version: 3, series_version: 4 });
     expect(body).not.toHaveProperty('id');
   });
+
+  it('returns the saved row in the shape the store keeps', async () => {
+    vi.mocked(axios.patch).mockResolvedValue({
+      data: {
+        msg_en: 'ok',
+        msg_zh: '好',
+        data: { id: 5, filter: '720,HEVC', rss_link: 'a,b', version: 4 },
+      },
+    });
+
+    const res = await apiBangumi.updateRule(5, { ...ruleTemplate, id: 5 });
+
+    expect(res).toMatchObject({
+      msg_en: 'ok',
+      msg_zh: '好',
+      data: { id: 5, filter: ['720', 'HEVC'], rss_link: ['a', 'b'], version: 4 },
+    });
+  });
+
+  it('accepts a response without the saved row', async () => {
+    vi.mocked(axios.patch).mockResolvedValue({
+      data: { msg_en: 'ok', msg_zh: '好' },
+    });
+
+    const res = await apiBangumi.updateRule(5, { ...ruleTemplate, id: 5 });
+
+    expect(res).toEqual({ msg_en: 'ok', msg_zh: '好' });
+  });
 });
