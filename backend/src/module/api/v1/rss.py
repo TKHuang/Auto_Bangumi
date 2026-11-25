@@ -129,12 +129,7 @@ async def add_rss(
                 rss_links = data.rss_link.split(",") if data.rss_link else []
                 existing_by_rss = await bangumi_repo.find_by_any_rss_link(rss_links)
                 if existing_by_rss:
-                    _exist_series = getattr(existing_by_rss, "series", None)
-                    _exist_title = (
-                        _exist_series.canonical_title
-                        if _exist_series is not None
-                        else ""
-                    )
+                    _exist_title = existing_by_rss.title
                     return u_response(ResponseModel(
                         status=False,
                         status_code=409,
