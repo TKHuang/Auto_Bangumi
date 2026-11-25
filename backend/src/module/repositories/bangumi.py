@@ -3,11 +3,15 @@ from typing import Optional
 from pydantic import BaseModel, ConfigDict
 from sqlalchemy import and_, delete, func, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
-from sqlalchemy.orm import selectinload
+from sqlalchemy.orm import contains_eager, joinedload
 
 from module.domain.models.bangumi import Bangumi
 from module.domain.models.series import Series
 from module.repositories.exceptions import ConcurrentModificationError
+
+# Load the series in the same SELECT as the bangumi. A second query could run
+# after another request deleted the series, leaving ``series`` None.
+_WITH_SERIES = joinedload(Bangumi.series, innerjoin=True)
 
 
 class BangumiPatch(BaseModel):
@@ -64,14 +68,14 @@ class BangumiRepository:
     async def get_by_id(self, id: int) -> Optional[Bangumi]:
         stmt = (
             select(Bangumi)
-            .options(selectinload(Bangumi.series))
+            .options(_WITH_SERIES)
             .where(Bangumi.id == id)
         )
         result = await self.session.execute(stmt)
         return result.scalar_one_or_none()
 
     async def get_all(self, include_deleted: bool = False) -> list[Bangumi]:
-        stmt = select(Bangumi).options(selectinload(Bangumi.series))
+        stmt = select(Bangumi).options(_WITH_SERIES)
         if not include_deleted:
             stmt = stmt.where(Bangumi.deleted == False)
         result = await self.session.execute(stmt)
@@ -135,7 +139,7 @@ class BangumiRepository:
             conditions.append(Bangumi.active == True)
         stmt = (
             select(Bangumi)
-            .options(selectinload(Bangumi.series))
+            .options(_WITH_SERIES)
             .where(and_(*conditions))
         )
         result = await self.session.execute(stmt)
@@ -144,7 +148,7 @@ class BangumiRepository:
     async def get_pending_review(self, rss_id: Optional[int] = None) -> list[Bangumi]:
         stmt = (
             select(Bangumi)
-            .options(selectinload(Bangumi.series))
+            .options(_WITH_SERIES)
             .where(
                 and_(
                     Bangumi.deleted == False,
@@ -160,7 +164,7 @@ class BangumiRepository:
     async def get_by_rss(self, rss_id: int) -> list[Bangumi]:
         stmt = (
             select(Bangumi)
-            .options(selectinload(Bangumi.series))
+            .options(_WITH_SERIES)
             .where(Bangumi.rss_id == rss_id)
         )
         result = await self.session.execute(stmt)
@@ -197,7 +201,7 @@ class BangumiRepository:
                 continue
             stmt = (
                 select(Bangumi)
-                .options(selectinload(Bangumi.series))
+                .options(_WITH_SERIES)
                 .where(and_(func.instr(Bangumi.rss_link, rss_link) > 0, Bangumi.deleted == False))
                 .order_by(Bangumi.id)
                 .limit(1)
@@ -215,8 +219,8 @@ class BangumiRepository:
         from module.domain.models.series import Series as SeriesModel
         stmt = (
             select(Bangumi)
-            .options(selectinload(Bangumi.series))
             .join(SeriesModel, Bangumi.series_id == SeriesModel.id)
+            .options(contains_eager(Bangumi.series))
             .where(func.instr(bangumi_name, SeriesModel.canonical_title) > 0)
         )
         result = await self.session.execute(stmt)
@@ -237,8 +241,8 @@ class BangumiRepository:
         from module.domain.models.series import Series as SeriesModel
         stmt = (
             select(Bangumi)
-            .options(selectinload(Bangumi.series))
             .join(SeriesModel, Bangumi.series_id == SeriesModel.id)
+            .options(contains_eager(Bangumi.series))
             .where(
                 and_(
                     func.instr(torrent_name, SeriesModel.canonical_title) > 0,
@@ -412,7 +416,7 @@ class BangumiRepository:
         self, series_id: int, mikan_subgroup_id: int
     ) -> Optional[Bangumi]:
         """Identity lookup for Mikan-sourced bangumi (spec §6.2 partial UNIQUE)."""
-        stmt = select(Bangumi).options(selectinload(Bangumi.series)).where(
+        stmt = select(Bangumi).options(_WITH_SERIES).where(
             and_(
                 Bangumi.series_id == series_id,
                 Bangumi.mikan_subgroup_id == mikan_subgroup_id,
@@ -453,7 +457,7 @@ class BangumiRepository:
             return None
         stmt = (
             select(Bangumi)
-            .options(selectinload(Bangumi.series))
+            .options(_WITH_SERIES)
             .where(
                 and_(
                     Bangumi.mikan_bangumi_url == mikan_bangumi_url,
@@ -465,7 +469,7 @@ class BangumiRepository:
         return result.scalar_one_or_none()
 
     async def list_by_series(self, series_id: int) -> list[Bangumi]:
-        stmt = select(Bangumi).options(selectinload(Bangumi.series)).where(
+        stmt = select(Bangumi).options(_WITH_SERIES).where(
             and_(Bangumi.series_id == series_id, Bangumi.deleted == False)
         )
         result = await self.session.execute(stmt)

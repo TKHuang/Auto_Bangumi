@@ -17,3 +17,9 @@ Blocked by: 07
 
 ## Comments
 - 2026-11-25 recheck：6. **新預覽還沒回來就按訂閱，會送出舊選擇配新規則**（`ab-rss-recreate.vue:~395`，`edge-submit-pending` 兩版都送出 `h-ep`）。
+- 2026-11-25 review_step07（兩版相同）：
+  7. **只 PATCH `{"filter":"1080"}` 會把標題改成 `official_title` 預設值、`rss_id` 變 null**（`models/bangumi.py:94` 欄位預設值被當成「有給」）。
+  8. **編輯時 `year="2023年"` 先搬檔再回 500**（`api/v1/bangumi.py:212` 搬檔在 `:241` 年份轉換之前）。
+  9. **`/rss/collect` 用 WebUI 格式送出時，新種子 `bangumi_id=NULL`、`eps_collect` 不變**（`webui/src/api/download.ts:53` 拿掉 id）。
+  10. **稽核工具 `--execute` 呼叫 `create_downloader()` 參數數量錯誤，TypeError**（`backend/scripts/audit_source_backfill.py:138`）。
+  重現：`/tmp/ab-step07-review-3y553A/flow.sh`、`integrity.sh`。

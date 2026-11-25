@@ -138,10 +138,10 @@ async def _trigger_downloads(
     if not bangumi_ids:
         return
 
-    from sqlalchemy.orm import selectinload
+    from sqlalchemy.orm import joinedload
     bangumi_stmt = (
         select(Bangumi)
-        .options(selectinload(Bangumi.series))
+        .options(joinedload(Bangumi.series, innerjoin=True))
         .where(Bangumi.id.in_(bangumi_ids))
     )
     bangumi_result = await session.execute(bangumi_stmt)

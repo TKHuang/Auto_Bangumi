@@ -70,3 +70,7 @@ Blocked by: 03
 `0d6a3715` 合併相同請求後，第一次失敗就沒有第二次機會（`edge-first-fails` 送出 `[[],[]]`，基準有預覽）。改成：請求照舊每次都發，回應只要「同一個清單世代（`previewGeneration`，每次 reset +1）且參數等於該 index 最新參數」就套用，loading 也只由這種回應解除。這樣任一個相同參數的請求成功就會顯示（同基準），換視窗或改 filter 的舊回應仍被擋下。新測試 `shows the identical duplicate preview when the first request fails` 先紅後綠；31/31、vue-tsc、build 通過。recheck 探針：`edge-first-fails` 與基準相同；`edge-filter` 送出目前 filter 的結果（基準送出舊結果）；`edge-reopen` 舊回應不再顯示，也不會提早解除新視窗 loading。
 
 `edge-submit-pending`（新預覽未回來時按訂閱會帶舊選擇）是基準就有的，記到 issue 13。
+
+### 2026-11-25 第四輪（review_step07）
+
+`4a3f8a62` 讓任何相同參數的回應都能套用，結果較晚到的舊回應會蓋掉使用者在已套用預覽上做的保留／排除。修法：每個請求有遞增序號；一筆回應被套用時記下當下已發出的最大序號，之後只接受在那之後才發出的請求（例如展開卡片時的重新載入）。第一個失敗時第二個仍可套用。紅：`keeps a manual exclusion when an older identical preview arrives after it` 送出 `[['h-ep1'], []]`。綠：32/32、vue-tsc、build；兩位審查者的 5 個 edge 探針結果都符合預期（`choice-after-duplicate submitted [[],["h-ep1"]]`）。

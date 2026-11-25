@@ -109,3 +109,7 @@ candidate_save_path(data: BangumiCandidate) -> str     # collect_season 用
 - `download_submit.submit` 改收明確的 `save_path`，`resolve_save_path` 刪掉：ORM 呼叫端傳 `bangumi.save_path`，`collect_season` 用候選的 `save_path` 或 `gen_save_path`，和以前一樣。
 
 驗證：新增 `src/tests/test_api_contract/test_bangumi_json_shape.py`（10 個測試），逐位元組比對 `/bangumi/get/all`、`/bangumi/get/{id}`、`/bangumi/update/{id}`（含更新後讀回）、`/rss/{id}/pending`、`/rss/aggregate/pending/{id}`、`/rss/analysis` 的 JSON，涵蓋有海報／沒海報、有／沒 `path_override`、`year` 為 null。這 10 個在 base 和每個 commit 都通過。完整測試從 1723 passed 變成 1732 passed（2 skipped、4 xfailed 不變）；`ruff --select F401,F841,F811,F821 src/module` 維持 49，清單只差 `Bangumi`→`BangumiCandidate` 的改名。
+
+### 2026-11-25 審查（review_step07）後續修正
+
+新回歸：番劇和系列原本分兩次查詢（`selectinload`）。另一個請求在兩次查詢之間刪掉該系列最後一筆訂閱時，第二次查不到系列，`row.title` 丟例外，清單與單筆查詢回 500（舊版有預設值退路，回 200）。修法：`repositories/bangumi.py` 與 `rss_refresh.py` 改用 `joinedload(Bangumi.series, innerjoin=True)`（已 join 的兩處用 `contains_eager`），番劇和系列在同一個 SELECT、同一個快照讀出。0007/0008 讓 `series_id` NOT NULL 且有外鍵，inner join 不會漏掉正常資料。紅：`test_e2e/test_bangumi_read_during_delete.py`（在第一個讀 bangumi 的語句之後插入刪除）兩個案例在 `994f2f5a` 回 500。綠：完整後端 1735 passed。

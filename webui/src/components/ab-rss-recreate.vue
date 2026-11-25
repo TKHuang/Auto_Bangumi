@@ -68,8 +68,12 @@ const previewLoading = ref<Set<number>>(new Set());
 // every list reset. A response is applied only when it was sent for the
 // current list with the latest parameters, so a reply for a closed dialog or
 // an older filter never lands on the current list, while any reply for the
-// current parameters still counts.
+// current parameters still counts until one is applied. Once a reply is
+// applied, requests sent before it no longer count, so a slow duplicate never
+// overwrites keep/exclude choices made on the applied preview.
 const latestPreviewKey = new Map<number, string>();
+const previewSentBeforeApplied = new Map<number, number>();
+let previewSequence = 0;
 let previewGeneration = 0;
 
 // Unified loading state for preventing accidental close
@@ -121,14 +125,16 @@ async function loadPreview(index: number) {
 
   const key = JSON.stringify(request);
   const generation = previewGeneration;
+  const sequence = ++previewSequence;
   const isCurrent = () =>
     generation === previewGeneration && latestPreviewKey.get(index) === key;
   latestPreviewKey.set(index, key);
   previewLoading.value.add(index);
   try {
     const torrents = await apiDownload.analysisTorrents(...request);
-    if (isCurrent()) {
+    if (isCurrent() && sequence > (previewSentBeforeApplied.get(index) ?? 0)) {
       previews.value.set(index, torrents);
+      previewSentBeforeApplied.set(index, previewSequence);
     }
   } catch (e) {
     console.error(e);
@@ -237,6 +243,7 @@ function resetBangumi() {
   bangumiList.value = [];
   previews.value.clear();
   latestPreviewKey.clear();
+  previewSentBeforeApplied.clear();
   previewGeneration += 1;
   previewLoading.value.clear();
   debouncedLoadPreview.clear();

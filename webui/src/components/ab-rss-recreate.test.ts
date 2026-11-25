@@ -393,3 +393,23 @@ it('shows the identical duplicate preview when the first request fails', async (
   await flushPromises();
   expect(api.subscribe.mock.calls[0].slice(3)).toEqual([['h-ep'], []]);
 });
+
+it('keeps a manual exclusion when an older identical preview arrives after it', async () => {
+  type Rows = ReturnType<typeof torrent>[];
+  let finishFirst!: (rows: Rows) => void;
+  let finishSecond!: (rows: Rows) => void;
+  api.analysisTorrents.mockReset();
+  api.analysisTorrents
+    .mockReturnValueOnce(new Promise<Rows>((resolve) => { finishFirst = resolve; }))
+    .mockReturnValueOnce(new Promise<Rows>((resolve) => { finishSecond = resolve; }));
+  await openRecreate({ data: [bangumiApi({ title_raw: 'Solo' })] });
+  await waitDebounce();
+  finishSecond([torrent('ep1', false)]);
+  await flushPromises();
+  await leaf('ep1').trigger('click');
+  finishFirst([torrent('ep1', false)]);
+  await flushPromises();
+  await wrapper!.find('button').trigger('click');
+  await flushPromises();
+  expect(api.subscribe.mock.calls[0].slice(3)).toEqual([[], ['h-ep1']]);
+});
