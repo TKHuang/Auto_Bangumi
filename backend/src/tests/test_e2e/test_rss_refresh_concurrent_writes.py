@@ -24,6 +24,7 @@ from module.domain.models.torrent import Torrent
 from module.scheduler.jobs.rss_refresh import rss_refresh_job, run_refresh_once
 from module.services.downloader.pikpak.adapter import PikPakDownloader
 from module.services.downloader.pikpak.tasks import OfflineTasks
+from module.services.downloader.qbittorrent import QBittorrentDownloader
 from module.services.rss_engine import RSSEngine
 from tests.test_e2e.conftest import (
     DRAGON_MAID_RSS_URL,
@@ -271,11 +272,13 @@ def test_locked_write_does_not_stop_the_next_feed(authed_client):
     assert statuses == ["Success", "Success"]
 
 
-def pikpak_with_mocked_cloud(dl, urls, *, user_adds_second_hash):
+def pikpak_with_mocked_cloud(dl, urls, *, user_task=None):
     """The real PikPak adapter on a mocked cloud. The second add waits 0.9s.
 
-    With ``user_adds_second_hash`` the user adds their own task for the
-    second hash in PikPak while the first submit is answered.
+    ``user_task`` says when the user adds their own task for the second hash
+    in PikPak: ``"first_add"`` while the first submit is answered,
+    ``"second_add"`` while the second one is, after every task-list read the
+    refresh made for it.
     """
     session = MagicMock()
     session.ensure_valid_token = AsyncMock()
@@ -289,12 +292,17 @@ def pikpak_with_mocked_cloud(dl, urls, *, user_adds_second_hash):
 
     second_add_in_flight = threading.Event()
 
+    def add_user_task():
+        offline.append(dict(
+            id="user-task", file_url=urls[1], phase="PHASE_TYPE_RUNNING",
+            file_id="user-file",
+        ))
+
     async def offline_download(*, file_url, parent_id):
-        if file_url == urls[0] and user_adds_second_hash:
-            offline.append(dict(
-                id="user-task", file_url=urls[1], phase="PHASE_TYPE_RUNNING",
-                file_id="user-file",
-            ))
+        if file_url == urls[0] and user_task == "first_add":
+            add_user_task()
+        if file_url == urls[1] and user_task == "second_add":
+            add_user_task()
         offline.append(dict(
             id=f"job-{urls.index(file_url)}", file_url=file_url,
             phase="PHASE_TYPE_RUNNING",
@@ -304,11 +312,14 @@ def pikpak_with_mocked_cloud(dl, urls, *, user_adds_second_hash):
             await asyncio.sleep(0.9)
         return {}
 
+    async def delete_tasks(_method, _url, *, params, headers):
+        removed = set(params["task_ids"].split(","))
+        offline[:] = [task for task in offline if task["id"] not in removed]
+        return SimpleNamespace(status_code=200, text="OK")
+
     wire.offline_list = AsyncMock(side_effect=list_page)
     wire.offline_download = AsyncMock(side_effect=offline_download)
-    wire.httpx_client.request = AsyncMock(
-        return_value=SimpleNamespace(status_code=200, text="OK")
-    )
+    wire.httpx_client.request = AsyncMock(side_effect=delete_tasks)
     wire.delete_to_trash = AsyncMock()
     adapter = object.__new__(PikPakDownloader)
     adapter._session = session
@@ -321,25 +332,23 @@ def pikpak_with_mocked_cloud(dl, urls, *, user_adds_second_hash):
     dl.add_torrents.side_effect = adapter.add_torrents
     dl.held_hashes.side_effect = adapter.held_hashes
     dl.torrents_delete.side_effect = adapter.torrents_delete
-    return wire, second_add_in_flight
+    return wire, second_add_in_flight, offline
 
 
-@pytest.mark.parametrize(
-    ("user_adds_second_hash", "deleted_tasks"),
-    [
-        (True, []),
-        (False, [{"task_ids": "job-1", "delete_files": "false"}]),
-    ],
-)
+def deleted_task_params(wire):
+    return [call.kwargs["params"] for call in wire.httpx_client.request.await_args_list]
+
+
+@pytest.mark.parametrize("user_task", [None, "first_add", "second_add"])
 @pytest.mark.parametrize("action", ["disable", "delete"])
-def test_keep_files_stop_while_refresh_submits_never_deletes_files(
-    authed_client, action, user_adds_second_hash, deleted_tasks
+def test_keep_files_stop_while_refresh_submits_removes_no_task(
+    authed_client, action, user_task
 ):
+    """The stop waits for the submit in flight, then keeps every task: the
+    refresh's own and one the user added for the same hash at any point."""
     client, dl, _ = authed_client
     urls = list(seed(client))
-    wire, in_flight = pikpak_with_mocked_cloud(
-        dl, urls, user_adds_second_hash=user_adds_second_hash
-    )
+    wire, in_flight, offline = pikpak_with_mocked_cloud(dl, urls, user_task=user_task)
 
     with ThreadPoolExecutor(max_workers=1) as pool:
         job = pool.submit(client.portal.call, run_refresh_once, 1)
@@ -348,9 +357,151 @@ def test_keep_files_stop_while_refresh_submits_never_deletes_files(
         assert job.result(10).ok
 
     assert resp.status_code == 200
-    sent = [call.kwargs["params"] for call in wire.httpx_client.request.await_args_list]
-    assert sent == deleted_tasks
+    assert deleted_task_params(wire) == []
     assert wire.delete_to_trash.await_count == 0
+    assert {t["id"] for t in offline} >= {"job-0", "job-1"}
+    assert ("user-task" in {t["id"] for t in offline}) == (user_task is not None)
+    with closing(sqlite3.connect(DB_PATH)) as db:
+        recorded = db.execute(
+            "select downloaded from torrent where url=?", (urls[1],)
+        ).fetchone()
+    assert recorded in {(1,), None}
+
+
+@pytest.mark.parametrize("action", ["disable", "delete"])
+def test_delete_files_stop_while_refresh_submits_removes_the_new_task_too(
+    authed_client, action
+):
+    client, dl, _ = authed_client
+    urls = list(seed(client))
+    wire, in_flight, offline = pikpak_with_mocked_cloud(dl, urls)
+
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        job = pool.submit(client.portal.call, run_refresh_once, 1)
+        assert in_flight.wait(10)
+        resp = client.delete(f"/api/v1/bangumi/{action}/1?file=true")
+        assert job.result(10).ok
+
+    assert resp.status_code == 200
+    params = deleted_task_params(wire)
+    assert {i for p in params for i in p["task_ids"].split(",")} == {"job-0", "job-1"}
+    assert all(p["delete_files"] == "true" for p in params)
+    assert offline == []
+    assert dl.add_torrents.await_count == 2
+
+
+def test_other_bangumi_collecting_the_same_hash_keeps_its_task(authed_client, monkeypatch):
+    """Bangumi 1 is disabled while its refresh submit of a hash is in flight.
+    Bangumi 2 then collects the same hash from the WebUI. The collect ends
+    downloaded and its PikPak task stays."""
+    client, dl, _ = authed_client
+    from module.conf import settings
+
+    monkeypatch.setattr(settings.rss_parser, "filter", ["720", r"\d+-\d"])
+    urls = list(seed(client))
+    dl.add_torrents.return_value = False
+    assert add_non_aggregate_rss(
+        client, name="Second", url=DRAGON_MAID_RSS_URL
+    ).status_code == 200
+    other = next(b for b in get_all_bangumi(client).json() if b["id"] == 2)
+    shared_hash = urls[1].split("/")[-1].removesuffix(".torrent")
+    shared = SimpleNamespace(name="Shared", url=urls[1], hash=shared_hash, homepage="")
+    wire, in_flight, offline = pikpak_with_mocked_cloud(dl, urls)
+    disabled = threading.Event()
+    collected = []
+    list_page = wire.offline_list.side_effect
+
+    async def collect():
+        collected.append(await asyncio.to_thread(
+            client.post, "/api/v1/rss/collect", json=other
+        ))
+
+    async def list_then_collect(**kwargs):
+        if disabled.is_set() and not collected:
+            await collect()
+        return await list_page(**kwargs)
+
+    wire.offline_list.side_effect = list_then_collect
+    dl.torrents_info.side_effect = lambda *a, **k: [
+        SimpleNamespace(hash=t["file_url"].split("/")[-1].removesuffix(".torrent"))
+        for t in offline
+    ]
+    with ThreadPoolExecutor(max_workers=1) as pool, patch("module.searcher.SearchTorrent") as search:
+        searcher = search.return_value.__enter__.return_value
+        searcher.search_season.return_value = [shared]
+        searcher.get_torrents.return_value = [shared]
+        job = pool.submit(client.portal.call, run_refresh_once, 1)
+        assert in_flight.wait(10)
+        assert client.delete("/api/v1/bangumi/disable/1?file=false").status_code == 200
+        disabled.set()
+        assert job.result(10).ok
+        if not collected:
+            client.portal.call(collect)
+
+    with closing(sqlite3.connect(DB_PATH)) as db:
+        claimed = db.execute(
+            "select downloaded from torrent where bangumi_id=2 and hash=?",
+            (shared_hash,),
+        ).fetchone()
+    assert collected[0].status_code == 200
+    assert claimed == (1,)
+    assert deleted_task_params(wire) == []
+    assert urls[1] in {t["file_url"] for t in offline}
+
+
+def pending_torrents(client, size):
+    """``size`` torrents of bangumi 1 waiting for the downloader."""
+    urls = seed(client)
+
+    async def extend():
+        async with AsyncSessionLocal() as session:
+            for n in range(size - len(urls)):
+                torrent_hash = f"{n + 1:040x}"
+                session.add(Torrent(
+                    bangumi_id=1, rss_id=1, hash=torrent_hash, name=f"Extra {n}",
+                    url=f"https://example.invalid/{torrent_hash}.torrent",
+                ))
+            await session.commit()
+
+    client.portal.call(extend)
+
+
+def test_refresh_reads_no_qbittorrent_status_per_submit(authed_client):
+    client, dl, _ = authed_client
+    pending_torrents(client, 50)
+    qb = object.__new__(QBittorrentDownloader)
+    qb._client = MagicMock()
+    qb._client.torrents_info.return_value = []
+    qb._client.torrents_add.return_value = "Ok."
+    dl.reset_mock()
+    dl.held_hashes.side_effect = qb.held_hashes
+    dl.add_torrents.side_effect = qb.add_torrents
+
+    assert client.portal.call(run_refresh_once, 1).ok
+
+    assert qb._client.torrents_add.call_count == 50
+    assert qb._client.torrents_info.call_count == 0
+
+
+@pytest.mark.parametrize("list_fails", [False, True])
+def test_refresh_reads_the_pikpak_task_list_once_per_submit(authed_client, list_fails):
+    client, dl, _ = authed_client
+    pending_torrents(client, 50)
+    wire, _in_flight, _offline = pikpak_with_mocked_cloud(dl, ["-", "-"])
+
+    async def page(**kwargs):
+        if list_fails:
+            raise OSError("task list unavailable")
+        return {"tasks": [], "next_page_token": "" if kwargs.get("next_page_token") else "p2"}
+
+    wire.offline_list.side_effect = page
+    wire.offline_download.side_effect = None
+    wire.offline_download.return_value = {}
+
+    assert client.portal.call(run_refresh_once, 1).ok
+
+    assert wire.offline_download.await_count == 50
+    assert wire.offline_list.await_count == (50 if list_fails else 100)
 
 
 def test_reused_torrent_id_is_not_marked_by_an_old_submit(authed_client, monkeypatch):
@@ -388,7 +539,11 @@ def test_reused_torrent_id_is_not_marked_by_an_old_submit(authed_client, monkeyp
         job = pool.submit(client.portal.call, run_refresh_once, 1)
         assert first_add_in_flight.wait(10)
         try:
-            assert client.delete("/api/v1/bangumi/delete/1?file=false").status_code == 200
+            # A delete without the bangumi's lock, as a recreate's commit is:
+            # the API delete would wait for this submit instead.
+            with closing(sqlite3.connect(DB_PATH)) as db, db:
+                db.execute("delete from torrent where bangumi_id=1")
+                db.execute("delete from bangumi where id=1")
             client.post("/api/v1/rss/collect", json=other)
             with closing(sqlite3.connect(DB_PATH)) as db:
                 reused = db.execute(
