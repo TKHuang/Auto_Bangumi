@@ -11,7 +11,7 @@ Blocked by: 07
 4. **批次待審標題配錯。** 待審 API 回傳的 `title_raw` 都是空字串（`models/bangumi.py:59` 序列化），WebUI 用 `title_raw` 配對（`ab-rss-recreate.vue:~286`），顯示 `Parsed B` 而非儲存的 `Stored B`。
 5. **重新下載撞 `(hash, bangumi_id)` 唯一鍵**：目標番劇已有同 hash 時，先刪掉下載任務和檔案再因 IntegrityError 中止（03 審查 `collision`，`api/v1/bangumi.py:~602`）。
 
-重現：06 審查的測試在 `/tmp/auto-step06-review.2PxqqT/ba54d834/`（後端 `pytest -s -k test_review_...`、WebUI `check-step06.test.ts`）。03 審查在 `/tmp/ab-review03.lqTICJ/probe.py`。
+重現：06 審查的後端測試是 `/tmp/auto-step06-review.2PxqqT/backend_checks.py`（副本在 `ba54d834/backend/src/tests/test_services/test_review06.py`，`pytest -s -k test_review_...`），WebUI 是 `ba54d834/webui/src/components/check-step06.test.ts`。03 審查在 `/tmp/ab-review03.lqTICJ/probe.py`。
 
 每一項先寫失敗的回歸測試再修。
 
