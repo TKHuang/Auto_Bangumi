@@ -418,7 +418,8 @@ class SeasonCollectorService:
         WRITE: delete the RSS's bangumi and insert ``items`` in one commit.
         NETWORK, with no transaction held: remove the old bangumi's downloader
         tasks (``delete_files`` keeps or deletes their files), then download
-        each new bangumi. Returns one outcome per item, in order.
+        each new bangumi. Excluded rows and hashes another bangumi also owns
+        are not removed. Returns one outcome per item, in order.
 
         With ``partial``, an item that fails to insert or download is
         reported and the others go on. Otherwise its error aborts the call.
@@ -438,7 +439,7 @@ class SeasonCollectorService:
             old_tasks: list[tuple[list[str], str]] = []
             existing = await bangumi_repo.get_by_rss(rss_id)
             for bangumi in existing:
-                db_torrents = await torrent_repo.get_by_bangumi(bangumi.id)
+                db_torrents = await torrent_repo.get_visible_by_bangumi(bangumi.id)
                 hash_list = [t.hash for t in db_torrents if t.hash]
                 if hash_list:
                     old_tasks.append((hash_list, bangumi.title))
@@ -479,6 +480,14 @@ class SeasonCollectorService:
             )
 
             for hash_list, title in old_tasks:
+                shared = await torrent_repo.get_hashes_owned_elsewhere(
+                    hash_list, created_ids
+                )
+                hash_list = [
+                    h for h in hash_list if TorrentRepository._norm(h) not in shared
+                ]
+                if not hash_list:
+                    continue
                 await downloader.torrents_delete(
                     hash_list,
                     await torrent_repo.tracked_with_ownership(hash_list),

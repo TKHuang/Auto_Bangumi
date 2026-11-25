@@ -966,6 +966,71 @@ class TestSubscribeCompensation:
         assert _deleted_hashes(mock_downloader) == [["d"]]
 
 
+class TestRecreateRemovesOldTasks:
+
+    @pytest.mark.asyncio
+    async def test_skips_excluded_and_hashes_another_bangumi_owns(
+        self, async_session, mock_downloader
+    ):
+        """Issue 13 item 1."""
+        from module.repositories.bangumi import BangumiRepository
+        from module.repositories.torrent import TorrentRepository
+
+        series = await _add_series(async_session, "Anime Comp")
+        other_rss = await _rss(async_session, "https://example.com/rss/other")
+        rss = await _rss(async_session, "https://example.com/rss/comp")
+        bangumi_repo = BangumiRepository(async_session)
+        torrent_repo = TorrentRepository(async_session)
+        other = await bangumi_repo.create({
+            "series_id": series.id,
+            "group_name": "OtherGroup",
+            "rss_link": other_rss.url,
+            "rss_id": other_rss.id,
+            "filter": "",
+        })
+        old = await bangumi_repo.create({
+            "series_id": series.id,
+            "group_name": "TestGroup",
+            "rss_link": rss.url,
+            "rss_id": rss.id,
+            "filter": "",
+        })
+        for torrent_hash in ("c", "s"):
+            await torrent_repo.create({
+                "name": f"[OtherGroup] Anime Comp {torrent_hash}",
+                "url": f"https://example.com/{torrent_hash}.torrent",
+                "hash": torrent_hash,
+                "bangumi_id": other.id,
+                "rss_id": other_rss.id,
+                "downloaded": True,
+            })
+        for torrent_hash in ("a", "s"):
+            await torrent_repo.create({
+                "name": f"[TestGroup] Anime Comp {torrent_hash}",
+                "url": f"https://example.com/{torrent_hash}.torrent",
+                "hash": torrent_hash,
+                "bangumi_id": old.id,
+                "rss_id": rss.id,
+                "downloaded": True,
+            })
+        await torrent_repo.exclude_hashes(["c"], old.id, rss_id=rss.id)
+        await async_session.commit()
+
+        with patch(
+            "module.services.rss_engine.RSSEngine.download_bangumi",
+            return_value=BackfillResult(ok=True, message="ok"),
+        ):
+            await SeasonCollectorService.subscribe_season(
+                async_session,
+                mock_downloader,
+                _dto(series, rss.url, rss.id),
+                delete_files=True,
+            )
+
+        assert _deleted_hashes(mock_downloader) == [["a"]]
+        assert mock_downloader.torrents_delete.await_args.kwargs["delete_files"] is True
+
+
 def _fail_to_resolve(title: str):
     """Make series resolution raise for one title only."""
     from module.services import collector
