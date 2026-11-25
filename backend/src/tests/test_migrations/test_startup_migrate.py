@@ -152,7 +152,7 @@ async def test_run_migrations_keeps_app_logging(tmp_path, monkeypatch):
     root = logging.getLogger()
     app_handler = _Collect()
     root.addHandler(app_handler)
-    app_logger = logging.getLogger("module.services.downloader.pikpak")
+    app_logger = logging.getLogger("module.services.downloader.pikpak.session")
     old_level = root.level
     root.setLevel(logging.INFO)
     try:

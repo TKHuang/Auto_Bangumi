@@ -15,6 +15,7 @@ from pikpakapi.PikpakException import PikpakException
 
 from module.domain.value_objects import TrackedTorrent
 from module.services.downloader.pikpak import adapter as pikpak_module
+from module.services.downloader.pikpak import session as pikpak_session
 from module.services.downloader.interface import RenameOutcome, TorrentInfo
 from module.services.downloader.pikpak import PikPakDownloader
 
@@ -44,7 +45,7 @@ def completed(torrent_hash, save_path=DB_PATH):
 @pytest.fixture(autouse=True)
 def fresh_account_auth(monkeypatch):
     """Each test starts with no shared login state."""
-    monkeypatch.setattr(pikpak_module, "_ACCOUNT", pikpak_module._AccountAuth())
+    monkeypatch.setattr(pikpak_session, "_ACCOUNT", pikpak_session._AccountAuth())
 
 
 @pytest.fixture
@@ -53,7 +54,7 @@ def mock_pikpak_api():
 
     Returns tuple of (MockClass, mock_instance) for configuring test behavior.
     """
-    with patch("module.services.downloader.pikpak.adapter.PikPakApi") as MockApi:
+    with patch("module.services.downloader.pikpak.session.PikPakApi") as MockApi:
         mock_instance = MagicMock()
 
         mock_instance.login = AsyncMock()
@@ -97,7 +98,7 @@ async def pikpak_downloader(mock_pikpak_api, temp_config_dir):
     MockApi, mock_instance = mock_pikpak_api
 
     with patch(
-        "module.services.downloader.pikpak.adapter.TOKEN_FILE",
+        "module.services.downloader.pikpak.session.TOKEN_FILE",
         os.path.join(temp_config_dir, "pikpak_token.json"),
     ):
         downloader = PikPakDownloader("test@example.com", "password123")
@@ -123,7 +124,7 @@ async def pikpak_downloader_with_token(mock_pikpak_api, temp_config_dir):
     with open(token_file, "w") as f:
         json.dump(token_data, f)
 
-    with patch("module.services.downloader.pikpak.adapter.TOKEN_FILE", token_file):
+    with patch("module.services.downloader.pikpak.session.TOKEN_FILE", token_file):
         downloader = PikPakDownloader("test@example.com", "password123")
         yield downloader
 
@@ -136,9 +137,9 @@ class TestPikPakDownloaderInit:
         """Test initialization without existing token file."""
         _, mock_instance = mock_pikpak_api
 
-        assert pikpak_downloader._username == "test@example.com"
+        assert pikpak_downloader._session.username == "test@example.com"
         assert pikpak_downloader._client == mock_instance
-        assert pikpak_downloader._token_expires_at == 0
+        assert pikpak_downloader._session.token_expires_at == 0
 
     @pytest.mark.asyncio
     async def test_init_with_valid_token(
@@ -173,10 +174,10 @@ class TestPikPakDownloaderInit:
         with open(token_file, "w") as f:
             json.dump(token_data, f)
 
-        with patch("module.services.downloader.pikpak.adapter.TOKEN_FILE", token_file):
+        with patch("module.services.downloader.pikpak.session.TOKEN_FILE", token_file):
             downloader = PikPakDownloader("test@example.com", "password123")
 
-            assert downloader._token_expires_at == 0
+            assert downloader._session.token_expires_at == 0
             assert mock_instance.encode_token.called
 
 
@@ -187,7 +188,7 @@ class TestPikPakDownloaderAuth:
     async def test_auth_success(self, pikpak_downloader, mock_pikpak_api):
         """Test successful authentication.
 
-        With the new _ensure_valid_token flow, auth() tries refresh first
+        With the new ensure_valid_token flow, auth() tries refresh first
         (since mock client has a truthy refresh_token). If refresh succeeds,
         login is never called.
         """
@@ -205,7 +206,7 @@ class TestPikPakDownloaderAuth:
         """Test authentication failure raises exception.
 
         Both refresh and login must fail for auth() to propagate the error,
-        since _ensure_valid_token tries refresh first then falls through to login.
+        since ensure_valid_token tries refresh first then falls through to login.
         """
         _, mock_instance = mock_pikpak_api
         mock_instance.refresh_access_token = AsyncMock(
@@ -256,11 +257,11 @@ class TestPikPakDownloaderAuth:
     @pytest.mark.asyncio
     async def test_logout_is_noop(self, pikpak_downloader):
         """Test logout does nothing (preserves tokens)."""
-        pikpak_downloader._token_expires_at = 12345
+        pikpak_downloader._session.token_expires_at = 12345
 
         await pikpak_downloader.logout()
 
-        assert pikpak_downloader._token_expires_at == 12345
+        assert pikpak_downloader._session.token_expires_at == 12345
 
 
 class TestPikPakDownloaderTorrents:
@@ -835,7 +836,7 @@ class TestPikPakDownloaderTorrents:
         """Only the torrent list retries transient fetch failures."""
         with patch.object(pikpak_downloader, "_get_all_tasks_cached", AsyncMock(
             side_effect=[RuntimeError("connection reset"), []]
-        )) as fetch, patch("module.services.downloader.pikpak.adapter.asyncio.sleep", AsyncMock()):
+        )) as fetch, patch("module.services.downloader.pikpak.session.asyncio.sleep", AsyncMock()):
             assert await getattr(pikpak_downloader, view)([]) == expected
         assert fetch.await_count == attempts
 
@@ -1309,10 +1310,10 @@ class TestPikPakDownloaderTokenRefresh:
     async def test_ensure_valid_token_valid(
         self, pikpak_downloader_with_token, mock_pikpak_api
     ):
-        """Test _ensure_valid_token does nothing when token is valid."""
+        """Test ensure_valid_token does nothing when token is valid."""
         _, mock_instance = mock_pikpak_api
 
-        await pikpak_downloader_with_token._ensure_valid_token()
+        await pikpak_downloader_with_token._session.ensure_valid_token()
 
         mock_instance.refresh_access_token.assert_not_called()
         mock_instance.login.assert_not_called()
@@ -1321,14 +1322,14 @@ class TestPikPakDownloaderTokenRefresh:
     async def test_ensure_valid_token_expires_soon(
         self, pikpak_downloader, mock_pikpak_api
     ):
-        """Test _ensure_valid_token refreshes when token expires soon."""
+        """Test ensure_valid_token refreshes when token expires soon."""
         _, mock_instance = mock_pikpak_api
         import time
 
-        pikpak_downloader._token_expires_at = int(time.time()) + 120
+        pikpak_downloader._session.token_expires_at = int(time.time()) + 120
         pikpak_downloader._client.refresh_token = "test_refresh"
 
-        await pikpak_downloader._ensure_valid_token()
+        await pikpak_downloader._session.ensure_valid_token()
 
         mock_instance.refresh_access_token.assert_called_once()
 
@@ -1336,14 +1337,14 @@ class TestPikPakDownloaderTokenRefresh:
     async def test_ensure_valid_token_no_refresh_token(
         self, pikpak_downloader, mock_pikpak_api
     ):
-        """Test _ensure_valid_token re-authenticates when no refresh token."""
+        """Test ensure_valid_token re-authenticates when no refresh token."""
         _, mock_instance = mock_pikpak_api
         import time
 
-        pikpak_downloader._token_expires_at = int(time.time()) - 100
+        pikpak_downloader._session.token_expires_at = int(time.time()) - 100
         pikpak_downloader._client.refresh_token = None
 
-        await pikpak_downloader._ensure_valid_token()
+        await pikpak_downloader._session.ensure_valid_token()
 
         mock_instance.login.assert_called_once()
 
@@ -1358,12 +1359,12 @@ class TestLoginCooldown:
         mock_instance.refresh_token = None
         mock_instance.login = AsyncMock(side_effect=Exception("too frequent"))
         pikpak_downloader._client.refresh_token = None
-        pikpak_downloader._token_expires_at = 0
+        pikpak_downloader._session.token_expires_at = 0
 
         with pytest.raises(Exception, match="too frequent"):
-            await pikpak_downloader._ensure_valid_token()
+            await pikpak_downloader._session.ensure_valid_token()
 
-        assert pikpak_module._ACCOUNT.cooldown_until > 0
+        assert pikpak_session._ACCOUNT.cooldown_until > 0
 
     @pytest.mark.asyncio
     async def test_cooldown_blocks_subsequent_login(
@@ -1372,12 +1373,12 @@ class TestLoginCooldown:
         import time
 
         _, mock_instance = mock_pikpak_api
-        pikpak_downloader._token_expires_at = 0
+        pikpak_downloader._session.token_expires_at = 0
         pikpak_downloader._client.refresh_token = None
-        pikpak_module._ACCOUNT.cooldown_until = time.time() + 9999
+        pikpak_session._ACCOUNT.cooldown_until = time.time() + 9999
 
         with pytest.raises(RuntimeError, match="cooldown"):
-            await pikpak_downloader._ensure_valid_token()
+            await pikpak_downloader._session.ensure_valid_token()
 
         mock_instance.login.assert_not_called()
 
@@ -1388,27 +1389,27 @@ class TestLoginCooldown:
         import time
 
         _, mock_instance = mock_pikpak_api
-        pikpak_downloader._token_expires_at = 0
+        pikpak_downloader._session.token_expires_at = 0
         pikpak_downloader._client.refresh_token = None
-        pikpak_module._ACCOUNT.cooldown_until = time.time() - 1
+        pikpak_session._ACCOUNT.cooldown_until = time.time() - 1
 
-        await pikpak_downloader._ensure_valid_token()
+        await pikpak_downloader._session.ensure_valid_token()
 
         mock_instance.login.assert_called_once()
-        assert pikpak_module._ACCOUNT.cooldown_until == 0
+        assert pikpak_session._ACCOUNT.cooldown_until == 0
 
     @pytest.mark.asyncio
     async def test_refresh_failure_falls_through_to_login(
         self, pikpak_downloader, mock_pikpak_api
     ):
         _, mock_instance = mock_pikpak_api
-        pikpak_downloader._token_expires_at = 0
+        pikpak_downloader._session.token_expires_at = 0
         pikpak_downloader._client.refresh_token = "some_token"
         mock_instance.refresh_access_token = AsyncMock(
             side_effect=Exception("refresh failed")
         )
 
-        await pikpak_downloader._ensure_valid_token()
+        await pikpak_downloader._session.ensure_valid_token()
 
         mock_instance.refresh_access_token.assert_called_once()
         mock_instance.login.assert_called_once()
@@ -1462,8 +1463,8 @@ class TestSharedAccountSession:
             client.login = AsyncMock(side_effect=login)
             return client
 
-        with patch("module.services.downloader.pikpak.adapter.PikPakApi", side_effect=make_client), \
-                patch("module.services.downloader.pikpak.adapter.TOKEN_FILE", token_file):
+        with patch("module.services.downloader.pikpak.session.PikPakApi", side_effect=make_client), \
+                patch("module.services.downloader.pikpak.session.TOKEN_FILE", token_file):
             a = PikPakDownloader("test@example.com", "password123")
             b = PikPakDownloader("test@example.com", "password123")
             results = await asyncio.gather(
@@ -1483,10 +1484,10 @@ class TestSharedAccountSession:
         import time
 
         _, mock_instance = mock_pikpak_api
-        pikpak_module._ACCOUNT.last_recovery_login_at = time.time()
+        pikpak_session._ACCOUNT.last_recovery_login_at = time.time()
 
         with pytest.raises(RuntimeError, match="not logging in again"):
-            await pikpak_downloader._recover_revoked_session(
+            await pikpak_downloader._session.recover_revoked_session(
                 Exception("invalid refresh token")
             )
 
@@ -1910,7 +1911,7 @@ class TestMoveTorrentSharedFolder:
         torrent = MagicMock(hash=h)
         torrent.name = "Raw Name [01]"
 
-        with patch.object(pikpak_downloader, "_ensure_valid_token", AsyncMock()), \
+        with patch.object(pikpak_downloader._session, "ensure_valid_token", AsyncMock()), \
              patch.object(pikpak_downloader, "_get_or_create_folder", AsyncMock(return_value="dest")), \
              patch.object(pikpak_downloader, "torrents_info", AsyncMock(return_value=[torrent])), \
              patch.object(pikpak_downloader, "_find_file_or_folder_id_by_name", AsyncMock(return_value=(None, None))), \
