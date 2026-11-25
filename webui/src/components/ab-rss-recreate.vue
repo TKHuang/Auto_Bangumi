@@ -159,16 +159,27 @@ function getDebouncedLoadPreview(index: number) {
   return debouncedLoadPreview.get(index)!;
 }
 
+// Filters as the list was last filled or edited. Filling or resetting the list
+// goes through setBangumiList, which records them, so only a user edit to a
+// filter differs here and reloads that preview. Filling the list already
+// loads each preview once.
+let seenFilters: string[] = [];
+
+function setBangumiList(list: BangumiRule[]) {
+  bangumiList.value = list;
+  seenFilters = list.map((b) => JSON.stringify(b.filter));
+}
+
 watch(
-  () => bangumiList.value.map((b) => b.filter),
-  (newFilters, oldFilters) => {
-    newFilters.forEach((filter, index) => {
-      if (JSON.stringify(filter) !== JSON.stringify(oldFilters?.[index])) {
+  () => bangumiList.value.map((b) => JSON.stringify(b.filter)),
+  (filters) => {
+    filters.forEach((filter, index) => {
+      if (filter !== seenFilters[index]) {
         getDebouncedLoadPreview(index)();
       }
     });
-  },
-  { deep: true }
+    seenFilters = filters;
+  }
 );
 
 const { t, returnUserLangText } = useMyI18n();
@@ -221,7 +232,7 @@ function handleParsingFailedError(
     isPendingReview.value = true;
   }
 
-  bangumiList.value = [
+  setBangumiList([
     {
       ...ruleTemplate,
       rss_id: rssId.value,
@@ -234,14 +245,14 @@ function handleParsingFailedError(
       filter: [], // Empty filter - user can adjust
       rss_link: rssItem.value?.url ? [rssItem.value.url] : [],
     },
-  ];
+  ]);
 
   // Load torrents for preview (may show all since no filter)
   loadPreview(0);
 }
 
 function resetBangumi() {
-  bangumiList.value = [];
+  setBangumiList([]);
   previews.value.clear();
   latestPreviewKey.clear();
   appliedPreviewSequence.clear();
@@ -341,12 +352,14 @@ async function loadBangumi() {
     const data = await apiRSS.recreate(rssId.value);
 
     if (data && data.length > 0) {
-      bangumiList.value = data.map((b) => ({
-        ...b,
-        official_title: officialTitleFor(b, data, pendingBangumi),
-        filter: b.filter.split(','),
-        rss_link: b.rss_link.split(','),
-      }));
+      setBangumiList(
+        data.map((b) => ({
+          ...b,
+          official_title: officialTitleFor(b, data, pendingBangumi),
+          filter: b.filter.split(','),
+          rss_link: b.rss_link.split(','),
+        }))
+      );
       isPendingReview.value = pendingBangumi.length > 0;
 
       // A batch keeps the skeleton until every preview has loaded

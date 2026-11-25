@@ -174,7 +174,6 @@ describe('ab-rss-recreate with one bangumi', () => {
 
     expect(api.analysisTorrents.mock.calls).toEqual([
       [rss, '720'],
-      [rss, '720'],
     ]);
     expect(wrapper!.find('[data-css]').attributes('data-css')).toBe('max-w-1000');
     expect(wrapper!.find('[data-rule="Solo"]').attributes('data-readonly')).toBe('false');
@@ -194,6 +193,24 @@ describe('ab-rss-recreate with one bangumi', () => {
     expect(api.message.success).toHaveBeenCalledWith('notify.update_success');
     expect(api.getAll).toHaveBeenCalledTimes(1);
     expect(wrapper!.emitted('subscribed')).toHaveLength(1);
+  });
+
+  it('sends one preview on open, so no later reply overwrites a choice made on it', async () => {
+    type Rows = ReturnType<typeof torrent>[];
+    const later: ((rows: Rows) => void)[] = [];
+    api.analysisTorrents.mockReset();
+    api.analysisTorrents
+      .mockResolvedValueOnce([torrent('ep1', false)])
+      .mockImplementation(() => new Promise<Rows>((resolve) => { later.push(resolve); }));
+    await openRecreate({ data: [bangumiApi({ title_raw: 'Solo' })] });
+    await leaf('ep1').trigger('click');
+    await waitDebounce();
+    later.forEach((resolve) => resolve([torrent('ep1', false)]));
+    await flushPromises();
+    await wrapper!.find('button').trigger('click');
+    await flushPromises();
+    expect(api.subscribe.mock.calls[0].slice(3)).toEqual([[], ['h-ep1']]);
+    expect(api.analysisTorrents).toHaveBeenCalledTimes(1);
   });
 
   it('takes the first pending official title and makes it read-only', async () => {
@@ -265,8 +282,6 @@ describe('ab-rss-recreate with several bangumi', () => {
 
     const season = { ...rss, url: seasonUrl };
     expect(api.analysisTorrents.mock.calls).toEqual([
-      [rss, '720', 'A'],
-      [season, '720,简'],
       [rss, '720', 'A'],
       [season, '720,简'],
     ]);
@@ -362,101 +377,139 @@ it('keeps the new batch selections when a previous single preview arrives late',
   expect(choices?.[0]).toEqual({included_hashes:['h-New A'],excluded_hashes:[]});
 });
 
-it('keeps the first preview when its identical duplicate fails', async () => {
-  let settle!: (rows: ReturnType<typeof torrent>[]) => void;
-  api.analysisTorrents.mockImplementationOnce(
-    () => new Promise<ReturnType<typeof torrent>[]>((resolve) => { settle = resolve; })
-  );
-  api.analysisTorrents.mockRejectedValueOnce(new Error('temporary feed error'));
-  await openRecreate({ data: [bangumiApi({ title_raw: 'Solo' })] });
-  await waitDebounce();
-  await flushPromises();
-  settle([torrent('ep1', false), torrent('ep2', true)]);
-  await flushPromises();
-  expect(wrapper!.text()).toContain('ep1');
-  await wrapper!.find('button').trigger('click');
-  await flushPromises();
-  expect(api.subscribe.mock.calls[0].slice(3)).toEqual([['h-ep1'], ['h-ep2']]);
-});
-
-it('keeps the first preview while its identical duplicate is pending', async () => {
-  let finishFirst!: (rows: ReturnType<typeof torrent>[]) => void;
-  api.analysisTorrents.mockImplementationOnce(
-    () => new Promise<ReturnType<typeof torrent>[]>((resolve) => { finishFirst = resolve; })
-  );
-  api.analysisTorrents.mockImplementationOnce(() => new Promise<ReturnType<typeof torrent>[]>(() => {}));
-  await openRecreate({ data: [bangumiApi({ title_raw: 'Solo' })] });
-  await waitDebounce();
-  finishFirst([torrent('ep1', false)]);
-  await flushPromises();
-  expect(wrapper!.text()).toContain('ep1');
-  expect(wrapper!.getComponent(PopupStub).attributes('escape-close')).toBe('true');
-  await wrapper!.find('button').trigger('click');
-  await flushPromises();
-  expect(api.subscribe.mock.calls[0].slice(3)).toEqual([['h-ep1'], []]);
-});
-
-it('shows the identical duplicate preview when the first request fails', async () => {
-  let failFirst!: (error: Error) => void;
-  api.analysisTorrents.mockImplementationOnce(
-    () => new Promise<ReturnType<typeof torrent>[]>((_resolve, reject) => { failFirst = reject; })
-  );
-  api.analysisTorrents.mockResolvedValueOnce([torrent('ep', false)]);
-  await openRecreate({ data: [bangumiApi({ title_raw: 'Solo' })] });
-  await waitDebounce();
-  failFirst(new Error('temporary feed error'));
-  await flushPromises();
-  expect(wrapper!.text()).toContain('ep');
-  await wrapper!.find('button').trigger('click');
-  await flushPromises();
-  expect(api.subscribe.mock.calls[0].slice(3)).toEqual([['h-ep'], []]);
-});
-
-it('keeps a manual exclusion when an older identical preview arrives after it', async () => {
-  type Rows = ReturnType<typeof torrent>[];
-  let finishFirst!: (rows: Rows) => void;
-  let finishSecond!: (rows: Rows) => void;
+it('drops a reply sent before reopening the same feed when the new preview fails', async () => {
+  let finishOld!: (rows: ReturnType<typeof torrent>[]) => void;
   api.analysisTorrents.mockReset();
   api.analysisTorrents
-    .mockReturnValueOnce(new Promise<Rows>((resolve) => { finishFirst = resolve; }))
-    .mockReturnValueOnce(new Promise<Rows>((resolve) => { finishSecond = resolve; }));
+    .mockImplementationOnce(
+      () => new Promise<ReturnType<typeof torrent>[]>((resolve) => { finishOld = resolve; })
+    )
+    .mockRejectedValueOnce(new Error('temporary feed error'));
   await openRecreate({ data: [bangumiApi({ title_raw: 'Solo' })] });
-  await waitDebounce();
-  finishSecond([torrent('ep1', false)]);
+  wrapper!.getComponent(PopupStub).vm.$emit('update:show', false);
   await flushPromises();
-  await leaf('ep1').trigger('click');
-  finishFirst([torrent('ep1', false)]);
+  await (wrapper!.vm as unknown as { open: (id: number) => Promise<void> }).open(rss.id);
   await flushPromises();
+  expect(api.analysisTorrents.mock.calls).toEqual([[rss, '720'], [rss, '720']]);
+  finishOld([torrent('ForeignExcluded', true)]);
+  await flushPromises();
+  expect(wrapper!.text()).not.toContain('ForeignExcluded');
   await wrapper!.find('button').trigger('click');
   await flushPromises();
-  expect(api.subscribe.mock.calls[0].slice(3)).toEqual([[], ['h-ep1']]);
+  expect(api.subscribe.mock.calls[0].slice(3)).toEqual([[], []]);
 });
 
 describe('preview replies applied in request order', () => {
   type Rows = ReturnType<typeof torrent>[];
-  function pendingRows() {
+  function deferred() {
     let finish!: (rows: Rows) => void;
-    const promise = new Promise<Rows>((resolve) => { finish = resolve; });
-    return { resolve: finish, promise };
+    let fail!: (error: Error) => void;
+    const promise = new Promise<Rows>((resolve, reject) => {
+      finish = resolve;
+      fail = reject;
+    });
+    return { promise, resolve: finish, reject: fail };
   }
 
-  it('shows a card-expand reload that returns after the automatic preview', async () => {
-    const automatic = pendingRows();
-    const expanded = pendingRows();
+  function queuePreviews(...replies: Promise<Rows>[]) {
+    api.analysisTorrents.mockReset();
+    api.analysisTorrents.mockImplementation(() => new Promise<Rows>(() => {}));
+    replies.forEach((reply) => api.analysisTorrents.mockReturnValueOnce(reply));
+  }
+
+  async function editFilter(filter: string) {
+    const form = wrapper!.getComponent(RuleStub);
+    form.vm.$emit('update:rule', { ...form.props('rule'), filter: [filter] });
+    await flushPromises();
+  }
+
+  // Changing the filter and back within the debounce sends a second request
+  // with the same parameters as the one sent on open.
+  async function openThenResendSameFilter() {
+    await openRecreate({ data: [bangumiApi({ title_raw: 'Solo' })] });
+    await editFilter('1080');
+    await editFilter('720');
+    await waitDebounce();
+    expect(api.analysisTorrents.mock.calls).toEqual([
+      [rss, '720'],
+      [rss, '720'],
+    ]);
+  }
+
+  it('keeps an earlier reply for the current filter when a later request for it fails', async () => {
+    const first = deferred();
+    const second = deferred();
+    queuePreviews(first.promise, second.promise);
+    await openThenResendSameFilter();
+    second.reject(new Error('temporary feed error'));
+    await flushPromises();
+    first.resolve([torrent('ep1', false), torrent('ep2', true)]);
+    await flushPromises();
+    expect(wrapper!.text()).toContain('ep1');
+    await wrapper!.find('button').trigger('click');
+    await flushPromises();
+    expect(api.subscribe.mock.calls[0].slice(3)).toEqual([['h-ep1'], ['h-ep2']]);
+  });
+
+  it('keeps an earlier reply for the current filter while a later request for it is pending', async () => {
+    const first = deferred();
+    queuePreviews(first.promise);
+    await openThenResendSameFilter();
+    first.resolve([torrent('ep1', false)]);
+    await flushPromises();
+    expect(wrapper!.text()).toContain('ep1');
+    expect(wrapper!.getComponent(PopupStub).attributes('escape-close')).toBe('true');
+    await wrapper!.find('button').trigger('click');
+    await flushPromises();
+    expect(api.subscribe.mock.calls[0].slice(3)).toEqual([['h-ep1'], []]);
+  });
+
+  it('shows a later request for the current filter when an earlier one fails', async () => {
+    const first = deferred();
+    queuePreviews(first.promise, Promise.resolve([torrent('ep', false)]));
+    await openThenResendSameFilter();
+    first.reject(new Error('temporary feed error'));
+    await flushPromises();
+    expect(wrapper!.text()).toContain('ep');
+    await wrapper!.find('button').trigger('click');
+    await flushPromises();
+    expect(api.subscribe.mock.calls[0].slice(3)).toEqual([['h-ep'], []]);
+  });
+
+  it('keeps a manual exclusion when an older reply for the same filter arrives after it', async () => {
+    const first = deferred();
+    const second = deferred();
+    queuePreviews(first.promise, second.promise);
+    await openThenResendSameFilter();
+    second.resolve([torrent('ep1', false)]);
+    await flushPromises();
+    await leaf('ep1').trigger('click');
+    first.resolve([torrent('ep1', false)]);
+    await flushPromises();
+    await wrapper!.find('button').trigger('click');
+    await flushPromises();
+    expect(api.subscribe.mock.calls[0].slice(3)).toEqual([[], ['h-ep1']]);
+  });
+
+  it('shows a card-expand reload that returns after an earlier reload', async () => {
+    const earlier = deferred();
+    const later = deferred();
     let bCount = 0;
     api.analysisTorrents.mockReset();
     api.analysisTorrents.mockImplementation(async (_feed, _filter, title) => {
       if (title !== 'B') return [torrent('a', false)];
       bCount++;
       if (bCount === 1) return [torrent('ep1', false)];
-      return (bCount === 2 ? automatic : expanded).promise;
+      return (bCount === 2 ? earlier : later).promise;
     });
     await openRecreate({ data: ['A', 'B'].map((title_raw) => bangumiApi({ title_raw })) });
-    await waitDebounce();
-    await leaf('rss.bangumi #2').trigger('click');
-    automatic.resolve([torrent('ep1', false)]);
+    for (let click = 0; click < 3; click++) {
+      await leaf('rss.bangumi #2').trigger('click');
+    }
+    expect(bCount).toBe(3);
+    earlier.resolve([torrent('ep1', false)]);
     await flushPromises();
-    expanded.resolve([torrent('ep1', false), torrent('ep2', false)]);
+    later.resolve([torrent('ep1', false), torrent('ep2', false)]);
     await flushPromises();
     expect(wrapper!.text()).toContain('ep2');
     await wrapper!.findAll('button').at(-1)!.trigger('click');
@@ -468,23 +521,15 @@ describe('preview replies applied in request order', () => {
   });
 
   it('shows the latest reply after the filter returns to an earlier value', async () => {
-    const older = pendingRows();
-    const current = pendingRows();
-    let count720 = 0;
-    api.analysisTorrents.mockReset();
-    api.analysisTorrents.mockImplementation(async (_feed, filter) => {
-      if (filter !== '720') return new Promise<Rows>(() => {});
-      count720++;
-      if (count720 === 1) return [torrent('ep1', false)];
-      return (count720 === 2 ? older : current).promise;
-    });
+    const older = deferred();
+    const current = deferred();
+    queuePreviews(older.promise, new Promise<Rows>(() => {}), current.promise);
     await openRecreate({ data: [bangumiApi({ title_raw: 'Solo' })] });
-    await waitDebounce();
-    const form = wrapper!.getComponent(RuleStub);
     for (const filter of ['1080', '720']) {
-      form.vm.$emit('update:rule', { ...form.props('rule'), filter: [filter] });
+      await editFilter(filter);
       await waitDebounce();
     }
+    expect(api.analysisTorrents.mock.calls.map((call) => call[1])).toEqual(['720', '1080', '720']);
     older.resolve([torrent('ep1', false)]);
     await flushPromises();
     current.resolve([torrent('ep1', false), torrent('ep2', false)]);
