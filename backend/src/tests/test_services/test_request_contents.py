@@ -108,6 +108,13 @@ class TestGetTorrents:
         assert len(torrents) == 3
         assert all(isinstance(t, Torrent) for t in torrents)
 
+    def test_empty_global_filter_keeps_every_torrent(self):
+        rc = self._setup_rc(SAMPLE_RSS_XML)
+        with patch("module.network.request_contents.settings") as mock_settings:
+            mock_settings.rss_parser.filter = []
+            torrents = rc.get_torrents("http://example.com/rss")
+        assert len(torrents) == 3
+
     def test_filter_excludes_matching_torrents(self):
         rc = self._setup_rc(SAMPLE_RSS_XML)
         with patch("module.network.request_contents.settings") as mock_settings:

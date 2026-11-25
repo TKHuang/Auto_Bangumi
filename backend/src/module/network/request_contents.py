@@ -18,7 +18,7 @@ class RequestContent(RequestURL):
     def _get_filter(self, _filter: str = None) -> str | None:
         # Handle filter: None uses default, empty string means no filter
         if _filter is None:
-            return global_filter_pattern(settings.rss_parser.filter)
+            return global_filter_pattern(settings.rss_parser.filter) or None
         elif _filter == "":
             # Empty string means don't filter anything
             return None

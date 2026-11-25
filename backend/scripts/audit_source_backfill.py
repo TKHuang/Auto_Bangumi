@@ -15,12 +15,12 @@ import argparse
 import asyncio
 import json
 import logging
-import re
 import sys
 from typing import Any
 
 from module.conf import settings
-from module.conf.const import MIKAN_SEASON_RSS_PATTERN
+from module.conf.const import is_mikan_season_rss
+from module.domain.filters import excludes_by_filter
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_async_engine
 from module.domain.models.bangumi import Bangumi
 from module.domain.models.torrent import Torrent
@@ -34,20 +34,13 @@ logger = logging.getLogger(__name__)
 DEFAULT_DB_URL = "sqlite+aiosqlite:///data/bangumi.db"
 
 
-def _is_mikan_season_rss(rss_link: str) -> bool:
-    if not rss_link:
-        return False
-    first_rss_link = rss_link.split(",")[0]
-    return bool(MIKAN_SEASON_RSS_PATTERN.search(first_rss_link))
-
-
 def classify_bangumi_source(
     bangumi_rows: list[Bangumi],
 ) -> tuple[list[Bangumi], list[Bangumi]]:
     safe: list[Bangumi] = []
     legacy: list[Bangumi] = []
     for bangumi in bangumi_rows:
-        if _is_mikan_season_rss(bangumi.rss_link):
+        if is_mikan_season_rss(bangumi.rss_link):
             safe.append(bangumi)
         else:
             legacy.append(bangumi)
@@ -90,16 +83,11 @@ async def fetch_source_torrents(bangumi: Bangumi) -> list[Torrent]:
     if not title_matched:
         title_matched = all_torrents
 
-    if not bangumi.filter:
-        return title_matched
-
-    filter_re = bangumi.filter.replace(",", "|")
-    filtered_torrents = [
+    return [
         torrent
         for torrent in title_matched
-        if not re.search(filter_re, torrent.name, re.IGNORECASE)
+        if not excludes_by_filter(torrent.name, bangumi.filter)
     ]
-    return filtered_torrents
 
 
 async def audit_bangumi_source_coverage(
