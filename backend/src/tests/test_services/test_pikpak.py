@@ -753,6 +753,23 @@ class TestPikPakDownloaderTorrents:
         assert result == {"abc123def456abc123def456abc123def456abc1"}
 
     @pytest.mark.asyncio
+    async def test_held_hashes_reads_past_the_task_cache(
+        self, pikpak_downloader, mock_pikpak_api
+    ):
+        """A task the user added after the cache filled still counts as held."""
+        _, mock_instance = mock_pikpak_api
+        added_elsewhere = "abc123def456abc123def456abc123def456abc1"
+        mock_instance.offline_list = AsyncMock(return_value={"tasks": []})
+        await pikpak_downloader._tasks.get_all()
+        mock_instance.offline_list = AsyncMock(
+            return_value={
+                "tasks": [{"id": "t", "file_url": f"magnet:?xt=urn:btih:{added_elsewhere}"}]
+            }
+        )
+
+        assert await pikpak_downloader.held_hashes([added_elsewhere]) == {added_elsewhere}
+
+    @pytest.mark.asyncio
     async def test_get_hash_status_map_treats_task_file_deleted_with_files_as_completed(
         self, pikpak_downloader, mock_pikpak_api
     ):

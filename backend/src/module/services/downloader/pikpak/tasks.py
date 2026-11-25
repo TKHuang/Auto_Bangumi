@@ -98,9 +98,18 @@ class OfflineTasks:
         self._task_cache: list[dict] | None = None
         self._task_cache_time: float = 0
 
-    async def get_all(self) -> list[dict]:
+    async def get_all(self, fresh: bool = False) -> list[dict]:
+        """The task list, from the cache unless ``fresh``.
+
+        ``fresh`` reads PikPak now. A rollback decides what it may delete from
+        this list, so it cannot use a copy up to TASK_CACHE_TTL seconds old.
+        """
         now = time.time()
-        if self._task_cache is not None and (now - self._task_cache_time) < TASK_CACHE_TTL:
+        if (
+            not fresh
+            and self._task_cache is not None
+            and (now - self._task_cache_time) < TASK_CACHE_TTL
+        ):
             logger.debug(f"Using cached offline task list ({len(self._task_cache)} tasks)")
             return self._task_cache
 

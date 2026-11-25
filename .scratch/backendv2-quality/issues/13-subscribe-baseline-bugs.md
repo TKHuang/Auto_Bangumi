@@ -63,3 +63,4 @@ Blocked by: 07
     15. RSS 更新在一個寫入交易裡逐筆呼叫下載器，下載器慢時其他寫入會等待（`rss_refresh.py:~168`、`:~392`）。
     16. （step 08 審查）PATCH `/bangumi/update` 送過期 `version` 不會回 409，直接覆蓋（`bangumi_rules.py:~116` 走 `update_simple`）。
     17. 改 filter 後新預覽明確失敗時，訂閱仍送出舊預覽的選擇（WebUI）。
+- 2026-11-25 item 14 修正：PikPak 的 `held_hashes` 改讀即時任務清單（`OfflineTasks.get_all(fresh=True)`），不再用 60 秒快取，回滾判斷「本來就有」不會因舊快取而把使用者剛加的任務當成這次新增而刪掉，也不會把剛刪掉的任務當成還在而留下。紅：`test_held_hashes_reads_past_the_task_cache` 回 `set()`。綠：完整後端 1767 passed。仍剩「查詢到送出之間的極短空檔」，未量測，記為已知風險。

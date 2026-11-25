@@ -792,7 +792,7 @@ class PikPakDownloader:
         if not hashes:
             return set()
         wanted = {h.lower() for h in hashes}
-        tasks = await self._tasks.get_all()
+        tasks = await self._tasks.get_all(fresh=True)
         return {h for h in (task_hash(task) for task in tasks) if h in wanted}
 
     async def get_hash_status_map(
