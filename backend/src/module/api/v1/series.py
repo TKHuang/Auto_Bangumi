@@ -6,6 +6,7 @@ from typing import Optional
 from fastapi import APIRouter, Depends, HTTPException, Query
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel, ConfigDict
+from sqlalchemy.exc import InvalidRequestError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from module.api.middleware.auth import get_current_user
@@ -93,7 +94,7 @@ async def patch_series(
     if updates.get("canonical_title", s.canonical_title) == s.canonical_title:
         _apply_patch(s, updates)
         await session.commit()
-        await session.refresh(s)
+        await _reload(session, s)
         return SeriesOut.model_validate(s)
 
     # The title names both the root folder and every episode file, so a
@@ -109,7 +110,7 @@ async def patch_series(
             )
         _apply_patch(s, updates)
         await session.commit()
-        await session.refresh(s)
+        await _reload(session, s)
         downloader = create_downloader(settings)
         renamer = RenamerService(session, rename_method=settings.bangumi_manage.rename_method)
         for bangumi in await BangumiRepository(session).list_by_series(s.id):
@@ -117,6 +118,15 @@ async def patch_series(
                 continue
             await renamer.rename_bangumi(downloader, bangumi.id, retrigger=True)
     return SeriesOut.model_validate(s)
+
+
+async def _reload(session: AsyncSession, s) -> None:
+    """Read ``s`` again after its commit. Another request can delete the
+    series in between."""
+    try:
+        await session.refresh(s)
+    except InvalidRequestError:
+        raise HTTPException(status_code=404, detail="series not found") from None
 
 
 def _apply_patch(s, updates: dict) -> None:
