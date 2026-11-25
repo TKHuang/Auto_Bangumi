@@ -16,7 +16,7 @@ from typing import Any
 import httpx
 
 from ....conf import settings
-from ....domain.parser.title_parser import TitleParser
+from ....domain.parser.episode import episode_key_for_name
 from ....domain.value_objects import (
     MEDIA_EXTENSIONS,
     SUBTITLE_EXTENSIONS,
@@ -462,56 +462,6 @@ class PikPakDownloader:
     def _name_has_download_file_extension(name: str) -> bool:
         return bool(name) and name.lower().endswith(DOWNLOAD_FILE_EXTENSIONS)
 
-    @staticmethod
-    def _episode_key_for_name(name: str) -> tuple[int, float | int] | None:
-        if not name:
-            return None
-
-        explicit_season_episode = re.search(
-            r"\bS(\d+)E(\d+(?:\.\d+)?)\b", name, re.IGNORECASE
-        )
-        if explicit_season_episode:
-            episode_value = float(explicit_season_episode.group(2))
-            episode: float | int = (
-                int(episode_value) if episode_value.is_integer() else episode_value
-            )
-            return int(explicit_season_episode.group(1)), episode
-
-        explicit_episode = re.search(
-            r"\bEP(?:ISODE)?[\s._-]*(\d+(?:\.\d+)?)\b",
-            name,
-            re.IGNORECASE,
-        )
-        if explicit_episode:
-            episode_value = float(explicit_episode.group(1))
-            episode = (
-                int(episode_value) if episode_value.is_integer() else episode_value
-            )
-            return 1, episode
-
-        parsed = TitleParser.torrent_parser(name, torrent_name=name)
-        if parsed and not parsed.is_movie and parsed.episode is not None:
-            season = parsed.season or 1
-            return int(season), parsed.episode
-
-        # Fansub filenames can use a bare trailing episode number followed by
-        # an edition label, e.g. ``Title 05【TV Ver.】.mp4``. Keep this fallback
-        # deliberately narrow so resolution/year markers are not mistaken for
-        # episodes while recovering files moved to a season root.
-        basename = name.rsplit("/", 1)[-1]
-        stem, _ = os.path.splitext(basename)
-        bare_episode = re.search(
-            r"\s(\d+(?:\.\d+)?)\s*(?:【[^】]+】|\[[^\]]+\])?\s*$",
-            stem,
-        )
-        if not bare_episode:
-            return None
-        episode_value = float(bare_episode.group(1))
-        episode: float | int = (
-            int(episode_value) if episode_value.is_integer() else episode_value
-        )
-        return 1, episode
-
     @classmethod
     def _filter_root_files_for_task(
         cls,
@@ -529,13 +479,13 @@ class PikPakDownloader:
         if exact:
             return exact
 
-        target_episode = cls._episode_key_for_name(task_name)
+        target_episode = episode_key_for_name(task_name)
         if target_episode is None:
             return []
 
         matched = [
             f for f in root_files
-            if cls._episode_key_for_name(f.name) == target_episode
+            if episode_key_for_name(f.name) == target_episode
         ]
         return matched
 
@@ -1204,7 +1154,7 @@ class PikPakDownloader:
             # may have been moved to save_path root (parent folder).
             # Scan root for direct files and merge any not already found.
             root_files = await self._fs.list_direct_files_in_folder(save_path)
-            task_episode = self._episode_key_for_name(
+            task_episode = episode_key_for_name(
                 self._task_display_name(task)
             )
             if task_episode is not None:
