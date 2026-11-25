@@ -1,0 +1,151 @@
+"""Combine saved torrent rows with the downloader's live state for the UI."""
+
+import logging
+from typing import Any
+
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from module.conf import settings
+from module.repositories.bangumi import BangumiRepository
+from module.repositories.torrent import TorrentRepository
+from module.services.downloader.factory import create_downloader
+
+logger = logging.getLogger(__name__)
+
+
+async def completion_counts(session: AsyncSession) -> dict[int, int] | None:
+    """Return {bangumi_id: completed_count}, or None when the downloader fails."""
+    bangumi_repo = BangumiRepository(session)
+    torrent_repo = TorrentRepository(session)
+
+    error_states = {"error", "missing"}
+
+    torrents_by_bangumi: dict[int, list] = {}
+    for orm_bangumi in await bangumi_repo.get_active():
+        if orm_bangumi.id:
+            torrents_by_bangumi[orm_bangumi.id] = (
+                await torrent_repo.get_visible_by_bangumi(orm_bangumi.id)
+            )
+    hashes = [
+        t.hash for torrents in torrents_by_bangumi.values() for t in torrents if t.hash
+    ]
+
+    try:
+        downloader = create_downloader(settings)
+        hash_status_map = await downloader.get_hash_status_map(
+            await torrent_repo.tracked_by_hashes(hashes)
+        )
+    except Exception:
+        await session.rollback()
+        logger.warning("Failed to query downloader for completion status")
+        return None
+
+    result: dict[int, int] = {}
+
+    def _is_completed(t) -> bool:
+        if not t.downloaded:
+            return False
+        if t.hash and t.hash.lower() in hash_status_map:
+            return hash_status_map[t.hash.lower()] not in error_states
+        return bool(t.renamed_at)
+
+    for bangumi_id, torrents in torrents_by_bangumi.items():
+        result[bangumi_id] = sum(1 for t in torrents if _is_completed(t))
+
+    return result
+
+
+async def bangumi_torrent_status(
+    session: AsyncSession, bangumi_id: int
+) -> list[dict[str, Any]]:
+    torrent_repo = TorrentRepository(session)
+    downloader = create_downloader(settings)
+
+    db_torrents = await torrent_repo.get_visible_by_bangumi(bangumi_id)
+    if not db_torrents:
+        return []
+
+    # Downloader queries can fail (auth issues, rate-limit cooldown, network).
+    # Surface DB-only state with a clear "downloader_unreachable" marker rather
+    # than 500-ing — the user still wants to see what's been collected and the
+    # error message can guide them to fix their downloader config.
+    online_torrents = []
+    downloader_error: str | None = None
+    try:
+        online_torrents = await downloader.torrents_info(
+            TorrentRepository.tracked(db_torrents), status_filter="all"
+        )
+    except Exception as exc:
+        downloader_error = f"{type(exc).__name__}: {exc}"
+        logger.warning(
+            "[bangumi] torrent status fetch failed for bangumi=%d: %s",
+            bangumi_id, downloader_error,
+        )
+
+    status_list = []
+    for db_t in db_torrents:
+        matched_online = None
+        if db_t.hash:
+            matched_online = next(
+                (ot for ot in online_torrents if ot.hash.lower() == db_t.hash.lower()),
+                None,
+            )
+        if matched_online:
+            status_list.append({
+                "id": db_t.id, "name": db_t.name, "url": db_t.url,
+                "downloaded": db_t.downloaded, "status": matched_online.state,
+                "progress": matched_online.progress, "hash": matched_online.hash,
+            })
+        elif downloader_error is not None:
+            status_list.append({
+                "id": db_t.id, "name": db_t.name, "url": db_t.url,
+                "downloaded": db_t.downloaded,
+                "status": "downloader_unreachable",
+                "progress": 0,
+                "hash": db_t.hash,
+                "downloader_error": downloader_error,
+            })
+        else:
+            status = "archived" if db_t.renamed_at else "missing"
+            status_list.append({
+                "id": db_t.id, "name": db_t.name, "url": db_t.url,
+                "downloaded": db_t.downloaded, "status": status,
+                "progress": 1.0 if status == "archived" else 0,
+                "hash": db_t.hash,
+            })
+    return status_list
+
+
+async def rss_torrent_status(session: AsyncSession, rss_id: int) -> list[dict]:
+    torrent_repo = TorrentRepository(session)
+    downloader = create_downloader(settings)
+
+    db_torrents = await torrent_repo.get_visible_by_rss(rss_id)
+    if not db_torrents:
+        return []
+
+    online_torrents = await downloader.torrents_info(
+        TorrentRepository.tracked(db_torrents), status_filter="all"
+    )
+
+    status_list = []
+    for db_t in db_torrents:
+        matched_online = None
+        if db_t.hash:
+            matched_online = next(
+                (ot for ot in online_torrents if ot.hash.lower() == db_t.hash.lower()),
+                None,
+            )
+        if matched_online:
+            status_list.append({
+                "id": db_t.id, "name": db_t.name, "url": db_t.url,
+                "downloaded": db_t.downloaded, "status": matched_online.state,
+                "progress": matched_online.progress, "hash": matched_online.hash,
+            })
+        else:
+            status_list.append({
+                "id": db_t.id, "name": db_t.name, "url": db_t.url,
+                "downloaded": db_t.downloaded, "status": "missing",
+                "progress": 0, "hash": db_t.hash,
+            })
+    return status_list

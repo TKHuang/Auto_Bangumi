@@ -115,9 +115,12 @@ class TestGetAllBangumi:
         bangumi = _orm_bangumi(id=1, official_title="Test")
         t1 = MagicMock(downloaded=True, hash="aaa", renamed_at=None)
         t2 = MagicMock(downloaded=True, hash="bbb", renamed_at=None)
+        mock_dl = MagicMock()
         with patch("module.api.v1.bangumi.BangumiRepository") as mock_repo_cls, \
              patch("module.api.v1.bangumi.TorrentRepository") as mock_torrent_cls, \
-             patch("module.api.v1.bangumi.create_downloader") as mock_dl:
+             patch("module.services.torrent_status.create_downloader", mock_dl), \
+             patch("module.services.bangumi_rules.create_downloader", mock_dl), \
+             patch("module.services.bangumi_download.create_downloader", mock_dl):
             mock_repo = AsyncMock()
             mock_repo_cls.return_value = mock_repo
             mock_repo.get_active.return_value = [bangumi]
@@ -188,9 +191,9 @@ class TestGetCompletionStatus:
             )
             for h, renamed in torrents
         ]
-        with patch("module.api.v1.bangumi.BangumiRepository") as mock_repo_cls, \
-             patch("module.api.v1.bangumi.TorrentRepository") as mock_torrent_cls, \
-             patch("module.api.v1.bangumi.create_downloader") as mock_dl:
+        with patch("module.services.torrent_status.BangumiRepository") as mock_repo_cls, \
+             patch("module.services.torrent_status.TorrentRepository") as mock_torrent_cls, \
+             patch("module.services.torrent_status.create_downloader") as mock_dl:
             mock_repo = AsyncMock()
             mock_repo_cls.return_value = mock_repo
             mock_repo.get_active.return_value = [bangumi]
@@ -212,9 +215,9 @@ class TestGetCompletionStatus:
         # 200 with DB-only counts would mislead the user into thinking
         # missing/errored torrents are fine.
         bangumi = _mock_bangumi_obj(id=1, official_title="Test")
-        with patch("module.api.v1.bangumi.BangumiRepository") as mock_repo_cls, \
-             patch("module.api.v1.bangumi.TorrentRepository") as mock_torrent_cls, \
-             patch("module.api.v1.bangumi.create_downloader") as mock_dl:
+        with patch("module.services.torrent_status.BangumiRepository") as mock_repo_cls, \
+             patch("module.services.torrent_status.TorrentRepository") as mock_torrent_cls, \
+             patch("module.services.torrent_status.create_downloader") as mock_dl:
             mock_repo = AsyncMock()
             mock_repo_cls.return_value = mock_repo
             mock_repo.get_active.return_value = [bangumi]
@@ -237,9 +240,9 @@ class TestGetCompletionStatus:
         bangumi = _mock_bangumi_obj(id=1, official_title="Test")
         torrent = MagicMock(downloaded=True, hash="aaa")
 
-        with patch("module.api.v1.bangumi.BangumiRepository") as mock_repo_cls, \
-             patch("module.api.v1.bangumi.TorrentRepository") as mock_torrent_cls, \
-             patch("module.api.v1.bangumi.create_downloader") as mock_dl:
+        with patch("module.services.torrent_status.BangumiRepository") as mock_repo_cls, \
+             patch("module.services.torrent_status.TorrentRepository") as mock_torrent_cls, \
+             patch("module.services.torrent_status.create_downloader") as mock_dl:
             mock_repo = AsyncMock()
             mock_repo_cls.return_value = mock_repo
             mock_repo.get_active.return_value = [bangumi]
@@ -576,8 +579,8 @@ class TestRefreshPoster:
 
     @pytest.mark.asyncio
     async def test_refresh_poster_all_success(self, client):
-        with patch("module.api.v1.bangumi.BangumiRepository") as mock_b_cls, \
-             patch("module.api.v1.bangumi.PosterService") as mock_p_cls:
+        with patch("module.services.poster.BangumiRepository") as mock_b_cls, \
+             patch("module.services.poster.PosterService") as mock_p_cls:
             mock_b = AsyncMock()
             mock_b_cls.return_value = mock_b
             mock_b.get_all.return_value = []
@@ -591,10 +594,10 @@ class TestRefreshPoster:
         stale = _mock_bangumi_obj(id=1, poster_link="posters/missing.jpg")
         fresh = _mock_bangumi_obj(id=2, poster_link="posters/ok.jpg")
 
-        with patch("module.api.v1.bangumi.BangumiRepository") as mock_b_cls, \
-             patch("module.api.v1.bangumi.PosterService") as mock_p_cls, \
+        with patch("module.services.poster.BangumiRepository") as mock_b_cls, \
+             patch("module.services.poster.PosterService") as mock_p_cls, \
              patch(
-                 "module.api.v1.bangumi._poster_needs_refresh",
+                 "module.services.poster.poster_needs_refresh",
                  side_effect=lambda b: b.id == 1,
              ):
             mock_b = AsyncMock()
@@ -613,9 +616,9 @@ class TestRefreshPosterById:
 
     @pytest.mark.asyncio
     async def test_refresh_poster_by_id_success(self, client):
-        with patch("module.api.v1.bangumi.BangumiRepository") as mock_b_cls, \
-             patch("module.api.v1.bangumi.PosterService") as mock_p_cls, \
-             patch("module.api.v1.bangumi._poster_needs_refresh", return_value=False):
+        with patch("module.services.poster.BangumiRepository") as mock_b_cls, \
+             patch("module.services.poster.PosterService") as mock_p_cls, \
+             patch("module.services.poster.poster_needs_refresh", return_value=False):
             mock_b = AsyncMock()
             mock_b_cls.return_value = mock_b
             mock_b.get_by_id.return_value = _mock_bangumi_obj(poster_link="")
@@ -643,8 +646,8 @@ class TestGetTorrentStatus:
         self, client, renamed_at, online_torrents, expected_status, expected_progress
     ):
         from datetime import datetime
-        with patch("module.api.v1.bangumi.TorrentRepository") as mock_t_cls:
-            with patch("module.api.v1.bangumi.create_downloader") as mock_dl:
+        with patch("module.services.torrent_status.TorrentRepository") as mock_t_cls:
+            with patch("module.services.torrent_status.create_downloader") as mock_dl:
                 mock_t = AsyncMock()
                 mock_t_cls.return_value = mock_t
                 db_torrent = MagicMock()
@@ -667,7 +670,7 @@ class TestGetTorrentStatus:
                 dl = AsyncMock()
                 mock_dl.return_value = dl
                 dl.torrents_info = AsyncMock(return_value=online)
-                with patch("module.api.v1.bangumi.settings"):
+                with patch("module.services.torrent_status.settings"):
                     response = client.get("/api/v1/bangumi/torrent/1")
                 assert response.status_code == 200
                 data = response.json()

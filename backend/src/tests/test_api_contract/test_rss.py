@@ -555,8 +555,8 @@ class TestGetRSSTorrent:
         online_torrent.state = "completed"
         online_torrent.progress = 1.0
 
-        with patch("module.api.v1.rss.TorrentRepository") as mock_t_cls:
-            with patch("module.api.v1.rss.create_downloader") as mock_dl:
+        with patch("module.services.torrent_status.TorrentRepository") as mock_t_cls:
+            with patch("module.services.torrent_status.create_downloader") as mock_dl:
                 mock_t = AsyncMock()
                 mock_t_cls.return_value = mock_t
                 # endpoint uses get_visible_by_rss (not get_by_rss)
@@ -578,8 +578,8 @@ class TestGetRSSTorrent:
     @pytest.mark.asyncio
     async def test_get_rss_torrent_empty(self, client):
         """Test retrieval when no torrents exist for RSS."""
-        with patch("module.api.v1.rss.TorrentRepository") as mock_t_cls:
-            with patch("module.api.v1.rss.create_downloader") as mock_dl:
+        with patch("module.services.torrent_status.TorrentRepository") as mock_t_cls:
+            with patch("module.services.torrent_status.create_downloader") as mock_dl:
                 mock_t = AsyncMock()
                 mock_t_cls.return_value = mock_t
                 # endpoint uses get_visible_by_rss (not get_by_rss)

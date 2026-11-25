@@ -149,3 +149,51 @@ class PosterService:
             logger.warning(f"[Poster] Mikan parser failed for {title}: {e}")
             return None
         return result.poster_link or None
+
+
+def poster_needs_refresh(bangumi) -> bool:
+    """Return True when a bangumi poster should be refreshed.
+
+    We treat missing local poster cache files as stale even when the DB still
+    points to a `posters/*.jpg` path. This is the migration/cache-loss case the
+    old UI button failed to recover from.
+
+    A bare Mikan-relative path (e.g. `/images/Bangumi/...`, stored when local
+    caching failed at resolve time) is also stale: the WebUI loads it from its
+    own origin and 404s. Only a present `posters/*` cache file or a full
+    `http(s)://` URL renders, so anything else needs a refresh.
+    """
+    poster = bangumi.poster
+    if not poster:
+        return True
+    if isinstance(poster, str) and poster.startswith("posters/"):
+        return not (Path("data") / poster).exists()
+    if isinstance(poster, str) and poster.startswith(("http://", "https://")):
+        return False
+    return True
+
+
+async def refresh_stale_posters(session: AsyncSession) -> None:
+    bangumi_repo = BangumiRepository(session)
+    poster_service = PosterService(session)
+
+    bangumis = await bangumi_repo.get_all()
+    for bangumi in bangumis:
+        if poster_needs_refresh(bangumi):
+            await poster_service.refresh_poster(bangumi.id)
+
+    await session.commit()
+
+
+async def refresh_poster_of(session: AsyncSession, bangumi_id: int) -> bool:
+    """Refresh one bangumi's poster; False when the bangumi does not exist."""
+    bangumi_repo = BangumiRepository(session)
+
+    bangumi = await bangumi_repo.get_by_id(bangumi_id)
+    if not bangumi:
+        return False
+
+    await PosterService(session).refresh_poster(bangumi_id)
+
+    await session.commit()
+    return True

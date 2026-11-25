@@ -31,6 +31,7 @@ from module.services.identity_resolver import (
 from module.network.request_contents import RequestContent
 from module.services.rss_engine import RSSEngine as AsyncRSSEngine
 from module.services.search_adapter import AsyncRSSAnalyserAdapter
+from module.services.torrent_status import rss_torrent_status
 
 logger = logging.getLogger(__name__)
 router = APIRouter(prefix="/rss", tags=["rss"])
@@ -456,38 +457,7 @@ async def refresh_rss(rss_id: int):
     dependencies=[Depends(get_current_user)],
 )
 async def get_torrent(rss_id: int, session: AsyncSession = Depends(get_db_session)):
-    torrent_repo = TorrentRepository(session)
-    downloader = create_downloader(settings)
-
-    db_torrents = await torrent_repo.get_visible_by_rss(rss_id)
-    if not db_torrents:
-        return []
-
-    online_torrents = await downloader.torrents_info(
-        TorrentRepository.tracked(db_torrents), status_filter="all"
-    )
-
-    status_list = []
-    for db_t in db_torrents:
-        matched_online = None
-        if db_t.hash:
-            matched_online = next(
-                (ot for ot in online_torrents if ot.hash.lower() == db_t.hash.lower()),
-                None,
-            )
-        if matched_online:
-            status_list.append({
-                "id": db_t.id, "name": db_t.name, "url": db_t.url,
-                "downloaded": db_t.downloaded, "status": matched_online.state,
-                "progress": matched_online.progress, "hash": matched_online.hash,
-            })
-        else:
-            status_list.append({
-                "id": db_t.id, "name": db_t.name, "url": db_t.url,
-                "downloaded": db_t.downloaded, "status": "missing",
-                "progress": 0, "hash": db_t.hash,
-            })
-    return status_list
+    return await rss_torrent_status(session, rss_id)
 
 
 @router.post(

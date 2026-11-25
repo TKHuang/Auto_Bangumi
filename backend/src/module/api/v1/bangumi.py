@@ -1,5 +1,4 @@
 import logging
-from pathlib import Path
 from typing import Any, Optional
 
 from fastapi import APIRouter, Body, Depends, Query
@@ -8,14 +7,13 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from module.api.middleware.auth import get_current_user
 from module.api.response import u_response
-from module.conf import settings
 from module.database.engine import get_db_session
 from module.models.bangumi import BangumiRead, BangumiUpdate
 from module.services import bangumi_download, bangumi_rules
 from module.repositories.bangumi import BangumiRepository
 from module.repositories.torrent import TorrentRepository
-from module.services.downloader.factory import create_downloader
-from module.services.poster import PosterService
+from module.services.poster import refresh_poster_of, refresh_stale_posters
+from module.services.torrent_status import bangumi_torrent_status, completion_counts
 
 logger = logging.getLogger(__name__)
 
@@ -27,28 +25,6 @@ def _no_ids():
         status_code=404,
         content={"msg_en": "No IDs provided", "msg_zh": "未提供 ID"},
     )
-
-
-def _poster_needs_refresh(bangumi) -> bool:
-    """Return True when a bangumi poster should be refreshed.
-
-    We treat missing local poster cache files as stale even when the DB still
-    points to a `posters/*.jpg` path. This is the migration/cache-loss case the
-    old UI button failed to recover from.
-
-    A bare Mikan-relative path (e.g. `/images/Bangumi/...`, stored when local
-    caching failed at resolve time) is also stale: the WebUI loads it from its
-    own origin and 404s. Only a present `posters/*` cache file or a full
-    `http(s)://` URL renders, so anything else needs a refresh.
-    """
-    poster = bangumi.poster
-    if not poster:
-        return True
-    if isinstance(poster, str) and poster.startswith("posters/"):
-        return not (Path("data") / poster).exists()
-    if isinstance(poster, str) and poster.startswith(("http://", "https://")):
-        return False
-    return True
 
 
 @router.get(
@@ -87,29 +63,8 @@ async def get_completion_status(session: AsyncSession = Depends(get_db_session))
     # Returns {bangumi_id: completed_count} computed against live downloader
     # state. Split from /get/all so cards can render before this resolves —
     # PikPak's offline_list call can take seconds on a cold cache.
-    bangumi_repo = BangumiRepository(session)
-    torrent_repo = TorrentRepository(session)
-
-    error_states = {"error", "missing"}
-
-    torrents_by_bangumi: dict[int, list] = {}
-    for orm_bangumi in await bangumi_repo.get_active():
-        if orm_bangumi.id:
-            torrents_by_bangumi[orm_bangumi.id] = (
-                await torrent_repo.get_visible_by_bangumi(orm_bangumi.id)
-            )
-    hashes = [
-        t.hash for torrents in torrents_by_bangumi.values() for t in torrents if t.hash
-    ]
-
-    try:
-        downloader = create_downloader(settings)
-        hash_status_map = await downloader.get_hash_status_map(
-            await torrent_repo.tracked_by_hashes(hashes)
-        )
-    except Exception:
-        await session.rollback()
-        logger.warning("Failed to query downloader for completion status")
+    counts = await completion_counts(session)
+    if counts is None:
         return JSONResponse(
             status_code=503,
             content={
@@ -117,20 +72,7 @@ async def get_completion_status(session: AsyncSession = Depends(get_db_session))
                 "msg_zh": "下载器暂时不可用",
             },
         )
-
-    result: dict[int, int] = {}
-
-    def _is_completed(t) -> bool:
-        if not t.downloaded:
-            return False
-        if t.hash and t.hash.lower() in hash_status_map:
-            return hash_status_map[t.hash.lower()] not in error_states
-        return bool(t.renamed_at)
-
-    for bangumi_id, torrents in torrents_by_bangumi.items():
-        result[bangumi_id] = sum(1 for t in torrents if _is_completed(t))
-
-    return result
+    return counts
 
 
 @router.get(
@@ -223,15 +165,7 @@ async def reset_all(session: AsyncSession = Depends(get_db_session)):
     dependencies=[Depends(get_current_user)],
 )
 async def refresh_poster(session: AsyncSession = Depends(get_db_session)):
-    bangumi_repo = BangumiRepository(session)
-    poster_service = PosterService(session)
-
-    bangumis = await bangumi_repo.get_all()
-    for bangumi in bangumis:
-        if _poster_needs_refresh(bangumi):
-            await poster_service.refresh_poster(bangumi.id)
-
-    await session.commit()
+    await refresh_stale_posters(session)
     return JSONResponse(
         status_code=200,
         content={"msg_en": "Refresh poster link successfully.", "msg_zh": "刷新海报链接成功。"},
@@ -243,18 +177,11 @@ async def refresh_poster(session: AsyncSession = Depends(get_db_session)):
     dependencies=[Depends(get_current_user)],
 )
 async def refresh_poster_by_id(bangumi_id: int, session: AsyncSession = Depends(get_db_session)):
-    bangumi_repo = BangumiRepository(session)
-
-    bangumi = await bangumi_repo.get_by_id(bangumi_id)
-    if not bangumi:
+    if not await refresh_poster_of(session, bangumi_id):
         return JSONResponse(
             status_code=404,
             content={"msg_en": f"Can't find id {bangumi_id}", "msg_zh": f"无法找到 id {bangumi_id}"},
         )
-
-    await PosterService(session).refresh_poster(bangumi_id)
-
-    await session.commit()
     return JSONResponse(
         status_code=200,
         content={"msg_en": "Refresh poster link successfully.", "msg_zh": "刷新海报链接成功。"},
@@ -267,62 +194,7 @@ async def refresh_poster_by_id(bangumi_id: int, session: AsyncSession = Depends(
     dependencies=[Depends(get_current_user)],
 )
 async def get_torrent_status(bangumi_id: int, session: AsyncSession = Depends(get_db_session)):
-    torrent_repo = TorrentRepository(session)
-    downloader = create_downloader(settings)
-
-    db_torrents = await torrent_repo.get_visible_by_bangumi(bangumi_id)
-    if not db_torrents:
-        return []
-
-    # Downloader queries can fail (auth issues, rate-limit cooldown, network).
-    # Surface DB-only state with a clear "downloader_unreachable" marker rather
-    # than 500-ing — the user still wants to see what's been collected and the
-    # error message can guide them to fix their downloader config.
-    online_torrents = []
-    downloader_error: str | None = None
-    try:
-        online_torrents = await downloader.torrents_info(
-            TorrentRepository.tracked(db_torrents), status_filter="all"
-        )
-    except Exception as exc:
-        downloader_error = f"{type(exc).__name__}: {exc}"
-        logger.warning(
-            "[bangumi] torrent status fetch failed for bangumi=%d: %s",
-            bangumi_id, downloader_error,
-        )
-
-    status_list = []
-    for db_t in db_torrents:
-        matched_online = None
-        if db_t.hash:
-            matched_online = next(
-                (ot for ot in online_torrents if ot.hash.lower() == db_t.hash.lower()),
-                None,
-            )
-        if matched_online:
-            status_list.append({
-                "id": db_t.id, "name": db_t.name, "url": db_t.url,
-                "downloaded": db_t.downloaded, "status": matched_online.state,
-                "progress": matched_online.progress, "hash": matched_online.hash,
-            })
-        elif downloader_error is not None:
-            status_list.append({
-                "id": db_t.id, "name": db_t.name, "url": db_t.url,
-                "downloaded": db_t.downloaded,
-                "status": "downloader_unreachable",
-                "progress": 0,
-                "hash": db_t.hash,
-                "downloader_error": downloader_error,
-            })
-        else:
-            status = "archived" if db_t.renamed_at else "missing"
-            status_list.append({
-                "id": db_t.id, "name": db_t.name, "url": db_t.url,
-                "downloaded": db_t.downloaded, "status": status,
-                "progress": 1.0 if status == "archived" else 0,
-                "hash": db_t.hash,
-            })
-    return status_list
+    return await bangumi_torrent_status(session, bangumi_id)
 
 
 @router.post(
