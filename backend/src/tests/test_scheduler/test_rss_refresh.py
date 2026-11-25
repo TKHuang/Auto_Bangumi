@@ -495,3 +495,60 @@ class TestTriggerDownloads:
         assert downloader.add_torrents.await_args.kwargs["urls"] == [
             "https://example.com/keep.torrent"
         ]
+
+    @pytest.mark.integration
+    async def test_no_write_lock_held_while_downloader_answers(
+        self, db_session, tmp_path
+    ):
+        """A UI write must not wait for the downloader while the refresh submits."""
+        import sqlite3
+
+        from module.domain.models.bangumi import Bangumi
+        from module.domain.models.series import Series
+        from module.domain.models.torrent import Torrent
+        from module.repositories.torrent import TorrentRepository
+
+        series = Series(
+            canonical_title="Lock", normalized_title="lock", season=1,
+            root_path="/downloads/Lock", pending_review=False,
+        )
+        db_session.add(series)
+        await db_session.flush()
+        bangumi = Bangumi(series_id=series.id, group_name="G", rss_link="", active=True)
+        db_session.add(bangumi)
+        await db_session.flush()
+        db_session.add_all([
+            Torrent(
+                bangumi_id=bangumi.id, name=f"ep{n}",
+                url=f"https://example.com/ep{n}.torrent", hash=f"ep{n}",
+                downloaded=False,
+            )
+            for n in (1, 2, 3)
+        ])
+        await db_session.commit()
+
+        other_writer_results: list[str] = []
+
+        async def add_torrents(**_kwargs):
+            other = sqlite3.connect(tmp_path / "test.db", timeout=0)
+            try:
+                other.execute("BEGIN IMMEDIATE")
+                other.execute("ROLLBACK")
+                other_writer_results.append("ok")
+            except sqlite3.OperationalError as exc:
+                other_writer_results.append(str(exc))
+            finally:
+                other.close()
+            return _kwargs["urls"] != ["https://example.com/ep2.torrent"]
+
+        downloader = AsyncMock()
+        downloader.add_torrents = AsyncMock(side_effect=add_torrents)
+
+        await _trigger_downloads(db_session, downloader)
+        await db_session.commit()
+
+        assert other_writer_results == ["ok", "ok", "ok"]
+        torrents = await TorrentRepository(db_session).get_by_bangumi(bangumi.id)
+        assert {t.hash: t.downloaded for t in torrents} == {
+            "ep1": True, "ep2": False, "ep3": True,
+        }

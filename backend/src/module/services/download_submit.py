@@ -12,8 +12,8 @@ It removes only ``SubmitResult.added``: hashes the downloader did not hold
 before this submit. A hash it already held (the user's own task, an earlier
 run) keeps its task and files. Only callers that may roll back pass
 ``rollback=True``; that costs one more downloader call, so the others (RSS
-refresh, which holds a write transaction across its submits, and
-re-download) skip it and get ``added=[]``.
+refresh, which records its submits after the last one, and re-download)
+skip it and get ``added=[]``.
 """
 
 import logging

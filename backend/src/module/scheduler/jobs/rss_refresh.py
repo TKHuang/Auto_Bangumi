@@ -42,7 +42,7 @@ from ...repositories.bangumi import BangumiRepository
 from ...repositories.mikan_ref import MikanEpisodeRefRepository
 from ...repositories.rss import RSSRepository
 from ...repositories.torrent import TorrentRepository
-from ...services.download_submit import mark_submitted, submit
+from ...services.download_submit import SubmitResult, mark_submitted, submit
 from ...services.downloader import create_downloader
 from ...services.pipeline.rss_pipeline import FeedItem, RssPipeline
 from ...services.rss_engine import RSSEngine
@@ -120,7 +120,10 @@ async def _trigger_downloads(
 ) -> None:
     """Trigger downloader for all torrent rows that are not yet downloaded.
 
-    Uses a 3-phase READ → NETWORK → WRITE approach to minimise lock contention.
+    READ, then NETWORK through ``submit`` with no write pending, then one
+    SHORT WRITE that the caller commits. No SQLite write lock is held while
+    the downloader answers, so a WebUI write never waits for it. Rows the
+    downloader rejects stay undownloaded for the next refresh to retry.
 
     Only enqueues torrents whose owning bangumi is **subscribable now**:
     ``active=True``, ``deleted=False``, ``pending_review=False``. Without
@@ -150,6 +153,7 @@ async def _trigger_downloads(
     }
 
     # Phase 2: NETWORK — submit each torrent to the downloader.
+    accepted: list[tuple[int, SubmitResult]] = []
     for torrent in pending_torrents:
         bangumi = bangumi_map.get(torrent.bangumi_id)
         if bangumi is None:
@@ -167,7 +171,7 @@ async def _trigger_downloads(
         try:
             result = await submit(session, downloader, bangumi.save_path, [torrent])
             if result.ok:
-                await mark_submitted(session, bangumi.id, result)
+                accepted.append((bangumi.id, result))
                 logger.debug(
                     "[rss_refresh] triggered download: name=%s save_path=%s",
                     torrent.name, result.save_path,
@@ -177,6 +181,10 @@ async def _trigger_downloads(
                 "[rss_refresh] download failed for torrent %s: %s",
                 torrent.name, exc,
             )
+
+    # Phase 3: SHORT WRITE — record the accepted submits.
+    for bangumi_id, result in accepted:
+        await mark_submitted(session, bangumi_id, result)
 
 
 def _supports_source_backfill(rss_link: str | None) -> bool:
