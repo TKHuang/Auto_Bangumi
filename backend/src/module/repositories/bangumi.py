@@ -1,7 +1,7 @@
 from typing import Optional
 
 from pydantic import BaseModel, ConfigDict
-from sqlalchemy import and_, delete, func, select, update
+from sqlalchemy import and_, delete, func, or_, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import contains_eager, joinedload
 
@@ -189,7 +189,10 @@ class BangumiRepository:
     async def reset_all(self) -> None:
         stmt = (
             update(Bangumi)
-            .where(Bangumi.deleted == False)
+            .where(
+                Bangumi.deleted == False,
+                or_(Bangumi.added == True, Bangumi.eps_collect == True),
+            )
             .values(added=False, eps_collect=False, version=Bangumi.version + 1)
         )
         await self.session.execute(stmt)
@@ -379,7 +382,7 @@ class BangumiRepository:
             return 0
         stmt = (
             update(Bangumi)
-            .where(Bangumi.id.in_(ids))
+            .where(Bangumi.id.in_(ids), Bangumi.deleted == False)
             .values(deleted=True, version=Bangumi.version + 1)
         )
         result = await self.session.execute(stmt)
@@ -419,43 +422,45 @@ class BangumiRepository:
     async def update_if_unchanged(
         self, bangumi: Bangumi, patch: BangumiPatch, series: SeriesPatch
     ) -> bool:
-        """Write ``patch`` and ``series`` only if no one wrote the rows since
-        ``bangumi`` was loaded: the bangumi version, and the series version
-        when ``series`` has fields. Both versions move. Returns False and
-        writes nothing when a version moved."""
+        """Write ``patch`` and ``series`` only if no one wrote the rows they
+        go to since ``bangumi`` was loaded. A row is checked, written and
+        given a new version only when its patch has fields. Returns False and
+        writes nothing when a checked version moved."""
         bangumi_values = patch.model_dump(exclude_unset=True)
         series_values = series.model_dump(exclude_unset=True)
-        conditions = [Bangumi.id == bangumi.id, Bangumi.version == bangumi.version]
-        if series_values:
-            series_version = (
-                select(Series.version)
-                .where(Series.id == bangumi.series_id)
-                .scalar_subquery()
+        series_unchanged = Series.version == bangumi.series.version
+        if bangumi_values:
+            conditions = [Bangumi.id == bangumi.id, Bangumi.version == bangumi.version]
+            if series_values:
+                conditions.append(
+                    select(Series.version)
+                    .where(Series.id == bangumi.series_id)
+                    .scalar_subquery()
+                    == bangumi.series.version
+                )
+            # The bangumi UPDATE checks both versions in one statement and
+            # takes SQLite's write lock, so the series UPDATE below cannot miss.
+            result = await self.session.execute(
+                update(Bangumi)
+                .where(*conditions)
+                .values(**bangumi_values, version=Bangumi.version + 1)
+                .execution_options(synchronize_session=False)
             )
-            conditions.append(series_version == bangumi.series.version)
-        # The bangumi UPDATE checks both versions in one statement and takes
-        # SQLite's write lock, so the series UPDATE below cannot miss.
-        result = await self.session.execute(
-            update(Bangumi)
-            .where(*conditions)
-            .values(**bangumi_values, version=Bangumi.version + 1)
-            .execution_options(synchronize_session=False)
-        )
-        if result.rowcount == 0:
-            return False
+            if result.rowcount == 0:
+                return False
         if series_values:
             result = await self.session.execute(
                 update(Series)
-                .where(Series.id == bangumi.series_id)
+                .where(Series.id == bangumi.series_id, series_unchanged)
                 .values(**series_values, version=Series.version + 1)
                 .execution_options(synchronize_session=False)
             )
             if result.rowcount == 0:
+                if not bangumi_values:
+                    return False
                 raise ConcurrentModificationError(
                     "Series", bangumi.series_id, bangumi.series.version
                 )
-        await self.session.refresh(bangumi.series)
-        await self.session.refresh(bangumi)
         return True
 
     async def record_location(self, id: int, path: str) -> None:

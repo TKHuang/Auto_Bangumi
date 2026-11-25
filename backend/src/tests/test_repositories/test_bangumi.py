@@ -540,9 +540,16 @@ class TestBangumiRepository:
         changes a rule must move it."""
         repo = BangumiRepository(db_session)
         series = await _add_series(db_session)
-        keep = await repo.create({"series_id": series.id, "group_name": "Keep"})
+        keep = await repo.create(
+            {"series_id": series.id, "group_name": "Keep", "added": True}
+        )
         sibling = await repo.create(
-            {"series_id": series.id, "group_name": "Sibling", "mikan_subgroup_id": 2}
+            {
+                "series_id": series.id,
+                "group_name": "Sibling",
+                "mikan_subgroup_id": 2,
+                "eps_collect": True,
+            }
         )
 
         async def versions():
@@ -557,6 +564,39 @@ class TestBangumiRepository:
         assert await versions() == (2, 3)
         await repo.disable_many([keep.id])
         assert await versions() == (3, 3)
+
+    async def test_bulk_updates_skip_rows_they_would_not_change(self, db_session):
+        """A form loaded before a repeated bulk action must still save."""
+        repo = BangumiRepository(db_session)
+        series = await _add_series(db_session)
+        keep = await repo.create({"series_id": series.id, "group_name": "Keep"})
+        sibling = await repo.create(
+            {
+                "series_id": series.id,
+                "group_name": "Sibling",
+                "mikan_subgroup_id": 2,
+                "active": False,
+            }
+        )
+        gone = await repo.create(
+            {
+                "series_id": series.id,
+                "group_name": "Gone",
+                "mikan_subgroup_id": 3,
+                "deleted": True,
+            }
+        )
+
+        async def versions():
+            for row in (keep, sibling, gone):
+                await db_session.refresh(row)
+            return keep.version, sibling.version, gone.version
+
+        await repo.deactivate_siblings_in_series(series.id, except_bangumi_id=keep.id)
+        await repo.reset_all()
+        assert await repo.disable_many([gone.id]) == 0
+
+        assert await versions() == (1, 1, 1)
 
     async def test_writing_the_stored_value_does_not_bump_version(self, db_session):
         repo = BangumiRepository(db_session)

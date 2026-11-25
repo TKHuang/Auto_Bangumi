@@ -35,12 +35,15 @@ def _not_found(bangumi_id: int) -> ResponseModel:
     )
 
 
-def _is_stale(row, data: BangumiUpdate, changes_series: bool) -> bool:
-    """True when the client sent a version and the row has moved past it.
-    Title, season, year and poster live on the Series, which other
-    subtitle groups share, so its version counts only when the request
-    changes one of them."""
-    if data.version is not None and data.version != row.version:
+def _is_stale(
+    row, data: BangumiUpdate, changes_bangumi: bool, changes_series: bool
+) -> bool:
+    """True when the request changes a row whose version the client sent
+    and that row has moved past it. A version counts only when the request
+    changes its row: the bangumi columns, or the Series (title, season,
+    year, poster) that other subtitle groups share. A request that changes
+    nothing loses nothing, so it is never stale."""
+    if changes_bangumi and data.version is not None and data.version != row.version:
         return True
     return (
         changes_series
@@ -72,6 +75,16 @@ def _series_changes(row, data: BangumiUpdate) -> dict:
     if "year" in sent:
         fields["year"] = int(data.year) if data.year is not None else None
     return {k: v for k, v in fields.items() if getattr(row.series, k) != v}
+
+
+def _bangumi_changes(row, data: BangumiUpdate, path: str | None) -> dict:
+    """The bangumi columns the request sets to a value other than the
+    stored one; ``path`` is the folder a title, season or year edit puts
+    the files in."""
+    columns = data.model_dump(include=_BANGUMI_COLUMNS & data.model_fields_set)
+    if path is not None:
+        columns["path_override"] = path
+    return {k: v for k, v in columns.items() if getattr(row, k) != v}
 
 
 async def owned_hashes(
@@ -106,8 +119,19 @@ async def update_rule(
             msg_zh=f"无法找到 id {bangumi_id} 的数据",
         )
 
+    sent = data.model_fields_set
+    title = data.official_title if "official_title" in sent else old_data.title
+    season = data.season if "season" in sent else old_data.season
+    if "year" in sent:
+        year = data.year
+    else:
+        year = str(old_data.year) if old_data.year is not None else None
+    path = None
+    if sent & _LOCATION_FIELDS:
+        path = gen_save_path(settings.downloader.path, title, season, year)
+    columns = _bangumi_changes(old_data, data, path)
     series_fields = _series_changes(old_data, data)
-    if _is_stale(old_data, data, bool(series_fields)):
+    if _is_stale(old_data, data, bool(columns), bool(series_fields)):
         return _version_conflict(
             "This bangumi was changed elsewhere. Reload the page and edit again.",
             "该番剧已在别处被修改，请重新加载页面后再编辑。",
@@ -122,21 +146,12 @@ async def update_rule(
                 msg_zh="当前正在执行重命名，请稍后再试。",
             )
 
-        sent = data.model_fields_set
-        title = data.official_title if "official_title" in sent else old_data.title
-        season = data.season if "season" in sent else old_data.season
-        if "year" in sent:
-            year = data.year
-        else:
-            year = str(old_data.year) if old_data.year is not None else None
         rename_fields_changed = old_data.season != season or old_data.title != title
 
         downloader = create_downloader(settings)
 
-        columns = data.model_dump(include=_BANGUMI_COLUMNS & sent)
         moved = None
-        if sent & _LOCATION_FIELDS:
-            path = gen_save_path(settings.downloader.path, title, season, year)
+        if path is not None:
             match_list = await owned_hashes(torrent_repo, old_data)
             if match_list:
                 moved = await downloader.move_torrent(
@@ -146,8 +161,6 @@ async def update_rule(
                 )
                 if moved:
                     await torrent_repo.record_moved(moved, path)
-            columns["path_override"] = path
-        columns = {k: v for k, v in columns.items() if getattr(old_data, k) != v}
 
         # The file move can take long; a write that landed meanwhile wins.
         if (columns or series_fields) and not await bangumi_repo.update_if_unchanged(
@@ -190,12 +203,17 @@ async def update_rule(
 
         msg_suffix_en = f" (renamed {renamed_count} files)" if renamed_count else ""
         msg_suffix_zh = f"（重命名了 {renamed_count} 个文件）" if renamed_count else ""
-        _title = old_data.title
+        # Send the row as stored now, not as this request saw it: another
+        # write may have landed, and a no-op save writes nothing.
+        session.expire_all()
+        saved = await bangumi_repo.get_by_id(bangumi_id)
+        _title = saved.title if saved else title
         response = _ok(
             f"Update rule for {_title}{msg_suffix_en}",
             f"更新 {_title} 规則{msg_suffix_zh}",
         )
-        response.data = BangumiRead.from_row(old_data).model_dump(mode="json")
+        if saved:
+            response.data = BangumiRead.from_row(saved).model_dump(mode="json")
         return response
 
 

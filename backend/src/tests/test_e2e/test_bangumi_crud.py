@@ -559,6 +559,140 @@ class TestUpdateVersionRaces:
         assert (after["poster_link"], after["filter"]) == ("posters/refresh.jpg", "slow")
 
 
+@pytest.mark.e2e
+class TestUpdateVersionOnlyMovesOnChange:
+    """Issue 13, second review of the optimistic save: a version moves only
+    when its row changes, and the response carries the row as stored."""
+
+    def test_disabling_a_disabled_rule_keeps_its_version(self, authed_client):
+        client, mock_dl, token = authed_client
+        add_non_aggregate_rss(client)
+        bangumi_id = get_all_bangumi(client).json()[0]["id"]
+        assert client.request(
+            "DELETE", "/api/v1/bangumi/disable", json=[bangumi_id]
+        ).status_code == 200
+        loaded = client.get(f"/api/v1/bangumi/get/{bangumi_id}").json()
+
+        again = client.request("DELETE", "/api/v1/bangumi/disable", json=[bangumi_id])
+        save = client.patch(
+            f"/api/v1/bangumi/update/{bangumi_id}",
+            json={"filter": "user", "version": loaded["version"]},
+        )
+
+        assert again.status_code == 200, again.text
+        assert save.status_code == 200, save.text
+        after = client.get(f"/api/v1/bangumi/get/{bangumi_id}").json()
+        assert (after["filter"], after["deleted"]) == ("user", True)
+
+    def test_poster_only_save_leaves_the_rule_version(self, authed_client):
+        client, mock_dl, token = authed_client
+        add_non_aggregate_rss(client)
+        loaded = get_all_bangumi(client).json()[0]
+        url = f"/api/v1/bangumi/update/{loaded['id']}"
+
+        poster = client.patch(
+            url,
+            json={
+                "poster_link": "posters/other.jpg",
+                "version": loaded["version"],
+                "series_version": loaded["series_version"],
+            },
+        )
+        mid = client.get(f"/api/v1/bangumi/get/{loaded['id']}").json()
+        filter_only = client.patch(
+            url, json={"filter": "local", "version": loaded["version"]}
+        )
+
+        assert poster.status_code == 200, poster.text
+        assert (mid["version"], mid["series_version"]) == (
+            loaded["version"], loaded["series_version"] + 1,
+        )
+        assert filter_only.status_code == 200, filter_only.text
+        after = client.get(f"/api/v1/bangumi/get/{loaded['id']}").json()
+        assert (after["poster_link"], after["filter"]) == ("posters/other.jpg", "local")
+
+    def test_filter_only_save_does_not_stop_a_poster_only_save(self, authed_client):
+        client, mock_dl, token = authed_client
+        add_non_aggregate_rss(client)
+        loaded = get_all_bangumi(client).json()[0]
+        url = f"/api/v1/bangumi/update/{loaded['id']}"
+
+        filter_only = client.patch(
+            url, json={"filter": "local", "version": loaded["version"]}
+        )
+        poster = client.patch(
+            url,
+            json={
+                "poster_link": "posters/other.jpg",
+                "version": loaded["version"],
+                "series_version": loaded["series_version"],
+            },
+        )
+
+        assert (filter_only.status_code, poster.status_code) == (200, 200), poster.text
+        after = client.get(f"/api/v1/bangumi/get/{loaded['id']}").json()
+        assert (after["poster_link"], after["filter"]) == ("posters/other.jpg", "local")
+        assert after["series_version"] == loaded["series_version"] + 1
+
+    def test_unchanged_save_with_an_old_version_returns_the_stored_row(
+        self, authed_client
+    ):
+        """Nothing in the body differs from the stored row, so nothing is
+        lost: 200, nothing written, and data is the row as stored now."""
+        client, mock_dl, token = authed_client
+        add_non_aggregate_rss(client)
+        loaded = get_all_bangumi(client).json()[0]
+        url = f"/api/v1/bangumi/update/{loaded['id']}"
+        assert client.patch(url, json=_edit_from(loaded, filter="HEVC")).status_code == 200
+        stored = client.get(f"/api/v1/bangumi/get/{loaded['id']}").json()
+
+        resp = client.patch(url, json={**_edit_from(stored), "version": loaded["version"]})
+
+        assert resp.status_code == 200, resp.text
+        assert resp.json()["data"] == stored
+        assert client.get(f"/api/v1/bangumi/get/{loaded['id']}").json() == stored
+
+    def test_unchanged_save_reports_a_disable_made_during_its_move(
+        self, authed_client
+    ):
+        import asyncio
+        from concurrent.futures import ThreadPoolExecutor
+        from threading import Event
+
+        client, mock_dl, token = authed_client
+        add_non_aggregate_rss(client)
+        first = get_all_bangumi(client).json()[0]
+        bangumi_id = first["id"]
+        assert client.patch(
+            f"/api/v1/bangumi/update/{bangumi_id}", json=_edit_from(first, filter="HEVC")
+        ).status_code == 200
+        loaded = client.get(f"/api/v1/bangumi/get/{bangumi_id}").json()
+        entered, release = Event(), Event()
+
+        async def slow_move(hashes, tracked, path):
+            entered.set()
+            assert await asyncio.to_thread(release.wait, 8)
+            return []
+
+        mock_dl.move_torrent.side_effect = slow_move
+        with ThreadPoolExecutor(1) as pool:
+            pending = pool.submit(
+                client.patch, f"/api/v1/bangumi/update/{bangumi_id}", json=_edit_from(loaded)
+            )
+            try:
+                assert entered.wait(6)
+                disabled = client.delete(f"/api/v1/bangumi/disable/{bangumi_id}")
+            finally:
+                release.set()
+            save = pending.result(8)
+
+        assert disabled.status_code == 200, disabled.text
+        assert save.status_code == 200, save.text
+        stored = client.get(f"/api/v1/bangumi/get/{bangumi_id}").json()
+        assert stored["deleted"] is True
+        assert save.json()["data"] == stored
+
+
 # ---------------------------------------------------------------------------
 # DELETE (hard)
 # ---------------------------------------------------------------------------
