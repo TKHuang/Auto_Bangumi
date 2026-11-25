@@ -184,6 +184,31 @@ class TestUpdateBangumi:
             before["official_title"], before["save_path"],
         )
 
+    @pytest.mark.parametrize("cleared", ["", "  ", None])
+    def test_clearing_the_year_stores_no_year(self, authed_client, cleared):
+        """The WebUI year box sends "" when the user empties it."""
+        client, mock_dl, token = authed_client
+        add_non_aggregate_rss(client)
+        before = get_all_bangumi(client).json()[0]
+        bangumi_id = before["id"]
+
+        payload = _bangumi_to_update_payload(before)
+        payload["year"] = "2023"
+        assert client.patch(
+            f"/api/v1/bangumi/update/{bangumi_id}", json=payload
+        ).status_code == 200
+        payload = _bangumi_to_update_payload(
+            client.get(f"/api/v1/bangumi/get/{bangumi_id}").json()
+        )
+        payload["year"] = cleared
+
+        resp = client.patch(f"/api/v1/bangumi/update/{bangumi_id}", json=payload)
+
+        assert resp.status_code == 200, resp.text
+        after = client.get(f"/api/v1/bangumi/get/{bangumi_id}").json()
+        assert after["year"] is None
+        assert "2023" not in after["save_path"]
+
     def test_update_nonexistent(self, authed_client):
         """PATCH /bangumi/update/999 returns 404."""
         client, mock_dl, token = authed_client

@@ -114,6 +114,8 @@ class BangumiUpdate(SQLModel):
     @field_validator("year")
     @classmethod
     def _year_is_a_number(cls, year: Optional[str]) -> Optional[str]:
+        if year is not None and not year.strip():
+            return None
         if year is not None:
             try:
                 int(year)

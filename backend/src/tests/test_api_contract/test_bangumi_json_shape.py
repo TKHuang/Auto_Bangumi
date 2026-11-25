@@ -241,7 +241,7 @@ async def test_update_writes_series_and_path_override(client):
     })
 
 
-async def test_update_without_year_keeps_series_year(client):
+async def test_update_with_null_year_clears_series_year(client):
     payload = _update_payload(FRIEREN, year=None, filter="1080")
     async with _patched_update_route() as (downloader, renamer):
         resp = await client.patch("/api/v1/bangumi/update/1", json=payload)
@@ -250,7 +250,8 @@ async def test_update_without_year_keeps_series_year(client):
 
     after = await client.get("/api/v1/bangumi/get/1")
     assert after.content == _body({
-        **FRIEREN, "filter": "1080", "save_path": "/downloads/Frieren/Season 2",
+        **FRIEREN, "filter": "1080", "year": None,
+        "save_path": "/downloads/Frieren/Season 2",
     })
 
 

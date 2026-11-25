@@ -108,8 +108,8 @@ async def update_rule(
             series_fields["season"] = data.season
         if "poster_link" in sent:
             series_fields["poster_url"] = data.poster_link
-        if "year" in sent and data.year is not None:
-            series_fields["year"] = int(data.year)
+        if "year" in sent:
+            series_fields["year"] = int(data.year) if data.year is not None else None
         await bangumi_repo.update_simple(
             bangumi_id, BangumiPatch(**columns), SeriesPatch(**series_fields)
         )
