@@ -229,3 +229,36 @@ async def test_filter_bangumi_rows_by_requested_ids(db_session):
     filtered = filter_bangumi_rows([first, second], {second.id})
 
     assert [b.id for b in filtered] == [second.id]
+
+
+@pytest.mark.integration
+async def test_main_audits_only_enabled_bangumi(db_session, tmp_path):
+    from scripts.audit_source_backfill import main
+
+    enabled = await _seed_bangumi(
+        db_session, title="On", season=1,
+        rss_link="https://mikanani.me/RSS/Bangumi?bangumiId=1&subgroupid=1",
+    )
+    disabled = await _seed_bangumi(
+        db_session, title="Off", season=1,
+        rss_link="https://mikanani.me/RSS/Bangumi?bangumiId=2&subgroupid=1",
+    )
+    disabled.deleted = True
+    await _seed_bangumi(
+        db_session, title="Merged away", season=1,
+        rss_link="https://mikanani.me/RSS/Bangumi?bangumiId=3&subgroupid=1",
+        active=False,
+    )
+    await db_session.commit()
+
+    seen: list[int] = []
+
+    async def capture(session, rows, *, execute):
+        seen.extend(b.id for b in rows)
+        return {"audits": [], "safe_total": 0, "legacy_total": 0, "executed": []}
+
+    with patch("scripts.audit_source_backfill.execute_source_backfill", capture):
+        code = await main(["--db-url", f"sqlite+aiosqlite:///{tmp_path / 'test.db'}"])
+
+    assert code == 0
+    assert seen == [enabled.id]

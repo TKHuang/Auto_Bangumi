@@ -689,6 +689,94 @@ class TestDisabledBangumiStaysListed:
         assert listed == {bangumi_id: False}
 
 
+def _sql(query, params=()):
+    import sqlite3
+    from contextlib import closing
+
+    from module.database.engine import DB_PATH
+
+    with closing(sqlite3.connect(DB_PATH)) as db, db:
+        return db.execute(query, params).fetchall()
+
+
+def _add_second_bangumi(client, *, mikan_subgroup_id=99999):
+    from module.database.engine import AsyncSessionLocal
+    from module.domain.models.bangumi import Bangumi
+
+    async def add():
+        async with AsyncSessionLocal() as session:
+            row = Bangumi(
+                series_id=1, group_name="Other", rss_link="", rss_id=1,
+                mikan_subgroup_id=mikan_subgroup_id, path_override="/second",
+            )
+            session.add(row)
+            await session.commit()
+            return row.id
+
+    return client.portal.call(add)
+
+
+@pytest.mark.e2e
+class TestListedDisabledBangumiIsSafe:
+    """Review of the disabled-bangumi listing (db193f9e): grey cards are now
+    reachable, so every action on them has to be safe."""
+
+    def test_a_merged_loser_is_not_listed_and_cannot_be_enabled(self, authed_client):
+        client, mock_dl, token = authed_client
+        add_non_aggregate_rss(client)
+        loser_id = _add_second_bangumi(client)
+        merge = client.post(
+            "/api/v1/bangumi/merge", json={"winner_id": 1, "loser_id": loser_id}
+        )
+        assert merge.status_code == 200
+
+        assert [b["id"] for b in get_all_bangumi(client).json()] == [1]
+        assert client.patch(f"/api/v1/bangumi/enable/{loser_id}").status_code == 409
+        assert _sql(
+            "select deleted, active from bangumi where id=?", (loser_id,)
+        ) == [(1, 0)]
+
+    def test_enable_refuses_when_the_same_group_was_subscribed_again(self, authed_client):
+        client, mock_dl, token = authed_client
+        add_non_aggregate_rss(client)
+        [(subgroup,)] = _sql("select mikan_subgroup_id from bangumi where id=1")
+        assert client.delete("/api/v1/bangumi/disable/1?file=false").status_code == 200
+        _add_second_bangumi(client, mikan_subgroup_id=subgroup)
+
+        resp = client.patch("/api/v1/bangumi/enable/1")
+
+        assert resp.status_code == 409
+        assert _sql("select deleted from bangumi where id=1") == [(1,)]
+
+    def test_batch_disable_with_files_keeps_files_of_an_already_disabled_rule(
+        self, authed_client
+    ):
+        client, mock_dl, token = authed_client
+        add_non_aggregate_rss(client)
+        assert client.delete("/api/v1/bangumi/disable/1?file=false").status_code == 200
+        mock_dl.torrents_delete.reset_mock()
+
+        resp = client.request(
+            "DELETE", "/api/v1/bangumi/disable?file=true", json=[1]
+        )
+
+        assert resp.status_code == 200
+        mock_dl.torrents_delete.assert_not_awaited()
+
+    def test_completion_status_skips_disabled_bangumi(self, authed_client):
+        client, mock_dl, token = authed_client
+        add_non_aggregate_rss(client)
+        assert client.delete("/api/v1/bangumi/disable/1?file=false").status_code == 200
+        mock_dl.get_hash_status_map.reset_mock()
+
+        resp = client.get("/api/v1/bangumi/completion-status")
+
+        assert resp.status_code == 200
+        assert "1" not in resp.json()
+        [tracked] = mock_dl.get_hash_status_map.await_args.args
+        assert list(tracked) == []
+
+
 @pytest.mark.e2e
 class TestUpdateVersionOnlyMovesOnChange:
     """Issue 13, second review of the optimistic save: a version moves only
