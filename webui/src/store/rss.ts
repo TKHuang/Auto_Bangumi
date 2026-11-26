@@ -26,9 +26,9 @@ export const useRSSStore = defineStore('rss', () => {
     getPendingReviewTotal(pendingReviewSources.value)
   );
 
-  async function getAll() {
+  async function getAll(options?: { silent?: boolean }) {
     const request = ++listRequest;
-    const res = await apiRSS.get();
+    const res = await apiRSS.get(options);
     if (request < appliedRequest) return;
     appliedRequest = request;
     // A request sent before an RSS was deleted may still list it.
@@ -56,6 +56,21 @@ export const useRSSStore = defineStore('rss', () => {
   function forgetDeleted(id: number) {
     deletedAfterRequest.set(id, listRequest);
     rss.value = rss.value.filter((e) => e.id !== id);
+    selectedRSS.value = selectedRSS.value.filter((selected) => selected !== id);
+  }
+
+  async function deleteOne(id: number, file = false) {
+    const res = await apiRSS.delete(id, file);
+    forgetDeleted(id);
+    return res;
+  }
+
+  // A batch delete that succeeds removed every listed feed. One that fails
+  // partway is told apart only by the reread after it.
+  async function deleteFeeds(ids: number[], file = false) {
+    const res = await apiRSS.deleteMany(ids, file);
+    for (const id of ids) forgetDeleted(id);
+    return res;
   }
 
   async function refreshListAndPending() {
@@ -131,17 +146,18 @@ export const useRSSStore = defineStore('rss', () => {
   };
   // A batch delete commits feed by feed, so one that fails partway has
   // deleted some feeds already: read the list again. Not after a 401, where
-  // the read would fail too and show a second error.
+  // the read would fail too and show a second error. The read is silent: the
+  // delete has shown its error, and a server that is down fails both.
   const deleteOpts = {
     ...opts,
     onError(error: { status?: number } | undefined) {
-      if (error?.status !== 401) void refreshAfterMutation();
+      if (error?.status !== 401) void refreshAfterMutation({ silent: true });
     },
   };
 
-  async function refreshAfterMutation() {
+  async function refreshAfterMutation(options?: { silent?: boolean }) {
     try {
-      await getAll();
+      await getAll(options);
       await refreshPendingCounts(true);
     } catch (error) {
       console.error('[RSS] Failed to refresh after mutation:', error);
@@ -150,7 +166,7 @@ export const useRSSStore = defineStore('rss', () => {
 
   const { execute: updateRSS } = useApi(apiRSS.update, opts);
   const { execute: disableRSS } = useApi(apiRSS.disableMany, opts);
-  const { execute: deleteRSS } = useApi(apiRSS.deleteMany, deleteOpts);
+  const { execute: deleteRSS } = useApi(deleteFeeds, deleteOpts);
   const { execute: enableRSS } = useApi(apiRSS.enableMany, opts);
   const { execute: refreshRSS } = useApi(apiRSS.refresh, opts);
 
@@ -167,6 +183,7 @@ export const useRSSStore = defineStore('rss', () => {
 
     getAll,
     forgetDeleted,
+    deleteOne,
     refreshListAndPending,
     refreshPendingCounts,
     updateRSS,

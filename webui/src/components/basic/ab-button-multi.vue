@@ -19,9 +19,12 @@ const props = withDefaults(
   }
 );
 
-defineEmits(['click']);
+defineEmits<{
+  (e: 'click', selection: string, index: number): void;
+}>();
 
-const selected = ref<string>(props.selections[0]);
+const selectedIndex = ref(0);
+const selected = computed(() => props.selections[selectedIndex.value]);
 const showSelections = ref<boolean>(false);
 
 const triggerRef = ref<HTMLElement | null>(null);
@@ -95,8 +98,8 @@ const loadingSize = computed(() => {
   }
 });
 
-function onSelect(selection: string) {
-  selected.value = selection;
+function onSelect(index: number) {
+  selectedIndex.value = index;
   showSelections.value = false;
 }
 
@@ -122,7 +125,7 @@ function toggleSelections() {
       @click="
         () => {
           onMainAction();
-          $emit('click', selected);
+          $emit('click', selected, selectedIndex);
         }
       "
     >
@@ -152,12 +155,12 @@ function toggleSelections() {
         :style="menuStyle"
       >
         <div
-          v-for="item in selections"
+          v-for="(item, index) in selections"
           :key="item"
           is-btn
           class="multi-select-item"
           :class="[`type-${type}`]"
-          @click="onSelect(item)"
+          @click="onSelect(index)"
         >
           {{ item }}
         </div>

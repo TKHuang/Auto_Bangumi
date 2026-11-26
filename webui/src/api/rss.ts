@@ -12,8 +12,11 @@ export interface PendingTorrentPreview {
 }
 
 export const apiRSS = {
-  async get() {
-    const { data } = await axios.get<RSS[]>('api/v1/rss');
+  async get(options?: { silent?: boolean }) {
+    const { data } = await axios.get<RSS[]>(
+      'api/v1/rss',
+      options?.silent ? ({ suppressErrorMessage: true } as any) : undefined
+    );
     return data!;
   },
 
@@ -50,7 +53,7 @@ export const apiRSS = {
     return data;
   },
 
-  async delete(rss_id: number, file: boolean = false) {
+  async delete(rss_id: number, file = false) {
     const { data } = await axios.delete<ApiSuccess>(
       `api/v1/rss/delete/${rss_id}`,
       { params: { file } }
@@ -58,7 +61,7 @@ export const apiRSS = {
     return data!;
   },
 
-  async deleteMany(rss_list: number[], file: boolean = false) {
+  async deleteMany(rss_list: number[], file = false) {
     const { data } = await axios.post<ApiSuccess>(
       `api/v1/rss/delete/many`,
       rss_list,
@@ -142,9 +145,11 @@ export const apiRSS = {
     return data!;
   },
 
+  // The badge keeps its last count when this fails, so it shows no error.
   async getPendingCount(rss_id: number) {
     const { data } = await axios.get<{ pending_count: number }>(
-      `api/v1/rss/${rss_id}/pending-count`
+      `api/v1/rss/${rss_id}/pending-count`,
+      { suppressErrorMessage: true } as any
     );
     return data!;
   },

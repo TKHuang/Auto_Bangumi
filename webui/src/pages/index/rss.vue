@@ -14,6 +14,7 @@ const { rss, selectedRSS, pendingCounts } = storeToRefs(rssStore);
 const {
   getAll,
   refreshPendingCounts,
+  deleteOne,
   deleteSelected,
   disableSelected,
   enableSelected,
@@ -182,7 +183,7 @@ async function executeDelete(deleteFile: boolean) {
   deleteDialog.show = false;
   if (deleteDialog.mode === 'single' && deleteDialog.target) {
     try {
-      await apiRSS.delete(deleteDialog.target.id, deleteFile);
+      await deleteOne(deleteDialog.target.id, deleteFile);
       message.success(t('rss.delete_success'));
       await getAll();
       await refreshPendingCounts(true);

@@ -7,6 +7,15 @@ import {
 } from '@icon-park/vue-next';
 import type { BangumiRule } from '#/bangumi';
 
+const props = withDefaults(
+  defineProps<{
+    renameInProgress?: boolean;
+  }>(),
+  {
+    renameInProgress: false,
+  }
+);
+
 const emit = defineEmits<{
   (e: 'apply', rule: BangumiRule): void;
   (e: 'enable', id: number): void;
@@ -18,15 +27,6 @@ const emit = defineEmits<{
     opts: { id: number; deleteFile: boolean }
   ): void;
 }>();
-
-const props = withDefaults(
-  defineProps<{
-    renameInProgress?: boolean;
-  }>(),
-  {
-    renameInProgress: false,
-  }
-);
 
 const { t } = useMyI18n();
 
@@ -52,13 +52,14 @@ watch(show, (val) => {
   }
 });
 
-function showDeleteFileDialog(type: String) {
+const deleteActions = ['delete', 'disable'] as const;
+const deleteLabels = computed(() =>
+  deleteActions.map((action) => t(`homepage.rule.${action}`))
+);
+
+function showDeleteFileDialog(_label: string, index: number) {
   deleteFileDialog.show = true;
-  if (type === 'disable' || type === '禁用') {
-    deleteFileDialog.type = 'disable';
-  } else {
-    deleteFileDialog.type = 'delete';
-  }
+  deleteFileDialog.type = deleteActions[index];
 }
 
 const close = () => (show.value = false);
@@ -189,7 +190,7 @@ const boxSize = computed(() => {
             <ab-button-multi
               size="small"
               type="warn"
-              :selections="[t('homepage.rule.delete'), t('homepage.rule.disable')]"
+              :selections="deleteLabels"
               @click="showDeleteFileDialog"
             />
           </div>

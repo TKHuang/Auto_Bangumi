@@ -108,12 +108,19 @@ export const useBangumiStore = defineStore('bangumi', () => {
   }
 
   function showUpdateConflict(error: any) {
-    if (error?.status === 409 && error?.error_type === 'version_conflict') {
-      // The server says what was kept, e.g. where the files were moved.
-      message.error(returnUserLangMsg(error) || t('notify.version_conflict'));
+    if (error?.status === 409) {
+      if (error?.error_type === 'version_conflict') {
+        // The server says what was kept, e.g. where the files were moved.
+        message.error(returnUserLangMsg(error) || t('notify.version_conflict'));
+        return;
+      }
+      showRenameBusy(error);
       return;
     }
-    showRenameBusy(error);
+    // updateRule suppresses the axios toast; it still shows these itself.
+    if ([401, 404, 406].includes(error?.status)) return;
+    // A failed file move saved nothing and says where the files still are.
+    message.error(returnUserLangMsg(error) || t('notify.update_failed'));
   }
 
   const opts = {
@@ -170,7 +177,13 @@ export const useBangumiStore = defineStore('bangumi', () => {
 
   function openEditPopup(data: BangumiRule) {
     editRule.show = true;
-    editRule.item = data;
+    // The popup edits a copy, so the card keeps what is saved until a save
+    // succeeds.
+    editRule.item = {
+      ...data,
+      filter: [...data.filter],
+      rss_link: [...data.rss_link],
+    };
   }
 
   function ruleManage(
