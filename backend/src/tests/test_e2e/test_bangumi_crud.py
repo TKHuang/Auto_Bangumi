@@ -736,6 +736,27 @@ class TestListedDisabledBangumiIsSafe:
             "select deleted, active from bangumi where id=?", (loser_id,)
         ) == [(1, 0)]
 
+    def test_an_undone_merge_loser_disabled_later_stays_listed_and_enables(
+        self, authed_client
+    ):
+        client, mock_dl, token = authed_client
+        add_non_aggregate_rss(client)
+        loser_id = _add_second_bangumi(client)
+        assert client.post(
+            "/api/v1/bangumi/merge", json={"winner_id": 1, "loser_id": loser_id}
+        ).status_code == 200
+        assert client.post("/api/v1/merge-history/1/undo").status_code == 200
+        assert client.delete(
+            f"/api/v1/bangumi/disable/{loser_id}?file=false"
+        ).status_code == 200
+
+        listed = {b["id"]: b["deleted"] for b in get_all_bangumi(client).json()}
+        assert listed == {1: False, loser_id: True}
+        assert client.patch(f"/api/v1/bangumi/enable/{loser_id}").status_code == 200
+        assert _sql(
+            "select deleted, active from bangumi where id=?", (loser_id,)
+        ) == [(0, 1)]
+
     def test_enable_refuses_when_the_same_group_was_subscribed_again(self, authed_client):
         client, mock_dl, token = authed_client
         add_non_aggregate_rss(client)
