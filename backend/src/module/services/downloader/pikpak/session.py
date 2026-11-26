@@ -43,7 +43,7 @@ class _AccountAuth:
 _ACCOUNT = _AccountAuth()
 
 
-def _is_revoked_session(error: Exception) -> bool:
+def is_revoked_session(error: Exception) -> bool:
     text = str(error).lower()
     return any(marker in text for marker in REVOKED_SESSION_MARKERS)
 
@@ -86,7 +86,7 @@ def pikpak_retry_async(max_retries: int = 3, initial_delay: float = 5.0):
                     return await func(*args, **kwargs)
                 except Exception as e:
                     last_exception = e
-                    if _is_revoked_session(e) and not recovered and args:
+                    if is_revoked_session(e) and not recovered and args:
                         recovered = True
                         await args[0]._session.recover_revoked_session(e)
                         try:

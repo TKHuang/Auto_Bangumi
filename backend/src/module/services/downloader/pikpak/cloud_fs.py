@@ -39,15 +39,12 @@ class CloudFs:
 
     async def folder_id(self, path: str) -> str | None:
         """ID of the folder at ``path``, or None when it does not exist.
+        Raises when PikPak cannot answer.
 
         ``path_to_id`` resolves a missing folder to its nearest existing
         parent, so the resolved names must spell the whole path."""
         requested = "/".join(part.strip() for part in path.split("/") if part.strip())
-        try:
-            path_info = await self._client.path_to_id(f"/{requested}", create=False)
-        except Exception as e:
-            logger.debug(f"[PikPak] Could not look up folder {path}: {e}")
-            return None
+        path_info = await self._client.path_to_id(f"/{requested}", create=False)
         if not path_info:
             return None
         if "/".join(p.get("name", "") for p in path_info) != requested:
