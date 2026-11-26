@@ -523,7 +523,9 @@ class PikPakDownloader:
     async def _cleanup_entire_save_path_if_safe(
         self, normalized_hash: str, torrent: TrackedTorrent | None, tracked: OwnedTorrents
     ) -> bool:
-        """Delete the whole save_path if the torrent owns that folder."""
+        """Delete the whole save_path if the torrent owns that folder.
+        A throttled or revoked-session call raises, so the decorated delete
+        retries it instead of leaving the folder behind."""
         if not torrent:
             return False
         if not await tracked.owns_folder(torrent):
@@ -536,21 +538,18 @@ class PikPakDownloader:
         current_path = torrent.save_path
         try:
             folder_id = await self._fs.folder_id(current_path)
-        except Exception as e:
-            logger.debug(f"Could not look up save_path '{current_path}': {e}")
-            return False
-        if not folder_id:
-            return False
-
-        try:
+            if not folder_id:
+                return False
             await self._client.delete_to_trash(ids=[folder_id])
-            logger.info(
-                f"Deleted entire save_path for torrent {normalized_hash}: {current_path}"
-            )
-            return True
         except Exception as e:
-            logger.debug(f"Error deleting full save_path '{current_path}': {e}")
+            if is_transient(e) or is_revoked_session(e):
+                raise
+            logger.warning(f"Could not trash save_path '{current_path}': {e}")
             return False
+        logger.info(
+            f"Deleted entire save_path for torrent {normalized_hash}: {current_path}"
+        )
+        return True
 
     async def _task_location(
         self,
