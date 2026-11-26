@@ -568,6 +568,65 @@ class TestUpdateVersionRaces:
         assert (after["poster_link"], after["filter"]) == ("posters/refresh.jpg", "slow")
 
 
+def _torrent_paths(bangumi_id: int) -> set:
+    from sqlalchemy import select
+    from sqlalchemy.orm import Session
+
+    from module.database.engine import sync_engine
+    from module.domain.models.torrent import Torrent
+
+    with Session(sync_engine) as session:
+        return set(
+            session.scalars(
+                select(Torrent.pikpak_cloud_path).where(Torrent.bangumi_id == bangumi_id)
+            ).all()
+        )
+
+
+@pytest.mark.e2e
+class TestUpdateMoveFailure:
+    """Issue 13 B2: a move that fails saves nothing, so the same save retries it."""
+
+    def test_the_same_save_retries_a_failed_move(self, authed_client):
+        client, mock_dl, token = authed_client
+        add_non_aggregate_rss(client)
+        loaded = get_all_bangumi(client).json()[0]
+        bangumi_id = loaded["id"]
+        old_paths = _torrent_paths(bangumi_id)
+        assert old_paths
+        url = f"/api/v1/bangumi/update/{bangumi_id}"
+        payload = _edit_from(loaded, official_title="Moved Title", filter="kept")
+
+        mock_dl.move_torrent.reset_mock()
+        mock_dl.move_torrent.side_effect = None
+        mock_dl.move_torrent.return_value = None
+        failed = client.patch(url, json=payload)
+
+        assert failed.status_code == 502, failed.text
+        assert loaded["save_path"] in failed.json()["msg_en"]
+        after = client.get(f"/api/v1/bangumi/get/{bangumi_id}").json()
+        assert (after["official_title"], after["save_path"], after["filter"]) == (
+            loaded["official_title"], loaded["save_path"], loaded["filter"],
+        )
+        assert _torrent_paths(bangumi_id) == old_paths
+
+        async def move(hashes, tracked, path):
+            return list(hashes)
+
+        mock_dl.move_torrent.side_effect = move
+        retried = client.patch(url, json=payload)
+
+        assert retried.status_code == 200, retried.text
+        assert mock_dl.move_torrent.await_count == 2
+        new_path = mock_dl.move_torrent.await_args.args[2]
+        assert new_path != loaded["save_path"]
+        after = client.get(f"/api/v1/bangumi/get/{bangumi_id}").json()
+        assert (after["official_title"], after["save_path"], after["filter"]) == (
+            "Moved Title", new_path, "kept",
+        )
+        assert _torrent_paths(bangumi_id) == {new_path}
+
+
 @pytest.mark.e2e
 class TestUpdateVersionOnlyMovesOnChange:
     """Issue 13, second review of the optimistic save: a version moves only

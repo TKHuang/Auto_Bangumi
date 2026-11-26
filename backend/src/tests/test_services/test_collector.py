@@ -1154,6 +1154,217 @@ class TestRecreateRemovesOldTasks:
         assert mock_downloader.torrents_delete.await_args.kwargs["delete_files"] is True
 
 
+class _ExpiredTaskCloud:
+    """PikPak-like downloader whose offline tasks expired but whose folders remain.
+
+    With no task left for a hash, PikPak can only trash the files through the
+    hash's tracked save path, and only when ``owns_folder`` says so right then.
+    """
+
+    def __init__(self, *folders: str):
+        self.folders = set(folders)
+        self.deleted: list[list[str]] = []
+        self.trashed: list[str] = []
+
+    async def torrents_delete(self, hashes, tracked, delete_files=True):
+        self.deleted.append(list(hashes))
+        by_hash = {t.hash: t for t in tracked.torrents}
+        for torrent_hash in hashes:
+            torrent = by_hash.get(torrent_hash.lower())
+            if not (delete_files and torrent and torrent.save_path in self.folders):
+                continue
+            if await tracked.owns_folder(torrent):
+                self.folders.discard(torrent.save_path)
+                self.trashed.append(torrent.save_path)
+        return True
+
+
+class TestRecreateCleansExpiredTaskFiles:
+    """Issue 13 B1: the save paths come from the old rows before they are deleted."""
+
+    FOLDER = "/mnt/Anime_Comp/Season 1"
+
+    async def _old_bangumi(self, session, series, rss, *hashes):
+        from module.repositories.bangumi import BangumiRepository
+        from module.repositories.torrent import TorrentRepository
+
+        old = await BangumiRepository(session).create({
+            "series_id": series.id,
+            "group_name": "TestGroup",
+            "rss_link": rss.url,
+            "rss_id": rss.id,
+            "filter": "",
+        })
+        for torrent_hash in hashes:
+            await TorrentRepository(session).create({
+                "name": f"[TestGroup] Anime Comp {torrent_hash}",
+                "url": f"https://example.com/{torrent_hash}.torrent",
+                "hash": torrent_hash,
+                "bangumi_id": old.id,
+                "rss_id": rss.id,
+                "downloaded": True,
+                "pikpak_cloud_path": self.FOLDER,
+            })
+        return old
+
+    async def _recreate(self, session, series, rss, cloud):
+        with patch(
+            "module.services.rss_engine.RSSEngine.download_bangumi",
+            return_value=BackfillResult(ok=True, message="ok"),
+        ):
+            await SeasonCollectorService.subscribe_season(
+                session, cloud, _dto(series, rss.url, rss.id), delete_files=True
+            )
+
+    @pytest.mark.asyncio
+    async def test_trashes_the_folder_only_the_old_bangumi_used(self, async_session):
+        series = await _add_series(async_session, "Anime Comp")
+        rss = await _rss(async_session, "https://example.com/rss/comp")
+        await self._old_bangumi(async_session, series, rss, "a", "b")
+        await async_session.commit()
+        cloud = _ExpiredTaskCloud(self.FOLDER)
+
+        await self._recreate(async_session, series, rss, cloud)
+
+        assert cloud.trashed == [self.FOLDER]
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("other_path", [FOLDER, None])
+    async def test_keeps_a_folder_another_bangumi_of_the_series_can_use(
+        self, async_session, other_path
+    ):
+        from module.repositories.bangumi import BangumiRepository
+        from module.repositories.torrent import TorrentRepository
+
+        series = await _add_series(async_session, "Anime Comp")
+        other_rss = await _rss(async_session, "https://example.com/rss/other")
+        rss = await _rss(async_session, "https://example.com/rss/comp")
+        other = await BangumiRepository(async_session).create({
+            "series_id": series.id,
+            "group_name": "OtherGroup",
+            "rss_link": other_rss.url,
+            "rss_id": other_rss.id,
+            "filter": "",
+        })
+        await TorrentRepository(async_session).create({
+            "name": "[OtherGroup] Anime Comp o",
+            "url": "https://example.com/o.torrent",
+            "hash": "o",
+            "bangumi_id": other.id,
+            "rss_id": other_rss.id,
+            "downloaded": True,
+            "pikpak_cloud_path": other_path,
+        })
+        await self._old_bangumi(async_session, series, rss, "a")
+        await async_session.commit()
+        cloud = _ExpiredTaskCloud(self.FOLDER)
+
+        await self._recreate(async_session, series, rss, cloud)
+
+        assert cloud.trashed == []
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("override", [FOLDER, FOLDER + "/", FOLDER + "/Extra"])
+    async def test_keeps_a_folder_another_series_saves_into_by_hand(
+        self, async_session, override
+    ):
+        from module.repositories.bangumi import BangumiRepository
+        from module.repositories.torrent import TorrentRepository
+
+        series = await _add_series(async_session, "Anime Comp")
+        other_series = await _add_series(async_session, "Anime Other")
+        other_rss = await _rss(async_session, "https://example.com/rss/other")
+        rss = await _rss(async_session, "https://example.com/rss/comp")
+        other = await BangumiRepository(async_session).create({
+            "series_id": other_series.id,
+            "group_name": "OtherGroup",
+            "rss_link": other_rss.url,
+            "rss_id": other_rss.id,
+            "filter": "",
+            "path_override": override,
+        })
+        await TorrentRepository(async_session).create({
+            "name": "[OtherGroup] Anime Other x",
+            "url": "https://example.com/x.torrent",
+            "hash": "x",
+            "bangumi_id": other.id,
+            "rss_id": other_rss.id,
+            "downloaded": False,
+        })
+        await self._old_bangumi(async_session, series, rss, "a")
+        await async_session.commit()
+        cloud = _ExpiredTaskCloud(self.FOLDER)
+
+        await self._recreate(async_session, series, rss, cloud)
+
+        assert cloud.trashed == []
+
+    @pytest.mark.asyncio
+    async def test_keeps_a_task_a_refresh_submits_for_the_new_bangumi(self, db_session):
+        """A refresh holding the new bangumi's lock records hash ``a`` while the
+        recreate is about to remove the old bangumi's ``a``: the new
+        subscription's task and folder stay."""
+        import asyncio
+        from contextlib import asynccontextmanager
+
+        from sqlalchemy.ext.asyncio import AsyncSession
+
+        from module.repositories.bangumi import BangumiRepository
+        from module.repositories.torrent import TorrentRepository
+        from module.services import collector
+
+        series = await _add_series(db_session, "Anime Comp")
+        rss = await _rss(db_session, "https://example.com/rss/comp")
+        old = await self._old_bangumi(db_session, series, rss, "a")
+        other_rss = await _rss(db_session, "https://example.com/rss/other")
+        await BangumiRepository(db_session).create({
+            "series_id": (await _add_series(db_session, "Anime Other")).id,
+            "group_name": "OtherGroup",
+            "rss_link": other_rss.url,
+            "rss_id": other_rss.id,
+            "filter": "",
+        })
+        await db_session.commit()
+        cloud = _ExpiredTaskCloud(self.FOLDER)
+        real_locks = collector.bangumi_locks
+        refreshes: list[asyncio.Task] = []
+
+        async def refresh(bangumi_id: int, holding: asyncio.Event):
+            async with real_locks([bangumi_id]):
+                holding.set()
+                await asyncio.sleep(0.2)
+                async with AsyncSession(db_session.bind, expire_on_commit=False) as other:
+                    await TorrentRepository(other).create({
+                        "name": "[TestGroup] Anime Comp a",
+                        "url": "https://example.com/a.torrent",
+                        "hash": "a",
+                        "bangumi_id": bangumi_id,
+                        "rss_id": rss.id,
+                        "downloaded": True,
+                        "pikpak_cloud_path": self.FOLDER,
+                    })
+                    await other.commit()
+
+        @asynccontextmanager
+        async def locks(ids):
+            if not refreshes:
+                async with AsyncSession(db_session.bind) as other:
+                    [new] = await BangumiRepository(other).get_by_rss(rss.id)
+                holding = asyncio.Event()
+                refreshes.append(asyncio.create_task(refresh(new.id, holding)))
+                await holding.wait()
+            async with real_locks(ids):
+                yield
+
+        with patch.object(collector, "bangumi_locks", locks):
+            await self._recreate(db_session, series, rss, cloud)
+        await refreshes[0]
+
+        [new] = await BangumiRepository(db_session).get_by_rss(rss.id)
+        assert new.id != old.id
+        assert (cloud.deleted, cloud.trashed) == ([], [])
+
+
 def _fail_to_resolve(title: str):
     """Make series resolution raise for one title only."""
     from module.services import collector
