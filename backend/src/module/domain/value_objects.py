@@ -192,14 +192,25 @@ class OwnedTorrents:
 def folder_key(path: str) -> str:
     """The cloud folder ``path`` names, as pikpakapi's ``path_to_id`` reads
     and creates it: no empty parts, each part stripped of spaces. Two saved
-    paths with one key are one folder."""
-    return "/".join(part.strip() for part in path.split("/") if part)
+    paths with one key are one folder. A part that is only spaces is dropped
+    too: PikPak has no folder with a blank name and ``CloudFs`` refuses to
+    make one, so such a path names no folder of its own."""
+    return "/".join(part.strip() for part in path.split("/") if part.strip())
 
 
 def folder_contains(folder: str, path: str) -> bool:
-    """True when ``path`` is the folder ``folder`` or inside it, by ``folder_key``."""
+    """True when ``path`` is the folder ``folder`` or inside it, by ``folder_key``.
+    Everything is inside the root, so an empty ``folder`` contains every path."""
     outer, inner = folder_key(folder), folder_key(path)
     return not outer or inner == outer or inner.startswith(f"{outer}/")
+
+
+def folder_below(base: str, path: str) -> bool:
+    """True only when ``path`` is strictly inside ``base``, by ``folder_key``.
+    False for the base itself, anything above or outside it, and for every
+    path when ``base`` is the root or empty."""
+    outer, inner = folder_key(base), folder_key(path)
+    return bool(outer) and inner.startswith(f"{outer}/")
 
 
 # ==================== Bangumi Domain Models ====================

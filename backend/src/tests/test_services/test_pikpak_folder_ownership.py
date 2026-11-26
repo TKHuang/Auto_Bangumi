@@ -12,6 +12,7 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_asyn
 
 from module.api.v1 import bangumi as bangumi_api
 from module.api.v1 import series as series_api
+from module.conf import settings
 from module.domain.models.bangumi import Bangumi
 from module.domain.models.base import Base
 from module.domain.models.rss import RSSItem
@@ -115,8 +116,9 @@ async def test_delete_keeps_folder_another_group_saved_into_meanwhile(sessions, 
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("route", ["delete_rule", "disable_rule"])
-async def test_delete_trashes_folder_no_other_group_uses(sessions, route):
+async def test_delete_trashes_folder_no_other_group_uses(sessions, route, monkeypatch):
     session, maker = sessions
+    monkeypatch.setattr(settings.downloader, "path", "/Old")
     downloader = pikpak_where_b_lands_during(maker, None)
 
     with patch.object(bangumi_rules, "create_downloader", return_value=downloader):

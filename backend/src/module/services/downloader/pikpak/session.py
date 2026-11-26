@@ -25,6 +25,11 @@ RECOVERY_LOGIN_MIN_INTERVAL = 600
 
 LOGIN_COOLDOWN_SECONDS = 120
 
+# A cleanup step that runs after a call already changed the drive retries
+# a throttled or revoked-session call itself, this many times, briefly.
+CLEANUP_ATTEMPTS = 3
+CLEANUP_DELAY = 2.0
+
 
 @dataclass
 class _AccountAuth:
@@ -111,6 +116,34 @@ def pikpak_retry_async(max_retries: int = 3, initial_delay: float = 5.0):
         return wrapper
 
     return decorator
+
+
+async def retry_briefly(session: PikPakSession, call):
+    """Await ``call()``; retry a throttled or revoked-session failure up to
+    ``CLEANUP_ATTEMPTS`` times, ``CLEANUP_DELAY`` doubling, recovering a
+    revoked session once. Then, or on any other error, raise.
+
+    For steps after a call already deleted or moved something: a rerun of
+    the whole call would start from a drive it changed itself.
+    """
+    recovered = False
+    delay = CLEANUP_DELAY
+    for attempt in range(CLEANUP_ATTEMPTS):
+        try:
+            return await call()
+        except Exception as e:
+            last = attempt == CLEANUP_ATTEMPTS - 1
+            if last or not (is_transient(e) or is_revoked_session(e)):
+                raise
+            if is_revoked_session(e):
+                if recovered:
+                    raise
+                recovered = True
+                await session.recover_revoked_session(e)
+            else:
+                logger.warning(f"PikPak API error: {e}. Retrying in {delay:.0f}s")
+                await asyncio.sleep(delay)
+                delay *= 2
 
 
 class PikPakSession:

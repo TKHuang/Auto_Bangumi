@@ -13,6 +13,7 @@ from unittest.mock import AsyncMock, MagicMock, call, patch
 import pytest
 from pikpakapi.PikpakException import PikpakException
 
+from module.conf import settings
 from module.domain.value_objects import OwnedTorrents, TrackedTorrent
 from module.services.downloader.pikpak import session as pikpak_session
 from module.services.downloader.pikpak import tasks as pikpak_tasks
@@ -69,6 +70,13 @@ def resolve_every_path(last_id="folder_123"):
 def fresh_account_auth(monkeypatch):
     """Each test starts with no shared login state."""
     monkeypatch.setattr(pikpak_session, "_ACCOUNT", pikpak_session._AccountAuth())
+
+
+@pytest.fixture
+def base_above_save_paths(monkeypatch):
+    """A base path the saved folders are strictly below: a whole save_path
+    is trashed only there."""
+    monkeypatch.setattr(settings.downloader, "path", "/downloads")
 
 
 @pytest.fixture
@@ -761,6 +769,7 @@ class TestPikPakDownloaderTorrents:
 
         mock_instance.httpx_client.request.assert_not_awaited()
 
+    @pytest.mark.usefixtures("base_above_save_paths")
     @pytest.mark.asyncio
     async def test_torrents_delete_trashes_a_sole_owners_folder_once(
         self, pikpak_downloader, mock_pikpak_api
@@ -907,6 +916,7 @@ class TestPikPakDownloaderTorrents:
         _, kwargs = mock_instance.httpx_client.request.await_args
         assert kwargs["params"]["task_ids"] == "ours"
 
+    @pytest.mark.usefixtures("base_above_save_paths")
     @pytest.mark.asyncio
     async def test_torrents_delete_trashes_a_shared_folder_once_for_several_hashes(
         self, pikpak_downloader, mock_pikpak_api
@@ -929,6 +939,7 @@ class TestPikPakDownloaderTorrents:
 
         assert mock_instance.delete_to_trash.await_count == 1
 
+    @pytest.mark.usefixtures("base_above_save_paths")
     @pytest.mark.asyncio
     async def test_torrents_delete_trashes_a_folder_an_owner_holds_after_a_non_owner(
         self, pikpak_downloader, mock_pikpak_api
@@ -996,6 +1007,7 @@ class TestPikPakDownloaderTorrents:
 
         mock_instance.delete_to_trash.assert_not_awaited()
 
+    @pytest.mark.usefixtures("base_above_save_paths")
     @pytest.mark.asyncio
     async def test_torrents_delete_tries_each_folder_cleanup_once_per_hash(
         self, pikpak_downloader, mock_pikpak_api
@@ -1024,6 +1036,7 @@ class TestPikPakDownloaderTorrents:
 
         assert sorted(asked) == sorted(hashes)
 
+    @pytest.mark.usefixtures("base_above_save_paths")
     @pytest.mark.asyncio
     async def test_torrents_delete_trashes_a_folder_spelled_with_a_trailing_slash(
         self, pikpak_downloader, mock_pikpak_api
@@ -1125,6 +1138,7 @@ class TestPikPakDownloaderTorrents:
         _, kwargs = mock_instance.httpx_client.request.await_args
         assert kwargs["params"]["task_ids"] == "ours"
 
+    @pytest.mark.usefixtures("base_above_save_paths")
     @pytest.mark.asyncio
     async def test_torrents_delete_trashes_its_own_folder_named_with_a_leading_space(
         self, pikpak_downloader, mock_pikpak_api
@@ -1159,6 +1173,7 @@ class TestPikPakDownloaderTorrents:
             ids=["id_downloads_Frieren_Season 1"]
         )
 
+    @pytest.mark.usefixtures("base_above_save_paths")
     @pytest.mark.asyncio
     @pytest.mark.parametrize("step", ["lookup", "trash"])
     async def test_torrents_delete_retries_a_throttled_folder_cleanup(

@@ -14,6 +14,8 @@ PAGE = 2
 
 
 class FakeDrive:
+    PIKPAK_API_HOST = "api-drive.mypikpak.com"
+
     def __init__(self, tree: dict):
         self.items: dict[str, dict] = {}
         self.trashed: list[list[str]] = []
@@ -39,6 +41,13 @@ class FakeDrive:
         return parent
 
     async def file_list(self, size=100, parent_id=None, next_page_token=None, **_):
+        return self._list(parent_id, next_page_token)
+
+    async def _request_get(self, url, params=None):
+        assert url == f"https://{self.PIKPAK_API_HOST}/drive/v1/files"
+        return self._list(params.get("parent_id"), params.get("page_token"))
+
+    def _list(self, parent_id, next_page_token):
         self.listed.append(parent_id)
         children = [
             {k: v for k, v in f.items() if k != "parent"}

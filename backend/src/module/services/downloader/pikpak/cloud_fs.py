@@ -3,18 +3,28 @@
 from __future__ import annotations
 
 import asyncio
+import json
 import logging
 import os
 
 from pikpakapi import PikPakApi
 
-from ....domain.value_objects import folder_contains, folder_key
+from ....domain.value_objects import folder_below
 from ..interface import TorrentFile
 
 logger = logging.getLogger(__name__)
 
 # Maximum folder recursion depth to prevent infinite loops
 MAX_FOLDER_DEPTH = 20
+
+# pikpakapi's ``file_list`` always adds ``phase == PHASE_TYPE_COMPLETE``, and
+# ``additional_filters`` can only replace that key. A file or batch folder an
+# offline task still writes is left out of it, so emptiness reads this.
+EVERY_PHASE_FILTER = json.dumps({"trashed": {"eq": False}})
+
+
+async def _now(call):
+    return await call()
 
 
 def _parts(path: str) -> list[str]:
@@ -157,15 +167,29 @@ class CloudFs:
             logger.error(f"Failed to get or create folder: {path}")
         return folder_id
 
-    async def _children(self, folder_id: str | None) -> list[dict]:
-        """Every entry directly in ``folder_id``, read from all pages."""
+    async def _children(self, folder_id: str | None, every_phase: bool = False) -> list[dict]:
+        """Every complete entry directly in ``folder_id``, read from all pages.
+        With ``every_phase``, also the files and folders still downloading."""
         entries: list[dict] = []
         token = None
         seen: set[str] = set()
         while True:
-            page = await self._client.file_list(
-                parent_id=folder_id, next_page_token=token
-            )
+            if every_phase:
+                page = await self._client._request_get(
+                    f"https://{self._client.PIKPAK_API_HOST}/drive/v1/files",
+                    {
+                        "parent_id": folder_id,
+                        "thumbnail_size": "SIZE_MEDIUM",
+                        "limit": 100,
+                        "with_audit": "true",
+                        "page_token": token,
+                        "filters": EVERY_PHASE_FILTER,
+                    },
+                )
+            else:
+                page = await self._client.file_list(
+                    parent_id=folder_id, next_page_token=token
+                )
             entries.extend(page.get("files", []))
             token = page.get("next_page_token")
             if not token:
@@ -322,37 +346,44 @@ class CloudFs:
         return [entry["id"] for _, entry in tree if entry.get("id")]
 
     async def remove_empty_folders(
-        self, folder_path: str, base_path: str, retries: int = 1, delay: float = 1.0
+        self,
+        folder_path: str,
+        base_path: str,
+        retries: int = 1,
+        delay: float = 1.0,
+        step=_now,
     ) -> None:
         """Trash the folder at ``folder_path`` if it is empty, then each
         parent that is empty once its child is gone, up to but not including
-        ``base_path``. Nothing at or outside ``base_path`` (by ``folder_key``)
-        is trashed, and nothing at all when ``base_path`` is the root.
+        ``base_path``. Only folders strictly below ``base_path`` (by
+        ``folder_key``) are trashed, and nothing at all when ``base_path`` is
+        the root.
 
-        Each folder is listed right before it is trashed. A missing folder
-        stops the walk, so its parent stays. PikPak finishes a batch move
-        later, so the first folder is listed up to ``retries`` times,
-        ``delay`` apart, before it counts as not empty. Raises when PikPak
-        cannot answer.
+        Each folder is listed right before it is trashed, entries still
+        downloading included. A missing folder stops the walk, so its parent
+        stays. PikPak finishes a batch move later, so the first folder is
+        listed up to ``retries`` times, ``delay`` apart, before it counts as
+        not empty. Each PikPak call runs through ``step`` (``step(call)``
+        awaits ``call()``), so a caller can retry one call where it failed.
+        Raises when PikPak cannot answer.
         """
-        base = folder_key(base_path)
         parts = _parts(folder_path)
-        while base and parts:
+        while parts:
             path = "/" + "/".join(parts)
-            if folder_key(path) == base or not folder_contains(base, path):
+            if not folder_below(base_path, path):
                 return
-            folder_id = await self.folder_id(path)
+            folder_id = await step(lambda: self.folder_id(path))
             if folder_id is None:
                 return
             for attempt in range(retries):
-                if not await self._children(folder_id):
+                if not await step(lambda: self._children(folder_id, every_phase=True)):
                     break
                 if attempt < retries - 1:
                     await asyncio.sleep(delay)
             else:
                 logger.debug(f"[PikPak] Keeping folder that is not empty: {path}")
                 return
-            await self._client.delete_to_trash(ids=[folder_id])
+            await step(lambda: self._client.delete_to_trash(ids=[folder_id]))
             self.invalidate_path_cache()
             logger.info(f"[PikPak] Trashed empty folder: {path}")
             parts, retries = parts[:-1], 1
