@@ -1120,6 +1120,29 @@ class TestPikPakDownloaderTorrents:
         assert kwargs["params"]["task_ids"] == "ours"
 
     @pytest.mark.asyncio
+    async def test_torrents_delete_trashes_its_own_folder_named_with_a_leading_space(
+        self, pikpak_downloader, mock_pikpak_api
+    ):
+        _, mock_instance = mock_pikpak_api
+        target_hash = "abc123def456abc123def456abc123def456abc1"
+
+        async def path_to_id(path, create=False):
+            names = [p.strip() for p in path.split("/") if len(p) > 0]
+            return [{"id": "id_" + "_".join(names[: i + 1]), "name": n} for i, n in enumerate(names)]
+
+        mock_instance.path_to_id = AsyncMock(side_effect=path_to_id)
+
+        await pikpak_downloader.torrents_delete(
+            [target_hash],
+            owned([target_hash], "/downloads/ Frieren/Season 1", owns_folder=True),
+            delete_files=True,
+        )
+
+        mock_instance.delete_to_trash.assert_awaited_once_with(
+            ids=["id_downloads_Frieren_Season 1"]
+        )
+
+    @pytest.mark.asyncio
     async def test_torrents_delete_retries_when_pikpak_is_busy(
         self, pikpak_downloader, mock_pikpak_api
     ):
