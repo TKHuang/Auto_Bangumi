@@ -784,6 +784,40 @@ class TestListedDisabledBangumiIsSafe:
         assert resp.status_code == 200
         mock_dl.torrents_delete.assert_not_awaited()
 
+    def test_disable_with_files_keeps_files_of_an_already_disabled_rule(
+        self, authed_client
+    ):
+        client, mock_dl, token = authed_client
+        add_non_aggregate_rss(client)
+        assert client.delete("/api/v1/bangumi/disable/1?file=false").status_code == 200
+        mock_dl.torrents_delete.reset_mock()
+
+        resp = client.delete("/api/v1/bangumi/disable/1?file=true")
+
+        assert resp.status_code == 200
+        mock_dl.torrents_delete.assert_not_awaited()
+
+    def test_update_does_not_enable_or_disable_a_rule(self, authed_client):
+        client, mock_dl, token = authed_client
+        add_non_aggregate_rss(client)
+        [(subgroup,)] = _sql("select mikan_subgroup_id from bangumi where id=1")
+        assert client.delete("/api/v1/bangumi/disable/1?file=false").status_code == 200
+        _add_second_bangumi(client, mikan_subgroup_id=subgroup)
+        payload = _bangumi_to_update_payload(
+            client.get("/api/v1/bangumi/get/1").json()
+        )
+
+        resp = client.patch(
+            "/api/v1/bangumi/update/1", json={**payload, "deleted": False}
+        )
+        assert resp.status_code == 200
+        assert _sql("select deleted from bangumi where id=1") == [(1,)]
+
+        enabled = _bangumi_to_update_payload(client.get("/api/v1/bangumi/get/2").json())
+        resp = client.patch("/api/v1/bangumi/update/2", json={**enabled, "deleted": True})
+        assert resp.status_code == 200
+        assert _sql("select deleted from bangumi where id=2") == [(0,)]
+
     def test_completion_status_skips_disabled_bangumi(self, authed_client):
         client, mock_dl, token = authed_client
         add_non_aggregate_rss(client)
