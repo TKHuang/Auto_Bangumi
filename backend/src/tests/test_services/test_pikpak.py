@@ -639,6 +639,85 @@ class TestPikPakDownloaderTorrents:
         assert "their_file" not in trashed
 
     @pytest.mark.asyncio
+    async def test_torrents_delete_keeps_their_task_when_our_folder_is_gone(
+        self, pikpak_downloader, mock_pikpak_api
+    ):
+        """path_to_id resolves a missing folder to its nearest parent; that
+        parent is not our folder."""
+        _, mock_instance = mock_pikpak_api
+        target_hash = "abc123def456abc123def456abc123def456abc1"
+        mock_instance.offline_list = AsyncMock(
+            return_value={
+                "tasks": [
+                    {
+                        "id": "theirs", "name": "Episode 07", "file_id": "their_file",
+                        "file_url": f"magnet:?xt=urn:btih:{target_hash}",
+                    },
+                ]
+            }
+        )
+        mock_instance.path_to_id = AsyncMock(
+            return_value=[
+                {"id": "downloads_dir", "name": "downloads"},
+                {"id": "show_dir", "name": "Show"},
+            ]
+        )
+        mock_instance._request_get = AsyncMock(
+            return_value={"id": "their_file", "parent_id": "show_dir", "trashed": False}
+        )
+        mock_instance.httpx_client.request = AsyncMock(
+            return_value=MagicMock(status_code=200, text="OK")
+        )
+
+        await pikpak_downloader.torrents_delete(
+            [target_hash], owned([target_hash], "/downloads/Show/Season 1"),
+            delete_files=True,
+        )
+
+        mock_instance.httpx_client.request.assert_not_awaited()
+        trashed = [
+            i for call in mock_instance.delete_to_trash.await_args_list
+            for i in call.kwargs.get("ids", [])
+        ]
+        assert "their_file" not in trashed
+
+    @pytest.mark.asyncio
+    async def test_torrents_delete_retries_when_pikpak_is_busy(
+        self, pikpak_downloader, mock_pikpak_api
+    ):
+        _, mock_instance = mock_pikpak_api
+        mock_instance.offline_list = AsyncMock(
+            side_effect=[Exception("operation too frequent"), {"tasks": []}]
+        )
+
+        with patch(
+            "module.services.downloader.pikpak.session.asyncio.sleep", AsyncMock()
+        ):
+            result = await pikpak_downloader.torrents_delete(
+                ["abc123def456abc123def456abc123def456abc1"],
+                owned(["abc123def456abc123def456abc123def456abc1"]),
+            )
+
+        assert result is True
+        assert mock_instance.offline_list.await_count == 2
+
+    @pytest.mark.asyncio
+    async def test_torrents_delete_reads_folder_ids_fresh(
+        self, pikpak_downloader, mock_pikpak_api
+    ):
+        """A downloader reused across a folder's delete and re-create must not
+        compare against the folder id pikpakapi cached before."""
+        _, mock_instance = mock_pikpak_api
+        mock_instance._path_id_cache = {"/downloads/Bangumi": "season_v1"}
+
+        await pikpak_downloader.torrents_delete(
+            ["abc123def456abc123def456abc123def456abc1"],
+            owned(["abc123def456abc123def456abc123def456abc1"]),
+        )
+
+        assert mock_instance._path_id_cache == {}
+
+    @pytest.mark.asyncio
     async def test_torrents_delete_fallback_cleans_lingering_direct_file(
         self, pikpak_downloader, mock_pikpak_api
     ):

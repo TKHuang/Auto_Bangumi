@@ -9,7 +9,7 @@ from module.domain.models.bangumi import Bangumi
 from module.domain.models.rss import RSSItem
 from module.domain.models.series import Series
 from module.domain.models.torrent import Torrent, TorrentState
-from module.domain.value_objects import ResponseModel, TrackedTorrent
+from module.domain.value_objects import OwnedTorrents, ResponseModel, TrackedTorrent
 from module.models import BangumiCandidate
 from module.repositories.rss import RSSRepository
 from module.services.collector import SeasonCollectorService
@@ -785,10 +785,29 @@ async def test_rollback_paths_fall_back_to_none_when_the_transaction_refuses_rea
     repo = AsyncMock()
     repo.tracked_with_ownership.side_effect = RuntimeError("transaction is inactive")
 
-    tracked = await tracked_for_rollback(repo, ["h1"])
+    tracked = await tracked_for_rollback(repo, {"h1": "/new/Season 1"})
 
-    assert tracked.torrents == []
+    assert tracked.torrents == [TrackedTorrent("h1", "/new/Season 1")]
     assert await tracked.owns_folder(TrackedTorrent("h1", "/any/Season 1")) is False
+
+
+@pytest.mark.asyncio
+async def test_rollback_paths_are_where_this_call_submitted_not_the_stored_rows():
+    """A stored row may still name an old folder; the task this call added
+    sits where it was submitted, and the downloader only deletes tasks in the
+    tracked folder."""
+    repo = AsyncMock()
+
+    async def owns(_torrent):
+        return False
+
+    repo.tracked_with_ownership.return_value = OwnedTorrents(
+        torrents=[TrackedTorrent("h1", "/old/Season 1")], owns_folder=owns
+    )
+
+    tracked = await tracked_for_rollback(repo, {"h1": "/new/Season 1"})
+
+    assert tracked.torrents == [TrackedTorrent("h1", "/new/Season 1")]
 
 
 # ---------------------------------------------------------------------------
