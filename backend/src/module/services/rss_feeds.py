@@ -187,19 +187,18 @@ async def add_feed(
 async def _cascade_delete_files(
     rss_repo: RSSRepository, rss_id: int, session: AsyncSession
 ) -> None:
-    """Trash PikPak/qBittorrent files for every torrent reachable from this RSS."""
+    """Trash PikPak/qBittorrent files for every torrent reachable from this RSS.
+    Raises when the downloader fails, so the feed stays for a retry instead of
+    going with its files left behind."""
     hashes = await rss_repo.collect_cascade_hashes(rss_id)
     if not hashes:
         return
     downloader = create_downloader(settings)
-    try:
-        await downloader.torrents_delete(
-            hashes,
-            await TorrentRepository(session).tracked_with_ownership(hashes),
-            delete_files=True,
-        )
-    except Exception as e:
-        logger.error(f"Failed to delete torrent files for RSS {rss_id}: {e}")
+    await downloader.torrents_delete(
+        hashes,
+        await TorrentRepository(session).tracked_with_ownership(hashes),
+        delete_files=True,
+    )
 
 
 async def delete_feed(session: AsyncSession, rss_id: int, delete_files: bool) -> bool:

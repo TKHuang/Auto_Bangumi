@@ -386,9 +386,7 @@ async def _disable_rule(
     if data.deleted:
         return _ok(f"{_title} is already disabled", f"{_title} 规则已禁用")
 
-    await bangumi_repo.update_simple(bangumi_id, BangumiPatch(deleted=True))
-    await session.commit()
-
+    deleted_torrents = False
     if delete_files:
         downloader = create_downloader(settings)
         hash_list = await owned_hashes(torrent_repo, data)
@@ -398,11 +396,16 @@ async def _disable_rule(
                 await torrent_repo.tracked_with_ownership(hash_list),
                 delete_files=True,
             )
-            return _ok(
-                f"Delete rule and torrents for {_title}",
-                f"删除 {_title} 规则和种子",
-            )
+            deleted_torrents = True
 
+    await bangumi_repo.update_simple(bangumi_id, BangumiPatch(deleted=True))
+    await session.commit()
+
+    if deleted_torrents:
+        return _ok(
+            f"Delete rule and torrents for {_title}",
+            f"删除 {_title} 规则和种子",
+        )
     return _ok(f"Disable rule for {_title}", f"禁用 {_title} 规则")
 
 
