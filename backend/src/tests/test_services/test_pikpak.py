@@ -900,6 +900,15 @@ class TestPikPakDownloaderTorrents:
 
         mock_response = MagicMock(status_code=200, text="OK")
         mock_instance.httpx_client.request = AsyncMock(return_value=mock_response)
+        mock_instance.path_to_id = AsyncMock(
+            return_value=[
+                {"id": "downloads_dir", "name": "downloads"},
+                {"id": "season_folder", "name": "Bangumi"},
+            ]
+        )
+        mock_instance._request_get = AsyncMock(
+            return_value={"id": "folder_123", "parent_id": "season_folder", "trashed": False}
+        )
 
         result = await pikpak_downloader.torrents_delete(
             [target_hash], owned([target_hash]), delete_files=True

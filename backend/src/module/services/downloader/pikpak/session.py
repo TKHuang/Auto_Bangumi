@@ -48,6 +48,17 @@ def _is_revoked_session(error: Exception) -> bool:
     return any(marker in text for marker in REVOKED_SESSION_MARKERS)
 
 
+def is_rate_limited(error: Exception) -> bool:
+    text = str(error).lower()
+    return "too frequent" in text or "429" in text
+
+
+def is_transient(error: Exception) -> bool:
+    """A PikPak error worth retrying: rate limiting, a timeout, a dropped connection."""
+    text = str(error).lower()
+    return is_rate_limited(error) or "timeout" in text or "connection" in text
+
+
 def pikpak_retry_async(max_retries: int = 3, initial_delay: float = 5.0):
     """Async retry decorator for PikPak API calls with exponential backoff.
 
@@ -82,14 +93,8 @@ def pikpak_retry_async(max_retries: int = 3, initial_delay: float = 5.0):
                             return await func(*args, **kwargs)
                         except Exception as retry_error:
                             last_exception = e = retry_error
-                    error_str = str(e).lower()
-
-                    # Check for rate limiting or temporary errors
-                    is_rate_limit = "too frequent" in error_str or "429" in error_str
-                    is_temporary = "timeout" in error_str or "connection" in error_str
-
-                    if attempt < max_retries and (is_rate_limit or is_temporary):
-                        wait_time = delay * (2 if is_rate_limit else 1)
+                    if attempt < max_retries and is_transient(e):
+                        wait_time = delay * (2 if is_rate_limited(e) else 1)
                         logger.warning(
                             f"PikPak API error: {e}. "
                             f"Retrying in {wait_time:.0f}s (attempt {attempt + 1}/{max_retries})"

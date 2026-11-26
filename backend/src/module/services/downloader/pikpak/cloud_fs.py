@@ -42,7 +42,7 @@ class CloudFs:
 
         ``path_to_id`` resolves a missing folder to its nearest existing
         parent, so the resolved names must spell the whole path."""
-        requested = path.strip("/")
+        requested = "/".join(part.strip() for part in path.split("/") if part.strip())
         try:
             path_info = await self._client.path_to_id(f"/{requested}", create=False)
         except Exception as e:
@@ -55,15 +55,17 @@ class CloudFs:
         return path_info[-1].get("id")
 
     async def live_parent_id(self, file_id: str) -> str | None:
-        """Folder that holds ``file_id`` now. None when the file is gone,
-        trashed, or cannot be read."""
+        """Folder that holds ``file_id`` now, or None when the file is gone
+        or trashed. Raises when PikPak cannot answer."""
         try:
             info = await self._client._request_get(
                 f"https://{self._client.PIKPAK_API_HOST}/drive/v1/files/{file_id}"
             )
         except Exception as e:
-            logger.debug(f"[PikPak] Could not read file {file_id}: {e}")
-            return None
+            text = str(e).lower()
+            if "not found" in text or "not_found" in text or "不存在" in text:
+                return None
+            raise
         if not isinstance(info, dict) or info.get("trashed"):
             return None
         return info.get("parent_id")

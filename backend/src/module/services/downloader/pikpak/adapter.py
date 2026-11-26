@@ -17,7 +17,7 @@ from ....conf import settings
 from ....domain.value_objects import OwnedTorrents, TrackedTorrent
 from ..interface import RenameOutcome, TorrentInfo
 from .cloud_fs import CloudFs
-from .session import PikPakSession, pikpak_retry_async
+from .session import PikPakSession, is_transient, pikpak_retry_async
 from .tasks import (
     PHASE_STATE_MAP,
     OfflineTasks,
@@ -561,7 +561,15 @@ class PikPakDownloader:
         file_id = task.get("file_id")
         if not file_id or not tracked_torrent or not tracked_torrent.save_path:
             return False
-        parent = await self._fs.live_parent_id(file_id)
+        try:
+            parent = await self._fs.live_parent_id(file_id)
+        except Exception as e:
+            if is_transient(e):
+                raise
+            logger.warning(
+                f"Keeping task {task.get('id')}: cannot read where its file is: {e}"
+            )
+            return True
         if parent is None:
             return False
         path = tracked_torrent.save_path
@@ -644,6 +652,7 @@ class PikPakDownloader:
             h for h in normalized_hashes if h not in hash_to_task_ids
         ]
         if delete_files:
+            cleaned: set[str] = set()
             for h in normalized_hashes:
                 h_tracked = tracked_by_hash.get(h)
                 deleted_any = await self._cleanup_lingering_task_files(
@@ -656,8 +665,11 @@ class PikPakDownloader:
                     logger.debug(f"Removed lingering cloud files for torrent: {h}")
                 else:
                     await self._cleanup_entire_save_path_if_safe(h, h_tracked, tracked)
+                    cleaned.add(h)
 
             for h in hashes_without_task:
+                if h in cleaned:
+                    continue
                 await self._cleanup_entire_save_path_if_safe(
                     h, tracked_by_hash.get(h), tracked
                 )
