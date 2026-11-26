@@ -4,11 +4,16 @@ This directory is the maintained source for verifying user-facing behavior of Au
 
 | Feature | File | Last proved |
 |---|---|---|
-| Add RSS and subscribe (download to PikPak) | [rss-subscribe.md](rss-subscribe.md) | 2026-11-14, WebUI path, end to end |
-| Delete a bangumi with its files | [bangumi-delete.md](bangumi-delete.md) | 2026-11-14, WebUI path (`file=true`) |
-| Rename downloaded episodes | [rename.md](rename.md) | 2026-11-14, job tick and WebUI Re-rename |
-| Edit a series | [series-edit.md](series-edit.md) | 2026-11-14, WebUI filter save and title confirm (cancelled) |
-| Search bangumi (Mikan, nyaa, dmhy) | [search.md](search.md) | 2026-11-14, WebUI Mikan search |
+| Add RSS and subscribe (download to PikPak) | [rss-subscribe.md](rss-subscribe.md) | 2026-11-26, WebUI: cancel deletes the RSS, keep one, subscribe |
+| Delete or disable a bangumi, delete an RSS | [bangumi-delete.md](bangumi-delete.md) | 2026-11-26, WebUI delete `file=true`, English Disable `file=false`, RSS page single delete |
+| Rename downloaded episodes | [rename.md](rename.md) | 2026-11-26, job tick, WebUI Re-rename, Torrents list |
+| Edit a series or a bangumi rule | [series-edit.md](series-edit.md) | 2026-11-26, rule no-op/422/409/title move, series filter save/clear, title confirm |
+| Search bangumi (Mikan, nyaa, dmhy) | [search.md](search.md) | 2026-11-26, WebUI Mikan search, open a result, 10-word limit |
+| Manage RSS feeds | [rss-manage.md](rss-manage.md) | 2026-11-26, WebUI refresh, disable/enable, edit name |
+| Pending review, activate, backfill, re-download | [pending-review.md](pending-review.md) | 2026-11-26, WebUI backfill (nothing new); re-download of a disabled bangumi (API, 400). Activate not driven |
+| Merge history and undo | [merge-history.md](merge-history.md) | not yet driven |
+
+Not mapped (unchanged since 2026-11-14, no user-visible churn): Pending Resolution, Config, Log, Auth, program control, health checks, player/downloader/calendar pages.
 
 ## Baseline preconditions
 

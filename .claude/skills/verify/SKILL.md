@@ -28,6 +28,7 @@ $S/doctor.sh                         # prints DOCTOR OK
 - `make dev` printing "ready" only means the containers started. `wait-ready.sh` waits until Alembic migrations are done and the API answers.
 - The stack uses `dev-config/` (bind-mounted): config `dev-config/backend/config_dev.json`, DB `dev-config/data/bangumi.db`, PikPak token `dev-config/backend/pikpak_token.json`. These are separate from production (container `ab`, port 7892). Do not read or touch the `ab` container.
 - A fresh DB has one user: `admin` / `adminadmin`.
+- `backend/src` is bind-mounted and uvicorn reloads on every change under it (`git stash`/`pop` counts as two). On 2026-11-26, shortly after two such reloads, PikPak rejected the dev session (`invalid refresh token`) and the backend did one more full login on its own. Do not edit backend code while the stack runs: note the bug, finish or stop the run, fix it with the stack down, relaunch.
 - Teardown: see Cleanup.
 
 **Guard is fail-closed.** It re-attaches when the backend container restarts (crash + `restart: unless-stopped` resets the in-process login cooldown, so an unwatched restart is the dangerous case). If it cannot keep watching a running backend, it runs `make down` and exits 5. `wait-ready.sh` and `doctor.sh` fail when the guard is not running (pid in `dev-config/verify-evidence/.guard.pid`). If the guard task ends while the stack is up, run `make down` at once.

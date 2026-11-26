@@ -1,17 +1,21 @@
-# Edit a series
+# Edit a series or a bangumi rule
 
-A user opens Series (`/#/series`), opens one series, and edits its canonical title, default filter, or default offset. A title change also changes the series root path, so the UI asks for confirmation first.
+A user edits settings in two places. Series (`/#/series`): canonical title, default filter, default offset; a title change moves the series root path, so the UI asks first. Edit Rule (bangumi card on `/#/bangumi`): title, year, season and exclude filter of one bangumi; only a changed title, season or year value moves files.
 
 ## Sub-features
 
 - `series-list` lists series (`GET /api/v1/series/?limit=100&offset=0`).
 - `series-detail` opens one (`/#/series?id=<id>`, `GET /api/v1/series/{id}`).
 - `series-save` saves only changed fields (`PATCH /api/v1/series/{id}`).
-- `series-root-confirm` asks before a title change (`Confirm title change`).
+- `series-root-confirm` asks before a title change (`Confirm title change`). On `Confirm` the files of every bangumi in the series without `path_override` are moved and renamed at once (`api/v1/series.py`, `renamer.rename_bangumi(..., retrigger=True)`).
+- `rule-save` saves one bangumi (`PATCH /api/v1/bangumi/update/{id}`). A save that changes nothing returns 200 with `data` and never calls the downloader. `year` outside 1–9999 or non-numeric returns 422 before any move.
+- `rule-version-conflict` the WebUI sends back `version` and `series_version`; a save from a stale page returns 409 `version_conflict`, the dialog stays open and shows the server message.
+- `rule-move` a changed title, season or year moves the PikPak files and re-renames them.
 
 ## How to get to it (user POV)
 
 - Sidebar `Series` → click a row → edit fields → Save.
+- `/#/bangumi` → bangumi card → `Edit Rule` popup → edit → `Apply`.
 
 ## Driving it with agent-browser
 
@@ -23,10 +27,15 @@ Preconditions:
 - **Fields.** The inputs have no accessible names. In `agent-browser snapshot -i` they appear in this order: textbox (canonical title), disabled textbox (root path), textbox (default filter), spinbutton (default offset). `Save` and `Cancel` stay disabled until a field changes.
 - **Edit and save.** `agent-browser fill @<filter ref> 'verifytest'`, then `agent-browser find role button click --name Save`. The log shows `PATCH /api/v1/series/<id>` 200. Reopen `/#/series?id=<id>`; the field shows the new value.
 - **Title confirm.** Change the title textbox and press `Save`. The dialog `Confirm title change` opens with `Cancel` and `Confirm`. Press its `Cancel`, then the panel's `Cancel`; the title reverts.
-- **Proof.** `$S/db.sh "select id, canonical_title, root_path, default_filter, default_offset from series where id=<id>"` before and after. The endpoint logs nothing besides the access line, so the DB row and the PATCH 200 are the proof. Restore the filter afterwards; clearing it stores `''`, not `NULL`.
+- **Proof.** `$S/db.sh "select id, canonical_title, root_path, default_filter, default_offset from series where id=<id>"` before and after. The endpoint logs nothing besides the access line, so the DB row and the PATCH 200 are the proof. One `Save` sends one `PATCH`. Restore the filter afterwards; clearing it stores `NULL`.
+- **Rule no-op save.** Open the card, press `Apply` without changes. `PATCH /api/v1/bangumi/update/<id>` 200, no `PikPak move_torrent called` in the log, `bangumi.version` unchanged.
+- **Rule 422.** `$S/api.sh "$RUN" PATCH /api/v1/bangumi/update/<id> '{"year":"0"}'` returns 422; `torrent.pikpak_cloud_path` unchanged.
+- **Rule 409.** `agent-browser tab new "http://localhost:5173/#/bangumi"` gives tab B; both tabs load the list before A saves. Tab A (`agent-browser tab t1`): open the card, the unnamed `+` button after the exclude tags, `agent-browser keyboard type staleA`, Enter, `Apply` → 200, `bangumi.version` +1. Switching tabs closes B's popup; open the card again in B (its list is still the old one), add `staleB`, `Apply` → `PATCH ... 409`, toast `This bangumi was changed elsewhere. Reload the page and edit again.`, the popup stays open, the DB filter still has `staleA`.
+- **Rule move.** Reload, open the card, `snapshot -i` (refs exist only after a snapshot), `agent-browser fill @<title ref> '<new title>'`, `Apply`. The log shows one `PikPak move_torrent called: ... new_location=Bangumi-dev/<new>/Season 1`, `Successfully moved files to: Bangumi-dev/<new>/Season 1`, the rename inside the new folder and `[API] Re-renamed <N> files for bangumi <id>`. `path_override` and `torrent.pikpak_cloud_path` both point at the new folder. A second `move_torrent` back to the old folder is the bug fixed in `7b464d4f` (the re-rename read the bangumi the session held before the save). A failed move leaves both on the old folder, so the same save again retries it.
 
 ## Gotchas
 
-- One `Save` sends two identical `PATCH` requests (`series.vue` and `store/series.ts` both send it). Expect two access lines. This is a product bug, not a harness problem.
-- No code reads `default_filter` or `default_offset` yet, so saving them proves storage only, not filtering or episode numbering.
-- Not yet driven: confirming a title change. Source reading says only `retrigger-rename` or a rule save moves files, not the rename job, although the dialog says files move "on the next rename cycle". Do not confirm it on a series whose files you want to keep.
+- `default_filter` and `default_offset` are copied into a bangumi when it is created in that series (`_inherit_series_defaults`); existing bangumi keep theirs.
+- Confirming a series title change moves real PikPak files right away. Do it only on the series this run created.
+- A rule title change sets `path_override`, so a later series title change leaves that bangumi's files where they are (proved 2026-11-26). Driving a series move needs a bangumi without `path_override`: confirm the series title before any rule title edit.
+- The WebUI always sends title, season and year, so only a changed value counts as a move; a filter-only save keeps a folder picked by hand.

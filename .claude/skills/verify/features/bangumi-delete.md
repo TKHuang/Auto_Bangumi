@@ -1,16 +1,20 @@
-# Delete a bangumi with its files
+# Delete or disable a bangumi, delete an RSS
 
-A user deletes a bangumi and chooses to delete its files. AB removes the bangumi and its torrent rows, and deletes exactly the PikPak tasks and files that bangumi owns.
+A user deletes or disables one or several bangumi, or deletes RSS feeds, and chooses whether to delete files. AB removes (or greys out) the bangumi, and with files deletes exactly the PikPak tasks and files that bangumi owns.
 
 ## Sub-features
 
-- `delete-keep-files` removes the rule but keeps PikPak files (`file=false`).
-- `delete-with-files` also deletes the PikPak tasks and files (`file=true`).
-- `disable` sets `bangumi.deleted` and keeps the torrent rows (Edit Rule dialog → arrow next to `Delete` → `Disable`). With `file=true` it still deletes the PikPak files.
+- `delete-keep-files` removes the rule but keeps PikPak files (`file=false`). It takes no lock and never calls PikPak.
+- `delete-with-files` also deletes the PikPak tasks and files (`file=true`). It waits for the bangumi lock first (at most one in-flight submit).
+- `disable` sets `bangumi.deleted=1` and keeps the torrent rows. With `file=true` it still deletes the PikPak files and answers `Delete rule and torrents for <title>`. The card then leaves `/#/bangumi`: `GET /api/v1/bangumi/get/all` lists only `deleted=0` rows (`get_active`), so the WebUI cannot show or re-enable it (product gap, 2026-11-26).
+- `enable` `PATCH /api/v1/bangumi/enable/{id}`. The popup's `Enable Rule` exists but no disabled card reaches it; use the API.
+- `batch` `/#/bangumi` → `Select` → cards → `Delete` / `Disable` → `Delete {count} bangumi?` / `Disable {count} bangumi?` with `Delete local files?` (`DELETE /api/v1/bangumi/delete` and `/disable`, ids in the JSON body).
+- `rss-delete` `/#/rss` → row menu (`.i-mdi:dots-vertical`) → `Delete`, or tick rows → batch delete → `Delete feeds + files` / `Delete feeds only` (`DELETE /api/v1/rss/delete/{id}?file=`, `POST /api/v1/rss/delete/many?file=`). Cascades RSS → bangumi → torrents → orphan series. A deleted RSS must not come back in the list.
 
 ## How to get to it (user POV)
 
 - HomePage (`/#/bangumi`) → bangumi card. The card opens the `Edit Rule` popup directly; `Edit Rule` is its title, not a button. → `Delete` → `Delete Local File?` → `Yes` (`file=true`) or `No` (`file=false`).
+- Disable from the same popup is two clicks: the arrow opens a menu, picking `Disable` only relabels the left button, then click that button to get `Delete Local File?`.
 - API, as the WebUI calls it: `DELETE /api/v1/bangumi/delete/{id}?file=true`.
 
 ## Driving it with agent-browser
@@ -21,11 +25,13 @@ Preconditions:
 
 - **Delete through WebUI (proved).** `agent-browser find text "<title>" click` (the card has no accessible name), `agent-browser find role button click --name Delete`, check `Delete Local File?` is shown, then `agent-browser find role button click --name Yes`. The card disappears and the log shows `DELETE /api/v1/bangumi/delete/<id>?file=true` 200.
 - **Delete through API.** `$S/api.sh "$RUN" DELETE "/api/v1/bangumi/delete/<id>?file=true"`. Response 200 with `Delete rule for <title>. Delete rule and torrents for <title>`. Without the second sentence, AB found no torrents it owns and deleted nothing in PikPak.
-- **Proof.** The log shows `Batch deleting 1 offline tasks (delete_files=True)` and the DEBUG line `Delete tasks request: ... params={'task_ids': '<task id>', 'delete_files': 'true'}` with the id the subscribe created, and no `Batch task deletion failed`. `$S/db.sh "select (select count(*) from bangumi) b, (select count(*) from torrent) t"` prints `0 | 0`. The series the run created is gone too when no other bangumi uses it.
+- **Disable keep-files, then enable (proved 2026-11-26).** In the popup: `agent-browser click '.delete-wrap .multi-select-trigger, .delete-wrap [class*=arrow], .delete-wrap button + *'` (the arrow, a `selector-warn` div; this exact list was driven), `agent-browser find text "Disable" click`, then `agent-browser find role button click --name Disable`, `Delete Local File?` → `No`. The English UI sends `DELETE /api/v1/bangumi/disable/<id>?file=false` (not `/delete/`); `$S/db.sh "select id, deleted from bangumi"` shows `1`, torrent count unchanged, no `Batch deleting`. Enable with `$S/api.sh "$RUN" PATCH /api/v1/bangumi/enable/<id>` → `deleted=0`.
+- **RSS delete (proved 2026-11-26, `Delete feeds only`).** `agent-browser click '.i-mdi\:dots-vertical'`, `find text "Delete" click`, then `Delete feeds + files` or `Delete feeds only`. Log `DELETE /api/v1/rss/delete/<rss_id>?file=...` 200; the table row (`cell "<name>"`) is gone at once and after a reload. Count rows, not text: the closing confirm dialog still holds the name for a moment.
+- **Proof.** The log shows `Batch deleting 1 offline tasks (delete_files=True)` and the DEBUG line `Delete tasks request: ... params={'task_ids': '<task id>', 'delete_files': 'true'}` with the id the subscribe created, then possibly `Deleted lingering cloud entry...` or `Deleted entire save_path for torrent <hash>: Bangumi-dev/...`. No `Batch task deletion failed`, `Delete tasks returned status`, or `Failed to delete torrent files for RSS`. `$S/db.sh "select (select count(*) from bangumi) b, (select count(*) from torrent) t, (select count(*) from series) s, (select count(*) from rssitem) r"`. The series the run created is gone too when no other bangumi uses it.
 
 ## Gotchas
 
 - The task id in `Delete tasks request` must match the id this run created. Any other id means AB is about to delete a task it does not own (possibly production). Stop and report.
-- The route returns 200 even when PikPak deletion fails. Only the log shows `Batch task deletion failed`.
-- `Disable` is a menu `div` behind the unnamed arrow button, so `find role button` cannot reach it. Not yet driven.
-- Delete the RSS separately: `DELETE /api/v1/rss/delete/<rss_id>`.
+- The route returns 200 even when PikPak deletion fails. Only the log shows `Batch task deletion failed`, or the warning `Delete tasks returned status <code>` (non-200, not raised).
+- `Disable` in the popup menu is a `.multi-select-item` `div` behind the unnamed arrow button, so `find role button` cannot reach it; click it by text.
+- Delete the RSS separately when you deleted only the bangumi: `DELETE /api/v1/rss/delete/<rss_id>?file=false`.
