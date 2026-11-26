@@ -1860,6 +1860,28 @@ class TestPikPakDownloaderHashExtraction:
 
 class TestPikPakRenameFile:
     @pytest.mark.asyncio
+    async def test_a_file_in_a_subfolder_never_renames_the_task_root(
+        self, pikpak_downloader, mock_pikpak_api
+    ):
+        """A collection task's file is its root folder; renaming it to an
+        episode name would rename the whole collection."""
+        _, mock_instance = mock_pikpak_api
+        h = "c" * 40
+        mock_instance.offline_list = AsyncMock(return_value={"tasks": [{
+            "id": "task", "file_id": "batch_folder", "phase": "PHASE_TYPE_COMPLETE",
+            "file_url": f"magnet:?xt=urn:btih:{h}",
+        }]})
+
+        with patch.object(pikpak_downloader._fs, "resolve_file_id", AsyncMock(return_value=None)):
+            result = await pikpak_downloader.torrents_rename_file(
+                completed(h), "Batch/SP/sp01.mkv", "Show S00E01.mkv"
+            )
+
+        assert result == RenameOutcome.ERROR
+        mock_instance.file_rename.assert_not_awaited()
+        mock_instance.file_batch_move.assert_not_awaited()
+
+    @pytest.mark.asyncio
     async def test_rename_conflict_leaves_source_name_and_location_unchanged(
         self, pikpak_downloader, mock_pikpak_api
     ):
@@ -2631,6 +2653,35 @@ class TestListDirectFilesInFolder:
 
 class TestMoveTorrentSharedFolder:
     """A renamed file is not found by name; its folder holds other torrents."""
+
+    @pytest.mark.asyncio
+    async def test_a_folder_that_cannot_be_listed_fails_the_move(
+        self, pikpak_downloader, mock_pikpak_api
+    ):
+        """Moving none of a torrent's files is not a move to record."""
+        _, mock_instance = mock_pikpak_api
+        found, renamed = "a" * 40, "b" * 40
+        torrents = [MagicMock(hash=found), MagicMock(hash=renamed)]
+        torrents[0].name = "Raw 01.mkv"
+        torrents[1].name = "Raw 02.mkv"
+
+        async def by_name(_folder, name):
+            return ("f1", "drive#file") if name == "Raw 01.mkv" else (None, "")
+
+        with patch.object(pikpak_downloader._session, "ensure_valid_token", AsyncMock()), \
+             patch.object(pikpak_downloader._fs, "get_or_create_folder", AsyncMock(return_value="dest")), \
+             patch.object(pikpak_downloader, "torrents_info", AsyncMock(return_value=torrents)), \
+             patch.object(pikpak_downloader._fs, "find_file_or_folder_id_by_name", AsyncMock(side_effect=by_name)), \
+             patch.object(pikpak_downloader._fs, "list_all_file_ids_in_folder", AsyncMock(return_value=None)), \
+             patch.object(pikpak_downloader._fs, "delete_empty_folder", AsyncMock()):
+            moved = await pikpak_downloader.move_torrent(
+                [found, renamed],
+                owned([found, renamed], "/old/Season 1", owns_folder=True),
+                "/new/Season 1",
+            )
+
+        assert moved is None
+        mock_instance.file_batch_move.assert_not_awaited()
 
     @pytest.mark.asyncio
     @pytest.mark.parametrize("shared, expect_move", [(True, False), (False, True)])

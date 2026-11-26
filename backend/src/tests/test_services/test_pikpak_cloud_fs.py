@@ -6,6 +6,7 @@ existing parent, and a listing comes in pages.
 """
 
 import pytest
+from pikpakapi import PikPakApi
 
 from module.services.downloader.pikpak.cloud_fs import CloudFs
 
@@ -16,6 +17,8 @@ class FakeDrive:
     def __init__(self, tree: dict):
         self.items: dict[str, dict] = {}
         self.trashed: list[list[str]] = []
+        self.created: list[str] = []
+        self._path_id_cache: dict = {}
         self._add(None, tree)
 
     def _add(self, parent, tree):
@@ -48,18 +51,19 @@ class FakeDrive:
         }
 
     async def path_to_id(self, path, create=False):
-        parts = [p.strip() for p in path.split("/") if len(p) > 0]
-        found, parent = [], None
-        for part in parts:
-            match = next(
-                (f for f in self.items.values() if f["parent"] == parent and f["name"] == part),
-                None,
-            )
-            if match is None:
-                break
-            found.append({"id": match["id"], "name": match["name"]})
-            parent = match["id"]
-        return found
+        return await PikPakApi.path_to_id(self, path, create)
+
+    async def create_folder(self, name="新建文件夹", parent_id=None):
+        if any(
+            f["parent"] == parent_id and f["name"] == name for f in self.items.values()
+        ):
+            raise Exception("File name cannot be repeated")
+        item_id = f"id{len(self.items)}"
+        self.items[item_id] = {
+            "id": item_id, "name": name, "kind": "drive#folder", "parent": parent_id,
+        }
+        self.created.append(name)
+        return {"file": {"id": item_id, "name": name}}
 
     async def delete_to_trash(self, ids):
         self.trashed.append(ids)
@@ -159,3 +163,71 @@ async def test_resolves_the_file_named_exactly_not_its_stripped_twin():
     file_id = await CloudFs(drive).resolve_file_id("/downloads/Show/Season 1/ e1.mkv")
 
     assert file_id == drive.id_of("downloads", "Show", "Season 1", " e1.mkv")
+
+
+def crowded(**last):
+    """A folder whose wanted entries come after a full page of others."""
+    return {"A": {}, "B": {}, **last}
+
+
+@pytest.mark.asyncio
+async def test_finds_a_folder_under_a_parent_on_a_later_page():
+    drive = FakeDrive({"downloads": crowded(Show={"Season 1": season("e1.mkv")})})
+    fs = CloudFs(drive)
+
+    assert await fs.folder_id("/downloads/Show/Season 1") == drive.id_of(
+        "downloads", "Show", "Season 1"
+    )
+    assert [f.path for f in await fs.list_files_in_folder("/downloads/Show/Season 1")] == [
+        "e1.mkv"
+    ]
+
+
+@pytest.mark.asyncio
+async def test_creates_nothing_for_a_folder_under_a_parent_on_a_later_page():
+    drive = FakeDrive({"downloads": crowded(Show={"Season 1": {}})})
+
+    folder_id = await CloudFs(drive).get_or_create_folder("/downloads/Show/Season 1")
+
+    assert folder_id == drive.id_of("downloads", "Show", "Season 1")
+    assert drive.created == []
+
+
+@pytest.mark.asyncio
+async def test_creates_only_the_missing_folders():
+    drive = FakeDrive({"downloads": crowded(Show={})})
+
+    folder_id = await CloudFs(drive).get_or_create_folder("/downloads/ Show/Season 2")
+
+    assert drive.created == ["Season 2"]
+    assert folder_id == drive.id_of("downloads", "Show", "Season 2")
+
+
+@pytest.mark.asyncio
+async def test_resolves_a_file_in_a_subfolder_whose_name_ends_with_a_space():
+    drive = FakeDrive({"downloads": {"Show": {"Season 1": {
+        "Batch": {"[Group] SP ": season("sp01.mkv"), "ep01.mkv": None},
+    }}}})
+    fs = CloudFs(drive)
+
+    file_id = await fs.resolve_file_id("/downloads/Show/Season 1/Batch/[Group] SP /sp01.mkv")
+
+    assert file_id == drive.id_of("downloads", "Show", "Season 1", "Batch", "[Group] SP ", "sp01.mkv")
+
+
+@pytest.mark.asyncio
+async def test_a_failed_listing_is_not_an_empty_folder():
+    drive = FakeDrive({"downloads": {"Show": {"Season 1": {
+        "e1.mkv": None, "SP": season("sp1.mkv"),
+    }}}})
+    sp = drive.id_of("downloads", "Show", "Season 1", "SP")
+    real = drive.file_list
+
+    async def file_list(size=100, parent_id=None, next_page_token=None, **kw):
+        if parent_id == sp:
+            raise Exception("Aborted - Your operation is too frequent")
+        return await real(size, parent_id, next_page_token, **kw)
+
+    drive.file_list = file_list
+
+    assert await CloudFs(drive).list_all_file_ids_in_folder("/downloads/Show/Season 1") is None
