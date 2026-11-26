@@ -113,4 +113,49 @@ describe('bangumi store updateRule', () => {
     store.openEditPopup(store.bangumi![0]);
     expect(store.editRule.item.version).toBe(2);
   });
+
+  it('shows the server message when a failed file move saved nothing', async () => {
+    vi.mocked(apiBangumi.updateRule).mockRejectedValue({
+      status: 502,
+      msg_en: 'Files are still in /old/Season 1. Nothing was saved; save again.',
+      msg_zh: '',
+    });
+    const store = useBangumiStore();
+    store.editRule.show = true;
+
+    await store.updateRule(1, { ...ruleTemplate, id: 1 });
+
+    expect(useMessage().error).toHaveBeenCalledWith(
+      'Files are still in /old/Season 1. Nothing was saved; save again.'
+    );
+    expect(store.editRule.show).toBe(true);
+  });
+
+  it('says the update failed when a server error carries no message', async () => {
+    vi.mocked(apiBangumi.updateRule).mockRejectedValue({
+      status: 500,
+      msg_en: '',
+      msg_zh: '',
+    });
+    const store = useBangumiStore();
+
+    await store.updateRule(1, { ...ruleTemplate, id: 1 });
+
+    expect(useMessage().error).toHaveBeenCalledWith('notify.update_failed');
+  });
+
+  it('leaves the card as it was while the popup edits a copy', async () => {
+    vi.mocked(apiBangumi.getAll).mockResolvedValueOnce([
+      { ...ruleTemplate, id: 1, official_title: 'Old', filter: ['720'] },
+    ]);
+    const store = useBangumiStore();
+    await store.getAll();
+
+    store.openEditPopup(store.bangumi![0]);
+    store.editRule.item.official_title = 'Unsaved';
+    store.editRule.item.filter.push('1080');
+
+    expect(store.bangumi![0].official_title).toBe('Old');
+    expect(store.bangumi![0].filter).toEqual(['720']);
+  });
 });

@@ -1,0 +1,86 @@
+// @vitest-environment jsdom
+/* eslint-disable vue/one-component-per-file */
+import { defineComponent, h } from 'vue';
+import { mount } from '@vue/test-utils';
+import { describe, expect, it, vi } from 'vitest';
+import AbEditRule from './ab-edit-rule.vue';
+import AbButtonMulti from './basic/ab-button-multi.vue';
+import { ruleTemplate } from '#/bangumi';
+
+const english: Record<string, string> = {
+  'homepage.rule.delete': 'Delete',
+  'homepage.rule.disable': 'Disable',
+};
+
+vi.mock('@/hooks/useMyI18n', () => ({
+  useMyI18n: () => ({ t: (key: string) => english[key] ?? key }),
+}));
+
+const PopupStub = defineComponent({
+  props: { show: Boolean },
+  setup(props, { slots }) {
+    return () => (props.show ? h('section', slots.default?.()) : null);
+  },
+});
+
+const ButtonStub = defineComponent({
+  emits: ['click'],
+  setup(_, { slots, emit }) {
+    return () => h('button', { class: 'ab-button', onClick: () => emit('click') }, slots.default?.());
+  },
+});
+
+function mountRule() {
+  return mount(AbEditRule, {
+    attachTo: document.body,
+    props: { show: true, rule: { ...ruleTemplate, id: 5 } },
+    global: {
+      components: { AbButtonMulti },
+      stubs: {
+        AbPopup: PopupStub,
+        AbButton: ButtonStub,
+        AbRule: true,
+        AbBangumiTorrents: true,
+      },
+      mocks: { $t: (key: string) => key },
+    },
+  });
+}
+
+async function choose(wrapper: ReturnType<typeof mountRule>, label: string) {
+  await wrapper.find('.selector-warn').trigger('click');
+  const item = Array.from(
+    document.body.querySelectorAll<HTMLElement>('.multi-select-item')
+  ).find((node) => node.textContent?.trim() === label);
+  if (!item) throw new Error(`no menu item ${label}`);
+  item.click();
+  await nextTick();
+  await wrapper.find('button.type-warn').trigger('click');
+  const yes = wrapper
+    .findAll('button.ab-button')
+    .find((button) => button.text() === 'homepage.rule.yes_btn');
+  if (!yes) throw new Error('no confirm button');
+  await yes.trigger('click');
+}
+
+describe('ab-edit-rule delete or disable in English', () => {
+  it('disables the rule when Disable is chosen', async () => {
+    const wrapper = mountRule();
+    await choose(wrapper, 'Disable');
+    expect(wrapper.emitted('deleteFile')?.[0]).toEqual([
+      'disable',
+      { id: 5, deleteFile: true },
+    ]);
+    wrapper.unmount();
+  });
+
+  it('deletes the rule when Delete is chosen', async () => {
+    const wrapper = mountRule();
+    await choose(wrapper, 'Delete');
+    expect(wrapper.emitted('deleteFile')?.[0]).toEqual([
+      'delete',
+      { id: 5, deleteFile: true },
+    ]);
+    wrapper.unmount();
+  });
+});
