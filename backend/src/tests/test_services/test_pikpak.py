@@ -991,6 +991,96 @@ class TestPikPakDownloaderTorrents:
         mock_instance.delete_to_trash.assert_not_awaited()
 
     @pytest.mark.asyncio
+    async def test_torrents_delete_tries_each_folder_cleanup_once_per_hash(
+        self, pikpak_downloader, mock_pikpak_api
+    ):
+        _, mock_instance = mock_pikpak_api
+        hashes = [
+            "1111111111111111111111111111111111111111",
+            "2222222222222222222222222222222222222222",
+        ]
+        mock_instance.path_to_id = AsyncMock(
+            return_value=[
+                {"id": "downloads_dir", "name": "downloads"},
+                {"id": "season_folder", "name": "Bangumi"},
+            ]
+        )
+        asked: list[str] = []
+
+        async def owns(torrent):
+            asked.append(torrent.hash)
+            return False
+
+        await pikpak_downloader.torrents_delete(
+            hashes, OwnedTorrents(torrents=track(hashes), owns_folder=owns),
+            delete_files=True,
+        )
+
+        assert sorted(asked) == sorted(hashes)
+
+    @pytest.mark.asyncio
+    async def test_torrents_delete_trashes_a_folder_spelled_with_a_trailing_slash(
+        self, pikpak_downloader, mock_pikpak_api
+    ):
+        _, mock_instance = mock_pikpak_api
+        target_hash = "abc123def456abc123def456abc123def456abc1"
+        mock_instance.path_to_id = AsyncMock(
+            return_value=[
+                {"id": "downloads_dir", "name": "downloads"},
+                {"id": "season_folder", "name": "Bangumi"},
+            ]
+        )
+
+        await pikpak_downloader.torrents_delete(
+            [target_hash], owned([target_hash], "/downloads/Bangumi/", owns_folder=True),
+            delete_files=True,
+        )
+
+        mock_instance.delete_to_trash.assert_awaited_once_with(ids=["season_folder"])
+
+    @pytest.mark.asyncio
+    async def test_torrents_delete_keeps_the_parent_of_a_folder_it_could_not_check(
+        self, pikpak_downloader, mock_pikpak_api
+    ):
+        _, mock_instance = mock_pikpak_api
+        unknown = "1111111111111111111111111111111111111111"
+        parent = "2222222222222222222222222222222222222222"
+        mock_instance.offline_list = AsyncMock(
+            return_value={
+                "tasks": [
+                    {
+                        "id": "unknown", "name": "Episode 07", "file_id": "a_file",
+                        "file_url": f"magnet:?xt=urn:btih:{unknown}",
+                    },
+                ]
+            }
+        )
+
+        async def path_to_id(path, create=False):
+            names = [p for p in path.split("/") if p]
+            return [{"id": "id_" + "_".join(names[: i + 1]), "name": n} for i, n in enumerate(names)]
+
+        mock_instance.path_to_id = AsyncMock(side_effect=path_to_id)
+        mock_instance._request_get = AsyncMock(side_effect=Exception("captcha_invalid"))
+
+        async def owns(_torrent):
+            return True
+
+        await pikpak_downloader.torrents_delete(
+            [unknown, parent],
+            OwnedTorrents(
+                torrents=[
+                    TrackedTorrent(unknown, "/S/Season 1"),
+                    TrackedTorrent(parent, "/S"),
+                ],
+                owns_folder=owns,
+            ),
+            delete_files=True,
+        )
+
+        mock_instance.delete_to_trash.assert_not_awaited()
+
+    @pytest.mark.asyncio
     async def test_torrents_delete_retries_when_pikpak_is_busy(
         self, pikpak_downloader, mock_pikpak_api
     ):
