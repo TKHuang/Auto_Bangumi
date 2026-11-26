@@ -37,5 +37,6 @@ Preconditions:
 
 - `default_filter` and `default_offset` are copied into a bangumi when it is created in that series (`_inherit_series_defaults`); existing bangumi keep theirs.
 - Confirming a series title change moves real PikPak files right away. Do it only on the series this run created.
-- A rule title change sets `path_override`, so a later series title change leaves that bangumi's files where they are (proved 2026-11-26). Driving a series move needs a bangumi without `path_override`: confirm the series title before any rule title edit.
+- A rule title change sets `path_override`, so a later series title change leaves that bangumi's files where they are (proved 2026-11-26).
+- The plain case (subscribe, change nothing, then `Confirm` a new series title) was proved on 2026-11-26: one `move_torrent` from `<old>/Season 1` to `<new>/Season 1`, the file renamed to `<new> S01E42.mkv`, `torrent.pikpak_cloud_path` on the new folder, `path_override` still NULL. A later rule title change then moved it once more and never back. Driving a series move needs a bangumi without `path_override`: confirm the series title before any rule title edit.
 - The WebUI always sends title, season and year, so only a changed value counts as a move; a filter-only save keeps a folder picked by hand.
