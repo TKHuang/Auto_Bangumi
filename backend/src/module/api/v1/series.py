@@ -5,7 +5,7 @@ from typing import Optional
 
 from fastapi import APIRouter, Depends, HTTPException, Query
 from fastapi.responses import JSONResponse
-from pydantic import BaseModel, ConfigDict
+from pydantic import BaseModel, ConfigDict, field_validator
 from sqlalchemy.exc import InvalidRequestError
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -15,6 +15,7 @@ from module.concurrency.rename_lock import rename_lock_guard
 from module.conf import settings
 from module.database.engine import get_db_session
 from module.domain.text.normalize import normalize_title
+from module.models.bangumi import strip_title
 from module.repositories.bangumi import BangumiRepository
 from module.repositories.series import SeriesRepository
 from module.services.downloader.factory import create_downloader
@@ -47,6 +48,11 @@ class SeriesListOut(BaseModel):
 
 class SeriesPatch(BaseModel):
     canonical_title: Optional[str] = None
+
+    @field_validator("canonical_title")
+    @classmethod
+    def _strip_title(cls, title: Optional[str]) -> Optional[str]:
+        return strip_title(title) if title is not None else None
     default_filter: Optional[str] = None
     default_offset: Optional[int] = None
     poster_url: Optional[str] = None

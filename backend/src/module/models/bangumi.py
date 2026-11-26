@@ -52,8 +52,17 @@ class _BangumiFields(SQLModel, table=False):
     completed_count: Optional[int] = Field(default=None, title="已完成数")
 
 
+def strip_title(title: str) -> str:
+    """A title names a cloud folder and files. PikPak strips a folder name
+    and refuses a file name that starts with a space, so outer spaces never
+    belong to it."""
+    return title.strip()
+
+
 class BangumiCandidate(_BangumiFields):
     """A bangumi that is not in the database yet."""
+
+    _strip_title = field_validator("official_title")(strip_title)
 
 
 class BangumiRead(_BangumiFields):
@@ -119,6 +128,8 @@ class BangumiUpdate(SQLModel):
     # refused with 409 instead of overwriting a newer edit.
     version: Optional[int] = Field(default=None, title="番剧版本")
     series_version: Optional[int] = Field(default=None, title="系列版本")
+
+    _strip_title = field_validator("official_title")(strip_title)
 
     @field_validator("year")
     @classmethod
