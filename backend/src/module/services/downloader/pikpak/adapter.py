@@ -16,7 +16,7 @@ import httpx
 from ....conf import settings
 from ....domain.value_objects import OwnedTorrents, TrackedTorrent
 from ..interface import RenameOutcome, TorrentInfo
-from .cloud_fs import CloudFs
+from .cloud_fs import CloudFs, folder_key
 from .session import PikPakSession, is_revoked_session, is_transient, pikpak_retry_async
 from .tasks import (
     PHASE_STATE_MAP,
@@ -564,7 +564,7 @@ class PikPakDownloader:
         file_id = task.get("file_id")
         if not file_id or not tracked_torrent or not tracked_torrent.save_path:
             return "here"
-        path = tracked_torrent.save_path
+        path = folder_key(tracked_torrent.save_path)
         try:
             parent = await self._fs.live_parent_id(file_id)
             if parent is None:
@@ -661,17 +661,19 @@ class PikPakDownloader:
         ]
         if delete_files:
             kept_folders = {
-                tracked_by_hash[h].save_path for h in unsure if h in tracked_by_hash
+                folder_key(tracked_by_hash[h].save_path)
+                for h in unsure
+                if h in tracked_by_hash
             }
             cleaned: set[str] = set()
 
             async def clean_folder(h: str) -> None:
                 h_tracked = tracked_by_hash.get(h)
-                folder = h_tracked.save_path if h_tracked else h
+                folder = folder_key(h_tracked.save_path) if h_tracked else h
                 if folder in cleaned or folder in kept_folders:
                     return
-                cleaned.add(folder)
-                await self._cleanup_entire_save_path_if_safe(h, h_tracked, tracked)
+                if await self._cleanup_entire_save_path_if_safe(h, h_tracked, tracked):
+                    cleaned.add(folder)
 
             for h in normalized_hashes:
                 if h in unsure:

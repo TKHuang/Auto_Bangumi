@@ -16,6 +16,11 @@ logger = logging.getLogger(__name__)
 MAX_FOLDER_DEPTH = 20
 
 
+def folder_key(path: str) -> str:
+    """``path`` as pikpakapi's ``path_to_id`` reads it: no empty or blank parts."""
+    return "/".join(part.strip() for part in path.split("/") if part.strip())
+
+
 class CloudFs:
     """Path-based file and folder operations on one PikPak client."""
 
@@ -43,7 +48,7 @@ class CloudFs:
 
         ``path_to_id`` resolves a missing folder to its nearest existing
         parent, so the resolved names must spell the whole path."""
-        requested = "/".join(part.strip() for part in path.split("/") if part.strip())
+        requested = folder_key(path)
         path_info = await self._client.path_to_id(f"/{requested}", create=False)
         if not path_info:
             return None
