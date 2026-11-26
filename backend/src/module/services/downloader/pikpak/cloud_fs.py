@@ -37,6 +37,31 @@ class CloudFs:
             self._client._path_id_cache.clear()
             logger.debug("[PikPak] Cleared _path_id_cache")
 
+    async def folder_id(self, path: str) -> str | None:
+        """ID of the folder at ``path``, or None when it does not exist."""
+        if not path.startswith("/"):
+            path = f"/{path}"
+        try:
+            path_info = await self._client.path_to_id(path, create=False)
+        except Exception as e:
+            logger.debug(f"[PikPak] Could not look up folder {path}: {e}")
+            return None
+        return path_info[-1].get("id") if path_info else None
+
+    async def live_parent_id(self, file_id: str) -> str | None:
+        """Folder that holds ``file_id`` now. None when the file is gone,
+        trashed, or cannot be read."""
+        try:
+            info = await self._client._request_get(
+                f"https://{self._client.PIKPAK_API_HOST}/drive/v1/files/{file_id}"
+            )
+        except Exception as e:
+            logger.debug(f"[PikPak] Could not read file {file_id}: {e}")
+            return None
+        if not isinstance(info, dict) or info.get("trashed"):
+            return None
+        return info.get("parent_id")
+
     async def get_or_create_folder(self, path: str) -> str | None:
         """Get or create nested folder structure in PikPak cloud.
 

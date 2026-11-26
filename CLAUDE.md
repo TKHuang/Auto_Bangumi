@@ -119,7 +119,7 @@ Downloaders never read or write the database. Callers pass the save path of each
 
 `held_hashes(hashes)` says which of the given hashes the downloader already holds, in any state or category, and raises when it cannot tell. `submit(..., rollback=True)` asks it before adding, so `SubmitResult.added` lists only the hashes this call added (callers that never roll back skip the extra call and get `added=[]`); a rollback (`undo_submitted`) removes only those, never a task the user or an earlier run already had.
 
-`move_torrent` returns the hashes it moved (None on failure). The caller records the new folder with `TorrentRepository.record_moved`. On None the bangumi update writes nothing and returns 502, so the same save names the new folder again and retries the move. `torrents_rename_file` takes the `TorrentInfo` from `torrents_info`. qBittorrent ignores `tracked`, because it knows its own paths.
+`move_torrent` returns the hashes it moved (None on failure). The caller records the new folder with `TorrentRepository.record_moved`. On None the bangumi update writes nothing and returns 502, so the same save names the new folder again and retries the move. PikPak `torrents_delete` matches tasks by hash across the whole account, so it skips a task whose file still exists outside the tracked folder of that hash (`_lives_elsewhere`): the user, or another AutoBangumi on the same account, may hold the same torrent. `torrents_rename_file` takes the `TorrentInfo` from `torrents_info`. qBittorrent ignores `tracked`, because it knows its own paths.
 
 ### WebUI
 

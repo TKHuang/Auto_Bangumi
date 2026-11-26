@@ -549,6 +549,27 @@ class PikPakDownloader:
             return False
 
     @pikpak_retry_async(max_retries=3, initial_delay=5.0)
+    async def _lives_elsewhere(
+        self,
+        task: dict,
+        tracked_torrent,
+        folder_ids: dict[str, str | None],
+    ) -> bool:
+        """True when the task's file still exists outside the folder the
+        caller tracks for its hash. The account may hold another task for the
+        same torrent (the user's, or another AutoBangumi's), and a delete
+        must leave it and its file alone."""
+        file_id = task.get("file_id")
+        if not file_id or not tracked_torrent or not tracked_torrent.save_path:
+            return False
+        parent = await self._fs.live_parent_id(file_id)
+        if parent is None:
+            return False
+        path = tracked_torrent.save_path
+        if path not in folder_ids:
+            folder_ids[path] = await self._fs.folder_id(path)
+        return parent != folder_ids[path]
+
     async def torrents_delete(
         self,
         hashes: list[str],
@@ -582,9 +603,18 @@ class PikPakDownloader:
         hash_to_task_file_ids: dict[str, list[str]] = {}
 
         tasks = await self._tasks.get_all()
+        folder_ids: dict[str, str | None] = {}
         for task in tasks:
             normalized = task_hash(task)
             if normalized and normalized in normalized_hashes:
+                if await self._lives_elsewhere(
+                    task, tracked_by_hash.get(normalized), folder_ids
+                ):
+                    logger.info(
+                        f"Keeping task {task.get('id')} of {normalized}: "
+                        "its file is outside the tracked folder"
+                    )
+                    continue
                 task_id = task.get("id")
                 if task_id:
                     hash_to_task_ids.setdefault(normalized, []).append(task_id)
