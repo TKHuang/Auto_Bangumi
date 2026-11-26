@@ -8,6 +8,7 @@ import os
 
 from pikpakapi import PikPakApi
 
+from ....domain.value_objects import folder_contains, folder_key
 from ..interface import TorrentFile
 
 logger = logging.getLogger(__name__)
@@ -320,65 +321,38 @@ class CloudFs:
             return None
         return [entry["id"] for _, entry in tree if entry.get("id")]
 
-    async def delete_empty_folder(
-        self, folder_path: str, retries: int = 3, delay: float = 1.0
-    ) -> bool:
-        """Delete a folder if it's empty.
+    async def remove_empty_folders(
+        self, folder_path: str, base_path: str, retries: int = 1, delay: float = 1.0
+    ) -> None:
+        """Trash the folder at ``folder_path`` if it is empty, then each
+        parent that is empty once its child is gone, up to but not including
+        ``base_path``. Nothing at or outside ``base_path`` (by ``folder_key``)
+        is trashed, and nothing at all when ``base_path`` is the root.
 
-        Checks if the folder has any files or subfolders, and deletes it
-        only if it's completely empty. Used for cleanup after move operations.
-
-        Since PikPak's batch move is async, this method retries with delays
-        to allow the move operation to complete before checking.
-
-        Args:
-            folder_path: Cloud folder path to check and potentially delete.
-            retries: Number of times to retry if folder is not empty.
-            delay: Seconds to wait between retries.
-
-        Returns:
-            True if folder was deleted or didn't exist, False if not empty.
+        Each folder is listed right before it is trashed. A missing folder
+        stops the walk, so its parent stays. PikPak finishes a batch move
+        later, so the first folder is listed up to ``retries`` times,
+        ``delay`` apart, before it counts as not empty. Raises when PikPak
+        cannot answer.
         """
-        # Ensure path starts with /
-        if not folder_path.startswith("/"):
-            folder_path = f"/{folder_path}"
-
-        for attempt in range(retries):
-            try:
-                folder_id = await self.folder_id(folder_path)
-                if not folder_id:
-                    logger.debug(f"Folder not found (already deleted?): {folder_path}")
-                    return True
-
-                # Check if folder is empty
-                result = await self._client.file_list(parent_id=folder_id)
-                files = result.get("files", [])
-
-                if files:
-                    if attempt < retries - 1:
-                        # PikPak move is async, wait and retry
-                        logger.debug(
-                            f"Folder not empty yet ({len(files)} items), "
-                            f"waiting {delay}s for async move to complete... "
-                            f"(attempt {attempt + 1}/{retries})"
-                        )
-                        await asyncio.sleep(delay)
-                        continue
-                    else:
-                        logger.debug(
-                            f"Folder not empty, skipping deletion: {folder_path} ({len(files)} items)"
-                        )
-                        return False
-
-                # Folder is empty, delete it
-                logger.info(f"Deleting empty source folder: {folder_path}")
-                await self._client.delete_to_trash(ids=[folder_id])
-                self.invalidate_path_cache()
-                logger.debug(f"Successfully deleted empty folder: {folder_path}")
-                return True
-
-            except Exception as e:
-                logger.debug(f"Error checking/deleting folder {folder_path}: {e}")
-                return False
-
-        return False
+        base = folder_key(base_path)
+        parts = _parts(folder_path)
+        while base and parts:
+            path = "/" + "/".join(parts)
+            if folder_key(path) == base or not folder_contains(base, path):
+                return
+            folder_id = await self.folder_id(path)
+            if folder_id is None:
+                return
+            for attempt in range(retries):
+                if not await self._children(folder_id):
+                    break
+                if attempt < retries - 1:
+                    await asyncio.sleep(delay)
+            else:
+                logger.debug(f"[PikPak] Keeping folder that is not empty: {path}")
+                return
+            await self._client.delete_to_trash(ids=[folder_id])
+            self.invalidate_path_cache()
+            logger.info(f"[PikPak] Trashed empty folder: {path}")
+            parts, retries = parts[:-1], 1

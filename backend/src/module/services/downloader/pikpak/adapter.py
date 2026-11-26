@@ -442,9 +442,7 @@ class PikPakDownloader:
                 logger.debug(f"Move result: {result}")
                 logger.info(f"Moved file to: {new_parent}")
 
-                # Try to clean up the source folder if it's now empty
-                # This will only succeed after all files have been moved out
-                await self._fs.delete_empty_folder(old_parent)
+                await self._remove_moved_out_folder(old_parent)
             except Exception as e:
                 logger.error(f"Failed to move file in PikPak: {e}")
                 return RenameOutcome.ERROR
@@ -563,6 +561,28 @@ class PikPakDownloader:
             f"Deleted entire save_path for torrent {normalized_hash}: {current_path}"
         )
         return True
+
+    async def _remove_emptied_folder(self, folder: str) -> None:
+        """Trash ``folder`` and its parents a delete left empty, below the
+        base path. A throttled or revoked-session call raises, so the
+        decorated delete retries it; any other error keeps the folder."""
+        try:
+            await self._fs.remove_empty_folders(folder, settings.downloader.path)
+        except Exception as e:
+            if is_transient(e) or is_revoked_session(e):
+                raise
+            logger.warning(f"[PikPak] Keeping folder '{folder}': {e}")
+
+    async def _remove_moved_out_folder(self, folder: str) -> None:
+        """Trash ``folder`` and its parents a move left empty, below the base
+        path. The files are already moved and the caller must record that,
+        so any error only keeps the folder."""
+        try:
+            await self._fs.remove_empty_folders(
+                folder, settings.downloader.path, retries=3
+            )
+        except Exception as e:
+            logger.warning(f"[PikPak] Keeping moved-out folder '{folder}': {e}")
 
     async def _task_location(
         self,
@@ -698,6 +718,19 @@ class PikPakDownloader:
                 tried.add(h)
                 if await self._cleanup_entire_save_path_if_safe(h, h_tracked, tracked):
                     cleaned.add(folder)
+                    await self._remove_emptied_folder(
+                        os.path.dirname(h_tracked.save_path.rstrip("/"))
+                    )
+
+            async def remove_if_emptied(h: str) -> None:
+                h_tracked = tracked_by_hash.get(h)
+                if not h_tracked:
+                    return
+                folder = folder_key(h_tracked.save_path)
+                if folder in cleaned or holds_kept_folder(folder):
+                    return
+                if await tracked.owns_folder(h_tracked):
+                    await self._remove_emptied_folder(h_tracked.save_path)
 
             for h in normalized_hashes:
                 if h in unsure:
@@ -711,6 +744,7 @@ class PikPakDownloader:
                 )
                 if deleted_any:
                     logger.debug(f"Removed lingering cloud files for torrent: {h}")
+                    await remove_if_emptied(h)
                 else:
                     await clean_folder(h)
 
@@ -874,10 +908,8 @@ class PikPakDownloader:
 
             logger.info(f"Successfully moved files to: {full_path}")
 
-            # Clean up empty source folders
             for source_folder in source_folders_to_cleanup:
-                if folder_key(source_folder) != folder_key(full_path):
-                    await self._fs.delete_empty_folder(source_folder)
+                await self._remove_moved_out_folder(source_folder)
 
             return [*already_there, *hashes_to_update]
         except Exception as e:

@@ -78,7 +78,7 @@ def pikpak_where_b_lands_during(maker, step: str | None) -> PikPakDownloader:
         find_file_or_folder_id_by_name=AsyncMock(return_value=(None, None)),
         list_all_file_ids_in_folder=AsyncMock(return_value=["file_a", "file_b"]),
         get_or_create_folder=AsyncMock(return_value="new_season_folder"),
-        delete_empty_folder=AsyncMock(),
+        remove_empty_folders=AsyncMock(),
     )
     downloader._tasks = MagicMock(
         get_all=AsyncMock(return_value=[{

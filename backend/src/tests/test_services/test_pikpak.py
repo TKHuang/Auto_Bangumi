@@ -2703,7 +2703,7 @@ class TestMoveTorrentSharedFolder:
              patch.object(pikpak_downloader, "torrents_info", AsyncMock(return_value=[torrent])), \
              patch.object(pikpak_downloader._fs, "find_file_or_folder_id_by_name", AsyncMock(return_value=(None, ""))), \
              patch.object(pikpak_downloader._fs, "list_all_file_ids_in_folder", AsyncMock(return_value=["x"])) as listing, \
-             patch.object(pikpak_downloader._fs, "delete_empty_folder", AsyncMock()):
+             patch.object(pikpak_downloader._fs, "remove_empty_folders", AsyncMock()):
             moved = await pikpak_downloader.move_torrent(
                 [h], owned([h], "/dl/ Shared/Season 1", owns_folder=False), "/dl/Shared/Season 1"
             )
@@ -2727,7 +2727,7 @@ class TestMoveTorrentSharedFolder:
              patch.object(pikpak_downloader._fs, "get_or_create_folder", AsyncMock(return_value="season")), \
              patch.object(pikpak_downloader, "torrents_info", AsyncMock(return_value=[torrent])), \
              patch.object(pikpak_downloader._fs, "find_file_or_folder_id_by_name", AsyncMock(return_value=("f1", "drive#file"))), \
-             patch.object(pikpak_downloader._fs, "delete_empty_folder", AsyncMock()) as cleanup:
+             patch.object(pikpak_downloader._fs, "remove_empty_folders", AsyncMock()) as cleanup:
             moved = await pikpak_downloader.move_torrent(
                 [h], owned([h], "/dl/ Show/Season 1", owns_folder=True), "/dl/Show/Season 1"
             )
@@ -2755,7 +2755,7 @@ class TestMoveTorrentSharedFolder:
              patch.object(pikpak_downloader, "torrents_info", AsyncMock(return_value=torrents)), \
              patch.object(pikpak_downloader._fs, "find_file_or_folder_id_by_name", AsyncMock(side_effect=by_name)), \
              patch.object(pikpak_downloader._fs, "list_all_file_ids_in_folder", AsyncMock(return_value=None)), \
-             patch.object(pikpak_downloader._fs, "delete_empty_folder", AsyncMock()):
+             patch.object(pikpak_downloader._fs, "remove_empty_folders", AsyncMock()):
             moved = await pikpak_downloader.move_torrent(
                 [found, renamed],
                 owned([found, renamed], "/old/Season 1", owns_folder=True),
@@ -2780,7 +2780,7 @@ class TestMoveTorrentSharedFolder:
              patch.object(pikpak_downloader, "torrents_info", AsyncMock(return_value=[torrent])), \
              patch.object(pikpak_downloader._fs, "find_file_or_folder_id_by_name", AsyncMock(return_value=(None, None))), \
              patch.object(pikpak_downloader._fs, "list_all_file_ids_in_folder", AsyncMock(return_value=["f1", "f2"])), \
-             patch.object(pikpak_downloader._fs, "delete_empty_folder", AsyncMock()):
+             patch.object(pikpak_downloader._fs, "remove_empty_folders", AsyncMock()):
             moved = await pikpak_downloader.move_torrent(
                 [h], owned([h], "/shared/Season 1", owns_folder=not shared), "/new/Season 2"
             )

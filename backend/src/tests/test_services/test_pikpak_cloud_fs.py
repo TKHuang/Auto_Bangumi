@@ -150,7 +150,7 @@ async def test_a_missing_folder_never_reads_as_its_parent():
 async def test_deleting_a_missing_empty_folder_keeps_its_empty_parent():
     drive = FakeDrive({"downloads": {"Show": {}}})
 
-    assert await CloudFs(drive).delete_empty_folder("/downloads/Show/Season 1") is True
+    await CloudFs(drive).remove_empty_folders("/downloads/Show/Season 1", "/downloads")
     assert drive.trashed == []
 
 
@@ -301,6 +301,6 @@ async def test_a_trashed_empty_folder_is_not_found_again():
     fs = CloudFs(drive)
     assert await fs.folder_id("/downloads/Show/Batch")
 
-    assert await fs.delete_empty_folder("/downloads/Show/Batch") is True
+    await fs.remove_empty_folders("/downloads/Show/Batch", "/downloads/Show")
 
     assert await fs.folder_id("/downloads/Show/Batch") is None
