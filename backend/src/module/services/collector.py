@@ -10,7 +10,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from module.concurrency.bangumi_lock import bangumi_locks
 from module.conf import settings
 from module.domain.models.torrent import Torrent
-from module.domain.value_objects import ResponseModel, gen_save_path
+from module.domain.value_objects import ResponseModel, TrackedTorrent, gen_save_path
 from module.mikan.parser import extract_mikan_ids_from_rss
 from module.models import BangumiCandidate
 from module.repositories.bangumi import BangumiPatch, BangumiRepository
@@ -382,14 +382,19 @@ class SeasonCollectorService:
             await rss_repo.set_status(rss_id, "Recreating")
             await session.flush()
 
-            old_tasks: list[tuple[list[str], str]] = []
+            old_tasks: list[tuple[list[str], str, list[TrackedTorrent], int]] = []
             existing = await bangumi_repo.get_by_rss(rss_id)
             old_ids = [b.id for b in existing]
             for bangumi in existing:
                 db_torrents = await torrent_repo.get_visible_by_bangumi(bangumi.id)
                 hash_list = [t.hash for t in db_torrents if t.hash]
                 if hash_list:
-                    old_tasks.append((hash_list, bangumi.title))
+                    old_tasks.append((
+                        hash_list,
+                        bangumi.title,
+                        TorrentRepository.tracked(db_torrents),
+                        bangumi.series_id,
+                    ))
             if existing:
                 # gc_series=False: the inserts below reuse these series rows;
                 # removing them now would FK-violate those inserts. Series GC
@@ -427,10 +432,13 @@ class SeasonCollectorService:
             )
 
             # A refresh submit for an old bangumi may still be in flight;
-            # its lock lets it land first, so its task goes too.
-            async with bangumi_locks(old_ids):
-                for hash_list, title in old_tasks:
+            # its lock lets it land first, so its task goes too. One for a
+            # new bangumi lands first as well, and its hash stays.
+            async with bangumi_locks([*old_ids, *created_ids]):
+                for hash_list, title, tracked, series_id in old_tasks:
                     shared = await torrent_repo.get_hashes_owned_elsewhere(
+                        hash_list, created_ids
+                    ) | await torrent_repo.get_hashes_downloaded_by(
                         hash_list, created_ids
                     )
                     hash_list = [
@@ -440,7 +448,9 @@ class SeasonCollectorService:
                         continue
                     await downloader.torrents_delete(
                         hash_list,
-                        await torrent_repo.tracked_with_ownership(hash_list),
+                        torrent_repo.deleted_with_ownership(
+                            hash_list, tracked, series_id
+                        ),
                         delete_files=delete_files,
                     )
                     logger.info(

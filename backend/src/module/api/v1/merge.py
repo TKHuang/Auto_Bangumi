@@ -10,7 +10,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from module.api.middleware.auth import get_current_user
 from module.database.engine import get_db_session
 from module.repositories.merge_history import BangumiMergeHistoryRepository
-from module.services.bangumi_merge import BangumiMergeService
+from module.services.bangumi_merge import BangumiMergeService, merge_and_commit
 
 router = APIRouter(tags=["merge"])
 
@@ -78,9 +78,9 @@ async def merge_bangumi(
     session: AsyncSession = Depends(get_db_session),
 ) -> MergeResponse:
     """Merge `loser_id` into `winner_id` atomically."""
-    svc = BangumiMergeService(session)
     try:
-        history = await svc.merge(
+        history = await merge_and_commit(
+            session,
             winner_id=body.winner_id,
             loser_id=body.loser_id,
             merge_reason=body.reason,
@@ -88,7 +88,6 @@ async def merge_bangumi(
         )
     except ValueError as exc:
         raise HTTPException(status_code=_status_for_merge_error(exc), detail=str(exc))
-    await session.commit()
     return MergeResponse(
         history_id=history.id,
         winner_id=body.winner_id,

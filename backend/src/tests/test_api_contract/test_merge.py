@@ -30,7 +30,9 @@ def app():
     application.dependency_overrides[get_current_user] = mock_get_current_user
 
     async def mock_get_session():
-        yield AsyncMock()
+        session = AsyncMock()
+        session.execute.return_value = MagicMock()
+        yield session
 
     application.dependency_overrides[get_db_session] = mock_get_session
     return application
@@ -70,7 +72,7 @@ class TestMergeBangumi:
     @pytest.mark.asyncio
     async def test_merge_success_returns_history_id(self, client):
         mock_history = _mock_history(id=42, winner_bangumi_id=10, loser_bangumi_id=20)
-        with patch("module.api.v1.merge.BangumiMergeService") as mock_cls:
+        with patch("module.services.bangumi_merge.BangumiMergeService") as mock_cls:
             svc = AsyncMock()
             mock_cls.return_value = svc
             svc.merge.return_value = mock_history
@@ -89,7 +91,7 @@ class TestMergeBangumi:
     @pytest.mark.asyncio
     async def test_merge_calls_service_with_correct_args(self, client):
         mock_history = _mock_history(id=1, winner_bangumi_id=5, loser_bangumi_id=7)
-        with patch("module.api.v1.merge.BangumiMergeService") as mock_cls:
+        with patch("module.services.bangumi_merge.BangumiMergeService") as mock_cls:
             svc = AsyncMock()
             mock_cls.return_value = svc
             svc.merge.return_value = mock_history
@@ -109,7 +111,7 @@ class TestMergeBangumi:
     @pytest.mark.asyncio
     async def test_merge_default_reason(self, client):
         mock_history = _mock_history(id=1)
-        with patch("module.api.v1.merge.BangumiMergeService") as mock_cls:
+        with patch("module.services.bangumi_merge.BangumiMergeService") as mock_cls:
             svc = AsyncMock()
             mock_cls.return_value = svc
             svc.merge.return_value = mock_history
@@ -126,7 +128,7 @@ class TestMergeBangumi:
 
     @pytest.mark.asyncio
     async def test_merge_returns_400_on_value_error(self, client):
-        with patch("module.api.v1.merge.BangumiMergeService") as mock_cls:
+        with patch("module.services.bangumi_merge.BangumiMergeService") as mock_cls:
             svc = AsyncMock()
             mock_cls.return_value = svc
             svc.merge.side_effect = ValueError("pair is blacklisted")
@@ -141,7 +143,7 @@ class TestMergeBangumi:
 
     @pytest.mark.asyncio
     async def test_merge_self_returns_400(self, client):
-        with patch("module.api.v1.merge.BangumiMergeService") as mock_cls:
+        with patch("module.services.bangumi_merge.BangumiMergeService") as mock_cls:
             svc = AsyncMock()
             mock_cls.return_value = svc
             svc.merge.side_effect = ValueError("winner_id and loser_id must differ")

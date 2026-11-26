@@ -5,9 +5,12 @@ import logging
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from module.concurrency.activation_lock import try_acquire_bangumi_activation_lock
+from module.concurrency.bangumi_lock import bangumi_locks
 from module.conf import settings
 from module.conf.const import is_mikan_season_rss
 from module.domain.filters import excludes_by_filter
+from module.domain.models.bangumi import Bangumi
+from module.domain.models.torrent import Torrent
 from module.domain.value_objects import ResponseModel
 from module.repositories.bangumi import BangumiRepository
 from module.repositories.torrent import TorrentRepository
@@ -25,10 +28,41 @@ def _response(status_code: int, msg_en: str, msg_zh: str) -> ResponseModel:
 
 
 async def redownload_torrent(session: AsyncSession, torrent_id: int) -> ResponseModel:
+    """Delete the torrent's task and add it again for its bangumi, or for
+    the bangumi its name matches when it has none. Holds the locks of the
+    bangumi it belongs to and the one it is added for, from a fresh read
+    through the commit, so a refresh submit or a disable with files of
+    either one does not run in between."""
+    found = await _redownload_owners(session, torrent_id, fresh=False)
+    if isinstance(found, ResponseModel):
+        return found
+    locked = _owner_ids(*found)
+    async with bangumi_locks(locked):
+        found = await _redownload_owners(session, torrent_id, fresh=True)
+        if isinstance(found, ResponseModel):
+            return found
+        if not _owner_ids(*found) <= locked:
+            return _response(
+                409,
+                "The torrent changed meanwhile. Please try again.",
+                "种子已被修改，请重试。",
+            )
+        return await _redownload_locked(session, *found)
+
+
+def _owner_ids(torrent: Torrent, bangumi: Bangumi) -> set[int]:
+    return {bangumi.id} | ({torrent.bangumi_id} if torrent.bangumi_id else set())
+
+
+async def _redownload_owners(
+    session: AsyncSession, torrent_id: int, fresh: bool
+) -> tuple[Torrent, Bangumi] | ResponseModel:
+    """The torrent and the bangumi it is re-downloaded for, or the response
+    that refuses it."""
     torrent_repo = TorrentRepository(session)
     bangumi_repo = BangumiRepository(session)
 
-    torrent = await torrent_repo.get_by_id(torrent_id)
+    torrent = await torrent_repo.get_by_id(torrent_id, fresh=fresh)
     if not torrent:
         return _response(404, "Torrent not found in database.", "数据库中未找到该种子。")
 
@@ -39,10 +73,12 @@ async def redownload_torrent(session: AsyncSession, torrent_id: int) -> Response
 
     bangumi = None
     if torrent.bangumi_id:
-        bangumi = await bangumi_repo.get_by_id(torrent.bangumi_id)
+        bangumi = await bangumi_repo.get_by_id(torrent.bangumi_id, fresh=fresh)
 
     if not bangumi:
         matched = await bangumi_repo.match_torrent(torrent.name)
+        if matched and fresh:
+            matched = await bangumi_repo.get_by_id(matched.id, fresh=True)
         if matched and not excludes_by_filter(torrent.name, matched.filter):
             bangumi = matched
 
@@ -51,6 +87,13 @@ async def redownload_torrent(session: AsyncSession, torrent_id: int) -> Response
             404,
             "Associated Bangumi rule not found or matched.",
             "未找到或匹配到关联的番剧规则。",
+        )
+
+    if bangumi.deleted:
+        return _response(
+            400,
+            f"{bangumi.title} is disabled. Enable it before re-downloading its torrents.",
+            f"{bangumi.title} 已禁用，请先启用再重新下载。",
         )
 
     if (
@@ -63,7 +106,13 @@ async def redownload_torrent(session: AsyncSession, torrent_id: int) -> Response
             f"{bangumi.title} already has this torrent. Re-download it from that bangumi.",
             f"{bangumi.title} 已有这个种子，请从该番剧重新下载。",
         )
+    return torrent, bangumi
 
+
+async def _redownload_locked(
+    session: AsyncSession, torrent: Torrent, bangumi: Bangumi
+) -> ResponseModel:
+    torrent_repo = TorrentRepository(session)
     downloader = create_downloader(settings)
 
     if torrent.hash:

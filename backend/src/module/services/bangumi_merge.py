@@ -22,6 +22,7 @@ from typing import Optional
 
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from module.concurrency.bangumi_lock import bangumi_locks
 from module.domain.models.bangumi import Bangumi
 from module.domain.models.merge_history import BangumiMergeHistory
 from module.domain.models.torrent import Torrent, TorrentState
@@ -81,6 +82,33 @@ def _union_groups(winner_json: Optional[str], loser_json: Optional[str]) -> str:
 
     union = sorted(set(_decode(winner_json)) | set(_decode(loser_json)))
     return json.dumps(union, ensure_ascii=False)
+
+
+async def merge_and_commit(
+    session: AsyncSession,
+    *,
+    winner_id: int,
+    loser_id: int,
+    merge_reason: str,
+    merged_by: str,
+) -> BangumiMergeHistory:
+    """``BangumiMergeService.merge`` and its commit.
+
+    When the loser has torrent rows, both bangumi's locks are held from the
+    merge's reads through the commit, so a refresh submit of a loser row
+    in flight is recorded before the row moves to the winner. A merge that
+    moves no row takes no lock. Raises ValueError like ``merge``.
+    """
+    moves_rows = await TorrentRepository(session).has_rows_of(loser_id)
+    async with bangumi_locks([winner_id, loser_id] if moves_rows else []):
+        history = await BangumiMergeService(session).merge(
+            winner_id=winner_id,
+            loser_id=loser_id,
+            merge_reason=merge_reason,
+            merged_by=merged_by,
+        )
+        await session.commit()
+        return history
 
 
 class BangumiMergeService:

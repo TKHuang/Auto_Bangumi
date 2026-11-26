@@ -172,7 +172,8 @@ class RenamerService:
     ) -> list[dict[str, Any]]:
         """Rename one bangumi's torrents: READ them (``retrigger`` first
         clears their rename status), move them to the bangumi's current
-        season folder, then ``_rename``."""
+        season folder and commit where they went, then ``_rename``. No
+        write is pending while the downloader answers."""
         logger.info(
             f"[Renamer] Start rename_bangumi for bangumi_id={bangumi_id}, retrigger={retrigger}"
         )
@@ -234,6 +235,7 @@ class RenamerService:
                 )
             else:
                 await self.torrent_repo.record_moved(moved, target_save_path)
+                await self.session.commit()
                 logger.info(
                     f"[Renamer] Successfully moved {len(hashes_to_move)} torrents"
                 )

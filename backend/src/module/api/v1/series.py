@@ -10,8 +10,9 @@ from sqlalchemy.exc import InvalidRequestError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from module.api.middleware.auth import get_current_user
-from module.conf import settings
+from module.concurrency.bangumi_lock import bangumi_locks
 from module.concurrency.rename_lock import rename_lock_guard
+from module.conf import settings
 from module.database.engine import get_db_session
 from module.domain.text.normalize import normalize_title
 from module.repositories.bangumi import BangumiRepository
@@ -101,23 +102,45 @@ async def patch_series(
     # title change re-renames the series' files into the new root now.
     async with rename_lock_guard() as lock:
         if lock is None:
-            return JSONResponse(
-                status_code=409,
-                content={
-                    "msg_en": "Rename is already in progress. Please try Save again shortly.",
-                    "msg_zh": "当前正在执行重命名，请稍后再试。",
-                },
+            return _busy(
+                "Rename is already in progress. Please try Save again shortly.",
+                "当前正在执行重命名，请稍后再试。",
             )
-        _apply_patch(s, updates)
-        await session.commit()
-        await _reload(session, s)
-        downloader = create_downloader(settings)
-        renamer = RenamerService(session, rename_method=settings.bangumi_manage.rename_method)
-        for bangumi in await BangumiRepository(session).list_by_series(s.id):
-            if bangumi.path_override:
-                continue
-            await renamer.rename_bangumi(downloader, bangumi.id, retrigger=True)
-    return SeriesOut.model_validate(s)
+        for _attempt in range(3):
+            # Renaming moves a bangumi's folder or its files, so it holds the
+            # bangumi's lock: a refresh submit in flight lands first and is
+            # renamed too. Only the bangumi locked here are renamed.
+            held = await _bangumi_in_root(session, s.id)
+            async with bangumi_locks(held):
+                renamed = await _bangumi_in_root(session, s.id)
+                if not renamed <= held:
+                    continue
+                await _reload(session, s)
+                _apply_patch(s, updates)
+                await session.commit()
+                await _reload(session, s)
+                downloader = create_downloader(settings)
+                renamer = RenamerService(
+                    session, rename_method=settings.bangumi_manage.rename_method
+                )
+                for bangumi_id in sorted(renamed):
+                    await renamer.rename_bangumi(downloader, bangumi_id, retrigger=True)
+                    await session.commit()
+                return SeriesOut.model_validate(s)
+    return _busy(
+        "The series' subscriptions keep changing. Please try Save again.",
+        "该系列的订阅正在变动，请稍后再试。",
+    )
+
+
+def _busy(msg_en: str, msg_zh: str) -> JSONResponse:
+    return JSONResponse(status_code=409, content={"msg_en": msg_en, "msg_zh": msg_zh})
+
+
+async def _bangumi_in_root(session: AsyncSession, series_id: int) -> set[int]:
+    """Ids of the series' bangumi saved under its root folder, read fresh."""
+    rows = await BangumiRepository(session).list_by_series(series_id, fresh=True)
+    return {b.id for b in rows if not b.path_override}
 
 
 async def _reload(session: AsyncSession, s) -> None:

@@ -203,7 +203,7 @@ def _update_payload(row: dict, **changes) -> dict:
 @asynccontextmanager
 async def _patched_update_route():
     downloader = MagicMock()
-    downloader.move_torrent = AsyncMock(return_value=None)
+    downloader.move_torrent = AsyncMock(return_value=[])
     renamer = MagicMock()
     renamer.return_value.rename_bangumi = AsyncMock(return_value=[])
     with patch("module.services.bangumi_rules.create_downloader", return_value=downloader), \

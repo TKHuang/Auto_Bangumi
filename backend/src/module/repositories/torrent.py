@@ -1,4 +1,4 @@
-from collections.abc import Iterable
+from collections.abc import Collection, Iterable
 from datetime import datetime, timezone
 from typing import Optional
 
@@ -145,13 +145,35 @@ class TorrentRepository:
         """
         rows = (await self.get_by_hashes(hashes)).values()
         in_bangumi = {t.hash.lower() for t in rows if t.hash and t.bangumi_id is not None}
+        return self._owned(self.tracked(rows), in_bangumi, hashes)
+
+    def deleted_with_ownership(
+        self, hashes: list[str], tracked: list[TrackedTorrent], series_id: int
+    ) -> OwnedTorrents:
+        """``tracked_with_ownership`` for rows of one bangumi already deleted.
+
+        ``tracked`` and ``series_id`` were read before the delete. Each of
+        ``hashes`` was that bangumi's, so its tracked torrents may own their
+        folder; the folder check still queries each time the downloader asks.
+        """
+        mine = set(self._norm_list(hashes))
+        torrents = [t for t in tracked if t.hash in mine]
+        return self._owned(torrents, mine, hashes, series_ids=[series_id])
+
+    def _owned(
+        self,
+        torrents: list[TrackedTorrent],
+        in_bangumi: set[str],
+        hashes: list[str],
+        series_ids: Collection[int] = (),
+    ) -> OwnedTorrents:
 
         async def owns_folder(torrent: TrackedTorrent) -> bool:
             return torrent.hash in in_bangumi and not await self.path_shared_with_others(
-                torrent.save_path, hashes
+                torrent.save_path, hashes, series_ids
             )
 
-        return OwnedTorrents(torrents=self.tracked(rows), owns_folder=owns_folder)
+        return OwnedTorrents(torrents=torrents, owns_folder=owns_folder)
 
     async def record_moved(self, hashes: list[str], save_path: str) -> None:
         """Point each hash's row at the folder its files were moved to."""
@@ -255,10 +277,18 @@ class TorrentRepository:
         await self.session.flush()
         return update_result.rowcount + inserted_count
 
-    async def get_by_bangumi(self, bangumi_id: int) -> list[Torrent]:
-        stmt = select(Torrent).where(Torrent.bangumi_id == bangumi_id)
+    async def get_by_bangumi(self, bangumi_id: int, fresh: bool = False) -> list[Torrent]:
+        stmt = (
+            select(Torrent)
+            .where(Torrent.bangumi_id == bangumi_id)
+            .execution_options(populate_existing=fresh)
+        )
         result = await self.session.execute(stmt)
         return list(result.scalars().all())
+
+    async def has_rows_of(self, bangumi_id: int) -> bool:
+        stmt = select(Torrent.id).where(Torrent.bangumi_id == bangumi_id).limit(1)
+        return (await self.session.execute(stmt)).first() is not None
 
     async def get_visible_by_bangumi(self, bangumi_id: int) -> list[Torrent]:
         stmt = select(Torrent).where(
@@ -290,12 +320,34 @@ class TorrentRepository:
         result = await self.session.execute(stmt)
         return set(result.scalars().all())
 
-    async def path_shared_with_others(self, cloud_path: str, hashes: list[str]) -> bool:
+    async def get_hashes_downloaded_by(
+        self, hashes: list[str], owner_ids: set[int]
+    ) -> set[str]:
+        """Hashes that a bangumi in ``owner_ids`` already sent to the downloader."""
+        normalized = self._norm_list(hashes)
+        if not normalized or not owner_ids:
+            return set()
+        stmt = select(Torrent.hash).where(
+            Torrent.hash.in_(normalized),
+            Torrent.bangumi_id.in_(owner_ids),
+            Torrent.downloaded.is_(True),
+            Torrent.state != TorrentState.EXCLUDED,
+        )
+        result = await self.session.execute(stmt)
+        return set(result.scalars().all())
+
+    async def path_shared_with_others(
+        self, cloud_path: str, hashes: list[str], series_ids: Collection[int] = ()
+    ) -> bool:
         """True if a torrent outside ``hashes`` can have files in ``cloud_path``.
 
         Subtitle groups of one series share one Season folder. Fail safe: a
         row in a subfolder counts, and so does a row of the same series with
-        no cloud path or no hash (its files can be anywhere in the folder).
+        no cloud path or no hash (its files can be anywhere in the folder),
+        or one with no cloud path whose bangumi's ``path_override`` is the
+        folder or inside it, whatever its series.
+        The series are those of the rows of ``hashes``, plus ``series_ids``
+        for rows already deleted.
         """
         from module.domain.models.bangumi import Bangumi
 
@@ -321,7 +373,12 @@ class TorrentRepository:
                     Torrent.pikpak_cloud_path.like(f"{path}/%"),
                     and_(
                         Torrent.pikpak_cloud_path.is_(None),
-                        Bangumi.series_id.in_(own_series),
+                        or_(
+                            Bangumi.series_id.in_(own_series),
+                            Bangumi.series_id.in_(list(series_ids)),
+                            func.rtrim(Bangumi.path_override, "/") == path,
+                            Bangumi.path_override.like(f"{path}/%"),
+                        ),
                     ),
                 ),
             )
@@ -580,8 +637,8 @@ class TorrentRepository:
         torrent.downloaded = True
         await self.session.flush()
 
-    async def get_by_id(self, id: int) -> Optional[Torrent]:
-        return await self.session.get(Torrent, id)
+    async def get_by_id(self, id: int, fresh: bool = False) -> Optional[Torrent]:
+        return await self.session.get(Torrent, id, populate_existing=fresh)
 
     async def get_all(self) -> list[Torrent]:
         stmt = select(Torrent)

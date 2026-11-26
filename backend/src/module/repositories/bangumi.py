@@ -65,11 +65,14 @@ class BangumiRepository:
     def __init__(self, session: AsyncSession):
         self.session = session
 
-    async def get_by_id(self, id: int) -> Optional[Bangumi]:
+    async def get_by_id(self, id: int, fresh: bool = False) -> Optional[Bangumi]:
+        """``fresh`` reads the row again even when the session already
+        holds it, as a caller that waited for the bangumi's lock must."""
         stmt = (
             select(Bangumi)
             .options(_WITH_SERIES)
             .where(Bangumi.id == id)
+            .execution_options(populate_existing=fresh)
         )
         result = await self.session.execute(stmt)
         return result.scalar_one_or_none()
@@ -528,10 +531,10 @@ class BangumiRepository:
         result = await self.session.execute(stmt)
         return result.scalar_one_or_none()
 
-    async def list_by_series(self, series_id: int) -> list[Bangumi]:
+    async def list_by_series(self, series_id: int, fresh: bool = False) -> list[Bangumi]:
         stmt = select(Bangumi).options(_WITH_SERIES).where(
             and_(Bangumi.series_id == series_id, Bangumi.deleted == False)
-        )
+        ).execution_options(populate_existing=fresh)
         result = await self.session.execute(stmt)
         return list(result.scalars().all())
 

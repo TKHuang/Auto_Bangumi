@@ -6,6 +6,7 @@ from dataclasses import dataclass, field
 
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from module.concurrency.bangumi_lock import bangumi_locks
 from module.domain.filters import excludes_by_filter
 from module.domain.models.bangumi import Bangumi
 from module.domain.models.torrent import Torrent
@@ -164,24 +165,27 @@ class RSSEngine:
     ) -> BackfillResult:
         """Download all episodes for bangumi (collection/backfill).
 
-        READ, then insert and commit the new rows, then NETWORK through
-        ``submit``, then a SHORT WRITE. No DB write lock is held during the
-        slow downloader call, and rows the downloader rejects stay
+        Fetch the bangumi's feed with no lock held, then hold its lock
+        (``bangumi_locks``) from a fresh read of the bangumi through the
+        commit: READ, NETWORK through ``submit``, then a SHORT WRITE. So a
+        disable, delete or move of the bangumi waits for this submit and
+        sees it recorded, and one that came first is seen here: a bangumi
+        disabled meanwhile gets no submit. No DB write lock is held during
+        the slow downloader call, and rows the downloader rejects stay
         undownloaded for the next RSS refresh to retry. If the SHORT WRITE
         fails, the torrents this call added to the downloader (not ones it
         already held) are removed again and the error is raised.
-        """
-        bangumi_repo = BangumiRepository(session)
-        torrent_repo = TorrentRepository(session)
 
-        # --- Phase 1: READ (gather data, no writes) ---
-        bangumi = await bangumi_repo.get_by_id(bangumi_id)
+        Enter it with no write pending: it may wait for the lock.
+        """
+        bangumi = await BangumiRepository(session).get_by_id(bangumi_id)
         if not bangumi:
             return BackfillResult(ok=False, message="Bangumi not found")
+        rss_link = bangumi.rss_link
 
         def _fetch():
             with RequestContent() as req:
-                legacy_torrents = req.get_torrents(bangumi.rss_link, _filter="")
+                legacy_torrents = req.get_torrents(rss_link, _filter="")
                 return [
                     Torrent(
                         name=t.name,
@@ -196,6 +200,30 @@ class RSSEngine:
 
         if not all_torrents:
             return BackfillResult(ok=False, message="No torrents found in RSS feed")
+
+        async with bangumi_locks([bangumi_id]):
+            return await RSSEngine._download_locked(
+                session, downloader, bangumi_id, all_torrents, included_hashes
+            )
+
+    @staticmethod
+    async def _download_locked(
+        session: AsyncSession,
+        downloader: DownloaderProtocol,
+        bangumi_id: int,
+        all_torrents: list[Torrent],
+        included_hashes: list[str] | None,
+    ) -> BackfillResult:
+        """``download_bangumi`` after the fetch. The caller holds
+        ``bangumi_id``'s lock."""
+        bangumi_repo = BangumiRepository(session)
+        torrent_repo = TorrentRepository(session)
+
+        bangumi = await bangumi_repo.get_by_id(bangumi_id, fresh=True)
+        if not bangumi:
+            return BackfillResult(ok=False, message="Bangumi not found")
+        if bangumi.deleted:
+            return BackfillResult(ok=False, message="Bangumi is disabled")
 
         # Title match: only keep torrents whose name contains this bangumi's
         # canonical title, to avoid cross-contamination when a Mikan per-bangumi
@@ -236,7 +264,7 @@ class RSSEngine:
                 ok=False, message="All torrents filtered out", all_filtered=True
             )
 
-        existing_torrents = await torrent_repo.get_by_bangumi(bangumi.id)
+        existing_torrents = await torrent_repo.get_by_bangumi(bangumi.id, fresh=True)
         existing_by_hash = {
             existing.hash: existing
             for existing in existing_torrents

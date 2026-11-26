@@ -62,6 +62,21 @@ def _version_conflict(msg_en: str, msg_zh: str) -> ResponseModel:
     )
 
 
+def _move_failed(old_path: str, new_path: str) -> ResponseModel:
+    return ResponseModel(
+        status=False,
+        status_code=502,
+        msg_en=(
+            f"Could not move the files to {new_path}. They are still in "
+            f"{old_path} and nothing was saved. Save again to retry."
+        ),
+        msg_zh=(
+            f"无法将文件移动到 {new_path}，文件仍在 {old_path}，"
+            "本次修改未保存。请再次保存以重试。"
+        ),
+    )
+
+
 def _series_changes(row, data: BangumiUpdate) -> dict:
     """The series fields the request sets to a value other than the stored one."""
     sent = data.model_fields_set
@@ -196,6 +211,10 @@ async def _update_rule(
                     await torrent_repo.tracked_with_ownership(match_list),
                     columns["path_override"],
                 )
+                if moved is None:
+                    # Nothing is written, so the same save names a new
+                    # folder again and retries the move.
+                    return _move_failed(old_data.save_path, columns["path_override"])
                 if moved:
                     await torrent_repo.record_moved(moved, columns["path_override"])
 
