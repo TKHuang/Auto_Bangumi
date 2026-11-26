@@ -763,6 +763,8 @@ class PikPakDownloader:
         # Collect file IDs to move (use set to avoid duplicates)
         file_ids: set[str] = set()
         hashes_to_update: list[str] = []
+        # PikPak strips folder names, so "<base>/ X" is the folder "<base>/X".
+        already_there: list[str] = []
         source_folders_to_cleanup: set[str] = set()
         # Track which source folders we've already collected files from
         folders_collected: set[str] = set()
@@ -781,6 +783,9 @@ class PikPakDownloader:
             logger.debug(
                 f"[DEBUG] move_torrent: hash={normalized_hash[:8]}..., current_path={current_path}"
             )
+            if folder_key(current_path) == folder_key(full_path):
+                already_there.append(normalized_hash)
+                continue
 
             # Track source folder for cleanup after move
             source_folders_to_cleanup.add(current_path)
@@ -855,8 +860,9 @@ class PikPakDownloader:
         )
 
         if not file_ids_list:
-            logger.warning("No files found to move")
-            return []  # No files to move is not an error
+            if not already_there:
+                logger.warning("No files found to move")
+            return already_there  # No files to move is not an error
 
         # Move all files in one batch operation
         logger.info(f"Moving {len(file_ids_list)} files to: {full_path}")
@@ -870,11 +876,10 @@ class PikPakDownloader:
 
             # Clean up empty source folders
             for source_folder in source_folders_to_cleanup:
-                # Don't delete if source and destination are the same folder
                 if folder_key(source_folder) != folder_key(full_path):
                     await self._fs.delete_empty_folder(source_folder)
 
-            return hashes_to_update
+            return [*already_there, *hashes_to_update]
         except Exception as e:
             logger.error(f"Failed to move files in PikPak: {e}")
             return None

@@ -49,6 +49,8 @@ class RenamerService:
         method: str,
     ) -> str:
         is_subtitle = isinstance(file_info, SubtitleFile)
+        bangumi_name = bangumi_name.strip()
+        parsed_title = (file_info.title or "").strip()
 
         def safe_name(name: str) -> str:
             return sanitize_path_component(name)
@@ -57,7 +59,7 @@ class RenamerService:
             if method == "none" or method == "subtitle_none":
                 return file_info.media_path
             elif method == "pn" or method == "subtitle_pn":
-                base_name = safe_name(file_info.title)
+                base_name = safe_name(parsed_title)
                 if is_subtitle:
                     return f"{base_name}.{file_info.language}{file_info.suffix}"
                 return f"{base_name}{file_info.suffix}"
@@ -87,7 +89,7 @@ class RenamerService:
                 return file_info.media_path
             elif method == "pn" or method == "subtitle_pn":
                 base_name = safe_name(
-                    f"{file_info.title} {ep_type} {episode}{version_suffix}"
+                    f"{parsed_title} {ep_type} {episode}{version_suffix}"
                 )
                 if is_subtitle:
                     return f"{base_name}.{file_info.language}{file_info.suffix}"
@@ -110,7 +112,7 @@ class RenamerService:
             return file_info.media_path
         elif method == "pn" or method == "subtitle_pn":
             base_name = safe_name(
-                f"{file_info.title} S{season}E{episode}{version_suffix}"
+                f"{parsed_title} S{season}E{episode}{version_suffix}"
             )
             if is_subtitle:
                 return f"{base_name}.{file_info.language}{file_info.suffix}"
