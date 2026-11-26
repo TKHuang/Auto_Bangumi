@@ -8,7 +8,7 @@ import json
 import logging
 import os
 import tempfile
-from unittest.mock import AsyncMock, MagicMock, patch
+from unittest.mock import AsyncMock, MagicMock, call, patch
 
 import pytest
 from pikpakapi.PikpakException import PikpakException
@@ -1141,6 +1141,62 @@ class TestPikPakDownloaderTorrents:
         mock_instance.delete_to_trash.assert_awaited_once_with(
             ids=["id_downloads_Frieren_Season 1"]
         )
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("step", ["lookup", "trash"])
+    async def test_torrents_delete_retries_a_throttled_folder_cleanup(
+        self, pikpak_downloader, mock_pikpak_api, step
+    ):
+        """A throttled cleanup is retried, not reported as done with the folder left."""
+        _, mock_instance = mock_pikpak_api
+        target_hash = "abc123def456abc123def456abc123def456abc1"
+        throttled = PikpakException("Aborted - Your operation is too frequent")
+
+        async def path_to_id(path, create=False):
+            names = [p.strip() for p in path.split("/") if len(p) > 0]
+            return [{"id": "id_" + "_".join(names[: i + 1]), "name": n} for i, n in enumerate(names)]
+
+        mock_instance.path_to_id = AsyncMock(side_effect=path_to_id)
+        if step == "lookup":
+            calls = {"n": 0}
+
+            async def lookup_once_throttled(path, create=False):
+                calls["n"] += 1
+                if calls["n"] == 1:
+                    raise throttled
+                return await path_to_id(path, create)
+
+            mock_instance.path_to_id.side_effect = lookup_once_throttled
+        else:
+            mock_instance.delete_to_trash = AsyncMock(side_effect=[throttled, None])
+
+        with patch(
+            "module.services.downloader.pikpak.session.asyncio.sleep", AsyncMock()
+        ):
+            assert await pikpak_downloader.torrents_delete(
+                [target_hash],
+                owned([target_hash], "/downloads/Frieren/Season 1", owns_folder=True),
+                delete_files=True,
+            ) is True
+
+        trashed = call(ids=["id_downloads_Frieren_Season 1"])
+        expected = [trashed] if step == "lookup" else [trashed, trashed]
+        assert mock_instance.delete_to_trash.await_args_list == expected
+
+    @pytest.mark.asyncio
+    async def test_torrents_delete_keeps_going_when_a_folder_lookup_fails_for_good(
+        self, pikpak_downloader, mock_pikpak_api
+    ):
+        _, mock_instance = mock_pikpak_api
+        target_hash = "abc123def456abc123def456abc123def456abc1"
+        mock_instance.path_to_id = AsyncMock(side_effect=PikpakException("bad request"))
+
+        assert await pikpak_downloader.torrents_delete(
+            [target_hash],
+            owned([target_hash], "/downloads/Frieren/Season 1", owns_folder=True),
+            delete_files=True,
+        ) is True
+        mock_instance.delete_to_trash.assert_not_awaited()
 
     @pytest.mark.asyncio
     async def test_torrents_delete_retries_when_pikpak_is_busy(
