@@ -534,7 +534,11 @@ class PikPakDownloader:
             return False
 
         current_path = torrent.save_path
-        folder_id = await self._fs.find_file_id_by_path(current_path)
+        try:
+            folder_id = await self._fs.folder_id(current_path)
+        except Exception as e:
+            logger.debug(f"Could not look up save_path '{current_path}': {e}")
+            return False
         if not folder_id:
             return False
 
