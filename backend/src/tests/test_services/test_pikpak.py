@@ -790,6 +790,140 @@ class TestPikPakDownloaderTorrents:
         assert await pikpak_downloader._fs.folder_id("/downloads//Bangumi/") == "season_folder"
 
     @pytest.mark.asyncio
+    async def test_torrents_delete_recovers_a_revoked_session_while_locating_files(
+        self, pikpak_downloader, mock_pikpak_api
+    ):
+        _, mock_instance = mock_pikpak_api
+        target_hash = "abc123def456abc123def456abc123def456abc1"
+        mock_instance.offline_list = AsyncMock(
+            return_value={
+                "tasks": [
+                    {
+                        "id": "ours", "name": "Episode 07", "file_id": "our_file",
+                        "file_url": f"magnet:?xt=urn:btih:{target_hash}",
+                    },
+                ]
+            }
+        )
+        mock_instance.path_to_id = AsyncMock(
+            return_value=[
+                {"id": "downloads_dir", "name": "downloads"},
+                {"id": "season_folder", "name": "Bangumi"},
+            ]
+        )
+        mock_instance._request_get = AsyncMock(
+            side_effect=[
+                Exception("invalid refresh token"),
+                {"id": "our_file", "parent_id": "season_folder", "trashed": False},
+            ]
+        )
+        mock_instance.httpx_client.request = AsyncMock(
+            return_value=MagicMock(status_code=200, text="OK")
+        )
+        recover = AsyncMock()
+
+        with patch.object(pikpak_downloader._session, "recover_revoked_session", recover):
+            await pikpak_downloader.torrents_delete(
+                [target_hash], owned([target_hash]), delete_files=False
+            )
+
+        recover.assert_awaited_once()
+        _, kwargs = mock_instance.httpx_client.request.await_args
+        assert kwargs["params"]["task_ids"] == "ours"
+
+    @pytest.mark.asyncio
+    async def test_torrents_delete_keeps_the_folder_of_a_task_it_could_not_locate(
+        self, pikpak_downloader, mock_pikpak_api
+    ):
+        _, mock_instance = mock_pikpak_api
+        target_hash = "abc123def456abc123def456abc123def456abc1"
+        mock_instance.offline_list = AsyncMock(
+            return_value={
+                "tasks": [
+                    {
+                        "id": "unknown", "name": "Episode 07", "file_id": "a_file",
+                        "file_url": f"magnet:?xt=urn:btih:{target_hash}",
+                    },
+                ]
+            }
+        )
+        mock_instance.path_to_id = AsyncMock(
+            return_value=[
+                {"id": "downloads_dir", "name": "downloads"},
+                {"id": "season_folder", "name": "Bangumi"},
+            ]
+        )
+        mock_instance._request_get = AsyncMock(side_effect=Exception("captcha_invalid"))
+
+        await pikpak_downloader.torrents_delete(
+            [target_hash], owned([target_hash], owns_folder=True), delete_files=True
+        )
+
+        mock_instance.delete_to_trash.assert_not_awaited()
+
+    @pytest.mark.asyncio
+    async def test_torrents_delete_retries_a_throttled_folder_lookup(
+        self, pikpak_downloader, mock_pikpak_api
+    ):
+        _, mock_instance = mock_pikpak_api
+        target_hash = "abc123def456abc123def456abc123def456abc1"
+        mock_instance.offline_list = AsyncMock(
+            return_value={
+                "tasks": [
+                    {
+                        "id": "ours", "name": "Episode 07", "file_id": "our_file",
+                        "file_url": f"magnet:?xt=urn:btih:{target_hash}",
+                    },
+                ]
+            }
+        )
+        chain = [
+            {"id": "downloads_dir", "name": "downloads"},
+            {"id": "season_folder", "name": "Bangumi"},
+        ]
+        mock_instance.path_to_id = AsyncMock(
+            side_effect=[Exception("operation too frequent")] + [chain] * 10
+        )
+        mock_instance._request_get = AsyncMock(
+            return_value={"id": "our_file", "parent_id": "season_folder", "trashed": False}
+        )
+        mock_instance.httpx_client.request = AsyncMock(
+            return_value=MagicMock(status_code=200, text="OK")
+        )
+
+        with patch(
+            "module.services.downloader.pikpak.session.asyncio.sleep", AsyncMock()
+        ):
+            await pikpak_downloader.torrents_delete(
+                [target_hash], owned([target_hash]), delete_files=False
+            )
+
+        _, kwargs = mock_instance.httpx_client.request.await_args
+        assert kwargs["params"]["task_ids"] == "ours"
+
+    @pytest.mark.asyncio
+    async def test_torrents_delete_trashes_a_shared_folder_once_for_several_hashes(
+        self, pikpak_downloader, mock_pikpak_api
+    ):
+        _, mock_instance = mock_pikpak_api
+        hashes = [
+            "1111111111111111111111111111111111111111",
+            "2222222222222222222222222222222222222222",
+        ]
+        mock_instance.path_to_id = AsyncMock(
+            return_value=[
+                {"id": "downloads_dir", "name": "downloads"},
+                {"id": "season_folder", "name": "Bangumi"},
+            ]
+        )
+
+        await pikpak_downloader.torrents_delete(
+            hashes, owned(hashes, owns_folder=True), delete_files=True
+        )
+
+        assert mock_instance.delete_to_trash.await_count == 1
+
+    @pytest.mark.asyncio
     async def test_torrents_delete_retries_when_pikpak_is_busy(
         self, pikpak_downloader, mock_pikpak_api
     ):
