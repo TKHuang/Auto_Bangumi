@@ -2,6 +2,7 @@
 
 import logging
 
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from module.concurrency.bangumi_lock import bangumi_locks
@@ -33,6 +34,10 @@ def _not_found(bangumi_id: int) -> ResponseModel:
         msg_en=f"Can't find id {bangumi_id}",
         msg_zh=f"无法找到 id {bangumi_id}",
     )
+
+
+def _conflict(msg_en: str, msg_zh: str) -> ResponseModel:
+    return ResponseModel(status=False, status_code=409, msg_en=msg_en, msg_zh=msg_zh)
 
 
 def _is_stale(
@@ -412,10 +417,14 @@ async def _disable_rules(
     bangumi_repo = BangumiRepository(session)
     torrent_repo = TorrentRepository(session)
 
+    enabled_ids = [
+        _id for _id in bangumi_ids
+        if (row := await bangumi_repo.get_by_id(_id)) and not row.deleted
+    ]
     if delete_files:
-        await _delete_files_of(bangumi_repo, torrent_repo, bangumi_ids)
+        await _delete_files_of(bangumi_repo, torrent_repo, enabled_ids)
 
-    count = await bangumi_repo.disable_many(bangumi_ids)
+    count = await bangumi_repo.disable_many(enabled_ids)
     await session.commit()
 
     return _ok(f"Disabled {count} rules", f"已禁用 {count} 条规则")
@@ -426,11 +435,23 @@ async def enable_rule(session: AsyncSession, bangumi_id: int) -> ResponseModel:
     data = await bangumi_repo.get_by_id(bangumi_id)
     if not data:
         return _not_found(bangumi_id)
-
-    await bangumi_repo.update_simple(bangumi_id, BangumiPatch(deleted=False))
-    await session.commit()
-
     _title = data.title
+    if data.deleted and not data.active:
+        return _conflict(
+            f"{_title} was merged into another bangumi. Undo the merge instead.",
+            f"{_title} 已合并到其他番剧，请撤销合并。",
+        )
+
+    try:
+        await bangumi_repo.update_simple(bangumi_id, BangumiPatch(deleted=False))
+        await session.commit()
+    except IntegrityError:
+        await session.rollback()
+        return _conflict(
+            f"{_title} is already subscribed by another enabled rule.",
+            f"{_title} 已有另一条启用中的规则订阅。",
+        )
+
     return _ok(f"Enable rule for {_title}", f"启用 {_title} 规则")
 
 

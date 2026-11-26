@@ -127,12 +127,16 @@ class BangumiRepository:
 
     async def get_listed(self) -> list[Bangumi]:
         """The bangumi the WebUI lists: every saved row but those pending
-        review. Disabled rows (``deleted``) stay, so their cards grey out and
+        review and the losers of a merge (``deleted`` and not ``active``).
+        Disabled rows (``deleted``) stay, so their cards grey out and
         ``Enable Rule`` can reach them."""
         stmt = (
             select(Bangumi)
             .options(_WITH_SERIES)
-            .where(Bangumi.pending_review == False)  # noqa: E712
+            .where(
+                Bangumi.pending_review == False,  # noqa: E712
+                or_(Bangumi.deleted == False, Bangumi.active == True),  # noqa: E712
+            )
         )
         result = await self.session.execute(stmt)
         return list(result.scalars().all())

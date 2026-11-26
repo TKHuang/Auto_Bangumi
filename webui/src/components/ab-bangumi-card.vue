@@ -106,7 +106,7 @@ const countTagType = computed(() => {
 
         <div flex="~ wrap col" pc:flex-row gap-5>
           <ab-tag
-            v-if="bangumi.torrent_count > 0"
+            v-if="bangumi.torrent_count > 0 && !bangumi.deleted"
             :loading="bangumi.completed_count === null"
             :title="`${bangumi.completed_count}/${bangumi.torrent_count}`"
             :type="countTagType"

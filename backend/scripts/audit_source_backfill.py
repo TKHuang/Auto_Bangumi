@@ -183,7 +183,10 @@ async def main(argv: list[str] | None = None) -> int:
     session_factory = async_sessionmaker(engine, class_=AsyncSession, expire_on_commit=False)
 
     async with session_factory() as session:
-        bangumi_rows = await BangumiRepository(session).get_active(enabled_only=True)
+        bangumi_rows = [
+            row for row in await BangumiRepository(session).get_listed()
+            if not row.deleted and row.active
+        ]
         bangumi_rows = filter_bangumi_rows(
             bangumi_rows,
             set(args.bangumi_ids or []),
