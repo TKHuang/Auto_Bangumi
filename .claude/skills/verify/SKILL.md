@@ -11,6 +11,20 @@ The dev stack uses the user's **one paid PikPak account. Production uses the sam
 2. **A successful dev login logs production out.** Production AutoBangumi and the dev stack both log in through pikpakapi, and PikPak keeps one such session per account: on 2026-11-14 each dev login (`Performing full PikPak authentication` in `ab-backend-dev`) made the production container `ab` fail with `invalid refresh token` on its next call. Jellyfin's rclone mount uses a different client and was not affected by those, but PikPak also keeps one rclone session per account: any `rclone config create ... pikpak` with this account, even a scratch config in `/tmp`, revokes the production mount at once (2026-11-16: reads under `/media/pikpak` failed with `unauthenticated` until the scratch session was copied into `/config/rclone/rclone.conf`). Test rclone with a copy of that file, never with a new login. Tell the user before a run whose token is expired (`preflight.sh` prints it). `preflight.sh` reads only the saved token: when production logged in after the last dev run, the server has already revoked it, and the first dev PikPak call logs in once (`PikPak rejected the session (invalid refresh token), logging in again`, seen 2026-11-26). Expect that one login whenever production ran in between, and one more for production when it restarts after the run: each run costs two logins. On 2026-11-26 the fourth run of the day (about six logins in 90 minutes, dev and production together) got `PikPak login failed: Aborted - Your operation is too frequent` and the guard stopped it. Batch the changes and prove them in as few runs as possible, at most two or three a day; stop production first (`docker stop ab`, with the user's consent) so the two do not take turns logging each other out, and after teardown check `docker logs --since 10m ab 2>&1 | grep -E 'invalid refresh token|Performing full'`. Production builds with the session-recovery fix log in again on their own within 10 minutes; older builds need `ab-config/pikpak_token.json` moved aside and `docker restart ab`, which the user must approve.
 3. **Downloads go only to `Bangumi-dev`.** `dev-config/backend/config_dev.json` → `downloader.path` must be exactly `Bangumi-dev`. `preflight.sh` and `doctor.sh` refuse anything else. Never change it to the production folder.
 
+### Zero-login runs: borrow production's session (the user approved this on 2026-11-26)
+
+Two pikpakapi clients cannot share the account, but one session can move between them while only one runs. This costs no login at all, so prefer it over a dev login:
+
+1. `docker stop ab` (production off for the whole run).
+2. Back up both token files to the scratchpad: `/Users/tk/autobangumi/ab-config/pikpak_token.json` and `dev-config/backend/pikpak_token.json`.
+3. `cp /Users/tk/autobangumi/ab-config/pikpak_token.json dev-config/backend/pikpak_token.json`, then Launch as below. `preflight.sh` prints how long the access token has left; when it runs out the backend refreshes it with the refresh token (`PikPak token expiring soon, refreshing...`), which is not a login.
+4. After Cleanup, compare the two files with `shasum`. If dev refreshed the token, copy `dev-config/backend/pikpak_token.json` back over `ab-config/pikpak_token.json` (the old refresh token no longer works).
+5. `docker start ab`; within 30 s `docker logs --since 1m ab` must show `Loaded valid PikPak token` and no `Performing full` or `invalid refresh token`.
+
+Proved 2026-11-26 (runs `20261126-210037-token-borrow-final`, `20261126-220203-title-space-rename`): 0 logins in dev, production resumed on the same token.
+
+To check folders in `Bangumi-dev` without AB (for example, that a delete left no empty folder), list them read-only inside the backend container with pikpakapi built from `encoded_token` holding only the saved `access_token` and a fake `refresh_token`. pikpakapi refreshes on error code 16 and never logs in on its own; with a fake refresh token a stale session just fails instead of rotating the real refresh token.
+
 All helpers are in `.claude/skills/verify/scripts/`. Run them from the repo root. Variables below: `S=.claude/skills/verify/scripts`.
 
 ## Launch
@@ -84,6 +98,8 @@ $S/db.sh "select state, count(*), min(pikpak_cloud_path) from torrent group by s
 `bangumi` has no `save_path` column. The PikPak folder of each download is `torrent.pikpak_cloud_path`, which must start with `Bangumi-dev/`.
 
 **Logs:** `docker logs --since 5m ab-backend-dev 2>&1 | grep -v health`. PikPak auth lines: `PikPak token expiring soon, refreshing...`, `Token refresh failed`, `Performing full PikPak authentication`, `Loaded valid PikPak token`, `PikPak login failed`.
+
+`ERROR HTTP Error on attempt 1/3:` with an empty message is a timeout reading the account's whole offline task list (about 1100 tasks, production's included). It is retried; the next line `Refreshed offline task cache: N tasks` shows it recovered. Seen twice in run `20261126-220203-title-space-rename`, both recovered.
 
 The feature map is in [`features/README.md`](features/README.md). Drive every entry point it lists for the feature you changed.
 
