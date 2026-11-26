@@ -510,7 +510,7 @@ class PikPakDownloader:
 
         for file_id in {fid for fid in (task_file_ids or []) if fid}:
             try:
-                await self._client.delete_to_trash(ids=[file_id])
+                await self._briefly(lambda: self._client.delete_to_trash(ids=[file_id]))
                 deleted_any = True
                 logger.info(
                     f"Deleted lingering cloud entry by file_id for torrent {normalized_hash}: {file_id}"
@@ -528,7 +528,7 @@ class PikPakDownloader:
             if not file_id:
                 continue
             try:
-                await self._client.delete_to_trash(ids=[file_id])
+                await self._briefly(lambda: self._client.delete_to_trash(ids=[file_id]))
                 deleted_any = True
                 logger.info(
                     f"Deleted lingering cloud entry for torrent {normalized_hash}: {name}"
@@ -862,7 +862,7 @@ class PikPakDownloader:
         hashes_to_update: list[str] = []
         # PikPak strips folder names, so "<base>/ X" is the folder "<base>/X".
         already_there: list[str] = []
-        # Each source folder this call moves files out of, with its torrents.
+        # Each source folder (by folder_key) this call moves files out of, with its torrents.
         moved_out_of: dict[str, list[TrackedTorrent]] = {}
         # Track which source folders we've already collected files from
         folders_collected: set[str] = set()
@@ -878,6 +878,7 @@ class PikPakDownloader:
                 )
                 continue
             current_path = h_tracked.save_path
+            source_key = folder_key(current_path)
             logger.debug(
                 f"[DEBUG] move_torrent: hash={normalized_hash[:8]}..., current_path={current_path}"
             )
@@ -914,7 +915,7 @@ class PikPakDownloader:
                 # Found file or folder by exact name match - move it directly
                 file_ids.add(source_id)
                 hashes_to_update.append(normalized_hash)
-                moved_out_of.setdefault(current_path, []).append(h_tracked)
+                moved_out_of.setdefault(source_key, []).append(h_tracked)
             else:
                 # File not found by name (likely renamed). Collect ALL files from
                 # source folder. Skip path_to_id fallback as it's unreliable for
@@ -927,7 +928,7 @@ class PikPakDownloader:
                         f"'{current_path}' is shared with other torrents"
                     )
                     continue
-                if current_path not in folders_collected:
+                if source_key not in folders_collected:
                     logger.debug(
                         f"[DEBUG] move_torrent: file not found by name, collecting all files from '{current_path}'"
                     )
@@ -940,15 +941,15 @@ class PikPakDownloader:
                         return None
                     if sub_ids:
                         file_ids.update(sub_ids)
-                        folders_collected.add(current_path)
-                        moved_out_of.setdefault(current_path, []).append(h_tracked)
+                        folders_collected.add(source_key)
+                        moved_out_of.setdefault(source_key, []).append(h_tracked)
                     else:
                         logger.warning(f"No files found for torrent: {torrent_name}")
                 else:
                     logger.debug(
                         f"[DEBUG] move_torrent: already collected files from '{current_path}'"
                     )
-                    moved_out_of[current_path].append(h_tracked)
+                    moved_out_of[source_key].append(h_tracked)
                 hashes_to_update.append(normalized_hash)
 
         # Convert to list for API call
