@@ -390,6 +390,7 @@ class TestGenerateRenamePath:
         )
         result = RenamerService.generate_rename_path(media, " Official Title ", method)
         assert not result.startswith(" ")
+        assert "  " not in result
 
 
 class TestRenameAll:
