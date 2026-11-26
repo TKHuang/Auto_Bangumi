@@ -666,12 +666,20 @@ class PikPakDownloader:
                 if h in tracked_by_hash
             }
             cleaned: set[str] = set()
+            tried: set[str] = set()
+
+            def holds_kept_folder(folder: str) -> bool:
+                return any(
+                    kept == folder or kept.startswith(f"{folder}/")
+                    for kept in kept_folders
+                )
 
             async def clean_folder(h: str) -> None:
                 h_tracked = tracked_by_hash.get(h)
                 folder = folder_key(h_tracked.save_path) if h_tracked else h
-                if folder in cleaned or folder in kept_folders:
+                if h in tried or folder in cleaned or holds_kept_folder(folder):
                     return
+                tried.add(h)
                 if await self._cleanup_entire_save_path_if_safe(h, h_tracked, tracked):
                     cleaned.add(folder)
 
