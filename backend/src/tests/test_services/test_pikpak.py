@@ -1081,6 +1081,45 @@ class TestPikPakDownloaderTorrents:
         mock_instance.delete_to_trash.assert_not_awaited()
 
     @pytest.mark.asyncio
+    async def test_torrents_delete_finds_its_task_in_a_folder_named_with_a_leading_space(
+        self, pikpak_downloader, mock_pikpak_api
+    ):
+        """pikpakapi strips each path part, so " Frieren" was created as
+        "Frieren"; the task in it is ours."""
+        _, mock_instance = mock_pikpak_api
+        target_hash = "abc123def456abc123def456abc123def456abc1"
+        mock_instance.offline_list = AsyncMock(
+            return_value={
+                "tasks": [
+                    {
+                        "id": "ours", "name": "Episode 01", "file_id": "our_file",
+                        "file_url": f"magnet:?xt=urn:btih:{target_hash}",
+                    },
+                ]
+            }
+        )
+
+        async def path_to_id(path, create=False):
+            names = [p.strip() for p in path.split("/") if len(p) > 0]
+            return [{"id": "id_" + "_".join(names[: i + 1]), "name": n} for i, n in enumerate(names)]
+
+        mock_instance.path_to_id = AsyncMock(side_effect=path_to_id)
+        mock_instance._request_get = AsyncMock(
+            return_value={"id": "our_file", "parent_id": "id_downloads_Frieren_Season 1", "trashed": False}
+        )
+        mock_instance.httpx_client.request = AsyncMock(
+            return_value=MagicMock(status_code=200, text="OK")
+        )
+
+        await pikpak_downloader.torrents_delete(
+            [target_hash], owned([target_hash], "/downloads/ Frieren/Season 1"),
+            delete_files=False,
+        )
+
+        _, kwargs = mock_instance.httpx_client.request.await_args
+        assert kwargs["params"]["task_ids"] == "ours"
+
+    @pytest.mark.asyncio
     async def test_torrents_delete_retries_when_pikpak_is_busy(
         self, pikpak_downloader, mock_pikpak_api
     ):
