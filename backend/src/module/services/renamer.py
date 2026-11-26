@@ -178,7 +178,10 @@ class RenamerService:
             f"[Renamer] Start rename_bangumi for bangumi_id={bangumi_id}, retrigger={retrigger}"
         )
 
-        bangumi = await self.bangumi_repo.get_by_id(bangumi_id)
+        # A caller may have saved this bangumi with a plain UPDATE in this
+        # session (bangumi_rules.update_rule); read the stored row, not the
+        # object the session loaded before the save.
+        bangumi = await self.bangumi_repo.get_by_id(bangumi_id, fresh=True)
         if not bangumi:
             logger.warning(f"[Renamer] Bangumi {bangumi_id} not found")
             return []
