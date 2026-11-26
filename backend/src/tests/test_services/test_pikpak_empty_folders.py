@@ -47,6 +47,7 @@ class Drive:
         self.move_lands_after = 0
         self._pending_move: tuple[list[str], str] | None = None
         self.after_trash = None
+        self.fail_trash_times: dict[str, list] = {}
         self.fail_listing: dict[str, Exception] = {}
         self.fail_listing_times: dict[str, list] = {}
         self.fail_listing_after_move: dict[str, Exception] = {}
@@ -133,6 +134,14 @@ class Drive:
         return {"kind": item["kind"], "parent_id": item["parent"], "trashed": False}
 
     async def delete_to_trash(self, ids):
+        for item_id in ids:
+            if item_id in self.fail_trash_times:
+                error, times = self.fail_trash_times[item_id]
+                if times <= 1:
+                    del self.fail_trash_times[item_id]
+                else:
+                    self.fail_trash_times[item_id] = [error, times - 1]
+                raise error
         for item_id in ids:
             if item_id in self.items:
                 self.trashed.append(item_id)
@@ -265,6 +274,18 @@ async def test_delete_keeps_a_folder_it_does_not_own():
 
     assert not drive.exists(f"Bangumi-dev/Show/Season 1/{EPISODE}")
     assert drive.exists("Bangumi-dev/Show/Season 1")
+
+
+async def test_a_throttled_trash_of_a_lingering_file_is_retried_where_it_failed():
+    """In a shared folder nothing trashes the whole folder afterwards, so a
+    lingering file a throttled call kept would stay for good."""
+    drive = Drive({"Bangumi-dev": {"Show": {"Season 1": {EPISODE: None}}}})
+    episode_id = drive.id_of(f"Bangumi-dev/Show/Season 1/{EPISODE}")
+    drive.fail_trash_times[episode_id] = [Exception(THROTTLED), 2]
+
+    await delete_with_files(drive, "Bangumi-dev/Show/Season 1", owns_folder=False)
+
+    assert not drive.exists(f"Bangumi-dev/Show/Season 1/{EPISODE}")
 
 
 @pytest.mark.parametrize("base", ["/Bangumi-dev", "Bangumi-dev/", " Bangumi-dev"])
@@ -641,6 +662,29 @@ async def test_move_never_cleans_a_folder_it_moved_nothing_out_of():
     assert moved == [HASH]
     assert not drive.exists("Bangumi-dev/ShowA")
     assert drive.exists("Bangumi-dev/ShowB/Season 1")
+
+
+async def test_move_asks_every_mover_of_one_folder_however_its_path_is_spelled():
+    """Two saved spellings of one PikPak folder are one source folder: if
+    either torrent does not own it, it stays."""
+    other_episode = "[Sub] Show - 02.mkv"
+    drive = Drive({"Bangumi-dev": {"Old": {"Season 1": {EPISODE: None, other_episode: None}}}})
+    downloader = pikpak_on(drive, "Bangumi-dev/Old/Season 1")
+    downloader.torrents_info = AsyncMock(return_value=[
+        TorrentInfo(hash=h, name=name, state="completed", progress=1.0,
+                    save_path="Bangumi-dev/Old/Season 1", size=1, files=[])
+        for h, name in ((HASH, EPISODE), (OTHER_HASH, other_episode))
+    ])
+    tracked = owned(
+        "Bangumi-dev/Old/Season 1", **{OTHER_HASH: ("Bangumi-dev/Old/Season 1/", False)}
+    )
+
+    moved = await downloader.move_torrent(
+        [HASH, OTHER_HASH], tracked, "Bangumi-dev/New/Season 1"
+    )
+
+    assert moved == [HASH, OTHER_HASH]
+    assert drive.exists("Bangumi-dev/Old/Season 1")
 
 
 async def test_moving_a_file_out_of_a_batch_folder_trashes_only_the_batch_folder():
