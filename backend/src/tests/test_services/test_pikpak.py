@@ -1354,6 +1354,7 @@ class TestPikPakDownloaderTorrents:
         mock_instance.delete_to_trash.assert_awaited_once_with(ids=["folder_123"])
 
     @pytest.mark.asyncio
+    @pytest.mark.usefixtures("base_above_save_paths")
     async def test_torrents_delete_fallback_deletes_entire_save_path_for_sole_owner(
         self, pikpak_downloader, mock_pikpak_api
     ):
