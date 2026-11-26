@@ -557,6 +557,7 @@ class TestEnableBangumi:
             mock_b = AsyncMock()
             mock_b_cls.return_value = mock_b
             mock_b.get_by_id.return_value = _mock_bangumi_obj()
+            mock_b.is_merged_loser.return_value = False
             response = client.patch("/api/v1/bangumi/enable/1")
             assert response.status_code == 200
             assert "msg_en" in response.json()

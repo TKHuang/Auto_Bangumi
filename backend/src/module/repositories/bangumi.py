@@ -6,6 +6,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import contains_eager, joinedload
 
 from module.domain.models.bangumi import Bangumi
+from module.domain.models.merge_history import BangumiMergeHistory
 from module.domain.models.series import Series
 from module.repositories.exceptions import ConcurrentModificationError
 
@@ -31,6 +32,7 @@ class BangumiPatch(BaseModel):
     added: Optional[bool] = None
     rule_name: Optional[str] = None
     deleted: Optional[bool] = None
+    active: Optional[bool] = None
     path_override: Optional[str] = None
 
 
@@ -59,6 +61,13 @@ def _apply(
     if series is not None:
         for key, value in series.model_dump(exclude_unset=True).items():
             setattr(bangumi.series, key, value)
+
+
+def _merged_loser_ids():
+    return select(BangumiMergeHistory.loser_bangumi_id).where(
+        BangumiMergeHistory.undone_at.is_(None),
+        BangumiMergeHistory.loser_bangumi_id.is_not(None),
+    )
 
 
 class BangumiRepository:
@@ -127,19 +136,26 @@ class BangumiRepository:
 
     async def get_listed(self) -> list[Bangumi]:
         """The bangumi the WebUI lists: every saved row but those pending
-        review and the losers of a merge (``deleted`` and not ``active``).
-        Disabled rows (``deleted``) stay, so their cards grey out and
-        ``Enable Rule`` can reach them."""
+        review and the losers of a merge that is not undone. Disabled rows
+        (``deleted``) stay, so their cards grey out and ``Enable Rule`` can
+        reach them."""
         stmt = (
             select(Bangumi)
             .options(_WITH_SERIES)
             .where(
                 Bangumi.pending_review == False,  # noqa: E712
-                or_(Bangumi.deleted == False, Bangumi.active == True),  # noqa: E712
+                Bangumi.id.not_in(_merged_loser_ids()),
             )
         )
         result = await self.session.execute(stmt)
         return list(result.scalars().all())
+
+    async def is_merged_loser(self, id: int) -> bool:
+        """True while ``id`` is the loser of a merge that is not undone."""
+        result = await self.session.execute(
+            select(_merged_loser_ids().where(BangumiMergeHistory.loser_bangumi_id == id).exists())
+        )
+        return bool(result.scalar())
 
     async def get_pending_review(self, rss_id: Optional[int] = None) -> list[Bangumi]:
         stmt = (

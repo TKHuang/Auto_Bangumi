@@ -436,14 +436,14 @@ async def enable_rule(session: AsyncSession, bangumi_id: int) -> ResponseModel:
     if not data:
         return _not_found(bangumi_id)
     _title = data.title
-    if data.deleted and not data.active:
+    if await bangumi_repo.is_merged_loser(bangumi_id):
         return _conflict(
             f"{_title} was merged into another bangumi. Undo the merge instead.",
             f"{_title} 已合并到其他番剧，请撤销合并。",
         )
 
     try:
-        await bangumi_repo.update_simple(bangumi_id, BangumiPatch(deleted=False))
+        await bangumi_repo.update_simple(bangumi_id, BangumiPatch(deleted=False, active=True))
         await session.commit()
     except IntegrityError:
         await session.rollback()
