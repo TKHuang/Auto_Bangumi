@@ -19,7 +19,7 @@ logger = logging.getLogger(__name__)
 
 _BANGUMI_COLUMNS = {
     "rss_id", "group_name", "dpi", "source", "subtitle", "eps_collect", "offset",
-    "filter", "rss_link", "added", "rule_name", "deleted",
+    "filter", "rss_link", "added", "rule_name",
 }
 
 
@@ -382,11 +382,13 @@ async def _disable_rule(
     data = await bangumi_repo.get_by_id(bangumi_id)
     if not data:
         return _not_found(bangumi_id)
+    _title = data.title
+    if data.deleted:
+        return _ok(f"{_title} is already disabled", f"{_title} 规则已禁用")
 
     await bangumi_repo.update_simple(bangumi_id, BangumiPatch(deleted=True))
     await session.commit()
 
-    _title = data.title
     if delete_files:
         downloader = create_downloader(settings)
         hash_list = await owned_hashes(torrent_repo, data)
