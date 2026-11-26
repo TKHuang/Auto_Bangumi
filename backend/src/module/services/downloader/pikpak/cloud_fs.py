@@ -8,18 +8,14 @@ import os
 
 from pikpakapi import PikPakApi
 
+from module.domain.value_objects import folder_key
+
 from ..interface import TorrentFile
 
 logger = logging.getLogger(__name__)
 
 # Maximum folder recursion depth to prevent infinite loops
 MAX_FOLDER_DEPTH = 20
-
-
-def folder_key(path: str) -> str:
-    """The folder ``path`` names, as pikpakapi's ``path_to_id`` reads and
-    creates it: no empty parts, each part stripped of spaces."""
-    return "/".join(part.strip() for part in path.split("/") if part)
 
 
 class CloudFs:

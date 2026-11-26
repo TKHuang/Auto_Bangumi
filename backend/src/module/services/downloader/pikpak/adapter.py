@@ -14,9 +14,9 @@ from collections.abc import Sequence
 import httpx
 
 from ....conf import settings
-from ....domain.value_objects import OwnedTorrents, TrackedTorrent
+from ....domain.value_objects import OwnedTorrents, TrackedTorrent, folder_key
 from ..interface import RenameOutcome, TorrentInfo
-from .cloud_fs import CloudFs, folder_key
+from .cloud_fs import CloudFs
 from .session import PikPakSession, is_revoked_session, is_transient, pikpak_retry_async
 from .tasks import (
     PHASE_STATE_MAP,

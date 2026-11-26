@@ -12,7 +12,7 @@ from module.domain.models.torrent import (
     TorrentState,
     normalize_hash,
 )
-from module.domain.value_objects import OwnedTorrents, TrackedTorrent
+from module.domain.value_objects import OwnedTorrents, TrackedTorrent, folder_contains
 
 
 class TorrentRepository:
@@ -348,44 +348,54 @@ class TorrentRepository:
         folder or inside it, whatever its series.
         The series are those of the rows of ``hashes``, plus ``series_ids``
         for rows already deleted.
+        Paths are compared by ``folder_key``, as PikPak resolves them, so
+        ``/a/ B`` and ``/a/B/`` are one folder.
         """
         from module.domain.models.bangumi import Bangumi
 
         normalized = self._norm_list(hashes)
-        path = cloud_path.rstrip("/")
         own_series = (
             select(Bangumi.series_id)
             .join(Torrent, Torrent.bangumi_id == Bangumi.id)
             .where(Torrent.hash.in_(normalized))
         )
-        stmt = (
+        others = (
+            or_(
+                Torrent.hash.is_(None),
+                Torrent.hash == "",
+                Torrent.hash.not_in(normalized),
+            ),
+            Torrent.state != TorrentState.EXCLUDED,
+        )
+        same_series = (
             select(Torrent.id)
             .outerjoin(Bangumi, Torrent.bangumi_id == Bangumi.id)
             .where(
+                *others,
+                Torrent.pikpak_cloud_path.is_(None),
                 or_(
-                    Torrent.hash.is_(None),
-                    Torrent.hash == "",
-                    Torrent.hash.not_in(normalized),
-                ),
-                Torrent.state != TorrentState.EXCLUDED,
-                or_(
-                    func.rtrim(Torrent.pikpak_cloud_path, "/") == path,
-                    Torrent.pikpak_cloud_path.like(f"{path}/%"),
-                    and_(
-                        Torrent.pikpak_cloud_path.is_(None),
-                        or_(
-                            Bangumi.series_id.in_(own_series),
-                            Bangumi.series_id.in_(list(series_ids)),
-                            func.rtrim(Bangumi.path_override, "/") == path,
-                            Bangumi.path_override.like(f"{path}/%"),
-                        ),
-                    ),
+                    Bangumi.series_id.in_(own_series),
+                    Bangumi.series_id.in_(list(series_ids)),
                 ),
             )
             .limit(1)
         )
-        result = await self.session.execute(stmt)
-        return result.first() is not None
+        if (await self.session.execute(same_series)).first() is not None:
+            return True
+        saved_paths = (
+            select(func.coalesce(Torrent.pikpak_cloud_path, Bangumi.path_override))
+            .outerjoin(Bangumi, Torrent.bangumi_id == Bangumi.id)
+            .where(
+                *others,
+                or_(
+                    Torrent.pikpak_cloud_path.is_not(None),
+                    Bangumi.path_override.is_not(None),
+                ),
+            )
+            .distinct()
+        )
+        result = await self.session.execute(saved_paths)
+        return any(folder_contains(cloud_path, p) for p in result.scalars())
 
     async def get_by_rss(self, rss_id: int) -> list[Torrent]:
         stmt = select(Torrent).where(Torrent.rss_id == rss_id)

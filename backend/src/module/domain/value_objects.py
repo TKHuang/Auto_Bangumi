@@ -189,6 +189,19 @@ class OwnedTorrents:
     owns_folder: Callable[[TrackedTorrent], Awaitable[bool]]
 
 
+def folder_key(path: str) -> str:
+    """The cloud folder ``path`` names, as pikpakapi's ``path_to_id`` reads
+    and creates it: no empty parts, each part stripped of spaces. Two saved
+    paths with one key are one folder."""
+    return "/".join(part.strip() for part in path.split("/") if part)
+
+
+def folder_contains(folder: str, path: str) -> bool:
+    """True when ``path`` is the folder ``folder`` or inside it, by ``folder_key``."""
+    outer, inner = folder_key(folder), folder_key(path)
+    return not outer or inner == outer or inner.startswith(f"{outer}/")
+
+
 # ==================== Bangumi Domain Models ====================
 
 
