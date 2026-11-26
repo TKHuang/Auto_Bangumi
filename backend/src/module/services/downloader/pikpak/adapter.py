@@ -882,7 +882,7 @@ class PikPakDownloader:
             logger.debug(
                 f"[DEBUG] move_torrent: hash={normalized_hash[:8]}..., current_path={current_path}"
             )
-            if folder_key(current_path) == folder_key(full_path):
+            if source_key == folder_key(full_path):
                 already_there.append(normalized_hash)
                 continue
 
