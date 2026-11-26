@@ -17,8 +17,9 @@ MAX_FOLDER_DEPTH = 20
 
 
 def folder_key(path: str) -> str:
-    """``path`` as pikpakapi's ``path_to_id`` reads it: no empty parts."""
-    return "/".join(part for part in path.split("/") if part)
+    """The folder ``path`` names, as pikpakapi's ``path_to_id`` reads and
+    creates it: no empty parts, each part stripped of spaces."""
+    return "/".join(part.strip() for part in path.split("/") if part)
 
 
 class CloudFs:
@@ -138,7 +139,7 @@ class CloudFs:
             path_info = await self._client.path_to_id(cloud_path, create=False)
             if path_info:
                 returned_path = "/".join([p.get("name", "") for p in path_info])
-                requested_path = folder_key(cloud_path)
+                requested_path = "/".join(part for part in cloud_path.split("/") if part)
 
                 if returned_path != requested_path:
                     log_fn = logger.warning if warn_on_miss else logger.debug
