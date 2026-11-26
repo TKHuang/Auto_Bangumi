@@ -327,7 +327,7 @@ def pikpak_with_mocked_cloud(dl, urls, *, user_task=None):
     adapter._fs = AsyncMock()
     adapter._fs.invalidate_path_cache = MagicMock()
     adapter._fs.get_or_create_folder.return_value = "folder"
-    adapter._fs.find_file_id_by_path.return_value = "folder"
+    adapter._fs.folder_id.return_value = "folder"
     adapter._tasks = OfflineTasks(session)
     dl.reset_mock()
     dl.add_torrents.side_effect = adapter.add_torrents

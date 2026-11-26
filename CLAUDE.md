@@ -111,6 +111,8 @@ SQLite via `aiosqlite` + SQLAlchemy async. Schema is managed by Alembic. On star
 
 The PikPak package `services/downloader/pikpak/` has one job per file. `session.py` holds the login, token file and `pikpak_retry_async`. `cloud_fs.py` (`CloudFs`) holds path lookup, listing and folder cleanup. `tasks.py` holds the offline task cache (`OfflineTasks`), `task_hash`, task states and the files each task resolves to. `adapter.py` (`PikPakDownloader`) implements the protocol by composing them.
 
+pikpakapi's `path_to_id` strips every part of a path and, for a missing folder, returns its nearest existing parent. So `CloudFs` turns a path into a folder only through `folder_id` (it checks the whole path resolved), reads listings through `_children` (every page), and walks subfolders by ID. `folder_key` (`domain/value_objects.py`) is that naming rule; `TorrentRepository.path_shared_with_others` compares saved paths with it, so two paths PikPak reads as one folder share it.
+
 Downloaders never read or write the database. Callers pass the save path of each torrent as `TrackedTorrent(hash, save_path)` (`domain/value_objects.py`), built by `TorrentRepository`:
 - `TorrentRepository.tracked(rows)` from rows the caller already holds (renamer, torrent-status endpoints).
 - `tracked_by_hashes(hashes)` when the caller only has hashes. It reads the row `get_by_hash` picks.

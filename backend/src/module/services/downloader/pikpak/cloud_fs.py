@@ -102,123 +102,77 @@ class CloudFs:
         logger.error(f"Failed to get or create folder: {path}")
         return None
 
-    async def find_file_id_by_path(
-        self,
-        cloud_path: str,
-        *,
-        warn_on_miss: bool = True,
-    ) -> str | None:
-        """Find a file ID by its full cloud path.
+    async def _children(self, folder_id: str) -> list[dict]:
+        """Every entry directly in ``folder_id``, read from all pages."""
+        entries: list[dict] = []
+        token = None
+        seen: set[str] = set()
+        while True:
+            page = await self._client.file_list(
+                parent_id=folder_id, next_page_token=token
+            )
+            entries.extend(page.get("files", []))
+            token = page.get("next_page_token")
+            if not token:
+                return entries
+            if token in seen:
+                raise RuntimeError(
+                    f"PikPak repeated a page token listing folder {folder_id}"
+                )
+            seen.add(token)
 
-        Validates full path resolution to avoid returning a parent folder ID
-        when the target file doesn't exist (which would cause file_rename to
-        rename the folder, corrupting directory structure).
+    async def find_file_id_by_path(self, cloud_path: str) -> str | None:
+        """ID of the file at ``cloud_path``, or None.
 
-        Args:
-            cloud_path: Full path like "/downloads/Bangumi/Series/S01E01.mkv".
-
-        Args:
-            warn_on_miss: When False, partial/missing resolution is logged at
-                debug level instead of warning. Use this for probe-style checks
-                where the caller has a fallback path and doesn't want noisy logs.
-
-        Returns:
-            File ID if found, None otherwise.
+        pikpakapi's ``path_to_id`` reads its cache before it lists, so a
+        rename cycle over one folder lists it once. It strips every part and
+        stops at the nearest existing parent, so the resolved names must spell
+        the folder as ``folder_key`` reads it and the file name exactly;
+        otherwise this would return a parent folder, or a file whose name
+        differs only by spaces.
         """
-        # Ensure path starts with /
-        if not cloud_path.startswith("/"):
-            cloud_path = f"/{cloud_path}"
-
-        # Use path_to_id to resolve the path - it returns list of {id, name} dicts
-        logger.debug(f"Looking up file ID for path: {cloud_path}")
+        folder, name = os.path.split(cloud_path)
+        key = folder_key(folder)
+        requested = f"{key}/{name}" if key else name
         try:
-            path_info = await self._client.path_to_id(cloud_path, create=False)
-            if path_info:
-                returned_path = "/".join([p.get("name", "") for p in path_info])
-                requested_path = "/".join(part for part in cloud_path.split("/") if part)
-
-                if returned_path != requested_path:
-                    log_fn = logger.warning if warn_on_miss else logger.debug
-                    log_fn(
-                        f"Partial path resolution in find_file_id_by_path: "
-                        f"requested '{cloud_path}' but resolved to "
-                        f"'/{returned_path}'. Returning None to prevent "
-                        f"operating on wrong file/folder."
-                    )
-                    return None
-
-                file_id = path_info[-1].get("id")
-                logger.debug(f"Found file ID: {file_id} for path: {cloud_path}")
-                return file_id
+            path_info = await self._client.path_to_id(f"/{requested}", create=False)
         except Exception as e:
             logger.debug(f"path_to_id failed for {cloud_path}: {e}")
-
-        log_fn = logger.warning if warn_on_miss else logger.debug
-        log_fn(f"Could not find file ID for path: {cloud_path}")
-        return None
+            return None
+        if not path_info or "/".join(p.get("name", "") for p in path_info) != requested:
+            logger.debug(f"No file at {cloud_path}")
+            return None
+        return path_info[-1].get("id")
 
     async def find_file_or_folder_id_by_name(
         self, parent_folder_path: str, name: str
     ) -> tuple[str | None, str]:
-        """Find a file or folder ID by exact name match in parent folder.
+        """ID and kind (``drive#file`` or ``drive#folder``) of the entry named
+        exactly ``name`` in the folder ``parent_folder_path``, or (None, "").
 
-        More reliable than path_to_id for similar filenames, especially
-        with Chinese characters where path_to_id may return incorrect results.
-
-        Args:
-            parent_folder_path: Parent folder path (e.g., "AB" or "/AB").
-            name: Exact filename or folder name to find.
-
-        Returns:
-            Tuple of (file_id, kind) where kind is 'drive#file' or 'drive#folder'.
-            Returns (None, "") if not found.
+        Reads the whole listing, so it finds names ``path_to_id`` cannot (a
+        name with surrounding spaces, similar Chinese names).
         """
-        # Ensure path starts with /
-        if not parent_folder_path.startswith("/"):
-            parent_folder_path = f"/{parent_folder_path}"
-
-        logger.debug(
-            f"Looking up file/folder by name: '{name}' in folder: {parent_folder_path}"
-        )
-
         try:
-            # Get folder ID first
-            path_info = await self._client.path_to_id(
-                parent_folder_path, create=False
-            )
-            if not path_info:
+            folder_id = await self.folder_id(parent_folder_path)
+            if not folder_id:
                 logger.debug(f"Parent folder not found: {parent_folder_path}")
                 return None, ""
-
-            folder_id = path_info[-1].get("id")
-            if not folder_id:
-                return None, ""
-
-            # List files in folder
-            result = await self._client.file_list(parent_id=folder_id)
-            files = result.get("files", [])
-
-            # Match by exact filename
-            for f in files:
-                if f.get("name") == name:
-                    file_id = f.get("id")
-                    kind = f.get("kind", "")
-                    logger.debug(f"Found {kind}: id={file_id} for name='{name}'")
-                    return file_id, kind
-
-            logger.debug(f"File/folder not found: '{name}' in {parent_folder_path}")
-            return None, ""
-
+            for entry in await self._children(folder_id):
+                if entry.get("name") == name:
+                    return entry.get("id"), entry.get("kind", "")
         except Exception as e:
-            logger.debug(f"Error finding file by name: {e}")
+            logger.debug(f"Error finding '{name}' in {parent_folder_path}: {e}")
             return None, ""
+        logger.debug(f"File/folder not found: '{name}' in {parent_folder_path}")
+        return None, ""
 
     async def resolve_file_id(self, path: str) -> str | None:
         """Find the file at ``path`` by full path, then by name in its folder.
 
         Returns None when nothing is found or the name match is a folder.
         """
-        file_id = await self.find_file_id_by_path(path, warn_on_miss=False)
+        file_id = await self.find_file_id_by_path(path)
         if file_id:
             return file_id
         file_id, kind = await self.find_file_or_folder_id_by_name(
@@ -227,228 +181,85 @@ class CloudFs:
         )
         return file_id if kind == "drive#file" else None
 
-    async def list_files_in_folder(
-        self,
-        folder_path: str,
-        _visited_ids: set[str] | None = None,
-        _depth: int = 0,
-    ) -> list[TorrentFile]:
-        """List all files in a PikPak cloud folder.
-
-        Recursively lists files, returning media/subtitle files for the Renamer.
-        Includes cycle detection to prevent infinite recursion from circular
-        folder references.
-
-        Args:
-            folder_path: Cloud folder path like "/downloads/Bangumi/Series Name/Season 1".
-            _visited_ids: Internal set of already-visited folder IDs (for cycle detection).
-            _depth: Internal recursion depth counter.
-
-        Returns:
-            List of TorrentFile objects with file names.
-        """
-        if _visited_ids is None:
-            _visited_ids = set()
-
-        # Safety: prevent infinite recursion
-        if _depth > MAX_FOLDER_DEPTH:
+    async def _walk_files(
+        self, folder_id: str, label: str, visited: set[str], depth: int
+    ) -> list[tuple[str, dict]]:
+        """Each file under ``folder_id`` with its path relative to it.
+        Walks by folder ID, so a subfolder name with spaces is read too."""
+        if depth > MAX_FOLDER_DEPTH:
+            logger.warning(f"Max folder depth ({MAX_FOLDER_DEPTH}) exceeded at: {label}")
+            return []
+        if folder_id in visited:
             logger.warning(
-                f"Max folder depth ({MAX_FOLDER_DEPTH}) exceeded at: {folder_path}"
+                f"Circular folder reference detected: {label} "
+                f"(folder_id={folder_id} already visited)"
             )
             return []
+        visited.add(folder_id)
+        found: list[tuple[str, dict]] = []
+        for entry in await self._children(folder_id):
+            name = entry.get("name", "")
+            kind = entry.get("kind", "")
+            if kind == "drive#file":
+                found.append((name, entry))
+            elif kind == "drive#folder" and entry.get("id"):
+                for rel, sub in await self._walk_files(
+                    entry["id"], f"{label}/{name}", visited, depth + 1
+                ):
+                    found.append((f"{name}/{rel}", sub))
+        return found
 
-        files: list[TorrentFile] = []
-
+    async def _tree(self, folder_path: str) -> list[tuple[str, dict]] | None:
+        """``_walk_files`` of the folder at ``folder_path``; None when it is
+        missing or cannot be read."""
         try:
-            # Get folder ID from path
-            if not folder_path.startswith("/"):
-                folder_path = f"/{folder_path}"
-
-            path_info = await self._client.path_to_id(folder_path, create=False)
-            if not path_info:
-                logger.debug(f"Folder not found: {folder_path}")
-                return files
-
-            # Validate we got the full path, not a partial match (stale path detection)
-            returned_path = "/".join([p.get("name", "") for p in path_info])
-            requested_path = folder_path.lstrip("/")
-
-            if returned_path != requested_path:
-                logger.warning(
-                    f"Stale path detected: requested '{folder_path}' "
-                    f"but PikPak only resolved to '/{returned_path}'. "
-                    f"Folder may have been moved or deleted."
-                )
-                return files  # Fail fast - don't list wrong folder
-
-            folder_id = path_info[-1].get("id")
+            folder_id = await self.folder_id(folder_path)
             if not folder_id:
-                return files
-
-            # Cycle detection: skip if we've already visited this folder
-            if folder_id in _visited_ids:
-                logger.warning(
-                    f"Circular folder reference detected: {folder_path} "
-                    f"(folder_id={folder_id} already visited)"
-                )
-                return files
-
-            _visited_ids.add(folder_id)
-
-            # List files in the folder
-            result = await self._client.file_list(parent_id=folder_id)
-            file_list = result.get("files", [])
-
-            for f in file_list:
-                file_name = f.get("name", "")
-                file_kind = f.get("kind", "")
-
-                # Include files (not folders)
-                if file_kind == "drive#file":
-                    files.append(
-                        TorrentFile(name=file_name, size=0, path=file_name)
-                    )
-                elif file_kind == "drive#folder":
-                    # Recursively list files in subfolders
-                    sub_path = f"{folder_path}/{file_name}"
-                    sub_files = await self.list_files_in_folder(
-                        sub_path, _visited_ids, _depth + 1
-                    )
-                    # Prepend subfolder name to file paths
-                    for sf in sub_files:
-                        files.append(
-                            TorrentFile(
-                                name=f"{file_name}/{sf.name}", size=0, path=f"{file_name}/{sf.path}"
-                            )
-                        )
-
+                logger.debug(f"Folder not found: {folder_path}")
+                return None
+            return await self._walk_files(folder_id, folder_path, set(), 0)
         except Exception as e:
             logger.warning(f"[PikPak] Error listing files in {folder_path}: {e}")
+            return None
 
-        return files
+    async def list_files_in_folder(self, folder_path: str) -> list[TorrentFile]:
+        """Media and subtitle files under ``folder_path``, recursively, with
+        paths relative to it, for the Renamer. Empty when the folder is missing."""
+        return [
+            TorrentFile(name=rel, size=0, path=rel)
+            for rel, _ in await self._tree(folder_path) or []
+        ]
 
     async def list_direct_files_in_folder(
         self, folder_path: str
     ) -> list[TorrentFile]:
-        """List only direct (non-recursive) files in a PikPak cloud folder.
+        """Files directly in ``folder_path``, not in its subfolders.
 
-        Unlike list_files_in_folder, this does NOT recurse into subfolders.
         Used to find media files that were moved from a collection subfolder
         to the save_path root by a previous rename cycle.
-
-        Args:
-            folder_path: Cloud folder path to list.
-
-        Returns:
-            List of TorrentFile objects for files directly in the folder.
         """
-        files: list[TorrentFile] = []
         try:
-            if not folder_path.startswith("/"):
-                folder_path = f"/{folder_path}"
-
-            path_info = await self._client.path_to_id(folder_path, create=False)
-            if not path_info:
-                return files
-
-            folder_id = path_info[-1].get("id")
+            folder_id = await self.folder_id(folder_path)
             if not folder_id:
-                return files
-
-            result = await self._client.file_list(parent_id=folder_id)
-            for f in result.get("files", []):
-                if f.get("kind") == "drive#file":
-                    file_name = f.get("name", "")
-                    files.append(
-                        TorrentFile(name=file_name, size=0, path=file_name)
-                    )
+                return []
+            entries = await self._children(folder_id)
         except Exception as e:
             logger.debug(f"[PikPak] Error listing direct files in {folder_path}: {e}")
-
-        return files
-
-    async def list_all_file_ids_in_folder(
-        self,
-        folder_path: str,
-        _visited_ids: set[str] | None = None,
-        _depth: int = 0,
-    ) -> list[str]:
-        """Recursively collect all file IDs in a folder and its subfolders.
-
-        Unlike list_files_in_folder which returns TorrentFile objects,
-        this returns the actual PikPak file IDs needed for move/delete operations.
-        Includes cycle detection to prevent infinite recursion from circular
-        folder references.
-
-        Args:
-            folder_path: Cloud folder path like "/downloads/Bangumi/Series Name/Season 1".
-            _visited_ids: Internal set of already-visited folder IDs (for cycle detection).
-            _depth: Internal recursion depth counter.
-
-        Returns:
-            List of file IDs for all files (not folders) in the tree.
-        """
-        if _visited_ids is None:
-            _visited_ids = set()
-
-        # Safety: prevent infinite recursion
-        if _depth > MAX_FOLDER_DEPTH:
-            logger.warning(
-                f"Max folder depth ({MAX_FOLDER_DEPTH}) exceeded at: {folder_path}"
-            )
             return []
+        return [
+            TorrentFile(name=entry.get("name", ""), size=0, path=entry.get("name", ""))
+            for entry in entries
+            if entry.get("kind") == "drive#file"
+        ]
 
-        file_ids: list[str] = []
-
-        try:
-            # Ensure path starts with /
-            if not folder_path.startswith("/"):
-                folder_path = f"/{folder_path}"
-
-            path_info = await self._client.path_to_id(folder_path, create=False)
-            if not path_info:
-                logger.debug(f"Folder not found: {folder_path}")
-                return file_ids
-
-            folder_id = path_info[-1].get("id")
-            if not folder_id:
-                return file_ids
-
-            # Cycle detection: skip if we've already visited this folder
-            if folder_id in _visited_ids:
-                logger.warning(
-                    f"Circular folder reference detected: {folder_path} "
-                    f"(folder_id={folder_id} already visited)"
-                )
-                return file_ids
-
-            _visited_ids.add(folder_id)
-
-            # List files in the folder
-            result = await self._client.file_list(parent_id=folder_id)
-            file_list = result.get("files", [])
-
-            for f in file_list:
-                file_id = f.get("id")
-                file_kind = f.get("kind", "")
-                file_name = f.get("name", "")
-
-                if file_kind == "drive#file":
-                    # It's a file - collect its ID
-                    if file_id:
-                        file_ids.append(file_id)
-                elif file_kind == "drive#folder":
-                    # It's a folder - recurse into it
-                    sub_path = f"{folder_path}/{file_name}"
-                    sub_ids = await self.list_all_file_ids_in_folder(
-                        sub_path, _visited_ids, _depth + 1
-                    )
-                    file_ids.extend(sub_ids)
-
-        except Exception as e:
-            logger.debug(f"Error listing file IDs in {folder_path}: {e}")
-
-        return file_ids
+    async def list_all_file_ids_in_folder(self, folder_path: str) -> list[str]:
+        """IDs of every file under ``folder_path``, recursively, for a move or
+        delete. Empty when the folder is missing or cannot be read in full."""
+        return [
+            entry["id"]
+            for _, entry in await self._tree(folder_path) or []
+            if entry.get("id")
+        ]
 
     async def delete_empty_folder(
         self, folder_path: str, retries: int = 3, delay: float = 1.0
@@ -475,14 +286,9 @@ class CloudFs:
 
         for attempt in range(retries):
             try:
-                # Get folder ID
-                path_info = await self._client.path_to_id(folder_path, create=False)
-                if not path_info:
-                    logger.debug(f"Folder not found (already deleted?): {folder_path}")
-                    return True
-
-                folder_id = path_info[-1].get("id")
+                folder_id = await self.folder_id(folder_path)
                 if not folder_id:
+                    logger.debug(f"Folder not found (already deleted?): {folder_path}")
                     return True
 
                 # Check if folder is empty

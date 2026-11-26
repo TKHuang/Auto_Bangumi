@@ -51,6 +51,20 @@ def completed(torrent_hash, save_path=DB_PATH):
     )
 
 
+def resolve_every_path(last_id="folder_123"):
+    """``path_to_id`` of a drive where every requested folder exists: one
+    record per part, stripped as pikpakapi strips it, the last one ``last_id``."""
+
+    async def path_to_id(path, create=False):
+        names = [p.strip() for p in path.split("/") if len(p) > 0]
+        return [
+            {"id": last_id if i == len(names) - 1 else f"id_{n}", "name": n}
+            for i, n in enumerate(names)
+        ]
+
+    return path_to_id
+
+
 @pytest.fixture(autouse=True)
 def fresh_account_auth(monkeypatch):
     """Each test starts with no shared login state."""
@@ -72,9 +86,7 @@ def mock_pikpak_api():
             return_value={"task": {"id": "test_task_123"}}
         )
         mock_instance.offline_list = AsyncMock(return_value={"tasks": []})
-        mock_instance.path_to_id = AsyncMock(
-            return_value=[{"id": "folder_123", "name": "AutoBangumi"}]
-        )
+        mock_instance.path_to_id = AsyncMock(side_effect=resolve_every_path())
         mock_instance.file_list = AsyncMock(return_value={"files": []})
         mock_instance.file_rename = AsyncMock()
         mock_instance.delete_tasks = AsyncMock()
@@ -437,13 +449,7 @@ class TestPikPakDownloaderTorrents:
                 ]
             }
         )
-        mock_instance.path_to_id = AsyncMock(
-            return_value=[
-                {"id": "dl_id", "name": "downloads"},
-                {"id": "bg_id", "name": "Bangumi"},
-                {"id": "season_id", "name": "Season 1"},
-            ]
-        )
+        mock_instance.path_to_id = AsyncMock(side_effect=resolve_every_path("season_id"))
         mock_instance.file_list = AsyncMock(
             return_value={
                 "files": [
@@ -1259,12 +1265,7 @@ class TestPikPakDownloaderTorrents:
 
         mock_response = MagicMock(status_code=200, text="OK")
         mock_instance.httpx_client.request = AsyncMock(return_value=mock_response)
-        mock_instance.path_to_id = AsyncMock(
-            side_effect=[
-                [{"id": "season_id", "name": "downloads/Bangumi/Season 1"}],
-                [{"id": "season_id", "name": "downloads/Bangumi/Season 1"}],
-            ]
-        )
+        mock_instance.path_to_id = AsyncMock(side_effect=resolve_every_path("season_id"))
         mock_instance.file_list = AsyncMock(
             return_value={
                 "files": [
@@ -1466,13 +1467,7 @@ class TestPikPakDownloaderTorrents:
                 ]
             }
         )
-        mock_instance.path_to_id = AsyncMock(
-            return_value=[
-                {"id": "dl_id", "name": "downloads"},
-                {"id": "bg_id", "name": "Bangumi"},
-                {"id": "season_id", "name": "Season 1"},
-            ]
-        )
+        mock_instance.path_to_id = AsyncMock(side_effect=resolve_every_path("season_id"))
         mock_instance.file_list = AsyncMock(
             return_value={
                 "files": [
@@ -1706,7 +1701,7 @@ class TestCollectionTorrentDetection:
 
         mock_instance.path_to_id = AsyncMock(side_effect=path_to_id_side_effect)
 
-        async def file_list_side_effect(parent_id=None):
+        async def file_list_side_effect(parent_id=None, **_):
             if parent_id == "col_id":
                 return {
                     "files": [
@@ -1763,7 +1758,7 @@ class TestCollectionTorrentDetection:
 
         mock_instance.path_to_id = AsyncMock(side_effect=path_to_id_side_effect)
 
-        async def file_list_side_effect(parent_id=None):
+        async def file_list_side_effect(parent_id=None, **_):
             if parent_id == "col_id":
                 return {
                     "files": [
@@ -2291,7 +2286,7 @@ class TestStalePathDetection:
         assert len(files) == 2
         assert files[0].name == "episode01.mkv"
         assert files[1].name == "episode02.mkv"
-        mock_instance.file_list.assert_called_once_with(parent_id="season_id")
+        mock_instance.file_list.assert_called_once_with(parent_id="season_id", next_page_token=None)
 
 
 class TestInvalidatePathCache:
@@ -2361,7 +2356,7 @@ class TestCollectionRetriggerRootFiles:
 
         file_list_call_count = 0
 
-        async def file_list_side_effect(parent_id=None):
+        async def file_list_side_effect(parent_id=None, **_):
             nonlocal file_list_call_count
             file_list_call_count += 1
             if parent_id == "col_id":
@@ -2436,7 +2431,7 @@ class TestCollectionRetriggerRootFiles:
 
         mock_instance.path_to_id = AsyncMock(side_effect=path_to_id_side_effect)
 
-        async def file_list_side_effect(parent_id=None):
+        async def file_list_side_effect(parent_id=None, **_):
             if parent_id == "collection_id":
                 return {
                     "files": [
@@ -2512,7 +2507,7 @@ class TestCollectionRetriggerRootFiles:
 
         mock_instance.path_to_id = AsyncMock(side_effect=path_to_id_side_effect)
 
-        async def file_list_side_effect(parent_id=None):
+        async def file_list_side_effect(parent_id=None, **_):
             if parent_id == "col_id":
                 return {"files": [
                     {"name": "episode01.mkv", "kind": "drive#file", "id": "e1"},
@@ -2559,7 +2554,7 @@ class TestCollectionRetriggerRootFiles:
 
         mock_instance.path_to_id = AsyncMock(side_effect=path_to_id_side_effect)
 
-        async def file_list_side_effect(parent_id=None):
+        async def file_list_side_effect(parent_id=None, **_):
             if parent_id == "col_id":
                 return {"files": [
                     {"name": "ep01.mkv", "kind": "drive#file", "id": "e1"},
