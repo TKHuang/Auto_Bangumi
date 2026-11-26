@@ -21,7 +21,7 @@ async def completion_counts(session: AsyncSession) -> dict[int, int] | None:
     error_states = {"error", "missing"}
 
     torrents_by_bangumi: dict[int, list] = {}
-    for orm_bangumi in await bangumi_repo.get_active():
+    for orm_bangumi in await bangumi_repo.get_listed():
         if orm_bangumi.id:
             torrents_by_bangumi[orm_bangumi.id] = (
                 await torrent_repo.get_visible_by_bangumi(orm_bangumi.id)

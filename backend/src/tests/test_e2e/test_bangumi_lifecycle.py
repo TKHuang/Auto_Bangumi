@@ -29,9 +29,9 @@ class TestDisableBangumi:
         resp = client.delete(f"/api/v1/bangumi/disable/{bangumi_id}?file=false")
         assert resp.status_code == 200
 
-        # get_all filters deleted=False by default, so the bangumi disappears
-        remaining = get_all_bangumi(client).json()
-        assert all(b["id"] != bangumi_id for b in remaining)
+        # The list keeps it, marked deleted, so the WebUI greys its card
+        listed = {b["id"]: b["deleted"] for b in get_all_bangumi(client).json()}
+        assert listed[bangumi_id] is True
 
         # But direct GET still finds it
         detail = client.get(f"/api/v1/bangumi/get/{bangumi_id}").json()
@@ -72,8 +72,8 @@ class TestDisableBangumi:
         )
         assert resp.status_code == 200
 
-        remaining = get_all_bangumi(client).json()
-        assert len(remaining) == 0
+        listed = get_all_bangumi(client).json()
+        assert sorted(b["id"] for b in listed if b["deleted"]) == sorted(ids)
 
 
 # ---------------------------------------------------------------------------
@@ -95,8 +95,8 @@ class TestEnableBangumi:
         client.delete(f"/api/v1/bangumi/disable/{bangumi_id}?file=false")
         detail = client.get(f"/api/v1/bangumi/get/{bangumi_id}").json()
         assert detail["deleted"] is True
-        remaining = get_all_bangumi(client).json()
-        assert all(b["id"] != bangumi_id for b in remaining)
+        listed = {b["id"]: b["deleted"] for b in get_all_bangumi(client).json()}
+        assert listed[bangumi_id] is True
 
         # Enable
         resp = client.patch(f"/api/v1/bangumi/enable/{bangumi_id}")
@@ -104,8 +104,8 @@ class TestEnableBangumi:
 
         detail = client.get(f"/api/v1/bangumi/get/{bangumi_id}").json()
         assert detail["deleted"] is False
-        restored = get_all_bangumi(client).json()
-        assert any(b["id"] == bangumi_id for b in restored)
+        listed = {b["id"]: b["deleted"] for b in get_all_bangumi(client).json()}
+        assert listed[bangumi_id] is False
 
     def test_enable_nonexistent(self, authed_client):
         """GET /bangumi/enable/999 returns 404."""

@@ -183,7 +183,7 @@ class TestBangumiRepository:
         assert found is not None
         assert found.deleted is True
 
-    async def test_get_active_returns_only_active_bangumi(self, db_session):
+    async def test_get_listed_keeps_disabled_and_skips_pending_review(self, db_session):
         repo = BangumiRepository(db_session)
         s1 = await _add_series(db_session, suffix="1")
         s2 = await _add_series(db_session, suffix="2")
@@ -194,10 +194,9 @@ class TestBangumiRepository:
         await repo.create({"series_id": s3.id, "group_name": "Group3", "pending_review": True})
         await repo.soft_delete(b2.id)
 
-        active = await repo.get_active()
+        listed = await repo.get_listed()
 
-        assert len(active) == 1
-        assert active[0].group_name == "Group1"
+        assert sorted(b.group_name for b in listed) == ["Group1", "Group2"]
 
     async def test_get_pending_review_returns_pending_bangumi(self, db_session):
         repo = BangumiRepository(db_session)
