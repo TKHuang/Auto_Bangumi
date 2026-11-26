@@ -334,7 +334,7 @@ def test_series_title_change_to_the_same_folder_renames_under_the_locks(authed_c
     FakeTasks(dl)
 
     with renames_seen_with_locks() as seen:
-        resp = client.patch("/api/v1/series/1", json={"canonical_title": series_title() + "."})
+        resp = client.patch("/api/v1/series/1", json={"canonical_title": series_title() + " "})
 
     assert resp.status_code == 200
     assert seen == {1: True}
@@ -364,7 +364,7 @@ def test_series_title_change_reads_the_folder_after_taking_the_rename_lock(authe
     with renames_seen_with_locks() as seen, patch.object(
         series_api, "rename_lock_guard", guard_after_another_rename
     ):
-        resp = client.patch("/api/v1/series/1", json={"canonical_title": title + "."})
+        resp = client.patch("/api/v1/series/1", json={"canonical_title": title + " "})
 
     assert resp.status_code == 200
     assert seen == {1: True}
