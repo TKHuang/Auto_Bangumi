@@ -1351,12 +1351,7 @@ class TestPikPakDownloaderTorrents:
 
         mock_response = MagicMock(status_code=200, text="OK")
         mock_instance.httpx_client.request = AsyncMock(return_value=mock_response)
-        mock_instance.path_to_id = AsyncMock(
-            side_effect=[
-                [{"id": "season_id", "name": season_path}],
-                [{"id": "season_id", "name": season_path}],
-            ]
-        )
+        mock_instance.path_to_id = AsyncMock(side_effect=resolve_every_path("season_id"))
         mock_instance.file_list = AsyncMock(return_value={"files": []})
 
         result = await pikpak_downloader.torrents_delete(
@@ -1942,12 +1937,12 @@ class TestPikPakRenameFile:
 
         async def path_to_id_side_effect(path, create=False):
             if path == "/downloads/Bangumi":
-                return [{"id": "folder_id", "name": "downloads/Bangumi"}]
+                return [{"id": "downloads_id", "name": "downloads"}, {"id": "folder_id", "name": "Bangumi"}]
             if path in {
                 f"/downloads/Bangumi/{old_name}",
                 f"/downloads/Bangumi/{new_name}",
             }:
-                return [{"id": "folder_id", "name": "downloads/Bangumi"}]
+                return [{"id": "downloads_id", "name": "downloads"}, {"id": "folder_id", "name": "Bangumi"}]
             return None
 
         mock_instance.path_to_id = AsyncMock(side_effect=path_to_id_side_effect)
@@ -1988,7 +1983,7 @@ class TestPikPakRenameFile:
 
         async def path_to_id_side_effect(path, create=False):
             if path.startswith("/downloads/Bangumi"):
-                return [{"id": "folder_id", "name": "downloads/Bangumi"}]
+                return [{"id": "downloads_id", "name": "downloads"}, {"id": "folder_id", "name": "Bangumi"}]
             return None
 
         mock_instance.path_to_id = AsyncMock(side_effect=path_to_id_side_effect)
@@ -2022,12 +2017,12 @@ class TestPikPakRenameFile:
 
         async def path_to_id_side_effect(path, create=False):
             if path == "/downloads/Bangumi":
-                return [{"id": "folder_id", "name": "downloads/Bangumi"}]
+                return [{"id": "downloads_id", "name": "downloads"}, {"id": "folder_id", "name": "Bangumi"}]
             if path in {
                 f"/downloads/Bangumi/{old_name}",
                 f"/downloads/Bangumi/{new_name}",
             }:
-                return [{"id": "folder_id", "name": "downloads/Bangumi"}]
+                return [{"id": "downloads_id", "name": "downloads"}, {"id": "folder_id", "name": "Bangumi"}]
             return None
 
         mock_instance.path_to_id = AsyncMock(side_effect=path_to_id_side_effect)
@@ -2277,7 +2272,10 @@ class TestStalePathDetection:
         )
 
         assert files == []
-        mock_instance.file_list.assert_not_called()
+        # Only Bangumi is listed, to look for "Title" past the page pikpakapi read.
+        mock_instance.file_list.assert_called_once_with(
+            parent_id="bangumi_id", next_page_token=None
+        )
 
     @pytest.mark.asyncio
     async def test_valid_path_returns_files(self, pikpak_downloader, mock_pikpak_api):

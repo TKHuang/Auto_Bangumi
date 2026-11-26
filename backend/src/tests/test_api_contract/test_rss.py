@@ -1023,6 +1023,24 @@ class TestDeleteRSSFilesOwnership:
         assert response.status_code == 200
         return downloader
 
+    async def test_a_failed_file_delete_keeps_the_feed_to_retry(self, db_session):
+        from module.api.v1 import rss as rss_api
+        from module.domain.models.rss import RSSItem
+        from module.domain.models.torrent import TorrentState
+        from module.services import rss_feeds
+
+        await self._seed(db_session, TorrentState.EXCLUDED)
+        downloader = AsyncMock()
+        downloader.torrents_delete.side_effect = RuntimeError("too frequent")
+
+        with patch.object(rss_feeds, "create_downloader", return_value=downloader), \
+                pytest.raises(RuntimeError):
+            await rss_api.delete_rss(1, True, db_session)
+
+        await db_session.rollback()
+        assert await db_session.get(RSSItem, 1) is not None
+        downloader.torrents_delete.assert_awaited_once()
+
     async def test_excluded_sentinel_does_not_trash_other_rss_folder(self, db_session):
         from module.domain.models.torrent import Torrent, TorrentState
 

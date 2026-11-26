@@ -797,6 +797,23 @@ class TestListedDisabledBangumiIsSafe:
         assert resp.status_code == 200
         mock_dl.torrents_delete.assert_not_awaited()
 
+    def test_disable_with_files_that_fails_leaves_the_rule_to_retry(
+        self, authed_client
+    ):
+        client, mock_dl, token = authed_client
+        add_non_aggregate_rss(client)
+        assert _sql("select count(*) from torrent where bangumi_id=1")[0][0] > 0
+        mock_dl.torrents_delete.side_effect = RuntimeError("too frequent")
+
+        assert client.delete("/api/v1/bangumi/disable/1?file=true").status_code >= 500
+
+        assert _sql("select deleted from bangumi where id=1") == [(0,)]
+        mock_dl.torrents_delete.side_effect = None
+        mock_dl.torrents_delete.reset_mock()
+        assert client.delete("/api/v1/bangumi/disable/1?file=true").status_code == 200
+        mock_dl.torrents_delete.assert_awaited_once()
+        assert _sql("select deleted from bangumi where id=1") == [(1,)]
+
     def test_update_does_not_enable_or_disable_a_rule(self, authed_client):
         client, mock_dl, token = authed_client
         add_non_aggregate_rss(client)
