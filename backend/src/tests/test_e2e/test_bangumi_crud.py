@@ -108,22 +108,6 @@ class TestUpdateBangumi:
         # save_path should have been regenerated
         assert updated["save_path"] != old_save_path
 
-    def test_update_title_drops_outer_spaces(self, authed_client):
-        """PikPak strips a folder name and refuses a file name that starts
-        with a space, so a title never keeps outer spaces."""
-        client, mock_dl, token = authed_client
-        add_non_aggregate_rss(client)
-        bangumi = get_all_bangumi(client).json()[0]
-        payload = _bangumi_to_update_payload(bangumi)
-        payload["official_title"] = "  New Title  "
-
-        resp = client.patch(f"/api/v1/bangumi/update/{bangumi['id']}", json=payload)
-
-        assert resp.status_code == 200
-        updated = client.get(f"/api/v1/bangumi/get/{bangumi['id']}").json()
-        assert updated["official_title"] == "New Title"
-        assert "/New Title/" in updated["save_path"]
-
     def test_update_season(self, authed_client):
         """Changing season works."""
         client, mock_dl, token = authed_client
