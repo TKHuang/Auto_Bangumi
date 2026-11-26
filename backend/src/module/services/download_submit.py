@@ -96,18 +96,27 @@ async def mark_submitted(
 
 
 async def tracked_for_rollback(
-    torrent_repo: TorrentRepository, hashes: list[str]
+    torrent_repo: TorrentRepository, submitted: dict[str, str]
 ) -> OwnedTorrents:
-    """Where the torrents being rolled back were saved.
+    """Where the torrents being rolled back were submitted, ``{hash: save_path}``.
 
-    The failed transaction can refuse reads. The torrents are still removed
-    from the downloader then, only without the folder cleanup.
+    The folder comes from the submit, not from stored rows: a row may still
+    name an older folder, and the downloader deletes only tasks in the
+    tracked folder. The failed transaction can refuse reads; the torrents
+    are still removed then, only without the whole-folder cleanup.
     """
+    torrents = [
+        TrackedTorrent(hash=TorrentRepository._norm(h), save_path=path)
+        for h, path in submitted.items()
+    ]
     try:
-        return await torrent_repo.tracked_with_ownership(hashes)
+        owns_folder = (
+            await torrent_repo.tracked_with_ownership(list(submitted))
+        ).owns_folder
     except Exception as e:
-        logger.warning(f"[Submit] Could not read save paths for rollback: {e}")
-        return OwnedTorrents(torrents=[], owns_folder=_owns_no_folder)
+        logger.warning(f"[Submit] Could not read folder owners for rollback: {e}")
+        owns_folder = _owns_no_folder
+    return OwnedTorrents(torrents=torrents, owns_folder=owns_folder)
 
 
 async def _owns_no_folder(_torrent: TrackedTorrent) -> bool:
@@ -117,7 +126,7 @@ async def _owns_no_folder(_torrent: TrackedTorrent) -> bool:
 async def undo_submitted(
     session: AsyncSession,
     downloader: DownloaderProtocol,
-    submitted: list[str],
+    submitted: dict[str, str],
     owner_ids: set[int],
 ) -> None:
     """Roll back the failed transaction and remove what was submitted, files too.
@@ -132,14 +141,17 @@ async def undo_submitted(
         return
     torrent_repo = TorrentRepository(session)
     try:
-        shared = await torrent_repo.get_hashes_owned_elsewhere(submitted, owner_ids)
+        shared = await torrent_repo.get_hashes_owned_elsewhere(list(submitted), owner_ids)
     except Exception as e:
         logger.error(
             f"[Submit] Could not read torrent owners, leaving "
             f"{len(submitted)} submitted torrents in the downloader: {e}"
         )
         return
-    owned = [h for h in submitted if TorrentRepository._norm(h) not in shared]
+    owned = {
+        h: path for h, path in submitted.items()
+        if TorrentRepository._norm(h) not in shared
+    }
     if not owned:
         return
     logger.warning(
@@ -147,7 +159,7 @@ async def undo_submitted(
     )
     try:
         await downloader.torrents_delete(
-            owned,
+            list(owned),
             await tracked_for_rollback(torrent_repo, owned),
             delete_files=True,
         )

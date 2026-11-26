@@ -29,6 +29,7 @@ class BackfillResult:
     count: int = 0
     all_filtered: bool = False
     added: list[str] = field(default_factory=list)
+    save_path: str = ""
 
 
 class RSSEngine:
@@ -311,7 +312,10 @@ class RSSEngine:
                 f"[Engine] download_bangumi {bangumi_id}: saving the submitted "
                 f"torrents failed, removing them from the downloader: {e}"
             )
-            await undo_submitted(session, downloader, result.added, {bangumi_id})
+            await undo_submitted(
+                session, downloader, dict.fromkeys(result.added, result.save_path),
+                {bangumi_id},
+            )
             raise
 
         return BackfillResult(
@@ -319,4 +323,5 @@ class RSSEngine:
             message=f"Downloaded {len(new_torrents)} torrents",
             count=len(new_torrents),
             added=result.added,
+            save_path=result.save_path,
         )

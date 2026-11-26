@@ -339,7 +339,10 @@ class SeasonCollectorService:
                 try:
                     await downloader.torrents_delete(
                         successfully_added_hashes,
-                        await tracked_for_rollback(torrent_repo, successfully_added_hashes),
+                        await tracked_for_rollback(
+                            torrent_repo,
+                            dict.fromkeys(successfully_added_hashes, save_path),
+                        ),
                         delete_files=True,
                     )
                 except Exception as cleanup_error:
@@ -375,7 +378,7 @@ class SeasonCollectorService:
         bangumi_repo = BangumiRepository(session)
         torrent_repo = TorrentRepository(session)
         rss_repo = RSSRepository(session)
-        submitted: list[str] = []
+        submitted: dict[str, str] = {}
         created_ids: set[int] = set()
 
         try:
@@ -468,7 +471,7 @@ class SeasonCollectorService:
                         outcome.bangumi_id,
                         included_hashes=item.included_hashes,
                     )
-                    submitted.extend(result.added)
+                    submitted.update(dict.fromkeys(result.added, result.save_path))
                     outcomes[index] = replace(outcome, download=result)
                     if result.all_filtered:
                         await bangumi_repo.update_pending_review(

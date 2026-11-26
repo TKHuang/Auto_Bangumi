@@ -38,15 +38,21 @@ class CloudFs:
             logger.debug("[PikPak] Cleared _path_id_cache")
 
     async def folder_id(self, path: str) -> str | None:
-        """ID of the folder at ``path``, or None when it does not exist."""
-        if not path.startswith("/"):
-            path = f"/{path}"
+        """ID of the folder at ``path``, or None when it does not exist.
+
+        ``path_to_id`` resolves a missing folder to its nearest existing
+        parent, so the resolved names must spell the whole path."""
+        requested = path.strip("/")
         try:
-            path_info = await self._client.path_to_id(path, create=False)
+            path_info = await self._client.path_to_id(f"/{requested}", create=False)
         except Exception as e:
             logger.debug(f"[PikPak] Could not look up folder {path}: {e}")
             return None
-        return path_info[-1].get("id") if path_info else None
+        if not path_info:
+            return None
+        if "/".join(p.get("name", "") for p in path_info) != requested:
+            return None
+        return path_info[-1].get("id")
 
     async def live_parent_id(self, file_id: str) -> str | None:
         """Folder that holds ``file_id`` now. None when the file is gone,

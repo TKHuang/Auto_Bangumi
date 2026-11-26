@@ -548,7 +548,6 @@ class PikPakDownloader:
             logger.debug(f"Error deleting full save_path '{current_path}': {e}")
             return False
 
-    @pikpak_retry_async(max_retries=3, initial_delay=5.0)
     async def _lives_elsewhere(
         self,
         task: dict,
@@ -570,6 +569,7 @@ class PikPakDownloader:
             folder_ids[path] = await self._fs.folder_id(path)
         return parent != folder_ids[path]
 
+    @pikpak_retry_async(max_retries=3, initial_delay=5.0)
     async def torrents_delete(
         self,
         hashes: list[str],
@@ -595,6 +595,7 @@ class PikPakDownloader:
             return True
 
         await self._session.ensure_valid_token()
+        self._fs.invalidate_path_cache()
 
         normalized_hashes = [h.lower() for h in hashes]
         tracked_by_hash = self._by_hash(tracked.torrents)

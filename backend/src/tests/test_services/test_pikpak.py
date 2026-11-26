@@ -613,7 +613,10 @@ class TestPikPakDownloaderTorrents:
             }
         )
         mock_instance.path_to_id = AsyncMock(
-            return_value=[{"id": "season_folder", "name": "Season 1"}]
+            return_value=[
+                {"id": "downloads_dir", "name": "downloads"},
+                {"id": "season_folder", "name": "Bangumi"},
+            ]
         )
         parents = {"our_file": "season_folder", "their_file": "other_folder"}
 
