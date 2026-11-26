@@ -119,7 +119,7 @@ describe('rss store single delete', () => {
     await store.getAll();
     const beforeDelete = store.getAll();
     await store.deleteOne(9, false);
-    expect(apiRSS.delete).toHaveBeenCalledWith(9, false);
+    expect(apiRSS.delete).toHaveBeenCalledWith(9, false, true);
     expect(store.rss.map(({ id }) => id)).toEqual([7]);
     older.answer([feed(7), feed(9)]);
     await beforeDelete;

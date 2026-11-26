@@ -1877,6 +1877,30 @@ class TestPikPakRenameFile:
         mock_instance.file_batch_move.assert_not_awaited()
 
     @pytest.mark.asyncio
+    async def test_a_throttled_file_check_retries_the_re_rename(
+        self, pikpak_downloader, mock_pikpak_api
+    ):
+        _, mock_instance = mock_pikpak_api
+        h = "d" * 40
+        mock_instance.offline_list = AsyncMock(return_value={"tasks": [{
+            "id": "task", "file_id": "episode_file", "phase": "PHASE_TYPE_COMPLETE",
+            "file_url": f"magnet:?xt=urn:btih:{h}",
+        }]})
+        throttled = PikpakException("Aborted - Your operation is too frequent")
+
+        with patch.object(pikpak_downloader._fs, "resolve_file_id", AsyncMock(return_value=None)), \
+                patch.object(pikpak_downloader._fs, "is_file", AsyncMock(side_effect=[throttled, True])), \
+                patch("module.services.downloader.pikpak.session.asyncio.sleep", AsyncMock()):
+            result = await pikpak_downloader.torrents_rename_file(
+                completed(h), "Raw 01.mkv", "Show S01E01.mkv"
+            )
+
+        assert result == RenameOutcome.OK
+        mock_instance.file_rename.assert_awaited_once_with(
+            id="episode_file", new_file_name="Show S01E01.mkv"
+        )
+
+    @pytest.mark.asyncio
     async def test_rename_conflict_leaves_source_name_and_location_unchanged(
         self, pikpak_downloader, mock_pikpak_api
     ):

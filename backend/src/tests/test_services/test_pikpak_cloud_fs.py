@@ -18,6 +18,7 @@ class FakeDrive:
         self.items: dict[str, dict] = {}
         self.trashed: list[list[str]] = []
         self.created: list[str] = []
+        self.listed: list[str | None] = []
         self._path_id_cache: dict = {}
         self._add(None, tree)
 
@@ -38,6 +39,7 @@ class FakeDrive:
         return parent
 
     async def file_list(self, size=100, parent_id=None, next_page_token=None, **_):
+        self.listed.append(parent_id)
         children = [
             {k: v for k, v in f.items() if k != "parent"}
             for f in self.items.values()
@@ -67,6 +69,13 @@ class FakeDrive:
 
     async def delete_to_trash(self, ids):
         self.trashed.append(ids)
+        for item_id in ids:
+            self._drop(item_id)
+
+    def _drop(self, item_id):
+        for child in [i for i, f in self.items.items() if f["parent"] == item_id]:
+            self._drop(child)
+        self.items.pop(item_id, None)
 
 
 def season(*names):
@@ -231,3 +240,67 @@ async def test_a_failed_listing_is_not_an_empty_folder():
     drive.file_list = file_list
 
     assert await CloudFs(drive).list_all_file_ids_in_folder("/downloads/Show/Season 1") is None
+
+
+@pytest.mark.asyncio
+async def test_a_folder_named_with_a_trailing_space_is_not_its_stripped_sibling():
+    drive = FakeDrive({"downloads": {"Show": {"Season 1": {
+        "Batch": season("ep01.mkv"),
+        "Batch ": season("sp01.mkv"),
+    }}}})
+    fs = CloudFs(drive)
+    spaced = drive.id_of("downloads", "Show", "Season 1", "Batch ")
+
+    assert await fs.folder_id("/downloads/Show/Season 1/Batch ") == spaced
+    assert await fs.resolve_file_id("/downloads/Show/Season 1/Batch /sp01.mkv") == (
+        drive.id_of("downloads", "Show", "Season 1", "Batch ", "sp01.mkv")
+    )
+
+
+@pytest.mark.asyncio
+async def test_a_folder_is_never_resolved_as_a_file():
+    drive = FakeDrive({"downloads": {"Show": {"Season 1": {"ep01.mkv": season("x.mkv")}}}})
+
+    assert await CloudFs(drive).resolve_file_id("/downloads/Show/Season 1/ep01.mkv") is None
+
+
+@pytest.mark.asyncio
+async def test_creating_folders_lists_no_folder_it_just_made_and_remembers_them():
+    drive = FakeDrive({"downloads": {"Other": {}}})
+    fs = CloudFs(drive)
+
+    first = await fs.get_or_create_folder("/downloads/NewShow/Season 1")
+    new_show = drive.id_of("downloads", "NewShow")
+    listed_by_first = list(drive.listed)
+    drive.listed.clear()
+    again = await fs.get_or_create_folder("/downloads/NewShow/Season 1")
+
+    assert new_show not in listed_by_first
+    assert again == first == drive.id_of("downloads", "NewShow", "Season 1")
+    assert drive.listed == []
+    assert drive.created == ["NewShow", "Season 1"]
+
+
+@pytest.mark.asyncio
+async def test_a_folder_found_past_a_later_page_is_remembered():
+    drive = FakeDrive({"downloads": crowded(Show={"Season 1": season("e1.mkv")})})
+    fs = CloudFs(drive)
+
+    await fs.folder_id("/downloads/Show/Season 1")
+    drive.listed.clear()
+
+    assert await fs.folder_id("/downloads/Show/Season 1") == drive.id_of(
+        "downloads", "Show", "Season 1"
+    )
+    assert drive.listed == []
+
+
+@pytest.mark.asyncio
+async def test_a_trashed_empty_folder_is_not_found_again():
+    drive = FakeDrive({"downloads": {"Show": {"Batch": {}}}})
+    fs = CloudFs(drive)
+    assert await fs.folder_id("/downloads/Show/Batch")
+
+    assert await fs.delete_empty_folder("/downloads/Show/Batch") is True
+
+    assert await fs.folder_id("/downloads/Show/Batch") is None
