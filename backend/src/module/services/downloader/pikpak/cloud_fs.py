@@ -8,14 +8,22 @@ import os
 
 from pikpakapi import PikPakApi
 
-from module.domain.value_objects import folder_key
-
 from ..interface import TorrentFile
 
 logger = logging.getLogger(__name__)
 
 # Maximum folder recursion depth to prevent infinite loops
 MAX_FOLDER_DEPTH = 20
+
+
+def _parts(path: str) -> list[str]:
+    return [part for part in path.split("/") if part]
+
+
+def _names_part(name: str, part: str) -> bool:
+    """A folder ``name`` is the path ``part``: pikpakapi creates folders with
+    each part stripped, so ``" Show"`` names the folder ``"Show"``."""
+    return name == part or name == part.strip()
 
 
 class CloudFs:
@@ -41,17 +49,78 @@ class CloudFs:
 
     async def folder_id(self, path: str) -> str | None:
         """ID of the folder at ``path``, or None when it does not exist.
-        Raises when PikPak cannot answer.
+        Raises when PikPak cannot answer."""
+        return await self._folder(_parts(path), create=False)
 
-        ``path_to_id`` resolves a missing folder to its nearest existing
-        parent, so the resolved names must spell the whole path."""
-        requested = folder_key(path)
-        path_info = await self._client.path_to_id(f"/{requested}", create=False)
-        if not path_info:
+    async def _folder(self, parts: list[str], create: bool) -> str | None:
+        """ID of the folder ``parts`` names; with ``create``, make the missing ones.
+
+        pikpakapi's ``path_to_id`` reads its cache first, so it is asked
+        first. It strips every part, answers a missing folder with its
+        nearest existing parent, and, below a folder it found on a later page,
+        lists the next folder from that page's token and misses. So its
+        answer is kept only as far as each name is the part, and the rest is
+        listed here in full.
+        """
+        if not parts:
             return None
-        if "/".join(p.get("name", "") for p in path_info) != requested:
-            return None
-        return path_info[-1].get("id")
+        resolved = await self._client.path_to_id("/" + "/".join(parts), create=False)
+        folder, depth = None, 0
+        for record, part in zip(resolved or [], parts):
+            if record.get("file_type") == "file" or not _names_part(
+                record.get("name", ""), part
+            ):
+                break
+            folder, depth = record.get("id"), depth + 1
+        for part in parts[depth:]:
+            child = await self._child_folder(folder, part)
+            if child is None:
+                if not create:
+                    return None
+                child = await self._create_folder(folder, part)
+            folder = child
+        return folder
+
+    async def _child_folder(self, parent_id: str | None, part: str) -> str | None:
+        """The folder in ``parent_id`` named ``part``, else named ``part``
+        stripped, as pikpakapi creates it."""
+        folders = [
+            entry
+            for entry in await self._children(parent_id)
+            if "folder" in entry.get("kind", "")
+        ]
+        for name in (part, part.strip()):
+            for entry in folders:
+                if entry.get("name") == name:
+                    return entry.get("id")
+        return None
+
+    async def _create_folder(self, parent_id: str | None, part: str) -> str:
+        name = part.strip()
+        if not name:
+            raise ValueError(f"Cannot create a folder named {part!r}")
+        try:
+            created = await self._client.create_folder(name=name, parent_id=parent_id)
+            return created["file"]["id"]
+        except Exception as e:
+            if "cannot be repeated" not in str(e):
+                raise
+        existing = await self._child_folder(parent_id, name)
+        if existing is None:
+            raise RuntimeError(f"PikPak says folder {name!r} exists but does not list it")
+        return existing
+
+    async def is_file(self, file_id: str) -> bool:
+        """True when ``file_id`` is a file (not a folder), not trashed.
+        Raises when PikPak cannot answer."""
+        info = await self._client._request_get(
+            f"https://{self._client.PIKPAK_API_HOST}/drive/v1/files/{file_id}"
+        )
+        return (
+            isinstance(info, dict)
+            and info.get("kind") == "drive#file"
+            and not info.get("trashed")
+        )
 
     async def live_parent_id(self, file_id: str) -> str | None:
         """Folder that holds ``file_id`` now, or None when the file is gone
@@ -70,39 +139,14 @@ class CloudFs:
         return info.get("parent_id")
 
     async def get_or_create_folder(self, path: str) -> str | None:
-        """Get or create nested folder structure in PikPak cloud.
+        """ID of the folder at ``path``, creating the missing folders.
+        None for an empty path. Raises when PikPak cannot answer."""
+        folder_id = await self._folder(_parts(path), create=True)
+        if folder_id is None:
+            logger.error(f"Failed to get or create folder: {path}")
+        return folder_id
 
-        Creates all intermediate folders if they don't exist.
-
-        Args:
-            path: Folder path like "/downloads/Bangumi/Anime/SeriesName".
-
-        Returns:
-            Folder ID of the leaf folder, or None if creation fails.
-        """
-        # Ensure path starts with / for path_to_id
-        if not path.startswith("/"):
-            path = f"/{path}"
-
-        logger.debug(f"Getting or creating folder: {path}")
-        try:
-            path_ids = await self._client.path_to_id(path, create=True)
-        except Exception as e:
-            if "cannot be repeated" in str(e):
-                logger.debug(f"Folder already exists (concurrent create): {path}")
-                path_ids = await self._client.path_to_id(path, create=False)
-            else:
-                raise
-
-        if path_ids:
-            folder_id = path_ids[-1].get("id")
-            logger.debug(f"Folder ready: {path} -> {folder_id}")
-            return folder_id
-
-        logger.error(f"Failed to get or create folder: {path}")
-        return None
-
-    async def _children(self, folder_id: str) -> list[dict]:
+    async def _children(self, folder_id: str | None) -> list[dict]:
         """Every entry directly in ``folder_id``, read from all pages."""
         entries: list[dict] = []
         token = None
@@ -124,25 +168,33 @@ class CloudFs:
     async def find_file_id_by_path(self, cloud_path: str) -> str | None:
         """ID of the file at ``cloud_path``, or None.
 
-        pikpakapi's ``path_to_id`` reads its cache before it lists, so a
-        rename cycle over one folder lists it once. It strips every part and
-        stops at the nearest existing parent, so the resolved names must spell
-        the folder as ``folder_key`` reads it and the file name exactly;
-        otherwise this would return a parent folder, or a file whose name
-        differs only by spaces.
+        Asks pikpakapi's cache-backed ``path_to_id``, so a rename cycle over
+        one folder lists it once. It strips every part and stops at the
+        nearest existing parent, so each folder must be its part (as
+        ``_folder`` reads it) and the file name must match exactly; otherwise
+        this would return a parent folder, or a file whose name differs only
+        by spaces. A miss falls back to ``find_file_or_folder_id_by_name``.
         """
-        folder, name = os.path.split(cloud_path)
-        key = folder_key(folder)
-        requested = f"{key}/{name}" if key else name
+        parts = _parts(cloud_path)
+        if not parts:
+            return None
         try:
-            path_info = await self._client.path_to_id(f"/{requested}", create=False)
+            resolved = await self._client.path_to_id("/" + "/".join(parts), create=False)
         except Exception as e:
             logger.debug(f"path_to_id failed for {cloud_path}: {e}")
             return None
-        if not path_info or "/".join(p.get("name", "") for p in path_info) != requested:
+        if (
+            not resolved
+            or len(resolved) != len(parts)
+            or resolved[-1].get("name") != parts[-1]
+            or not all(
+                _names_part(record.get("name", ""), part)
+                for record, part in zip(resolved[:-1], parts[:-1])
+            )
+        ):
             logger.debug(f"No file at {cloud_path}")
             return None
-        return path_info[-1].get("id")
+        return resolved[-1].get("id")
 
     async def find_file_or_folder_id_by_name(
         self, parent_folder_path: str, name: str
@@ -210,13 +262,13 @@ class CloudFs:
         return found
 
     async def _tree(self, folder_path: str) -> list[tuple[str, dict]] | None:
-        """``_walk_files`` of the folder at ``folder_path``; None when it is
-        missing or cannot be read."""
+        """``_walk_files`` of the folder at ``folder_path``: empty when it is
+        missing, None when it or a subfolder cannot be read."""
         try:
             folder_id = await self.folder_id(folder_path)
             if not folder_id:
                 logger.debug(f"Folder not found: {folder_path}")
-                return None
+                return []
             return await self._walk_files(folder_id, folder_path, set(), 0)
         except Exception as e:
             logger.warning(f"[PikPak] Error listing files in {folder_path}: {e}")
@@ -252,14 +304,14 @@ class CloudFs:
             if entry.get("kind") == "drive#file"
         ]
 
-    async def list_all_file_ids_in_folder(self, folder_path: str) -> list[str]:
-        """IDs of every file under ``folder_path``, recursively, for a move or
-        delete. Empty when the folder is missing or cannot be read in full."""
-        return [
-            entry["id"]
-            for _, entry in await self._tree(folder_path) or []
-            if entry.get("id")
-        ]
+    async def list_all_file_ids_in_folder(self, folder_path: str) -> list[str] | None:
+        """IDs of every file under ``folder_path``, recursively, for a move.
+        Empty when the folder is missing; None when it cannot be read in full,
+        so the caller does not take part of it for all of it."""
+        tree = await self._tree(folder_path)
+        if tree is None:
+            return None
+        return [entry["id"] for _, entry in tree if entry.get("id")]
 
     async def delete_empty_folder(
         self, folder_path: str, retries: int = 3, delay: float = 1.0

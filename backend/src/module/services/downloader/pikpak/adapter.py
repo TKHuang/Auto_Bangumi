@@ -397,9 +397,10 @@ class PikPakDownloader:
             if await self._fs.resolve_file_id(full_new_path):
                 logger.debug(f"File already has target name: {full_new_path}")
                 return RenameOutcome.OK
-            # Re-rename: file was previously renamed, use PikPak task's file_id
+            # Re-rename: file was previously renamed, use PikPak task's file_id.
+            # A collection task's file is its root folder, never the episode.
             file_id = await self._tasks.file_id_for(hash)
-            if file_id:
+            if file_id and await self._is_file(file_id):
                 logger.info(f"Re-rename via task file_id for hash {hash[:16]}...")
             else:
                 logger.warning(f"File not found for rename: {full_old_path}")
@@ -519,6 +520,13 @@ class PikPakDownloader:
                 logger.debug(f"Error deleting lingering cloud entry '{name}': {e}")
 
         return deleted_any
+
+    async def _is_file(self, file_id: str) -> bool:
+        try:
+            return await self._fs.is_file(file_id)
+        except Exception as e:
+            logger.warning(f"Cannot read what {file_id} is: {e}")
+            return False
 
     async def _cleanup_entire_save_path_if_safe(
         self, normalized_hash: str, torrent: TrackedTorrent | None, tracked: OwnedTorrents
@@ -819,6 +827,11 @@ class PikPakDownloader:
                     )
                     sub_ids = await self._fs.list_all_file_ids_in_folder(current_path)
                     logger.debug(f"[DEBUG] move_torrent: sub_ids from folder={sub_ids}")
+                    if sub_ids is None:
+                        logger.error(
+                            f"Cannot move {torrent_name}: '{current_path}' could not be listed"
+                        )
+                        return None
                     if sub_ids:
                         file_ids.update(sub_ids)
                         folders_collected.add(current_path)
