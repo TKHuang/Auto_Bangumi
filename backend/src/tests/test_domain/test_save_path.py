@@ -20,6 +20,8 @@ class TestSanitizePathComponent:
             ("trailing dots...", "trailing dots"),
             ("   ", "_"),
             ("", "_"),
+            ("  leading space", "leading space"),
+            (" hack  Sign ", "hack  Sign"),
         ],
     )
     def test_sanitize(self, raw, expected):
@@ -47,3 +49,8 @@ class TestGenSavePath:
     def test_year_with_illegal_title(self):
         path = gen_save_path("/d", "X:Y?", 1, year="2024")
         assert path == "/d/X：Y？ (2024)/Season 1"
+
+
+def test_a_title_with_outer_spaces_names_the_folder_pikpak_makes():
+    """PikPak strips every folder name it creates; the path says the same."""
+    assert gen_save_path("Bangumi", "  Show ", 1) == "Bangumi/Show/Season 1"

@@ -108,6 +108,37 @@ class TestUpdateBangumi:
         # save_path should have been regenerated
         assert updated["save_path"] != old_save_path
 
+    def test_outer_spaces_in_a_title_move_nothing(self, authed_client):
+        """" Show " and "Show" name one PikPak folder."""
+        client, mock_dl, token = authed_client
+        add_non_aggregate_rss(client)
+        bangumi = get_all_bangumi(client).json()[0]
+        payload = _bangumi_to_update_payload(bangumi)
+        payload["official_title"] = f"  {bangumi['official_title']}  "
+
+        resp = client.patch(f"/api/v1/bangumi/update/{bangumi['id']}", json=payload)
+
+        assert resp.status_code == 200
+        mock_dl.move_torrent.assert_not_awaited()
+        updated = client.get(f"/api/v1/bangumi/get/{bangumi['id']}").json()
+        assert updated["save_path"] == bangumi["save_path"]
+
+    @pytest.mark.parametrize("title", ["", "   "])
+    def test_a_blank_title_is_refused(self, authed_client, title):
+        client, mock_dl, token = authed_client
+        add_non_aggregate_rss(client)
+        bangumi = get_all_bangumi(client).json()[0]
+        payload = _bangumi_to_update_payload(bangumi)
+        payload["official_title"] = title
+
+        resp = client.patch(f"/api/v1/bangumi/update/{bangumi['id']}", json=payload)
+
+        assert resp.status_code == 422
+        mock_dl.move_torrent.assert_not_awaited()
+        assert client.get(f"/api/v1/bangumi/get/{bangumi['id']}").json()[
+            "official_title"
+        ] == bangumi["official_title"]
+
     def test_update_season(self, authed_client):
         """Changing season works."""
         client, mock_dl, token = authed_client

@@ -381,6 +381,16 @@ class TestGenerateRenamePath:
         result = RenamerService.generate_rename_path(media_file, official_title, method)
         assert result == expected
 
+    @pytest.mark.parametrize("method", ["advance", "pn"])
+    def test_a_title_with_outer_spaces_makes_a_name_pikpak_accepts(self, method):
+        """PikPak refuses a file name that starts with a space."""
+        media = EpisodeFile(
+            media_path="[Group] Title - 01.mkv", title=" Parsed Title", season=1,
+            episode=1, suffix=".mkv", is_movie=False,
+        )
+        result = RenamerService.generate_rename_path(media, " Official Title ", method)
+        assert not result.startswith(" ")
+
 
 class TestRenameAll:
     """Test rename_all method with state transitions."""

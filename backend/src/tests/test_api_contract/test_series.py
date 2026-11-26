@@ -375,6 +375,20 @@ class TestPatchSeriesTitleRelocatesFiles:
         m.renamer.rename_bangumi.assert_awaited_once_with(m.downloader, 1, retrigger=True)
 
     @pytest.mark.asyncio
+    @pytest.mark.parametrize("title", ["", "   "])
+    async def test_a_blank_title_is_refused(self, client, title):
+        series = _mock_series(id=24, canonical_title="Old")
+        with patch("module.api.v1.series.SeriesRepository") as mock_cls, \
+                _relocation_mocks([]) as m:
+            mock_cls.return_value.get_by_id = AsyncMock(return_value=series)
+
+            resp = client.patch("/api/v1/series/24", json={"canonical_title": title})
+
+        assert resp.status_code == 422
+        assert series.canonical_title == "Old"
+        m.renamer.rename_bangumi.assert_not_awaited()
+
+    @pytest.mark.asyncio
     async def test_title_change_returns_409_and_writes_nothing_when_rename_busy(self, client):
         series = _mock_series(id=21, canonical_title="Old", root_path="/downloads/Old")
         with patch("module.api.v1.series.SeriesRepository") as mock_cls, \
