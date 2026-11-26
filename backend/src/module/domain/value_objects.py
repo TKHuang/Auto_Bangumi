@@ -290,12 +290,14 @@ _PATH_ILLEGAL_CHAR_MAP = str.maketrans({
 def sanitize_path_component(name: str) -> str:
     """Make a single path component safe for PikPak / Windows / SMB.
 
-    Replaces illegal chars with full-width equivalents, strips trailing
-    dots and whitespace, and collapses empty results to ``_``.
+    Replaces illegal chars with full-width equivalents, strips outer
+    whitespace and trailing dots, and collapses empty results to ``_``.
+    PikPak strips a folder name it creates and refuses a file name that
+    starts with a space, so a name never keeps them, whatever the title.
     """
     if not name:
         return "_"
-    cleaned = name.translate(_PATH_ILLEGAL_CHAR_MAP).rstrip(" .")
+    cleaned = name.translate(_PATH_ILLEGAL_CHAR_MAP).strip().rstrip(" .")
     return cleaned or "_"
 
 

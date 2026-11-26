@@ -8,7 +8,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from module.concurrency.bangumi_lock import bangumi_locks
 from module.concurrency.rename_lock import rename_lock_guard
 from module.conf import settings
-from module.domain.value_objects import ResponseModel, gen_save_path
+from module.domain.value_objects import ResponseModel, folder_key, gen_save_path
 from module.models.bangumi import BangumiRead, BangumiUpdate
 from module.repositories.bangumi import BangumiPatch, BangumiRepository, SeriesPatch
 from module.repositories.torrent import TorrentRepository
@@ -100,12 +100,12 @@ def _series_changes(row, data: BangumiUpdate) -> dict:
 def _bangumi_changes(row, data: BangumiUpdate, path: str | None) -> dict:
     """The bangumi columns the request sets to a value other than the
     stored one; ``path`` is the folder a title, season or year edit puts
-    the files in. It is a change only when it differs from the folder the
-    files are in now, so a first save of a new bangumi (no
+    the files in. It is a change only when it names another folder than
+    the one the files are in now (by ``folder_key``, as PikPak reads it), so a first save of a new bangumi (no
     ``path_override`` yet) does not pin its default folder."""
     columns = data.model_dump(include=_BANGUMI_COLUMNS & data.model_fields_set)
     changed = {k: v for k, v in columns.items() if getattr(row, k) != v}
-    if path is not None and path != row.save_path:
+    if path is not None and folder_key(path) != folder_key(row.save_path):
         changed["path_override"] = path
     return changed
 

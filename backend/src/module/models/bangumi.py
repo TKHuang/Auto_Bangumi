@@ -120,6 +120,13 @@ class BangumiUpdate(SQLModel):
     version: Optional[int] = Field(default=None, title="番剧版本")
     series_version: Optional[int] = Field(default=None, title="系列版本")
 
+    @field_validator("official_title")
+    @classmethod
+    def _title_is_not_blank(cls, title: str) -> str:
+        if not title.strip():
+            raise ValueError("title must not be blank")
+        return title
+
     @field_validator("year")
     @classmethod
     def _year_is_a_number(cls, year: Optional[str]) -> Optional[str]:

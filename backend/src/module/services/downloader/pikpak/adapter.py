@@ -870,8 +870,8 @@ class PikPakDownloader:
 
             # Clean up empty source folders
             for source_folder in source_folders_to_cleanup:
-                # Don't delete if source and destination are the same
-                if source_folder != full_path:
+                # Don't delete if source and destination are the same folder
+                if folder_key(source_folder) != folder_key(full_path):
                     await self._fs.delete_empty_folder(source_folder)
 
             return hashes_to_update

@@ -5,7 +5,7 @@ from typing import Optional
 
 from fastapi import APIRouter, Depends, HTTPException, Query
 from fastapi.responses import JSONResponse
-from pydantic import BaseModel, ConfigDict
+from pydantic import BaseModel, ConfigDict, field_validator
 from sqlalchemy.exc import InvalidRequestError
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -47,6 +47,13 @@ class SeriesListOut(BaseModel):
 
 class SeriesPatch(BaseModel):
     canonical_title: Optional[str] = None
+
+    @field_validator("canonical_title")
+    @classmethod
+    def _title_is_not_blank(cls, title: Optional[str]) -> Optional[str]:
+        if title is not None and not title.strip():
+            raise ValueError("title must not be blank")
+        return title
     default_filter: Optional[str] = None
     default_offset: Optional[int] = None
     poster_url: Optional[str] = None
