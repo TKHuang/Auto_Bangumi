@@ -669,6 +669,27 @@ class TestUpdateMoveKeepsNewFolder:
 
 
 @pytest.mark.e2e
+class TestDisabledBangumiStaysListed:
+    """Live /verify 2026-11-26: a disabled bangumi left /bangumi/get/all, so
+    the WebUI could neither grey its card nor open Enable Rule for it."""
+
+    def test_a_disabled_bangumi_stays_in_the_list_until_enabled(self, authed_client):
+        client, mock_dl, token = authed_client
+        add_non_aggregate_rss(client)
+        bangumi_id = get_all_bangumi(client).json()[0]["id"]
+
+        assert client.delete(
+            f"/api/v1/bangumi/disable/{bangumi_id}", params={"file": False}
+        ).status_code == 200
+        listed = {b["id"]: b["deleted"] for b in get_all_bangumi(client).json()}
+        assert listed == {bangumi_id: True}
+
+        assert client.patch(f"/api/v1/bangumi/enable/{bangumi_id}").status_code == 200
+        listed = {b["id"]: b["deleted"] for b in get_all_bangumi(client).json()}
+        assert listed == {bangumi_id: False}
+
+
+@pytest.mark.e2e
 class TestUpdateVersionOnlyMovesOnChange:
     """Issue 13, second review of the optimistic save: a version moves only
     when its row changes, and the response carries the row as stored."""
