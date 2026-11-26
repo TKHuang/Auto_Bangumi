@@ -60,7 +60,7 @@ export const useRSSStore = defineStore('rss', () => {
   }
 
   async function deleteOne(id: number, file = false) {
-    const res = await apiRSS.delete(id, file);
+    const res = await apiRSS.delete(id, file, true);
     forgetDeleted(id);
     return res;
   }

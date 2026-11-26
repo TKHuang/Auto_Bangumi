@@ -522,9 +522,13 @@ class PikPakDownloader:
         return deleted_any
 
     async def _is_file(self, file_id: str) -> bool:
+        """A throttled or revoked-session read raises, so the decorated
+        rename retries it."""
         try:
             return await self._fs.is_file(file_id)
         except Exception as e:
+            if is_transient(e) or is_revoked_session(e):
+                raise
             logger.warning(f"Cannot read what {file_id} is: {e}")
             return False
 
@@ -549,6 +553,7 @@ class PikPakDownloader:
             if not folder_id:
                 return False
             await self._client.delete_to_trash(ids=[folder_id])
+            self._fs.invalidate_path_cache()
         except Exception as e:
             if is_transient(e) or is_revoked_session(e):
                 raise

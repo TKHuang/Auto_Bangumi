@@ -53,10 +53,11 @@ export const apiRSS = {
     return data;
   },
 
-  async delete(rss_id: number, file = false) {
+  /** `quiet`: the caller shows the failure, so the server error is not shown too. */
+  async delete(rss_id: number, file = false, quiet = false) {
     const { data } = await axios.delete<ApiSuccess>(
       `api/v1/rss/delete/${rss_id}`,
-      { params: { file } }
+      { params: { file }, suppressErrorMessage: quiet } as any
     );
     return data!;
   },

@@ -1137,6 +1137,17 @@ class TestPikPakDownloaderTorrents:
             return [{"id": "id_" + "_".join(names[: i + 1]), "name": n} for i, n in enumerate(names)]
 
         mock_instance.path_to_id = AsyncMock(side_effect=path_to_id)
+        tree = {
+            "id_downloads": [{"id": "id_downloads_Frieren", "name": "Frieren"}],
+            "id_downloads_Frieren": [{"id": "id_downloads_Frieren_Season 1", "name": "Season 1"}],
+        }
+
+        async def file_list(parent_id=None, **_):
+            return {"files": [
+                {**entry, "kind": "drive#folder"} for entry in tree.get(parent_id, [])
+            ]}
+
+        mock_instance.file_list = AsyncMock(side_effect=file_list)
 
         await pikpak_downloader.torrents_delete(
             [target_hash],

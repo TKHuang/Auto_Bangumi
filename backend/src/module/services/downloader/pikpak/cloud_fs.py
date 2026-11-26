@@ -20,12 +20,6 @@ def _parts(path: str) -> list[str]:
     return [part for part in path.split("/") if part]
 
 
-def _names_part(name: str, part: str) -> bool:
-    """A folder ``name`` is the path ``part``: pikpakapi creates folders with
-    each part stripped, so ``" Show"`` names the folder ``"Show"``."""
-    return name == part or name == part.strip()
-
-
 class CloudFs:
     """Path-based file and folder operations on one PikPak client."""
 
@@ -59,49 +53,65 @@ class CloudFs:
         first. It strips every part, answers a missing folder with its
         nearest existing parent, and, below a folder it found on a later page,
         lists the next folder from that page's token and misses. So its
-        answer is kept only as far as each name is the part, and the rest is
-        listed here in full.
+        answer is kept only as far as each name is exactly the part; the rest
+        is listed here in full and remembered in its cache. Below a folder
+        made here nothing exists, so nothing is listed.
         """
         if not parts:
             return None
         resolved = await self._client.path_to_id("/" + "/".join(parts), create=False)
         folder, depth = None, 0
         for record, part in zip(resolved or [], parts):
-            if record.get("file_type") == "file" or not _names_part(
-                record.get("name", ""), part
-            ):
+            if record.get("file_type") == "file" or record.get("name") != part:
                 break
             folder, depth = record.get("id"), depth + 1
-        for part in parts[depth:]:
-            child = await self._child_folder(folder, part)
-            if child is None:
+        made = False
+        for index in range(depth, len(parts)):
+            part = parts[index]
+            entry = None if made else await self._child_folder(folder, part)
+            if entry is None:
                 if not create:
                     return None
-                child = await self._create_folder(folder, part)
-            folder = child
+                entry = await self._create_folder(folder, part)
+                made = True
+            folder = entry["id"]
+            self._remember(parts[: index + 1], entry)
         return folder
 
-    async def _child_folder(self, parent_id: str | None, part: str) -> str | None:
+    def _remember(self, parts: list[str], entry: dict) -> None:
+        """Put a folder in pikpakapi's path cache, keyed as ``path_to_id``
+        reads it. Only a path whose parts carry no outer spaces: ``path_to_id``
+        strips them, so it would also read such a key for another folder."""
+        cache = getattr(self._client, "_path_id_cache", None)
+        if not isinstance(cache, dict):
+            return
+        if entry.get("name") != parts[-1] or any(p != p.strip() for p in parts):
+            return
+        cache["/" + "/".join(parts)] = {
+            "id": entry["id"], "name": entry["name"], "file_type": "folder",
+        }
+
+    async def _child_folder(self, parent_id: str | None, part: str) -> dict | None:
         """The folder in ``parent_id`` named ``part``, else named ``part``
         stripped, as pikpakapi creates it."""
         folders = [
             entry
             for entry in await self._children(parent_id)
-            if "folder" in entry.get("kind", "")
+            if "folder" in entry.get("kind", "") and entry.get("id")
         ]
         for name in (part, part.strip()):
             for entry in folders:
                 if entry.get("name") == name:
-                    return entry.get("id")
+                    return entry
         return None
 
-    async def _create_folder(self, parent_id: str | None, part: str) -> str:
+    async def _create_folder(self, parent_id: str | None, part: str) -> dict:
         name = part.strip()
         if not name:
             raise ValueError(f"Cannot create a folder named {part!r}")
         try:
             created = await self._client.create_folder(name=name, parent_id=parent_id)
-            return created["file"]["id"]
+            return {"id": created["file"]["id"], "name": name}
         except Exception as e:
             if "cannot be repeated" not in str(e):
                 raise
@@ -170,10 +180,10 @@ class CloudFs:
 
         Asks pikpakapi's cache-backed ``path_to_id``, so a rename cycle over
         one folder lists it once. It strips every part and stops at the
-        nearest existing parent, so each folder must be its part (as
-        ``_folder`` reads it) and the file name must match exactly; otherwise
-        this would return a parent folder, or a file whose name differs only
-        by spaces. A miss falls back to ``find_file_or_folder_id_by_name``.
+        nearest existing parent, so every name must be its part exactly and
+        the last one not a folder; otherwise this would return a parent
+        folder, a sibling whose name differs only by spaces, or a folder.
+        ``resolve_file_id`` falls back to ``find_file_or_folder_id_by_name``.
         """
         parts = _parts(cloud_path)
         if not parts:
@@ -186,11 +196,8 @@ class CloudFs:
         if (
             not resolved
             or len(resolved) != len(parts)
-            or resolved[-1].get("name") != parts[-1]
-            or not all(
-                _names_part(record.get("name", ""), part)
-                for record, part in zip(resolved[:-1], parts[:-1])
-            )
+            or resolved[-1].get("file_type") == "folder"
+            or any(record.get("name") != part for record, part in zip(resolved, parts))
         ):
             logger.debug(f"No file at {cloud_path}")
             return None
@@ -366,6 +373,7 @@ class CloudFs:
                 # Folder is empty, delete it
                 logger.info(f"Deleting empty source folder: {folder_path}")
                 await self._client.delete_to_trash(ids=[folder_id])
+                self.invalidate_path_cache()
                 logger.debug(f"Successfully deleted empty folder: {folder_path}")
                 return True
 
