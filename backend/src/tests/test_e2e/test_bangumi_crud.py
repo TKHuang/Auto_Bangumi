@@ -628,6 +628,47 @@ class TestUpdateMoveFailure:
 
 
 @pytest.mark.e2e
+class TestUpdateMoveKeepsNewFolder:
+    """Live /verify 2026-11-26: a title change moved the files to the new
+    folder, then the re-rename read the bangumi the session held before the
+    save and moved them back to the old one."""
+
+    def test_rename_after_a_title_change_keeps_the_new_folder(self, authed_client):
+        from module.services.downloader.interface import TorrentInfo
+
+        client, mock_dl, token = authed_client
+        add_non_aggregate_rss(client)
+        loaded = get_all_bangumi(client).json()[0]
+        bangumi_id = loaded["id"]
+
+        async def move(hashes, tracked, path):
+            return list(hashes)
+
+        async def info(tracked, status_filter=None, **kwargs):
+            return [
+                TorrentInfo(
+                    hash=t.hash, name=t.hash, state="completed", progress=1.0,
+                    save_path=t.save_path, size=1, files=[],
+                )
+                for t in tracked
+            ]
+
+        mock_dl.move_torrent.reset_mock()
+        mock_dl.move_torrent.side_effect = move
+        mock_dl.torrents_info.side_effect = info
+        saved = client.patch(
+            f"/api/v1/bangumi/update/{bangumi_id}",
+            json=_edit_from(loaded, official_title="Moved Title"),
+        )
+
+        assert saved.status_code == 200, saved.text
+        new_path = client.get(f"/api/v1/bangumi/get/{bangumi_id}").json()["save_path"]
+        assert new_path != loaded["save_path"]
+        assert [c.args[2] for c in mock_dl.move_torrent.await_args_list] == [new_path]
+        assert _torrent_paths(bangumi_id) == {new_path}
+
+
+@pytest.mark.e2e
 class TestUpdateVersionOnlyMovesOnChange:
     """Issue 13, second review of the optimistic save: a version moves only
     when its row changes, and the response carries the row as stored."""
