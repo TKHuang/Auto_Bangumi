@@ -1108,6 +1108,7 @@ class TestSharedOwnershipGuards:
             "/downloads/ Frieren/Season 1",
             "/downloads//Frieren /Season 1/",
             "downloads/Frieren/Season 1/extra",
+            "/downloads/ /Frieren/Season 1",
         ],
     )
     @pytest.mark.parametrize(
@@ -1158,6 +1159,35 @@ class TestSharedOwnershipGuards:
             assert await repo.path_shared_with_others(
                 "/downloads/ Frieren/Season 1", ["ha"]
             ) is True
+
+    async def test_a_folder_holding_another_series_folder_is_shared(self, async_session):
+        """A whole-folder trash of ``/downloads/Frieren`` would take the
+        other series' Season folder along."""
+        repo = TorrentRepository(async_session)
+        async with async_session.begin():
+            a, _ = await _two_groups_one_series(async_session)
+            other = Series(
+                canonical_title="Other", normalized_title="other", season=1,
+                root_path="/other", pending_review=False,
+            )
+            async_session.add(other)
+            await async_session.flush()
+            b = Bangumi(
+                group_name="G3", rss_link="", series_id=other.id,
+                mikan_subgroup_id=3, active=True,
+            )
+            async_session.add(b)
+            await async_session.flush()
+            await repo.create({
+                "name": "a", "hash": "ha", "bangumi_id": a,
+                "pikpak_cloud_path": "/downloads/Frieren",
+            })
+            await repo.create({
+                "name": "b", "hash": "hb", "bangumi_id": b.id,
+                "pikpak_cloud_path": "/downloads/ Frieren /Other/Season 1",
+            })
+
+            assert await repo.path_shared_with_others("/downloads/Frieren", ["ha"]) is True
 
     async def test_a_folder_with_a_similar_name_is_not_shared(self, async_session):
         repo = TorrentRepository(async_session)
