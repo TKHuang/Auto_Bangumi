@@ -174,4 +174,52 @@ describe('ab-ar-manage remove pending', () => {
     expect(wrapper.emitted('update:show')).toEqual([[false]]);
     wrapper.unmount();
   });
+
+  it('locks the selection while a remove runs', async () => {
+    vi.mocked(axios.get).mockReset();
+    vi.mocked(axios.get)
+      .mockResolvedValueOnce(pendingList(11, 12))
+      .mockResolvedValueOnce(pendingList(12));
+    let finish!: (value: { msg_en: string; msg_zh: string; data: { removed: number } }) => void;
+    vi.mocked(apiRSS.removePending).mockReset();
+    vi.mocked(apiRSS.removePending).mockReturnValue(new Promise((resolve) => (finish = resolve)));
+
+    const wrapper = mountManage();
+    await wrapper.setProps({ show: true });
+    await flushPromises();
+    await button(wrapper, 'rss.select_all').trigger('click');
+    await button(wrapper, 'rss.remove_pending').trigger('click');
+    await button(wrapper, 'homepage.rule.yes_btn').trigger('click');
+    await flushPromises();
+
+    const checkboxes = wrapper.findAll('[role="checkbox"]');
+    expect(checkboxes.length).toBeGreaterThan(1);
+    for (const checkbox of checkboxes) expect(checkbox.classes()).toContain('n-checkbox--disabled');
+
+    finish({ msg_en: '', msg_zh: '', data: { removed: 1 } });
+    await flushPromises();
+    for (const checkbox of wrapper.findAll('[role="checkbox"]')) {
+      expect(checkbox.classes()).not.toContain('n-checkbox--disabled');
+    }
+    wrapper.unmount();
+  });
+
+  it('does not show the remove confirm again after the dialog is reopened', async () => {
+    vi.mocked(axios.get).mockReset();
+    vi.mocked(axios.get).mockResolvedValue(pendingList(11));
+
+    const wrapper = mountManage();
+    await wrapper.setProps({ show: true });
+    await flushPromises();
+    await button(wrapper, 'rss.select_all').trigger('click');
+    await button(wrapper, 'rss.remove_pending').trigger('click');
+    expect(wrapper.findAll('button').some((b) => b.text() === 'homepage.rule.yes_btn')).toBe(true);
+
+    await wrapper.setProps({ show: false });
+    await wrapper.setProps({ show: true });
+    await flushPromises();
+
+    expect(wrapper.findAll('button').some((b) => b.text() === 'homepage.rule.yes_btn')).toBe(false);
+    wrapper.unmount();
+  });
 });
