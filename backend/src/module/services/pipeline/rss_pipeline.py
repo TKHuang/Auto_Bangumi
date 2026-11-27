@@ -159,9 +159,20 @@ async def finalize_resolved_item(
     Shared by ``RssPipeline._process_item`` (live RSS refresh) and the
     enrichment_retry drain job. The caller-supplied ``mikan_ref`` (from the
     Mikan episode page) wins over whatever could be parsed from ``rss_link``
-    query parameters (review H-2). Removes any matching pending_enrichment row
-    on success.
+    query parameters (review H-2). Every outcome it decides (a new or matched
+    torrent, one the bangumi's filter excludes, a new bangumi held for review)
+    removes the matching pending_enrichment row; an exception keeps it queued.
     """
+    await _persist_resolved_item(session, item=item, mikan_ref=mikan_ref)
+    await PendingEnrichmentService(session).remove(item.info_hash)
+
+
+async def _persist_resolved_item(
+    session: AsyncSession,
+    *,
+    item: FeedItem,
+    mikan_ref: MikanRef,
+) -> None:
     resolved = await resolve_series_for_rss(
         session=session,
         rss_link=item.rss_link,
@@ -243,6 +254,3 @@ async def finalize_resolved_item(
         "mikan_bangumi_id": mikan_ref.mikan_bangumi_id,
         "mikan_subgroup_id": mikan_ref.mikan_subgroup_id,
     })
-
-    # Successful resolution clears any prior pending row for this hash.
-    await PendingEnrichmentService(session).remove(item.info_hash)

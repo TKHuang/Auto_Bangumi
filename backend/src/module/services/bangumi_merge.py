@@ -111,6 +111,34 @@ async def merge_and_commit(
         return history
 
 
+async def undo_and_commit(
+    session: AsyncSession, *, history_id: int, undone_by: str
+) -> BangumiMergeHistory:
+    """``BangumiMergeService.undo`` and its commit.
+
+    When the merge moved or dropped torrent rows, both bangumi's locks are
+    held from the undo's reads through the commit, so a refresh submit of a
+    winner row in flight is recorded before the row moves back to the loser.
+    An undo that moves no row takes no lock. Raises ValueError like ``undo``.
+    """
+    history = await BangumiMergeHistoryRepository(session).get_by_id(history_id)
+    ids: list[int] = []
+    if history is not None and (
+        json.loads(history.moved_torrent_ids or "[]")
+        or json.loads(history.dropped_torrents or "[]")
+    ):
+        ids = [
+            i for i in (history.winner_bangumi_id, history.loser_bangumi_id)
+            if i is not None
+        ]
+    async with bangumi_locks(ids):
+        history = await BangumiMergeService(session).undo(
+            history_id=history_id, undone_by=undone_by
+        )
+        await session.commit()
+        return history
+
+
 class BangumiMergeService:
     def __init__(self, session: AsyncSession) -> None:
         self.session = session
@@ -203,7 +231,7 @@ class BangumiMergeService:
         The caller is responsible for committing the session.
         """
         # --- Prepare: load and validate ---
-        history = await self._history_repo.get_by_id(history_id)
+        history = await self._history_repo.get_by_id(history_id, fresh=True)
         if history is None:
             raise ValueError(f"merge history id={history_id} not found")
         if history.undone_at is not None:
@@ -225,20 +253,27 @@ class BangumiMergeService:
                 f"(ids={blockers}); undo the newer merge first"
             )
 
-        loser = await self._bangumi_repo.get_by_id(history.loser_bangumi_id)
+        loser = await self._bangumi_repo.get_by_id(history.loser_bangumi_id, fresh=True)
         if loser is None:
             raise ValueError(f"loser bangumi id={history.loser_bangumi_id} missing")
+        winner = await self._bangumi_repo.get_by_id(history.winner_bangumi_id, fresh=True)
 
-        # --- Execute: resurrect loser (inactive — user chooses to re-enable) ---
-        loser.deleted = False
-        loser.active = False
+        # --- Execute: restore the loser's flags as they were before the merge ---
+        snapshot = json.loads(history.loser_snapshot or "{}")
+        loser.deleted = bool(snapshot.get("deleted", False))
+        loser.active = bool(snapshot.get("active", True))
 
-        # Move back torrents we had transferred to the winner.
+        # Move back torrents we had transferred to the winner. A row not
+        # recorded as downloaded may have been submitted for the winner with
+        # its record write lost: name the winner's folder on it, and the
+        # loser's refresh asks the downloader before submitting it again.
         moved_ids: list[int] = json.loads(history.moved_torrent_ids or "[]")
         for tid in moved_ids:
-            t = await self._torrent_repo.get_by_id(tid)
+            t = await self._torrent_repo.get_by_id(tid, fresh=True)
             if t is not None and t.bangumi_id == history.winner_bangumi_id:
                 t.bangumi_id = history.loser_bangumi_id
+                if winner is not None and not t.downloaded and t.pikpak_cloud_path is None:
+                    t.pikpak_cloud_path = winner.save_path
 
         # Recreate torrents that were dropped (hash-conflict duplicates).
         dropped: list[dict] = json.loads(history.dropped_torrents or "[]")

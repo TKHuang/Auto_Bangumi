@@ -185,6 +185,64 @@ class TestUpdateRule:
         assert (await db_session.get(Bangumi, 1)).path_override == "/dl/New Show/Season 1"
         assert (await db_session.get(Series, 1)).canonical_title == "New Show"
 
+    async def test_offset_change_clears_rename_and_moves_nothing(self, db_session):
+        """The renamer shifts episode numbers by the offset, so a new offset
+        renames the files again; the folder stays."""
+        from module.api.v1 import bangumi as bangumi_api
+        from module.conf import settings
+        from module.models.bangumi import BangumiUpdate
+
+        await _seed(db_session)
+        downloader = AsyncMock()
+        downloader.torrents_info.return_value = []
+        data = BangumiUpdate(
+            official_title="Old Show", season=1, title_raw="Old Show",
+            group_name="G", filter="", rss_link="", eps_collect=False, offset=12,
+            added=False, deleted=False,
+        )
+        with ExitStack() as stack:
+            _patch_downloader(stack, downloader)
+            stack.enter_context(patch.object(settings.downloader, "path", "/dl"))
+            response = await bangumi_api.update_rule(1, data, session=db_session)
+
+        db_session.expire_all()
+        row = await db_session.get(Torrent, 1)
+        bangumi = await db_session.get(Bangumi, 1)
+        assert (response.status_code, bangumi.offset, row.renamed_at) == (200, 12, None)
+        assert downloader.move_torrent.await_count == 0
+
+
+class TestDisablePendingRule:
+    """A rule waiting for review is activated or deleted, never disabled: a
+    disabled pending rule is in no list (not the bangumi list, not the
+    pending-review list)."""
+
+    async def _seed_pending(self, session):
+        await _seed(session)
+        bangumi = await session.get(Bangumi, 1)
+        bangumi.pending_review = True
+        await session.commit()
+
+    async def test_single_disable_refuses(self, db_session):
+        from module.api.v1 import bangumi as bangumi_api
+        from module.repositories.bangumi import BangumiRepository
+
+        await self._seed_pending(db_session)
+        response = await bangumi_api.disable_rule(1, file=False, session=db_session)
+
+        pending = [b.id for b in await BangumiRepository(db_session).get_pending_review()]
+        assert (response.status_code, pending) == (409, [1])
+
+    async def test_batch_disable_skips_it(self, db_session):
+        from module.api.v1 import bangumi as bangumi_api
+        from module.repositories.bangumi import BangumiRepository
+
+        await self._seed_pending(db_session)
+        response = await bangumi_api.disable_many_rule([1], file=False, session=db_session)
+
+        pending = [b.id for b in await BangumiRepository(db_session).get_pending_review()]
+        assert (response.status_code, pending) == (200, [1])
+
 
 class TestAddRss:
     def _candidate(self, filter_):

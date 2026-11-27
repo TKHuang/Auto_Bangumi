@@ -25,7 +25,7 @@ from sqlalchemy.ext.asyncio import AsyncSession  # type: ignore[unused-import]  
 from ...conf import settings
 from ...concurrency.bangumi_lock import bangumi_locks
 from ...concurrency.registry import build_mikan_limiter_from_settings
-from ...concurrency.rss_lock import RssLockRegistry
+from ...concurrency.rss_lock import shared_rss_locks
 from ...database.engine import AsyncSessionLocal
 from ...domain.filters import (
     excludes_by_filter,
@@ -33,7 +33,7 @@ from ...domain.filters import (
 )
 from ...domain.models.torrent import Torrent
 from ...domain.parser.title_parser import TitleParser
-from ...domain.value_objects import BangumiParsingError
+from ...domain.value_objects import BangumiParsingError, folder_key
 from ...mikan.client import MikanClient
 from ...mikan.parser import extract_mikan_ids_from_rss
 from ...mikan.resolver import MikanResolver
@@ -48,15 +48,6 @@ from ...services.rss_engine import RSSEngine
 
 logger = logging.getLogger(__name__)
 
-# Module-level singleton for per-RSS concurrency control.
-_rss_lock_registry: Optional[RssLockRegistry] = None
-
-
-def _get_rss_lock_registry() -> RssLockRegistry:
-    global _rss_lock_registry
-    if _rss_lock_registry is None:
-        _rss_lock_registry = RssLockRegistry()
-    return _rss_lock_registry
 
 
 def _build_feed_item(
@@ -166,6 +157,12 @@ async def _submit_one(
         )
         return
 
+    row = _Submitted(torrent_id, torrent.hash, bangumi.id)
+    named = torrent.pikpak_cloud_path
+    if torrent.hash and named and folder_key(named) != folder_key(bangumi.save_path):
+        if not await _settle_other_folder(session, downloader, row, torrent.name, named):
+            return
+
     try:
         result = await submit(session, downloader, bangumi.save_path, [torrent])
     except Exception as exc:
@@ -180,9 +177,50 @@ async def _submit_one(
         "[rss_refresh] triggered download: name=%s save_path=%s",
         torrent.name, result.save_path,
     )
-    await _record_submitted(
-        session, _Submitted(torrent_id, torrent.hash, bangumi.id), torrent.name, result
-    )
+    await _record_submitted(session, row, torrent.name, result)
+
+
+async def _settle_other_folder(
+    session: AsyncSession, downloader, row: "_Submitted", torrent_name: str, named: str
+) -> bool:
+    """A row waiting for the downloader names another folder than its
+    bangumi's: a merge undo moved it back after a submit for the winner whose
+    record write was lost. Returns whether to submit it now.
+
+    A hash the downloader holds is in that folder: record it there and do not
+    submit (a second submit leaves the task where it is). Otherwise forget the
+    folder, committed before the submit, so a record write that fails after
+    it cannot leave the row naming a folder its task is not in.
+    """
+    try:
+        held = {h.lower() for h in await downloader.held_hashes([row.torrent_hash])}
+    except Exception as exc:
+        logger.warning(
+            "[rss_refresh] cannot tell whether %s is already downloading; the "
+            "next refresh tries again: %s",
+            torrent_name, exc,
+        )
+        return False
+    if row.torrent_hash.lower() in held:
+        await _record_submitted(
+            session, row, torrent_name,
+            SubmitResult(ok=True, save_path=named, submitted=[row.torrent_hash], added=[]),
+        )
+        return False
+    try:
+        cleared = await TorrentRepository(session).clear_location_if_downloadable(
+            row.torrent_id, row.torrent_hash, row.bangumi_id
+        )
+        await session.commit()
+    except Exception as exc:
+        await session.rollback()
+        logger.error(
+            "[rss_refresh] could not clear the old folder of %s; the next "
+            "refresh tries again: %s",
+            torrent_name, exc,
+        )
+        return False
+    return cleared
 
 
 @dataclass(frozen=True)
@@ -288,11 +326,10 @@ class _Feed:
     id: int
     name: str
     url: str
-    last_status: str | None
 
     @classmethod
     def of(cls, row) -> "_Feed":
-        return cls(id=row.id, name=row.name, url=row.url, last_status=row.last_status)
+        return cls(id=row.id, name=row.name, url=row.url)
 
 
 _rss_refresh_lock = asyncio.Lock()
@@ -352,7 +389,7 @@ async def run_refresh_once(rss_id: int | None = None) -> RefreshRunResult:
         async with AsyncSessionLocal() as session:
             downloader = create_downloader(settings)
             limiter = build_mikan_limiter_from_settings()
-            lock_registry = _get_rss_lock_registry()
+            lock_registry = shared_rss_locks()
 
             async with MikanClient(
                 base_url=settings.mikan.base_url,
@@ -382,13 +419,6 @@ async def run_refresh_once(rss_id: int | None = None) -> RefreshRunResult:
                 global_filter_rules = settings.rss_parser.filter
 
                 for rss in rss_items:
-                    if rss.last_status == "Recreating":
-                        logger.debug(
-                            "[rss_refresh] skip rss_id=%d name=%s — recreation in progress",
-                            rss.id, rss.name,
-                        )
-                        continue
-
                     try:
                         raw_torrents = await RSSEngine.parse_rss_feed(rss.url)
                     except Exception as exc:

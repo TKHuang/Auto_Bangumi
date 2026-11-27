@@ -1,7 +1,7 @@
 """/api/v1/bangumi/merge + /api/v1/merge-history/* contract tests."""
 from datetime import datetime
 from typing import Any
-from unittest.mock import AsyncMock, MagicMock, patch
+from unittest.mock import ANY, AsyncMock, MagicMock, patch
 
 import pytest
 from fastapi import FastAPI
@@ -285,10 +285,8 @@ class TestUndoMerge:
     @pytest.mark.asyncio
     async def test_undo_success(self, client):
         mock_history = _mock_history(id=5)
-        with patch("module.api.v1.merge.BangumiMergeService") as mock_cls:
-            svc = AsyncMock()
-            mock_cls.return_value = svc
-            svc.undo.return_value = mock_history
+        with patch("module.api.v1.merge.undo_and_commit") as undo:
+            undo.return_value = mock_history
 
             resp = client.post("/api/v1/merge-history/5/undo")
 
@@ -299,10 +297,8 @@ class TestUndoMerge:
 
     @pytest.mark.asyncio
     async def test_undo_deleted_participant_returns_409(self, client):
-        with patch("module.api.v1.merge.BangumiMergeService") as mock_cls:
-            svc = AsyncMock()
-            mock_cls.return_value = svc
-            svc.undo.side_effect = ValueError("merge participant was deleted")
+        with patch("module.api.v1.merge.undo_and_commit") as undo:
+            undo.side_effect = ValueError("merge participant was deleted")
 
             resp = client.post("/api/v1/merge-history/5/undo")
 
@@ -311,21 +307,17 @@ class TestUndoMerge:
     @pytest.mark.asyncio
     async def test_undo_calls_service_with_history_id(self, client):
         mock_history = _mock_history(id=7)
-        with patch("module.api.v1.merge.BangumiMergeService") as mock_cls:
-            svc = AsyncMock()
-            mock_cls.return_value = svc
-            svc.undo.return_value = mock_history
+        with patch("module.api.v1.merge.undo_and_commit") as undo:
+            undo.return_value = mock_history
 
             client.post("/api/v1/merge-history/7/undo")
 
-        svc.undo.assert_awaited_once_with(history_id=7, undone_by="api")
+        undo.assert_awaited_once_with(ANY, history_id=7, undone_by="api")
 
     @pytest.mark.asyncio
     async def test_undo_not_found_returns_404(self, client):
-        with patch("module.api.v1.merge.BangumiMergeService") as mock_cls:
-            svc = AsyncMock()
-            mock_cls.return_value = svc
-            svc.undo.side_effect = ValueError("merge history id=999 not found")
+        with patch("module.api.v1.merge.undo_and_commit") as undo:
+            undo.side_effect = ValueError("merge history id=999 not found")
 
             resp = client.post("/api/v1/merge-history/999/undo")
 
@@ -334,10 +326,8 @@ class TestUndoMerge:
 
     @pytest.mark.asyncio
     async def test_undo_already_undone_returns_400(self, client):
-        with patch("module.api.v1.merge.BangumiMergeService") as mock_cls:
-            svc = AsyncMock()
-            mock_cls.return_value = svc
-            svc.undo.side_effect = ValueError("merge already undone")
+        with patch("module.api.v1.merge.undo_and_commit") as undo:
+            undo.side_effect = ValueError("merge already undone")
 
             resp = client.post("/api/v1/merge-history/3/undo")
 

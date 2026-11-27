@@ -19,8 +19,12 @@ class BangumiMergeHistoryRepository:
     def __init__(self, session: AsyncSession):
         self.session = session
 
-    async def get_by_id(self, history_id: int) -> Optional[BangumiMergeHistory]:
-        return await self.session.get(BangumiMergeHistory, history_id)
+    async def get_by_id(
+        self, history_id: int, fresh: bool = False
+    ) -> Optional[BangumiMergeHistory]:
+        return await self.session.get(
+            BangumiMergeHistory, history_id, populate_existing=fresh
+        )
 
     async def create(
         self,

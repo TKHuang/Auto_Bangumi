@@ -8,6 +8,7 @@ from typing import Literal, Optional
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from module.concurrency.bangumi_lock import bangumi_locks
+from module.concurrency.rss_lock import shared_rss_locks
 from module.conf import settings
 from module.domain.models.torrent import Torrent
 from module.domain.value_objects import ResponseModel, TrackedTorrent, gen_save_path
@@ -374,6 +375,10 @@ class SeasonCollectorService:
         reported and the others go on. Otherwise its error aborts the call.
         Any abort rolls back the transaction, removes the torrents this call
         submitted, marks the RSS Error, and raises.
+
+        Holds the feed's lock (``shared_rss_locks().hold``) throughout, so a
+        refresh skips the feed meanwhile; nothing about the recreate is
+        stored, so a restart cannot leave the feed skipped.
         """
         bangumi_repo = BangumiRepository(session)
         torrent_repo = TorrentRepository(session)
@@ -381,127 +386,125 @@ class SeasonCollectorService:
         submitted: dict[str, str] = {}
         created_ids: set[int] = set()
 
-        try:
-            await rss_repo.set_status(rss_id, "Recreating")
-            await session.flush()
-
-            old_tasks: list[tuple[list[str], str, list[TrackedTorrent], int]] = []
-            existing = await bangumi_repo.get_by_rss(rss_id)
-            old_ids = [b.id for b in existing]
-            for bangumi in existing:
-                db_torrents = await torrent_repo.get_visible_by_bangumi(bangumi.id)
-                hash_list = [t.hash for t in db_torrents if t.hash]
-                if hash_list:
-                    old_tasks.append((
-                        hash_list,
-                        bangumi.title,
-                        TorrentRepository.tracked(db_torrents),
-                        bangumi.series_id,
-                    ))
-            if existing:
-                # gc_series=False: the inserts below reuse these series rows;
-                # removing them now would FK-violate those inserts. Series GC
-                # belongs to the user-initiated bangumi DELETE only.
-                deleted_count = await bangumi_repo.delete_many(
-                    old_ids, gc_series=False
-                )
-                logger.info(
-                    f"[Collector] Deleted {deleted_count} bangumi from RSS ID "
-                    f"{rss_id} before inserting {len(items)} new ones"
-                )
-
-            outcomes: list[SubscribeOutcome] = []
-            seen: set[tuple[int, int | None]] = set()
-            for item in items:
-                title = item.data.official_title or ""
-                try:
-                    bangumi_id = await _insert(session, rss_id, item, seen)
-                except Exception as e:
-                    if not partial:
-                        raise
-                    logger.error("[Collector] Failed to insert %s: %r", title, e)
-                    outcomes.append(SubscribeOutcome(title, "failed"))
-                    continue
-                if bangumi_id is None:
-                    outcomes.append(SubscribeOutcome(title, "duplicate"))
-                    continue
-                created_ids.add(bangumi_id)
-                outcomes.append(SubscribeOutcome(title, "subscribed", bangumi_id))
-
-            await session.commit()
-            logger.info(
-                f"[Collector] Committed {len(created_ids)}/{len(items)} bangumi "
-                f"for RSS ID {rss_id}"
-            )
-
-            # A refresh submit for an old bangumi may still be in flight;
-            # its lock lets it land first, so its task goes too. One for a
-            # new bangumi lands first as well, and its hash stays.
-            async with bangumi_locks([*old_ids, *created_ids]):
-                for hash_list, title, tracked, series_id in old_tasks:
-                    shared = await torrent_repo.get_hashes_owned_elsewhere(
-                        hash_list, created_ids
-                    ) | await torrent_repo.get_hashes_downloaded_by(
-                        hash_list, created_ids
-                    )
-                    hash_list = [
-                        h for h in hash_list if TorrentRepository._norm(h) not in shared
-                    ]
-                    if not hash_list:
-                        continue
-                    await downloader.torrents_delete(
-                        hash_list,
-                        torrent_repo.deleted_with_ownership(
-                            hash_list, tracked, series_id
-                        ),
-                        delete_files=delete_files,
+        async with shared_rss_locks().hold(rss_id):
+            try:
+                old_tasks: list[tuple[list[str], str, list[TrackedTorrent], int]] = []
+                existing = await bangumi_repo.get_by_rss(rss_id)
+                old_ids = [b.id for b in existing]
+                for bangumi in existing:
+                    db_torrents = await torrent_repo.get_visible_by_bangumi(bangumi.id)
+                    hash_list = [t.hash for t in db_torrents if t.hash]
+                    if hash_list:
+                        old_tasks.append((
+                            hash_list,
+                            bangumi.title,
+                            TorrentRepository.tracked(db_torrents),
+                            bangumi.series_id,
+                        ))
+                if existing:
+                    # gc_series=False: the inserts below reuse these series rows;
+                    # removing them now would FK-violate those inserts. Series GC
+                    # belongs to the user-initiated bangumi DELETE only.
+                    deleted_count = await bangumi_repo.delete_many(
+                        old_ids, gc_series=False
                     )
                     logger.info(
-                        f"[Collector] Deleted {len(hash_list)} torrents for {title} "
-                        f"(delete_files={delete_files})"
+                        f"[Collector] Deleted {deleted_count} bangumi from RSS ID "
+                        f"{rss_id} before inserting {len(items)} new ones"
                     )
 
-            for index, (item, outcome) in enumerate(zip(items, outcomes)):
-                if outcome.bangumi_id is None:
-                    continue
-                try:
-                    result = await RSSEngine.download_bangumi(
-                        session,
-                        downloader,
-                        outcome.bangumi_id,
-                        included_hashes=item.included_hashes,
-                    )
-                    submitted.update(dict.fromkeys(result.added, result.save_path))
-                    outcomes[index] = replace(outcome, download=result)
-                    if result.all_filtered:
-                        await bangumi_repo.update_pending_review(
-                            outcome.bangumi_id, True, item.data.filter
+                outcomes: list[SubscribeOutcome] = []
+                seen: set[tuple[int, int | None]] = set()
+                for item in items:
+                    title = item.data.official_title or ""
+                    try:
+                        bangumi_id = await _insert(session, rss_id, item, seen)
+                    except Exception as e:
+                        if not partial:
+                            raise
+                        logger.error("[Collector] Failed to insert %s: %r", title, e)
+                        outcomes.append(SubscribeOutcome(title, "failed"))
+                        continue
+                    if bangumi_id is None:
+                        outcomes.append(SubscribeOutcome(title, "duplicate"))
+                        continue
+                    created_ids.add(bangumi_id)
+                    outcomes.append(SubscribeOutcome(title, "subscribed", bangumi_id))
+
+                await session.commit()
+                logger.info(
+                    f"[Collector] Committed {len(created_ids)}/{len(items)} bangumi "
+                    f"for RSS ID {rss_id}"
+                )
+
+                # A refresh submit for an old bangumi may still be in flight;
+                # its lock lets it land first, so its task goes too. One for a
+                # new bangumi lands first as well, and its hash stays.
+                async with bangumi_locks([*old_ids, *created_ids]):
+                    for hash_list, title, tracked, series_id in old_tasks:
+                        shared = await torrent_repo.get_hashes_owned_elsewhere(
+                            hash_list, created_ids
+                        ) | await torrent_repo.get_hashes_downloaded_by(
+                            hash_list, created_ids
                         )
-                        await session.commit()
+                        hash_list = [
+                            h for h in hash_list if TorrentRepository._norm(h) not in shared
+                        ]
+                        if not hash_list:
+                            continue
+                        await downloader.torrents_delete(
+                            hash_list,
+                            torrent_repo.deleted_with_ownership(
+                                hash_list, tracked, series_id
+                            ),
+                            delete_files=delete_files,
+                        )
                         logger.info(
-                            f"[Collector] Bangumi {outcome.title} set to pending "
-                            f"review (all torrents filtered by: {item.data.filter})"
+                            f"[Collector] Deleted {len(hash_list)} torrents for {title} "
+                            f"(delete_files={delete_files})"
                         )
-                except Exception as e:
-                    if not partial:
-                        raise
-                    logger.error(
-                        f"[Collector] Failed to download torrents for {outcome.title}: {e}"
-                    )
-                    outcomes[index] = replace(outcomes[index], kind="download_failed")
 
-            await rss_repo.set_status(rss_id, "Success")
-            await session.commit()
-            return outcomes
+                for index, (item, outcome) in enumerate(zip(items, outcomes)):
+                    if outcome.bangumi_id is None:
+                        continue
+                    try:
+                        result = await RSSEngine.download_bangumi(
+                            session,
+                            downloader,
+                            outcome.bangumi_id,
+                            included_hashes=item.included_hashes,
+                        )
+                        submitted.update(dict.fromkeys(result.added, result.save_path))
+                        outcomes[index] = replace(outcome, download=result)
+                        if result.all_filtered:
+                            await bangumi_repo.update_pending_review(
+                                outcome.bangumi_id, True, item.data.filter
+                            )
+                            await session.commit()
+                            logger.info(
+                                f"[Collector] Bangumi {outcome.title} set to pending "
+                                f"review (all torrents filtered by: {item.data.filter})"
+                            )
+                    except Exception as e:
+                        if not partial:
+                            raise
+                        logger.error(
+                            f"[Collector] Failed to download torrents for {outcome.title}: {e}"
+                        )
+                        outcomes[index] = replace(outcomes[index], kind="download_failed")
 
-        except Exception as e:
-            logger.error(
-                f"[Collector] Subscription for RSS ID {rss_id} failed, "
-                f"rolling back: {e}"
-            )
-            await undo_submitted(session, downloader, submitted, created_ids)
-            await _mark_rss_error(session, rss_id)
-            raise
+                await rss_repo.set_status(rss_id, "Success")
+                await session.commit()
+                return outcomes
+
+            except Exception as e:
+                logger.error(
+                    f"[Collector] Subscription for RSS ID {rss_id} failed, "
+                    f"rolling back: {e}"
+                )
+                await undo_submitted(session, downloader, submitted, created_ids)
+                await _mark_rss_error(session, rss_id)
+                raise
 
     @staticmethod
     async def subscribe_season(

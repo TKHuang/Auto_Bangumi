@@ -1479,3 +1479,83 @@ async def test_batch_pending_review_records_the_filter_like_single(
     [bangumi] = await BangumiRepository(async_session).get_by_rss(rss.id)
     assert bangumi.pending_review is True
     assert bangumi.global_filter_matches == "合集,简"
+
+
+class TestRecreateHoldsTheFeedLock:
+    """A re-subscribe holds the feed's in-process lock, the one the refresh
+    pipeline takes, instead of writing "Recreating" to the database."""
+
+    @pytest.mark.asyncio
+    async def test_a_stopped_recreate_leaves_nothing_that_skips_the_feed(
+        self, db_session, mock_downloader
+    ):
+        """A restart or cancel after the rows are committed: the feed is not
+        left "Recreating", so the refresh still processes it."""
+        import asyncio
+
+        from sqlalchemy.ext.asyncio import AsyncSession
+
+        from module.concurrency.rss_lock import shared_rss_locks
+
+        series = await _add_series(db_session, "Anime Stop")
+        rss = await _rss(db_session, "https://example.com/rss/stop")
+        await db_session.commit()
+
+        with patch(
+            "module.services.rss_engine.RSSEngine.download_bangumi",
+            side_effect=asyncio.CancelledError,
+        ), pytest.raises(asyncio.CancelledError):
+            await SeasonCollectorService.subscribe_season(
+                db_session, mock_downloader, _dto(series, rss.url, rss.id),
+                delete_files=False,
+            )
+
+        async with AsyncSession(db_session.bind) as fresh:
+            status = (await fresh.get(RSSItem, rss.id)).last_status
+        lock = await shared_rss_locks().try_acquire(rss.id)
+        if lock is not None:
+            lock.release()
+        assert (status, lock is not None) == (None, True)
+
+    @pytest.mark.asyncio
+    async def test_a_refresh_adds_nothing_to_a_feed_being_recreated(
+        self, db_session, mock_downloader
+    ):
+        import asyncio
+
+        from sqlalchemy.ext.asyncio import AsyncSession
+
+        from module.concurrency.rss_lock import shared_rss_locks
+        from module.services.pipeline.rss_pipeline import RssPipeline
+
+        series = await _add_series(db_session, "Anime Busy")
+        rss = await _rss(db_session, "https://example.com/rss/busy")
+        await db_session.commit()
+        downloading, release = asyncio.Event(), asyncio.Event()
+
+        async def slow_download(*args, **kwargs):
+            downloading.set()
+            await release.wait()
+            return BackfillResult(ok=True, message="ok")
+
+        with patch(
+            "module.services.rss_engine.RSSEngine.download_bangumi",
+            side_effect=slow_download,
+        ):
+            recreate = asyncio.create_task(SeasonCollectorService.subscribe_season(
+                db_session, mock_downloader, _dto(series, rss.url, rss.id),
+                delete_files=False,
+            ))
+            await downloading.wait()
+            try:
+                async with AsyncSession(db_session.bind) as refresh:
+                    result = await RssPipeline(
+                        refresh,
+                        lock_registry=shared_rss_locks(),
+                        mikan_resolver=MagicMock(),
+                    ).run_for_feed(rss.id, [])
+            finally:
+                release.set()
+                await recreate
+
+        assert result.skipped_locked is True

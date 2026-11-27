@@ -197,6 +197,8 @@ The repositories import from `domain/models/` while the service layer sometimes 
 
 **Impact**: Duplicate download requests to PikPak/qBittorrent during recreation. PikPak's `_delete_existing_tasks_for_redownload` partially mitigates this. qBittorrent would reject the duplicate.
 
+**Resolved (2026-11-27)**: `subscribe` no longer stores `"Recreating"`. It holds the feed's in-memory lock (`concurrency/rss_lock.py` `shared_rss_locks().hold`) for its whole run, and `RssPipeline.run_for_feed` skips a feed whose lock is held, at the moment it processes it. A restart frees the lock; migration 0013 clears rows an older version left `"Recreating"`. Submits for the new bangumi go through the bangumi locks. Model: `.claude/skills/rss-feed-recreate`.
+
 ---
 
 ### ISSUE 13 (MEDIUM): Rename state stuck at RENAMING on failure

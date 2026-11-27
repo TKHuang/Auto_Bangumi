@@ -557,12 +557,10 @@ class TestBangumiRepository:
             return keep.version, sibling.version
 
         assert await versions() == (1, 1)
-        await repo.deactivate_siblings_in_series(series.id, except_bangumi_id=keep.id)
-        assert await versions() == (1, 2)
         await repo.reset_all()
-        assert await versions() == (2, 3)
+        assert await versions() == (2, 2)
         await repo.disable_many([keep.id])
-        assert await versions() == (3, 3)
+        assert await versions() == (3, 2)
 
     async def test_bulk_updates_skip_rows_they_would_not_change(self, db_session):
         """A form loaded before a repeated bulk action must still save."""
@@ -591,7 +589,6 @@ class TestBangumiRepository:
                 await db_session.refresh(row)
             return keep.version, sibling.version, gone.version
 
-        await repo.deactivate_siblings_in_series(series.id, except_bangumi_id=keep.id)
         await repo.reset_all()
         assert await repo.disable_many([gone.id]) == 0
 

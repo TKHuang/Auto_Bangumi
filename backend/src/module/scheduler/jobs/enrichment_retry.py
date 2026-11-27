@@ -15,6 +15,7 @@ from typing import Any, Optional
 
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from module.concurrency.rss_lock import shared_rss_locks
 from module.domain.parser.title_parser import TitleParser
 from module.domain.value_objects import BangumiParsingError
 from module.repositories.rss import RSSRepository
@@ -79,6 +80,47 @@ async def _build_feed_item_from_pending(
     )
 
 
+async def _drain_one(
+    session: AsyncSession,
+    svc: PendingEnrichmentService,
+    rss_repo: RSSRepository,
+    row,
+    mikan_resolver: Any,
+) -> str:
+    """Resolve and finalize one pending row; returns the summary key."""
+    try:
+        ref = await mikan_resolver.resolve(row.info_hash)
+    except Exception as exc:
+        error_msg = f"{type(exc).__name__}: {exc}"
+        logger.warning("[enrichment_retry] %s failed: %s", row.info_hash, error_msg)
+        await svc.mark_attempted(row.info_hash, error=error_msg)
+        return "still_pending"
+
+    if ref is None:
+        await svc.mark_attempted(row.info_hash, error="resolver returned None")
+        return "still_pending"
+
+    feed_item = await _build_feed_item_from_pending(row, rss_repo=rss_repo)
+    if feed_item is None:
+        await svc.mark_attempted(
+            row.info_hash, error=f"rss_id={row.rss_id} no longer exists"
+        )
+        return "still_pending"
+
+    try:
+        await finalize_resolved_item(session, item=feed_item, mikan_ref=ref)
+    except Exception as exc:
+        error_msg = f"finalize_failed: {type(exc).__name__}: {exc}"
+        logger.exception(
+            "[enrichment_retry] finalize failed for %s: %s", row.info_hash, exc
+        )
+        await svc.mark_attempted(row.info_hash, error=error_msg)
+        return "still_pending"
+
+    logger.debug("[enrichment_retry] %s resolved and persisted", row.info_hash)
+    return "resolved"
+
+
 async def drain_pending(
     session: AsyncSession,
     *,
@@ -92,51 +134,34 @@ async def drain_pending(
 
     Returns:
         Summary dict with keys: attempted, resolved, still_pending.
+
+    Each row is resolved and committed while its feed's lock
+    (``shared_rss_locks``) is held; a row whose feed the refresh pipeline or
+    a re-subscribe holds waits for the next tick, so the pipeline cannot queue
+    a torrent again right after the drain removed it.
     """
     svc = PendingEnrichmentService(session)
     rss_repo = RSSRepository(session)
     pending = await svc.list_pending()
     summary: dict[str, int] = {"attempted": 0, "resolved": 0, "still_pending": 0}
 
+    locks = shared_rss_locks()
     for row in pending:
         summary["attempted"] += 1
-        try:
-            ref = await mikan_resolver.resolve(row.info_hash)
-        except Exception as exc:
-            error_msg = f"{type(exc).__name__}: {exc}"
-            logger.warning("[enrichment_retry] %s failed: %s", row.info_hash, error_msg)
-            await svc.mark_attempted(row.info_hash, error=error_msg)
-            summary["still_pending"] += 1
-            continue
-
-        if ref is None:
-            await svc.mark_attempted(row.info_hash, error="resolver returned None")
-            summary["still_pending"] += 1
-            continue
-
-        feed_item = await _build_feed_item_from_pending(row, rss_repo=rss_repo)
-        if feed_item is None:
-            await svc.mark_attempted(
-                row.info_hash, error=f"rss_id={row.rss_id} no longer exists"
+        lock = await locks.try_acquire(row.rss_id)
+        if lock is None:
+            logger.debug(
+                "[enrichment_retry] %s skipped: rss_id=%d is being refreshed or recreated",
+                row.info_hash, row.rss_id,
             )
             summary["still_pending"] += 1
             continue
-
         try:
-            await finalize_resolved_item(session, item=feed_item, mikan_ref=ref)
-        except Exception as exc:
-            error_msg = f"finalize_failed: {type(exc).__name__}: {exc}"
-            logger.exception(
-                "[enrichment_retry] finalize failed for %s: %s", row.info_hash, exc
-            )
-            await svc.mark_attempted(row.info_hash, error=error_msg)
-            summary["still_pending"] += 1
-            continue
+            summary[await _drain_one(session, svc, rss_repo, row, mikan_resolver)] += 1
+            await session.commit()
+        finally:
+            lock.release()
 
-        summary["resolved"] += 1
-        logger.debug("[enrichment_retry] %s resolved and persisted", row.info_hash)
-
-    await session.commit()
     logger.info("[enrichment_retry] %s", summary)
     return summary
 

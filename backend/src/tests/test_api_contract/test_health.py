@@ -217,7 +217,7 @@ class TestConcurrencyHealth:
         mock_lock.locked.return_value = False
 
         with patch(
-            "module.scheduler.jobs.rss_refresh._rss_lock_registry"
+            "module.concurrency.rss_lock._shared"
         ) as mock_registry:
             mock_registry._locks = {1: mock_lock}
 

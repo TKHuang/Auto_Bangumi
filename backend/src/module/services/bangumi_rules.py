@@ -203,7 +203,10 @@ async def _update_rule(
                 msg_zh="当前正在执行重命名，请稍后再试。",
             )
 
-        rename_fields_changed = old_data.season != season or old_data.title != title
+        # Every bangumi field the renamer puts into a file name.
+        rename_fields_changed = (
+            old_data.season != season or old_data.title != title or "offset" in columns
+        )
 
         downloader = create_downloader(settings)
 
@@ -249,7 +252,7 @@ async def _update_rule(
         renamed_count = 0
         if rename_fields_changed:
             await torrent_repo.clear_rename_status(bangumi_id)
-            logger.info(f"[API] Cleared rename status (season/title changed for bangumi {bangumi_id})")
+            logger.info(f"[API] Cleared rename status (title/season/offset changed for bangumi {bangumi_id})")
             await session.commit()
 
             # Trigger immediate re-rename so renamed_at gets set right away
@@ -385,6 +388,11 @@ async def _disable_rule(
     _title = data.title
     if data.deleted:
         return _ok(f"{_title} is already disabled", f"{_title} 规则已禁用")
+    if data.pending_review:
+        return _conflict(
+            f"{_title} is waiting for review. Activate or delete it instead.",
+            f"{_title} 正在等待审核，请启用或删除它。",
+        )
 
     deleted_torrents = False
     if delete_files:
@@ -424,7 +432,9 @@ async def _disable_rules(
 
     enabled_ids = [
         _id for _id in bangumi_ids
-        if (row := await bangumi_repo.get_by_id(_id)) and not row.deleted
+        if (row := await bangumi_repo.get_by_id(_id))
+        and not row.deleted
+        and not row.pending_review
     ]
     if delete_files:
         await _delete_files_of(bangumi_repo, torrent_repo, enabled_ids)

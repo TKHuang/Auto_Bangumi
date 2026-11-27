@@ -175,3 +175,131 @@ async def test_undo_refuses_when_later_history_references_merge(db_session):
     # After h2 is undone, h1 should be undoable.
     await svc.undo(history_id=h2.id, undone_by="test")
     await svc.undo(history_id=h1.id, undone_by="test")
+
+
+@pytest.mark.integration
+async def test_undo_waits_for_a_refresh_submit_of_a_moved_row(db_session):
+    """A refresh submits a moved row for the winner while it holds the
+    winner's lock. The undo waits for that submit to be recorded, then moves
+    the recorded row back, so a later delete with files sees its task."""
+    import asyncio
+
+    from sqlalchemy.ext.asyncio import AsyncSession
+
+    from module.api.v1.merge import undo_merge
+    from module.concurrency.bangumi_lock import bangumi_locks
+    from module.repositories.torrent import TorrentRepository
+
+    _, winner, loser = await _seed(db_session)
+    torrent = Torrent(bangumi_id=loser.id, name="ep1", url="u1", hash="h1")
+    db_session.add(torrent)
+    await db_session.flush()
+    history = await BangumiMergeService(db_session).merge(
+        winner_id=winner.id, loser_id=loser.id, merge_reason="t", merged_by="t",
+    )
+    await db_session.commit()
+    torrent_id, winner_id, loser_id = torrent.id, winner.id, loser.id
+
+    holding = asyncio.Event()
+
+    async def refresh_submit() -> bool:
+        async with bangumi_locks([winner_id]):
+            holding.set()
+            await asyncio.sleep(0.2)
+            async with AsyncSession(db_session.bind) as refresh:
+                recorded = await TorrentRepository(refresh).mark_downloaded_if_downloadable(
+                    torrent_id, "h1", winner_id, "/p/X/Season 1"
+                )
+                await refresh.commit()
+                return recorded
+
+    submit = asyncio.create_task(refresh_submit())
+    await holding.wait()
+    async with AsyncSession(db_session.bind) as request:
+        await undo_merge(history.id, session=request)
+
+    async with AsyncSession(db_session.bind) as check:
+        row = await check.get(Torrent, torrent_id)
+        state = (row.bangumi_id, row.downloaded, row.pikpak_cloud_path)
+    assert (await submit, state) == (True, (loser_id, True, "/p/X/Season 1"))
+
+
+@pytest.mark.integration
+@pytest.mark.parametrize("was_disabled", [False, True])
+async def test_undo_restores_the_loser_as_it_was_before_the_merge(db_session, was_disabled):
+    """An enabled loser comes back enabled and downloads; a disabled one
+    comes back disabled. No undo leaves a card that looks enabled but never
+    downloads (deleted=False, active=False)."""
+    from module.repositories.bangumi import BangumiRepository
+    from module.repositories.torrent import TorrentRepository
+
+    _, winner, loser = await _seed(db_session)
+    loser.deleted = was_disabled
+    db_session.add(Torrent(bangumi_id=loser.id, name="ep1", url="u1", hash="h1"))
+    await db_session.flush()
+    before = (loser.deleted, loser.active)
+    svc = BangumiMergeService(db_session)
+    history = await svc.merge(
+        winner_id=winner.id, loser_id=loser.id, merge_reason="t", merged_by="t",
+    )
+    await svc.undo(history_id=history.id, undone_by="test")
+    await db_session.commit()
+
+    listed = {b.id: b.deleted for b in await BangumiRepository(db_session).get_listed()}
+    downloads = {t.bangumi_id for t in await TorrentRepository(db_session).get_downloadable()}
+    assert ((loser.deleted, loser.active), listed[loser.id], loser.id in downloads) == (
+        before, was_disabled, not was_disabled,
+    )
+
+
+async def _undo_then_refresh(db_session, *, held: bool | None):
+    """A winner row whose submit the downloader accepted (``held``) or never
+    got, with its record write lost: undo it, then let the loser's refresh
+    reach the row. Winner and loser save into different folders."""
+    from unittest.mock import AsyncMock
+
+    from module.scheduler.jobs.rss_refresh import _submit_one
+
+    _, winner, loser = await _seed(db_session)
+    winner.path_override = "/p/Winner"
+    torrent = Torrent(bangumi_id=loser.id, name="ep1", url="magnet:?xt=urn:btih:h1", hash="h1")
+    db_session.add(torrent)
+    await db_session.flush()
+    svc = BangumiMergeService(db_session)
+    history = await svc.merge(
+        winner_id=winner.id, loser_id=loser.id, merge_reason="t", merged_by="t",
+    )
+    await svc.undo(history_id=history.id, undone_by="test")
+    await db_session.commit()
+
+    downloader = AsyncMock()
+    if held is None:
+        downloader.held_hashes.side_effect = RuntimeError("PikPak throttled")
+    else:
+        downloader.held_hashes.return_value = {"h1"} if held else set()
+    downloader.add_torrents.return_value = True
+    await _submit_one(db_session, downloader, torrent.id, loser.id)
+
+    await db_session.refresh(torrent)
+    added_to = [c.kwargs["save_path"] for c in downloader.add_torrents.await_args_list]
+    return (torrent.downloaded, torrent.pikpak_cloud_path), added_to
+
+
+@pytest.mark.integration
+async def test_refresh_after_undo_records_the_folder_a_held_task_is_in(db_session):
+    """The winner's refresh submitted the row and its record write failed
+    (database is locked); the task is in the winner's folder. After the undo,
+    the loser's refresh records that folder instead of submitting again."""
+    assert await _undo_then_refresh(db_session, held=True) == ((True, "/p/Winner"), [])
+
+
+@pytest.mark.integration
+async def test_refresh_after_undo_submits_a_row_nobody_submitted_to_the_loser(db_session):
+    assert await _undo_then_refresh(db_session, held=False) == (
+        (True, "/p/X/Season 1"), ["/p/X/Season 1"],
+    )
+
+
+@pytest.mark.integration
+async def test_refresh_after_undo_waits_when_the_downloader_cannot_tell(db_session):
+    assert await _undo_then_refresh(db_session, held=None) == ((False, "/p/Winner"), [])

@@ -10,7 +10,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from module.api.middleware.auth import get_current_user
 from module.database.engine import get_db_session
 from module.repositories.merge_history import BangumiMergeHistoryRepository
-from module.services.bangumi_merge import BangumiMergeService, merge_and_commit
+from module.services.bangumi_merge import merge_and_commit, undo_and_commit
 
 router = APIRouter(tags=["merge"])
 
@@ -132,11 +132,9 @@ async def undo_merge(
     history_id: int,
     session: AsyncSession = Depends(get_db_session),
 ) -> dict:
-    """Reverse a previous merge, resurrecting the loser bangumi (inactive)."""
-    svc = BangumiMergeService(session)
+    """Reverse a previous merge, restoring the loser bangumi as it was before it."""
     try:
-        await svc.undo(history_id=history_id, undone_by="api")
+        await undo_and_commit(session, history_id=history_id, undone_by="api")
     except ValueError as exc:
         raise HTTPException(status_code=_status_for_merge_error(exc), detail=str(exc))
-    await session.commit()
     return {"undone": True, "history_id": history_id}

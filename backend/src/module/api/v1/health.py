@@ -137,11 +137,11 @@ def _snapshot_rss_locks() -> list[dict]:
     (e.g. before the first RSS refresh fires).
     """
     try:
-        from module.scheduler.jobs.rss_refresh import _rss_lock_registry
+        from module.concurrency import rss_lock
 
-        if _rss_lock_registry is None:
+        if rss_lock._shared is None:
             return []
-        locks_dict: dict = getattr(_rss_lock_registry, "_locks", {})
+        locks_dict: dict = getattr(rss_lock._shared, "_locks", {})
         return [
             {
                 "rss_id": rss_id,

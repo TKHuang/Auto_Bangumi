@@ -132,16 +132,3 @@ async def test_get_by_series_and_rss_returns_undeleted_fallback_match(db_session
     assert hit is not None
     assert hit.id == fallback_b.id
     assert hit.mikan_subgroup_id is None
-
-
-@pytest.mark.integration
-async def test_deactivate_siblings_in_series(db_session):
-    repo = BangumiRepository(db_session)
-    s = await _seed_series(db_session, mikan_bangumi_id=4)
-    b_keep = await _seed_bangumi(db_session, series_id=s.id, mikan_subgroup_id=1)
-    b_other = await _seed_bangumi(db_session, series_id=s.id, mikan_subgroup_id=2)
-    await repo.deactivate_siblings_in_series(s.id, except_bangumi_id=b_keep.id)
-    await db_session.refresh(b_keep)
-    await db_session.refresh(b_other)
-    assert b_keep.active is True
-    assert b_other.active is False

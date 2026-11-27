@@ -502,6 +502,23 @@ class TorrentRepository:
         result = await self.session.execute(stmt)
         return result.rowcount == 1
 
+    async def clear_location_if_downloadable(
+        self, torrent_id: int, torrent_hash: str | None, bangumi_id: int
+    ) -> bool:
+        """Forget the folder a row still waiting for the downloader names.
+        Returns whether the row was written (same row, still waiting)."""
+        stmt = (
+            update(Torrent)
+            .where(
+                self._is_row(torrent_id, torrent_hash, bangumi_id),
+                self._waits_for_downloader(),
+            )
+            .values(pikpak_cloud_path=None)
+            .execution_options(synchronize_session="fetch")
+        )
+        result = await self.session.execute(stmt)
+        return result.rowcount == 1
+
     @staticmethod
     def _is_row(torrent_id: int, torrent_hash: str | None, bangumi_id: int):
         return and_(

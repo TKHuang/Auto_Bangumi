@@ -567,25 +567,6 @@ class BangumiRepository:
         result = await self.session.execute(stmt)
         return list(result.scalars().all())
 
-    async def deactivate_siblings_in_series(
-        self, series_id: int, except_bangumi_id: int
-    ) -> int:
-        """Set active=false on all undeleted siblings of `except_bangumi_id`
-        within the same series. Returns the number of rows updated."""
-        stmt = (
-            update(Bangumi)
-            .where(
-                Bangumi.series_id == series_id,
-                Bangumi.id != except_bangumi_id,
-                Bangumi.deleted == False,
-                Bangumi.active == True,
-            )
-            .values(active=False, version=Bangumi.version + 1)
-        )
-        result = await self.session.execute(stmt)
-        await self.session.flush()
-        return result.rowcount
-
 
 def _inherit_series_defaults(data: dict, series: Series) -> None:
     """Fill filter and offset from the series when the bangumi still has the
