@@ -1,0 +1,28 @@
+const merges = (v) => Object.values(v.merges ?? {});
+const isLoser = (v, r) => merges(v).some((m) => m.l === r && !m.undone);
+const downloads = (v, r) => v.exists[r] && v.active[r] && !v.deleted[r] && !v.pending[r];
+
+export const title = "一條番劇規則的一生（看規則 1）";
+
+export const state = (v) => {
+  const r = 1;
+  if (!v.exists[r]) return "還沒存";
+  if (isLoser(v, r)) return "已合併到另一部";
+  if (v.pending[r]) return v.deleted[r] ? "待審核又被停用（哪個列表都看不到）" : "待審核";
+  if (v.deleted[r]) return "已停用（灰色卡片）";
+  return v.active[r] ? "啟用中，會下載" : "看起來啟用，其實不下載";
+};
+
+export const group = (v) => (downloads(v, 1) ? "會下載新集數" : "不會下載");
+export const colors = { "會下載新集數": "teal", "不會下載": "tan" };
+
+const labels = {
+  RssFeedCreates: "RSS 更新找到這部番",
+  ActivatePending: "你在待審核清單按啟用",
+  Disable: "你停用它",
+  Enable: "你啟用它",
+  Merge: "你把它合併到另一部",
+  Undo: "你撤銷合併",
+  HardDelete: "你刪除它",
+};
+export const step = (action) => labels[action] ?? action;

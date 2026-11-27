@@ -1,0 +1,92 @@
+#!/usr/bin/env bash
+# Model-check the TLA+ models under .claude/skills/*/model/.
+#
+#   scripts/formal/check.sh                       every model
+#   scripts/formal/check.sh bangumi-lifecycle     one skill's model
+#   scripts/formal/check.sh path/to/model [Rule]  one model dir, optionally one rule
+#
+# Each model dir holds one <Name>.tla and one or more configs <Cfg>.cfg
+# (CONSTANTS, INIT/NEXT, optional CONSTRAINT; no INVARIANT lines), each with
+# <Cfg>.expected: one line per rule, "<Invariant> pass" or "<Invariant> fail".
+# TLC runs once per rule and config, so a rule that breaks never hides another.
+# The script exits 0 only when every rule ends as expected. On a difference it
+# prints TLC's trace.
+set -euo pipefail
+
+TLC_VERSION=v1.7.4
+TLC_SHA256=936a262061c914694dfd669a543be24573c45d5aa0ff20a8b96b23d01e050e88
+TLC_JAR=${TLA2TOOLS:-$HOME/.cache/tlaplus/$TLC_VERSION/tla2tools.jar}
+JAVA=${JAVA:-java}
+ROOT=$(cd "$(dirname "$0")/../.." && pwd)
+
+ensure_tlc() {
+  if [ ! -f "$TLC_JAR" ]; then
+    mkdir -p "$(dirname "$TLC_JAR")"
+    curl -sSLf -o "$TLC_JAR.part" \
+      "https://github.com/tlaplus/tlaplus/releases/download/$TLC_VERSION/tla2tools.jar"
+    mv "$TLC_JAR.part" "$TLC_JAR"
+  fi
+  if [ -z "${TLA2TOOLS:-}" ]; then
+    echo "$TLC_SHA256  $TLC_JAR" | shasum -a 256 -c - >/dev/null
+  fi
+}
+
+check_model() {
+  local dir=$1 only=${2:-}
+  local spec cfg name tmp status=0 cfgname
+  spec=$(ls "$dir"/*.tla | head -1)
+  name=$(basename "$spec" .tla)
+  tmp=$(mktemp -d)
+  cp "$dir"/*.tla "$tmp/"
+  for cfg in "$dir"/*.cfg; do
+  cfgname=$(basename "$cfg" .cfg)
+  echo "== $name with $cfgname.cfg ($dir)"
+  while read -r rule want; do
+    [ -z "$rule" ] && continue
+    case $rule in \#*) continue ;; esac
+    [ -n "$only" ] && [ "$rule" != "$only" ] && continue
+    { cat "$cfg"; echo; echo "INVARIANT $rule"; } > "$tmp/run.cfg"
+    local out got
+    out=$(cd "$tmp" && "$JAVA" -XX:+UseParallelGC -cp "$TLC_JAR" tlc2.TLC \
+      -config run.cfg -deadlock -workers 1 -metadir "$tmp/states" \
+      -cleanup "$name.tla" 2>&1) || true
+    if grep -q "is violated" <<<"$out"; then
+      got=fail
+    elif grep -q "No error has been found" <<<"$out"; then
+      got=pass
+    else
+      echo "  $rule: TLC did not finish"
+      echo "$out" | tail -30
+      status=1
+      continue
+    fi
+    local states
+    states=$(grep -Eo '[0-9,]+ distinct states found' <<<"$out" | tail -1 || true)
+    if [ "$got" = "$want" ]; then
+      echo "  $rule: $got (expected) ${states:+- $states}"
+    else
+      echo "  $rule: $got, expected $want ${states:+- $states}"
+      echo "$out" | sed -n '/is violated/,/^Finished\|states generated/p'
+      status=1
+    fi
+  done < "$dir/$cfgname.expected"
+  done
+  rm -rf "$tmp"
+  return $status
+}
+
+ensure_tlc
+
+if [ $# -eq 0 ]; then
+  overall=0
+  for dir in "$ROOT"/.claude/skills/*/model; do
+    check_model "$dir" || overall=1
+  done
+  exit $overall
+fi
+
+target=$1
+if [ -d "$ROOT/.claude/skills/$target/model" ]; then
+  target="$ROOT/.claude/skills/$target/model"
+fi
+check_model "$target" "${2:-}"
