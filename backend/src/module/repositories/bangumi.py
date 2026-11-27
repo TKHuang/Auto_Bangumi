@@ -357,6 +357,26 @@ class BangumiRepository:
 
         return result.rowcount
 
+    async def delete_pending_of_rss(self, rss_id: int, ids: list[int]) -> int:
+        """Delete the rows of ``ids`` still pending review in feed ``rss_id``
+        and skip the rest. The first statement is a write, so SQLite holds its
+        write lock before the rows are picked and an activation cannot commit
+        in between."""
+        if not ids:
+            return 0
+        from module.domain.models.torrent import Torrent
+        still_pending = select(Bangumi.id).where(
+            Bangumi.id.in_(ids),
+            Bangumi.rss_id == rss_id,
+            Bangumi.pending_review == True,  # noqa: E712
+            Bangumi.deleted == False,  # noqa: E712
+        )
+        await self.session.execute(
+            delete(Torrent).where(Torrent.bangumi_id.in_(still_pending))
+        )
+        pending_ids = list((await self.session.execute(still_pending)).scalars())
+        return await self.delete_many(pending_ids)
+
     async def _gc_orphan_series(self, series_ids: list[int]) -> int:
         """Delete Series rows that no remaining Bangumi references.
 

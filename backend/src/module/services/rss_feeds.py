@@ -275,3 +275,25 @@ async def pending_torrent_preview(
         }
         for torrent in torrents
     ]
+
+
+async def remove_pending(
+    session: AsyncSession, rss_id: int, bangumi_ids: list[int]
+) -> ResponseModel:
+    """Delete the bangumi of ``bangumi_ids`` still pending review in this feed.
+    A pending bangumi has no submitted task, so this calls no downloader and
+    takes no lock."""
+    if not await RSSRepository(session).get_by_id(rss_id):
+        return ResponseModel(
+            status=False, status_code=404,
+            msg_en="RSS feed not found", msg_zh="RSS 订阅不存在",
+        )
+    removed = await BangumiRepository(session).delete_pending_of_rss(rss_id, bangumi_ids)
+    await session.commit()
+    logger.info(f"[RSS] Removed {removed} pending bangumi of RSS {rss_id}")
+    return ResponseModel(
+        status=True, status_code=200,
+        msg_en=f"Removed {removed} pending bangumi",
+        msg_zh=f"已移除 {removed} 个待审核番剧",
+        data={"removed": removed},
+    )

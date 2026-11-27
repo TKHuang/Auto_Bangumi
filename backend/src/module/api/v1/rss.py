@@ -25,6 +25,7 @@ from module.services.rss_feeds import (
     delete_feed,
     delete_feeds,
     pending_torrent_preview,
+    remove_pending,
 )
 from module.services.search_adapter import AsyncRSSAnalyserAdapter
 from module.services.torrent_status import rss_torrent_status
@@ -537,6 +538,19 @@ async def get_pending_bangumi_list(rss_id: int, session: AsyncSession = Depends(
         "active_count": active_count,
         "bangumi": bangumi_data,
     }
+
+
+@router.delete(
+    path="/aggregate/pending/{rss_id}",
+    response_model=APIResponse,
+    dependencies=[Depends(get_current_user)],
+)
+async def remove_pending_bangumi(
+    rss_id: int,
+    bangumi_ids: list[int] = Body(...),
+    session: AsyncSession = Depends(get_db_session),
+):
+    return u_response(await remove_pending(session, rss_id, bangumi_ids))
 
 
 @router.get(

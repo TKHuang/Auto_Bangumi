@@ -24,6 +24,7 @@ const props = defineProps<{
 // Emit when bangumi are activated (to refresh parent data)
 const emit = defineEmits<{
   (e: 'activated', count: number): void;
+  (e: 'removed', count: number): void;
 }>();
 
 const show = defineModel<boolean>('show', { default: false });
@@ -54,6 +55,9 @@ const activating = ref(false);
 const activationStates = ref<Map<number, ActivationState>>(new Map());
 const activationDone = ref(0);
 const activationTotal = ref(0);
+
+const removing = ref(false);
+const showRemoveConfirm = ref(false);
 
 const activationProgressText = computed(() => {
   if (!activating.value) return '';
@@ -348,6 +352,34 @@ async function activateSelected() {
   }
 }
 
+// Remove selected bangumi from review; the server skips any no longer pending
+async function removeSelected() {
+  showRemoveConfirm.value = false;
+  if (activating.value || removing.value || selectedIds.value.size === 0) {
+    return;
+  }
+
+  removing.value = true;
+  try {
+    const res = await apiRSS.removePending(
+      props.rssId,
+      Array.from(selectedIds.value)
+    );
+    const removed = res.data.removed;
+    message.success(t('rss.removed_pending_count', { count: removed }));
+    emit('removed', removed);
+    selectedIds.value = new Set();
+    await fetchPendingBangumi();
+    if (pendingBangumi.value.length === 0) {
+      show.value = false;
+    }
+  } catch (e) {
+    console.error('Failed to remove pending bangumi:', e);
+  } finally {
+    removing.value = false;
+  }
+}
+
 // Watch for dialog open
 watch(show, (visible) => {
   if (visible) {
@@ -618,14 +650,40 @@ watch(show, (visible) => {
         </div>
         <ab-button
           size="small"
+          type="warn"
+          class="!w-auto whitespace-nowrap px-16"
+          :loading="removing"
+          :disabled="selectedCount === 0 || activating || removing"
+          @click="showRemoveConfirm = true"
+        >
+          {{ $t('rss.remove_pending') }}
+        </ab-button>
+        <ab-button
+          size="small"
           class="!w-auto whitespace-nowrap px-16"
           :loading="activating"
-          :disabled="selectedCount === 0 || activating"
+          :disabled="selectedCount === 0 || activating || removing"
           @click="activateSelected"
         >
           {{ activating ? $t('rss.activating') : $t('rss.apply_activate') }}
         </ab-button>
       </div>
+
+      <ab-popup
+        v-model:show="showRemoveConfirm"
+        :title="$t('rss.remove_pending_confirm', { count: selectedCount })"
+      >
+        <div>{{ $t('rss.remove_pending_hint') }}</div>
+        <div line my-8></div>
+        <div f-cer gap-x-10>
+          <ab-button size="small" type="warn" @click="removeSelected">
+            {{ $t('homepage.rule.yes_btn') }}
+          </ab-button>
+          <ab-button size="small" @click="showRemoveConfirm = false">
+            {{ $t('homepage.rule.no_btn') }}
+          </ab-button>
+        </div>
+      </ab-popup>
     </div>
   </ab-popup>
 </template>

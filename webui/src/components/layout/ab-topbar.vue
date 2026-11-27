@@ -334,6 +334,7 @@ onUnmounted(() => {
     :rss-id="pendingManageRssId"
     :rss-name="pendingManageRssName"
     @activated="refreshPendingCountsAfterReview"
+    @removed="refreshPendingCountsAfterReview"
   />
 </template>
 

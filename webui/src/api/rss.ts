@@ -173,4 +173,13 @@ export const apiRSS = {
     );
     return data!;
   },
+
+  /** Bangumi no longer pending review in this feed are skipped. */
+  async removePending(rss_id: number, bangumi_ids: number[]) {
+    const { data } = await axios.delete<ApiSuccess & { data: { removed: number } }>(
+      `api/v1/rss/aggregate/pending/${rss_id}`,
+      { data: bangumi_ids }
+    );
+    return data!;
+  },
 };

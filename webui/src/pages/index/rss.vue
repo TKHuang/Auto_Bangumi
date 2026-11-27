@@ -381,6 +381,7 @@ const RSSTableOptions = computed(() => {
       :rss-id="manageDialogRssId"
       :rss-name="manageDialogRssName"
       @activated="refreshPendingCountsAfterReview"
+      @removed="refreshPendingCountsAfterReview"
     />
 
     <NDropdown

@@ -7,6 +7,7 @@ Feeds that found bangumi needing review show a `{count} to review` badge in the 
 - `pending-count` `GET /api/v1/rss/{rss_id}/pending-count`, `GET /api/v1/rss/{rss_id}/pending`.
 - `aggregate-pending` `GET /api/v1/rss/aggregate/pending/{rss_id}`, `GET /api/v1/rss/aggregate/pending/{rss_id}/{bangumi_id}/torrents`.
 - `activate` `ab-ar-manage.vue` → `POST /api/v1/bangumi/{bangumi_id}/activate` with filter and kept/excluded hashes (`services/bangumi_download.py`, through `RSSEngine.download_bangumi`).
+- `remove` `ab-ar-manage.vue` → `Remove` → confirm → `DELETE /api/v1/rss/aggregate/pending/{rss_id}` with the selected bangumi ids as the body (`remove_pending` in `services/rss_feeds.py`). Deletes only rows still pending in that feed, with their torrent rows and an orphan series; no downloader call. Not driven yet.
 - `backfill-source` Edit Rule popup → `Backfill Source` → `POST /api/v1/bangumi/{bangumi_id}/backfill-source`.
 - `redownload` `POST /api/v1/bangumi/torrent/download` re-adds one saved torrent. API only: its dialog `ab-rss-torrents.vue` is mounted nowhere. A re-download onto a bangumi that already has the hash returns 409.
 
