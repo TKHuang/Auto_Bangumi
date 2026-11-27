@@ -58,6 +58,7 @@ const activationTotal = ref(0);
 
 const removing = ref(false);
 const showRemoveConfirm = ref(false);
+const busy = computed(() => activating.value || removing.value);
 
 const activationProgressText = computed(() => {
   if (!activating.value) return '';
@@ -96,7 +97,7 @@ const selectedCount = computed(() => selectedIds.value.size);
 
 // Toggle all selection
 function toggleAll() {
-  if (activating.value) return;
+  if (busy.value) return;
   if (isAllSelected.value) {
     // Deselect all
     selectedIds.value = new Set();
@@ -108,7 +109,7 @@ function toggleAll() {
 
 // Select all
 function selectAll() {
-  if (activating.value) return;
+  if (busy.value) return;
   selectedIds.value = new Set(pendingBangumi.value.map((b) => b.id));
 }
 
@@ -119,7 +120,7 @@ function isSelected(id: number): boolean {
 
 // Toggle selection for a single bangumi
 function toggleSelection(id: number) {
-  if (activating.value) return;
+  if (busy.value) return;
   if (selectedIds.value.has(id)) {
     selectedIds.value.delete(id);
   } else {
@@ -156,7 +157,7 @@ function isExpanded(id: number): boolean {
 
 // Toggle row expansion
 function toggleExpand(id: number) {
-  if (activating.value) return;
+  if (busy.value) return;
   if (expandedId.value === id) {
     expandedId.value = null;
   } else {
@@ -397,6 +398,7 @@ watch(show, (visible) => {
     activationStates.value = new Map();
     activationDone.value = 0;
     activationTotal.value = 0;
+    showRemoveConfirm.value = false;
   }
 });
 </script>
@@ -430,7 +432,7 @@ watch(show, (visible) => {
           <NCheckbox
             :checked="isAllSelected"
             :indeterminate="isSomeSelected"
-            :disabled="activating"
+            :disabled="busy"
             @update:checked="toggleAll"
           />
           <span class="text-14 text-gray-700 dark:text-gray-300">
@@ -476,7 +478,7 @@ watch(show, (visible) => {
             <!-- Checkbox -->
             <NCheckbox
               :checked="isSelected(item.id)"
-              :disabled="activating"
+              :disabled="busy"
               @update:checked="toggleSelection(item.id)"
               @click.stop
             />
