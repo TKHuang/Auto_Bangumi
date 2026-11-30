@@ -1,0 +1,393 @@
+"""Which release of an episode holds its official name, and when to switch.
+
+An episode slot is one official name in a Season folder (``Title S01E06.mp4``).
+Several releases can fit it (v1, v2, a silent repost, another group); exactly
+one is active. These functions decide from names and saved facts alone: no
+database, no downloader.
+"""
+
+from __future__ import annotations
+
+from collections.abc import Sequence
+from dataclasses import dataclass
+from datetime import datetime
+from enum import Enum
+from typing import Literal, NamedTuple, Optional, Union
+
+from module.domain.value_objects import EpisodeType
+
+MOVIE_KEY = "MOVIE"
+SINGLE_SHAPE = "single"
+SILENT_REPOST_MAX_SIZE_CHANGE = 0.10
+
+
+class EpisodeKey(NamedTuple):
+    series_id: int
+    season: int
+    key: str
+
+
+class HoldReason(str, Enum):
+    OTHER_GROUP = "other_group"
+    TITLE_MISMATCH = "title_mismatch"
+    TOKEN_MISMATCH = "token_mismatch"
+    SHAPE_MISMATCH = "shape_mismatch"
+    MULTI_CANDIDATES = "multi_candidates"
+    PARSE_DISAGREE = "parse_disagree"
+    SIZE_ANOMALY = "size_anomaly"
+    UNMANAGED_NAME = "unmanaged_name"
+
+
+class UpgradeRule(str, Enum):
+    RELEASE = "release"
+    SILENT_REPOST = "silent_repost"
+
+
+class StandbyReason(str, Enum):
+    PINNED = "pinned"
+    NOT_NEWER = "not_newer"
+    RULE_DISABLED = "rule_disabled"
+    SWAP_IN_FLIGHT = "swap_in_flight"
+    PAUSED = "paused"
+
+
+class SlotState(str, Enum):
+    EMPTY = "empty"
+    AUTO = "auto"
+    AUTO_SWAPPING = "auto_swapping"
+    PINNED = "pinned"
+    PINNED_SWAPPING = "pinned_swapping"
+    PINNED_UNFINISHED = "pinned_unfinished"
+
+
+class ConflictAction(str, Enum):
+    REPARSE = "reparse"
+    ASSIGN_EPISODE = "assign_episode"
+    DISMISS = "dismiss"
+    KEEP_CURRENT = "keep_current"
+    USE_THIS = "use_this"
+    KEEP_BOTH = "keep_both"
+    RECHECK = "recheck"
+
+
+@dataclass(frozen=True)
+class ReleaseFacts:
+    """One release that fits a slot, read from its names and saved rows.
+
+    ``torrent_episode`` and ``file_episode`` are the episodes the torrent name
+    and the media file name read as (None when a name reads none); they must
+    not disagree for the release to be used.
+    """
+
+    member_id: int
+    group_key: str
+    title_key: str
+    episode_token: Optional[str]
+    shape: str
+    release_version: int
+    version_marked: bool
+    first_seen_at: datetime
+    file_size: Optional[int]
+    torrent_episode: Optional[float] = None
+    file_episode: Optional[float] = None
+    hold_reason: Optional[HoldReason] = None
+
+
+@dataclass(frozen=True)
+class VersionPolicy:
+    auto_upgrade_release: bool
+    auto_upgrade_silent_repost: bool
+    retire_action: Literal["trash", "delete"]
+
+
+@dataclass(frozen=True)
+class SlotView:
+    """A slot as a decision sees it.
+
+    ``auto_paused`` is True while the slot's bangumi has an unresolved
+    ``multi_candidates`` hold: a parser misreading one name likely misreads
+    its neighbours, so no slot of it switches on its own meanwhile.
+    """
+
+    slot_id: int
+    active: Optional[ReleaseFacts]
+    lineage: Optional[ReleaseFacts]
+    pinned_member_id: Optional[int]
+    swap_in_flight: bool
+    auto_paused: bool = False
+
+
+@dataclass(frozen=True)
+class SlotDisplayState:
+    state: SlotState
+    needs_attention: bool
+
+
+@dataclass(frozen=True)
+class Place:
+    member_id: int
+
+
+@dataclass(frozen=True)
+class Replace:
+    from_member_id: int
+    to_member_id: int
+    rule: UpgradeRule
+
+
+@dataclass(frozen=True)
+class Standby:
+    member_id: int
+    reason: StandbyReason
+
+
+@dataclass(frozen=True)
+class Hold:
+    member_ids: tuple[int, ...]
+    reason: HoldReason
+    detail: str
+
+
+Decision = Union[Place, Replace, Standby, Hold]
+
+
+def episode_slot_key(
+    episode: Optional[float],
+    episode_type: Optional[EpisodeType] = None,
+    is_movie: bool = False,
+) -> str:
+    """``E06``, ``E06.5``, ``SP01``, ``OVA02``, ``OAD01`` or ``MOVIE``: the slot an episode names."""
+    if is_movie or episode is None:
+        return MOVIE_KEY
+    prefix = episode_type.value if episode_type is not None else "E"
+    if float(episode).is_integer():
+        return f"{prefix}{int(episode):02d}"
+    whole, fraction = str(float(episode)).split(".")
+    return f"{prefix}{int(whole):02d}.{fraction}"
+
+
+def release_shape(episode: Optional[float], episode_end: Optional[float]) -> str:
+    """``single``, or ``batch:<start>-<end>`` for a release of an episode range."""
+    if episode is None or episode_end is None:
+        return SINGLE_SHAPE
+    return f"batch:{_number_text(episode)}-{_number_text(episode_end)}"
+
+
+def release_group_key(mikan_subgroup_id: Optional[int], group_name: Optional[str]) -> str:
+    """The group a release comes from: its Mikan subgroup and the group its name credits.
+
+    Both must match for two releases to be one line, so both are in the key.
+    """
+    subgroup = str(mikan_subgroup_id) if mikan_subgroup_id is not None else ""
+    return f"mikan:{subgroup}|{(group_name or '').strip()}"
+
+
+def _number_text(value: float) -> str:
+    return str(int(value)) if float(value).is_integer() else str(value)
+
+
+def _names_disagree(release: ReleaseFacts) -> bool:
+    return (
+        release.torrent_episode is not None
+        and release.file_episode is not None
+        and float(release.torrent_episode) != float(release.file_episode)
+    )
+
+
+def _line_mismatch(
+    candidate: ReleaseFacts, line: ReleaseFacts
+) -> Optional[tuple[HoldReason, str]]:
+    """Why ``candidate`` is not a release of ``line``'s episode, or None.
+
+    The episode token is compared before the title: titles that differ only
+    in the episode number are a misread episode, whose hold offers no choice
+    that removes a file.
+    """
+    if candidate.group_key != line.group_key:
+        return HoldReason.OTHER_GROUP, "字幕組不同，不是同一條版本線"
+    if candidate.shape != line.shape:
+        return HoldReason.SHAPE_MISMATCH, "發布形式不同（單集與合集，或合集範圍不同）"
+    if candidate.episode_token != line.episode_token:
+        return (
+            HoldReason.TOKEN_MISMATCH,
+            f"名字裡的集數 {candidate.episode_token!r} 與 {line.episode_token!r} 不同，比較像集數看錯",
+        )
+    if candidate.title_key != line.title_key:
+        return HoldReason.TITLE_MISMATCH, "去掉版號後標題不同"
+    return None
+
+
+def _is_newer(new: ReleaseFacts, old: ReleaseFacts) -> bool:
+    explicit = new.version_marked and new.release_version > old.release_version
+    silent = (
+        not new.version_marked
+        and not old.version_marked
+        and new.release_version == old.release_version
+        and new.first_seen_at > old.first_seen_at
+    )
+    return explicit or silent
+
+
+def _upgrade_rule(
+    new: ReleaseFacts, old: ReleaseFacts, policy: VersionPolicy
+) -> Optional[UpgradeRule]:
+    """The rule by which ``new`` supersedes ``old`` of the same line, if the policy allows one."""
+    if not policy.auto_upgrade_release or not _is_newer(new, old):
+        return None
+    if new.version_marked:
+        return UpgradeRule.RELEASE
+    if policy.auto_upgrade_silent_repost:
+        return UpgradeRule.SILENT_REPOST
+    return None
+
+
+def _size_change_ok(new: ReleaseFacts, old: ReleaseFacts) -> bool:
+    if not new.file_size or not old.file_size:
+        return False
+    change = abs(new.file_size - old.file_size) / old.file_size
+    return change <= SILENT_REPOST_MAX_SIZE_CHANGE
+
+
+def decide(
+    slot: SlotView,
+    candidate: ReleaseFacts,
+    pending: Sequence[ReleaseFacts],
+    policy: VersionPolicy,
+) -> Decision:
+    """What to do with a release that fits ``slot``.
+
+    ``pending`` holds the other members of the slot still waiting for a
+    decision (not the active one). Only ``Replace`` leads to a file being
+    removed, and only when every gate passes; anything unlike "a newer release
+    of the active one" is held for the user and touches nothing.
+    """
+    if slot.pinned_member_id is not None:
+        return Standby(candidate.member_id, StandbyReason.PINNED)
+    if _names_disagree(candidate):
+        return Hold(
+            (candidate.member_id,),
+            HoldReason.PARSE_DISAGREE,
+            f"種子名讀成第 {_number_text(candidate.torrent_episode)} 集，"
+            f"檔名讀成第 {_number_text(candidate.file_episode)} 集",
+        )
+    active = slot.active
+    if active is None:
+        return Place(candidate.member_id)
+
+    others = [member for member in pending if member.member_id != candidate.member_id]
+    if others:
+        member_ids = (candidate.member_id, *(member.member_id for member in others))
+        return Hold(
+            member_ids,
+            HoldReason.MULTI_CANDIDATES,
+            f"{len(member_ids)} 個檔案都想放進這一集；正常的修正版只會有 1 個，比較像集數看錯",
+        )
+
+    for line in (slot.lineage, active):
+        mismatch = _line_mismatch(candidate, line) if line is not None else None
+        if mismatch is not None:
+            reason, detail = mismatch
+            return Hold((candidate.member_id,), reason, detail)
+
+    if not _is_newer(candidate, active):
+        return Standby(candidate.member_id, StandbyReason.NOT_NEWER)
+    rule = _upgrade_rule(candidate, active, policy)
+    if rule is None:
+        return Standby(candidate.member_id, StandbyReason.RULE_DISABLED)
+    if rule is UpgradeRule.SILENT_REPOST and not _size_change_ok(candidate, active):
+        return Hold(
+            (candidate.member_id,),
+            HoldReason.SIZE_ANOMALY,
+            "同名重發，但大小差超過 10%（或無法比較）",
+        )
+    if slot.swap_in_flight:
+        return Standby(candidate.member_id, StandbyReason.SWAP_IN_FLIGHT)
+    if slot.auto_paused:
+        return Standby(candidate.member_id, StandbyReason.PAUSED)
+    return Replace(active.member_id, candidate.member_id, rule)
+
+
+def desired_member(
+    slot: SlotView, members: Sequence[ReleaseFacts], policy: VersionPolicy
+) -> Optional[int]:
+    """The member that should hold the slot's name: the pinned one, else the newest of its line.
+
+    The line is the lineage member (the first placed) and every unheld member
+    with its group, shape, title and episode token. A member counts as newer
+    only by a rule the policy allows, the same rule ``decide`` uses.
+    """
+    if slot.pinned_member_id is not None:
+        return slot.pinned_member_id
+    active_id = slot.active.member_id if slot.active is not None else None
+    base = slot.lineage or slot.active
+    if slot.auto_paused or base is None:
+        return active_id
+    line = sorted(
+        (
+            member
+            for member in members
+            if member.hold_reason is None
+            and member.member_id != base.member_id
+            and _line_mismatch(member, base) is None
+        ),
+        key=lambda member: (member.release_version, member.first_seen_at),
+    )
+    best = base
+    for member in line:
+        if _upgrade_rule(member, best, policy) is not None:
+            best = member
+    return best.member_id
+
+
+def derive_slot_display_state(
+    slot: SlotView, members: Sequence[ReleaseFacts]
+) -> SlotDisplayState:
+    active_id = slot.active.member_id if slot.active is not None else None
+    if slot.pinned_member_id is not None:
+        if slot.swap_in_flight:
+            state = SlotState.PINNED_SWAPPING
+        elif slot.pinned_member_id == active_id:
+            state = SlotState.PINNED
+        else:
+            state = SlotState.PINNED_UNFINISHED
+    elif slot.swap_in_flight:
+        state = SlotState.AUTO_SWAPPING
+    elif active_id is None:
+        state = SlotState.EMPTY
+    else:
+        state = SlotState.AUTO
+    return SlotDisplayState(
+        state=state,
+        needs_attention=any(member.hold_reason is not None for member in members),
+    )
+
+
+_PARSE_ACTIONS = frozenset(
+    {ConflictAction.REPARSE, ConflictAction.ASSIGN_EPISODE, ConflictAction.DISMISS}
+)
+_OTHER_LINE_ACTIONS = frozenset(
+    {ConflictAction.KEEP_CURRENT, ConflictAction.USE_THIS, ConflictAction.KEEP_BOTH}
+)
+_ALLOWED_ACTIONS: dict[HoldReason, frozenset[ConflictAction]] = {
+    HoldReason.MULTI_CANDIDATES: _PARSE_ACTIONS,
+    HoldReason.PARSE_DISAGREE: _PARSE_ACTIONS,
+    HoldReason.TOKEN_MISMATCH: _PARSE_ACTIONS,
+    HoldReason.OTHER_GROUP: _OTHER_LINE_ACTIONS,
+    HoldReason.TITLE_MISMATCH: _OTHER_LINE_ACTIONS,
+    HoldReason.SHAPE_MISMATCH: _OTHER_LINE_ACTIONS,
+    HoldReason.SIZE_ANOMALY: _OTHER_LINE_ACTIONS,
+    HoldReason.UNMANAGED_NAME: frozenset({ConflictAction.RECHECK}),
+}
+_FILE_REMOVING_ACTIONS = frozenset({ConflictAction.KEEP_CURRENT, ConflictAction.USE_THIS})
+
+
+def allowed_actions_for_hold_reason(reason: HoldReason) -> frozenset[ConflictAction]:
+    """The choices the version center offers for a held release.
+
+    A hold that looks like a misread episode offers nothing that removes a file.
+    """
+    return _ALLOWED_ACTIONS[reason]
+
+
+def action_removes_files(action: ConflictAction) -> bool:
+    return action in _FILE_REMOVING_ACTIONS
