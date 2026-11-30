@@ -128,13 +128,13 @@ class TestProdConflictsWithFixedParser:
         assert decide(slot_with(v1), v2, [], POLICY) == Replace(125, 820, UpgradeRule.RELEASE)
 
     def test_kanojo_silent_repost_replaces_first_upload(self):
-        first = facts(1256, KANOJO, subgroup=1258, first_seen_at=datetime(2026, 11, 8, 18, 23), file_size=129_570_000)
+        first = facts(1256, KANOJO, subgroup=1258, first_seen_at=datetime(2026, 11, 8, 18, 23), file_size=129_900_996)
         repost = facts(
             1258,
             KANOJO,
             subgroup=1258,
             first_seen_at=datetime(2026, 11, 8, 18, 23) + timedelta(hours=9, minutes=45),
-            file_size=129_570_000 + 25_914,
+            file_size=129_875_082,
         )
         assert slot_key_of(KANOJO) == "E06"
         assert decide(slot_with(first), repost, [], POLICY) == Replace(1256, 1258, UpgradeRule.SILENT_REPOST)
