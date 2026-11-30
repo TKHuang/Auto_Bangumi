@@ -15,7 +15,6 @@ stale page gets 409; a choice the hold does not allow gets 422.
 from __future__ import annotations
 
 import logging
-import re
 from collections import defaultdict
 from dataclasses import replace
 from datetime import datetime
@@ -25,17 +24,27 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from module.concurrency.bangumi_lock import bangumi_locks
+from module.domain.episode_naming import (
+    is_slot_key,
+    official_stem,
+    read_episode,
+    slot_key_of,
+    split_slot_key,
+    with_slot_key,
+)
 from module.domain.episode_versions import (
     MOVIE_KEY,
     ConflictAction,
     EpisodeKey,
+    HoldKind,
     HoldReason,
     SlotView,
     action_removes_files,
     allowed_actions_for_hold_reason,
     derive_slot_display_state,
     desired_member,
-    episode_slot_key,
+    group_label,
+    hold_kind,
 )
 from module.domain.models.episode_version import (
     FINISHED_SWAP_STEPS,
@@ -47,18 +56,14 @@ from module.domain.models.episode_version import (
     VersionSwap,
 )
 from module.domain.models.torrent import Torrent
-from module.domain.parser.title_parser import TitleParser
-from module.domain.value_objects import EpisodeType, ResponseModel
+from module.domain.value_objects import EpisodeFile, ResponseModel
 from module.repositories.bangumi import BangumiRepository
 from module.repositories.episode_version import EpisodeVersionRepository, release_facts
 from module.repositories.torrent import TorrentRepository
-from module.services.episode_slots import PARSE_REASONS
 
 logger = logging.getLogger(__name__)
 
 SWAP_LIST_MAX = 100
-SAME_LINE_HOLD_REASONS = frozenset({HoldReason.SIZE_ANOMALY, HoldReason.PRE_EXISTING})
-_KEY_RE = re.compile(r"(E|SP|OVA|OAD)(\d+(?:\.\d+)?)")
 
 
 def _reply(status_code: int, data: Optional[dict] = None, error_type: Optional[str] = None,
@@ -94,13 +99,11 @@ def episode_label(key: str) -> str:
     """``第 6 集``, ``SP 1``, ``劇場版`` for a slot key."""
     if key == MOVIE_KEY:
         return "劇場版"
-    match = _KEY_RE.fullmatch(key)
-    if not match:
+    split = split_slot_key(key)
+    if split is None:
         return key
-    prefix, number = match.groups()
-    whole, _, fraction = number.partition(".")
-    text = str(int(whole)) + (f".{fraction}" if fraction else "")
-    return f"第 {text} 集" if prefix == "E" else f"{prefix} {text}"
+    prefix, number = split
+    return f"第 {number} 集" if prefix == "E" else f"{prefix} {number}"
 
 
 def member_labels(members: list[SlotMember]) -> dict[int, str]:
@@ -118,10 +121,6 @@ def member_labels(members: list[SlotMember]) -> dict[int, str]:
                 unmarked += 1
                 labels[member.id] = "初版 #1" if unmarked == 1 else f"修正版 #{unmarked}"
     return labels
-
-
-def _group_name(group_key: str) -> str:
-    return group_key.split("|", 1)[1] if "|" in group_key else group_key
 
 
 def _swap_rule(swap: VersionSwap, to_member: Optional[SlotMember]) -> str:
@@ -145,12 +144,9 @@ class _Slots:
         return {t.id: t for t in rows.scalars()}
 
     async def view(self, slot: EpisodeSlot, members: list[SlotMember], inflight: bool) -> SlotView:
-        by_id = {m.id: release_facts(m) for m in members}
-        return SlotView(
-            slot_id=slot.id,
-            active=by_id.get(slot.active_member_id),
-            lineage=by_id.get(slot.lineage_member_id),
-            pinned_member_id=slot.pinned_member_id,
+        return SlotView.of(
+            slot,
+            {m.id: release_facts(m) for m in members},
             swap_in_flight=inflight,
             auto_paused=await self.repo.series_has_multi_candidates(slot.series_id),
         )
@@ -159,7 +155,9 @@ class _Slots:
     def can_switch(slot: EpisodeSlot, member: SlotMember, torrent: Optional[Torrent], inflight: bool) -> bool:
         if inflight or member.id == slot.active_member_id:
             return False
-        if member.hold_reason in PARSE_REASONS or member.hold_reason == HoldReason.UNMANAGED_NAME:
+        if member.hold_reason is not None and hold_kind(member.hold_reason) in (
+            HoldKind.PARSE, HoldKind.UNMANAGED
+        ):
             return False
         if member.file_state == MemberFileState.READY:
             return True
@@ -171,7 +169,7 @@ class _Slots:
             "torrent_id": member.torrent_id,
             "bangumi_id": torrent.bangumi_id if torrent else None,
             "label": labels.get(member.id, ""),
-            "group_name": _group_name(member.group_key),
+            "group_name": group_label(member.group_key),
             "torrent_name": torrent.name if torrent else "",
             "first_seen_at": _iso(member.first_seen_at),
             "file_size": member.file_size,
@@ -182,6 +180,7 @@ class _Slots:
             "is_pinned": member.id == slot.pinned_member_id,
             "is_lineage": member.id == slot.lineage_member_id,
             "hold_reason": member.hold_reason.value if member.hold_reason else None,
+            "hold_kind": hold_kind(member.hold_reason).value if member.hold_reason else None,
             "hold_detail": member.hold_detail,
             "can_switch": self.can_switch(slot, member, torrent, inflight),
         }
@@ -214,7 +213,7 @@ class _Slots:
         facts = [release_facts(m) for m in members]
         display = derive_slot_display_state(view, facts)
         labels = member_labels(members)
-        unpinned = SlotView(view.slot_id, view.active, view.lineage, None, False, view.auto_paused)
+        unpinned = replace(view, pinned_member_id=None, swap_in_flight=False)
         latest_desired = desired_member(unpinned, facts, policy)
         show_swap = latest is not None and (inflight or latest.step == SwapStep.FAILED)
         return {
@@ -386,6 +385,7 @@ async def list_conflicts(session: AsyncSession, bangumi_id: Optional[int]) -> Re
             "episode_label": episode_label(slot.episode_key),
             "official_name": slot.official_name,
             "reason": reason.value,
+            "hold_kind": hold_kind(reason).value,
             "detail": held[0].hold_detail,
             "removes_files": any(action_removes_files(ConflictAction(a)) for a in actions),
             "active": (
@@ -585,16 +585,19 @@ async def _reparse(session, slot, target, group, reason, episode_key) -> Respons
 
 
 async def _key_of_name(session, torrent: Torrent) -> Optional[str]:
-    bangumi = await BangumiRepository(session).get_by_id(torrent.bangumi_id) if torrent.bangumi_id else None
-    ep = TitleParser.torrent_parser(
-        torrent_path=f"{torrent.name}.mp4", torrent_name=torrent.name,
-        season=bangumi.season if bangumi else None,
-    )
-    if not ep:
+    ep = await _episode_of(session, torrent, with_offset=True)
+    return slot_key_of(ep) if ep else None
+
+
+async def _episode_of(session, torrent: Optional[Torrent], with_offset: bool) -> Optional[EpisodeFile]:
+    """The episode the torrent's name reads as for its rule, as the renamer reads it."""
+    if torrent is None or torrent.bangumi_id is None or not torrent.name:
         return None
-    if bangumi and bangumi.offset and ep.episode is not None and not ep.is_movie:
-        ep.episode += bangumi.offset
-    return episode_slot_key(ep.episode, ep.episode_type, ep.is_movie)
+    bangumi = await BangumiRepository(session).get_by_id(torrent.bangumi_id)
+    if bangumi is None:
+        return None
+    offset = bangumi.offset or 0 if with_offset else 0
+    return read_episode(f"{torrent.name}.mp4", (torrent.name,), bangumi.season, offset)
 
 
 async def _dismiss(session, slot, target, group, reason, episode_key) -> ResponseModel:
@@ -605,7 +608,7 @@ async def _dismiss(session, slot, target, group, reason, episode_key) -> Respons
 
 
 async def _assign_episode(session, slot, target, group, reason, episode_key) -> ResponseModel:
-    if not episode_key or not (episode_key == MOVIE_KEY or _KEY_RE.fullmatch(episode_key)):
+    if not episode_key or not is_slot_key(episode_key):
         return _reply(422, error_type="invalid_episode_key",
                       en="episode_key must look like E04, SP01 or MOVIE", zh="episode_key 格式應為 E04、SP01 或 MOVIE")
     if episode_key == slot.episode_key:
@@ -641,31 +644,16 @@ async def _assign_episode(session, slot, target, group, reason, episode_key) -> 
 
 async def _official_name_for(session, torrent: Optional[Torrent], episode_key: str) -> Optional[str]:
     from module.conf import settings
-    from module.services.renamer import RenamerService
 
-    if torrent is None or torrent.bangumi_id is None:
+    ep = await _episode_of(session, torrent, with_offset=False)
+    if ep is None:
         return None
     bangumi = await BangumiRepository(session).get_by_id(torrent.bangumi_id)
-    if bangumi is None:
-        return None
-    ep = TitleParser.torrent_parser(
-        torrent_path=f"{torrent.name}.mp4", torrent_name=torrent.name, season=bangumi.season
-    )
-    if not ep:
-        return None
-    if episode_key == MOVIE_KEY:
-        ep.is_movie, ep.episode, ep.episode_type = True, None, None
-    else:
-        prefix, number = _KEY_RE.fullmatch(episode_key).groups()
-        ep.is_movie = False
-        ep.episode = float(number) if "." in number else int(number)
-        ep.episode_type = None if prefix == "E" else EpisodeType(prefix)
-    path = RenamerService.generate_rename_path(ep, bangumi.title, settings.bangumi_manage.rename_method)
-    return path.rsplit(".", 1)[0]
+    return official_stem(with_slot_key(ep, episode_key), bangumi.title, settings.bangumi_manage.rename_method)
 
 
 async def _pin_active_if_same_line(repo: EpisodeVersionRepository, slot_id: int, reason: HoldReason) -> None:
-    if reason not in SAME_LINE_HOLD_REASONS:
+    if hold_kind(reason) is not HoldKind.SAME_LINE:
         return
     slot = await repo.get_slot(slot_id, fresh=True)
     if slot is not None and slot.pinned_member_id is None and slot.active_member_id is not None:

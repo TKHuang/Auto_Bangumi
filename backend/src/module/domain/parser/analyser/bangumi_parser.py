@@ -152,12 +152,16 @@ class BangumiParser:
         self._episode_batch_standalone_re = re.compile(
             r"(?:^|[^\dx×XsS])(\d{1,4}(?:\.\d+)?)\s*[-~～]\s*(\d{1,4}(?:\.\d+)?)(?:[^\d]|$)"
         )
-        # "Title 3 - 04": a number ending the title, a spaced dash, then the
-        # episode. Read as episode 04 of a sequel title, not as range 3-4,
-        # unless a batch marker or a second range follows.
+        # "Title 3 - 04", "Season 2 - 30": a sequel number ending the title, a
+        # spaced dash, then the episode. Read as episode 04 of a sequel title,
+        # not as range 3-4, unless a batch marker or a second range follows.
+        # The sequel number is one unpadded digit, or follows Season, S or 第:
+        # "01 - 12" and "13 - 24" stay ranges.
         self._episode_title_number_dash_re = re.compile(
-            r"(?:^|\s)(\d{1,4})\s+-\s+(\d{1,4}(?:\.\d+)?)"
-            r"(?=$|[\s\[\]【】()（）\-~～])"
+            r"(?:(?:^|\s)(?:Season\s*|S)(\d{1,4})|第(\d{1,4})|(?:^|\s)([1-9])(?!\d))"
+            r"\s+-\s+(?P<episode>\d{1,4}(?:\.\d+)?)"
+            r"(?=$|[\s\[\]【】()（）\-~～])",
+            re.IGNORECASE,
         )
         self._episode_range_after_re = re.compile(r"\s*[-~～]\s*\d")
         self._episode_batch_marker_after_re = re.compile(
@@ -827,14 +831,15 @@ class BangumiParser:
         title_number = self._episode_title_number_dash_re.search(text_clean)
         if title_number:
             if self._episode_range_after_re.match(text_clean, title_number.end()):
-                search_from = title_number.start(2) - 1
+                search_from = title_number.start("episode") - 1
             elif not self._episode_batch_marker_after_re.match(
                 text_clean, title_number.end()
             ):
-                ep = self._parse_episode_number(title_number.group(2))
+                ep = self._parse_episode_number(title_number.group("episode"))
                 if ep is not None:
+                    sequel = next(g for g in title_number.groups()[:3] if g is not None)
                     return EpisodeMatch(
-                        ep, None, f"{title_number.group(1)} - {title_number.group(2)}"
+                        ep, None, f"{sequel} - {title_number.group('episode')}"
                     )
 
         # Try standalone batch range: 01-12 (not in brackets, with context)
@@ -1381,7 +1386,7 @@ class BangumiParser:
         title = re.sub(r"^[-_・·]+|[-_・·]+$", "", title)
 
         # Remove trailing version indicators (v2, v3)
-        title = re.sub(r"\s*[vV]\d+$", "", title)
+        title = re.sub(r"\s*(?<![A-Za-z])[vV]\d+$", "", title)
 
         # Remove trailing season markers (S01, S02, etc.)
         title = re.sub(r"\s+S\d{1,2}$", "", title)

@@ -8,11 +8,11 @@ database, no downloader.
 
 from __future__ import annotations
 
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from datetime import datetime
 from enum import Enum
-from typing import Literal, NamedTuple, Optional, Union
+from typing import Literal, NamedTuple, Optional, Protocol, Union
 
 from module.domain.value_objects import EpisodeType
 
@@ -37,6 +37,35 @@ class HoldReason(str, Enum):
     SIZE_ANOMALY = "size_anomaly"
     UNMANAGED_NAME = "unmanaged_name"
     PRE_EXISTING = "pre_existing"
+
+
+class HoldKind(str, Enum):
+    """What a hold asks the owner: ``parse`` the episode may be misread,
+    ``same_line`` a newer release of the active one waits for approval,
+    ``other_line`` a release unlike the active one, ``unmanaged`` a file
+    AutoBangumi does not know holds the official name."""
+
+    PARSE = "parse"
+    SAME_LINE = "same_line"
+    OTHER_LINE = "other_line"
+    UNMANAGED = "unmanaged"
+
+
+_HOLD_KINDS: dict[HoldReason, HoldKind] = {
+    HoldReason.MULTI_CANDIDATES: HoldKind.PARSE,
+    HoldReason.PARSE_DISAGREE: HoldKind.PARSE,
+    HoldReason.TOKEN_MISMATCH: HoldKind.PARSE,
+    HoldReason.SIZE_ANOMALY: HoldKind.SAME_LINE,
+    HoldReason.PRE_EXISTING: HoldKind.SAME_LINE,
+    HoldReason.OTHER_GROUP: HoldKind.OTHER_LINE,
+    HoldReason.TITLE_MISMATCH: HoldKind.OTHER_LINE,
+    HoldReason.SHAPE_MISMATCH: HoldKind.OTHER_LINE,
+    HoldReason.UNMANAGED_NAME: HoldKind.UNMANAGED,
+}
+
+
+def hold_kind(reason: HoldReason) -> HoldKind:
+    return _HOLD_KINDS[reason]
 
 
 class UpgradeRule(str, Enum):
@@ -101,6 +130,13 @@ class VersionPolicy:
     retire_action: Literal["trash", "delete"]
 
 
+class SlotPointers(Protocol):
+    id: int
+    active_member_id: Optional[int]
+    lineage_member_id: Optional[int]
+    pinned_member_id: Optional[int]
+
+
 @dataclass(frozen=True)
 class SlotView:
     """A slot as a decision sees it.
@@ -116,6 +152,24 @@ class SlotView:
     pinned_member_id: Optional[int]
     swap_in_flight: bool
     auto_paused: bool = False
+
+    @classmethod
+    def of(
+        cls,
+        slot: SlotPointers,
+        facts_by_id: Mapping[int, ReleaseFacts],
+        *,
+        swap_in_flight: bool,
+        auto_paused: bool,
+    ) -> SlotView:
+        return cls(
+            slot_id=slot.id,
+            active=facts_by_id.get(slot.active_member_id) if slot.active_member_id else None,
+            lineage=facts_by_id.get(slot.lineage_member_id) if slot.lineage_member_id else None,
+            pinned_member_id=slot.pinned_member_id,
+            swap_in_flight=swap_in_flight,
+            auto_paused=auto_paused,
+        )
 
 
 @dataclass(frozen=True)
@@ -174,13 +228,29 @@ def release_shape(episode: Optional[float], episode_end: Optional[float]) -> str
     return f"batch:{_number_text(episode)}-{_number_text(episode_end)}"
 
 
-def release_group_key(mikan_subgroup_id: Optional[int], group_name: Optional[str]) -> str:
-    """The group a release comes from: its Mikan subgroup and the group its name credits.
+def release_group_key(
+    mikan_subgroup_id: Optional[int],
+    group_name: Optional[str],
+    rule_group: Optional[str],
+    bangumi_id: int,
+) -> str:
+    """The group a release comes from: its Mikan subgroup, the group its name
+    credits and the group its rule names.
 
-    Both must match for two releases to be one line, so both are in the key.
+    All must match for two releases to be one line, so all are in the key. A
+    title can credit no group (``[1080p]`` reads as one), so the rule's group
+    tells two rules apart; a rule naming none, without a Mikan subgroup, is
+    only its own line.
     """
     subgroup = str(mikan_subgroup_id) if mikan_subgroup_id is not None else ""
-    return f"mikan:{subgroup}|{(group_name or '').strip()}"
+    rule = (rule_group or "").strip() or ("" if subgroup else f"#{bangumi_id}")
+    return f"mikan:{subgroup}|{(group_name or '').strip()}|{rule}"
+
+
+def group_label(group_key: str) -> str:
+    """The group a person knows a release by: its rule's group, else the one its name credits."""
+    _, credited, rule = (group_key.split("|") + ["", ""])[:3]
+    return rule if rule and not rule.startswith("#") else credited
 
 
 def _number_text(value: float) -> str:
@@ -242,6 +312,35 @@ def _size_change_ok(new: ReleaseFacts, old: ReleaseFacts) -> bool:
     return change <= SILENT_REPOST_MAX_SIZE_CHANGE
 
 
+def _size_anomaly(new: ReleaseFacts, old: ReleaseFacts) -> bool:
+    """A silent repost of ``old`` whose size is too far off to be the same episode (G8)."""
+    silent = not new.version_marked and _is_newer(new, old)
+    return silent and not _size_change_ok(new, old)
+
+
+def _replaces(new: ReleaseFacts, old: ReleaseFacts, policy: VersionPolicy) -> Optional[UpgradeRule]:
+    """The rule by which ``new`` replaces ``old`` of its line, when every gate holds."""
+    if _names_disagree(new) or _size_anomaly(new, old):
+        return None
+    return _upgrade_rule(new, old, policy)
+
+
+def _line_mismatch_with(slot: SlotView, candidate: ReleaseFacts) -> Optional[tuple[HoldReason, str]]:
+    for line in (slot.lineage, slot.active):
+        mismatch = _line_mismatch(candidate, line) if line is not None else None
+        if mismatch is not None:
+            return mismatch
+    return None
+
+
+def _size_hold(candidate: ReleaseFacts) -> Hold:
+    return Hold(
+        (candidate.member_id,),
+        HoldReason.SIZE_ANOMALY,
+        "同名重發，但大小差超過 10%（或無法比較）",
+    )
+
+
 def decide(
     slot: SlotView,
     candidate: ReleaseFacts,
@@ -253,10 +352,11 @@ def decide(
     ``pending`` holds the other members of the slot still waiting for a
     decision (not the active one). Only ``Replace`` leads to a file being
     removed, and only when every gate passes; anything unlike "a newer release
-    of the active one" is held for the user and touches nothing.
+    of the active one" is held for the user and touches nothing. A release
+    that fails G1 (its names disagree) or G8 (a silent repost of another size)
+    is held even on a pinned slot or with its rule off, so it never waits
+    unheld for a later pin change or setting to put it in place.
     """
-    if slot.pinned_member_id is not None:
-        return Standby(candidate.member_id, StandbyReason.PINNED)
     if _names_disagree(candidate):
         return Hold(
             (candidate.member_id,),
@@ -265,6 +365,10 @@ def decide(
             f"檔名讀成第 {_number_text(candidate.file_episode)} 集",
         )
     active = slot.active
+    if slot.pinned_member_id is not None:
+        if active is not None and _line_mismatch_with(slot, candidate) is None and _size_anomaly(candidate, active):
+            return _size_hold(candidate)
+        return Standby(candidate.member_id, StandbyReason.PINNED)
     if active is None:
         return Place(candidate.member_id)
 
@@ -277,23 +381,18 @@ def decide(
             f"{len(member_ids)} 個檔案都想放進這一集；正常的修正版只會有 1 個，比較像集數看錯",
         )
 
-    for line in (slot.lineage, active):
-        mismatch = _line_mismatch(candidate, line) if line is not None else None
-        if mismatch is not None:
-            reason, detail = mismatch
-            return Hold((candidate.member_id,), reason, detail)
+    mismatch = _line_mismatch_with(slot, candidate)
+    if mismatch is not None:
+        reason, detail = mismatch
+        return Hold((candidate.member_id,), reason, detail)
 
     if not _is_newer(candidate, active):
         return Standby(candidate.member_id, StandbyReason.NOT_NEWER)
-    rule = _upgrade_rule(candidate, active, policy)
+    if _size_anomaly(candidate, active):
+        return _size_hold(candidate)
+    rule = _replaces(candidate, active, policy)
     if rule is None:
         return Standby(candidate.member_id, StandbyReason.RULE_DISABLED)
-    if rule is UpgradeRule.SILENT_REPOST and not _size_change_ok(candidate, active):
-        return Hold(
-            (candidate.member_id,),
-            HoldReason.SIZE_ANOMALY,
-            "同名重發，但大小差超過 10%（或無法比較）",
-        )
     if slot.swap_in_flight:
         return Standby(candidate.member_id, StandbyReason.SWAP_IN_FLIGHT)
     if slot.auto_paused:
@@ -307,28 +406,31 @@ def desired_member(
     """The member that should hold the slot's name: the pinned one, else the newest of its line.
 
     The line is the lineage member (the first placed) and every unheld member
-    with its group, shape, title and episode token. A member counts as newer
-    only by a rule the policy allows, the same rule ``decide`` uses.
+    with its group, shape, title and episode token. It starts from the active
+    member when that one is of the line, so a rule turned off never steps
+    back to an older release. A member counts as newer only through the same
+    gates ``decide`` uses (``_replaces``: the policy, G1 and G8).
     """
     if slot.pinned_member_id is not None:
         return slot.pinned_member_id
-    active_id = slot.active.member_id if slot.active is not None else None
-    base = slot.lineage or slot.active
-    if slot.auto_paused or base is None:
-        return active_id
+    active = slot.active
+    reference = slot.lineage or active
+    if slot.auto_paused or reference is None:
+        return active.member_id if active is not None else None
+    in_line = active is not None and _line_mismatch(active, reference) is None
+    best = active if in_line else reference
     line = sorted(
         (
             member
             for member in members
             if member.hold_reason is None
-            and member.member_id != base.member_id
-            and _line_mismatch(member, base) is None
+            and member.member_id != best.member_id
+            and _line_mismatch(member, reference) is None
         ),
         key=lambda member: (member.release_version, member.first_seen_at),
     )
-    best = base
     for member in line:
-        if _upgrade_rule(member, best, policy) is not None:
+        if _replaces(member, best, policy) is not None:
             best = member
     return best.member_id
 
@@ -359,19 +461,14 @@ def derive_slot_display_state(
 _PARSE_ACTIONS = frozenset(
     {ConflictAction.REPARSE, ConflictAction.ASSIGN_EPISODE, ConflictAction.DISMISS}
 )
-_OTHER_LINE_ACTIONS = frozenset(
+_CHOOSE_ACTIONS = frozenset(
     {ConflictAction.KEEP_CURRENT, ConflictAction.USE_THIS, ConflictAction.KEEP_BOTH}
 )
-_ALLOWED_ACTIONS: dict[HoldReason, frozenset[ConflictAction]] = {
-    HoldReason.MULTI_CANDIDATES: _PARSE_ACTIONS,
-    HoldReason.PARSE_DISAGREE: _PARSE_ACTIONS,
-    HoldReason.TOKEN_MISMATCH: _PARSE_ACTIONS,
-    HoldReason.OTHER_GROUP: _OTHER_LINE_ACTIONS,
-    HoldReason.TITLE_MISMATCH: _OTHER_LINE_ACTIONS,
-    HoldReason.SHAPE_MISMATCH: _OTHER_LINE_ACTIONS,
-    HoldReason.SIZE_ANOMALY: _OTHER_LINE_ACTIONS,
-    HoldReason.PRE_EXISTING: _OTHER_LINE_ACTIONS,
-    HoldReason.UNMANAGED_NAME: frozenset({ConflictAction.RECHECK}),
+_ALLOWED_ACTIONS: dict[HoldKind, frozenset[ConflictAction]] = {
+    HoldKind.PARSE: _PARSE_ACTIONS,
+    HoldKind.SAME_LINE: _CHOOSE_ACTIONS,
+    HoldKind.OTHER_LINE: _CHOOSE_ACTIONS,
+    HoldKind.UNMANAGED: frozenset({ConflictAction.RECHECK}),
 }
 _FILE_REMOVING_ACTIONS = frozenset({ConflictAction.KEEP_CURRENT, ConflictAction.USE_THIS})
 
@@ -381,7 +478,7 @@ def allowed_actions_for_hold_reason(reason: HoldReason) -> frozenset[ConflictAct
 
     A hold that looks like a misread episode offers nothing that removes a file.
     """
-    return _ALLOWED_ACTIONS[reason]
+    return _ALLOWED_ACTIONS[hold_kind(reason)]
 
 
 def action_removes_files(action: ConflictAction) -> bool:

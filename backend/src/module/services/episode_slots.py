@@ -26,14 +26,14 @@ import logging
 import posixpath
 from collections import defaultdict
 from dataclasses import dataclass, field, replace
-from datetime import datetime
-from typing import Optional
+from typing import TYPE_CHECKING, Optional
 
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from module.domain.episode_versions import (
     EpisodeKey,
     Hold,
+    HoldKind,
     HoldReason,
     Place,
     ReleaseFacts,
@@ -42,6 +42,7 @@ from module.domain.episode_versions import (
     Standby,
     VersionPolicy,
     decide,
+    hold_kind,
     release_group_key,
     release_shape,
 )
@@ -53,12 +54,13 @@ from module.domain.models.episode_version import (
 from module.domain.parser.analyser.bangumi_parser import BangumiParser
 from module.repositories.episode_version import EpisodeVersionRepository, release_facts
 
+if TYPE_CHECKING:
+    from module.domain.models.bangumi import Bangumi
+    from module.domain.models.torrent import Torrent
+
 logger = logging.getLogger(__name__)
 
 NAMING_METHODS = ("advance", "pn")
-PARSE_REASONS = frozenset(
-    {HoldReason.MULTI_CANDIDATES, HoldReason.PARSE_DISAGREE, HoldReason.TOKEN_MISMATCH}
-)
 
 
 class PlanKind(str, enum.Enum):
@@ -101,35 +103,42 @@ class PlanResult:
 
 
 def release_facts_of(
-    torrent_name: str,
-    file_name: str,
-    mikan_subgroup_id: Optional[int],
-    first_seen_at: datetime,
-    file_size: Optional[int],
+    torrent: Torrent,
+    bangumi: Bangumi,
+    file_name: Optional[str],
+    file_size: Optional[int] = None,
+    *,
+    torrent_name: Optional[str] = None,
     parser: Optional[BangumiParser] = None,
 ) -> Optional[ReleaseFacts]:
     """What the torrent and file names say about a release; None for a batch.
 
     ``torrent_episode`` and ``file_episode`` are what each name reads as on
-    its own, so ``decide`` holds a release whose two names disagree (P3).
+    its own, so ``decide`` holds a release whose two names disagree (P3);
+    with no ``file_name`` only the torrent name is read.
     """
     parser = parser or BangumiParser()
-    parsed = parser.parse(torrent_name)
+    parsed = parser.parse(torrent_name or torrent.name)
     if parsed.episode_end is not None:
         return None
-    from_file = parser.parse(posixpath.splitext(posixpath.basename(file_name))[0])
+    file_episode = None
+    if file_name is not None:
+        from_file = parser.parse(posixpath.splitext(posixpath.basename(file_name))[0])
+        file_episode = from_file.episode if from_file.episode_end is None else None
     return ReleaseFacts(
         member_id=0,
-        group_key=release_group_key(mikan_subgroup_id, parsed.group),
+        group_key=release_group_key(
+            torrent.mikan_subgroup_id, parsed.group, bangumi.group_name, bangumi.id
+        ),
         title_key=parsed.title_key,
         episode_token=parsed.episode_token,
         shape=release_shape(parsed.episode, parsed.episode_end),
         release_version=parsed.version or 1,
         version_marked=parsed.version is not None,
-        first_seen_at=first_seen_at,
+        first_seen_at=torrent.created_at,
         file_size=file_size or None,
         torrent_episode=parsed.episode,
-        file_episode=from_file.episode if from_file.episode_end is None else None,
+        file_episode=file_episode,
     )
 
 
@@ -228,7 +237,9 @@ class SlotPlanner:
         held_parse = [
             release_facts(m)
             for m in await self.repo.members_of(slot.id)
-            if m.hold_reason in PARSE_REASONS and m.id != slot.active_member_id
+            if m.hold_reason is not None
+            and hold_kind(m.hold_reason) is HoldKind.PARSE
+            and m.id != slot.active_member_id
         ]
         view = await self.repo.slot_view(slot)
         decided: set[int] = set()

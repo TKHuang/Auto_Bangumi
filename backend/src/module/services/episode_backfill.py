@@ -34,6 +34,7 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import joinedload
 
+from module.domain.episode_naming import official_stem, read_episode, slot_key_of
 from module.domain.episode_versions import (
     EpisodeKey,
     Hold,
@@ -45,17 +46,13 @@ from module.domain.episode_versions import (
     Standby,
     VersionPolicy,
     decide,
-    episode_slot_key,
-    release_group_key,
-    release_shape,
 )
 from module.domain.models.bangumi import Bangumi
 from module.domain.models.episode_version import MemberFileState, SlotMember
 from module.domain.models.torrent import RenameStatus, Torrent, TorrentState
 from module.domain.parser.analyser.bangumi_parser import BangumiParser
-from module.domain.parser.analyser.torrent_parser import torrent_parser
 from module.repositories.episode_version import EpisodeVersionRepository, release_facts
-from module.services.renamer import RenamerService
+from module.services.episode_slots import release_facts_of
 
 _NAMING_METHODS = ("advance", "pn")
 _PROBE_SUFFIX = ".mp4"
@@ -89,38 +86,21 @@ class _Entry:
 def _entry(
     parser: BangumiParser, torrent: Torrent, bangumi: Bangumi, method: str
 ) -> tuple[Optional[EpisodeKey], Optional[_Entry], Optional[str]]:
-    parsed = parser.parse(torrent.name)
-    if parsed.episode_end is not None:
+    facts = release_facts_of(torrent, bangumi, None, parser=parser)
+    if facts is None:
         return None, None, "batch"
-    episode = torrent_parser(
-        f"{torrent.name}{_PROBE_SUFFIX}", torrent_name=torrent.name, season=bangumi.season
+    episode = read_episode(
+        f"{torrent.name}{_PROBE_SUFFIX}", (torrent.name,), bangumi.season, bangumi.offset or 0
     )
-    episode = RenamerService._apply_offset(episode, bangumi.offset or 0)
     if episode is None:
-        return None, None, "offset_out_of_range"
-    official = RenamerService.generate_rename_path(episode, bangumi.title, method)
-    key = EpisodeKey(
-        bangumi.series_id,
-        bangumi.season,
-        episode_slot_key(episode.episode, episode.episode_type, episode.is_movie),
-    )
-    facts = ReleaseFacts(
-        member_id=0,
-        group_key=release_group_key(torrent.mikan_subgroup_id, parsed.group),
-        title_key=parsed.title_key,
-        episode_token=parsed.episode_token,
-        shape=release_shape(parsed.episode, parsed.episode_end),
-        release_version=parsed.version or 1,
-        version_marked=parsed.version is not None,
-        first_seen_at=torrent.created_at,
-        file_size=None,
-    )
+        return None, None, "unreadable"
+    key = EpisodeKey(bangumi.series_id, bangumi.season, slot_key_of(episode))
     return (
         key,
         _Entry(
             torrent=torrent,
             facts=facts,
-            official_name=official.removesuffix(_PROBE_SUFFIX),
+            official_name=official_stem(episode, bangumi.title, method),
             renamed=torrent.rename_status == RenameStatus.DONE,
             regular_episode=not episode.is_movie and episode.episode is not None,
         ),
@@ -240,15 +220,12 @@ async def _fill_slot(
                 report.legacy_version_names.append(first.torrent.id)
         slot = await repo.get_slot(slot.id, fresh=True)
 
-    members = {member.id: member for member in await repo.members_of(slot.id)}
-    active = members.get(slot.active_member_id)
-    lineage = members.get(slot.lineage_member_id)
-    view = SlotView(
-        slot_id=slot.id,
-        active=release_facts(active) if active else None,
-        lineage=release_facts(lineage) if lineage else None,
-        pinned_member_id=slot.pinned_member_id,
+    members = await repo.members_of(slot.id)
+    view = SlotView.of(
+        slot,
+        {member.id: release_facts(member) for member in members},
         swap_in_flight=False,
+        auto_paused=False,
     )
     waiting = [release_facts(member) for _, member in new_members.values()]
     for entry, member in new_members.values():

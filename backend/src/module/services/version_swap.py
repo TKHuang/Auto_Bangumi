@@ -46,11 +46,11 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from module.concurrency.bangumi_lock import bangumi_locks
 from module.conf import settings
+from module.domain.episode_naming import read_episode, slot_key_of
 from module.domain.episode_versions import (
     SlotView,
     VersionPolicy,
     desired_member,
-    episode_slot_key,
 )
 from module.domain.models.episode_version import (
     FINISHED_SWAP_STEPS,
@@ -59,7 +59,6 @@ from module.domain.models.episode_version import (
     SwapTrigger,
 )
 from module.domain.models.torrent import Torrent
-from module.domain.parser.title_parser import TitleParser
 from module.domain.value_objects import (
     MEDIA_EXTENSIONS,
     SUBTITLE_EXTENSIONS,
@@ -143,17 +142,10 @@ def official_subtitles(files: list[FileIdentity], official_name: str) -> list[Fi
 def slot_key_of_file(
     name: str, torrent_name: Optional[str], season: int, offset: int
 ) -> Optional[str]:
-    """The slot key a media file names, read as the renamer reads it."""
-    episode = TitleParser.torrent_parser(torrent_path=name, season=season)
-    if episode and not episode.is_movie and episode.episode is None and torrent_name:
-        episode = TitleParser.torrent_parser(torrent_path=name, torrent_name=torrent_name, season=season)
-    if not episode:
-        return None
-    if offset and not episode.is_movie and episode.episode is not None:
-        episode.episode = episode.episode + offset
-        if episode.episode <= 0:
-            return None
-    return episode_slot_key(episode.episode, episode.episode_type, episode.is_movie)
+    """The slot key the media file's own name reads as (the torrent name only
+    when the file name reads no episode), with the rule's offset."""
+    episode = read_episode(name, (None, torrent_name), season, offset)
+    return slot_key_of(episode) if episode else None
 
 
 @dataclass(frozen=True)
@@ -223,13 +215,8 @@ class VersionSwapService:
             if last is not None and last.step not in FINISHED_SWAP_STEPS:
                 continue
             by_id = {member.id: release_facts(member) for member in members}
-            view = SlotView(
-                slot_id=slot.id,
-                active=by_id.get(slot.active_member_id),
-                lineage=by_id.get(slot.lineage_member_id),
-                pinned_member_id=slot.pinned_member_id,
-                swap_in_flight=False,
-                auto_paused=slot.series_id in paused,
+            view = SlotView.of(
+                slot, by_id, swap_in_flight=False, auto_paused=slot.series_id in paused
             )
             desired = desired_member(view, list(by_id.values()), self.policy)
             if desired is None or desired == slot.active_member_id:

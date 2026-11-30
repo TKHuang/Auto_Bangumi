@@ -13,6 +13,7 @@ import pytest
 from module.domain.episode_versions import (
     ConflictAction,
     Hold,
+    HoldKind,
     HoldReason,
     Place,
     ReleaseFacts,
@@ -29,6 +30,8 @@ from module.domain.episode_versions import (
     derive_slot_display_state,
     desired_member,
     episode_slot_key,
+    group_label,
+    hold_kind,
     release_group_key,
     release_shape,
 )
@@ -68,7 +71,7 @@ def facts(
     media = _parser.parse(file_name) if file_name else None
     return ReleaseFacts(
         member_id=member_id,
-        group_key=release_group_key(subgroup, torrent.group),
+        group_key=release_group_key(subgroup, torrent.group, None, 1),
         title_key=torrent.title_key,
         episode_token=torrent.episode_token,
         shape=release_shape(torrent.episode, torrent.episode_end),
@@ -308,6 +311,26 @@ class TestGates:
         v2 = self.base(member_id=2, release_version=2, version_marked=True)
         assert decide(slot_with(self.base(), auto_paused=True), v2, [], POLICY) == Standby(2, StandbyReason.PAUSED)
 
+    @pytest.mark.parametrize("size", [300_000_000, 10, None])
+    def test_size_anomaly_is_held_while_pinned(self, size):
+        repost = self.base(member_id=2, first_seen_at=T0 + timedelta(hours=1), file_size=size)
+        decision = decide(slot_with(self.base(), pinned_member_id=1), repost, [], POLICY)
+        assert isinstance(decision, Hold) and decision.reason is HoldReason.SIZE_ANOMALY
+
+    def test_size_anomaly_is_held_with_silent_reposts_off(self):
+        repost = self.base(member_id=2, first_seen_at=T0 + timedelta(hours=1), file_size=300_000_000)
+        decision = decide(slot_with(self.base()), repost, [], VersionPolicy(True, False, "trash"))
+        assert isinstance(decision, Hold) and decision.reason is HoldReason.SIZE_ANOMALY
+
+    def test_disagreeing_names_are_held_while_pinned(self):
+        v2 = self.base(member_id=2, release_version=2, version_marked=True, torrent_episode=7, file_episode=6)
+        decision = decide(slot_with(self.base(), pinned_member_id=1), v2, [], POLICY)
+        assert isinstance(decision, Hold) and decision.reason is HoldReason.PARSE_DISAGREE
+
+    def test_other_group_still_stands_by_while_pinned(self):
+        other = self.base(member_id=2, group_key="mikan:9|Other|", release_version=2, version_marked=True)
+        assert decide(slot_with(self.base(), pinned_member_id=1), other, [], POLICY) == Standby(2, StandbyReason.PINNED)
+
     def test_two_candidates_at_once_are_both_held(self):
         v2 = self.base(member_id=2, release_version=2, version_marked=True)
         v3 = self.base(member_id=3, release_version=3, version_marked=True)
@@ -345,6 +368,43 @@ class TestDesiredMember:
         repost = self.line(2, first_seen_at=T0 + timedelta(hours=9))
         policy = VersionPolicy(True, False, "trash")
         assert desired_member(slot_with(first), [first, repost], policy) == 1
+
+    @pytest.mark.parametrize(
+        "policy",
+        [
+            pytest.param(VersionPolicy(False, True, "trash"), id="release_off"),
+            pytest.param(VersionPolicy(False, False, "trash"), id="both_off"),
+        ],
+    )
+    def test_turning_a_rule_off_never_steps_back(self, policy):
+        v1 = self.line(1)
+        v2 = self.line(2, release_version=2, version_marked=True, first_seen_at=T0 + timedelta(days=1))
+        slot = slot_with(v2, lineage=v1)
+        assert desired_member(slot, [v1, v2], policy) == 2
+        assert desired_member(replace(slot, pinned_member_id=None), [v1, v2], policy) == 2
+
+    def test_turning_silent_reposts_off_keeps_the_upgraded_repost(self):
+        first = self.line(1)
+        repost = self.line(2, first_seen_at=T0 + timedelta(hours=9))
+        policy = VersionPolicy(True, False, "trash")
+        assert desired_member(slot_with(repost, lineage=first), [first, repost], policy) == 2
+
+    @pytest.mark.parametrize("size", [3 * 400_000_000, 10, None])
+    def test_a_silent_repost_of_another_size_is_never_desired(self, size):
+        first = self.line(1)
+        repost = self.line(2, first_seen_at=T0 + timedelta(hours=9), file_size=size)
+        assert desired_member(slot_with(first), [first, repost], POLICY) == 1
+
+    def test_disagreeing_names_are_never_desired(self):
+        v1 = self.line(1)
+        v2 = self.line(2, release_version=2, version_marked=True, torrent_episode=7, file_episode=6)
+        assert desired_member(slot_with(v1), [v1, v2], POLICY) == 1
+
+    def test_an_active_member_off_the_line_follows_the_line(self):
+        v1 = self.line(1)
+        other = self.line(3, group_key="mikan:9|Other|")
+        v2 = self.line(2, release_version=2, version_marked=True, first_seen_at=T0 + timedelta(days=1))
+        assert desired_member(slot_with(other, lineage=v1), [v1, other, v2], POLICY) == 2
 
     def test_paused_keeps_the_active_member(self):
         v1, v2 = self.line(1), self.line(2, release_version=2, version_marked=True)
@@ -408,6 +468,23 @@ class TestVersionCenterActions:
 
     def test_unmanaged_name_only_rechecks(self):
         assert allowed_actions_for_hold_reason(HoldReason.UNMANAGED_NAME) == {ConflictAction.RECHECK}
+
+    @pytest.mark.parametrize(
+        "reason, kind",
+        [
+            (HoldReason.MULTI_CANDIDATES, HoldKind.PARSE),
+            (HoldReason.PARSE_DISAGREE, HoldKind.PARSE),
+            (HoldReason.TOKEN_MISMATCH, HoldKind.PARSE),
+            (HoldReason.SIZE_ANOMALY, HoldKind.SAME_LINE),
+            (HoldReason.PRE_EXISTING, HoldKind.SAME_LINE),
+            (HoldReason.OTHER_GROUP, HoldKind.OTHER_LINE),
+            (HoldReason.TITLE_MISMATCH, HoldKind.OTHER_LINE),
+            (HoldReason.SHAPE_MISMATCH, HoldKind.OTHER_LINE),
+            (HoldReason.UNMANAGED_NAME, HoldKind.UNMANAGED),
+        ],
+    )
+    def test_hold_kind(self, reason, kind):
+        assert hold_kind(reason) is kind
 
     def test_every_reason_has_actions(self):
         for reason in HoldReason:
@@ -504,3 +581,36 @@ class TestNeverReplaceUnsafely:
             decision = decide(slot, candidate, others, policy)
             if isinstance(decision, Hold):
                 assert decision.member_ids[0] == candidate.member_id
+
+
+class TestGroupKey:
+    def test_rules_of_two_groups_are_two_lines_without_a_mikan_subgroup(self):
+        parsed = _parser.parse("[1080p] Show - 06 [WEB-DL]")
+        team_a = release_group_key(None, parsed.group, "Team A", 1)
+        team_b = release_group_key(None, parsed.group, "Team B", 2)
+        assert team_a != team_b
+        assert (group_label(team_a), group_label(team_b)) == ("Team A", "Team B")
+
+    def test_rules_naming_no_group_are_their_own_line(self):
+        assert release_group_key(None, "1080p", None, 1) != release_group_key(None, "1080p", "", 2)
+
+    def test_one_group_under_one_mikan_subgroup_is_one_line(self):
+        assert release_group_key(583, "ANi", None, 1) == release_group_key(583, "ANi", None, 2)
+
+    def test_label_falls_back_to_the_credited_group(self):
+        assert group_label(release_group_key(583, "ANi", None, 1)) == "ANi"
+        assert group_label("mikan:1|Group") == "Group"
+
+
+class TestTagsAreNotVersions:
+    def test_av1_silent_repost_replaces(self):
+        first = facts(1, "[Group] Show - 06 [1080p][AV1]", file_size=100)
+        repost = facts(2, "[Group] Show - 06 [1080p][AV1]", first_seen_at=T0 + timedelta(hours=1), file_size=101)
+        assert (first.version_marked, first.release_version) == (False, 1)
+        assert decide(slot_with(first), repost, [], POLICY) == Replace(1, 2, UpgradeRule.SILENT_REPOST)
+
+    def test_lv2_title_v2_replaces(self):
+        v1 = facts(1, "[Group] Lv2 Kara Cheat - 01 [1080p]")
+        v2 = facts(2, "[Group] Lv2 Kara Cheat - 01v2 [1080p]", first_seen_at=T0 + timedelta(hours=1))
+        assert (v1.version_marked, v2.version_marked, v2.release_version) == (False, True, 2)
+        assert decide(slot_with(v1), v2, [], POLICY) == Replace(1, 2, UpgradeRule.RELEASE)

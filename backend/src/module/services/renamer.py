@@ -11,7 +11,13 @@ from typing import TYPE_CHECKING, Any, Optional
 
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from module.domain.episode_versions import EpisodeKey, VersionPolicy, episode_slot_key
+from module.domain.episode_naming import (
+    apply_offset,
+    read_episode,
+    rename_path,
+    slot_key_of,
+)
+from module.domain.episode_versions import EpisodeKey, VersionPolicy
 from module.domain.models.bangumi import Bangumi
 from module.domain.models.torrent import RenameStatus, Torrent
 from module.domain.parser.title_parser import TitleParser
@@ -19,7 +25,6 @@ from module.domain.value_objects import (
     MEDIA_EXTENSIONS,
     SUBTITLE_EXTENSIONS,
     EpisodeFile,
-    SubtitleFile,
     sanitize_path_component,
 )
 from module.repositories.bangumi import BangumiRepository
@@ -67,84 +72,7 @@ class RenamerService:
             policy = version_policy(settings.bangumi_manage)
         self.policy = policy
 
-    @staticmethod
-    def generate_rename_path(
-        file_info: EpisodeFile | SubtitleFile,
-        bangumi_name: str,
-        method: str,
-    ) -> str:
-        is_subtitle = isinstance(file_info, SubtitleFile)
-        bangumi_name = bangumi_name.strip()
-        parsed_title = (file_info.title or "").strip()
-
-        def safe_name(name: str) -> str:
-            return sanitize_path_component(name)
-
-        if file_info.is_movie or file_info.episode is None:
-            if method == "none" or method == "subtitle_none":
-                return file_info.media_path
-            elif method == "pn" or method == "subtitle_pn":
-                base_name = safe_name(parsed_title)
-                if is_subtitle:
-                    return f"{base_name}.{file_info.language}{file_info.suffix}"
-                return f"{base_name}{file_info.suffix}"
-            elif method == "advance" or method == "subtitle_advance":
-                base_name = safe_name(bangumi_name)
-                if is_subtitle:
-                    return f"{base_name}.{file_info.language}{file_info.suffix}"
-                return f"{base_name}{file_info.suffix}"
-            elif method == "normal" or method == "subtitle_normal":
-                logger.warning("[Renamer] Normal rename method is deprecated.")
-                return file_info.media_path
-            else:
-                logger.error(f"[Renamer] Unknown rename method: {method}")
-                return file_info.media_path
-
-        season = f"0{file_info.season}" if file_info.season < 10 else file_info.season
-        ep_value = file_info.episode
-        if ep_value == int(ep_value):
-            ep_value = int(ep_value)
-        episode = f"0{ep_value}" if ep_value < 10 else ep_value
-
-        if file_info.episode_type is not None:
-            ep_type = file_info.episode_type.value
-            if method == "none" or method == "subtitle_none":
-                return file_info.media_path
-            elif method == "pn" or method == "subtitle_pn":
-                base_name = safe_name(f"{parsed_title} {ep_type} {episode}")
-                if is_subtitle:
-                    return f"{base_name}.{file_info.language}{file_info.suffix}"
-                return f"{base_name}{file_info.suffix}"
-            elif method == "advance" or method == "subtitle_advance":
-                base_name = safe_name(f"{bangumi_name} {ep_type} {episode}")
-                if is_subtitle:
-                    return f"{base_name}.{file_info.language}{file_info.suffix}"
-                return f"{base_name}{file_info.suffix}"
-            elif method == "normal" or method == "subtitle_normal":
-                logger.warning("[Renamer] Normal rename method is deprecated.")
-                return file_info.media_path
-            else:
-                logger.error(f"[Renamer] Unknown rename method: {method}")
-                return file_info.media_path
-
-        if method == "none" or method == "subtitle_none":
-            return file_info.media_path
-        elif method == "pn" or method == "subtitle_pn":
-            base_name = safe_name(f"{parsed_title} S{season}E{episode}")
-            if is_subtitle:
-                return f"{base_name}.{file_info.language}{file_info.suffix}"
-            return f"{base_name}{file_info.suffix}"
-        elif method == "advance" or method == "subtitle_advance":
-            base_name = safe_name(f"{bangumi_name} S{season}E{episode}")
-            if is_subtitle:
-                return f"{base_name}.{file_info.language}{file_info.suffix}"
-            return f"{base_name}{file_info.suffix}"
-        elif method == "normal" or method == "subtitle_normal":
-            logger.warning("[Renamer] Normal rename method is deprecated.")
-            return file_info.media_path
-        else:
-            logger.error(f"[Renamer] Unknown rename method: {method}")
-            return file_info.media_path
+    generate_rename_path = staticmethod(rename_path)
 
     async def rename_all(
         self, downloader: DownloaderProtocol
@@ -444,11 +372,7 @@ class RenamerService:
             if ep is None:
                 continue
             facts = release_facts_of(
-                db_torrent.name or torrent_info.name,
-                media_path,
-                db_torrent.mikan_subgroup_id,
-                db_torrent.created_at,
-                None,
+                db_torrent, bangumi, media_path, torrent_name=db_torrent.name or torrent_info.name
             )
             if facts is None:
                 continue
@@ -456,7 +380,7 @@ class RenamerService:
             key = EpisodeKey(
                 bangumi.series_id,
                 bangumi.season,
-                episode_slot_key(ep.episode, ep.episode_type, ep.is_movie),
+                slot_key_of(ep),
             )
             candidates.append((
                 Candidate(db_torrent.id, key, official_path, facts, bangumi.title),
@@ -635,26 +559,19 @@ class RenamerService:
         source_torrent_name: Optional[str],
         bangumi: Bangumi,
     ) -> Optional[EpisodeFile]:
-        ep = self.parser.torrent_parser(
-            torrent_name=torrent_info.name,
-            torrent_path=media_path,
-            season=bangumi.season,
+        ep = read_episode(
+            media_path,
+            (torrent_info.name, source_torrent_name),
+            bangumi.season,
+            bangumi.offset or 0,
+            parse=self.parser.torrent_parser,
         )
-        if ep and not ep.is_movie and ep.episode is None and source_torrent_name:
-            fallback_ep = self.parser.torrent_parser(
-                torrent_name=source_torrent_name,
-                torrent_path=media_path,
-                season=bangumi.season,
-            )
-            if fallback_ep and fallback_ep.episode is not None:
-                ep = fallback_ep
-        if not ep:
+        if ep is None:
             logger.warning(
                 f"[Renamer] Failed to parse: torrent_name={torrent_info.name}, "
                 f"media_path={media_path}"
             )
-            return None
-        return self._apply_offset(ep, bangumi.offset or 0)
+        return ep
 
     @staticmethod
     def effective_root(bangumi: Bangumi) -> Optional[str]:
@@ -674,34 +591,7 @@ class RenamerService:
         """
         return bangumi.save_path
 
-    @staticmethod
-    def _apply_offset(
-        ep: EpisodeFile | SubtitleFile, offset: int
-    ) -> EpisodeFile | SubtitleFile | None:
-        """Shift the parsed episode number by ``bangumi.offset``.
-
-        Returns the same instance with episode mutated, or ``None`` when the
-        offset would push the episode to a non-positive value (which would
-        produce ``SxxE-1`` style filenames that no library scraper handles).
-
-        Movies / specials (``is_movie=True`` or ``episode is None``) are
-        passed through untouched because offsets only apply to numbered
-        episodes.
-        """
-        if not offset:
-            return ep
-        if ep.is_movie or ep.episode is None:
-            return ep
-        new_ep = ep.episode + offset
-        if new_ep <= 0:
-            logger.warning(
-                "[Renamer] Skipping rename — offset %+d would produce "
-                "non-positive episode %s for '%s'",
-                offset, new_ep, ep.media_path,
-            )
-            return None
-        ep.episode = new_ep
-        return ep
+    _apply_offset = staticmethod(apply_offset)
 
     @staticmethod
     def _target_exists_with_different_hash(

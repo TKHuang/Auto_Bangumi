@@ -68,6 +68,7 @@ class TestSequelTitleSingleEpisode:
                 39,
                 id="yozakura_last_with_end_tag",
             ),
+            pytest.param("[Sub] Show S2 - 01 [1080p].mkv", 2, 1, id="s_prefixed_sequel"),
         ],
     )
     def test_episode_does_not_depend_on_season(self, torrent_name, season, episode):
@@ -121,6 +122,10 @@ class TestBatchStaysBatch:
             pytest.param("[Group] Title 01 - 12 合集 [1080p]", 1, 12, id="spaced_range_marked_collection"),
             pytest.param("[Group] Title 01 - 12 [Fin][1080p]", 1, 12, id="spaced_range_marked_fin"),
             pytest.param("[Group] Title 2 - 01-12 [1080p]", 1, 12, id="sequel_number_then_range"),
+            pytest.param("[Sub] Frieren 01 - 12 [1080p][CHS]", 1, 12, id="padded_spaced_range"),
+            pytest.param("[Sub] Bocchi the Rock 01 - 12 (WebRip 1080p)", 1, 12, id="padded_spaced_range_parens"),
+            pytest.param("[Sub] Show 01 - 24 [BDRip 1080p]", 1, 24, id="padded_spaced_range_24"),
+            pytest.param("[Sub] Show 13 - 24 [1080p]", 13, 24, id="second_cour_range"),
         ],
     )
     def test_batch(self, parser: BangumiParser, title, episode, episode_end):
@@ -209,3 +214,31 @@ class TestReleaseTitleKey:
     def test_parsed_title_key_matches_function(self, parser: BangumiParser):
         raw = "[Group] Title [06v2][1080p]"
         assert parser.parse(raw).title_key == release_title_key(raw) == "[Group] Title [06][1080p]"
+
+
+class TestVersionMark:
+    @pytest.mark.parametrize(
+        "title, version",
+        [
+            pytest.param("[Group] Show - 06v2 [1080p]", 2, id="after_episode"),
+            pytest.param("[Group] Show [06v3][1080p]", 3, id="bracketed_episode"),
+            pytest.param("[Group] Show - 06 [v2][1080p]", 2, id="own_bracket"),
+            pytest.param("[Group] Show - 06 (v2) [1080p]", 2, id="own_parens"),
+            pytest.param("[Group] Show 第06集v2 [1080p]", 2, id="chinese_episode"),
+            pytest.param("[Group] Show - 06 V2 [1080p]", 2, id="spaced"),
+            pytest.param("[Group] Show - 06 [1080p][AV1]", None, id="av1_codec"),
+            pytest.param("[Group] Show - 06 [2160p AV1 OPUS]", None, id="av1_in_tags"),
+            pytest.param("[Group] Lv2 Kara Cheat - 01 [1080p]", None, id="lv2_title"),
+            pytest.param("[Group] Show Lv99 - 03 [HEVC AVC]", None, id="lv99_title"),
+        ],
+    )
+    def test_version(self, parser: BangumiParser, title, version):
+        assert parser.parse(title).version == version
+
+    def test_lv2_title_keeps_its_name_and_episode(self, parser: BangumiParser):
+        parsed = parser.parse("[Group] Lv2 Kara Cheat - 01v2 [1080p]")
+        assert (parsed.episode, parsed.version, parsed.episode_token) == (1, 2, "01")
+        assert "Lv2" in release_title_key("[Group] Lv2 Kara Cheat - 01v2 [1080p]")
+
+    def test_codec_tags_stay_in_the_title_key(self):
+        assert release_title_key("[Group] Show - 06 [1080p][AV1]") == "[Group] Show - 06 [1080p][AV1]"

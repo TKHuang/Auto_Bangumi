@@ -157,14 +157,10 @@ class EpisodeVersionRepository:
 
     async def slot_view(self, slot: EpisodeSlot) -> SlotView:
         """``slot`` as ``decide`` sees it, reading its members and swaps now."""
-        members = {member.id: member for member in await self.members_of(slot.id)}
-        active = members.get(slot.active_member_id) if slot.active_member_id else None
-        lineage = members.get(slot.lineage_member_id) if slot.lineage_member_id else None
-        return SlotView(
-            slot_id=slot.id,
-            active=release_facts(active) if active else None,
-            lineage=release_facts(lineage) if lineage else None,
-            pinned_member_id=slot.pinned_member_id,
+        members = await self.members_of(slot.id)
+        return SlotView.of(
+            slot,
+            {member.id: release_facts(member) for member in members},
             swap_in_flight=await self.inflight_swap(slot.id) is not None,
             auto_paused=await self.series_has_multi_candidates(slot.series_id),
         )
