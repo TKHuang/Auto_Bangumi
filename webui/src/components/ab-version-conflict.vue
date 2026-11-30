@@ -1,62 +1,58 @@
 <script lang="ts" setup>
 import type {
   ReplacedFileAction,
-  ResolveAction,
-  ResolveRequest,
-  ResolveResult,
   SlotMember,
   VersionConflict,
 } from '#/episode-version';
-import { formatFileSize, formatLocalTime } from '@/utils/episode-versions';
+import type {
+  ConflictDecision,
+  ConflictDecisionKind,
+  ConflictRun,
+} from '@/utils/conflict-batch';
+import {
+  formatFileSize,
+  formatLocalTime,
+  normalizeEpisodeKey,
+} from '@/utils/episode-versions';
 
 const props = defineProps<{
   conflict: VersionConflict;
   replacedAction: ReplacedFileAction;
+  decision: ConflictDecision | null;
+  run: ConflictRun | null;
+  locked: boolean;
 }>();
 
-const emit = defineEmits<{ (e: 'resolved'): void }>();
+const emit = defineEmits<{ (e: 'decide', decision: ConflictDecision): void }>();
 
-type GroupAction = Extract<
-  ResolveAction,
-  'reparse' | 'dismiss' | 'assign_episode'
->;
-type MemberAction = Extract<
-  ResolveAction,
-  'keep_current' | 'use_this' | 'keep_both' | 'recheck'
+type FooterKind = Extract<
+  ConflictDecisionKind,
+  'keep_both' | 'recheck' | 'reparse' | 'assign_episode' | 'dismiss'
 >;
 
-const GROUP_ACTIONS: readonly ResolveAction[] = [
+const FOOTER_ORDER: readonly FooterKind[] = [
   'reparse',
   'assign_episode',
   'dismiss',
+  'keep_both',
+  'recheck',
 ];
 
-function isGroupAction(action: ResolveAction): action is GroupAction {
-  return GROUP_ACTIONS.includes(action);
-}
+const { t, returnUserLangText } = useMyI18n();
 
-function isMemberAction(action: ResolveAction): action is MemberAction {
-  return !isGroupAction(action);
-}
-
-const { t, returnUserLangText, returnUserLangMsg } = useMyI18n();
-const message = useMessage();
-
-const busy = ref(false);
 const showFiles = ref(false);
-const keepCurrentTarget = ref<SlotMember | null>(null);
-const showKeepCurrent = ref(false);
-const useThisTarget = ref<SlotMember | null>(null);
-const showUseThis = ref(false);
 const showAssign = ref(false);
 const assignMemberId = ref<number | null>(null);
 const assignInput = ref('');
 const assignTouched = ref(false);
 
 const parseReason = computed(() => props.conflict.hold_kind === 'parse');
-const actions = computed(() => orderedActions(props.conflict.actions));
-const groupActions = computed(() => actions.value.filter(isGroupAction));
-const memberActions = computed(() => actions.value.filter(isMemberAction));
+const many = computed(() => props.conflict.held.length > 1);
+function offers(kind: ConflictDecisionKind) {
+  return props.conflict.actions.includes(kind);
+}
+
+const footerKinds = computed(() => FOOTER_ORDER.filter(offers));
 const assignKey = computed(() => normalizeEpisodeKey(assignInput.value));
 
 const summary = computed(() =>
@@ -71,99 +67,122 @@ const why = computed(() =>
     ? t('versions.reason_why.parse')
     : t(`versions.reason_why.${props.conflict.reason}`)
 );
+const rightChip = computed(() =>
+  props.conflict.reason === 'pre_existing'
+    ? t('versions.side.newer')
+    : t('versions.side.other')
+);
 
-function actionLabel(action: ResolveAction) {
-  if (action === 'keep_current') {
-    return t(`versions.action.keep_current_${props.replacedAction}`);
-  }
-  return t(`versions.action.${action}`);
+function memberName(member: SlotMember | null) {
+  return member
+    ? `${member.group_name} · ${member.label}`
+    : t('versions.center.empty_label');
 }
 
-function errorText(err: unknown) {
-  const error = toVersionApiError(err);
+const keepLeftLabel = computed(() =>
+  t(
+    `versions.action.keep_left_${props.replacedAction}${
+      many.value ? '_many' : ''
+    }`,
+    { count: props.conflict.held.length }
+  )
+);
+
+function footerLabel(kind: FooterKind) {
+  if (kind === 'keep_both' && many.value) return t('versions.action.keep_all');
+  return t(`versions.action.${kind}`);
+}
+
+const keepsLeft = computed(() => props.decision?.kind === 'keep_current');
+
+function picksRight(member: SlotMember) {
   return (
-    returnUserLangText({ en: error.msg_en, 'zh-CN': error.msg_zh }) ||
-    t('notify.update_failed')
+    props.decision?.kind === 'use_this' &&
+    props.decision.memberId === member.member_id
   );
 }
 
-function successText(reply: ResolveResult) {
-  const torrents = reply.data?.torrents;
-  if (reply.data?.action === 'reparse' && torrents && torrents.length > 0) {
-    const list = torrents
-      .map((item) =>
-        t('versions.reparsed_item', {
-          name: item.torrent_name,
-          episode: item.episode_key ?? t('versions.unknown_episode'),
-        })
-      )
-      .join('、');
-    return t('versions.reparsed', { list });
-  }
-  return returnUserLangMsg(reply);
+function picks(kind: FooterKind) {
+  return props.decision?.kind === kind;
 }
 
-async function resolve(request: ResolveRequest) {
-  busy.value = true;
-  try {
-    const reply = await apiEpisodeVersions.resolveConflict(
-      props.conflict.slot_id,
-      request
-    );
-    const text = successText(reply);
-    if (text) message.success(text);
-    emit('resolved');
-  } catch (err) {
-    const { errorType } = toVersionApiError(err);
-    if (errorType !== null && STALE_ERRORS.has(errorType)) {
-      message.warning(t('versions.stale'));
-      emit('resolved');
-    } else {
-      message.error(errorText(err));
-    }
-  } finally {
-    busy.value = false;
-    showKeepCurrent.value = false;
-    showUseThis.value = false;
-    showAssign.value = false;
-  }
-}
-
-function runGroupAction(action: GroupAction) {
-  switch (action) {
+const pickedText = computed(() => {
+  const decision = props.decision;
+  if (!decision) return '';
+  switch (decision.kind) {
+    case 'keep_current':
+      return t(`versions.picked.keep_current_${props.replacedAction}`);
+    case 'use_this':
+      return t(`versions.picked.use_this_${props.replacedAction}`, {
+        name: memberName(
+          props.conflict.held.find((m) => m.member_id === decision.memberId) ??
+            null
+        ),
+      });
+    case 'assign_episode':
+      return t('versions.picked.assign_episode', {
+        episode: decision.episodeKey,
+      });
+    case 'keep_both':
+      return t(`versions.picked.${many.value ? 'keep_all' : 'keep_both'}`);
     case 'reparse':
     case 'dismiss':
-      resolve({ action });
-      return;
-    case 'assign_episode':
-      assignMemberId.value = props.conflict.held[0]?.member_id ?? null;
-      assignInput.value = '';
-      assignTouched.value = false;
-      showAssign.value = true;
-      return;
+    case 'recheck':
+      return t(`versions.picked.${decision.kind}`);
     default: {
-      const _exhaustive: never = action;
+      const _exhaustive: never = decision;
       return _exhaustive;
     }
   }
-}
+});
 
-function runMemberAction(action: MemberAction, member: SlotMember) {
-  switch (action) {
-    case 'keep_current':
-      keepCurrentTarget.value = member;
-      showKeepCurrent.value = true;
-      return;
-    case 'use_this':
-      useThisTarget.value = member;
-      showUseThis.value = true;
+const runText = computed(() => {
+  const run = props.run;
+  if (!run) return '';
+  switch (run.phase) {
+    case 'queued':
+    case 'running':
+      return t(`versions.run.${run.phase}`);
+    case 'done':
+      return run.reply
+        ? `${t('versions.run.done')} · ${run.reply}`
+        : t('versions.run.done');
+    case 'failed':
+      return t('versions.run.failed', {
+        error:
+          returnUserLangText({
+            en: run.error.msg_en,
+            'zh-CN': run.error.msg_zh,
+          }) || t('notify.update_failed'),
+      });
+    default: {
+      const _exhaustive: never = run;
+      return _exhaustive;
+    }
+  }
+});
+
+function pickFooter(kind: FooterKind) {
+  switch (kind) {
+    case 'assign_episode':
+      if (props.decision?.kind === 'assign_episode') {
+        emit('decide', props.decision);
+        return;
+      }
+      assignMemberId.value = props.conflict.held[0]?.member_id ?? null;
+      assignInput.value = '';
+      assignTouched.value = false;
+      showAssign.value = !showAssign.value;
       return;
     case 'keep_both':
     case 'recheck':
-      resolve({ action, member_id: member.member_id });
+    case 'reparse':
+    case 'dismiss':
+      showAssign.value = false;
+      emit('decide', { kind });
       return;
     default: {
-      const _exhaustive: never = action;
+      const _exhaustive: never = kind;
       return _exhaustive;
     }
   }
@@ -173,18 +192,23 @@ function submitAssign() {
   assignTouched.value = true;
   const key = assignKey.value;
   if (key === null || assignMemberId.value === null) return;
-  resolve({
-    action: 'assign_episode',
-    member_id: assignMemberId.value,
-    episode_key: key,
+  emit('decide', {
+    kind: 'assign_episode',
+    memberId: assignMemberId.value,
+    episodeKey: key,
   });
+  showAssign.value = false;
 }
 </script>
 
 <template>
   <article
     class="vs-conflict"
-    :class="{ 'vs-conflict--parse': parseReason }"
+    :class="{
+      'vs-conflict--parse': parseReason,
+      'vs-conflict--picked': decision !== null,
+      [`vs-conflict--${run?.phase}`]: run !== null,
+    }"
     :data-testid="`conflict-${conflict.slot_id}-${conflict.reason}`"
   >
     <header class="vs-conflict__head">
@@ -226,15 +250,18 @@ function submitAssign() {
     </template>
 
     <div v-else class="vs-conflict__compare">
-      <div class="vs-conflict__card">
+      <div
+        class="vs-side vs-side--left"
+        :class="{ 'vs-side--picked': keepsLeft }"
+        data-testid="side-left"
+      >
         <span class="vs-chip vs-chip--auto">{{
-          $t('versions.center.current')
+          $t('versions.side.current')
         }}</span>
         <template v-if="conflict.active">
-          <strong
-            >{{ conflict.active.group_name }} ·
-            {{ conflict.active.label }}</strong
-          >
+          <strong class="vs-side__name">{{
+            memberName(conflict.active)
+          }}</strong>
           <div class="vs-conflict__file-name">
             {{ conflict.active.torrent_name }}
           </div>
@@ -246,205 +273,140 @@ function submitAssign() {
         <div v-else class="vs-conflict__meta">
           {{ $t('versions.center.current_none') }}
         </div>
+        <button
+          v-if="offers('keep_current')"
+          type="button"
+          class="vs-btn vs-btn--small vs-side__pick"
+          :class="keepsLeft ? 'vs-btn--primary' : 'vs-btn--ghost'"
+          data-action="keep_current"
+          :aria-pressed="keepsLeft"
+          :disabled="locked"
+          @click="emit('decide', { kind: 'keep_current' })"
+        >
+          <span v-if="keepsLeft">✓</span>
+          {{ keepLeftLabel }}
+        </button>
       </div>
+
       <div
         v-for="member in conflict.held"
         :key="member.member_id"
-        class="vs-conflict__card"
+        class="vs-side vs-side--right"
+        :class="{ 'vs-side--picked': picksRight(member) }"
         :data-testid="`held-${member.member_id}`"
       >
-        <span class="vs-chip vs-chip--notify">{{
-          $t('versions.center.other')
-        }}</span>
-        <strong>{{ member.group_name }} · {{ member.label }}</strong>
+        <span class="vs-chip vs-chip--notify">{{ rightChip }}</span>
+        <strong class="vs-side__name">{{ memberName(member) }}</strong>
         <div class="vs-conflict__file-name">{{ member.torrent_name }}</div>
         <div class="vs-conflict__meta">
           {{ formatLocalTime(member.first_seen_at) }} ·
           {{ formatFileSize(member.file_size) }}
         </div>
-        <div v-if="memberActions.length > 0" class="vs-conflict__actions">
-          <button
-            v-for="action in memberActions"
-            :key="action"
-            type="button"
-            class="vs-btn vs-btn--small"
-            :class="
-              action === memberActions[0] ? 'vs-btn--primary' : 'vs-btn--ghost'
-            "
-            :data-action="action"
-            :disabled="busy"
-            @click="runMemberAction(action, member)"
-          >
-            {{ actionLabel(action) }}
-          </button>
-        </div>
+        <button
+          v-if="offers('use_this')"
+          type="button"
+          class="vs-btn vs-btn--small vs-side__pick"
+          :class="picksRight(member) ? 'vs-btn--primary' : 'vs-btn--ghost'"
+          data-action="use_this"
+          :data-member="member.member_id"
+          :aria-pressed="picksRight(member)"
+          :disabled="locked"
+          @click="
+            emit('decide', { kind: 'use_this', memberId: member.member_id })
+          "
+        >
+          <span v-if="picksRight(member)">✓</span>
+          {{ $t('versions.action.use_right') }}
+        </button>
       </div>
     </div>
 
-    <div
-      v-if="groupActions.length > 0 || !conflict.removes_files"
-      class="vs-conflict__actions"
-    >
+    <div class="vs-conflict__footer">
       <button
-        v-for="(action, index) in groupActions"
-        :key="action"
+        v-for="kind in footerKinds"
+        :key="kind"
         type="button"
         class="vs-btn vs-btn--small"
-        :class="index === 0 ? 'vs-btn--primary' : 'vs-btn--ghost'"
-        :data-action="action"
-        :disabled="busy"
-        @click="runGroupAction(action)"
+        :class="picks(kind) ? 'vs-btn--primary' : 'vs-btn--ghost'"
+        :data-action="kind"
+        :aria-pressed="picks(kind)"
+        :disabled="locked"
+        @click="pickFooter(kind)"
       >
-        {{ actionLabel(action) }}
+        <span v-if="picks(kind)">✓</span>
+        {{ footerLabel(kind) }}
       </button>
       <span v-if="!conflict.removes_files" class="vs-conflict__lock">
         🔒 {{ $t('versions.center.no_delete_note') }}
       </span>
+      <span
+        v-if="run"
+        class="vs-conflict__status"
+        :class="`vs-conflict__status--${run.phase}`"
+        data-testid="conflict-run"
+      >
+        {{ runText }}
+      </span>
+      <span
+        v-else-if="decision"
+        class="vs-conflict__status vs-conflict__status--picked"
+        data-testid="conflict-picked"
+      >
+        {{ pickedText }}
+      </span>
     </div>
 
-    <ab-popup
-      v-model:show="showKeepCurrent"
-      :title="$t('versions.keep_current.title')"
-      css="w-460 max-w-90vw"
-      :escape-close="!busy"
+    <form
+      v-if="showAssign"
+      class="vs-assign"
+      data-testid="assign-form"
+      @submit.prevent="submitAssign"
     >
-      <div
-        v-if="keepCurrentTarget"
-        class="vs-modal"
-        data-testid="keep-current-confirm"
-      >
-        <p>
-          {{
-            $t('versions.keep_current.body', {
-              current: conflict.active?.label ?? '',
-            })
-          }}
-        </p>
-        <p
-          class="vs-modal__note"
-          :class="{ 'vs-modal__note--warn': replacedAction === 'delete' }"
+      <div v-if="many" class="vs-assign__choices">
+        <span class="vs-assign__label">{{ $t('versions.assign.file') }}</span>
+        <label
+          v-for="member in conflict.held"
+          :key="member.member_id"
+          class="vs-assign__choice"
         >
-          {{
-            $t(`versions.keep_current.${replacedAction}`, {
-              other: `${keepCurrentTarget.group_name} · ${keepCurrentTarget.label}`,
-              name: keepCurrentTarget.torrent_name,
-            })
-          }}
-        </p>
-        <div class="vs-modal__actions">
-          <button
-            type="button"
-            class="vs-btn vs-btn--ghost"
-            :disabled="busy"
-            @click="showKeepCurrent = false"
-          >
-            {{ $t('versions.confirm.cancel') }}
-          </button>
-          <button
-            type="button"
-            class="vs-btn"
-            :class="
-              replacedAction === 'delete' ? 'vs-btn--warn' : 'vs-btn--primary'
-            "
-            data-testid="keep-current-submit"
-            :disabled="busy"
-            @click="
-              resolve({
-                action: 'keep_current',
-                member_id: keepCurrentTarget.member_id,
-              })
-            "
-          >
-            {{ $t('versions.keep_current.confirm') }}
-          </button>
-        </div>
-      </div>
-    </ab-popup>
-
-    <ab-version-switch-confirm
-      v-if="useThisTarget"
-      v-model:show="showUseThis"
-      :episode-label="conflict.episode_label"
-      :official-name="conflict.official_name"
-      :from-label="conflict.active?.label ?? null"
-      :to-label="`${useThisTarget.group_name} · ${useThisTarget.label}`"
-      :to-size="useThisTarget.file_size"
-      :needs-download="useThisTarget.file_state !== 'ready'"
-      :replaced-action="replacedAction"
-      :busy="busy"
-      @confirm="
-        resolve({ action: 'use_this', member_id: useThisTarget.member_id })
-      "
-    />
-
-    <ab-popup
-      v-model:show="showAssign"
-      :title="$t('versions.assign.title')"
-      css="w-460 max-w-90vw"
-      :escape-close="!busy"
-    >
-      <form
-        class="vs-modal"
-        data-testid="assign-form"
-        @submit.prevent="submitAssign"
-      >
-        <label class="vs-modal__label">{{ $t('versions.assign.file') }}</label>
-        <div class="vs-modal__choices">
-          <label
-            v-for="member in conflict.held"
-            :key="member.member_id"
-            class="vs-modal__choice"
-          >
-            <input
-              v-model="assignMemberId"
-              type="radio"
-              name="assign-member"
-              :value="member.member_id"
-            />
-            <span class="vs-conflict__file-name">{{
-              member.torrent_name
-            }}</span>
-          </label>
-        </div>
-        <label class="vs-modal__label" for="assign-episode">
-          {{ $t('versions.assign.episode') }}
+          <input
+            v-model="assignMemberId"
+            type="radio"
+            :name="`assign-${conflict.slot_id}`"
+            :value="member.member_id"
+          />
+          <span class="vs-conflict__file-name">{{ member.torrent_name }}</span>
         </label>
+      </div>
+      <label class="vs-assign__label" :for="`assign-${conflict.slot_id}-key`">
+        {{ $t('versions.assign.episode') }}
+      </label>
+      <div class="vs-assign__row">
         <input
-          id="assign-episode"
+          :id="`assign-${conflict.slot_id}-key`"
           v-model="assignInput"
           ab-input
-          class="vs-modal__input"
+          class="vs-assign__input"
           data-testid="assign-episode-input"
           :placeholder="$t('versions.assign.placeholder')"
         />
-        <div
-          v-if="assignTouched && assignKey === null"
-          class="vs-modal__error"
-          data-testid="assign-invalid"
+        <button
+          type="submit"
+          class="vs-btn vs-btn--primary vs-btn--small"
+          data-testid="assign-submit"
         >
-          {{ $t('versions.assign.invalid') }}
-        </div>
-        <p class="vs-modal__note">{{ $t('versions.assign.hint') }}</p>
-        <div class="vs-modal__actions">
-          <button
-            type="button"
-            class="vs-btn vs-btn--ghost"
-            :disabled="busy"
-            @click="showAssign = false"
-          >
-            {{ $t('versions.confirm.cancel') }}
-          </button>
-          <button
-            type="submit"
-            class="vs-btn vs-btn--primary"
-            data-testid="assign-submit"
-            :disabled="busy"
-          >
-            {{ $t('versions.assign.confirm') }}
-          </button>
-        </div>
-      </form>
-    </ab-popup>
+          {{ $t('versions.assign.confirm') }}
+        </button>
+      </div>
+      <div
+        v-if="assignTouched && assignKey === null"
+        class="vs-assign__error"
+        data-testid="assign-invalid"
+      >
+        {{ $t('versions.assign.invalid') }}
+      </div>
+      <p class="vs-assign__hint">{{ $t('versions.assign.hint') }}</p>
+    </form>
   </article>
 </template>
 
@@ -459,6 +421,20 @@ function submitAssign() {
   border: 1px solid #ececf3;
   border-left: 4px solid #943c61;
   text-align: left;
+  transition: border-color 0.2s ease, box-shadow 0.2s ease;
+}
+
+.vs-conflict--picked {
+  border-color: #9a87d6;
+  border-left-color: #4e3c94;
+}
+
+.vs-conflict--done {
+  border-left-color: #2f8a4c;
+}
+
+.vs-conflict--failed {
+  border-left-color: #ca0e0e;
 }
 
 .vs-conflict__head {
@@ -532,15 +508,35 @@ function submitAssign() {
   gap: 10px;
 }
 
-.vs-conflict__card {
+.vs-side {
   display: flex;
   flex-direction: column;
   align-items: flex-start;
   gap: 4px;
+  min-width: 0;
   padding: 10px 12px;
   border-radius: 8px;
-  border: 1px solid #ececf3;
+  border: 2px solid #ececf3;
   font-size: 13px;
+  transition: border-color 0.2s ease, background 0.2s ease;
+}
+
+.vs-side--picked {
+  border-color: #4e3c94;
+  background: #f7f4fd;
+}
+
+.vs-side__name {
+  word-break: break-word;
+}
+
+.vs-side__pick {
+  margin-top: auto;
+  white-space: normal;
+  text-align: left;
+  min-height: 28px;
+  padding-top: 4px;
+  padding-bottom: 4px;
 }
 
 .vs-conflict__meta {
@@ -548,12 +544,13 @@ function submitAssign() {
   color: #8a879a;
 }
 
-.vs-conflict__actions {
+.vs-conflict__footer {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
   gap: 8px;
-  margin-top: 4px;
+  padding-top: 8px;
+  border-top: 1px dashed #ececf3;
 }
 
 .vs-conflict__lock {
@@ -561,57 +558,74 @@ function submitAssign() {
   color: #797979;
 }
 
-.vs-modal {
-  display: flex;
-  flex-direction: column;
-  gap: 10px;
-  font-size: 13px;
-  text-align: left;
-}
-
-.vs-modal__note {
-  padding: 10px 12px;
-  border-radius: 8px;
-  background: #f2eefb;
-  color: #4e3c94;
+.vs-conflict__status {
+  margin-left: auto;
+  padding: 2px 10px;
+  border-radius: 999px;
   font-size: 12px;
-  line-height: 1.6;
-}
-
-.vs-modal__note--warn {
-  background: #ffdfdf;
-  color: #892f2f;
   font-weight: 600;
 }
 
-.vs-modal__label {
+.vs-conflict__status--picked {
+  color: #4e3c94;
+  background: #f2eefb;
+}
+
+.vs-conflict__status--queued,
+.vs-conflict__status--running {
+  color: #a76e18;
+  background: #fff4db;
+}
+
+.vs-conflict__status--done {
+  color: #104931;
+  background: #e5f4e0;
+}
+
+.vs-conflict__status--failed {
+  color: #892f2f;
+  background: #ffdfdf;
+}
+
+.vs-assign {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 10px 12px;
+  border-radius: 8px;
+  background: #f7f7fa;
+  font-size: 13px;
+}
+
+.vs-assign__label {
   font-weight: 700;
 }
 
-.vs-modal__choices {
+.vs-assign__choices {
   display: flex;
   flex-direction: column;
   gap: 6px;
 }
 
-.vs-modal__choice {
+.vs-assign__choice,
+.vs-assign__row {
   display: flex;
   align-items: center;
   gap: 8px;
 }
 
-.vs-modal__input {
-  width: 100%;
+.vs-assign__input {
+  flex: 1;
+  min-width: 0;
 }
 
-.vs-modal__error {
+.vs-assign__error {
   color: #ca0e0e;
   font-size: 12px;
 }
 
-.vs-modal__actions {
-  display: flex;
-  justify-content: flex-end;
-  gap: 12px;
+.vs-assign__hint {
+  font-size: 12px;
+  color: #5b5670;
 }
 </style>

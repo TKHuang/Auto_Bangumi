@@ -1,13 +1,35 @@
 <script lang="ts" setup>
-import type { VersionSwapRecord } from '#/episode-version';
+import type {
+  ResolveResult,
+  SlotMember,
+  VersionConflict,
+  VersionSwapRecord,
+} from '#/episode-version';
 import { initConfig } from '#/config';
+import {
+  type ConflictDecision,
+  DECISION_ORDER,
+  conflictKey,
+  decisionRemovesFiles,
+} from '@/utils/conflict-batch';
 import { formatLocalTime } from '@/utils/episode-versions';
 
-definePage({ name: 'VersionCenter' });
+definePage({ name: 'Version Center' });
 
 const { t } = useMyI18n();
+const message = useMessage();
 const store = useVersionCenterStore();
-const { conflicts, swaps, loading, loadFailed } = storeToRefs(store);
+const {
+  conflicts,
+  swaps,
+  loading,
+  loadFailed,
+  decisions,
+  runs,
+  applying,
+  applyProgress,
+  selected,
+} = storeToRefs(store);
 const configStore = useConfigStore();
 const { config } = storeToRefs(configStore);
 
@@ -84,6 +106,113 @@ function outcomeText(swap: VersionSwapRecord) {
   return '';
 }
 
+const showConfirm = ref(false);
+const confirmItems = ref<typeof selected.value>([]);
+
+const selectedCounts = computed(() =>
+  DECISION_ORDER.flatMap((kind) => {
+    const count = selected.value.filter(
+      (item) => item.decision.kind === kind
+    ).length;
+    return count > 0 ? [{ kind, count }] : [];
+  })
+);
+const selectedSummary = computed(() =>
+  selectedCounts.value
+    .map(({ kind, count }) => t(`versions.batch.count.${kind}`, { n: count }))
+    .join(t('versions.batch.separator'))
+);
+const removesFiles = computed(() =>
+  selected.value.some((item) => decisionRemovesFiles(item.decision))
+);
+
+function memberName(member: SlotMember | null) {
+  return member
+    ? `${member.group_name} · ${member.label}`
+    : t('versions.center.empty_label');
+}
+
+function confirmLine(conflict: VersionConflict, decision: ConflictDecision) {
+  const action = replacedAction.value;
+  switch (decision.kind) {
+    case 'keep_current':
+      return t(`versions.batch.line.keep_current_${action}`, {
+        keep: memberName(conflict.active),
+        other: conflict.held.map(memberName).join('、'),
+      });
+    case 'use_this': {
+      const target =
+        conflict.held.find((m) => m.member_id === decision.memberId) ?? null;
+      const line = t(`versions.batch.line.use_this_${action}`, {
+        to: memberName(target),
+        from: memberName(conflict.active),
+      });
+      return target && target.file_state !== 'ready'
+        ? `${line}${t('versions.batch.line.download_first')}`
+        : line;
+    }
+    case 'assign_episode':
+      return t('versions.batch.line.assign_episode', {
+        episode: decision.episodeKey,
+      });
+    case 'keep_both':
+    case 'reparse':
+    case 'dismiss':
+    case 'recheck':
+      return t(`versions.batch.line.${decision.kind}`);
+    default: {
+      const _exhaustive: never = decision;
+      return _exhaustive;
+    }
+  }
+}
+
+function describeReply(reply: ResolveResult) {
+  const torrents = reply.data?.torrents;
+  if (reply.data?.action === 'reparse' && torrents && torrents.length > 0) {
+    const list = torrents
+      .map((item) =>
+        t('versions.reparsed_item', {
+          name: item.torrent_name,
+          episode: item.episode_key ?? t('versions.unknown_episode'),
+        })
+      )
+      .join('、');
+    return t('versions.reparsed', { list });
+  }
+  return '';
+}
+
+function requestApply() {
+  if (selected.value.length === 0 || applying.value) return;
+  if (removesFiles.value) {
+    confirmItems.value = [...selected.value];
+    showConfirm.value = true;
+    return;
+  }
+  apply();
+}
+
+async function apply() {
+  showConfirm.value = false;
+  const outcome = await store.applyDecisions(describeReply);
+  for (const reply of outcome.replies) message.success(reply);
+  const counts = { done: outcome.done, failed: outcome.failed };
+  if (outcome.failed > 0) {
+    message.warning(t('versions.batch.result_failed', counts));
+  } else if (outcome.done > 0) {
+    message.success(t('versions.batch.result', counts));
+  }
+}
+
+function decisionOf(conflict: VersionConflict) {
+  return decisions.value[conflictKey(conflict)] ?? null;
+}
+
+function runOf(conflict: VersionConflict) {
+  return runs.value[conflictKey(conflict)] ?? null;
+}
+
 function stepTone(swap: VersionSwapRecord) {
   if (swap.step === 'done') return 'auto';
   if (swap.step === 'failed') return 'warn';
@@ -94,134 +223,241 @@ function stepTone(swap: VersionSwapRecord) {
 
 <template>
   <div class="vc-page" data-testid="version-center">
-    <div class="vc-stats">
-      <div class="vc-stat">
-        <div class="vc-stat__num vc-stat__num--warn">
-          {{ conflicts.length }}
+    <div class="vc-scroll" data-testid="version-center-scroll">
+      <div class="vc-stats">
+        <div class="vc-stat">
+          <div class="vc-stat__num vc-stat__num--warn">
+            {{ conflicts.length }}
+          </div>
+          <div class="vc-stat__label">
+            {{ $t('versions.center.stat_conflicts') }}
+          </div>
         </div>
-        <div class="vc-stat__label">
-          {{ $t('versions.center.stat_conflicts') }}
+        <div class="vc-stat">
+          <div class="vc-stat__num">{{ swaps.length }}</div>
+          <div class="vc-stat__label">
+            {{ $t('versions.center.stat_swaps') }}
+          </div>
         </div>
+        <div class="vc-stat">
+          <div class="vc-stat__num vc-stat__num--ok">{{ deletedCount }}</div>
+          <div class="vc-stat__label">
+            {{ $t('versions.center.stat_deleted') }}
+            <span v-if="deletedCount === 0">
+              {{ $t('versions.center.stat_deleted_hint') }}
+            </span>
+          </div>
+        </div>
+        <button
+          type="button"
+          class="vs-btn vs-btn--ghost vc-refresh"
+          :disabled="loading"
+          @click="load"
+        >
+          {{ $t('versions.center.refresh') }}
+        </button>
       </div>
-      <div class="vc-stat">
-        <div class="vc-stat__num">{{ swaps.length }}</div>
-        <div class="vc-stat__label">{{ $t('versions.center.stat_swaps') }}</div>
+
+      <div v-if="loadFailed" class="vc-error">
+        {{ $t('versions.center.load_failed') }}
       </div>
-      <div class="vc-stat">
-        <div class="vc-stat__num vc-stat__num--ok">{{ deletedCount }}</div>
-        <div class="vc-stat__label">
-          {{ $t('versions.center.stat_deleted') }}
-          <span v-if="deletedCount === 0">
-            {{ $t('versions.center.stat_deleted_hint') }}
+
+      <section class="vc-section">
+        <header class="vc-section__head">
+          <span>⚠️ {{ $t('versions.center.conflicts_title') }}</span>
+          <span class="vc-section__note">
+            {{ $t('versions.center.conflicts_note') }}
           </span>
-        </div>
-      </div>
-      <button
-        type="button"
-        class="vs-btn vs-btn--ghost vc-refresh"
-        :disabled="loading"
-        @click="load"
-      >
-        {{ $t('versions.center.refresh') }}
-      </button>
-    </div>
-
-    <div v-if="loadFailed" class="vc-error">
-      {{ $t('versions.center.load_failed') }}
-    </div>
-
-    <section class="vc-section">
-      <header class="vc-section__head">
-        <span>⚠️ {{ $t('versions.center.conflicts_title') }}</span>
-        <span class="vc-section__note">
-          {{ $t('versions.center.conflicts_note') }}
-        </span>
-      </header>
-      <div class="vc-section__body">
-        <div
-          v-if="conflicts.length === 0"
-          class="vc-empty"
-          data-testid="conflicts-empty"
-        >
-          {{ $t('versions.center.conflicts_empty') }}
-        </div>
-        <ab-version-conflict
-          v-for="conflict in conflicts"
-          :key="`${conflict.slot_id}-${conflict.reason}`"
-          :conflict="conflict"
-          :replaced-action="replacedAction"
-          @resolved="store.refresh()"
-        />
-      </div>
-    </section>
-
-    <section class="vc-section">
-      <header class="vc-section__head">
-        <span>✨ {{ $t('versions.center.swaps_title') }}</span>
-      </header>
-      <div class="vc-section__body vc-section__body--list">
-        <div v-if="swaps.length === 0" class="vc-empty">
-          {{ $t('versions.center.swaps_empty') }}
-        </div>
-        <div
-          v-for="swap in swaps"
-          :key="swap.swap_id"
-          class="vc-swap"
-          :data-testid="`swap-${swap.swap_id}`"
-        >
-          <div class="vc-swap__time">
-            {{ formatLocalTime(swap.finished_at ?? swap.created_at) }}
+        </header>
+        <div class="vc-section__body">
+          <div
+            v-if="conflicts.length === 0"
+            class="vc-empty"
+            data-testid="conflicts-empty"
+          >
+            {{ $t('versions.center.conflicts_empty') }}
           </div>
-          <div class="vc-swap__main">
-            <div class="vc-swap__line">
-              <span class="vs-chip vs-chip--pinned">
-                {{ $t(`versions.trigger.${swap.trigger}`) }}
-              </span>
-              <strong>{{ swap.bangumi_title }}</strong>
-              <span>{{ swap.episode_label }}</span>
-              <span class="vc-swap__labels">
-                {{ swap.from_label ?? $t('versions.center.empty_label') }}
-                →
-                <strong>{{ swap.to_label }}</strong>
-              </span>
-              <span
-                v-if="swap.step !== 'done'"
-                class="vs-chip"
-                :class="`vs-chip--${stepTone(swap)}`"
+          <ab-version-conflict
+            v-for="conflict in conflicts"
+            :key="conflictKey(conflict)"
+            :conflict="conflict"
+            :replaced-action="replacedAction"
+            :decision="decisionOf(conflict)"
+            :run="runOf(conflict)"
+            :locked="applying"
+            @decide="(decision) => store.decide(conflict, decision)"
+          />
+        </div>
+      </section>
+
+      <section class="vc-section">
+        <header class="vc-section__head">
+          <span>✨ {{ $t('versions.center.swaps_title') }}</span>
+        </header>
+        <div class="vc-section__body vc-section__body--list">
+          <div v-if="swaps.length === 0" class="vc-empty">
+            {{ $t('versions.center.swaps_empty') }}
+          </div>
+          <div
+            v-for="swap in swaps"
+            :key="swap.swap_id"
+            class="vc-swap"
+            :data-testid="`swap-${swap.swap_id}`"
+          >
+            <div class="vc-swap__time">
+              {{ formatLocalTime(swap.finished_at ?? swap.created_at) }}
+            </div>
+            <div class="vc-swap__main">
+              <div class="vc-swap__line">
+                <span class="vs-chip vs-chip--pinned">
+                  {{ $t(`versions.trigger.${swap.trigger}`) }}
+                </span>
+                <strong>{{ swap.bangumi_title }}</strong>
+                <span>{{ swap.episode_label }}</span>
+                <span class="vc-swap__labels">
+                  {{ swap.from_label ?? $t('versions.center.empty_label') }}
+                  →
+                  <strong>{{ swap.to_label }}</strong>
+                </span>
+                <span
+                  v-if="swap.step !== 'done'"
+                  class="vs-chip"
+                  :class="`vs-chip--${stepTone(swap)}`"
+                >
+                  {{ $t(`versions.step.${swap.step}`) }}
+                </span>
+              </div>
+              <div class="vc-swap__sub">
+                {{ ruleText(swap) }}
+                <template v-if="outcomeText(swap)">
+                  · {{ outcomeText(swap) }}
+                </template>
+              </div>
+            </div>
+            <div class="vc-swap__actions">
+              <button
+                v-if="canSwitchBack(swap)"
+                type="button"
+                class="vs-btn vs-btn--primary vs-btn--small"
+                data-testid="swap-switch-back"
+                @click="openEpisode(swap, true)"
               >
-                {{ $t(`versions.step.${swap.step}`) }}
-              </span>
+                {{ $t('versions.center.switch_back') }}
+              </button>
+              <button
+                v-if="swap.bangumi_id !== null"
+                type="button"
+                class="vs-btn vs-btn--ghost vs-btn--small"
+                data-testid="swap-view"
+                @click="openEpisode(swap, false)"
+              >
+                {{ $t('versions.center.view_episode') }}
+              </button>
             </div>
-            <div class="vc-swap__sub">
-              {{ ruleText(swap) }}
-              <template v-if="outcomeText(swap)">
-                · {{ outcomeText(swap) }}
-              </template>
-            </div>
-          </div>
-          <div class="vc-swap__actions">
-            <button
-              v-if="canSwitchBack(swap)"
-              type="button"
-              class="vs-btn vs-btn--primary vs-btn--small"
-              data-testid="swap-switch-back"
-              @click="openEpisode(swap, true)"
-            >
-              {{ $t('versions.center.switch_back') }}
-            </button>
-            <button
-              v-if="swap.bangumi_id !== null"
-              type="button"
-              class="vs-btn vs-btn--ghost vs-btn--small"
-              data-testid="swap-view"
-              @click="openEpisode(swap, false)"
-            >
-              {{ $t('versions.center.view_episode') }}
-            </button>
           </div>
         </div>
+      </section>
+    </div>
+
+    <div
+      v-if="selected.length > 0 || applying"
+      class="vc-batch"
+      data-testid="batch-bar"
+    >
+      <div class="vc-batch__summary">
+        <template v-if="applying">
+          {{
+            $t('versions.batch.applying', {
+              finished: applyProgress.finished,
+              total: applyProgress.total,
+            })
+          }}
+        </template>
+        <template v-else>
+          <strong>{{
+            $t('versions.batch.picked', { count: selected.length })
+          }}</strong>
+          {{ selectedSummary }}
+        </template>
       </div>
-    </section>
+      <div class="vc-batch__actions">
+        <button
+          type="button"
+          class="vs-btn vs-btn--ghost"
+          data-testid="batch-clear"
+          :disabled="applying"
+          @click="store.clearDecisions()"
+        >
+          {{ $t('versions.batch.clear') }}
+        </button>
+        <button
+          type="button"
+          class="vs-btn vs-btn--primary"
+          data-testid="batch-apply"
+          :disabled="applying || selected.length === 0"
+          @click="requestApply"
+        >
+          {{
+            $t('versions.batch.apply', {
+              count: applying ? applyProgress.total : selected.length,
+            })
+          }}
+        </button>
+      </div>
+    </div>
+
+    <ab-popup
+      v-model:show="showConfirm"
+      :title="
+        $t('versions.batch.confirm_title', { count: confirmItems.length })
+      "
+      css="w-560 max-w-92vw"
+    >
+      <div class="vc-confirm" data-testid="batch-confirm">
+        <p>{{ $t('versions.batch.confirm_intro') }}</p>
+        <ol class="vc-confirm__list">
+          <li
+            v-for="item in confirmItems"
+            :key="conflictKey(item.conflict)"
+            :class="{
+              'vc-confirm__item--removes': decisionRemovesFiles(item.decision),
+            }"
+          >
+            <strong>
+              {{ item.conflict.bangumi_title }}
+              {{ item.conflict.episode_label }}
+            </strong>
+            → {{ confirmLine(item.conflict, item.decision) }}
+          </li>
+        </ol>
+        <p
+          class="vc-confirm__note"
+          :class="{ 'vc-confirm__note--warn': replacedAction === 'delete' }"
+        >
+          {{ $t(`versions.batch.confirm_note_${replacedAction}`) }}
+        </p>
+        <div class="vc-confirm__actions">
+          <button
+            type="button"
+            class="vs-btn vs-btn--ghost"
+            @click="showConfirm = false"
+          >
+            {{ $t('versions.confirm.cancel') }}
+          </button>
+          <button
+            type="button"
+            class="vs-btn"
+            :class="
+              replacedAction === 'delete' ? 'vs-btn--warn' : 'vs-btn--primary'
+            "
+            data-testid="batch-confirm-submit"
+            @click="apply"
+          >
+            {{ $t('versions.batch.confirm', { count: confirmItems.length }) }}
+          </button>
+        </div>
+      </div>
+    </ab-popup>
 
     <ab-episode-versions
       v-model:show="panel.show"
@@ -237,24 +473,36 @@ function stepTone(swap: VersionSwapRecord) {
 .vc-page {
   display: flex;
   flex-direction: column;
+  flex: 1;
+  gap: 12px;
+  min-height: 0;
+  margin-top: 12px;
+}
+
+.vc-scroll {
+  display: flex;
+  flex-direction: column;
+  flex: 1;
   gap: 16px;
-  padding: 12px 4px 24px 0;
+  min-height: 0;
+  padding: 0 10px 24px 0;
+  overflow-x: hidden;
   overflow-y: auto;
-  height: 100%;
+
+  > * {
+    flex-shrink: 0;
+  }
 }
 
 .vc-stats {
   display: grid;
-  grid-template-columns: repeat(3, minmax(0, 1fr)) auto;
+  grid-template-columns: repeat(auto-fit, minmax(160px, 1fr));
   gap: 12px;
   align-items: stretch;
-
-  @include forMobile {
-    grid-template-columns: repeat(2, minmax(0, 1fr));
-  }
 }
 
 .vc-stat {
+  min-width: 0;
   padding: 14px 16px;
   border-radius: 10px;
   background: #fff;
@@ -281,6 +529,83 @@ function stepTone(swap: VersionSwapRecord) {
 
 .vc-refresh {
   align-self: center;
+  justify-self: end;
+}
+
+.vc-batch {
+  flex-shrink: 0;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px 16px;
+  padding: 12px 16px;
+  border-radius: 10px;
+  background: #fff;
+  border: 1px solid #9a87d6;
+  margin-right: 10px;
+  box-shadow: 0 -4px 14px rgba(40, 30, 82, 0.12);
+  font-size: 13px;
+}
+
+.vc-batch__summary {
+  min-width: 0;
+  color: #1f1a33;
+
+  strong {
+    margin-right: 6px;
+    color: #4e3c94;
+  }
+}
+
+.vc-batch__actions {
+  display: flex;
+  gap: 8px;
+  margin-left: auto;
+}
+
+.vc-confirm {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  font-size: 13px;
+  text-align: left;
+}
+
+.vc-confirm__list {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  max-height: 50vh;
+  overflow-y: auto;
+  padding-left: 20px;
+  list-style: decimal;
+  line-height: 1.6;
+}
+
+.vc-confirm__item--removes {
+  color: #892f2f;
+}
+
+.vc-confirm__note {
+  padding: 10px 12px;
+  border-radius: 8px;
+  background: #f2eefb;
+  color: #4e3c94;
+  font-size: 12px;
+  line-height: 1.6;
+}
+
+.vc-confirm__note--warn {
+  background: #ffdfdf;
+  color: #892f2f;
+  font-weight: 600;
+}
+
+.vc-confirm__actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 12px;
 }
 
 .vc-error {

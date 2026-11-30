@@ -517,13 +517,16 @@
       "show_files": "看這 {count} 個檔案",
       "hide_files": "收起檔案",
       "no_delete_note": "這類異常不提供刪檔按鈕",
-      "current": "目前使用",
-      "other": "另一份",
       "current_none": "這一集目前沒有正式檔",
       "load_failed": "讀不到版本中心的資料，請稍後再試。",
       "view_episode": "查看這一集",
       "switch_back": "不滿意？切回舊版",
       "empty_label": "（空）"
+    },
+    "side": {
+      "current": "目前使用中 · 左側",
+      "other": "另一份候選 · 右側",
+      "newer": "較新版本 · 右側"
     },
     "reason": {
       "multi_candidates": "集數疑似看錯 · 這部已暫停自動換版",
@@ -560,18 +563,67 @@
       "reparse": "重新解析（推薦）",
       "assign_episode": "手動指定集數",
       "dismiss": "先不處理",
-      "keep_current_trash": "保留現有（另一份移到回收站）",
-      "keep_current_delete": "保留現有（另一份永久刪除）",
-      "use_this": "改用這份（並鎖定）",
-      "keep_both": "兩份都留",
+      "keep_left_trash": "保留左側這份（右側移到回收站）",
+      "keep_left_delete": "保留左側這份（永久刪除右側）",
+      "keep_left_trash_many": "保留左側這份（右側 {count} 份都移到回收站）",
+      "keep_left_delete_many": "保留左側這份（永久刪除右側 {count} 份）",
+      "use_right": "改用右側這份（取代左側並鎖定）",
+      "keep_both": "兩份都保留",
+      "keep_all": "全部都保留",
       "recheck": "重新檢查"
     },
-    "keep_current": {
-      "title": "保留現有版本",
-      "body": "保留目前使用的「{current}」，正式檔名不動。",
-      "trash": "另一份「{other}」（{name}）會移到 PikPak 回收站，之後還能從回收站還原。",
-      "delete": "另一份「{other}」（{name}）會被永久刪除，無法還原。",
-      "confirm": "確認保留現有"
+    "picked": {
+      "keep_current_trash": "✓ 已選：保留左側（右側移到回收站）",
+      "keep_current_delete": "✓ 已選：保留左側（永久刪除右側）",
+      "use_this_trash": "✓ 已選：改用右側「{name}」（左側移到回收站）",
+      "use_this_delete": "✓ 已選：改用右側「{name}」（永久刪除左側）",
+      "keep_both": "✓ 已選：兩份都保留",
+      "keep_all": "✓ 已選：全部都保留",
+      "reparse": "✓ 已選：重新解析",
+      "dismiss": "✓ 已選：先不處理",
+      "assign_episode": "✓ 已選：放進 {episode}",
+      "recheck": "✓ 已選：重新檢查"
+    },
+    "run": {
+      "queued": "排隊中…",
+      "running": "處理中…",
+      "done": "✓ 已完成",
+      "failed": "✕ 失敗：{error}（保留選取，可再執行一次）"
+    },
+    "batch": {
+      "picked": "已選 {count} 項：",
+      "separator": "、",
+      "count": {
+        "keep_current": "{n} 筆保留左側",
+        "use_this": "{n} 筆改用右側",
+        "keep_both": "{n} 筆都保留",
+        "reparse": "{n} 筆重新解析",
+        "assign_episode": "{n} 筆指定集數",
+        "dismiss": "{n} 筆先不處理",
+        "recheck": "{n} 筆重新檢查"
+      },
+      "clear": "清除全部",
+      "apply": "一次執行已選 ({count})",
+      "applying": "處理中 {finished}/{total}…",
+      "result": "已完成 {done} 項",
+      "result_failed": "完成 {done} 項，{failed} 項失敗（失敗的仍保留選取，可再執行一次）",
+      "confirm_title": "一次執行 {count} 項",
+      "confirm_intro": "以下會一次執行，紅字是會移走檔案的項目：",
+      "confirm": "確認執行 {count} 項",
+      "confirm_note_trash": "被移走的檔案都會進 PikPak 回收站，之後還能還原。每一項只動那一個檔，不會碰整個資料夾。",
+      "confirm_note_delete": "依你的設定，被移走的檔案會永久刪除，無法還原。每一項只動那一個檔，不會碰整個資料夾。",
+      "line": {
+        "keep_current_trash": "保留左側「{keep}」，右側「{other}」移到 PikPak 回收站",
+        "keep_current_delete": "保留左側「{keep}」，右側「{other}」永久刪除",
+        "use_this_trash": "改用右側「{to}」並鎖定；新檔確認沒問題後，左側「{from}」才移到 PikPak 回收站",
+        "use_this_delete": "改用右側「{to}」並鎖定；新檔確認沒問題後，左側「{from}」才永久刪除",
+        "download_first": "（會先重新下載）",
+        "keep_both": "都保留，不刪檔",
+        "reparse": "重新解析，不刪檔",
+        "dismiss": "先不處理，不刪檔",
+        "assign_episode": "放進 {episode}，不刪檔",
+        "recheck": "重新檢查，不刪檔"
+      }
     },
     "assign": {
       "title": "手動指定集數",

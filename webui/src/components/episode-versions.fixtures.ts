@@ -151,3 +151,40 @@ export function makeConflict(
     ...overrides,
   };
 }
+
+export function makeOtherLineConflict(
+  overrides: Partial<VersionConflict> = {}
+): VersionConflict {
+  return makeConflict({
+    slot_id: 8,
+    bangumi_title: '悲劇 BOSS 第二季',
+    episode_key: 'E01',
+    episode_label: '第 1 集',
+    official_name: '悲劇 BOSS S02E01',
+    reason: 'other_group',
+    hold_kind: 'other_line',
+    removes_files: true,
+    active: makeMember({
+      member_id: 20,
+      label: '初版 #1',
+      group_name: 'LoliHouse',
+      torrent_name: '[LoliHouse] LasTame Season2 - 01 [1080p]',
+      file_state: 'ready',
+      is_active: true,
+      can_switch: false,
+    }),
+    held: [
+      makeMember({
+        member_id: 21,
+        label: '初版 #1',
+        group_name: '弗里吉亚宫内厅字幕组&LoliHouse',
+        torrent_name: '[弗里吉亚宫内厅字幕组&LoliHouse] LasTame S2 - 01',
+        hold_reason: 'other_group',
+        hold_kind: 'other_line',
+        file_state: 'ready',
+      }),
+    ],
+    actions: ['keep_both', 'keep_current', 'use_this'],
+    ...overrides,
+  });
+}

@@ -5,10 +5,19 @@ import { createPinia, setActivePinia } from 'pinia';
 import { flushPromises, mount } from '@vue/test-utils';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import VersionCenter from './version-center.vue';
-import { makeConflict, makeSwap } from '@/components/episode-versions.fixtures';
+import {
+  makeConflict,
+  makeMember,
+  makeOtherLineConflict,
+  makeSwap,
+} from '@/components/episode-versions.fixtures';
 import { apiEpisodeVersions } from '@/api/episode-versions';
 import { useMyI18n } from '@/hooks/useMyI18n';
-import type { VersionSwapRecord } from '#/episode-version';
+import type {
+  ResolveResult,
+  VersionConflict,
+  VersionSwapRecord,
+} from '#/episode-version';
 
 localStorage.setItem('lang', 'zh-CN');
 
@@ -46,6 +55,13 @@ const EpisodePanelStub = defineComponent({
   },
 });
 
+const PopupStub = defineComponent({
+  props: { show: Boolean },
+  setup(props, { slots }) {
+    return () => (props.show ? h('section', slots.default?.()) : null);
+  },
+});
+
 const api = vi.mocked(apiEpisodeVersions);
 
 function record(overrides: Partial<VersionSwapRecord> = {}): VersionSwapRecord {
@@ -80,7 +96,7 @@ function mountPage() {
   return mount(Host, {
     global: {
       plugins: [useMyI18n().i18n],
-      stubs: { AbEpisodeVersions: EpisodePanelStub },
+      stubs: { AbEpisodeVersions: EpisodePanelStub, AbPopup: PopupStub },
     },
   });
 }
@@ -154,6 +170,211 @@ describe('version center', () => {
     await wrapper.get('[data-testid="swap-view"]').trigger('click');
     expect(wrapper.get('[data-testid="panel"]').attributes('data-member')).toBe(
       'none'
+    );
+  });
+});
+
+function fourConflicts(): VersionConflict[] {
+  return [
+    makeOtherLineConflict({ slot_id: 8 }),
+    makeOtherLineConflict({
+      slot_id: 9,
+      bangumi_title: 'Re:Zero 第三季',
+      active: makeMember({
+        member_id: 40,
+        group_name: 'DHR动研字幕组&LoliHouse',
+        file_state: 'ready',
+      }),
+      held: [
+        makeMember({
+          member_id: 41,
+          group_name: 'ANi',
+          label: '初版 #1',
+          file_state: 'pending',
+        }),
+      ],
+    }),
+    makeOtherLineConflict({
+      slot_id: 10,
+      bangumi_title: '純潔龐克',
+      reason: 'pre_existing',
+      hold_kind: 'same_line',
+      held: [makeMember({ member_id: 51, label: 'v2', file_state: 'ready' })],
+    }),
+    makeConflict({ slot_id: 11 }),
+  ];
+}
+
+const OK: ResolveResult = { msg_en: '', msg_zh: '' };
+
+async function pickFour(wrapper: ReturnType<typeof mountPage>) {
+  await wrapper
+    .get('[data-testid="conflict-8-other_group"] [data-action="keep_current"]')
+    .trigger('click');
+  await wrapper
+    .get('[data-testid="conflict-9-other_group"] [data-action="use_this"]')
+    .trigger('click');
+  await wrapper
+    .get(
+      '[data-testid="conflict-10-pre_existing"] [data-action="keep_current"]'
+    )
+    .trigger('click');
+  await wrapper
+    .get('[data-testid="conflict-11-multi_candidates"] [data-action="reparse"]')
+    .trigger('click');
+}
+
+describe('picking decisions and applying them together', () => {
+  beforeEach(() => {
+    api.listSwaps.mockResolvedValue([]);
+  });
+
+  it('picks with no request and sums the picks in the batch bar', async () => {
+    api.listConflicts.mockResolvedValue(fourConflicts());
+    const wrapper = mountPage();
+    await flushPromises();
+    expect(wrapper.find('[data-testid="batch-bar"]').exists()).toBe(false);
+
+    await pickFour(wrapper);
+
+    expect(api.resolveConflict).not.toHaveBeenCalled();
+    const bar = wrapper.get('[data-testid="batch-bar"]').text();
+    expect(bar).toContain('已選 4 項：');
+    expect(bar).toContain('2 筆保留左側、1 筆改用右側、1 筆重新解析');
+    expect(wrapper.get('[data-testid="batch-apply"]').text()).toBe(
+      '一次執行已選 (4)'
+    );
+  });
+
+  it('unpicks with the same choice and switches with another', async () => {
+    api.listConflicts.mockResolvedValue(fourConflicts());
+    const wrapper = mountPage();
+    await flushPromises();
+    const card = '[data-testid="conflict-8-other_group"]';
+
+    await wrapper.get(`${card} [data-action="keep_current"]`).trigger('click');
+    await wrapper.get(`${card} [data-action="use_this"]`).trigger('click');
+    expect(
+      wrapper.get(`${card} [data-testid="conflict-picked"]`).text()
+    ).toContain('改用右側');
+    await wrapper.get(`${card} [data-action="use_this"]`).trigger('click');
+
+    expect(
+      wrapper.find(`${card} [data-testid="conflict-picked"]`).exists()
+    ).toBe(false);
+    expect(wrapper.find('[data-testid="batch-bar"]').exists()).toBe(false);
+  });
+
+  it('clears every pick at once', async () => {
+    api.listConflicts.mockResolvedValue(fourConflicts());
+    const wrapper = mountPage();
+    await flushPromises();
+    await pickFour(wrapper);
+
+    await wrapper.get('[data-testid="batch-clear"]').trigger('click');
+
+    expect(wrapper.find('[data-testid="batch-bar"]').exists()).toBe(false);
+    expect(wrapper.find('[data-testid="conflict-picked"]').exists()).toBe(
+      false
+    );
+  });
+
+  it('asks once for everything that removes a file, then runs it all and reloads once', async () => {
+    api.listConflicts.mockResolvedValue(fourConflicts());
+    api.resolveConflict.mockResolvedValue(OK);
+    const wrapper = mountPage();
+    await flushPromises();
+    await pickFour(wrapper);
+
+    await wrapper.get('[data-testid="batch-apply"]').trigger('click');
+
+    expect(api.resolveConflict).not.toHaveBeenCalled();
+    const lines = wrapper
+      .findAll('[data-testid="batch-confirm"] li')
+      .map((li) => li.text());
+    expect(lines).toEqual([
+      '悲劇 BOSS 第二季 第 1 集 → 保留左側「LoliHouse · 初版 #1」，右側「弗里吉亚宫内厅字幕组&LoliHouse · 初版 #1」移到 PikPak 回收站',
+      'Re:Zero 第三季 第 1 集 → 改用右側「ANi · 初版 #1」並鎖定；新檔確認沒問題後，左側「DHR动研字幕组&LoliHouse · 初版 #1」才移到 PikPak 回收站（會先重新下載）',
+      '純潔龐克 第 1 集 → 保留左側「LoliHouse · 初版 #1」，右側「今晚月色真美 · v2」移到 PikPak 回收站',
+      '碧藍之海 第三季 第 3 集 → 重新解析，不刪檔',
+    ]);
+    const loadsBefore = api.listConflicts.mock.calls.length;
+
+    await wrapper.get('[data-testid="batch-confirm-submit"]').trigger('click');
+    await flushPromises();
+
+    expect(api.resolveConflict.mock.calls).toEqual(
+      expect.arrayContaining([
+        [8, { action: 'keep_current', member_id: 21 }],
+        [9, { action: 'use_this', member_id: 41 }],
+        [10, { action: 'keep_current', member_id: 51 }],
+        [11, { action: 'reparse' }],
+      ])
+    );
+    expect(api.resolveConflict).toHaveBeenCalledTimes(4);
+    expect(api.listConflicts.mock.calls.length).toBe(loadsBefore + 1);
+    expect(api.listSwaps).toHaveBeenCalledTimes(2);
+  });
+
+  it('runs choices that remove nothing without asking', async () => {
+    api.listConflicts.mockResolvedValue(fourConflicts());
+    api.resolveConflict.mockResolvedValue(OK);
+    const wrapper = mountPage();
+    await flushPromises();
+
+    await wrapper
+      .get('[data-testid="conflict-8-other_group"] [data-action="keep_both"]')
+      .trigger('click');
+    await wrapper.get('[data-testid="batch-apply"]').trigger('click');
+    await flushPromises();
+
+    expect(wrapper.find('[data-testid="batch-confirm"]').exists()).toBe(false);
+    expect(api.resolveConflict).toHaveBeenCalledWith(8, {
+      action: 'keep_both',
+      member_id: 21,
+    });
+  });
+
+  it('shows each card queued, working, then done or failed, and keeps the failed pick', async () => {
+    api.listConflicts.mockResolvedValue(fourConflicts());
+    const pending: Array<() => void> = [];
+    const refused = { error_type: 'retire_refused', msg_zh: '檔案沒有被移除' };
+    api.resolveConflict.mockImplementation(
+      (slotId) =>
+        new Promise((resolve, reject) => {
+          pending.push(() => (slotId === 9 ? reject(refused) : resolve(OK)));
+        })
+    );
+    const wrapper = mountPage();
+    await flushPromises();
+    await pickFour(wrapper);
+    await wrapper.get('[data-testid="batch-apply"]').trigger('click');
+    await wrapper.get('[data-testid="batch-confirm-submit"]').trigger('click');
+    await flushPromises();
+
+    const status = (slot: string) =>
+      wrapper
+        .get(`[data-testid="${slot}"] [data-testid="conflict-run"]`)
+        .text();
+    expect(status('conflict-8-other_group')).toBe('處理中…');
+    expect(status('conflict-11-multi_candidates')).toBe('排隊中…');
+    expect(wrapper.get('[data-testid="batch-bar"]').text()).toContain(
+      '處理中 0/4…'
+    );
+    expect(api.listConflicts).toHaveBeenCalledTimes(1);
+
+    api.listConflicts.mockResolvedValue([fourConflicts()[1]]);
+    while (pending.length > 0) {
+      pending.shift()?.();
+      await flushPromises();
+    }
+
+    expect(api.listConflicts).toHaveBeenCalledTimes(2);
+    expect(status('conflict-9-other_group')).toContain(
+      '✕ 失敗：檔案沒有被移除'
+    );
+    expect(wrapper.get('[data-testid="batch-bar"]').text()).toContain(
+      '已選 1 項：'
     );
   });
 });

@@ -517,13 +517,16 @@
       "show_files": "Show the {count} files",
       "hide_files": "Hide the files",
       "no_delete_note": "No choice here deletes a file",
-      "current": "In use",
-      "other": "The other one",
       "current_none": "This episode has no official file",
       "load_failed": "Could not read the version center. Try again later.",
       "view_episode": "Open the episode",
       "switch_back": "Not happy? Switch back",
       "empty_label": "(none)"
+    },
+    "side": {
+      "current": "In use (Left)",
+      "other": "Candidate (Right)",
+      "newer": "Newer version (Right)"
     },
     "reason": {
       "multi_candidates": "Episode looks misread · auto switching paused",
@@ -560,18 +563,67 @@
       "reparse": "Read again (recommended)",
       "assign_episode": "Set the episode",
       "dismiss": "Leave it",
-      "keep_current_trash": "Keep current (other to trash)",
-      "keep_current_delete": "Keep current (delete the other)",
-      "use_this": "Use this one (pin)",
+      "keep_left_trash": "Keep this (Left) · trash Right",
+      "keep_left_delete": "Keep this (Left) · delete Right",
+      "keep_left_trash_many": "Keep this (Left) · trash all {count} on the Right",
+      "keep_left_delete_many": "Keep this (Left) · delete all {count} on the Right",
+      "use_right": "Switch to this (Right) · replace Left & pin",
       "keep_both": "Keep both",
+      "keep_all": "Keep all",
       "recheck": "Check again"
     },
-    "keep_current": {
-      "title": "Keep the current version",
-      "body": "“{current}” stays in use under the official name.",
-      "trash": "The other one, “{other}” ({name}), moves to the PikPak trash; you can restore it from there.",
-      "delete": "The other one, “{other}” ({name}), is deleted permanently and cannot be restored.",
-      "confirm": "Keep current"
+    "picked": {
+      "keep_current_trash": "✓ Picked: keep Left (Right to trash)",
+      "keep_current_delete": "✓ Picked: keep Left (delete Right)",
+      "use_this_trash": "✓ Picked: switch to Right “{name}” (Left to trash)",
+      "use_this_delete": "✓ Picked: switch to Right “{name}” (delete Left)",
+      "keep_both": "✓ Picked: keep both",
+      "keep_all": "✓ Picked: keep all",
+      "reparse": "✓ Picked: read again",
+      "dismiss": "✓ Picked: leave it",
+      "assign_episode": "✓ Picked: move to {episode}",
+      "recheck": "✓ Picked: check again"
+    },
+    "run": {
+      "queued": "Queued…",
+      "running": "Working…",
+      "done": "✓ Done",
+      "failed": "✕ Failed: {error} (still picked; apply again to retry)"
+    },
+    "batch": {
+      "picked": "{count} picked:",
+      "separator": ", ",
+      "count": {
+        "keep_current": "{n} keep Left",
+        "use_this": "{n} switch to Right",
+        "keep_both": "{n} keep both",
+        "reparse": "{n} read again",
+        "assign_episode": "{n} set the episode",
+        "dismiss": "{n} leave as is",
+        "recheck": "{n} check again"
+      },
+      "clear": "Clear all",
+      "apply": "Apply selected ({count})",
+      "applying": "Working {finished}/{total}…",
+      "result": "{done} done",
+      "result_failed": "{done} done, {failed} failed (still picked; apply again to retry)",
+      "confirm_title": "Apply {count} decisions",
+      "confirm_intro": "These run together; the red ones move a file away:",
+      "confirm": "Apply {count}",
+      "confirm_note_trash": "Every file moved away goes to the PikPak trash; you can restore it from there. Each one touches only that one file, never a folder.",
+      "confirm_note_delete": "Your setting deletes every file moved away permanently; it cannot be restored. Each one touches only that one file, never a folder.",
+      "line": {
+        "keep_current_trash": "Keep Left “{keep}”; Right “{other}” moves to the PikPak trash",
+        "keep_current_delete": "Keep Left “{keep}”; Right “{other}” is deleted permanently",
+        "use_this_trash": "Switch to Right “{to}” and pin; Left “{from}” moves to the PikPak trash only once the new file checks out",
+        "use_this_delete": "Switch to Right “{to}” and pin; Left “{from}” is deleted permanently only once the new file checks out",
+        "download_first": " (downloads it again first)",
+        "keep_both": "Keep them all; nothing deleted",
+        "reparse": "Read again; nothing deleted",
+        "dismiss": "Leave it; nothing deleted",
+        "assign_episode": "Move to {episode}; nothing deleted",
+        "recheck": "Check again; nothing deleted"
+      }
     },
     "assign": {
       "title": "Set the episode",

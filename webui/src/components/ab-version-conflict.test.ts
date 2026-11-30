@@ -1,51 +1,38 @@
 // @vitest-environment jsdom
-import { defineComponent, h } from 'vue';
-import { flushPromises, mount } from '@vue/test-utils';
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { mount } from '@vue/test-utils';
+import { describe, expect, it } from 'vitest';
 import AbVersionConflict from './ab-version-conflict.vue';
-import { makeConflict, makeMember } from './episode-versions.fixtures';
-import { apiEpisodeVersions } from '@/api/episode-versions';
-import { useMessage } from '@/hooks/useMessage';
+import {
+  makeConflict,
+  makeMember,
+  makeOtherLineConflict,
+} from './episode-versions.fixtures';
 import { useMyI18n } from '@/hooks/useMyI18n';
+import type { ConflictDecision, ConflictRun } from '@/utils/conflict-batch';
 import type { VersionConflict } from '#/episode-version';
 
 localStorage.setItem('lang', 'zh-CN');
-
-vi.mock('@/api/episode-versions', () => ({
-  apiEpisodeVersions: { resolveConflict: vi.fn() },
-}));
-vi.mock('@/hooks/useMessage', () => {
-  const message = {
-    success: vi.fn(),
-    error: vi.fn(),
-    warning: vi.fn(),
-    info: vi.fn(),
-  };
-  return { useMessage: () => message };
-});
-
-const PopupStub = defineComponent({
-  props: { show: Boolean },
-  setup(props, { slots }) {
-    return () => (props.show ? h('section', slots.default?.()) : null);
-  },
-});
-
-const api = vi.mocked(apiEpisodeVersions);
-const message = useMessage();
 
 const FILE_REMOVING = ['keep_current', 'use_this'];
 
 function mountConflict(
   conflict: VersionConflict,
-  replacedAction: 'trash' | 'delete' = 'trash'
+  options: {
+    replacedAction?: 'trash' | 'delete';
+    decision?: ConflictDecision | null;
+    run?: ConflictRun | null;
+    locked?: boolean;
+  } = {}
 ) {
   return mount(AbVersionConflict, {
-    props: { conflict, replacedAction },
-    global: {
-      plugins: [useMyI18n().i18n],
-      stubs: { AbPopup: PopupStub },
+    props: {
+      conflict,
+      replacedAction: options.replacedAction ?? 'trash',
+      decision: options.decision ?? null,
+      run: options.run ?? null,
+      locked: options.locked ?? false,
     },
+    global: { plugins: [useMyI18n().i18n] },
   });
 }
 
@@ -55,34 +42,9 @@ function actionsShown(wrapper: ReturnType<typeof mountConflict>) {
     .map((b) => b.attributes('data-action'));
 }
 
-function otherGroup(overrides: Partial<VersionConflict> = {}) {
-  return makeConflict({
-    slot_id: 8,
-    bangumi_title: '悲劇 BOSS 第二季',
-    episode_label: '第 1 集',
-    official_name: '悲劇 BOSS S02E01',
-    reason: 'other_group',
-    hold_kind: 'other_line',
-    removes_files: true,
-    held: [
-      makeMember({
-        member_id: 21,
-        label: '初版 #1',
-        group_name: '弗里吉亞宮內廳字幕組&LoliHouse',
-        torrent_name: '[弗里吉亚宫内厅字幕组&LoliHouse] S2 - 01',
-        hold_reason: 'other_group',
-        hold_kind: 'other_line',
-        file_state: 'ready',
-      }),
-    ],
-    actions: ['keep_both', 'keep_current', 'use_this'],
-    ...overrides,
-  });
+function decided(wrapper: ReturnType<typeof mountConflict>) {
+  return (wrapper.emitted('decide') ?? []).map(([decision]) => decision);
 }
-
-beforeEach(() => {
-  vi.clearAllMocks();
-});
 
 describe('a misread-episode hold', () => {
   it.each(['multi_candidates', 'parse_disagree', 'token_mismatch'] as const)(
@@ -101,6 +63,7 @@ describe('a misread-episode hold', () => {
       expect(wrapper.text()).toContain('重新解析（推薦）');
       expect(wrapper.text()).toContain('這類異常不提供刪檔按鈕');
       expect(wrapper.text()).not.toContain('回收站');
+      expect(wrapper.find('[data-testid="side-left"]').exists()).toBe(false);
     }
   );
 
@@ -115,159 +78,196 @@ describe('a misread-episode hold', () => {
     expect(wrapper.text()).toContain('[ANi] 碧藍之海 第三季 - 3 - 04');
   });
 
-  it('reparses the whole group and reports where each file goes', async () => {
-    api.resolveConflict.mockResolvedValue({
-      msg_en: '',
-      msg_zh: '',
-      data: {
-        action: 'reparse',
-        torrents: [
-          { torrent_id: 11, torrent_name: 'A - 3 - 04', episode_key: 'E04' },
-          { torrent_id: 12, torrent_name: 'A - 3 - 05', episode_key: null },
-        ],
-      },
-    });
+  it('picks reparse or dismiss at once without sending anything', async () => {
     const wrapper = mountConflict(makeConflict());
 
     await wrapper.get('[data-action="reparse"]').trigger('click');
-    await flushPromises();
+    await wrapper.get('[data-action="dismiss"]').trigger('click');
 
-    expect(api.resolveConflict).toHaveBeenCalledWith(3, { action: 'reparse' });
-    expect(message.success).toHaveBeenCalledWith(
-      '下次改名時會重新解析：A - 3 - 04 → E04、A - 3 - 05 → 未知集數'
-    );
-    expect(wrapper.emitted('resolved')).toHaveLength(1);
+    expect(decided(wrapper)).toEqual([
+      { kind: 'reparse' },
+      { kind: 'dismiss' },
+    ]);
   });
 
-  it('assigns an episode only after a valid key is typed', async () => {
-    api.resolveConflict.mockResolvedValue({ msg_en: '', msg_zh: '放好了' });
+  it('picks an episode only after a valid key is typed', async () => {
     const wrapper = mountConflict(makeConflict());
 
     await wrapper.get('[data-action="assign_episode"]').trigger('click');
-    await wrapper
-      .get('[data-testid="assign-episode-input"]')
-      .setValue('S01E04');
+    await wrapper.get('[data-testid="assign-episode-input"]').setValue('abc');
     await wrapper.get('[data-testid="assign-form"]').trigger('submit');
     expect(wrapper.find('[data-testid="assign-invalid"]').exists()).toBe(true);
-    expect(api.resolveConflict).not.toHaveBeenCalled();
+    expect(decided(wrapper)).toEqual([]);
 
     await wrapper.findAll('input[type="radio"]')[1].setValue(true);
     await wrapper.get('[data-testid="assign-episode-input"]').setValue('e4');
     await wrapper.get('[data-testid="assign-form"]').trigger('submit');
-    await flushPromises();
 
-    expect(api.resolveConflict).toHaveBeenCalledWith(3, {
-      action: 'assign_episode',
-      member_id: 12,
-      episode_key: 'E04',
-    });
+    expect(decided(wrapper)).toEqual([
+      { kind: 'assign_episode', memberId: 12, episodeKey: 'E04' },
+    ]);
+    expect(wrapper.find('[data-testid="assign-form"]').exists()).toBe(false);
+  });
+
+  it('unpicks a picked episode with the same button', async () => {
+    const decision: ConflictDecision = {
+      kind: 'assign_episode',
+      memberId: 11,
+      episodeKey: 'E04',
+    };
+    const wrapper = mountConflict(makeConflict(), { decision });
+
+    expect(wrapper.get('[data-testid="conflict-picked"]').text()).toBe(
+      '✓ 已選：放進 E04'
+    );
+    await wrapper.get('[data-action="assign_episode"]').trigger('click');
+    expect(decided(wrapper)).toEqual([decision]);
   });
 });
 
 describe('a release of another line', () => {
-  it('offers keep current, use this and keep both for each held file', () => {
-    const wrapper = mountConflict(otherGroup());
+  it('puts keep-Left in the left card and switch-to-this in the right card', () => {
+    const wrapper = mountConflict(makeOtherLineConflict());
+    const left = wrapper.get('[data-testid="side-left"]');
+    const right = wrapper.get('[data-testid="held-21"]');
 
-    expect(actionsShown(wrapper)).toEqual([
-      'keep_current',
-      'use_this',
-      'keep_both',
-    ]);
-    expect(wrapper.text()).toContain('保留現有（另一份移到回收站）');
-    expect(wrapper.text()).toContain('改用這份（並鎖定）');
-    expect(wrapper.text()).toContain('兩份都留');
+    expect(left.text()).toContain('目前使用中 · 左側');
+    expect(left.text()).toContain('LoliHouse · 初版 #1');
+    expect(left.get('[data-action="keep_current"]').text()).toBe(
+      '保留左側這份（右側移到回收站）'
+    );
+    expect(left.find('[data-action="use_this"]').exists()).toBe(false);
+
+    expect(right.text()).toContain('另一份候選 · 右側');
+    expect(right.text()).toContain('弗里吉亚宫内厅字幕组&LoliHouse · 初版 #1');
+    expect(right.get('[data-action="use_this"]').text()).toBe(
+      '改用右側這份（取代左側並鎖定）'
+    );
+    expect(right.find('[data-action="keep_current"]').exists()).toBe(false);
+
+    const footer = wrapper.get('.vs-conflict__footer');
+    expect(footer.get('[data-action="keep_both"]').text()).toBe('兩份都保留');
     expect(wrapper.text()).not.toContain('這類異常不提供刪檔按鈕');
   });
 
+  it('says the right side is deleted for good under the delete setting', () => {
+    const wrapper = mountConflict(makeOtherLineConflict(), {
+      replacedAction: 'delete',
+      decision: { kind: 'keep_current' },
+    });
+
+    expect(wrapper.get('[data-action="keep_current"]').text()).toContain(
+      '保留左側這份（永久刪除右側）'
+    );
+    expect(wrapper.get('[data-testid="conflict-picked"]').text()).toBe(
+      '✓ 已選：保留左側（永久刪除右側）'
+    );
+  });
+
   it('renders only what the API sent', () => {
-    const wrapper = mountConflict(otherGroup({ actions: ['keep_both'] }));
+    const wrapper = mountConflict(
+      makeOtherLineConflict({ actions: ['keep_both'] })
+    );
     expect(actionsShown(wrapper)).toEqual(['keep_both']);
   });
 
-  it('confirms before keeping the current file and says where the other goes', async () => {
-    api.resolveConflict.mockResolvedValue({
-      msg_en: 'Kept the current version',
-      msg_zh: '已保留現有版本，另一份已移除',
-    });
-    const wrapper = mountConflict(otherGroup(), 'delete');
+  it('emits one pick per click and never calls the API', async () => {
+    const wrapper = mountConflict(makeOtherLineConflict());
 
-    expect(wrapper.text()).toContain('保留現有（另一份永久刪除）');
     await wrapper.get('[data-action="keep_current"]').trigger('click');
-    expect(api.resolveConflict).not.toHaveBeenCalled();
-    expect(
-      wrapper.get('[data-testid="keep-current-confirm"]').text()
-    ).toContain('會被永久刪除，無法還原');
-
-    await wrapper.get('[data-testid="keep-current-submit"]').trigger('click');
-    await flushPromises();
-    expect(api.resolveConflict).toHaveBeenCalledWith(8, {
-      action: 'keep_current',
-      member_id: 21,
-    });
-    expect(message.success).toHaveBeenCalledWith(
-      '已保留現有版本，另一份已移除'
-    );
-  });
-
-  it('uses the held file through the switch confirm', async () => {
-    api.resolveConflict.mockResolvedValue({ msg_en: '', msg_zh: '已開始換版' });
-    const wrapper = mountConflict(otherGroup());
-
     await wrapper.get('[data-action="use_this"]').trigger('click');
-    expect(wrapper.get('[data-testid="switch-confirm"]').text()).toContain(
-      '確認「弗里吉亞宮內廳字幕組&LoliHouse · 初版 #1」的檔案'
-    );
-    await wrapper.get('[data-testid="switch-confirm-submit"]').trigger('click');
-    await flushPromises();
+    await wrapper.get('[data-action="keep_both"]').trigger('click');
 
-    expect(api.resolveConflict).toHaveBeenCalledWith(8, {
-      action: 'use_this',
-      member_id: 21,
-    });
+    expect(decided(wrapper)).toEqual([
+      { kind: 'keep_current' },
+      { kind: 'use_this', memberId: 21 },
+      { kind: 'keep_both' },
+    ]);
   });
 
-  it('refreshes instead of failing when the episode is mid-switch', async () => {
-    api.resolveConflict.mockRejectedValue({
-      status: 409,
-      msg_en: 'A switch of this episode is still running',
-      msg_zh: '這一集還在換版中',
-      error_type: 'swap_in_flight',
+  it('outlines the side that was picked', () => {
+    const wrapper = mountConflict(makeOtherLineConflict(), {
+      decision: { kind: 'use_this', memberId: 21 },
     });
-    const wrapper = mountConflict(otherGroup());
 
-    await wrapper.get('[data-action="keep_both"]').trigger('click');
-    await flushPromises();
-
-    expect(message.warning).toHaveBeenCalled();
-    expect(wrapper.emitted('resolved')).toHaveLength(1);
+    expect(wrapper.get('[data-testid="held-21"]').classes()).toContain(
+      'vs-side--picked'
+    );
+    expect(wrapper.get('[data-testid="side-left"]').classes()).not.toContain(
+      'vs-side--picked'
+    );
+    expect(
+      wrapper.get('[data-action="use_this"]').attributes('aria-pressed')
+    ).toBe('true');
+    expect(wrapper.get('[data-testid="conflict-picked"]').text()).toBe(
+      '✓ 已選：改用右側「弗里吉亚宫内厅字幕组&LoliHouse · 初版 #1」（左側移到回收站）'
+    );
   });
 
-  it('shows a 422 refusal from the API', async () => {
-    api.resolveConflict.mockRejectedValue({
-      msg_en: 'keep_both is not offered for multi_candidates',
-      msg_zh: 'multi_candidates 不提供 keep_both',
-      error_type: 'action_not_allowed',
-    });
-    const wrapper = mountConflict(otherGroup());
-
-    await wrapper.get('[data-action="keep_both"]').trigger('click');
-    await flushPromises();
-
-    expect(message.error).toHaveBeenCalledWith(
-      'multi_candidates 不提供 keep_both'
+  it('gives each newer version its own switch button', async () => {
+    const wrapper = mountConflict(
+      makeOtherLineConflict({
+        reason: 'pre_existing',
+        hold_kind: 'same_line',
+        held: [
+          makeMember({ member_id: 31, label: 'v2', file_state: 'ready' }),
+          makeMember({ member_id: 32, label: 'v3', file_state: 'pending' }),
+        ],
+      })
     );
-    expect(wrapper.emitted('resolved')).toBeUndefined();
+
+    expect(wrapper.get('[data-testid="held-31"]').text()).toContain(
+      '較新版本 · 右側'
+    );
+    expect(wrapper.get('[data-action="keep_current"]').text()).toBe(
+      '保留左側這份（右側 2 份都移到回收站）'
+    );
+    expect(wrapper.get('[data-action="keep_both"]').text()).toBe('全部都保留');
+    await wrapper
+      .get('[data-testid="held-32"] [data-action="use_this"]')
+      .trigger('click');
+    expect(decided(wrapper)).toEqual([{ kind: 'use_this', memberId: 32 }]);
+  });
+
+  it('shows the progress of a batch and disables picking meanwhile', () => {
+    const wrapper = mountConflict(makeOtherLineConflict(), {
+      decision: { kind: 'keep_current' },
+      run: { phase: 'running' },
+      locked: true,
+    });
+
+    expect(wrapper.get('[data-testid="conflict-run"]').text()).toBe('處理中…');
+    expect(
+      wrapper
+        .findAll('[data-action]')
+        .every((b) => b.element.hasAttribute('disabled'))
+    ).toBe(true);
+  });
+
+  it('keeps the reason a decision failed in view', () => {
+    const wrapper = mountConflict(makeOtherLineConflict(), {
+      decision: { kind: 'keep_current' },
+      run: {
+        phase: 'failed',
+        error: {
+          errorType: 'retire_refused',
+          msg_en: '',
+          msg_zh: '檔案沒有被移除',
+        },
+      },
+    });
+
+    expect(wrapper.get('[data-testid="conflict-run"]').text()).toContain(
+      '✕ 失敗：檔案沒有被移除'
+    );
+    expect(wrapper.classes()).toContain('vs-conflict--failed');
   });
 });
 
 describe('an official name held by an unknown file', () => {
   it('only offers to check again', async () => {
-    api.resolveConflict.mockResolvedValue({
-      msg_en: '',
-      msg_zh: '下次改名時會重新檢查',
-    });
     const wrapper = mountConflict(
-      otherGroup({
+      makeOtherLineConflict({
         reason: 'unmanaged_name',
         hold_kind: 'unmanaged',
         removes_files: false,
@@ -278,10 +278,6 @@ describe('an official name held by an unknown file', () => {
     expect(actionsShown(wrapper)).toEqual(['recheck']);
     expect(wrapper.text()).toContain('系統不會動那個檔案');
     await wrapper.get('[data-action="recheck"]').trigger('click');
-    await flushPromises();
-    expect(api.resolveConflict).toHaveBeenCalledWith(8, {
-      action: 'recheck',
-      member_id: 21,
-    });
+    expect(decided(wrapper)).toEqual([{ kind: 'recheck' }]);
   });
 });
