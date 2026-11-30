@@ -21,11 +21,11 @@ MOVIE_KEY = "MOVIE"
 SINGLE_SHAPE = "single"
 SILENT_REPOST_MAX_SIZE_CHANGE = 0.10
 UNKNOWN_GROUP = "unknown"
+"""The group name a rule gets when none was read (``Bangumi.group_name`` default)."""
 _TAG_NOT_GROUP = re.compile(
     r"\d{3,4}[pi]|\d{3,4}x\d{3,4}|[248]k|[fu]?hd|web-?(?:dl|rip)|bd(?:rip)?|hevc|avc|x26[45]|aac|mp4|mkv",
     re.IGNORECASE,
 )
-"""The group name a rule gets when none was read (``Bangumi.group_name`` default)."""
 
 
 class EpisodeKey(NamedTuple):

@@ -22,6 +22,11 @@ export interface BatchOutcome {
   replies: string[];
 }
 
+export interface PickedConflict {
+  conflict: VersionConflict;
+  decision: ConflictDecision;
+}
+
 export const useVersionCenterStore = defineStore('versionCenter', () => {
   const conflicts = ref<VersionConflict[]>([]);
   const swaps = ref<VersionSwapRecord[]>([]);
@@ -33,7 +38,7 @@ export const useVersionCenterStore = defineStore('versionCenter', () => {
   const applyProgress = ref({ finished: 0, total: 0 });
 
   const conflictCount = computed(() => conflicts.value.length);
-  const selected = computed(() =>
+  const selected = computed<PickedConflict[]>(() =>
     conflicts.value.flatMap((conflict) => {
       const decision = decisions.value[conflictKey(conflict)];
       return decision ? [{ conflict, decision }] : [];
@@ -41,12 +46,17 @@ export const useVersionCenterStore = defineStore('versionCenter', () => {
   );
 
   function forgetGone() {
-    const keys = new Set(conflicts.value.map(conflictKey));
-    for (const key of Object.keys(decisions.value)) {
-      if (!keys.has(key)) delete decisions.value[key];
+    const byKey = new Map(
+      conflicts.value.map((conflict) => [conflictKey(conflict), conflict])
+    );
+    for (const [key, decision] of Object.entries(decisions.value)) {
+      const conflict = byKey.get(key);
+      if (!conflict || !isOffered(conflict, decision)) {
+        delete decisions.value[key];
+      }
     }
     for (const key of Object.keys(runs.value)) {
-      if (!keys.has(key)) delete runs.value[key];
+      if (!byKey.has(key)) delete runs.value[key];
     }
   }
 
@@ -93,28 +103,39 @@ export const useVersionCenterStore = defineStore('versionCenter', () => {
     runs.value = {};
   }
 
+  /**
+   * Send every call of the decision, in order. A refused call does not stop
+   * the calls after it; the first refusal is thrown once all of them ran.
+   */
   async function resolveAll(
     conflict: VersionConflict,
     decision: ConflictDecision
   ) {
     const replies: ResolveResult[] = [];
+    const failures: unknown[] = [];
     for (const request of requestsFor(conflict, decision)) {
-      replies.push(
-        await apiEpisodeVersions.resolveConflict(conflict.slot_id, request)
-      );
+      try {
+        replies.push(
+          await apiEpisodeVersions.resolveConflict(conflict.slot_id, request)
+        );
+      } catch (err) {
+        failures.push(err);
+      }
     }
+    if (failures.length > 0) throw failures[0];
     return replies;
   }
 
   /**
-   * Send every picked decision: slots in parallel lanes, one slot's calls in
-   * order. Reads the conflicts and switches once, after all of them ran.
-   * A failed decision stays picked so it can be sent again.
+   * Send `batch` (the picks the owner confirmed, by default every pick):
+   * slots in parallel lanes, one slot's calls in order. Reads the conflicts
+   * and switches once, after all of them ran. A failed decision stays picked
+   * so it can be sent again.
    */
   async function applyDecisions(
-    summarize: (reply: ResolveResult) => string
+    summarize: (reply: ResolveResult) => string,
+    batch: readonly PickedConflict[] = selected.value
   ): Promise<BatchOutcome> {
-    const batch = selected.value;
     const outcome: BatchOutcome = { done: 0, failed: 0, replies: [] };
     if (applying.value || batch.length === 0) return outcome;
     applying.value = true;

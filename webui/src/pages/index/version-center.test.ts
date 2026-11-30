@@ -13,6 +13,7 @@ import {
 } from '@/components/episode-versions.fixtures';
 import { apiEpisodeVersions } from '@/api/episode-versions';
 import { useMyI18n } from '@/hooks/useMyI18n';
+import { useVersionCenterStore } from '@/store/versionCenter';
 import type {
   ResolveResult,
   VersionConflict,
@@ -333,6 +334,50 @@ describe('picking decisions and applying them together', () => {
       action: 'keep_both',
       member_id: 21,
     });
+  });
+
+  it('sends exactly what the confirm dialog listed, even if the conflicts were read again meanwhile', async () => {
+    api.listConflicts.mockResolvedValue(fourConflicts());
+    api.resolveConflict.mockResolvedValue(OK);
+    const wrapper = mountPage();
+    await flushPromises();
+    await wrapper
+      .get(
+        '[data-testid="conflict-8-other_group"] [data-action="keep_current"]'
+      )
+      .trigger('click');
+    await wrapper.get('[data-testid="batch-apply"]').trigger('click');
+    const listed = wrapper
+      .findAll('[data-testid="batch-confirm"] li')
+      .map((li) => li.text());
+
+    const [slot8, ...rest] = fourConflicts();
+    const grown = {
+      ...slot8,
+      held: [
+        ...slot8.held,
+        makeMember({
+          member_id: 23,
+          group_name: '後來才出現',
+          hold_reason: 'other_group',
+          hold_kind: 'other_line',
+          file_state: 'ready',
+        }),
+      ],
+    };
+    api.listConflicts.mockResolvedValue([grown, ...rest]);
+    await useVersionCenterStore().refresh();
+    await flushPromises();
+
+    expect(
+      wrapper.findAll('[data-testid="batch-confirm"] li').map((li) => li.text())
+    ).toEqual(listed);
+    await wrapper.get('[data-testid="batch-confirm-submit"]').trigger('click');
+    await flushPromises();
+
+    expect(api.resolveConflict.mock.calls).toEqual([
+      [8, { action: 'keep_current', member_id: 21 }],
+    ]);
   });
 
   it('shows each card queued, working, then done or failed, and keeps the failed pick', async () => {

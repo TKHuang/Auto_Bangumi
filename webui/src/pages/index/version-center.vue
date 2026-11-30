@@ -13,6 +13,7 @@ import {
   decisionRemovesFiles,
 } from '@/utils/conflict-batch';
 import { formatLocalTime } from '@/utils/episode-versions';
+import type { PickedConflict } from '@/store/versionCenter';
 
 definePage({ name: 'Version Center' });
 
@@ -107,7 +108,7 @@ function outcomeText(swap: VersionSwapRecord) {
 }
 
 const showConfirm = ref(false);
-const confirmItems = ref<typeof selected.value>([]);
+const confirmItems = ref<PickedConflict[]>([]);
 
 const selectedCounts = computed(() =>
   DECISION_ORDER.flatMap((kind) => {
@@ -190,12 +191,12 @@ function requestApply() {
     showConfirm.value = true;
     return;
   }
-  apply();
+  apply([...selected.value]);
 }
 
-async function apply() {
+async function apply(items: readonly PickedConflict[]) {
   showConfirm.value = false;
-  const outcome = await store.applyDecisions(describeReply);
+  const outcome = await store.applyDecisions(describeReply, items);
   for (const reply of outcome.replies) message.success(reply);
   const counts = { done: outcome.done, failed: outcome.failed };
   if (outcome.failed > 0) {
@@ -451,7 +452,7 @@ function stepTone(swap: VersionSwapRecord) {
               replacedAction === 'delete' ? 'vs-btn--warn' : 'vs-btn--primary'
             "
             data-testid="batch-confirm-submit"
-            @click="apply"
+            @click="apply(confirmItems)"
           >
             {{ $t('versions.batch.confirm', { count: confirmItems.length }) }}
           </button>

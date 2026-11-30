@@ -346,21 +346,21 @@ async def test_retire_never_removes_the_season_folder_even_when_it_empties():
     assert all(drive.items[i]["kind"] == "drive#file" for ids in drive.trash_calls for i in ids)
 
 
-async def test_retire_right_after_a_listing_reuses_the_folder_it_just_found(monkeypatch):
+async def test_retire_right_after_a_listing_never_trashes_a_folder_moved_out_of_the_base_path():
     drive = season_drive()
-    walks = AsyncMock(side_effect=drive.file_list)
-    monkeypatch.setattr(drive, "file_list", walks)
     downloader = pikpak_on(drive)
     [official, _] = await downloader.list_folder(SEASON)
-    walked = walks.await_count
+    drive._add(None, {"Elsewhere": {}})
+    drive.items[drive.id_of(SEASON)]["parent"] = drive.id_of("/Elsewhere")
 
     outcome = await downloader.retire_file(TORRENT, official, "trash")
 
-    assert outcome == (RetireOutcome.RETIRED, official.file_id)
-    assert walked > 0 and walks.await_count == walked
+    assert outcome[0] != RetireOutcome.RETIRED
+    assert drive.trash_calls == []
+    assert drive.items[official.file_id]["state"] == "live"
 
 
-async def test_retire_reads_the_path_again_once_its_folder_ids_are_old():
+async def test_retire_reads_the_path_again_after_the_folder_was_recreated():
     drive = season_drive()
     downloader = pikpak_on(drive)
     await downloader.list_folder(SEASON)
@@ -368,7 +368,6 @@ async def test_retire_reads_the_path_again_once_its_folder_ids_are_old():
     drive.items[old_season]["state"] = "trashed"
     drive._add(drive.id_of(f"{BASE}/Show"), {"Season 1": {OFFICIAL: 1000}})
     new_file = drive.id_of(f"{SEASON}/{OFFICIAL}")
-    downloader._fs._path_cache_cleared_at -= 60
 
     outcome = await downloader.retire_file(TORRENT, target(size=1000), "trash")
 

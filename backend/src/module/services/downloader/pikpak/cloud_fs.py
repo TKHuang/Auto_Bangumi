@@ -6,7 +6,6 @@ import asyncio
 import json
 import logging
 import os
-import time
 
 from pikpakapi import PikPakApi
 
@@ -28,8 +27,6 @@ FILE_LIVE = "live"
 FILE_TRASHED = "trashed"
 FILE_GONE = "gone"
 
-PATH_CACHE_MAX_AGE = 10.0
-
 
 async def _now(call):
     return await call()
@@ -44,7 +41,6 @@ class CloudFs:
 
     def __init__(self, client: PikPakApi):
         self._client = client
-        self._path_cache_cleared_at = time.monotonic()
 
     def invalidate_path_cache(self):
         """Clear pikpakapi's internal folder-path-to-ID cache.
@@ -60,14 +56,6 @@ class CloudFs:
         if hasattr(self._client, "_path_id_cache"):
             self._client._path_id_cache.clear()
             logger.debug("[PikPak] Cleared _path_id_cache")
-        self._path_cache_cleared_at = time.monotonic()
-
-    def invalidate_path_cache_older_than(self, max_age: float = PATH_CACHE_MAX_AGE):
-        """Clear the path cache unless it was cleared within ``max_age``
-        seconds. Every folder ID in it was read after that clear, so none is
-        older than ``max_age``."""
-        if time.monotonic() - self._path_cache_cleared_at > max_age:
-            self.invalidate_path_cache()
 
     async def folder_id(self, path: str) -> str | None:
         """ID of the folder at ``path``, or None when it does not exist.
