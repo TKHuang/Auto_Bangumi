@@ -8,9 +8,19 @@ is held as ``pre_existing`` (the owner approves those first, decision D1),
 anything else unlike it keeps the reason ``decide`` gives. Members and slots
 that already exist are left as they are, so running it again changes nothing.
 
+An episode whose torrents are all blocked has no release with the official
+name, so no slot is made for it: those torrents stay listed by
+``GET /bangumi/rename-conflicts``, and its retry hands them to the renamer.
+A member in an empty slot would be listed nowhere: the renamer skips a
+``conflict`` torrent, and nothing in an empty slot is held for the version center.
+
 Not managed: excluded rows, deleted bangumi, bangumi with ``path_override``
 (their folder is not ``<root>/Season N``), and batch torrents (one member per
 file needs the file listing, which this pass does not read).
+
+The app runs it at startup through ``backfill_on_first_start`` only while no
+slot exists: once slots exist the renamer keeps them filled, and a run then
+would add back a release the owner took out of its slot (``dismiss``).
 """
 
 from __future__ import annotations
@@ -64,6 +74,7 @@ class BackfillReport:
     pre_existing: list[int] = field(default_factory=list)
     awaiting_place: list[int] = field(default_factory=list)
     legacy_version_names: list[int] = field(default_factory=list)
+    unplaced_conflicts: list[int] = field(default_factory=list)
 
 
 @dataclass
@@ -168,9 +179,38 @@ async def backfill_episode_slots(
                 groups[key].append(entry)
 
     for key, entries in groups.items():
+        if _first_named(entries) is None and not await _has_active(repo, key):
+            report.skipped["unplaced_conflict"] += len(entries)
+            report.unplaced_conflicts.extend(entry.torrent.id for entry in entries)
+            continue
         await _fill_slot(repo, key, entries, policy, report)
     await session.flush()
     return report
+
+
+async def _has_active(repo: EpisodeVersionRepository, key: EpisodeKey) -> bool:
+    slot = await repo.get_slot_by_key(key)
+    return slot is not None and slot.active_member_id is not None
+
+
+async def backfill_on_first_start(
+    session: AsyncSession, policy: VersionPolicy, rename_method: str
+) -> Optional[BackfillReport]:
+    """Fill the slots and commit when there are none yet; None when there are."""
+    if await EpisodeVersionRepository(session).has_slots():
+        return None
+    report = await backfill_episode_slots(session, policy, rename_method)
+    await session.commit()
+    return report
+
+
+def describe(report: BackfillReport) -> str:
+    return (
+        f"{report.slots_created} slots, {report.members_created} versions, "
+        f"{report.placed} placed, {len(report.pre_existing)} pre-existing for approval, "
+        f"{len(report.unplaced_conflicts)} conflicts left for rename-conflicts, holds {dict(report.holds)}, "
+        f"skipped {dict(report.skipped)}"
+    )
 
 
 async def _fill_slot(

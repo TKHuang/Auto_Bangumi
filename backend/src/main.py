@@ -37,6 +37,29 @@ uvicorn_logging_config = {
 scheduler: AsyncScheduler | None = None
 
 
+async def _backfill_episode_slots() -> None:
+    """Fill the episode slots from renamed torrents on the first start after
+    the upgrade. Database only: no downloader call, no file is touched."""
+    from module.services.episode_backfill import backfill_on_first_start, describe
+    from module.services.version_swap import version_policy
+
+    async with AsyncSessionLocal() as session:
+        try:
+            report = await backfill_on_first_start(
+                session,
+                version_policy(settings.bangumi_manage),
+                settings.bangumi_manage.rename_method,
+            )
+        except Exception:
+            await session.rollback()
+            logger.exception("Episode slot backfill failed; it runs again on the next start")
+            return
+    if report is None:
+        logger.info("Episode slots exist; startup backfill skipped")
+    else:
+        logger.info(f"Episode slot backfill: {describe(report)}")
+
+
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     global scheduler
@@ -46,6 +69,8 @@ async def lifespan(app: FastAPI):
 
     await run_migrations()
     logger.info("Database migrations applied")
+
+    await _backfill_episode_slots()
 
     async with AsyncSessionLocal() as session:
         user_repo = UserRepository(session)

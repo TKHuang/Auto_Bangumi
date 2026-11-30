@@ -363,6 +363,9 @@ class EpisodeVersionRepository:
             by_slot.setdefault(member.slot_id, []).append(member)
         return [(slot, by_slot.get(slot.id, [])) for slot in slots]
 
+    async def has_slots(self) -> bool:
+        return (await self.session.execute(select(EpisodeSlot.id).limit(1))).first() is not None
+
     async def series_with_multi_candidates(self) -> set[int]:
         result = await self.session.execute(
             select(EpisodeSlot.series_id)

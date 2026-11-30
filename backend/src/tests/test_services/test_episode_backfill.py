@@ -15,7 +15,11 @@ from module.domain.models.episode_version import (
 )
 from module.domain.models.series import Series
 from module.domain.models.torrent import RenameStatus, Torrent, TorrentState
-from module.services.episode_backfill import backfill_episode_slots
+from module.repositories.episode_version import EpisodeVersionRepository
+from module.services.episode_backfill import (
+    backfill_episode_slots,
+    backfill_on_first_start,
+)
 
 POLICY = VersionPolicy(True, True, "trash")
 T0 = datetime(2026, 7, 1, 12, 0)
@@ -99,9 +103,9 @@ class TestBackfill:
         await db_session.commit()
         members = await _members(db_session)
 
-        assert report.skipped == {"batch": 1, "path_override": 1, "excluded": 1}
+        assert report.skipped == {"batch": 1, "path_override": 1, "excluded": 1, "unplaced_conflict": 2}
         assert set(members) == {
-            rows[k].id for k in ("gb01", "gb03", "gb04", "gb05", "cw_v1", "cw_v2", "gk_v1", "gk_v2", "yk_v2", "lt_freesia", "lt_loli")
+            rows[k].id for k in ("gb01", "gb03", "cw_v1", "cw_v2", "gk_v1", "gk_v2", "yk_v2", "lt_freesia", "lt_loli")
         }
         assert all(member.file_state is MemberFileState.READY for member, _ in members.values())
 
@@ -122,11 +126,10 @@ class TestBackfill:
             assert (slot.episode_key, slot.official_name) == (episode_key, name)
             assert slot.active_member_id == slot.lineage_member_id == member_of(key).id
 
-        for key, episode_key in (("gb04", "E04"), ("gb05", "E05")):
-            slot = slot_of(key)
-            assert slot.episode_key == episode_key and slot.active_member_id is None
-            assert member_of(key).hold_reason is None
-        assert report.awaiting_place == [rows["gb04"].id, rows["gb05"].id]
+        assert report.unplaced_conflicts == [rows["gb04"].id, rows["gb05"].id]
+        assert report.awaiting_place == []
+        slot_keys = {slot.episode_key for _, slot in members.values()}
+        assert "E04" not in slot_keys and "E05" not in slot_keys
 
         assert member_of("cw_v2").hold_reason is HoldReason.PRE_EXISTING
         assert member_of("gk_v2").hold_reason is HoldReason.PRE_EXISTING
@@ -154,3 +157,50 @@ class TestBackfill:
         report = await backfill_episode_slots(db_session, POLICY, rename_method="none")
         assert report.skipped == {"rename_method": 1}
         assert await _members(db_session) == {}
+
+    async def test_blocked_episodes_stay_in_rename_conflicts(self, db_session, prod_like):
+        from module.services.version_center import unversioned_conflict_ids
+
+        ids = {key: prod_like[key].id for key in ("gb04", "gb05", "cw_v2")}
+        await backfill_episode_slots(db_session, POLICY, rename_method="advance")
+        await db_session.commit()
+
+        listed = await unversioned_conflict_ids(db_session, list(ids.values()))
+
+        assert listed == {ids["gb04"], ids["gb05"]}
+
+
+def _snapshot(members):
+    return {tid: (m.id, m.hold_reason, s.active_member_id, m.version, s.version) for tid, (m, s) in members.items()}
+
+
+@pytest.mark.integration
+class TestBackfillOnFirstStart:
+    async def test_fills_once_and_commits(self, db_session, prod_like):
+        report = await backfill_on_first_start(db_session, POLICY, "advance")
+
+        assert report is not None and report.slots_created > 0
+        await db_session.rollback()
+        assert len(await _members(db_session)) == report.members_created
+
+    async def test_later_starts_keep_what_the_owner_decided(self, db_session, prod_like):
+        freesia = prod_like["lt_freesia"].id
+        await backfill_on_first_start(db_session, POLICY, "advance")
+        dismissed, _ = (await _members(db_session))[freesia]
+        await EpisodeVersionRepository(db_session).delete_members([dismissed.id])
+        await db_session.commit()
+        before = _snapshot(await _members(db_session))
+
+        again = await backfill_on_first_start(db_session, POLICY, "advance")
+
+        db_session.expire_all()
+        assert again is None
+        assert _snapshot(await _members(db_session)) == before
+        assert freesia not in before
+
+    async def test_runs_again_while_no_slot_exists(self, db_session):
+        first = await backfill_on_first_start(db_session, POLICY, "advance")
+        second = await backfill_on_first_start(db_session, POLICY, "advance")
+
+        assert first is not None and first.slots_created == 0
+        assert second is not None and second.slots_created == 0
