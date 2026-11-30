@@ -24,9 +24,19 @@ const { t } = useMyI18n();
 
 const step2Text = computed(() => {
   if (props.fromLabel === null) return t('versions.confirm.step2_empty');
-  return props.replacedAction === 'delete'
-    ? t('versions.confirm.step2_delete', { from: props.fromLabel })
-    : t('versions.confirm.step2_trash', { from: props.fromLabel });
+  const ready = props.needsDownload ? '' : '_ready';
+  return t(`versions.confirm.step2_${props.replacedAction}${ready}`, {
+    from: props.fromLabel,
+    to: props.toLabel,
+  });
+});
+
+const guaranteeText = computed(() => {
+  const ready = props.needsDownload ? '' : '_ready';
+  if (props.fromLabel === null) {
+    return t(`versions.confirm.guarantee_empty${ready}`);
+  }
+  return t(`versions.confirm.guarantee${ready}`, { from: props.fromLabel });
 });
 </script>
 
@@ -103,12 +113,7 @@ const step2Text = computed(() => {
       </ol>
 
       <div class="vs-confirm__note vs-confirm__note--safe">
-        🛟
-        {{
-          fromLabel === null
-            ? $t('versions.confirm.guarantee_empty')
-            : $t('versions.confirm.guarantee', { from: fromLabel })
-        }}
+        🛟 {{ guaranteeText }}
       </div>
       <div class="vs-confirm__note vs-confirm__note--pin">
         📌 {{ $t('versions.confirm.pin', { to: toLabel }) }}

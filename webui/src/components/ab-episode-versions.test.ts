@@ -4,7 +4,12 @@ import { createPinia, setActivePinia } from 'pinia';
 import { flushPromises, mount } from '@vue/test-utils';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import AbEpisodeVersions from './ab-episode-versions.vue';
-import { makeDetail, makeSlot, makeSwap } from './episode-versions.fixtures';
+import {
+  makeDetail,
+  makeMember,
+  makeSlot,
+  makeSwap,
+} from './episode-versions.fixtures';
 import { apiEpisodeVersions } from '@/api/episode-versions';
 import { useMessage } from '@/hooks/useMessage';
 import { useMyI18n } from '@/hooks/useMyI18n';
@@ -104,6 +109,29 @@ describe('episode versions list', () => {
     expect(second).toContain('有較新版本');
     expect(second).toContain('有異常');
     expect(wrapper.text()).toContain('2 集 · 1 集手動鎖定 · 1 集需要確認');
+  });
+
+  it('drops the newer-version chip while the episode is switching', async () => {
+    api.listEpisodes.mockResolvedValue([
+      makeSlot({
+        state: 'pinned_swapping',
+        pinned_member_id: 1,
+        newer_available: true,
+        swap: {
+          swap_id: 5,
+          step: 'fetching',
+          trigger: 'manual_switch',
+          error_code: null,
+          error_detail: null,
+        },
+      }),
+    ]);
+    const wrapper = mountPanel();
+    await flushPromises();
+
+    const row = wrapper.get('[data-testid="slot-row-1"]').text();
+    expect(row).toContain('換版中');
+    expect(row).not.toContain('有較新版本');
   });
 
   it('says a custom-path rule has no version management, without asking the API', async () => {
@@ -238,6 +266,41 @@ describe('switching a version', () => {
     await flushPromises();
     expect(api.getEpisode).toHaveBeenCalledTimes(4);
     wrapper.unmount();
+  });
+
+  it('promises only what applies when the release is already in the folder', async () => {
+    const slot = makeSlot({ active: { member_id: 1, label: '初版 #1' } });
+    api.listEpisodes.mockResolvedValue([slot]);
+    api.getEpisode.mockResolvedValue({
+      slot,
+      members: [
+        makeMember({ file_state: 'ready', is_active: true, can_switch: false }),
+        makeMember({
+          member_id: 2,
+          torrent_id: 1258,
+          label: 'v2',
+          file_state: 'ready',
+          release_version: 2,
+          version_marked: true,
+          is_lineage: false,
+        }),
+      ],
+      swaps: [],
+    });
+    const wrapper = mountPanel();
+    await expandFirst(wrapper);
+
+    await wrapper
+      .get('[data-testid="member-2"] [data-testid="member-switch"]')
+      .trigger('click');
+    const dialog = wrapper.get('[data-testid="switch-confirm"]').text();
+    expect(dialog).toContain('檔案還在資料夾裡，不用重新下載');
+    expect(dialog).toContain(
+      '確認「v2」的檔案沒問題後，才把「初版 #1」移到 PikPak 回收站'
+    );
+    expect(dialog).toContain('任何一步失敗：什麼都不刪，繼續用「初版 #1」');
+    expect(dialog).not.toContain('下載完成');
+    expect(dialog).not.toContain('下載失敗');
   });
 
   it('reloads the episode when the page was stale (409)', async () => {

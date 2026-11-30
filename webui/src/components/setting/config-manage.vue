@@ -55,6 +55,28 @@ const replacedOptions: { value: ReplacedFileAction; label: () => string }[] = [
 const silentEnabled = computed(() => manage.value.auto_upgrade_release);
 const isQbittorrent = computed(() => downloader.value.type === 'qbittorrent');
 
+function replacedLine(action: ReplacedFileAction) {
+  if (action === 'delete') {
+    return {
+      icon: '⚠️',
+      key: 'replaced',
+      text: t('config.manage_set.summary_delete'),
+    };
+  }
+  if (isQbittorrent.value) {
+    return {
+      icon: '⛔',
+      key: 'replaced',
+      text: t('config.manage_set.summary_qbittorrent_trash'),
+    };
+  }
+  return {
+    icon: '🗑️',
+    key: 'replaced',
+    text: t('config.manage_set.summary_trash'),
+  };
+}
+
 const summary = computed(() => {
   const policy = manage.value;
   const lines: { icon: string; key: string; text: string }[] = [
@@ -86,17 +108,7 @@ const summary = computed(() => {
     );
   }
   lines.push(
-    policy.replaced_file_action === 'delete' || isQbittorrent.value
-      ? {
-          icon: '⚠️',
-          key: 'replaced',
-          text: t('config.manage_set.summary_delete'),
-        }
-      : {
-          icon: '🗑️',
-          key: 'replaced',
-          text: t('config.manage_set.summary_trash'),
-        },
+    replacedLine(policy.replaced_file_action),
     { icon: '🛡️', key: 'guard', text: t('config.manage_set.summary_guard') },
     policy.notify_version_conflict
       ? {

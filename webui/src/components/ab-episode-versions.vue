@@ -2,6 +2,7 @@
 import { Down, Right } from '@icon-park/vue-next';
 import type { EpisodeSlot } from '#/episode-version';
 import { initConfig } from '#/config';
+import { isSlotSwapping } from '@/utils/episode-versions';
 
 const props = withDefaults(
   defineProps<{
@@ -221,7 +222,11 @@ function autoSwitchFor(slotId: number) {
                 {{ $t('versions.badge.paused') }}
               </span>
               <span
-                v-if="slot.pinned_member_id !== null && slot.newer_available"
+                v-if="
+                  slot.pinned_member_id !== null &&
+                  slot.newer_available &&
+                  !isSlotSwapping(slot)
+                "
                 class="vs-chip vs-chip--notify"
               >
                 {{ $t('versions.badge.newer') }}

@@ -89,15 +89,21 @@ describe('version update settings', () => {
     expect(store.config.bangumi_manage.auto_upgrade_silent_repost).toBe(true);
   });
 
-  it('warns that qBittorrent has no trash', async () => {
+  it('warns that qBittorrent stops a switch when the setting is the trash', async () => {
     const store = useConfigStore();
     store.config.downloader.type = 'qbittorrent';
     const wrapper = mountManage();
     await flushPromises();
 
     expect(wrapper.get('[data-testid="vp-qb-warning"]').text()).toContain(
-      'qBittorrent 不支援回收站，會直接刪除。'
+      '要讓換版完成，請選「直接永久刪除」'
     );
+    const summary = wrapper.get('[data-testid="vp-summary"]').text();
+    expect(summary).toContain('換版會在移除舊檔前停下，什麼都不刪');
+    expect(summary).not.toContain('PikPak 回收站');
+
+    store.config.bangumi_manage.replaced_file_action = 'delete';
+    await flushPromises();
     expect(wrapper.get('[data-testid="vp-summary"]').text()).toContain(
       '直接永久刪除'
     );
