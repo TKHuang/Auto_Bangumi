@@ -22,6 +22,11 @@ MAX_FOLDER_DEPTH = 20
 # offline task still writes is left out of it, so emptiness reads this.
 EVERY_PHASE_FILTER = json.dumps({"trashed": {"eq": False}})
 
+FILE_KIND = "drive#file"
+FILE_LIVE = "live"
+FILE_TRASHED = "trashed"
+FILE_GONE = "gone"
+
 
 async def _now(call):
     return await call()
@@ -158,6 +163,46 @@ class CloudFs:
         if not isinstance(info, dict) or info.get("trashed"):
             return None
         return info.get("parent_id")
+
+    async def file_status(self, file_id: str) -> tuple[str, dict]:
+        """Whether ``file_id`` is ``live``, ``trashed`` or ``gone``, with
+        what PikPak says about it (empty unless live).
+
+        PikPak answers a file in the recycle bin with HTTP 400
+        ``file_in_recycle_bin`` and a deleted one with 404 ``file_not_found``;
+        pikpakapi keeps only the description of an error, so this reads the
+        response itself. Raises on any other answer.
+        """
+        client = self._client
+        response = await client.httpx_client.request(
+            "GET",
+            f"https://{client.PIKPAK_API_HOST}/drive/v1/files/{file_id}",
+            headers=client.get_headers(),
+        )
+        try:
+            body = response.json() or {}
+        except ValueError:
+            body = {}
+        error = body.get("error", "") if isinstance(body, dict) else ""
+        if response.status_code == 200 and not error:
+            return (FILE_TRASHED if body.get("trashed") else FILE_LIVE), body
+        if error == "file_in_recycle_bin":
+            return FILE_TRASHED, {}
+        if response.status_code == 404 or error == "file_not_found":
+            return FILE_GONE, {}
+        raise RuntimeError(
+            f"PikPak answered {response.status_code} for file {file_id}: "
+            f"{error} {body.get('error_description', '') if isinstance(body, dict) else ''}"
+        )
+
+    async def direct_entries(self, folder_path: str) -> list[dict] | None:
+        """Every entry directly in the folder at ``folder_path``, in any
+        phase, read from all pages; None when the folder does not exist.
+        Raises when PikPak cannot answer."""
+        folder_id = await self.folder_id(folder_path)
+        if folder_id is None:
+            return None
+        return await self._children(folder_id, every_phase=True)
 
     async def get_or_create_folder(self, path: str) -> str | None:
         """ID of the folder at ``path``, creating the missing folders.

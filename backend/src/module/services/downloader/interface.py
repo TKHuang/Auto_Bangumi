@@ -7,7 +7,7 @@ using Protocol for structural subtyping.
 from collections.abc import Sequence
 from dataclasses import dataclass
 from enum import Enum
-from typing import Protocol
+from typing import Literal, Optional, Protocol
 
 from module.domain.value_objects import OwnedTorrents, TrackedTorrent
 
@@ -53,6 +53,68 @@ class TorrentInfo:
     save_path: str
     size: int
     files: list[TorrentFile]
+
+
+RetireAction = Literal["trash", "delete"]
+
+
+@dataclass(frozen=True)
+class FileIdentity:
+    """One file directly in a folder, as a version swap names it.
+
+    ``file_id`` and ``size`` are what the caller saw earlier; a downloader
+    acts on the file only when the file at ``folder/name`` still matches them.
+    """
+
+    folder: str
+    name: str
+    file_id: Optional[str] = None
+    size: Optional[int] = None
+
+
+class RetireOutcome(str, Enum):
+    """Outcome of removing one file that a newer release replaced.
+
+    * ``RETIRED``      — the file is in the recycle bin (or deleted for good).
+    * ``ALREADY_GONE`` — no file had that name (a rerun after it was retired).
+    * ``REFUSED``      — a guard did not hold; nothing was touched.
+    * ``UNSUPPORTED``  — this downloader cannot remove one file safely.
+    """
+
+    RETIRED = "retired"
+    ALREADY_GONE = "already_gone"
+    REFUSED = "refused"
+    UNSUPPORTED = "unsupported"
+
+
+class StagingState(str, Enum):
+    MISSING = "missing"
+    DOWNLOADING = "downloading"
+    READY = "ready"
+    FAILED = "failed"
+
+
+@dataclass(frozen=True)
+class StagedTask:
+    """The download one ``stage_torrent`` call created."""
+
+    task_id: str
+    file_id: Optional[str] = None
+
+
+@dataclass(frozen=True)
+class StagedStatus:
+    """How far a staged download got. ``file`` is set only when ``READY``:
+    one file, complete, directly in the staging folder."""
+
+    state: StagingState
+    task_id: Optional[str] = None
+    file: Optional[FileIdentity] = None
+    detail: str = ""
+
+
+class DownloaderUnsupported(Exception):
+    """The downloader cannot do this version-swap step at all."""
 
 
 class DownloaderProtocol(Protocol):
@@ -203,4 +265,66 @@ class DownloaderProtocol(Protocol):
         Returns:
             Dict mapping lowercase torrent hash to state string.
         """
+        ...
+
+    # ---- version swaps: one file at a time ----
+
+    async def list_folder(self, folder: str) -> list[FileIdentity]:
+        """Every file directly in ``folder``, downloads in progress included.
+
+        Empty when the folder does not exist. Raises when the downloader
+        cannot answer, or ``DownloaderUnsupported``.
+        """
+        ...
+
+    async def retire_file(
+        self, torrent: TrackedTorrent, target: FileIdentity, action: RetireAction
+    ) -> tuple[RetireOutcome, Optional[str]]:
+        """Move the one file ``target`` names to the recycle bin
+        (``action="trash"``) or delete it for good (``"delete"``).
+
+        Acts only when ``target.folder`` is strictly below the base path and
+        holds exactly one entry named ``target.name``, a file, with
+        ``target.file_id`` and ``target.size`` when given. Never removes a
+        folder or a download task. Returns the outcome and the id of the file
+        it removed. Raises when the downloader cannot answer; a rerun
+        converges from wherever the last one stopped.
+        """
+        ...
+
+    async def stage_torrent(self, url: str, staging_folder: str) -> StagedTask:
+        """Download ``url`` into ``staging_folder`` as a new task, leaving
+        every task the account already holds for its hash alone.
+        Raises ``DownloaderUnsupported`` when it cannot."""
+        ...
+
+    async def inspect_staged(
+        self, staging_folder: str, torrent_hash: str, task_id: Optional[str] = None
+    ) -> StagedStatus:
+        """How the download of ``torrent_hash`` into ``staging_folder`` is
+        doing: by ``task_id`` when given, else the task whose file is in
+        that folder. ``MISSING`` when there is none."""
+        ...
+
+    async def place_file(
+        self, source: FileIdentity, dest_folder: str, dest_name: str
+    ) -> RenameOutcome:
+        """Move ``source`` into ``dest_folder`` and name it ``dest_name``.
+
+        ``OK`` also when it is already there under that name; ``CONFLICT``
+        when another entry holds ``dest_name`` (nothing moved); ``ERROR`` when
+        ``source`` cannot be found or the call failed.
+        """
+        ...
+
+    async def cleanup_staging(
+        self,
+        staging_folder: str,
+        task_id: Optional[str] = None,
+        file_id: Optional[str] = None,
+    ) -> None:
+        """Remove what one swap staged: the file ``file_id`` when it is still
+        in ``staging_folder``, the task ``task_id`` (never its files), then
+        ``staging_folder`` and its parents when empty, below the base path.
+        Logs and keeps anything it cannot remove."""
         ...

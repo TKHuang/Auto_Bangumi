@@ -16,7 +16,20 @@ from qbittorrentapi.exceptions import (
     Forbidden403Error,
 )
 
-from .interface import RenameOutcome, TorrentFile, TorrentInfo
+from module.conf import settings
+from module.domain.value_objects import folder_below, folder_key
+
+from .interface import (
+    DownloaderUnsupported,
+    FileIdentity,
+    RenameOutcome,
+    RetireAction,
+    RetireOutcome,
+    StagedStatus,
+    StagedTask,
+    TorrentFile,
+    TorrentInfo,
+)
 
 if TYPE_CHECKING:
     from collections.abc import Sequence
@@ -26,6 +39,20 @@ if TYPE_CHECKING:
     from qbittorrentapi.torrents import TorrentDictionary
 
 logger = logging.getLogger(__name__)
+
+_NO_STAGING = (
+    "qBittorrent holds one copy of a torrent, so a release cannot be downloaded "
+    "again into a staging folder"
+)
+
+
+def _field(item: Any, name: str, default: Any = None) -> Any:
+    if isinstance(item, dict):
+        return item.get(name, default)
+    try:
+        return item[name]
+    except (KeyError, TypeError):
+        return getattr(item, name, default)
 
 
 class QBittorrentDownloader:
@@ -278,3 +305,100 @@ class QBittorrentDownloader:
         except Exception as e:
             logger.warning(f"[Downloader] Failed to get hash status map: {e}")
             return {}
+
+    # ---- version swaps ----
+    #
+    # qBittorrent removes a file only with its torrent, and knows only the
+    # files of its torrents. So a file is one single-file torrent: its id is
+    # the torrent hash, and retiring it deletes that torrent with its file.
+    # It has no recycle bin and cannot hold a second copy in a staging folder.
+
+    async def _single_file_torrents(self, hashes: list[str] | None = None) -> list[tuple[Any, list]]:
+        kwargs = {"torrent_hashes": hashes} if hashes else {}
+        torrents: Any = await asyncio.to_thread(self._client.torrents_info, **kwargs)
+        result = []
+        for torrent in torrents:
+            files: Any = await asyncio.to_thread(
+                self._client.torrents_files, torrent_hash=_field(torrent, "hash")
+            )
+            result.append((torrent, list(files)))
+        return result
+
+    async def list_folder(self, folder: str) -> list[FileIdentity]:
+        found: list[FileIdentity] = []
+        for torrent, files in await self._single_file_torrents():
+            if folder_key(str(_field(torrent, "save_path", ""))) != folder_key(folder):
+                continue
+            for file in files:
+                name = str(_field(file, "name", ""))
+                if name and "/" not in name:
+                    found.append(
+                        FileIdentity(
+                            folder=folder,
+                            name=name,
+                            file_id=str(_field(torrent, "hash", "")).lower(),
+                            size=int(_field(file, "size", 0) or 0),
+                        )
+                    )
+        return found
+
+    async def retire_file(
+        self, torrent: TrackedTorrent, target: FileIdentity, action: RetireAction
+    ) -> tuple[RetireOutcome, str | None]:
+        if action != "delete":
+            return RetireOutcome.UNSUPPORTED, None
+        if not folder_below(settings.downloader.path, target.folder):
+            return RetireOutcome.REFUSED, None
+        torrent_hash = torrent.hash.lower()
+        if target.file_id is not None and target.file_id.lower() != torrent_hash:
+            return RetireOutcome.REFUSED, None
+        held = await self._single_file_torrents([torrent_hash])
+        if not held:
+            return RetireOutcome.ALREADY_GONE, None
+        info, files = held[0]
+        if len(files) != 1:
+            return RetireOutcome.UNSUPPORTED, None
+        file = files[0]
+        if (
+            folder_key(str(_field(info, "save_path", ""))) != folder_key(target.folder)
+            or str(_field(file, "name", "")) != target.name
+            or (target.size is not None and int(_field(file, "size", 0) or 0) != target.size)
+        ):
+            return RetireOutcome.REFUSED, None
+        await asyncio.to_thread(
+            self._client.torrents_delete, delete_files=True, torrent_hashes=[torrent_hash]
+        )
+        return RetireOutcome.RETIRED, torrent_hash
+
+    async def stage_torrent(self, url: str, staging_folder: str) -> StagedTask:
+        raise DownloaderUnsupported(_NO_STAGING)
+
+    async def inspect_staged(
+        self, staging_folder: str, torrent_hash: str, task_id: str | None = None
+    ) -> StagedStatus:
+        raise DownloaderUnsupported(_NO_STAGING)
+
+    async def place_file(
+        self, source: FileIdentity, dest_folder: str, dest_name: str
+    ) -> RenameOutcome:
+        """Rename a single-file torrent's file in its own folder."""
+        if folder_key(source.folder) != folder_key(dest_folder) or not source.file_id:
+            raise DownloaderUnsupported("qBittorrent renames a file only inside its torrent")
+        occupants = [f for f in await self.list_folder(dest_folder) if f.name == dest_name]
+        if any(f.file_id != source.file_id.lower() for f in occupants):
+            return RenameOutcome.CONFLICT
+        if occupants:
+            return RenameOutcome.OK
+        info = TorrentInfo(
+            hash=source.file_id, name="", state="", progress=1.0,
+            save_path=dest_folder, size=0, files=[],
+        )
+        return await self.torrents_rename_file(info, source.name, dest_name)
+
+    async def cleanup_staging(
+        self,
+        staging_folder: str,
+        task_id: str | None = None,
+        file_id: str | None = None,
+    ) -> None:
+        return None

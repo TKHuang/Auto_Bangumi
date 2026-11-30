@@ -15,8 +15,21 @@ from dataclasses import dataclass, field
 import httpx
 
 from ....conf import settings
-from ....domain.value_objects import OwnedTorrents, TrackedTorrent, folder_below, folder_key
-from ..interface import RenameOutcome, TorrentInfo
+from ....domain.value_objects import (
+    OwnedTorrents,
+    TrackedTorrent,
+    folder_below,
+    folder_key,
+)
+from ..interface import (
+    FileIdentity,
+    RenameOutcome,
+    RetireAction,
+    RetireOutcome,
+    StagedStatus,
+    StagedTask,
+    TorrentInfo,
+)
 from .cloud_fs import CloudFs
 from .session import (
     PikPakSession,
@@ -25,6 +38,7 @@ from .session import (
     pikpak_retry_async,
     retry_briefly,
 )
+from .single_files import SingleFiles
 from .tasks import (
     PHASE_STATE_MAP,
     OfflineTasks,
@@ -64,6 +78,7 @@ class PikPakDownloader:
         self._client = self._session.client
         self._fs = CloudFs(self._client)
         self._tasks = OfflineTasks(self._session)
+        self._single = SingleFiles(self._session, self._fs, self._tasks)
 
     @pikpak_retry_async(max_retries=3, initial_delay=10.0)
     async def auth(self) -> bool:
@@ -987,6 +1002,52 @@ class PikPakDownloader:
         wanted = {h.lower() for h in hashes}
         tasks = await self._tasks.get_all(fresh=True)
         return {h for h in (task_hash(task) for task in tasks) if h in wanted}
+
+    # ---- version swaps: one file at a time (see single_files.py) ----
+
+    @pikpak_retry_async(max_retries=3, initial_delay=5.0)
+    async def list_folder(self, folder: str) -> list[FileIdentity]:
+        await self._session.ensure_valid_token()
+        return await self._single.list_folder(folder)
+
+    @pikpak_retry_async(max_retries=3, initial_delay=5.0)
+    async def retire_file(
+        self, torrent: TrackedTorrent, target: FileIdentity, action: RetireAction
+    ) -> tuple[RetireOutcome, str | None]:
+        """Only through ``CloudFs`` and the file's own id: never
+        ``torrents_delete``, never a folder. A retry reads the folder again,
+        so it converges wherever the last attempt stopped."""
+        await self._session.ensure_valid_token()
+        return await self._single.retire_file(target, action)
+
+    async def stage_torrent(self, url: str, staging_folder: str) -> StagedTask:
+        """A new offline task in ``staging_folder``; unlike ``add_torrents``
+        it deletes no task the account holds for the hash. Not retried: a
+        retry after PikPak took the request would stage it twice, so the
+        caller looks for it with ``inspect_staged`` before staging again."""
+        return await self._single.stage_torrent(url, staging_folder)
+
+    @pikpak_retry_async(max_retries=3, initial_delay=5.0)
+    async def inspect_staged(
+        self, staging_folder: str, torrent_hash: str, task_id: str | None = None
+    ) -> StagedStatus:
+        await self._session.ensure_valid_token()
+        return await self._single.inspect_staged(staging_folder, torrent_hash, task_id)
+
+    @pikpak_retry_async(max_retries=3, initial_delay=5.0)
+    async def place_file(
+        self, source: FileIdentity, dest_folder: str, dest_name: str
+    ) -> RenameOutcome:
+        await self._session.ensure_valid_token()
+        return await self._single.place_file(source, dest_folder, dest_name)
+
+    async def cleanup_staging(
+        self,
+        staging_folder: str,
+        task_id: str | None = None,
+        file_id: str | None = None,
+    ) -> None:
+        await self._single.cleanup_staging(staging_folder, task_id, file_id)
 
     async def get_hash_status_map(
         self, tracked: Sequence[TrackedTorrent], category: str | None = None
