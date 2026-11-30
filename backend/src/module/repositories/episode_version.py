@@ -13,6 +13,7 @@ from sqlalchemy import desc, func, select, update
 from sqlalchemy.dialects.sqlite import insert as sqlite_insert
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy.orm import joinedload
 
 from module.domain.episode_versions import (
     EpisodeKey,
@@ -61,6 +62,7 @@ class EpisodeVersionRepository:
                 EpisodeSlot.season == key.season,
                 EpisodeSlot.episode_key == key.key,
             )
+            .execution_options(populate_existing=True)
         )
         return result.scalar_one_or_none()
 
@@ -143,6 +145,7 @@ class EpisodeVersionRepository:
             select(SlotMember)
             .where(SlotMember.slot_id == slot_id)
             .order_by(SlotMember.first_seen_at, SlotMember.id)
+            .execution_options(populate_existing=True)
         )
         return list(result.scalars().all())
 
@@ -368,6 +371,27 @@ class EpisodeVersionRepository:
             .distinct()
         )
         return set(result.scalars().all())
+
+    async def active_marked_slots(self) -> list[tuple[int, str, str, list[int]]]:
+        """Slots whose active release has a vN mark, with their Season
+        folder and the bangumi of their members: where a legacy ``S01E06v2``
+        name can be. Rules with ``path_override`` are left out."""
+        from module.domain.models.bangumi import Bangumi
+
+        result = await self.session.execute(
+            select(EpisodeSlot.id, EpisodeSlot.official_name, Bangumi)
+            .join(SlotMember, SlotMember.id == EpisodeSlot.active_member_id)
+            .join(Torrent, Torrent.id == SlotMember.torrent_id)
+            .join(Bangumi, Bangumi.id == Torrent.bangumi_id)
+            .options(joinedload(Bangumi.series, innerjoin=True))
+            .where(SlotMember.version_marked.is_(True), Bangumi.path_override.is_(None))
+        )
+        rows = []
+        for slot_id, official_name, bangumi in result.all():
+            rows.append(
+                (slot_id, official_name, bangumi.save_path, await self.bangumi_ids_of_slot(slot_id))
+            )
+        return rows
 
     async def cancelled_with_staging(self) -> list[VersionSwap]:
         """Cancelled swaps whose staged task was not cleaned yet."""

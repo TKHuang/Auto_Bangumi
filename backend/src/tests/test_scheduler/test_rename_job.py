@@ -2,7 +2,7 @@
 
 import asyncio
 from contextlib import asynccontextmanager
-from unittest.mock import AsyncMock, MagicMock, patch
+from unittest.mock import ANY, AsyncMock, MagicMock, patch
 
 import pytest
 
@@ -136,7 +136,7 @@ class TestRenameJob:
                         await rename_job()
 
                         mock_renamer_class.assert_called_once_with(
-                            mock_session, rename_method="pn"
+                            mock_session, rename_method="pn", policy=ANY
                         )
 
     @pytest.mark.asyncio

@@ -10,6 +10,7 @@ from typing import TYPE_CHECKING, Any, Optional
 
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from module.domain.episode_versions import EpisodeKey, VersionPolicy, episode_slot_key
 from module.domain.models.bangumi import Bangumi
 from module.domain.models.torrent import RenameStatus, Torrent
 from module.domain.parser.title_parser import TitleParser
@@ -22,7 +23,20 @@ from module.domain.value_objects import (
 )
 from module.repositories.bangumi import BangumiRepository
 from module.repositories.torrent import TorrentRepository
-from module.services.downloader.interface import RenameOutcome, TorrentInfo
+from module.services.downloader.interface import (
+    FileIdentity,
+    RenameOutcome,
+    TorrentInfo,
+)
+from module.services.episode_slots import (
+    NAMING_METHODS,
+    Candidate,
+    PlanKind,
+    PlanResult,
+    SlotPlanner,
+    VersionPlan,
+    release_facts_of,
+)
 
 if TYPE_CHECKING:
     from module.services.downloader.interface import DownloaderProtocol
@@ -30,17 +44,30 @@ if TYPE_CHECKING:
 logger = logging.getLogger(__name__)
 
 
+def _with_size(facts, size: int):
+    from dataclasses import replace
+
+    return replace(facts, file_size=size)
+
+
 class RenamerService:
     def __init__(
         self,
         session: AsyncSession,
         rename_method: str = "advance",
+        policy: Optional[VersionPolicy] = None,
     ):
         self.session = session
         self.rename_method = rename_method
         self.parser = TitleParser()
         self.torrent_repo = TorrentRepository(session)
         self.bangumi_repo = BangumiRepository(session)
+        if policy is None:
+            from module.conf import settings
+            from module.services.version_swap import version_policy
+
+            policy = version_policy(settings.bangumi_manage)
+        self.policy = policy
 
     @staticmethod
     def generate_rename_path(
@@ -264,9 +291,11 @@ class RenamerService:
         """Rename the completed torrents of ``db_torrents`` and record it.
 
         ``all_torrent_info`` is every completed torrent the downloader
-        reported; the conflict check reads all of it. NETWORK, with no DB
-        transaction held: rename each torrent not yet renamed. WRITE: one
-        short commit of the successes and conflicts.
+        reported; the conflict check reads all of it. WRITE: the episode
+        slot plan of each single-file torrent (``SlotPlanner``), committed.
+        NETWORK, with no write pending: rename each torrent not yet renamed,
+        or drive the version swap its plan started. WRITE: one short commit
+        of the successes, conflicts and slots placed.
         """
         target_hashes = {t.hash.lower() for t in db_torrents if t.hash}
         torrents_to_rename = [
@@ -277,9 +306,7 @@ class RenamerService:
             f"(filtered from {len(all_torrent_info)} total)"
         )
 
-        rename_successes: list[tuple[int, int]] = []
-        rename_conflicts: list[tuple[int, str]] = []
-
+        work: list[tuple[TorrentInfo, Torrent, Bangumi, list[str], list[str]]] = []
         for torrent_info in torrents_to_rename:
             db_torrent = next(
                 (t for t in db_torrents if t.hash and t.hash.lower() == torrent_info.hash.lower()),
@@ -302,6 +329,27 @@ class RenamerService:
                 continue
 
             media_files, subtitle_files = self._classify_files(torrent_info.files)
+            work.append((torrent_info, db_torrent, bangumi, media_files, subtitle_files))
+
+        planned = await self._plan_versions(downloader, work)
+
+        rename_successes: list[tuple[int, int]] = []
+        rename_conflicts: list[tuple[int, str]] = []
+        named: list[VersionPlan] = []
+        unmanaged: list[tuple[VersionPlan, str]] = []
+        planner = SlotPlanner(self.session, self.policy)
+
+        for torrent_info, db_torrent, bangumi, media_files, subtitle_files in work:
+            plan = planned.plans.get(db_torrent.id)
+            if plan is not None:
+                if plan.kind is PlanKind.HOLD:
+                    rename_conflicts.append((db_torrent.id, plan.official_path))
+                    continue
+                if plan.kind is PlanKind.STANDBY:
+                    continue
+                if plan.kind is PlanKind.SWAP:
+                    if not await self._drive_swap(downloader, plan, planner):
+                        continue
 
             logger.info(
                 f"[Renamer] Torrent: name='{torrent_info.name}', "
@@ -318,16 +366,21 @@ class RenamerService:
                 media_files,
                 subtitle_files,
                 retry_subtitles=retry_subtitles,
+                holds_name=plan is not None and plan.kind in (PlanKind.ACTIVE, PlanKind.SWAP),
             )
             if outcome is None:
                 continue
             success, file_count, conflict_target = outcome
             if conflict_target is not None:
                 rename_conflicts.append((db_torrent.id, conflict_target))
+                if plan is not None and plan.kind is PlanKind.PLACE:
+                    unmanaged.append((plan, conflict_target))
                 continue
 
             if success:
                 rename_successes.append((db_torrent.id, file_count))
+                if plan is not None:
+                    named.append(plan)
                 logger.info(
                     f"[Renamer] Successfully renamed torrent {db_torrent.id} with {file_count} files"
                 )
@@ -335,6 +388,11 @@ class RenamerService:
                 logger.warning(
                     f"[Renamer] Failed to rename torrent {db_torrent.id}"
                 )
+
+        for plan in named:
+            await planner.record_named(plan)
+        for plan, target in unmanaged:
+            await planner.record_unmanaged(plan, target)
 
         renamed_results: list[dict[str, Any]] = []
         torrents_by_id = {t.id: t for t in db_torrents}
@@ -359,10 +417,102 @@ class RenamerService:
                 {"torrent_id": torrent_id, "file_count": 0, "conflict": target}
             )
 
-        if rename_successes or rename_conflicts:
+        if rename_successes or rename_conflicts or named or unmanaged:
             await self.session.commit()
 
+        await self._notify_holds(planned)
         return renamed_results
+
+    async def _plan_versions(
+        self,
+        downloader: DownloaderProtocol,
+        work: list[tuple[TorrentInfo, Torrent, Bangumi, list[str], list[str]]],
+    ) -> PlanResult:
+        """Plan the episode slot of every managed single-file torrent.
+
+        Reads the sizes of the files involved first (the silent-repost rule
+        compares them), then writes the plan and commits.
+        """
+        if self.rename_method not in NAMING_METHODS:
+            return PlanResult()
+        candidates: list[tuple[Candidate, str]] = []
+        for torrent_info, db_torrent, bangumi, media_files, _ in work:
+            if bangumi.path_override or len(media_files) != 1 or bangumi.series_id is None:
+                continue
+            media_path = media_files[0]
+            if not isinstance(media_path, str) or not isinstance(torrent_info.save_path, str):
+                continue
+            ep = self._parse_episode(torrent_info, media_path, db_torrent.name, bangumi)
+            if ep is None:
+                continue
+            facts = release_facts_of(
+                db_torrent.name or torrent_info.name,
+                media_path,
+                db_torrent.mikan_subgroup_id,
+                db_torrent.created_at,
+                None,
+            )
+            if facts is None:
+                continue
+            official_path = self.generate_rename_path(ep, bangumi.title, self.rename_method)
+            key = EpisodeKey(
+                bangumi.series_id,
+                bangumi.season,
+                episode_slot_key(ep.episode, ep.episode_type, ep.is_movie),
+            )
+            candidates.append((
+                Candidate(db_torrent.id, key, official_path, facts, bangumi.title),
+                torrent_info.save_path,
+            ))
+        if not candidates:
+            return PlanResult()
+
+        listings: dict[str, dict[str, int]] = {}
+        for folder in {folder for _, folder in candidates}:
+            listings[folder] = await self._sizes_in(downloader, folder)
+        await self.session.commit()
+        active_sizes: dict[EpisodeKey, int] = {}
+        sized: list[Candidate] = []
+        for candidate, folder in candidates:
+            sizes = listings.get(folder, {})
+            media = next(m for t, d, _, m, _ in work if d.id == candidate.torrent_id)[0]
+            if sizes.get(media):
+                candidate = Candidate(
+                    candidate.torrent_id, candidate.key, candidate.official_path,
+                    _with_size(candidate.facts, sizes[media]), candidate.title,
+                )
+            for name, size in sizes.items():
+                if posixpath.splitext(name)[0] == candidate.official_stem and self._is_media_file(name):
+                    active_sizes[candidate.key] = size
+            sized.append(candidate)
+        return await SlotPlanner(self.session, self.policy).plan(sized, active_sizes)
+
+    @staticmethod
+    async def _sizes_in(downloader: DownloaderProtocol, folder: str) -> dict[str, int]:
+        try:
+            files = await downloader.list_folder(folder)
+            return {f.name: f.size for f in files if isinstance(f, FileIdentity) and f.size}
+        except Exception as e:
+            logger.debug(f"[Renamer] No file sizes for {folder}: {e}")
+            return {}
+
+    async def _drive_swap(
+        self, downloader: DownloaderProtocol, plan: VersionPlan, planner: SlotPlanner
+    ) -> bool:
+        """Run the swap a plan started; True once its release is active."""
+        from module.services.version_swap import VersionSwapService
+
+        await VersionSwapService(self.session, downloader, self.policy).drive(plan.swap_id)
+        return await planner.is_active(plan)
+
+    async def _notify_holds(self, planned: PlanResult) -> None:
+        if not planned.holds:
+            return
+        from module.conf import settings
+        from module.services.version_swap import notify_version_hold
+
+        for title, detail in planned.holds:
+            await notify_version_hold(settings, title, detail)
 
     async def _rename_torrent_files(
         self,
@@ -375,12 +525,16 @@ class RenamerService:
         subtitle_files: list[str],
         *,
         retry_subtitles: bool,
+        holds_name: bool = False,
     ) -> Optional[tuple[bool, int, Optional[str]]]:
         """Rename one torrent's media files, then its subtitles.
 
         Returns ``(success, file_count, conflict_target)``, or ``None`` when a
         subtitle rename errors: the torrent is then left for the next run.
         ``retry_subtitles`` renames subtitles even when the media rename failed.
+        ``holds_name``: its episode slot made this release the one under the
+        official name, so another torrent listing that name is the release it
+        replaced, not a conflict.
         """
         success = False
         file_count = 0
@@ -391,7 +545,7 @@ class RenamerService:
                 db_torrent.name,
                 bangumi,
                 downloader,
-                all_torrent_info,
+                [] if holds_name else all_torrent_info,
             )
         elif len(media_files) > 1:
             success, file_count, conflict_target = await self._rename_collection(
@@ -437,27 +591,7 @@ class RenamerService:
         """
         _season = bangumi.season
         _title = bangumi.title
-        ep = self.parser.torrent_parser(
-            torrent_name=torrent_info.name,
-            torrent_path=media_path,
-            season=_season,
-        )
-        if ep and not ep.is_movie and ep.episode is None and source_torrent_name:
-            fallback_ep = self.parser.torrent_parser(
-                torrent_name=source_torrent_name,
-                torrent_path=media_path,
-                season=_season,
-            )
-            if fallback_ep and fallback_ep.episode is not None:
-                ep = fallback_ep
-        if not ep:
-            logger.warning(
-                f"[Renamer] Failed to parse: torrent_name={torrent_info.name}, "
-                f"media_path={media_path}"
-            )
-            return False, 0, None
-
-        ep = self._apply_offset(ep, bangumi.offset or 0)
+        ep = self._parse_episode(torrent_info, media_path, source_torrent_name, bangumi)
         if ep is None:
             return False, 0, None
 
@@ -496,6 +630,35 @@ class RenamerService:
             return False, 0, new_path
         logger.warning(f"[Renamer] rename_torrent_file failed: {media_path}")
         return False, 0, None
+
+    def _parse_episode(
+        self,
+        torrent_info: TorrentInfo,
+        media_path: str,
+        source_torrent_name: Optional[str],
+        bangumi: Bangumi,
+    ) -> Optional[EpisodeFile]:
+        """The episode a single media file is renamed as, offset applied."""
+        ep = self.parser.torrent_parser(
+            torrent_name=torrent_info.name,
+            torrent_path=media_path,
+            season=bangumi.season,
+        )
+        if ep and not ep.is_movie and ep.episode is None and source_torrent_name:
+            fallback_ep = self.parser.torrent_parser(
+                torrent_name=source_torrent_name,
+                torrent_path=media_path,
+                season=bangumi.season,
+            )
+            if fallback_ep and fallback_ep.episode is not None:
+                ep = fallback_ep
+        if not ep:
+            logger.warning(
+                f"[Renamer] Failed to parse: torrent_name={torrent_info.name}, "
+                f"media_path={media_path}"
+            )
+            return None
+        return self._apply_offset(ep, bangumi.offset or 0)
 
     @staticmethod
     def effective_root(bangumi: Bangumi) -> Optional[str]:

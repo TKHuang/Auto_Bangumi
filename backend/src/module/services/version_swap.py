@@ -36,6 +36,7 @@ from __future__ import annotations
 
 import logging
 import posixpath
+import re
 from collections.abc import Callable
 from dataclasses import dataclass, replace
 from datetime import datetime, timedelta, timezone
@@ -565,6 +566,61 @@ class VersionSwapService:
                 staging_task_id=None, staging_file_id=None,
             )
             await self.session.commit()
+
+    # ---- legacy names ----
+
+    async def converge_legacy_names(self) -> list[str]:
+        """Rename a lone ``<official>v2.mp4`` (named before official names
+        dropped vN) to ``<official>.mp4``, its subtitles with it.
+
+        Only where no file holds the official name and exactly one ``vN``
+        file does; it renames, never removes. Two names side by side are a
+        ``pre_existing`` swap for the owner to approve. Returns the new names.
+        """
+        rows = await self.repo.active_marked_slots()
+        await self.session.commit()
+        renamed: list[str] = []
+        by_folder: dict[str, list] = {}
+        for slot_id, official_name, folder, bangumi_ids in rows:
+            by_folder.setdefault(folder, []).append((slot_id, official_name, bangumi_ids))
+        for folder, slots in by_folder.items():
+            try:
+                files = await self.downloader.list_folder(folder)
+            except Exception as e:
+                logger.warning(f"[VersionSwap] Cannot list {folder} for legacy names: {e}")
+                continue
+            for slot_id, official_name, bangumi_ids in slots:
+                async with bangumi_locks(bangumi_ids):
+                    renamed += await self._converge_one(folder, official_name, files)
+        return renamed
+
+    async def _converge_one(
+        self, folder: str, official_name: str, files: list[FileIdentity]
+    ) -> list[str]:
+        if official_media_files(files, official_name):
+            return []
+        pattern = re.compile(re.escape(official_name) + r"v\d+")
+        legacy = [
+            f for f in files
+            if _is_media(f.name) and pattern.fullmatch(posixpath.splitext(f.name)[0])
+        ]
+        if len(legacy) != 1:
+            return []
+        source = legacy[0]
+        version = posixpath.splitext(source.name)[0][len(official_name):]
+        moves = [(source, f"{official_name}{posixpath.splitext(source.name)[1]}")]
+        prefix = f"{official_name}{version}."
+        moves += [
+            (f, f"{official_name}.{f.name[len(prefix):]}")
+            for f in files
+            if _is_subtitle(f.name) and f.name.startswith(prefix)
+        ]
+        done: list[str] = []
+        for file, new_name in moves:
+            if await self.downloader.place_file(file, folder, new_name) == RenameOutcome.OK:
+                logger.info(f"[VersionSwap] Legacy name {file.name} -> {new_name}")
+                done.append(new_name)
+        return done
 
 
 def _replace_staged(ctx: _Swap, file: FileIdentity) -> _Swap:

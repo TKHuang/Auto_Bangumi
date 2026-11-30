@@ -1,0 +1,295 @@
+"""The renamer's view of episode slots: which release a just-downloaded file
+is, and what to do with it before anything is renamed.
+
+``SlotPlanner.plan`` turns each renamable single-file torrent into a plan:
+
+* ``PLACE``   the slot is empty: rename to the official name, then record it
+              active (``record_place``);
+* ``ACTIVE``  it already is the slot's active release: rename as before;
+* ``SWAP``    a newer release of the active one: a ``version_swap`` was
+              started, the renamer drives it this tick;
+* ``STANDBY`` it fits but does not replace (older, pinned, paused, a swap in
+              flight): leave the file as it is;
+* ``HOLD``    held for the owner (``hold_reason``): no rename, no removal;
+              the torrent is marked as a rename conflict so it stops retrying.
+
+Only releases the renamer names cleanly are managed: a rule without
+``path_override``, one media file, not a batch, ``advance`` or ``pn`` naming.
+A slot gets at most one ``PLACE`` per tick; other new releases of an empty
+slot wait for the next tick, when the slot has an active release to compare.
+"""
+
+from __future__ import annotations
+
+import enum
+import logging
+import posixpath
+from collections import defaultdict
+from dataclasses import dataclass, field, replace
+from datetime import datetime
+from typing import Optional
+
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from module.domain.episode_versions import (
+    EpisodeKey,
+    Hold,
+    HoldReason,
+    Place,
+    ReleaseFacts,
+    Replace,
+    SlotView,
+    Standby,
+    VersionPolicy,
+    decide,
+    release_group_key,
+    release_shape,
+)
+from module.domain.models.episode_version import (
+    MemberFileState,
+    SlotMember,
+    SwapTrigger,
+)
+from module.domain.parser.analyser.bangumi_parser import BangumiParser
+from module.repositories.episode_version import EpisodeVersionRepository, release_facts
+
+logger = logging.getLogger(__name__)
+
+NAMING_METHODS = ("advance", "pn")
+PARSE_REASONS = frozenset(
+    {HoldReason.MULTI_CANDIDATES, HoldReason.PARSE_DISAGREE, HoldReason.TOKEN_MISMATCH}
+)
+
+
+class PlanKind(str, enum.Enum):
+    PLACE = "place"
+    ACTIVE = "active"
+    SWAP = "swap"
+    STANDBY = "standby"
+    HOLD = "hold"
+
+
+@dataclass(frozen=True)
+class Candidate:
+    """A completed single-file torrent the renamer is about to name ``official_path``."""
+
+    torrent_id: int
+    key: EpisodeKey
+    official_path: str
+    facts: ReleaseFacts
+    title: str
+
+    @property
+    def official_stem(self) -> str:
+        return posixpath.splitext(posixpath.basename(self.official_path))[0]
+
+
+@dataclass
+class VersionPlan:
+    kind: PlanKind
+    slot_id: int
+    member_id: int
+    official_path: str
+    swap_id: Optional[int] = None
+    detail: str = ""
+
+
+@dataclass
+class PlanResult:
+    plans: dict[int, VersionPlan] = field(default_factory=dict)
+    holds: list[tuple[str, str]] = field(default_factory=list)
+
+
+def release_facts_of(
+    torrent_name: str,
+    file_name: str,
+    mikan_subgroup_id: Optional[int],
+    first_seen_at: datetime,
+    file_size: Optional[int],
+    parser: Optional[BangumiParser] = None,
+) -> Optional[ReleaseFacts]:
+    """What the torrent and file names say about a release; None for a batch.
+
+    ``torrent_episode`` and ``file_episode`` are what each name reads as on
+    its own, so ``decide`` holds a release whose two names disagree (P3).
+    """
+    parser = parser or BangumiParser()
+    parsed = parser.parse(torrent_name)
+    if parsed.episode_end is not None:
+        return None
+    from_file = parser.parse(posixpath.splitext(posixpath.basename(file_name))[0])
+    return ReleaseFacts(
+        member_id=0,
+        group_key=release_group_key(mikan_subgroup_id, parsed.group),
+        title_key=parsed.title_key,
+        episode_token=parsed.episode_token,
+        shape=release_shape(parsed.episode, parsed.episode_end),
+        release_version=parsed.version or 1,
+        version_marked=parsed.version is not None,
+        first_seen_at=first_seen_at,
+        file_size=file_size or None,
+        torrent_episode=parsed.episode,
+        file_episode=from_file.episode if from_file.episode_end is None else None,
+    )
+
+
+class SlotPlanner:
+    def __init__(self, session: AsyncSession, policy: VersionPolicy):
+        self.session = session
+        self.policy = policy
+        self.repo = EpisodeVersionRepository(session)
+
+    async def plan(
+        self, candidates: list[Candidate], active_sizes: dict[EpisodeKey, int]
+    ) -> PlanResult:
+        """Decide every candidate and write members, holds and swaps; commits.
+
+        ``active_sizes`` is the size of the file each slot's official name
+        holds now, read from the downloader before this write.
+        """
+        result = PlanResult()
+        groups: dict[EpisodeKey, list[Candidate]] = defaultdict(list)
+        for candidate in sorted(candidates, key=lambda c: (c.facts.first_seen_at, c.torrent_id)):
+            groups[candidate.key].append(candidate)
+        for key, group in groups.items():
+            await self._plan_slot(key, group, active_sizes.get(key), result)
+        await self.session.commit()
+        return result
+
+    async def _plan_slot(
+        self,
+        key: EpisodeKey,
+        group: list[Candidate],
+        active_size: Optional[int],
+        result: PlanResult,
+    ) -> None:
+        slot, _ = await self.repo.get_or_create_slot(key, group[0].official_stem)
+        known: dict[int, SlotMember] = {}
+        for member in await self.repo.members_of(slot.id):
+            known.setdefault(member.torrent_id, member)
+        undecided: list[Candidate] = []
+        for candidate in group:
+            member = known.get(candidate.torrent_id)
+            if member is None or (
+                slot.active_member_id is None and member.hold_reason is None
+            ):
+                undecided.append(candidate)
+                continue
+            self._plan_known(slot, member, candidate, result)
+        if not undecided:
+            return
+        if slot.active_member_id is None:
+            await self._fill_empty(slot, undecided, result)
+        else:
+            if active_size and slot.active_member_id:
+                await self.repo.set_file_state(
+                    slot.active_member_id, MemberFileState.READY, active_size
+                )
+            await self._decide_against_active(slot, undecided, result)
+
+    def _plan_known(self, slot, member: SlotMember, candidate: Candidate, result: PlanResult) -> None:
+        if member.id == slot.active_member_id:
+            kind = PlanKind.ACTIVE
+        elif member.hold_reason is not None:
+            kind = PlanKind.HOLD
+        else:
+            kind = PlanKind.STANDBY
+        result.plans[candidate.torrent_id] = VersionPlan(
+            kind, slot.id, member.id, candidate.official_path, detail=member.hold_detail or ""
+        )
+
+    async def _member(self, slot_id: int, candidate: Candidate) -> SlotMember:
+        member, _ = await self.repo.add_member(
+            slot_id, candidate.torrent_id, "", candidate.facts, MemberFileState.READY
+        )
+        await self.session.refresh(member)
+        return member
+
+    async def _fill_empty(self, slot, undecided: list[Candidate], result: PlanResult) -> None:
+        """Place the earliest release that is not held; the rest wait a tick."""
+        view = await self.repo.slot_view(slot)
+        for candidate in undecided:
+            member = await self._member(slot.id, candidate)
+            facts = replace(candidate.facts, member_id=member.id)
+            decision = decide(view, facts, [], self.policy)
+            if isinstance(decision, Place):
+                result.plans[candidate.torrent_id] = VersionPlan(
+                    PlanKind.PLACE, slot.id, member.id, candidate.official_path
+                )
+                return
+            await self._apply(slot.id, candidate, member, decision, result)
+
+    async def _decide_against_active(
+        self, slot, undecided: list[Candidate], result: PlanResult
+    ) -> None:
+        members = {c.torrent_id: await self._member(slot.id, c) for c in undecided}
+        new_facts = {
+            c.torrent_id: replace(c.facts, member_id=members[c.torrent_id].id) for c in undecided
+        }
+        held_parse = [
+            release_facts(m)
+            for m in await self.repo.members_of(slot.id)
+            if m.hold_reason in PARSE_REASONS and m.id != slot.active_member_id
+        ]
+        view = await self.repo.slot_view(slot)
+        decided: set[int] = set()
+        for candidate in undecided:
+            member = await self.repo.get_member(members[candidate.torrent_id].id, fresh=True)
+            if member.hold_reason is not None:
+                self._plan_known(slot, member, candidate, result)
+                continue
+            facts = new_facts[candidate.torrent_id]
+            pending = [
+                f for tid, f in new_facts.items()
+                if tid != candidate.torrent_id and f.member_id not in decided
+            ] + [f for f in held_parse if f.member_id != facts.member_id]
+            decision = decide(view, facts, pending, self.policy)
+            decided.add(facts.member_id)
+            await self._apply(slot.id, candidate, member, decision, result)
+            view = await self.repo.slot_view(slot)
+
+    async def _apply(self, slot_id, candidate: Candidate, member: SlotMember, decision, result) -> None:
+        plan = VersionPlan(PlanKind.STANDBY, slot_id, member.id, candidate.official_path)
+        if isinstance(decision, Hold):
+            for member_id in decision.member_ids:
+                held = await self.repo.get_member(member_id, fresh=True)
+                if held is not None:
+                    await self.repo.hold_member(held.id, decision.reason, decision.detail, held.version)
+            plan = replace(plan, kind=PlanKind.HOLD, detail=decision.detail)
+            result.holds.append((candidate.title, f"{decision.reason.value}：{decision.detail}"))
+        elif isinstance(decision, Replace):
+            swap = await self.repo.create_swap(
+                slot_id, decision.to_member_id, SwapTrigger.AUTO_UPGRADE,
+                from_member_id=decision.from_member_id,
+            )
+            if swap is not None:
+                await self.session.flush()
+                plan = replace(plan, kind=PlanKind.SWAP, swap_id=swap.id)
+        elif isinstance(decision, Standby):
+            logger.info(f"[Versions] Torrent {candidate.torrent_id} stands by ({decision.reason.value})")
+        result.plans[candidate.torrent_id] = plan
+
+    async def is_active(self, plan: VersionPlan) -> bool:
+        slot = await self.repo.get_slot(plan.slot_id, fresh=True)
+        return slot is not None and slot.active_member_id == plan.member_id
+
+    async def record_named(self, plan: VersionPlan) -> None:
+        """The file of ``plan`` now holds the official name: make it active
+        and remember the name. No commit."""
+        slot = await self.repo.get_slot(plan.slot_id, fresh=True)
+        if slot is None:
+            return
+        stem = posixpath.splitext(posixpath.basename(plan.official_path))[0]
+        if slot.active_member_id == plan.member_id and slot.official_name == stem:
+            return
+        if not await self.repo.place(slot.id, plan.member_id, slot.version, official_name=stem):
+            await self.repo.set_active(slot.id, plan.member_id)
+
+    async def record_unmanaged(self, plan: VersionPlan, target: str) -> None:
+        """A file AutoBangumi does not know holds the official name. No commit."""
+        member = await self.repo.get_member(plan.member_id, fresh=True)
+        if member is not None:
+            await self.repo.hold_member(
+                member.id, HoldReason.UNMANAGED_NAME,
+                f"正式檔名 {posixpath.basename(target)} 被不認得的檔案佔用", member.version,
+            )
