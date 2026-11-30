@@ -81,12 +81,15 @@ def test_domain_models_package_registers_all_tables():
     assert set(tables.split(",")) == {
         "bangumi",
         "bangumi_merge_history",
+        "episode_slot",
         "mikan_episode_ref",
         "pending_torrent_enrichment",
         "rssitem",
         "series",
+        "slot_member",
         "torrent",
         "user",
+        "version_swap",
     }
     assert "uq_torrent_hash_unbound" in set(torrent_indexes.split(","))
 
@@ -126,6 +129,7 @@ def test_baseline_upgrade_on_empty_db_matches_metadata(tmp_path):
     import module.domain.models.mikan_ref  # noqa: F401
     import module.domain.models.pending_enrichment  # noqa: F401
     import module.domain.models.merge_history  # noqa: F401
+    import module.domain.models.episode_version  # noqa: F401
 
     model_tables = set(Base.metadata.tables.keys())
     assert db_tables == model_tables, (

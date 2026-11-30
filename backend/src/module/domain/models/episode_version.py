@@ -1,0 +1,186 @@
+"""Episode slots: one official name per episode, the releases that fit it, and swaps.
+
+``EpisodeSlot`` owns which member is active, which one the user pinned and
+which one started the slot's version line; each is one column, so a slot
+cannot be "pinned" without a member. ``VersionSwap`` owns how far one switch
+got and is the swap history. See ``module.domain.episode_versions`` for the
+decisions over them.
+"""
+
+import enum
+from datetime import datetime
+from typing import Optional
+
+from sqlalchemy import (
+    Boolean,
+    DateTime,
+    Enum,
+    ForeignKey,
+    Index,
+    Integer,
+    String,
+    UniqueConstraint,
+    text,
+)
+from sqlalchemy.orm import Mapped, mapped_column
+
+from module.domain.episode_versions import HoldReason
+
+from .base import Base, TimestampMixin, VersionMixin
+
+
+class MemberFileState(str, enum.Enum):
+    PENDING = "pending"
+    READY = "ready"
+    TRASHED = "trashed"
+    MISSING = "missing"
+
+
+class SwapTrigger(str, enum.Enum):
+    AUTO_UPGRADE = "auto_upgrade"
+    MANUAL_SWITCH = "manual_switch"
+    FOLLOW_LATEST = "follow_latest"
+    CONFLICT_RESOLVE = "conflict_resolve"
+
+
+class SwapStep(str, enum.Enum):
+    REQUESTED = "requested"
+    FETCHING = "fetching"
+    STAGED = "staged"
+    OLD_RETIRED = "old_retired"
+    PLACED = "placed"
+    DONE = "done"
+    FAILED = "failed"
+    CANCELLED = "cancelled"
+
+
+FINISHED_SWAP_STEPS = (SwapStep.DONE, SwapStep.FAILED, SwapStep.CANCELLED)
+_INFLIGHT_WHERE = "step NOT IN ('done', 'failed', 'cancelled')"
+
+
+def _enum(enum_class: type[enum.Enum]) -> Enum:
+    return Enum(enum_class, values_callable=lambda e: [x.value for x in e])
+
+
+class EpisodeSlot(Base, TimestampMixin, VersionMixin):
+    """One episode (or the movie) of a series season, named ``official_name`` plus an extension."""
+
+    __tablename__ = "episode_slot"
+
+    __table_args__ = (
+        UniqueConstraint("series_id", "season", "episode_key", name="uq_slot_key"),
+    )
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    series_id: Mapped[int] = mapped_column(
+        Integer, ForeignKey("series.id", ondelete="CASCADE"), nullable=False
+    )
+    season: Mapped[int] = mapped_column(Integer, nullable=False)
+    episode_key: Mapped[str] = mapped_column(String, nullable=False)
+    official_name: Mapped[str] = mapped_column(String, nullable=False)
+    active_member_id: Mapped[Optional[int]] = mapped_column(
+        Integer,
+        ForeignKey("slot_member.id", ondelete="SET NULL", use_alter=True),
+        nullable=True,
+    )
+    pinned_member_id: Mapped[Optional[int]] = mapped_column(
+        Integer,
+        ForeignKey("slot_member.id", ondelete="SET NULL", use_alter=True),
+        nullable=True,
+    )
+    lineage_member_id: Mapped[Optional[int]] = mapped_column(
+        Integer,
+        ForeignKey("slot_member.id", ondelete="SET NULL", use_alter=True),
+        nullable=True,
+    )
+
+
+class SlotMember(Base, TimestampMixin, VersionMixin):
+    """One file of one torrent that fits a slot; ``file_path`` is '' for a single-file torrent."""
+
+    __tablename__ = "slot_member"
+
+    __table_args__ = (
+        UniqueConstraint("slot_id", "torrent_id", "file_path", name="uq_slot_member"),
+        Index("ix_slot_member_torrent", "torrent_id"),
+    )
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    slot_id: Mapped[int] = mapped_column(
+        Integer, ForeignKey("episode_slot.id", ondelete="CASCADE"), nullable=False
+    )
+    torrent_id: Mapped[int] = mapped_column(
+        Integer, ForeignKey("torrent.id", ondelete="CASCADE"), nullable=False
+    )
+    file_path: Mapped[str] = mapped_column(
+        String, nullable=False, default="", server_default=""
+    )
+    release_version: Mapped[int] = mapped_column(
+        Integer, nullable=False, default=1, server_default=text("1")
+    )
+    version_marked: Mapped[bool] = mapped_column(
+        Boolean, nullable=False, default=False, server_default=text("0")
+    )
+    title_key: Mapped[str] = mapped_column(String, nullable=False)
+    episode_token: Mapped[Optional[str]] = mapped_column(String, nullable=True)
+    group_key: Mapped[str] = mapped_column(String, nullable=False)
+    shape: Mapped[str] = mapped_column(String, nullable=False)
+    file_size: Mapped[Optional[int]] = mapped_column(Integer, nullable=True)
+    file_state: Mapped[MemberFileState] = mapped_column(
+        _enum(MemberFileState),
+        nullable=False,
+        default=MemberFileState.PENDING,
+        server_default=MemberFileState.PENDING.value,
+    )
+    hold_reason: Mapped[Optional[HoldReason]] = mapped_column(
+        _enum(HoldReason), nullable=True
+    )
+    hold_detail: Mapped[Optional[str]] = mapped_column(String, nullable=True)
+    first_seen_at: Mapped[datetime] = mapped_column(DateTime, nullable=False)
+
+
+class VersionSwap(Base, TimestampMixin):
+    """One switch of a slot to another member, and where it got to.
+
+    ``staging_task_id`` and ``staging_file_id`` name the download task and
+    file this swap staged: the account may hold the same hash elsewhere, so
+    the staged copy is found by these, not by hash.
+    """
+
+    __tablename__ = "version_swap"
+
+    __table_args__ = (
+        Index(
+            "uq_swap_inflight",
+            "slot_id",
+            unique=True,
+            sqlite_where=text(_INFLIGHT_WHERE),
+        ),
+    )
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    slot_id: Mapped[int] = mapped_column(
+        Integer, ForeignKey("episode_slot.id", ondelete="CASCADE"), nullable=False
+    )
+    from_member_id: Mapped[Optional[int]] = mapped_column(
+        Integer, ForeignKey("slot_member.id", ondelete="SET NULL"), nullable=True
+    )
+    to_member_id: Mapped[int] = mapped_column(
+        Integer, ForeignKey("slot_member.id", ondelete="CASCADE"), nullable=False
+    )
+    trigger: Mapped[SwapTrigger] = mapped_column(_enum(SwapTrigger), nullable=False)
+    step: Mapped[SwapStep] = mapped_column(
+        _enum(SwapStep),
+        nullable=False,
+        default=SwapStep.REQUESTED,
+        server_default=SwapStep.REQUESTED.value,
+    )
+    staged_path: Mapped[Optional[str]] = mapped_column(String, nullable=True)
+    staging_task_id: Mapped[Optional[str]] = mapped_column(String, nullable=True)
+    staging_file_id: Mapped[Optional[str]] = mapped_column(String, nullable=True)
+    retired_file_id: Mapped[Optional[str]] = mapped_column(String, nullable=True)
+    retired_action: Mapped[Optional[str]] = mapped_column(String, nullable=True)
+    error_code: Mapped[Optional[str]] = mapped_column(String, nullable=True)
+    error_detail: Mapped[Optional[str]] = mapped_column(String, nullable=True)
+    deadline_at: Mapped[Optional[datetime]] = mapped_column(DateTime, nullable=True)
+    finished_at: Mapped[Optional[datetime]] = mapped_column(DateTime, nullable=True)

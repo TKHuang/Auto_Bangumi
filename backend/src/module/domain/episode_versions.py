@@ -36,6 +36,7 @@ class HoldReason(str, Enum):
     PARSE_DISAGREE = "parse_disagree"
     SIZE_ANOMALY = "size_anomaly"
     UNMANAGED_NAME = "unmanaged_name"
+    PRE_EXISTING = "pre_existing"
 
 
 class UpgradeRule(str, Enum):
@@ -376,6 +377,7 @@ _ALLOWED_ACTIONS: dict[HoldReason, frozenset[ConflictAction]] = {
     HoldReason.TITLE_MISMATCH: _OTHER_LINE_ACTIONS,
     HoldReason.SHAPE_MISMATCH: _OTHER_LINE_ACTIONS,
     HoldReason.SIZE_ANOMALY: _OTHER_LINE_ACTIONS,
+    HoldReason.PRE_EXISTING: _OTHER_LINE_ACTIONS,
     HoldReason.UNMANAGED_NAME: frozenset({ConflictAction.RECHECK}),
 }
 _FILE_REMOVING_ACTIONS = frozenset({ConflictAction.KEEP_CURRENT, ConflictAction.USE_THIS})

@@ -1,0 +1,332 @@
+"""Episode slots, their members and version swaps.
+
+Writes that race with another writer are conditional: a slot's pointers
+change only at the slot version the caller read, and a swap moves only from
+the step the caller saw. A False return means someone else changed it first.
+"""
+
+from collections.abc import Collection
+from datetime import datetime, timezone
+from typing import Optional
+
+from sqlalchemy import desc, select, update
+from sqlalchemy.dialects.sqlite import insert as sqlite_insert
+from sqlalchemy.exc import IntegrityError
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from module.domain.episode_versions import (
+    EpisodeKey,
+    HoldReason,
+    ReleaseFacts,
+    SlotView,
+)
+from module.domain.models.episode_version import (
+    FINISHED_SWAP_STEPS,
+    EpisodeSlot,
+    MemberFileState,
+    SlotMember,
+    SwapStep,
+    SwapTrigger,
+    VersionSwap,
+)
+from module.domain.models.torrent import Torrent
+
+
+def release_facts(member: SlotMember) -> ReleaseFacts:
+    return ReleaseFacts(
+        member_id=member.id,
+        group_key=member.group_key,
+        title_key=member.title_key,
+        episode_token=member.episode_token,
+        shape=member.shape,
+        release_version=member.release_version,
+        version_marked=member.version_marked,
+        first_seen_at=member.first_seen_at,
+        file_size=member.file_size,
+        hold_reason=member.hold_reason,
+    )
+
+
+class EpisodeVersionRepository:
+    def __init__(self, session: AsyncSession):
+        self.session = session
+
+    async def get_slot(self, slot_id: int, fresh: bool = False) -> Optional[EpisodeSlot]:
+        return await self.session.get(EpisodeSlot, slot_id, populate_existing=fresh)
+
+    async def get_slot_by_key(self, key: EpisodeKey) -> Optional[EpisodeSlot]:
+        result = await self.session.execute(
+            select(EpisodeSlot).where(
+                EpisodeSlot.series_id == key.series_id,
+                EpisodeSlot.season == key.season,
+                EpisodeSlot.episode_key == key.key,
+            )
+        )
+        return result.scalar_one_or_none()
+
+    async def get_or_create_slot(
+        self, key: EpisodeKey, official_name: str
+    ) -> tuple[EpisodeSlot, bool]:
+        """The slot for ``key``, created with ``official_name`` if it did not exist."""
+        stmt = (
+            sqlite_insert(EpisodeSlot)
+            .values(
+                series_id=key.series_id,
+                season=key.season,
+                episode_key=key.key,
+                official_name=official_name,
+            )
+            .on_conflict_do_nothing(index_elements=["series_id", "season", "episode_key"])
+        )
+        created = (await self.session.execute(stmt)).rowcount == 1
+        slot = await self.get_slot_by_key(key)
+        assert slot is not None
+        return slot, created
+
+    async def list_slots(
+        self, series_id: int, season: Optional[int] = None
+    ) -> list[EpisodeSlot]:
+        stmt = select(EpisodeSlot).where(EpisodeSlot.series_id == series_id)
+        if season is not None:
+            stmt = stmt.where(EpisodeSlot.season == season)
+        result = await self.session.execute(
+            stmt.order_by(EpisodeSlot.season, EpisodeSlot.episode_key)
+        )
+        return list(result.scalars().all())
+
+    async def get_member(self, member_id: int, fresh: bool = False) -> Optional[SlotMember]:
+        return await self.session.get(SlotMember, member_id, populate_existing=fresh)
+
+    async def add_member(
+        self,
+        slot_id: int,
+        torrent_id: int,
+        file_path: str,
+        facts: ReleaseFacts,
+        file_state: MemberFileState = MemberFileState.PENDING,
+    ) -> tuple[SlotMember, bool]:
+        """The member for this file of this torrent in the slot, added from ``facts`` if new.
+
+        ``facts.member_id`` is ignored; an existing member is returned unchanged.
+        """
+        stmt = (
+            sqlite_insert(SlotMember)
+            .values(
+                slot_id=slot_id,
+                torrent_id=torrent_id,
+                file_path=file_path,
+                release_version=facts.release_version,
+                version_marked=facts.version_marked,
+                title_key=facts.title_key,
+                episode_token=facts.episode_token,
+                group_key=facts.group_key,
+                shape=facts.shape,
+                file_size=facts.file_size,
+                file_state=file_state,
+                hold_reason=facts.hold_reason,
+                first_seen_at=facts.first_seen_at,
+            )
+            .on_conflict_do_nothing(index_elements=["slot_id", "torrent_id", "file_path"])
+        )
+        created = (await self.session.execute(stmt)).rowcount == 1
+        result = await self.session.execute(
+            select(SlotMember).where(
+                SlotMember.slot_id == slot_id,
+                SlotMember.torrent_id == torrent_id,
+                SlotMember.file_path == file_path,
+            )
+        )
+        return result.scalar_one(), created
+
+    async def members_of(self, slot_id: int) -> list[SlotMember]:
+        result = await self.session.execute(
+            select(SlotMember)
+            .where(SlotMember.slot_id == slot_id)
+            .order_by(SlotMember.first_seen_at, SlotMember.id)
+        )
+        return list(result.scalars().all())
+
+    async def members_of_torrent(self, torrent_id: int) -> list[SlotMember]:
+        result = await self.session.execute(
+            select(SlotMember).where(SlotMember.torrent_id == torrent_id).order_by(SlotMember.id)
+        )
+        return list(result.scalars().all())
+
+    async def slot_view(self, slot: EpisodeSlot) -> SlotView:
+        """``slot`` as ``decide`` sees it, reading its members and swaps now."""
+        members = {member.id: member for member in await self.members_of(slot.id)}
+        active = members.get(slot.active_member_id) if slot.active_member_id else None
+        lineage = members.get(slot.lineage_member_id) if slot.lineage_member_id else None
+        return SlotView(
+            slot_id=slot.id,
+            active=release_facts(active) if active else None,
+            lineage=release_facts(lineage) if lineage else None,
+            pinned_member_id=slot.pinned_member_id,
+            swap_in_flight=await self.inflight_swap(slot.id) is not None,
+            auto_paused=await self.series_has_multi_candidates(slot.series_id),
+        )
+
+    async def _update_slot(self, slot_id: int, expected_version: int, **values) -> bool:
+        result = await self.session.execute(
+            update(EpisodeSlot)
+            .where(EpisodeSlot.id == slot_id, EpisodeSlot.version == expected_version)
+            .values(
+                **values,
+                version=EpisodeSlot.version + 1,
+                updated_at=datetime.now(timezone.utc),
+            )
+            .execution_options(synchronize_session=False)
+        )
+        return result.rowcount == 1
+
+    async def place(
+        self,
+        slot_id: int,
+        member_id: int,
+        expected_version: int,
+        official_name: Optional[str] = None,
+    ) -> bool:
+        """Make ``member_id`` active. The first member placed also becomes the lineage."""
+        slot = await self.get_slot(slot_id, fresh=True)
+        if slot is None or slot.version != expected_version:
+            return False
+        values: dict = {"active_member_id": member_id}
+        if slot.lineage_member_id is None:
+            values["lineage_member_id"] = member_id
+        if official_name is not None:
+            values["official_name"] = official_name
+        return await self._update_slot(slot_id, expected_version, **values)
+
+    async def set_pinned(
+        self, slot_id: int, member_id: Optional[int], expected_version: int
+    ) -> bool:
+        """Pin ``member_id``, or follow the latest again when it is None."""
+        return await self._update_slot(slot_id, expected_version, pinned_member_id=member_id)
+
+    async def _update_member(self, member_id: int, expected_version: int, **values) -> bool:
+        result = await self.session.execute(
+            update(SlotMember)
+            .where(SlotMember.id == member_id, SlotMember.version == expected_version)
+            .values(
+                **values,
+                version=SlotMember.version + 1,
+                updated_at=datetime.now(timezone.utc),
+            )
+            .execution_options(synchronize_session=False)
+        )
+        return result.rowcount == 1
+
+    async def hold_member(
+        self, member_id: int, reason: HoldReason, detail: str, expected_version: int
+    ) -> bool:
+        return await self._update_member(
+            member_id, expected_version, hold_reason=reason, hold_detail=detail
+        )
+
+    async def clear_hold(self, member_id: int, expected_version: int) -> bool:
+        return await self._update_member(
+            member_id, expected_version, hold_reason=None, hold_detail=None
+        )
+
+    async def held_members(
+        self, bangumi_id: Optional[int] = None
+    ) -> list[tuple[EpisodeSlot, SlotMember]]:
+        """Every held member with its slot, for the version center."""
+        stmt = (
+            select(EpisodeSlot, SlotMember)
+            .join(SlotMember, SlotMember.slot_id == EpisodeSlot.id)
+            .where(SlotMember.hold_reason.is_not(None))
+        )
+        if bangumi_id is not None:
+            stmt = stmt.join(Torrent, Torrent.id == SlotMember.torrent_id).where(
+                Torrent.bangumi_id == bangumi_id
+            )
+        result = await self.session.execute(
+            stmt.order_by(EpisodeSlot.series_id, EpisodeSlot.season, EpisodeSlot.episode_key, SlotMember.id)
+        )
+        return [(slot, member) for slot, member in result.all()]
+
+    async def series_has_multi_candidates(self, series_id: int) -> bool:
+        result = await self.session.execute(
+            select(SlotMember.id)
+            .join(EpisodeSlot, EpisodeSlot.id == SlotMember.slot_id)
+            .where(
+                EpisodeSlot.series_id == series_id,
+                SlotMember.hold_reason == HoldReason.MULTI_CANDIDATES,
+            )
+            .limit(1)
+        )
+        return result.first() is not None
+
+    async def create_swap(
+        self,
+        slot_id: int,
+        to_member_id: int,
+        trigger: SwapTrigger,
+        from_member_id: Optional[int] = None,
+        deadline_at: Optional[datetime] = None,
+    ) -> Optional[VersionSwap]:
+        """A new requested swap, or None while the slot already has one in flight."""
+        swap = VersionSwap(
+            slot_id=slot_id,
+            from_member_id=from_member_id,
+            to_member_id=to_member_id,
+            trigger=trigger,
+            step=SwapStep.REQUESTED,
+            deadline_at=deadline_at,
+        )
+        try:
+            async with self.session.begin_nested():
+                self.session.add(swap)
+        except IntegrityError:
+            return None
+        return swap
+
+    async def inflight_swap(self, slot_id: int) -> Optional[VersionSwap]:
+        result = await self.session.execute(
+            select(VersionSwap).where(
+                VersionSwap.slot_id == slot_id,
+                VersionSwap.step.not_in(FINISHED_SWAP_STEPS),
+            )
+        )
+        return result.scalar_one_or_none()
+
+    async def inflight_swaps(self) -> list[VersionSwap]:
+        result = await self.session.execute(
+            select(VersionSwap)
+            .where(VersionSwap.step.not_in(FINISHED_SWAP_STEPS))
+            .order_by(VersionSwap.id)
+        )
+        return list(result.scalars().all())
+
+    async def advance_swap(
+        self, swap_id: int, expected_step: SwapStep, new_step: SwapStep, **values
+    ) -> bool:
+        """Move a swap from ``expected_step`` to ``new_step``, writing ``values`` with it."""
+        if new_step in FINISHED_SWAP_STEPS:
+            values.setdefault("finished_at", datetime.now(timezone.utc))
+        result = await self.session.execute(
+            update(VersionSwap)
+            .where(VersionSwap.id == swap_id, VersionSwap.step == expected_step)
+            .values(step=new_step, updated_at=datetime.now(timezone.utc), **values)
+            .execution_options(synchronize_session=False)
+        )
+        return result.rowcount == 1
+
+    async def swaps_of_slot(self, slot_id: int, limit: int = 5) -> list[VersionSwap]:
+        result = await self.session.execute(
+            select(VersionSwap)
+            .where(VersionSwap.slot_id == slot_id)
+            .order_by(desc(VersionSwap.id))
+            .limit(limit)
+        )
+        return list(result.scalars().all())
+
+    async def recent_swaps(
+        self, limit: int = 20, triggers: Optional[Collection[SwapTrigger]] = None
+    ) -> list[VersionSwap]:
+        stmt = select(VersionSwap)
+        if triggers:
+            stmt = stmt.where(VersionSwap.trigger.in_(list(triggers)))
+        result = await self.session.execute(stmt.order_by(desc(VersionSwap.id)).limit(limit))
+        return list(result.scalars().all())

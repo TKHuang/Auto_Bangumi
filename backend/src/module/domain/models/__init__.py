@@ -2,6 +2,14 @@
 
 from .bangumi import Bangumi
 from .base import Base, TimestampMixin, VersionMixin
+from .episode_version import (
+    EpisodeSlot,
+    MemberFileState,
+    SlotMember,
+    SwapStep,
+    SwapTrigger,
+    VersionSwap,
+)
 from .merge_history import BangumiMergeHistory
 from .mikan_ref import MikanEpisodeRef
 from .pending_enrichment import PendingTorrentEnrichment
@@ -16,12 +24,18 @@ __all__ = [
     "VersionMixin",
     "Bangumi",
     "BangumiMergeHistory",
+    "EpisodeSlot",
+    "MemberFileState",
     "MikanEpisodeRef",
     "PendingTorrentEnrichment",
     "RenameStatus",
+    "SlotMember",
+    "SwapStep",
+    "SwapTrigger",
     "Torrent",
     "TorrentState",
     "RSSItem",
     "Series",
     "User",
+    "VersionSwap",
 ]

@@ -391,7 +391,13 @@ class TestVersionCenterActions:
 
     @pytest.mark.parametrize(
         "reason",
-        [HoldReason.OTHER_GROUP, HoldReason.TITLE_MISMATCH, HoldReason.SHAPE_MISMATCH, HoldReason.SIZE_ANOMALY],
+        [
+            HoldReason.OTHER_GROUP,
+            HoldReason.TITLE_MISMATCH,
+            HoldReason.SHAPE_MISMATCH,
+            HoldReason.SIZE_ANOMALY,
+            HoldReason.PRE_EXISTING,
+        ],
     )
     def test_other_lines_offer_keep_use_or_both(self, reason):
         assert allowed_actions_for_hold_reason(reason) == {
