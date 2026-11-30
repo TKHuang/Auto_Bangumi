@@ -4,7 +4,8 @@ I3  nothing is retired before the release switched to is a verified file;
 I6  a pinned slot never switches on its own;
 I8  a swap killed after any cloud change ends as one that ran through;
 I9  a failed swap leaves the file in use and the active member as they were,
-    except ``name_taken`` (the old file is in the recycle bin, its id kept).
+    except ``name_taken`` and ``source_dead`` after the retire (the old file
+    is in the recycle bin, its id kept).
 """
 
 import posixpath
@@ -661,3 +662,289 @@ async def test_pikpak_never_switches_to_a_same_named_file_of_no_task(world):
     assert swap.step == SwapStep.FETCHING and drive.trash_calls == []
     assert drive.id_of(f"{SEASON}/{OFFICIAL}.mp4") == official
     assert drive.items[imposter]["name"] == basename
+
+
+async def test_qbittorrent_keeps_the_old_file_while_the_new_one_downloads_again(world):
+    """Review: a rechecked v2 at 0% still reported its full size, and v1 was deleted."""
+    from tests.test_services.test_qbittorrent_single_files import stateful_qb
+
+    def entry(torrent_hash, name, file_name, progress):
+        return {"hash": torrent_hash, "name": name, "state": "uploading" if progress == 1 else "downloading",
+                "progress": progress, "save_path": SEASON, "size": 1000,
+                "files": [{"name": file_name, "size": 1000, "progress": progress}]}
+
+    state = {V1_HASH: entry(V1_HASH, V1_NAME, f"{OFFICIAL}.mp4", 1),
+             V2_HASH: entry(V2_HASH, V2_NAME, f"{V2_NAME}.mp4", 1)}
+    service = VersionSwapService(
+        world.session, stateful_qb(state), VersionPolicy(True, True, "delete"), now=lambda: world.clock
+    )
+    [swap_id] = await service.reconcile_slots()
+    await service.advance_swap_step(swap_id)
+    state[V2_HASH] = entry(V2_HASH, V2_NAME, f"{V2_NAME}.mp4", 0)
+
+    await service.drive(swap_id)
+
+    assert (await world.swap(swap_id)).step == SwapStep.STAGED and V1_HASH in state
+
+    state[V2_HASH] = entry(V2_HASH, V2_NAME, f"{V2_NAME}.mp4", 1)
+    await service.drive(swap_id)
+
+    assert (await world.swap(swap_id)).step == SwapStep.DONE and list(state) == [V2_HASH]
+
+
+async def test_a_release_still_downloading_in_the_season_folder_is_waited_for(world):
+    world.cloud.live(SEASON)[f"{V2_NAME}.mp4"].complete = False
+    swap_id = await world.start("v2")
+
+    await world.service().drive(swap_id)
+
+    assert (await world.swap(swap_id)).step == SwapStep.REQUESTED and world.cloud.retired == []
+
+
+async def test_use_this_still_checks_the_file_reads_as_this_episode(world):
+    """Review: "use this one" put an episode 7 file under episode 6 and retired episode 6."""
+    world.cloud.live(SEASON)[f"{V2_NAME}.mp4"].name = "[Group] Show - 07 [1080p].mp4"
+    swap_id = await world.start("v2", SwapTrigger.CONFLICT_RESOLVE)
+
+    await world.service().drive(swap_id)
+
+    swap = await world.swap(swap_id)
+    assert swap.step == SwapStep.FAILED and swap.error_code == SwapError.VERIFY_MISMATCH
+    assert world.cloud.retired == [] and world.cloud.live(SEASON)[f"{OFFICIAL}.mp4"].torrent_hash == V1_HASH
+
+
+async def test_an_assigned_episode_is_not_read_again(world):
+    world.cloud.live(SEASON)[f"{V2_NAME}.mp4"].name = "[Group] Show - 07 [1080p].mp4"
+    swap_id = await world.start("v2", SwapTrigger.MANUAL_ASSIGN)
+
+    await world.service().drive(swap_id)
+
+    assert (await world.swap(swap_id)).step == SwapStep.DONE
+    assert world.cloud.live(SEASON)[f"{OFFICIAL}.mp4"].torrent_hash == V2_HASH
+
+
+async def test_disabling_the_replaced_release_rule_stops_a_staged_swap(world):
+    """Review: v1's rule was disabled (files kept) after the swap reached staged; v1 was still retired."""
+    from module.services.bangumi_rules import disable_rule
+
+    source_rule = world.torrents["v1"].bangumi_id
+    source = await world.session.get(Bangumi, source_rule)
+    other = Bangumi(series_id=source.series_id, group_name=source.group_name)
+    world.session.add(other)
+    await world.session.flush()
+    world.torrents["v2"].bangumi_id = other.id
+    await world.session.commit()
+    service = world.service()
+    [swap_id] = await service.reconcile_slots()
+    await service.advance_swap_step(swap_id)
+    assert (await world.swap(swap_id)).step == SwapStep.STAGED
+
+    result = await disable_rule(world.session, source_rule, delete_files=False)
+    await service.drive(swap_id)
+
+    swap = await world.swap(swap_id)
+    assert result.status_code == 200
+    assert swap.step == SwapStep.FAILED and swap.error_code == SwapError.RULE_DISABLED
+    assert world.cloud.retired == []
+
+
+async def test_a_rerun_of_placed_never_retires_the_new_release_subtitles(world):
+    """Review: a crash after the v2 subtitle took the official name, then the rerun retired it."""
+    world.cloud.live(SEASON)[f"{V2_NAME}.mp4"].name = f"{OFFICIAL}v2.mp4"
+    new_subtitle = world.cloud.put(SEASON, f"{OFFICIAL}v2.chs.ass", V2_HASH, size=99)
+    swap_id = await world.start("v2")
+    service = world.service()
+    while (await world.swap(swap_id)).step != SwapStep.PLACED:
+        assert await service.advance_swap_step(swap_id)
+    world.cloud.crash_on(2)
+
+    await service.drive(swap_id)
+    assert (await world.swap(swap_id)).step == SwapStep.PLACED
+    await service.drive(swap_id)
+
+    swap = await world.swap(swap_id)
+    assert swap.step == SwapStep.DONE and swap.old_subtitles_retired
+    assert world.cloud.files[new_subtitle].state == "live"
+    assert world.cloud.files[new_subtitle].name == f"{OFFICIAL}.chs.ass"
+
+
+async def test_a_failing_subtitle_rename_then_a_rerun_keeps_every_new_subtitle(world, monkeypatch):
+    """Review (Thermo M1): the second subtitle's rename failed once; the rerun retired the first."""
+    world.cloud.live(SEASON)[f"{V2_NAME}.mp4"].name = f"{OFFICIAL}v2.mp4"
+    chs = world.cloud.put(SEASON, f"{OFFICIAL}v2.chs.ass", V2_HASH, size=10)
+    cht = world.cloud.put(SEASON, f"{OFFICIAL}v2.cht.ass", V2_HASH, size=10)
+    real = world.cloud.place_file
+    calls = {"subtitles": 0}
+
+    async def flaky(source, dest_folder, dest_name):
+        if dest_name.endswith(".ass"):
+            calls["subtitles"] += 1
+            if calls["subtitles"] == 2:
+                raise RuntimeError("transient PikPak error")
+        return await real(source, dest_folder, dest_name)
+
+    monkeypatch.setattr(world.cloud, "place_file", flaky)
+    swap_id = await world.start("v2", SwapTrigger.CONFLICT_RESOLVE)
+    await world.service().drive(swap_id)
+    assert (await world.swap(swap_id)).step == SwapStep.PLACED
+
+    await world.service().drive(swap_id)
+
+    assert (await world.swap(swap_id)).step == SwapStep.DONE
+    assert [world.cloud.files[f].state for f in (chs, cht)] == ["live", "live"]
+    assert sorted(world.cloud.files[f].name for f in (chs, cht)) == [f"{OFFICIAL}.chs.ass", f"{OFFICIAL}.cht.ass"]
+
+
+async def test_a_resumed_retire_keeps_the_action_it_recorded(world):
+    """Review: the settings changed from trash to delete mid-swap; the old file was deleted for good."""
+    swap_id = await world.start("v2")
+    world.cloud.crash_on(1)
+    await world.service(POLICY).drive(swap_id)
+    pending = await world.swap(swap_id)
+    assert pending.step == SwapStep.STAGED and pending.retired_action == "trash"
+
+    await world.service(VersionPolicy(True, True, "delete")).drive(swap_id)
+
+    done = await world.swap(swap_id)
+    assert done.step == SwapStep.DONE and done.retired_action == "trash"
+    assert world.cloud.files[done.retired_file_id].state == "trashed"
+
+
+async def test_pikpak_switches_back_after_the_staged_task_was_cleaned(world):
+    """Review: v2 placed from staging lost its owner when its staging task was removed; v1 could not come back."""
+    official = f"{OFFICIAL}.mp4"
+    staged = staging_folder(world.slot_id)
+    drive = Drive({"Bangumi": {"Show": {"Season 1": {official: 1000}}}})
+
+    def task(task_id, torrent_hash, path):
+        return {"id": task_id, "phase": "PHASE_TYPE_COMPLETE",
+                "file_url": f"magnet:?xt=urn:btih:{torrent_hash}", "file_id": drive.id_of(path)}
+
+    tasks = Tasks([task("old", V1_HASH, f"{SEASON}/{official}")])
+    service = VersionSwapService(world.session, pikpak_on(drive, tasks), POLICY, now=lambda: world.clock)
+    world.cloud = None
+
+    async def switch_to(label, torrent_hash, name):
+        swap_id = await world.start(label)
+        await service.advance_swap_step(swap_id)
+        pending = await world.swap(swap_id)
+        assert pending.step == SwapStep.FETCHING
+        drive._add(drive.id_of(staged), {f"{name}.mp4": 1000})
+        tasks.tasks.append(task(pending.staging_task_id, torrent_hash, f"{staged}/{name}.mp4"))
+        await service.drive(swap_id)
+        return await world.swap(swap_id)
+
+    v2 = world.members["v2"]
+    await world.repo.set_file_state(v2, MemberFileState.TRASHED)
+    await world.session.commit()
+    first = await switch_to("v2", V2_HASH, V2_NAME)
+    placed = drive.id_of(f"{SEASON}/{official}")
+    assert first.step == SwapStep.DONE
+    assert (await world.repo.get_member(v2, fresh=True)).cloud_file_id == placed
+
+    second = await switch_to("v1", V1_HASH, V1_NAME)
+
+    assert (second.step, second.error_code) == (SwapStep.DONE, None)
+    assert drive.items[placed]["state"] != "live"
+    assert (await world.repo.get_member(v2, fresh=True)).cloud_file_id is None
+
+
+async def test_a_stranger_under_the_official_name_is_never_retired_even_with_a_recorded_id(world):
+    v1 = world.members["v1"]
+    await world.repo.set_file_state(v1, MemberFileState.READY, cloud_file_id="not-this-file")
+    await world.session.commit()
+    world.cloud.live(SEASON)[f"{OFFICIAL}.mp4"].torrent_hash = "8" * 40
+    swap_id = await world.start("v2")
+
+    await world.service().drive(swap_id)
+
+    swap = await world.swap(swap_id)
+    assert swap.step == SwapStep.FAILED and swap.error_code == SwapError.RETIRE_REFUSED
+    assert world.cloud.retired == []
+
+
+async def test_raw_named_subtitles_of_the_new_release_take_the_official_name(world):
+    """Review: ``[Group] Show - 06v2 [1080p].chs.ass`` kept its name; the media parser refused ``.ass``."""
+    subtitle = world.cloud.put(SEASON, f"{V2_NAME}.chs.ass", "0" * 40, size=99)
+    swap_id = await world.start("v2")
+
+    await world.service().drive(swap_id)
+
+    assert (await world.swap(swap_id)).step == SwapStep.DONE
+    assert world.cloud.files[subtitle].name == f"{OFFICIAL}.chs.ass"
+    assert world.cloud.names(SEASON) == [f"{OFFICIAL}.chs.ass", f"{OFFICIAL}.mp4", "Show S01E07.mp4"]
+
+
+async def test_a_subtitle_of_the_new_release_download_takes_the_official_name(world):
+    subtitle = world.cloud.put(SEASON, "subs-from-the-torrent.cht.ass", V2_HASH, size=99)
+    swap_id = await world.start("v2")
+
+    await world.service().drive(swap_id)
+
+    assert world.cloud.files[subtitle].name == f"{OFFICIAL}.cht.ass"
+
+
+async def test_an_assigned_episode_never_lands_beside_a_file_of_another_extension(world):
+    """Review: assigning to E07 beside an unmanaged ``Show S01E07.mkv`` left two E07 files."""
+    world.cloud.live(SEASON)["Show S01E07.mp4"].name = "Show S01E07.mkv"
+    repo = world.repo
+    dest, _ = await repo.get_or_create_slot(EpisodeKey((await world.slot()).series_id, 1, "E07"), "Show S01E07")
+    v2 = await repo.get_member(world.members["v2"], fresh=True)
+    from module.repositories.episode_version import release_facts
+
+    moved, _ = await repo.add_member(dest.id, v2.torrent_id, "", release_facts(v2), MemberFileState.READY)
+    swap = await repo.create_swap(dest.id, moved.id, SwapTrigger.MANUAL_ASSIGN)
+    await world.session.commit()
+
+    await world.service().drive(swap.id)
+
+    done = await world.swap(swap.id)
+    assert done.step == SwapStep.FAILED and done.error_code == SwapError.NAME_TAKEN
+    assert [n for n in world.cloud.names(SEASON) if n.startswith("Show S01E07.")] == ["Show S01E07.mkv"]
+    assert world.cloud.retired == []
+
+
+async def test_a_file_of_another_extension_taking_the_name_after_the_retire_fails_name_taken(world):
+    swap_id = await world.start("v2")
+    service = world.service()
+    while (await world.swap(swap_id)).step != SwapStep.OLD_RETIRED:
+        assert await service.advance_swap_step(swap_id)
+    world.cloud.put(SEASON, f"{OFFICIAL}.mkv", "8" * 40)
+
+    await service.drive(swap_id)
+
+    swap = await world.swap(swap_id)
+    assert swap.step == SwapStep.FAILED and swap.error_code == SwapError.NAME_TAKEN
+    assert swap.retired_file_id is not None
+    assert world.cloud.live(SEASON)[f"{V2_NAME}.mp4"].torrent_hash == V2_HASH
+
+
+class NoStaging(FakeCloud):
+    capabilities = DownloaderCapabilities(can_stage=False, retire_actions=frozenset({"trash", "delete"}))
+
+
+async def test_reconcile_starts_no_swap_a_downloader_that_cannot_stage_could_not_finish(world):
+    """Review (Thermo L2): ``can_stage`` was read nowhere; a qBittorrent swap back failed ``unsupported``."""
+    cloud = NoStaging()
+    cloud.files = world.cloud.files
+    await world.service().drive(await world.start("v2"))
+    slot = await world.slot()
+    await world.repo.set_pinned(world.slot_id, world.members["v1"], slot.version)
+    await world.session.commit()
+
+    created = await VersionSwapService(world.session, cloud, POLICY, now=lambda: world.clock).reconcile_slots()
+
+    assert created == []
+    assert len(await world.repo.swaps_of_slot(world.slot_id)) == 1
+
+
+async def test_a_swap_that_needs_staging_on_a_downloader_that_cannot_stage_fails_unsupported(world):
+    swap_id = await pin_back_to_v1(world)
+    cloud = NoStaging()
+    cloud.files = world.cloud.files
+
+    await VersionSwapService(world.session, cloud, POLICY, now=lambda: world.clock).drive(swap_id)
+
+    swap = await world.swap(swap_id)
+    assert swap.step == SwapStep.FAILED and swap.error_code == SwapError.UNSUPPORTED
+    assert cloud.staged_urls == []

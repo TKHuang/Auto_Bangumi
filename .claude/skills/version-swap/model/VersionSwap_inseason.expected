@@ -7,3 +7,4 @@ FailedKeepsTheOld pass
 RetiresOnlyTheOld pass
 NeverDone fail
 NeverNameTaken fail
+NeverLostAfterRetire fail

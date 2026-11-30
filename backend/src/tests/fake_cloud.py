@@ -42,6 +42,7 @@ class CloudFile:
     size: int
     torrent_hash: str
     state: str = "live"
+    complete: bool = True
 
 
 class FakeCloud:
@@ -119,7 +120,10 @@ class FakeCloud:
 
     async def list_folder(self, folder):
         return [
-            FileIdentity(folder=folder, name=f.name, file_id=f.file_id, size=f.size, owner_hash=f.torrent_hash)
+            FileIdentity(
+                folder=folder, name=f.name, file_id=f.file_id, size=f.size,
+                owner_hash=f.torrent_hash, complete=f.complete,
+            )
             for f in self.live(folder).values()
         ]
 

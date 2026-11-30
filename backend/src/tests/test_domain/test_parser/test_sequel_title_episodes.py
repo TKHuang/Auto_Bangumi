@@ -230,6 +230,14 @@ class TestVersionMark:
             pytest.param("[Group] Show - 06 [2160p AV1 OPUS]", None, id="av1_in_tags"),
             pytest.param("[Group] Lv2 Kara Cheat - 01 [1080p]", None, id="lv2_title"),
             pytest.param("[Group] Show Lv99 - 03 [HEVC AVC]", None, id="lv99_title"),
+            pytest.param("[Group] Show E06v2 [1080p]", 2, id="e_episode"),
+            pytest.param("[Group] Show EP06v2 [1080p]", 2, id="ep_episode"),
+            pytest.param("[Group] Show S01E06v2 [1080p]", 2, id="season_episode"),
+            pytest.param("[Group] Show - 06 [x264v2]", None, id="x264_tag"),
+            pytest.param("[Group] Show - 06 [h264v2]", None, id="h264_tag"),
+            pytest.param("[Group] Show - 06 [h265v2]", None, id="h265_tag"),
+            pytest.param("[Group] Show - 06 [vp9v2]", None, id="vp9_tag"),
+            pytest.param("[Group] Show - 06 [av1v2]", None, id="av1_tag"),
         ],
     )
     def test_version(self, parser: BangumiParser, title, version):
@@ -239,6 +247,10 @@ class TestVersionMark:
         parsed = parser.parse("[Group] Lv2 Kara Cheat - 01v2 [1080p]")
         assert (parsed.episode, parsed.version, parsed.episode_token) == (1, 2, "01")
         assert "Lv2" in release_title_key("[Group] Lv2 Kara Cheat - 01v2 [1080p]")
+
+    def test_a_codec_tag_ending_in_v2_stays_in_the_title_key(self):
+        assert release_title_key("[Group] Show - 06 [x264v2]") == "[Group] Show - 06 [x264v2]"
+        assert release_title_key("[Group] Show - 06 [x264v2]") != release_title_key("[Group] Show - 06 [x264]")
 
     def test_codec_tags_stay_in_the_title_key(self):
         assert release_title_key("[Group] Show - 06 [1080p][AV1]") == "[Group] Show - 06 [1080p][AV1]"

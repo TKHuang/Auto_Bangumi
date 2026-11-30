@@ -12,12 +12,12 @@ A swap removes the file in use only after the release it switches to is a verifi
 | Rule | Design | Plain sentence | Harm when broken |
 |---|---|---|---|
 | `OneActiveNamed` | I1 | With no swap in flight, the active member's file holds the official name (`name_taken` aside). | The library shows one release while the slot says another, or nothing. |
-| `DownloadBeforeDelete` | I3 | The file in use is retired only once the new release is a verified file. | An episode disappears because its replacement never downloaded. |
+| `DownloadBeforeDelete` | I3 | The file in use is retired only while the new release is a verified file, whole on disk (not one a qBittorrent recheck is downloading again). | An episode disappears because its replacement never downloaded. |
 | `PinnedNeverAuto` | I6 | An automatic swap never runs on a pinned slot. | The release you chose is replaced behind your back. |
 | `RerunAddsNothing` | I8 | A rerun never stages the release twice or retires a second file. | Duplicate downloads, or a second file in the recycle bin. |
-| `FailedKeepsTheOld` | I9 | A failed swap leaves the old release active and its file where it was, except `name_taken`. | A failure leaves the episode missing. |
-| `RetiresOnlyTheOld` | | Only the old release's own download is retired, never a file the owner put under the name. | Someone else's file ends up in the recycle bin. |
-| `NeverDone`, `NeverNameTaken` | | Witnesses, expected to fail: `done` and `name_taken` are reachable. | |
+| `FailedKeepsTheOld` | I9 | A failed swap leaves the old release active and its file where it was, except the two failures after the retire (`name_taken`, and `source_dead` when the new file vanished after it), which keep the retired file's id. | A failure leaves the episode missing with no way back. |
+| `RetiresOnlyTheOld` | | Only the old release's own file is retired (by the id recorded when it was placed, or as its download), never a file the owner put under the name. | Someone else's file ends up in the recycle bin. |
+| `NeverDone`, `NeverNameTaken`, `NeverLostAfterRetire` | | Witnesses, expected to fail: `done`, `name_taken` and `source_dead` after the retire are reachable. | |
 
 ## Run
 
@@ -34,10 +34,11 @@ About 15 seconds (TLC needs a local socket; outside a sandbox it just runs). Exi
 | `VersionSwap_noadopt.cfg` | `RerunAddsNothing` fails when `requested` stages without `inspect_staged` first. |
 | `VersionSwap_rerunbug.cfg` | `FailedKeepsTheOld` fails with the `_staged` rerun before its fix (a new holder of the name made it `retire_refused` after the old file was retired). |
 | `VersionSwap_nocheck.cfg` | `DownloadBeforeDelete` and `RetiresOnlyTheOld` fail with `_staged` before its fix: it neither checked that the new file was still there nor that the file under the name was the old release's download. |
+| `VersionSwap_incomplete.cfg` | `DownloadBeforeDelete` fails with `_staged` before its Phase 4E fix: a release in the Season folder that qBittorrent rechecked and downloads again (`FileIdentity.complete` False) counted as there. |
 
 ## Known findings (current code)
 
-None. `VersionSwap_rerunbug.cfg` pins the bug fixed in `_staged`: a rerun with `retired_file_id` recorded now goes on to `old_retired` whoever holds the name, and placing reports `name_taken`. `VersionSwap_nocheck.cfg` pins the two found by the Phase 4B review: `_staged` now fails `source_dead` when the verified file is gone and `retire_refused` when the file under the name is not the old release's download (`FileIdentity.owner_hash`).
+None. `VersionSwap_rerunbug.cfg` pins the bug fixed in `_staged`: a rerun with `retired_file_id` recorded now goes on to `old_retired` whoever holds the name, and placing reports `name_taken`. `VersionSwap_nocheck.cfg` pins the two found by the Phase 4B review: `_staged` now fails `source_dead` when the verified file is gone and `retire_refused` when the file under the name is not the old release's file (`SlotMember.cloud_file_id` or `FileIdentity.owner_hash`). `VersionSwap_incomplete.cfg` pins the one found by the Phase 4C recheck: `requested` and `staged` now wait while the new file is not `complete`.
 
 ## What the model covers
 
@@ -48,12 +49,12 @@ None. `VersionSwap_rerunbug.cfg` pins the bug fixed in `_staged`: a rerun with `
 | `ReqInSeason` | `_requested` -> `_source_in_season` -> `_verify` -> `_stage_done` |
 | `ReqStage`, `ReqRecord` | `_requested`: `inspect_staged` (adopt) else `stage_torrent`, then `advance_swap(requested, fetching)` |
 | `FetchReady`, `FetchFail` | `_fetching`: `inspect_staged`, `_verify`, `_expired`, `_fail` (cleans with `cleanup_staging`) |
-| `StLost`, `StNotOwner` | `_staged`: `_still_there` false -> `source_dead`; the holder's `owner_hash` is not the old release's hash -> `retire_refused` |
-| `StRecord`, `StRetire`, `StRefused`, `StDone` | `_staged`: write `retired_file_id`, `retire_file`, REFUSED -> `retire_refused`, RETIRED / ALREADY_GONE -> `old_retired` |
+| `StLost`, `StTimeout`, `StNotOwner` | `_staged`: `_staged_file` None -> `source_dead` (the retired id kept when the old file is already gone); not `complete` -> waits, past the time limit with nothing recorded -> `timeout`; the holder is not the old release's file (`member_media`: its `cloud_file_id` or its hash as `owner_hash`) -> `retire_refused` |
+| `StRecord`, `StRetire`, `StRefused`, `StDone` | `_staged`: write `retired_file_id` and `retired_action`, `retire_file` with the recorded action, REFUSED -> `retire_refused`, RETIRED / ALREADY_GONE -> `old_retired` |
 | `OrPlace`, `OrRecord`, `OrTaken` | `_old_retired`: `place_file`; OK -> `placed` + `set_active`; CONFLICT -> `name_taken` |
 | `Finish` | `_placed`: old subtitles retired, staging cleaned, `done` |
 | `Cancel` | `POST /bangumi/version-swaps/{id}/cancel` (only requested / fetching) |
-| `Vanish`, `Usurp` | Environment: the verified file disappears before the old one is retired; the owner moves the old file aside and saves their own under the name |
+| `Vanish`, `Recheck`, `Usurp` | Environment: the verified file disappears in `staged`, before or after the old one is retired; qBittorrent rechecks the new file in the Season folder and downloads it again; the owner moves the old file aside and saves their own under the name |
 
 Sync commit: the U6 commit on `TKHuang/feat-episode-version-p2` (see `git log -- .claude/skills/version-swap`).
 
@@ -64,4 +65,4 @@ Sync commit: the U6 commit on `TKHuang/feat-episode-version-p2` (see `git log --
 
 ## Not covered
 
-Several slots or swaps at once (`uq_swap_inflight` keeps one per slot), subtitles (`placed` retires the old ones and names the new ones; `test_version_swap.py`), the delete-for-good branch of `retire_file` (a second call on the same id, covered by `test_pikpak_single_files.py`), a staged task created after a cancel landed (`_requested` cleans it when its record finds the swap cancelled; `test_version_swap.py`), the retry of a failed swap (a new swap, which `StNotOwner` covers), the verified file vanishing after the old one was retired.
+Several slots or swaps at once (`uq_swap_inflight` keeps one per slot), subtitles (`placed` retires the old ones, commits `old_subtitles_retired`, then names the new ones; `test_version_swap.py`), the delete-for-good branch of `retire_file` (a second call on the same id, covered by `test_pikpak_single_files.py`), a staged task created after a cancel landed (`_requested` cleans it when its record finds the swap cancelled; `test_version_swap.py`), the retry of a failed swap (a new swap, which `StNotOwner` covers), a disabled rule of either release (`rule_disabled` before anything is retired; `test_version_swap.py`), a file of another extension under the official name (`name_taken`; `test_version_swap.py`).

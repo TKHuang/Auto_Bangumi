@@ -56,6 +56,13 @@ def _field(item: Any, name: str, default: Any = None) -> Any:
         return getattr(item, name, default)
 
 
+def _progress(item: Any, missing: float) -> float:
+    try:
+        return float(_field(item, "progress", missing))
+    except (TypeError, ValueError):
+        return 0.0
+
+
 class QBittorrentDownloader:
     """qBittorrent downloader implementation using qbittorrent-api library."""
 
@@ -330,9 +337,14 @@ class QBittorrentDownloader:
         return result
 
     async def list_folder(self, folder: str) -> list[FileIdentity]:
+        """The files of the single-file torrents saved in ``folder``. A file
+        is ``complete`` only when its torrent reports progress 1 (and the
+        file too, when it reports its own): a rechecked torrent downloading
+        again still reports the full size of its file."""
         found: list[FileIdentity] = []
         for torrent, files in await self._single_file_torrents(folder=folder):
             torrent_hash = str(_field(torrent, "hash", "")).lower()
+            torrent_done = _progress(torrent, 0.0) >= 1.0
             for file in files:
                 name = str(_field(file, "name", ""))
                 if name and "/" not in name:
@@ -343,6 +355,7 @@ class QBittorrentDownloader:
                             file_id=torrent_hash,
                             size=int(_field(file, "size", 0) or 0),
                             owner_hash=torrent_hash,
+                            complete=torrent_done and _progress(file, 1.0) >= 1.0,
                         )
                     )
         return found

@@ -30,6 +30,7 @@ from module.domain.value_objects import (
 from module.repositories.bangumi import BangumiRepository
 from module.repositories.torrent import TorrentRepository
 from module.services.downloader.interface import (
+    FileIdentity,
     RenameOutcome,
     TorrentInfo,
 )
@@ -386,32 +387,38 @@ class RenamerService:
         if not candidates:
             return PlanResult()
 
-        listings: dict[str, dict[str, int]] = {}
+        listings: dict[str, dict[str, FileIdentity]] = {}
         for folder in {folder for _, folder in candidates}:
-            listings[folder] = await self._sizes_in(downloader, folder)
+            listings[folder] = await self._files_in(downloader, folder)
         await self.session.commit()
         active_sizes: dict[EpisodeKey, int] = {}
         sized: list[Candidate] = []
         for candidate, folder in candidates:
-            sizes = listings.get(folder, {})
+            files = listings.get(folder, {})
             media = next(m for t, d, _, m, _ in work if d.id == candidate.torrent_id)[0]
-            if sizes.get(media):
-                candidate = Candidate(
-                    candidate.torrent_id, candidate.key, candidate.official_path,
-                    _with_size(candidate.facts, sizes[media]), candidate.title,
+            own = files.get(media)
+            if own is not None:
+                candidate = replace(
+                    candidate,
+                    facts=_with_size(candidate.facts, own.size) if own.size else candidate.facts,
+                    file_id=own.file_id,
                 )
-            for name, size in sizes.items():
-                if posixpath.splitext(name)[0] == candidate.official_stem and self._is_media_file(name):
-                    active_sizes[candidate.key] = size
+            for name, file in files.items():
+                if (
+                    file.size
+                    and posixpath.splitext(name)[0] == candidate.official_stem
+                    and self._is_media_file(name)
+                ):
+                    active_sizes[candidate.key] = file.size
             sized.append(candidate)
         can_switch = self.policy.retire_action in downloader.capabilities.retire_actions
         return await SlotPlanner(self.session, self.policy, can_switch).plan(sized, active_sizes)
 
     @staticmethod
-    async def _sizes_in(downloader: DownloaderProtocol, folder: str) -> dict[str, int]:
+    async def _files_in(downloader: DownloaderProtocol, folder: str) -> dict[str, FileIdentity]:
+        """The files directly in ``folder`` by name: their sizes and ids."""
         try:
-            files = await downloader.list_folder(folder)
-            return {f.name: f.size for f in files if f.size}
+            return {f.name: f for f in await downloader.list_folder(folder)}
         except Exception as e:
             logger.debug(f"[Renamer] No file sizes for {folder}: {e}")
             return {}

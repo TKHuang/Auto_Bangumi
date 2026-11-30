@@ -45,7 +45,12 @@ _HOLD_REASON = sa.Enum(
     name="holdreason",
 )
 _TRIGGER = sa.Enum(
-    "auto_upgrade", "manual_switch", "follow_latest", "conflict_resolve", name="swaptrigger"
+    "auto_upgrade",
+    "manual_switch",
+    "follow_latest",
+    "conflict_resolve",
+    "manual_assign",
+    name="swaptrigger",
 )
 _STEP = sa.Enum(
     "requested",
@@ -118,6 +123,7 @@ def upgrade() -> None:
         sa.Column("shape", sa.String(), nullable=False),
         sa.Column("file_size", sa.Integer(), nullable=True),
         sa.Column("file_state", _FILE_STATE, server_default="pending", nullable=False),
+        sa.Column("cloud_file_id", sa.String(), nullable=True),
         sa.Column("hold_reason", _HOLD_REASON, nullable=True),
         sa.Column("hold_detail", sa.String(), nullable=True),
         sa.Column("first_seen_at", sa.DateTime(), nullable=False),
@@ -148,6 +154,9 @@ def upgrade() -> None:
         sa.Column("staging_file_id", sa.String(), nullable=True),
         sa.Column("retired_file_id", sa.String(), nullable=True),
         sa.Column("retired_action", sa.String(), nullable=True),
+        sa.Column(
+            "old_subtitles_retired", sa.Boolean(), server_default=sa.text("0"), nullable=False
+        ),
         sa.Column("error_code", sa.String(), nullable=True),
         sa.Column("error_detail", sa.String(), nullable=True),
         sa.Column("deadline_at", sa.DateTime(), nullable=True),

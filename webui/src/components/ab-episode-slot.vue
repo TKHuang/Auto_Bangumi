@@ -162,7 +162,11 @@ async function followLatest() {
       slotVersion: slot.value.slot_version,
     });
     watchedSwapId = reply.data.swap_id;
-    message.success(t('versions.follow_latest_done'));
+    if (reply.data.cannot_stage) {
+      message.warning(t('versions.follow_latest_cannot_stage'));
+    } else {
+      message.success(t('versions.follow_latest_done'));
+    }
     await load();
   } catch (err) {
     if (!(await onStale(err))) message.error(errorText(err));

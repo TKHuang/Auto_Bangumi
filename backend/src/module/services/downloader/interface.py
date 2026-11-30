@@ -65,6 +65,9 @@ class FileIdentity:
     acts on the file only when the file at ``folder/name`` still matches them.
     ``owner_hash`` is the torrent whose download this file is, when the
     downloader can tell (``list_folder`` sets it); None when it cannot.
+    ``complete`` is False while the file is still downloading (or being
+    downloaded again after a recheck): its size is then only what the
+    torrent announced, not what is on disk.
     """
 
     folder: str
@@ -72,6 +75,7 @@ class FileIdentity:
     file_id: Optional[str] = None
     size: Optional[int] = None
     owner_hash: Optional[str] = field(default=None, compare=False)
+    complete: bool = field(default=True, compare=False)
 
 
 @dataclass(frozen=True)

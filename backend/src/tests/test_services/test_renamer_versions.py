@@ -466,7 +466,7 @@ async def test_assign_episode_places_a_misread_release_under_the_chosen_episode(
     await stack.tick()
 
     [swap] = await stack.swaps()
-    assert (swap.trigger, swap.step, swap.error_code) == (SwapTrigger.CONFLICT_RESOLVE, SwapStep.DONE, None)
+    assert (swap.trigger, swap.step, swap.error_code) == (SwapTrigger.MANUAL_ASSIGN, SwapStep.DONE, None)
     assert stack.cloud.live(season)["Show S01E07.mp4"].torrent_hash == (await stack.torrent(torrent_id)).hash
     assert (await stack.slot_of(torrent_id)).episode_key == "E07"
     assert (await stack.torrent(torrent_id)).rename_status == RenameStatus.DONE
@@ -516,3 +516,68 @@ async def test_the_renamer_never_waits_for_the_bangumi_lock_its_caller_holds(sta
 
     [swap] = await stack.swaps()
     assert swap.step == SwapStep.REQUESTED and stack.cloud.retired == []
+
+
+async def test_use_this_never_puts_an_episode_7_file_under_episode_6(stack, monkeypatch):
+    """Review: "use this one" on a pre-existing release whose file is episode 7 retired episode 6."""
+    from module.domain.episode_versions import VersionPolicy
+    from module.services.episode_backfill import backfill_on_first_start
+
+    monkeypatch.setattr(version_center, "_wake", lambda: None)
+    monkeypatch.setattr(version_center, "_can_stage", lambda: True)
+    [rule], folder = await stack.series("Show")
+    first = await stack.release(rule, folder, "[Group] Show - 06 [1080p]", file_name="Show S01E06.mp4")
+    wrong_file = "[Group] Show - 07 [1080p].mp4"
+    second = await stack.release(rule, folder, "[Group] Show - 06v2 [1080p]", file_name=wrong_file, minutes=60)
+    async with stack.maker() as session:
+        (await session.get(Torrent, first)).rename_status = RenameStatus.DONE
+        (await session.get(Torrent, second)).rename_status = RenameStatus.CONFLICT
+        await session.commit()
+        report = await backfill_on_first_start(session, VersionPolicy(True, True, "trash"), "advance")
+        assert report.pre_existing == [second]
+        member = await stack.member_of(second)
+        result = await version_center.resolve_conflict(session, member.slot_id, "use_this", member.id)
+    episode6 = stack.cloud.live(folder)["Show S01E06.mp4"].torrent_hash
+
+    await stack.tick()
+
+    [swap] = await stack.swaps()
+    assert result.status_code == 202
+    assert (swap.trigger, swap.step, swap.error_code) == (SwapTrigger.CONFLICT_RESOLVE, SwapStep.FAILED, "verify_mismatch")
+    assert stack.cloud.retired == [] and stack.cloud.live(folder)["Show S01E06.mp4"].torrent_hash == episode6
+
+
+async def test_a_codec_tag_v2_is_no_release_version_and_replaces_nothing(stack):
+    """Review: ``[x264v2]`` read as v2, so a file three times the size skipped the 10% repost limit."""
+    [rule], folder = await stack.series("Show")
+    await stack.release(rule, folder, "[Group] Show - 06 [x264]", size=1000)
+    await stack.tick()
+    later = await stack.release(rule, folder, "[Group] Show - 06 [x264v2]", minutes=60, size=3000)
+    await stack.tick()
+
+    member = await stack.member_of(later)
+    assert (member.release_version, member.version_marked) == (1, False)
+    assert await stack.swaps() == [] and stack.cloud.retired == []
+    assert stack.cloud.live(folder)["Show S01E06.mp4"].size == 1000
+
+
+async def test_two_rules_with_the_default_unknown_group_never_replace_each_other(stack):
+    """Review (Thermo M2): ``group_name="Unknown"`` was read as a group, so two rules were one line."""
+    [team_a, team_b], folder = await stack.series("Show", 1, ("Unknown", None), ("Unknown", None))
+    name = "[1080p] Show - 06 [WEB-DL]"
+    await stack.release(team_a, folder, name, subgroup=None)
+    await stack.tick()
+    other = await stack.release(team_b, folder, name, minutes=60, subgroup=None, file_name=f"{name} B.mp4")
+    await stack.tick()
+
+    assert stack.cloud.retired == [] and await stack.swaps() == []
+    assert (await stack.member_of(other)).hold_reason == HoldReason.OTHER_GROUP
+
+
+async def test_a_placed_release_records_the_id_of_its_file(stack):
+    [rule], folder = await stack.series("Show")
+    first = await stack.release(rule, folder, "[Group] Show - 06 [1080p]")
+    await stack.tick()
+
+    member = await stack.member_of(first)
+    assert member.cloud_file_id == stack.cloud.live(folder)["Show S01E06.mp4"].file_id

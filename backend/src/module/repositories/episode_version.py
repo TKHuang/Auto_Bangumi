@@ -215,11 +215,22 @@ class EpisodeVersionRepository:
         await self._update_slot(slot_id, slot.version, **values)
 
     async def set_file_state(
-        self, member_id: int, state: MemberFileState, file_size: Optional[int] = None
+        self,
+        member_id: int,
+        state: MemberFileState,
+        file_size: Optional[int] = None,
+        cloud_file_id: Optional[str] = None,
     ) -> None:
+        """Record the member's file state. ``cloud_file_id`` records the file
+        now under the official name for it; a trashed or missing file has
+        no id any more."""
         values: dict = {"file_state": state}
         if file_size is not None:
             values["file_size"] = file_size
+        if state in (MemberFileState.TRASHED, MemberFileState.MISSING):
+            values["cloud_file_id"] = None
+        elif cloud_file_id is not None:
+            values["cloud_file_id"] = cloud_file_id
         await self.session.execute(
             update(SlotMember)
             .where(SlotMember.id == member_id)

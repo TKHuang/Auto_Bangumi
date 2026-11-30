@@ -41,6 +41,7 @@ class SwapTrigger(str, enum.Enum):
     MANUAL_SWITCH = "manual_switch"
     FOLLOW_LATEST = "follow_latest"
     CONFLICT_RESOLVE = "conflict_resolve"
+    MANUAL_ASSIGN = "manual_assign"
 
 
 class SwapStep(str, enum.Enum):
@@ -96,7 +97,13 @@ class EpisodeSlot(Base, TimestampMixin, VersionMixin):
 
 
 class SlotMember(Base, TimestampMixin, VersionMixin):
-    """One file of one torrent that fits a slot; ``file_path`` is '' for a single-file torrent."""
+    """One file of one torrent that fits a slot; ``file_path`` is '' for a single-file torrent.
+
+    ``cloud_file_id`` is the downloader's id of the file AutoBangumi put
+    under the official name for this member (None until then, and again once
+    that file is retired): the file stays this member's after the download
+    task that made it is gone.
+    """
 
     __tablename__ = "slot_member"
 
@@ -132,11 +139,18 @@ class SlotMember(Base, TimestampMixin, VersionMixin):
         default=MemberFileState.PENDING,
         server_default=MemberFileState.PENDING.value,
     )
+    cloud_file_id: Mapped[Optional[str]] = mapped_column(String, nullable=True)
     hold_reason: Mapped[Optional[HoldReason]] = mapped_column(
         _enum(HoldReason), nullable=True
     )
     hold_detail: Mapped[Optional[str]] = mapped_column(String, nullable=True)
     first_seen_at: Mapped[datetime] = mapped_column(DateTime, nullable=False)
+
+    @property
+    def needs_staging(self) -> bool:
+        """Its file is no longer in the Season folder, so switching to it
+        downloads it again into a staging folder."""
+        return MemberFileState(self.file_state) in (MemberFileState.TRASHED, MemberFileState.MISSING)
 
 
 class VersionSwap(Base, TimestampMixin):
@@ -145,6 +159,11 @@ class VersionSwap(Base, TimestampMixin):
     ``staging_task_id`` and ``staging_file_id`` name the download task and
     file this swap staged: the account may hold the same hash elsewhere, so
     the staged copy is found by these, not by hash.
+
+    ``retired_action`` is how the replaced file was removed, fixed when its
+    id is recorded. ``old_subtitles_retired`` is set once the replaced
+    release's subtitles are retired in ``placed``, before the new release's
+    subtitles take the official name, so a rerun never retires those.
     """
 
     __tablename__ = "version_swap"
@@ -180,6 +199,9 @@ class VersionSwap(Base, TimestampMixin):
     staging_file_id: Mapped[Optional[str]] = mapped_column(String, nullable=True)
     retired_file_id: Mapped[Optional[str]] = mapped_column(String, nullable=True)
     retired_action: Mapped[Optional[str]] = mapped_column(String, nullable=True)
+    old_subtitles_retired: Mapped[bool] = mapped_column(
+        Boolean, nullable=False, default=False, server_default=text("0")
+    )
     error_code: Mapped[Optional[str]] = mapped_column(String, nullable=True)
     error_detail: Mapped[Optional[str]] = mapped_column(String, nullable=True)
     deadline_at: Mapped[Optional[datetime]] = mapped_column(DateTime, nullable=True)

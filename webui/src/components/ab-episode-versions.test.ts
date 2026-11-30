@@ -486,6 +486,32 @@ describe('switching a version', () => {
     expect(message.success).toHaveBeenCalledWith('已恢復自動追蹤最新');
   });
 
+  it('warns when following the latest cannot download the newest version', async () => {
+    const pinned = makeSlot({
+      slot_version: 6,
+      state: 'pinned',
+      pinned_member_id: 2,
+      newer_available: true,
+    });
+    api.listEpisodes.mockResolvedValue([pinned]);
+    api.getEpisode.mockResolvedValue(makeDetail(pinned));
+    api.followLatest.mockResolvedValue({
+      msg_en: '',
+      msg_zh: '',
+      data: { swap_id: null, slot_version: 7, cannot_stage: true },
+    });
+    const wrapper = mountPanel();
+    await expandFirst(wrapper);
+
+    await wrapper.get('[data-testid="follow-latest"]').trigger('click');
+    await flushPromises();
+
+    expect(message.warning).toHaveBeenCalledWith(
+      '已恢復自動追蹤最新；目前的下載器無法重新下載最新的版本，暫不切換'
+    );
+    expect(message.success).not.toHaveBeenCalledWith('已恢復自動追蹤最新');
+  });
+
   it('opens the confirm for the old version when asked to switch back', async () => {
     api.listEpisodes.mockResolvedValue([makeSlot()]);
     api.getEpisode.mockResolvedValue(makeDetail());

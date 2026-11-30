@@ -4,10 +4,25 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING
 
-from .interface import DownloaderProtocol
+from .interface import DownloaderCapabilities, DownloaderProtocol
 
 if TYPE_CHECKING:
     from module.conf import Config
+
+
+def downloader_capabilities(config: Config) -> DownloaderCapabilities:
+    """What the configured downloader can do for a version swap, read from
+    its class: no client is created and nothing is asked over the network."""
+    downloader_type = config.downloader.type.lower()
+    if downloader_type == "qbittorrent":
+        from module.services.downloader.qbittorrent import QBittorrentDownloader
+
+        return QBittorrentDownloader.capabilities
+    if downloader_type == "pikpak":
+        from module.services.downloader.pikpak import PikPakDownloader
+
+        return PikPakDownloader.capabilities
+    raise ValueError(f"Unsupported downloader type: {downloader_type}")
 
 
 def create_downloader(config: Config) -> DownloaderProtocol:

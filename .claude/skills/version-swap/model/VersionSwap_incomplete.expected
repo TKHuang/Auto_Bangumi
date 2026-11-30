@@ -1,0 +1,5 @@
+# Before the fix in _staged: a release in the Season folder that qBittorrent
+# rechecked and downloads again still counted as there, and A was retired.
+DownloadBeforeDelete fail
+RetiresOnlyTheOld pass
+FailedKeepsTheOld pass

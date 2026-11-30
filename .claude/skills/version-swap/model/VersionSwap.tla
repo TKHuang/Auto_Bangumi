@@ -16,8 +16,12 @@
      fetching    FetchReady   complete, verified -> staged
                  FetchFail    dead / time up / verify mismatch -> failed,
                               the staged task and file cleaned
-     staged      StLost       B is gone after it was verified -> failed
-                              source_dead, nothing retired
+     staged      (waits)      B is downloading again (a qBittorrent recheck)
+                 StTimeout    ... past the time limit, nothing recorded ->
+                              failed timeout, nothing retired
+                 StLost       B is gone after it was verified -> failed
+                              source_dead; when A was already retired its
+                              id stays recorded
                  StNotOwner   the file holding the name is not A's download
                               -> failed retire_refused, nothing retired
                  StRecord     write the id of the file holding the name
@@ -32,8 +36,9 @@
    Environment: the download finishes or dies, the time limit passes, the user
    cancels (requested / fetching), the user pins the slot (API: only with no
    swap in flight, else 409), another file takes a free name (Intrude), the
-   verified B vanishes before A is retired (Vanish), the owner moves A aside
-   and puts a file of their own, Y, under the name (Usurp). *)
+   verified B vanishes in staged, before or after A is retired (Vanish), B in
+   the Season folder is rechecked and downloads again (Recheck), the owner
+   moves A aside and puts a file of their own, Y, under the name (Usurp). *)
 EXTENDS Naturals
 
 CONSTANTS
@@ -43,19 +48,22 @@ CONSTANTS
     RerunRefusesNewHolder, \* the code before the fix: a rerun of staged that
                            \* found another file under the name failed as
                            \* retire_refused, though A was already retired
-    ChecksBeforeRetire     \* staged checks B is still there and the file
+    ChecksBeforeRetire,    \* staged checks B is still there and the file
                            \* under the name is A's download before it
                            \* records and retires it (FALSE: the code before)
+    ChecksComplete         \* requested and staged wait while B downloads
+                           \* again (FALSE: the code before, which took a
+                           \* rechecked file's announced size as on disk)
 
 Inflight == {"requested", "fetching", "staged", "old_retired", "placed"}
 
 VARIABLES step, err, active, recorded, taskRec, oldFile, newFile, name,
           tasks, retires, intruded, timeUp, verifyBad, refuse, pinned, trigger,
-          victim, usurped, strangerTrashed
+          victim, usurped, strangerTrashed, retiredWith
 vars == <<step, err, active, recorded, taskRec, oldFile, newFile, name,
           tasks, retires, intruded, timeUp, verifyBad, refuse, pinned, trigger,
-          victim, usurped, strangerTrashed>>
-others == <<victim, usurped, strangerTrashed>>
+          victim, usurped, strangerTrashed, retiredWith>>
+others == <<victim, usurped, strangerTrashed, retiredWith>>
 
 Init ==
     /\ step = "none" /\ err = "none" /\ active = "A"
@@ -66,6 +74,7 @@ Init ==
     /\ verifyBad \in BOOLEAN /\ refuse \in BOOLEAN
     /\ pinned = FALSE /\ trigger = "none"
     /\ victim = "none" /\ usurped = FALSE /\ strangerTrashed = FALSE
+    /\ retiredWith = "none"
 
 (* ---- starting a swap ---- *)
 
@@ -91,6 +100,7 @@ Pin ==
 
 ReqInSeason ==
     /\ step = "requested" /\ InSeason
+    /\ ChecksComplete => newFile = "ready"
     /\ IF verifyBad
        THEN step' = "failed" /\ err' = "verify"
        ELSE step' = "staged" /\ err' = err
@@ -138,19 +148,38 @@ FetchFail ==
 \* The files under the name staged takes for A's: only A's own download, or
 \* without the check any file there (Y, the owner's own file).
 Holders == IF ChecksBeforeRetire THEN {"A"} ELSE {"A", "Y"}
-\* B is still a verified file (without the check: not looked at).
-NewThere == ChecksBeforeRetire => newFile = "ready"
+\* B is still a verified file, whole on disk (without the checks: not looked
+\* at, or a file downloading again taken as there).
+NewThere ==
+    ChecksBeforeRetire =>
+        \/ newFile = "ready"
+        \/ ~ChecksComplete /\ newFile = "downloading"
+
+\* A was retired: its id stays recorded and the name no longer holds it.
+ARetired == recorded /\ name # victim
 
 StLost ==
     /\ ChecksBeforeRetire
     /\ step = "staged" /\ newFile = "lost"
-    /\ step' = "failed" /\ err' = "source_dead" /\ recorded' = FALSE /\ victim' = "none"
+    /\ step' = "failed" /\ err' = "source_dead"
+    /\ IF ARetired
+       THEN UNCHANGED <<recorded, victim>>
+       ELSE recorded' = FALSE /\ victim' = "none"
     /\ UNCHANGED <<active, taskRec, oldFile, newFile, name, tasks, retires, intruded,
-                   timeUp, verifyBad, refuse, pinned, trigger, usurped, strangerTrashed>>
+                   timeUp, verifyBad, refuse, pinned, trigger, usurped, strangerTrashed,
+                   retiredWith>>
+
+StTimeout ==
+    /\ ChecksComplete
+    /\ step = "staged" /\ ~recorded /\ timeUp /\ newFile \in {"downloading", "dead"}
+    /\ step' = "failed" /\ err' = "timeout"
+    /\ UNCHANGED <<active, recorded, taskRec, oldFile, newFile, name, tasks, retires,
+                   intruded, timeUp, verifyBad, refuse, pinned, trigger>>
+    /\ UNCHANGED others
 
 StNotOwner ==
     /\ ChecksBeforeRetire
-    /\ step = "staged" /\ ~recorded /\ name = "Y" /\ newFile = "ready"
+    /\ step = "staged" /\ ~recorded /\ name = "Y" /\ NewThere
     /\ step' = "failed" /\ err' = "refused"
     /\ newFile' = IF InSeason THEN newFile ELSE "cleaned"
     /\ UNCHANGED <<active, recorded, taskRec, oldFile, name, tasks, retires, intruded,
@@ -161,11 +190,11 @@ StRecord ==
     /\ recorded' = TRUE /\ victim' = name
     /\ UNCHANGED <<step, err, active, taskRec, oldFile, newFile, name, tasks,
                    retires, intruded, timeUp, verifyBad, refuse, pinned, trigger,
-                   usurped, strangerTrashed>>
+                   usurped, strangerTrashed, retiredWith>>
 
 StRetire ==
     /\ step = "staged" /\ recorded /\ name = victim /\ ~refuse /\ NewThere
-    /\ name' = "free" /\ retires' = retires + 1
+    /\ name' = "free" /\ retires' = retires + 1 /\ retiredWith' = newFile
     /\ IF victim = "A"
        THEN oldFile' = "trash" /\ UNCHANGED strangerTrashed
        ELSE strangerTrashed' = TRUE /\ UNCHANGED oldFile
@@ -177,12 +206,13 @@ StRefused ==
     /\ step' = "failed" /\ err' = "refused" /\ recorded' = FALSE /\ victim' = "none"
     /\ newFile' = IF InSeason THEN newFile ELSE "cleaned"
     /\ UNCHANGED <<active, taskRec, oldFile, name, tasks, retires, intruded,
-                   timeUp, verifyBad, refuse, pinned, trigger, usurped, strangerTrashed>>
+                   timeUp, verifyBad, refuse, pinned, trigger, usurped, strangerTrashed,
+                   retiredWith>>
 
 \* No file held the name (nothing to retire), or the recorded one is gone,
 \* even when another file has taken the name since (that is name_taken next).
 StDone ==
-    /\ step = "staged"
+    /\ step = "staged" /\ NewThere
     /\ \/ ~recorded /\ name = "free"
        \/ recorded /\ name # victim
     /\ RerunRefusesNewHolder => name # "X"
@@ -243,7 +273,7 @@ DownloadDies ==
     /\ UNCHANGED others
 
 TimePasses ==
-    /\ ~timeUp /\ step \in {"requested", "fetching"} /\ timeUp' = TRUE
+    /\ ~timeUp /\ step \in {"requested", "fetching", "staged"} /\ timeUp' = TRUE
     /\ UNCHANGED <<step, err, active, recorded, taskRec, oldFile, newFile, name,
                    tasks, retires, intruded, verifyBad, refuse, pinned, trigger>>
     /\ UNCHANGED others
@@ -262,10 +292,18 @@ Intrude ==
     /\ UNCHANGED others
 
 Vanish ==
-    /\ step = "staged" /\ newFile = "ready" /\ oldFile = "official"
+    /\ step = "staged" /\ newFile \in {"ready", "downloading"}
     /\ newFile' = "lost"
     /\ UNCHANGED <<step, err, active, recorded, taskRec, oldFile, name, tasks,
                    retires, intruded, timeUp, verifyBad, refuse, pinned, trigger, others>>
+
+\* A qBittorrent recheck: B in the Season folder downloads again.
+Recheck ==
+    /\ InSeason /\ step \in {"requested", "staged"} /\ newFile = "ready"
+    /\ newFile' = "downloading"
+    /\ UNCHANGED <<step, err, active, recorded, taskRec, oldFile, name, tasks,
+                   retires, intruded, timeUp, verifyBad, refuse, pinned, trigger>>
+    /\ UNCHANGED others
 
 Usurp ==
     /\ ~usurped /\ ~recorded /\ name = "A"
@@ -273,15 +311,16 @@ Usurp ==
     /\ name' = "Y" /\ oldFile' = "aside" /\ usurped' = TRUE
     /\ UNCHANGED <<step, err, active, recorded, taskRec, newFile, tasks, retires,
                    intruded, timeUp, verifyBad, refuse, pinned, trigger, victim,
-                   strangerTrashed>>
+                   strangerTrashed, retiredWith>>
 
 Next ==
     \/ AutoStart \/ Pin
     \/ ReqInSeason \/ ReqStage \/ ReqRecord
     \/ FetchReady \/ FetchFail
-    \/ StLost \/ StNotOwner \/ StRecord \/ StRetire \/ StRefused \/ StDone \/ StRerunRefused
+    \/ StLost \/ StTimeout \/ StNotOwner \/ StRecord \/ StRetire \/ StRefused \/ StDone \/ StRerunRefused
     \/ OrPlace \/ OrRecord \/ OrTaken \/ Finish
-    \/ DownloadDone \/ DownloadDies \/ TimePasses \/ Cancel \/ Intrude \/ Vanish \/ Usurp
+    \/ DownloadDone \/ DownloadDies \/ TimePasses \/ Cancel \/ Intrude \/ Vanish \/ Recheck
+    \/ Usurp
 
 (* ---- rules ---- *)
 
@@ -292,17 +331,23 @@ TypeOK ==
     /\ oldFile \in {"official", "trash", "aside"}
     /\ newFile \in {"none", "downloading", "ready", "dead", "official", "cleaned", "lost"}
     /\ victim \in {"none", "A", "Y"}
+    /\ retiredWith \in {"none", "downloading", "ready", "dead", "official", "cleaned", "lost"}
+
+\* The two failures after A was retired, both keeping its id: name_taken,
+\* and source_dead when B vanished after the retire.
+KeptRetiredId == err = "name_taken" \/ (err = "source_dead" /\ ARetired)
 
 \* I1: one active member, and with no swap in flight its file holds the
-\* official name (name_taken aside, see I9; and unless the owner put a file
-\* of their own there).
+\* official name (a failure after the retire aside, see I9; and unless the
+\* owner put a file of their own there).
 OneActiveNamed ==
-    (step \in {"none", "done", "failed", "cancelled"} /\ err # "name_taken" /\ ~usurped)
+    (step \in {"none", "done", "failed", "cancelled"} /\ ~KeptRetiredId /\ ~usurped)
         => name = active
 
-\* I3: the file in use is retired only once B is a verified file.
+\* I3: the file in use is retired only while B is a verified file, whole on
+\* disk.
 DownloadBeforeDelete ==
-    oldFile = "trash" => newFile \in {"ready", "official"}
+    oldFile = "trash" => retiredWith = "ready"
 
 \* I6: an automatic swap never runs on a pinned slot.
 PinnedNeverAuto ==
@@ -313,11 +358,12 @@ RerunAddsNothing ==
     tasks <= 1 /\ retires <= 1
 
 \* I9: a failed swap leaves A active and its file where it was (under the
-\* name, or where the owner moved it), except name_taken.
+\* name, or where the owner moved it), except the two failures after the
+\* retire, which keep A's id to restore it from the recycle bin.
 FailedKeepsTheOld ==
     step = "failed" =>
         /\ active = "A"
-        /\ (oldFile # "trash" \/ err = "name_taken")
+        /\ (oldFile # "trash" \/ KeptRetiredId)
 
 \* Only A's own download is ever retired, never a file the owner put under
 \* the name.
@@ -329,4 +375,5 @@ StagedAtMostTwice == tasks <= 2
 \* Witnesses, expected to fail: each of these states is reachable.
 NeverDone == step # "done"
 NeverNameTaken == err # "name_taken"
+NeverLostAfterRetire == ~(step = "failed" /\ err = "source_dead" /\ ARetired)
 =============================================================================

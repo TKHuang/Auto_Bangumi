@@ -42,12 +42,15 @@ def entry_size(entry: dict) -> Optional[int]:
 
 
 def _identity(folder: str, entry: dict, owner_hash: Optional[str] = None) -> FileIdentity:
+    """A listed file; ``complete`` unless PikPak says it is still downloading
+    (an entry's ``phase`` other than complete)."""
     return FileIdentity(
         folder=folder,
         name=entry.get("name", ""),
         file_id=entry.get("id"),
         size=entry_size(entry),
         owner_hash=owner_hash,
+        complete=entry.get("phase", "PHASE_TYPE_COMPLETE") == "PHASE_TYPE_COMPLETE",
     )
 
 

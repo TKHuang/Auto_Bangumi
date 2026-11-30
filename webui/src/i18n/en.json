@@ -445,6 +445,7 @@
     "newer_notice": "A newer version exists. Follow the latest to switch to it.",
     "follow_latest": "Follow the latest",
     "follow_latest_done": "Following the latest version",
+    "follow_latest_cannot_stage": "Following the latest; this downloader cannot download the newest version again, so nothing was switched",
     "progress": {
       "title": "Switching to “{label}”…",
       "step1": "Download the target",
@@ -588,7 +589,8 @@
       "auto_upgrade": "Auto",
       "manual_switch": "Manual",
       "follow_latest": "Follow latest",
-      "conflict_resolve": "Resolved"
+      "conflict_resolve": "Resolved",
+      "manual_assign": "Assigned episode"
     },
     "rule": {
       "release": "Marked new release ({label})",

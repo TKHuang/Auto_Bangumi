@@ -19,6 +19,8 @@ from module.domain.value_objects import EpisodeType
 MOVIE_KEY = "MOVIE"
 SINGLE_SHAPE = "single"
 SILENT_REPOST_MAX_SIZE_CHANGE = 0.10
+UNKNOWN_GROUP = "unknown"
+"""The group name a rule gets when none was read (``Bangumi.group_name`` default)."""
 
 
 class EpisodeKey(NamedTuple):
@@ -240,10 +242,14 @@ def release_group_key(
     All must match for two releases to be one line, so all are in the key. A
     title can credit no group (``[1080p]`` reads as one), so the rule's group
     tells two rules apart; a rule naming none, without a Mikan subgroup, is
-    only its own line.
+    only its own line. ``Unknown`` is the name every rule gets when no group
+    was read, so it names none.
     """
     subgroup = str(mikan_subgroup_id) if mikan_subgroup_id is not None else ""
-    rule = (rule_group or "").strip() or ("" if subgroup else f"#{bangumi_id}")
+    named = (rule_group or "").strip()
+    if named.lower() == UNKNOWN_GROUP:
+        named = ""
+    rule = named or ("" if subgroup else f"#{bangumi_id}")
     return f"mikan:{subgroup}|{(group_name or '').strip()}|{rule}"
 
 

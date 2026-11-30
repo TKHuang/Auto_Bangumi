@@ -493,3 +493,13 @@ async def test_list_folder_names_the_task_each_file_is_the_download_of():
     files = {f.name: f.owner_hash for f in await downloader.list_folder(SEASON)}
 
     assert files == {OFFICIAL: "a" * 40, "Show S01E07.mp4": None}
+
+
+async def test_list_folder_says_a_file_still_downloading_is_not_complete():
+    drive = season_drive()
+    official = drive.id_of(f"{SEASON}/{OFFICIAL}")
+    drive.items[official]["phase"] = "PHASE_TYPE_RUNNING"
+
+    files = {f.name: f.complete for f in await pikpak_on(drive).list_folder(SEASON)}
+
+    assert files == {OFFICIAL: False, "Show S01E07.mp4": True}

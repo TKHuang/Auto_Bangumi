@@ -32,7 +32,7 @@ def qb(torrents: dict[str, tuple[str, list[tuple[str, int]]]]):
 
     def info(torrent_hashes=None, **_):
         wanted = torrent_hashes or list(torrents)
-        return [{"hash": h, "save_path": torrents[h][0]} for h in wanted if h in torrents]
+        return [{"hash": h, "save_path": torrents[h][0], "progress": 1.0} for h in wanted if h in torrents]
 
     client.torrents_info = MagicMock(side_effect=info)
     client.torrents_files = MagicMock(
@@ -238,3 +238,26 @@ async def test_an_upgrade_on_qbittorrent_leaves_the_new_release_renamed(db_sessi
     assert list(state) == [v2_hash] and state[v2_hash]["files"] == [{"name": "Show S01E06.mp4", "size": 500}]
     v2 = await s.get(Torrent, v2.id, populate_existing=True)
     assert v2.rename_status == RenameStatus.DONE and v2.rename_conflict_target is None
+
+
+@pytest.mark.parametrize(
+    "torrent_progress, file_progress, complete",
+    [(1.0, 1.0, True), (0.0, 0.0, False), (0.4, 0.4, False), (1.0, 0.99, False), (None, None, False)],
+)
+async def test_list_folder_says_a_file_is_complete_only_when_fully_downloaded(
+    torrent_progress, file_progress, complete
+):
+    """Review: a rechecked torrent at 0% still reported the full size of its file."""
+    client = MagicMock()
+    torrent = {"hash": HASH, "save_path": SEASON}
+    file = {"name": NAME, "size": 1000}
+    if torrent_progress is not None:
+        torrent["progress"], file["progress"] = torrent_progress, file_progress
+    client.torrents_info = MagicMock(return_value=[torrent])
+    client.torrents_files = MagicMock(return_value=[file])
+    with patch("module.services.downloader.qbittorrent.Client", return_value=client):
+        downloader = QBittorrentDownloader("http://qb", "u", "p", False)
+
+    [listed] = await downloader.list_folder(SEASON)
+
+    assert (listed.size, listed.complete) == (1000, complete)

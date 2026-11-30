@@ -445,6 +445,7 @@
     "newer_notice": "有較新的版本。恢復自動追蹤後會換成最新版。",
     "follow_latest": "恢復自動追蹤最新",
     "follow_latest_done": "已恢復自動追蹤最新",
+    "follow_latest_cannot_stage": "已恢復自動追蹤最新；目前的下載器無法重新下載最新的版本，暫不切換",
     "progress": {
       "title": "正在切換到「{label}」…",
       "step1": "重新下載目標版",
@@ -588,7 +589,8 @@
       "auto_upgrade": "自動",
       "manual_switch": "手動切換",
       "follow_latest": "恢復追蹤",
-      "conflict_resolve": "處理異常"
+      "conflict_resolve": "處理異常",
+      "manual_assign": "指定集數"
     },
     "rule": {
       "release": "明寫的新版號（{label}）",

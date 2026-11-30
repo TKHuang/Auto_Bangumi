@@ -594,6 +594,11 @@ class TestGroupKey:
     def test_rules_naming_no_group_are_their_own_line(self):
         assert release_group_key(None, "1080p", None, 1) != release_group_key(None, "1080p", "", 2)
 
+    @pytest.mark.parametrize("default", ["Unknown", "unknown", " UNKNOWN "])
+    def test_the_default_unknown_group_names_no_group(self, default):
+        assert release_group_key(None, "1080p", default, 1) != release_group_key(None, "1080p", default, 2)
+        assert release_group_key(None, "1080p", default, 1) == release_group_key(None, "1080p", None, 1)
+
     def test_one_group_under_one_mikan_subgroup_is_one_line(self):
         assert release_group_key(583, "ANi", None, 1) == release_group_key(583, "ANi", None, 2)
 

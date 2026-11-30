@@ -29,7 +29,8 @@ export type SwapTrigger =
   | 'auto_upgrade'
   | 'manual_switch'
   | 'follow_latest'
-  | 'conflict_resolve';
+  | 'conflict_resolve'
+  | 'manual_assign';
 
 export type SwapRule = 'release' | 'silent_repost' | 'manual' | 'follow_latest';
 
@@ -171,6 +172,8 @@ export interface VersionConflict {
 export interface SwitchResult {
   swap_id: number | null;
   slot_version: number;
+  /** follow-latest: the newest version is not in the Season folder and the downloader cannot download it again. */
+  cannot_stage?: boolean;
 }
 
 export interface ReparsedTorrent {

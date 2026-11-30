@@ -258,6 +258,76 @@ class TestSwitch:
         assert resp.status_code == 200 and resp.json()["data"]["swap_id"] is None
 
 
+def _trash_v2_and_pin_v1(ids) -> None:
+    with Session(sync_engine) as s:
+        s.get(SlotMember, ids["m_v2"]).file_state = MemberFileState.TRASHED
+        s.get(EpisodeSlot, ids["slot"]).pinned_member_id = ids["m_v1"]
+        s.commit()
+
+
+@pytest.mark.e2e
+class TestDownloaderThatCannotStage:
+    """Review (Thermo L2): ``can_stage`` was read nowhere; a swap back on qBittorrent always failed."""
+
+    @pytest.fixture(autouse=True)
+    def qbittorrent(self, monkeypatch):
+        from module.conf import settings
+
+        monkeypatch.setattr(settings.downloader, "type", "qbittorrent")
+
+    def test_a_replaced_version_cannot_be_switched_to(self, authed_client, wake):
+        client, _, _ = authed_client
+        ids = seed()
+        _trash_v2_and_pin_v1(ids)
+
+        detail = client.get(f"/api/v1/bangumi/episodes/{ids['slot']}").json()
+        resp = client.post(f"/api/v1/bangumi/episodes/{ids['slot']}/switch",
+                           json={"member_id": ids["m_v2"], "slot_version": slot_row(ids["slot"]).version})
+
+        assert {m["member_id"]: m["can_switch"] for m in detail["members"]}[ids["m_v2"]] is False
+        assert resp.status_code == 422 and swaps() == []
+
+    def test_follow_latest_unpins_and_says_it_cannot_switch(self, authed_client, wake):
+        client, _, _ = authed_client
+        ids = seed()
+        _trash_v2_and_pin_v1(ids)
+
+        resp = client.post(f"/api/v1/bangumi/episodes/{ids['slot']}/follow-latest",
+                           json={"slot_version": slot_row(ids["slot"]).version})
+
+        assert resp.status_code == 200
+        assert resp.json()["data"]["swap_id"] is None and resp.json()["data"]["cannot_stage"] is True
+        assert swaps() == [] and slot_row(ids["slot"]).pinned_member_id is None
+        wake.assert_not_called()
+
+    def test_a_failed_swap_that_needs_staging_is_not_retried(self, authed_client, wake):
+        client, _, _ = authed_client
+        ids = seed()
+        with Session(sync_engine) as s:
+            swap = VersionSwap(slot_id=ids["slot"], from_member_id=ids["m_v1"], to_member_id=ids["m_v2"],
+                               trigger=SwapTrigger.MANUAL_SWITCH, step=SwapStep.FAILED, error_code="unsupported")
+            s.add(swap)
+            s.get(SlotMember, ids["m_v2"]).file_state = MemberFileState.TRASHED
+            s.commit()
+            swap_id = swap.id
+
+        resp = client.post(f"/api/v1/bangumi/version-swaps/{swap_id}/retry")
+
+        assert resp.status_code == 422 and len(swaps()) == 1
+
+    def test_pikpak_can_switch_to_a_replaced_version(self, authed_client, wake, monkeypatch):
+        from module.conf import settings
+
+        monkeypatch.setattr(settings.downloader, "type", "pikpak")
+        client, _, _ = authed_client
+        ids = seed()
+        _trash_v2_and_pin_v1(ids)
+
+        detail = client.get(f"/api/v1/bangumi/episodes/{ids['slot']}").json()
+
+        assert {m["member_id"]: m["can_switch"] for m in detail["members"]}[ids["m_v2"]] is True
+
+
 @pytest.mark.e2e
 class TestSwapHistory:
     def _started(self, client):
@@ -408,7 +478,7 @@ class TestConflicts:
         [swap] = swaps()
         dest = slot_row(resp.json()["data"]["slot_id"])
         assert (dest.episode_key, dest.official_name) == ("E07", "Show S01E07")
-        assert swap.slot_id == dest.id and swap.trigger == SwapTrigger.CONFLICT_RESOLVE and swap.from_member_id is None
+        assert swap.slot_id == dest.id and swap.trigger == SwapTrigger.MANUAL_ASSIGN and swap.from_member_id is None
         wake.assert_called_once()
 
     def test_keep_both_clears_the_hold_and_keeps_every_file(self, authed_client):

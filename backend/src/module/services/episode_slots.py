@@ -4,7 +4,7 @@ is, and what to do with it before anything is renamed.
 ``SlotPlanner.plan`` turns each renamable single-file torrent into a plan:
 
 * ``PLACE``   the slot is empty: rename to the official name, then record it
-              active (``record_place``);
+              active with its file's id (``record_named``);
 * ``ACTIVE``  it already is the slot's active release: rename as before;
 * ``SWAP``    a newer release of the active one: a ``version_swap`` was
               started; the rename job runs it once the renamer let go of
@@ -82,6 +82,7 @@ class Candidate:
     official_path: str
     facts: ReleaseFacts
     title: str
+    file_id: Optional[str] = None
 
     @property
     def official_stem(self) -> str:
@@ -96,6 +97,7 @@ class VersionPlan:
     official_path: str
     swap_id: Optional[int] = None
     detail: str = ""
+    file_id: Optional[str] = None
 
 
 @dataclass
@@ -207,7 +209,8 @@ class SlotPlanner:
         else:
             kind = PlanKind.STANDBY
         result.plans[candidate.torrent_id] = VersionPlan(
-            kind, slot.id, member.id, candidate.official_path, detail=member.hold_detail or ""
+            kind, slot.id, member.id, candidate.official_path,
+            detail=member.hold_detail or "", file_id=candidate.file_id,
         )
 
     async def _member(self, slot_id: int, candidate: Candidate) -> SlotMember:
@@ -230,7 +233,9 @@ class SlotPlanner:
             facts = replace(candidate.facts, member_id=member.id)
             decision = decide(view, facts, [], self.policy)
             if isinstance(decision, Place):
-                placed = VersionPlan(PlanKind.PLACE, slot.id, member.id, candidate.official_path)
+                placed = VersionPlan(
+                    PlanKind.PLACE, slot.id, member.id, candidate.official_path, file_id=candidate.file_id
+                )
                 result.plans[candidate.torrent_id] = placed
                 continue
             await self._apply(slot.id, candidate, member, decision, result)
@@ -290,11 +295,14 @@ class SlotPlanner:
         result.plans[candidate.torrent_id] = plan
 
     async def record_named(self, plan: VersionPlan) -> None:
-        """The file of ``plan`` now holds the official name: make it active
-        and remember the name. No commit."""
+        """The file of ``plan`` now holds the official name: make it active,
+        remember the name and the file's id (the file stays this member's
+        once its download task is gone). No commit."""
         slot = await self.repo.get_slot(plan.slot_id, fresh=True)
         if slot is None:
             return
+        if plan.file_id:
+            await self.repo.set_file_state(plan.member_id, MemberFileState.READY, cloud_file_id=plan.file_id)
         stem = posixpath.splitext(posixpath.basename(plan.official_path))[0]
         if slot.active_member_id == plan.member_id and slot.official_name == stem:
             return
