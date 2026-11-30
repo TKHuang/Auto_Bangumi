@@ -81,23 +81,17 @@ class RenamerService:
             ep_value = int(ep_value)
         episode = f"0{ep_value}" if ep_value < 10 else ep_value
 
-        version_suffix = f"v{file_info.version}" if file_info.version else ""
-
         if file_info.episode_type is not None:
             ep_type = file_info.episode_type.value
             if method == "none" or method == "subtitle_none":
                 return file_info.media_path
             elif method == "pn" or method == "subtitle_pn":
-                base_name = safe_name(
-                    f"{parsed_title} {ep_type} {episode}{version_suffix}"
-                )
+                base_name = safe_name(f"{parsed_title} {ep_type} {episode}")
                 if is_subtitle:
                     return f"{base_name}.{file_info.language}{file_info.suffix}"
                 return f"{base_name}{file_info.suffix}"
             elif method == "advance" or method == "subtitle_advance":
-                base_name = safe_name(
-                    f"{bangumi_name} {ep_type} {episode}{version_suffix}"
-                )
+                base_name = safe_name(f"{bangumi_name} {ep_type} {episode}")
                 if is_subtitle:
                     return f"{base_name}.{file_info.language}{file_info.suffix}"
                 return f"{base_name}{file_info.suffix}"
@@ -111,16 +105,12 @@ class RenamerService:
         if method == "none" or method == "subtitle_none":
             return file_info.media_path
         elif method == "pn" or method == "subtitle_pn":
-            base_name = safe_name(
-                f"{parsed_title} S{season}E{episode}{version_suffix}"
-            )
+            base_name = safe_name(f"{parsed_title} S{season}E{episode}")
             if is_subtitle:
                 return f"{base_name}.{file_info.language}{file_info.suffix}"
             return f"{base_name}{file_info.suffix}"
         elif method == "advance" or method == "subtitle_advance":
-            base_name = safe_name(
-                f"{bangumi_name} S{season}E{episode}{version_suffix}"
-            )
+            base_name = safe_name(f"{bangumi_name} S{season}E{episode}")
             if is_subtitle:
                 return f"{base_name}.{file_info.language}{file_info.suffix}"
             return f"{base_name}{file_info.suffix}"

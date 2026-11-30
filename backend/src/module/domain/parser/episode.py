@@ -9,12 +9,16 @@ from module.domain.parser.title_parser import TitleParser
 
 
 def episode_key_for_name(name: str) -> tuple[int, float | int] | None:
-    """The (season, episode) a file or task name refers to, or None if it names none."""
+    """The (season, episode) a file or task name refers to, or None if it names none.
+
+    A version mark after the episode (``S01E06v2``, left by renames before
+    official names dropped it) names the same episode as ``S01E06``.
+    """
     if not name:
         return None
 
     explicit_season_episode = re.search(
-        r"\bS(\d+)E(\d+(?:\.\d+)?)\b", name, re.IGNORECASE
+        r"\bS(\d+)E(\d+(?:\.\d+)?)(?:v\d+)?\b", name, re.IGNORECASE
     )
     if explicit_season_episode:
         episode_value = float(explicit_season_episode.group(2))

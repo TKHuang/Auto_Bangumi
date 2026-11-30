@@ -197,7 +197,7 @@ class TestGenerateRenamePath:
                 ),
                 "Official Title",
                 "advance",
-                "Official Title S01E01v2.mkv",
+                "Official Title S01E01.mkv",
                 id="episode_with_version",
             ),
             pytest.param(
@@ -380,6 +380,56 @@ class TestGenerateRenamePath:
     def test_generate_rename_path(self, media_file, official_title, method, expected):
         result = RenamerService.generate_rename_path(media_file, official_title, method)
         assert result == expected
+
+    @pytest.mark.parametrize("method", ["advance", "pn"])
+    @pytest.mark.parametrize(
+        "episode_type, episode, expected_tail",
+        [
+            pytest.param(None, 6, "S01E06", id="regular"),
+            pytest.param(EpisodeType.SP, 1, "SP 01", id="sp"),
+            pytest.param(EpisodeType.OVA, 2, "OVA 02", id="ova"),
+        ],
+    )
+    def test_a_new_version_gets_the_same_official_name(
+        self, method, episode_type, episode, expected_tail
+    ):
+        """Official names carry no vN: v1 and v2 of one episode compete for one name."""
+        names = {
+            RenamerService.generate_rename_path(
+                EpisodeFile(
+                    media_path=f"[Group] Title - {episode:02d}{mark}.mp4",
+                    title="Title",
+                    season=1,
+                    episode=episode,
+                    version=version,
+                    episode_type=episode_type,
+                    suffix=".mp4",
+                ),
+                "Title",
+                method,
+            )
+            for mark, version in (("", None), ("v2", 2), ("v3", 3))
+        }
+        assert names == {f"Title {expected_tail}.mp4"}
+
+    def test_a_new_version_subtitle_gets_the_same_official_name(self):
+        names = {
+            RenamerService.generate_rename_path(
+                SubtitleFile(
+                    media_path=f"[Group] Title - 06{mark}.ass",
+                    title="Title",
+                    season=1,
+                    episode=6,
+                    version=version,
+                    language="zh",
+                    suffix=".ass",
+                ),
+                "Title",
+                "subtitle_advance",
+            )
+            for mark, version in (("", None), ("v2", 2))
+        }
+        assert names == {"Title S01E06.zh.ass"}
 
     @pytest.mark.parametrize("method", ["advance", "pn"])
     def test_a_title_with_outer_spaces_makes_a_name_pikpak_accepts(self, method):
