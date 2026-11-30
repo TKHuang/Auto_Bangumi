@@ -3,6 +3,7 @@ import {
   CheckOne,
   DownloadFour,
   Refresh,
+  Switch,
   UnorderedList,
 } from '@icon-park/vue-next';
 import type { BangumiRule } from '#/bangumi';
@@ -44,6 +45,7 @@ const deleteFileDialog = reactive<{
 });
 
 const showTorrents = ref(false);
+const showVersions = ref(false);
 const renameInProgress = computed(() => props.renameInProgress);
 
 watch(show, (val) => {
@@ -183,6 +185,21 @@ const boxSize = computed(() => {
               </span>
             </div>
           </ab-button>
+          <ab-button
+            size="small"
+            class="action-btn action-btn--versions"
+            data-testid="open-episode-versions"
+            @click="() => (showVersions = true)"
+          >
+            <div class="action-btn-inner">
+              <span class="action-icon">
+                <Switch theme="outline" size="14" :stroke-width="3" />
+              </span>
+              <span class="action-label">
+                {{ $t('homepage.rule.episode_versions') }}
+              </span>
+            </div>
+          </ab-button>
         </div>
 
         <div class="action-footer">
@@ -211,6 +228,16 @@ const boxSize = computed(() => {
       v-model:show="showTorrents"
       :bangumi-id="rule.id"
     ></ab-bangumi-torrents>
+
+    <ab-episode-versions
+      v-if="!rule.deleted"
+      v-model:show="showVersions"
+      :bangumi-id="rule.id"
+      :title="rule.official_title"
+      :season="rule.season"
+      :group-name="rule.group_name"
+      :custom-path="rule.custom_save_path ?? false"
+    ></ab-episode-versions>
 
     <ab-popup
       v-model:show="deleteFileDialog.show"
@@ -391,7 +418,6 @@ const boxSize = computed(() => {
 }
 
 :deep(.action-btn--torrents) {
-  grid-column: 1 / -1;
   background: linear-gradient(180deg, #cfbcf7 0%, #ae90e4 100%) !important;
   border-color: rgba(80, 56, 163, 0.34);
   box-shadow:
@@ -400,6 +426,19 @@ const boxSize = computed(() => {
 }
 
 :deep(.action-btn--torrents .action-icon) {
+  color: #4b31a1;
+  background: rgba(75, 49, 161, 0.18);
+}
+
+:deep(.action-btn--versions) {
+  background: linear-gradient(180deg, #cfbcf7 0%, #ae90e4 100%) !important;
+  border-color: rgba(80, 56, 163, 0.34);
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.74),
+    0 10px 18px rgba(78, 60, 148, 0.18);
+}
+
+:deep(.action-btn--versions .action-icon) {
   color: #4b31a1;
   background: rgba(75, 49, 161, 0.18);
 }

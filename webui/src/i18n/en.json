@@ -29,7 +29,29 @@
       "eps_from_source": "EPS from source only",
       "group_tag": "Add Group Tag",
       "method": "Rename Method",
-      "title": "Manage Setting"
+      "title": "Manage Setting",
+      "version_title": "Release updates",
+      "auto_upgrade_release": "Use new releases (v2, v3…)",
+      "auto_upgrade_release_hint": "When the same group fixes an episode, switch once it is downloaded and checked",
+      "auto_upgrade_silent_repost": "Also switch on same-name reposts",
+      "auto_upgrade_silent_repost_hint": "A re-upload with the same title and no v2",
+      "auto_upgrade_silent_repost_disabled": "Turn on “Use new releases” first",
+      "replaced_file_action": "Replaced file",
+      "replaced_trash": "Move to trash (recommended)",
+      "replaced_delete": "Delete permanently",
+      "qbittorrent_no_trash": "qBittorrent has no trash; files are deleted.",
+      "notify_version_conflict": "Notify me when a release is held",
+      "notify_version_conflict_hint": "Sent through the notification settings",
+      "summary_title": "With these settings",
+      "summary_release_on": "A group posts v2 or v3 → once it is downloaded and checked to be the same episode, it replaces the old one.",
+      "summary_release_off": "A group posts v2 or v3 → nothing switches; the episode shows “Newer version”.",
+      "summary_silent_on": "Same group, same title, re-uploaded without v2 → also switches.",
+      "summary_silent_off": "Same group, same title, re-uploaded without v2 → does not switch.",
+      "summary_trash": "The replaced file → moves to the PikPak trash. Switching back downloads it again and switches only when that finishes.",
+      "summary_delete": "The replaced file → is deleted permanently; it cannot be restored from the trash.",
+      "summary_guard": "Another title, another group, several files for one episode, or two names that read different episodes → nothing is touched; it waits in the version center.",
+      "summary_notify_on": "You get a notification when something is held.",
+      "summary_notify_off": "No notification when something is held; check the version center yourself."
     },
     "media_player_set": {
       "title": "Media Player Setting",
@@ -93,7 +115,8 @@
       "retrigger_rename_success": "Rename status reset",
       "season": "Season",
       "year": "Year",
-      "yes_btn": "Yes"
+      "yes_btn": "Yes",
+      "episode_versions": "Episode versions"
     }
   },
   "log": {
@@ -334,7 +357,8 @@
     "player": "Player",
     "rss": "RSS Manager",
     "series": "Series",
-    "title": "Menu"
+    "title": "Menu",
+    "version_center": "Versions"
   },
   "topbar": {
     "add": {
@@ -367,5 +391,218 @@
     },
     "shutdown": "Shutdown",
     "start": "Start"
+  },
+  "versions": {
+    "panel_title": "Episode versions · {title}",
+    "season": "Season {season}",
+    "summary": "{episodes} episodes · {pinned} pinned · {attention} need a decision",
+    "custom_path": "This rule saves to a custom path, so versions are not managed",
+    "custom_path_hint": "A custom-path rule gets no episode slots: files are renamed as before and never switched.",
+    "empty": "No episodes yet. Each episode shows up here once it is downloaded and renamed.",
+    "load_failed": "Could not read the episode versions. Try again later.",
+    "footer": "Official names never carry v2: each episode has exactly one official file. Open an episode to see every version.",
+    "col": {
+      "episode": "Episode",
+      "current": "Current version",
+      "official_name": "Official name",
+      "history": "Versions",
+      "version": "Version",
+      "first_seen": "Added",
+      "size": "Size",
+      "group": "Group",
+      "status": "Status",
+      "action": "Action"
+    },
+    "history": "{count} versions",
+    "history_replaced": "switched {count}×",
+    "history_held": "{count} held",
+    "state": {
+      "empty": "Not placed yet",
+      "auto": "Latest · {label}",
+      "auto_swapping": "Switching",
+      "pinned": "📌 Pinned · {label}",
+      "pinned_swapping": "📌 Pinned · switching",
+      "pinned_unfinished": "📌 Pinned · not done"
+    },
+    "badge": {
+      "attention": "Needs a decision",
+      "paused": "Auto switching paused",
+      "newer": "Newer version"
+    },
+    "member": {
+      "active": "In use",
+      "target": "Switching to",
+      "held": "Held",
+      "trashed": "Replaced · in trash",
+      "missing": "File missing",
+      "pending": "Downloading",
+      "ready": "In folder",
+      "switch": "Use this version"
+    },
+    "paused_notice": "Some episodes of this show look misread, so auto switching is paused. Settle them in the version center.",
+    "pinned_notice": "This episode is pinned to “{label}”; a newer release will not switch it.",
+    "newer_notice": "A newer version exists. Follow the latest to switch to it.",
+    "follow_latest": "Follow the latest",
+    "follow_latest_done": "Following the latest version",
+    "progress": {
+      "title": "Switching to “{label}”…",
+      "step1": "Download the target",
+      "step1_hint": "Goes on only when it is downloaded and is the same episode",
+      "step2": "Remove the current file",
+      "step2_hint": "Only this one file, never the folder",
+      "step3": "Rename to the official name",
+      "step3_hint": "The media library updates within about 5 minutes",
+      "waiting": "Waiting for the step before",
+      "cancel": "Cancel",
+      "cancelled": "Switch cancelled; no file was touched",
+      "done": "Done: {episode} now uses “{label}”"
+    },
+    "failed": {
+      "title": "The last switch did not finish",
+      "safe": "No file was deleted; the current version stays in use.",
+      "retry": "Try again",
+      "retried": "Switch started again",
+      "source_dead": "The torrent is dead; this version cannot be downloaded.",
+      "timeout": "Not downloaded within 6 hours, so it was given up.",
+      "verify_mismatch": "The downloaded file does not look like this episode, so it was not used.",
+      "retire_refused": "The current file could not be removed safely (not a single file, or not where expected), so nothing switched.",
+      "name_taken": "The old file is in the trash, but another file took the official name. Old file id in the trash: {id}; you can restore it from there.",
+      "name_taken_safe": "The old file was not deleted permanently.",
+      "downloader_error": "The downloader did not answer.",
+      "unsupported": "This downloader cannot do this switch (qBittorrent cannot stage a download or use a trash; custom-path rules are not supported either).",
+      "unknown": "Unknown reason."
+    },
+    "confirm": {
+      "title": "Switch version",
+      "intro": "{episode} uses “{from}” now. Switching to “{to}” goes in this order:",
+      "intro_empty": "{episode} has no official file now. Switching to “{to}” goes in this order:",
+      "step1_download": "Download “{to}” again",
+      "step1_download_hint": "From the saved torrent (about {size}), into a staging folder first.",
+      "step1_ready": "Check the “{to}” file",
+      "step1_ready_hint": "It is still in the folder; nothing to download.",
+      "step2": "Move the current version away",
+      "step2_trash": "Only once it is downloaded and is the same episode, “{from}” moves to the PikPak trash. Only this one file, never the folder.",
+      "step2_delete": "Only once it is downloaded and is the same episode, “{from}” is deleted permanently (your setting; it skips the trash). Only this one file.",
+      "step2_empty": "There is no official file to move away.",
+      "step3": "Rename to the official name",
+      "step3_hint": "Renamed to {name}. The media library updates within about 5 minutes.",
+      "guarantee": "If the download fails or takes over 6 hours: nothing is deleted and “{from}” stays in use.",
+      "guarantee_empty": "If the download fails or takes over 6 hours: nothing is deleted.",
+      "pin": "This episode then stays pinned to “{to}”; a newer release will not switch it. You can “Follow the latest” at any time.",
+      "cancel": "Cancel",
+      "confirm": "Switch",
+      "started": "Switch started; you can close this window meanwhile",
+      "pinned_only": "Pinned to “{to}”"
+    },
+    "stale": "This episode changed elsewhere; it was reloaded. Please check it again.",
+    "center": {
+      "stat_conflicts": "Need a decision",
+      "stat_swaps": "Recent switches",
+      "stat_deleted": "Files deleted permanently, recently",
+      "stat_deleted_hint": "(old files are in the trash)",
+      "conflicts_title": "Held releases that need you",
+      "conflicts_note": "None of these files was deleted or renamed",
+      "conflicts_empty": "Nothing needs a decision right now.",
+      "swaps_title": "Recent switches",
+      "swaps_empty": "No switches yet.",
+      "refresh": "Refresh",
+      "why": "Why was nothing switched?",
+      "show_files": "Show the {count} files",
+      "hide_files": "Hide the files",
+      "no_delete_note": "No choice here deletes a file",
+      "current": "In use",
+      "other": "The other one",
+      "current_none": "This episode has no official file",
+      "load_failed": "Could not read the version center. Try again later.",
+      "view_episode": "Open the episode",
+      "switch_back": "Not happy? Switch back",
+      "empty_label": "(none)"
+    },
+    "reason": {
+      "multi_candidates": "Episode looks misread · auto switching paused",
+      "parse_disagree": "Episode looks misread",
+      "token_mismatch": "Episode looks misread",
+      "other_group": "Another group · same episode",
+      "title_mismatch": "Different title",
+      "shape_mismatch": "Different shape",
+      "size_anomaly": "Same-name repost, very different size",
+      "pre_existing": "Newer release from before the update",
+      "unmanaged_name": "Official name taken"
+    },
+    "reason_summary": {
+      "multi_candidates": "{count} files were all read as {episode} and all want the name {name}.",
+      "parse_disagree": "The torrent name and the file name read different episodes; both want the name {name}.",
+      "token_mismatch": "The episode in the original name does not match {episode}, yet it wants the name {name}.",
+      "other_group": "Two groups released {episode}; both want the official name {name}.",
+      "title_mismatch": "Another file of the same episode, with a different title from the one in use.",
+      "shape_mismatch": "The other one has another shape (single episode or batch, file count).",
+      "size_anomaly": "The same group reposted it under the same name, but the size is very different.",
+      "pre_existing": "Before the update, the folder already held both the old and the new release. Approve the switch with one click.",
+      "unmanaged_name": "A file AutoBangumi does not know holds the official name {name}."
+    },
+    "reason_why": {
+      "parse": "A real fix comes one at a time, so this looks like a misread episode. No file was deleted or renamed.",
+      "other_group": "They are the same episode, but not a “new version” from the same group. Only you know which is better, so neither was touched.",
+      "title_mismatch": "With another title it does not look like a newer release of the same line, so neither was touched.",
+      "shape_mismatch": "With another shape it does not look like a newer release of the same line, so neither was touched.",
+      "size_anomaly": "The size differs a lot; it may be another source or encode, so it did not switch on its own.",
+      "pre_existing": "To delete nothing at update time, it waits for you. Watch history of the old item in the media library does not carry over.",
+      "unmanaged_name": "That file is never touched. Remove it yourself, then press “Check again”."
+    },
+    "action": {
+      "reparse": "Read again (recommended)",
+      "assign_episode": "Set the episode",
+      "dismiss": "Leave it",
+      "keep_current_trash": "Keep current (other to trash)",
+      "keep_current_delete": "Keep current (delete the other)",
+      "use_this": "Use this one (pin)",
+      "keep_both": "Keep both",
+      "recheck": "Check again"
+    },
+    "keep_current": {
+      "title": "Keep the current version",
+      "body": "“{current}” stays in use under the official name.",
+      "trash": "The other one, “{other}” ({name}), moves to the PikPak trash; you can restore it from there.",
+      "delete": "The other one, “{other}” ({name}), is deleted permanently and cannot be restored.",
+      "confirm": "Keep current"
+    },
+    "assign": {
+      "title": "Set the episode",
+      "file": "File to move",
+      "episode": "Correct episode",
+      "placeholder": "e.g. E04, SP01, MOVIE",
+      "invalid": "Use a form like E04, SP01 or MOVIE",
+      "hint": "That episode must still be empty. The file is put there under its official name; nothing is deleted.",
+      "confirm": "Put it there"
+    },
+    "reparsed": "Read again on the next rename: {list}",
+    "reparsed_item": "{name} → {episode}",
+    "unknown_episode": "unknown episode",
+    "trigger": {
+      "auto_upgrade": "Auto",
+      "manual_switch": "Manual",
+      "follow_latest": "Follow latest",
+      "conflict_resolve": "Resolved"
+    },
+    "rule": {
+      "release": "Marked new release ({label})",
+      "silent_repost": "Same-name repost by the same group",
+      "manual": "You switched and pinned it",
+      "follow_latest": "Back to following the latest"
+    },
+    "retired": {
+      "trash": "old file in the PikPak trash",
+      "delete": "old file deleted permanently"
+    },
+    "step": {
+      "requested": "Switching",
+      "fetching": "Switching",
+      "staged": "Switching",
+      "old_retired": "Switching",
+      "placed": "Switching",
+      "done": "Done",
+      "failed": "Failed",
+      "cancelled": "Cancelled"
+    }
   }
 }

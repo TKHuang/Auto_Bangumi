@@ -50,6 +50,7 @@ declare module 'vue-router/auto/routes' {
     'Player': RouteRecordInfo<'Player', '/player', Record<never, never>, Record<never, never>>,
     'RSS': RouteRecordInfo<'RSS', '/rss', Record<never, never>, Record<never, never>>,
     'Series': RouteRecordInfo<'Series', '/series', Record<never, never>, Record<never, never>>,
+    'VersionCenter': RouteRecordInfo<'VersionCenter', '/version-center', Record<never, never>, Record<never, never>>,
     'Login': RouteRecordInfo<'Login', '/login', Record<never, never>, Record<never, never>>,
   }
 }

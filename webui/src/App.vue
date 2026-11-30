@@ -43,4 +43,5 @@ if (isLoggedIn.value) {
 @import './style/transition';
 @import './style/var';
 @import './style/global';
+@import './style/version-buttons';
 </style>

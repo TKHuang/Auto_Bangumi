@@ -1,0 +1,83 @@
+import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { apiEpisodeVersions } from '@/api/episode-versions';
+import { axios } from '@/utils/axios';
+
+vi.mock('@/utils/axios', () => ({ axios: { get: vi.fn(), post: vi.fn() } }));
+
+beforeEach(() => {
+  vi.mocked(axios.get).mockReset();
+  vi.mocked(axios.post).mockReset();
+});
+
+describe('apiEpisodeVersions', () => {
+  it('sends the slot version a switch was decided on', async () => {
+    vi.mocked(axios.post).mockResolvedValue({
+      data: { msg_en: '', msg_zh: '', data: { swap_id: 1, slot_version: 3 } },
+    });
+
+    const reply = await apiEpisodeVersions.switchVersion({
+      slotId: 7,
+      memberId: 2,
+      slotVersion: 2,
+    });
+
+    expect(vi.mocked(axios.post).mock.calls[0]).toEqual([
+      'api/v1/bangumi/episodes/7/switch',
+      { member_id: 2, slot_version: 2 },
+      { suppressErrorMessage: true },
+    ]);
+    expect(reply.data).toEqual({ swap_id: 1, slot_version: 3 });
+  });
+
+  it('follows the latest with the slot version', async () => {
+    vi.mocked(axios.post).mockResolvedValue({
+      data: {
+        msg_en: '',
+        msg_zh: '',
+        data: { swap_id: null, slot_version: 5 },
+      },
+    });
+
+    await apiEpisodeVersions.followLatest({ slotId: 7, slotVersion: 4 });
+
+    expect(vi.mocked(axios.post).mock.calls[0].slice(0, 2)).toEqual([
+      'api/v1/bangumi/episodes/7/follow-latest',
+      { slot_version: 4 },
+    ]);
+  });
+
+  it('unwraps the swap and conflict lists', async () => {
+    vi.mocked(axios.get).mockResolvedValueOnce({
+      data: { swaps: [{ swap_id: 1 }] },
+    });
+    vi.mocked(axios.get).mockResolvedValueOnce({
+      data: { conflicts: [{ slot_id: 2 }] },
+    });
+
+    expect(
+      await apiEpisodeVersions.listSwaps({ trigger: 'auto_upgrade' })
+    ).toEqual([{ swap_id: 1 }]);
+    expect(await apiEpisodeVersions.listConflicts()).toEqual([{ slot_id: 2 }]);
+    expect(vi.mocked(axios.get).mock.calls[0]).toEqual([
+      'api/v1/bangumi/version-swaps',
+      { params: { limit: 20, trigger: 'auto_upgrade', bangumi_id: undefined } },
+    ]);
+  });
+
+  it('posts the chosen action with the member it is for', async () => {
+    vi.mocked(axios.post).mockResolvedValue({
+      data: { msg_en: '', msg_zh: '' },
+    });
+
+    await apiEpisodeVersions.resolveConflict(3, {
+      action: 'assign_episode',
+      member_id: 9,
+      episode_key: 'E04',
+    });
+
+    expect(vi.mocked(axios.post).mock.calls[0].slice(0, 2)).toEqual([
+      'api/v1/bangumi/version-conflicts/3/resolve',
+      { action: 'assign_episode', member_id: 9, episode_key: 'E04' },
+    ]);
+  });
+});

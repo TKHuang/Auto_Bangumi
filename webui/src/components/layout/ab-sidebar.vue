@@ -9,6 +9,7 @@ import {
   Logout,
   MenuUnfold,
   Play,
+  Protect,
   SettingTwo,
   VideoOne,
 } from '@icon-park/vue-next';
@@ -27,6 +28,14 @@ const { t } = useMyI18n();
 const { logout } = useAuth();
 const route = useRoute();
 const { isMobile } = useBreakpointQuery();
+const versionCenter = useVersionCenterStore();
+const { conflictCount } = storeToRefs(versionCenter);
+
+watch(
+  () => route.path,
+  () => versionCenter.refreshConflicts(),
+  { immediate: true }
+);
 
 const show = ref(props.open);
 const toggle = () => (show.value = !show.value);
@@ -99,6 +108,13 @@ const items = [
     icon: History,
     label: () => t('sidebar.merge'),
     path: '/merge-history',
+  },
+  {
+    id: 11,
+    icon: Protect,
+    label: () => t('sidebar.version_center'),
+    path: '/version-center',
+    badge: () => conflictCount.value,
   },
 ];
 
@@ -183,7 +199,16 @@ const mobileItems = computed(() => items.filter((i) => i.id !== 4));
             i.hidden && 'hidden',
           ]"
         >
-          <Component :is="i.icon" :size="24" />
+          <span class="sidebar-icon">
+            <Component :is="i.icon" :size="24" />
+            <span
+              v-if="i.badge && i.badge() > 0"
+              class="sidebar-badge"
+              data-testid="version-center-badge"
+            >
+              {{ i.badge() }}
+            </span>
+          </span>
 
           <div text-h2 whitespace-nowrap>{{ i.label() }}</div>
         </RouterLink>
@@ -212,7 +237,12 @@ const mobileItems = computed(() => items.filter((i) => i.id !== 4));
             i.hidden && 'hidden',
           ]"
         >
-          <Component :is="i.icon" :size="24" />
+          <span class="sidebar-icon">
+            <Component :is="i.icon" :size="24" />
+            <span v-if="i.badge && i.badge() > 0" class="sidebar-badge">
+              {{ i.badge() }}
+            </span>
+          </span>
         </RouterLink>
 
         <Exit />
@@ -220,3 +250,27 @@ const mobileItems = computed(() => items.filter((i) => i.id !== 4));
     </template>
   </media-query>
 </template>
+
+<style scoped>
+.sidebar-icon {
+  position: relative;
+  display: inline-flex;
+  flex-shrink: 0;
+}
+
+.sidebar-badge {
+  position: absolute;
+  top: -6px;
+  right: -8px;
+  min-width: 16px;
+  height: 16px;
+  padding: 0 4px;
+  border-radius: 999px;
+  background: #f5c451;
+  color: #2a1c52;
+  font-size: 10px;
+  font-weight: 800;
+  line-height: 16px;
+  text-align: center;
+}
+</style>

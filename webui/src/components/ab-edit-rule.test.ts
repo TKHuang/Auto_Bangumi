@@ -41,6 +41,7 @@ function mountRule() {
         AbButton: ButtonStub,
         AbRule: true,
         AbBangumiTorrents: true,
+        AbEpisodeVersions: true,
       },
       mocks: { $t: (key: string) => key },
     },

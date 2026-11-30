@@ -1,4 +1,5 @@
 import type { TupleToUnion } from './utils';
+import type { ReplacedFileAction } from './episode-version';
 
 /** 下载方式 */
 export type DownloaderType = ['qbittorrent'];
@@ -26,7 +27,7 @@ export interface Program {
 }
 
 export interface Downloader {
-  type: TupleToUnion<DownloaderType>;
+  type: TupleToUnion<DownloaderType> | 'pikpak';
   host: string;
   username: string;
   password: string;
@@ -49,6 +50,10 @@ export interface BangumiManage {
   rename_method: TupleToUnion<RenameMethod>;
   group_tag: boolean;
   remove_bad_torrent: boolean;
+  auto_upgrade_release: boolean;
+  auto_upgrade_silent_repost: boolean;
+  replaced_file_action: ReplacedFileAction;
+  notify_version_conflict: boolean;
 }
 export interface Log {
   debug_enable: boolean;
@@ -119,6 +124,10 @@ export const initConfig: Config = {
     rename_method: 'normal',
     group_tag: true,
     remove_bad_torrent: true,
+    auto_upgrade_release: true,
+    auto_upgrade_silent_repost: true,
+    replaced_file_action: 'trash',
+    notify_version_conflict: true,
   },
   log: {
     debug_enable: false,

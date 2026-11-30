@@ -29,7 +29,29 @@
       "eps_from_source": "仅从源RSS补全",
       "group_tag": "添加组标签",
       "method": "重命名方式",
-      "title": "番剧管理设置"
+      "title": "番剧管理设置",
+      "version_title": "版本更新",
+      "auto_upgrade_release": "自動採用新版（v2、v3…）",
+      "auto_upgrade_release_hint": "同字幕組出了修正版，下載完成並確認是同一集後自動換上",
+      "auto_upgrade_silent_repost": "同字幕組同名重發也自動換",
+      "auto_upgrade_silent_repost_hint": "沒寫 v2、標題一字不差的重新上傳",
+      "auto_upgrade_silent_repost_disabled": "需要先開啟「自動採用新版」",
+      "replaced_file_action": "被換下的舊檔",
+      "replaced_trash": "移到回收站（推薦）",
+      "replaced_delete": "直接永久刪除",
+      "qbittorrent_no_trash": "qBittorrent 不支援回收站，會直接刪除。",
+      "notify_version_conflict": "有異常被攔下時通知我",
+      "notify_version_conflict_hint": "用「通知設定」裡的管道傳送",
+      "summary_title": "照現在的設定，系統會這樣做",
+      "summary_release_on": "字幕組出 v2、v3 → 下載完成並確認是同一集後，自動換上新版。",
+      "summary_release_off": "字幕組出 v2、v3 → 不會自動換，只在劇集版本標示「有較新版本」。",
+      "summary_silent_on": "同字幕組、標題一字不差的重新上傳（沒寫 v2）→ 也自動換上。",
+      "summary_silent_off": "同字幕組、標題一字不差的重新上傳（沒寫 v2）→ 不自動換。",
+      "summary_trash": "被換下的舊檔 → 移到 PikPak 回收站。想切回時會重新下載舊版，下載完成才換。",
+      "summary_delete": "被換下的舊檔 → 直接永久刪除，無法從回收站還原。",
+      "summary_guard": "標題不同、字幕組不同、一集湧進好幾個檔案、兩個名字算出的集數不一樣 → 一律不動，放進版本中心。",
+      "summary_notify_on": "有東西被攔下時，會發通知提醒你。",
+      "summary_notify_off": "有東西被攔下時不發通知，請自己到版本中心查看。"
     },
     "media_player_set": {
       "title": "播放器设置",
@@ -93,7 +115,8 @@
       "retrigger_rename_success": "已重置重命名状态",
       "season": "季度",
       "year": "年份",
-      "yes_btn": "是"
+      "yes_btn": "是",
+      "episode_versions": "劇集版本"
     }
   },
   "log": {
@@ -334,7 +357,8 @@
     "player": "播放器",
     "rss": "RSS 管理",
     "series": "Series",
-    "title": "菜单"
+    "title": "菜单",
+    "version_center": "版本中心"
   },
   "topbar": {
     "add": {
@@ -367,5 +391,218 @@
     },
     "shutdown": "关闭",
     "start": "启动"
+  },
+  "versions": {
+    "panel_title": "劇集版本 · {title}",
+    "season": "Season {season}",
+    "summary": "{episodes} 集 · {pinned} 集手動鎖定 · {attention} 集需要確認",
+    "custom_path": "此規則使用自訂路徑，不支援版本管理",
+    "custom_path_hint": "自訂路徑的番劇不會建立集數格子，檔案照舊改名，不會自動換版。",
+    "empty": "還沒有集數。下載完成並改名後，每一集會出現在這裡。",
+    "load_failed": "讀不到劇集版本，請稍後再試。",
+    "footer": "正式檔名一律不帶 v2，同一集永遠只有一個正式檔。點任一集可展開所有版本。",
+    "col": {
+      "episode": "集數",
+      "current": "目前版本",
+      "official_name": "正式檔名",
+      "history": "版本紀錄",
+      "version": "版本",
+      "first_seen": "入庫時間",
+      "size": "大小",
+      "group": "字幕組",
+      "status": "狀態",
+      "action": "操作"
+    },
+    "history": "{count} 個版本",
+    "history_replaced": "換過 {count} 次",
+    "history_held": "{count} 個待確認",
+    "state": {
+      "empty": "尚未放入",
+      "auto": "自動最新 · {label}",
+      "auto_swapping": "自動換版中",
+      "pinned": "📌 手動鎖定 · {label}",
+      "pinned_swapping": "📌 手動鎖定 · 換版中",
+      "pinned_unfinished": "📌 手動鎖定 · 未完成"
+    },
+    "badge": {
+      "attention": "有異常",
+      "paused": "暫停自動換版",
+      "newer": "有較新版本"
+    },
+    "member": {
+      "active": "使用中",
+      "target": "切換目標",
+      "held": "被攔下",
+      "trashed": "已換下 · 在回收站",
+      "missing": "檔案不見了",
+      "pending": "下載中",
+      "ready": "在資料夾",
+      "switch": "改用此版本"
+    },
+    "paused_notice": "這部番有集數疑似看錯，已暫停自動換版。請到版本中心處理。",
+    "pinned_notice": "這一集鎖定在「{label}」，字幕組再出新版也不會自動換。",
+    "newer_notice": "有較新的版本。恢復自動追蹤後會換成最新版。",
+    "follow_latest": "恢復自動追蹤最新",
+    "follow_latest_done": "已恢復自動追蹤最新",
+    "progress": {
+      "title": "正在切換到「{label}」…",
+      "step1": "重新下載目標版",
+      "step1_hint": "下載完成、確認是同一集才進下一步",
+      "step2": "移除現行版檔案",
+      "step2_hint": "只動這一個檔，不碰整個資料夾",
+      "step3": "改為正式檔名",
+      "step3_hint": "媒體庫約 5 分鐘內更新",
+      "waiting": "等待上一步",
+      "cancel": "取消",
+      "cancelled": "已取消換版，沒有動任何檔案",
+      "done": "切換完成：{episode}現在是「{label}」"
+    },
+    "failed": {
+      "title": "上一次切換沒有完成",
+      "safe": "沒有刪除任何檔案，繼續使用目前的版本。",
+      "retry": "再試一次",
+      "retried": "已重新開始切換",
+      "source_dead": "種子已失效，下載不到這個版本。",
+      "timeout": "超過 6 小時還沒下載完，已放棄。",
+      "verify_mismatch": "下載到的檔案看起來不是這一集，沒有使用它。",
+      "retire_refused": "目前的檔案無法安全移除（可能不是單一檔案或路徑不對），所以沒有換。",
+      "name_taken": "舊檔已移到回收站，但正式檔名被別的檔案佔走了。舊檔在回收站的 ID：{id}，可以從回收站還原。",
+      "name_taken_safe": "舊檔沒有被永久刪除。",
+      "downloader_error": "下載器沒有回應。",
+      "unsupported": "目前的下載器不支援這種切換（qBittorrent 無法暫存下載或移到回收站；自訂路徑的規則也不支援）。",
+      "unknown": "原因不明。"
+    },
+    "confirm": {
+      "title": "確認切換版本",
+      "intro": "{episode}目前用的是「{from}」。改用「{to}」會照這個順序做：",
+      "intro_empty": "{episode}目前沒有正式檔。改用「{to}」會照這個順序做：",
+      "step1_download": "重新下載「{to}」",
+      "step1_download_hint": "用當初保留的種子重新下載（約 {size}），先放在暫存資料夾。",
+      "step1_ready": "確認「{to}」的檔案",
+      "step1_ready_hint": "檔案還在資料夾裡，不用重新下載。",
+      "step2": "移走目前版本",
+      "step2_trash": "下載完成、確認是同一集後，才把「{from}」移到 PikPak 回收站。只動這一個檔，不會碰整個資料夾。",
+      "step2_delete": "下載完成、確認是同一集後，才把「{from}」永久刪除（依設定，不會進回收站）。只動這一個檔。",
+      "step2_empty": "目前沒有正式檔，不用移走任何檔案。",
+      "step3": "改成正式檔名",
+      "step3_hint": "改名為 {name}。媒體庫約 5 分鐘內更新。",
+      "guarantee": "下載失敗或超過 6 小時：什麼都不刪，繼續用「{from}」。",
+      "guarantee_empty": "下載失敗或超過 6 小時：什麼都不刪。",
+      "pin": "之後這一集會鎖定在「{to}」，字幕組再出新版也不會自動換。隨時可以按「恢復自動追蹤最新」。",
+      "cancel": "取消",
+      "confirm": "確認切換",
+      "started": "已開始切換，完成前可以關掉這個視窗",
+      "pinned_only": "已鎖定在「{to}」"
+    },
+    "stale": "這一集剛被別處更新，已重新載入最新狀態，請再確認一次。",
+    "center": {
+      "stat_conflicts": "需要你確認",
+      "stat_swaps": "近期換版",
+      "stat_deleted": "近期被永久刪除的檔案",
+      "stat_deleted_hint": "（舊檔都在回收站）",
+      "conflicts_title": "需要你確認的異常",
+      "conflicts_note": "系統沒有刪除或改名這些檔案",
+      "conflicts_empty": "目前沒有需要你確認的異常。",
+      "swaps_title": "近期自動換版紀錄",
+      "swaps_empty": "還沒有換版紀錄。",
+      "refresh": "重新整理",
+      "why": "為什麼系統沒自動刪檔？",
+      "show_files": "看這 {count} 個檔案",
+      "hide_files": "收起檔案",
+      "no_delete_note": "這類異常不提供刪檔按鈕",
+      "current": "目前使用",
+      "other": "另一份",
+      "current_none": "這一集目前沒有正式檔",
+      "load_failed": "讀不到版本中心的資料，請稍後再試。",
+      "view_episode": "查看這一集",
+      "switch_back": "不滿意？切回舊版",
+      "empty_label": "（空）"
+    },
+    "reason": {
+      "multi_candidates": "集數疑似看錯 · 這部已暫停自動換版",
+      "parse_disagree": "集數疑似看錯",
+      "token_mismatch": "集數疑似看錯",
+      "other_group": "不同字幕組 · 同一集",
+      "title_mismatch": "標題不同",
+      "shape_mismatch": "檔案型態不同",
+      "size_anomaly": "同名重發但大小差很多",
+      "pre_existing": "上線前就存在的新版",
+      "unmanaged_name": "正式檔名被佔用"
+    },
+    "reason_summary": {
+      "multi_candidates": "有 {count} 個檔案都被算成{episode}，都想改名成 {name}。",
+      "parse_disagree": "種子名和檔案名讀出來的集數不一樣，都想改名成 {name}。",
+      "token_mismatch": "原始檔名寫的集數跟{episode}對不上，卻想改名成 {name}。",
+      "other_group": "兩個字幕組都出了{episode}，都想用同一個正式檔名 {name}。",
+      "title_mismatch": "同一集的另一份檔案，但標題跟目前使用的不一樣。",
+      "shape_mismatch": "另一份的型態（單集／合集、檔案數）跟目前使用的不同。",
+      "size_anomaly": "同字幕組同名重發，但檔案大小跟目前的差很多。",
+      "pre_existing": "上線前資料夾裡就同時有舊版和新版，等你一鍵批准換版。",
+      "unmanaged_name": "正式檔名 {name} 被一個系統不認得的檔案佔用。"
+    },
+    "reason_why": {
+      "parse": "正常的修正版一次只會出現 1 個，這比較像系統把集數看錯了。所以一個檔案都沒刪、也沒改名。",
+      "other_group": "它們確實是同一集，但不是同一個字幕組的「新版」。哪一份比較好只有你知道，所以系統兩份都沒動。",
+      "title_mismatch": "標題不同，不像同一條版本線的新版，所以兩份都沒動。",
+      "shape_mismatch": "型態不同，不像同一條版本線的新版，所以兩份都沒動。",
+      "size_anomaly": "大小差很多，可能是不同的片源或壓制，所以沒有自動換。",
+      "pre_existing": "為了不在上線當下刪任何檔案，系統先等你確認。媒體庫裡舊版項目的觀看紀錄不會搬過去。",
+      "unmanaged_name": "系統不會動那個檔案。你處理掉它之後，按「重新檢查」。"
+    },
+    "action": {
+      "reparse": "重新解析（推薦）",
+      "assign_episode": "手動指定集數",
+      "dismiss": "先不處理",
+      "keep_current_trash": "保留現有（另一份移到回收站）",
+      "keep_current_delete": "保留現有（另一份永久刪除）",
+      "use_this": "改用這份（並鎖定）",
+      "keep_both": "兩份都留",
+      "recheck": "重新檢查"
+    },
+    "keep_current": {
+      "title": "保留現有版本",
+      "body": "保留目前使用的「{current}」，正式檔名不動。",
+      "trash": "另一份「{other}」（{name}）會移到 PikPak 回收站，之後還能從回收站還原。",
+      "delete": "另一份「{other}」（{name}）會被永久刪除，無法還原。",
+      "confirm": "確認保留現有"
+    },
+    "assign": {
+      "title": "手動指定集數",
+      "file": "要移動的檔案",
+      "episode": "正確的集數",
+      "placeholder": "例如 E04、SP01、MOVIE",
+      "invalid": "請輸入 E04、SP01 或 MOVIE 這種格式",
+      "hint": "目標集數必須還是空的。系統會把這個檔案放進那一集並改成正式檔名，不會刪任何檔案。",
+      "confirm": "放進這一集"
+    },
+    "reparsed": "下次改名時會重新解析：{list}",
+    "reparsed_item": "{name} → {episode}",
+    "unknown_episode": "未知集數",
+    "trigger": {
+      "auto_upgrade": "自動",
+      "manual_switch": "手動切換",
+      "follow_latest": "恢復追蹤",
+      "conflict_resolve": "處理異常"
+    },
+    "rule": {
+      "release": "明寫的新版號（{label}）",
+      "silent_repost": "同字幕組同名重發",
+      "manual": "你手動切換並鎖定",
+      "follow_latest": "恢復自動追蹤最新"
+    },
+    "retired": {
+      "trash": "舊檔在 PikPak 回收站",
+      "delete": "舊檔已永久刪除"
+    },
+    "step": {
+      "requested": "換版中",
+      "fetching": "換版中",
+      "staged": "換版中",
+      "old_retired": "換版中",
+      "placed": "換版中",
+      "done": "完成",
+      "failed": "失敗",
+      "cancelled": "已取消"
+    }
   }
 }

@@ -1,0 +1,133 @@
+// @vitest-environment jsdom
+import { createPinia, setActivePinia } from 'pinia';
+import { flushPromises, mount } from '@vue/test-utils';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
+import ConfigManage from './config-manage.vue';
+import { apiConfig } from '@/api/config';
+import { useConfigStore } from '@/store/config';
+import { useMyI18n } from '@/hooks/useMyI18n';
+import { initConfig } from '#/config';
+
+localStorage.setItem('lang', 'zh-CN');
+
+vi.mock('@/api/config', () => ({
+  apiConfig: { getConfig: vi.fn(), updateConfig: vi.fn() },
+}));
+vi.mock('@/api/program', () => ({
+  apiProgram: {
+    restart: vi.fn(() => Promise.resolve({ msg_en: '', msg_zh: '' })),
+  },
+}));
+vi.mock('@/hooks/useMessage', () => ({
+  useMessage: () => ({ success: vi.fn(), error: vi.fn(), warning: vi.fn() }),
+}));
+
+function mountManage() {
+  return mount(ConfigManage, {
+    global: {
+      plugins: [useMyI18n().i18n],
+      stubs: {
+        AbFoldPanel: { template: '<div><slot /></div>' },
+        AbSetting: true,
+      },
+    },
+  });
+}
+
+function summaryKeys(wrapper: ReturnType<typeof mountManage>) {
+  return wrapper
+    .findAll('[data-summary]')
+    .map((line) => line.attributes('data-summary'));
+}
+
+beforeEach(() => {
+  setActivePinia(createPinia());
+  const store = useConfigStore();
+  store.config = structuredClone({
+    ...initConfig,
+    downloader: { ...initConfig.downloader, type: 'pikpak' },
+  });
+  vi.clearAllMocks();
+});
+
+describe('version update settings', () => {
+  it('shows the four settings and what they do', () => {
+    const wrapper = mountManage();
+    const text = wrapper.get('[data-testid="version-policy"]').text();
+
+    expect(text).toContain('自動採用新版（v2、v3…）');
+    expect(text).toContain('同字幕組同名重發也自動換');
+    expect(text).toContain('被換下的舊檔');
+    expect(text).toContain('有異常被攔下時通知我');
+    expect(summaryKeys(wrapper)).toEqual([
+      'release',
+      'silent',
+      'replaced',
+      'guard',
+      'notify',
+    ]);
+    expect(wrapper.get('[data-testid="vp-summary"]').text()).toContain(
+      '移到 PikPak 回收站'
+    );
+    expect(wrapper.find('[data-testid="vp-qb-warning"]').exists()).toBe(false);
+  });
+
+  it('greys out silent reposts while new releases are off', async () => {
+    const wrapper = mountManage();
+    const store = useConfigStore();
+
+    await wrapper
+      .get('[data-testid="vp-release"] [role="switch"]')
+      .trigger('click');
+    expect(store.config.bangumi_manage.auto_upgrade_release).toBe(false);
+    const silent = wrapper.get('[data-testid="vp-silent"]');
+    expect(silent.attributes('disabled')).toBeDefined();
+    expect(silent.text()).toContain('需要先開啟「自動採用新版」');
+    expect(summaryKeys(wrapper)).not.toContain('silent');
+
+    await silent.get('[role="switch"]').trigger('click');
+    expect(store.config.bangumi_manage.auto_upgrade_silent_repost).toBe(true);
+  });
+
+  it('warns that qBittorrent has no trash', async () => {
+    const store = useConfigStore();
+    store.config.downloader.type = 'qbittorrent';
+    const wrapper = mountManage();
+    await flushPromises();
+
+    expect(wrapper.get('[data-testid="vp-qb-warning"]').text()).toContain(
+      'qBittorrent 不支援回收站，會直接刪除。'
+    );
+    expect(wrapper.get('[data-testid="vp-summary"]').text()).toContain(
+      '直接永久刪除'
+    );
+  });
+
+  it('saves all four fields in bangumi_manage', async () => {
+    vi.mocked(apiConfig.updateConfig).mockResolvedValue({
+      msg_en: '',
+      msg_zh: '',
+    });
+    const wrapper = mountManage();
+    const store = useConfigStore();
+
+    await wrapper
+      .get('[data-testid="vp-replaced"] input[value="delete"]')
+      .setValue(true);
+    await wrapper
+      .get('[data-testid="vp-notify"] [role="switch"]')
+      .trigger('click');
+    await store.setConfig();
+
+    const sent = vi.mocked(apiConfig.updateConfig).mock.calls[0][0];
+    expect(sent.bangumi_manage).toMatchObject({
+      auto_upgrade_release: true,
+      auto_upgrade_silent_repost: true,
+      replaced_file_action: 'delete',
+      notify_version_conflict: false,
+    });
+    expect(wrapper.get('[data-testid="vp-summary"]').text()).toContain(
+      '有東西被攔下時不發通知'
+    );
+  });
+});

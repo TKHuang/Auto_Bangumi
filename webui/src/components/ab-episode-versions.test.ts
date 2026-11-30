@@ -1,0 +1,417 @@
+// @vitest-environment jsdom
+import { defineComponent, h } from 'vue';
+import { createPinia, setActivePinia } from 'pinia';
+import { flushPromises, mount } from '@vue/test-utils';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import AbEpisodeVersions from './ab-episode-versions.vue';
+import { makeDetail, makeSlot, makeSwap } from './episode-versions.fixtures';
+import { apiEpisodeVersions } from '@/api/episode-versions';
+import { useMessage } from '@/hooks/useMessage';
+import { useMyI18n } from '@/hooks/useMyI18n';
+
+localStorage.setItem('lang', 'zh-CN');
+const scrollIntoView = vi.fn();
+Element.prototype.scrollIntoView = scrollIntoView;
+
+vi.mock('@/api/episode-versions', () => ({
+  apiEpisodeVersions: {
+    listEpisodes: vi.fn(),
+    getEpisode: vi.fn(),
+    switchVersion: vi.fn(),
+    followLatest: vi.fn(),
+    retrySwap: vi.fn(),
+    cancelSwap: vi.fn(),
+  },
+}));
+vi.mock('@/api/config', () => ({
+  apiConfig: { getConfig: vi.fn(() => new Promise(() => undefined)) },
+}));
+vi.mock('@/hooks/useMessage', () => {
+  const message = {
+    success: vi.fn(),
+    error: vi.fn(),
+    warning: vi.fn(),
+    info: vi.fn(),
+  };
+  return { useMessage: () => message };
+});
+
+const PopupStub = defineComponent({
+  props: { show: Boolean, title: String },
+  setup(props, { slots }) {
+    return () =>
+      props.show
+        ? h('section', { 'data-popup': props.title }, slots.default?.())
+        : null;
+  },
+});
+
+const api = vi.mocked(apiEpisodeVersions);
+const message = useMessage();
+
+function mountPanel(props: Record<string, unknown> = {}) {
+  return mount(AbEpisodeVersions, {
+    attachTo: document.body,
+    props: { show: true, bangumiId: 1, title: '女友的朋友', ...props },
+    global: {
+      plugins: [useMyI18n().i18n],
+      stubs: { AbPopup: PopupStub },
+    },
+  });
+}
+
+async function expandFirst(wrapper: ReturnType<typeof mountPanel>) {
+  await flushPromises();
+  await wrapper.get('[data-testid="slot-row-1"]').trigger('click');
+  await flushPromises();
+}
+
+beforeEach(() => {
+  setActivePinia(createPinia());
+  vi.clearAllMocks();
+});
+
+afterEach(() => {
+  vi.useRealTimers();
+  document.body.innerHTML = '';
+});
+
+describe('episode versions list', () => {
+  it('shows each episode with its plain-language state', async () => {
+    api.listEpisodes.mockResolvedValue([
+      makeSlot(),
+      makeSlot({
+        slot_id: 2,
+        label: '第 7 集',
+        state: 'pinned',
+        pinned_member_id: 5,
+        active: { member_id: 5, label: '初版 #1' },
+        newer_available: true,
+        needs_attention: true,
+      }),
+    ]);
+
+    const wrapper = mountPanel();
+    await flushPromises();
+
+    const first = wrapper.get('[data-testid="slot-row-1"]').text();
+    expect(first).toContain('第 6 集');
+    expect(first).toContain('自動最新 · 修正版 #2');
+    expect(first).toContain('女友的朋友 S01E06');
+    expect(first).toContain('2 個版本 · 換過 1 次');
+    const second = wrapper.get('[data-testid="slot-row-2"]').text();
+    expect(second).toContain('📌 手動鎖定 · 初版 #1');
+    expect(second).toContain('有較新版本');
+    expect(second).toContain('有異常');
+    expect(wrapper.text()).toContain('2 集 · 1 集手動鎖定 · 1 集需要確認');
+  });
+
+  it('says a custom-path rule has no version management, without asking the API', async () => {
+    const wrapper = mountPanel({ customPath: true });
+    await flushPromises();
+
+    expect(wrapper.get('[data-testid="custom-path-notice"]').text()).toContain(
+      '此規則使用自訂路徑，不支援版本管理'
+    );
+    expect(api.listEpisodes).not.toHaveBeenCalled();
+  });
+
+  it('explains an empty list', async () => {
+    api.listEpisodes.mockResolvedValue([]);
+    const wrapper = mountPanel();
+    await flushPromises();
+    expect(wrapper.find('[data-testid="episodes-empty"]').exists()).toBe(true);
+  });
+});
+
+describe('switching a version', () => {
+  it('offers a switch only where the API allows it and confirms before sending', async () => {
+    api.listEpisodes.mockResolvedValue([makeSlot()]);
+    api.getEpisode.mockResolvedValueOnce(makeDetail());
+    const wrapper = mountPanel();
+    await expandFirst(wrapper);
+
+    expect(
+      wrapper
+        .find('[data-testid="member-2"] [data-testid="member-switch"]')
+        .exists()
+    ).toBe(false);
+    const member = wrapper.get('[data-testid="member-1"]');
+    expect(member.text()).toContain('11/09');
+    expect(member.text()).toContain('123.78 MiB');
+    expect(member.text()).toContain('已換下 · 在回收站');
+
+    await member.get('[data-testid="member-switch"]').trigger('click');
+    const dialog = wrapper.get('[data-testid="switch-confirm"]').text();
+    expect(dialog).toContain('第 6 集目前用的是「修正版 #2」');
+    expect(dialog).toContain('重新下載「初版 #1」');
+    expect(dialog).toContain('移到 PikPak 回收站');
+    expect(dialog).toContain('改名為 女友的朋友 S01E06');
+    expect(dialog).toContain('什麼都不刪');
+    expect(api.switchVersion).not.toHaveBeenCalled();
+
+    const swapping = makeSlot({
+      slot_version: 3,
+      state: 'pinned_swapping',
+      pinned_member_id: 1,
+      swap: {
+        swap_id: 5,
+        step: 'requested',
+        trigger: 'manual_switch',
+        error_code: null,
+        error_detail: null,
+      },
+    });
+    api.switchVersion.mockResolvedValue({
+      msg_en: '',
+      msg_zh: '',
+      data: { swap_id: 5, slot_version: 3 },
+    });
+    api.getEpisode.mockResolvedValueOnce(makeDetail(swapping, [makeSwap()]));
+    vi.useFakeTimers();
+    await wrapper.get('[data-testid="switch-confirm-submit"]').trigger('click');
+    await flushPromises();
+
+    expect(api.switchVersion).toHaveBeenCalledWith({
+      slotId: 1,
+      memberId: 1,
+      slotVersion: 2,
+    });
+    expect(wrapper.find('[data-testid="switch-confirm"]').exists()).toBe(false);
+    expect(wrapper.get('[data-testid="slot-row-1"]').text()).toContain(
+      '📌 手動鎖定 · 換版中'
+    );
+    const progress = wrapper.get('[data-testid="swap-progress"]');
+    expect(progress.text()).toContain('正在切換到「初版 #1」');
+    expect(
+      progress
+        .findAll('[data-step-status]')
+        .map((s) => s.attributes('data-step-status'))
+    ).toEqual(['active', 'waiting', 'waiting']);
+    expect(wrapper.find('[data-testid="swap-cancel"]').exists()).toBe(true);
+
+    const staged = makeSlot({
+      ...swapping,
+      swap: {
+        swap_id: 5,
+        step: 'staged',
+        trigger: 'manual_switch',
+        error_code: null,
+        error_detail: null,
+      },
+    });
+    api.getEpisode.mockResolvedValueOnce(
+      makeDetail(staged, [makeSwap({ step: 'staged' })])
+    );
+    vi.advanceTimersByTime(3000);
+    await flushPromises();
+    expect(api.getEpisode).toHaveBeenCalledTimes(3);
+    expect(
+      wrapper
+        .findAll('[data-step-status]')
+        .map((s) => s.attributes('data-step-status'))
+    ).toEqual(['done', 'active', 'waiting']);
+    expect(wrapper.find('[data-testid="swap-cancel"]').exists()).toBe(false);
+
+    const done = makeSlot({
+      slot_version: 4,
+      state: 'pinned',
+      pinned_member_id: 1,
+      active: { member_id: 1, label: '初版 #1' },
+    });
+    api.getEpisode.mockResolvedValueOnce(
+      makeDetail(done, [
+        makeSwap({ step: 'done', finished_at: '2026-11-30T09:47:00' }),
+      ])
+    );
+    vi.advanceTimersByTime(3000);
+    await flushPromises();
+    expect(message.success).toHaveBeenLastCalledWith(
+      '切換完成：第 6 集現在是「初版 #1」'
+    );
+    expect(wrapper.get('[data-testid="slot-row-1"]').text()).toContain(
+      '📌 手動鎖定 · 初版 #1'
+    );
+    expect(wrapper.find('[data-testid="pinned-notice"]').exists()).toBe(true);
+
+    vi.advanceTimersByTime(9000);
+    await flushPromises();
+    expect(api.getEpisode).toHaveBeenCalledTimes(4);
+    wrapper.unmount();
+  });
+
+  it('reloads the episode when the page was stale (409)', async () => {
+    api.listEpisodes.mockResolvedValue([makeSlot()]);
+    api.getEpisode.mockResolvedValue(makeDetail());
+    api.switchVersion.mockRejectedValue({
+      status: 409,
+      msg_en: 'The episode changed meanwhile; reload it',
+      msg_zh: '這一集剛被改過，請重新整理',
+      error_type: 'version_conflict',
+    });
+    const wrapper = mountPanel();
+    await expandFirst(wrapper);
+
+    await wrapper
+      .get('[data-testid="member-1"] [data-testid="member-switch"]')
+      .trigger('click');
+    await wrapper.get('[data-testid="switch-confirm-submit"]').trigger('click');
+    await flushPromises();
+
+    expect(message.warning).toHaveBeenCalledWith(
+      '這一集剛被別處更新，已重新載入最新狀態，請再確認一次。'
+    );
+    expect(message.error).not.toHaveBeenCalled();
+    expect(api.getEpisode).toHaveBeenCalledTimes(2);
+    expect(wrapper.find('[data-testid="switch-confirm"]').exists()).toBe(false);
+  });
+
+  it('cancels a switch that is still downloading', async () => {
+    const swapping = makeSlot({
+      state: 'pinned_swapping',
+      pinned_member_id: 1,
+      swap: {
+        swap_id: 5,
+        step: 'fetching',
+        trigger: 'manual_switch',
+        error_code: null,
+        error_detail: null,
+      },
+    });
+    api.listEpisodes.mockResolvedValue([swapping]);
+    api.getEpisode.mockResolvedValueOnce(
+      makeDetail(swapping, [makeSwap({ step: 'fetching' })])
+    );
+    api.cancelSwap.mockResolvedValue({
+      msg_en: '',
+      msg_zh: '',
+      data: { swap_id: 5, step: 'cancelled' },
+    });
+    api.getEpisode.mockResolvedValueOnce(
+      makeDetail(
+        makeSlot({ pinned_member_id: 1, state: 'pinned_unfinished' }),
+        [makeSwap({ step: 'cancelled' })]
+      )
+    );
+    const wrapper = mountPanel();
+    await expandFirst(wrapper);
+
+    await wrapper.get('[data-testid="swap-cancel"]').trigger('click');
+    await flushPromises();
+
+    expect(api.cancelSwap).toHaveBeenCalledWith(5);
+    expect(message.info).toHaveBeenCalledWith('已取消換版，沒有動任何檔案');
+    expect(wrapper.find('[data-testid="swap-progress"]').exists()).toBe(false);
+    wrapper.unmount();
+  });
+
+  it('explains a failed switch and retries it', async () => {
+    const failed = makeSlot({
+      state: 'pinned_unfinished',
+      pinned_member_id: 1,
+      swap: {
+        swap_id: 5,
+        step: 'failed',
+        trigger: 'manual_switch',
+        error_code: 'name_taken',
+        error_detail: null,
+      },
+    });
+    api.listEpisodes.mockResolvedValue([failed]);
+    api.getEpisode.mockResolvedValue(
+      makeDetail(failed, [
+        makeSwap({
+          step: 'failed',
+          error_code: 'name_taken',
+          retired_file_id: 'VN-file-9',
+        }),
+      ])
+    );
+    api.retrySwap.mockResolvedValue({
+      msg_en: '',
+      msg_zh: '',
+      data: { swap_id: 6 },
+    });
+    const wrapper = mountPanel();
+    await expandFirst(wrapper);
+
+    const panel = wrapper.get('[data-testid="swap-failed"]').text();
+    expect(panel).toContain('上一次切換沒有完成');
+    expect(panel).toContain('VN-file-9');
+    expect(panel).toContain('舊檔沒有被永久刪除');
+
+    await wrapper.get('[data-testid="swap-retry"]').trigger('click');
+    await flushPromises();
+    expect(api.retrySwap).toHaveBeenCalledWith(5);
+    expect(message.success).toHaveBeenCalledWith('已重新開始切換');
+    wrapper.unmount();
+  });
+
+  it('says plainly when the downloader cannot do the switch', async () => {
+    const failed = makeSlot({
+      state: 'pinned_unfinished',
+      pinned_member_id: 1,
+      swap: {
+        swap_id: 5,
+        step: 'failed',
+        trigger: 'manual_switch',
+        error_code: 'unsupported',
+        error_detail: null,
+      },
+    });
+    api.listEpisodes.mockResolvedValue([failed]);
+    api.getEpisode.mockResolvedValue(
+      makeDetail(failed, [makeSwap({ step: 'failed' })])
+    );
+    const wrapper = mountPanel();
+    await expandFirst(wrapper);
+
+    const panel = wrapper.get('[data-testid="swap-failed"]').text();
+    expect(panel).toContain('目前的下載器不支援這種切換');
+    expect(panel).toContain('沒有刪除任何檔案');
+  });
+
+  it('follows the latest again from a pinned episode', async () => {
+    const pinned = makeSlot({
+      slot_version: 6,
+      state: 'pinned',
+      pinned_member_id: 2,
+      newer_available: true,
+    });
+    api.listEpisodes.mockResolvedValue([pinned]);
+    api.getEpisode.mockResolvedValue(makeDetail(pinned));
+    api.followLatest.mockResolvedValue({
+      msg_en: '',
+      msg_zh: '',
+      data: { swap_id: null, slot_version: 7 },
+    });
+    const wrapper = mountPanel();
+    await expandFirst(wrapper);
+
+    expect(wrapper.get('[data-testid="pinned-notice"]').text()).toContain(
+      '有較新版本'
+    );
+    await wrapper.get('[data-testid="follow-latest"]').trigger('click');
+    await flushPromises();
+
+    expect(api.followLatest).toHaveBeenCalledWith({
+      slotId: 1,
+      slotVersion: 6,
+    });
+    expect(message.success).toHaveBeenCalledWith('已恢復自動追蹤最新');
+  });
+
+  it('opens the confirm for the old version when asked to switch back', async () => {
+    api.listEpisodes.mockResolvedValue([makeSlot()]);
+    api.getEpisode.mockResolvedValue(makeDetail());
+    const wrapper = mountPanel({ focusSlotId: 1, switchToMemberId: 1 });
+    await flushPromises();
+    await flushPromises();
+
+    expect(wrapper.find('[data-testid="slot-detail-1"]').exists()).toBe(true);
+    expect(scrollIntoView).toHaveBeenCalledWith({ block: 'center' });
+    expect(wrapper.get('[data-testid="switch-confirm"]').text()).toContain(
+      '改用「初版 #1」'
+    );
+  });
+});

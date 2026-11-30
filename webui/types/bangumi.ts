@@ -31,6 +31,7 @@ export interface BangumiRule {
   // Saved rows only. Sent back on update so a stale edit gets a 409.
   version?: number;
   series_version?: number;
+  custom_save_path?: boolean;
 }
 
 export interface BangumiAPI extends Omit<BangumiRule, 'filter' | 'rss_link'> {

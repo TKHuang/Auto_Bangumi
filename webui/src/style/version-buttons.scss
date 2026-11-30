@@ -1,0 +1,103 @@
+.vs-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  min-height: 32px;
+  padding: 0 14px;
+  border-radius: 6px;
+  font-size: 12px;
+  font-weight: 700;
+  cursor: pointer;
+  white-space: nowrap;
+  transition: background 0.2s ease, border-color 0.2s ease, color 0.2s ease;
+
+  &:disabled {
+    cursor: not-allowed;
+    opacity: 0.5;
+  }
+}
+
+.vs-btn--primary {
+  color: #fff;
+  background: #4e3c94;
+  border: 1px solid #4e3c94;
+
+  &:hover:not(:disabled) {
+    background: #281e52;
+  }
+}
+
+.vs-btn--ghost {
+  color: #4e3c94;
+  background: #fff;
+  border: 1px solid rgba(78, 60, 148, 0.35);
+
+  &:hover:not(:disabled) {
+    background: #f2eefb;
+  }
+}
+
+.vs-btn--warn {
+  color: #fff;
+  background: #943c61;
+  border: 1px solid #943c61;
+
+  &:hover:not(:disabled) {
+    background: #521e2a;
+  }
+}
+
+.vs-btn--small {
+  min-height: 26px;
+  padding: 0 10px;
+}
+
+.vs-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 1px 8px;
+  border-radius: 999px;
+  border: 1px solid;
+  font-size: 11px;
+  line-height: 18px;
+  white-space: nowrap;
+}
+
+.vs-chip--auto {
+  color: #104931;
+  background: #e5f4e0;
+  border-color: #7fb46f;
+}
+
+.vs-chip--pinned {
+  color: #4e3c94;
+  background: #f2eefb;
+  border-color: #9a87d6;
+}
+
+.vs-chip--swapping {
+  color: #1d4ed8;
+  background: #e8f0ff;
+  border-color: #93b4f5;
+}
+
+.vs-chip--unfinished,
+.vs-chip--notify {
+  color: #a76e18;
+  background: #fff4db;
+  border-color: #f5c451;
+}
+
+.vs-chip--warn {
+  color: #892f2f;
+  background: #ffdfdf;
+  border-color: #d98a8a;
+}
+
+.vs-chip--muted {
+  color: #3f3f3f;
+  background: #eeeeee;
+  border-color: #bdbdbd;
+}
