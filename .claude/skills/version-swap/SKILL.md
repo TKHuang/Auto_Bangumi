@@ -1,0 +1,63 @@
+---
+name: version-swap
+description: Model-check (TLA+) one version swap of an episode slot (requested, fetching, staged, old_retired, placed, done / failed / cancelled) with a crash between any cloud change and the write that records it, a dead or slow download, a refused removal, a pinned slot and another file taking the official name. Use before and after changing services/version_swap.py, the retire_file / stage_torrent / inspect_staged / place_file / cleanup_staging downloader methods, repositories/episode_version.py advance_swap / create_swap / set_active, or how the renamer and the API start swaps.
+---
+
+# Version swap (TLA+)
+
+A swap removes the file in use only after the release it switches to is a verified file (Download-Before-Delete). Every step reads the cloud again, so a step killed after its cloud change and before its database write is simply run again. This model checks that through every order of steps, crashes, downloads, cancels and a pin.
+
+## Rules
+
+| Rule | Design | Plain sentence | Harm when broken |
+|---|---|---|---|
+| `OneActiveNamed` | I1 | With no swap in flight, the active member's file holds the official name (`name_taken` aside). | The library shows one release while the slot says another, or nothing. |
+| `DownloadBeforeDelete` | I3 | The file in use is retired only once the new release is a verified file. | An episode disappears because its replacement never downloaded. |
+| `PinnedNeverAuto` | I6 | An automatic swap never runs on a pinned slot. | The release you chose is replaced behind your back. |
+| `RerunAddsNothing` | I8 | A rerun never stages the release twice or retires a second file. | Duplicate downloads, or a second file in the recycle bin. |
+| `FailedKeepsTheOld` | I9 | A failed swap leaves the old release active and in place, except `name_taken`. | A failure leaves the episode missing. |
+| `NeverDone`, `NeverNameTaken` | | Witnesses, expected to fail: `done` and `name_taken` are reachable. | |
+
+## Run
+
+```sh
+scripts/formal/check.sh version-swap
+```
+
+About 15 seconds (TLC needs a local socket; outside a sandbox it just runs). Exit 0 means every rule ended as the `.expected` files say. Read a result with `/statechart`: `model/VersionSwap.tla` and `model/chart/VersionSwap.cfg`.
+
+| Config | What it checks |
+|---|---|
+| `VersionSwap.cfg` | The release is downloaded again into `.ab-staging/<slot>` (manual switch, follow latest). |
+| `VersionSwap_inseason.cfg` | The release is already in the Season folder (automatic upgrade). |
+| `VersionSwap_noadopt.cfg` | `RerunAddsNothing` fails when `requested` stages without `inspect_staged` first. |
+| `VersionSwap_rerunbug.cfg` | `FailedKeepsTheOld` fails with the `_staged` rerun before its fix (a new holder of the name made it `retire_refused` after the old file was retired). |
+
+## Known findings (current code)
+
+None. `VersionSwap_rerunbug.cfg` pins the bug fixed in `_staged`: a rerun with `retired_file_id` recorded now goes on to `old_retired` whoever holds the name, and placing reports `name_taken`.
+
+## What the model covers
+
+| Model action | Code (`services/version_swap.py`) |
+|---|---|
+| `AutoStart` | `RenamerService` on `Replace`, `reconcile_slots` (`desired_member`: the pinned member first) |
+| `Pin` | `POST /bangumi/episodes/{slot}/switch` (409 while a swap is in flight, `uq_swap_inflight`) |
+| `ReqInSeason` | `_requested` -> `_source_in_season` -> `_verify` -> `_stage_done` |
+| `ReqStage`, `ReqRecord` | `_requested`: `inspect_staged` (adopt) else `stage_torrent`, then `advance_swap(requested, fetching)` |
+| `FetchReady`, `FetchFail` | `_fetching`: `inspect_staged`, `_verify`, `_expired`, `_fail` (cleans with `cleanup_staging`) |
+| `StRecord`, `StRetire`, `StRefused`, `StDone` | `_staged`: write `retired_file_id`, `retire_file`, REFUSED -> `retire_refused`, RETIRED / ALREADY_GONE -> `old_retired` |
+| `OrPlace`, `OrRecord`, `OrTaken` | `_old_retired`: `place_file`; OK -> `placed` + `set_active`; CONFLICT -> `name_taken` |
+| `Finish` | `_placed`: old subtitles retired, staging cleaned, `done` |
+| `Cancel` | `POST /bangumi/version-swaps/{id}/cancel` (only requested / fetching) |
+
+Sync commit: the U6 commit on `TKHuang/feat-episode-version-p2` (see `git log -- .claude/skills/version-swap`).
+
+## Keeping the model true
+
+- A new step, or a new cloud call inside a step, needs its own action: one action per cloud change, one per database write, so a crash can fall between them.
+- A rule that newly fails is a bug until shown otherwise: replay the trace with `tests/fake_cloud.py` and `crash_on(n)` in `tests/test_services/test_version_swap.py`. Never weaken a rule.
+
+## Not covered
+
+Several slots or swaps at once (`uq_swap_inflight` keeps one per slot), subtitles of the new release (the renamer renames them after `done`), the delete-for-good branch of `retire_file` (a second call on the same id, covered by `test_pikpak_single_files.py`), a staged task created after a cancel landed (left in `.ab-staging`, invisible to Jellyfin).

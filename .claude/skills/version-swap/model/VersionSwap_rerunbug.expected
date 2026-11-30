@@ -1,0 +1,4 @@
+# Before the fix in _staged: name_taken after an unrecorded retire failed as
+# retire_refused, a failure with the old file already in the recycle bin.
+FailedKeepsTheOld fail
+DownloadBeforeDelete pass

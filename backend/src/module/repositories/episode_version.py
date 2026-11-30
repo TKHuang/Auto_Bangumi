@@ -9,7 +9,7 @@ from collections.abc import Collection
 from datetime import datetime, timezone
 from typing import Optional
 
-from sqlalchemy import desc, select, update
+from sqlalchemy import desc, func, select, update
 from sqlalchemy.dialects.sqlite import insert as sqlite_insert
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -203,6 +203,35 @@ class EpisodeVersionRepository:
         """Pin ``member_id``, or follow the latest again when it is None."""
         return await self._update_slot(slot_id, expected_version, pinned_member_id=member_id)
 
+    async def set_active(self, slot_id: int, member_id: int) -> None:
+        """Make ``member_id`` active whatever the slot's version: only the
+        swap that just put its file in place writes it. The first active
+        member also becomes the lineage."""
+        slot = await self.get_slot(slot_id, fresh=True)
+        if slot is None:
+            return
+        values: dict = {"active_member_id": member_id}
+        if slot.lineage_member_id is None:
+            values["lineage_member_id"] = member_id
+        await self._update_slot(slot_id, slot.version, **values)
+
+    async def set_file_state(
+        self, member_id: int, state: MemberFileState, file_size: Optional[int] = None
+    ) -> None:
+        values: dict = {"file_state": state}
+        if file_size is not None:
+            values["file_size"] = file_size
+        await self.session.execute(
+            update(SlotMember)
+            .where(SlotMember.id == member_id)
+            .values(
+                **values,
+                version=SlotMember.version + 1,
+                updated_at=datetime.now(timezone.utc),
+            )
+            .execution_options(synchronize_session=False)
+        )
+
     async def _update_member(self, member_id: int, expected_version: int, **values) -> bool:
         result = await self.session.execute(
             update(SlotMember)
@@ -298,6 +327,66 @@ class EpisodeVersionRepository:
             .order_by(VersionSwap.id)
         )
         return list(result.scalars().all())
+
+    async def get_swap(self, swap_id: int, fresh: bool = False) -> Optional[VersionSwap]:
+        return await self.session.get(VersionSwap, swap_id, populate_existing=fresh)
+
+    async def latest_swaps(self) -> dict[int, VersionSwap]:
+        """The newest swap of every slot that has one."""
+        newest = (
+            select(VersionSwap.slot_id, func.max(VersionSwap.id).label("swap_id"))
+            .group_by(VersionSwap.slot_id)
+            .subquery()
+        )
+        result = await self.session.execute(
+            select(VersionSwap)
+            .join(newest, VersionSwap.id == newest.c.swap_id)
+            .execution_options(populate_existing=True)
+        )
+        return {swap.slot_id: swap for swap in result.scalars().all()}
+
+    async def all_slots_with_members(self) -> list[tuple[EpisodeSlot, list[SlotMember]]]:
+        fresh = {"populate_existing": True}
+        slots = list(
+            (await self.session.execute(
+                select(EpisodeSlot).order_by(EpisodeSlot.id).execution_options(**fresh)
+            )).scalars()
+        )
+        members = (await self.session.execute(
+            select(SlotMember).order_by(SlotMember.id).execution_options(**fresh)
+        )).scalars()
+        by_slot: dict[int, list[SlotMember]] = {}
+        for member in members:
+            by_slot.setdefault(member.slot_id, []).append(member)
+        return [(slot, by_slot.get(slot.id, [])) for slot in slots]
+
+    async def series_with_multi_candidates(self) -> set[int]:
+        result = await self.session.execute(
+            select(EpisodeSlot.series_id)
+            .join(SlotMember, SlotMember.slot_id == EpisodeSlot.id)
+            .where(SlotMember.hold_reason == HoldReason.MULTI_CANDIDATES)
+            .distinct()
+        )
+        return set(result.scalars().all())
+
+    async def cancelled_with_staging(self) -> list[VersionSwap]:
+        """Cancelled swaps whose staged task was not cleaned yet."""
+        result = await self.session.execute(
+            select(VersionSwap)
+            .where(VersionSwap.step == SwapStep.CANCELLED, VersionSwap.staging_task_id.is_not(None))
+            .execution_options(populate_existing=True)
+        )
+        return list(result.scalars().all())
+
+    async def bangumi_ids_of_slot(self, slot_id: int) -> list[int]:
+        """Every bangumi a member of the slot belongs to: the locks a swap takes."""
+        result = await self.session.execute(
+            select(Torrent.bangumi_id)
+            .join(SlotMember, SlotMember.torrent_id == Torrent.id)
+            .where(SlotMember.slot_id == slot_id, Torrent.bangumi_id.is_not(None))
+            .distinct()
+        )
+        return sorted(result.scalars().all())
 
     async def advance_swap(
         self, swap_id: int, expected_step: SwapStep, new_step: SwapStep, **values

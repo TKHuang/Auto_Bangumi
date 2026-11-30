@@ -49,6 +49,19 @@ class BangumiManage(BaseModel):
     rename_method: str = Field("pn", description="Rename method")
     group_tag: bool = Field(False, description="Enable group tag")
     remove_bad_torrent: bool = Field(False, description="Remove bad torrent")
+    auto_upgrade_release: bool = Field(
+        True, description="Switch to a newer v2/v3 of the same group on its own"
+    )
+    auto_upgrade_silent_repost: bool = Field(
+        True,
+        description="Also switch to a silent repost (same name, no vN); needs auto_upgrade_release",
+    )
+    replaced_file_action: Literal["trash", "delete"] = Field(
+        "trash", description="What happens to a replaced file: recycle bin or deleted for good"
+    )
+    notify_version_conflict: bool = Field(
+        True, description="Send a notification when a release is held for you"
+    )
 
 
 class Log(BaseModel):

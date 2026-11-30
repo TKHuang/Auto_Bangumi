@@ -1,0 +1,4 @@
+# Without inspect_staged before stage_torrent, a rerun after a crash stages twice.
+RerunAddsNothing fail
+DownloadBeforeDelete pass
+FailedKeepsTheOld pass

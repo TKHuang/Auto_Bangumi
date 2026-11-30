@@ -1,0 +1,8 @@
+TypeOK pass
+OneActiveNamed pass
+DownloadBeforeDelete pass
+PinnedNeverAuto pass
+RerunAddsNothing pass
+FailedKeepsTheOld pass
+NeverDone fail
+NeverNameTaken fail
