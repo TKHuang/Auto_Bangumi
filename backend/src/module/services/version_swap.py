@@ -627,6 +627,41 @@ def _replace_staged(ctx: _Swap, file: FileIdentity) -> _Swap:
     return replace(ctx, staged_path=f"{file.folder.rstrip('/')}/{file.name}", staging_file_id=file.file_id)
 
 
+async def retire_member_file(
+    session: AsyncSession, downloader: DownloaderProtocol, policy: VersionPolicy, member_id: int
+) -> str:
+    """Retire the one file of a held member (the version center's
+    ``keep_current``), through ``retire_file`` by its id. Never the file
+    under its slot's official name. Returns the ``RetireOutcome`` value.
+    The caller holds the slot's bangumi locks; no write is pending here."""
+    repo = EpisodeVersionRepository(session)
+    member = await repo.get_member(member_id, fresh=True)
+    if member is None:
+        return RetireOutcome.ALREADY_GONE.value
+    slot = await repo.get_slot(member.slot_id, fresh=True)
+    torrent = await session.get(Torrent, member.torrent_id, populate_existing=True)
+    bangumi = None
+    if torrent is not None and torrent.bangumi_id is not None:
+        bangumi = await BangumiRepository(session).get_by_id(torrent.bangumi_id, fresh=True)
+    await session.commit()
+    if bangumi is None or bangumi.path_override or not torrent.hash:
+        return RetireOutcome.UNSUPPORTED.value
+    season = bangumi.save_path
+    tracked = TrackedTorrent(hash=torrent.hash.lower(), save_path=torrent.pikpak_cloud_path or season)
+    infos = await downloader.torrents_info([tracked], status_filter="completed")
+    info = next((i for i in infos if i.hash.lower() == tracked.hash), None)
+    media = [f.name for f in info.files if _is_media(f.name) and "/" not in f.name] if info else []
+    if len(media) != 1:
+        return RetireOutcome.ALREADY_GONE.value if not media else RetireOutcome.REFUSED.value
+    files = [f for f in await downloader.list_folder(season) if f.name == media[0]]
+    if len(files) != 1:
+        return RetireOutcome.ALREADY_GONE.value if not files else RetireOutcome.REFUSED.value
+    if slot is not None and posixpath.splitext(files[0].name)[0] == slot.official_name:
+        return RetireOutcome.REFUSED.value
+    outcome, _ = await downloader.retire_file(tracked, files[0], policy.retire_action)
+    return outcome.value
+
+
 async def notify_version_hold(config: Config, title: str, detail: str) -> None:
     """Tell the owner a release was held, when they asked for it and a
     notification channel is set; never fails the caller."""

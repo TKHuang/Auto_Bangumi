@@ -9,7 +9,8 @@ from module.api.middleware.auth import get_current_user
 from module.api.response import u_response
 from module.database.engine import get_db_session
 from module.models.bangumi import BangumiRead, BangumiUpdate
-from module.services import bangumi_download, bangumi_rules
+from module.models.episode_version import FollowLatest, ResolveConflict, SwitchVersion
+from module.services import bangumi_download, bangumi_rules, version_center
 from module.repositories.bangumi import BangumiRepository
 from module.repositories.torrent import TorrentRepository
 from module.services.poster import refresh_poster_of, refresh_stale_posters
@@ -251,6 +252,9 @@ async def list_rename_conflicts(
     torrent_repo = TorrentRepository(session)
     bangumi_repo = BangumiRepository(session)
     rows = await torrent_repo.get_rename_conflicts(bangumi_id)
+    # A held episode version is listed by /bangumi/version-conflicts instead.
+    unversioned = await version_center.unversioned_conflict_ids(session, [row.id for row in rows])
+    rows = [row for row in rows if row.id in unversioned]
 
     bangumi_titles: dict[int, str] = {}
     for row in rows:
@@ -318,3 +322,74 @@ async def retry_rename_conflict(
 )
 async def backfill_source(bangumi_id: int, session: AsyncSession = Depends(get_db_session)):
     return u_response(await bangumi_download.backfill_from_source(session, bangumi_id))
+
+
+# ---- episode versions (see services/version_center.py) ----
+
+
+def _content(result):
+    """A list endpoint's data as the body, or the error as u_response sends it."""
+    if result.status_code >= 400:
+        return u_response(result)
+    return JSONResponse(status_code=result.status_code, content=result.data)
+
+
+@router.get(path="/{bangumi_id}/episodes", dependencies=[Depends(get_current_user)])
+async def list_episodes(bangumi_id: int, session: AsyncSession = Depends(get_db_session)):
+    episodes = await version_center.list_episodes(session, bangumi_id)
+    if episodes is None:
+        return JSONResponse(status_code=404, content={"msg_en": "Bangumi not found", "msg_zh": "找不到番劇", "error_type": "not_found"})
+    return JSONResponse(status_code=200, content=episodes)
+
+
+@router.get(path="/episodes/{slot_id}", dependencies=[Depends(get_current_user)])
+async def episode_detail(slot_id: int, session: AsyncSession = Depends(get_db_session)):
+    detail = await version_center.episode_detail(session, slot_id)
+    if detail is None:
+        return JSONResponse(status_code=404, content={"msg_en": "Episode not found", "msg_zh": "找不到這一集", "error_type": "not_found"})
+    return JSONResponse(status_code=200, content=detail)
+
+
+@router.post(path="/episodes/{slot_id}/switch", dependencies=[Depends(get_current_user)])
+async def switch_episode_version(slot_id: int, body: SwitchVersion, session: AsyncSession = Depends(get_db_session)):
+    return u_response(await version_center.switch(session, slot_id, body.member_id, body.slot_version))
+
+
+@router.post(path="/episodes/{slot_id}/follow-latest", dependencies=[Depends(get_current_user)])
+async def follow_latest_version(slot_id: int, body: FollowLatest, session: AsyncSession = Depends(get_db_session)):
+    return u_response(await version_center.follow_latest(session, slot_id, body.slot_version))
+
+
+@router.post(path="/version-swaps/{swap_id}/retry", dependencies=[Depends(get_current_user)])
+async def retry_version_swap(swap_id: int, session: AsyncSession = Depends(get_db_session)):
+    return u_response(await version_center.retry_swap(session, swap_id))
+
+
+@router.post(path="/version-swaps/{swap_id}/cancel", dependencies=[Depends(get_current_user)])
+async def cancel_version_swap(swap_id: int, session: AsyncSession = Depends(get_db_session)):
+    return u_response(await version_center.cancel_swap(session, swap_id))
+
+
+@router.get(path="/version-swaps", dependencies=[Depends(get_current_user)])
+async def list_version_swaps(
+    limit: int = Query(default=20, ge=1, le=100),
+    trigger: Optional[str] = Query(default=None),
+    bangumi_id: Optional[int] = Query(default=None),
+    session: AsyncSession = Depends(get_db_session),
+):
+    return _content(await version_center.list_swaps(session, limit, trigger, bangumi_id))
+
+
+@router.get(path="/version-conflicts", dependencies=[Depends(get_current_user)])
+async def list_version_conflicts(
+    bangumi_id: Optional[int] = Query(default=None),
+    session: AsyncSession = Depends(get_db_session),
+):
+    return _content(await version_center.list_conflicts(session, bangumi_id))
+
+
+@router.post(path="/version-conflicts/{slot_id}/resolve", dependencies=[Depends(get_current_user)])
+async def resolve_version_conflict(slot_id: int, body: ResolveConflict, session: AsyncSession = Depends(get_db_session)):
+    return u_response(
+        await version_center.resolve_conflict(session, slot_id, body.action, body.member_id, body.episode_key)
+    )

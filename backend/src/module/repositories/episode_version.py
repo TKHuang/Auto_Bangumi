@@ -435,6 +435,34 @@ class EpisodeVersionRepository:
         )
         return list(result.scalars().all())
 
+    async def delete_members(self, member_ids: Collection[int]) -> None:
+        """Take members out of their slot; their torrents and files stay."""
+        if not member_ids:
+            return
+        from sqlalchemy import delete
+
+        await self.session.execute(
+            delete(SlotMember)
+            .where(SlotMember.id.in_(list(member_ids)))
+            .execution_options(synchronize_session=False)
+        )
+
+    async def find_swaps(
+        self,
+        limit: int,
+        trigger: Optional[SwapTrigger] = None,
+        slot_ids: Optional[Collection[int]] = None,
+    ) -> list[VersionSwap]:
+        stmt = select(VersionSwap)
+        if trigger is not None:
+            stmt = stmt.where(VersionSwap.trigger == trigger)
+        if slot_ids is not None:
+            stmt = stmt.where(VersionSwap.slot_id.in_(list(slot_ids)))
+        result = await self.session.execute(
+            stmt.order_by(desc(VersionSwap.id)).limit(limit).execution_options(populate_existing=True)
+        )
+        return list(result.scalars().all())
+
     async def recent_swaps(
         self, limit: int = 20, triggers: Optional[Collection[SwapTrigger]] = None
     ) -> list[VersionSwap]:
