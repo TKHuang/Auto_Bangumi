@@ -4,6 +4,7 @@ import re
 from dataclasses import dataclass
 from typing import Optional
 
+from module.domain.parser.release import RELEASE_VERSION_RE
 from module.domain.value_objects import EpisodeType, ParsedBangumi, SubtitleType
 
 
@@ -15,6 +16,20 @@ class BracketContent:
     start: int
     end: int
     bracket_type: str  # "fullwidth", "halfwidth", "parenthesis"
+
+
+@dataclass(frozen=True)
+class EpisodeMatch:
+    """The episode number(s) a title names and the raw text they were read from.
+
+    ``token`` is the matched number text as written (``"06"``, ``"01-12"``,
+    ``"3 - 04"``), so two names that read the same episode through different
+    spellings still tell apart.
+    """
+
+    episode: float | int
+    episode_end: float | int | None
+    token: str
 
 
 class BangumiParser:
@@ -125,7 +140,7 @@ class BangumiParser:
 
         # Episode extraction patterns
         # Version suffix to remove: v2, v3, etc.
-        self._episode_version_re = re.compile(r"[vV]\d+")
+        self._episode_version_re = RELEASE_VERSION_RE
         # Batch range in brackets: [01-12], [01~24], [01-08Fin], [01-08 Fin]
         self._episode_batch_bracket_re = re.compile(
             r"\[(\d+(?:\.\d+)?)\s*[-~～]\s*(\d+(?:\.\d+)?)"
@@ -137,8 +152,26 @@ class BangumiParser:
         self._episode_batch_standalone_re = re.compile(
             r"(?:^|[^\dx×XsS])(\d{1,4}(?:\.\d+)?)\s*[-~～]\s*(\d{1,4}(?:\.\d+)?)(?:[^\d]|$)"
         )
+        # "Title 3 - 04": a number ending the title, a spaced dash, then the
+        # episode. Read as episode 04 of a sequel title, not as range 3-4,
+        # unless a batch marker or a second range follows.
+        self._episode_title_number_dash_re = re.compile(
+            r"(?:^|\s)(\d{1,4})\s+-\s+(\d{1,4}(?:\.\d+)?)"
+            r"(?=$|[\s\[\]【】()（）\-~～])"
+        )
+        self._episode_range_after_re = re.compile(r"\s*[-~～]\s*\d")
+        self._episode_batch_marker_after_re = re.compile(
+            r"\s*[\[【(（]?\s*(?:合集|全集|Fin\b|END\b|Complete\b|完结|完結|Batch\b)",
+            re.IGNORECASE,
+        )
         # Single episode in brackets: [01], [12], [12.5]
         self._episode_bracket_re = re.compile(r"\[(\d+(?:\.\d+)?)\]")
+        # Single episode in full-width brackets: 【004】
+        self._episode_fullwidth_bracket_re = re.compile(r"【(\d+(?:\.\d+)?)】")
+        # Single episode between stars: ★04★, ★12(完)★
+        self._episode_star_re = re.compile(
+            r"★(\d+(?:\.\d+)?)(?:\s*[(（](?:完|END|Fin)[)）])?★", re.IGNORECASE
+        )
         # EP/E prefix: EP01, E01, EP12.5
         self._episode_ep_prefix_re = re.compile(r"\bE[Pp]?(\d+(?:\.\d+)?)\b")
         # Chinese episode markers: 第01集, 第12话, 第12話
@@ -298,7 +331,9 @@ class BangumiParser:
         season = self._extract_season(title)
 
         # Extract episode(s)
-        episode, episode_end = self._extract_episode(title)
+        episode_match = self._find_episode(title)
+        episode = episode_match.episode if episode_match else None
+        episode_end = episode_match.episode_end if episode_match else None
 
         # Extract codecs
         video_codec, audio_codec = self._extract_codecs(title)
@@ -358,6 +393,7 @@ class BangumiParser:
             season=season,
             episode=episode,
             episode_end=episode_end,
+            episode_token=episode_match.token if episode_match else None,
             version=version,
             video_codec=video_codec,
             audio_codec=audio_codec,
@@ -737,7 +773,10 @@ class BangumiParser:
 
         Supported formats:
         - Bracketed: [01], [12], [01-12], [01~24]
+        - Full-width bracketed: 【004】
+        - Between stars: ★04★
         - Dash-separated: - 01, - 12
+        - Sequel title number then dash: Title 3 - 04 (episode 4)
         - EP prefix: EP01, EP12, E01, E12
         - Chinese episode markers: 第01集, 第12话
         - Hash prefix: #01, #12
@@ -755,100 +794,93 @@ class BangumiParser:
             For batch ranges: (episode_start, episode_end)
             If no episode found: (None, None)
         """
+        found = self._find_episode(text)
+        if found is None:
+            return (None, None)
+        return (found.episode, found.episode_end)
+
+    def _find_episode(self, text: str) -> Optional[EpisodeMatch]:
+        """The first episode reading of ``text``, in the order ``_extract_episode`` documents."""
         # Remove version suffixes for cleaner matching (v2, v3, etc.)
         text_clean = self._episode_version_re.sub("", text)
+
+        def single(match: re.Match[str]) -> Optional[EpisodeMatch]:
+            ep = self._parse_episode_number(match.group(1))
+            if ep is None:
+                return None
+            return EpisodeMatch(ep, None, match.group(1))
+
+        def span(match: re.Match[str]) -> Optional[EpisodeMatch]:
+            start = self._parse_episode_number(match.group(1))
+            end = self._parse_episode_number(match.group(2))
+            if start is None or end is None:
+                return None
+            return EpisodeMatch(start, end, f"{match.group(1)}-{match.group(2)}")
 
         # Try batch range in brackets first: [01-12], [01~24]
         match = self._episode_batch_bracket_re.search(text_clean)
         if match:
-            start = self._parse_episode_number(match.group(1))
-            end = self._parse_episode_number(match.group(2))
-            if start is not None and end is not None:
-                return (start, end)
+            found = span(match)
+            if found:
+                return found
+
+        search_from = 0
+        title_number = self._episode_title_number_dash_re.search(text_clean)
+        if title_number:
+            if self._episode_range_after_re.match(text_clean, title_number.end()):
+                search_from = title_number.start(2) - 1
+            elif not self._episode_batch_marker_after_re.match(
+                text_clean, title_number.end()
+            ):
+                ep = self._parse_episode_number(title_number.group(2))
+                if ep is not None:
+                    return EpisodeMatch(
+                        ep, None, f"{title_number.group(1)} - {title_number.group(2)}"
+                    )
 
         # Try standalone batch range: 01-12 (not in brackets, with context)
         # Validate that start <= end to avoid matching year-episode patterns like "2025 - 16"
-        match = self._episode_batch_standalone_re.search(text_clean)
+        match = self._episode_batch_standalone_re.search(text_clean, search_from)
         if match:
-            start = self._parse_episode_number(match.group(1))
-            end = self._parse_episode_number(match.group(2))
-            if start is not None and end is not None and start <= end:
-                return (start, end)
+            found = span(match)
+            if found and found.episode <= found.episode_end:
+                return found
 
-        # Try single episode in brackets: [01], [12]
-        match = self._episode_bracket_re.search(text_clean)
-        if match:
-            ep = self._parse_episode_number(match.group(1))
-            if ep is not None:
-                return (ep, None)
-
-        # Try EP/E prefix: EP01, E01
-        match = self._episode_ep_prefix_re.search(text_clean)
-        if match:
-            ep = self._parse_episode_number(match.group(1))
-            if ep is not None:
-                return (ep, None)
-
-        # Try Chinese episode markers: 第01集, 第12话
-        match = self._episode_chinese_re.search(text_clean)
-        if match:
-            ep = self._parse_episode_number(match.group(1))
-            if ep is not None:
-                return (ep, None)
-
-        # Try Chinese episode markers without 第 prefix: [02集], [12话]
-        match = self._episode_chinese_simple_re.search(text_clean)
-        if match:
-            ep = self._parse_episode_number(match.group(1))
-            if ep is not None:
-                return (ep, None)
-
-        # Try hash prefix: #01, #12
-        match = self._episode_hash_re.search(text_clean)
-        if match:
-            ep = self._parse_episode_number(match.group(1))
-            if ep is not None:
-                return (ep, None)
-
-        # Try dash-separated: - 01, - 12 (common in titles)
-        match = self._episode_dash_sep_re.search(text_clean)
-        if match:
-            ep = self._parse_episode_number(match.group(1))
-            if ep is not None:
-                return (ep, None)
-
-        # Try SP prefix: SP01, SP02 (Special episodes)
-        match = self._episode_sp_prefix_re.search(text_clean)
-        if match:
-            ep = self._parse_episode_number(match.group(1))
-            if ep is not None:
-                return (ep, None)
-
-        # Try OVA/OAD with episode: OVA 01, OVA - 01, OAD 02
-        match = self._episode_ova_oad_re.search(text_clean)
-        if match:
-            ep = self._parse_episode_number(match.group(1))
-            if ep is not None:
-                return (ep, None)
+        for single_re in (
+            self._episode_bracket_re,
+            self._episode_fullwidth_bracket_re,
+            self._episode_star_re,
+            self._episode_ep_prefix_re,
+            self._episode_chinese_re,
+            self._episode_chinese_simple_re,
+            self._episode_hash_re,
+            self._episode_dash_sep_re,
+            self._episode_sp_prefix_re,
+            self._episode_ova_oad_re,
+        ):
+            match = single_re.search(text_clean)
+            if match:
+                found = single(match)
+                if found:
+                    return found
 
         # Check for END/Fin/Complete markers (indicates batch release)
         if self._episode_end_marker_re.search(text_clean):
             # Try single episode with END marker in brackets: [25_END], [25END]
             match = self._episode_end_bracket_re.search(text_clean)
             if match:
-                ep = self._parse_episode_number(match.group(1))
-                if ep is not None:
-                    return (ep, None)
+                found = single(match)
+                if found:
+                    return found
 
             # Try to find episode range before END marker
             match = self._episode_batch_end_re.search(text_clean)
             if match:
-                start = self._parse_episode_number(match.group(1))
-                end = self._parse_episode_number(match.group(2))
-                if start is not None and end is not None:
-                    return (start, end)
+                found = span(match)
+                if found:
+                    return found
 
-        return (None, None)
+        return None
 
     def _extract_version(self, text: str) -> Optional[int]:
         """Extract version number from text (e.g., v2, v3).

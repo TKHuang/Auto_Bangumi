@@ -1256,11 +1256,8 @@ class TestEpisodeExtraction:
                 id="lolihouse_format_with_episode",
             ),
             pytest.param(
-                # Full-width brackets 【】 are not matched by the current
-                # episode bracket regex; the full parse() method extracts
-                # this episode from bracket content by context instead.
                 "【幻櫻字幕組】【1月新番】葬送的芙莉蓮【01】【BIG5_MP4】【1280X720】",
-                (None, None),
+                (1, None),
                 id="fantasy_subgroup_fullwidth_with_episode",
             ),
             pytest.param(
@@ -3633,9 +3630,7 @@ class TestRealWorldFormats:
             "【幻樱字幕组】【1月新番】【黄金神威 Golden Kamuy】【52】【BIG5_MP4】【1920X1080】"
         )
         assert result.group == "幻樱字幕组"
-        # Full-width brackets 【52】 are not extracted as episode - this is expected
-        # Episode extraction primarily works with half-width brackets for numbers
-        assert result.episode is None
+        assert result.episode == 52
         assert result.resolution == "1080P"  # Should normalize from 1920X1080
         assert result.subtitle == "CHT"  # BIG5_MP4 should map to CHT
 
@@ -3645,8 +3640,7 @@ class TestRealWorldFormats:
             "【幻樱字幕组】【1月新番】【黄金神威 Golden Kamuy】【52】【BIG5_MP4】【1280X720】"
         )
         assert result.group == "幻樱字幕组"
-        # Full-width brackets 【52】 are not extracted as episode
-        assert result.episode is None
+        assert result.episode == 52
         assert result.resolution == "720P"  # Should normalize from 1280X720
 
     # Multi-group format tests

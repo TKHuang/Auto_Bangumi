@@ -11,6 +11,8 @@ from typing import Optional
 
 from pydantic import BaseModel, Field
 
+from module.domain.parser.release import release_title_key
+
 
 # ==================== Enums ====================
 
@@ -63,6 +65,8 @@ class ParsedBangumi:
         season: The season number (default: 1).
         episode: The episode number.
         episode_end: The ending episode number for batch releases.
+        episode_token: The episode number text as the title writes it
+            (``"06"``, ``"01-12"``, ``"3 - 04"``), or None when it names none.
         version: Episode version (e.g., 2 for v2 releases).
         resolution: Video resolution (e.g., "1080P", "720P").
         subtitle: The subtitle type.
@@ -82,6 +86,7 @@ class ParsedBangumi:
     season: int = 1
     episode: Optional[float] = None
     episode_end: Optional[float] = None
+    episode_token: Optional[str] = None
     version: Optional[int] = None
     resolution: Optional[str] = None
     subtitle: Optional[SubtitleType] = None
@@ -92,6 +97,11 @@ class ParsedBangumi:
     is_movie: bool = False
     episode_type: Optional[EpisodeType] = None
     extra_info: list[str] = field(default_factory=list)
+
+    @property
+    def title_key(self) -> str:
+        """The raw title with its version mark removed (see ``release_title_key``)."""
+        return release_title_key(self.raw)
 
     def to_dict(self) -> dict:
         """Serialize the ParsedBangumi to a dictionary.
@@ -107,6 +117,7 @@ class ParsedBangumi:
             "season": self.season,
             "episode": self.episode,
             "episode_end": self.episode_end,
+            "episode_token": self.episode_token,
             "version": self.version,
             "resolution": self.resolution,
             "subtitle": self.subtitle.value if self.subtitle else None,
