@@ -20,6 +20,7 @@ from module.conf import settings
 from module.domain.value_objects import folder_below, folder_key
 
 from .interface import (
+    DownloaderCapabilities,
     DownloaderUnsupported,
     FileIdentity,
     RenameOutcome,
@@ -59,6 +60,7 @@ class QBittorrentDownloader:
     """qBittorrent downloader implementation using qbittorrent-api library."""
 
     supports_torrent_files: bool = True
+    capabilities = DownloaderCapabilities(can_stage=False, retire_actions=frozenset({"delete"}))
 
     def __init__(self, host: str, username: str, password: str, ssl: bool):
         self._client: Client = Client(
@@ -310,11 +312,17 @@ class QBittorrentDownloader:
     # files of its torrents. So a file is one single-file torrent: its id is
     # the torrent hash, and retiring it deletes that torrent with its file.
 
-    async def _single_file_torrents(self, hashes: list[str] | None = None) -> list[tuple[Any, list]]:
+    async def _single_file_torrents(
+        self, hashes: list[str] | None = None, folder: str | None = None
+    ) -> list[tuple[Any, list]]:
+        """The torrents of ``hashes`` (all when None) saved in ``folder`` (any
+        when None), each with its files: the file list is read only for those."""
         kwargs = {"torrent_hashes": hashes} if hashes else {}
         torrents: Any = await asyncio.to_thread(self._client.torrents_info, **kwargs)
         result = []
         for torrent in torrents:
+            if folder is not None and folder_key(str(_field(torrent, "save_path", ""))) != folder_key(folder):
+                continue
             files: Any = await asyncio.to_thread(
                 self._client.torrents_files, torrent_hash=_field(torrent, "hash")
             )
@@ -323,9 +331,8 @@ class QBittorrentDownloader:
 
     async def list_folder(self, folder: str) -> list[FileIdentity]:
         found: list[FileIdentity] = []
-        for torrent, files in await self._single_file_torrents():
-            if folder_key(str(_field(torrent, "save_path", ""))) != folder_key(folder):
-                continue
+        for torrent, files in await self._single_file_torrents(folder=folder):
+            torrent_hash = str(_field(torrent, "hash", "")).lower()
             for file in files:
                 name = str(_field(file, "name", ""))
                 if name and "/" not in name:
@@ -333,8 +340,9 @@ class QBittorrentDownloader:
                         FileIdentity(
                             folder=folder,
                             name=name,
-                            file_id=str(_field(torrent, "hash", "")).lower(),
+                            file_id=torrent_hash,
                             size=int(_field(file, "size", 0) or 0),
+                            owner_hash=torrent_hash,
                         )
                     )
         return found

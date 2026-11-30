@@ -17,6 +17,7 @@ from typing import Optional
 from module.conf import settings
 from module.domain.value_objects import folder_below, folder_key
 from module.services.downloader.interface import (
+    DownloaderCapabilities,
     FileIdentity,
     RenameOutcome,
     RetireOutcome,
@@ -44,6 +45,8 @@ class CloudFile:
 
 
 class FakeCloud:
+    capabilities = DownloaderCapabilities(can_stage=True, retire_actions=frozenset({"trash", "delete"}))
+
     def __init__(self):
         self.files: dict[str, CloudFile] = {}
         self.tasks: dict[str, dict] = {}
@@ -116,7 +119,7 @@ class FakeCloud:
 
     async def list_folder(self, folder):
         return [
-            FileIdentity(folder=folder, name=f.name, file_id=f.file_id, size=f.size)
+            FileIdentity(folder=folder, name=f.name, file_id=f.file_id, size=f.size, owner_hash=f.torrent_hash)
             for f in self.live(folder).values()
         ]
 

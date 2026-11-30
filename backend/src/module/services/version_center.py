@@ -601,7 +601,12 @@ async def _episode_of(session, torrent: Optional[Torrent], with_offset: bool) ->
 
 
 async def _dismiss(session, slot, target, group, reason, episode_key) -> ResponseModel:
+    """Take the held releases out of the slot and record their torrents as
+    settled, files left under the names they have."""
     await EpisodeVersionRepository(session).delete_members([m.id for m in group])
+    torrent_repo = TorrentRepository(session)
+    for torrent_id in {m.torrent_id for m in group}:
+        await torrent_repo.mark_renamed(torrent_id, 0)
     await session.commit()
     return _reply(200, data={"action": "dismiss", "member_ids": [m.id for m in group]},
                   en="Left as it is", zh="先不處理，檔案保持原樣")

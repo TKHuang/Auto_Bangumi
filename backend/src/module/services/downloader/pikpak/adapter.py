@@ -22,6 +22,7 @@ from ....domain.value_objects import (
     folder_key,
 )
 from ..interface import (
+    DownloaderCapabilities,
     FileIdentity,
     RenameOutcome,
     RetireAction,
@@ -72,6 +73,7 @@ class PikPakDownloader:
     """
 
     supports_torrent_files: bool = False
+    capabilities = DownloaderCapabilities(can_stage=True, retire_actions=frozenset({"trash", "delete"}))
 
     def __init__(self, username: str, password: str):
         self._session = PikPakSession(username, password)

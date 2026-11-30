@@ -271,11 +271,8 @@ class RenamerService:
                 if plan.kind is PlanKind.HOLD:
                     rename_conflicts.append((db_torrent.id, plan.official_path))
                     continue
-                if plan.kind is PlanKind.STANDBY:
+                if plan.kind in (PlanKind.STANDBY, PlanKind.DEFER, PlanKind.SWAP):
                     continue
-                if plan.kind is PlanKind.SWAP:
-                    if not await self._drive_swap(downloader, plan, planner):
-                        continue
 
             logger.info(
                 f"[Renamer] Torrent: name='{torrent_info.name}', "
@@ -292,7 +289,7 @@ class RenamerService:
                 media_files,
                 subtitle_files,
                 retry_subtitles=retry_subtitles,
-                holds_name=plan is not None and plan.kind in (PlanKind.ACTIVE, PlanKind.SWAP),
+                holds_name=plan is not None and plan.kind is PlanKind.ACTIVE,
             )
             if outcome is None:
                 continue
@@ -407,7 +404,8 @@ class RenamerService:
                 if posixpath.splitext(name)[0] == candidate.official_stem and self._is_media_file(name):
                     active_sizes[candidate.key] = size
             sized.append(candidate)
-        return await SlotPlanner(self.session, self.policy).plan(sized, active_sizes)
+        can_switch = self.policy.retire_action in downloader.capabilities.retire_actions
+        return await SlotPlanner(self.session, self.policy, can_switch).plan(sized, active_sizes)
 
     @staticmethod
     async def _sizes_in(downloader: DownloaderProtocol, folder: str) -> dict[str, int]:
@@ -417,14 +415,6 @@ class RenamerService:
         except Exception as e:
             logger.debug(f"[Renamer] No file sizes for {folder}: {e}")
             return {}
-
-    async def _drive_swap(
-        self, downloader: DownloaderProtocol, plan: VersionPlan, planner: SlotPlanner
-    ) -> bool:
-        from module.services.version_swap import VersionSwapService
-
-        await VersionSwapService(self.session, downloader, self.policy).drive(plan.swap_id)
-        return await planner.is_active(plan)
 
     async def _notify_holds(self, planned: PlanResult) -> None:
         if not planned.holds:

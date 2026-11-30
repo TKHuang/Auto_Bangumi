@@ -5,11 +5,13 @@ using Protocol for structural subtyping.
 """
 
 from collections.abc import Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from enum import Enum
 from typing import Literal, Optional, Protocol
 
 from module.domain.value_objects import OwnedTorrents, TrackedTorrent
+
+RetireAction = Literal["trash", "delete"]
 
 
 class RenameOutcome(str, Enum):
@@ -55,21 +57,30 @@ class TorrentInfo:
     files: list[TorrentFile]
 
 
-RetireAction = Literal["trash", "delete"]
-
-
 @dataclass(frozen=True)
 class FileIdentity:
     """One file directly in a folder, as a version swap names it.
 
     ``file_id`` and ``size`` are what the caller saw earlier; a downloader
     acts on the file only when the file at ``folder/name`` still matches them.
+    ``owner_hash`` is the torrent whose download this file is, when the
+    downloader can tell (``list_folder`` sets it); None when it cannot.
     """
 
     folder: str
     name: str
     file_id: Optional[str] = None
     size: Optional[int] = None
+    owner_hash: Optional[str] = field(default=None, compare=False)
+
+
+@dataclass(frozen=True)
+class DownloaderCapabilities:
+    """What a downloader can do for a version swap: download a release again
+    into a staging folder, and how it can remove one replaced file."""
+
+    can_stage: bool
+    retire_actions: frozenset[RetireAction]
 
 
 class RetireOutcome(str, Enum):
@@ -123,6 +134,8 @@ class DownloaderProtocol(Protocol):
     All methods are async and must be implemented by concrete downloaders
     (qBittorrent, PikPak, etc.).
     """
+
+    capabilities: DownloaderCapabilities
 
     async def auth(self) -> bool:
         """Authenticate with the downloader service.
@@ -268,7 +281,8 @@ class DownloaderProtocol(Protocol):
         ...
 
     async def list_folder(self, folder: str) -> list[FileIdentity]:
-        """Every file directly in ``folder``, downloads in progress included.
+        """Every file directly in ``folder``, downloads in progress included,
+        each with the torrent it belongs to when the downloader knows it.
 
         Empty when the folder does not exist. Raises when the downloader
         cannot answer, or ``DownloaderUnsupported``.

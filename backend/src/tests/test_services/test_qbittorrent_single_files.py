@@ -141,3 +141,100 @@ async def test_place_into_another_folder_is_unsupported():
 
     with pytest.raises(DownloaderUnsupported):
         await downloader.place_file(FileIdentity(f"{BASE}/.ab-staging/1", "x.mkv", HASH), SEASON, NAME)
+
+
+async def test_list_folder_reads_the_files_of_the_torrents_in_that_folder_only():
+    downloader, client = qb({
+        HASH: (SEASON, [("[G] Show - 06.mkv", 10)]),
+        "d" * 40: (f"{BASE}/Other/Season 1", [("other.mkv", 5)]),
+        "e" * 40: (f"{BASE}/Third/Season 1", [("third.mkv", 5)]),
+    })
+
+    files = await downloader.list_folder(SEASON)
+
+    assert [f.owner_hash for f in files] == [HASH]
+    client.torrents_files.assert_called_once_with(torrent_hash=HASH)
+
+
+def stateful_qb(state: dict[str, dict]):
+    """A qBittorrent whose torrents ``state`` holds: rename and delete change it."""
+    from qbittorrentapi.exceptions import Conflict409Error
+
+    client = MagicMock()
+
+    def info(torrent_hashes=None, status_filter=None, **_):
+        wanted = torrent_hashes if isinstance(torrent_hashes, list) else [torrent_hashes] if torrent_hashes else None
+        return [dict(t) for h, t in state.items() if wanted is None or h in wanted]
+
+    def rename(torrent_hash, old_path, new_path):
+        files = state[torrent_hash]["files"]
+        if any(f["name"] == new_path for t in state.values() for f in t["files"]):
+            raise Conflict409Error("taken")
+        next(f for f in files if f["name"] == old_path)["name"] = new_path
+
+    client.torrents_info = MagicMock(side_effect=info)
+    client.torrents_files = MagicMock(side_effect=lambda torrent_hash: [dict(f) for f in state[torrent_hash]["files"]])
+    client.torrents_delete = MagicMock(
+        side_effect=lambda delete_files, torrent_hashes: [state.pop(h) for h in torrent_hashes]
+    )
+    client.torrents_rename_file = MagicMock(side_effect=rename)
+    with patch("module.services.downloader.qbittorrent.Client", return_value=client):
+        return QBittorrentDownloader("http://qb", "u", "p", False)
+
+
+async def test_an_upgrade_on_qbittorrent_leaves_the_new_release_renamed(db_session):
+    """Review: after the swap the renamer renamed the stale path and marked v2 a conflict."""
+    from datetime import datetime
+
+    from module.domain.episode_versions import EpisodeKey, VersionPolicy
+    from module.domain.models.bangumi import Bangumi
+    from module.domain.models.episode_version import MemberFileState, SwapStep
+    from module.domain.models.series import Series
+    from module.domain.models.torrent import RenameStatus, Torrent
+    from module.repositories.episode_version import EpisodeVersionRepository
+    from module.services.episode_slots import release_facts_of
+    from module.services.renamer import RenamerService
+    from module.services.version_swap import VersionSwapService
+
+    v1_hash, v2_hash = "a" * 40, "b" * 40
+    v1_name, v2_name = "[Sub] Show - 06 [1080p]", "[Sub] Show - 06v2 [1080p]"
+    state = {
+        v1_hash: {"hash": v1_hash, "name": v1_name, "state": "uploading", "progress": 1.0,
+                  "save_path": SEASON, "size": 500, "files": [{"name": "Show S01E06.mp4", "size": 500}]},
+        v2_hash: {"hash": v2_hash, "name": v2_name, "state": "uploading", "progress": 1.0,
+                  "save_path": SEASON, "size": 500, "files": [{"name": f"{v2_name}.mp4", "size": 500}]},
+    }
+    downloader = stateful_qb(state)
+    s = db_session
+    series = Series(canonical_title="Show", normalized_title="show", season=1, root_path=f"{BASE}/Show")
+    s.add(series)
+    await s.flush()
+    bangumi = Bangumi(series_id=series.id, group_name="Sub")
+    s.add(bangumi)
+    await s.flush()
+    v1 = Torrent(bangumi_id=bangumi.id, name=v1_name, hash=v1_hash, url=f"magnet:?xt=urn:btih:{v1_hash}",
+                 downloaded=True, rename_status=RenameStatus.DONE, renamed_at=datetime(2026, 1, 1),
+                 created_at=datetime(2026, 1, 1))
+    v2 = Torrent(bangumi_id=bangumi.id, name=v2_name, hash=v2_hash, url=f"magnet:?xt=urn:btih:{v2_hash}",
+                 downloaded=True, created_at=datetime(2026, 1, 2))
+    s.add_all([v1, v2])
+    await s.flush()
+    repo = EpisodeVersionRepository(s)
+    slot, _ = await repo.get_or_create_slot(EpisodeKey(series.id, 1, "E06"), "Show S01E06")
+    member, _ = await repo.add_member(
+        slot.id, v1.id, "", release_facts_of(v1, bangumi, "Show S01E06.mp4", 500), MemberFileState.READY
+    )
+    await repo.place(slot.id, member.id, slot.version)
+    await s.commit()
+    policy = VersionPolicy(True, True, "delete")
+
+    first = await RenamerService(s, rename_method="advance", policy=policy).rename_all(downloader)
+    await VersionSwapService(s, downloader, policy).run_pending_swaps()
+    again = await RenamerService(s, rename_method="advance", policy=policy).rename_all(downloader)
+
+    assert first == [] and again == []
+    [swap] = await repo.find_swaps(5)
+    assert swap.step == SwapStep.DONE
+    assert list(state) == [v2_hash] and state[v2_hash]["files"] == [{"name": "Show S01E06.mp4", "size": 500}]
+    v2 = await s.get(Torrent, v2.id, populate_existing=True)
+    assert v2.rename_status == RenameStatus.DONE and v2.rename_conflict_target is None

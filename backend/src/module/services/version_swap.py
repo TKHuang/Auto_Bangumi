@@ -16,15 +16,24 @@ a step that crashed anywhere is run again from the stored step:
 * ``fetching``    the staged task is complete, one file, size > 0, of this
                   slot -> staged; failed / gone / past ``SWAP_FETCH_TIMEOUT``
                   -> failed and its task and file cleaned.
-* ``staged``      the id of the file in use is written first, then it is
+* ``staged``      the release switched to must still be there (else failed
+                  ``source_dead``) and the file under the official name must
+                  be the replaced release's own download (else failed
+                  ``retire_refused``); its id is written first, then it is
                   retired by that id; a rerun finds it gone (or finishes the
                   delete on that id) -> old_retired.
 * ``old_retired`` the staged file is moved and renamed to the official name;
-                  the slot's active member changes in the same commit ->
-                  placed. Another file holding the name -> failed
-                  (``name_taken``): the only failure after a file was retired.
-* ``placed``      the old version's official subtitles are retired, the
-                  staging folder is removed when empty -> done.
+                  the slot's active member changes and its torrent is marked
+                  renamed in the same commit -> placed. Another file holding
+                  the name -> failed (``name_taken``): the only failure after
+                  a file was retired.
+* ``placed``      the old version's official subtitles are retired, the new
+                  release's subtitles take the official name, the staging
+                  task and folder are removed -> done.
+
+A swap of a disabled rule fails ``rule_disabled`` before it removes anything,
+and one the user assigned to an episode (``conflict_resolve``) is not read
+again for its episode: the parser misread it, which is why the user chose.
 
 Each step reads, commits, calls the downloader with no write pending, then
 writes its move with ``advance_swap`` (from the step it read) and commits.
@@ -59,14 +68,17 @@ from module.domain.models.episode_version import (
     SwapTrigger,
 )
 from module.domain.models.torrent import Torrent
+from module.domain.parser.episode import episode_key_for_name
 from module.domain.value_objects import (
     MEDIA_EXTENSIONS,
     SUBTITLE_EXTENSIONS,
     TrackedTorrent,
     folder_contains,
+    folder_key,
 )
 from module.repositories.bangumi import BangumiRepository
 from module.repositories.episode_version import EpisodeVersionRepository, release_facts
+from module.repositories.torrent import TorrentRepository
 from module.services.downloader.interface import (
     DownloaderUnsupported,
     FileIdentity,
@@ -95,6 +107,11 @@ class SwapError:
     NAME_TAKEN = "name_taken"
     DOWNLOADER_ERROR = "downloader_error"
     UNSUPPORTED = "unsupported"
+    RULE_DISABLED = "rule_disabled"
+
+
+_LANGUAGE_RE = re.compile(r"[A-Za-z]{2,3}(?:[-_][A-Za-z]{2,4})?")
+_GONE = (MemberFileState.TRASHED, MemberFileState.MISSING)
 
 
 def version_policy(manage: BangumiManage) -> VersionPolicy:
@@ -134,9 +151,32 @@ def official_media_files(files: list[FileIdentity], official_name: str) -> list[
     return [f for f in files if _is_media(f.name) and posixpath.splitext(f.name)[0] == official_name]
 
 
+def subtitle_suffix(name: str, stem: str) -> Optional[str]:
+    """``.ass`` or ``.zh.ass`` when ``name`` is a subtitle of the media file
+    ``stem`` (its extension, or a language code and its extension, of the
+    same episode); None for any other file, such as ``<stem>.5.zh.ass`` of
+    episode 6.5 or ``<stem>.commentary.en.srt``."""
+    if not _is_subtitle(name) or not name.startswith(f"{stem}."):
+        return None
+    suffix = name[len(stem):]
+    parts = suffix[1:].split(".")
+    if len(parts) > 2 or (len(parts) == 2 and not _LANGUAGE_RE.fullmatch(parts[0])):
+        return None
+    if episode_key_for_name(name) != episode_key_for_name(f"{stem}.mkv"):
+        return None
+    return suffix
+
+
 def official_subtitles(files: list[FileIdentity], official_name: str) -> list[FileIdentity]:
     """The subtitles named for ``official_name`` (``<name>.<lang>.ass``)."""
-    return [f for f in files if _is_subtitle(f.name) and f.name.startswith(f"{official_name}.")]
+    return [f for f in files if subtitle_suffix(f.name, official_name) is not None]
+
+
+def owned_media(files: list[FileIdentity], torrent_hash: Optional[str]) -> list[FileIdentity]:
+    """The media files of ``files`` that are the download of ``torrent_hash``."""
+    if not torrent_hash:
+        return []
+    return [f for f in files if _is_media(f.name) and f.owner_hash == torrent_hash.lower()]
 
 
 def slot_key_of_file(
@@ -158,11 +198,13 @@ class _SwapSnapshot:
     staging_task_id: Optional[str]
     staging_file_id: Optional[str]
     retired_file_id: Optional[str]
+    trigger: SwapTrigger
     slot_id: int
     episode_key: str
     official_name: str
     active_member_id: Optional[int]
     to_member_id: int
+    to_torrent_id: Optional[int]
     from_member_id: Optional[int]
     from_hash: Optional[str]
     to_file_state: MemberFileState
@@ -173,6 +215,7 @@ class _SwapSnapshot:
     season_folder: Optional[str]
     season: int
     offset: int
+    rule_disabled: bool
 
     @property
     def staging(self) -> str:
@@ -205,14 +248,21 @@ class VersionSwapService:
 
         Skips a slot with a swap in flight, and one whose last swap to the
         same member failed or was cancelled: that waits for the user's retry,
-        so a dead source is not fetched again every tick. Commits.
+        so a dead source is not fetched again every tick. Skips a slot whose
+        active or desired release belongs to a disabled rule, and every slot
+        with a release in use when the downloader cannot remove a file the
+        way the settings ask. Commits.
         """
         latest = await self.repo.latest_swaps()
         paused = await self.repo.series_with_multi_candidates()
+        disabled = await self.repo.members_of_disabled_rules()
+        can_retire = self.policy.retire_action in self.downloader.capabilities.retire_actions
         created: list[int] = []
         for slot, members in await self.repo.all_slots_with_members():
             last = latest.get(slot.id)
             if last is not None and last.step not in FINISHED_SWAP_STEPS:
+                continue
+            if slot.active_member_id is not None and not can_retire:
                 continue
             by_id = {member.id: release_facts(member) for member in members}
             view = SlotView.of(
@@ -220,6 +270,8 @@ class VersionSwapService:
             )
             desired = desired_member(view, list(by_id.values()), self.policy)
             if desired is None or desired == slot.active_member_id:
+                continue
+            if desired in disabled or slot.active_member_id in disabled:
                 continue
             if (
                 last is not None
@@ -273,6 +325,8 @@ class VersionSwapService:
             await self.session.commit()
             if ctx is None:
                 return False
+            if ctx.rule_disabled and _before_retire(ctx):
+                return await self._fail(ctx, SwapError.RULE_DISABLED, "the rule is disabled")
             handler = {
                 SwapStep.REQUESTED: self._requested,
                 SwapStep.FETCHING: self._fetching,
@@ -302,6 +356,7 @@ class VersionSwapService:
         if slot is None or to_member is None:
             return None
         to_torrent = await self.session.get(Torrent, to_member.torrent_id, populate_existing=True)
+        trigger = SwapTrigger(swap.trigger)
         from_hash = None
         if swap.from_member_id is not None:
             from_member = await self.repo.get_member(swap.from_member_id, fresh=True)
@@ -314,6 +369,7 @@ class VersionSwapService:
         return _SwapSnapshot(
             swap_id=swap.id,
             step=SwapStep(swap.step),
+            trigger=trigger,
             created_at=_naive(swap.created_at),
             deadline_at=_naive(swap.deadline_at),
             staged_path=swap.staged_path,
@@ -325,6 +381,7 @@ class VersionSwapService:
             official_name=slot.official_name,
             active_member_id=slot.active_member_id,
             to_member_id=to_member.id,
+            to_torrent_id=to_torrent.id if to_torrent else None,
             from_member_id=swap.from_member_id,
             from_hash=from_hash,
             to_file_state=MemberFileState(to_member.file_state),
@@ -335,6 +392,7 @@ class VersionSwapService:
             season_folder=None if bangumi is None or bangumi.path_override else bangumi.save_path,
             season=bangumi.season if bangumi else 1,
             offset=(bangumi.offset or 0) if bangumi else 0,
+            rule_disabled=bangumi is None or bangumi.deleted,
         )
 
     async def _advance(self, ctx: _SwapSnapshot, new_step: SwapStep, **values) -> bool:
@@ -342,7 +400,11 @@ class VersionSwapService:
         await self.session.commit()
         return moved
 
-    async def _fail(self, ctx: _SwapSnapshot, code: str, detail: str, clean: bool = True) -> bool:
+    async def _fail(
+        self, ctx: _SwapSnapshot, code: str, detail: str, clean: bool = True, retired: bool = False
+    ) -> bool:
+        """Mark the swap failed. ``retired``: the old file is already in the
+        recycle bin, so its id stays recorded (``name_taken`` always)."""
         values: dict = {"error_code": code, "error_detail": detail[:500]}
         if clean and (ctx.staging_task_id or self._is_staged_copy(ctx)):
             await self.downloader.cleanup_staging(
@@ -351,7 +413,7 @@ class VersionSwapService:
                 ctx.staging_file_id if self._is_staged_copy(ctx) else None,
             )
             values.update(staging_task_id=None, staging_file_id=None)
-        if code != SwapError.NAME_TAKEN:
+        if code != SwapError.NAME_TAKEN and not retired:
             values["retired_file_id"] = None
             values["retired_action"] = None
         logger.warning(f"[VersionSwap] Swap {ctx.swap_id} failed ({code}): {detail}")
@@ -365,11 +427,14 @@ class VersionSwapService:
         return self.now() > deadline
 
     def _verify(self, ctx: _SwapSnapshot, file: FileIdentity) -> Optional[str]:
-        """Why ``file`` is not this slot's episode, or None."""
+        """Why ``file`` is not this slot's episode, or None. A release the
+        user assigned to this episode is checked as a media file only."""
         if not _is_media(file.name):
             return f"{file.name} is not a media file"
         if not file.size or file.size <= 0:
             return f"{file.name} is empty"
+        if ctx.trigger is SwapTrigger.CONFLICT_RESOLVE:
+            return None
         key = slot_key_of_file(file.name, ctx.to_name, ctx.season, ctx.offset)
         if key != ctx.episode_key:
             return f"{file.name} reads as {key}, not {ctx.episode_key}"
@@ -395,26 +460,27 @@ class VersionSwapService:
             task_id = existing.task_id
         else:
             task_id = (await self.downloader.stage_torrent(ctx.to_url, ctx.staging)).task_id
-        return await self._advance(
+        if await self._advance(
             ctx,
             SwapStep.FETCHING,
             staging_task_id=task_id,
             deadline_at=self.now() + SWAP_FETCH_TIMEOUT,
-        )
+        ):
+            return True
+        swap = await self.repo.get_swap(ctx.swap_id, fresh=True)
+        cancelled = swap is not None and swap.step == SwapStep.CANCELLED
+        await self.session.commit()
+        if cancelled:
+            await self.downloader.cleanup_staging(ctx.staging, task_id)
+        return False
 
     async def _source_in_season(self, ctx: _SwapSnapshot) -> Optional[FileIdentity]:
-        if ctx.to_file_state in (MemberFileState.TRASHED, MemberFileState.MISSING):
+        """The release's own file directly in the Season folder: the one media
+        file there that the downloader says is the download of its hash."""
+        if ctx.to_file_state in _GONE:
             return None
-        tracked = TrackedTorrent(hash=ctx.to_hash, save_path=ctx.to_cloud_path or ctx.season_folder)
-        infos = await self.downloader.torrents_info([tracked], status_filter="completed")
-        info = next((i for i in infos if i.hash.lower() == ctx.to_hash), None)
-        if info is None:
-            return None
-        media = [f.name for f in info.files if _is_media(f.name) and "/" not in f.name]
-        if len(media) != 1:
-            return None
-        files = [f for f in await self.downloader.list_folder(ctx.season_folder) if f.name == media[0]]
-        return files[0] if len(files) == 1 else None
+        owned = owned_media(await self.downloader.list_folder(ctx.season_folder), ctx.to_hash)
+        return owned[0] if len(owned) == 1 else None
 
     async def _stage_done(self, ctx: _SwapSnapshot, file: FileIdentity) -> bool:
         moved = await self.repo.advance_swap(
@@ -445,7 +511,7 @@ class VersionSwapService:
 
     async def _staged(self, ctx: _SwapSnapshot) -> bool:
         source = ctx.source
-        if ctx.from_member_id is None or ctx.season_folder is None or source is None:
+        if ctx.season_folder is None or source is None:
             return await self._advance(ctx, SwapStep.OLD_RETIRED)
         files = await self.downloader.list_folder(ctx.season_folder)
         holders = [
@@ -453,6 +519,16 @@ class VersionSwapService:
             if not (source.file_id and f.file_id == source.file_id)
             and not (f.folder == source.folder and f.name == source.name)
         ]
+        if not await self._still_there(source, ctx.season_folder, files):
+            retired = ctx.retired_file_id is not None and not any(
+                f.file_id == ctx.retired_file_id for f in holders
+            )
+            return await self._fail(
+                ctx, SwapError.SOURCE_DEAD,
+                f"{source.name} is gone after it was checked", clean=False, retired=retired,
+            )
+        if ctx.from_member_id is None:
+            return await self._advance(ctx, SwapStep.OLD_RETIRED)
         if ctx.retired_file_id is None:
             if not holders:
                 return await self._advance(ctx, SwapStep.OLD_RETIRED)
@@ -463,6 +539,11 @@ class VersionSwapService:
             target = holders[0]
             if not target.file_id:
                 return await self._fail(ctx, SwapError.RETIRE_REFUSED, "the file in use has no id")
+            if not ctx.from_hash or target.owner_hash != ctx.from_hash.lower():
+                return await self._fail(
+                    ctx, SwapError.RETIRE_REFUSED,
+                    f"{target.name} is not the download of the release it replaces",
+                )
             if not await self._advance(
                 ctx, SwapStep.STAGED,
                 retired_file_id=target.file_id, retired_action=self.policy.retire_action,
@@ -484,6 +565,16 @@ class VersionSwapService:
         code = SwapError.UNSUPPORTED if outcome == RetireOutcome.UNSUPPORTED else SwapError.RETIRE_REFUSED
         return await self._fail(ctx, code, f"retire_file answered {outcome.value}")
 
+    async def _still_there(self, source: FileIdentity, season_folder: str, season_files: list[FileIdentity]) -> bool:
+        """The release switched to is still a non-empty file where it was checked."""
+        in_season = folder_key(source.folder) == folder_key(season_folder)
+        files = season_files if in_season else await self.downloader.list_folder(source.folder)
+        return any(
+            (f.file_id == source.file_id if source.file_id else f.name == source.name)
+            and (f.size or 0) > 0
+            for f in files
+        )
+
     async def _old_retired(self, ctx: _SwapSnapshot) -> bool:
         source = ctx.source
         if source is None or ctx.season_folder is None:
@@ -504,23 +595,49 @@ class VersionSwapService:
         if moved:
             await self.repo.set_active(ctx.slot_id, ctx.to_member_id)
             await self.repo.set_file_state(ctx.to_member_id, MemberFileState.READY)
+            if ctx.to_torrent_id is not None:
+                torrent = await TorrentRepository(self.session).mark_renamed(ctx.to_torrent_id, 1)
+                torrent.downloaded = True
         await self.session.commit()
         return moved
 
     async def _placed(self, ctx: _SwapSnapshot) -> bool:
-        if ctx.from_member_id is not None and ctx.season_folder is not None:
-            files = await self.downloader.list_folder(ctx.season_folder)
-            for subtitle in official_subtitles(files, ctx.official_name):
-                outcome, _ = await self.downloader.retire_file(
-                    TrackedTorrent(hash=ctx.from_hash or "", save_path=ctx.season_folder),
-                    subtitle,
-                    self.policy.retire_action,
-                )
-                if outcome not in (RetireOutcome.RETIRED, RetireOutcome.ALREADY_GONE):
-                    logger.warning(f"[VersionSwap] Keeping subtitle {subtitle.name}: {outcome.value}")
+        if ctx.season_folder is not None:
+            if ctx.from_member_id is not None:
+                await self._retire_old_subtitles(ctx)
+            await self._name_new_subtitles(ctx)
         if ctx.staging_task_id or self._is_staged_copy(ctx):
-            await self.downloader.cleanup_staging(ctx.staging)
+            await self.downloader.cleanup_staging(ctx.staging, ctx.staging_task_id)
         return await self._advance(ctx, SwapStep.DONE)
+
+    async def _retire_old_subtitles(self, ctx: _SwapSnapshot) -> None:
+        files = await self.downloader.list_folder(ctx.season_folder)
+        for subtitle in official_subtitles(files, ctx.official_name):
+            outcome, _ = await self.downloader.retire_file(
+                TrackedTorrent(hash=ctx.from_hash or "", save_path=ctx.season_folder),
+                subtitle,
+                self.policy.retire_action,
+            )
+            if outcome not in (RetireOutcome.RETIRED, RetireOutcome.ALREADY_GONE):
+                logger.warning(f"[VersionSwap] Keeping subtitle {subtitle.name}: {outcome.value}")
+
+    async def _name_new_subtitles(self, ctx: _SwapSnapshot) -> None:
+        """Give the subtitles beside the release's old file name (``Show
+        S01E06v2.zh.ass`` of a release named before it was switched to) the
+        official name too."""
+        source = ctx.source
+        if source is None or folder_key(source.folder) != folder_key(ctx.season_folder):
+            return
+        stem = posixpath.splitext(source.name)[0]
+        if stem == ctx.official_name:
+            return
+        for file in await self.downloader.list_folder(ctx.season_folder):
+            suffix = subtitle_suffix(file.name, stem)
+            if suffix is None:
+                continue
+            outcome = await self.downloader.place_file(file, ctx.season_folder, f"{ctx.official_name}{suffix}")
+            if outcome != RenameOutcome.OK:
+                logger.warning(f"[VersionSwap] Keeping subtitle {file.name}: {outcome.value}")
 
     async def _clean_cancelled(self) -> None:
         """Clean what a swap cancelled while fetching had staged, once."""
@@ -591,6 +708,12 @@ class VersionSwapService:
         return done
 
 
+def _before_retire(ctx: _SwapSnapshot) -> bool:
+    return ctx.step in (SwapStep.REQUESTED, SwapStep.FETCHING) or (
+        ctx.step == SwapStep.STAGED and ctx.retired_file_id is None
+    )
+
+
 def _recorded_retire_target(ctx: _SwapSnapshot, holders: list[FileIdentity]) -> FileIdentity:
     return next(
         (f for f in holders if f.file_id == ctx.retired_file_id),
@@ -606,12 +729,14 @@ async def retire_member_file(
     session: AsyncSession, downloader: DownloaderProtocol, policy: VersionPolicy, member_id: int
 ) -> str:
     """Retire the one file of a held member (the version center's
-    ``keep_current``), through ``retire_file`` by its id. Never the file
-    under its slot's official name. Returns the ``RetireOutcome`` value.
-    The caller holds the slot's bangumi locks; no write is pending here."""
+    ``keep_current``), through ``retire_file`` by its id: the one media file
+    directly in its Season folder that is the download of its torrent. Never
+    the file under its slot's official name; ``refused`` when that file
+    cannot be found that way. Returns the ``RetireOutcome`` value. The
+    caller holds the slot's bangumi locks; no write is pending here."""
     repo = EpisodeVersionRepository(session)
     member = await repo.get_member(member_id, fresh=True)
-    if member is None:
+    if member is None or member.file_state in _GONE:
         return RetireOutcome.ALREADY_GONE.value
     slot = await repo.get_slot(member.slot_id, fresh=True)
     torrent = await session.get(Torrent, member.torrent_id, populate_existing=True)
@@ -622,18 +747,13 @@ async def retire_member_file(
     if bangumi is None or bangumi.path_override or not torrent.hash:
         return RetireOutcome.UNSUPPORTED.value
     season = bangumi.save_path
-    tracked = TrackedTorrent(hash=torrent.hash.lower(), save_path=torrent.pikpak_cloud_path or season)
-    infos = await downloader.torrents_info([tracked], status_filter="completed")
-    info = next((i for i in infos if i.hash.lower() == tracked.hash), None)
-    media = [f.name for f in info.files if _is_media(f.name) and "/" not in f.name] if info else []
-    if len(media) != 1:
-        return RetireOutcome.ALREADY_GONE.value if not media else RetireOutcome.REFUSED.value
-    files = [f for f in await downloader.list_folder(season) if f.name == media[0]]
-    if len(files) != 1:
-        return RetireOutcome.ALREADY_GONE.value if not files else RetireOutcome.REFUSED.value
-    if slot is not None and posixpath.splitext(files[0].name)[0] == slot.official_name:
+    owned = owned_media(await downloader.list_folder(season), torrent.hash)
+    if len(owned) != 1:
         return RetireOutcome.REFUSED.value
-    outcome, _ = await downloader.retire_file(tracked, files[0], policy.retire_action)
+    if slot is not None and posixpath.splitext(owned[0].name)[0] == slot.official_name:
+        return RetireOutcome.REFUSED.value
+    tracked = TrackedTorrent(hash=torrent.hash.lower(), save_path=season)
+    outcome, _ = await downloader.retire_file(tracked, owned[0], policy.retire_action)
     return outcome.value
 
 

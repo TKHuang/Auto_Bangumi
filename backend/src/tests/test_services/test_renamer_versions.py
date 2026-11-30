@@ -8,6 +8,7 @@ the Season folder.
 import asyncio
 import hashlib
 from datetime import datetime, timedelta
+from functools import partial
 from unittest.mock import patch
 
 import pytest
@@ -31,6 +32,7 @@ from module.domain.models.series import Series
 from module.domain.models.torrent import RenameStatus, Torrent
 from module.repositories.episode_version import EpisodeVersionRepository
 from module.scheduler.jobs import rename as rename_module
+from module.services import version_center
 from module.services.renamer import RenamerService
 from tests.fake_cloud import FakeCloud
 
@@ -346,3 +348,171 @@ async def test_a_legacy_v2_beside_the_clean_name_is_left_for_the_owner(stack):
 
     assert stack.cloud.names(season) == ["Show S01E06.mp4", "Show S01E06v2.mp4"]
     assert stack.cloud.retired == []
+
+
+async def slot_and_member(stack, torrent_id):
+    return await stack.slot_of(torrent_id), await stack.member_of(torrent_id)
+
+
+async def test_turning_auto_upgrade_off_keeps_the_upgraded_release(stack, monkeypatch):
+    """Review: with auto upgrade off, the next tick switched v2 back to v1 and trashed v2."""
+    [bangumi], season = await stack.series("Show")
+    await stack.release(bangumi, season, "[Group] Show - 06 [1080p]")
+    await stack.tick()
+    v2 = await stack.release(bangumi, season, "[Group] Show - 06v2 [1080p]", minutes=60)
+    await stack.tick()
+    monkeypatch.setattr(settings.bangumi_manage, "auto_upgrade_release", False)
+
+    await stack.tick()
+    await stack.tick()
+
+    assert len(await stack.swaps()) == 1 and stack.cloud.staged_urls == []
+    assert stack.cloud.live(season)["Show S01E06.mp4"].torrent_hash == (await stack.torrent(v2)).hash
+    assert [name for _, name in stack.cloud.retired] == ["Show S01E06.mp4"]
+
+
+async def test_a_repost_of_another_size_that_arrived_with_silent_reposts_off_is_held(stack, monkeypatch):
+    """Review: turning silent reposts on later switched to a repost 3 times the size."""
+    [bangumi], season = await stack.series("Show")
+    name = "[Group] Show - 06 [1080p]"
+    v1 = await stack.release(bangumi, season, name, size=1000)
+    await stack.tick()
+    monkeypatch.setattr(settings.bangumi_manage, "auto_upgrade_silent_repost", False)
+    repost = await stack.release(bangumi, season, name, minutes=600, size=3000, file_name=f"{name} (repost).mp4")
+    await stack.tick()
+    assert (await stack.member_of(repost)).hold_reason == HoldReason.SIZE_ANOMALY
+
+    monkeypatch.setattr(settings.bangumi_manage, "auto_upgrade_silent_repost", True)
+    await stack.tick()
+
+    assert await stack.swaps() == [] and stack.cloud.retired == []
+    assert stack.cloud.live(season)["Show S01E06.mp4"].torrent_hash == (await stack.torrent(v1)).hash
+
+
+async def test_a_repost_of_another_size_that_arrived_while_pinned_is_never_followed(stack, monkeypatch):
+    """Review: follow latest after a pin switched to a 10-byte repost."""
+    [bangumi], season = await stack.series("Show")
+    name = "[Group] Show - 06 [1080p]"
+    v1 = await stack.release(bangumi, season, name, size=1_000_000)
+    await stack.tick()
+    monkeypatch.setattr(version_center, "_wake", lambda: None)
+    slot = await stack.slot_of(v1)
+    async with stack.maker() as s:
+        await version_center.switch(s, slot.id, slot.active_member_id, slot.version)
+    repost = await stack.release(bangumi, season, name, minutes=60, size=10, file_name=f"{name} (repost).mp4")
+    await stack.tick()
+    assert (await stack.member_of(repost)).hold_reason == HoldReason.SIZE_ANOMALY
+
+    slot = await stack.slot_of(v1)
+    async with stack.maker() as s:
+        followed = await version_center.follow_latest(s, slot.id, slot.version)
+    await stack.tick()
+
+    assert followed.data["swap_id"] is None
+    assert await stack.swaps() == [] and stack.cloud.retired == []
+    assert stack.cloud.live(season)["Show S01E06.mp4"].size == 1_000_000
+
+
+async def test_two_rules_whose_titles_credit_no_group_are_never_one_line(stack):
+    """Review: Team A and Team B both read as group "1080p" and switched each other out."""
+    [team_a, team_b], season = await stack.series("Show", 1, ("Team A", None), ("Team B", None))
+    name = "[1080p] Show - 06 [WEB-DL]"
+    first = await stack.release(team_a, season, name, subgroup=None)
+    await stack.tick()
+    other = await stack.release(team_b, season, name, minutes=60, subgroup=None, file_name=f"{name} B.mp4")
+
+    await stack.tick()
+
+    assert (await stack.member_of(other)).hold_reason == HoldReason.OTHER_GROUP
+    assert await stack.swaps() == [] and stack.cloud.retired == []
+    assert stack.cloud.live(season)["Show S01E06.mp4"].torrent_hash == (await stack.torrent(first)).hash
+
+
+@pytest.mark.parametrize("v2_first", [False, True], ids=["v1_row_first", "v2_row_first"])
+async def test_v1_and_v2_finishing_in_one_tick_both_join_the_slot(stack, v2_first):
+    """Review: the second release of an empty slot fell through to the old renamer."""
+    [bangumi], season = await stack.series("Show")
+    names = [("[Group] Show - 06 [1080p]", 0), ("[Group] Show - 06v2 [1080p]", 60)]
+    ids = {}
+    for name, minutes in reversed(names) if v2_first else names:
+        ids[minutes] = await stack.release(bangumi, season, name, minutes=minutes)
+
+    await stack.tick()
+    assert (await stack.torrent(ids[60])).rename_status == RenameStatus.PENDING
+    await stack.tick()
+
+    slot, v2 = await slot_and_member(stack, ids[60])
+    assert slot.active_member_id == v2.id and (await stack.member_of(ids[0])).slot_id == slot.id
+    assert stack.cloud.names(season) == ["Show S01E06.mp4"]
+    assert stack.cloud.live(season)["Show S01E06.mp4"].torrent_hash == (await stack.torrent(ids[60])).hash
+    assert [(s.trigger, s.step) for s in await stack.swaps()] == [(SwapTrigger.AUTO_UPGRADE, SwapStep.DONE)]
+    assert (await stack.torrent(ids[60])).rename_status == RenameStatus.DONE
+
+
+async def test_assign_episode_places_a_misread_release_under_the_chosen_episode(stack, monkeypatch):
+    """Review: assign_episode always failed verify_mismatch and the release vanished from both lists."""
+    [bangumi], season = await stack.series("Show")
+    torrent_id = await stack.release(
+        bangumi, season, "[Group] Show - 07 [1080p]", file_name="[Group] Show - 06v2 [1080p].mp4"
+    )
+    await stack.tick()
+    slot, member = await slot_and_member(stack, torrent_id)
+    assert member.hold_reason == HoldReason.PARSE_DISAGREE
+    monkeypatch.setattr(version_center, "_wake", lambda: None)
+    async with stack.maker() as s:
+        result = await version_center.resolve_conflict(s, slot.id, "assign_episode", member.id, "E07")
+    assert result.status_code == 202
+
+    await stack.tick()
+
+    [swap] = await stack.swaps()
+    assert (swap.trigger, swap.step, swap.error_code) == (SwapTrigger.CONFLICT_RESOLVE, SwapStep.DONE, None)
+    assert stack.cloud.live(season)["Show S01E07.mp4"].torrent_hash == (await stack.torrent(torrent_id)).hash
+    assert (await stack.slot_of(torrent_id)).episode_key == "E07"
+    assert (await stack.torrent(torrent_id)).rename_status == RenameStatus.DONE
+
+
+async def move_files(stack, hashes, owned, new_folder):
+    for file in stack.cloud.files.values():
+        if file.torrent_hash in hashes:
+            file.folder = new_folder.strip("/")
+    return hashes
+
+
+async def test_renaming_a_series_with_an_upgrade_waiting_does_not_deadlock(stack, monkeypatch):
+    """Review: PATCH /series waited for the bangumi lock it held, and the rename job with it."""
+    from module.api.v1 import series as series_api
+
+    [bangumi], season = await stack.series("Show")
+    await stack.release(bangumi, season, "[Group] Show - 06 [1080p]")
+    await stack.tick()
+    v2 = await stack.release(bangumi, season, "[Group] Show - 06v2 [1080p]", minutes=60)
+    monkeypatch.setattr(series_api, "create_downloader", lambda _settings: stack.cloud)
+    monkeypatch.setattr(stack.cloud, "move_torrent", partial(move_files, stack), raising=False)
+
+    async with stack.maker() as s:
+        await asyncio.wait_for(
+            series_api.patch_series(1, series_api.SeriesPatch(canonical_title="New"), s), timeout=5
+        )
+    await stack.tick()
+
+    new_season = "Bangumi/New/Season 1"
+    assert [(s.trigger, s.step) for s in await stack.swaps()] == [(SwapTrigger.AUTO_UPGRADE, SwapStep.DONE)]
+    assert stack.cloud.live(new_season)["New S01E06.mp4"].torrent_hash == (await stack.torrent(v2)).hash
+
+
+async def test_the_renamer_never_waits_for_the_bangumi_lock_its_caller_holds(stack):
+    """Review: an update of the rule renamed under its own lock and drove the swap inside it."""
+    from module.concurrency.bangumi_lock import bangumi_locks
+
+    [bangumi], season = await stack.series("Show")
+    await stack.release(bangumi, season, "[Group] Show - 06 [1080p]")
+    await stack.tick()
+    await stack.release(bangumi, season, "[Group] Show - 06v2 [1080p]", minutes=60)
+
+    async with bangumi_locks([bangumi]), stack.maker() as s:
+        renamer = RenamerService(s, rename_method="advance")
+        await asyncio.wait_for(renamer.rename_bangumi(stack.cloud, bangumi), timeout=5)
+
+    [swap] = await stack.swaps()
+    assert swap.step == SwapStep.REQUESTED and stack.cloud.retired == []

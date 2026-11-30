@@ -401,6 +401,18 @@ class EpisodeVersionRepository:
         )
         return list(result.scalars().all())
 
+    async def members_of_disabled_rules(self) -> set[int]:
+        """Members whose torrent belongs to a disabled (``deleted``) bangumi."""
+        from module.domain.models.bangumi import Bangumi
+
+        result = await self.session.execute(
+            select(SlotMember.id)
+            .join(Torrent, Torrent.id == SlotMember.torrent_id)
+            .join(Bangumi, Bangumi.id == Torrent.bangumi_id)
+            .where(Bangumi.deleted.is_(True))
+        )
+        return set(result.scalars().all())
+
     async def bangumi_ids_of_slot(self, slot_id: int) -> list[int]:
         """Every bangumi a member of the slot belongs to: the locks a swap takes."""
         result = await self.session.execute(

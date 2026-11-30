@@ -27,8 +27,6 @@ from module.domain.models.torrent import RenameStatus, Torrent
 from module.services.downloader.interface import (
     FileIdentity,
     RetireOutcome,
-    TorrentFile,
-    TorrentInfo,
 )
 
 T0 = datetime(2026, 11, 9, 2, 23)
@@ -361,6 +359,30 @@ class TestConflicts:
         assert client.get("/api/v1/bangumi/version-conflicts").json()["conflicts"] == []
         mock_dl.retire_file.assert_not_called()
 
+    def test_a_dismissed_conflict_does_not_come_back_as_a_rename_conflict(self, authed_client):
+        """Review: dismissed releases came straight back to /rename-conflicts."""
+        client, _, _ = authed_client
+        ids = seed(held(HoldReason.MULTI_CANDIDATES, count=2))
+
+        client.post(f"/api/v1/bangumi/version-conflicts/{ids['slot']}/resolve", json={"action": "dismiss"})
+
+        assert client.get("/api/v1/bangumi/rename-conflicts").json()["conflicts"] == []
+        with Session(sync_engine) as s:
+            assert s.get(Torrent, ids["held_t0"]).rename_status == RenameStatus.DONE
+
+    def test_reparse_reads_an_offset_below_episode_one_as_no_episode(self, authed_client):
+        """Review: the reparse preview read episode 7 with offset -7 as E00."""
+        client, _, _ = authed_client
+        ids = seed(held(HoldReason.TOKEN_MISMATCH))
+        with Session(sync_engine) as s:
+            s.get(Bangumi, ids["bangumi"]).offset = -7
+            s.commit()
+
+        resp = client.post(f"/api/v1/bangumi/version-conflicts/{ids['slot']}/resolve", json={"action": "reparse"})
+
+        [preview] = resp.json()["data"]["torrents"]
+        assert preview["episode_key"] is None
+
     def test_reparse_hands_the_torrents_back_to_the_renamer(self, authed_client):
         client, _, _ = authed_client
         ids = seed(held(HoldReason.TOKEN_MISMATCH))
@@ -426,13 +448,9 @@ class TestConflicts:
         ids = seed(held(HoldReason.OTHER_GROUP, group="mikan:9|Other"))
         held_hash = "5" * 40
         raw = "[Other] Show - 06 [1080p].mp4"
-        mock_dl.torrents_info.return_value = [TorrentInfo(
-            hash=held_hash, name=raw, state="completed", progress=1.0, save_path=SEASON, size=0,
-            files=[TorrentFile(name=raw, size=0, path=raw)],
-        )]
         mock_dl.list_folder.return_value = [
-            FileIdentity(SEASON, "Show S01E06.mp4", "official", 1000),
-            FileIdentity(SEASON, raw, "theirs", 900),
+            FileIdentity(SEASON, "Show S01E06.mp4", "official", 1000, owner_hash="1" * 40),
+            FileIdentity(SEASON, raw, "theirs", 900, owner_hash=held_hash),
         ]
         mock_dl.retire_file.return_value = (RetireOutcome.RETIRED, "theirs")
 
@@ -451,11 +469,7 @@ class TestConflicts:
         client, mock_dl, _ = authed_client
         ids = seed(held(HoldReason.OTHER_GROUP, group="mikan:9|Other"))
         raw = "[Other] Show - 06 [1080p].mp4"
-        mock_dl.torrents_info.return_value = [TorrentInfo(
-            hash="5" * 40, name=raw, state="completed", progress=1.0, save_path=SEASON, size=0,
-            files=[TorrentFile(name=raw, size=0, path=raw)],
-        )]
-        mock_dl.list_folder.return_value = [FileIdentity(SEASON, raw, "theirs", 900)]
+        mock_dl.list_folder.return_value = [FileIdentity(SEASON, raw, "theirs", 900, owner_hash="5" * 40)]
         mock_dl.retire_file.return_value = (RetireOutcome.REFUSED, None)
 
         resp = client.post(f"/api/v1/bangumi/version-conflicts/{ids['slot']}/resolve",

@@ -7,16 +7,18 @@ is, and what to do with it before anything is renamed.
               active (``record_place``);
 * ``ACTIVE``  it already is the slot's active release: rename as before;
 * ``SWAP``    a newer release of the active one: a ``version_swap`` was
-              started, the renamer drives it this tick;
+              started; the rename job runs it once the renamer let go of
+              the bangumi locks, and the swap marks the torrent renamed;
 * ``STANDBY`` it fits but does not replace (older, pinned, paused, a swap in
-              flight): leave the file as it is;
+              flight, a downloader that cannot remove the old file the way
+              the settings ask): leave the file as it is;
+* ``DEFER``   another new release of an empty slot got its ``PLACE`` this
+              tick: leave the file; next tick it is compared with that one;
 * ``HOLD``    held for the owner (``hold_reason``): no rename, no removal;
               the torrent is marked as a rename conflict so it stops retrying.
 
 Only releases the renamer names cleanly are managed: a rule without
 ``path_override``, one media file, not a batch, ``advance`` or ``pn`` naming.
-A slot gets at most one ``PLACE`` per tick; other new releases of an empty
-slot wait for the next tick, when the slot has an active release to compare.
 """
 
 from __future__ import annotations
@@ -38,7 +40,6 @@ from module.domain.episode_versions import (
     Place,
     ReleaseFacts,
     Replace,
-    SlotView,
     Standby,
     VersionPolicy,
     decide,
@@ -68,6 +69,7 @@ class PlanKind(str, enum.Enum):
     ACTIVE = "active"
     SWAP = "swap"
     STANDBY = "standby"
+    DEFER = "defer"
     HOLD = "hold"
 
 
@@ -143,9 +145,10 @@ def release_facts_of(
 
 
 class SlotPlanner:
-    def __init__(self, session: AsyncSession, policy: VersionPolicy):
+    def __init__(self, session: AsyncSession, policy: VersionPolicy, can_switch: bool = True):
         self.session = session
         self.policy = policy
+        self.can_switch = can_switch
         self.repo = EpisodeVersionRepository(session)
 
     async def plan(
@@ -216,15 +219,20 @@ class SlotPlanner:
 
     async def _fill_empty(self, slot, undecided: list[Candidate], result: PlanResult) -> None:
         view = await self.repo.slot_view(slot)
+        placed: Optional[VersionPlan] = None
         for candidate in undecided:
+            if placed is not None:
+                result.plans[candidate.torrent_id] = VersionPlan(
+                    PlanKind.DEFER, slot.id, 0, candidate.official_path
+                )
+                continue
             member = await self._member(slot.id, candidate)
             facts = replace(candidate.facts, member_id=member.id)
             decision = decide(view, facts, [], self.policy)
             if isinstance(decision, Place):
-                result.plans[candidate.torrent_id] = VersionPlan(
-                    PlanKind.PLACE, slot.id, member.id, candidate.official_path
-                )
-                return
+                placed = VersionPlan(PlanKind.PLACE, slot.id, member.id, candidate.official_path)
+                result.plans[candidate.torrent_id] = placed
+                continue
             await self._apply(slot.id, candidate, member, decision, result)
 
     async def _decide_against_active(
@@ -267,6 +275,8 @@ class SlotPlanner:
                     await self.repo.hold_member(held.id, decision.reason, decision.detail, held.version)
             plan = replace(plan, kind=PlanKind.HOLD, detail=decision.detail)
             result.holds.append((candidate.title, f"{decision.reason.value}：{decision.detail}"))
+        elif isinstance(decision, Replace) and not self.can_switch:
+            logger.info(f"[Versions] Torrent {candidate.torrent_id} stands by: the downloader cannot switch")
         elif isinstance(decision, Replace):
             swap = await self.repo.create_swap(
                 slot_id, decision.to_member_id, SwapTrigger.AUTO_UPGRADE,
@@ -278,10 +288,6 @@ class SlotPlanner:
         elif isinstance(decision, Standby):
             logger.info(f"[Versions] Torrent {candidate.torrent_id} stands by ({decision.reason.value})")
         result.plans[candidate.torrent_id] = plan
-
-    async def is_active(self, plan: VersionPlan) -> bool:
-        slot = await self.repo.get_slot(plan.slot_id, fresh=True)
-        return slot is not None and slot.active_member_id == plan.member_id
 
     async def record_named(self, plan: VersionPlan) -> None:
         """The file of ``plan`` now holds the official name: make it active

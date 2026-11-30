@@ -41,9 +41,13 @@ def entry_size(entry: dict) -> Optional[int]:
         return None
 
 
-def _identity(folder: str, entry: dict) -> FileIdentity:
+def _identity(folder: str, entry: dict, owner_hash: Optional[str] = None) -> FileIdentity:
     return FileIdentity(
-        folder=folder, name=entry.get("name", ""), file_id=entry.get("id"), size=entry_size(entry)
+        folder=folder,
+        name=entry.get("name", ""),
+        file_id=entry.get("id"),
+        size=entry_size(entry),
+        owner_hash=owner_hash,
     )
 
 
@@ -55,12 +59,16 @@ class SingleFiles:
         self._tasks = tasks
 
     async def list_folder(self, folder: str) -> list[FileIdentity]:
+        """The files in ``folder``; a file's owner is the hash of the offline
+        task whose file it is (None once that task is gone)."""
         entries = await self._fs.direct_entries(folder)
-        return [
-            _identity(folder, entry)
-            for entry in entries or []
-            if entry.get("kind") == FILE_KIND and entry.get("id")
-        ]
+        files = [e for e in entries or [] if e.get("kind") == FILE_KIND and e.get("id")]
+        owners = {
+            task.get("file_id"): task_hash(task)
+            for task in (await self._tasks.get_all() if files else [])
+            if task.get("file_id")
+        }
+        return [_identity(folder, entry, owners.get(entry["id"])) for entry in files]
 
     async def retire_file(
         self, target: FileIdentity, action: RetireAction

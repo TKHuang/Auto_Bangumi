@@ -482,3 +482,14 @@ async def test_list_folder_reads_ids_and_sizes_of_files_only():
     files = await pikpak_on(drive).list_folder(SEASON)
 
     assert files == [FileIdentity(SEASON, OFFICIAL, drive.id_of(f"{SEASON}/{OFFICIAL}"), 1000)]
+
+
+async def test_list_folder_names_the_task_each_file_is_the_download_of():
+    drive = season_drive()
+    official = drive.id_of(f"{SEASON}/{OFFICIAL}")
+    tasks = Tasks([{"id": "t1", "file_url": f"magnet:?xt=urn:btih:{'a' * 40}", "file_id": official}])
+    downloader = pikpak_on(drive, tasks)
+
+    files = {f.name: f.owner_hash for f in await downloader.list_folder(SEASON)}
+
+    assert files == {OFFICIAL: "a" * 40, "Show S01E07.mp4": None}
