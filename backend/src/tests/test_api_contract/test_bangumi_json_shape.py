@@ -38,6 +38,7 @@ FRIEREN = {
     "pending_review": False, "global_filter_matches": None,
     "torrent_count": 0, "completed_count": None,
     "version": 1, "series_version": 1,
+    "custom_save_path": False,
 }
 CUSTOM = {
     "id": 2, "rss_id": 1, "official_title": "", "year": None,
@@ -48,6 +49,7 @@ CUSTOM = {
     "deleted": False, "pending_review": False, "global_filter_matches": None,
     "torrent_count": 0, "completed_count": None,
     "version": 1, "series_version": 1,
+    "custom_save_path": True,
 }
 PENDING = {
     "id": 3, "rss_id": 2, "official_title": "Dandadan", "year": None,
@@ -59,6 +61,7 @@ PENDING = {
     "pending_review": True, "global_filter_matches": "合集, 简",
     "torrent_count": 0, "completed_count": None,
     "version": 1, "series_version": 1,
+    "custom_save_path": False,
 }
 
 
@@ -229,7 +232,7 @@ async def test_update_writes_series_and_path_override(client):
         "season": 3, "group_name": "SweetSub", "offset": 1,
         "poster_link": None, "rule_name": None,
         "save_path": "/downloads/Sousou no Frieren (2024)/Season 3",
-        "version": 2, "series_version": 2,
+        "version": 2, "series_version": 2, "custom_save_path": True,
     }
     # The message reads the title after the update: old_data is the same
     # identity-map row the repository just wrote. ``data`` is that row.
@@ -259,7 +262,7 @@ async def test_update_with_null_year_clears_series_year(client):
     assert after.content == _body({
         **FRIEREN, "filter": "1080", "year": None,
         "save_path": "/downloads/Frieren/Season 2",
-        "version": 2, "series_version": 2,
+        "version": 2, "series_version": 2, "custom_save_path": True,
     })
 
 

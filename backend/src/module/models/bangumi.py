@@ -61,6 +61,7 @@ class BangumiRead(_BangumiFields):
 
     version: int = Field(default=1, title="番剧版本")
     series_version: int = Field(default=1, title="系列版本")
+    custom_save_path: bool = Field(default=False, title="自訂保存路徑")
 
     @classmethod
     def from_row(cls, row: "Bangumi") -> "BangumiRead":
@@ -90,6 +91,7 @@ class BangumiRead(_BangumiFields):
             global_filter_matches=row.global_filter_matches,
             version=row.version,
             series_version=row.series.version,
+            custom_save_path=bool(row.path_override),
         )
 
 
