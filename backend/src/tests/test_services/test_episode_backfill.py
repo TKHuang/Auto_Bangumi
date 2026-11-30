@@ -204,3 +204,39 @@ class TestBackfillOnFirstStart:
 
         assert first is not None and first.slots_created == 0
         assert second is not None and second.slots_created == 0
+
+
+class TestBackfillEdges:
+    @pytest.mark.parametrize(
+        "policy", [POLICY, VersionPolicy(False, False, "trash")], ids=["rules_on", "rules_off"]
+    )
+    async def test_v2_and_v3_beside_v1_are_each_offered_for_approval(self, db_session, policy):
+        """Review: v1 + v2 + v3 froze the whole series as multi_candidates."""
+        bangumi = await _bangumi(db_session, "小书痴的下克上", season=4, group="SweetSub&LoliHouse")
+        rows = [
+            _torrent(bangumi, GEKOKUJOU.format(v=""), RenameStatus.DONE, minutes=0),
+            _torrent(bangumi, GEKOKUJOU.format(v="v2"), RenameStatus.CONFLICT, minutes=60),
+            _torrent(bangumi, GEKOKUJOU.format(v="v3"), RenameStatus.CONFLICT, minutes=120),
+        ]
+        db_session.add_all(rows)
+        await db_session.flush()
+
+        report = await backfill_episode_slots(db_session, policy, "advance")
+
+        assert dict(report.holds) == {HoldReason.PRE_EXISTING.value: 2}
+        assert report.pre_existing == [rows[1].id, rows[2].id]
+        assert await EpisodeVersionRepository(db_session).series_with_multi_candidates() == set()
+
+    async def test_a_name_that_reads_as_no_episode_is_skipped_and_the_rest_fill(self, db_session):
+        """Review: a torrent name ending in / crashed and rolled back the whole backfill."""
+        bangumi = await _bangumi(db_session, "碧蓝之海 第三季", group="ANi")
+        db_session.add_all([
+            _torrent(bangumi, "[ANi] Show - 06/", RenameStatus.DONE, minutes=0),
+            _torrent(bangumi, GRAND_BLUE.format(ep="01"), RenameStatus.DONE, minutes=10, mikan_subgroup_id=583),
+        ])
+        await db_session.flush()
+
+        report = await backfill_on_first_start(db_session, POLICY, "advance")
+
+        assert report.skipped["unreadable"] == 1 and report.placed == 1
+        assert await EpisodeVersionRepository(db_session).has_slots()

@@ -53,7 +53,7 @@ const assignMemberId = ref<number | null>(null);
 const assignInput = ref('');
 const assignTouched = ref(false);
 
-const parseReason = computed(() => isParseHoldReason(props.conflict.reason));
+const parseReason = computed(() => props.conflict.hold_kind === 'parse');
 const actions = computed(() => orderedActions(props.conflict.actions));
 const groupActions = computed(() => actions.value.filter(isGroupAction));
 const memberActions = computed(() => actions.value.filter(isMemberAction));

@@ -33,21 +33,19 @@ export type SwapTrigger =
 
 export type SwapRule = 'release' | 'silent_repost' | 'manual' | 'follow_latest';
 
-export const PARSE_HOLD_REASONS = [
-  'multi_candidates',
-  'parse_disagree',
-  'token_mismatch',
-] as const;
-export const LINE_HOLD_REASONS = [
-  'other_group',
-  'title_mismatch',
-  'shape_mismatch',
-  'size_anomaly',
-  'pre_existing',
-] as const;
-export type ParseHoldReason = (typeof PARSE_HOLD_REASONS)[number];
-export type LineHoldReason = (typeof LINE_HOLD_REASONS)[number];
-export type HoldReason = ParseHoldReason | LineHoldReason | 'unmanaged_name';
+export type HoldReason =
+  | 'multi_candidates'
+  | 'parse_disagree'
+  | 'token_mismatch'
+  | 'other_group'
+  | 'title_mismatch'
+  | 'shape_mismatch'
+  | 'size_anomaly'
+  | 'pre_existing'
+  | 'unmanaged_name';
+
+/** What a hold asks: `parse` the episode may be misread (no choice removes a file). */
+export type HoldKind = 'parse' | 'same_line' | 'other_line' | 'unmanaged';
 
 export type MemberFileState = 'pending' | 'ready' | 'trashed' | 'missing';
 
@@ -58,7 +56,8 @@ export type SwapErrorCode =
   | 'retire_refused'
   | 'name_taken'
   | 'downloader_error'
-  | 'unsupported';
+  | 'unsupported'
+  | 'rule_disabled';
 
 export type ResolveAction =
   | 'reparse'
@@ -115,6 +114,7 @@ export interface SlotMember {
   is_pinned: boolean;
   is_lineage: boolean;
   hold_reason: HoldReason | null;
+  hold_kind: HoldKind | null;
   hold_detail: string | null;
   can_switch: boolean;
 }
@@ -160,6 +160,7 @@ export interface VersionConflict {
   episode_label: string;
   official_name: string;
   reason: HoldReason;
+  hold_kind: HoldKind;
   detail: string | null;
   removes_files: boolean;
   active: SlotMember | null;

@@ -3,10 +3,13 @@
 Each renamed (``done``) or blocked (``conflict``) torrent of a managed
 bangumi becomes a member of the slot its name reads as. In a new slot the
 torrent that took the official name first becomes active and the lineage.
-Every other member goes through ``decide``: a newer release of the active one
-is held as ``pre_existing`` (the owner approves those first, decision D1),
-anything else unlike it keeps the reason ``decide`` gives. Members and slots
-that already exist are left as they are, so running it again changes nothing.
+Every other member goes through ``decide`` against the active one on its
+own, whatever the settings say: a newer release of the active one is held as
+``pre_existing`` (the owner approves those first, decision D1; v2 and v3 side
+by side are both offered), anything else unlike it keeps the reason
+``decide`` gives. Members and slots that already exist are left as they are,
+so running it again changes nothing. A torrent whose name reads as no
+episode is skipped (``unreadable``) and logged; the rest still fill.
 
 An episode whose torrents are all blocked has no release with the official
 name, so no slot is made for it: those torrents stay listed by
@@ -26,7 +29,7 @@ would add back a release the owner took out of its slot (``dismiss``).
 from __future__ import annotations
 
 from collections import Counter, defaultdict
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import datetime
 from typing import Optional
 
@@ -227,11 +230,9 @@ async def _fill_slot(
         swap_in_flight=False,
         auto_paused=False,
     )
-    waiting = [release_facts(member) for _, member in new_members.values()]
+    every_rule = replace(policy, auto_upgrade_release=True, auto_upgrade_silent_repost=True)
     for entry, member in new_members.values():
-        candidate = release_facts(member)
-        pending = [facts for facts in waiting if facts.member_id != member.id]
-        decision = decide(view, candidate, pending, policy)
+        decision = decide(view, release_facts(member), [], every_rule)
         if isinstance(decision, Replace):
             await repo.hold_member(
                 member.id,

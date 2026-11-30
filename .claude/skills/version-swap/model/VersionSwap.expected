@@ -4,5 +4,6 @@ DownloadBeforeDelete pass
 PinnedNeverAuto pass
 RerunAddsNothing pass
 FailedKeepsTheOld pass
+RetiresOnlyTheOld pass
 NeverDone fail
 NeverNameTaken fail

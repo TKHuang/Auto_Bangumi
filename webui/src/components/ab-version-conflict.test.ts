@@ -62,6 +62,7 @@ function otherGroup(overrides: Partial<VersionConflict> = {}) {
     episode_label: '第 1 集',
     official_name: '悲劇 BOSS S02E01',
     reason: 'other_group',
+    hold_kind: 'other_line',
     removes_files: true,
     held: [
       makeMember({
@@ -70,6 +71,7 @@ function otherGroup(overrides: Partial<VersionConflict> = {}) {
         group_name: '弗里吉亞宮內廳字幕組&LoliHouse',
         torrent_name: '[弗里吉亚宫内厅字幕组&LoliHouse] S2 - 01',
         hold_reason: 'other_group',
+        hold_kind: 'other_line',
         file_state: 'ready',
       }),
     ],
@@ -267,6 +269,7 @@ describe('an official name held by an unknown file', () => {
     const wrapper = mountConflict(
       otherGroup({
         reason: 'unmanaged_name',
+        hold_kind: 'unmanaged',
         removes_files: false,
         actions: ['recheck'],
       })

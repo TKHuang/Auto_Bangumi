@@ -45,7 +45,6 @@ declare global {
   const h: typeof import('vue')['h']
   const inject: typeof import('vue')['inject']
   const isCancellableStep: typeof import('../../src/utils/episode-versions')['isCancellableStep']
-  const isParseHoldReason: typeof import('../../src/utils/episode-versions')['isParseHoldReason']
   const isProxy: typeof import('vue')['isProxy']
   const isReactive: typeof import('vue')['isReactive']
   const isReadonly: typeof import('vue')['isReadonly']

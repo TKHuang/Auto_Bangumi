@@ -1,0 +1,5 @@
+# Before the fix in _staged: B vanishing after it was verified, or a file of
+# the owner's under the name, still had the file under the name retired.
+DownloadBeforeDelete fail
+RetiresOnlyTheOld fail
+FailedKeepsTheOld pass

@@ -466,11 +466,12 @@
       "source_dead": "The torrent is dead; this version cannot be downloaded.",
       "timeout": "Not downloaded within 6 hours, so it was given up.",
       "verify_mismatch": "The downloaded file does not look like this episode, so it was not used.",
-      "retire_refused": "The current file could not be removed safely (not a single file, or not where expected), so nothing switched.",
+      "retire_refused": "The current file could not be removed safely (not a single file, not where expected, or not the download of the version it replaces), so nothing switched.",
       "name_taken": "The old file is in the trash, but another file took the official name. Old file id in the trash: {id}; you can restore it from there.",
       "name_taken_safe": "The old file was not deleted permanently.",
       "downloader_error": "The downloader did not answer.",
       "unsupported": "This downloader cannot do this switch (qBittorrent cannot stage a download or use a trash; custom-path rules are not supported either).",
+      "rule_disabled": "The rule is disabled, so the switch stopped before anything was removed.",
       "unknown": "Unknown reason."
     },
     "confirm": {

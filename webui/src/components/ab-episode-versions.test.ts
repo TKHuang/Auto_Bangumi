@@ -434,6 +434,28 @@ describe('switching a version', () => {
     expect(panel).toContain('沒有刪除任何檔案');
   });
 
+  it('says a disabled rule stopped the switch before removing anything', async () => {
+    const failed = makeSlot({
+      swap: {
+        swap_id: 5,
+        step: 'failed',
+        trigger: 'auto_upgrade',
+        error_code: 'rule_disabled',
+        error_detail: 'the rule is disabled',
+      },
+    });
+    api.listEpisodes.mockResolvedValue([failed]);
+    api.getEpisode.mockResolvedValue(
+      makeDetail(failed, [makeSwap({ step: 'failed' })])
+    );
+    const wrapper = mountPanel();
+    await expandFirst(wrapper);
+
+    const panel = wrapper.get('[data-testid="swap-failed"]').text();
+    expect(panel).toContain('這個規則已停用');
+    expect(panel).toContain('沒有刪除任何檔案');
+  });
+
   it('follows the latest again from a pinned episode', async () => {
     const pinned = makeSlot({
       slot_version: 6,

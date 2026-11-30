@@ -1,12 +1,9 @@
 import type {
   EpisodeSlot,
-  HoldReason,
-  ParseHoldReason,
   ResolveAction,
   SwapStep,
   VersionApiError,
 } from '#/episode-version';
-import { PARSE_HOLD_REASONS } from '#/episode-version';
 
 const ZONE_SUFFIX = /(Z|[+-]\d{2}:?\d{2})$/i;
 const FRACTION = /\.(\d{3})\d+/;
@@ -96,16 +93,6 @@ export function swapStage(step: SwapStep): SwapStage {
       return _exhaustive;
     }
   }
-}
-
-const PARSE_REASONS: ReadonlySet<HoldReason | null> = new Set(
-  PARSE_HOLD_REASONS
-);
-
-export function isParseHoldReason(
-  reason: HoldReason | null
-): reason is ParseHoldReason {
-  return PARSE_REASONS.has(reason);
 }
 
 const ACTION_ORDER: readonly ResolveAction[] = [
