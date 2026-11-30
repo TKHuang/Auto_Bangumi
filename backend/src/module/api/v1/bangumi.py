@@ -252,7 +252,6 @@ async def list_rename_conflicts(
     torrent_repo = TorrentRepository(session)
     bangumi_repo = BangumiRepository(session)
     rows = await torrent_repo.get_rename_conflicts(bangumi_id)
-    # A held episode version is listed by /bangumi/version-conflicts instead.
     unversioned = await version_center.unversioned_conflict_ids(session, [row.id for row in rows])
     rows = [row for row in rows if row.id in unversioned]
 
@@ -324,11 +323,7 @@ async def backfill_source(bangumi_id: int, session: AsyncSession = Depends(get_d
     return u_response(await bangumi_download.backfill_from_source(session, bangumi_id))
 
 
-# ---- episode versions (see services/version_center.py) ----
-
-
 def _content(result):
-    """A list endpoint's data as the body, or the error as u_response sends it."""
     if result.status_code >= 400:
         return u_response(result)
     return JSONResponse(status_code=result.status_code, content=result.data)

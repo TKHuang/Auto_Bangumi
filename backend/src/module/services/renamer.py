@@ -5,6 +5,7 @@ from __future__ import annotations
 import logging
 import posixpath
 import re
+from dataclasses import replace
 from datetime import datetime, timezone
 from typing import TYPE_CHECKING, Any, Optional
 
@@ -24,7 +25,6 @@ from module.domain.value_objects import (
 from module.repositories.bangumi import BangumiRepository
 from module.repositories.torrent import TorrentRepository
 from module.services.downloader.interface import (
-    FileIdentity,
     RenameOutcome,
     TorrentInfo,
 )
@@ -45,8 +45,6 @@ logger = logging.getLogger(__name__)
 
 
 def _with_size(facts, size: int):
-    from dataclasses import replace
-
     return replace(facts, file_size=size)
 
 
@@ -491,7 +489,7 @@ class RenamerService:
     async def _sizes_in(downloader: DownloaderProtocol, folder: str) -> dict[str, int]:
         try:
             files = await downloader.list_folder(folder)
-            return {f.name: f.size for f in files if isinstance(f, FileIdentity) and f.size}
+            return {f.name: f.size for f in files if f.size}
         except Exception as e:
             logger.debug(f"[Renamer] No file sizes for {folder}: {e}")
             return {}
@@ -499,7 +497,6 @@ class RenamerService:
     async def _drive_swap(
         self, downloader: DownloaderProtocol, plan: VersionPlan, planner: SlotPlanner
     ) -> bool:
-        """Run the swap a plan started; True once its release is active."""
         from module.services.version_swap import VersionSwapService
 
         await VersionSwapService(self.session, downloader, self.policy).drive(plan.swap_id)
@@ -638,7 +635,6 @@ class RenamerService:
         source_torrent_name: Optional[str],
         bangumi: Bangumi,
     ) -> Optional[EpisodeFile]:
-        """The episode a single media file is renamed as, offset applied."""
         ep = self.parser.torrent_parser(
             torrent_name=torrent_info.name,
             torrent_path=media_path,

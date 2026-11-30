@@ -198,12 +198,6 @@ def _names_disagree(release: ReleaseFacts) -> bool:
 def _line_mismatch(
     candidate: ReleaseFacts, line: ReleaseFacts
 ) -> Optional[tuple[HoldReason, str]]:
-    """Why ``candidate`` is not a release of ``line``'s episode, or None.
-
-    The episode token is compared before the title: titles that differ only
-    in the episode number are a misread episode, whose hold offers no choice
-    that removes a file.
-    """
     if candidate.group_key != line.group_key:
         return HoldReason.OTHER_GROUP, "字幕組不同，不是同一條版本線"
     if candidate.shape != line.shape:
@@ -232,7 +226,6 @@ def _is_newer(new: ReleaseFacts, old: ReleaseFacts) -> bool:
 def _upgrade_rule(
     new: ReleaseFacts, old: ReleaseFacts, policy: VersionPolicy
 ) -> Optional[UpgradeRule]:
-    """The rule by which ``new`` supersedes ``old`` of the same line, if the policy allows one."""
     if not policy.auto_upgrade_release or not _is_newer(new, old):
         return None
     if new.version_marked:

@@ -800,7 +800,6 @@ class BangumiParser:
         return (found.episode, found.episode_end)
 
     def _find_episode(self, text: str) -> Optional[EpisodeMatch]:
-        """The first episode reading of ``text``, in the order ``_extract_episode`` documents."""
         # Remove version suffixes for cleaner matching (v2, v3, etc.)
         text_clean = self._episode_version_re.sub("", text)
 

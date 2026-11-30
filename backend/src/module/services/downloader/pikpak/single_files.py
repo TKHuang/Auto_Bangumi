@@ -97,8 +97,6 @@ class SingleFiles:
     async def _finish_gone(
         self, target: FileIdentity, action: RetireAction
     ) -> tuple[RetireOutcome, Optional[str]]:
-        """No file has the name. A delete stopped after the trash finishes
-        on the id it verified; anything else is already gone."""
         if action == "delete" and target.file_id:
             status, _ = await self._fs.file_status(target.file_id)
             if status == FILE_TRASHED:

@@ -267,8 +267,6 @@ class DownloaderProtocol(Protocol):
         """
         ...
 
-    # ---- version swaps: one file at a time ----
-
     async def list_folder(self, folder: str) -> list[FileIdentity]:
         """Every file directly in ``folder``, downloads in progress included.
 

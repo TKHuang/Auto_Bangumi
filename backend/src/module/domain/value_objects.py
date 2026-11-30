@@ -100,7 +100,6 @@ class ParsedBangumi:
 
     @property
     def title_key(self) -> str:
-        """The raw title with its version mark removed (see ``release_title_key``)."""
         return release_title_key(self.raw)
 
     def to_dict(self) -> dict:

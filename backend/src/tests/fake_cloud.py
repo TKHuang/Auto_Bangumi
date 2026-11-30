@@ -54,8 +54,6 @@ class FakeCloud:
         self.crash_at: Optional[int] = None
         self._next = 0
 
-    # ---- test helpers ----
-
     def _id(self, prefix: str) -> str:
         self._next += 1
         return f"{prefix}{self._next}"
@@ -88,8 +86,6 @@ class FakeCloud:
         self.mutations += 1
         if self.crash_at is not None and self.mutations == self.crash_at:
             raise Crash(f"crash after change #{self.mutations}")
-
-    # ---- DownloaderProtocol ----
 
     async def torrents_info(self, tracked, status_filter=None, category=None, tag=None):
         infos = []

@@ -9,7 +9,7 @@ from collections.abc import Collection
 from datetime import datetime, timezone
 from typing import Optional
 
-from sqlalchemy import desc, func, select, update
+from sqlalchemy import delete, desc, func, select, update
 from sqlalchemy.dialects.sqlite import insert as sqlite_insert
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -442,8 +442,6 @@ class EpisodeVersionRepository:
         """Take members out of their slot; their torrents and files stay."""
         if not member_ids:
             return
-        from sqlalchemy import delete
-
         await self.session.execute(
             delete(SlotMember)
             .where(SlotMember.id.in_(list(member_ids)))

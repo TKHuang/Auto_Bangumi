@@ -197,9 +197,6 @@ def target(name=OFFICIAL, file_id=None, size=None, folder=SEASON) -> FileIdentit
     return FileIdentity(folder=folder, name=name, file_id=file_id, size=size)
 
 
-# ---- retire_file: every guard refuses without touching anything ----
-
-
 async def test_trash_moves_only_the_named_file_to_the_recycle_bin():
     drive = season_drive()
     file_id = drive.id_of(f"{SEASON}/{OFFICIAL}")
@@ -347,9 +344,6 @@ async def test_retire_never_removes_the_season_folder_even_when_it_empties():
 
     assert drive.id_of(SEASON) is not None
     assert all(drive.items[i]["kind"] == "drive#file" for ids in drive.trash_calls for i in ids)
-
-
-# ---- staging ----
 
 
 async def test_stage_creates_a_new_task_in_its_own_folder_and_deletes_no_task():

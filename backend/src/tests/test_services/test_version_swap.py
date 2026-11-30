@@ -382,9 +382,6 @@ async def test_a_name_taken_while_the_retire_was_unrecorded_is_still_name_taken(
     assert swap.retired_file_id == world.cloud.retired[0][0]
 
 
-# ---- reconcile ----
-
-
 async def test_reconcile_starts_an_upgrade_for_a_newer_release_of_the_line(world):
     created = await world.service().reconcile_slots()
 

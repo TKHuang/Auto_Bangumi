@@ -306,12 +306,9 @@ class QBittorrentDownloader:
             logger.warning(f"[Downloader] Failed to get hash status map: {e}")
             return {}
 
-    # ---- version swaps ----
-    #
     # qBittorrent removes a file only with its torrent, and knows only the
     # files of its torrents. So a file is one single-file torrent: its id is
     # the torrent hash, and retiring it deletes that torrent with its file.
-    # It has no recycle bin and cannot hold a second copy in a staging folder.
 
     async def _single_file_torrents(self, hashes: list[str] | None = None) -> list[tuple[Any, list]]:
         kwargs = {"torrent_hashes": hashes} if hashes else {}

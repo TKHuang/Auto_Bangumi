@@ -474,8 +474,6 @@ def _combinations():
 
 
 class TestNeverReplaceUnsafely:
-    """Systematic combinations (hypothesis is not installed in this repo)."""
-
     def test_combinations(self):
         replaced = 0
         count = 0

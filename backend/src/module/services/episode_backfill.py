@@ -129,11 +129,6 @@ def _entry(
 
 
 def _first_named(entries: list[_Entry]) -> Optional[_Entry]:
-    """The renamed entry that took the official name: the first renamed without a vN, else the first renamed.
-
-    Before official names dropped vN, only an unmarked release of a regular
-    episode was renamed to the plain name; a v2 got ``S01E06v2``.
-    """
     renamed = sorted(
         (entry for entry in entries if entry.renamed),
         key=lambda entry: (entry.torrent.renamed_at or datetime.max, entry.torrent.id),

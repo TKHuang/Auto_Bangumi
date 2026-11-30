@@ -17,6 +17,7 @@ from __future__ import annotations
 import logging
 import re
 from collections import defaultdict
+from dataclasses import replace
 from datetime import datetime
 from typing import Any, Optional
 
@@ -34,6 +35,7 @@ from module.domain.episode_versions import (
     allowed_actions_for_hold_reason,
     derive_slot_display_state,
     desired_member,
+    episode_slot_key,
 )
 from module.domain.models.episode_version import (
     FINISHED_SWAP_STEPS,
@@ -45,6 +47,7 @@ from module.domain.models.episode_version import (
     VersionSwap,
 )
 from module.domain.models.torrent import Torrent
+from module.domain.parser.title_parser import TitleParser
 from module.domain.value_objects import EpisodeType, ResponseModel
 from module.repositories.bangumi import BangumiRepository
 from module.repositories.episode_version import EpisodeVersionRepository, release_facts
@@ -54,9 +57,7 @@ from module.services.episode_slots import PARSE_REASONS
 logger = logging.getLogger(__name__)
 
 SWAP_LIST_MAX = 100
-# Holds of a release of the active one's own line: clearing them could let
-# the slot switch on its own, so the choice that keeps the current file pins it.
-IN_LINE_REASONS = frozenset({HoldReason.SIZE_ANOMALY, HoldReason.PRE_EXISTING})
+SAME_LINE_HOLD_REASONS = frozenset({HoldReason.SIZE_ANOMALY, HoldReason.PRE_EXISTING})
 _KEY_RE = re.compile(r"(E|SP|OVA|OAD)(\d+(?:\.\d+)?)")
 
 
@@ -132,8 +133,6 @@ def _swap_rule(swap: VersionSwap, to_member: Optional[SlotMember]) -> str:
 
 
 class _Slots:
-    """Slot reads shared by the endpoints, with the rows they need."""
-
     def __init__(self, session: AsyncSession):
         self.session = session
         self.repo = EpisodeVersionRepository(session)
@@ -262,9 +261,6 @@ def _wake() -> None:
     from module.scheduler.jobs.rename import wake_version_swaps
 
     wake_version_swaps()
-
-
-# ---- reads ----
 
 
 async def list_episodes(session: AsyncSession, bangumi_id: int) -> Optional[list[dict]]:
@@ -402,9 +398,6 @@ async def list_conflicts(session: AsyncSession, bangumi_id: Optional[int]) -> Re
     return _reply(200, data={"conflicts": items})
 
 
-# ---- intents ----
-
-
 async def switch(
     session: AsyncSession,
     slot_id: int,
@@ -523,9 +516,6 @@ async def cancel_swap(session: AsyncSession, swap_id: int) -> ResponseModel:
                   en="Switch cancelled", zh="已取消換版")
 
 
-# ---- resolving a hold ----
-
-
 async def resolve_conflict(
     session: AsyncSession,
     slot_id: int,
@@ -579,7 +569,6 @@ async def resolve_conflict(
 
 
 async def _reparse(session, slot, target, group, reason, episode_key) -> ResponseModel:
-    """Take the held releases out of the slot and let the renamer read them again."""
     repo = EpisodeVersionRepository(session)
     torrents = await _Slots(session).torrents(group)
     await repo.delete_members([m.id for m in group])
@@ -596,9 +585,6 @@ async def _reparse(session, slot, target, group, reason, episode_key) -> Respons
 
 
 async def _key_of_name(session, torrent: Torrent) -> Optional[str]:
-    from module.domain.episode_versions import episode_slot_key
-    from module.domain.parser.title_parser import TitleParser
-
     bangumi = await BangumiRepository(session).get_by_id(torrent.bangumi_id) if torrent.bangumi_id else None
     ep = TitleParser.torrent_parser(
         torrent_path=f"{torrent.name}.mp4", torrent_name=torrent.name,
@@ -612,7 +598,6 @@ async def _key_of_name(session, torrent: Torrent) -> Optional[str]:
 
 
 async def _dismiss(session, slot, target, group, reason, episode_key) -> ResponseModel:
-    """Leave the files as they are and take the held releases out of the slot."""
     await EpisodeVersionRepository(session).delete_members([m.id for m in group])
     await session.commit()
     return _reply(200, data={"action": "dismiss", "member_ids": [m.id for m in group]},
@@ -620,7 +605,6 @@ async def _dismiss(session, slot, target, group, reason, episode_key) -> Respons
 
 
 async def _assign_episode(session, slot, target, group, reason, episode_key) -> ResponseModel:
-    """Put the held release in the episode the owner names, through a swap."""
     if not episode_key or not (episode_key == MOVIE_KEY or _KEY_RE.fullmatch(episode_key)):
         return _reply(422, error_type="invalid_episode_key",
                       en="episode_key must look like E04, SP01 or MOVIE", zh="episode_key 格式應為 E04、SP01 或 MOVIE")
@@ -638,8 +622,6 @@ async def _assign_episode(session, slot, target, group, reason, episode_key) -> 
                       en=f"{episode_key} already has a version", zh=f"{episode_label(episode_key)} 已經有版本了")
     dest, _ = await repo.get_or_create_slot(key, official)
     facts = release_facts(target)
-    from dataclasses import replace
-
     moved, _ = await repo.add_member(
         dest.id, target.torrent_id, target.file_path, replace(facts, hold_reason=None),
         MemberFileState(target.file_state),
@@ -659,16 +641,17 @@ async def _assign_episode(session, slot, target, group, reason, episode_key) -> 
 
 async def _official_name_for(session, torrent: Optional[Torrent], episode_key: str) -> Optional[str]:
     from module.conf import settings
-    from module.domain.parser.title_parser import TitleParser
     from module.services.renamer import RenamerService
 
     if torrent is None or torrent.bangumi_id is None:
         return None
     bangumi = await BangumiRepository(session).get_by_id(torrent.bangumi_id)
+    if bangumi is None:
+        return None
     ep = TitleParser.torrent_parser(
         torrent_path=f"{torrent.name}.mp4", torrent_name=torrent.name, season=bangumi.season
     )
-    if not ep or bangumi is None:
+    if not ep:
         return None
     if episode_key == MOVIE_KEY:
         ep.is_movie, ep.episode, ep.episode_type = True, None, None
@@ -681,9 +664,8 @@ async def _official_name_for(session, torrent: Optional[Torrent], episode_key: s
     return path.rsplit(".", 1)[0]
 
 
-async def _pin_active_for(repo: EpisodeVersionRepository, slot_id: int, reason: HoldReason) -> None:
-    """Keep the slot on its current release when the held one is of its line."""
-    if reason not in IN_LINE_REASONS:
+async def _pin_active_if_same_line(repo: EpisodeVersionRepository, slot_id: int, reason: HoldReason) -> None:
+    if reason not in SAME_LINE_HOLD_REASONS:
         return
     slot = await repo.get_slot(slot_id, fresh=True)
     if slot is not None and slot.pinned_member_id is None and slot.active_member_id is not None:
@@ -691,7 +673,6 @@ async def _pin_active_for(repo: EpisodeVersionRepository, slot_id: int, reason: 
 
 
 async def _keep_current(session, slot, target, group, reason, episode_key) -> ResponseModel:
-    """Retire the held release's file (by id, under the slot's locks) and keep the active one."""
     from module.conf import settings
     from module.services.downloader import create_downloader
     from module.services.version_swap import retire_member_file
@@ -718,7 +699,7 @@ async def _keep_current(session, slot, target, group, reason, episode_key) -> Re
         if member is not None:
             await repo.clear_hold(member.id, member.version)
             await repo.set_file_state(member.id, MemberFileState.TRASHED)
-        await _pin_active_for(repo, slot_id, reason)
+        await _pin_active_if_same_line(repo, slot_id, reason)
         await session.commit()
     return _reply(200, data={"action": "keep_current", "retired": outcome},
                   en="Kept the current version", zh="已保留現有版本，另一份已移除")
@@ -729,17 +710,15 @@ async def _use_this(session, slot, target, group, reason, episode_key) -> Respon
 
 
 async def _keep_both(session, slot, target, group, reason, episode_key) -> ResponseModel:
-    """Keep both files; the held one keeps its own name and never switches in."""
     repo = EpisodeVersionRepository(session)
     await repo.clear_hold(target.id, target.version)
-    await _pin_active_for(repo, slot.id, reason)
+    await _pin_active_if_same_line(repo, slot.id, reason)
     await session.commit()
     return _reply(200, data={"action": "keep_both", "member_id": target.id},
                   en="Kept both", zh="兩份都保留")
 
 
 async def _recheck(session, slot, target, group, reason, episode_key) -> ResponseModel:
-    """Try the official name again on the next rename run."""
     repo = EpisodeVersionRepository(session)
     await repo.clear_hold(target.id, target.version)
     await TorrentRepository(session).clear_rename_conflict(target.torrent_id)

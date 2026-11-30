@@ -157,9 +157,7 @@ def slot_key_of_file(
 
 
 @dataclass(frozen=True)
-class _Swap:
-    """One swap and what its steps need, copied out of the session."""
-
+class _SwapSnapshot:
     swap_id: int
     step: SwapStep
     created_at: datetime
@@ -210,8 +208,6 @@ class VersionSwapService:
         self.now = now
         self.repo = EpisodeVersionRepository(session)
 
-    # ---- creating swaps ----
-
     async def reconcile_slots(self) -> list[int]:
         """Start a swap for each slot whose desired member is not active.
 
@@ -255,8 +251,6 @@ class VersionSwapService:
                 created.append(swap.id)
         await self.session.commit()
         return created
-
-    # ---- running swaps ----
 
     async def run_pending_swaps(self) -> list[int]:
         """Advance every unfinished swap as far as it goes now, then clean
@@ -312,7 +306,7 @@ class VersionSwapService:
                 logger.warning(f"[VersionSwap] Swap {swap_id} at {ctx.step.value} will retry: {e}")
                 return False
 
-    async def _load(self, swap_id: int) -> Optional[_Swap]:
+    async def _load(self, swap_id: int) -> Optional[_SwapSnapshot]:
         swap = await self.repo.get_swap(swap_id, fresh=True)
         if swap is None or swap.step in FINISHED_SWAP_STEPS:
             return None
@@ -330,7 +324,7 @@ class VersionSwapService:
         bangumi = None
         if to_torrent is not None and to_torrent.bangumi_id is not None:
             bangumi = await BangumiRepository(self.session).get_by_id(to_torrent.bangumi_id, fresh=True)
-        return _Swap(
+        return _SwapSnapshot(
             swap_id=swap.id,
             step=SwapStep(swap.step),
             created_at=_naive(swap.created_at),
@@ -356,14 +350,12 @@ class VersionSwapService:
             offset=(bangumi.offset or 0) if bangumi else 0,
         )
 
-    async def _advance(self, ctx: _Swap, new_step: SwapStep, **values) -> bool:
+    async def _advance(self, ctx: _SwapSnapshot, new_step: SwapStep, **values) -> bool:
         moved = await self.repo.advance_swap(ctx.swap_id, ctx.step, new_step, **values)
         await self.session.commit()
         return moved
 
-    async def _fail(self, ctx: _Swap, code: str, detail: str, clean: bool = True) -> bool:
-        """Mark the swap failed. Cleans the staging task and file this swap
-        made, never a file in the Season folder."""
+    async def _fail(self, ctx: _SwapSnapshot, code: str, detail: str, clean: bool = True) -> bool:
         values: dict = {"error_code": code, "error_detail": detail[:500]}
         if clean and (ctx.staging_task_id or self._is_staged_copy(ctx)):
             await self.downloader.cleanup_staging(
@@ -378,14 +370,14 @@ class VersionSwapService:
         logger.warning(f"[VersionSwap] Swap {ctx.swap_id} failed ({code}): {detail}")
         return await self._advance(ctx, SwapStep.FAILED, **values)
 
-    def _is_staged_copy(self, ctx: _Swap) -> bool:
+    def _is_staged_copy(self, ctx: _SwapSnapshot) -> bool:
         return bool(ctx.staged_path) and folder_contains(ctx.staging, posixpath.dirname(ctx.staged_path))
 
-    def _expired(self, ctx: _Swap) -> bool:
+    def _expired(self, ctx: _SwapSnapshot) -> bool:
         deadline = ctx.deadline_at or (ctx.created_at + SWAP_FETCH_TIMEOUT)
         return self.now() > deadline
 
-    def _verify(self, ctx: _Swap, file: FileIdentity) -> Optional[str]:
+    def _verify(self, ctx: _SwapSnapshot, file: FileIdentity) -> Optional[str]:
         """Why ``file`` is not this slot's episode, or None."""
         if not _is_media(file.name):
             return f"{file.name} is not a media file"
@@ -396,9 +388,7 @@ class VersionSwapService:
             return f"{file.name} reads as {key}, not {ctx.episode_key}"
         return None
 
-    # ---- steps ----
-
-    async def _requested(self, ctx: _Swap) -> bool:
+    async def _requested(self, ctx: _SwapSnapshot) -> bool:
         if ctx.active_member_id == ctx.to_member_id:
             return await self._advance(ctx, SwapStep.DONE)
         if ctx.season_folder is None:
@@ -425,8 +415,7 @@ class VersionSwapService:
             deadline_at=self.now() + SWAP_FETCH_TIMEOUT,
         )
 
-    async def _source_in_season(self, ctx: _Swap) -> Optional[FileIdentity]:
-        """The release's one media file in the Season folder, if it is there."""
+    async def _source_in_season(self, ctx: _SwapSnapshot) -> Optional[FileIdentity]:
         if ctx.to_file_state in (MemberFileState.TRASHED, MemberFileState.MISSING):
             return None
         tracked = TrackedTorrent(hash=ctx.to_hash, save_path=ctx.to_cloud_path or ctx.season_folder)
@@ -440,7 +429,7 @@ class VersionSwapService:
         files = [f for f in await self.downloader.list_folder(ctx.season_folder) if f.name == media[0]]
         return files[0] if len(files) == 1 else None
 
-    async def _stage_done(self, ctx: _Swap, file: FileIdentity) -> bool:
+    async def _stage_done(self, ctx: _SwapSnapshot, file: FileIdentity) -> bool:
         moved = await self.repo.advance_swap(
             ctx.swap_id,
             ctx.step,
@@ -453,7 +442,7 @@ class VersionSwapService:
         await self.session.commit()
         return moved
 
-    async def _fetching(self, ctx: _Swap) -> bool:
+    async def _fetching(self, ctx: _SwapSnapshot) -> bool:
         if self._expired(ctx):
             return await self._fail(ctx, SwapError.TIMEOUT, "the download did not finish in time")
         status = await self.downloader.inspect_staged(ctx.staging, ctx.to_hash, ctx.staging_task_id)
@@ -467,7 +456,7 @@ class VersionSwapService:
             return await self._fail(ctx, SwapError.VERIFY_MISMATCH, mismatch)
         return await self._stage_done(ctx, status.file)
 
-    async def _staged(self, ctx: _Swap) -> bool:
+    async def _staged(self, ctx: _SwapSnapshot) -> bool:
         source = ctx.source
         if ctx.from_member_id is None or ctx.season_folder is None or source is None:
             return await self._advance(ctx, SwapStep.OLD_RETIRED)
@@ -493,13 +482,7 @@ class VersionSwapService:
             ):
                 return False
         else:
-            # A rerun: the recorded file was retired already unless it still
-            # holds the name. Another file holding it now took the name after
-            # the retire; placing then fails as name_taken, keeping the id.
-            target = next(
-                (f for f in holders if f.file_id == ctx.retired_file_id),
-                FileIdentity(ctx.season_folder, ctx.official_name, ctx.retired_file_id),
-            )
+            target = _recorded_retire_target(ctx, holders)
         outcome, _ = await self.downloader.retire_file(
             TrackedTorrent(hash=ctx.from_hash or "", save_path=ctx.season_folder),
             target,
@@ -514,7 +497,7 @@ class VersionSwapService:
         code = SwapError.UNSUPPORTED if outcome == RetireOutcome.UNSUPPORTED else SwapError.RETIRE_REFUSED
         return await self._fail(ctx, code, f"retire_file answered {outcome.value}")
 
-    async def _old_retired(self, ctx: _Swap) -> bool:
+    async def _old_retired(self, ctx: _SwapSnapshot) -> bool:
         source = ctx.source
         if source is None or ctx.season_folder is None:
             return await self._fail(ctx, SwapError.DOWNLOADER_ERROR, "no staged file recorded", clean=False)
@@ -537,7 +520,7 @@ class VersionSwapService:
         await self.session.commit()
         return moved
 
-    async def _placed(self, ctx: _Swap) -> bool:
+    async def _placed(self, ctx: _SwapSnapshot) -> bool:
         if ctx.from_member_id is not None and ctx.season_folder is not None:
             files = await self.downloader.list_folder(ctx.season_folder)
             for subtitle in official_subtitles(files, ctx.official_name):
@@ -566,8 +549,6 @@ class VersionSwapService:
                 staging_task_id=None, staging_file_id=None,
             )
             await self.session.commit()
-
-    # ---- legacy names ----
 
     async def converge_legacy_names(self) -> list[str]:
         """Rename a lone ``<official>v2.mp4`` (named before official names
@@ -623,7 +604,14 @@ class VersionSwapService:
         return done
 
 
-def _replace_staged(ctx: _Swap, file: FileIdentity) -> _Swap:
+def _recorded_retire_target(ctx: _SwapSnapshot, holders: list[FileIdentity]) -> FileIdentity:
+    return next(
+        (f for f in holders if f.file_id == ctx.retired_file_id),
+        FileIdentity(ctx.season_folder, ctx.official_name, ctx.retired_file_id),
+    )
+
+
+def _replace_staged(ctx: _SwapSnapshot, file: FileIdentity) -> _SwapSnapshot:
     return replace(ctx, staged_path=f"{file.folder.rstrip('/')}/{file.name}", staging_file_id=file.file_id)
 
 

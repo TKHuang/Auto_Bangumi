@@ -206,7 +206,6 @@ class SlotPlanner:
         return member
 
     async def _fill_empty(self, slot, undecided: list[Candidate], result: PlanResult) -> None:
-        """Place the earliest release that is not held; the rest wait a tick."""
         view = await self.repo.slot_view(slot)
         for candidate in undecided:
             member = await self._member(slot.id, candidate)

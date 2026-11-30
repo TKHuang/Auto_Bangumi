@@ -29,7 +29,6 @@ _wake_tasks: set[asyncio.Task] = set()
 
 
 async def _swaps(session, downloader, *, reconcile: bool) -> None:
-    """Advance version swaps; a failure here never stops the renamer."""
     try:
         swaps = VersionSwapService(session, downloader, version_policy(settings.bangumi_manage))
         if reconcile:

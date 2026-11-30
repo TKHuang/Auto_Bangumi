@@ -1003,8 +1003,6 @@ class PikPakDownloader:
         tasks = await self._tasks.get_all(fresh=True)
         return {h for h in (task_hash(task) for task in tasks) if h in wanted}
 
-    # ---- version swaps: one file at a time (see single_files.py) ----
-
     @pikpak_retry_async(max_retries=3, initial_delay=5.0)
     async def list_folder(self, folder: str) -> list[FileIdentity]:
         await self._session.ensure_valid_token()
