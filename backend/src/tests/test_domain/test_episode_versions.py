@@ -606,6 +606,17 @@ class TestGroupKey:
         assert group_label(release_group_key(583, "ANi", None, 1)) == "ANi"
         assert group_label("mikan:1|Group") == "Group"
 
+    def test_label_is_the_group_each_name_credits_under_one_rule(self):
+        rule = "弗里吉亚宫内厅字幕组&LoliHouse"
+        loli = release_group_key(None, _parser.parse("[LoliHouse] LasTame - 01 [1080p]").group, rule, 1)
+        joint = release_group_key(None, _parser.parse(f"[{rule}] LasTame - 01 [1080p]").group, rule, 1)
+        assert (group_label(loli), group_label(joint)) == ("LoliHouse", rule)
+
+    @pytest.mark.parametrize("tag", ["1080p", "1080P", "1920x1080", "4K", "WEB-DL", "HEVC"])
+    def test_a_first_bracket_that_is_a_tag_falls_back_to_the_rule(self, tag):
+        assert group_label(release_group_key(None, tag, "Team A", 1)) == "Team A"
+        assert group_label(release_group_key(None, tag, None, 1)) == tag
+
 
 class TestTagsAreNotVersions:
     def test_av1_silent_repost_replaces(self):

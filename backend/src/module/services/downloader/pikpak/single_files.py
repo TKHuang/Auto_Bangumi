@@ -81,7 +81,7 @@ class SingleFiles:
             return RetireOutcome.REFUSED, None
         if not target.name or "/" in target.name:
             return RetireOutcome.REFUSED, None
-        self._fs.invalidate_path_cache()
+        self._fs.invalidate_path_cache_older_than()
         entries = await self._fs.direct_entries(target.folder)
         matches = [entry for entry in entries or [] if entry.get("name") == target.name]
         if not matches:

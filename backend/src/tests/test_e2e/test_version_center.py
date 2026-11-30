@@ -407,6 +407,15 @@ class TestConflicts:
         assert conflict["actions"] == ["keep_both", "keep_current", "use_this"]
         assert conflict["removes_files"] is True and conflict["held"][0]["group_name"] == "Other"
 
+    def test_two_groups_under_one_rule_show_the_group_each_torrent_credits(self, authed_client):
+        client, _, _ = authed_client
+        seed(held(HoldReason.OTHER_GROUP, group="mikan:|LoliHouse|Group"))
+
+        [conflict] = client.get("/api/v1/bangumi/version-conflicts").json()["conflicts"]
+
+        assert conflict["active"]["group_name"] == "Group"
+        assert conflict["held"][0]["group_name"] == "LoliHouse"
+
     def test_a_choice_the_reason_does_not_offer_is_422(self, authed_client):
         client, mock_dl, _ = authed_client
         ids = seed(held(HoldReason.MULTI_CANDIDATES, count=2))

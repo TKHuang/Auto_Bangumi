@@ -8,6 +8,7 @@ database, no downloader.
 
 from __future__ import annotations
 
+import re
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from datetime import datetime
@@ -20,6 +21,10 @@ MOVIE_KEY = "MOVIE"
 SINGLE_SHAPE = "single"
 SILENT_REPOST_MAX_SIZE_CHANGE = 0.10
 UNKNOWN_GROUP = "unknown"
+_TAG_NOT_GROUP = re.compile(
+    r"\d{3,4}[pi]|\d{3,4}x\d{3,4}|[248]k|[fu]?hd|web-?(?:dl|rip)|bd(?:rip)?|hevc|avc|x26[45]|aac|mp4|mkv",
+    re.IGNORECASE,
+)
 """The group name a rule gets when none was read (``Bangumi.group_name`` default)."""
 
 
@@ -254,9 +259,16 @@ def release_group_key(
 
 
 def group_label(group_key: str) -> str:
-    """The group a person knows a release by: its rule's group, else the one its name credits."""
+    """The group a person knows a release by: the one its own name credits,
+    else its rule's group. Two releases under one rule credit their own
+    groups (``LoliHouse`` beside ``弗里吉亚宫内厅字幕组&LoliHouse``); a first
+    bracket that is only a tag such as ``[1080p]`` credits none."""
     _, credited, rule = (group_key.split("|") + ["", ""])[:3]
-    return rule if rule and not rule.startswith("#") else credited
+    credited = credited.strip()
+    if credited and not _TAG_NOT_GROUP.fullmatch(credited):
+        return credited
+    named_rule = rule if rule and not rule.startswith("#") else ""
+    return named_rule or credited
 
 
 def _number_text(value: float) -> str:
