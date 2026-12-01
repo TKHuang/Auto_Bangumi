@@ -4,12 +4,12 @@ import os
 from contextlib import asynccontextmanager
 
 import uvicorn
-from fastapi import FastAPI, Request
+from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import FileResponse, RedirectResponse
-from fastapi.staticfiles import StaticFiles
-from fastapi.templating import Jinja2Templates
+from fastapi.middleware.gzip import GZipMiddleware
+from fastapi.responses import RedirectResponse
 
+from module.api import static
 from module.api.v1 import (
     auth,
     bangumi,
@@ -140,6 +140,10 @@ def create_app() -> FastAPI:
             allow_headers=["Content-Type"],
         )
 
+    # Compress text bodies of 1 KB or more. Starlette's GZipMiddleware passes
+    # text/event-stream (the /search SSE stream) and images through untouched.
+    app.add_middleware(GZipMiddleware, minimum_size=1024)
+
     app.include_router(auth.router, prefix="/api/v1")
     app.include_router(bangumi.router, prefix="/api/v1")
     app.include_router(check.router, prefix="/api/v1")
@@ -153,24 +157,10 @@ def create_app() -> FastAPI:
     app.include_router(pending_resolution.router, prefix="/api/v1")
     app.include_router(health.router, prefix="/api/v1")
 
-    os.makedirs("data/posters", exist_ok=True)
-    app.mount("/posters", StaticFiles(directory="data/posters"), name="posters")
+    static.mount_posters(app)
 
     if VERSION != "DEV_VERSION":
-        if os.path.isdir("dist/assets"):
-            app.mount("/assets", StaticFiles(directory="dist/assets"), name="assets")
-        if os.path.isdir("dist/images"):
-            app.mount("/images", StaticFiles(directory="dist/images"), name="images")
-        if os.path.isdir("dist"):
-            templates = Jinja2Templates(directory="dist")
-
-            @app.get("/{path:path}")
-            def html(request: Request, path: str):
-                files = os.listdir("dist")
-                if path in files:
-                    return FileResponse(f"dist/{path}")
-                else:
-                    return templates.TemplateResponse(request=request, name="index.html")
+        static.mount_webui(app, "dist")
     else:
 
         @app.get("/", status_code=302, tags=["html"])

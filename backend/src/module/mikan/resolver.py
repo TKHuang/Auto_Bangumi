@@ -16,6 +16,7 @@ Flow per resolve(info_hash):
 """
 from __future__ import annotations
 
+import asyncio
 import logging
 from typing import Optional
 
@@ -122,7 +123,7 @@ class MikanResolver:
         clean = poster_url.split("?", 1)[0]
         suffix = clean.rsplit(".", 1)[-1] if "." in clean else "jpg"
         try:
-            return save_image(img, suffix)
+            return await asyncio.to_thread(save_image, img, suffix)
         except OSError as exc:
             logger.warning("[MikanResolver] poster save failed: %s", exc)
             return None
