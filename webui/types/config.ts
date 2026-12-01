@@ -15,10 +15,6 @@ export type RenameMethod = ['normal', 'pn', 'advance', 'none'];
 export type ProxyType = ['http', 'https', 'socks5'];
 /** 通知类型 */
 export type NotificationType = ['telegram', 'server-chan', 'bark', 'wecom'];
-/** OpenAI Model List */
-export type OpenAIModel = ['gpt-3.5-turbo'];
-/** OpenAI API Type */
-export type OpenAIType = ['openai', 'azure'];
 
 export interface Program {
   rss_time: number;
@@ -72,16 +68,6 @@ export interface Notification {
   token: string;
   chat_id: string;
 }
-export interface ExperimentalOpenAI {
-  enable: boolean;
-  api_key: string;
-  api_base: string;
-  model: TupleToUnion<OpenAIModel>;
-  // azure
-  api_type: TupleToUnion<OpenAIType>;
-  api_version?: string;
-  deployment_id?: string;
-}
 
 export interface Config {
   program: Program;
@@ -91,7 +77,6 @@ export interface Config {
   log: Log;
   proxy: Proxy;
   notification: Notification;
-  experimental_openai: ExperimentalOpenAI;
 }
 
 export const initConfig: Config = {
@@ -145,15 +130,5 @@ export const initConfig: Config = {
     type: 'telegram',
     token: '',
     chat_id: '',
-  },
-  experimental_openai: {
-    enable: false,
-    api_key: '',
-    api_base: 'https://api.openai.com/v1/',
-    model: 'gpt-3.5-turbo',
-    // azure
-    api_type: 'openai',
-    api_version: '2020-05-03',
-    deployment_id: '',
   },
 };
