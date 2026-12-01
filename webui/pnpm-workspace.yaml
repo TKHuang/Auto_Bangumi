@@ -1,0 +1,6 @@
+allowBuilds:
+  esbuild: true
+  vue-demi: true
+  '@parcel/watcher': false
+minimumReleaseAgeExclude:
+  - vue-router@5.6.0

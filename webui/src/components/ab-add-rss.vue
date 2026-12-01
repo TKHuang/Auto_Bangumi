@@ -24,7 +24,9 @@ const { t, returnUserLangText } = useMyI18n();
 
 const rssModel = defineModel<RSS>('rss');
 const rss = ref<RSS>({ ...rssTemplate });
-const rule = defineModel<BangumiRule>('rule', { default: ruleTemplate });
+const rule = defineModel<BangumiRule>('rule', {
+  default: () => ({ ...ruleTemplate }),
+});
 const parserType = ['mikan', 'tmdb', 'parser'];
 
 // Sync from model to local when model changes (for edit mode)

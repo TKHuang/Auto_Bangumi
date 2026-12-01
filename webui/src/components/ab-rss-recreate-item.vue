@@ -134,7 +134,6 @@ const keepCount = computed(() => props.torrents.filter((t) => !t.filter).length)
 
 <style scoped>
 .bangumi-card {
-  @apply rounded-xl border bg-white dark:bg-gray-800 transition-all duration-200;
   border: 2px solid rgb(229, 231, 235);
   padding: 16px 20px;
   box-shadow: 0 1px 3px 0 rgba(0, 0, 0, 0.1), 0 1px 2px 0 rgba(0, 0, 0, 0.06);

@@ -40,8 +40,8 @@ if (isLoggedIn.value) {
 </template>
 
 <style lang="scss">
-@import './style/transition';
-@import './style/var';
-@import './style/global';
-@import './style/version-buttons';
+@use './style/transition';
+@use './style/var';
+@use './style/global';
+@use './style/version-buttons';
 </style>

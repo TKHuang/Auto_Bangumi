@@ -2,7 +2,7 @@ import {
   defineConfig,
   presetAttributify,
   presetIcons,
-  presetUno,
+  presetWind3,
 } from 'unocss';
 import presetRemToPx from '@unocss/preset-rem-to-px';
 
@@ -10,12 +10,12 @@ export default defineConfig({
   // Safelist for dynamically generated icon classes in JSX
   safelist: ['i-mdi:alert'],
   presets: [
-    presetUno(),
+    presetWind3(),
     presetRemToPx({
       baseFontSize: 4,
     }),
     presetAttributify(),
-    presetIcons({ cdn: 'https://esm.sh/' }),
+    presetIcons(),
   ],
   preflights: [
     {

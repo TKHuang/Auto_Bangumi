@@ -1,18 +1,18 @@
 # WebUI Development Dockerfile
 # Provides hot-reload Vue/Vite development environment
 
-FROM node:20-alpine
+FROM node:26-alpine
 
 WORKDIR /app
 
-# Install pnpm
-RUN npm install -g pnpm@9
+# Node 26 no longer ships Corepack; install the pnpm that package.json pins
+RUN npm install -g pnpm@12.25.1
 
-# Copy package files
-COPY webui/package.json webui/pnpm-lock.yaml ./
+# pnpm-workspace.yaml holds allowBuilds, which pnpm 11+ needs to install
+COPY webui/package.json webui/pnpm-lock.yaml webui/pnpm-workspace.yaml ./
 
-# Install dependencies
-RUN pnpm install --frozen-lockfile
+# HUSKY=0: the container has no git checkout to install hooks into
+RUN HUSKY=0 pnpm install --frozen-lockfile
 
 # Environment variable for API proxy target (Docker container name)
 ENV VITE_API_PROXY_TARGET=http://backend:7893

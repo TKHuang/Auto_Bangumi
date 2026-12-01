@@ -47,6 +47,8 @@ const InnerStyle = computed(() => `${effectiveType.value}-inner`);
 </template>
 
 <style lang="scss" scoped>
+@use 'sass:map';
+
 $primary-map: (
   border: linear-gradient(90.5deg, #492897 1.53%, #783674 96.48%),
   inner: #eee5f4,
@@ -87,11 +89,11 @@ $types-map: (
 
 @each $type, $colors in $types-map {
   .#{$type} {
-    background: map-get($colors, border);
+    background: map.get($colors, border);
 
     &-inner {
-      background: map-get($colors, inner);
-      color: map-get($colors, font);
+      background: map.get($colors, inner);
+      color: map.get($colors, font);
     }
   }
 }

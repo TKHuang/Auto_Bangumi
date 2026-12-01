@@ -4,24 +4,21 @@ import { defineConfig } from 'vite';
 import vue from '@vitejs/plugin-vue';
 import AutoImport from 'unplugin-auto-import/vite';
 import Components from 'unplugin-vue-components/vite';
-import VueRouter from 'unplugin-vue-router/vite';
-import { VueRouterAutoImports } from 'unplugin-vue-router';
+import VueRouter from 'vue-router/vite';
+import { VueRouterAutoImports } from 'vue-router/unplugin';
 import VueI18nPlugin from '@intlify/unplugin-vue-i18n/vite';
 import VueJsx from '@vitejs/plugin-vue-jsx';
 
 // https://vitejs.dev/config/
-export default defineConfig(({ mode }) => ({
+export default defineConfig({
   base: './',
   plugins: [
     VueJsx(),
     VueRouter({
-      dts: 'types/dts/router-type.d.ts',
+      dts: 'types/dts/route-map.d.ts',
+      caseSensitive: false,
     }),
-    vue({
-      script: {
-        defineModel: true,
-      },
-    }),
+    vue(),
     UnoCSS(),
     AutoImport({
       imports: ['vue', 'vitest', 'pinia', VueRouterAutoImports, 'vue-i18n'],
@@ -39,28 +36,35 @@ export default defineConfig(({ mode }) => ({
       ],
     }),
     VueI18nPlugin({
-      include: resolve(__dirname, './src/i18n/**'),
+      include: resolve(import.meta.dirname, './src/i18n/**'),
+      runtimeOnly: true,
     }),
   ],
   css: {
     preprocessorOptions: {
       scss: {
-        api: 'modern-compiler',
-        additionalData: '@import "./src/style/mixin.scss";',
+        additionalData: '@use "@/style/mixin.scss" as *;\n',
       },
     },
   },
-  esbuild: {
-    drop: mode === 'production' ? ['console', 'debugger'] : [],
-  },
   build: {
     cssCodeSplit: false,
+    rolldownOptions: {
+      output: {
+        minify: {
+          compress: {
+            dropConsole: true,
+            dropDebugger: true,
+          },
+        },
+      },
+    },
   },
   resolve: {
     alias: {
-      '~': resolve(__dirname, './'),
-      '@': resolve(__dirname, 'src'),
-      '#': resolve(__dirname, 'types'),
+      '~': resolve(import.meta.dirname, './'),
+      '@': resolve(import.meta.dirname, 'src'),
+      '#': resolve(import.meta.dirname, 'types'),
     },
   },
   server: {
@@ -71,4 +75,4 @@ export default defineConfig(({ mode }) => ({
       '^/posters/.*': process.env.VITE_API_PROXY_TARGET || 'http://localhost:7893',
     },
   },
-}));
+});

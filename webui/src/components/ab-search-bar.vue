@@ -63,7 +63,7 @@ onMounted(() => {
 
         <div class="search-list" space-y-10 overflow-auto>
           <transition-group name="fade-list">
-            <template v-for="i in searchData" :key="i.rss_link">
+            <template v-for="i in searchData" :key="i.rss_link.join()">
               <ab-bangumi-card
                 :bangumi="i"
                 type="search"
