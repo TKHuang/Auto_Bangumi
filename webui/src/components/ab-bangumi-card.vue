@@ -142,7 +142,11 @@ const countTagType = computed(() => {
     >
       <div w-full bg-white rounded-8 p-12 flex gap-x-14>
         <div w-72 rounded-6 overflow-hidden>
-          <ab-image :src="bangumi.poster_link" w-full></ab-image>
+          <ab-image
+            :src="bangumi.poster_link"
+            :aspect-ratio="1 / 1.5"
+            w-full
+          ></ab-image>
         </div>
 
         <div flex="~ col 1 gap-y-4 justify-between">

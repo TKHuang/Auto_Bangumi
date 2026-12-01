@@ -8,6 +8,7 @@
 // biome-ignore lint: disable
 export {}
 declare global {
+  const CONFLICTS_TTL: typeof import('../../src/store/versionCenter').CONFLICTS_TTL
   const DECISION_ORDER: typeof import('../../src/utils/conflict-batch').DECISION_ORDER
   const EffectScope: typeof import('vue').EffectScope
   const STALE_ERRORS: typeof import('../../src/utils/episode-versions').STALE_ERRORS
@@ -49,6 +50,7 @@ declare global {
   const expect: typeof import('vitest').expect
   const formatFileSize: typeof import('../../src/utils/episode-versions').formatFileSize
   const formatLocalTime: typeof import('../../src/utils/episode-versions').formatLocalTime
+  const freshRead: typeof import('../../src/utils/fresh-read').freshRead
   const getActivePinia: typeof import('pinia').getActivePinia
   const getCurrentInstance: typeof import('vue').getCurrentInstance
   const getCurrentScope: typeof import('vue').getCurrentScope
@@ -74,6 +76,7 @@ declare global {
   const needsBangumiRuleReview: typeof import('../../src/utils/review-status').needsBangumiRuleReview
   const nextTick: typeof import('vue').nextTick
   const normalizeEpisodeKey: typeof import('../../src/utils/episode-versions').normalizeEpisodeKey
+  const noteWrite: typeof import('../../src/utils/fresh-read').noteWrite
   const omit: typeof import('../../src/utils/omit').omit
   const onActivated: typeof import('vue').onActivated
   const onBeforeMount: typeof import('vue').onBeforeMount
@@ -95,6 +98,7 @@ declare global {
   const parseApiMessage: typeof import('../../src/utils/rename-conflicts').parseApiMessage
   const parseRenameConflicts: typeof import('../../src/utils/rename-conflicts').parseRenameConflicts
   const parseUtcIso: typeof import('../../src/utils/episode-versions').parseUtcIso
+  const posterThumbUrl: typeof import('../../src/utils/poster').posterThumbUrl
   const provide: typeof import('vue').provide
   const reactive: typeof import('vue').reactive
   const readonly: typeof import('vue').readonly
@@ -146,6 +150,7 @@ declare global {
   const useSlots: typeof import('vue').useSlots
   const useTemplateRef: typeof import('vue').useTemplateRef
   const useVersionCenterStore: typeof import('../../src/store/versionCenter').useVersionCenterStore
+  const useVisibleInterval: typeof import('../../src/hooks/useVisibleInterval').useVisibleInterval
   const vi: typeof import('vitest').vi
   const vitest: typeof import('vitest').vitest
   const watch: typeof import('vue').watch
@@ -182,6 +187,9 @@ declare global {
   // @ts-ignore
   export type { SwapStage } from '../../src/utils/episode-versions'
   import('../../src/utils/episode-versions')
+  // @ts-ignore
+  export type { FreshRead } from '../../src/utils/fresh-read'
+  import('../../src/utils/fresh-read')
   // @ts-ignore
   export type { ReviewStatusInput } from '../../src/utils/review-status'
   import('../../src/utils/review-status')

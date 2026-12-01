@@ -15,6 +15,7 @@ import { useMessage } from '@/hooks/useMessage';
 import { useMyI18n } from '@/hooks/useMyI18n';
 
 localStorage.setItem('lang', 'zh-CN');
+await useMyI18n().ready;
 const scrollIntoView = vi.fn();
 Element.prototype.scrollIntoView = scrollIntoView;
 

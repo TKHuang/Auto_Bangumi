@@ -153,10 +153,11 @@ export const apiRSS = {
     return data!;
   },
 
-  // The badge keeps its last count when this fails, so it shows no error.
-  async getPendingCount(rss_id: number) {
-    const { data } = await axios.get<{ pending_count: number }>(
-      `api/v1/rss/${rss_id}/pending-count`,
+  // The badges keep their last counts when this fails, so it shows no error.
+  /** Every feed's pending count, keyed by the feed id as a string. */
+  async getPendingCounts() {
+    const { data } = await axios.get<{ counts: Record<string, number> }>(
+      'api/v1/rss/pending-counts',
       { suppressErrorMessage: true } as any
     );
     return data!;

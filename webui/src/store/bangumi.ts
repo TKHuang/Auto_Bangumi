@@ -1,6 +1,9 @@
 import type { BangumiRule } from '#/bangumi';
 import { ruleTemplate } from '#/bangumi';
 
+/** How long a read of the list answers for a return to the page. */
+const LIST_TTL = 10_000;
+
 export const useBangumiStore = defineStore('bangumi', () => {
   const message = useMessage();
   const { t, returnUserLangMsg } = useMyI18n();
@@ -52,37 +55,62 @@ export const useBangumiStore = defineStore('bangumi', () => {
     return renamingIds.value.has(id);
   }
 
-  async function getAll() {
+  let listSeq = 0;
+
+  async function loadAll() {
+    const seq = ++listSeq;
     const res = await apiBangumi.getAll();
+    if (seq !== listSeq) return false;
     const sort = (arr: BangumiRule[]) => arr.sort((a, b) => b.id - a.id);
 
     const enabled = sort(res.filter((e) => !e.deleted));
     const disabled = sort(res.filter((e) => e.deleted));
 
-    bangumi.value = [...enabled, ...disabled];
+    // While the counts are read again, a card keeps the count it shows
+    // instead of flashing back to the loading spinner.
+    const shown = new Map(
+      (bangumi.value ?? []).map((b) => [b.id, b.completed_count])
+    );
+    bangumi.value = [...enabled, ...disabled].map((b) =>
+      b.completed_count === null && shown.get(b.id) != null
+        ? { ...b, completed_count: shown.get(b.id)! }
+        : b
+    );
 
     // Fetch completion counts in the background. The cards above are
     // already on screen; this patches in real X/Y numbers when the
-    // downloader responds. On failure we keep completed_count = null so
+    // downloader responds. On failure completed_count goes back to null so
     // the card shows a loading indicator (never a misleading stale count).
     apiBangumi
       .getCompletionStatus()
       .then((map) => {
-        if (!bangumi.value) return;
+        if (!bangumi.value || seq !== listSeq) return;
         bangumi.value = bangumi.value.map((b) => ({
           ...b,
           completed_count: map[String(b.id)] ?? null,
         }));
       })
       .catch(() => {
-        // Intentional: leave completed_count = null so the UI keeps the
-        // loading indicator instead of pretending we know the answer.
+        if (!bangumi.value || seq !== listSeq) return;
+        bangumi.value = bangumi.value.map((b) => ({
+          ...b,
+          completed_count: null,
+        }));
       });
+  }
+
+  // Coming back to the list within LIST_TTL of a read, with no write since,
+  // shows what is cached and asks nothing; later, the cached list stays on
+  // screen while it is read again. A change made here reads it at once.
+  const listCache = freshRead(loadAll, LIST_TTL);
+
+  function getAll(options?: { force?: boolean }) {
+    return listCache.read(options);
   }
 
   function refreshData() {
     editRule.show = false;
-    getAll();
+    getAll({ force: true });
   }
 
   // The list reload can answer after the user reopens the card; hold the
@@ -171,7 +199,7 @@ export const useBangumiStore = defineStore('bangumi', () => {
     showMessage: true,
     onSuccess() {
       exitSelectMode();
-      getAll();
+      getAll({ force: true });
     },
   };
   const { execute: batchDelete } = useApi(apiBangumi.deleteRule, batchOpts);

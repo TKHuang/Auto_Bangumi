@@ -2,7 +2,7 @@ import type { MikanHealth } from '../api/health';
 
 export const useHealthStore = defineStore('health', () => {
   const mikan = ref<MikanHealth | null>(null);
-  let pollHandle: number | null = null;
+  const interval = ref(30_000);
 
   async function refresh() {
     try {
@@ -12,17 +12,15 @@ export const useHealthStore = defineStore('health', () => {
     }
   }
 
+  const poll = useVisibleInterval(refresh, interval);
+
   function startPolling(intervalMs = 30_000) {
-    stopPolling();
-    refresh();
-    pollHandle = window.setInterval(refresh, intervalMs);
+    interval.value = intervalMs;
+    poll.resume();
   }
 
   function stopPolling() {
-    if (pollHandle !== null) {
-      window.clearInterval(pollHandle);
-      pollHandle = null;
-    }
+    poll.pause();
   }
 
   return { mikan, refresh, startPolling, stopPolling };

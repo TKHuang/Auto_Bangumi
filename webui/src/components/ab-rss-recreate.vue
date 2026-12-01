@@ -548,7 +548,7 @@ async function doSubscribe(deleteFiles: boolean) {
       await apiDownload.subscribeBatch(list, rss, deleteFiles, selections);
       message.success(t('rss.subscribe_success_count', { count: list.length }));
     }
-    getAll();
+    getAll({ force: true });
     emit('subscribed', rss.id);
     if (replaced()) return;
     subscriptionCompleted.value = true;

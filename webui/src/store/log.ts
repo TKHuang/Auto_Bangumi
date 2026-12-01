@@ -1,4 +1,4 @@
-import { useClipboard, useIntervalFn } from '@vueuse/core';
+import { useClipboard } from '@vueuse/core';
 
 export const useLogStore = defineStore('log', () => {
   const message = useMessage();
@@ -22,10 +22,10 @@ export const useLogStore = defineStore('log', () => {
     },
   });
 
-  const { pause: offUpdate, resume: onUpdate } = useIntervalFn(getLog, 10000, {
-    immediate: false,
-    immediateCallback: true,
-  });
+  const { pause: offUpdate, resume: onUpdate } = useVisibleInterval(
+    getLog,
+    10_000
+  );
 
   function copy() {
     const { copy: copyLog, isSupported } = useClipboard({

@@ -8,7 +8,7 @@ import type { RSS } from '#/rss';
 vi.mock('@/api/rss', () => ({
   apiRSS: {
     get: vi.fn(),
-    getPendingCount: vi.fn(),
+    getPendingCounts: vi.fn(),
     update: vi.fn(),
     disableMany: vi.fn(),
     delete: vi.fn(),
@@ -53,9 +53,7 @@ describe('rss store after a batch delete', () => {
   beforeEach(() => {
     setActivePinia(createPinia());
     vi.mocked(apiRSS.get).mockReset();
-    vi.mocked(apiRSS.getPendingCount).mockResolvedValue({
-      pending_count: 0,
-    } as never);
+    vi.mocked(apiRSS.getPendingCounts).mockResolvedValue({ counts: {} });
   });
 
   it('reads the list again when the delete fails partway', async () => {

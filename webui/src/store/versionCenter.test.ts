@@ -6,7 +6,8 @@ import {
   makeMember,
   makeOtherLineConflict,
 } from '@/components/episode-versions.fixtures';
-import { useVersionCenterStore } from '@/store/versionCenter';
+import { CONFLICTS_TTL, useVersionCenterStore } from '@/store/versionCenter';
+import { noteWrite } from '@/utils/fresh-read';
 import type {
   ApiMessage,
   RenameConflict,
@@ -109,7 +110,7 @@ describe('picks after the conflicts are read again', () => {
       heldBy(21),
       { ...heldBy(21), slot_id: 9 },
     ]);
-    await store.refresh();
+    await store.refresh({ force: true });
 
     expect(
       store.selected.map((item) => [item.conflict.slot_id, item.decision])
@@ -149,7 +150,7 @@ describe('the skipped renames beside the held versions', () => {
 
     api.listConflicts.mockRejectedValue(new Error('offline'));
     api.listRenameConflicts.mockResolvedValue([skipped(1), skipped(2)]);
-    await store.refreshConflicts();
+    await store.refreshConflicts({ force: true });
 
     expect(store.conflicts).toHaveLength(1);
     expect(store.renameConflicts.map((c) => c.torrent_id)).toEqual([1, 2]);
@@ -254,7 +255,7 @@ describe('reads that overtake each other', () => {
 
     const slowVersions = deferred<VersionConflict[]>();
     api.listConflicts.mockReturnValueOnce(slowVersions.promise);
-    const sidebarRead = store.refreshConflicts();
+    const sidebarRead = store.refreshConflicts({ force: true });
 
     api.listConflicts.mockResolvedValue([]);
     api.listRenameConflicts.mockResolvedValue([]);
@@ -353,5 +354,62 @@ describe('the run shown on each skipped rename', () => {
       gone: 0,
     });
     expect(store.renameRuns[1]).toMatchObject({ phase: 'error' });
+  });
+});
+
+describe('sharing and reusing a read of the conflicts', () => {
+  it('shares one read between the sidebar and the page', async () => {
+    const versions = deferred<VersionConflict[]>();
+    api.listConflicts.mockReturnValueOnce(versions.promise);
+    const store = useVersionCenterStore();
+
+    const sidebar = store.refreshConflicts();
+    const page = store.refresh();
+    versions.resolve([heldBy(21)]);
+    await Promise.all([sidebar, page]);
+
+    expect(api.listConflicts).toHaveBeenCalledTimes(1);
+    expect(api.listRenameConflicts).toHaveBeenCalledTimes(1);
+    expect(store.conflictCount).toBe(1);
+  });
+
+  it('reuses a recent read, and reads again when it is old or forced', async () => {
+    vi.useFakeTimers();
+    try {
+      api.listConflicts.mockResolvedValue([]);
+      const store = useVersionCenterStore();
+      await store.refreshConflicts();
+      await store.refreshConflicts();
+      await store.refresh();
+      expect(api.listConflicts).toHaveBeenCalledTimes(1);
+
+      await store.refreshConflicts({ force: true });
+      expect(api.listConflicts).toHaveBeenCalledTimes(2);
+
+      vi.advanceTimersByTime(CONFLICTS_TTL);
+      await store.refreshConflicts();
+      expect(api.listConflicts).toHaveBeenCalledTimes(3);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('reads again after a write went out', async () => {
+    api.listConflicts.mockResolvedValue([]);
+    const store = useVersionCenterStore();
+    await store.refreshConflicts();
+    noteWrite();
+    await store.refreshConflicts();
+    expect(api.listConflicts).toHaveBeenCalledTimes(2);
+  });
+
+  it('reads again after a failed read', async () => {
+    api.listConflicts.mockRejectedValueOnce(new Error('offline'));
+    api.listConflicts.mockResolvedValue([]);
+    const store = useVersionCenterStore();
+    await store.refreshConflicts();
+    await store.refreshConflicts();
+    expect(api.listConflicts).toHaveBeenCalledTimes(2);
+    expect(store.loadFailed).toBe(false);
   });
 });

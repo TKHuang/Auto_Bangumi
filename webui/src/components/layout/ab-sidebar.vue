@@ -14,6 +14,7 @@ import {
   VideoOne,
 } from '@icon-park/vue-next';
 import rssSvg from '@/assets/rss.svg?raw';
+import { CONFLICTS_TTL } from '@/store/versionCenter';
 
 const props = withDefaults(
   defineProps<{
@@ -31,11 +32,13 @@ const { isMobile } = useBreakpointQuery();
 const versionCenter = useVersionCenterStore();
 const { conflictCount } = storeToRefs(versionCenter);
 
-watch(
-  () => route.path,
+// The badge reads the conflicts once, then every CONFLICTS_TTL while the
+// tab is visible; changing pages reuses the store's read.
+const conflictsPoll = useVisibleInterval(
   () => versionCenter.refreshConflicts(),
-  { immediate: true }
+  CONFLICTS_TTL
 );
+conflictsPoll.resume();
 
 const show = ref(props.open);
 const toggle = () => (show.value = !show.value);
