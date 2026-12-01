@@ -27,6 +27,7 @@ declare module '@vue/runtime-core' {
     AbLabel: typeof import('./../../src/components/ab-label.vue')['default']
     AbPageTitle: typeof import('./../../src/components/basic/ab-page-title.vue')['default']
     AbPopup: typeof import('./../../src/components/ab-popup.vue')['default']
+    AbRenameConflicts: typeof import('./../../src/components/ab-rename-conflicts.vue')['default']
     AbRssRecreate: typeof import('./../../src/components/ab-rss-recreate.vue')['default']
     AbRssRecreateItem: typeof import('./../../src/components/ab-rss-recreate-item.vue')['default']
     AbRssTorrents: typeof import('./../../src/components/ab-rss-torrents.vue')['default']

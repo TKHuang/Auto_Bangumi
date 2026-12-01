@@ -663,6 +663,27 @@
       "done": "Done",
       "failed": "Failed",
       "cancelled": "Cancelled"
+    },
+    "rename": {
+      "title": "Skipped renames (name collision)",
+      "note": "None of these files was renamed or deleted",
+      "lock_note": "Retry only queues the file for the next rename run; it never deletes a file.",
+      "explain": "The official name was already taken when the renamer got to these files, so it kept them as they are and stopped retrying. If the rule or the parser is fixed now, Retry renames them on the next rename run; no file is deleted.",
+      "count": "{count} files",
+      "target": "Name already taken:",
+      "target_unknown": "(not recorded)",
+      "unknown_bangumi": "(bangumi not found)",
+      "retry": "Retry rename",
+      "retry_group": "Retry this bangumi ({count})",
+      "retry_all": "Retry all ({count})",
+      "run": {
+        "queued": "Queued…",
+        "running": "Working…",
+        "done": "✓ Queued for the next rename",
+        "error": "✕ Failed: {error} (press Retry again)"
+      },
+      "result": "{done} queued for the next rename",
+      "result_failed": "{done} queued, {failed} failed (press Retry again for those)"
     }
   }
 }

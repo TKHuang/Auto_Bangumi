@@ -169,6 +169,21 @@ export interface VersionConflict {
   actions: ResolveAction[];
 }
 
+/** A torrent the renamer skipped because its official name was taken; no episode slot holds it. */
+export interface RenameConflict {
+  torrent_id: number;
+  bangumi_id: number | null;
+  bangumi_title: string;
+  torrent_name: string;
+  torrent_hash: string;
+  conflict_target: string | null;
+}
+
+export interface ApiMessage {
+  msg_en: string;
+  msg_zh: string;
+}
+
 export interface SwitchResult {
   swap_id: number | null;
   slot_version: number;

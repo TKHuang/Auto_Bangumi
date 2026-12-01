@@ -1,6 +1,8 @@
 import type {
+  ApiMessage,
   EpisodeDetail,
   EpisodeSlot,
+  RenameConflict,
   ResolveRequest,
   ResolveResult,
   SwapTrigger,
@@ -93,6 +95,23 @@ export const apiEpisodeVersions = {
     const { data } = await axios.post<ResolveResult>(
       `api/v1/bangumi/version-conflicts/${slotId}/resolve`,
       request,
+      quiet
+    );
+    return data;
+  },
+
+  async listRenameConflicts() {
+    const { data } = await axios.get<{ conflicts: RenameConflict[] }>(
+      'api/v1/bangumi/rename-conflicts'
+    );
+    return data.conflicts;
+  },
+
+  /** Puts one skipped torrent back for the next rename tick; never touches a file. */
+  async retryRenameConflict(torrentId: number) {
+    const { data } = await axios.post<ApiMessage>(
+      `api/v1/bangumi/rename-conflicts/${torrentId}/retry`,
+      null,
       quiet
     );
     return data;

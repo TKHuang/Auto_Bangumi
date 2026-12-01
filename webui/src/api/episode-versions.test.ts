@@ -80,4 +80,38 @@ describe('apiEpisodeVersions', () => {
       { action: 'assign_episode', member_id: 9, episode_key: 'E04' },
     ]);
   });
+
+  it('lists the skipped renames', async () => {
+    const skipped = {
+      torrent_id: 3,
+      bangumi_id: 1,
+      bangumi_title: '幼女戰記 第二季',
+      torrent_name: '[LoliHouse] Youjo Senki II - 02.mp4',
+      torrent_hash: 'abc',
+      conflict_target: '幼女战记 第二季 S01E02.mp4',
+    };
+    vi.mocked(axios.get).mockResolvedValue({ data: { conflicts: [skipped] } });
+
+    expect(await apiEpisodeVersions.listRenameConflicts()).toEqual([skipped]);
+    expect(vi.mocked(axios.get).mock.calls[0]).toEqual([
+      'api/v1/bangumi/rename-conflicts',
+    ]);
+  });
+
+  it('retries one skipped rename by its torrent, not the whole bangumi', async () => {
+    vi.mocked(axios.post).mockResolvedValue({
+      data: { msg_en: 'cleared', msg_zh: '已清除' },
+    });
+
+    const reply = await apiEpisodeVersions.retryRenameConflict(42);
+
+    expect(vi.mocked(axios.post).mock.calls).toEqual([
+      [
+        'api/v1/bangumi/rename-conflicts/42/retry',
+        null,
+        { suppressErrorMessage: true },
+      ],
+    ]);
+    expect(reply).toEqual({ msg_en: 'cleared', msg_zh: '已清除' });
+  });
 });

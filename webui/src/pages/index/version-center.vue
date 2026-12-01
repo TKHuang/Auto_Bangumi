@@ -22,6 +22,8 @@ const message = useMessage();
 const store = useVersionCenterStore();
 const {
   conflicts,
+  renameConflicts,
+  conflictCount,
   swaps,
   loading,
   loadFailed,
@@ -29,6 +31,8 @@ const {
   runs,
   applying,
   applyProgress,
+  renameRuns,
+  retrying,
   selected,
 } = storeToRefs(store);
 const configStore = useConfigStore();
@@ -206,6 +210,15 @@ async function apply(items: readonly PickedConflict[]) {
   }
 }
 
+async function retryRenames(torrentIds: number[]) {
+  const outcome = await store.retryRenameConflicts(torrentIds);
+  if (outcome.failed > 0) {
+    message.warning(t('versions.rename.result_failed', { ...outcome }));
+  } else if (outcome.done > 0) {
+    message.success(t('versions.rename.result', { ...outcome }));
+  }
+}
+
 function decisionOf(conflict: VersionConflict) {
   return decisions.value[conflictKey(conflict)] ?? null;
 }
@@ -228,7 +241,7 @@ function stepTone(swap: VersionSwapRecord) {
       <div class="vc-stats">
         <div class="vc-stat">
           <div class="vc-stat__num vc-stat__num--warn">
-            {{ conflicts.length }}
+            {{ conflictCount }}
           </div>
           <div class="vc-stat__label">
             {{ $t('versions.center.stat_conflicts') }}
@@ -263,7 +276,10 @@ function stepTone(swap: VersionSwapRecord) {
         {{ $t('versions.center.load_failed') }}
       </div>
 
-      <section class="vc-section">
+      <section
+        v-if="conflicts.length > 0 || renameConflicts.length === 0"
+        class="vc-section"
+      >
         <header class="vc-section__head">
           <span>⚠️ {{ $t('versions.center.conflicts_title') }}</span>
           <span class="vc-section__note">
@@ -289,6 +305,41 @@ function stepTone(swap: VersionSwapRecord) {
             @decide="(decision) => store.decide(conflict, decision)"
           />
         </div>
+      </section>
+
+      <section
+        v-if="renameConflicts.length > 0"
+        class="vc-section"
+        data-testid="rename-conflicts"
+      >
+        <header class="vc-section__head">
+          <span>🔁 {{ $t('versions.rename.title') }}</span>
+          <span class="vc-section__tools">
+            <span class="vc-section__note">
+              {{ $t('versions.rename.note') }}
+            </span>
+            <button
+              v-if="renameConflicts.length > 1"
+              type="button"
+              class="vs-btn vs-btn--ghost vs-btn--small"
+              data-testid="rename-retry-all"
+              :disabled="retrying"
+              @click="retryRenames(renameConflicts.map((c) => c.torrent_id))"
+            >
+              {{
+                $t('versions.rename.retry_all', {
+                  count: renameConflicts.length,
+                })
+              }}
+            </button>
+          </span>
+        </header>
+        <ab-rename-conflicts
+          :conflicts="renameConflicts"
+          :runs="renameRuns"
+          :busy="retrying"
+          @retry="retryRenames"
+        />
       </section>
 
       <section class="vc-section">
@@ -640,6 +691,15 @@ function stepTone(swap: VersionSwapRecord) {
   font-size: 12px;
   font-weight: 500;
   opacity: 0.9;
+}
+
+.vc-section__tools {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 8px 12px;
+  min-width: 0;
 }
 
 .vc-section__body {

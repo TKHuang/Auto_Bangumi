@@ -15,6 +15,7 @@ import { apiEpisodeVersions } from '@/api/episode-versions';
 import { useMyI18n } from '@/hooks/useMyI18n';
 import { useVersionCenterStore } from '@/store/versionCenter';
 import type {
+  RenameConflict,
   ResolveResult,
   VersionConflict,
   VersionSwapRecord,
@@ -27,6 +28,8 @@ vi.mock('@/api/episode-versions', () => ({
     listConflicts: vi.fn(),
     listSwaps: vi.fn(),
     resolveConflict: vi.fn(),
+    listRenameConflicts: vi.fn(),
+    retryRenameConflict: vi.fn(),
   },
 }));
 vi.mock('@/api/config', () => ({
@@ -105,6 +108,7 @@ function mountPage() {
 beforeEach(() => {
   setActivePinia(createPinia());
   vi.clearAllMocks();
+  api.listRenameConflicts.mockResolvedValue([]);
 });
 
 describe('version center', () => {
@@ -420,6 +424,169 @@ describe('picking decisions and applying them together', () => {
     );
     expect(wrapper.get('[data-testid="batch-bar"]').text()).toContain(
       '已選 1 項：'
+    );
+  });
+});
+
+function skippedRenames(): RenameConflict[] {
+  const youjo = (torrent_id: number, episode: string): RenameConflict => ({
+    torrent_id,
+    bangumi_id: 1,
+    bangumi_title: '幼女戰記 第二季',
+    torrent_name: `[LoliHouse] Youjo Senki II - ${episode} [1080p].mkv`,
+    torrent_hash: `y${torrent_id}`,
+    conflict_target: '幼女战记 第二季 S01E02.mp4',
+  });
+  const blue = (torrent_id: number, episode: string): RenameConflict => ({
+    torrent_id,
+    bangumi_id: 2,
+    bangumi_title: '碧藍之海 第三季',
+    torrent_name: `[ANi] Grand Blue S3 - ${episode} [1080p].mp4`,
+    torrent_hash: `b${torrent_id}`,
+    conflict_target: '碧蓝之海 第三季 S01E03.mp4',
+  });
+  return [
+    youjo(11, '02'),
+    youjo(12, '03'),
+    youjo(13, '04'),
+    blue(21, '03'),
+    blue(22, '04'),
+  ];
+}
+
+describe('skipped renames', () => {
+  beforeEach(() => {
+    api.listConflicts.mockResolvedValue([]);
+    api.listSwaps.mockResolvedValue([]);
+    api.listRenameConflicts.mockResolvedValue(skippedRenames());
+    api.retryRenameConflict.mockResolvedValue({ msg_en: '', msg_zh: '' });
+  });
+
+  it('lists them by bangumi with what they collided with, and no empty state', async () => {
+    const wrapper = mountPage();
+    await flushPromises();
+
+    expect(wrapper.get('.vc-stat__num--warn').text()).toBe('5');
+    expect(wrapper.find('[data-testid="conflicts-empty"]').exists()).toBe(
+      false
+    );
+    const section = wrapper.get('[data-testid="rename-conflicts"]');
+    expect(section.text()).toContain('未改名撞名（需重試）');
+    expect(section.text()).toContain('不會刪除任何檔案');
+    const youjo = wrapper.get('[data-testid="rename-group-1"]');
+    expect(youjo.text()).toContain('幼女戰記 第二季');
+    expect(youjo.get('[data-testid="rename-group-count"]').text()).toBe('3 筆');
+    expect(youjo.text()).toContain('幼女战记 第二季 S01E02.mp4');
+    expect(
+      youjo
+        .findAll('[data-testid^="rename-conflict-"]')
+        .map((row) => row.attributes('data-testid'))
+    ).toEqual([
+      'rename-conflict-11',
+      'rename-conflict-12',
+      'rename-conflict-13',
+    ]);
+    const blue = wrapper.get('[data-testid="rename-group-2"]');
+    expect(blue.findAll('[data-testid="rename-retry"]')).toHaveLength(2);
+    expect(blue.get('[data-testid="rename-retry-group"]').text()).toBe(
+      '整部重試 (2)'
+    );
+    expect(wrapper.get('[data-testid="rename-retry-all"]').text()).toBe(
+      '全部重試 (5)'
+    );
+    const labels = section.findAll('button').map((button) => button.text());
+    expect(labels.some((label) => /刪|移除|delete|trash/i.test(label))).toBe(
+      false
+    );
+  });
+
+  it('retries one torrent and reads the list again', async () => {
+    const wrapper = mountPage();
+    await flushPromises();
+    api.listRenameConflicts.mockResolvedValue(skippedRenames().slice(1));
+
+    await wrapper
+      .get('[data-testid="rename-conflict-11"] [data-testid="rename-retry"]')
+      .trigger('click');
+    await flushPromises();
+
+    expect(api.retryRenameConflict.mock.calls).toEqual([[11]]);
+    expect(wrapper.find('[data-testid="rename-conflict-11"]').exists()).toBe(
+      false
+    );
+    expect(wrapper.get('.vc-stat__num--warn').text()).toBe('4');
+  });
+
+  it('retries a whole bangumi', async () => {
+    const wrapper = mountPage();
+    await flushPromises();
+
+    await wrapper
+      .get('[data-testid="rename-group-1"] [data-testid="rename-retry-group"]')
+      .trigger('click');
+    await flushPromises();
+
+    expect(api.retryRenameConflict.mock.calls.map((call) => call[0])).toEqual([
+      11, 12, 13,
+    ]);
+  });
+
+  it('retries everything, reads once at the end and then shows nothing left', async () => {
+    const wrapper = mountPage();
+    await flushPromises();
+    const readsBefore = api.listRenameConflicts.mock.calls.length;
+    api.listRenameConflicts.mockResolvedValue([]);
+
+    await wrapper.get('[data-testid="rename-retry-all"]').trigger('click');
+    await flushPromises();
+
+    expect(
+      api.retryRenameConflict.mock.calls.map((call) => call[0]).sort()
+    ).toEqual([11, 12, 13, 21, 22]);
+    expect(api.listRenameConflicts.mock.calls.length).toBe(readsBefore + 1);
+    expect(wrapper.find('[data-testid="rename-conflicts"]').exists()).toBe(
+      false
+    );
+    expect(wrapper.find('[data-testid="conflicts-empty"]').exists()).toBe(true);
+    expect(wrapper.get('.vc-stat__num--warn').text()).toBe('0');
+  });
+
+  it('keeps a failed retry on its row with the reason', async () => {
+    const notFound = {
+      msg_en: 'Torrent 12 not found.',
+      msg_zh: '找不到 torrent 12。',
+    };
+    api.retryRenameConflict.mockImplementation((id) =>
+      id === 12
+        ? Promise.reject(notFound)
+        : Promise.resolve({ msg_en: '', msg_zh: '' })
+    );
+    const wrapper = mountPage();
+    await flushPromises();
+    api.listRenameConflicts.mockResolvedValue([skippedRenames()[1]]);
+
+    await wrapper.get('[data-testid="rename-retry-all"]').trigger('click');
+    await flushPromises();
+
+    expect(
+      wrapper
+        .get('[data-testid="rename-conflict-12"] [data-testid="rename-run"]')
+        .text()
+    ).toBe('✕ 失敗：找不到 torrent 12。（可再按一次重試）');
+    expect(wrapper.find('[data-testid="rename-retry-all"]').exists()).toBe(
+      false
+    );
+  });
+
+  it('shows the held versions and the skipped renames together', async () => {
+    api.listConflicts.mockResolvedValue([makeConflict()]);
+    const wrapper = mountPage();
+    await flushPromises();
+
+    expect(wrapper.get('.vc-stat__num--warn').text()).toBe('6');
+    expect(wrapper.text()).toContain('需要你確認的異常');
+    expect(wrapper.find('[data-testid="rename-conflicts"]').exists()).toBe(
+      true
     );
   });
 });

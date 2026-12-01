@@ -663,6 +663,27 @@
       "done": "完成",
       "failed": "失敗",
       "cancelled": "已取消"
+    },
+    "rename": {
+      "title": "未改名撞名（需重試）",
+      "note": "這些檔案沒有被改名，也沒有被刪除",
+      "lock_note": "按下重試只會排入下次改名重試，不會刪除任何檔案。",
+      "explain": "改名時目標檔名已存在，系統已保留原檔並暫停自動重試；若規則或解析器已修正，按下重試會在下次改名排程重新處理，不會刪除檔案。",
+      "count": "{count} 筆",
+      "target": "撞到的檔名：",
+      "target_unknown": "（未記錄）",
+      "unknown_bangumi": "（找不到番劇）",
+      "retry": "重試改名",
+      "retry_group": "整部重試 ({count})",
+      "retry_all": "全部重試 ({count})",
+      "run": {
+        "queued": "排隊中…",
+        "running": "處理中…",
+        "done": "✓ 已排入重試",
+        "error": "✕ 失敗：{error}（可再按一次重試）"
+      },
+      "result": "已排入 {done} 筆改名重試",
+      "result_failed": "已排入 {done} 筆，{failed} 筆失敗（失敗的可再按一次重試）"
     }
   }
 }
