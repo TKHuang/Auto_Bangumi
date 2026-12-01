@@ -162,4 +162,12 @@ describe('errors', () => {
     expect(errorKey(err(null, 0))).toBe('mikan.errors.mikan_unreachable');
     expect(errorKey(err('invalid_query', 422))).toBeNull();
   });
+
+  it('never says nothing changed on Mikan when a sent change went unanswered', () => {
+    for (const code of ['mikan_unreachable', 'mikan_unexpected']) {
+      expect(errorKey({ ...err(code, 502), remote_state: 'unknown' })).toBe(
+        'mikan.errors.remote_unknown'
+      );
+    }
+  });
 });

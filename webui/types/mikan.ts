@@ -135,6 +135,8 @@ export interface MikanUnsubscribeResult {
   remote: 'unsubscribed';
   kept_bangumi_ids: number[];
   deleted_bangumi_ids: number[];
+  skipped_bangumi_ids?: number[];
+  changed_bangumi_ids?: number[];
 }
 
 export interface BindRssResult {
@@ -221,4 +223,6 @@ export interface MikanApiError {
   msg_zh: string;
   shared_bangumis?: SharedBangumi[];
   bangumi_id?: number;
+  /** A subscription change Mikan never confirmed: it may have happened. */
+  remote_state?: 'unknown';
 }

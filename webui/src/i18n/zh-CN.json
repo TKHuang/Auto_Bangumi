@@ -886,7 +886,8 @@
       "unsub_lead": "将向 Mikan 取消 {group}（{id}）的聚合订阅。",
       "unsub_single_kept": "AutoBangumi 用另一条单番 RSS 追这组，那张卡片不受影响。",
       "unsub_no_card": "AutoBangumi 本机没有这组的番剧卡片，只会取消 Mikan 订阅。",
-      "unsubscribed": "已退订「{title} · {group}」"
+      "unsubscribed": "已退订「{title} · {group}」",
+      "unsub_left_alone": "Mikan 已退订，但这些卡片没有改动：{ids}。它们跟着别的 RSS，或在等待期间变了，请检查。"
     },
     "errors": {
       "generic": "出了点问题。",
@@ -906,7 +907,8 @@
       "mikan_site_changed": "设置中的 Mikan 站点与登录时不同。请登录新站点；在你登录之前不会把密码或登录状态发送过去。没有做任何变更。",
       "mikan_insecure_site": "Mikan 站点必须使用 HTTPS，AutoBangumi 才会发送你的密码。",
       "mikan_account_mismatch": "这张卡片的「我的番组」RSS 不属于目前登录的 Mikan 账号（或还不知道这个账号的 RSS）。没有做任何变更：请登录拥有它的账号，或在设置绑定这个账号的 RSS。",
-      "local_changed": "已在 Mikan 退订，但等待期间这张卡片变了（被删除、合并或换了来源），本机没有做任何改动。请重新加载后确认。"
+      "local_changed": "Mikan 已处理，但等待期间卡片或 Mikan 登录变了，本机没有做任何改动。请重新加载后确认。",
+      "remote_unknown": "Mikan 没有确认这次变更，Mikan 那边可能已处理也可能没有。本机没有做任何改动；请在 Mikan 上确认后重试。"
     }
   }
 }

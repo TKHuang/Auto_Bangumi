@@ -886,7 +886,8 @@
       "unsub_lead": "Unsubscribes {group} ({id}) on Mikan.",
       "unsub_single_kept": "AutoBangumi follows this subgroup through its own single RSS; that card is not touched.",
       "unsub_no_card": "AutoBangumi has no card for this subgroup; only Mikan's subscription is removed.",
-      "unsubscribed": "Unsubscribed “{title} · {group}”"
+      "unsubscribed": "Unsubscribed “{title} · {group}”",
+      "unsub_left_alone": "Mikan unsubscribed, but these cards were left as they are: {ids}. They follow another feed or changed meanwhile; check them."
     },
     "errors": {
       "generic": "Something went wrong.",
@@ -906,7 +907,8 @@
       "mikan_site_changed": "The Mikan site in Settings is not the one you logged in to. Log in to the new site; your password and login are not sent there until you do. Nothing was changed.",
       "mikan_insecure_site": "The Mikan site must use HTTPS before AutoBangumi sends your password to it.",
       "mikan_account_mismatch": "This card’s MyBangumi feed is not the logged-in Mikan account’s (or that account’s feed is not known yet). Nothing was changed: log in to the account that owns it, or bind this account’s feed in Settings.",
-      "local_changed": "Unsubscribed on Mikan, but the card changed meanwhile (deleted, merged or moved to another feed), so nothing here was changed. Reload and check it."
+      "local_changed": "Mikan did the change, but the card or the Mikan login changed while it answered, so nothing here was changed. Reload and check it.",
+      "remote_unknown": "Mikan did not confirm the change, so it may or may not have happened on Mikan. Nothing here was changed; check the show on Mikan, then retry."
     }
   }
 }

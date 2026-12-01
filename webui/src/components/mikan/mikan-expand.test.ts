@@ -12,6 +12,7 @@ await useMyI18n().ready;
 
 const detail = vi.fn();
 const unsubscribe = vi.fn();
+const warning = vi.fn();
 
 vi.mock('@/api/mikan', () => ({
   apiMikan: {
@@ -23,7 +24,11 @@ vi.mock('@/api/mikan', () => ({
   },
 }));
 vi.mock('@/hooks/useMessage', () => ({
-  useMessage: () => ({ success: vi.fn(), error: vi.fn() }),
+  useMessage: () => ({
+    success: vi.fn(),
+    error: vi.fn(),
+    warning: (...a: unknown[]) => warning(...a),
+  }),
 }));
 vi.mock('vue-router', async (orig) => ({
   ...(await orig<typeof import('vue-router')>()),
@@ -117,6 +122,7 @@ beforeEach(() => {
   setActivePinia(createPinia());
   detail.mockReset();
   unsubscribe.mockReset();
+  warning.mockReset();
 });
 
 describe('mikan-expand opened on another show in the same row', () => {
@@ -162,6 +168,27 @@ describe('mikan-expand opened on another show in the same row', () => {
       mikan_bangumi_id: 2,
       subgroup_id: 7,
     });
+  });
+
+  it('warns about cards it left alone after Mikan unsubscribed', async () => {
+    detail.mockResolvedValue(show(1, 'Show 1', 'Group1'));
+    unsubscribe.mockResolvedValue({
+      remote: 'unsubscribed',
+      kept_bangumi_ids: [],
+      deleted_bangumi_ids: [],
+      skipped_bangumi_ids: [12],
+      changed_bangumi_ids: [13],
+    });
+
+    const wrapper = mountExpand(1);
+    await flushPromises();
+    await wrapper.get('[data-testid="sub-chip-7"]').trigger('click');
+    await wrapper.get('[data-testid="confirm-unsubscribe"]').trigger('click');
+    await flushPromises();
+
+    expect(warning).toHaveBeenCalledTimes(1);
+    expect(String(warning.mock.calls[0][0])).toContain('#12');
+    expect(String(warning.mock.calls[0][0])).toContain('#13');
   });
 });
 

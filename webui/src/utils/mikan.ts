@@ -164,6 +164,7 @@ const WORDED = new Set([
  * A failure with no answer at all reads as Mikan being out of reach.
  */
 export function errorKey(err: MikanApiError): string | null {
+  if (err.remote_state === 'unknown') return 'mikan.errors.remote_unknown';
   if (err.error_code && WORDED.has(err.error_code)) {
     return `mikan.errors.${err.error_code}`;
   }

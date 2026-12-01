@@ -298,7 +298,7 @@ async function confirmUnsub() {
   unsub.error = null;
   try {
     const keep = unsubHasCard.value ? unsub.keep : true;
-    await apiMikan.unsubscribe({
+    const result = await apiMikan.unsubscribe({
       mikan_bangumi_id: unsub.mikanId,
       subgroup_id: s.subgroup_id,
       keep_bangumi: keep,
@@ -307,6 +307,17 @@ async function confirmUnsub() {
     message.success(
       t('mikan.expand.unsubscribed', { title: unsub.title, group: s.name })
     );
+    const leftAlone = [
+      ...(result?.skipped_bangumi_ids ?? []),
+      ...(result?.changed_bangumi_ids ?? []),
+    ];
+    if (leftAlone.length) {
+      message.warning(
+        t('mikan.expand.unsub_left_alone', {
+          ids: leftAlone.map((id) => `#${id}`).join(', '),
+        })
+      );
+    }
     emit('changed');
     await load(true);
   } catch (err) {
