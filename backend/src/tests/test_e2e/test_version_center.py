@@ -544,6 +544,32 @@ class TestConflicts:
             member = s.get(SlotMember, ids["held0"])
             assert member.file_state == MemberFileState.TRASHED and member.hold_reason is None
 
+    def test_card_counts_the_episode_once_after_keep_current(self, authed_client):
+        """Three releases of E06 (v1 active, v2, a held one retired by "keep
+        current") make one episode on the card, downloaded through v1."""
+        client, mock_dl, _ = authed_client
+        ids = seed(held(HoldReason.OTHER_GROUP, group="mikan:9|Other"))
+        raw = "[Other] Show - 06 [1080p].mp4"
+        mock_dl.list_folder.return_value = [
+            FileIdentity(SEASON, "Show S01E06.mp4", "official", 1000, owner_hash="1" * 40),
+            FileIdentity(SEASON, raw, "theirs", 900, owner_hash="5" * 40),
+        ]
+        mock_dl.retire_file.return_value = (RetireOutcome.RETIRED, "theirs")
+        assert client.post(f"/api/v1/bangumi/version-conflicts/{ids['slot']}/resolve",
+                           json={"action": "keep_current", "member_id": ids["held0"]}).status_code == 200
+        mock_dl.get_hash_status_map.reset_mock()
+        mock_dl.get_hash_status_map.return_value = {
+            "1" * 40: "completed", "2" * 40: "completed", "5" * 40: "missing",
+        }
+
+        [card] = client.get("/api/v1/bangumi/get/all").json()
+        status = client.get("/api/v1/bangumi/completion-status")
+
+        assert (card["torrent_count"], card["episode_count"]) == (3, 1)
+        assert status.status_code == 200 and status.json() == {str(ids["bangumi"]): 1}
+        [tracked] = mock_dl.get_hash_status_map.await_args.args
+        assert [t.hash for t in tracked] == ["1" * 40]
+
     def test_keep_current_refused_by_the_downloader_is_409(self, authed_client):
         client, mock_dl, _ = authed_client
         ids = seed(held(HoldReason.OTHER_GROUP, group="mikan:9|Other"))

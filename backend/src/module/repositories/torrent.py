@@ -1,11 +1,13 @@
 from collections.abc import Collection, Iterable
 from datetime import datetime, timezone
-from typing import Optional
+from typing import NamedTuple, Optional
 
-from sqlalchemy import and_, delete, func, or_, select, update
+from sqlalchemy import and_, case, delete, distinct, func, or_, select, update
 from sqlalchemy.dialects.sqlite import insert as sqlite_insert
 from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy.orm import aliased
 
+from module.domain.models.episode_version import EpisodeSlot, SlotMember
 from module.domain.models.torrent import (
     RenameStatus,
     Torrent,
@@ -14,6 +16,13 @@ from module.domain.models.torrent import (
 )
 from module.domain.value_objects import OwnedTorrents, TrackedTorrent, folder_contains
 from module.repositories.batching import in_chunks
+
+
+class VisibleCounts(NamedTuple):
+    """A bangumi's visible torrents and the episodes they make up."""
+
+    torrents: int
+    episodes: int
 
 
 class TorrentRepository:
@@ -301,38 +310,71 @@ class TorrentRepository:
         result = await self.session.execute(stmt)
         return list(result.scalars().all())
 
-    async def get_visible_by_bangumi_ids(
+    # An episode of a bangumi is a slot one of its visible torrents has a file
+    # in, however many releases share it. A visible torrent with no file in a
+    # slot (not renamed yet, a batch, a rule with path_override) is an episode
+    # of its own.
+
+    async def get_visible_units_by_bangumi_ids(
         self, bangumi_ids: Collection[int]
-    ) -> dict[int, list[Torrent]]:
-        """``get_visible_by_bangumi`` for many bangumi in one query.
+    ) -> dict[int, list[Optional[Torrent]]]:
+        """Each bangumi's episodes, one query per chunk of ids. An episode is
+        given as the torrent whose download says it is there: the slot's
+        active release (whichever bangumi it belongs to), or the torrent
+        itself when it is in no slot; None for a slot with no active release.
 
         Every id is a key, with an empty list when it has no visible torrent."""
-        grouped: dict[int, list[Torrent]] = {bangumi_id: [] for bangumi_id in bangumi_ids}
+        active_member = aliased(SlotMember)
+        active_torrent = aliased(Torrent)
+        grouped: dict[int, dict[tuple[bool, int], Optional[Torrent]]] = {
+            bangumi_id: {} for bangumi_id in bangumi_ids
+        }
         for chunk in in_chunks(grouped):
             stmt = (
-                select(Torrent)
+                select(Torrent, SlotMember.slot_id, active_torrent)
+                .select_from(Torrent)
+                .outerjoin(SlotMember, SlotMember.torrent_id == Torrent.id)
+                .outerjoin(EpisodeSlot, EpisodeSlot.id == SlotMember.slot_id)
+                .outerjoin(active_member, active_member.id == EpisodeSlot.active_member_id)
+                .outerjoin(active_torrent, active_torrent.id == active_member.torrent_id)
                 .where(
                     Torrent.bangumi_id.in_(chunk),
                     Torrent.state != TorrentState.EXCLUDED,
                 )
-                .order_by(Torrent.id)
+                .order_by(Torrent.id, SlotMember.slot_id)
             )
-            for torrent in (await self.session.execute(stmt)).scalars():
-                grouped[torrent.bangumi_id].append(torrent)
-        return grouped
+            for torrent, slot_id, active in (await self.session.execute(stmt)).all():
+                episodes = grouped[torrent.bangumi_id]
+                if slot_id is None:
+                    episodes[(False, torrent.id)] = torrent
+                else:
+                    episodes[(True, slot_id)] = active
+        return {bangumi_id: list(episodes.values()) for bangumi_id, episodes in grouped.items()}
 
-    async def count_visible_by_bangumi(self) -> dict[int, int]:
-        """{bangumi_id: number of its visible torrents}, in one query. A
+    async def visible_counts_by_bangumi(self) -> dict[int, VisibleCounts]:
+        """{bangumi_id: its visible torrents and episodes}, in one query. A
         bangumi with no visible torrent is absent."""
+        episode = case(
+            (SlotMember.slot_id.is_not(None), -SlotMember.slot_id), else_=Torrent.id
+        )
         stmt = (
-            select(Torrent.bangumi_id, func.count())
+            select(
+                Torrent.bangumi_id,
+                func.count(distinct(Torrent.id)),
+                func.count(distinct(episode)),
+            )
+            .select_from(Torrent)
+            .outerjoin(SlotMember, SlotMember.torrent_id == Torrent.id)
             .where(
                 Torrent.bangumi_id.is_not(None),
                 Torrent.state != TorrentState.EXCLUDED,
             )
             .group_by(Torrent.bangumi_id)
         )
-        return {bangumi_id: count for bangumi_id, count in await self.session.execute(stmt)}
+        return {
+            bangumi_id: VisibleCounts(torrents, episodes)
+            for bangumi_id, torrents, episodes in await self.session.execute(stmt)
+        }
 
     async def get_hashes_owned_elsewhere(
         self, hashes: list[str], owner_ids: set[int]

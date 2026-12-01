@@ -9,6 +9,7 @@ from module.api.v1.bangumi import router as bangumi_router
 from module.domain.models.bangumi import Bangumi as OrmBangumi
 from module.domain.models.series import Series
 from module.domain.value_objects import ResponseModel
+from module.repositories.torrent import VisibleCounts
 from module.services.rss_engine import BackfillResult
 
 
@@ -89,7 +90,7 @@ class TestGetAllBangumi:
             mock_repo.get_listed.return_value = mock_list
             mock_torrent = AsyncMock()
             mock_torrent_cls.return_value = mock_torrent
-            mock_torrent.count_visible_by_bangumi.return_value = {}
+            mock_torrent.visible_counts_by_bangumi.return_value = {}
             response = client.get("/api/v1/bangumi/get/all")
             assert response.status_code == 200
             data = response.json()
@@ -125,11 +126,12 @@ class TestGetAllBangumi:
             mock_repo.get_listed.return_value = [bangumi]
             mock_torrent = AsyncMock()
             mock_torrent_cls.return_value = mock_torrent
-            mock_torrent.count_visible_by_bangumi.return_value = {1: 2}
+            mock_torrent.visible_counts_by_bangumi.return_value = {1: VisibleCounts(2, 1)}
             response = client.get("/api/v1/bangumi/get/all")
             assert response.status_code == 200
             data = response.json()
             assert data[0]["torrent_count"] == 2
+            assert data[0]["episode_count"] == 1
             assert data[0]["completed_count"] is None
             # Critically: /get/all must never instantiate the downloader.
             mock_dl.assert_not_called()
@@ -198,7 +200,7 @@ class TestGetCompletionStatus:
             mock_repo.get_listed.return_value = [bangumi]
             mock_torrent = AsyncMock()
             mock_torrent_cls.return_value = mock_torrent
-            mock_torrent.get_visible_by_bangumi_ids.return_value = {1: db_torrents}
+            mock_torrent.get_visible_units_by_bangumi_ids.return_value = {1: db_torrents}
             dl = AsyncMock()
             mock_dl.return_value = dl
             dl.get_hash_status_map = AsyncMock(return_value=hash_status_map)
@@ -222,7 +224,7 @@ class TestGetCompletionStatus:
             mock_repo.get_listed.return_value = [bangumi]
             mock_torrent = AsyncMock()
             mock_torrent_cls.return_value = mock_torrent
-            mock_torrent.get_visible_by_bangumi_ids.return_value = {1: []}
+            mock_torrent.get_visible_units_by_bangumi_ids.return_value = {1: []}
             mock_dl.side_effect = Exception("downloader unavailable")
             response = client.get("/api/v1/bangumi/completion-status")
             assert response.status_code == 503
@@ -250,7 +252,7 @@ class TestGetCompletionStatus:
 
             mock_torrent = AsyncMock()
             mock_torrent_cls.return_value = mock_torrent
-            mock_torrent.get_visible_by_bangumi_ids.return_value = {1: [torrent]}
+            mock_torrent.get_visible_units_by_bangumi_ids.return_value = {1: [torrent]}
 
             downloader = AsyncMock()
             downloader.get_hash_status_map = AsyncMock(

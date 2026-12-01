@@ -190,7 +190,7 @@ class TestUpdateBangumi:
         after = client.get(f"/api/v1/bangumi/get/{bangumi_id}").json()
         assert after["filter"] == "1080"
         unchanged = set(before) - {
-            "filter", "torrent_count", "completed_count", "version",
+            "filter", "torrent_count", "episode_count", "completed_count", "version",
         }
         assert {k: after[k] for k in unchanged} == {k: before[k] for k in unchanged}
         mock_dl.move_torrent.assert_not_awaited()

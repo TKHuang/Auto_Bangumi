@@ -6,14 +6,20 @@ from datetime import datetime
 from unittest.mock import AsyncMock, patch
 
 import pytest
-from sqlalchemy import event
+from sqlalchemy import event, select
 
 from module.domain.models.bangumi import Bangumi
+from module.domain.models.episode_version import (
+    EpisodeSlot,
+    MemberFileState,
+    SlotMember,
+)
 from module.domain.models.merge_history import BangumiMergeHistory
 from module.domain.models.rss import RSSItem
 from module.domain.models.series import Series
 from module.domain.models.torrent import Torrent, TorrentState
 from module.repositories.bangumi import BangumiRepository
+from module.repositories.episode_version import EpisodeVersionRepository
 from module.repositories.rss import RSSRepository
 from module.repositories.torrent import TorrentRepository
 
@@ -45,15 +51,48 @@ def _patch_downloader(stack: ExitStack, downloader) -> None:
             stack.enter_context(patch.object(mod, "create_downloader", return_value=downloader))
 
 
+def _member(slot_id: int, torrent_id: int, file_state: MemberFileState) -> SlotMember:
+    return SlotMember(
+        slot_id=slot_id, torrent_id=torrent_id, title_key="t", group_key="g",
+        shape="single", file_state=file_state, first_seen_at=datetime(2026, 1, 1),
+    )
+
+
+async def _episodes_row_by_row(session, bangumi_id: int) -> list:
+    """Each episode of the bangumi as the torrent that decides it, read one
+    row at a time: the slot's active release, or the torrent itself when it
+    is in no slot."""
+    versions = EpisodeVersionRepository(session)
+    episodes: dict = {}
+    for torrent in await TorrentRepository(session).get_visible_by_bangumi(bangumi_id):
+        members = await versions.members_of_torrent(torrent.id)
+        if not members:
+            episodes[("torrent", torrent.id)] = torrent
+        for member in members:
+            slot = await versions.get_slot(member.slot_id)
+            active = (
+                await versions.get_member(slot.active_member_id)
+                if slot.active_member_id else None
+            )
+            episodes[("slot", slot.id)] = (
+                await session.get(Torrent, active.torrent_id) if active else None
+            )
+    return list(episodes.values())
+
+
 async def _seed(session, bangumi: int = BANGUMI) -> None:
     """Feeds of every shape: aggregate or not, with active, pending, disabled
-    or no bangumi; bangumi with visible, excluded, unhashed or no torrents."""
+    or no bangumi; bangumi with visible, excluded, unhashed or no torrents;
+    episodes with two releases (one of them active, or none), with one, or
+    in no slot."""
     for rss_id in range(1, 9):
         session.add(RSSItem(
             id=rss_id, name=f"feed {rss_id}", url=f"https://example.com/{rss_id}",
             aggregate=rss_id % 2 == 0,
         ))
     torrent_id = 0
+    two_releases: list[tuple[int, int, int]] = []
+    one_release: list[tuple[int, int]] = []
     for i in range(1, bangumi + 1):
         session.add(Series(
             id=i, canonical_title=f"Show {i}", normalized_title=f"show {i}",
@@ -75,6 +114,28 @@ async def _seed(session, bangumi: int = BANGUMI) -> None:
                 renamed_at=datetime(2026, 1, 1) if (i + n) % 2 else None,
                 pikpak_cloud_path=f"/dl/Show {i}/Season 1",
             ))
+        if i % 4 == 3:
+            two_releases.append((i, torrent_id - 2, torrent_id - 1))
+        elif i % 4 == 2:
+            one_release.append((i, torrent_id - 1))
+    await session.flush()
+    for i, old, new in two_releases:
+        slot = EpisodeSlot(series_id=i, season=1, episode_key="E01", official_name=f"Show {i} S01E01")
+        session.add(slot)
+        await session.flush()
+        old_member = _member(slot.id, old, MemberFileState.TRASHED)
+        new_member = _member(slot.id, new, MemberFileState.READY)
+        session.add_all([old_member, new_member])
+        await session.flush()
+        slot.active_member_id = new_member.id if i % 8 == 3 else None
+    for i, only in one_release:
+        slot = EpisodeSlot(series_id=i, season=1, episode_key="E01", official_name=f"Show {i} S01E01")
+        session.add(slot)
+        await session.flush()
+        member = _member(slot.id, only, MemberFileState.READY)
+        session.add(member)
+        await session.flush()
+        slot.active_member_id = member.id
     torrent_id += 1
     session.add(Torrent(
         id=torrent_id, bangumi_id=None, rss_id=1, hash="ffff00", name="unbound",
@@ -100,11 +161,17 @@ class TestGetAll:
         repo = TorrentRepository(db_session)
         expected = []
         for row in await BangumiRepository(db_session).get_listed():
-            expected.append(
-                (row.id, len(await repo.get_visible_by_bangumi(row.id)), None)
-            )
-        assert [(b.id, b.torrent_count, b.completed_count) for b in result] == expected
-        assert {count for _, count, _ in expected} >= {0, 1, 2}
+            expected.append((
+                row.id,
+                len(await repo.get_visible_by_bangumi(row.id)),
+                len(await _episodes_row_by_row(db_session, row.id)),
+                None,
+            ))
+        assert [
+            (b.id, b.torrent_count, b.episode_count, b.completed_count) for b in result
+        ] == expected
+        assert {torrents for _, torrents, _, _ in expected} >= {0, 1, 2}
+        assert any(torrents > episodes for _, torrents, episodes, _ in expected)
 
     async def test_sql_count_does_not_grow_with_bangumi(self, db_session):
         from module.api.v1 import bangumi as bangumi_api
@@ -116,25 +183,28 @@ class TestGetAll:
         assert len(statements) <= 3
 
 
-async def _legacy_completion_counts(session, hash_status_map) -> dict[int, int]:
-    """completion_counts as it was: one query per listed bangumi."""
-    torrents_by_bangumi = {}
-    for row in await BangumiRepository(session).get_listed():
-        if row.id and not row.deleted:
-            torrents_by_bangumi[row.id] = await TorrentRepository(
-                session
-            ).get_visible_by_bangumi(row.id)
+async def _episodes_by_bangumi(session) -> dict[int, list]:
+    return {
+        row.id: await _episodes_row_by_row(session, row.id)
+        for row in await BangumiRepository(session).get_listed()
+        if row.id and not row.deleted
+    }
+
+
+async def _row_by_row_completion_counts(session, hash_status_map) -> dict[int, int]:
+    """completion_counts read one bangumi and one row at a time."""
+    episodes_by_bangumi = await _episodes_by_bangumi(session)
 
     def completed(t) -> bool:
-        if not t.downloaded:
+        if t is None or not t.downloaded:
             return False
         if t.hash and t.hash.lower() in hash_status_map:
             return hash_status_map[t.hash.lower()] not in {"error", "missing"}
         return bool(t.renamed_at)
 
     return {
-        bangumi_id: sum(1 for t in torrents if completed(t))
-        for bangumi_id, torrents in torrents_by_bangumi.items()
+        bangumi_id: sum(1 for t in episodes if completed(t))
+        for bangumi_id, episodes in episodes_by_bangumi.items()
     }
 
 
@@ -158,19 +228,27 @@ class TestCompletionStatus:
                 result = await bangumi_api.get_completion_status(session=db_session)
         assert len(statements) <= 3, statements
 
-        expected = await _legacy_completion_counts(db_session, hash_status_map)
+        expected = await _row_by_row_completion_counts(db_session, hash_status_map)
         assert result == expected
         assert list(result) == list(expected)
         assert set(result.values()) >= {0, 1}
         tracked = downloader.get_hash_status_map.await_args.args[0]
-        assert {t.hash for t in tracked} == {
+        deciding = {
             t.hash.lower()
-            for ts in (
-                await TorrentRepository(db_session).get_visible_by_bangumi_ids(list(expected))
-            ).values()
-            for t in ts
+            for episodes in (await _episodes_by_bangumi(db_session)).values()
+            for t in episodes
+            if t and t.hash
+        }
+        assert {t.hash for t in tracked} == deciding
+        retired = {
+            t.hash.lower()
+            for t in (await db_session.execute(
+                select(Torrent).join(SlotMember, SlotMember.torrent_id == Torrent.id)
+                .where(SlotMember.file_state == MemberFileState.TRASHED)
+            )).scalars()
             if t.hash
         }
+        assert retired and not retired & deciding
 
     async def test_downloader_failure_is_503(self, db_session):
         from module.api.v1 import bangumi as bangumi_api

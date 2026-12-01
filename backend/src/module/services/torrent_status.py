@@ -14,13 +14,19 @@ logger = logging.getLogger(__name__)
 
 
 async def completion_counts(session: AsyncSession) -> dict[int, int] | None:
-    """Return {bangumi_id: completed_count}, or None when the downloader fails."""
+    """Return {bangumi_id: number of its episodes downloaded}, or None when
+    the downloader fails.
+
+    An episode is downloaded when the torrent that stands for it is: the
+    slot's active release, or the torrent itself when it is in no slot
+    (``TorrentRepository.get_visible_units_by_bangumi_ids``). The downloader
+    is asked only about those torrents, never a retired or held release."""
     bangumi_repo = BangumiRepository(session)
     torrent_repo = TorrentRepository(session)
 
     error_states = {"error", "missing"}
 
-    torrents_by_bangumi = await torrent_repo.get_visible_by_bangumi_ids(
+    episodes_by_bangumi = await torrent_repo.get_visible_units_by_bangumi_ids(
         [
             orm_bangumi.id
             for orm_bangumi in await bangumi_repo.get_listed()
@@ -28,7 +34,7 @@ async def completion_counts(session: AsyncSession) -> dict[int, int] | None:
         ]
     )
     hashes = [
-        t.hash for torrents in torrents_by_bangumi.values() for t in torrents if t.hash
+        t.hash for episodes in episodes_by_bangumi.values() for t in episodes if t and t.hash
     ]
 
     try:
@@ -44,14 +50,14 @@ async def completion_counts(session: AsyncSession) -> dict[int, int] | None:
     result: dict[int, int] = {}
 
     def _is_completed(t) -> bool:
-        if not t.downloaded:
+        if t is None or not t.downloaded:
             return False
         if t.hash and t.hash.lower() in hash_status_map:
             return hash_status_map[t.hash.lower()] not in error_states
         return bool(t.renamed_at)
 
-    for bangumi_id, torrents in torrents_by_bangumi.items():
-        result[bangumi_id] = sum(1 for t in torrents if _is_completed(t))
+    for bangumi_id, episodes in episodes_by_bangumi.items():
+        result[bangumi_id] = sum(1 for t in episodes if _is_completed(t))
 
     return result
 

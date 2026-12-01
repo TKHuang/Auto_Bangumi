@@ -77,8 +77,8 @@ async def reads(session, world):
         "members_of_slots": {k: [m.id for m in v] for k, v in members.items()},
         "inflight": await repo.inflight_slot_ids(slot_ids),
         "visible": {
-            k: [t.id for t in v]
-            for k, v in (await TorrentRepository(session).get_visible_by_bangumi_ids(
+            k: [t and t.id for t in v]
+            for k, v in (await TorrentRepository(session).get_visible_units_by_bangumi_ids(
                 [b.id for b in reversed(bangumi)]
             )).items()
         },
@@ -127,7 +127,7 @@ async def test_more_ids_than_sqlite_binds_in_one_statement(db_session, world):
     assert sum(len(v) for v in members.values()) == 8
     assert set(await repo.get_slots(HUGE)) == set(slot_ids)
     assert await repo.inflight_slot_ids(HUGE) == {world[3][2].id}
-    assert len(await TorrentRepository(db_session).get_visible_by_bangumi_ids(HUGE)) == len(HUGE)
+    assert len(await TorrentRepository(db_session).get_visible_units_by_bangumi_ids(HUGE)) == len(HUGE)
     assert len(await BangumiRepository(db_session).get_by_ids(HUGE)) == 3
     assert await version_center.unversioned_conflict_ids(db_session, list(HUGE)) == set(HUGE) - {
         t.id for t in world[2]

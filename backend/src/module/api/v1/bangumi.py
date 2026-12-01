@@ -39,7 +39,7 @@ async def get_all_data(session: AsyncSession = Depends(get_db_session)):
     torrent_repo = TorrentRepository(session)
 
     orm_bangumi_list = await bangumi_repo.get_listed()
-    torrent_counts = await torrent_repo.count_visible_by_bangumi()
+    visible_counts = await torrent_repo.visible_counts_by_bangumi()
     schema_bangumi_list = []
 
     for orm_bangumi in orm_bangumi_list:
@@ -48,8 +48,10 @@ async def get_all_data(session: AsyncSession = Depends(get_db_session)):
         # a real completion count; the frontend must call
         # /bangumi/completion-status separately.
         schema_bangumi.completed_count = None
-        if orm_bangumi.id:
-            schema_bangumi.torrent_count = torrent_counts.get(orm_bangumi.id, 0)
+        if orm_bangumi.id and orm_bangumi.id in visible_counts:
+            counts = visible_counts[orm_bangumi.id]
+            schema_bangumi.torrent_count = counts.torrents
+            schema_bangumi.episode_count = counts.episodes
         schema_bangumi_list.append(schema_bangumi)
 
     return schema_bangumi_list
@@ -61,9 +63,9 @@ async def get_all_data(session: AsyncSession = Depends(get_db_session)):
     dependencies=[Depends(get_current_user)],
 )
 async def get_completion_status(session: AsyncSession = Depends(get_db_session)):
-    # Returns {bangumi_id: completed_count} computed against live downloader
-    # state. Split from /get/all so cards can render before this resolves —
-    # PikPak's offline_list call can take seconds on a cold cache.
+    # Returns {bangumi_id: episodes downloaded} computed against live
+    # downloader state. Split from /get/all so cards can render before this
+    # resolves — PikPak's offline_list call can take seconds on a cold cache.
     counts = await completion_counts(session)
     if counts is None:
         return JSONResponse(

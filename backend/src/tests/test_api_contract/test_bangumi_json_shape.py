@@ -36,7 +36,7 @@ FRIEREN = {
     "poster_link": "posters/f.jpg", "added": True, "rule_name": "frieren rule",
     "save_path": "/data/Bangumi/Frieren (2023)/Season 2", "deleted": False,
     "pending_review": False, "global_filter_matches": None,
-    "torrent_count": 0, "completed_count": None,
+    "torrent_count": 0, "episode_count": 0, "completed_count": None,
     "version": 1, "series_version": 1,
     "custom_save_path": False,
 }
@@ -47,7 +47,7 @@ CUSTOM = {
     "offset": 0, "filter": "", "rss_link": "", "poster_link": None,
     "added": False, "rule_name": None, "save_path": "/custom/path",
     "deleted": False, "pending_review": False, "global_filter_matches": None,
-    "torrent_count": 0, "completed_count": None,
+    "torrent_count": 0, "episode_count": 0, "completed_count": None,
     "version": 1, "series_version": 1,
     "custom_save_path": True,
 }
@@ -59,7 +59,7 @@ PENDING = {
     "poster_link": "https://img.example/d.jpg", "added": False, "rule_name": None,
     "save_path": "/data/Bangumi/Dandadan/Season 1", "deleted": False,
     "pending_review": True, "global_filter_matches": "合集, 简",
-    "torrent_count": 0, "completed_count": None,
+    "torrent_count": 0, "episode_count": 0, "completed_count": None,
     "version": 1, "series_version": 1,
     "custom_save_path": False,
 }
@@ -147,7 +147,7 @@ async def test_get_all_json(client):
     resp = await client.get("/api/v1/bangumi/get/all")
     assert resp.status_code == 200
     assert resp.content == _body([
-        {**FRIEREN, "torrent_count": 2},
+        {**FRIEREN, "torrent_count": 2, "episode_count": 2},
         CUSTOM,
     ])
 
@@ -197,7 +197,8 @@ async def test_rss_aggregate_pending_json(client):
 
 def _update_payload(row: dict, **changes) -> dict:
     payload = {k: v for k, v in row.items() if k not in (
-        "id", "pending_review", "global_filter_matches", "torrent_count", "completed_count",
+        "id", "pending_review", "global_filter_matches", "torrent_count", "episode_count",
+        "completed_count",
     )}
     payload.update(changes)
     return payload
@@ -313,5 +314,6 @@ async def test_analysis_candidate_json(client):
         "filter": "720,\\d+-\\d+", "rss_link": "https://mikanani.me/RSS/a",
         "poster_link": "posters/f.jpg", "added": False, "rule_name": None,
         "save_path": None, "deleted": False, "pending_review": False,
-        "global_filter_matches": None, "torrent_count": 0, "completed_count": None,
+        "global_filter_matches": None, "torrent_count": 0, "episode_count": 0,
+        "completed_count": None,
     })
