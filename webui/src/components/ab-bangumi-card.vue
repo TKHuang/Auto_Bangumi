@@ -30,6 +30,15 @@ const countTagType = computed(() => {
   if (completed_count > 0) return 'notify';
   return 'inactive';
 });
+
+const countTitle = computed(() => {
+  const { completed_count, episode_count } = props.bangumi;
+  const shown =
+    completed_count === null
+      ? completed_count
+      : Math.min(completed_count, episode_count);
+  return `${shown}/${episode_count}`;
+});
 </script>
 
 <template>
@@ -116,7 +125,7 @@ const countTagType = computed(() => {
           <ab-tag
             v-if="bangumi.episode_count > 0 && !bangumi.deleted"
             :loading="bangumi.completed_count === null"
-            :title="`${bangumi.completed_count}/${bangumi.episode_count}`"
+            :title="countTitle"
             :type="countTagType"
           />
           <template v-for="i in ['season', 'group_name']" :key="i">

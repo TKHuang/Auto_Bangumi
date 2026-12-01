@@ -74,10 +74,13 @@ describe('ab-bangumi-card count tag', () => {
     ).toEqual(['1/2', 'notify']);
   });
 
-  it('stays complete when the count read later is above the episodes', () => {
+  it('shows a count read later above the episodes as all of them', () => {
     expect(
       countTag({ torrent_count: 3, episode_count: 2, completed_count: 3 })
-    ).toEqual(['3/2', 'active']);
+    ).toEqual(['2/2', 'active']);
+    expect(
+      countTag({ torrent_count: 2, episode_count: 1, completed_count: 2 })
+    ).toEqual(['1/1', 'active']);
   });
 
   it('shows no count before any episode is known', () => {
