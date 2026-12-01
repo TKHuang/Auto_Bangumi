@@ -8,7 +8,7 @@
     "node": ">=24.15.0"
   },
   "scripts": {
-    "prepare": "cd .. && husky install ./webui/.husky",
+    "prepare": "cd .. && husky webui/.husky",
     "test:build": "vue-tsc --noEmit",
     "build": "vite build",
     "dev": "vite",
@@ -47,7 +47,7 @@
     "eslint-config-prettier": "^10.1.9",
     "eslint-plugin-oxlint": "~1.96.0",
     "eslint-plugin-vue": "^10.13.0",
-    "husky": "^8.0.3",
+    "husky": "^9.1.7",
     "jsdom": "^31.0.1",
     "oxlint": "~1.96.0",
     "prettier": "^3.10.1",
