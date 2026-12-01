@@ -10,6 +10,7 @@ import struct
 import threading
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
+import httpx
 import pytest
 
 from module.conf import settings
@@ -129,6 +130,32 @@ class TestProxyUrl:
             Proxy(enable=True, type="http", host="h", port=1, username="a@b", password="p:w/d")
         )
         assert url == "http://a%40b:p%3Aw%2Fd@h:1"
+
+    @pytest.mark.parametrize(
+        "kind, host, url",
+        [
+            ("socks5", "::1", "socks5h://[::1]:1080"),
+            ("socks5", "2001:db8::1", "socks5h://[2001:db8::1]:1080"),
+            ("http", "2001:db8::1", "http://[2001:db8::1]:1080"),
+            ("socks5", "[2001:db8::1]", "socks5h://[2001:db8::1]:1080"),
+            ("socks5", " ::1 ", "socks5h://[::1]:1080"),
+            ("socks5", "fe80::1%eth0", "socks5h://[fe80::1%25eth0]:1080"),
+            ("socks5", "127.0.0.1", "socks5h://127.0.0.1:1080"),
+            ("http", "proxy.lan", "http://proxy.lan:1080"),
+        ],
+    )
+    def test_an_ipv6_host_is_bracketed_and_the_client_builds(self, kind, host, url):
+        built = proxy_url(Proxy(enable=True, type=kind, host=host, port=1080))
+        assert built == url
+        httpx.Client(proxy=built).close()
+
+    def test_an_ipv6_host_keeps_its_escaped_credentials(self):
+        url = proxy_url(
+            Proxy(enable=True, type="socks5", host="2001:db8::1", port=1080,
+                  username="u@x", password="p:w/d")
+        )
+        assert url == "socks5h://u%40x:p%3Aw%2Fd@[2001:db8::1]:1080"
+        httpx.Client(proxy=url).close()
 
     def test_unsupported_type_means_no_proxy(self):
         assert proxy_url(Proxy(enable=True, type="socks4", host="h", port=1)) is None

@@ -5,6 +5,7 @@ takes it as its own ``proxy=`` argument, so turning the proxy off takes
 effect on the next client and nothing process-wide is patched.
 """
 
+import ipaddress
 import logging
 from urllib.parse import quote
 
@@ -28,4 +29,19 @@ def proxy_url(proxy: Proxy) -> str | None:
     auth = ""
     if proxy.username:
         auth = f"{quote(proxy.username, safe='')}:{quote(proxy.password, safe='')}@"
-    return f"{scheme}://{auth}{proxy.host}:{proxy.port}"
+    return f"{scheme}://{auth}{url_host(proxy.host)}:{proxy.port}"
+
+
+def url_host(host: str) -> str:
+    """``host`` as the host part of a URL authority: a bare IPv6 address
+    (``::1``, ``fe80::1%eth0``) goes in brackets, its zone id escaped as
+    ``%25`` (RFC 6874); a name, an IPv4 address or a bracketed host stays."""
+    host = host.strip()
+    if host.startswith("[") or ":" not in host:
+        return host
+    address, _, zone = host.partition("%")
+    try:
+        ipaddress.IPv6Address(address)
+    except ValueError:
+        return host
+    return f"[{address}%25{quote(zone, safe='')}]" if zone else f"[{address}]"
