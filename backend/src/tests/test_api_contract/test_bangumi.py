@@ -563,9 +563,23 @@ class TestEnableBangumi:
             mock_b_cls.return_value = mock_b
             mock_b.get_by_id.return_value = _mock_bangumi_obj()
             mock_b.is_merged_loser.return_value = False
+            mock_b.cards_of_identity.return_value = []
             response = client.patch("/api/v1/bangumi/enable/1")
             assert response.status_code == 200
             assert "msg_en" in response.json()
+
+    @pytest.mark.asyncio
+    async def test_enable_refuses_a_show_another_shown_card_holds(self, client):
+        with patch("module.services.bangumi_rules.BangumiRepository") as mock_b_cls:
+            mock_b = AsyncMock()
+            mock_b_cls.return_value = mock_b
+            mock_b.get_by_id.return_value = _mock_bangumi_obj()
+            mock_b.is_merged_loser.return_value = False
+            mock_b.cards_of_identity.return_value = [7]
+            response = client.patch("/api/v1/bangumi/enable/1")
+            assert response.status_code == 409
+            assert "#7" in response.json()["msg_en"]
+            mock_b.update_simple.assert_not_called()
 
 
 class TestResetAllBangumi:

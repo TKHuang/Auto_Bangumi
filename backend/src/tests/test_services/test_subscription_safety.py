@@ -486,3 +486,29 @@ async def test_subscribing_brings_back_the_shown_disabled_card_before_a_hidden_t
     db_session.expire_all()
     listed = {b.id: b.deleted for b in await BangumiRepository(db_session).get_listed()}
     assert listed == {10: False}
+
+
+async def test_enabling_a_hidden_tombstone_beside_a_shown_card_of_the_show_is_refused(db_session):
+    """A page loaded before the unsubscribe still offers the buried card;
+    enabling it while a merge undo brought back a disabled card of the same
+    show would list two cards (TLC trace, BangumiLifecycleSameShow)."""
+    from module.repositories.bangumi import BangumiRepository
+    from module.services.bangumi_rules import enable_rule
+
+    await _feed(db_session, 1, MY_BANGUMI, aggregate=True)
+    await _rule(db_session, 10, rss_id=1, hashes=())
+    row10 = await _bangumi(db_session, 10)
+    row10.deleted, row10.active = True, True
+    await db_session.commit()
+    await _rule(db_session, 11, rss_id=1, hashes=(), series_id=10)
+    row11 = await _bangumi(db_session, 11)
+    row11.deleted, row11.active = True, False
+    await db_session.commit()
+
+    answer = await enable_rule(db_session, 11)
+
+    assert answer.status_code == 409
+    db_session.expire_all()
+    listed = {b.id: b.deleted for b in await BangumiRepository(db_session).get_listed()}
+    assert listed == {10: True}
+    assert (await enable_rule(db_session, 10)).status

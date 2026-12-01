@@ -563,6 +563,16 @@ async def enable_rule(session: AsyncSession, bangumi_id: int) -> ResponseModel:
             f"{_title} was merged into another bangumi. Undo the merge instead.",
             f"{_title} 已合并到其他番剧，请撤销合并。",
         )
+    shown = await bangumi_repo.cards_of_identity(
+        data.series_id, data.mikan_subgroup_id, data.rss_id, exclude=bangumi_id
+    )
+    if shown:
+        # A buried card offered by a stale page: turning it on beside the
+        # card the WebUI lists for the show would show two cards.
+        return _conflict(
+            f"{_title} already has card #{shown[0]} for this show. Enable that card instead.",
+            f"{_title} 已有同一部番的卡片 #{shown[0]}，请启用那张卡片。",
+        )
 
     try:
         await bangumi_repo.update_simple(bangumi_id, BangumiPatch(deleted=False, active=True))
