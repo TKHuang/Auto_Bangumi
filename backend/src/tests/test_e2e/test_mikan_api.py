@@ -1,0 +1,209 @@
+"""The Mikan routes through the whole app: AutoBangumi login required, no
+secret in any answer, Mikan login problems as 409 (never 401), and the
+card unsubscribe branches end to end."""
+import json
+from unittest.mock import patch
+
+import pytest
+
+from module.mikan.account_client import set_mikan_account
+from module.services import mikan_catalog, mikan_poster, subscription
+from tests.fake_mikan import IDENTITY, PNG, TOKEN, FakeMikan
+
+pytestmark = pytest.mark.e2e
+
+
+@pytest.fixture
+def site(tmp_path, monkeypatch):
+    fake = FakeMikan()
+    set_mikan_account(fake.client(tmp_path / "mikan_session.enc"))
+    monkeypatch.setattr(mikan_poster, "CACHE_DIR", tmp_path / "posters")
+    mikan_catalog.clear_cache()
+    yield fake
+    set_mikan_account(None)
+    mikan_catalog.clear_cache()
+
+
+def _no_secret(response) -> None:
+    text = response.text
+    for secret in ("s3cret", TOKEN, IDENTITY, "session-"):
+        assert secret not in text, f"{secret!r} leaked in {response.request.url}"
+
+
+def _login(client) -> dict:
+    resp = client.post("/api/v1/mikan/account/login", json={"username": "owner", "password": "s3cret"})
+    assert resp.status_code == 200, resp.text
+    _no_secret(resp)
+    return resp.json()
+
+
+@pytest.mark.parametrize("method,path", [
+    ("get", "/api/v1/mikan/account/status"),
+    ("post", "/api/v1/mikan/account/login"),
+    ("post", "/api/v1/mikan/account/bind-rss"),
+    ("get", "/api/v1/mikan/catalog"),
+    ("get", "/api/v1/mikan/search?q=x"),
+    ("get", "/api/v1/mikan/bangumi/4031"),
+    ("post", "/api/v1/mikan/subscribe"),
+    ("post", "/api/v1/mikan/unsubscribe"),
+    ("get", "/api/v1/mikan/poster?path=/images/Bangumi/a.jpg"),
+    ("get", "/api/v1/bangumi/1/subscription"),
+    ("post", "/api/v1/bangumi/1/unsubscribe"),
+])
+def test_every_route_needs_the_autobangumi_login(e2e_client, site, method, path):
+    client, _ = e2e_client
+    assert getattr(client, method)(path).status_code == 401
+    assert site.calls == []
+
+
+def test_account_flow_never_returns_secrets(authed_client, site):
+    client, _, _ = authed_client
+
+    status = client.get("/api/v1/mikan/account/status").json()
+    assert status["state"] == "logged_out" and status["bound_rss"] is None
+
+    wrong = client.post("/api/v1/mikan/account/login", json={"username": "owner", "password": "nope-pass"})
+    assert wrong.status_code == 409 and wrong.json()["error_code"] == "mikan_auth_failed"
+    assert "nope-pass" not in wrong.text
+    bad = client.post("/api/v1/mikan/account/login", content=b'{"username": 1, "password": "leak-me"}',
+                      headers={"content-type": "application/json"})
+    assert bad.status_code == 422 and "leak-me" not in bad.text
+
+    account = _login(client)
+    assert account["state"] == "logged_in" and account["username"] == "owner"
+    assert account["token_tail"] == "3f2a"
+    assert account["my_bangumi_rss_url_display"] == "https://mikanani.me/RSS/MyBangumi?token=••••3f2a"
+
+    bound = client.post("/api/v1/mikan/account/bind-rss")
+    _no_secret(bound)
+    assert bound.status_code == 200 and bound.json()["created"] is True
+    rss_id = bound.json()["rss_id"]
+    assert bound.json()["account"]["bound_rss"] == {"rss_id": rss_id, "name": "Mikan 我的番组", "enabled": True}
+    feeds = {f["id"]: f for f in client.get("/api/v1/rss").json()}
+    assert feeds[rss_id]["aggregate"] is True
+
+    client.patch(f"/api/v1/rss/disable/{rss_id}")
+    again = client.post("/api/v1/mikan/account/bind-rss").json()
+    assert again["rss_id"] == rss_id and again["created"] is False
+    assert client.get("/api/v1/mikan/account/status").json()["bound_rss"]["enabled"] is True
+
+    site.expire_sessions()
+    tested = client.post("/api/v1/mikan/account/test")
+    assert tested.status_code == 200 and tested.json()["state"] == "logged_in"
+    _no_secret(tested)
+
+    out = client.post("/api/v1/mikan/account/logout").json()
+    assert out["state"] == "logged_out"
+
+
+def test_mikan_login_problems_are_409_not_401(authed_client, site):
+    client, _, _ = authed_client
+    resp = client.post("/api/v1/mikan/subscribe", json={"mikan_bangumi_id": 4031, "subgroup_id": 583})
+    assert resp.status_code == 409 and resp.json()["error_code"] == "mikan_login_required"
+
+    _login(client)
+    site.fail = 503
+    resp = client.post("/api/v1/mikan/subscribe", json={"mikan_bangumi_id": 4031, "subgroup_id": 583})
+    assert resp.status_code == 502 and resp.json()["error_code"] == "mikan_unreachable"
+    site.fail = None
+    assert client.get("/api/v1/mikan/account/status").json()["state"] == "logged_in"
+
+
+def test_catalog_search_detail(authed_client, site):
+    client, _, _ = authed_client
+    catalog = client.get("/api/v1/mikan/catalog").json()
+    assert catalog["year"] == 2026 and len(catalog["groups"]) == 9
+    spring = client.get("/api/v1/mikan/catalog", params={"year": 2026, "season": "春"}).json()
+    assert spring["season"] == "春"
+    assert client.get("/api/v1/mikan/catalog", params={"year": 2026}).status_code == 422
+    assert client.get("/api/v1/mikan/search", params={"q": "僵尸"}).json()["results"]
+    detail = client.get("/api/v1/mikan/bangumi/4031").json()
+    assert [s["subgroup_id"] for s in detail["subgroups"]] == [615, 583]
+    episodes = client.get("/api/v1/mikan/bangumi/4031/episodes", params={"subgroup_id": 583}).json()
+    assert len(episodes["episodes"]) == 3
+
+
+def test_subscribe_and_unsubscribe_on_the_mikan_page(authed_client, site):
+    client, _, _ = authed_client
+    _login(client)
+    client.post("/api/v1/mikan/account/bind-rss")
+    with patch.object(subscription, "schedule_feed_refresh") as schedule:
+        resp = client.post(
+            "/api/v1/mikan/subscribe",
+            json={"mikan_bangumi_id": 4031, "subgroup_id": 583, "language": 2},
+        )
+    assert resp.status_code == 200 and resp.json()["refresh_scheduled"] is True
+    schedule.assert_called_once()
+    assert site.subscriptions == {(4031, 583): 2}
+    assert client.post("/api/v1/mikan/subscribe", json={"mikan_bangumi_id": 4031, "language": 3}).status_code == 422
+
+    resp = client.post("/api/v1/mikan/unsubscribe", json={"mikan_bangumi_id": 4031, "subgroup_id": 583})
+    assert resp.status_code == 200
+    assert resp.json() == {"remote": "unsubscribed", "kept_bangumi_ids": [], "deleted_bangumi_ids": []}
+    assert site.subscriptions == {}
+
+
+def test_card_unsubscribe_of_an_aggregate_bangumi(authed_client, site):
+    client, mock_dl, _ = authed_client
+    _login(client)
+    rss_id = client.post("/api/v1/mikan/account/bind-rss").json()["rss_id"]
+    assert client.post(f"/api/v1/rss/refresh/{rss_id}").status_code == 200
+    bangumi = [b for b in client.get("/api/v1/bangumi/get/all").json() if b["rss_id"] == rss_id]
+    assert bangumi, "the aggregate fixture feed builds bangumi"
+    target = bangumi[0]["id"]
+
+    source = client.get(f"/api/v1/bangumi/{target}/subscription")
+    _no_secret(source)
+    body = source.json()
+    assert body["kind"] == "mikan_aggregate" and body["mikan_account_state"] == "logged_in"
+    assert body["rss_url_display"].endswith("token=••••3f2a")
+    assert body["mikan_bangumi_id"] and body["mikan_subgroup_id"]
+
+    site.fail = "timeout"
+    failed = client.post(f"/api/v1/bangumi/{target}/unsubscribe", json={"keep_bangumi": False})
+    assert failed.status_code == 502 and failed.json()["error_code"] == "mikan_unreachable"
+    assert client.get(f"/api/v1/bangumi/get/{target}").json()["rss_id"] == rss_id
+    mock_dl.torrents_delete.assert_not_called()
+    site.fail = None
+
+    kept = client.post(f"/api/v1/bangumi/{target}/unsubscribe", json={})
+    assert kept.status_code == 200, kept.text
+    assert kept.json()["kept_bangumi_ids"] == [target]
+    row = client.get(f"/api/v1/bangumi/get/{target}").json()
+    assert row["rss_id"] is None and row["deleted"] is False
+    assert ("POST", "/Home/UnsubscribeBangumi") in site.calls
+
+    assert client.post(f"/api/v1/bangumi/{target}/unsubscribe", json={}).json()["error_code"] == "no_source"
+
+
+def test_card_unsubscribe_of_a_single_feed_never_calls_mikan(authed_client, site):
+    from tests.test_e2e.conftest import add_non_aggregate_rss, get_all_rss
+
+    client, mock_dl, _ = authed_client
+    assert add_non_aggregate_rss(client).status_code == 200
+    rss_id = get_all_rss(client).json()[0]["id"]
+    target = client.get("/api/v1/bangumi/get/all").json()[0]["id"]
+
+    assert client.get(f"/api/v1/bangumi/{target}/subscription").json()["kind"] == "single_rss"
+    resp = client.post(f"/api/v1/bangumi/{target}/unsubscribe", json={"keep_bangumi": True})
+
+    assert resp.status_code == 200, resp.text
+    assert resp.json()["rss_deleted"] is True and resp.json()["remote"] == "skipped"
+    assert site.calls == []
+    assert all(f["id"] != rss_id for f in get_all_rss(client).json())
+    kept = client.get(f"/api/v1/bangumi/get/{target}")
+    assert kept.status_code == 200 and kept.json()["rss_id"] is None
+    mock_dl.torrents_delete.assert_not_called()
+
+
+def test_poster_route(authed_client, site, tmp_path):
+    client, _, _ = authed_client
+    resp = client.get("/api/v1/mikan/poster", params={"path": "/images/Bangumi/202607/936c616f.jpg"})
+    assert resp.status_code == 200 and resp.content == PNG
+    assert resp.headers["cache-control"] == "public, max-age=86400"
+    assert resp.headers["content-type"] == "image/jpeg"
+    assert (tmp_path / "posters" / "202607" / "936c616f.jpg").exists()
+
+    for bad in ("https://evil.example/x.jpg", "/images/Bangumi/../../etc/passwd", "/images/Bangumi/a.jpg?x"):
+        resp = client.get("/api/v1/mikan/poster", params={"path": bad})
+        assert resp.status_code == 400 and json.loads(resp.text)["error_code"] == "invalid_poster_path"

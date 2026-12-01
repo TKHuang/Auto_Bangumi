@@ -18,6 +18,7 @@ from module.api.v1 import (
     health,
     log,
     merge,
+    mikan,
     pending_resolution,
     program,
     rss,
@@ -156,6 +157,7 @@ def create_app() -> FastAPI:
     app.include_router(merge.router, prefix="/api/v1")
     app.include_router(pending_resolution.router, prefix="/api/v1")
     app.include_router(health.router, prefix="/api/v1")
+    app.include_router(mikan.router, prefix="/api/v1")
 
     static.mount_posters(app)
 
