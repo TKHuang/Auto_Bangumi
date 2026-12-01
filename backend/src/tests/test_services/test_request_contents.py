@@ -38,13 +38,14 @@ SAMPLE_RSS_NO_ENCLOSURE = """<?xml version="1.0" encoding="utf-8"?>
 </rss>"""
 
 
-def _make_mock_response(text, status_code=200):
+def _make_mock_response(text, status_code=200, content=None):
     resp = MagicMock()
     resp.text = text
     resp.status_code = status_code
     resp.raise_for_status = MagicMock()
     resp.json.return_value = {"key": "value"}
-    resp.content = b"binary content"
+    resp.content = text.encode() if content is None else content
+    resp.headers = {}
     return resp
 
 
@@ -263,7 +264,7 @@ class TestGetJson:
 class TestGetContent:
     def test_returns_binary_content(self):
         rc = RequestContent.__new__(RequestContent)
-        rc.get_url = MagicMock(return_value=_make_mock_response(""))
+        rc.get_url = MagicMock(return_value=_make_mock_response("", content=b"binary content"))
         result = rc.get_content("http://example.com/file")
         assert result == b"binary content"
 

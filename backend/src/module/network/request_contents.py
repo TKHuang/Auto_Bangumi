@@ -10,6 +10,7 @@ from module.models import Torrent
 
 from .request_url import RequestURL
 from .site import rss_parser
+from .xml_text import decode_xml
 
 logger = logging.getLogger(__name__)
 
@@ -127,7 +128,9 @@ class RequestContent(RequestURL):
         req = self.get_url(_url, retry)
         if req:
             try:
-                return DefusedET.fromstring(req.text)
+                return DefusedET.fromstring(
+                    decode_xml(req.content, req.headers.get("content-type"))
+                )
             except ET.ParseError:
                 logger.warning(f"[Request] URL is not valid XML/RSS: {_url}")
                 return None
