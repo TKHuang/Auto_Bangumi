@@ -164,3 +164,47 @@ describe('mikan-expand opened on another show in the same row', () => {
     });
   });
 });
+
+describe('mikan-expand language bubble', () => {
+  it('takes focus, moves with arrow keys, and closes alone on Esc with focus back on its button', async () => {
+    const detailOf = show(1, 'Show A', 'GroupA');
+    detailOf.subgroups.push(sub(8, 'Kirara'));
+    detail.mockResolvedValue(detailOf);
+
+    const host = document.createElement('div');
+    document.body.appendChild(host);
+    const panel = mount(MikanExpand, {
+      attachTo: host,
+      props: { mikanId: 1, accountState: 'logged_in', boundRssId: null },
+      global: {
+        plugins: [useMyI18n().i18n],
+        stubs: { AbPopup: true, AbImage: true, AbAddRss: true },
+      },
+    });
+    await flushPromises();
+
+    await panel.get('[data-testid="sub-chip-8"]').trigger('click');
+    await flushPromises();
+    const checked = () => document.activeElement as HTMLElement;
+    expect(checked().getAttribute('role')).toBe('radio');
+    expect(checked().getAttribute('aria-checked')).toBe('true');
+    const first = checked().dataset.testid;
+
+    checked().dispatchEvent(
+      new KeyboardEvent('keydown', { key: 'ArrowRight', bubbles: true })
+    );
+    await flushPromises();
+    expect(checked().dataset.testid).not.toBe(first);
+    expect(checked().getAttribute('aria-checked')).toBe('true');
+
+    window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape' }));
+    await flushPromises();
+    expect(panel.find('[role="radiogroup"]').exists()).toBe(false);
+    expect(checked().dataset.testid).toBe('sub-chip-8');
+    expect(panel.emitted('close')).toBeUndefined();
+
+    window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape' }));
+    expect(panel.emitted('close')).toHaveLength(1);
+    panel.unmount();
+  });
+});
