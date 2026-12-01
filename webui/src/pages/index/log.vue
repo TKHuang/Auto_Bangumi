@@ -17,7 +17,7 @@ const formatLog = computed(() => {
   const startIndex = list.findIndex((i) => /Version/.test(i));
 
   return list.slice(startIndex === -1 ? 0 : startIndex).map((i, index) => {
-    const date = i.match(/\[\d+-\d+-\d+\ \d+:\d+:\d+\]/)?.[0] || '';
+    const date = i.match(/\[\d+-\d+-\d+ \d+:\d+:\d+\]/)?.[0] || '';
     const type = i.match(/(INFO)|(WARNING)|(ERROR)|(DEBUG)/)?.[0] || '';
     const content = i.replace(date, '').replace(`${type}:`, '').trim();
 
