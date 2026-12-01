@@ -303,7 +303,7 @@ class RSSEngine:
         # --- Phase 3: SHORT write transaction (persist results) ---
         try:
             inserted_count = await torrent_repo.add_all_or_ignore(new_torrents)
-            logger.debug(f"[Engine] download_bangumi: inserted {inserted_count}/{len(new_torrents)} torrents")
+            logger.debug("[Engine] download_bangumi: inserted %s/%s torrents", inserted_count, len(new_torrents))
             await mark_submitted(session, bangumi.id, result)
             await bangumi_repo.update_simple(bangumi.id, BangumiPatch(eps_collect=True))
             await session.commit()

@@ -420,7 +420,7 @@ class RenamerService:
         try:
             return {f.name: f for f in await downloader.list_folder(folder)}
         except Exception as e:
-            logger.debug(f"[Renamer] No file sizes for {folder}: {e}")
+            logger.debug("[Renamer] No file sizes for %s: %s", folder, e)
             return {}
 
     async def _notify_holds(self, planned: PlanResult) -> None:
@@ -522,7 +522,7 @@ class RenamerService:
         )
 
         if media_path == new_path:
-            logger.debug(f"[Renamer] Skipped (same path): {media_path}")
+            logger.debug("[Renamer] Skipped (same path): %s", media_path)
             return True, 1, None
 
         if self._target_exists_with_different_hash(

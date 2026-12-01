@@ -60,7 +60,7 @@ class TitleParser:
     def tmdb_parser(title: str, season: int, language: str):
         tmdb_info = tmdb_parser(title, language)
         if tmdb_info:
-            logger.debug(f"TMDB Matched, official title is {tmdb_info.title}")
+            logger.debug("TMDB Matched, official title is %s", tmdb_info.title)
             tmdb_season = tmdb_info.last_season if tmdb_info.last_season else season
             return tmdb_info.title, tmdb_season, tmdb_info.year, tmdb_info.poster_link
         else:
@@ -72,7 +72,7 @@ class TitleParser:
     def tmdb_poster_parser(bangumi: BangumiCandidate):
         tmdb_info = tmdb_parser(bangumi.official_title, settings.rss_parser.language)
         if tmdb_info:
-            logger.debug(f"TMDB Matched, official title is {tmdb_info.title}")
+            logger.debug("TMDB Matched, official title is %s", tmdb_info.title)
             bangumi.poster_link = tmdb_info.poster_link
         else:
             logger.warning(
@@ -84,9 +84,9 @@ class TitleParser:
     def raw_parser(raw: str) -> BangumiCandidate | None:
         language = settings.rss_parser.language
         try:
-            logger.debug(f"Using raw parser to parse {raw}")
+            logger.debug("Using raw parser to parse %s", raw)
             episode = raw_parser(raw)
-            logger.debug(f"Raw parser result: {episode}")
+            logger.debug("Raw parser result: %s", episode)
 
             titles = {
                 "zh": episode.title_zh,
@@ -105,7 +105,7 @@ class TitleParser:
             else:
                 official_title = title_raw
             _season = episode.season
-            logger.debug(f"RAW:{raw} >> {title_raw}")
+            logger.debug("RAW:%s >> %s", raw, title_raw)
             return BangumiCandidate(
                 official_title=official_title,
                 title_raw=title_raw,
