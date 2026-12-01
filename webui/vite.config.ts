@@ -38,6 +38,7 @@ export default defineConfig({
     VueI18nPlugin({
       include: resolve(import.meta.dirname, './src/i18n/**'),
       runtimeOnly: true,
+      dropMessageCompiler: true,
     }),
   ],
   css: {

@@ -5,7 +5,7 @@ import {
   PopoverOverlay,
   PopoverPanel,
 } from '@headlessui/vue';
-import { vOnClickOutside } from '@vueuse/components';
+import { onClickOutside } from '@vueuse/core';
 import { Search } from '@icon-park/vue-next';
 import type { BangumiRule } from '#/bangumi';
 
@@ -17,6 +17,9 @@ const { providers, provider, loading, keyword, searchData } = storeToRefs(
   useSearchStore()
 );
 const { getProviders, clearSearch, openSearch } = useSearchStore();
+
+const panel = useTemplateRef('panel');
+onClickOutside(panel, clearSearch);
 
 onMounted(() => {
   getProviders();
@@ -44,7 +47,7 @@ onMounted(() => {
       leave-to-class="translate-y--20 opacity-0"
     >
       <PopoverPanel
-        v-on-click-outside="clearSearch"
+        ref="panel"
         class="search-panel"
         fixed
         left-0
