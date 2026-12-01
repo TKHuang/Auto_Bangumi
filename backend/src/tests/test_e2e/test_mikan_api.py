@@ -255,3 +255,86 @@ def test_the_rss_list_never_shows_the_whole_my_bangumi_token(authed_client, site
         f"/api/v1/rss/update/{rss_id}", json={"url": "https://mikanani.me/RSS/MyBangumi?token=••••0000"}
     )
     assert masked_elsewhere.status_code == 422
+
+
+# ---------------------------------------------------------------- N8 (round 2)
+
+
+def _bound_feed(client, site):
+    site.subscriptions[OTHER_SHOW] = 0
+    _login(client)
+    rss_id = client.post("/api/v1/mikan/account/bind-rss").json()["rss_id"]
+    return next(f for f in client.get("/api/v1/rss").json() if f["id"] == rss_id)
+
+
+def test_a_failed_recreate_never_answers_the_token(authed_client, site):
+    client, _, _ = authed_client
+    feed = _bound_feed(client, site)
+
+    async def failed(self, url, **kwargs):
+        raise RuntimeError(f"Fixture could not read {url}")
+
+    with patch("module.api.v1.rss.AsyncRSSAnalyserAdapter.get_rss_torrents", failed):
+        answer = client.post(f"/api/v1/rss/recreate/{feed['id']}")
+
+    assert answer.status_code == 500
+    assert TOKEN not in answer.text
+
+
+def test_recreate_candidates_never_carry_the_token(authed_client, site):
+    from module.models import BangumiCandidate
+
+    client, _, _ = authed_client
+    feed = _bound_feed(client, site)
+
+    async def torrents(self, url, **kwargs):
+        return ["t"]
+
+    async def to_data(self, torrents, rss, **kwargs):
+        return [BangumiCandidate(official_title="Show", rss_link=rss.url, rss_id=rss.id)]
+
+    with patch("module.api.v1.rss.AsyncRSSAnalyserAdapter.get_rss_torrents", torrents), \
+            patch("module.api.v1.rss.AsyncRSSAnalyserAdapter.torrents_to_data", to_data):
+        answer = client.post(f"/api/v1/rss/recreate/{feed['id']}")
+
+    assert answer.status_code == 200
+    assert TOKEN not in answer.text
+    assert answer.json()[0]["rss_link"] == feed["url"]
+
+
+def test_a_masked_feed_url_sent_back_is_read_from_the_feed(authed_client, site):
+    from module.models import BangumiCandidate
+
+    client, _, _ = authed_client
+    feed = _bound_feed(client, site)
+    seen = []
+
+    async def analyse(rss, *_a, **_k):
+        seen.append(rss.url)
+        return []
+
+    async def subscribe_season(session, downloader, data, **_k):
+        seen.append(data.rss_link)
+        from module.domain.value_objects import ResponseModel
+        return ResponseModel(status=True, status_code=200, msg_en="ok", msg_zh="ok")
+
+    with patch("module.api.v1.rss.analyser.analyse_torrents", analyse), \
+            patch("module.api.v1.rss.SeasonCollectorService.subscribe_season", subscribe_season):
+        preview = client.post("/api/v1/rss/analysis/torrents", json=feed)
+        subscribed = client.post("/api/v1/rss/subscribe", json={
+            "data": BangumiCandidate(official_title="Show", rss_link=feed["url"]).model_dump(),
+            "rss": feed,
+        })
+
+    assert preview.status_code == 200 and subscribed.status_code == 200
+    assert seen and all(url.endswith(TOKEN) for url in seen)
+
+
+def test_a_masked_url_of_no_feed_is_refused(authed_client, site):
+    client, _, _ = authed_client
+    feed = _bound_feed(client, site)
+    stray = {**feed, "id": None, "url": "https://mikanani.me/RSS/MyBangumi?token=••••0000"}
+
+    answer = client.post("/api/v1/rss/analysis/torrents", json=stray)
+
+    assert answer.status_code == 422

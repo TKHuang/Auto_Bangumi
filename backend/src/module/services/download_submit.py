@@ -145,28 +145,33 @@ async def undo_submitted(
     if not submitted:
         return
     torrent_repo = TorrentRepository(session)
-    try:
-        shared = await torrent_repo.get_hashes_owned_elsewhere(list(submitted), owner_ids)
-    except Exception as e:
-        logger.error(
-            f"[Submit] Could not read torrent owners, leaving "
-            f"{len(submitted)} submitted torrents in the downloader: {e}"
+    # The same locks as a submit and every other delete: a submit of one of
+    # these hashes for another bangumi waits for this delete and adds the
+    # task again, or lands first and is seen here as that bangumi's.
+    async with hash_locks(list(submitted)):
+        try:
+            shared = await torrent_repo.get_hashes_owned_elsewhere(list(submitted), owner_ids)
+        except Exception as e:
+            logger.error(
+                f"[Submit] Could not read torrent owners, leaving "
+                f"{len(submitted)} submitted torrents in the downloader: {e}"
+            )
+            return
+        owned = {
+            h: path for h, path in submitted.items()
+            if TorrentRepository._norm(h) not in shared
+        }
+        if not owned:
+            return
+        logger.warning(
+            f"[Submit] Rolling back - removing {len(owned)} torrents from downloader"
         )
-        return
-    owned = {
-        h: path for h, path in submitted.items()
-        if TorrentRepository._norm(h) not in shared
-    }
-    if not owned:
-        return
-    logger.warning(
-        f"[Submit] Rolling back - removing {len(owned)} torrents from downloader"
-    )
-    try:
-        await downloader.torrents_delete(
-            list(owned),
-            await tracked_for_rollback(torrent_repo, owned),
-            delete_files=True,
-        )
-    except Exception as cleanup_error:
-        logger.error(f"[Submit] Failed to cleanup downloader: {cleanup_error}")
+        try:
+            if not await downloader.torrents_delete(
+                list(owned),
+                await tracked_for_rollback(torrent_repo, owned),
+                delete_files=True,
+            ):
+                logger.error("[Submit] The downloader refused to remove the rolled-back torrents")
+        except Exception as cleanup_error:
+            logger.error(f"[Submit] Failed to cleanup downloader: {cleanup_error}")

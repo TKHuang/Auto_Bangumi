@@ -6,7 +6,7 @@ from collections.abc import Callable
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from module.concurrency.bangumi_lock import bangumi_locks, hash_locks
+from module.concurrency.bangumi_lock import bangumi_locks, hash_locks, series_locks
 from module.concurrency.rename_lock import rename_lock_guard
 from module.conf import settings
 from module.domain.value_objects import ResponseModel, folder_key, gen_save_path
@@ -14,6 +14,7 @@ from module.models.bangumi import BangumiRead, BangumiUpdate
 from module.repositories.bangumi import BangumiPatch, BangumiRepository, SeriesPatch
 from module.repositories.torrent import TorrentRepository
 from module.services.downloader.factory import create_downloader
+from module.services.downloader.interface import DownloaderRefused
 from module.services.renamer import RenamerService
 
 logger = logging.getLogger(__name__)
@@ -145,11 +146,12 @@ async def delete_owned_tasks(
         hash_list = [h for h in candidates if h in still]
         if not hash_list:
             return False
-        await downloader.torrents_delete(
+        if not await downloader.torrents_delete(
             hash_list,
             await torrent_repo.tracked_with_ownership(hash_list),
             delete_files=True,
-        )
+        ):
+            raise DownloaderRefused(f"The downloader refused to delete {len(hash_list)} torrent(s)")
     return True
 
 
@@ -442,6 +444,8 @@ async def revive_for_subscribe(
             })
             row.mikan_subgroup_id = sg
             row.group_name = group_name or row.group_name
+            # Its Mikan page URL named the old subgroup.
+            row.mikan_bangumi_url = None
         row.rss_link = rss_link_of(sg)
         row.deleted = False
         row.active = True
@@ -553,11 +557,30 @@ async def _disable_rules(
 
 
 async def enable_rule(session: AsyncSession, bangumi_id: int) -> ResponseModel:
+    """Turn a rule back on. The show's series lock is held from the check
+    that no other card the WebUI lists holds the show through the commit,
+    as a merge undo holds it, so the two never both bring a card back."""
     bangumi_repo = BangumiRepository(session)
     data = await bangumi_repo.get_by_id(bangumi_id)
     if not data:
         return _not_found(bangumi_id)
+    series_id = data.series_id
+    await session.commit()
+    async with series_locks([series_id]):
+        return await _enable_locked(session, bangumi_id, series_id)
+
+
+async def _enable_locked(session: AsyncSession, bangumi_id: int, series_id: int) -> ResponseModel:
+    bangumi_repo = BangumiRepository(session)
+    data = await bangumi_repo.get_by_id(bangumi_id, fresh=True)
+    if not data:
+        return _not_found(bangumi_id)
     _title = data.title
+    if data.series_id != series_id:
+        return _conflict(
+            f"{_title} moved to another show meanwhile. Reload and try again.",
+            f"{_title} 已移到其他番剧，请重新加载后再试。",
+        )
     if await bangumi_repo.is_merged_loser(bangumi_id):
         return _conflict(
             f"{_title} was merged into another bangumi. Undo the merge instead.",

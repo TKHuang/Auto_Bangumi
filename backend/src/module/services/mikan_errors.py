@@ -64,7 +64,31 @@ _REMOTE = {
 }
 
 
-def remote_error(exc: MikanAccountError, **data: Any) -> ServiceError:
-    status, en, zh = _REMOTE.get(exc.code, _REMOTE[UNEXPECTED])
+# A subscription change Mikan did not confirm (no answer, or an answer that
+# is not {"success": true}) may still have happened on Mikan.
+_SENT = {
+    UNREACHABLE: (
+        502,
+        "Mikan did not answer the change, so it may or may not have happened on Mikan; "
+        "nothing local was changed. Check the show on Mikan, then retry.",
+        "Mikan 没有回应这次变更，Mikan 那边可能已处理也可能没有；本地没有做任何改动。请在 Mikan 上确认后重试。",
+    ),
+    UNEXPECTED: (
+        502,
+        "Mikan did not confirm the change, so it may or may not have happened on Mikan; "
+        "nothing local was changed. Check the show on Mikan, then retry.",
+        "Mikan 没有确认这次变更，Mikan 那边可能已处理也可能没有；本地没有做任何改动。请在 Mikan 上确认后重试。",
+    ),
+}
+
+
+def remote_error(exc: MikanAccountError, *, sent: bool = False, **data: Any) -> ServiceError:
+    """The WebUI's answer for a Mikan failure. ``sent``: the request was a
+    subscription change, so a missing or unconfirmed answer leaves Mikan's
+    side unknown."""
+    table = {**_REMOTE, **_SENT} if sent else _REMOTE
+    status, en, zh = table.get(exc.code, _REMOTE[UNEXPECTED])
     detail = {"mikan_status": exc.status} if exc.status is not None else {}
+    if sent and exc.code in _SENT:
+        detail["remote_state"] = "unknown"
     return ServiceError(status, exc.code, en, zh, {**detail, **data})

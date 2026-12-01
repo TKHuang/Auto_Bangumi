@@ -22,12 +22,16 @@ from module.repositories.rss import RSSRepository
 from module.services.collector import SeasonCollectorService
 from module.services.downloader.factory import create_downloader
 from module.services.rss_feeds import (
+    FeedEdit,
     PreviewRejected,
     add_feed,
     delete_feed,
     delete_feeds,
+    mask_candidate_urls,
     pending_torrent_preview,
     remove_pending,
+    restore_masked_urls,
+    update_feed,
 )
 from module.services.search_adapter import AsyncRSSAnalyserAdapter
 from module.services.torrent_status import rss_torrent_status
@@ -58,12 +62,14 @@ def _parsing_error_response(e: BangumiParsingError) -> JSONResponse:
     )
 
 
-def _rss_update_to_dict(data: RSSUpdate) -> dict:
-    return {
-        key: value
-        for key, value in data.model_dump(exclude_unset=True).items()
-        if value is not None
-    }
+def _masked_url_response() -> JSONResponse:
+    return JSONResponse(
+        status_code=422,
+        content={
+            "msg_en": "Paste the whole RSS URL; a masked one names no saved feed.",
+            "msg_zh": "请贴上完整的 RSS 链接，遮罩过的链接对不上任何已保存的 RSS。",
+        },
+    )
 
 
 @router.get(
@@ -212,33 +218,24 @@ async def update_rss(
     current_user=Depends(get_current_user),
     session: AsyncSession = Depends(get_db_session),
 ):
-    rss_repo = RSSRepository(session)
-    update_dict = _rss_update_to_dict(data)
-    if "••••" in update_dict.get("url", ""):
-        # The WebUI saves the feed it listed: a masked URL that is the
-        # stored one keeps it; any other masked URL is no URL at all.
-        stored = await rss_repo.get_by_id(rss_id)
-        if stored is None or mask_my_bangumi_url(stored.url) != update_dict["url"]:
-            return JSONResponse(
-                status_code=422,
-                content={
-                    "msg_en": "Paste the whole RSS URL; a masked one cannot be saved.",
-                    "msg_zh": "请贴上完整的 RSS 链接，遮罩过的链接无法保存。",
-                },
-            )
-        del update_dict["url"]
-    try:
-        await rss_repo.update(rss_id, update_dict)
-        await session.commit()
+    outcome = await update_feed(session, rss_id, data)
+    if outcome == FeedEdit.MASKED_URL:
         return JSONResponse(
-            status_code=200,
-            content={"msg_en": "Update RSS successfully.", "msg_zh": "更新 RSS 成功。"},
+            status_code=422,
+            content={
+                "msg_en": "Paste the whole RSS URL; a masked one cannot be saved.",
+                "msg_zh": "请贴上完整的 RSS 链接，遮罩过的链接无法保存。",
+            },
         )
-    except ValueError:
+    if outcome == FeedEdit.NOT_FOUND:
         return JSONResponse(
             status_code=404,
             content={"msg_en": "Update RSS failed.", "msg_zh": "更新 RSS 失败。"},
         )
+    return JSONResponse(
+        status_code=200,
+        content={"msg_en": "Update RSS successfully.", "msg_zh": "更新 RSS 成功。"},
+    )
 
 
 @router.post(
@@ -374,14 +371,14 @@ async def recreate_rss_rules(
                 )
 
             logger.info(f"[RSS] Recreate found {len(bangumi_list)} bangumi rules")
-            return bangumi_list
+            return mask_candidate_urls(bangumi_list)
 
         else:
             logger.info(f"[RSS] Recreate non-aggregate RSS: {rss.name}")
             result = await local_analyser.link_to_data(rss, official_title, season, group_name)
 
             if isinstance(result, BangumiCandidate):
-                return [result]
+                return mask_candidate_urls([result])
             else:
                 return JSONResponse(
                     status_code=result.status_code,
@@ -391,17 +388,20 @@ async def recreate_rss_rules(
     except BangumiParsingError as e:
         return _parsing_error_response(e)
     except Exception as e:
-        logger.error(f"[RSS] Recreate rules failed: {e}")
+        reason = mask_secrets(str(e))
+        logger.error(f"[RSS] Recreate rules failed: {reason}")
         return JSONResponse(
             status_code=500,
-            content={"msg_en": f"Failed to parse RSS feed: {str(e)}", "msg_zh": f"解析 RSS 订阅失败：{str(e)}"},
+            content={"msg_en": f"Failed to parse RSS feed: {reason}", "msg_zh": f"解析 RSS 订阅失败：{reason}"},
         )
 
 
 @router.post(
     "/analysis", response_model=BangumiCandidate, dependencies=[Depends(get_current_user)]
 )
-async def analysis(rss: RSSItem):
+async def analysis(rss: RSSItem, session: AsyncSession = Depends(get_db_session)):
+    if not await restore_masked_urls(session, rss):
+        return _masked_url_response()
     data = await analyser.link_to_data(rss)
     if isinstance(data, BangumiCandidate):
         return data
@@ -412,7 +412,12 @@ async def analysis(rss: RSSItem):
 @router.post(
     "/analysis/torrents", response_model=list[dict], dependencies=[Depends(get_current_user)]  # type: ignore[type-arg]
 )
-async def analysis_torrents(rss: RSSItem, _filter: str | None = None, title_raw: str | None = None):
+async def analysis_torrents(
+    rss: RSSItem, _filter: str | None = None, title_raw: str | None = None,
+    session: AsyncSession = Depends(get_db_session),
+):
+    if not await restore_masked_urls(session, rss):
+        return _masked_url_response()
     return await analyser.analyse_torrents(rss, _filter or "", title_raw or "")
 
 
@@ -420,6 +425,8 @@ async def analysis_torrents(rss: RSSItem, _filter: str | None = None, title_raw:
     "/collect", response_model=APIResponse, dependencies=[Depends(get_current_user)]
 )
 async def download_collection(data: BangumiCandidate, session: AsyncSession = Depends(get_db_session)):
+    if not await restore_masked_urls(session, None, [data]):
+        return _masked_url_response()
     downloader = create_downloader(settings)
     result = await SeasonCollectorService.collect_season(session, downloader, data, data.rss_link)
     return u_response(result)
@@ -434,6 +441,8 @@ async def subscribe(
     excluded_hashes: list[str] | None = Body(default=None),
     session: AsyncSession = Depends(get_db_session),
 ):
+    if not await restore_masked_urls(session, rss, [data]):
+        return _masked_url_response()
     downloader = create_downloader(settings)
     try:
         result = await SeasonCollectorService.subscribe_season(
@@ -458,6 +467,8 @@ async def subscribe_batch(
     torrent_selections: list[dict[str, list[str]]] | None = Body(default=None),
     session: AsyncSession = Depends(get_db_session),
 ):
+    if not await restore_masked_urls(session, rss, bangumi_list):
+        return _masked_url_response()
     downloader = create_downloader(settings)
     try:
         result = await SeasonCollectorService.subscribe_batch(

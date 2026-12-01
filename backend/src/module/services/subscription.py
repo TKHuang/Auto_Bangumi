@@ -31,9 +31,15 @@ uses. Siblings are exactly what ``cascade_delete`` would remove with it.
   ``confirm_shared_rss`` and the list of cards the user confirmed.
 
 Mikan is called with no bangumi lock held and no SQLite write pending. The
-card is checked again after Mikan answered (``CardIdentity``: the id, its
-creation time, show, subgroup and feed, and not merged away); when it
-changed, nothing local happens (409 ``local_changed``, Mikan already done).
+login the card was checked against is the one Mikan is called with and the
+one still logged in when Mikan answered (``_Ticket``: the account's epoch and
+its MyBangumi URL, taken together); a login or logout in between stops the
+request before it is sent, or leaves everything local as it was after it
+(409 ``local_changed`` with what Mikan did). The card is checked again after
+Mikan answered, under its feed's lock, which a feed URL edit also takes
+(``CardIdentity``: the id, its creation time, show, subgroup and feed, not
+merged away, and the feed still the account's); when it changed, nothing
+local happens (409 ``local_changed``, Mikan already done).
 A feed's cards are read again under the feed's lock and must be the ones
 the user confirmed. The local steps call ``bury_rule`` / ``delete_feed``,
 which take their own locks; the feed's lock is taken before any bangumi
@@ -43,6 +49,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+from contextlib import nullcontext
 from dataclasses import dataclass, field
 from datetime import datetime
 from enum import StrEnum
@@ -280,8 +287,35 @@ def _local_changed(remote: str) -> ServiceError:
     )
 
 
-def _account_gate(account: MikanAccountClient, feed_url: Optional[str]) -> None:
-    """Raise unless the login can act for the card's MyBangumi feed."""
+@dataclass(frozen=True)
+class _Ticket:
+    """The login a request was checked against: its epoch and its
+    MyBangumi URL, read together (no await between them)."""
+
+    epoch: int
+    rss_url: Optional[str]
+
+    @classmethod
+    def now(cls, account: MikanAccountClient) -> "_Ticket":
+        return cls(account.epoch, account.snapshot().my_bangumi_rss_url)
+
+    def still_current(self, account: MikanAccountClient) -> bool:
+        return account.epoch == self.epoch
+
+
+def _login_changed(remote: str) -> ServiceError:
+    return ServiceError(
+        409, "local_changed",
+        f"Mikan {remote} the show, but the Mikan login changed while it answered. "
+        "Nothing local was changed; reload and check it.",
+        "Mikan 已处理这部番，但等待回应期间 Mikan 登录已变更，本地没有做任何改动，请重新加载后确认。",
+        {"remote": remote},
+    )
+
+
+def _account_gate(account: MikanAccountClient, feed_url: Optional[str]) -> _Ticket:
+    """The login, unless it cannot act for the card's MyBangumi feed."""
+    ticket = _Ticket.now(account)
     snap = account.snapshot()
     if snap.state == "logged_out":
         raise remote_error(MikanAccountError(LOGIN_REQUIRED, "Log in to Mikan first"))
@@ -298,6 +332,7 @@ def _account_gate(account: MikanAccountClient, feed_url: Optional[str]) -> None:
             "这张卡片的「我的番组」RSS 不属于目前登录的 Mikan 账号（或还不知道这个账号的 RSS），"
             "未做任何改动。请登录拥有它的账号，或到设置绑定这个账号的「我的番组」RSS。",
         )
+    return ticket
 
 
 def _not_found(bangumi_id: int) -> ServiceError:
@@ -374,7 +409,7 @@ async def _stop_feed(
             await session.commit()
             return {"rss_deleted": True, "kept_bangumi_ids": kept, "deleted_bangumi_ids": []}
         try:
-            await delete_feed(session, rss_id, delete_files=True)
+            await delete_feed(session, rss_id, delete_files=True, only=set(member_ids))
         except Exception as exc:
             await session.rollback()
             logger.exception("[Subscription] Deleting feed %s with its files failed", rss_id)
@@ -387,6 +422,29 @@ async def _stop_feed(
                 {"local_state": "unknown"},
             ) from None
         return {"rss_deleted": True, "kept_bangumi_ids": [], "deleted_bangumi_ids": member_ids}
+
+
+async def _act_for_account(
+    session: AsyncSession,
+    identity: CardIdentity,
+    ticket: _Ticket,
+    keep_bangumi: bool,
+    remote: str,
+    progress: Optional[dict[str, Any]] = None,
+) -> None:
+    """Keep or bury the card under its feed's lock, only while the feed is
+    still the MyBangumi feed of the login Mikan acted for."""
+    rss_id = identity.rss_id
+    async with shared_rss_locks().hold(rss_id) if rss_id is not None else nullcontext():
+        session.expire_all()
+        feed = await RSSRepository(session).get_by_id(rss_id) if rss_id is not None else None
+        if feed is None or not same_my_bangumi_account(feed.url, ticket.rss_url):
+            await session.rollback()
+            raise _local_changed(remote)
+        if keep_bangumi:
+            await _keep_card(session, identity, remote)
+        else:
+            await _local_bury_rule(session, identity.bangumi_id, remote, identity, progress)
 
 
 async def _keep_card(session: AsyncSession, identity: CardIdentity, remote: str) -> None:
@@ -437,7 +495,7 @@ async def unsubscribe_card(
     identity = CardIdentity.of(row)
 
     if source.kind == SourceKind.MIKAN_AGGREGATE:
-        _account_gate(account, source.feed_url)
+        ticket = _account_gate(account, source.feed_url)
         mikan_bangumi_id, subgroup_id = source.mikan_bangumi_id, source.mikan_subgroup_id
         if not (mikan_bangumi_id and subgroup_id) and manual_mikan_url:
             parsed = parse_canonical_bangumi_url(manual_mikan_url)
@@ -458,14 +516,15 @@ async def unsubscribe_card(
         await session.commit()
         remote = "unsubscribed"
         try:
-            await account.unsubscribe_bangumi(mikan_bangumi_id, subgroup_id)
+            await account.unsubscribe_bangumi(mikan_bangumi_id, subgroup_id, epoch=ticket.epoch)
         except MikanAccountError as exc:
-            raise remote_error(exc) from None
+            raise remote_error(exc, sent=True) from None
+        if not ticket.still_current(account):
+            raise _login_changed(remote)
+        await _act_for_account(session, identity, ticket, keep_bangumi, remote)
         if keep_bangumi:
-            await _keep_card(session, identity, remote)
             local = {"kept_bangumi_ids": [bangumi_id], "deleted_bangumi_ids": []}
         else:
-            await _local_bury_rule(session, bangumi_id, remote, identity)
             local = {"kept_bangumi_ids": [], "deleted_bangumi_ids": [bangumi_id]}
         return {"kind": source.kind.value, "remote": remote, "rss_deleted": False, **local}
 
@@ -553,23 +612,29 @@ async def mikan_subscribe(
 ) -> dict[str, Any]:
     """Subscribe on Mikan, then bring the show's tombstones back on and feed
     its detached cards from MyBangumi again (the owner changed their mind)."""
+    epoch = account.epoch
     try:
-        await account.subscribe_bangumi(mikan_bangumi_id, subgroup_id, language)
+        await account.subscribe_bangumi(mikan_bangumi_id, subgroup_id, language, epoch=epoch)
     except MikanAccountError as exc:
-        raise remote_error(exc) from None
-    feed = bound_feed(await my_bangumi_feeds(session), account.snapshot().my_bangumi_rss_url)
+        raise remote_error(exc, sent=True) from None
+    if account.epoch != epoch:
+        raise _login_changed("subscribed")
+    # The same login as the subscribe: it may have learned its MyBangumi URL.
+    rss_url = account.snapshot().my_bangumi_rss_url
+    feed = bound_feed(await my_bangumi_feeds(session), rss_url)
     series = await SeriesRepository(session).get_by_mikan_id(mikan_bangumi_id)
     if series is not None:
         feed_id = feed.id if feed is not None else None
-        await revive_for_subscribe(
-            session, series.id, subgroup_id, rss_id=feed_id, group_name=subgroup_name,
-            rss_link_of=lambda sg: build_season_rss_url(mikan_bangumi_id, sg),
-        )
-        if feed_id is not None:
-            for row in await BangumiRepository(session).list_by_series(series.id):
-                if row.rss_id is None and subgroup_id in (None, row.mikan_subgroup_id):
-                    row.rss_id = feed_id
-        await session.commit()
+        async with shared_rss_locks().hold(feed_id) if feed_id is not None else nullcontext():
+            await revive_for_subscribe(
+                session, series.id, subgroup_id, rss_id=feed_id, group_name=subgroup_name,
+                rss_link_of=lambda sg: build_season_rss_url(mikan_bangumi_id, sg),
+            )
+            if feed_id is not None:
+                for row in await BangumiRepository(session).list_by_series(series.id):
+                    if row.rss_id is None and subgroup_id in (None, row.mikan_subgroup_id):
+                        row.rss_id = feed_id
+            await session.commit()
     refresh_rss_id = feed.id if feed is not None and feed.enabled else None
     scheduled = bool(trigger_refresh and refresh_rss_id is not None)
     if scheduled:
@@ -593,12 +658,15 @@ async def mikan_unsubscribe(
     feed built for it. Single-feed rules, and rules of another account's
     MyBangumi feed, are left alone (``skipped_bangumi_ids``)."""
     await session.commit()
-    account_rss_url = account.snapshot().my_bangumi_rss_url
+    ticket = _Ticket.now(account)
+    account_rss_url = ticket.rss_url
     remote = "unsubscribed"
     try:
-        await account.unsubscribe_bangumi(mikan_bangumi_id, subgroup_id)
+        await account.unsubscribe_bangumi(mikan_bangumi_id, subgroup_id, epoch=ticket.epoch)
     except MikanAccountError as exc:
-        raise remote_error(exc) from None
+        raise remote_error(exc, sent=True) from None
+    if not ticket.still_current(account):
+        raise _login_changed(remote)
 
     repo = BangumiRepository(session)
     rows = [
@@ -618,10 +686,7 @@ async def mikan_unsubscribe(
     for target in targets:
         progress = {"done_bangumi_ids": list(done), "pending_bangumi_ids": [t for t in targets if t not in done]}
         try:
-            if keep_bangumi:
-                await _keep_card(session, identities[target], remote)
-            else:
-                await _local_bury_rule(session, target, remote, identities[target], progress)
+            await _act_for_account(session, identities[target], ticket, keep_bangumi, remote, progress)
         except ServiceError as exc:
             if exc.error_code != "local_changed":
                 raise

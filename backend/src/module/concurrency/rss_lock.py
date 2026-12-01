@@ -11,35 +11,48 @@ marked as being recreated. Take it before any bangumi lock.
 """
 from __future__ import annotations
 
-import asyncio
 from contextlib import asynccontextmanager
 from typing import AsyncIterator, Optional
 
+from module.concurrency.bangumi_lock import KeyedLocks
+
+
+class _HeldFeed:
+    """A feed lock ``try_acquire`` took; ``release`` it exactly once."""
+
+    def __init__(self, locks: KeyedLocks, rss_id: int) -> None:
+        self._locks = locks
+        self._rss_id = rss_id
+
+    def release(self) -> None:
+        self._locks.release(self._rss_id)
+
 
 class RssLockRegistry:
-    def __init__(self) -> None:
-        self._locks: dict[int, asyncio.Lock] = {}
-        self._registry_mutex = asyncio.Lock()
+    """One lock per feed, dropped when nobody holds or waits for it."""
 
-    async def try_acquire(self, rss_id: int) -> Optional[asyncio.Lock]:
+    def __init__(self) -> None:
+        self._locks = KeyedLocks()
+
+    async def try_acquire(self, rss_id: int) -> Optional[_HeldFeed]:
         """Return the acquired lock on success, or None if already held.
 
         Caller is responsible for calling `.release()` exactly once.
         """
-        async with self._registry_mutex:
-            lock = self._locks.setdefault(rss_id, asyncio.Lock())
-            if lock.locked():
-                return None
-            await lock.acquire()
-            return lock
+        if self._locks.locked(rss_id):
+            return None
+        await self._locks.acquire(rss_id)
+        return _HeldFeed(self._locks, rss_id)
 
     @asynccontextmanager
     async def hold(self, rss_id: int) -> AsyncIterator[None]:
         """Wait for the feed's lock and hold it for the ``async with`` body."""
-        async with self._registry_mutex:
-            lock = self._locks.setdefault(rss_id, asyncio.Lock())
-        async with lock:
+        async with self._locks.hold([rss_id]):
             yield
+
+    def held_count(self) -> int:
+        """Feeds whose lock is held or waited for now."""
+        return len(self._locks)
 
 
 _shared: Optional[RssLockRegistry] = None

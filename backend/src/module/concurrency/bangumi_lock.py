@@ -15,6 +15,12 @@ bangumi either lands first (and the delete sees that bangumi's row and keeps
 the task) or after the delete (and adds the task again). Take hash locks
 after any bangumi lock, never the other way round.
 
+A series lock (``series_locks``) makes "no other card the WebUI lists holds
+this show" true from the check through the commit that relies on it: an
+enable of a hidden card and a merge undo of the same show each hold it, so
+two cards of one show can never both come back. Take it last, after any
+bangumi lock, and await nothing but the database inside it.
+
 One uvicorn worker runs the app and the scheduler on one event loop, so an
 ``asyncio.Lock`` is enough. A multi-worker deployment would need a file- or
 DB-based lock.
@@ -34,13 +40,13 @@ class _Entry:
     users: int = 0
 
 
-class _KeyedLocks:
+class KeyedLocks:
     """One ``asyncio.Lock`` per key, dropped when nobody holds or waits."""
 
     def __init__(self) -> None:
         self._entries: dict[object, _Entry] = {}
 
-    async def _acquire(self, key) -> None:
+    async def acquire(self, key) -> None:
         entry = self._entries.setdefault(key, _Entry())
         entry.users += 1
         try:
@@ -49,10 +55,14 @@ class _KeyedLocks:
             self._leave(key, entry)
             raise
 
-    def _release(self, key) -> None:
+    def release(self, key) -> None:
         entry = self._entries[key]
         entry.lock.release()
         self._leave(key, entry)
+
+    def __len__(self) -> int:
+        """Keys held or waited for now."""
+        return len(self._entries)
 
     def locked(self, key) -> bool:
         entry = self._entries.get(key)
@@ -68,16 +78,17 @@ class _KeyedLocks:
         held: list = []
         try:
             for key in sorted(set(keys)):
-                await self._acquire(key)
+                await self.acquire(key)
                 held.append(key)
             yield
         finally:
             for key in reversed(held):
-                self._release(key)
+                self.release(key)
 
 
-_bangumi = _KeyedLocks()
-_hashes = _KeyedLocks()
+_bangumi = KeyedLocks()
+_hashes = KeyedLocks()
+_series = KeyedLocks()
 
 
 @asynccontextmanager
@@ -103,4 +114,13 @@ async def hash_locks(hashes: Iterable[str]) -> AsyncIterator[None]:
     block, in sorted order. Never enter it with an SQLite write pending, and
     never take a bangumi lock inside it."""
     async with _hashes.hold(h.lower() for h in hashes if h):
+        yield
+
+
+@asynccontextmanager
+async def series_locks(series_ids: Iterable[int]) -> AsyncIterator[None]:
+    """Hold the lock of every series in ``series_ids`` for the block, in
+    sorted order. The innermost lock: take it after any bangumi lock, and
+    never take another lock inside it."""
+    async with _series.hold(series_ids):
         yield

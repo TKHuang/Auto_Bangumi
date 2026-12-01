@@ -96,34 +96,65 @@ async def resolve_with_mikan_url(
     (``revive_for_subscribe``: same id and settings, as any explicit
     subscribe), or a new card. The card is stamped with the URL so later
     items of the show bind to it; the queued row goes. Commits."""
+    from module.concurrency.rss_lock import shared_rss_locks
+    from module.mikan.parser import parse_canonical_bangumi_url
+
+    ids = parse_canonical_bangumi_url(mikan_bangumi_url)
+    if ids is None:
+        return None
+
+    async def queued():
+        return (
+            await session.execute(
+                select(PendingTorrentEnrichment).where(PendingTorrentEnrichment.info_hash == info_hash)
+            )
+        ).scalar_one_or_none()
+
+    row = await queued()
+    if row is None:
+        return None
+    pending_rss_id = row.rss_id
+    await session.commit()
+    # A card added to the feed waits for a delete of the feed the user
+    # confirmed, and sees the queued row gone with it.
+    async with shared_rss_locks().hold(pending_rss_id):
+        from module.repositories.rss import RSSRepository
+
+        session.expire_all()
+        if await queued() is None:
+            return None
+        if await RSSRepository(session).get_by_id(pending_rss_id) is None:
+            # The feed was deleted meanwhile; its queue goes with it.
+            await PendingEnrichmentService(session).remove(info_hash)
+            await session.commit()
+            return None
+        return await _resolve_locked(session, info_hash, ids, title, season, pending_rss_id)
+
+
+async def _resolve_locked(session, info_hash, ids, title, season, pending_rss_id) -> "ResolvedPending":
     from module.conf import settings
     from module.mikan.parser import (
         MikanRef,
         build_canonical_bangumi_url,
         build_season_rss_url,
-        parse_canonical_bangumi_url,
     )
     from module.repositories.bangumi import BangumiRepository
     from module.services.bangumi_rules import revive_for_subscribe
     from module.services.identity_resolver import resolve_series_for_rss
 
-    ids = parse_canonical_bangumi_url(mikan_bangumi_url)
-    if ids is None:
-        return None
     mikan_id, subgroup_id = ids
     canonical = build_canonical_bangumi_url(mikan_id, subgroup_id)
-    row = (
-        await session.execute(
-            select(PendingTorrentEnrichment).where(PendingTorrentEnrichment.info_hash == info_hash)
-        )
-    ).scalar_one_or_none()
-    if row is None:
-        return None
-    pending_rss_id = row.rss_id
     repo = BangumiRepository(session)
     service = PendingEnrichmentService(session)
 
     existing = await repo.get_by_mikan_bangumi_url(canonical)
+    if existing is not None and (
+        existing.mikan_subgroup_id != subgroup_id or existing.series.mikan_bangumi_id != mikan_id
+    ):
+        # A URL left on a card of another show or subgroup names nothing.
+        existing.mikan_bangumi_url = None
+        await session.flush()
+        existing = None
     if existing is not None:
         await service.remove(info_hash)
         await session.commit()

@@ -14,6 +14,11 @@ from module.domain.value_objects import OwnedTorrents, TrackedTorrent
 RetireAction = Literal["trash", "delete"]
 
 
+class DownloaderRefused(RuntimeError):
+    """The downloader answered False to a delete: it did not do it. The
+    caller keeps its rows so the user sees what is left and can retry."""
+
+
 class RenameOutcome(str, Enum):
     """Outcome of a single rename request against the downloader.
 

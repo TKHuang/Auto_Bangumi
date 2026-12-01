@@ -255,7 +255,7 @@ class TestDeleteRSS:
             assert args[1] is mock_t.tracked_with_ownership.return_value
             mock_t.tracked_with_ownership.assert_awaited_once_with(hashes)
             assert kwargs.get("delete_files") is True
-            mock_repo.cascade_delete.assert_awaited_once_with(1)
+            mock_repo.cascade_delete.assert_awaited_once_with(1, only=None)
 
     @pytest.mark.asyncio
     async def test_delete_rss_without_files_skips_downloader(self, client):
@@ -373,7 +373,7 @@ class TestUpdateRSS:
     @pytest.mark.asyncio
     async def test_update_rss_success(self, client):
         """Test successful RSS update."""
-        with patch("module.api.v1.rss.RSSRepository") as mock_repo_cls:
+        with patch("module.services.rss_feeds.RSSRepository") as mock_repo_cls:
             mock_repo = AsyncMock()
             mock_repo_cls.return_value = mock_repo
 
@@ -394,7 +394,7 @@ class TestUpdateRSS:
     @pytest.mark.asyncio
     async def test_update_rss_name_only_does_not_apply_schema_defaults(self, client):
         """PATCH should only update fields the client explicitly sent."""
-        with patch("module.api.v1.rss.RSSRepository") as mock_repo_cls:
+        with patch("module.services.rss_feeds.RSSRepository") as mock_repo_cls:
             mock_repo = AsyncMock()
             mock_repo_cls.return_value = mock_repo
 
@@ -409,7 +409,7 @@ class TestUpdateRSS:
     @pytest.mark.asyncio
     async def test_update_rss_failed(self, client):
         """Test failed RSS update."""
-        with patch("module.api.v1.rss.RSSRepository") as mock_repo_cls:
+        with patch("module.services.rss_feeds.RSSRepository") as mock_repo_cls:
             mock_repo = AsyncMock()
             mock_repo_cls.return_value = mock_repo
             mock_repo.update.side_effect = ValueError("Not found")

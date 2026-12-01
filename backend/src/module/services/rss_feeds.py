@@ -19,6 +19,7 @@ from module.repositories.series import SeriesRepository
 from module.repositories.torrent import TorrentRepository
 from module.services.bangumi_rules import revive_for_subscribe
 from module.services.downloader.factory import create_downloader
+from module.services.downloader.interface import DownloaderRefused
 from module.services.identity_resolver import (
     find_conflicting_mikan_subscription,
     resolve_series_for_rss,
@@ -192,39 +193,136 @@ async def add_feed(
 
 
 async def _cascade_delete_files(
-    rss_repo: RSSRepository, rss_id: int, session: AsyncSession
+    rss_repo: RSSRepository, rss_id: int, session: AsyncSession, only: set[int] | None = None
 ) -> None:
-    """Trash PikPak/qBittorrent files for every torrent reachable from this RSS.
-    Raises when the downloader fails, so the feed stays for a retry instead of
-    going with its files left behind."""
-    candidates = await rss_repo.collect_cascade_hashes(rss_id)
+    """Trash PikPak/qBittorrent files for every torrent reachable from this RSS
+    (of the bangumi in ``only``, when given). Raises when the downloader fails
+    or refuses, so the feed stays for a retry instead of going with its files
+    left behind."""
+    candidates = await rss_repo.collect_cascade_hashes(rss_id, only=only)
     if not candidates:
         return
     async with hash_locks(candidates):
-        still = set(await rss_repo.collect_cascade_hashes(rss_id))
+        still = set(await rss_repo.collect_cascade_hashes(rss_id, only=only))
         hashes = [h for h in candidates if h in still]
         if not hashes:
             return
         downloader = create_downloader(settings)
-        await downloader.torrents_delete(
+        if not await downloader.torrents_delete(
             hashes,
             await TorrentRepository(session).tracked_with_ownership(hashes),
             delete_files=True,
-        )
+        ):
+            raise DownloaderRefused(f"The downloader refused to delete {len(hashes)} torrent(s)")
 
 
-async def delete_feed(session: AsyncSession, rss_id: int, delete_files: bool) -> bool:
+async def delete_feed(
+    session: AsyncSession, rss_id: int, delete_files: bool, only: set[int] | None = None
+) -> bool:
     """Delete the feed with its bangumi. Deleting files holds their locks so
     a refresh submit in flight is recorded first and its task removed with
-    the rest; keeping files touches no downloader and waits for none."""
+    the rest; keeping files touches no downloader and waits for none.
+
+    ``only``: the bangumi the user confirmed. A bangumi that reached the feed
+    since (a path that skipped the feed's lock) keeps its row and files and
+    only loses the feed."""
     rss_repo = RSSRepository(session)
     owners = await rss_repo.cascade_bangumi_ids(rss_id) if delete_files else []
+    if only is not None:
+        owners = [i for i in owners if i in only]
     async with bangumi_locks(owners):
         if delete_files:
-            await _cascade_delete_files(rss_repo, rss_id, session)
-        result = await rss_repo.cascade_delete(rss_id)
+            await _cascade_delete_files(rss_repo, rss_id, session, only)
+        result = await rss_repo.cascade_delete(rss_id, only=only)
         await session.commit()
         return result
+
+
+MASK = "••••"
+
+
+def mask_candidate_urls(candidates: list) -> list:
+    """Candidates as the WebUI may see them: every MyBangumi token in
+    ``rss_link`` cut to its last 4 characters (the feed's own URL is the
+    fallback ``rss_link`` of an aggregate feed's candidate)."""
+    from module.mikan.session_store import mask_my_bangumi_url
+
+    for candidate in candidates:
+        candidate.rss_link = mask_my_bangumi_url(candidate.rss_link) or ""
+    return candidates
+
+
+async def restore_masked_urls(session: AsyncSession, rss=None, candidates: list = ()) -> bool:
+    """Put the stored URL back where the WebUI sent a masked one (it lists
+    feeds masked): the feed ``rss.id`` names, else the one stored feed with
+    that masked URL. ``rss.url`` and every candidate's ``rss_link`` part are
+    restored in place. False when a masked URL matches no stored feed."""
+    from module.mikan.session_store import mask_my_bangumi_url
+
+    stored = None
+
+    async def restore(url: str) -> str | None:
+        nonlocal stored
+        if MASK not in url:
+            return url
+        if stored is None:
+            stored = await RSSRepository(session).get_all()
+        if rss is not None and rss.id is not None:
+            same = [f for f in stored if f.id == rss.id and mask_my_bangumi_url(f.url) == url]
+            if same:
+                return same[0].url
+        matches = {f.url for f in stored if mask_my_bangumi_url(f.url) == url}
+        return matches.pop() if len(matches) == 1 else None
+
+    if rss is not None:
+        url = await restore(rss.url)
+        if url is None:
+            return False
+        rss.url = url
+    for candidate in candidates:
+        parts = []
+        for part in (candidate.rss_link or "").split(","):
+            url = await restore(part)
+            if url is None:
+                return False
+            parts.append(url)
+        candidate.rss_link = ",".join(parts)
+    return True
+
+
+class FeedEdit:
+    """What ``update_feed`` did."""
+
+    UPDATED = "updated"
+    MASKED_URL = "masked_url"
+    NOT_FOUND = "not_found"
+
+
+async def update_feed(session: AsyncSession, rss_id: int, data) -> str:
+    """Save a feed edit (``RSSUpdate``) under the feed's lock: an
+    unsubscribe that checked the feed belongs to the Mikan account keeps it
+    that way until its local step is done, and an edit made meanwhile waits.
+
+    A masked MyBangumi URL that is the stored one keeps it (the WebUI saves
+    the feed it listed); any other masked URL is refused."""
+    from module.concurrency.rss_lock import shared_rss_locks
+    from module.mikan.session_store import mask_my_bangumi_url
+
+    changes = {k: v for k, v in data.model_dump(exclude_unset=True).items() if v is not None}
+    async with shared_rss_locks().hold(rss_id):
+        rss_repo = RSSRepository(session)
+        if "••••" in changes.get("url", ""):
+            stored = await rss_repo.get_by_id(rss_id)
+            if stored is None or mask_my_bangumi_url(stored.url) != changes["url"]:
+                return FeedEdit.MASKED_URL
+            del changes["url"]
+        try:
+            await rss_repo.update(rss_id, changes)
+        except ValueError:
+            await session.rollback()
+            return FeedEdit.NOT_FOUND
+        await session.commit()
+        return FeedEdit.UPDATED
 
 
 async def delete_feeds(session: AsyncSession, rss_ids: list[int], delete_files: bool) -> int:

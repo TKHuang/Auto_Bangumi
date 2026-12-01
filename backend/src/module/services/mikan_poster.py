@@ -14,6 +14,7 @@ import re
 from pathlib import Path
 from typing import Optional
 
+from module.concurrency.bangumi_lock import KeyedLocks
 from module.mikan.account_client import MikanAccountClient, MikanAccountError
 from module.services.mikan_errors import ServiceError, remote_error
 
@@ -28,7 +29,7 @@ MEDIA_TYPES = {
     ".jpg": "image/jpeg", ".jpeg": "image/jpeg", ".png": "image/png",
     ".webp": "image/webp", ".gif": "image/gif",
 }
-_locks: dict[str, asyncio.Lock] = {}
+_locks = KeyedLocks()
 
 
 def safe_poster_path(path: Optional[str]) -> Optional[str]:
@@ -80,22 +81,17 @@ async def poster_file(
         raise _bad_path()
     if target.is_file():
         return target, media_type
-    lock = _locks.setdefault(safe, asyncio.Lock())
-    try:
-        async with lock:
-            if not target.is_file():
-                try:
-                    body, content_type = await account.fetch_bytes(safe, max_bytes=MAX_POSTER_BYTES)
-                except MikanAccountError as exc:
-                    raise remote_error(exc) from None
-                if not (content_type or "").lower().startswith("image/"):
-                    raise ServiceError(
-                        502, "mikan_unexpected", "Mikan did not answer with an image.", "Mikan 未返回图片。",
-                    )
-                await asyncio.to_thread(_write_atomically, target, body)
-    finally:
-        # A failed or finished fetch leaves no lock behind; a caller still
-        # waiting holds its own reference.
-        if not lock.locked() and _locks.get(safe) is lock:
-            del _locks[safe]
+    # One fetch of a poster at a time; the lock goes when its last holder or
+    # waiter leaves, so a failed fetch leaves none and a waiter keeps it.
+    async with _locks.hold([safe]):
+        if not target.is_file():
+            try:
+                body, content_type = await account.fetch_bytes(safe, max_bytes=MAX_POSTER_BYTES)
+            except MikanAccountError as exc:
+                raise remote_error(exc) from None
+            if not (content_type or "").lower().startswith("image/"):
+                raise ServiceError(
+                    502, "mikan_unexpected", "Mikan did not answer with an image.", "Mikan 未返回图片。",
+                )
+            await asyncio.to_thread(_write_atomically, target, body)
     return target, media_type

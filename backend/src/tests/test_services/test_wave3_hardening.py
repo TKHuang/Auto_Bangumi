@@ -151,7 +151,7 @@ async def test_a_failed_poster_fetch_leaves_no_lock(tmp_path):
     account.fetch_bytes.side_effect = MikanAccountError("mikan_unreachable", "down")
     with pytest.raises(ServiceError):
         await mikan_poster.poster_file(account, "/images/Bangumi/202607/a.jpg", tmp_path)
-    assert mikan_poster._locks == {}
+    assert len(mikan_poster._locks) == 0
 
 
 async def test_a_failed_page_load_leaves_no_lock():

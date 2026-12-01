@@ -37,6 +37,7 @@ from __future__ import annotations
 
 import asyncio
 import html as html_module
+import ipaddress
 import json
 import logging
 import re
@@ -129,7 +130,14 @@ def site_origin(url: Optional[str]) -> Optional[tuple[str, str, int]]:
 
 
 def _is_loopback(host: str) -> bool:
-    return host in ("localhost", "::1") or host.startswith("127.")
+    """``localhost`` or a loopback IP address; never a DNS name that only
+    starts like one (``127.evil.example``)."""
+    if host == "localhost":
+        return True
+    try:
+        return ipaddress.ip_address(host.strip("[]")).is_loopback
+    except ValueError:
+        return False
 
 
 def is_secure_site(url: str) -> bool:
@@ -194,8 +202,9 @@ def _json_body(response: httpx.Response) -> Any:
 def _confirmed(body: Any) -> bool:
     """True only for the answer Mikan gives a subscription change it made:
     ``{"success": true}`` (real site, 2026-12-01). An empty object, a page,
-    a string ``"true"`` or anything else is not a confirmation."""
-    return isinstance(body, dict) and body.get("success", body.get("Success")) is True
+    a string ``"true"``, another spelling of the key or anything else is not
+    a confirmation."""
+    return isinstance(body, dict) and body.get("success") is True
 
 
 def _refusal_message(body: Any) -> str:
@@ -236,6 +245,14 @@ class MikanAccountClient:
 
     def base_url(self) -> str:
         return self._base_url().rstrip("/")
+
+    @property
+    def epoch(self) -> int:
+        """Which login the user made; changes with every login and logout.
+        A caller that checked the account takes it at the same time and
+        hands it to ``subscribe_bangumi`` / ``unsubscribe_bangumi``, and
+        compares it again before it acts on Mikan's answer."""
+        return self._epoch
 
     def _on_bound_site(self, session: MikanSession) -> bool:
         """The saved login belongs to the site the settings name now."""
@@ -395,15 +412,18 @@ class MikanAccountClient:
 
     # ------------------------------------------------------------------ login
 
-    async def _do_login(self, username: str, password: str) -> tuple[dict[str, str], Optional[str]]:
-        """Log in with a fresh cookie jar. Returns (cookies, MyBangumi URL)."""
-        base = self.base_url()
+    async def _do_login(
+        self, username: str, password: str, base: Optional[str] = None
+    ) -> tuple[dict[str, str], Optional[str]]:
+        """Log in to ``base`` (the site the settings name now) with a fresh
+        cookie jar. Returns (cookies, MyBangumi URL)."""
+        base = base or self.base_url()
         if not is_secure_site(base):
             raise MikanAccountError(
                 INSECURE_SITE, "Mikan's site must use HTTPS before the password is sent to it"
             )
         async with self._client() as client:
-            page = await self._get(client, _LOGIN_PATH)
+            page = await self._get(client, f"{base}{_LOGIN_PATH}")
             self._raise_for_status(page, "the login page")
             token = extract_form_token(page.text)
             if not token:
@@ -435,7 +455,7 @@ class MikanAccountClient:
                 if not new_cookies:
                     raise MikanAccountError(UNEXPECTED, "Mikan answered the login without a login cookie")
 
-            manage = await self._get(client, _VERIFY_PATH)
+            manage = await self._get(client, f"{base}{_VERIFY_PATH}")
             if self._needs_login(manage):
                 raise MikanAccountError(
                     UNEXPECTED, "Mikan accepted the login but the account page still asks to log in"
@@ -446,7 +466,7 @@ class MikanAccountClient:
             # subscribes something; subscribe_bangumi learns it later.
             rss_url = None
             try:
-                page = await self._get(client, "/Home/MyBangumi")
+                page = await self._get(client, f"{base}/Home/MyBangumi")
             except MikanAccountError:
                 page = None
             if page is not None and page.status_code == 200:
@@ -455,9 +475,26 @@ class MikanAccountClient:
 
     async def login(self, username: str, password: str) -> AccountSnapshot:
         """The user logs in from the WebUI, to the site the settings name.
-        A failure leaves the saved login as it was."""
+        A failure leaves the saved login as it was.
+
+        The whole login is for one site and one moment: it is saved bound to
+        the site it talked to, and only while the settings still name that
+        site (else ``mikan_site_changed``) and the user did not log out or in
+        meanwhile (else ``mikan_login_required``; the later action wins)."""
+        epoch = self._epoch
+        base = self.base_url()
         async with self._relogin_lock:
-            cookies, rss_url = await self._do_login(username, password)
+            if epoch != self._epoch:
+                raise self._changed_login()
+            cookies, rss_url = await self._do_login(username, password, base)
+            if epoch != self._epoch:
+                raise MikanAccountError(
+                    LOGIN_REQUIRED, "You logged out or in while this login ran; it was not saved"
+                )
+            if site_origin(self.base_url()) != site_origin(base):
+                raise MikanAccountError(
+                    SITE_CHANGED, "The Mikan site in Settings changed while logging in; nothing was saved"
+                )
             previous = self._load()
             if (
                 rss_url is None and previous and previous.username == username
@@ -468,7 +505,7 @@ class MikanAccountClient:
             self._save(MikanSession(
                 username=username,
                 password=password,
-                base_url=self.base_url(),
+                base_url=base,
                 cookies=cookies,
                 my_bangumi_rss_url=rss_url,
                 last_verified_at=_now(),
@@ -682,9 +719,12 @@ class MikanAccountClient:
             self._save(session, epoch)
 
     async def subscribe_bangumi(
-        self, bangumi_id: int, subgroup_id: Optional[int], language: int = 0
+        self, bangumi_id: int, subgroup_id: Optional[int], language: int = 0,
+        *, epoch: Optional[int] = None,
     ) -> None:
-        epoch = self._epoch
+        """Sent only under the login of ``epoch`` (the caller's; now when
+        None)."""
+        epoch = self._epoch if epoch is None else epoch
         body = await self._post_subscription(
             "/Home/SubscribeBangumi",
             {"BangumiID": bangumi_id, "SubtitleGroupID": subgroup_id, "Language": language},
@@ -696,14 +736,17 @@ class MikanAccountClient:
             )
         await self._learn_my_bangumi_url(epoch)
 
-    async def unsubscribe_bangumi(self, bangumi_id: int, subgroup_id: Optional[int]) -> None:
+    async def unsubscribe_bangumi(
+        self, bangumi_id: int, subgroup_id: Optional[int], *, epoch: Optional[int] = None
+    ) -> None:
         """Mikan answers success for a show the account does not subscribe
         too. Only ``{"success": true}`` counts: nothing local may change on
-        an answer that does not say Mikan made the change."""
+        an answer that does not say Mikan made the change. Sent only under
+        the login of ``epoch`` (the caller's; now when None)."""
         body = await self._post_subscription(
             "/Home/UnsubscribeBangumi",
             {"BangumiID": bangumi_id, "SubtitleGroupID": subgroup_id},
-            self._epoch,
+            self._epoch if epoch is None else epoch,
         )
         if not _confirmed(body):
             raise MikanAccountError(
