@@ -147,6 +147,7 @@ declare global {
   const useSlots: typeof import('vue').useSlots
   const useTemplateRef: typeof import('vue').useTemplateRef
   const useVersionCenterStore: typeof import('../../src/store/versionCenter').useVersionCenterStore
+  const useVisibleInterval: typeof import('../../src/hooks/useVisibleInterval').useVisibleInterval
   const vi: typeof import('vitest').vi
   const vitest: typeof import('vitest').vitest
   const watch: typeof import('vue').watch

@@ -195,8 +195,6 @@ onBeforeMount(() => {
   onUpdate();
 });
 
-let pendingReviewTimer: number | undefined;
-
 function refreshPendingReviewsSafely() {
   refreshPendingReviews().catch((error) => {
     console.error('[Topbar] Failed to refresh pending reviews:', error);
@@ -209,16 +207,20 @@ function refreshPendingCountsSafely() {
   });
 }
 
+const pendingCountsPoll = useVisibleInterval(
+  refreshPendingCountsSafely,
+  30_000,
+  { immediate: false }
+);
+
 onMounted(() => {
-  pendingReviewTimer = window.setInterval(refreshPendingCountsSafely, 30_000);
+  pendingCountsPoll.resume();
   refreshPendingReviewsSafely();
 });
 
 onUnmounted(() => {
   offUpdate();
-  if (pendingReviewTimer !== undefined) {
-    window.clearInterval(pendingReviewTimer);
-  }
+  pendingCountsPoll.pause();
 });
 </script>
 
