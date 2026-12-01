@@ -110,7 +110,8 @@ async function commitSave() {
     detail.value = updated;
     form.value = snapshotForm(updated);
   } catch (err: unknown) {
-    saveError.value = err instanceof Error ? err.message : t('series.save_failed');
+    saveError.value =
+      err instanceof Error ? err.message : t('series.save_failed');
   } finally {
     saving.value = false;
     showRootConfirm.value = false;
@@ -166,7 +167,8 @@ onMounted(() => seriesStore.refresh());
           <tr
             v-for="s in seriesStore.items"
             :key="s.id"
-            class="series-row" :class="[{ active: selectedId === s.id }]"
+            class="series-row"
+            :class="[{ active: selectedId === s.id }]"
             @click="openDetail(s.id)"
           >
             <td>{{ s.canonical_title }}</td>
@@ -237,20 +239,37 @@ onMounted(() => seriesStore.refresh());
         </div>
 
         <div class="meta">
-          <div><strong>{{ t('series.field.season') }}:</strong> {{ detail.season }}</div>
-          <div><strong>{{ t('series.field.year') }}:</strong> {{ detail.year ?? '-' }}</div>
-          <img v-if="detail.poster_url" :src="detail.poster_url" class="poster" />
+          <div>
+            <strong>{{ t('series.field.season') }}:</strong> {{ detail.season }}
+          </div>
+          <div>
+            <strong>{{ t('series.field.year') }}:</strong>
+            {{ detail.year ?? '-' }}
+          </div>
+          <img
+            v-if="detail.poster_url"
+            :src="detail.poster_url"
+            class="poster"
+          />
         </div>
       </template>
     </div>
 
     <!-- Root-path change confirmation -->
-    <div v-if="showRootConfirm" class="modal-backdrop" @click.self="showRootConfirm = false">
+    <div
+      v-if="showRootConfirm"
+      class="modal-backdrop"
+      @click.self="showRootConfirm = false"
+    >
       <div class="modal">
         <h4>{{ t('series.confirm_root_title') }}</h4>
         <p>{{ t('series.confirm_root_body') }}</p>
         <div class="modal-footer">
-          <button class="btn-secondary" :disabled="saving" @click="showRootConfirm = false">
+          <button
+            class="btn-secondary"
+            :disabled="saving"
+            @click="showRootConfirm = false"
+          >
             {{ t('series.cancel') }}
           </button>
           <button class="btn-danger" :disabled="saving" @click="commitSave">
@@ -462,7 +481,9 @@ onMounted(() => seriesStore.refresh());
   font-size: 13px;
   cursor: pointer;
   border: 1px solid transparent;
-  transition: background 120ms, border-color 120ms;
+  transition:
+    background 120ms,
+    border-color 120ms;
 
   &:disabled {
     opacity: 0.5;

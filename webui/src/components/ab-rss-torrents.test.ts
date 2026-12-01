@@ -54,7 +54,13 @@ describe('ab-rss-torrents', () => {
       props: { show: false, rssId: 0 },
       global: {
         mocks: { $t: (key: string) => key },
-        stubs: { 'ab-popup': PopupStub, 'n-tag': TagStub, 'ab-button': Plain, 'n-spin': Plain, 'n-empty': Plain },
+        stubs: {
+          'ab-popup': PopupStub,
+          'n-tag': TagStub,
+          'ab-button': Plain,
+          'n-spin': Plain,
+          'n-empty': Plain,
+        },
       },
     });
     await wrapper.setProps({ show: true, rssId: 3 });

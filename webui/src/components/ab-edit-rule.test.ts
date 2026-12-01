@@ -26,7 +26,12 @@ const PopupStub = defineComponent({
 const ButtonStub = defineComponent({
   emits: ['click'],
   setup(_, { slots, emit }) {
-    return () => h('button', { class: 'ab-button', onClick: () => emit('click') }, slots.default?.());
+    return () =>
+      h(
+        'button',
+        { class: 'ab-button', onClick: () => emit('click') },
+        slots.default?.()
+      );
   },
 });
 

@@ -4,25 +4,21 @@ import { defineConfig } from 'vite';
 import vue from '@vitejs/plugin-vue';
 import AutoImport from 'unplugin-auto-import/vite';
 import Components from 'unplugin-vue-components/vite';
-import VueRouter from 'unplugin-vue-router/vite';
-import { VueRouterAutoImports } from 'unplugin-vue-router';
+import VueRouter from 'vue-router/vite';
+import { VueRouterAutoImports } from 'vue-router/unplugin';
 import VueI18nPlugin from '@intlify/unplugin-vue-i18n/vite';
-import { VitePWA } from 'vite-plugin-pwa';
 import VueJsx from '@vitejs/plugin-vue-jsx';
 
 // https://vitejs.dev/config/
-export default defineConfig(({ mode }) => ({
+export default defineConfig({
   base: './',
   plugins: [
     VueJsx(),
     VueRouter({
-      dts: 'types/dts/router-type.d.ts',
+      dts: 'types/dts/route-map.d.ts',
+      caseSensitive: false,
     }),
-    vue({
-      script: {
-        defineModel: true,
-      },
-    }),
+    vue(),
     UnoCSS(),
     AutoImport({
       imports: ['vue', 'vitest', 'pinia', VueRouterAutoImports, 'vue-i18n'],
@@ -40,64 +36,36 @@ export default defineConfig(({ mode }) => ({
       ],
     }),
     VueI18nPlugin({
-      include: resolve(__dirname, './src/i18n/**'),
-    }),
-    VitePWA({
-      injectRegister: false,
-      registerType: 'autoUpdate',
-      devOptions: {
-        enabled: true,
-      },
-      workbox: {
-        globPatterns: ['**/*.{js,css,html,ico,png,svg}'],
-      },
-      manifest: {
-        name: 'AutoBangumi',
-        display: 'standalone',
-        short_name: 'AutoBangumi',
-        description: 'Automated Bangumi Download Tool',
-        theme_color: '#ffffff',
-        icons: [
-          {
-            src: '/images/logo.svg',
-            sizes: 'any',
-            type: 'image/svg+xml',
-            purpose: 'any',
-          },
-          {
-            src: '/images/pwa-192.png',
-            sizes: '192x192',
-            type: 'image/png',
-          },
-          {
-            src: '/images/pwa-512.png',
-            sizes: '512x512',
-            type: 'image/png',
-            purpose: 'any',
-          },
-        ],
-      },
+      include: resolve(import.meta.dirname, './src/i18n/**'),
+      runtimeOnly: true,
+      dropMessageCompiler: true,
     }),
   ],
   css: {
     preprocessorOptions: {
       scss: {
-        api: 'modern-compiler',
-        additionalData: '@import "./src/style/mixin.scss";',
+        additionalData: '@use "@/style/mixin.scss" as *;\n',
       },
     },
   },
-  esbuild: {
-    drop: mode === 'production' ? ['console', 'debugger'] : [],
-  },
   build: {
     cssCodeSplit: false,
+    rolldownOptions: {
+      output: {
+        minify: {
+          compress: {
+            dropConsole: true,
+            dropDebugger: true,
+          },
+        },
+      },
+    },
   },
   resolve: {
     alias: {
-      '~': resolve(__dirname, './'),
-      '@': resolve(__dirname, 'src'),
-      '#': resolve(__dirname, 'types'),
+      '~': resolve(import.meta.dirname, './'),
+      '@': resolve(import.meta.dirname, 'src'),
+      '#': resolve(import.meta.dirname, 'types'),
     },
   },
   server: {
@@ -105,7 +73,8 @@ export default defineConfig(({ mode }) => ({
     proxy: {
       // Use env variable for Docker, fallback to localhost for local dev
       '^/api/.*': process.env.VITE_API_PROXY_TARGET || 'http://localhost:7893',
-      '^/posters/.*': process.env.VITE_API_PROXY_TARGET || 'http://localhost:7893',
+      '^/posters/.*':
+        process.env.VITE_API_PROXY_TARGET || 'http://localhost:7893',
     },
   },
-}));
+});

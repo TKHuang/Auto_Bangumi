@@ -275,8 +275,11 @@ const boxSize = computed(() => {
   padding: 1rem 0 0;
   border-top: 1px solid rgba(78, 60, 148, 0.12);
   border-radius: 0;
-  background:
-    linear-gradient(180deg, rgba(247, 244, 255, 0.78), rgba(255, 255, 255, 0));
+  background: linear-gradient(
+    180deg,
+    rgba(247, 244, 255, 0.78),
+    rgba(255, 255, 255, 0)
+  );
 }
 
 .rename-progress {
@@ -392,7 +395,11 @@ const boxSize = computed(() => {
   content: '';
   position: absolute;
   inset: 0;
-  background: linear-gradient(135deg, rgba(255, 255, 255, 0.58), transparent 60%);
+  background: linear-gradient(
+    135deg,
+    rgba(255, 255, 255, 0.58),
+    transparent 60%
+  );
   opacity: 0.8;
 }
 

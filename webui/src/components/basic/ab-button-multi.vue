@@ -55,9 +55,13 @@ watch(showSelections, (v) => {
   }
 });
 
-useEventListener(() => window, 'resize', () => {
-  if (showSelections.value) syncMenuPosition();
-});
+useEventListener(
+  () => window,
+  'resize',
+  () => {
+    if (showSelections.value) syncMenuPosition();
+  }
+);
 
 useEventListener(
   () => window,

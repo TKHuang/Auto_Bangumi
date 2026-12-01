@@ -6,7 +6,9 @@ import { ruleTemplate } from '#/bangumi';
 import type { RSS } from '#/rss';
 import { needsBangumiRuleReview } from '@/utils/review-status';
 
-type TorrentPreview = Awaited<ReturnType<typeof apiDownload.analysisTorrents>>[number];
+type TorrentPreview = Awaited<
+  ReturnType<typeof apiDownload.analysisTorrents>
+>[number];
 
 const props = withDefaults(
   defineProps<{
@@ -163,13 +165,17 @@ async function loadPreview(index: number) {
     const torrents = await apiDownload.analysisTorrents(...request);
     if (isCurrent() && sequence > (appliedPreviewSequence.get(index) ?? 0)) {
       const choices =
-        appliedPreviewKey.get(index) === key ? userChoices.get(index) : undefined;
+        appliedPreviewKey.get(index) === key
+          ? userChoices.get(index)
+          : undefined;
       if (!choices) userChoices.delete(index);
       previews.value.set(
         index,
         choices
           ? torrents.map((torrent) => {
-              const filter = torrent.hash ? choices.get(torrent.hash) : undefined;
+              const filter = torrent.hash
+                ? choices.get(torrent.hash)
+                : undefined;
               return filter === undefined ? torrent : { ...torrent, filter };
             })
           : torrents
@@ -345,7 +351,11 @@ function cleanupState() {
 watch(show, (visible) => {
   if (!visible) {
     // If dialog is closing without subscription and autoDeleteOnCancel is true
-    if (props.autoDeleteOnCancel && !subscriptionCompleted.value && rssId.value) {
+    if (
+      props.autoDeleteOnCancel &&
+      !subscriptionCompleted.value &&
+      rssId.value
+    ) {
       emit('cancelled', rssId.value);
     }
     cleanupState();
@@ -396,7 +406,9 @@ function officialTitleFor(
       ? pendingBangumi.filter((p) => p.rss_link === b.rss_link)
       : [];
   // Several pending bangumi on one season feed cannot tell which is which.
-  return (matches.length === 1 && matches[0].official_title) || b.official_title;
+  return (
+    (matches.length === 1 && matches[0].official_title) || b.official_title
+  );
 }
 
 async function loadBangumi() {
@@ -586,7 +598,10 @@ async function doSubscribe(deleteFiles: boolean) {
       <n-empty />
     </div>
 
-    <div v-else :class="isBatch ? 'w-full space-y-16' : 'flex flex-col gap-y-12'">
+    <div
+      v-else
+      :class="isBatch ? 'w-full space-y-16' : 'flex flex-col gap-y-12'"
+    >
       <!-- Parsing Error Warning -->
       <div
         v-if="parsingError.hasError"
@@ -596,7 +611,13 @@ async function doSubscribe(deleteFiles: boolean) {
         border="~ amber-200 dark:amber-700"
       >
         <div flex="~ items-start gap-x-8">
-          <div i-carbon-warning-alt text="amber-500" text-18 mt-2 shrink-0></div>
+          <div
+            i-carbon-warning-alt
+            text="amber-500"
+            text-18
+            mt-2
+            shrink-0
+          ></div>
           <div>
             <div text="14 amber-700 dark:amber-300" font-medium mb-4>
               {{ $t('rss.manual_input.parsing_failed_title') }}
@@ -619,7 +640,9 @@ async function doSubscribe(deleteFiles: boolean) {
         </div>
       </div>
 
-      <div :class="{ 'space-y-16 max-h-600 overflow-y-auto px-8 pb-8': isBatch }">
+      <div
+        :class="{ 'space-y-16 max-h-600 overflow-y-auto px-8 pb-8': isBatch }"
+      >
         <ab-rss-recreate-item
           v-for="(b, index) in bangumiList"
           :key="index"
@@ -675,7 +698,11 @@ async function doSubscribe(deleteFiles: boolean) {
       <div>{{ $t('rss.delete_files_message') }}</div>
       <div line my-8></div>
       <div f-cer gap-x-10>
-        <ab-button size="small" type="warn" @click="() => confirmDeleteFiles(true)">
+        <ab-button
+          size="small"
+          type="warn"
+          @click="() => confirmDeleteFiles(true)"
+        >
           {{ $t('rss.delete_files_yes') }}
         </ab-button>
         <ab-button size="small" @click="() => confirmDeleteFiles(false)">

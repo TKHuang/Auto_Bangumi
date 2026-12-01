@@ -54,10 +54,10 @@ const columns = computed<any[]>(() => [
             row.status === 'missing' || row.status === 'error'
               ? 'error'
               : row.status === 'downloading'
-              ? 'info'
-              : row.status === 'archived'
-              ? 'warning'
-              : 'success',
+                ? 'info'
+                : row.status === 'archived'
+                  ? 'warning'
+                  : 'success',
           size: 'small',
           round: true,
         },
@@ -83,7 +83,10 @@ const columns = computed<any[]>(() => [
     fixed: 'right',
     render: (row: any) => {
       // Allow redownload for missing files or error states (e.g., file deleted on PikPak)
-      const canRedownload = row.status === 'missing' || row.status === 'error' || row.status === 'archived';
+      const canRedownload =
+        row.status === 'missing' ||
+        row.status === 'error' ||
+        row.status === 'archived';
       return h(
         NButton,
         {
@@ -94,9 +97,7 @@ const columns = computed<any[]>(() => [
         },
         {
           default: () =>
-            canRedownload
-              ? t('bangumi.download')
-              : t('bangumi.downloaded'),
+            canRedownload ? t('bangumi.download') : t('bangumi.downloaded'),
         }
       );
     },

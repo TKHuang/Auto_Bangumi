@@ -42,7 +42,9 @@ const layouts = {
 
 const styles = computed(() => layouts[props.layout]);
 const isCard = computed(() => props.layout === 'card');
-const keepCount = computed(() => props.torrents.filter((t) => !t.filter).length);
+const keepCount = computed(
+  () => props.torrents.filter((t) => !t.filter).length
+);
 </script>
 
 <template>
@@ -110,7 +112,11 @@ const keepCount = computed(() => props.torrents.filter((t) => !t.filter).length)
             <span v-if="loading" animate-spin>
               <div i-carbon-renew></div>
             </span>
-            <ab-button v-if="loading || failed" size="small" @click="emit('retry')">
+            <ab-button
+              v-if="loading || failed"
+              size="small"
+              @click="emit('retry')"
+            >
               {{ $t('rss.preview_retry') }}
             </ab-button>
           </div>
@@ -134,25 +140,30 @@ const keepCount = computed(() => props.torrents.filter((t) => !t.filter).length)
 
 <style scoped>
 .bangumi-card {
-  @apply rounded-xl border bg-white dark:bg-gray-800 transition-all duration-200;
   border: 2px solid rgb(229, 231, 235);
   padding: 16px 20px;
-  box-shadow: 0 1px 3px 0 rgba(0, 0, 0, 0.1), 0 1px 2px 0 rgba(0, 0, 0, 0.06);
+  box-shadow:
+    0 1px 3px 0 rgba(0, 0, 0, 0.1),
+    0 1px 2px 0 rgba(0, 0, 0, 0.06);
 }
 
 .dark .bangumi-card {
   border-color: rgb(55, 65, 81);
-  box-shadow: 0 1px 3px 0 rgba(0, 0, 0, 0.3), 0 1px 2px 0 rgba(0, 0, 0, 0.2);
+  box-shadow:
+    0 1px 3px 0 rgba(0, 0, 0, 0.3),
+    0 1px 2px 0 rgba(0, 0, 0, 0.2);
 }
 
 .bangumi-card.expanded {
   border-color: rgb(59, 130, 246);
-  box-shadow: 0 0 0 3px rgba(59, 130, 246, 0.12),
+  box-shadow:
+    0 0 0 3px rgba(59, 130, 246, 0.12),
     0 4px 6px -1px rgba(0, 0, 0, 0.1);
 }
 
 .dark .bangumi-card.expanded {
-  box-shadow: 0 0 0 3px rgba(59, 130, 246, 0.2),
+  box-shadow:
+    0 0 0 3px rgba(59, 130, 246, 0.2),
     0 4px 6px -1px rgba(0, 0, 0, 0.3);
 }
 

@@ -18,7 +18,9 @@ vi.mock('@/hooks/useMessage', () => {
   const message = { success: vi.fn(), error: vi.fn(), warning: vi.fn() };
   return { useMessage: () => message };
 });
-vi.mock('@/hooks/useMyI18n', () => ({ useMyI18n: () => ({ t: (key: string) => key }) }));
+vi.mock('@/hooks/useMyI18n', () => ({
+  useMyI18n: () => ({ t: (key: string) => key }),
+}));
 
 const PopupStub = defineComponent({
   props: { show: Boolean },
@@ -31,13 +33,20 @@ function buttonStub() {
   return defineComponent({
     emits: ['click'],
     setup(_, { slots, emit }) {
-      return () => h('button', { onClick: () => emit('click') }, slots.default?.());
+      return () =>
+        h('button', { onClick: () => emit('click') }, slots.default?.());
     },
   });
 }
 
 function torrent(name: string, filter: boolean) {
-  return { name, url: `https://t.test/${name}`, homepage: '', filter, hash: `h-${name}` };
+  return {
+    name,
+    url: `https://t.test/${name}`,
+    homepage: '',
+    filter,
+    hash: `h-${name}`,
+  };
 }
 
 function leaf(wrapper: ReturnType<typeof mount>, name: string) {
@@ -61,7 +70,10 @@ function mountManage() {
         'n-tag': true,
         'n-empty': true,
       },
-      mocks: { $t: (key: string, args?: { count: number }) => (args ? `${key}:${args.count}` : key) },
+      mocks: {
+        $t: (key: string, args?: { count: number }) =>
+          args ? `${key}:${args.count}` : key,
+      },
     },
   });
 }
@@ -70,7 +82,12 @@ function pendingList(...ids: number[]) {
   return {
     data: {
       bangumi: ids.map((id) => ({
-        ...ruleTemplate, id, official_title: `Pending ${id}`, filter: '', rss_link: '', global_filter_matches: [],
+        ...ruleTemplate,
+        id,
+        official_title: `Pending ${id}`,
+        filter: '',
+        rss_link: '',
+        global_filter_matches: [],
       })),
       pending_count: ids.length,
       active_count: 0,
@@ -89,14 +106,27 @@ describe('ab-ar-manage torrent preview', () => {
     vi.mocked(axios.get).mockResolvedValue({
       data: {
         bangumi: [
-          { ...ruleTemplate, id: 11, official_title: 'Pending One', filter: '720', rss_link: '', global_filter_matches: [] },
+          {
+            ...ruleTemplate,
+            id: 11,
+            official_title: 'Pending One',
+            filter: '720',
+            rss_link: '',
+            global_filter_matches: [],
+          },
         ],
         pending_count: 1,
         active_count: 0,
       },
     });
-    vi.mocked(apiRSS.getPendingTorrentPreview).mockResolvedValue([torrent('p1', false), torrent('p2', false)]);
-    vi.mocked(apiBangumi.activatePending).mockResolvedValue({ msg_en: '', msg_zh: '' });
+    vi.mocked(apiRSS.getPendingTorrentPreview).mockResolvedValue([
+      torrent('p1', false),
+      torrent('p2', false),
+    ]);
+    vi.mocked(apiBangumi.activatePending).mockResolvedValue({
+      msg_en: '',
+      msg_zh: '',
+    });
 
     const wrapper = mountManage();
     await wrapper.setProps({ show: true });
@@ -104,7 +134,9 @@ describe('ab-ar-manage torrent preview', () => {
 
     await wrapper.find('span.truncate').trigger('click');
     await flushPromises();
-    expect(vi.mocked(apiRSS.getPendingTorrentPreview).mock.calls).toEqual([[3, 11, '720']]);
+    expect(vi.mocked(apiRSS.getPendingTorrentPreview).mock.calls).toEqual([
+      [3, 11, '720'],
+    ]);
     expect(wrapper.text()).toContain('rss.torrent_preview');
     expect(wrapper.text()).toContain('rss.keep (2)');
     expect(wrapper.text()).toContain('rss.exclude (0)');
@@ -112,11 +144,16 @@ describe('ab-ar-manage torrent preview', () => {
     expect(wrapper.text()).toContain('rss.keep (1)');
     expect(wrapper.text()).toContain('rss.exclude (1)');
 
-    await wrapper.findAll('button').find((b) => b.text() === 'rss.select_all')!.trigger('click');
+    await wrapper
+      .findAll('button')
+      .find((b) => b.text() === 'rss.select_all')!
+      .trigger('click');
     await wrapper.findAll('button').at(-1)!.trigger('click');
     await flushPromises();
 
-    expect(vi.mocked(apiBangumi.activatePending).mock.calls).toEqual([[11, '720', ['h-p1'], ['h-p2']]]);
+    expect(vi.mocked(apiBangumi.activatePending).mock.calls).toEqual([
+      [11, '720', ['h-p1'], ['h-p2']],
+    ]);
     wrapper.unmount();
   });
 });
@@ -127,7 +164,11 @@ describe('ab-ar-manage remove pending', () => {
     vi.mocked(axios.get)
       .mockResolvedValueOnce(pendingList(11, 12))
       .mockResolvedValueOnce(pendingList(12));
-    vi.mocked(apiRSS.removePending).mockResolvedValue({ msg_en: '', msg_zh: '', data: { removed: 1 } });
+    vi.mocked(apiRSS.removePending).mockResolvedValue({
+      msg_en: '',
+      msg_zh: '',
+      data: { removed: 1 },
+    });
 
     const wrapper = mountManage();
     await wrapper.setProps({ show: true });
@@ -158,7 +199,11 @@ describe('ab-ar-manage remove pending', () => {
       .mockResolvedValueOnce(pendingList(11))
       .mockResolvedValueOnce(pendingList());
     vi.mocked(apiRSS.removePending).mockReset();
-    vi.mocked(apiRSS.removePending).mockResolvedValue({ msg_en: '', msg_zh: '', data: { removed: 1 } });
+    vi.mocked(apiRSS.removePending).mockResolvedValue({
+      msg_en: '',
+      msg_zh: '',
+      data: { removed: 1 },
+    });
 
     const wrapper = mountManage();
     await wrapper.setProps({ show: true });
@@ -180,9 +225,15 @@ describe('ab-ar-manage remove pending', () => {
     vi.mocked(axios.get)
       .mockResolvedValueOnce(pendingList(11, 12))
       .mockResolvedValueOnce(pendingList(12));
-    let finish!: (value: { msg_en: string; msg_zh: string; data: { removed: number } }) => void;
+    let finish!: (value: {
+      msg_en: string;
+      msg_zh: string;
+      data: { removed: number };
+    }) => void;
     vi.mocked(apiRSS.removePending).mockReset();
-    vi.mocked(apiRSS.removePending).mockReturnValue(new Promise((resolve) => (finish = resolve)));
+    vi.mocked(apiRSS.removePending).mockReturnValue(
+      new Promise((resolve) => (finish = resolve))
+    );
 
     const wrapper = mountManage();
     await wrapper.setProps({ show: true });
@@ -194,7 +245,8 @@ describe('ab-ar-manage remove pending', () => {
 
     const checkboxes = wrapper.findAll('[role="checkbox"]');
     expect(checkboxes.length).toBeGreaterThan(1);
-    for (const checkbox of checkboxes) expect(checkbox.classes()).toContain('n-checkbox--disabled');
+    for (const checkbox of checkboxes)
+      expect(checkbox.classes()).toContain('n-checkbox--disabled');
 
     finish({ msg_en: '', msg_zh: '', data: { removed: 1 } });
     await flushPromises();
@@ -213,13 +265,21 @@ describe('ab-ar-manage remove pending', () => {
     await flushPromises();
     await button(wrapper, 'rss.select_all').trigger('click');
     await button(wrapper, 'rss.remove_pending').trigger('click');
-    expect(wrapper.findAll('button').some((b) => b.text() === 'homepage.rule.yes_btn')).toBe(true);
+    expect(
+      wrapper
+        .findAll('button')
+        .some((b) => b.text() === 'homepage.rule.yes_btn')
+    ).toBe(true);
 
     await wrapper.setProps({ show: false });
     await wrapper.setProps({ show: true });
     await flushPromises();
 
-    expect(wrapper.findAll('button').some((b) => b.text() === 'homepage.rule.yes_btn')).toBe(false);
+    expect(
+      wrapper
+        .findAll('button')
+        .some((b) => b.text() === 'homepage.rule.yes_btn')
+    ).toBe(false);
     wrapper.unmount();
   });
 });

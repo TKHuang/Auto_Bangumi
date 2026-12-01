@@ -20,7 +20,13 @@ export interface ConcurrencyHealth {
   rss_locks: Array<{ rss_id: number; held: boolean; held_duration_s: number }>;
   rate_limiters: Record<
     string,
-    { queue: number; in_flight: number; req_per_min: number; error_rate_5m: number; degraded: boolean }
+    {
+      queue: number;
+      in_flight: number;
+      req_per_min: number;
+      error_rate_5m: number;
+      degraded: boolean;
+    }
   >;
 }
 
@@ -30,7 +36,9 @@ export const apiHealth = {
     return data;
   },
   async concurrency() {
-    const { data } = await axios.get<ConcurrencyHealth>('api/v1/health/concurrency');
+    const { data } = await axios.get<ConcurrencyHealth>(
+      'api/v1/health/concurrency'
+    );
     return data;
   },
 };

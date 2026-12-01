@@ -13,7 +13,7 @@ import {
   SettingTwo,
   VideoOne,
 } from '@icon-park/vue-next';
-import InlineSvg from 'vue-inline-svg';
+import rssSvg from '@/assets/rss.svg?raw';
 
 const props = withDefaults(
   defineProps<{
@@ -40,11 +40,7 @@ watch(
 const show = ref(props.open);
 const toggle = () => (show.value = !show.value);
 
-const RSS = h(
-  'span',
-  { class: ['rel', 'left-2'] },
-  h(InlineSvg, { src: './images/RSS.svg' })
-);
+const RSS = h('span', { class: ['rel', 'left-2'], innerHTML: rssSvg });
 
 const items = [
   {

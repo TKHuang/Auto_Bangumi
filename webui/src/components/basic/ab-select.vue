@@ -6,7 +6,6 @@ import {
   ListboxOptions,
 } from '@headlessui/vue';
 import { Down, Up } from '@icon-park/vue-next';
-import { isObject, isString } from 'radash';
 import type { SelectItem } from '#/components';
 
 const props = withDefaults(
@@ -19,6 +18,8 @@ const props = withDefaults(
 
 const emit = defineEmits(['update:modelValue']);
 
+const isString = (value: unknown): value is string => typeof value === 'string';
+
 const selected = ref<SelectItem | string>(
   props.modelValue || (props.items?.[0] ?? '')
 );
@@ -28,7 +29,7 @@ const otherItems = computed(() => {
     props.items.filter((e) => {
       if (isString(e) && isString(selected.value)) {
         return e !== selected.value;
-      } else if (isObject(e) && isObject(selected.value)) {
+      } else if (!isString(e) && !isString(selected.value)) {
         return e.id !== selected.value.id;
       } else {
         return false;

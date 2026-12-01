@@ -30,7 +30,9 @@ describe('apiRSS.delete', () => {
 
 describe('apiRSS.removePending', () => {
   it('sends the bangumi ids as the body of a DELETE on the feed', async () => {
-    vi.mocked(axios.delete).mockClear().mockResolvedValue({ data: { data: { removed: 2 } } });
+    vi.mocked(axios.delete)
+      .mockClear()
+      .mockResolvedValue({ data: { data: { removed: 2 } } });
 
     const result = await apiRSS.removePending(3, [11, 12]);
 

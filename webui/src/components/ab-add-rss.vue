@@ -24,7 +24,9 @@ const { t, returnUserLangText } = useMyI18n();
 
 const rssModel = defineModel<RSS>('rss');
 const rss = ref<RSS>({ ...rssTemplate });
-const rule = defineModel<BangumiRule>('rule', { default: ruleTemplate });
+const rule = defineModel<BangumiRule>('rule', {
+  default: () => ({ ...ruleTemplate }),
+});
 const parserType = ['mikan', 'tmdb', 'parser'];
 
 // Sync from model to local when model changes (for edit mode)
@@ -60,7 +62,13 @@ const loading = reactive({
 });
 
 const torrents = ref<
-  { name: string; url: string; homepage: string; filter: boolean; hash: string | null }[]
+  {
+    name: string;
+    url: string;
+    homepage: string;
+    filter: boolean;
+    hash: string | null;
+  }[]
 >([]);
 
 const torrentsKeep = computed(() => torrents.value.filter((t) => !t.filter));
@@ -183,10 +191,10 @@ function addRss() {
           show.value = false;
           // Do NOT refresh here - parent handles refresh after subscription/setup
         } else {
-           // Fallback if no rss_id returned (shouldn't happen with updated API)
-           message.success(t('notify.success'));
-           show.value = false;
-           refreshRSS();
+          // Fallback if no rss_id returned (shouldn't happen with updated API)
+          message.success(t('notify.success'));
+          show.value = false;
+          refreshRSS();
         }
       },
       onError(err) {
@@ -201,8 +209,9 @@ function addRss() {
           // If not a duplicate error, try to show the error message from the object if available
           // or fallback to generic error.
           // Since we removed isBangumiParsingFailedError, we treat it as generic error if it somehow happens (shouldn't with skipBangumi=true)
-          const msg = (err as any).msg_en || (err as any).message || String(err);
-           message.error(msg);
+          const msg =
+            (err as any).msg_en || (err as any).message || String(err);
+          message.error(msg);
         }
       },
       onFinally() {
@@ -235,7 +244,7 @@ function subscribe() {
         .filter((h): h is string => h !== null),
       torrentsExclude.value
         .map((t) => t.hash)
-        .filter((h): h is string => h !== null),
+        .filter((h): h is string => h !== null)
     );
   }
 }

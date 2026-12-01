@@ -78,8 +78,15 @@ onActivated(() => {
           </ab-button>
         </div>
 
-        <div v-if="selectMode && selectedCount > 0" flex="~ items-center gap-x-8">
-          <ab-button size="small" type="warn" @click="startBatchAction('delete')">
+        <div
+          v-if="selectMode && selectedCount > 0"
+          flex="~ items-center gap-x-8"
+        >
+          <ab-button
+            size="small"
+            type="warn"
+            @click="startBatchAction('delete')"
+          >
             {{ t('bangumi.batch_delete') }}
           </ab-button>
           <ab-button size="small" @click="startBatchAction('disable')">

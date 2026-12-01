@@ -5,7 +5,7 @@ import {
   PopoverOverlay,
   PopoverPanel,
 } from '@headlessui/vue';
-import { vOnClickOutside } from '@vueuse/components';
+import { onClickOutside } from '@vueuse/core';
 import { Search } from '@icon-park/vue-next';
 import type { BangumiRule } from '#/bangumi';
 
@@ -13,10 +13,12 @@ defineEmits<{
   (e: 'add-bangumi', bangumiRule: BangumiRule): void;
 }>();
 
-const { providers, provider, loading, keyword, searchData } = storeToRefs(
-  useSearchStore()
-);
+const { providers, provider, loading, keyword, searchData } =
+  storeToRefs(useSearchStore());
 const { getProviders, clearSearch, openSearch } = useSearchStore();
+
+const panel = useTemplateRef('panel');
+onClickOutside(panel, clearSearch);
 
 onMounted(() => {
   getProviders();
@@ -44,7 +46,7 @@ onMounted(() => {
       leave-to-class="translate-y--20 opacity-0"
     >
       <PopoverPanel
-        v-on-click-outside="clearSearch"
+        ref="panel"
         class="search-panel"
         fixed
         left-0
@@ -63,7 +65,7 @@ onMounted(() => {
 
         <div class="search-list" space-y-10 overflow-auto>
           <transition-group name="fade-list">
-            <template v-for="i in searchData" :key="i.rss_link">
+            <template v-for="i in searchData" :key="i.rss_link.join()">
               <ab-bangumi-card
                 :bangumi="i"
                 type="search"
@@ -94,8 +96,9 @@ onMounted(() => {
   .search-list {
     margin-top: var(--_search-list-offset);
     max-height: calc(
-      100vh - var(--_offset-top) - var(--_offset-bottom) -
-        var(--_search-input-height) - var(--_search-list-offset)
+      100vh - var(--_offset-top) - var(--_offset-bottom) - var(
+          --_search-input-height
+        ) - var(--_search-list-offset)
     );
   }
 }

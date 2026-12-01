@@ -100,14 +100,24 @@ watch([show, rssId], async ([newShow, newId]) => {
           </div>
           <div class="flex gap-x-8 mt-4 text-12 text-gray-500">
             <n-tag
-              :type="torrent.status === 'missing' ? 'error' : torrent.status === 'archived' || torrent.status === 'downloader_unreachable' ? 'warning' : 'success'"
+              :type="
+                torrent.status === 'missing'
+                  ? 'error'
+                  : torrent.status === 'archived' ||
+                      torrent.status === 'downloader_unreachable'
+                    ? 'warning'
+                    : 'success'
+              "
               size="small"
               round
             >
               {{ torrent.status }}
             </n-tag>
             <span
-              v-if="torrent.status !== 'missing' && torrent.status !== 'downloader_unreachable'"
+              v-if="
+                torrent.status !== 'missing' &&
+                torrent.status !== 'downloader_unreachable'
+              "
             >
               {{ (torrent.progress * 100).toFixed(1) }}%
             </span>

@@ -22,7 +22,9 @@ vi.mock('@/hooks/useMessage', () => {
   return { useMessage: () => message };
 });
 vi.mock('@/hooks/useMyI18n', () => ({
-  useMyI18n: () => ({ returnUserLangMsg: (res: { msg_en: string }) => res.msg_en }),
+  useMyI18n: () => ({
+    returnUserLangMsg: (res: { msg_en: string }) => res.msg_en,
+  }),
 }));
 
 function feed(id: number): RSS {
@@ -51,7 +53,9 @@ describe('rss store after a batch delete', () => {
   beforeEach(() => {
     setActivePinia(createPinia());
     vi.mocked(apiRSS.get).mockReset();
-    vi.mocked(apiRSS.getPendingCount).mockResolvedValue({ pending_count: 0 } as never);
+    vi.mocked(apiRSS.getPendingCount).mockResolvedValue({
+      pending_count: 0,
+    } as never);
   });
 
   it('reads the list again when the delete fails partway', async () => {
@@ -72,7 +76,10 @@ describe('rss store after a batch delete', () => {
       .mockResolvedValueOnce([feed(1), feed(2), feed(3)])
       .mockImplementationOnce(() => older.reply)
       .mockRejectedValueOnce({ status: 503 });
-    vi.mocked(apiRSS.deleteMany).mockResolvedValueOnce({ msg_en: '', msg_zh: '' } as never);
+    vi.mocked(apiRSS.deleteMany).mockResolvedValueOnce({
+      msg_en: '',
+      msg_zh: '',
+    } as never);
     const store = useRSSStore();
     await store.getAll();
     const beforeDelete = store.getAll();
@@ -114,7 +121,10 @@ describe('rss store single delete', () => {
     vi.mocked(apiRSS.get)
       .mockResolvedValueOnce([feed(7), feed(9)])
       .mockImplementationOnce(() => older.reply);
-    vi.mocked(apiRSS.delete).mockResolvedValueOnce({ msg_en: '', msg_zh: '' } as never);
+    vi.mocked(apiRSS.delete).mockResolvedValueOnce({
+      msg_en: '',
+      msg_zh: '',
+    } as never);
     const store = useRSSStore();
     await store.getAll();
     const beforeDelete = store.getAll();

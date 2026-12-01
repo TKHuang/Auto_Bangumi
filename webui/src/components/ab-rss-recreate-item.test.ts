@@ -8,7 +8,8 @@ import { ruleTemplate } from '#/bangumi';
 const RuleStub = defineComponent({
   props: { rule: Object, readonlyOfficialTitle: Boolean },
   setup(props) {
-    return () => h('div', { 'data-readonly': String(props.readonlyOfficialTitle) });
+    return () =>
+      h('div', { 'data-readonly': String(props.readonlyOfficialTitle) });
   },
 });
 
@@ -18,7 +19,9 @@ const torrents = [
   { name: 'drop-1', url: 'u3', filter: true },
 ];
 
-function mountItem(props: Partial<InstanceType<typeof AbRssRecreateItem>['$props']>) {
+function mountItem(
+  props: Partial<InstanceType<typeof AbRssRecreateItem>['$props']>
+) {
   return mount(AbRssRecreateItem, {
     props: {
       rule: { ...ruleTemplate, official_title: '' },
@@ -40,7 +43,9 @@ function mountItem(props: Partial<InstanceType<typeof AbRssRecreateItem>['$props
 }
 
 function leaf(wrapper: ReturnType<typeof mountItem>, text: string) {
-  return wrapper.findAll('div').find((d) => d.element.children.length === 0 && d.text() === text)!;
+  return wrapper
+    .findAll('div')
+    .find((d) => d.element.children.length === 0 && d.text() === text)!;
 }
 
 describe('ab-rss-recreate-item', () => {
@@ -50,20 +55,32 @@ describe('ab-rss-recreate-item', () => {
     expect(wrapper.text()).toContain('rss.bangumi #3');
     expect(wrapper.text()).toContain('2 rss.torrents_will_download');
     expect(wrapper.text()).toContain('rss.needs_review_badge');
-    expect((leaf(wrapper, 'keep-1').element.closest('.bangumi-content') as HTMLElement).style.display).toBe('none');
+    expect(
+      (
+        leaf(wrapper, 'keep-1').element.closest(
+          '.bangumi-content'
+        ) as HTMLElement
+      ).style.display
+    ).toBe('none');
 
     await leaf(wrapper, 'rss.bangumi #3').trigger('click');
     expect(wrapper.emitted('toggle-expand')).toHaveLength(1);
   });
 
   it('renders the full layout without a header and passes the slot and read-only flag', () => {
-    const wrapper = mountItem({ layout: 'full', needsReview: true, readonlyOfficialTitle: true });
+    const wrapper = mountItem({
+      layout: 'full',
+      needsReview: true,
+      readonlyOfficialTitle: true,
+    });
 
     expect(wrapper.text()).not.toContain('rss.torrents_will_download');
     expect(wrapper.text()).not.toContain('rss.needs_review_badge');
     expect(wrapper.find('.bangumi-card').exists()).toBe(false);
     expect(wrapper.find('button').text()).toBe('subscribe-slot');
-    expect(wrapper.find('[data-readonly]').attributes('data-readonly')).toBe('true');
+    expect(wrapper.find('[data-readonly]').attributes('data-readonly')).toBe(
+      'true'
+    );
     expect(wrapper.text()).toContain('rss.keep (2)');
     expect(wrapper.text()).toContain('rss.exclude (1)');
     expect(leaf(wrapper, 'keep-1').classes()).toContain('text-12');

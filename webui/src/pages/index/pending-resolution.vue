@@ -132,10 +132,7 @@ onBeforeUnmount(() => window.clearInterval(timer));
             <button class="btn btn-sm" @click="retryOne(item.info_hash)">
               {{ t('pending.retry') }}
             </button>
-            <button
-              class="btn btn-sm btn-primary"
-              @click="openResolve(item)"
-            >
+            <button class="btn btn-sm btn-primary" @click="openResolve(item)">
               {{ t('pending.resolve.action') }}
             </button>
           </td>

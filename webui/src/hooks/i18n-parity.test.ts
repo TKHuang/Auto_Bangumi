@@ -1,6 +1,12 @@
+import { readFileSync } from 'node:fs';
 import { describe, expect, it } from 'vitest';
-import en from '@/i18n/en.json';
-import zhCN from '@/i18n/zh-CN.json';
+
+// Read the files as written: the i18n plugin compiles imported locale JSON
+// into message ASTs, whose shape differs from message to message.
+const readLocale = (name: string): unknown =>
+  JSON.parse(readFileSync(new URL(`../i18n/${name}`, import.meta.url), 'utf8'));
+const en = readLocale('en.json');
+const zhCN = readLocale('zh-CN.json');
 
 function keys(node: unknown, prefix = ''): string[] {
   if (typeof node !== 'object' || node === null) return [prefix];

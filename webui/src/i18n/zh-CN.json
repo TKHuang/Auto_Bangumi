@@ -11,17 +11,6 @@
       "type": "下载器类型",
       "username": "用户名"
     },
-    "experimental_openai_set": {
-      "api_base": "OpenAI API Base URL (Azure entrypoint)",
-      "api_key": "OpenAI API Key",
-      "api_type": "OpenAI API 类型",
-      "api_version": "Azure OpenAI 版本",
-      "deployment_id": "Azure OpenAI Deployment ID",
-      "enable": "启用 OpenAI",
-      "model": "OpenAI 模型",
-      "title": "实验功能设置",
-      "warning": "警告：实验功能尚未稳定，请谨慎使用"
-    },
     "manage_set": {
       "delete_bad_torrent": "删除坏种",
       "enable": "启用",

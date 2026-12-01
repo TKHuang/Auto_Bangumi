@@ -1,4 +1,14 @@
 #!/usr/bin/env sh
-. "$(dirname -- "$0")/_/husky.sh"
+# Check only, never rewrite: a hook that fixes files commits edits the
+# author did not review. Run `pnpm lint:fix && pnpm format` yourself.
+cd webui || exit 0
 
-cd ./webui && pnpm run lint:fix && pnpm run format
+# Commits that stage nothing under webui/ (backend work) skip the checks.
+git diff --cached --quiet -- . && exit 0
+
+if [ ! -d node_modules ]; then
+  echo "pre-commit: webui/node_modules is missing; run pnpm install to lint." >&2
+  exit 0
+fi
+
+pnpm run lint && pnpm run format:check
