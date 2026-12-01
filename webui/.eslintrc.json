@@ -1,5 +1,5 @@
 {
-  "extends": ["@antfu", "prettier", "plugin:storybook/recommended"],
+  "extends": ["@antfu", "prettier"],
   "rules": {
     "antfu/if-newline": ["off"],
     "no-console": ["off"],
