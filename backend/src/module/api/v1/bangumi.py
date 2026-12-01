@@ -3,16 +3,24 @@ from typing import Any, Optional
 
 from fastapi import APIRouter, Body, Depends, Query
 from fastapi.responses import JSONResponse
+from pydantic import BaseModel
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from module.api.middleware.auth import get_current_user
-from module.api.response import u_response
+from module.api.response import error_response, u_response
 from module.database.engine import get_db_session
+from module.mikan.account_client import get_mikan_account
 from module.models.bangumi import BangumiRead, BangumiUpdate
 from module.models.episode_version import FollowLatest, ResolveConflict, SwitchVersion
 from module.repositories.bangumi import BangumiRepository
 from module.repositories.torrent import TorrentRepository
-from module.services import bangumi_download, bangumi_rules, version_center
+from module.services import (
+    bangumi_download,
+    bangumi_rules,
+    subscription,
+    version_center,
+)
+from module.services.mikan_errors import ServiceError
 from module.services.poster import refresh_poster_of, refresh_stale_posters
 from module.services.torrent_status import bangumi_torrent_status, completion_counts
 
@@ -390,3 +398,42 @@ async def resolve_version_conflict(slot_id: int, body: ResolveConflict, session:
     return u_response(
         await version_center.resolve_conflict(session, slot_id, body.action, body.member_id, body.episode_key)
     )
+
+
+class UnsubscribeBody(BaseModel):
+    keep_bangumi: bool = True
+    confirm_shared_rss: bool = False
+    manual_mikan_url: Optional[str] = None
+
+
+@router.get(path="/{bangumi_id}/subscription", dependencies=[Depends(get_current_user)])
+async def get_subscription(bangumi_id: int, session: AsyncSession = Depends(get_db_session)):
+    source = await subscription.describe_source(session, bangumi_id)
+    if source is None:
+        return JSONResponse(
+            status_code=404,
+            content={
+                "status": False, "error_code": "bangumi_not_found",
+                "msg_en": f"Bangumi {bangumi_id} not found.", "msg_zh": f"找不到番剧 {bangumi_id}。",
+            },
+        )
+    return source.to_json(get_mikan_account().snapshot().state)
+
+
+@router.post(path="/{bangumi_id}/unsubscribe", dependencies=[Depends(get_current_user)])
+async def unsubscribe(
+    bangumi_id: int,
+    body: UnsubscribeBody = Body(default_factory=UnsubscribeBody),
+    session: AsyncSession = Depends(get_db_session),
+):
+    try:
+        return await subscription.unsubscribe_card(
+            session,
+            get_mikan_account(),
+            bangumi_id,
+            keep_bangumi=body.keep_bangumi,
+            confirm_shared_rss=body.confirm_shared_rss,
+            manual_mikan_url=body.manual_mikan_url,
+        )
+    except ServiceError as error:
+        return error_response(error)

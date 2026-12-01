@@ -1,6 +1,7 @@
 from fastapi.responses import JSONResponse
 
 from module.domain.value_objects import ResponseModel
+from module.services.mikan_errors import ServiceError
 
 
 def u_response(response_model: ResponseModel):
@@ -13,3 +14,8 @@ def u_response(response_model: ResponseModel):
     if response_model.data is not None:
         content["data"] = response_model.data
     return JSONResponse(status_code=response_model.status_code, content=content)
+
+
+def error_response(error: ServiceError) -> JSONResponse:
+    """``{status: false, error_code, msg_en, msg_zh, ...data}`` with its status."""
+    return JSONResponse(status_code=error.status_code, content=error.body())

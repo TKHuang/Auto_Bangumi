@@ -225,6 +225,53 @@ class RSSRepository:
         await self.session.flush()
         return True
 
+    async def delete_keeping_bangumi(self, id: int) -> list[int]:
+        """Delete the feed and keep every bangumi ``cascade_delete`` would
+        remove with it: they lose ``rss_id`` and keep their torrents and
+        files. Torrent rows of this feed that belong to no bangumi go, the
+        others only lose ``rss_id``; queued enrichments go with the feed
+        (ON DELETE CASCADE). Returns the kept bangumi ids, or [] when the
+        feed does not exist.
+
+        Bangumi linked only through ``rss_link`` already have no ``rss_id``
+        and stay as they are."""
+        from module.domain.models.bangumi import Bangumi
+        from module.domain.models.torrent import Torrent
+
+        rss = await self.get_by_id(id)
+        if not rss:
+            return []
+        kept = await self._collect_cascade_bangumi_ids(rss)
+        await self.session.execute(
+            update(Bangumi)
+            .where(Bangumi.rss_id == id)
+            .values(rss_id=None, version=Bangumi.version + 1)
+            .execution_options(synchronize_session=False)
+        )
+        await self.session.execute(
+            delete(Torrent).where(Torrent.rss_id == id, Torrent.bangumi_id.is_(None))
+        )
+        await self.session.execute(
+            update(Torrent).where(Torrent.rss_id == id).values(rss_id=None)
+        )
+        await self.session.execute(delete(RSSItem).where(RSSItem.id == id))
+        await self.session.flush()
+        return kept
+
+    async def get_by_urls(self, urls: list[str]) -> list[RSSItem]:
+        """The feeds whose URL is one of ``urls``, in one query."""
+        if not urls:
+            return []
+        result = await self.session.execute(select(RSSItem).where(RSSItem.url.in_(urls)))
+        return list(result.scalars().all())
+
+    async def get_all_aggregate(self) -> list[RSSItem]:
+        """Every aggregate feed, enabled or not."""
+        result = await self.session.execute(
+            select(RSSItem).where(RSSItem.aggregate == True)  # noqa: E712
+        )
+        return list(result.scalars().all())
+
     async def set_status(self, id: int, status: str) -> bool:
         rss = await self.get_by_id(id)
         if not rss:

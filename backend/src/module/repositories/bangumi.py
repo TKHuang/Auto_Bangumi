@@ -1,5 +1,5 @@
 from collections.abc import Collection
-from typing import Optional
+from typing import NamedTuple, Optional
 
 from pydantic import BaseModel, ConfigDict
 from sqlalchemy import and_, case, delete, func, or_, select, update
@@ -15,6 +15,21 @@ from module.repositories.exceptions import ConcurrentModificationError
 # Load the series in the same SELECT as the bangumi. A second query could run
 # after another request deleted the series, leaving ``series`` None.
 _WITH_SERIES = joinedload(Bangumi.series, innerjoin=True)
+
+
+class MikanRuleRow(NamedTuple):
+    """One rule of a Mikan bangumi and the feed it hangs off."""
+
+    bangumi_id: int
+    mikan_bangumi_id: int
+    mikan_subgroup_id: Optional[int]
+    group_name: str
+    deleted: bool
+    pending_review: bool
+    rss_id: Optional[int]
+    rss_url: Optional[str]
+    rss_aggregate: Optional[bool]
+    rss_enabled: Optional[bool]
 
 
 class BangumiPatch(BaseModel):
@@ -567,6 +582,61 @@ class BangumiRepository:
             .exists()
         )
         return bool((await self.session.execute(stmt)).scalar())
+
+    async def mikan_rules(self, mikan_bangumi_ids: Collection[int]) -> list[MikanRuleRow]:
+        """Every rule (but merged losers) of the series with these Mikan
+        bangumi ids, with the feed it hangs off, in one query."""
+        from module.domain.models.rss import RSSItem
+
+        rows: list[MikanRuleRow] = []
+        for chunk in in_chunks(list(mikan_bangumi_ids)):
+            result = await self.session.execute(
+                select(
+                    Bangumi.id,
+                    Series.mikan_bangumi_id,
+                    Bangumi.mikan_subgroup_id,
+                    Bangumi.group_name,
+                    Bangumi.deleted,
+                    Bangumi.pending_review,
+                    Bangumi.rss_id,
+                    RSSItem.url,
+                    RSSItem.aggregate,
+                    RSSItem.enabled,
+                )
+                .join(Series, Bangumi.series_id == Series.id)
+                .outerjoin(RSSItem, Bangumi.rss_id == RSSItem.id)
+                .where(
+                    Series.mikan_bangumi_id.in_(chunk),
+                    Bangumi.id.not_in(_merged_loser_ids()),
+                )
+                .order_by(Bangumi.id)
+            )
+            rows.extend(MikanRuleRow(*row) for row in result.all())
+        return rows
+
+    async def count_by_rss_ids(self, rss_ids: Collection[int]) -> dict[int, int]:
+        """{rss_id: how many rules point at it}, in one query."""
+        counts: dict[int, int] = {}
+        for chunk in in_chunks(list(rss_ids)):
+            result = await self.session.execute(
+                select(Bangumi.rss_id, func.count(Bangumi.id))
+                .where(Bangumi.rss_id.in_(chunk))
+                .group_by(Bangumi.rss_id)
+            )
+            counts.update((rss_id, count) for rss_id, count in result.all())
+        return counts
+
+    async def detach_from_rss(self, ids: Collection[int]) -> int:
+        """Set ``rss_id`` to NULL: the rule stays, no feed feeds it."""
+        if not ids:
+            return 0
+        result = await self.session.execute(
+            update(Bangumi)
+            .where(Bangumi.id.in_(list(ids)))
+            .values(rss_id=None, version=Bangumi.version + 1)
+            .execution_options(synchronize_session=False)
+        )
+        return result.rowcount or 0
 
     async def get_by_series_and_rss(
         self, series_id: int, rss_id: Optional[int]

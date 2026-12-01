@@ -382,6 +382,22 @@ class TorrentRepository:
             for bangumi_id, torrents, episodes in await self.session.execute(stmt)
         }
 
+    async def visible_counts_of(self, bangumi_ids: Collection[int]) -> dict[int, int]:
+        """{bangumi_id: its visible torrent rows} for these bangumi only, in
+        one query per chunk. A bangumi with none is absent."""
+        counts: dict[int, int] = {}
+        for chunk in in_chunks(list(bangumi_ids)):
+            result = await self.session.execute(
+                select(Torrent.bangumi_id, func.count(Torrent.id))
+                .where(
+                    Torrent.bangumi_id.in_(chunk),
+                    Torrent.state != TorrentState.EXCLUDED,
+                )
+                .group_by(Torrent.bangumi_id)
+            )
+            counts.update((bangumi_id, count) for bangumi_id, count in result.all())
+        return counts
+
     async def get_hashes_owned_elsewhere(
         self, hashes: list[str], owner_ids: set[int]
     ) -> set[str]:

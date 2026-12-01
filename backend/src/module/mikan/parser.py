@@ -56,6 +56,16 @@ def extract_mikan_ids_from_rss(
     return bangumi_id, subgroup_id
 
 
+_MY_BANGUMI_URL_RE = re.compile(
+    r"mikan(?:ani|ime)?\.(?:me|tv)/RSS/MyBangumi\b", re.IGNORECASE
+)
+
+
+def is_my_bangumi_url(url: Optional[str]) -> bool:
+    """True for a Mikan account's aggregate feed, ``/RSS/MyBangumi?token=``."""
+    return bool(url) and _MY_BANGUMI_URL_RE.search(url) is not None
+
+
 _TIER_A = re.compile(
     r'data-bangumiid="(\d+)"\s+data-subtitlegroupid="(\d+)"',
 )
