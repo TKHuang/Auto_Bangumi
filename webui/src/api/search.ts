@@ -1,5 +1,5 @@
 import type { Ref } from 'vue';
-import { omit } from 'radash';
+import { omit } from '@/utils/omit';
 import type { BangumiAPI, BangumiRule } from '#/bangumi';
 
 type EventSourceStatus = 'OPEN' | 'CONNECTING' | 'CLOSED';

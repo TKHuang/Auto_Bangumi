@@ -1,4 +1,4 @@
-import { omit } from 'radash';
+import { omit } from '@/utils/omit';
 import type { BangumiAPI, BangumiRule } from '#/bangumi';
 import type { ApiSuccess } from '#/api';
 

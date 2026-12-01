@@ -74,6 +74,7 @@ declare global {
   const needsBangumiRuleReview: typeof import('../../src/utils/review-status').needsBangumiRuleReview
   const nextTick: typeof import('vue').nextTick
   const normalizeEpisodeKey: typeof import('../../src/utils/episode-versions').normalizeEpisodeKey
+  const omit: typeof import('../../src/utils/omit').omit
   const onActivated: typeof import('vue').onActivated
   const onBeforeMount: typeof import('vue').onBeforeMount
   const onBeforeRouteLeave: typeof import('vue-router').onBeforeRouteLeave

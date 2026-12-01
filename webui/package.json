@@ -21,6 +21,7 @@
   },
   "dependencies": {
     "@headlessui/vue": "^1.7.23",
+    "@icon-park/vue-next": "^1.4.2",
     "@vue/devtools-api": "^8.2.1",
     "@vueuse/core": "^15.1.0",
     "axios": "^1.21.1",
@@ -28,12 +29,10 @@
     "pinia": "^4.1.0",
     "vue": "^3.5.46",
     "vue-i18n": "^11.4.24",
-    "vue-inline-svg": "^3.1.4",
     "vue-router": "^5.6.0"
   },
   "devDependencies": {
     "@antfu/eslint-config": "^0.38.6",
-    "@icon-park/vue-next": "^1.4.2",
     "@iconify-json/carbon": "^1.2.30",
     "@iconify-json/mdi": "^1.2.3",
     "@intlify/unplugin-vue-i18n": "^11.2.8",
@@ -50,7 +49,6 @@
     "husky": "^8.0.3",
     "jsdom": "^31.0.1",
     "prettier": "^2.8.8",
-    "radash": "^12.1.0",
     "sass-embedded": "^1.108.2",
     "typescript": "~6.0.3",
     "unocss": "^66.13.0",
