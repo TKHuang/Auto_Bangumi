@@ -43,6 +43,8 @@ axios.interceptors.response.use(
     switch (status) {
       /** token 过期 */
       case 401:
+        // The session ended; a list cached in it must not outlive it.
+        noteWrite();
         isLoggedIn.value = false;
         if (errorMsg) message.error(errorMsg);
         break;
