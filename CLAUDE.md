@@ -8,12 +8,17 @@ AutoBangumi is an automated anime subscription and download management system. I
 
 ## Build & Run Commands
 
-### Backend (Python/FastAPI)
+### Backend (Python 3.14 / FastAPI)
+
+Python 3.14 (`backend/.python-version`), dependencies locked in `backend/uv.lock`. The dev tools (pytest, pytest-asyncio, ruff, ...) are the uv `[dependency-groups] dev` group, so a plain `uv sync` (or the first `uv run`) installs them; production installs with `uv sync --locked --no-dev`.
 
 ```bash
 cd backend
 
-# Run all e2e tests (~65s, 120 tests; full suite ~90s, 1669 tests)
+# Full suite: unit, contract, migration and e2e (~4 min, ~2540 tests)
+uv run python -m pytest src/tests -q
+
+# Run all e2e tests (~3 min, 250 tests)
 uv run python -m pytest src/tests/test_e2e/ -q
 
 # Run a specific test module
@@ -27,6 +32,9 @@ uv run python -m pytest src/tests/test_repositories/ src/tests/test_domain/ src/
 
 # Dev server (without Docker)
 uv run uvicorn main:app --reload --port 7893 --app-dir src
+
+# Lint
+uv run ruff check src
 ```
 
 ### Database migrations (Alembic)
@@ -55,7 +63,9 @@ AB_ALEMBIC_DB_URL="sqlite+aiosqlite:////tmp/other.db" uv run alembic upgrade hea
 
 On first startup after upgrade, pre-Alembic DBs (with legacy schema, no `alembic_version` table) are auto-stamped to `0001_baseline` by `module.database.migrate.run_migrations()`. No manual intervention required.
 
-### WebUI (Vue 3 + Vite)
+### WebUI (Vue 3 + Vite 8)
+
+Node 26 and pnpm 12 (`packageManager: pnpm@12.25.1`; Node 26 has no Corepack, install pnpm with `npm install -g pnpm@12.25.1`).
 
 ```bash
 cd webui
@@ -63,7 +73,7 @@ pnpm install
 pnpm dev          # dev server
 pnpm build        # production build
 pnpm test         # vitest
-pnpm lint:fix     # eslint
+pnpm lint:fix     # oxlint + eslint
 pnpm format       # prettier
 ```
 
@@ -75,6 +85,10 @@ make down          # stop
 make logs-backend  # follow backend logs
 make clean         # stop + remove volumes
 ```
+
+### Production image
+
+The root `Dockerfile` has three stages: `webui-builder` (node:26-alpine, pnpm 12, `pnpm build`), `backend-builder` (python:3.14-slim-trixie with uv 0.13.10 pinned; `uv sync --locked --no-dev --no-install-project` from `pyproject.toml`, `uv.lock` and `.python-version` only, so a source change reuses the dependency layer; it declares no `VERSION` build arg because opencc's setup reads one) and `runtime` (python:3.14-slim-trixie with only tini, gosu and tzdata; the venv at `/app/.venv` on `PATH`, `backend/src`, `alembic`, `dist`; `ARG VERSION` is written to `module/__version__.py` last and `compileall` precompiles the code, which root owns and the app cannot write). `entrypoint.sh` maps `PUID`/`PGID` onto user `ab` and chowns only `/app/config`, `/app/data` and `/home/ab`. Keep `.dockerignore` excluding `node_modules`, `webui/dist`, `.venv` and `backend/src/tests`.
 
 ## Architecture
 
@@ -99,7 +113,7 @@ API (api/v1/)  →  Services (services/)  →  Repositories (repositories/)  →
   - `poster.py` — Poster fetch and refresh (`refresh_stale_posters`, `refresh_poster_of`)
   - `downloader/` — Protocol-based abstraction. Factory creates qBittorrent or PikPak.
 - **API** (`api/v1/`): FastAPI routers. Auth via OAuth2 form-data (username/password), JWT tokens. A route parses the request, calls one service function and maps its result to the response. Services return `ResponseModel` (the route sends it with `u_response`) or a small dataclass; they never import FastAPI. Keep the commit points inside the service where they are.
-- **Scheduler** (`scheduler/`): APScheduler v4 (alpha) wrapping `AsyncScheduler`. Two recurring jobs: `rss_refresh` and `rename`.
+- **Scheduler** (`scheduler/engine.py`): a small asyncio scheduler (`AsyncScheduler`), one task per schedule on the app's loop. Three recurring jobs: `rss_refresh`, `rename` and `enrichment_retry` (`api/v1/program.py` `_add_all_schedules`). A schedule runs its job at once, then every N seconds; runs never overlap (missed grid points are skipped); `wake(id)` runs it now; `remove_schedule` lets a run in progress finish; `stop()` cancels and awaits every task.
 
 ### Database
 
@@ -125,7 +139,9 @@ Downloaders never read or write the database. Callers pass the save path of each
 
 ### WebUI
 
-Vue 3 + Vite + UnoCSS. Pages in `webui/src/pages/`, API clients in `webui/src/api/`. i18n with `en.json`/`zh-CN.json`.
+Vue 3 + Vite 8 + UnoCSS. Pages in `webui/src/pages/`, API clients in `webui/src/api/`. i18n with `en.json`/`zh-CN.json`.
+
+In production FastAPI serves the build (`module/api/static.py`, mounted by `create_app`). Responses of 1 KB or more are gzipped (`GZipMiddleware`; Starlette passes `text/event-stream`, the `/search` SSE stream, through uncompressed). `Cache-Control`: `/assets/*` and `/posters/*` are `public, max-age=31536000, immutable` (hashed or md5 file names), `/images/*` one day, `index.html` and `sw.js` `no-cache`. The SPA fallback reads the `dist` file list once at startup. `GET /posters/thumb/{name}` serves `data/posters/thumbs/{name}.webp` (at most 300 px wide, never enlarged, WebP q80), made on first request in a thread under a per-name lock and written through a temp file and `os.replace`; a poster Pillow cannot read falls back to the original; a name with a path part, `..` or NUL is 404. `save_image` makes the thumbnail right after it saves a poster (`module/utils/poster_thumbs.py`). The WebUI reads every feed's pending count in one call, `GET /api/v1/rss/pending-counts` (`{"counts": {"<rss_id>": n}}`, the rule of `/{rss_id}/pending-count`).
 
 ## Key Patterns
 
@@ -171,10 +187,14 @@ The `state` field on Torrent has 10 enum values but only `EXCLUDED` is actively 
 
 When users manually deselect torrents during RSS subscription, sentinel rows are inserted with `name=""`, `url=""`, `downloaded=True`, `state=EXCLUDED`. These prevent cronjob re-downloads via the `(hash, bangumi_id)` unique constraint. They must never appear in UI queries or enter the rename pipeline.
 
+### Password hashing
+
+bcrypt (`security/password.py`) is CPU-bound (about 180 ms at cost 12): call `verify_password`, `dummy_verify_password` and `hash_password` from async code only through `asyncio.to_thread`, or one login stalls every request. `_DUMMY_HASH` is a precomputed constant so importing the module spends no bcrypt round.
+
 ## Testing
 
 - **Test isolation**: E2E tests use `_reset_database()` which disposes the engine and deletes the DB file per test.
-- **APScheduler hang fix**: E2E conftest patches `AsyncScheduler.stop` with a no-op to prevent cancel-scope issues in TestClient teardown.
+- **Statement counts**: the home page reads (`/bangumi/get/all`, `/bangumi/completion-status`, `/rss/pending-counts`), the version center reads and the startup backfill are pinned to a fixed number of SQL statements (`test_api_contract/test_batched_counts.py`, `test_services/test_version_reads_query_count.py`). Read many rows with one `IN (...)` or `GROUP BY` query (`get_visible_by_bangumi_ids`, `count_visible_by_bangumi`, `members_of_slots`, `get_by_ids`, ...), not one query per row.
 - **RequestContent patching**: Must patch `RequestContent` in ALL consuming modules, not just the source module.
 - **Patch where the name is looked up**: route bodies live in `services/`, so a test patches `module.services.<module>.BangumiRepository` / `.create_downloader`, not `module.api.v1.*`. A new module that calls `create_downloader` must also be added to the patch list in `tests/test_e2e/conftest.py`.
 - **Fixtures**: `backend/src/tests/fixtures/` has sample RSS XML, config JSON, and HTML pages.
