@@ -29,16 +29,24 @@
                  StRefused    retire_file answers REFUSED -> failed
                  StDone       the recorded file no longer holds the name ->
                               old_retired
-     old_retired OrPlace      place_file B onto the free name (cloud only)
+     old_retired OrPlace      place_file B onto the free name (cloud only);
+                              while the retired file is still listed
+                              (ghost) it waits, and place_file answers
+                              CONFLICT
                  OrRecord     B holds the name -> placed, active := B
-                 OrTaken      another file holds the name -> failed name_taken
+                 OrTaken      another file holds the name, or the retired
+                              file is still listed past the settle time ->
+                              failed name_taken
      placed      Finish       -> done
    Environment: the download finishes or dies, the time limit passes, the user
    cancels (requested / fetching), the user pins the slot (API: only with no
    swap in flight, else 409), another file takes a free name (Intrude), the
    verified B vanishes in staged, before or after A is retired (Vanish), B in
    the Season folder is rechecked and downloads again (Recheck), the owner
-   moves A aside and puts a file of their own, Y, under the name (Usurp). *)
+   moves A aside and puts a file of their own, Y, under the name (Usurp), the
+   listing stops showing the file the retire moved to the recycle bin
+   (GhostFades: PikPak keeps listing it for a moment), the settle time after
+   the retire passes (SettlePasses). *)
 EXTENDS Naturals
 
 CONSTANTS
@@ -51,19 +59,22 @@ CONSTANTS
     ChecksBeforeRetire,    \* staged checks B is still there and the file
                            \* under the name is A's download before it
                            \* records and retires it (FALSE: the code before)
-    ChecksComplete         \* requested and staged wait while B downloads
+    ChecksComplete,        \* requested and staged wait while B downloads
                            \* again (FALSE: the code before, which took a
                            \* rechecked file's announced size as on disk)
+    WaitsOutGhost          \* old_retired waits while only the retired
+                           \* file's id still lists under the name (FALSE:
+                           \* the code before, which failed name_taken)
 
 Inflight == {"requested", "fetching", "staged", "old_retired", "placed"}
 
 VARIABLES step, err, active, recorded, taskRec, oldFile, newFile, name,
           tasks, retires, intruded, timeUp, verifyBad, refuse, pinned, trigger,
-          victim, usurped, strangerTrashed, retiredWith
+          victim, usurped, strangerTrashed, retiredWith, ghost, settleUp
 vars == <<step, err, active, recorded, taskRec, oldFile, newFile, name,
           tasks, retires, intruded, timeUp, verifyBad, refuse, pinned, trigger,
-          victim, usurped, strangerTrashed, retiredWith>>
-others == <<victim, usurped, strangerTrashed, retiredWith>>
+          victim, usurped, strangerTrashed, retiredWith, ghost, settleUp>>
+others == <<victim, usurped, strangerTrashed, retiredWith, ghost, settleUp>>
 
 Init ==
     /\ step = "none" /\ err = "none" /\ active = "A"
@@ -74,7 +85,7 @@ Init ==
     /\ verifyBad \in BOOLEAN /\ refuse \in BOOLEAN
     /\ pinned = FALSE /\ trigger = "none"
     /\ victim = "none" /\ usurped = FALSE /\ strangerTrashed = FALSE
-    /\ retiredWith = "none"
+    /\ retiredWith = "none" /\ ghost = FALSE /\ settleUp = FALSE
 
 (* ---- starting a swap ---- *)
 
@@ -167,7 +178,7 @@ StLost ==
        ELSE recorded' = FALSE /\ victim' = "none"
     /\ UNCHANGED <<active, taskRec, oldFile, newFile, name, tasks, retires, intruded,
                    timeUp, verifyBad, refuse, pinned, trigger, usurped, strangerTrashed,
-                   retiredWith>>
+                   retiredWith, ghost, settleUp>>
 
 StTimeout ==
     /\ ChecksComplete
@@ -190,16 +201,19 @@ StRecord ==
     /\ recorded' = TRUE /\ victim' = name
     /\ UNCHANGED <<step, err, active, taskRec, oldFile, newFile, name, tasks,
                    retires, intruded, timeUp, verifyBad, refuse, pinned, trigger,
-                   usurped, strangerTrashed, retiredWith>>
+                   usurped, strangerTrashed, retiredWith, ghost, settleUp>>
 
+\* PikPak keeps listing the file it moved to the recycle bin for a moment.
 StRetire ==
     /\ step = "staged" /\ recorded /\ name = victim /\ ~refuse /\ NewThere
     /\ name' = "free" /\ retires' = retires + 1 /\ retiredWith' = newFile
+    /\ ghost' = TRUE
     /\ IF victim = "A"
        THEN oldFile' = "trash" /\ UNCHANGED strangerTrashed
        ELSE strangerTrashed' = TRUE /\ UNCHANGED oldFile
     /\ UNCHANGED <<step, err, active, recorded, taskRec, newFile, tasks,
-                   intruded, timeUp, verifyBad, refuse, pinned, trigger, victim, usurped>>
+                   intruded, timeUp, verifyBad, refuse, pinned, trigger, victim, usurped,
+                   settleUp>>
 
 StRefused ==
     /\ step = "staged" /\ recorded /\ name = victim /\ refuse
@@ -207,7 +221,7 @@ StRefused ==
     /\ newFile' = IF InSeason THEN newFile ELSE "cleaned"
     /\ UNCHANGED <<active, taskRec, oldFile, name, tasks, retires, intruded,
                    timeUp, verifyBad, refuse, pinned, trigger, usurped, strangerTrashed,
-                   retiredWith>>
+                   retiredWith, ghost, settleUp>>
 
 \* No file held the name (nothing to retire), or the recorded one is gone,
 \* even when another file has taken the name since (that is name_taken next).
@@ -232,7 +246,7 @@ StRerunRefused ==
 (* ---- old_retired: place B, then record it ---- *)
 
 OrPlace ==
-    /\ step = "old_retired" /\ name = "free" /\ newFile = "ready"
+    /\ step = "old_retired" /\ name = "free" /\ ~ghost /\ newFile = "ready"
     /\ name' = "B" /\ newFile' = "official"
     /\ UNCHANGED <<step, err, active, recorded, taskRec, oldFile, tasks, retires,
                    intruded, timeUp, verifyBad, refuse, pinned, trigger>>
@@ -245,8 +259,12 @@ OrRecord ==
                    intruded, timeUp, verifyBad, refuse, pinned, trigger>>
     /\ UNCHANGED others
 
+\* Another file under the name fails at once. A name held only by the retired
+\* file still listed fails only past the settle time (before the fix: at once).
 OrTaken ==
-    /\ step = "old_retired" /\ name = "X"
+    /\ step = "old_retired"
+    /\ \/ name = "X"
+       \/ ghost /\ (settleUp \/ ~WaitsOutGhost)
     /\ step' = "failed" /\ err' = "name_taken"
     /\ UNCHANGED <<active, recorded, taskRec, oldFile, newFile, name, tasks,
                    retires, intruded, timeUp, verifyBad, refuse, pinned, trigger>>
@@ -305,13 +323,25 @@ Recheck ==
                    retires, intruded, timeUp, verifyBad, refuse, pinned, trigger>>
     /\ UNCHANGED others
 
+GhostFades ==
+    /\ ghost /\ ghost' = FALSE
+    /\ UNCHANGED <<step, err, active, recorded, taskRec, oldFile, newFile, name,
+                   tasks, retires, intruded, timeUp, verifyBad, refuse, pinned, trigger,
+                   victim, usurped, strangerTrashed, retiredWith, settleUp>>
+
+SettlePasses ==
+    /\ step = "old_retired" /\ ~settleUp /\ settleUp' = TRUE
+    /\ UNCHANGED <<step, err, active, recorded, taskRec, oldFile, newFile, name,
+                   tasks, retires, intruded, timeUp, verifyBad, refuse, pinned, trigger,
+                   victim, usurped, strangerTrashed, retiredWith, ghost>>
+
 Usurp ==
     /\ ~usurped /\ ~recorded /\ name = "A"
     /\ step \in {"none", "requested", "fetching", "staged"}
     /\ name' = "Y" /\ oldFile' = "aside" /\ usurped' = TRUE
     /\ UNCHANGED <<step, err, active, recorded, taskRec, newFile, tasks, retires,
                    intruded, timeUp, verifyBad, refuse, pinned, trigger, victim,
-                   strangerTrashed, retiredWith>>
+                   strangerTrashed, retiredWith, ghost, settleUp>>
 
 Next ==
     \/ AutoStart \/ Pin
@@ -320,7 +350,7 @@ Next ==
     \/ StLost \/ StTimeout \/ StNotOwner \/ StRecord \/ StRetire \/ StRefused \/ StDone \/ StRerunRefused
     \/ OrPlace \/ OrRecord \/ OrTaken \/ Finish
     \/ DownloadDone \/ DownloadDies \/ TimePasses \/ Cancel \/ Intrude \/ Vanish \/ Recheck
-    \/ Usurp
+    \/ Usurp \/ GhostFades \/ SettlePasses
 
 (* ---- rules ---- *)
 
@@ -332,6 +362,7 @@ TypeOK ==
     /\ newFile \in {"none", "downloading", "ready", "dead", "official", "cleaned", "lost"}
     /\ victim \in {"none", "A", "Y"}
     /\ retiredWith \in {"none", "downloading", "ready", "dead", "official", "cleaned", "lost"}
+    /\ ghost \in BOOLEAN /\ settleUp \in BOOLEAN
 
 \* The two failures after A was retired, both keeping its id: name_taken,
 \* and source_dead when B vanished after the retire.
@@ -368,6 +399,11 @@ FailedKeepsTheOld ==
 \* Only A's own download is ever retired, never a file the owner put under
 \* the name.
 RetiresOnlyTheOld == ~strangerTrashed
+
+\* name_taken means a file holds the name: never the retired file still
+\* listed for a moment after the retire (only once the settle time passed).
+NameTakenOnlyWhenTaken ==
+    (err = "name_taken" /\ name = "free") => settleUp
 
 \* Bounds the noadopt config, where a rerun may stage without end.
 StagedAtMostTwice == tasks <= 2

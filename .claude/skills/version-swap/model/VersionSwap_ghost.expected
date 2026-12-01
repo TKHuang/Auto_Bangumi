@@ -1,0 +1,4 @@
+# Before the fix in _old_retired: the file the retire had just moved to the
+# recycle bin, still listed for a moment, failed the swap as name_taken.
+NameTakenOnlyWhenTaken fail
+FailedKeepsTheOld pass

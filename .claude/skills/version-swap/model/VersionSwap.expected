@@ -5,6 +5,7 @@ PinnedNeverAuto pass
 RerunAddsNothing pass
 FailedKeepsTheOld pass
 RetiresOnlyTheOld pass
+NameTakenOnlyWhenTaken pass
 NeverDone fail
 NeverNameTaken fail
 NeverLostAfterRetire fail

@@ -32,7 +32,12 @@ a step that crashed anywhere is run again from the stored step:
                   the slot's active member changes, records the placed file's
                   id and its torrent is marked renamed in the same commit ->
                   placed. Another file holding the name -> failed
-                  (``name_taken``).
+                  (``name_taken``). A name held only by the retired file's
+                  own id is the listing catching up (PikPak still lists a
+                  file for a moment after it moved it to the recycle bin):
+                  the step lists again after ``RETIRED_SETTLE_DELAYS``, then
+                  waits for the next run, and fails ``name_taken`` only past
+                  ``RETIRED_SETTLE_TIMEOUT`` after the retire.
 * ``placed``      the old version's official subtitles are retired and that
                   is committed (``old_subtitles_retired``); then the new
                   release's subtitles take the official name and the staging
@@ -56,10 +61,11 @@ with a member in the slot.
 
 from __future__ import annotations
 
+import asyncio
 import logging
 import posixpath
 import re
-from collections.abc import Callable
+from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, replace
 from datetime import datetime, timedelta, timezone
 from typing import TYPE_CHECKING, Optional
@@ -108,6 +114,8 @@ if TYPE_CHECKING:
 logger = logging.getLogger(__name__)
 
 SWAP_FETCH_TIMEOUT = timedelta(hours=6)
+RETIRED_SETTLE_DELAYS = (1.0, 2.0, 4.0)
+RETIRED_SETTLE_TIMEOUT = timedelta(minutes=10)
 STAGING_DIR = ".ab-staging"
 MAX_STEPS_PER_RUN = 8
 
@@ -296,11 +304,13 @@ class VersionSwapService:
         downloader: DownloaderProtocol,
         policy: VersionPolicy,
         now: Callable[[], datetime] = _utcnow,
+        sleep: Callable[[float], Awaitable[None]] = asyncio.sleep,
     ):
         self.session = session
         self.downloader = downloader
         self.policy = policy
         self.now = now
+        self.sleep = sleep
         self.repo = EpisodeVersionRepository(session)
 
     async def reconcile_slots(self) -> list[int]:
@@ -656,7 +666,10 @@ class VersionSwapService:
             action,
         )
         if outcome in (RetireOutcome.RETIRED, RetireOutcome.ALREADY_GONE):
-            moved = await self.repo.advance_swap(ctx.swap_id, SwapStep.STAGED, SwapStep.OLD_RETIRED)
+            moved = await self.repo.advance_swap(
+                ctx.swap_id, SwapStep.STAGED, SwapStep.OLD_RETIRED,
+                deadline_at=self.now() + RETIRED_SETTLE_TIMEOUT,
+            )
             if moved:
                 await self.repo.set_file_state(ctx.from_member_id, MemberFileState.TRASHED)
             await self.session.commit()
@@ -685,23 +698,42 @@ class VersionSwapService:
         source = ctx.source
         if source is None or ctx.season_folder is None:
             return await self._fail(ctx, SwapError.DOWNLOADER_ERROR, "no staged file recorded", clean=False)
-        taken = _holders(ctx, source, await self.downloader.list_folder(ctx.season_folder))
-        if taken:
-            return await self._fail(
-                ctx, SwapError.NAME_TAKEN, f"{taken[0].name} holds the official name", clean=False
-            )
         extension = posixpath.splitext(source.name)[1]
-        outcome = await self.downloader.place_file(
-            source, ctx.season_folder, f"{ctx.official_name}{extension}"
-        )
-        if outcome == RenameOutcome.CONFLICT:
+        for delay in (*RETIRED_SETTLE_DELAYS, None):
+            taken = _holders(ctx, source, await self.downloader.list_folder(ctx.season_folder))
+            stranger = next((f for f in taken if not _is_retired(ctx, f)), None)
+            if stranger is not None:
+                return await self._fail(
+                    ctx, SwapError.NAME_TAKEN, f"{stranger.name} holds the official name", clean=False
+                )
+            if not taken:
+                outcome = await self.downloader.place_file(
+                    source, ctx.season_folder, f"{ctx.official_name}{extension}"
+                )
+                if outcome == RenameOutcome.OK:
+                    return await self._record_placed(ctx, source)
+                if outcome == RenameOutcome.CONFLICT and ctx.retired_file_id is None:
+                    return await self._fail(
+                        ctx, SwapError.NAME_TAKEN,
+                        "another file took the official name after the old one was retired", clean=False,
+                    )
+                if outcome != RenameOutcome.CONFLICT:
+                    logger.warning(f"[VersionSwap] Swap {ctx.swap_id}: placing {source.name} failed, will retry")
+                    return False
+            if delay is not None:
+                await self.sleep(delay)
+        if self._expired(ctx):
             return await self._fail(
                 ctx, SwapError.NAME_TAKEN,
-                "another file took the official name after the old one was retired", clean=False,
+                f"the retired file {ctx.retired_file_id} still holds the official name", clean=False,
             )
-        if outcome != RenameOutcome.OK:
-            logger.warning(f"[VersionSwap] Swap {ctx.swap_id}: placing {source.name} failed, will retry")
-            return False
+        logger.info(
+            f"[VersionSwap] Swap {ctx.swap_id}: the retired file {ctx.retired_file_id} "
+            "still lists under the official name, will retry"
+        )
+        return False
+
+    async def _record_placed(self, ctx: _SwapSnapshot, source: FileIdentity) -> bool:
         moved = await self.repo.advance_swap(ctx.swap_id, SwapStep.OLD_RETIRED, SwapStep.PLACED)
         if moved:
             await self.repo.set_active(ctx.slot_id, ctx.to_member_id)
@@ -848,6 +880,12 @@ def _before_retire(ctx: _SwapSnapshot) -> bool:
     return ctx.step in (SwapStep.REQUESTED, SwapStep.FETCHING) or (
         ctx.step == SwapStep.STAGED and ctx.retired_file_id is None
     )
+
+
+def _is_retired(ctx: _SwapSnapshot, file: FileIdentity) -> bool:
+    """The file is the one this swap retired, still listed: the listing has
+    not caught up with the retire yet."""
+    return ctx.retired_file_id is not None and file.file_id == ctx.retired_file_id
 
 
 def _recorded_retire_target(ctx: _SwapSnapshot, holders: list[FileIdentity]) -> FileIdentity:

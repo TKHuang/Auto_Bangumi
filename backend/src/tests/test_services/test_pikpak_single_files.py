@@ -5,6 +5,8 @@ its own folder, for version swaps.
 trashed file leaves its folder's listing and answers 400
 ``file_in_recycle_bin`` by id; a deleted one answers 404; ``delete_to_trash``
 and ``delete_forever`` answer 200 however often they are called.
+``linger`` keeps a file it trashes in that many more listings of its folder,
+as PikPak did in production on 2026-12-01, right after the trash.
 """
 
 from unittest.mock import AsyncMock, MagicMock
@@ -54,6 +56,8 @@ class Drive:
         self.forever_calls: list[list[str]] = []
         self.downloads: list[tuple[str, str]] = []
         self.moves: list[tuple[list[str], str]] = []
+        self.linger = 0
+        self._lingering: dict[str, int] = {}
         self.httpx_client = MagicMock(request=AsyncMock(side_effect=self._http))
         self._add(None, tree)
 
@@ -106,12 +110,15 @@ class Drive:
     async def _request_get(self, url, params=None):
         assert url == f"https://{self.PIKPAK_API_HOST}/drive/v1/files"
         parent = (params or {}).get("parent_id")
+        listed = [
+            f for f in self.items.values()
+            if f["parent"] == parent and (f["state"] == "live" or self._lingering.get(f["id"], 0) > 0)
+        ]
+        for f in listed:
+            if f["id"] in self._lingering:
+                self._lingering[f["id"]] -= 1
         return {
-            "files": [
-                {k: v for k, v in f.items() if k not in ("parent", "state")}
-                for f in self.items.values()
-                if f["parent"] == parent and f["state"] == "live"
-            ],
+            "files": [{k: v for k, v in f.items() if k not in ("parent", "state")} for f in listed],
             "next_page_token": "",
         }
 
@@ -131,6 +138,8 @@ class Drive:
         for item_id in ids:
             if self.items.get(item_id, {}).get("state") == "live":
                 self.items[item_id]["state"] = "trashed"
+                if self.linger:
+                    self._lingering[item_id] = self.linger
         return {"task_id": "t"}
 
     async def delete_forever(self, ids):
@@ -479,6 +488,22 @@ async def test_place_onto_a_taken_name_is_a_conflict_and_moves_nothing():
 
     assert await pikpak_on(drive).place_file(source, SEASON, OFFICIAL) == RenameOutcome.CONFLICT
     assert drive.moves == [] and drive.items[file_id]["parent"] == drive.id_of(STAGING)
+
+
+async def test_a_just_trashed_file_still_listed_is_read_again_on_each_listing():
+    """Production 2026-12-01: the trashed file stayed in the Season folder's listing for a moment."""
+    drive, file_id = staging_drive()
+    drive.linger = 2
+    old = drive.id_of(f"{SEASON}/{OFFICIAL}")
+    downloader = pikpak_on(drive)
+    source = FileIdentity(STAGING, "[Group] Show - 06 [1080p].mp4", file_id, 1200)
+
+    assert await downloader.retire_file(TORRENT, target(file_id=old), "trash") == (RetireOutcome.RETIRED, old)
+    assert [f.file_id for f in await downloader.list_folder(SEASON)] == [old]
+    assert await downloader.place_file(source, SEASON, OFFICIAL) == RenameOutcome.CONFLICT
+    assert await downloader.list_folder(SEASON) == []
+    assert await downloader.place_file(source, SEASON, OFFICIAL) == RenameOutcome.OK
+    assert drive.items[file_id]["parent"] == drive.id_of(SEASON) and drive.items[file_id]["name"] == OFFICIAL
 
 
 async def test_cleanup_trashes_only_the_staged_file_deletes_the_task_without_files_and_empty_folders():

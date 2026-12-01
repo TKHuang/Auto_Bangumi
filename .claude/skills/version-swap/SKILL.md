@@ -17,6 +17,7 @@ A swap removes the file in use only after the release it switches to is a verifi
 | `RerunAddsNothing` | I8 | A rerun never stages the release twice or retires a second file. | Duplicate downloads, or a second file in the recycle bin. |
 | `FailedKeepsTheOld` | I9 | A failed swap leaves the old release active and its file where it was, except the two failures after the retire (`name_taken`, and `source_dead` when the new file vanished after it), which keep the retired file's id. | A failure leaves the episode missing with no way back. |
 | `RetiresOnlyTheOld` | | Only the old release's own file is retired (by the id recorded when it was placed, or as its download), never a file the owner put under the name. | Someone else's file ends up in the recycle bin. |
+| `NameTakenOnlyWhenTaken` | | `name_taken` means a file holds the name: never the retired file PikPak still lists for a moment after the retire, unless it is still listed past the settle time. | A swap fails with the old file already in the recycle bin and the new one never placed, though nothing took the name. |
 | `NeverDone`, `NeverNameTaken`, `NeverLostAfterRetire` | | Witnesses, expected to fail: `done`, `name_taken` and `source_dead` after the retire are reachable. | |
 
 ## Run
@@ -35,10 +36,11 @@ About 15 seconds (TLC needs a local socket; outside a sandbox it just runs). Exi
 | `VersionSwap_rerunbug.cfg` | `FailedKeepsTheOld` fails with the `_staged` rerun before its fix (a new holder of the name made it `retire_refused` after the old file was retired). |
 | `VersionSwap_nocheck.cfg` | `DownloadBeforeDelete` and `RetiresOnlyTheOld` fail with `_staged` before its fix: it neither checked that the new file was still there nor that the file under the name was the old release's download. |
 | `VersionSwap_incomplete.cfg` | `DownloadBeforeDelete` fails with `_staged` before its Phase 4E fix: a release in the Season folder that qBittorrent rechecked and downloads again (`FileIdentity.complete` False) counted as there. |
+| `VersionSwap_ghost.cfg` | `NameTakenOnlyWhenTaken` fails with `_old_retired` before its fix: the file the retire had just moved to the recycle bin, still in PikPak's listing, failed the swap as `name_taken` (production, 2026-12-01). |
 
 ## Known findings (current code)
 
-None. `VersionSwap_rerunbug.cfg` pins the bug fixed in `_staged`: a rerun with `retired_file_id` recorded now goes on to `old_retired` whoever holds the name, and placing reports `name_taken`. `VersionSwap_nocheck.cfg` pins the two found by the Phase 4B review: `_staged` now fails `source_dead` when the verified file is gone and `retire_refused` when the file under the name is not the old release's file (`SlotMember.cloud_file_id` or `FileIdentity.owner_hash`). `VersionSwap_incomplete.cfg` pins the one found by the Phase 4C recheck: `requested` and `staged` now wait while the new file is not `complete`.
+None. `VersionSwap_rerunbug.cfg` pins the bug fixed in `_staged`: a rerun with `retired_file_id` recorded now goes on to `old_retired` whoever holds the name, and placing reports `name_taken`. `VersionSwap_nocheck.cfg` pins the two found by the Phase 4B review: `_staged` now fails `source_dead` when the verified file is gone and `retire_refused` when the file under the name is not the old release's file (`SlotMember.cloud_file_id` or `FileIdentity.owner_hash`). `VersionSwap_incomplete.cfg` pins the one found by the Phase 4C recheck: `requested` and `staged` now wait while the new file is not `complete`. `VersionSwap_ghost.cfg` pins the bug fixed in `_old_retired`: it now waits while only the retired file's id lists under the name (`RETIRED_SETTLE_DELAYS`, then the next run) and fails `name_taken` for it only past `RETIRED_SETTLE_TIMEOUT` after the retire; any other file under the name still fails at once.
 
 ## What the model covers
 
@@ -51,10 +53,10 @@ None. `VersionSwap_rerunbug.cfg` pins the bug fixed in `_staged`: a rerun with `
 | `FetchReady`, `FetchFail` | `_fetching`: `inspect_staged`, `_verify`, `_expired`, `_fail` (cleans with `cleanup_staging`) |
 | `StLost`, `StTimeout`, `StNotOwner` | `_staged`: `_staged_file` None -> `source_dead` (the retired id kept when the old file is already gone); not `complete` -> waits, past the time limit with nothing recorded -> `timeout`; the holder is not the old release's file (`member_media`: its `cloud_file_id` or its hash as `owner_hash`) -> `retire_refused` |
 | `StRecord`, `StRetire`, `StRefused`, `StDone` | `_staged`: write `retired_file_id` and `retired_action`, `retire_file` with the recorded action, REFUSED -> `retire_refused`, RETIRED / ALREADY_GONE -> `old_retired` |
-| `OrPlace`, `OrRecord`, `OrTaken` | `_old_retired`: `place_file`; OK -> `placed` + `set_active`; CONFLICT -> `name_taken` |
+| `OrPlace`, `OrRecord`, `OrTaken` | `_old_retired`: `place_file` once the listing shows no holder (a holder whose id is `retired_file_id` is waited out, `_is_retired`); OK -> `placed` + `set_active`; another holder, or a CONFLICT with no retired id -> `name_taken`; the retired file still listed past the deadline `_staged` set -> `name_taken` |
 | `Finish` | `_placed`: old subtitles retired, staging cleaned, `done` |
 | `Cancel` | `POST /bangumi/version-swaps/{id}/cancel` (only requested / fetching) |
-| `Vanish`, `Recheck`, `Usurp` | Environment: the verified file disappears in `staged`, before or after the old one is retired; qBittorrent rechecks the new file in the Season folder and downloads it again; the owner moves the old file aside and saves their own under the name |
+| `Vanish`, `Recheck`, `Usurp`, `GhostFades`, `SettlePasses` | Environment: the verified file disappears in `staged`, before or after the old one is retired; qBittorrent rechecks the new file in the Season folder and downloads it again; the owner moves the old file aside and saves their own under the name; PikPak's listing stops showing the retired file; `RETIRED_SETTLE_TIMEOUT` passes |
 
 Sync commit: the U6 commit on `TKHuang/feat-episode-version-p2` (see `git log -- .claude/skills/version-swap`).
 
