@@ -18,6 +18,8 @@ import { toVersionApiError } from '@/utils/episode-versions';
 
 const APPLY_CONCURRENCY = 3;
 const RETRY_CONCURRENCY = 3;
+/** How long a read of the conflicts answers for the sidebar and the page. */
+export const CONFLICTS_TTL = 60_000;
 
 export interface BatchOutcome {
   done: number;
@@ -103,26 +105,35 @@ export const useVersionCenterStore = defineStore('versionCenter', () => {
    * good value when its read fails. A read that a later one overtook is
    * dropped, so an old reply never puts back what a newer read removed.
    */
-  async function refreshConflicts() {
+  async function readConflicts() {
     const seq = ++conflictsSeq;
     const [versions, renames] = await Promise.allSettled([
       apiEpisodeVersions.listConflicts(),
       apiEpisodeVersions.listRenameConflicts(),
     ]);
-    if (seq !== conflictsSeq) return;
+    if (seq !== conflictsSeq) return false;
     if (versions.status === 'fulfilled') conflicts.value = versions.value;
     if (renames.status === 'fulfilled') renameConflicts.value = renames.value;
     forgetGone();
     conflictsFailed.value =
       versions.status === 'rejected' || renames.status === 'rejected';
     if (!conflictsFailed.value) conflictsRead.value = true;
+    return !conflictsFailed.value;
   }
 
-  async function refresh() {
+  // The sidebar badge and the page share one read; a read within
+  // CONFLICTS_TTL is reused unless a write went out since or `force` is set.
+  const conflictsCache = freshRead(readConflicts, CONFLICTS_TTL);
+
+  function refreshConflicts(options?: { force?: boolean }) {
+    return conflictsCache.read(options);
+  }
+
+  async function refresh(options?: { force?: boolean }) {
     loading.value = true;
     try {
       const [, nextSwaps] = await Promise.all([
-        refreshConflicts(),
+        refreshConflicts(options),
         apiEpisodeVersions.listSwaps({ limit: 20 }).catch(() => null),
       ]);
       if (nextSwaps !== null) swaps.value = nextSwaps;
@@ -216,7 +227,7 @@ export const useVersionCenterStore = defineStore('versionCenter', () => {
           applyProgress.value.finished += 1;
         },
       });
-      await refresh();
+      await refresh({ force: true });
     } finally {
       applying.value = false;
     }
@@ -258,7 +269,7 @@ export const useVersionCenterStore = defineStore('versionCenter', () => {
           }
         },
       });
-      await refreshConflicts();
+      await refreshConflicts({ force: true });
       for (const id of failedIds) {
         if (renameRuns.value[id]?.phase === 'error') outcome.failed += 1;
         else outcome.gone += 1;

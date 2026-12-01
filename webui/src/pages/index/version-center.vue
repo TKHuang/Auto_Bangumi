@@ -63,19 +63,21 @@ const panel = reactive<{
   switchToMemberId: null,
 });
 
-function load() {
+// Coming back to the page reuses a recent read; the Refresh button and
+// closing the episode panel (which may have changed a slot) read again.
+function load(force = false) {
   if (toRaw(config.value) === initConfig) {
     configStore.getConfig().catch(() => undefined);
   }
-  store.refresh();
+  store.refresh({ force });
 }
 
-onActivated(load);
+onActivated(() => load());
 
 watch(
   () => panel.show,
   (visible, wasVisible) => {
-    if (wasVisible && !visible) store.refresh();
+    if (wasVisible && !visible) store.refresh({ force: true });
   }
 );
 
@@ -271,7 +273,7 @@ function stepTone(swap: VersionSwapRecord) {
           type="button"
           class="vs-btn vs-btn--ghost vc-refresh"
           :disabled="loading"
-          @click="load"
+          @click="load(true)"
         >
           {{ $t('versions.center.refresh') }}
         </button>

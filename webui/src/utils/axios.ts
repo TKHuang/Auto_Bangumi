@@ -1,14 +1,27 @@
 import Axios from 'axios';
 import type { AxiosError, AxiosResponse } from 'axios';
 import type { ApiError, StatusCode } from '#/api';
+import { noteWrite } from '@/utils/fresh-read';
 
 export const axios = Axios.create({
   withCredentials: true,
 });
 
+// Any request but a read may have changed data, whether it worked or not
+// (a batch can fail partway), so cached lists read before it are stale.
+function noteIfWrite(method: string | undefined) {
+  if (method && !['get', 'head', 'options'].includes(method.toLowerCase())) {
+    noteWrite();
+  }
+}
+
 axios.interceptors.response.use(
-  (res: AxiosResponse) => res,
+  (res: AxiosResponse) => {
+    noteIfWrite(res.config?.method);
+    return res;
+  },
   (err: AxiosError<Omit<ApiError, 'status'>>) => {
+    noteIfWrite(err.config?.method);
     const status = err.response?.status as StatusCode;
     const msg_en = err.response?.data.msg_en ?? '';
     const msg_zh = err.response?.data.msg_zh ?? '';
