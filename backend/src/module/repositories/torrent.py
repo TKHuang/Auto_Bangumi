@@ -336,7 +336,13 @@ class TorrentRepository:
                 .outerjoin(SlotMember, SlotMember.torrent_id == Torrent.id)
                 .outerjoin(EpisodeSlot, EpisodeSlot.id == SlotMember.slot_id)
                 .outerjoin(active_member, active_member.id == EpisodeSlot.active_member_id)
-                .outerjoin(active_torrent, active_torrent.id == active_member.torrent_id)
+                .outerjoin(
+                    active_torrent,
+                    and_(
+                        active_torrent.id == active_member.torrent_id,
+                        active_torrent.state != TorrentState.EXCLUDED,
+                    ),
+                )
                 .where(
                     Torrent.bangumi_id.in_(chunk),
                     Torrent.state != TorrentState.EXCLUDED,

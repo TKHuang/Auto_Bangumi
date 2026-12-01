@@ -18,6 +18,7 @@ from module.domain.models.episode_version import (
 )
 from module.domain.models.series import Series
 from module.domain.models.torrent import Torrent, TorrentState
+from module.repositories.torrent import TorrentRepository
 from module.services.torrent_status import completion_counts
 from tests.test_services.test_version_swap import (  # noqa: F401
     V1_HASH,
@@ -135,20 +136,54 @@ async def test_held_or_standby_duplicate_counts_once(db_session):
     assert asked == {"b01v2", "b05"}
 
 
-async def test_new_episode_still_downloading_is_not_done(db_session):
+@pytest.mark.parametrize("state", [
+    "downloading", "stalledDL", "queuedDL", "metaDL", "forcedDL", "checkingDL",
+    "allocating", "pausedDL", "stoppedDL", "missingFiles",
+])
+async def test_new_episode_still_downloading_is_not_done(db_session, state):
+    """E02 was just accepted by the downloader: the submit marks it
+    downloaded, and the downloader says it is not finished."""
     lib = Library(db_session)
     show = await lib.bangumi("Show")
     e1 = await lib.torrent(show, "c01")
-    await lib.torrent(show, "c02", downloaded=False, renamed_at=None)
+    e2 = await lib.torrent(show, "c02", downloaded=False, renamed_at=None)
     await lib.slot(show, "E01", [(e1, READY, None)])
+    await TorrentRepository(db_session).mark_downloaded_by_hash("c02", show.id)
+    await db_session.commit()
+    assert e2.downloaded
 
-    counts, completed, asked = await _cards(
-        db_session, {"c01": "completed", "c02": "downloading"}
-    )
+    counts, completed, asked = await _cards(db_session, {"c01": "completed", "c02": state})
 
     assert counts[show.id] == (2, 2)
     assert completed[show.id] == 1
     assert asked == {"c01", "c02"}
+
+
+@pytest.mark.parametrize(
+    "state", ["completed", "uploading", "stalledUP", "queuedUP", "stoppedUP", "pausedUP"]
+)
+async def test_a_finished_download_counts_whatever_it_seeds(db_session, state):
+    lib = Library(db_session)
+    show = await lib.bangumi("Show")
+    await lib.torrent(show, "j01", renamed_at=None)
+    await db_session.commit()
+
+    _, completed, _ = await _cards(db_session, {"j01": state})
+
+    assert completed[show.id] == 1
+
+
+async def test_a_renamed_torrent_the_downloader_no_longer_holds_counts(db_session):
+    lib = Library(db_session)
+    show = await lib.bangumi("Show")
+    await lib.torrent(show, "k01")
+    await lib.torrent(show, "k02", renamed_at=None)
+    await db_session.commit()
+
+    _, completed, asked = await _cards(db_session, {})
+
+    assert asked == {"k01", "k02"}
+    assert completed[show.id] == 1
 
 
 async def test_upgrade_in_flight_keeps_the_episode_done(db_session):
@@ -188,6 +223,22 @@ async def test_active_release_gone_from_downloader_is_not_done(db_session, state
     _, completed, _ = await _cards(db_session, {"f01": state})
 
     assert completed[show.id] == 0
+
+
+async def test_excluded_active_release_does_not_stand_for_the_episode(db_session):
+    """Activating a pending rule excluded the active release A and kept its
+    slot membership; B, retired, is the episode's only visible release."""
+    lib = Library(db_session)
+    show = await lib.bangumi("Show")
+    a = await lib.torrent(show, "l-a", state=TorrentState.EXCLUDED)
+    b = await lib.torrent(show, "l-b")
+    await lib.slot(show, "E01", [(a, READY, None), (b, TRASHED, None)])
+
+    counts, completed, asked = await _cards(db_session, {"l-a": "completed", "l-b": "missing"})
+
+    assert counts[show.id] == (1, 1)
+    assert completed[show.id] == 0
+    assert asked == set()
 
 
 async def test_torrents_in_no_slot_count_one_each(db_session):

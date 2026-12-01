@@ -12,6 +12,18 @@ from module.services.downloader.factory import create_downloader
 
 logger = logging.getLogger(__name__)
 
+# Downloader states that say a torrent's files are not all there yet, or no
+# longer are: qBittorrent's (5.x names, and the 4.x pausedDL) and the ones
+# PikPak maps its phases to (``pikpak.tasks.PHASE_STATE_MAP``, plus the
+# ``missing`` of ``normalize_task_state``). Any other state (stalledUP,
+# uploading, completed, moving, ...) counts as downloaded, and so does a
+# torrent the downloader no longer holds once it was renamed.
+NOT_DOWNLOADED_STATES = frozenset({
+    "allocating", "checkingDL", "downloading", "forcedDL", "forcedMetaDL",
+    "metaDL", "pausedDL", "queuedDL", "stalledDL", "stoppedDL",
+    "error", "missingFiles", "missing",
+})
+
 
 async def completion_counts(session: AsyncSession) -> dict[int, int] | None:
     """Return {bangumi_id: number of its episodes downloaded}, or None when
@@ -23,8 +35,6 @@ async def completion_counts(session: AsyncSession) -> dict[int, int] | None:
     is asked only about those torrents, never a retired or held release."""
     bangumi_repo = BangumiRepository(session)
     torrent_repo = TorrentRepository(session)
-
-    error_states = {"error", "missing"}
 
     episodes_by_bangumi = await torrent_repo.get_visible_units_by_bangumi_ids(
         [
@@ -53,7 +63,7 @@ async def completion_counts(session: AsyncSession) -> dict[int, int] | None:
         if t is None or not t.downloaded:
             return False
         if t.hash and t.hash.lower() in hash_status_map:
-            return hash_status_map[t.hash.lower()] not in error_states
+            return hash_status_map[t.hash.lower()] not in NOT_DOWNLOADED_STATES
         return bool(t.renamed_at)
 
     for bangumi_id, episodes in episodes_by_bangumi.items():

@@ -22,6 +22,7 @@ from module.repositories.bangumi import BangumiRepository
 from module.repositories.episode_version import EpisodeVersionRepository
 from module.repositories.rss import RSSRepository
 from module.repositories.torrent import TorrentRepository
+from module.services.torrent_status import NOT_DOWNLOADED_STATES
 
 pytestmark = pytest.mark.asyncio
 
@@ -199,7 +200,7 @@ async def _row_by_row_completion_counts(session, hash_status_map) -> dict[int, i
         if t is None or not t.downloaded:
             return False
         if t.hash and t.hash.lower() in hash_status_map:
-            return hash_status_map[t.hash.lower()] not in {"error", "missing"}
+            return hash_status_map[t.hash.lower()] not in NOT_DOWNLOADED_STATES
         return bool(t.renamed_at)
 
     return {
@@ -213,7 +214,7 @@ class TestCompletionStatus:
         from module.api.v1 import bangumi as bangumi_api
 
         await _seed(db_session)
-        states = ["completed", "error", "missing", "downloading"]
+        states = ["completed", "error", "missing", "downloading", "stalledUP"]
         hash_status_map = {
             f"{i:04x}{n:02x}": states[(i + n) % 4]
             for i in range(1, BANGUMI + 1)
