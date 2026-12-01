@@ -17,7 +17,6 @@ export const useRSSStore = defineStore('rss', () => {
   let listRequest = 0;
   let appliedRequest = 0;
   const deletedAfterRequest = new Map<number, number>();
-  const pendingCountConcurrency = 4;
 
   const pendingReviewSources = computed(() =>
     getPendingReviewSources(rss.value, pendingCounts.value)
@@ -78,29 +77,20 @@ export const useRSSStore = defineStore('rss', () => {
     await refreshPendingCounts(true);
   }
 
+  // One request answers for every feed. A failed read keeps the counts
+  // shown, so a badge never drops to zero because the server was busy.
   async function updatePendingCounts() {
     const snapshot = [...rss.value];
-    const results: Array<{ id: number; count: number }> = [];
-
-    for (
-      let index = 0;
-      index < snapshot.length;
-      index += pendingCountConcurrency
-    ) {
-      const batch = snapshot.slice(index, index + pendingCountConcurrency);
-      results.push(
-        ...(await Promise.all(
-          batch.map(async (item) => {
-            try {
-              const res = await apiRSS.getPendingCount(item.id);
-              return { id: item.id, count: res.pending_count };
-            } catch {
-              return { id: item.id, count: pendingCounts.value[item.id] ?? 0 };
-            }
-          })
-        ))
-      );
+    let counts: Record<string, number>;
+    try {
+      ({ counts } = await apiRSS.getPendingCounts());
+    } catch {
+      counts = { ...pendingCounts.value };
     }
+    const results = snapshot.map(({ id }) => ({
+      id,
+      count: counts[String(id)] ?? 0,
+    }));
 
     const currentIds = new Set(rss.value.map(({ id }) => id));
     pendingCounts.value = Object.fromEntries(
