@@ -24,6 +24,9 @@ export interface BangumiRule {
   title_raw: string;
   year: string | null;
   torrent_count: number;
+  // Episodes, not torrents: releases of one episode (a retired v1, a held
+  // duplicate) count once. The card shows completed_count/episode_count.
+  episode_count: number;
   // null = downloader state not yet fetched (UI shows loading). The
   // /bangumi/get/all endpoint returns null; the slow /completion-status
   // call patches in real numbers when it resolves.
@@ -69,5 +72,6 @@ export const ruleTemplate: BangumiRule = {
   title_raw: '',
   year: null,
   torrent_count: 0,
+  episode_count: 0,
   completed_count: 0,
 };

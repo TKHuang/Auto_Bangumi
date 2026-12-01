@@ -123,6 +123,7 @@ export const useBangumiStore = defineStore('bangumi', () => {
         ? {
             ...saved,
             torrent_count: b.torrent_count,
+            episode_count: b.episode_count,
             completed_count: b.completed_count,
           }
         : b

@@ -21,7 +21,7 @@ export const apiBangumi = {
   },
 
   /**
-   * 获取每个 bangumi 当前的 completed_count（依赖 downloader 状态，慢）
+   * 获取每个 bangumi 已下载的集数 completed_count（依赖 downloader 状态，慢）
    * 与 getAll 分离，避免 PikPak 等慢速 downloader 阻塞卡片渲染。
    */
   async getCompletionStatus() {

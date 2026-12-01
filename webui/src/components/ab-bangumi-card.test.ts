@@ -6,12 +6,16 @@ import AbBangumiCard from './ab-bangumi-card.vue';
 import { ruleTemplate } from '#/bangumi';
 
 const TagStub = defineComponent({
-  props: { title: String, loading: Boolean },
+  props: { title: String, loading: Boolean, type: String },
   setup(props) {
     return () =>
       h(
         'span',
-        { class: 'tag', 'data-loading': String(props.loading) },
+        {
+          class: 'tag',
+          'data-loading': String(props.loading),
+          'data-type': props.type,
+        },
         props.title
       );
   },
@@ -27,6 +31,7 @@ function mountCard(bangumi: Partial<typeof ruleTemplate>) {
         season: 1,
         group_name: '',
         torrent_count: 3,
+        episode_count: 3,
         completed_count: null,
         ...bangumi,
       },
@@ -49,6 +54,37 @@ describe('ab-bangumi-card count tag', () => {
     );
     expect(
       wrapper.findAll('.tag').map((t) => t.attributes('data-loading'))
+    ).not.toContain('true');
+  });
+
+  function countTag(bangumi: Partial<typeof ruleTemplate>) {
+    const tag = mountCard({ deleted: false, ...bangumi }).find('.tag');
+    return [tag.text(), tag.attributes('data-type')];
+  }
+
+  it('counts episodes, so a replaced release does not leave it unfinished', () => {
+    expect(
+      countTag({ torrent_count: 2, episode_count: 1, completed_count: 1 })
+    ).toEqual(['1/1', 'active']);
+  });
+
+  it('marks an episode still downloading', () => {
+    expect(
+      countTag({ torrent_count: 2, episode_count: 2, completed_count: 1 })
+    ).toEqual(['1/2', 'notify']);
+  });
+
+  it('stays complete when the count read later is above the episodes', () => {
+    expect(
+      countTag({ torrent_count: 3, episode_count: 2, completed_count: 3 })
+    ).toEqual(['3/2', 'active']);
+  });
+
+  it('shows no count before any episode is known', () => {
+    expect(
+      mountCard({ deleted: false, torrent_count: 0, episode_count: 0 })
+        .findAll('.tag')
+        .map((t) => t.attributes('data-loading'))
     ).not.toContain('true');
   });
 });

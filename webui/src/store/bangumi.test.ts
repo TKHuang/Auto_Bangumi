@@ -110,6 +110,7 @@ describe('bangumi store updateRule', () => {
       version: 1,
       series_version: 1,
       torrent_count: 3,
+      episode_count: 2,
     };
     vi.mocked(apiBangumi.getAll).mockResolvedValueOnce([loaded]);
     vi.mocked(apiBangumi.getCompletionStatus).mockResolvedValueOnce({ '1': 2 });
@@ -125,6 +126,7 @@ describe('bangumi store updateRule', () => {
         filter: ['first'],
         version: 2,
         torrent_count: 0,
+        episode_count: 0,
         completed_count: null,
       },
     });
@@ -136,6 +138,7 @@ describe('bangumi store updateRule', () => {
       filter: ['first'],
       version: 2,
       torrent_count: 3,
+      episode_count: 2,
       completed_count: 2,
     });
     store.openEditPopup(store.bangumi![0]);
@@ -194,6 +197,7 @@ describe('bangumi store list cache', () => {
     ...ruleTemplate,
     id,
     torrent_count: 3,
+    episode_count: 3,
     completed_count: null,
   });
 

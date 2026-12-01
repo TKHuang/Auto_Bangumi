@@ -19,12 +19,14 @@ const props = withDefaults(
 defineEmits(['click', 'select']);
 
 const countTagType = computed(() => {
-  const { completed_count, torrent_count } = props.bangumi;
+  const { completed_count, episode_count } = props.bangumi;
   // null = downloader status still loading; the tag is rendered as
   // inactive with a spinner (see :loading prop below). Never colour-
   // hint here because we don't know the real state yet.
   if (completed_count === null) return 'inactive';
-  if (completed_count === torrent_count) return 'active';
+  // The two counts come from separate reads, so a rename between them can
+  // put completed_count above episode_count.
+  if (completed_count >= episode_count) return 'active';
   if (completed_count > 0) return 'notify';
   return 'inactive';
 });
@@ -112,9 +114,9 @@ const countTagType = computed(() => {
 
         <div flex="~ wrap col" pc:flex-row gap-5>
           <ab-tag
-            v-if="bangumi.torrent_count > 0 && !bangumi.deleted"
+            v-if="bangumi.episode_count > 0 && !bangumi.deleted"
             :loading="bangumi.completed_count === null"
-            :title="`${bangumi.completed_count}/${bangumi.torrent_count}`"
+            :title="`${bangumi.completed_count}/${bangumi.episode_count}`"
             :type="countTagType"
           />
           <template v-for="i in ['season', 'group_name']" :key="i">
