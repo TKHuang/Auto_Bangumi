@@ -233,12 +233,14 @@ class RenamerService:
             f"(filtered from {len(all_torrent_info)} total)"
         )
 
+        db_by_hash: dict[str, Torrent] = {}
+        for t in db_torrents:
+            if t.hash:
+                db_by_hash.setdefault(t.hash.lower(), t)
+
         work: list[tuple[TorrentInfo, Torrent, Bangumi, list[str], list[str]]] = []
         for torrent_info in torrents_to_rename:
-            db_torrent = next(
-                (t for t in db_torrents if t.hash and t.hash.lower() == torrent_info.hash.lower()),
-                None,
-            )
+            db_torrent = db_by_hash.get(torrent_info.hash.lower())
             if not db_torrent or db_torrent.renamed_at is not None:
                 continue
 
