@@ -3,3 +3,8 @@ MergedLoserNeverDownloads pass
 EnabledCardDownloads pass
 NoInvisibleRule pass
 DisabledShowStaysOff pass
+UnsubscribedCardStaysHidden pass
+ResubscribedShowComesBack pass
+# Undoing the merge of a disabled loser after the show was added again
+# leaves two cards of one show; see OneCardPerShow.
+OneCardPerShow fail

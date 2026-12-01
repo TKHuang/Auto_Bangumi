@@ -1,0 +1,3 @@
+# The code before revive_for_subscribe: subscribing a show again left its
+# tombstone, so the refresh never built it.
+ResubscribedShowComesBack fail

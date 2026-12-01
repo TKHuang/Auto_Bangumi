@@ -9,9 +9,15 @@
                       the rule get_by_series_and_subgroup finds, and skips the
                       item when has_disabled_for_series_and_subgroup finds a
                       disabled rule of the same Mikan identity (a tombstone)
-     UserCreates      rss_feeds.add_rss / collector.subscribe /
-                      api/v1/pending_resolution.py resolve: the user adds the
-                      show on purpose, so a tombstone does not stop it
+     UserSubscribes   the user subscribes the show on purpose:
+                      subscription.mikan_subscribe (the Mikan page),
+                      rss_feeds.add_feed (a single feed of it) and
+                      collector._insert_bangumi. bangumi_rules
+                      revive_for_subscribe turns a tombstone of the show
+                      (disabled or buried) back on instead of a rule beside
+                      it; with none, add_feed and the collector create one
+                      and the Mikan page leaves it to the refresh. An
+                      enabled rule of the show changes nothing
      ActivatePending  services/bangumi_download.py activate_pending ->
                       repositories/bangumi.py activate_pending
      Disable          services/bangumi_rules.py _disable_rule / _disable_rules
@@ -24,7 +30,17 @@
                       (restores the loser's deleted and active from
                       loser_snapshot, which merge wrote from _serialize_bangumi)
      HardDelete       services/bangumi_rules.py _delete_rule -> delete_one
-                      (merge_history FKs go to NULL, migration 0010)
+                      (merge_history FKs go to NULL, migration 0010); also
+                      api/v1/pending_resolution.py resolve, which adds a
+                      rule beside a tombstone; it is not modelled
+     Unsubscribe      services/subscription.py unsubscribe_card and
+                      mikan_unsubscribe of a Mikan aggregate rule with
+                      keep_bangumi=False -> services/bangumi_rules.py
+                      bury_rule -> repositories/bangumi.py bury (deleted=True,
+                      active=False: a hidden tombstone); unsubscribe_card
+                      refuses a merged loser and a disabled card whose show
+                      another card has on. Before it buried, it deleted
+                      the row (UnsubscribeBuries = FALSE)
 
    What the WebUI shows (repositories/bangumi.py get_listed, get_pending_review,
    webui/src/store/bangumi.ts) and what the refresh downloads
@@ -39,8 +55,10 @@
    bangumi.py) lets at most one undeleted rule hold an identity, so a write
    that would make a second one fails (IntegrityError) and changes nothing.
 
-   off is a history variable, not a column: the identities whose latest
-   explicit user action was Disable. *)
+   off, on and unsub are history variables, not columns: off holds the
+   identities whose latest explicit user action was Disable or Unsubscribe,
+   on those whose latest one was UserSubscribes, unsub the rules the user
+   unsubscribed without keeping the card. *)
 EXTENDS Naturals, Sequences, FiniteSets
 
 CONSTANTS
@@ -48,6 +66,8 @@ CONSTANTS
     SameShow,                  \* rules sharing one Mikan identity
     EnableRefusesMergedLoser,  \* bangumi_rules.enable_rule: is_merged_loser -> 409
     RefreshSkipsDisabled,      \* rss_pipeline: a disabled rule is a tombstone
+    UnsubscribeBuries,         \* bury_rule keeps the row; FALSE: it was deleted
+    SubscribeRevives,          \* revive_for_subscribe; FALSE: the tombstone stays
     MaxMerges                  \* bound on merge history rows (model size only)
 
 None == 0
@@ -55,16 +75,19 @@ None == 0
 \* Mikan identity. Rules are positive ids, so 0 never clashes with one.
 Key(r) == IF r \in SameShow THEN 0 ELSE r
 
-VARIABLES exists, deleted, active, pending, merges, off
-vars == <<exists, deleted, active, pending, merges, off>>
+VARIABLES exists, deleted, active, pending, merges, off, on, unsub
+vars == <<exists, deleted, active, pending, merges, off, on, unsub>>
 
 IsLoser(r) == \E i \in 1..Len(merges) : merges[i].l = r /\ ~merges[i].undone
 
 \* repositories/torrent.py _subscribable: what the refresh submits for.
 Downloads(r) == exists[r] /\ active[r] /\ ~deleted[r] /\ ~pending[r]
 
+\* repositories/bangumi.py buried: an unsubscribed rule kept as a tombstone.
+Buried(r) == exists[r] /\ deleted[r] /\ ~active[r] /\ ~IsLoser(r)
+
 \* repositories/bangumi.py get_listed; webui store/bangumi.ts splits on deleted.
-Listed(r) == exists[r] /\ ~pending[r] /\ ~IsLoser(r)
+Listed(r) == exists[r] /\ ~pending[r] /\ ~IsLoser(r) /\ ~Buried(r)
 ShownEnabled(r) == Listed(r) /\ ~deleted[r]
 ShownDisabled(r) == Listed(r) /\ deleted[r]
 \* repositories/bangumi.py get_pending_review
@@ -90,6 +113,8 @@ Init ==
     /\ pending = [r \in Rules |-> FALSE]
     /\ merges = <<>>
     /\ off = {}
+    /\ on = {}
+    /\ unsub = {}
 
 Create(r) ==
     /\ ~exists[r]
@@ -99,28 +124,46 @@ Create(r) ==
          /\ deleted' = [deleted EXCEPT ![r] = FALSE]
          /\ active' = [active EXCEPT ![r] = TRUE]
          /\ pending' = [pending EXCEPT ![r] = globallyFiltered]
+    /\ unsub' = unsub \ {r}
     /\ UNCHANGED merges
 
 RefreshCreates(r) ==
     /\ RefreshSkipsDisabled => ~Tombstone(r)
     /\ Create(r)
-    /\ UNCHANGED off
+    /\ UNCHANGED <<off, on>>
 
-UserCreates(r) ==
-    /\ Create(r)
+\* A tombstone of r's show that a subscribe may turn back on.
+Revivable(s, r) == exists[s] /\ deleted[s] /\ ~IsLoser(s) /\ Key(s) = Key(r)
+
+Revive(s) ==
+    /\ deleted' = [deleted EXCEPT ![s] = FALSE]
+    /\ active' = [active EXCEPT ![s] = TRUE]
+    /\ unsub' = unsub \ {s}
+    /\ UNCHANGED <<exists, pending, merges>>
+
+UserSubscribes(r) ==
     /\ off' = off \ {Key(r)}
+    /\ on' = on \cup {Key(r)}
+    /\ IF \E s \in Rules : exists[s] /\ ~deleted[s] /\ Key(s) = Key(r)
+       THEN UNCHANGED <<exists, deleted, active, pending, merges, unsub>>
+       ELSE IF \E s \in Rules : Revivable(s, r)
+       THEN IF SubscribeRevives
+            THEN \E s \in Rules : Revivable(s, r) /\ Revive(s)
+            ELSE UNCHANGED <<exists, deleted, active, pending, merges, unsub>>
+       ELSE Create(r)
 
 ActivatePending(r) ==
     /\ exists[r] /\ pending[r]
     /\ pending' = [pending EXCEPT ![r] = FALSE]
-    /\ UNCHANGED <<exists, deleted, active, merges, off>>
+    /\ UNCHANGED <<exists, deleted, active, merges, off, on, unsub>>
 
 Disable(r) ==
     /\ exists[r] /\ ~deleted[r]
     /\ ~pending[r]   \* _disable_rule answers 409, _disable_rules skips it
     /\ deleted' = [deleted EXCEPT ![r] = TRUE]
     /\ off' = off \cup {Key(r)}
-    /\ UNCHANGED <<exists, active, pending, merges>>
+    /\ on' = on \ {Key(r)}
+    /\ UNCHANGED <<exists, active, pending, merges, unsub>>
 
 Enable(r) ==
     /\ exists[r]
@@ -129,7 +172,8 @@ Enable(r) ==
     /\ deleted' = [deleted EXCEPT ![r] = FALSE]
     /\ active' = [active EXCEPT ![r] = TRUE]
     /\ off' = off \ {Key(r)}
-    /\ UNCHANGED <<exists, pending, merges>>
+    /\ unsub' = unsub \ {r}
+    /\ UNCHANGED <<exists, pending, merges, on>>
 
 Merge(w, l) ==
     /\ w # l /\ exists[w] /\ exists[l]
@@ -138,7 +182,8 @@ Merge(w, l) ==
     /\ active' = [active EXCEPT ![l] = FALSE]
     /\ merges' = Append(merges, [w |-> w, l |-> l, undone |-> FALSE,
                                   sd |-> deleted[l], sa |-> active[l]])
-    /\ UNCHANGED <<exists, pending, off>>
+    /\ on' = on \ {Key(l)}
+    /\ UNCHANGED <<exists, pending, off, unsub>>
 
 Undo(i) ==
     /\ i \in 1..Len(merges)
@@ -151,30 +196,53 @@ Undo(i) ==
          /\ active' = [active EXCEPT ![l] = merges[i].sa]
          \* the user turns the loser back on
          /\ off' = IF merges[i].sd THEN off ELSE off \ {Key(l)}
+         /\ on' = IF merges[i].sd THEN on \ {Key(l)} ELSE on
     /\ merges' = [merges EXCEPT ![i].undone = TRUE]
-    /\ UNCHANGED <<exists, pending>>
+    /\ UNCHANGED <<exists, pending, unsub>>
 
-HardDelete(r) ==
-    /\ exists[r]
+DeleteRow(r) ==
     /\ exists' = [exists EXCEPT ![r] = FALSE]
     /\ deleted' = [deleted EXCEPT ![r] = FALSE]
     /\ active' = [active EXCEPT ![r] = FALSE]
     /\ pending' = [pending EXCEPT ![r] = FALSE]
-    \* D2: deleting a rule says the user accepts it coming back
-    /\ off' = off \ {Key(r)}
     /\ merges' = [i \in 1..Len(merges) |->
                     [merges[i] EXCEPT !.w = IF @ = r THEN None ELSE @,
                                       !.l = IF @ = r THEN None ELSE @]]
+    /\ unsub' = unsub \ {r}
+
+HardDelete(r) ==
+    /\ exists[r]
+    /\ DeleteRow(r)
+    \* D2: deleting a rule says the user accepts it coming back
+    /\ off' = off \ {Key(r)}
+    /\ on' = on \ {Key(r)}
+
+\* Stop the source and drop the card with its files: the user wants no more
+\* episodes of this show.
+Unsubscribe(r) ==
+    /\ exists[r]
+    /\ ~IsLoser(r)
+    \* unsubscribe_card refuses a disabled card whose show another card has on
+    /\ deleted[r] => ~Taken(r)
+    /\ off' = off \cup {Key(r)}
+    /\ on' = on \ {Key(r)}
+    /\ IF UnsubscribeBuries
+       THEN /\ deleted' = [deleted EXCEPT ![r] = TRUE]
+            /\ active' = [active EXCEPT ![r] = FALSE]
+            /\ unsub' = unsub \cup {r}
+            /\ UNCHANGED <<exists, pending, merges>>
+       ELSE DeleteRow(r)
 
 Next ==
     \/ \E r \in Rules : RefreshCreates(r)
-    \/ \E r \in Rules : UserCreates(r)
+    \/ \E r \in Rules : UserSubscribes(r)
     \/ \E r \in Rules : ActivatePending(r)
     \/ \E r \in Rules : Disable(r)
     \/ \E r \in Rules : Enable(r)
     \/ \E w, l \in Rules : Merge(w, l)
     \/ \E i \in 1..MaxMerges : Undo(i)
     \/ \E r \in Rules : HardDelete(r)
+    \/ \E r \in Rules : Unsubscribe(r)
 
 Bound == Len(merges) <= MaxMerges
 
@@ -192,9 +260,29 @@ EnabledCardDownloads == \A r \in Rules : ShownEnabled(r) => Downloads(r)
 MergedLoserNeverDownloads == \A r \in Rules : IsLoser(r) => ~Downloads(r)
 
 \* Every saved rule appears somewhere in the WebUI: the bangumi list, the
-\* pending-review list, or the merge history (as a loser).
+\* pending-review list, or the merge history (as a loser), unless the user
+\* unsubscribed it without keeping the card.
 NoInvisibleRule ==
-    \A r \in Rules : exists[r] => Listed(r) \/ InPendingList(r) \/ IsLoser(r)
+    \A r \in Rules : exists[r] =>
+        Listed(r) \/ InPendingList(r) \/ IsLoser(r) \/ r \in unsub
+
+\* A show the user subscribed again is on, or nothing stops the refresh from
+\* building it.
+ResubscribedShowComesBack ==
+    \A k \in on :
+        \/ \E r \in Rules : exists[r] /\ ~deleted[r] /\ Key(r) = k
+        \/ ~\E s \in Rules : exists[s] /\ deleted[s] /\ Key(s) = k
+
+\* A show has at most one card in the WebUI. Undoing the merge of a disabled
+\* loser after the show was added again breaks it (BangumiLifecycleSameShow
+\* expects the failure); BangumiLifecycleSameShowNoMerge shows that no
+\* subscribe, refresh, disable, enable or unsubscribe does.
+OneCardPerShow ==
+    \A r, s \in Rules : r # s /\ Listed(r) /\ Listed(s) => Key(r) # Key(s)
+
+\* A card the user unsubscribed without keeping stays out of every list.
+UnsubscribedCardStaysHidden ==
+    \A r \in unsub : exists[r] => ~Listed(r) /\ ~InPendingList(r)
 
 \* A show the user disabled gets no new episodes until the user turns it back
 \* on (enables it, adds it again, deletes the rule, or undoes the merge).

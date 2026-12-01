@@ -3,3 +3,6 @@ MergedLoserNeverDownloads pass
 EnabledCardDownloads pass
 NoInvisibleRule pass
 DisabledShowStaysOff pass
+UnsubscribedCardStaysHidden pass
+ResubscribedShowComesBack pass
+OneCardPerShow pass
