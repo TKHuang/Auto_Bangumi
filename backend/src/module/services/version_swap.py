@@ -54,8 +54,11 @@ Two failures can come after the old file was retired, and both keep its id
 file still in place from the retired one PikPak still lists.
 
 A swap fails ``rule_disabled`` before it removes anything when the rule of
-the release switched to, or of the release it replaces, is disabled. Only a
-release the user assigned to an episode (``manual_assign``) is not read again
+the release switched to, or of the release it replaces, is disabled. It is
+cancelled before it removes anything when the slot is pinned to
+another release (the user chose it after the swap was requested): checked
+when the step starts and again in the write that records the file to retire.
+Only a release the user assigned to an episode (``manual_assign``) is not read again
 for its episode: the parser misread it, which is why the user chose. "Use
 this one" (``conflict_resolve``) is checked like any other swap.
 
@@ -273,6 +276,7 @@ class _SwapSnapshot:
     episode_key: str
     official_name: str
     active_member_id: Optional[int]
+    pinned_member_id: Optional[int]
     to_member_id: int
     to_torrent_id: Optional[int]
     from_member_id: Optional[int]
@@ -365,7 +369,7 @@ class VersionSwapService:
                 SwapTrigger.MANUAL_SWITCH if slot.pinned_member_id is not None else SwapTrigger.AUTO_UPGRADE
             )
             swap = await self.repo.create_swap(
-                slot.id, desired, trigger, from_member_id=slot.active_member_id
+                slot.id, desired, trigger, from_member_id=slot.active_member_id, honor_pin=True
             )
             if swap is not None:
                 await self.session.flush()
@@ -409,6 +413,8 @@ class VersionSwapService:
                 return False
             if ctx.rule_disabled and _before_retire(ctx):
                 return await self._fail(ctx, SwapError.RULE_DISABLED, "the rule is disabled")
+            if _pinned_elsewhere(ctx) and _before_retire(ctx):
+                return await self._cancel(ctx)
             handler = {
                 SwapStep.REQUESTED: self._requested,
                 SwapStep.FETCHING: self._fetching,
@@ -472,6 +478,7 @@ class VersionSwapService:
             episode_key=slot.episode_key,
             official_name=slot.official_name,
             active_member_id=slot.active_member_id,
+            pinned_member_id=slot.pinned_member_id,
             to_member_id=to_member.id,
             to_torrent_id=to_torrent.id if to_torrent else None,
             from_member_id=swap.from_member_id,
@@ -495,6 +502,40 @@ class VersionSwapService:
         moved = await self.repo.advance_swap(ctx.swap_id, ctx.step, new_step, **values)
         await self.session.commit()
         return moved
+
+    async def _leave_before_retire(
+        self, ctx: _SwapSnapshot, new_step: SwapStep, **values
+    ) -> Optional[bool]:
+        """``_advance`` out of the steps where nothing is removed yet (to
+        ``old_retired``, or recording the file ``staged`` retires), unless
+        the slot is pinned to another release by now: then the swap is
+        cancelled instead. The pin is read after the swap's write, under
+        SQLite's write lock, so a pin committed since ``_load`` counts and
+        none can commit before this one. True once written, False when the
+        swap moved meanwhile, None when it was cancelled."""
+        if not await self.repo.advance_swap(ctx.swap_id, ctx.step, new_step, **values):
+            await self.session.commit()
+            return False
+        if await self.repo.pinned_elsewhere(ctx.slot_id, ctx.to_member_id):
+            await self.session.rollback()
+            await self._cancel(ctx)
+            return None
+        await self.session.commit()
+        return True
+
+    async def _cancel(self, ctx: _SwapSnapshot) -> bool:
+        """The user pinned another release before anything was removed:
+        cancel, clean what was staged, leave every file as it is."""
+        values: dict = {}
+        if ctx.staging_task_id or self._is_staged_copy(ctx):
+            await self.downloader.cleanup_staging(
+                ctx.staging,
+                ctx.staging_task_id,
+                ctx.staging_file_id if self._is_staged_copy(ctx) else None,
+            )
+            values.update(staging_task_id=None, staging_file_id=None)
+        logger.info(f"[VersionSwap] Swap {ctx.swap_id} cancelled: the slot is pinned to another version")
+        return await self._advance(ctx, SwapStep.CANCELLED, **values)
 
     async def _fail(
         self, ctx: _SwapSnapshot, code: str, detail: str, clean: bool = True, retired: bool = False
@@ -639,10 +680,10 @@ class VersionSwapService:
                 return await self._fail(
                     ctx, SwapError.NAME_TAKEN, f"{holders[0].name} already holds the official name"
                 )
-            return await self._advance(ctx, SwapStep.OLD_RETIRED)
+            return await self._leave_before_retire(ctx, SwapStep.OLD_RETIRED) is not False
         if ctx.retired_file_id is None:
             if not holders:
-                return await self._advance(ctx, SwapStep.OLD_RETIRED)
+                return await self._leave_before_retire(ctx, SwapStep.OLD_RETIRED) is not False
             if len(holders) > 1:
                 return await self._fail(
                     ctx, SwapError.RETIRE_REFUSED, "several files hold the official name"
@@ -656,11 +697,12 @@ class VersionSwapService:
                     f"{target.name} is not the download of the release it replaces",
                 )
             action = self.policy.retire_action
-            if not await self._advance(
+            recorded = await self._leave_before_retire(
                 ctx, SwapStep.STAGED,
                 retired_file_id=target.file_id, retired_action=action,
-            ):
-                return False
+            )
+            if not recorded:
+                return recorded is None
         else:
             target = _recorded_retire_target(ctx, holders)
             action = ctx.retired_action or self.policy.retire_action
@@ -885,6 +927,11 @@ def _before_retire(ctx: _SwapSnapshot) -> bool:
     return ctx.step in (SwapStep.REQUESTED, SwapStep.FETCHING) or (
         ctx.step == SwapStep.STAGED and ctx.retired_file_id is None
     )
+
+
+def _pinned_elsewhere(ctx: _SwapSnapshot) -> bool:
+    """The user pinned a release other than the one this swap switches to."""
+    return ctx.pinned_member_id not in (None, ctx.to_member_id)
 
 
 def _is_retired(ctx: _SwapSnapshot, file: FileIdentity) -> bool:

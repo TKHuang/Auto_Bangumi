@@ -257,6 +257,10 @@ class SlotPlanner:
         self, slot, undecided: list[Candidate], result: PlanResult
     ) -> None:
         members = {c.torrent_id: await self._member(slot.id, c) for c in undecided}
+        # Adding the members took SQLite's write lock: read the slot again so
+        # a pin committed after ``plan`` read it decides, and no other pin
+        # can commit before this plan does.
+        slot = await self.repo.get_slot(slot.id, fresh=True)
         new_facts = {
             c.torrent_id: replace(c.facts, member_id=members[c.torrent_id].id) for c in undecided
         }
@@ -298,7 +302,7 @@ class SlotPlanner:
         elif isinstance(decision, Replace):
             swap = await self.repo.create_swap(
                 slot_id, decision.to_member_id, SwapTrigger.AUTO_UPGRADE,
-                from_member_id=decision.from_member_id,
+                from_member_id=decision.from_member_id, honor_pin=True,
             )
             if swap is not None:
                 await self.session.flush()

@@ -35,6 +35,10 @@ from module.domain.models.torrent import Torrent
 _INSERT_CHUNK = 500
 
 
+class _PinnedElsewhere(Exception):
+    """Rolls back the savepoint of a swap whose slot is pinned to another member."""
+
+
 def _chunks(rows: list[dict]) -> list[list[dict]]:
     """Rows in groups small enough for one multi-row INSERT's bound parameters."""
     return [rows[i : i + _INSERT_CHUNK] for i in range(0, len(rows), _INSERT_CHUNK)]
@@ -437,8 +441,15 @@ class EpisodeVersionRepository:
         trigger: SwapTrigger,
         from_member_id: Optional[int] = None,
         deadline_at: Optional[datetime] = None,
+        honor_pin: bool = False,
     ) -> Optional[VersionSwap]:
-        """A new requested swap, or None while the slot already has one in flight."""
+        """A new requested swap, or None while the slot already has one in flight.
+
+        ``honor_pin`` (a swap nobody asked for): also None when the slot is
+        pinned to another member. The slot is read after the insert, so this
+        session holds SQLite's write lock: a pin committed after the caller
+        read the slot is seen, and none can commit before this transaction.
+        """
         swap = VersionSwap(
             slot_id=slot_id,
             from_member_id=from_member_id,
@@ -450,9 +461,20 @@ class EpisodeVersionRepository:
         try:
             async with self.session.begin_nested():
                 self.session.add(swap)
+                if honor_pin:
+                    await self.session.flush()
+                    if await self.pinned_elsewhere(slot_id, to_member_id):
+                        raise _PinnedElsewhere
         except IntegrityError:
             return None
+        except _PinnedElsewhere:
+            return None
         return swap
+
+    async def pinned_elsewhere(self, slot_id: int, member_id: int) -> bool:
+        """The slot, read now, is gone or pinned to a member other than ``member_id``."""
+        slot = await self.get_slot(slot_id, fresh=True)
+        return slot is None or slot.pinned_member_id not in (None, member_id)
 
     async def inflight_swap(self, slot_id: int) -> Optional[VersionSwap]:
         result = await self.session.execute(

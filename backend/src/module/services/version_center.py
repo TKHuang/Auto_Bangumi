@@ -456,6 +456,9 @@ async def switch(
     if not await repo.set_pinned(slot.id, member.id, slot_version):
         await session.rollback()
         return _stale()
+    if await repo.inflight_swap(slot.id) is not None:
+        await session.rollback()
+        return _in_flight()
     if member.hold_reason is not None:
         await repo.clear_hold(member.id, member.version)
     swap_id = None
@@ -489,6 +492,9 @@ async def follow_latest(session: AsyncSession, slot_id: int, slot_version: int) 
     if not await repo.set_pinned(slot.id, None, slot_version):
         await session.rollback()
         return _stale()
+    if await repo.inflight_swap(slot.id) is not None:
+        await session.rollback()
+        return _in_flight()
     slot = await repo.get_slot(slot.id, fresh=True)
     members = await repo.members_of(slot.id)
     view = await _Slots(session).view(slot, members, False)
