@@ -9,6 +9,7 @@ from sqlalchemy.orm import contains_eager, joinedload
 from module.domain.models.bangumi import Bangumi
 from module.domain.models.merge_history import BangumiMergeHistory
 from module.domain.models.series import Series
+from module.repositories.batching import in_chunks
 from module.repositories.exceptions import ConcurrentModificationError
 
 # Load the series in the same SELECT as the bangumi. A second query could run
@@ -137,12 +138,13 @@ class BangumiRepository:
 
     async def get_by_ids(self, ids: Collection[int]) -> dict[int, Bangumi]:
         """``get_by_id`` for many ids in one query; a missing id is absent."""
-        if not ids:
-            return {}
-        result = await self.session.execute(
-            select(Bangumi).options(_WITH_SERIES).where(Bangumi.id.in_(list(ids)))
-        )
-        return {row.id: row for row in result.scalars()}
+        found: dict[int, Bangumi] = {}
+        for chunk in in_chunks(ids):
+            result = await self.session.execute(
+                select(Bangumi).options(_WITH_SERIES).where(Bangumi.id.in_(chunk))
+            )
+            found.update((row.id, row) for row in result.scalars())
+        return found
 
     async def get_listed(self) -> list[Bangumi]:
         """The bangumi the WebUI lists: every saved row but those pending

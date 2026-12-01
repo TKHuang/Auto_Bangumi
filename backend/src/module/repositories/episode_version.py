@@ -31,6 +31,7 @@ from module.domain.models.episode_version import (
     VersionSwap,
 )
 from module.domain.models.torrent import Torrent
+from module.repositories.batching import in_chunks
 
 _INSERT_CHUNK = 500
 
@@ -68,12 +69,13 @@ class EpisodeVersionRepository:
 
     async def get_slots(self, slot_ids: Collection[int]) -> dict[int, EpisodeSlot]:
         """``get_slot`` for many ids in one query; a missing id is absent."""
-        if not slot_ids:
-            return {}
-        result = await self.session.execute(
-            select(EpisodeSlot).where(EpisodeSlot.id.in_(list(slot_ids)))
-        )
-        return {slot.id: slot for slot in result.scalars()}
+        found: dict[int, EpisodeSlot] = {}
+        for chunk in in_chunks(slot_ids):
+            result = await self.session.execute(
+                select(EpisodeSlot).where(EpisodeSlot.id.in_(chunk))
+            )
+            found.update((slot.id, slot) for slot in result.scalars())
+        return found
 
     async def get_slot_by_key(self, key: EpisodeKey) -> Optional[EpisodeSlot]:
         result = await self.session.execute(
@@ -90,18 +92,17 @@ class EpisodeVersionRepository:
         """``get_slot_by_key`` for many keys in one query, read fresh; a key
         with no slot is absent."""
         wanted = set(keys)
-        if not wanted:
-            return {}
-        result = await self.session.execute(
-            select(EpisodeSlot)
-            .where(EpisodeSlot.series_id.in_({key.series_id for key in wanted}))
-            .execution_options(populate_existing=True)
-        )
         found: dict[EpisodeKey, EpisodeSlot] = {}
-        for slot in result.scalars():
-            key = EpisodeKey(slot.series_id, slot.season, slot.episode_key)
-            if key in wanted:
-                found[key] = slot
+        for chunk in in_chunks(sorted({key.series_id for key in wanted})):
+            result = await self.session.execute(
+                select(EpisodeSlot)
+                .where(EpisodeSlot.series_id.in_(chunk))
+                .execution_options(populate_existing=True)
+            )
+            for slot in result.scalars():
+                key = EpisodeKey(slot.series_id, slot.season, slot.episode_key)
+                if key in wanted:
+                    found[key] = slot
         return found
 
     async def create_slots(self, names: dict[EpisodeKey, str]) -> None:
@@ -240,16 +241,15 @@ class EpisodeVersionRepository:
     async def members_of_slots(self, slot_ids: Collection[int]) -> dict[int, list[SlotMember]]:
         """``members_of`` for many slots in one query; every id is a key."""
         grouped: dict[int, list[SlotMember]] = {slot_id: [] for slot_id in slot_ids}
-        if not grouped:
-            return grouped
-        result = await self.session.execute(
-            select(SlotMember)
-            .where(SlotMember.slot_id.in_(list(grouped)))
-            .order_by(SlotMember.slot_id, SlotMember.first_seen_at, SlotMember.id)
-            .execution_options(populate_existing=True)
-        )
-        for member in result.scalars():
-            grouped[member.slot_id].append(member)
+        for chunk in in_chunks(grouped):
+            result = await self.session.execute(
+                select(SlotMember)
+                .where(SlotMember.slot_id.in_(chunk))
+                .order_by(SlotMember.slot_id, SlotMember.first_seen_at, SlotMember.id)
+                .execution_options(populate_existing=True)
+            )
+            for member in result.scalars():
+                grouped[member.slot_id].append(member)
         return grouped
 
     async def members_of_torrent(self, torrent_id: int) -> list[SlotMember]:
@@ -487,15 +487,16 @@ class EpisodeVersionRepository:
 
     async def inflight_slot_ids(self, slot_ids: Collection[int]) -> set[int]:
         """The ids among ``slot_ids`` with an unfinished swap (``inflight_swap``)."""
-        if not slot_ids:
-            return set()
-        result = await self.session.execute(
-            select(VersionSwap.slot_id).where(
-                VersionSwap.slot_id.in_(list(slot_ids)),
-                VersionSwap.step.not_in(FINISHED_SWAP_STEPS),
+        found: set[int] = set()
+        for chunk in in_chunks(slot_ids):
+            result = await self.session.execute(
+                select(VersionSwap.slot_id).where(
+                    VersionSwap.slot_id.in_(chunk),
+                    VersionSwap.step.not_in(FINISHED_SWAP_STEPS),
+                )
             )
-        )
-        return set(result.scalars())
+            found.update(result.scalars())
+        return found
 
     async def inflight_swaps(self) -> list[VersionSwap]:
         result = await self.session.execute(
@@ -626,13 +627,12 @@ class EpisodeVersionRepository:
 
     async def delete_members(self, member_ids: Collection[int]) -> None:
         """Take members out of their slot; their torrents and files stay."""
-        if not member_ids:
-            return
-        await self.session.execute(
-            delete(SlotMember)
-            .where(SlotMember.id.in_(list(member_ids)))
-            .execution_options(synchronize_session=False)
-        )
+        for chunk in in_chunks(member_ids):
+            await self.session.execute(
+                delete(SlotMember)
+                .where(SlotMember.id.in_(chunk))
+                .execution_options(synchronize_session=False)
+            )
 
     async def find_swaps(
         self,

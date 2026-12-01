@@ -13,6 +13,7 @@ from module.domain.models.torrent import (
     normalize_hash,
 )
 from module.domain.value_objects import OwnedTorrents, TrackedTorrent, folder_contains
+from module.repositories.batching import in_chunks
 
 
 class TorrentRepository:
@@ -307,18 +308,17 @@ class TorrentRepository:
 
         Every id is a key, with an empty list when it has no visible torrent."""
         grouped: dict[int, list[Torrent]] = {bangumi_id: [] for bangumi_id in bangumi_ids}
-        if not grouped:
-            return grouped
-        stmt = (
-            select(Torrent)
-            .where(
-                Torrent.bangumi_id.in_(list(grouped)),
-                Torrent.state != TorrentState.EXCLUDED,
+        for chunk in in_chunks(grouped):
+            stmt = (
+                select(Torrent)
+                .where(
+                    Torrent.bangumi_id.in_(chunk),
+                    Torrent.state != TorrentState.EXCLUDED,
+                )
+                .order_by(Torrent.id)
             )
-            .order_by(Torrent.id)
-        )
-        for torrent in (await self.session.execute(stmt)).scalars():
-            grouped[torrent.bangumi_id].append(torrent)
+            for torrent in (await self.session.execute(stmt)).scalars():
+                grouped[torrent.bangumi_id].append(torrent)
         return grouped
 
     async def count_visible_by_bangumi(self) -> dict[int, int]:

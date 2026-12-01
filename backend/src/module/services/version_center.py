@@ -58,6 +58,7 @@ from module.domain.models.episode_version import (
 from module.domain.models.torrent import Torrent
 from module.domain.value_objects import EpisodeFile, ResponseModel
 from module.repositories.bangumi import BangumiRepository
+from module.repositories.batching import in_chunks
 from module.repositories.episode_version import EpisodeVersionRepository, release_facts
 from module.repositories.torrent import TorrentRepository
 
@@ -144,11 +145,11 @@ class _Slots:
         return self._auto_paused[series_id]
 
     async def torrents(self, members: list[SlotMember]) -> dict[int, Torrent]:
-        ids = {m.torrent_id for m in members}
-        if not ids:
-            return {}
-        rows = await self.session.execute(select(Torrent).where(Torrent.id.in_(ids)))
-        return {t.id: t for t in rows.scalars()}
+        found: dict[int, Torrent] = {}
+        for chunk in in_chunks(m.torrent_id for m in members):
+            rows = await self.session.execute(select(Torrent).where(Torrent.id.in_(chunk)))
+            found.update((t.id, t) for t in rows.scalars())
+        return found
 
     async def view(self, slot: EpisodeSlot, members: list[SlotMember], inflight: bool) -> SlotView:
         return SlotView.of(
@@ -772,9 +773,10 @@ async def _recheck(session, slot, target, group, reason, episode_key) -> Respons
 async def unversioned_conflict_ids(session: AsyncSession, torrent_ids: list[int]) -> set[int]:
     """Of ``torrent_ids``, those with no episode slot member: rename conflicts
     the version center does not list."""
-    if not torrent_ids:
-        return set()
-    rows = await session.execute(
-        select(SlotMember.torrent_id).where(SlotMember.torrent_id.in_(torrent_ids))
-    )
-    return set(torrent_ids) - set(rows.scalars())
+    with_member: set[int] = set()
+    for chunk in in_chunks(torrent_ids):
+        rows = await session.execute(
+            select(SlotMember.torrent_id).where(SlotMember.torrent_id.in_(chunk))
+        )
+        with_member.update(rows.scalars())
+    return set(torrent_ids) - with_member

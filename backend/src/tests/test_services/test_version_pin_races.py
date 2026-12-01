@@ -14,7 +14,9 @@ from module.domain.models.episode_version import SwapStep, SwapTrigger
 from module.repositories.episode_version import EpisodeVersionRepository
 from module.services import version_center
 from module.services.version_swap import VersionSwapService
-from tests.test_services.test_renamer_versions import stack  # noqa: F401
+from tests.test_services import test_renamer_versions
+
+stack = test_renamer_versions.stack
 
 pytestmark = pytest.mark.parametrize("action", ["trash", "delete"])
 
