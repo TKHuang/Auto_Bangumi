@@ -229,7 +229,7 @@ function subscribe() {
         loading.subscribe = true;
       },
       onSuccess() {
-        getAll();
+        getAll({ force: true });
         show.value = false;
       },
       onFinally() {
