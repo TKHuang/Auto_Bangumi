@@ -552,6 +552,122 @@ async def test_n11_an_enable_started_while_an_undo_checks_the_show_is_refused(db
     assert await _listed_of_identity(db_session) == [2]
 
 
+async def test_n11_a_merge_started_while_an_enable_checks_the_card_never_leaves_the_loser_on(db_session):
+    from module.repositories.bangumi import BangumiRepository
+    from module.services import bangumi_rules
+    from module.services.bangumi_merge import merge_and_commit
+
+    db_session.add(Series(id=1, mikan_bangumi_id=42, canonical_title="X", normalized_title="x",
+                          season=1, root_path="/X"))
+    await db_session.flush()
+    db_session.add_all([
+        Bangumi(id=1, series_id=1, mikan_subgroup_id=370, rss_link="", group_name="A"),
+        Bangumi(id=2, series_id=1, mikan_subgroup_id=371, rss_link="", group_name="B", deleted=True),
+    ])
+    await db_session.commit()
+    original = BangumiRepository.cards_of_identity
+    merge: list[asyncio.Task] = []
+
+    async def merge_in_other_session():
+        async with _other_session(db_session) as other:
+            return await merge_and_commit(other, winner_id=1, loser_id=2, merge_reason="x", merged_by="x")
+
+    async def enable_reads_then_merge_runs(repo, *args, **kwargs):
+        found = await original(repo, *args, **kwargs)
+        if kwargs.get("exclude") == 2 and not merge:
+            merge.append(asyncio.create_task(merge_in_other_session()))
+            await asyncio.sleep(0.05)
+        return found
+
+    with patch.object(BangumiRepository, "cards_of_identity", enable_reads_then_merge_runs):
+        await bangumi_rules.enable_rule(db_session, 2)
+        await merge[0]
+
+    db_session.expire_all()
+    assert await BangumiRepository(db_session).is_merged_loser(2)
+    loser = await _bangumi(db_session, 2)
+    assert loser.deleted and not loser.active
+
+
+async def test_n11_an_enable_whose_show_got_another_card_after_its_check_is_refused(db_session):
+    """TLC's path with the series lock on enable, merge and undo: the enable
+    of card 1 checks the show; meanwhile another session unsubscribes card 1,
+    subscribes the show again (card 2 comes back) and disables card 2. None
+    of those takes the series lock, so only the enable's write can notice."""
+    from module.repositories.bangumi import BangumiRepository
+    from module.services import bangumi_rules
+
+    db_session.add(Series(id=1, mikan_bangumi_id=42, canonical_title="X", normalized_title="x",
+                          season=1, root_path="/X"))
+    await db_session.flush()
+    db_session.add_all([
+        Bangumi(id=1, series_id=1, mikan_subgroup_id=371, rss_link="", group_name="B"),
+        Bangumi(id=2, series_id=1, mikan_subgroup_id=371, rss_link="", group_name="B",
+                deleted=True, active=False),
+    ])
+    await db_session.commit()
+    original = BangumiRepository.cards_of_identity
+    others: list[asyncio.Task] = []
+
+    async def unsubscribe_resubscribe_disable():
+        async with _other_session(db_session) as other:
+            await BangumiRepository(other).bury(1)
+            await other.commit()
+            revived = await bangumi_rules.revive_for_subscribe(
+                other, 1, 371, rss_id=None, rss_link_of=lambda sg: f"rss/{sg}"
+            )
+            await other.commit()
+            assert revived == [2]
+            assert (await bangumi_rules.disable_rule(other, 2, delete_files=False)).status
+
+    async def enable_reads_then_others_run(repo, *args, **kwargs):
+        found = await original(repo, *args, **kwargs)
+        if kwargs.get("exclude") == 1 and not others:
+            others.append(asyncio.create_task(unsubscribe_resubscribe_disable()))
+            await others[0]
+        return found
+
+    with patch.object(BangumiRepository, "cards_of_identity", enable_reads_then_others_run):
+        result = await bangumi_rules.enable_rule(db_session, 1)
+
+    assert result.status_code == 409
+    assert await _listed_of_identity(db_session) == [2]
+
+
+async def test_n11_an_undo_whose_show_came_back_after_its_check_is_refused(db_session):
+    """The undo checks the loser's show; meanwhile another session subscribes
+    the show again, which brings the buried card back and takes no series
+    lock. Restoring the disabled loser then would list two cards."""
+    from module.repositories.bangumi import BangumiRepository
+    from module.services import bangumi_rules
+    from module.services.bangumi_merge import undo_and_commit
+
+    history_id = await _merged_disabled_loser_and_buried_card(db_session)
+    original = BangumiRepository.cards_of_identity
+    others: list[asyncio.Task] = []
+
+    async def resubscribe():
+        async with _other_session(db_session) as other:
+            revived = await bangumi_rules.revive_for_subscribe(
+                other, 1, 371, rss_id=None, rss_link_of=lambda sg: f"rss/{sg}"
+            )
+            await other.commit()
+            assert revived == [3]
+
+    async def undo_reads_then_resubscribe_runs(repo, *args, **kwargs):
+        found = await original(repo, *args, **kwargs)
+        if kwargs.get("exclude") == 2 and not others:
+            others.append(asyncio.create_task(resubscribe()))
+            await others[0]
+        return found
+
+    with patch.object(BangumiRepository, "cards_of_identity", undo_reads_then_resubscribe_runs):
+        with pytest.raises(ValueError, match="undo unavailable"):
+            await undo_and_commit(db_session, history_id=history_id, undone_by="user")
+
+    assert await _listed_of_identity(db_session) == [3]
+
+
 # ------------------------- N12: a refused delete is not a done delete
 
 

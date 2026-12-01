@@ -141,9 +141,13 @@ async def undo_and_commit(
         ]
     await session.commit()
     async with bangumi_locks(ids), series_locks(series):
-        history = await BangumiMergeService(session).undo(
-            history_id=history_id, undone_by=undone_by, series_id=series[0] if series else None
-        )
+        try:
+            history = await BangumiMergeService(session).undo(
+                history_id=history_id, undone_by=undone_by, series_id=series[0] if series else None
+            )
+        except ValueError:
+            await session.rollback()
+            raise
         await session.commit()
         return history
 
@@ -273,15 +277,7 @@ class BangumiMergeService:
         # One card per show: a card added for the loser's show after the
         # merge (enabled or disabled, not buried or merged away) would stand
         # beside the loser in the WebUI. The user deletes or merges it first.
-        holders = await self._bangumi_repo.cards_of_identity(
-            loser.series_id, loser.mikan_subgroup_id, loser.rss_id, exclude=loser.id
-        )
-        if holders:
-            raise ValueError(
-                "bangumi id(s) "
-                + ", ".join(str(i) for i in holders)
-                + " now hold this show; delete or merge them first (undo unavailable)"
-            )
+        await self._refuse_taken_show(loser)
 
         # --- Execute: restore the loser's flags as they were before the merge ---
         snapshot = json.loads(history.loser_snapshot or "{}")
@@ -325,4 +321,20 @@ class BangumiMergeService:
         history.undone_by = undone_by
 
         await self.session.flush()
+        # A subscribe takes no series lock and may have brought a card of the
+        # show back since the check. From the flush on, no other connection
+        # can commit until this one does, so this second check is final; the
+        # caller rolls the undo back on the ValueError.
+        await self._refuse_taken_show(loser)
         return history
+
+    async def _refuse_taken_show(self, loser: Bangumi) -> None:
+        holders = await self._bangumi_repo.cards_of_identity(
+            loser.series_id, loser.mikan_subgroup_id, loser.rss_id, exclude=loser.id
+        )
+        if holders:
+            raise ValueError(
+                "bangumi id(s) "
+                + ", ".join(str(i) for i in holders)
+                + " now hold this show; delete or merge them first (undo unavailable)"
+            )

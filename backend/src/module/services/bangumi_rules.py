@@ -9,6 +9,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from module.concurrency.bangumi_lock import bangumi_locks, hash_locks, series_locks
 from module.concurrency.rename_lock import rename_lock_guard
 from module.conf import settings
+from module.domain.models.bangumi import Bangumi
 from module.domain.value_objects import ResponseModel, folder_key, gen_save_path
 from module.models.bangumi import BangumiRead, BangumiUpdate
 from module.repositories.bangumi import BangumiPatch, BangumiRepository, SeriesPatch
@@ -559,7 +560,11 @@ async def _disable_rules(
 async def enable_rule(session: AsyncSession, bangumi_id: int) -> ResponseModel:
     """Turn a rule back on. The show's series lock is held from the check
     that no other card the WebUI lists holds the show through the commit,
-    as a merge undo holds it, so the two never both bring a card back."""
+    as a merge undo holds it, so the two never both bring a card back. Paths
+    that take no series lock (unsubscribe, subscribe, disable, merge) may
+    still commit between the check and the write, so the checks run again
+    after the write, in its transaction: from the write on, no other
+    connection can commit until this one does."""
     bangumi_repo = BangumiRepository(session)
     data = await bangumi_repo.get_by_id(bangumi_id)
     if not data:
@@ -581,24 +586,16 @@ async def _enable_locked(session: AsyncSession, bangumi_id: int, series_id: int)
             f"{_title} moved to another show meanwhile. Reload and try again.",
             f"{_title} 已移到其他番剧，请重新加载后再试。",
         )
-    if await bangumi_repo.is_merged_loser(bangumi_id):
-        return _conflict(
-            f"{_title} was merged into another bangumi. Undo the merge instead.",
-            f"{_title} 已合并到其他番剧，请撤销合并。",
-        )
-    shown = await bangumi_repo.cards_of_identity(
-        data.series_id, data.mikan_subgroup_id, data.rss_id, exclude=bangumi_id
-    )
-    if shown:
-        # A buried card offered by a stale page: turning it on beside the
-        # card the WebUI lists for the show would show two cards.
-        return _conflict(
-            f"{_title} already has card #{shown[0]} for this show. Enable that card instead.",
-            f"{_title} 已有同一部番的卡片 #{shown[0]}，请启用那张卡片。",
-        )
+    refused = await _enable_refused(bangumi_repo, data, _title)
+    if refused:
+        return refused
 
     try:
         await bangumi_repo.update_simple(bangumi_id, BangumiPatch(deleted=False, active=True))
+        refused = await _enable_refused(bangumi_repo, data, _title)
+        if refused:
+            await session.rollback()
+            return refused
         await session.commit()
     except IntegrityError:
         await session.rollback()
@@ -608,6 +605,28 @@ async def _enable_locked(session: AsyncSession, bangumi_id: int, series_id: int)
         )
 
     return _ok(f"Enable rule for {_title}", f"启用 {_title} 规则")
+
+
+async def _enable_refused(
+    bangumi_repo: BangumiRepository, data: Bangumi, title: str
+) -> ResponseModel | None:
+    """Why ``data`` may not come back on: it is a merged loser, or another
+    card the WebUI lists holds its show (a buried card offered by a stale
+    page would stand beside it). None when it may."""
+    if await bangumi_repo.is_merged_loser(data.id):
+        return _conflict(
+            f"{title} was merged into another bangumi. Undo the merge instead.",
+            f"{title} 已合并到其他番剧，请撤销合并。",
+        )
+    shown = await bangumi_repo.cards_of_identity(
+        data.series_id, data.mikan_subgroup_id, data.rss_id, exclude=data.id
+    )
+    if shown:
+        return _conflict(
+            f"{title} already has card #{shown[0]} for this show. Enable that card instead.",
+            f"{title} 已有同一部番的卡片 #{shown[0]}，请启用那张卡片。",
+        )
+    return None
 
 
 async def retrigger_rename(session: AsyncSession, bangumi_id: int) -> ResponseModel:
