@@ -23,6 +23,7 @@ import type {
 } from '#/episode-version';
 
 localStorage.setItem('lang', 'zh-CN');
+await useMyI18n().ready;
 
 vi.mock('@/api/episode-versions', () => ({
   apiEpisodeVersions: {

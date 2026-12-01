@@ -12,6 +12,7 @@ import type { ConflictDecision, ConflictRun } from '@/utils/conflict-batch';
 import type { VersionConflict } from '#/episode-version';
 
 localStorage.setItem('lang', 'zh-CN');
+await useMyI18n().ready;
 
 const FILE_REMOVING = ['keep_current', 'use_this'];
 

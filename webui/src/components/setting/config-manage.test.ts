@@ -9,6 +9,7 @@ import { useMyI18n } from '@/hooks/useMyI18n';
 import { initConfig } from '#/config';
 
 localStorage.setItem('lang', 'zh-CN');
+await useMyI18n().ready;
 
 vi.mock('@/api/config', () => ({
   apiConfig: { getConfig: vi.fn(), updateConfig: vi.fn() },
