@@ -13,9 +13,6 @@ from module.conf import VERSION, settings, setup_logger
 from module.database.engine import AsyncSessionLocal
 from module.repositories.user import UserRepository
 from module.scheduler.engine import AsyncScheduler
-from module.scheduler.jobs.enrichment_retry import enrichment_retry_job
-from module.scheduler.jobs.rename import rename_job
-from module.scheduler.jobs.rss_refresh import rss_refresh_job
 from module.security.password import hash_password
 
 setup_logger(reset=True)
@@ -87,43 +84,22 @@ async def lifespan(app: FastAPI):
         else:
             logger.info("Users exist, skipping default user creation")
 
+    from module.api.v1.program import _add_all_schedules, set_scheduler
+
     scheduler = AsyncScheduler()
     await scheduler.start()
-    logger.info("Scheduler started")
-
-    await scheduler.add_schedule(
-        rename_job,
-        trigger="interval",
-        id="rename",
-        seconds=settings.program.rename_time,
-    )
-    await scheduler.add_schedule(
-        rss_refresh_job,
-        trigger="interval",
-        id="rss_refresh",
-        seconds=settings.program.rss_time,
-    )
-    await scheduler.add_schedule(
-        enrichment_retry_job,
-        trigger="interval",
-        id="enrichment_retry",
-        seconds=settings.program.enrichment_retry_time,
-    )
+    set_scheduler(scheduler)
+    await _add_all_schedules()
     logger.info(
         f"Scheduled jobs: rename ({settings.program.rename_time}s), "
         f"rss_refresh ({settings.program.rss_time}s), "
         f"enrichment_retry ({settings.program.enrichment_retry_time}s)"
     )
 
-    from module.api.v1.program import set_scheduler
-
-    set_scheduler(scheduler)
-
-    yield
-
-    if scheduler:
+    try:
+        yield
+    finally:
         await scheduler.stop()
-        logger.info("Scheduler stopped")
     logger.info("Application shutdown complete")
 
 

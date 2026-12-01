@@ -175,9 +175,9 @@ async def enrichment_retry_job() -> None:
     Registered with scheduler at settings.program.enrichment_retry_time interval (default 300s).
     Errors are logged but don't crash the scheduler.
 
-    A process-wide lock prevents two ticks from racing on the same pending rows
-    (APScheduler v4 cannot enforce ``max_running_jobs=1`` at the schedule
-    level, so we enforce it here).
+    A process-wide lock prevents two runs from racing on the same pending
+    rows (the scheduler never overlaps its own runs; the lock also covers a
+    direct call).
     """
     if _enrichment_retry_lock.locked():
         logger.info("[enrichment_retry] previous tick still running — skipping")

@@ -356,9 +356,9 @@ async def rss_refresh_job() -> None:
     Delegates feed processing to RssPipeline for lock + mikan enrichment + create.
     Errors are logged but do not crash the scheduler.
 
-    APScheduler v4 cannot enforce ``max_running_jobs=1`` at the schedule level,
-    so we take a process-wide ``_rss_refresh_lock`` to make sure two ticks of
-    this job never run at the same time.  Per-feed locking (``RssLockRegistry``)
+    The scheduler never overlaps two runs of one schedule; the process-wide
+    ``_rss_refresh_lock`` also keeps this tick and the "Refresh all"
+    endpoint from running at the same time.  Per-feed locking (``RssLockRegistry``)
     still applies for the manual refresh path defined in api/v1/rss.py.
     """
     lock = await try_acquire_refresh_lock()

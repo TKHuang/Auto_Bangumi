@@ -1,116 +1,146 @@
+"""A small asyncio scheduler for the app's recurring jobs.
+
+Each schedule is one task on the app's event loop: it runs the job as soon
+as the schedule is added, then on a fixed grid every ``seconds``. One
+schedule never runs its job twice at once; grid points that pass while the
+job runs are skipped, not queued. ``wake`` runs the job now (or once more
+right after a run in progress). A job's exception is logged and the
+schedule carries on.
+
+Removing a schedule stops its future runs and lets a run in progress
+finish, so saving the config never cuts a refresh in half; a schedule
+added again under the same id waits for that run instead of overlapping
+it. ``stop`` cancels every schedule, running jobs included, and returns
+once all of their tasks have ended.
+"""
+
 from __future__ import annotations
 
 import asyncio
 import logging
-from contextlib import AsyncExitStack
-from typing import Any, Callable
-
-from apscheduler import AsyncScheduler as APAsyncScheduler, ConflictPolicy, ScheduleLookupError  # type: ignore[import-not-found]
-from apscheduler.datastores.memory import MemoryDataStore  # type: ignore[import-not-found]
-from apscheduler.triggers.interval import IntervalTrigger  # type: ignore[import-not-found]
+from collections.abc import Awaitable, Callable
+from dataclasses import dataclass, field
 
 logger = logging.getLogger(__name__)
 
+Job = Callable[[], Awaitable[None]]
+
+
+class ScheduleLookupError(LookupError):
+    """No schedule has this id."""
+
+
+@dataclass
+class Schedule:
+    id: str
+    func: Job
+    seconds: float
+    wake: asyncio.Event = field(default_factory=asyncio.Event)
+    removed: bool = False
+    running: bool = False
+    task: asyncio.Task | None = None
+
 
 class AsyncScheduler:
-    def __init__(self, data_store: MemoryDataStore | None = None):
-        self.data_store = data_store or MemoryDataStore()
-        self._scheduler: APAsyncScheduler | None = None
+    def __init__(self) -> None:
+        self._schedules: dict[str, Schedule] = {}
+        self._run_locks: dict[str, asyncio.Lock] = {}
+        self._tasks: set[asyncio.Task] = set()
         self._started = False
-        self._exit_stack: AsyncExitStack | None = None
 
     async def __aenter__(self) -> AsyncScheduler:
         await self.start()
         return self
 
-    async def __aexit__(self, exc_type: Any, exc_val: Any, exc_tb: Any) -> None:
+    async def __aexit__(self, *exc: object) -> None:
         await self.stop()
+
+    @property
+    def is_running(self) -> bool:
+        return self._started
 
     async def start(self) -> None:
         if self._started:
             logger.warning("Scheduler already started")
             return
-
-        self._exit_stack = AsyncExitStack()
-        await self._exit_stack.__aenter__()
-
-        self._scheduler = APAsyncScheduler(data_store=self.data_store)
-        await self._exit_stack.enter_async_context(self._scheduler)  # type: ignore[arg-type]
-        await self._scheduler.start_in_background()  # type: ignore[attr-defined]
         self._started = True
         logger.info("Scheduler started")
 
     async def stop(self) -> None:
-        if not self._started or self._scheduler is None:
+        if not self._started:
             logger.warning("Scheduler not started")
             return
-
-        if self._exit_stack is not None:
-            await self._exit_stack.__aexit__(None, None, None)
-
         self._started = False
+        self._schedules.clear()
+        tasks = list(self._tasks)
+        for task in tasks:
+            task.cancel()
+        await asyncio.gather(*tasks, return_exceptions=True)
         logger.info("Scheduler stopped")
 
-    @property
-    def is_running(self) -> bool:
-        return self._started and self._scheduler is not None
-
-    async def add_schedule(
-        self,
-        func: Callable[..., Any],
-        trigger: str | IntervalTrigger = "interval",
-        id: str | None = None,
-        conflict_policy: str | ConflictPolicy = ConflictPolicy.do_nothing,
-        **trigger_args: Any,
-    ) -> Any:
-        """Schedule ``func`` on a recurring interval.
-
-        Note: APScheduler v4 does NOT accept ``max_running_jobs`` on
-        ``add_schedule`` (only on ``configure_task``). To enforce that a job
-        never runs more than once concurrently, the job body itself must take a
-        process-wide lock — see ``module.concurrency.rss_lock.RssLockRegistry``
-        and ``module.concurrency.rename_lock.try_acquire_rename_lock`` for the
-        existing patterns.
-        """
-        if not self._started or self._scheduler is None:
+    async def add_schedule(self, func: Job, *, id: str, seconds: float) -> Schedule:
+        """Run ``func`` now and every ``seconds`` after. An id already
+        scheduled keeps its schedule, and that one is returned."""
+        if not self._started:
             raise RuntimeError("Scheduler not started")
-
-        if isinstance(trigger, str):
-            if trigger == "interval":
-                if "seconds" in trigger_args and trigger_args["seconds"] <= 0:
-                    raise ValueError("Interval must be positive")
-                trigger_obj = IntervalTrigger(**trigger_args)
-            else:
-                raise ValueError(f"Unsupported trigger type: {trigger}")
-        else:
-            trigger_obj = trigger
-
-        if isinstance(conflict_policy, str):
-            conflict_policy = ConflictPolicy[conflict_policy.lower()]
-
-        schedule_id = await self._scheduler.add_schedule(
-            func,
-            trigger_obj,
-            id=id,
-            conflict_policy=conflict_policy,
+        if seconds <= 0:
+            raise ValueError("Interval must be positive")
+        if id in self._schedules:
+            return self._schedules[id]
+        schedule = Schedule(id=id, func=func, seconds=seconds)
+        schedule.task = asyncio.get_running_loop().create_task(
+            self._loop(schedule), name=f"schedule:{id}"
         )
-        return await self._scheduler.get_schedule(schedule_id)
+        self._tasks.add(schedule.task)
+        schedule.task.add_done_callback(self._tasks.discard)
+        self._schedules[id] = schedule
+        return schedule
 
     async def remove_schedule(self, job_id: str) -> None:
-        if not self._started or self._scheduler is None:
-            raise RuntimeError("Scheduler not started")
+        schedule = self._schedules.pop(job_id, None)
+        if schedule is None:
+            raise ScheduleLookupError(job_id)
+        schedule.removed = True
+        if not schedule.running:
+            schedule.task.cancel()
 
-        await self._scheduler.remove_schedule(job_id)
+    async def get_schedule(self, job_id: str) -> Schedule | None:
+        return self._schedules.get(job_id)
 
-    async def get_schedule(self, job_id: str) -> Any:
-        if not self._started or self._scheduler is None:
-            raise RuntimeError("Scheduler not started")
+    def wake(self, job_id: str) -> None:
+        """Run the job now, or once more as soon as its current run ends."""
+        schedule = self._schedules.get(job_id)
+        if schedule is None:
+            raise ScheduleLookupError(job_id)
+        schedule.wake.set()
 
-        try:
-            return await self._scheduler.get_schedule(job_id)
-        except ScheduleLookupError:
-            return None
+    async def _loop(self, schedule: Schedule) -> None:
+        loop = asyncio.get_running_loop()
+        lock = self._run_locks.setdefault(schedule.id, asyncio.Lock())
+        due = loop.time()
+        while True:
+            delay = due - loop.time()
+            if delay > 0:
+                try:
+                    async with asyncio.timeout(delay):
+                        await schedule.wake.wait()
+                except TimeoutError:
+                    pass
+            schedule.wake.clear()
+            async with lock:
+                schedule.running = True
+                try:
+                    await schedule.func()
+                except Exception:
+                    logger.exception(f"Scheduled job {schedule.id} failed")
+                finally:
+                    schedule.running = False
+            if schedule.removed:
+                return
+            now = loop.time()
+            while due <= now:
+                due += schedule.seconds
 
 
 def create_scheduler() -> AsyncScheduler:
-    return AsyncScheduler(data_store=MemoryDataStore())
+    return AsyncScheduler()

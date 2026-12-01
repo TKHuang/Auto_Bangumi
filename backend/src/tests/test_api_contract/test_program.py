@@ -62,7 +62,7 @@ class TestProgramStop:
 
     async def test_stop_ignores_missing_schedules(self, mock_scheduler):
         set_scheduler(mock_scheduler)
-        from apscheduler import ScheduleLookupError
+        from module.scheduler.engine import ScheduleLookupError
 
         mock_scheduler.remove_schedule = AsyncMock(side_effect=ScheduleLookupError("x"))
 

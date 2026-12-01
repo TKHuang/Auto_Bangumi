@@ -272,14 +272,6 @@ def e2e_client(mock_downloader, fixture_request_content):
     # work correctly in all modules.
     mock_rc_class = MagicMock(return_value=fixture_request_content)
 
-    async def _safe_stop(self):
-        """Stop scheduler without triggering cancel-scope hang."""
-        if not self._started or self._scheduler is None:
-            return
-        self._started = False
-        self._scheduler = None
-        self._exit_stack = None
-
     # Patch create_downloader at the factory AND at every module that does
     # `from module.services.downloader.factory import create_downloader`.
     # Python's `from X import Y` binds Y in the importing module's namespace,
@@ -310,8 +302,6 @@ def e2e_client(mock_downloader, fixture_request_content):
         # from real Mikan (fixtures/mikan/episode_refs.json); unknown hash → 302.
         patch("module.mikan.client.MikanClient.fetch_episode_page", _fake_fetch_episode_page),
         patch.dict("module.concurrency.registry._LIMITERS", {"mikan": RateLimiter(2, 0)}),
-        # Patch scheduler stop to prevent APScheduler cancel-scope hang
-        patch("module.scheduler.engine.AsyncScheduler.stop", _safe_stop),
     ]
 
     for p in patches:

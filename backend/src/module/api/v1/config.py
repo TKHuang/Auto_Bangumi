@@ -26,7 +26,7 @@ async def get_config():
 async def _reschedule_jobs_with_current_config() -> None:
     """Re-add the recurring jobs so newly persisted intervals take effect.
 
-    APScheduler's ``IntervalTrigger`` is fixed at schedule-creation time, so
+    A schedule's interval is fixed when it is added, so
     bumping ``program.rss_time`` / ``program.rename_time`` /
     ``program.enrichment_retry_time`` only sticks if we drop and re-add the
     schedules. Without this the user changes the slider in the UI, hits Save,

@@ -1,9 +1,8 @@
 """Program control endpoints.
 
-The APScheduler process is managed solely by the app lifespan (main.py).
-These endpoints control scheduled jobs by adding/removing schedules,
-NOT by stopping/starting the scheduler process itself.
-This avoids anyio cancel-scope task-affinity errors.
+The scheduler is started and stopped only by the app lifespan (main.py).
+These endpoints pause, resume and restart the recurring jobs by removing
+and adding their schedules.
 """
 from __future__ import annotations
 
@@ -20,6 +19,8 @@ from module.api.middleware.auth import get_current_user
 from module.scheduler.jobs.enrichment_retry import enrichment_retry_job
 from module.scheduler.jobs.rename import rename_job
 from module.scheduler.jobs.rss_refresh import rss_refresh_job
+
+from module.scheduler.engine import ScheduleLookupError
 
 if TYPE_CHECKING:
     from module.scheduler import AsyncScheduler
@@ -52,7 +53,7 @@ async def _remove_all_schedules() -> None:
     for sid in _SCHEDULE_IDS:
         try:
             await scheduler.remove_schedule(sid)
-        except Exception:
+        except ScheduleLookupError:
             pass
 
 
@@ -60,20 +61,13 @@ async def _add_all_schedules() -> None:
     """Add all schedules with current config values."""
     scheduler = get_scheduler()
     await scheduler.add_schedule(
-        rename_job,
-        trigger="interval",
-        id="rename",
-        seconds=settings.program.rename_time,
+        rename_job, id="rename", seconds=settings.program.rename_time
     )
     await scheduler.add_schedule(
-        rss_refresh_job,
-        trigger="interval",
-        id="rss_refresh",
-        seconds=settings.program.rss_time,
+        rss_refresh_job, id="rss_refresh", seconds=settings.program.rss_time
     )
     await scheduler.add_schedule(
         enrichment_retry_job,
-        trigger="interval",
         id="enrichment_retry",
         seconds=settings.program.enrichment_retry_time,
     )
