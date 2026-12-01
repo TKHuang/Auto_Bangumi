@@ -1,4 +1,5 @@
 """Auth API endpoints."""
+import asyncio
 import os
 from datetime import timedelta
 
@@ -36,13 +37,13 @@ async def login(
     if user is None:
         # Spend the same CPU as a real verify so latency does not reveal
         # whether the username exists (timing-based account enumeration).
-        dummy_verify_password()
+        await asyncio.to_thread(dummy_verify_password)
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,
             detail="Invalid credentials",
         )
 
-    if not verify_password(form_data.password, user.password):
+    if not await asyncio.to_thread(verify_password, form_data.password, user.password):
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,
             detail="Invalid credentials",
@@ -138,7 +139,7 @@ async def update_password(
     repo = UserRepository(session)
 
     async with session.begin():
-        password_hash = hash_password(new_password)
+        password_hash = await asyncio.to_thread(hash_password, new_password)
         user = await repo.get_by_username(current_user)
         if not user:
             raise HTTPException(

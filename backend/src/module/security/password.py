@@ -2,10 +2,12 @@
 
 import bcrypt
 
-# A fixed bcrypt hash of an unguessable string. Used by ``dummy_verify_password``
-# to spend bcrypt-equivalent CPU for nonexistent users so login response time
-# does not leak whether a username is registered.
-_DUMMY_HASH = bcrypt.hashpw(b"unused", bcrypt.gensalt(rounds=12))
+# A fixed bcrypt hash (cost 12, the cost ``hash_password`` uses) of a random
+# string nobody kept. Used by ``dummy_verify_password`` to spend
+# bcrypt-equivalent CPU for nonexistent users so login response time does not
+# leak whether a username is registered. It is a constant so importing this
+# module does not spend a bcrypt round on every start.
+_DUMMY_HASH = b"$2b$12$buN8G6wAC89cgfV1h4guoOhVTkV5Coq5O7diWNAOUiQeF7w7siLJG"
 
 
 def hash_password(password: str) -> str:

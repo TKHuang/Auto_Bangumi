@@ -1,3 +1,4 @@
+import asyncio
 from typing import Optional
 
 from sqlalchemy import select
@@ -64,7 +65,7 @@ class UserRepository:
                 msg_en="User not found",
                 msg_zh="用户不存在",
             )
-        if not verify_password(user.password, db_user.password):
+        if not await asyncio.to_thread(verify_password, user.password, db_user.password):
             return ResponseModel(
                 status_code=401,
                 status=False,
@@ -90,7 +91,7 @@ class UserRepository:
         if update_user.username:
             db_user.username = update_user.username
         if update_user.password:
-            db_user.password = hash_password(update_user.password)
+            db_user.password = await asyncio.to_thread(hash_password, update_user.password)
 
         self.session.add(db_user)
         await self.session.flush()

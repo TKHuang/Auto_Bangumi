@@ -1,3 +1,4 @@
+import asyncio
 import logging
 import os
 from contextlib import asynccontextmanager
@@ -90,7 +91,7 @@ async def lifespan(app: FastAPI):
             await user_repo.create(
                 {
                     "username": "admin",
-                    "password": hash_password("adminadmin"),
+                    "password": await asyncio.to_thread(hash_password, "adminadmin"),
                 }
             )
             await session.commit()
