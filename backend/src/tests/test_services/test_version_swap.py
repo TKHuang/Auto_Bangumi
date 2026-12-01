@@ -10,6 +10,7 @@ I9  a failed swap leaves the file in use and the active member as they were,
 
 import posixpath
 from datetime import datetime, timedelta
+from typing import Optional
 
 import pytest
 import pytest_asyncio
@@ -975,21 +976,51 @@ async def test_the_retired_file_still_listed_for_a_moment_is_waited_out(world, m
     assert world.sleeps == list(RETIRED_SETTLE_DELAYS[:listings])
 
 
-async def test_a_conflict_from_the_retired_file_still_indexed_is_placed_again(world, monkeypatch):
-    place = world.cloud.place_file
-    answers = [RenameOutcome.CONFLICT]
+def conflict_once(world: World, monkeypatch, listed: list[FileIdentity]) -> None:
+    """The first ``place_file`` answers CONFLICT, and the listing right
+    after it shows ``listed`` under the name."""
+    place, list_folder = world.cloud.place_file, world.cloud.list_folder
+    state = {"fired": False, "pending": []}
 
     async def place_file(source, dest_folder, dest_name):
-        return answers.pop() if answers else await place(source, dest_folder, dest_name)
+        if not state["fired"]:
+            state.update(fired=True, pending=listed)
+            return RenameOutcome.CONFLICT
+        return await place(source, dest_folder, dest_name)
+
+    async def listing(folder):
+        extra, state["pending"] = state["pending"], []
+        return [*await list_folder(folder), *extra]
 
     monkeypatch.setattr(world.cloud, "place_file", place_file)
-    swap_id = await world.start("v2")
+    monkeypatch.setattr(world.cloud, "list_folder", listing)
 
-    await world.service().drive(swap_id)
+
+async def test_a_conflict_from_the_retired_file_still_indexed_is_placed_again(world, monkeypatch):
+    service = world.service()
+    swap_id = await run_to_old_retired(world, service)
+    retired = (await world.swap(swap_id)).retired_file_id
+    conflict_once(world, monkeypatch, [FileIdentity(SEASON, f"{OFFICIAL}.mp4", retired, 1000, V1_HASH)])
+
+    await service.drive(swap_id)
 
     state = await end_state(world, swap_id)
     assert (state["step"], state["official_hash"]) == (SwapStep.DONE, V2_HASH)
     assert world.sleeps == [RETIRED_SETTLE_DELAYS[0]]
+
+
+async def test_a_conflict_the_listing_cannot_explain_fails_at_once(world, monkeypatch):
+    service = world.service()
+    swap_id = await run_to_old_retired(world, service)
+    conflict_once(world, monkeypatch, [])
+
+    await service.drive(swap_id)
+
+    swap = await world.swap(swap_id)
+    assert swap.step == SwapStep.FAILED and swap.error_code == SwapError.NAME_TAKEN
+    assert "another file took the official name" in swap.error_detail
+    assert swap.retired_file_id == world.cloud.retired[0][0] and world.sleeps == []
+    assert world.cloud.live(SEASON)[f"{V2_NAME}.mp4"].torrent_hash == V2_HASH
 
 
 async def test_the_retired_file_listed_past_the_short_wait_leaves_the_swap_for_the_next_run(world, monkeypatch):
@@ -1098,6 +1129,98 @@ async def test_pikpak_waits_out_the_retired_file_still_in_the_listing(world):
     assert (swap.step, swap.error_code) == (SwapStep.DONE, None)
     assert drive.trash_calls == [[old]] and drive.id_of(f"{SEASON}/{OFFICIAL}.mp4") == new
     assert world.sleeps == list(RETIRED_SETTLE_DELAYS[:2])
+
+
+def season_reads_after_trash(drive: Drive, entry: dict, reads: Optional[set[int]] = None) -> None:
+    """Add ``entry`` to the Season folder's listings once something was
+    trashed: to every one, or to the n-th ones (from 1) in ``reads``."""
+    season = drive.id_of(SEASON)
+    request_get = drive._request_get
+    count = [0]
+
+    async def _request_get(url, params=None):
+        page = await request_get(url, params)
+        if drive.trash_calls and (params or {}).get("parent_id") == season:
+            count[0] += 1
+            if reads is None or count[0] in reads:
+                page["files"] = [*page["files"], dict(entry)]
+        return page
+
+    drive._request_get = _request_get
+
+
+def pikpak_in_season(world: World):
+    return pikpak_world(
+        world,
+        {"Bangumi": {"Show": {"Season 1": {f"{OFFICIAL}.mp4": 1000, f"{V2_NAME}.mp4": 1000}}}},
+        [pikpak_task(V1_HASH, f"{SEASON}/{OFFICIAL}.mp4"), pikpak_task(V2_HASH, f"{SEASON}/{V2_NAME}.mp4")],
+    )
+
+
+@pytest.mark.parametrize(
+    "entry",
+    [
+        {"id": "", "name": f"{OFFICIAL}.mp4", "kind": "drive#file", "size": "500"},
+        {"name": f"{OFFICIAL}.mp4", "kind": "drive#file", "size": "500"},
+        {"id": "a-folder", "name": f"{OFFICIAL}.mp4", "kind": "drive#folder", "size": "0"},
+    ],
+    ids=["empty-id", "no-id", "folder"],
+)
+async def test_pikpak_a_name_taken_by_an_entry_the_listing_leaves_out_fails_at_once(world, entry):
+    """Review (grok): a same-named folder or an entry with no id made place_file CONFLICT, and the swap waited 10 minutes."""
+    drive, service = pikpak_in_season(world)
+    old = drive.id_of(f"{SEASON}/{OFFICIAL}.mp4")
+    v2 = drive.id_of(f"{SEASON}/{V2_NAME}.mp4")
+    season_reads_after_trash(drive, entry)
+    world.cloud = None
+    swap_id = await world.start("v2")
+
+    await service.drive(swap_id)
+
+    swap = await world.swap(swap_id)
+    assert swap.step == SwapStep.FAILED and swap.error_code == SwapError.NAME_TAKEN
+    assert "another file took the official name" in swap.error_detail
+    assert swap.retired_file_id == old and world.sleeps == []
+    assert drive.items[v2]["name"] == f"{V2_NAME}.mp4" and drive.moves == []
+
+
+async def test_pikpak_a_conflict_from_the_retired_file_still_listed_waits_then_places(world):
+    drive, service = pikpak_in_season(world)
+    old, new = drive.id_of(f"{SEASON}/{OFFICIAL}.mp4"), drive.id_of(f"{SEASON}/{V2_NAME}.mp4")
+    ghost = {"id": old, "name": f"{OFFICIAL}.mp4", "kind": "drive#file", "size": "1000"}
+    season_reads_after_trash(drive, ghost, reads={2, 3})
+    world.cloud = None
+    swap_id = await world.start("v2")
+
+    await service.drive(swap_id)
+
+    swap = await world.swap(swap_id)
+    assert (swap.step, swap.error_code) == (SwapStep.DONE, None)
+    assert drive.id_of(f"{SEASON}/{OFFICIAL}.mp4") == new
+    assert world.sleeps == [RETIRED_SETTLE_DELAYS[0]]
+
+
+async def test_a_release_gone_while_the_retired_file_is_still_listed_keeps_its_id(world, monkeypatch):
+    """Review (thermo): killed after the retire; on the rerun v2 was gone and the listing still showed v1."""
+    swap_id = await world.start("v2")
+    world.cloud.crash_on(1)
+    await world.service().drive(swap_id)
+    swap = await world.swap(swap_id)
+    assert swap.step == SwapStep.STAGED and world.cloud.retired
+    world.cloud.files[swap.staging_file_id].state = "gone"
+    ghost = FileIdentity(SEASON, f"{OFFICIAL}.mp4", swap.retired_file_id, 1000, V1_HASH)
+    list_folder = world.cloud.list_folder
+
+    async def listing(folder):
+        return [*await list_folder(folder), ghost]
+
+    monkeypatch.setattr(world.cloud, "list_folder", listing)
+    await world.service().drive(swap_id)
+
+    swap = await world.swap(swap_id)
+    assert swap.step == SwapStep.FAILED and swap.error_code == SwapError.SOURCE_DEAD
+    assert swap.retired_file_id == world.cloud.retired[0][0]
+    assert (await world.slot()).active_member_id == world.members["v1"]
 
 
 class NoStaging(FakeCloud):

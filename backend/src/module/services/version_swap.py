@@ -37,7 +37,11 @@ a step that crashed anywhere is run again from the stored step:
                   file for a moment after it moved it to the recycle bin):
                   the step lists again after ``RETIRED_SETTLE_DELAYS``, then
                   waits for the next run, and fails ``name_taken`` only past
-                  ``RETIRED_SETTLE_TIMEOUT`` after the retire.
+                  ``RETIRED_SETTLE_TIMEOUT`` after the retire. ``place_file``
+                  answering CONFLICT waits only when the folder, listed
+                  again, shows the retired file and nothing else under the
+                  name; a name taken by anything the listing leaves out (a
+                  folder, an entry with no id) fails at once.
 * ``placed``      the old version's official subtitles are retired and that
                   is committed (``old_subtitles_retired``); then the new
                   release's subtitles take the official name and the staging
@@ -46,6 +50,8 @@ a step that crashed anywhere is run again from the stored step:
 Two failures can come after the old file was retired, and both keep its id
 (``retired_file_id``) so the owner can restore it: ``name_taken``, and
 ``source_dead`` when the release switched to vanished after the retire.
+``source_dead`` keeps any id ``staged`` recorded: a listing cannot tell the
+file still in place from the retired one PikPak still lists.
 
 A swap fails ``rule_disabled`` before it removes anything when the rule of
 the release switched to, or of the release it replaces, is disabled. Only a
@@ -618,11 +624,9 @@ class VersionSwapService:
         holders = _holders(ctx, source, files)
         current = await self._staged_file(source, ctx.season_folder, files)
         if current is None:
-            retired = ctx.retired_file_id is not None and not any(
-                f.file_id == ctx.retired_file_id for f in holders
-            )
             return await self._fail(
-                ctx, SwapError.SOURCE_DEAD, f"{source.name} is gone after it was checked", retired=retired
+                ctx, SwapError.SOURCE_DEAD, f"{source.name} is gone after it was checked",
+                retired=ctx.retired_file_id is not None,
             )
         if not current.complete:
             if _before_retire(ctx) and self._expired(ctx):
@@ -712,14 +716,15 @@ class VersionSwapService:
                 )
                 if outcome == RenameOutcome.OK:
                     return await self._record_placed(ctx, source)
-                if outcome == RenameOutcome.CONFLICT and ctx.retired_file_id is None:
+                if outcome != RenameOutcome.CONFLICT:
+                    logger.warning(f"[VersionSwap] Swap {ctx.swap_id}: placing {source.name} failed, will retry")
+                    return False
+                blocking = _holders(ctx, source, await self.downloader.list_folder(ctx.season_folder))
+                if not blocking or not all(_is_retired(ctx, f) for f in blocking):
                     return await self._fail(
                         ctx, SwapError.NAME_TAKEN,
                         "another file took the official name after the old one was retired", clean=False,
                     )
-                if outcome != RenameOutcome.CONFLICT:
-                    logger.warning(f"[VersionSwap] Swap {ctx.swap_id}: placing {source.name} failed, will retry")
-                    return False
             if delay is not None:
                 await self.sleep(delay)
         if self._expired(ctx):

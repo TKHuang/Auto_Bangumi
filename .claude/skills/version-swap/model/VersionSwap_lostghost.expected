@@ -1,0 +1,4 @@
+# Before the fix in _staged: killed after the retire, a rerun that found B
+# gone and the retired file still listed cleared its id (source_dead).
+FailedKeepsTheOld fail
+DownloadBeforeDelete pass

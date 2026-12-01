@@ -20,8 +20,9 @@
                  StTimeout    ... past the time limit, nothing recorded ->
                               failed timeout, nothing retired
                  StLost       B is gone after it was verified -> failed
-                              source_dead; when A was already retired its
-                              id stays recorded
+                              source_dead; a recorded id stays recorded (the
+                              listing cannot tell A still there from A
+                              retired and still listed)
                  StNotOwner   the file holding the name is not A's download
                               -> failed retire_refused, nothing retired
                  StRecord     write the id of the file holding the name
@@ -62,9 +63,12 @@ CONSTANTS
     ChecksComplete,        \* requested and staged wait while B downloads
                            \* again (FALSE: the code before, which took a
                            \* rechecked file's announced size as on disk)
-    WaitsOutGhost          \* old_retired waits while only the retired
+    WaitsOutGhost,         \* old_retired waits while only the retired
                            \* file's id still lists under the name (FALSE:
                            \* the code before, which failed name_taken)
+    LostKeepsRecordedId    \* staged keeps the recorded id on source_dead
+                           \* (FALSE: the code before, which kept it only
+                           \* when the listing no longer showed that file)
 
 Inflight == {"requested", "fetching", "staged", "old_retired", "placed"}
 
@@ -173,7 +177,7 @@ StLost ==
     /\ ChecksBeforeRetire
     /\ step = "staged" /\ newFile = "lost"
     /\ step' = "failed" /\ err' = "source_dead"
-    /\ IF ARetired
+    /\ IF LostKeepsRecordedId \/ (ARetired /\ ~ghost)
        THEN UNCHANGED <<recorded, victim>>
        ELSE recorded' = FALSE /\ victim' = "none"
     /\ UNCHANGED <<active, taskRec, oldFile, newFile, name, tasks, retires, intruded,
