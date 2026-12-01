@@ -117,7 +117,13 @@ function reloadQuietly() {
   }
 }
 
+// The full-screen panel is teleported to <body>, outside this kept-alive
+// page, so it hides while another page shows.
+const pageActive = ref(true);
+onDeactivated(() => (pageActive.value = false));
+
 onActivated(() => {
+  pageActive.value = true;
   account.load();
   if (!catalog.value && !loading.value) loadCatalog();
   else reloadQuietly();
@@ -460,7 +466,7 @@ const showBanner = computed(
 
     <Teleport to="body">
       <mikan-expand
-        v-if="isMobile && selected"
+        v-if="isMobile && selected && pageActive"
         :key="selected.id"
         fullscreen
         :mikan-id="selected.id"
