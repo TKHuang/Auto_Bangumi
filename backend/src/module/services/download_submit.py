@@ -21,6 +21,7 @@ from dataclasses import dataclass
 
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from module.concurrency.bangumi_lock import hash_locks
 from module.domain.models.torrent import Torrent
 from module.domain.value_objects import OwnedTorrents, TrackedTorrent
 from module.repositories.torrent import TorrentRepository
@@ -47,13 +48,17 @@ async def submit(
 ) -> SubmitResult:
     torrent_repo = TorrentRepository(session)
     hashes = [t.hash for t in torrents if t.hash]
-    held = await _held_before_submit(downloader, hashes) if rollback else None
-    ok = await downloader.add_torrents(
-        urls=[t.url for t in torrents],
-        save_path=save_path,
-        torrent_files=None,
-        tracked=await torrent_repo.tracked_by_hashes(hashes),
-    )
+    urls = [t.url for t in torrents]
+    # A delete of another bangumi's task of the same hash finishes first
+    # (or waits for this submit); see concurrency/bangumi_lock.py.
+    async with hash_locks(hashes):
+        held = await _held_before_submit(downloader, hashes) if rollback else None
+        ok = await downloader.add_torrents(
+            urls=urls,
+            save_path=save_path,
+            torrent_files=None,
+            tracked=await torrent_repo.tracked_by_hashes(hashes),
+        )
     if not ok:
         return SubmitResult(ok=False, save_path=save_path, submitted=[], added=[])
     return SubmitResult(

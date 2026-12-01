@@ -6,7 +6,7 @@ from dataclasses import dataclass
 
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from module.concurrency.bangumi_lock import bangumi_locks
+from module.concurrency.bangumi_lock import bangumi_locks, hash_locks
 from module.conf import settings
 from module.domain.filters import excludes_by_filter
 from module.domain.value_objects import ResponseModel
@@ -197,15 +197,20 @@ async def _cascade_delete_files(
     """Trash PikPak/qBittorrent files for every torrent reachable from this RSS.
     Raises when the downloader fails, so the feed stays for a retry instead of
     going with its files left behind."""
-    hashes = await rss_repo.collect_cascade_hashes(rss_id)
-    if not hashes:
+    candidates = await rss_repo.collect_cascade_hashes(rss_id)
+    if not candidates:
         return
-    downloader = create_downloader(settings)
-    await downloader.torrents_delete(
-        hashes,
-        await TorrentRepository(session).tracked_with_ownership(hashes),
-        delete_files=True,
-    )
+    async with hash_locks(candidates):
+        still = set(await rss_repo.collect_cascade_hashes(rss_id))
+        hashes = [h for h in candidates if h in still]
+        if not hashes:
+            return
+        downloader = create_downloader(settings)
+        await downloader.torrents_delete(
+            hashes,
+            await TorrentRepository(session).tracked_with_ownership(hashes),
+            delete_files=True,
+        )
 
 
 async def delete_feed(session: AsyncSession, rss_id: int, delete_files: bool) -> bool:

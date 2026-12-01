@@ -6,6 +6,7 @@ failure increments attempt_count + records last_error.
 """
 from __future__ import annotations
 
+from dataclasses import dataclass
 from datetime import datetime, timezone
 from typing import Optional
 
@@ -69,3 +70,99 @@ class PendingEnrichmentService:
                 PendingTorrentEnrichment.info_hash == info_hash
             )
         )
+
+
+@dataclass(frozen=True)
+class ResolvedPending:
+    bangumi_id: int
+    mikan_bangumi_url: str
+    short_circuited: bool
+
+
+async def resolve_with_mikan_url(
+    session: AsyncSession,
+    info_hash: str,
+    mikan_bangumi_url: str,
+    title: str,
+    season: int,
+) -> Optional[ResolvedPending]:
+    """The owner names the Mikan show and subgroup of a queued torrent
+    (``https://mikanani.me/Home/Bangumi/<id>#<subgroup>``). None when the
+    URL is not of that form or nothing is queued under ``info_hash``.
+
+    The show is found by its Mikan id (never a title fallback series). Its
+    card is, in order: the card already bound to this URL, the enabled card
+    of the show and subgroup, the show's tombstone brought back on
+    (``revive_for_subscribe``: same id and settings, as any explicit
+    subscribe), or a new card. The card is stamped with the URL so later
+    items of the show bind to it; the queued row goes. Commits."""
+    from module.conf import settings
+    from module.mikan.parser import (
+        MikanRef,
+        build_canonical_bangumi_url,
+        build_season_rss_url,
+        parse_canonical_bangumi_url,
+    )
+    from module.repositories.bangumi import BangumiRepository
+    from module.services.bangumi_rules import revive_for_subscribe
+    from module.services.identity_resolver import resolve_series_for_rss
+
+    ids = parse_canonical_bangumi_url(mikan_bangumi_url)
+    if ids is None:
+        return None
+    mikan_id, subgroup_id = ids
+    canonical = build_canonical_bangumi_url(mikan_id, subgroup_id)
+    row = (
+        await session.execute(
+            select(PendingTorrentEnrichment).where(PendingTorrentEnrichment.info_hash == info_hash)
+        )
+    ).scalar_one_or_none()
+    if row is None:
+        return None
+    pending_rss_id = row.rss_id
+    repo = BangumiRepository(session)
+    service = PendingEnrichmentService(session)
+
+    existing = await repo.get_by_mikan_bangumi_url(canonical)
+    if existing is not None:
+        await service.remove(info_hash)
+        await session.commit()
+        return ResolvedPending(existing.id, canonical, True)
+
+    resolved = await resolve_series_for_rss(
+        session,
+        rss_link=canonical,
+        parsed_title=title,
+        parsed_season=season,
+        mikan_ref=MikanRef(mikan_bangumi_id=mikan_id, mikan_subgroup_id=subgroup_id, canonical_title=title),
+    )
+    series_id = resolved.series.id
+    current = await repo.get_by_series_and_subgroup(series_id, subgroup_id)
+    short_circuited = current is not None
+    if current is None:
+        revived = await revive_for_subscribe(
+            session, series_id, subgroup_id, rss_id=pending_rss_id,
+            rss_link_of=lambda sg: build_season_rss_url(mikan_id, sg),
+        )
+        current = await repo.get_by_id(revived[0]) if revived else None
+    if current is None:
+        current = await repo.create({
+            "series_id": series_id,
+            "mikan_subgroup_id": subgroup_id,
+            "group_name": "Unknown",
+            "rss_link": "",
+            "rss_id": pending_rss_id,
+            "filter": ",".join(settings.rss_parser.filter),
+            "eps_collect": False,
+            "offset": 0,
+            "added": True,
+            "deleted": False,
+            "pending_review": False,
+            "active": True,
+        })
+    if not current.mikan_bangumi_url:
+        current.mikan_bangumi_url = canonical
+    bangumi_id = current.id
+    await service.remove(info_hash)
+    await session.commit()
+    return ResolvedPending(bangumi_id, canonical, short_circuited)

@@ -1,10 +1,19 @@
-"""Process-wide per-bangumi locks.
+"""Process-wide per-bangumi and per-info-hash locks.
 
 The RSS refresh holds a bangumi's lock from the fresh read of a torrent
 through its submit and the commit that records it. Disabling, deleting or
 moving that bangumi's downloader tasks takes the same lock before it reads
 the tasks to act on, so it waits for at most one in-flight submit and then
 sees the torrent that submit recorded.
+
+One info-hash may belong to two bangumi (one torrent row each); they share
+one downloader task. A delete of a bangumi's tasks holds ``hash_locks`` of
+the hashes it deletes from the moment it decides they are its own alone
+through the downloader call, and ``download_submit.submit`` holds the same
+locks around its downloader call. So a submit of the same hash for another
+bangumi either lands first (and the delete sees that bangumi's row and keeps
+the task) or after the delete (and adds the task again). Take hash locks
+after any bangumi lock, never the other way round.
 
 One uvicorn worker runs the app and the scheduler on one event loop, so an
 ``asyncio.Lock`` is enough. A multi-worker deployment would need a file- or
@@ -25,29 +34,50 @@ class _Entry:
     users: int = 0
 
 
-_entries: dict[int, _Entry] = {}
+class _KeyedLocks:
+    """One ``asyncio.Lock`` per key, dropped when nobody holds or waits."""
+
+    def __init__(self) -> None:
+        self._entries: dict[object, _Entry] = {}
+
+    async def _acquire(self, key) -> None:
+        entry = self._entries.setdefault(key, _Entry())
+        entry.users += 1
+        try:
+            await entry.lock.acquire()
+        except BaseException:
+            self._leave(key, entry)
+            raise
+
+    def _release(self, key) -> None:
+        entry = self._entries[key]
+        entry.lock.release()
+        self._leave(key, entry)
+
+    def locked(self, key) -> bool:
+        entry = self._entries.get(key)
+        return entry is not None and entry.lock.locked()
+
+    def _leave(self, key, entry: _Entry) -> None:
+        entry.users -= 1
+        if entry.users == 0:
+            del self._entries[key]
+
+    @asynccontextmanager
+    async def hold(self, keys: Iterable) -> AsyncIterator[None]:
+        held: list = []
+        try:
+            for key in sorted(set(keys)):
+                await self._acquire(key)
+                held.append(key)
+            yield
+        finally:
+            for key in reversed(held):
+                self._release(key)
 
 
-async def _acquire(bangumi_id: int) -> None:
-    entry = _entries.setdefault(bangumi_id, _Entry())
-    entry.users += 1
-    try:
-        await entry.lock.acquire()
-    except BaseException:
-        _leave(bangumi_id, entry)
-        raise
-
-
-def _release(bangumi_id: int) -> None:
-    entry = _entries[bangumi_id]
-    entry.lock.release()
-    _leave(bangumi_id, entry)
-
-
-def _leave(bangumi_id: int, entry: _Entry) -> None:
-    entry.users -= 1
-    if entry.users == 0:
-        del _entries[bangumi_id]
+_bangumi = _KeyedLocks()
+_hashes = _KeyedLocks()
 
 
 @asynccontextmanager
@@ -58,12 +88,19 @@ async def bangumi_locks(bangumi_ids: Iterable[int]) -> AsyncIterator[None]:
     deadlock. Never enter it with an SQLite write pending: the holder may
     need that write lock before it lets go.
     """
-    held: list[int] = []
-    try:
-        for bangumi_id in sorted(set(bangumi_ids)):
-            await _acquire(bangumi_id)
-            held.append(bangumi_id)
+    async with _bangumi.hold(bangumi_ids):
         yield
-    finally:
-        for bangumi_id in reversed(held):
-            _release(bangumi_id)
+
+
+def bangumi_locked(bangumi_id: int) -> bool:
+    """Whether someone holds the bangumi's lock now (tests and asserts)."""
+    return _bangumi.locked(bangumi_id)
+
+
+@asynccontextmanager
+async def hash_locks(hashes: Iterable[str]) -> AsyncIterator[None]:
+    """Hold the lock of every info-hash in ``hashes`` (any case) for the
+    block, in sorted order. Never enter it with an SQLite write pending, and
+    never take a bangumi lock inside it."""
+    async with _hashes.hold(h.lower() for h in hashes if h):
+        yield

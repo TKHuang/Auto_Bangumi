@@ -47,8 +47,12 @@ def site():
 
 @pytest.fixture
 async def account(site, tmp_path):
+    """Logged in, with the account's MyBangumi feed known (``MY_BANGUMI``):
+    a card is unsubscribed only through the account that owns its feed."""
     client = site.client(tmp_path / "mikan_session.enc")
+    site.subscriptions[(1, 1)] = 0
     await client.login("owner", "s3cret")
+    site.subscriptions.clear()
     site.calls.clear()
     return client
 
@@ -199,7 +203,7 @@ async def test_describe_finds_ids_in_rss_link_then_torrents(db_session):
 # ----------------------------------------------------------- mikan aggregate
 
 
-async def test_aggregate_keep_unsubscribes_then_detaches(db_session, account, site, downloader):
+async def test_aggregate_keep_unsubscribes_then_detaches_and_disables(db_session, account, site, downloader):
     site.subscriptions[(4031, 583)] = 0
     await _feed(db_session, 1, MY_BANGUMI, aggregate=True)
     await _rule(db_session, 10, rss_id=1)
@@ -212,7 +216,8 @@ async def test_aggregate_keep_unsubscribes_then_detaches(db_session, account, si
     }
     assert site.subscriptions == {}
     row = await _bangumi(db_session, 10)
-    assert row is not None and row.rss_id is None and row.deleted is False
+    assert row is not None and row.rss_id is None
+    assert row.deleted is True, "a kept card downloads no new episode"
     assert await _feed_exists(db_session, 1)
     downloader.torrents_delete.assert_not_called()
     assert (await subscription.describe_source(db_session, 10)).kind.value == "none"
@@ -307,7 +312,7 @@ async def test_subscribing_on_the_mikan_page_turns_a_disabled_rule_back_on(db_se
 
 async def test_subscribing_another_subgroup_moves_the_card_to_it(db_session, account, site, downloader):
     """Unsubscribed ANi (583), then subscribed LoliHouse (615): one card, now
-    LoliHouse's, never a second one."""
+    LoliHouse's, never a second one. ANi keeps a hidden stop record."""
     await _feed(db_session, 1, MY_BANGUMI, aggregate=True)
     await _rule(db_session, 10, rss_id=1)
     await subscription.unsubscribe_card(db_session, account, 10, keep_bangumi=False)
@@ -320,7 +325,8 @@ async def test_subscribing_another_subgroup_moves_the_card_to_it(db_session, acc
 
     db_session.expire_all()
     rules = (await db_session.execute(select(Bangumi.id, Bangumi.mikan_subgroup_id, Bangumi.deleted))).all()
-    assert rules == [(10, 615, False)]
+    assert rules == [(10, 615, False), (11, 583, True)]
+    assert await _shown_anywhere(db_session, 11) == ["series"], "only as card 10's series"
     row = await _bangumi(db_session, 10)
     assert row.group_name == "LoliHouse"
     assert row.rss_link.endswith("bangumiId=4031&subgroupid=615")
@@ -477,15 +483,16 @@ async def test_shared_feed_needs_confirmation(db_session, account, site, downloa
     assert await _feed_exists(db_session, 4)
 
     result = await subscription.unsubscribe_card(
-        db_session, account, 13, keep_bangumi=keep, confirm_shared_rss=True
+        db_session, account, 13, keep_bangumi=keep, confirm_shared_rss=True, confirmed_bangumi_ids=[13, 14],
     )
 
     assert site.calls == []
     assert not await _feed_exists(db_session, 4)
     if keep:
         assert sorted(result["kept_bangumi_ids"]) == [13, 14]
-        assert (await _bangumi(db_session, 13)).rss_id is None
-        assert (await _bangumi(db_session, 14)).rss_id is None
+        for kept in (13, 14):
+            row = await _bangumi(db_session, kept)
+            assert (row.rss_id, row.deleted) == (None, True)
         downloader.torrents_delete.assert_not_called()
     else:
         assert sorted(result["deleted_bangumi_ids"]) == [13, 14]
@@ -522,7 +529,10 @@ async def test_mikan_unsubscribe_handles_only_aggregate_rules(db_session, accoun
         db_session, account, mikan_bangumi_id=4031, subgroup_id=None, keep_bangumi=False
     )
 
-    assert result == {"remote": "unsubscribed", "kept_bangumi_ids": [], "deleted_bangumi_ids": [10]}
+    assert result == {
+        "remote": "unsubscribed", "kept_bangumi_ids": [], "deleted_bangumi_ids": [10],
+        "skipped_bangumi_ids": [], "changed_bangumi_ids": [],
+    }
     assert await _shown_anywhere(db_session, 10) == ["series"], "rule 12 keeps the series listed"
     await _refresh(db_session, 1, "c" * 40)
     assert [deleted for _, deleted, _ in await _rules_of(db_session)] == [True]

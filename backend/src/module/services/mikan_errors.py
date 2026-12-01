@@ -10,7 +10,9 @@ from typing import Any
 
 from module.mikan.account_client import (
     AUTH_FAILED,
+    INSECURE_SITE,
     LOGIN_REQUIRED,
+    SITE_CHANGED,
     UNEXPECTED,
     UNREACHABLE,
     MikanAccountError,
@@ -41,6 +43,17 @@ _REMOTE = {
         409,
         "Mikan rejected the saved password. Log in to Mikan again.",
         "Mikan 拒绝了已保存的密码，请重新登录 Mikan。",
+    ),
+    SITE_CHANGED: (
+        409,
+        "The Mikan site in Settings changed since you logged in. Log in to the new site; "
+        "your password is not sent there until you do.",
+        "设置中的 Mikan 站点已与登录时不同。请登录新站点；在你登录之前，不会把密码发送过去。",
+    ),
+    INSECURE_SITE: (
+        422,
+        "The Mikan site must use HTTPS before AutoBangumi sends your password to it.",
+        "Mikan 站点必须使用 HTTPS，AutoBangumi 才会发送你的密码。",
     ),
     UNREACHABLE: (502, "Cannot reach Mikan. Nothing was changed.", "无法连接 Mikan，未做任何变更。"),
     UNEXPECTED: (

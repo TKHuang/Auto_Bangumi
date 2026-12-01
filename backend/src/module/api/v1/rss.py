@@ -7,8 +7,10 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from module.api.middleware.auth import get_current_user
 from module.api.response import u_response
 from module.conf import settings
+from module.conf.log import mask_secrets
 from module.database.engine import get_db_session
 from module.domain.value_objects import APIResponse, BangumiParsingError, ResponseModel
+from module.mikan.session_store import mask_my_bangumi_url
 from module.models import (
     BangumiCandidate,
     RSSItem,
@@ -68,8 +70,17 @@ def _rss_update_to_dict(data: RSSUpdate) -> dict:
     path="", response_model=list[RSSItem], dependencies=[Depends(get_current_user)]
 )
 async def get_rss(session: AsyncSession = Depends(get_db_session)):
+    """Every feed, with a MyBangumi token cut to its last 4 characters in
+    the URL and the last error: the token reads the owner's subscriptions
+    from anywhere. The backend reads the stored URL by feed id."""
     rss_repo = RSSRepository(session)
-    return await rss_repo.get_all()
+    return [
+        RSSItem.model_validate(feed).model_copy(update={
+            "url": mask_my_bangumi_url(feed.url),
+            "last_error": mask_secrets(feed.last_error) if feed.last_error else feed.last_error,
+        })
+        for feed in await rss_repo.get_all()
+    ]
 
 
 @router.post(
@@ -203,6 +214,19 @@ async def update_rss(
 ):
     rss_repo = RSSRepository(session)
     update_dict = _rss_update_to_dict(data)
+    if "••••" in update_dict.get("url", ""):
+        # The WebUI saves the feed it listed: a masked URL that is the
+        # stored one keeps it; any other masked URL is no URL at all.
+        stored = await rss_repo.get_by_id(rss_id)
+        if stored is None or mask_my_bangumi_url(stored.url) != update_dict["url"]:
+            return JSONResponse(
+                status_code=422,
+                content={
+                    "msg_en": "Paste the whole RSS URL; a masked one cannot be saved.",
+                    "msg_zh": "请贴上完整的 RSS 链接，遮罩过的链接无法保存。",
+                },
+            )
+        del update_dict["url"]
     try:
         await rss_repo.update(rss_id, update_dict)
         await session.commit()

@@ -22,6 +22,7 @@ import html as html_module
 import re
 from dataclasses import dataclass, field
 from typing import Optional
+from urllib.parse import urlsplit
 
 SEASONS = ("春", "夏", "秋", "冬")
 DAY_LABELS = {
@@ -112,6 +113,35 @@ def _text(fragment: Optional[str]) -> str:
 
 def _attr(raw: Optional[str]) -> str:
     return html_module.unescape(raw or "").strip()
+
+
+def web_url(raw: Optional[str]) -> Optional[str]:
+    """An absolute http(s) link, else None: a page may not hand the WebUI a
+    ``javascript:``, ``data:`` or any other link."""
+    url = _attr(raw)
+    try:
+        parts = urlsplit(url)
+    except ValueError:
+        return None
+    if parts.scheme.lower() not in ("http", "https") or not parts.hostname:
+        return None
+    return url
+
+
+_BGM_HOSTS = {"bgm.tv", "bangumi.tv", "chii.in"}
+
+
+def bgm_url(raw: Optional[str]) -> Optional[str]:
+    """A link to Bangumi 番组计划 (bgm.tv, bangumi.tv, chii.in), else None."""
+    url = web_url(raw)
+    host = (urlsplit(url).hostname or "").lower() if url else ""
+    return url if host.removeprefix("www.") in _BGM_HOSTS else None
+
+
+def site_path(raw: Optional[str]) -> Optional[str]:
+    """A path on the Mikan site (``/...``, not ``//host``), else None."""
+    path = _attr(raw)
+    return path if path.startswith("/") and not path.startswith("//") and "\\" not in path else None
 
 
 def poster_path_of(raw: Optional[str]) -> Optional[str]:
@@ -245,12 +275,13 @@ def _episode_common(chunk: str) -> tuple[Optional[str], Optional[str], Optional[
     hash_match = _HASH_RE.search(chunk)
     magnet = _MAGNET_RE.search(chunk)
     torrent = _TORRENT_RE.search(chunk)
+    magnet_link = _attr(magnet.group(1)) if magnet else None
     return (
         title or None,
-        episode_path,
+        site_path(episode_path),
         hash_match.group(1).lower() if hash_match else None,
-        _attr(magnet.group(1)) if magnet else None,
-        _attr(torrent.group(1)) if torrent else None,
+        magnet_link if magnet_link and magnet_link.startswith("magnet:?") else None,
+        site_path(torrent.group(1)) if torrent else None,
     )
 
 
@@ -398,9 +429,9 @@ def parse_bangumi_page(html: str) -> BangumiPage:
         elif key.startswith("放送开始") and page.start_date is None:
             page.start_date = value or None
         elif key.startswith("官方网站") and page.official_url is None:
-            page.official_url = href
+            page.official_url = web_url(href)
         elif key.startswith("Bangumi") and page.bgm_url is None:
-            page.bgm_url = href
+            page.bgm_url = bgm_url(href)
 
     starts = list(_SUBGROUP_TEXT_RE.finditer(html))
     for i, m in enumerate(starts):

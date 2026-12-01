@@ -8,11 +8,28 @@ repeats the request once. One ``asyncio.Lock`` serializes the re-login, so
 many requests that find the cookies expired at once log in only once.
 
 Only Mikan's explicit refusal of the username or password (the login POST
-answers with the login form again, or sets no login cookie) marks the saved
-login ``auth_failed``; after that no request logs in again until the user
-logs in from the WebUI. A timeout, a DNS failure, a 5xx, a Cloudflare 403/503
-or any other answer never sets it, so a flaky network cannot lock the
-account out.
+answers 200 with the login form again) marks the saved login
+``auth_failed``; after that no request logs in again until the user logs in
+from the WebUI. A timeout, a DNS failure, a 5xx, a Cloudflare 403/503 or any
+other answer never sets it, so a flaky network cannot lock the account out.
+
+The saved login belongs to the site (scheme, host and port) the user logged
+in to. When ``settings.mikan.base_url`` names another site, the login is
+``site_changed``: no password, cookie or request that needs the login goes
+there until the user logs in to it from the WebUI. Logging in needs HTTPS
+(plain HTTP only on a loopback address, for a local test site). A redirect is
+followed only on the same site (``http://`` on its host goes on over
+HTTPS); a poster is never redirected. Every answer is read up to a size
+limit.
+
+A login, a logout and a re-login race: ``_epoch`` changes with every login
+the user makes and every logout, and nothing read under an older epoch is
+saved or sent again, so a logout always wins over a re-login in flight and
+a request that waited for a re-login is never repeated with another
+account's login.
+
+A subscribe or unsubscribe counts only when Mikan answers
+``{"success": true}``; any other answer is ``mikan_unexpected``.
 
 Nothing here logs or returns the password, a cookie or the MyBangumi token.
 """
@@ -26,7 +43,7 @@ import re
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from typing import Any, Callable, Optional
-from urllib.parse import urljoin, urlsplit
+from urllib.parse import urljoin, urlsplit, urlunsplit
 
 import httpx
 
@@ -39,11 +56,15 @@ LOGIN_REQUIRED = "mikan_login_required"
 AUTH_FAILED = "mikan_auth_failed"
 UNREACHABLE = "mikan_unreachable"
 UNEXPECTED = "mikan_unexpected"
+SITE_CHANGED = "mikan_site_changed"
+INSECURE_SITE = "mikan_insecure_site"
 
 _USER_AGENT = (
     "Mozilla/5.0 (Macintosh; Intel Mac OS X 14_0) AppleWebKit/605.1.15 "
     "(KHTML, like Gecko) Version/17.0 Safari/605.1.15"
 )
+MAX_PAGE_BYTES = 4 * 1024 * 1024
+MAX_POSTER_BYTES = 5 * 1024 * 1024
 _LOGIN_PATH = "/Account/Login"
 _VERIFY_PATH = "/Account/Manage"
 _MAX_REDIRECTS = 4
@@ -88,6 +109,33 @@ def _now() -> str:
 
 def _host(url: str) -> str:
     return (urlsplit(url).hostname or "").lower()
+
+
+_DEFAULT_PORTS = {"http": 80, "https": 443}
+
+
+def site_origin(url: Optional[str]) -> Optional[tuple[str, str, int]]:
+    """(scheme, host, port) of ``url``; None for anything but http(s)."""
+    try:
+        parts = urlsplit(url or "")
+        port = parts.port
+    except ValueError:
+        return None
+    scheme = parts.scheme.lower()
+    host = (parts.hostname or "").lower()
+    if scheme not in _DEFAULT_PORTS or not host:
+        return None
+    return scheme, host, port or _DEFAULT_PORTS[scheme]
+
+
+def _is_loopback(host: str) -> bool:
+    return host in ("localhost", "::1") or host.startswith("127.")
+
+
+def is_secure_site(url: str) -> bool:
+    """HTTPS, or plain HTTP on a loopback address (a local test site)."""
+    origin = site_origin(url)
+    return origin is not None and (origin[0] == "https" or _is_loopback(origin[1]))
 
 
 def _is_login_location(location: Optional[str]) -> bool:
@@ -143,17 +191,19 @@ def _json_body(response: httpx.Response) -> Any:
         return None
 
 
-def _explicit_failure(body: Any) -> Optional[str]:
-    """The message of a JSON body that says the call failed, else None."""
-    if not isinstance(body, dict):
-        return None
-    for key in ("success", "Success", "status", "Status", "ok"):
-        if key in body and body[key] is False:
-            for msg_key in ("message", "Message", "msg", "error", "Error"):
-                if isinstance(body.get(msg_key), str):
-                    return body[msg_key]
-            return ""
-    return None
+def _confirmed(body: Any) -> bool:
+    """True only for the answer Mikan gives a subscription change it made:
+    ``{"success": true}`` (real site, 2026-12-01). An empty object, a page,
+    a string ``"true"`` or anything else is not a confirmation."""
+    return isinstance(body, dict) and body.get("success", body.get("Success")) is True
+
+
+def _refusal_message(body: Any) -> str:
+    if isinstance(body, dict):
+        for key in ("message", "Message", "msg", "error", "Error"):
+            if isinstance(body.get(key), str):
+                return body[key]
+    return "no confirmation"
 
 
 class MikanAccountClient:
@@ -176,6 +226,8 @@ class MikanAccountClient:
         self._limiter = limiter
         self._transport = transport
         self._relogin_lock = asyncio.Lock()
+        # Which login the user made: changes with every login and logout.
+        self._epoch = 0
         # Bumped on every change of the login or of a subscription, so a
         # cache of pages read with the old state is never used again.
         self.generation = 0
@@ -185,34 +237,50 @@ class MikanAccountClient:
     def base_url(self) -> str:
         return self._base_url().rstrip("/")
 
+    def _on_bound_site(self, session: MikanSession) -> bool:
+        """The saved login belongs to the site the settings name now."""
+        origin = site_origin(session.base_url)
+        return origin is not None and origin == site_origin(self.base_url())
+
     def _load(self) -> Optional[MikanSession]:
         session = self._store.load()
-        if session is not None and _host(session.base_url) != _host(self.base_url()):
-            # Cookies are bound to the site they came from; a new base URL
-            # needs a new login (the credentials still work there).
+        if session is not None and not self._on_bound_site(session):
+            # Cookies are bound to the site they came from; the password was
+            # given for that site only and is not sent anywhere else.
             session.cookies = {}
-            session.base_url = self.base_url()
         return session
 
-    def _save(self, session: MikanSession) -> None:
+    def _save(self, session: MikanSession, epoch: Optional[int] = None) -> bool:
+        """Save ``session``, unless it was read under an older login
+        (``epoch``): a logout or a new login since then wins."""
+        if epoch is not None and epoch != self._epoch:
+            return False
         self._store.save(session)
         self.generation += 1
+        return True
+
+    def _state(self, session: MikanSession) -> str:
+        if not self._on_bound_site(session):
+            return "site_changed"
+        return "auth_failed" if session.auth_failed else "logged_in"
 
     def snapshot(self) -> AccountSnapshot:
         session = self._load()
         if session is None:
             return AccountSnapshot("logged_out", None, None, None, None, None)
+        state = self._state(session)
         return AccountSnapshot(
-            state="auth_failed" if session.auth_failed else "logged_in",
+            state=state,
             username=session.username,
             base_url=session.base_url or self.base_url(),
-            my_bangumi_rss_url=session.my_bangumi_rss_url,
+            my_bangumi_rss_url=session.my_bangumi_rss_url if state != "site_changed" else None,
             last_verified_at=session.last_verified_at,
             last_error=session.last_error,
         )
 
     def logout(self) -> None:
         self._store.clear()
+        self._epoch += 1
         self.generation += 1
 
     # ---------------------------------------------------------------- network
@@ -235,26 +303,64 @@ class MikanAccountClient:
         return {cookie.name: cookie.value for cookie in client.cookies.jar}
 
     async def _send(
-        self, client: httpx.AsyncClient, method: str, url: str, **kwargs: Any
+        self, client: httpx.AsyncClient, method: str, url: str, *,
+        max_bytes: Optional[int] = None, **kwargs: Any,
     ) -> httpx.Response:
-        """One request through the Mikan limiter. Network errors become
-        ``mikan_unreachable``."""
+        """One request through the Mikan limiter, its body read up to
+        ``max_bytes`` (``MAX_PAGE_BYTES``). Network errors become
+        ``mikan_unreachable``, a longer body ``mikan_unexpected``."""
+        limit = MAX_PAGE_BYTES if max_bytes is None else max_bytes
         limiter = self._limiter() if self._limiter else None
         try:
             if limiter is None:
-                response = await client.request(method, url, **kwargs)
-            else:
-                async with limiter:
-                    response = await client.request(method, url, **kwargs)
-                    limiter.record_result(response.status_code)
+                return await self._read(client, method, url, limit, **kwargs)
+            async with limiter:
+                response = await self._read(client, method, url, limit, **kwargs)
+                limiter.record_result(response.status_code)
+                return response
         except httpx.HTTPError as exc:
             raise MikanAccountError(
                 UNREACHABLE, f"Cannot reach Mikan: {type(exc).__name__}"
             ) from None
+
+    @staticmethod
+    async def _read(
+        client: httpx.AsyncClient, method: str, url: str, limit: int, **kwargs: Any
+    ) -> httpx.Response:
+        response = await client.send(client.build_request(method, url, **kwargs), stream=True)
+        try:
+            chunks: list[bytes] = []
+            size = 0
+            async for chunk in response.aiter_bytes():
+                size += len(chunk)
+                if size > limit:
+                    raise MikanAccountError(
+                        UNEXPECTED, f"Mikan answered more than {limit} bytes", status=response.status_code
+                    )
+                chunks.append(chunk)
+            response._content = b"".join(chunks)
+        finally:
+            await response.aclose()
         return response
 
+    def _same_site(self, url: str) -> Optional[str]:
+        """``url`` when it is on the Mikan site (``http://`` on its host and
+        default port goes on over HTTPS), else None."""
+        base = site_origin(self.base_url())
+        parts = urlsplit(url)
+        origin = site_origin(url)
+        if base is None or origin is None:
+            return None
+        if base[0] == "https" and origin == ("http", base[1], 80):
+            url = urlunsplit(("https", parts.netloc.rsplit(":", 1)[0] if parts.port else parts.netloc,
+                              parts.path, parts.query, parts.fragment))
+            origin = site_origin(url)
+        return url if origin == base else None
+
     async def _get(self, client: httpx.AsyncClient, path_or_url: str, **kwargs: Any) -> httpx.Response:
-        """GET that follows redirects by hand, stopping at the login page."""
+        """GET that follows redirects by hand, only on the Mikan site, and
+        stops at the login page. A redirect elsewhere comes back as it is
+        (callers take a 3xx for ``mikan_unexpected``)."""
         url = urljoin(self.base_url() + "/", path_or_url)
         for _ in range(_MAX_REDIRECTS):
             response = await self._send(client, "GET", url, **kwargs)
@@ -264,10 +370,10 @@ class MikanAccountClient:
                 return response
             if _is_login_location(location):
                 return response
-            nxt = urljoin(url, location)
-            # Mikan redirects to http:// on its own host; stay on https.
-            if urlsplit(nxt).scheme == "http" and _host(nxt) == _host(self.base_url()):
-                nxt = "https" + nxt[4:] if self.base_url().startswith("https") else nxt
+            nxt = self._same_site(urljoin(url, location))
+            if nxt is None:
+                logger.warning("[Mikan] Not following a redirect off the Mikan site")
+                return response
             url = nxt
         return response
 
@@ -292,6 +398,10 @@ class MikanAccountClient:
     async def _do_login(self, username: str, password: str) -> tuple[dict[str, str], Optional[str]]:
         """Log in with a fresh cookie jar. Returns (cookies, MyBangumi URL)."""
         base = self.base_url()
+        if not is_secure_site(base):
+            raise MikanAccountError(
+                INSECURE_SITE, "Mikan's site must use HTTPS before the password is sent to it"
+            )
         async with self._client() as client:
             page = await self._get(client, _LOGIN_PATH)
             self._raise_for_status(page, "the login page")
@@ -313,14 +423,17 @@ class MikanAccountClient:
             status = response.status_code
             location = response.headers.get("location")
             new_cookies = set(self._jar(client)) - before
+            # The one refusal Mikan gives (measured 2026-12-01): 200 with the
+            # login form again. Anything else may be a maintenance page or a
+            # proxy and never stops the automatic login.
             if status == 200 and looks_like_login_page(response.text):
                 raise MikanAccountError(AUTH_FAILED, "Mikan rejected the username or password")
             if status in (301, 302, 303, 307, 308) and _is_login_location(location) and not new_cookies:
-                raise MikanAccountError(AUTH_FAILED, "Mikan rejected the username or password")
+                raise MikanAccountError(UNEXPECTED, "Mikan sent the login back to the login page")
             if status not in (301, 302, 303, 307, 308):
                 self._raise_for_status(response, "the login")
                 if not new_cookies:
-                    raise MikanAccountError(AUTH_FAILED, "Mikan set no login cookie")
+                    raise MikanAccountError(UNEXPECTED, "Mikan answered the login without a login cookie")
 
             manage = await self._get(client, _VERIFY_PATH)
             if self._needs_login(manage):
@@ -341,13 +454,17 @@ class MikanAccountClient:
             return self._jar(client), rss_url
 
     async def login(self, username: str, password: str) -> AccountSnapshot:
-        """The user logs in from the WebUI. A failure leaves the saved login
-        as it was."""
+        """The user logs in from the WebUI, to the site the settings name.
+        A failure leaves the saved login as it was."""
         async with self._relogin_lock:
             cookies, rss_url = await self._do_login(username, password)
             previous = self._load()
-            if rss_url is None and previous and previous.username == username:
+            if (
+                rss_url is None and previous and previous.username == username
+                and self._on_bound_site(previous)
+            ):
                 rss_url = previous.my_bangumi_rss_url
+            self._epoch += 1
             self._save(MikanSession(
                 username=username,
                 password=password,
@@ -365,16 +482,26 @@ class MikanAccountClient:
         session = self._load()
         if session is None:
             raise MikanAccountError(LOGIN_REQUIRED, "Log in to Mikan first")
+        if not self._on_bound_site(session):
+            raise MikanAccountError(
+                SITE_CHANGED, "The Mikan site changed since the login; log in to the new site"
+            )
         if session.auth_failed:
             raise MikanAccountError(
                 AUTH_FAILED, "Mikan rejected the saved password; log in again"
             )
         return session
 
-    async def _relogin(self, stale_cookies: dict[str, str]) -> MikanSession:
+    def _changed_login(self) -> MikanAccountError:
+        return MikanAccountError(LOGIN_REQUIRED, "The Mikan login changed meanwhile; nothing was sent")
+
+    async def _relogin(self, stale_cookies: dict[str, str], epoch: int) -> MikanSession:
         """Log in again with the saved credentials, once for every request
-        that found ``stale_cookies`` expired."""
+        that found ``stale_cookies`` expired. Fails when the user logged in
+        or out since ``epoch``: the request belongs to that older login."""
         async with self._relogin_lock:
+            if epoch != self._epoch:
+                raise self._changed_login()
             session = self._require_session()
             if session.cookies and session.cookies != stale_cookies:
                 return session
@@ -385,33 +512,41 @@ class MikanAccountClient:
                     session.auth_failed = True
                     session.cookies = {}
                     session.last_error = exc.message
-                    self._save(session)
-                    logger.warning("[Mikan] Mikan rejected the saved password; automatic login stopped")
+                    if self._save(session, epoch):
+                        logger.warning("[Mikan] Mikan rejected the saved password; automatic login stopped")
+                if epoch != self._epoch:
+                    raise self._changed_login() from None
                 raise
+            if epoch != self._epoch:
+                raise self._changed_login()
             session.cookies = cookies
             session.my_bangumi_rss_url = rss_url or session.my_bangumi_rss_url
             session.last_verified_at = _now()
             session.last_error = None
-            self._save(session)
+            self._save(session, epoch)
             logger.info("[Mikan] Logged in to Mikan again with the saved credentials")
             return session
 
-    def _remember_cookies(self, session: MikanSession, client: httpx.AsyncClient) -> None:
+    def _remember_cookies(self, session: MikanSession, client: httpx.AsyncClient, epoch: int) -> None:
         jar = self._jar(client)
         if jar and jar != session.cookies:
             current = self._load()
             if current is not None and current.cookies == session.cookies:
                 current.cookies = jar
-                self._save(current)
+                self._save(current, epoch)
 
     async def _authed(
         self, method: str, path: str, *, json_body: Optional[dict] = None,
-        headers: Optional[dict[str, str]] = None,
+        headers: Optional[dict[str, str]] = None, epoch: Optional[int] = None,
     ) -> httpx.Response:
-        """A request that needs the login, with one transparent re-login."""
+        """A request that needs the login, with one transparent re-login.
+        Never sent with a login made after ``epoch`` (the caller's)."""
+        epoch = self._epoch if epoch is None else epoch
+        if epoch != self._epoch:
+            raise self._changed_login()
         session = self._require_session()
         if not session.cookies:
-            session = await self._relogin(session.cookies)
+            session = await self._relogin(session.cookies, epoch)
         for attempt in range(2):
             async with self._client(session.cookies) as client:
                 if method == "GET":
@@ -422,40 +557,41 @@ class MikanAccountClient:
                         headers={**(headers or {}), "X-Requested-With": "XMLHttpRequest"},
                     )
                 if not self._needs_login(response):
-                    self._remember_cookies(session, client)
+                    self._remember_cookies(session, client, epoch)
                     return response
             if attempt == 0:
-                session = await self._relogin(session.cookies)
+                session = await self._relogin(session.cookies, epoch)
         raise MikanAccountError(LOGIN_REQUIRED, "Mikan still asks to log in after a fresh login")
 
     async def verify(self) -> AccountSnapshot:
         """Check the saved login against ``/Account/Manage`` (logging in again
         when the cookies expired) and refresh the MyBangumi URL."""
+        epoch = self._epoch
         try:
-            response = await self._authed("GET", _VERIFY_PATH)
+            response = await self._authed("GET", _VERIFY_PATH, epoch=epoch)
             self._raise_for_status(response, "the account page")
         except MikanAccountError as exc:
             if exc.code in (UNREACHABLE, UNEXPECTED):
                 session = self._load()
                 if session is not None:
                     session.last_error = exc.message
-                    self._save(session)
+                    self._save(session, epoch)
             raise
+        rss_url = extract_my_bangumi_url(response.text, self.base_url())
         session = self._load()
+        if rss_url is None and session is not None and not session.my_bangumi_rss_url:
+            try:
+                page = await self._authed("GET", "/Home/MyBangumi", epoch=epoch)
+                if page.status_code == 200:
+                    rss_url = extract_my_bangumi_url(page.text, self.base_url())
+            except MikanAccountError:
+                pass
+            session = self._load()
         if session is not None:
-            rss_url = extract_my_bangumi_url(response.text, self.base_url())
-            if rss_url is None and not session.my_bangumi_rss_url:
-                try:
-                    page = await self._authed("GET", "/Home/MyBangumi")
-                    if page.status_code == 200:
-                        rss_url = extract_my_bangumi_url(page.text, self.base_url())
-                except MikanAccountError:
-                    pass
-                session = self._load() or session
             session.my_bangumi_rss_url = rss_url or session.my_bangumi_rss_url
             session.last_verified_at = _now()
             session.last_error = None
-            self._save(session)
+            self._save(session, epoch)
         return self.snapshot()
 
     # ----------------------------------------------------------- browsing
@@ -465,51 +601,70 @@ class MikanAccountClient:
         the page marks what the account subscribed.
 
         Mikan serves public pages to a dead cookie too, only rendered logged
-        out (no subscription marks). When the saved cookies came back with a
-        logged-out header, the client logs in again once with the saved
-        credentials and reads the page again; when that login fails, the
-        logged-out page is still returned, so browsing keeps working (a
-        refused password marks ``auth_failed`` as everywhere else)."""
+        out (no subscription marks), and may answer one with a redirect to
+        the login or a 401. Then the client logs in again once with the
+        saved credentials and reads the page again; when that login fails,
+        the page is read logged out (with no cookie), so browsing keeps
+        working (a refused password marks ``auth_failed`` as everywhere
+        else). A login for another site (``site_changed``) sends no cookie."""
+        epoch = self._epoch
         session = self._load()
-        cookies = session.cookies if session and not session.auth_failed else {}
+        usable = session is not None and not session.auth_failed and self._on_bound_site(session)
+        cookies = session.cookies if usable else {}
         text = await self._public_get(cookies, path, params)
-        if not cookies or not rendered_logged_out(text):
+        if text is not None and (not cookies or not rendered_logged_out(text)):
             return text
         try:
-            session = await self._relogin(cookies)
+            session = await self._relogin(cookies, epoch)
         except MikanAccountError as exc:
             logger.info(f"[Mikan] Saved login could not be renewed for a public page: {exc.code}")
+        else:
+            renewed = await self._public_get(session.cookies, path, params)
+            if renewed is not None:
+                return renewed
+        if text is not None:
             return text
-        return await self._public_get(session.cookies, path, params)
+        return await self._public_get({}, path, params)
 
     async def _public_get(
         self, cookies: dict[str, str], path: str, params: Optional[dict[str, Any]]
-    ) -> str:
+    ) -> Optional[str]:
+        """The page's text; None when Mikan asks the saved cookies to log in."""
         async with self._client(cookies) as client:
             response = await self._get(client, path, params=params)
             if self._needs_login(response):
+                if cookies:
+                    return None
                 raise MikanAccountError(UNEXPECTED, f"Mikan asked to log in for {path}")
             self._raise_for_status(response, path)
             return response.text
 
-    async def fetch_bytes(self, path: str) -> tuple[bytes, Optional[str]]:
-        """A public file (a poster) with no cookies. Returns (body, content type)."""
+    async def fetch_bytes(self, path: str, *, max_bytes: Optional[int] = None) -> tuple[bytes, Optional[str]]:
+        """A public file (a poster) with no cookies and no redirect, at most
+        ``max_bytes`` (``MAX_POSTER_BYTES``). Returns (body, content type)."""
+        limit = MAX_POSTER_BYTES if max_bytes is None else max_bytes
         async with self._client() as client:
-            response = await self._get(client, path)
+            response = await self._send(
+                client, "GET", urljoin(self.base_url() + "/", path), max_bytes=limit
+            )
             self._raise_for_status(response, "the poster")
             return response.content, response.headers.get("content-type")
 
     # ------------------------------------------------------- subscriptions
 
-    async def _post_subscription(self, path: str, body: dict) -> Any:
+    async def _post_subscription(self, path: str, body: dict, epoch: int) -> Any:
         """Mikan answers ``{"success": true}`` (tested on the real site,
-        2026-12-01) and needs no anti-forgery token."""
-        self.generation += 1
-        response = await self._authed("POST", path, json_body=body)
-        self._raise_for_status(response, path)
-        return _json_body(response)
+        2026-12-01) and needs no anti-forgery token. The page cache moves to
+        a new generation once Mikan answered (or failed to), so a page read
+        while the change was in flight is not kept."""
+        try:
+            response = await self._authed("POST", path, json_body=body, epoch=epoch)
+            self._raise_for_status(response, path)
+            return _json_body(response)
+        finally:
+            self.generation += 1
 
-    async def _learn_my_bangumi_url(self) -> None:
+    async def _learn_my_bangumi_url(self, epoch: int) -> None:
         """Mikan shows the MyBangumi link (on ``/Home/MyBangumi`` and ``/``)
         only once the account subscribes something, so a login with no
         subscription cannot find it: read it after a subscribe."""
@@ -517,36 +672,43 @@ class MikanAccountClient:
         if session is None or session.my_bangumi_rss_url:
             return
         try:
-            page = await self._authed("GET", "/Home/MyBangumi")
+            page = await self._authed("GET", "/Home/MyBangumi", epoch=epoch)
         except MikanAccountError:
             return
         rss_url = extract_my_bangumi_url(page.text, self.base_url()) if page.status_code == 200 else None
         session = self._load()
         if rss_url and session is not None:
             session.my_bangumi_rss_url = rss_url
-            self._save(session)
+            self._save(session, epoch)
 
     async def subscribe_bangumi(
         self, bangumi_id: int, subgroup_id: Optional[int], language: int = 0
     ) -> None:
+        epoch = self._epoch
         body = await self._post_subscription(
             "/Home/SubscribeBangumi",
             {"BangumiID": bangumi_id, "SubtitleGroupID": subgroup_id, "Language": language},
+            epoch,
         )
-        failure = _explicit_failure(body)
-        if failure is not None:
-            raise MikanAccountError(UNEXPECTED, f"Mikan refused the subscription: {failure}"[:200])
-        await self._learn_my_bangumi_url()
+        if not _confirmed(body):
+            raise MikanAccountError(
+                UNEXPECTED, f"Mikan did not confirm the subscription: {_refusal_message(body)}"[:200]
+            )
+        await self._learn_my_bangumi_url(epoch)
 
     async def unsubscribe_bangumi(self, bangumi_id: int, subgroup_id: Optional[int]) -> None:
-        """Mikan answers success for a show the account does not subscribe too."""
+        """Mikan answers success for a show the account does not subscribe
+        too. Only ``{"success": true}`` counts: nothing local may change on
+        an answer that does not say Mikan made the change."""
         body = await self._post_subscription(
             "/Home/UnsubscribeBangumi",
             {"BangumiID": bangumi_id, "SubtitleGroupID": subgroup_id},
+            self._epoch,
         )
-        failure = _explicit_failure(body)
-        if failure is not None:
-            raise MikanAccountError(UNEXPECTED, f"Mikan refused the unsubscription: {failure}"[:200])
+        if not _confirmed(body):
+            raise MikanAccountError(
+                UNEXPECTED, f"Mikan did not confirm the unsubscription: {_refusal_message(body)}"[:200]
+            )
 
 
 _ACCOUNT: Optional[MikanAccountClient] = None

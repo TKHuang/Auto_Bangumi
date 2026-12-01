@@ -105,6 +105,14 @@ def _parse_torrent_title(
     return torrent_name, 1, None, None
 
 
+def feed_error_text(exc: BaseException) -> str:
+    """The error a feed shows in the WebUI: the exception's message with
+    every secret (a MyBangumi token in a URL) masked."""
+    from module.conf.log import mask_secrets
+
+    return mask_secrets(str(exc))
+
+
 async def _trigger_downloads(
     session: AsyncSession,
     downloader,
@@ -428,7 +436,7 @@ async def run_refresh_once(rss_id: int | None = None) -> RefreshRunResult:
                             "[rss_refresh] fetch failed rss_id=%d name=%s: %s",
                             rss.id, rss.name, exc,
                         )
-                        await rss_repo.update_status(rss.id, "Error", str(exc))
+                        await rss_repo.update_status(rss.id, "Error", feed_error_text(exc))
                         await session.commit()
                         continue
 

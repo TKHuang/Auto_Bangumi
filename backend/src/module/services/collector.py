@@ -7,7 +7,7 @@ from typing import Literal, Optional
 
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from module.concurrency.bangumi_lock import bangumi_locks
+from module.concurrency.bangumi_lock import bangumi_locks, hash_locks
 from module.concurrency.rss_lock import shared_rss_locks
 from module.conf import settings
 from module.domain.models.torrent import Torrent
@@ -446,24 +446,25 @@ class SeasonCollectorService:
                 # its lock lets it land first, so its task goes too. One for a
                 # new bangumi lands first as well, and its hash stays.
                 async with bangumi_locks([*old_ids, *created_ids]):
-                    for hash_list, title, tracked, series_id in old_tasks:
-                        shared = await torrent_repo.get_hashes_owned_elsewhere(
-                            hash_list, created_ids
-                        ) | await torrent_repo.get_hashes_downloaded_by(
-                            hash_list, created_ids
-                        )
-                        hash_list = [
-                            h for h in hash_list if TorrentRepository._norm(h) not in shared
-                        ]
-                        if not hash_list:
-                            continue
-                        await downloader.torrents_delete(
-                            hash_list,
-                            torrent_repo.deleted_with_ownership(
-                                hash_list, tracked, series_id
-                            ),
-                            delete_files=delete_files,
-                        )
+                    for candidates, title, tracked, series_id in old_tasks:
+                        async with hash_locks(candidates):
+                            shared = await torrent_repo.get_hashes_owned_elsewhere(
+                                candidates, created_ids
+                            ) | await torrent_repo.get_hashes_downloaded_by(
+                                candidates, created_ids
+                            )
+                            hash_list = [
+                                h for h in candidates if TorrentRepository._norm(h) not in shared
+                            ]
+                            if not hash_list:
+                                continue
+                            await downloader.torrents_delete(
+                                hash_list,
+                                torrent_repo.deleted_with_ownership(
+                                    hash_list, tracked, series_id
+                                ),
+                                delete_files=delete_files,
+                            )
                         logger.info(
                             f"[Collector] Deleted {len(hash_list)} torrents for {title} "
                             f"(delete_files={delete_files})"

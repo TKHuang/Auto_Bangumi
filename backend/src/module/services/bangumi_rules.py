@@ -6,7 +6,7 @@ from collections.abc import Callable
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from module.concurrency.bangumi_lock import bangumi_locks
+from module.concurrency.bangumi_lock import bangumi_locks, hash_locks
 from module.concurrency.rename_lock import rename_lock_guard
 from module.conf import settings
 from module.domain.value_objects import ResponseModel, folder_key, gen_save_path
@@ -128,18 +128,35 @@ async def owned_hashes(
     return [h for h in hashes if h not in shared]
 
 
+async def delete_owned_tasks(
+    torrent_repo: TorrentRepository, downloader, bangumi, owner_ids: set[int] | None = None
+) -> bool:
+    """Delete the downloader tasks and files only this bangumi (or
+    ``owner_ids``) owns; True when there were any.
+
+    The hashes are locked, then read again: a bangumi outside ``owner_ids``
+    that got a row of one of them meanwhile keeps its task, and a submit of
+    one of them waits for the delete (``hash_locks``)."""
+    candidates = await owned_hashes(torrent_repo, bangumi, owner_ids)
+    if not candidates:
+        return False
+    async with hash_locks(candidates):
+        still = set(await owned_hashes(torrent_repo, bangumi, owner_ids))
+        hash_list = [h for h in candidates if h in still]
+        if not hash_list:
+            return False
+        await downloader.torrents_delete(
+            hash_list,
+            await torrent_repo.tracked_with_ownership(hash_list),
+            delete_files=True,
+        )
+    return True
+
+
 async def _trash_files(torrent_repo: TorrentRepository, bangumi) -> bool:
     """Delete the downloader tasks and files only this bangumi owns; True
     when there were any."""
-    hash_list = await owned_hashes(torrent_repo, bangumi)
-    if not hash_list:
-        return False
-    await create_downloader(settings).torrents_delete(
-        hash_list,
-        await torrent_repo.tracked_with_ownership(hash_list),
-        delete_files=True,
-    )
-    return True
+    return await delete_owned_tasks(torrent_repo, create_downloader(settings), bangumi)
 
 
 async def update_rule(
@@ -335,10 +352,29 @@ async def _delete_rule(
     )
 
 
-async def bury_rule(session: AsyncSession, bangumi_id: int) -> ResponseModel:
+def _card_changed(title: str) -> ResponseModel:
+    return ResponseModel(
+        status=False,
+        status_code=409,
+        msg_en=f"{title} changed meanwhile; nothing was changed. Reload and check it.",
+        msg_zh=f"{title} 在此期间已被修改，未做任何改动，请重新加载后确认。",
+        error_type="card_changed",
+    )
+
+
+async def bury_rule(
+    session: AsyncSession,
+    bangumi_id: int,
+    expect: Callable[[object], bool] | None = None,
+) -> ResponseModel:
     """Unsubscribe without keeping the card: delete its files and torrents
     and keep the row as a hidden tombstone (``BangumiRepository.bury``), so
-    items the feed still holds never build it again."""
+    items the feed still holds never build it again.
+
+    ``expect`` says whether the row read under the lock is still the card
+    the caller decided on (409 ``card_changed`` and nothing done when not):
+    the row id alone may name another card by now (SQLite reuses ids) or one
+    merged into another meanwhile."""
     async with bangumi_locks([bangumi_id]):
         bangumi_repo = BangumiRepository(session)
         torrent_repo = TorrentRepository(session)
@@ -346,6 +382,10 @@ async def bury_rule(session: AsyncSession, bangumi_id: int) -> ResponseModel:
         if not data:
             return _not_found(bangumi_id)
         _title = data.title
+        if expect is not None and (
+            not expect(data) or await bangumi_repo.is_merged_loser(bangumi_id)
+        ):
+            return _card_changed(_title)
         await _trash_files(torrent_repo, data)
         await bangumi_repo.bury(bangumi_id)
         await session.commit()
@@ -370,9 +410,14 @@ async def revive_for_subscribe(
     newest one moves to it (renamed ``group_name``); nothing when an enabled
     rule already holds it. With None every Mikan subgroup with a tombstone
     and no enabled rule comes back. A revived rule keeps its settings; it is
-    fed by ``rss_id`` when given. Returns the revived ids; does not commit."""
+    fed by ``rss_id`` when given. A tombstone moved to another subgroup
+    leaves a hidden stop record (``buried``) for its old one. Returns the
+    revived ids; does not commit."""
     repo = BangumiRepository(session)
     tombstones = [t for t in await repo.tombstones_of_series(series_id) if t.mikan_subgroup_id is not None]
+    # A disabled card the user still sees comes back before a hidden
+    # tombstone: reviving the hidden one would list two cards of the show.
+    tombstones.sort(key=lambda t: not t.active)
     targets: dict[int, object] = {}
     if subgroup_id is None:
         for row in tombstones:
@@ -384,6 +429,17 @@ async def revive_for_subscribe(
         targets[subgroup_id] = (same or tombstones)[0]
     for sg, row in targets.items():
         if row.mikan_subgroup_id != sg:
+            # The card moves to the new subgroup; the old one keeps a hidden
+            # stop record, so its items in the feed stay off.
+            await repo.create({
+                "series_id": series_id,
+                "mikan_subgroup_id": row.mikan_subgroup_id,
+                "group_name": row.group_name,
+                "rss_link": row.rss_link,
+                "filter": row.filter,
+                "deleted": True,
+                "active": False,
+            })
             row.mikan_subgroup_id = sg
             row.group_name = group_name or row.group_name
         row.rss_link = rss_link_of(sg)
@@ -405,13 +461,7 @@ async def _delete_files_of(
     for _id in bangumi_ids:
         data = await bangumi_repo.get_by_id(_id)
         if data:
-            hash_list = await owned_hashes(torrent_repo, data, owner_ids)
-            if hash_list:
-                await downloader.torrents_delete(
-                    hash_list,
-                    await torrent_repo.tracked_with_ownership(hash_list),
-                    delete_files=True,
-                )
+            await delete_owned_tasks(torrent_repo, downloader, data, owner_ids)
 
 
 async def delete_rules(

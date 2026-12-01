@@ -21,7 +21,9 @@ def sql(query, params=()):
 
 
 def feed_id(client, url):
-    return next(rss["id"] for rss in get_all_rss(client).json() if rss["url"] == url)
+    from module.mikan.session_store import mask_my_bangumi_url
+
+    return next(rss["id"] for rss in get_all_rss(client).json() if rss["url"] == mask_my_bangumi_url(url))
 
 
 def seed(client, rss_id, title, *, pending, hashes=()):

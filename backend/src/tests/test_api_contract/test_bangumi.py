@@ -520,7 +520,10 @@ class TestDeleteManyBangumi:
             ["own1111"], mock_t.tracked_with_ownership.return_value, delete_files=True
         )
         mock_t.tracked_with_ownership.assert_awaited_once_with(["own1111"])
-        mock_t.get_hashes_owned_elsewhere.assert_awaited_once_with(["own1111", "shared2222"], {2})
+        # read, then read again under the hash lock
+        assert [c.args for c in mock_t.get_hashes_owned_elsewhere.await_args_list] == [
+            (["own1111", "shared2222"], {2}),
+        ] * 2
 
 
 class TestDisableBangumi:

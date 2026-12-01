@@ -11,15 +11,24 @@ login cookie.
 Knobs: ``password`` (change it to simulate the owner changing it on the
 site), ``expire_sessions()`` (every login cookie stops working), ``fail``
 (``"timeout"``, ``"connect"`` or an HTTP status for every request),
-``login_fail`` (the same, for the login POST only), ``login_delay``.
+``login_fail`` (the same, for the login POST only), ``login_delay``,
+``login_gate`` (an event the login POST waits for), ``login_answer`` (a
+response the login POST returns instead), ``responses`` (a response for a
+GET path, checked first) and ``on_post`` (called while Mikan handles a
+subscription POST). ``requests`` records every request, on any host.
+
+``/Home/ExpandEpisodeTable`` answers the table of the subgroup it is asked
+for: the trimmed real table for 583, the table the bangumi page shows for
+another subgroup of 4031, and an empty table for anything else.
 """
 from __future__ import annotations
 
 import asyncio
 import itertools
 import json
+import re
 from pathlib import Path
-from typing import Optional, Union
+from typing import Callable, Optional, Union
 from urllib.parse import parse_qs
 
 import httpx
@@ -43,11 +52,17 @@ class FakeMikan:
         self.fail: Optional[Union[str, int]] = None
         self.login_fail: Optional[Union[str, int]] = None
         self.login_delay = 0.0
+        self.login_gate: Optional[asyncio.Event] = None
+        self.login_answer: Optional[httpx.Response] = None
         self.login_posts = 0
         self.subscriptions: dict[tuple[int, Optional[int]], int] = {}
         self.calls: list[tuple[str, str]] = []
+        self.requests: list[httpx.Request] = []
         self.unsubscribe_answer: Optional[dict] = None
+        self.subscribe_answer: Optional[httpx.Response] = None
         self.page_overrides: dict[str, str] = {}
+        self.responses: dict[str, httpx.Response] = {}
+        self.on_post: Optional[Callable[[], None]] = None
 
     # ------------------------------------------------------------- knobs
 
@@ -95,9 +110,12 @@ class FakeMikan:
     async def handle(self, request: httpx.Request) -> httpx.Response:
         path = request.url.path
         self.calls.append((request.method, path))
+        self.requests.append(request)
         self._maybe_fail(self.fail)
         if isinstance(self.fail, int):
             return httpx.Response(self.fail, text="<html>cloudflare</html>")
+        if request.method == "GET" and path in self.responses:
+            return self.responses[path]
 
         if path == "/Account/Login" and request.method == "GET":
             return httpx.Response(
@@ -119,11 +137,16 @@ class FakeMikan:
                 return self._to_login("%2FHome")
             body = json.loads(request.content)
             key = (body["BangumiID"], body["SubtitleGroupID"])
+            if self.on_post is not None:
+                self.on_post()
             if path == "/Home/SubscribeBangumi":
+                if self.subscribe_answer is not None:
+                    return self.subscribe_answer
                 self.subscriptions[key] = body.get("Language", 0)
                 return httpx.Response(200, json={"success": True})
             if self.unsubscribe_answer is not None:
-                return httpx.Response(200, json=self.unsubscribe_answer)
+                answer = self.unsubscribe_answer
+                return answer if isinstance(answer, httpx.Response) else httpx.Response(200, json=answer)
             self.subscriptions.pop(key, None)
             return httpx.Response(200, json={"success": True})
         return self._page(request)
@@ -132,9 +155,13 @@ class FakeMikan:
         self.login_posts += 1
         if self.login_delay:
             await asyncio.sleep(self.login_delay)
+        if self.login_gate is not None:
+            await self.login_gate.wait()
         self._maybe_fail(self.login_fail)
         if isinstance(self.login_fail, int):
             return httpx.Response(self.login_fail, text="<html>cloudflare</html>")
+        if self.login_answer is not None:
+            return self.login_answer
         form = {k: v[0] for k, v in parse_qs(request.content.decode()).items()}
         if form.get("__RequestVerificationToken") != "FIXTURE-FORM-TOKEN" or ANTIFORGERY not in request.headers.get("cookie", ""):
             return httpx.Response(400, text="Bad Request")
@@ -192,9 +219,28 @@ class FakeMikan:
         if path == "/Home/Bangumi/4031":
             return httpx.Response(200, text=self._layout(self._fixture("bangumi_page_4031.html"), logged_in))
         if path == "/Home/ExpandEpisodeTable":
-            return httpx.Response(200, text=self._fixture("episode_table_4031_583.html"))
+            return httpx.Response(200, text=self.episode_table(
+                params.get("bangumiId"), params.get("subtitleGroupId")
+            ))
         if path.startswith("/images/Bangumi/"):
             return httpx.Response(200, content=PNG, headers={"content-type": "image/png"})
         if path.startswith("/Home/ExpandBangumi") or path.startswith("/Home/Bangumi/"):
             return httpx.Response(200, text="<html><body></body></html>")
         return httpx.Response(404, text="not found")
+
+    _EMPTY_TABLE = '<div class="episode-table"><table class="table"><tbody></tbody></table></div>'
+
+    def episode_table(self, bangumi_id: Optional[str], subgroup_id: Optional[str]) -> str:
+        """The full episode table of one subgroup, as Mikan answers
+        ``ExpandEpisodeTable``: never another subgroup's table."""
+        if bangumi_id != "4031" or not subgroup_id:
+            return self._EMPTY_TABLE
+        if subgroup_id == "583":
+            return self._fixture("episode_table_4031_583.html")
+        page = self._fixture("bangumi_page_4031.html")
+        match = re.search(
+            rf'<div class="subgroup-text" id="{re.escape(subgroup_id)}">[\s\S]*?'
+            r'(<div class="episode-table">[\s\S]*?)<a class="episode-expand',
+            page,
+        )
+        return match.group(1) if match else self._EMPTY_TABLE

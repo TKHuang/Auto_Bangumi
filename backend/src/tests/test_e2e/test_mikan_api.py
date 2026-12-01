@@ -127,6 +127,21 @@ def test_catalog_search_detail(authed_client, site):
     assert len(episodes["episodes"]) == 3
 
 
+def test_each_subgroup_gets_its_own_episode_table(authed_client, site):
+    """The fake answers ExpandEpisodeTable per subtitleGroupId, as Mikan does,
+    so switching the subgroup changes the middle column."""
+    client, _, _ = authed_client
+
+    def titles(subgroup_id):
+        answer = client.get("/api/v1/mikan/bangumi/4031/episodes", params={"subgroup_id": subgroup_id})
+        return [e["title"] for e in answer.json()["episodes"]]
+
+    ani, kirara = titles(583), titles(615)
+    assert ani and all(t.startswith("[ANi]") for t in ani)
+    assert kirara and all(t.startswith("[黒ネズミたち]") for t in kirara)
+    assert titles(999) == []
+
+
 def test_subscribe_and_unsubscribe_on_the_mikan_page(authed_client, site):
     client, _, _ = authed_client
     site.subscriptions[OTHER_SHOW] = 0
@@ -144,7 +159,10 @@ def test_subscribe_and_unsubscribe_on_the_mikan_page(authed_client, site):
 
     resp = client.post("/api/v1/mikan/unsubscribe", json={"mikan_bangumi_id": 4031, "subgroup_id": 583})
     assert resp.status_code == 200
-    assert resp.json() == {"remote": "unsubscribed", "kept_bangumi_ids": [], "deleted_bangumi_ids": []}
+    assert resp.json() == {
+        "remote": "unsubscribed", "kept_bangumi_ids": [], "deleted_bangumi_ids": [],
+        "skipped_bangumi_ids": [], "changed_bangumi_ids": [],
+    }
     assert site.subscriptions == {OTHER_SHOW: 0}
 
 
@@ -162,6 +180,7 @@ def test_card_unsubscribe_of_an_aggregate_bangumi(authed_client, site):
     _no_secret(source)
     body = source.json()
     assert body["kind"] == "mikan_aggregate" and body["mikan_account_state"] == "logged_in"
+    assert body["mikan_account_matches"] is True
     assert body["rss_url_display"].endswith("token=••••3f2a")
     assert body["mikan_bangumi_id"] and body["mikan_subgroup_id"]
 
@@ -176,7 +195,7 @@ def test_card_unsubscribe_of_an_aggregate_bangumi(authed_client, site):
     assert kept.status_code == 200, kept.text
     assert kept.json()["kept_bangumi_ids"] == [target]
     row = client.get(f"/api/v1/bangumi/get/{target}").json()
-    assert row["rss_id"] is None and row["deleted"] is False
+    assert row["rss_id"] is None and row["deleted"] is True, "kept, and downloads nothing new"
     assert ("POST", "/Home/UnsubscribeBangumi") in site.calls
 
     assert client.post(f"/api/v1/bangumi/{target}/unsubscribe", json={}).json()["error_code"] == "no_source"
@@ -213,3 +232,26 @@ def test_poster_route(authed_client, site, tmp_path):
     for bad in ("https://evil.example/x.jpg", "/images/Bangumi/../../etc/passwd", "/images/Bangumi/a.jpg?x"):
         resp = client.get("/api/v1/mikan/poster", params={"path": bad})
         assert resp.status_code == 400 and json.loads(resp.text)["error_code"] == "invalid_poster_path"
+
+
+def test_the_rss_list_never_shows_the_whole_my_bangumi_token(authed_client, site):
+    client, _, _ = authed_client
+    site.subscriptions[OTHER_SHOW] = 0
+    _login(client)
+    rss_id = client.post("/api/v1/mikan/account/bind-rss").json()["rss_id"]
+
+    listed = client.get("/api/v1/rss")
+    assert TOKEN not in listed.text
+    feed = next(f for f in listed.json() if f["id"] == rss_id)
+    assert feed["url"].endswith("token=••••3f2a")
+
+    renamed = client.patch(f"/api/v1/rss/update/{rss_id}", json={**feed, "name": "renamed"})
+    assert renamed.status_code == 200
+    again = next(f for f in client.get("/api/v1/rss").json() if f["id"] == rss_id)
+    assert again["name"] == "renamed"
+    status = client.get("/api/v1/mikan/account/status").json()
+    assert status["bound_rss"]["rss_id"] == rss_id, "the stored URL still has the whole token"
+    masked_elsewhere = client.patch(
+        f"/api/v1/rss/update/{rss_id}", json={"url": "https://mikanani.me/RSS/MyBangumi?token=••••0000"}
+    )
+    assert masked_elsewhere.status_code == 422

@@ -616,6 +616,36 @@ class BangumiRepository:
         result = await self.session.execute(stmt)
         return result.scalar_one_or_none()
 
+    async def cards_of_identity(
+        self,
+        series_id: int,
+        mikan_subgroup_id: Optional[int],
+        rss_id: Optional[int],
+        *,
+        exclude: int,
+    ) -> list[int]:
+        """Ids of the cards the WebUI shows (enabled or disabled; not buried,
+        not merged losers) of one show identity: (series, subgroup), or
+        (series, feed) for a rule with no Mikan subgroup."""
+        if mikan_subgroup_id is not None:
+            same = Bangumi.mikan_subgroup_id == mikan_subgroup_id
+        elif rss_id is not None:
+            same = and_(Bangumi.mikan_subgroup_id.is_(None), Bangumi.rss_id == rss_id)
+        else:
+            return []
+        result = await self.session.execute(
+            select(Bangumi.id)
+            .where(
+                Bangumi.series_id == series_id,
+                same,
+                Bangumi.id != exclude,
+                ~buried(),
+                Bangumi.id.not_in(_merged_loser_ids()),
+            )
+            .order_by(Bangumi.id)
+        )
+        return list(result.scalars().all())
+
     async def has_disabled_for_series_and_subgroup(
         self, series_id: int, mikan_subgroup_id: int
     ) -> bool:
@@ -678,6 +708,33 @@ class BangumiRepository:
             )
             counts.update((rss_id, count) for rss_id, count in result.all())
         return counts
+
+    async def stop_kept(self, id: int, version: int) -> bool:
+        """The user unsubscribed and kept the card: no feed feeds it and it
+        is disabled (a tombstone the refresh respects, shown as disabled),
+        with its torrents and files. A card waiting for review leaves the
+        review list for the disabled one, so it stays visible. Only when the
+        row is still at ``version``; False and nothing written otherwise."""
+        result = await self.session.execute(
+            update(Bangumi)
+            .where(Bangumi.id == id, Bangumi.version == version)
+            .values(rss_id=None, deleted=True, pending_review=False, version=Bangumi.version + 1)
+            .execution_options(synchronize_session=False)
+        )
+        return bool(result.rowcount)
+
+    async def stop_kept_many(self, ids: Collection[int]) -> int:
+        """``stop_kept`` for every card of a feed the user removed keeping
+        them (their ``rss_id`` is already gone with the feed)."""
+        if not ids:
+            return 0
+        result = await self.session.execute(
+            update(Bangumi)
+            .where(Bangumi.id.in_(list(ids)))
+            .values(rss_id=None, deleted=True, pending_review=False, version=Bangumi.version + 1)
+            .execution_options(synchronize_session=False)
+        )
+        return result.rowcount or 0
 
     async def detach_from_rss(self, ids: Collection[int]) -> int:
         """Set ``rss_id`` to NULL: the rule stays, no feed feeds it."""

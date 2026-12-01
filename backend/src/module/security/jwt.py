@@ -1,11 +1,14 @@
 """JWT token creation and validation using HS256 algorithm."""
 
+import logging
 import os
 from datetime import datetime, timedelta, timezone
 from functools import lru_cache
 
 import jwt
 from jwt import InvalidTokenError
+
+logger = logging.getLogger(__name__)
 
 
 @lru_cache(maxsize=1)
@@ -18,6 +21,7 @@ def _get_secret_key() -> str:
     key_file = os.path.join("data", ".jwt_secret_key")
     try:
         if os.path.isfile(key_file):
+            _make_private(key_file)
             with open(key_file) as f:
                 stored = f.read().strip()
                 if stored:
@@ -29,11 +33,20 @@ def _get_secret_key() -> str:
     generated = secrets.token_urlsafe(32)
     try:
         os.makedirs("data", exist_ok=True)
-        with open(key_file, "w") as f:
+        fd = os.open(key_file, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+        with os.fdopen(fd, "w") as f:
             f.write(generated)
+        _make_private(key_file)
     except OSError:
-        pass
+        logger.warning("[Auth] Could not save the JWT key; logins and the saved Mikan login end at restart")
     return generated
+
+
+def _make_private(path: str) -> None:
+    """The key also derives the Mikan login's encryption key: only the
+    owner may read it, whatever the umask."""
+    if os.stat(path).st_mode & 0o077:
+        os.chmod(path, 0o600)
 
 
 SECRET_KEY = _get_secret_key()

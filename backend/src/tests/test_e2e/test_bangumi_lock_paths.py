@@ -316,8 +316,7 @@ def renames_seen_with_locks():
     original = RenamerService.rename_bangumi
 
     async def spy(self, downloader, bangumi_id, retrigger=False):
-        entry = bangumi_lock._entries.get(bangumi_id)
-        seen[bangumi_id] = entry is not None and entry.lock.locked()
+        seen[bangumi_id] = bangumi_lock.bangumi_locked(bangumi_id)
         return await original(self, downloader, bangumi_id, retrigger=retrigger)
 
     with patch.object(RenamerService, "rename_bangumi", spy):

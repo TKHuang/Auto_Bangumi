@@ -19,6 +19,7 @@ import html as html_module
 import re
 from dataclasses import dataclass
 from typing import Optional
+from urllib.parse import parse_qs, urlsplit
 
 
 @dataclass(frozen=True)
@@ -56,14 +57,38 @@ def extract_mikan_ids_from_rss(
     return bangumi_id, subgroup_id
 
 
-_MY_BANGUMI_URL_RE = re.compile(
-    r"mikan(?:ani|ime)?\.(?:me|tv)/RSS/MyBangumi\b", re.IGNORECASE
-)
+_MIKAN_HOST_RE = re.compile(r"(?:www\.)?mikan(?:ani|ime)?\.(?:me|tv)", re.IGNORECASE)
 
 
 def is_my_bangumi_url(url: Optional[str]) -> bool:
-    """True for a Mikan account's aggregate feed, ``/RSS/MyBangumi?token=``."""
-    return bool(url) and _MY_BANGUMI_URL_RE.search(url) is not None
+    """True for a Mikan account's aggregate feed: an http(s) URL on a Mikan
+    host (or the configured Mikan site) whose path is ``/RSS/MyBangumi``
+    with one ``token``. The URL is parsed, so a Mikan-looking string in a
+    query or path of another site is not one."""
+    if not url:
+        return False
+    try:
+        parts = urlsplit(url)
+        host = (parts.hostname or "").lower()
+    except ValueError:
+        return False
+    if parts.scheme.lower() not in ("http", "https"):
+        return False
+    if not (_MIKAN_HOST_RE.fullmatch(host) or host == _configured_mikan_host()):
+        return False
+    if parts.path.rstrip("/").lower() != "/rss/mybangumi":
+        return False
+    tokens = parse_qs(parts.query).get("token") or []
+    return len(tokens) == 1 and bool(tokens[0])
+
+
+def _configured_mikan_host() -> Optional[str]:
+    try:
+        from module.conf import settings
+
+        return (urlsplit(settings.mikan.base_url).hostname or "").lower() or None
+    except Exception:
+        return None
 
 
 _TIER_A = re.compile(

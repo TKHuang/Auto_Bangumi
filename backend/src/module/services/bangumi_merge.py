@@ -258,6 +258,19 @@ class BangumiMergeService:
             raise ValueError(f"loser bangumi id={history.loser_bangumi_id} missing")
         winner = await self._bangumi_repo.get_by_id(history.winner_bangumi_id, fresh=True)
 
+        # One card per show: a card added for the loser's show after the
+        # merge (enabled or disabled, not buried or merged away) would stand
+        # beside the loser in the WebUI. The user deletes or merges it first.
+        holders = await self._bangumi_repo.cards_of_identity(
+            loser.series_id, loser.mikan_subgroup_id, loser.rss_id, exclude=loser.id
+        )
+        if holders:
+            raise ValueError(
+                "bangumi id(s) "
+                + ", ".join(str(i) for i in holders)
+                + " now hold this show; delete or merge them first (undo unavailable)"
+            )
+
         # --- Execute: restore the loser's flags as they were before the merge ---
         snapshot = json.loads(history.loser_snapshot or "{}")
         loser.deleted = bool(snapshot.get("deleted", False))

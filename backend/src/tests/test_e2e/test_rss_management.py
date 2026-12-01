@@ -421,7 +421,7 @@ class TestUpdateRSS:
         assert resp.status_code == 200
 
         updated = get_all_rss(client).json()
-        assert updated[0]["url"] == new_url
+        assert updated[0]["url"] == "https://mikanani.me/RSS/MyBangumi?token=••••ATED", "the list masks the token"
 
     def test_update_nonexistent(self, authed_client):
         client, mock_dl, token = authed_client

@@ -403,6 +403,7 @@ async def resolve_version_conflict(slot_id: int, body: ResolveConflict, session:
 class UnsubscribeBody(BaseModel):
     keep_bangumi: bool = True
     confirm_shared_rss: bool = False
+    confirmed_bangumi_ids: Optional[list[int]] = None
     manual_mikan_url: Optional[str] = None
 
 
@@ -417,7 +418,8 @@ async def get_subscription(bangumi_id: int, session: AsyncSession = Depends(get_
                 "msg_en": f"Bangumi {bangumi_id} not found.", "msg_zh": f"找不到番剧 {bangumi_id}。",
             },
         )
-    return source.to_json(get_mikan_account().snapshot().state)
+    snap = get_mikan_account().snapshot()
+    return source.to_json(snap.state, snap.my_bangumi_rss_url)
 
 
 @router.post(path="/{bangumi_id}/unsubscribe", dependencies=[Depends(get_current_user)])
@@ -433,6 +435,7 @@ async def unsubscribe(
             bangumi_id,
             keep_bangumi=body.keep_bangumi,
             confirm_shared_rss=body.confirm_shared_rss,
+            confirmed_bangumi_ids=body.confirmed_bangumi_ids,
             manual_mikan_url=body.manual_mikan_url,
         )
     except ServiceError as error:

@@ -66,6 +66,17 @@ class TestStaticFileServing:
         response = app_with_posters.get("/posters/nonexistent.jpg")
         assert response.status_code == 404
 
+    def test_a_cached_mikan_poster_is_public_like_every_poster(self, app_with_posters):
+        """Accepted contract: the poster proxy needs the AB login, but what it
+        caches (Mikan's public poster images) is served by the public
+        /posters mount, like every other poster."""
+        cached = Path("data/posters/mikan/abc.jpg")
+        cached.parent.mkdir(parents=True)
+        cached.write_bytes(b"mikan poster")
+        response = app_with_posters.get("/posters/mikan/abc.jpg")
+        assert response.status_code == 200
+        assert response.content == b"mikan poster"
+
     def test_posters_path_traversal_blocked(self, app_with_posters):
         response = app_with_posters.get("/posters/../etc/passwd")
         assert response.status_code in [404, 400]

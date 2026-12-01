@@ -43,6 +43,10 @@ SEARCH_TTL = 300.0
 DETAIL_TTL = 300.0
 MAX_SEARCH_RESULTS = 60
 FULL_EPISODES_TAKE = 200
+# Subgroups whose full episode table one detail reads (a show rarely has
+# more; the rest keep the rows the page shows and "see more").
+MAX_FULL_TABLES = 12
+MAX_CACHED_PAGES = 256
 
 _SEASON_ALIASES = {
     "spring": "春", "summer": "夏", "autumn": "秋", "fall": "秋", "winter": "冬",
@@ -51,26 +55,42 @@ _SEASON_ALIASES = {
 
 
 class _TTLCache:
+    """Parsed pages for a few minutes, at most ``MAX_CACHED_PAGES`` (the
+    soonest to expire go first). One load per key at a time; a key's lock
+    goes once nobody holds or waits for it, also when the load failed."""
+
     def __init__(self) -> None:
         self._items: dict[tuple, tuple[float, Any]] = {}
         self._locks: dict[tuple, asyncio.Lock] = {}
+        self._waiting: dict[tuple, int] = {}
 
     async def get_or_load(self, key: tuple, ttl: float, load: Callable[[], Awaitable[Any]]) -> Any:
         hit = self._items.get(key)
         if hit and hit[0] > time.monotonic():
             return hit[1]
         lock = self._locks.setdefault(key, asyncio.Lock())
-        async with lock:
-            hit = self._items.get(key)
-            if hit and hit[0] > time.monotonic():
-                return hit[1]
-            value = await load()
-            now = time.monotonic()
-            for stale in [k for k, (expires, _) in self._items.items() if expires <= now]:
-                del self._items[stale]
-                self._locks.pop(stale, None)
-            self._items[key] = (now + ttl, value)
-            return value
+        self._waiting[key] = self._waiting.get(key, 0) + 1
+        try:
+            async with lock:
+                hit = self._items.get(key)
+                if hit and hit[0] > time.monotonic():
+                    return hit[1]
+                value = await load()
+                self._store(key, ttl, value)
+                return value
+        finally:
+            self._waiting[key] -= 1
+            if self._waiting[key] == 0:
+                del self._waiting[key]
+                self._locks.pop(key, None)
+
+    def _store(self, key: tuple, ttl: float, value: Any) -> None:
+        now = time.monotonic()
+        for stale in [k for k, (expires, _) in self._items.items() if expires <= now]:
+            del self._items[stale]
+        while len(self._items) >= MAX_CACHED_PAGES:
+            del self._items[min(self._items, key=lambda k: self._items[k][0])]
+        self._items[key] = (now + ttl, value)
 
     def clear(self) -> None:
         self._items.clear()
@@ -263,7 +283,7 @@ async def _detail_pages(
         raise ServiceError(404, "mikan_bangumi_not_found", "Mikan has no such bangumi.", "Mikan 上没有这部番剧。")
     subgroups = _merge_subgroups(expand, page)
     if full_episodes:
-        truncated = [s for s in subgroups if s.episodes_truncated]
+        truncated = [s for s in subgroups if s.episodes_truncated][:MAX_FULL_TABLES]
         tables = await asyncio.gather(*(
             _fetch(account, "/Home/ExpandEpisodeTable", {
                 "bangumiId": mikan_bangumi_id, "subtitleGroupId": s.subgroup_id, "take": FULL_EPISODES_TAKE,

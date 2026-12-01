@@ -8,12 +8,19 @@ LOG_ROOT = Path("data")
 LOG_PATH = LOG_ROOT / "log.txt"
 
 # Secrets that must never reach a log line: a MyBangumi token, a password
-# form field, an ASP.NET login or anti-forgery cookie or token.
+# (a form field, or a JSON or Python dict value, quoted values may hold
+# spaces), an ASP.NET login or anti-forgery cookie or token.
 _SECRET_PATTERNS = [
     (re.compile(r"([?&]token=)[^&\s\"'<>]+", re.IGNORECASE), r"\1***"),
-    (re.compile(r"((?:^|[&\s\"'{,])\"?Password\"?\s*[=:]\s*\"?)[^&\s\"',}]+", re.IGNORECASE), r"\1***"),
+    (re.compile(
+        r"""((?:^|[&\s"'{,(])["']?(?:Password|__RequestVerificationToken)["']?\s*[=:]\s*)(["'])(?:\\.|(?!\2).)*\2""",
+        re.IGNORECASE,
+    ), r"\1\2***\2"),
+    (re.compile(
+        r"""((?:^|[&\s"'{,(])["']?(?:Password|__RequestVerificationToken)["']?\s*[=:]\s*)(?!["'])[^&\s"',})]+""",
+        re.IGNORECASE,
+    ), r"\1***"),
     (re.compile(r"(\.AspNetCore\.[A-Za-z0-9_.\-]+=)[^;\s\"']+"), r"\1***"),
-    (re.compile(r"(__RequestVerificationToken\"?\s*[=:]\s*\"?)[^&\s\"',}]+"), r"\1***"),
 ]
 
 
@@ -21,6 +28,18 @@ def mask_secrets(text: str) -> str:
     for pattern, replacement in _SECRET_PATTERNS:
         text = pattern.sub(replacement, text)
     return text
+
+
+class SecretMaskFormatter(logging.Formatter):
+    """Masks secrets in the whole formatted record: the message, and the
+    traceback and stack the base formatter appends after any filter ran."""
+
+    def format(self, record: logging.LogRecord) -> str:
+        return mask_secrets(super().format(record))
+
+
+def secret_formatter(fmt: str, datefmt: str | None = None) -> SecretMaskFormatter:
+    return SecretMaskFormatter(fmt, datefmt)
 
 
 class SecretMaskFilter(logging.Filter):
@@ -56,10 +75,9 @@ def setup_logger(level: int = logging.INFO, reset: bool = False):
     ]
     for handler in handlers:
         handler.addFilter(SecretMaskFilter())
+        handler.setFormatter(secret_formatter(LOGGING_FORMAT, TIME_FORMAT))
     logging.basicConfig(
         level=level,
-        format=LOGGING_FORMAT,
-        datefmt=TIME_FORMAT,
         encoding="utf-8",
         handlers=handlers,
     )
