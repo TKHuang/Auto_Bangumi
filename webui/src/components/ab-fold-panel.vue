@@ -5,15 +5,17 @@ import { Disclosure, DisclosureButton, DisclosurePanel } from '@headlessui/vue';
 withDefaults(
   defineProps<{
     title: string;
+    defaultOpen?: boolean;
   }>(),
   {
     title: 'title',
+    defaultOpen: false,
   }
 );
 </script>
 
 <template>
-  <Disclosure v-slot="{ open }">
+  <Disclosure v-slot="{ open }" :default-open="defaultOpen">
     <div rounded-10 overflow-hidden h-max>
       <DisclosureButton
         bg-theme-row

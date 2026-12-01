@@ -129,6 +129,7 @@ onActivated(() => {
           (type, { id, deleteFile }) => ruleManage(type, id, deleteFile)
         "
         @apply="(rule) => updateRule(rule.id, rule)"
+        @unsubscribed="() => getAll({ force: true })"
       ></ab-edit-rule>
 
       <!-- Batch delete/disable confirmation -->

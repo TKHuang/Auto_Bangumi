@@ -47,6 +47,7 @@ function mountRule() {
         AbRule: true,
         AbBangumiTorrents: true,
         AbEpisodeVersions: true,
+        AbSubscriptionSource: true,
       },
       mocks: { $t: (key: string) => key },
     },

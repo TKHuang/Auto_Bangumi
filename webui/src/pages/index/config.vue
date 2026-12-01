@@ -5,9 +5,27 @@ definePage({
 
 const { getConfig, setConfig } = useConfigStore();
 const { isMobile } = useBreakpointQuery();
+const route = useRoute();
+
+// "Log in to Mikan" elsewhere links here with ?panel=mikan: open that panel
+// and bring it into view.
+const mikanPanel = ref<HTMLElement | null>(null);
+const openMikan = computed(() => route.query.panel === 'mikan');
+const mikanKey = ref(0);
+
+function focusMikan() {
+  if (!openMikan.value) return;
+  mikanKey.value += 1;
+  nextTick(() =>
+    mikanPanel.value?.scrollIntoView({ block: 'start', behavior: 'smooth' })
+  );
+}
+
+watch(openMikan, focusMikan);
 
 onActivated(() => {
   getConfig();
+  focusMikan();
 });
 </script>
 
@@ -26,6 +44,13 @@ onActivated(() => {
         </div>
 
         <div space-y-20>
+          <div ref="mikanPanel" class="scroll-mt-12">
+            <config-mikan
+              :key="mikanKey"
+              :default-open="openMikan"
+            ></config-mikan>
+          </div>
+
           <config-notification></config-notification>
 
           <config-proxy></config-proxy>

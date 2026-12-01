@@ -42,6 +42,7 @@ declare module 'vue-router/auto-routes' {
       | 'Downloader'
       | 'Log'
       | 'MergeHistory'
+      | 'Mikan'
       | 'PendingResolution'
       | 'Player'
       | 'RSS'
@@ -86,6 +87,13 @@ declare module 'vue-router/auto-routes' {
     'MergeHistory': RouteRecordInfo<
       'MergeHistory',
       '/merge-history',
+      Record<never, never>,
+      Record<never, never>,
+      | never
+    >,
+    'Mikan': RouteRecordInfo<
+      'Mikan',
+      '/mikan',
       Record<never, never>,
       Record<never, never>,
       | never
@@ -154,6 +162,7 @@ declare module 'vue-router/auto-routes' {
         | 'Index'
         | 'Log'
         | 'MergeHistory'
+        | 'Mikan'
         | 'PendingResolution'
         | 'Player'
         | 'RSS'
@@ -207,6 +216,14 @@ declare module 'vue-router/auto-routes' {
     'src/pages/index/merge-history.vue': {
       routes:
         | 'MergeHistory'
+      views:
+        | never
+      pathParamNames:
+        | never
+    }
+    'src/pages/index/mikan.vue': {
+      routes:
+        | 'Mikan'
       views:
         | never
       pathParamNames:

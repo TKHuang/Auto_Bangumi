@@ -9,9 +9,13 @@
 export {}
 declare global {
   const CONFLICTS_TTL: typeof import('../../src/store/versionCenter').CONFLICTS_TTL
+  const DAY_ORDER: typeof import('../../src/utils/mikan').DAY_ORDER
   const DECISION_ORDER: typeof import('../../src/utils/conflict-batch').DECISION_ORDER
   const EffectScope: typeof import('vue').EffectScope
+  const MIKAN_SETTINGS_ROUTE: typeof import('../../src/utils/mikan').MIKAN_SETTINGS_ROUTE
+  const MIKAN_STATUS_TTL: typeof import('../../src/store/mikanAccount').MIKAN_STATUS_TTL
   const STALE_ERRORS: typeof import('../../src/utils/episode-versions').STALE_ERRORS
+  const abStateOf: typeof import('../../src/utils/mikan').abStateOf
   const acceptHMRUpdate: typeof import('pinia').acceptHMRUpdate
   const afterAll: typeof import('vitest').afterAll
   const afterEach: typeof import('vitest').afterEach
@@ -24,6 +28,7 @@ declare global {
   const apiHealth: typeof import('../../src/api/health').apiHealth
   const apiLog: typeof import('../../src/api/log').apiLog
   const apiMerge: typeof import('../../src/api/merge').apiMerge
+  const apiMikan: typeof import('../../src/api/mikan').apiMikan
   const apiPendingResolution: typeof import('../../src/api/pendingResolution').apiPendingResolution
   const apiProgram: typeof import('../../src/api/program').apiProgram
   const apiRSS: typeof import('../../src/api/rss').apiRSS
@@ -33,9 +38,12 @@ declare global {
   const axios: typeof import('../../src/utils/axios').axios
   const beforeAll: typeof import('vitest').beforeAll
   const beforeEach: typeof import('vitest').beforeEach
+  const canWriteMikan: typeof import('../../src/utils/mikan').canWriteMikan
+  const cardState: typeof import('../../src/utils/mikan').cardState
   const chai: typeof import('vitest').chai
   const computed: typeof import('vue').computed
   const conflictKey: typeof import('../../src/utils/conflict-batch').conflictKey
+  const copyText: typeof import('../../src/utils/mikan').copyText
   const createApp: typeof import('vue').createApp
   const createPinia: typeof import('pinia').createPinia
   const customRef: typeof import('vue').customRef
@@ -47,7 +55,9 @@ declare global {
   const defineStore: typeof import('pinia').defineStore
   const describe: typeof import('vitest').describe
   const effectScope: typeof import('vue').effectScope
+  const errorKey: typeof import('../../src/utils/mikan').errorKey
   const expect: typeof import('vitest').expect
+  const filterGroups: typeof import('../../src/utils/mikan').filterGroups
   const formatFileSize: typeof import('../../src/utils/episode-versions').formatFileSize
   const formatLocalTime: typeof import('../../src/utils/episode-versions').formatLocalTime
   const freshRead: typeof import('../../src/utils/fresh-read').freshRead
@@ -58,6 +68,7 @@ declare global {
   const h: typeof import('vue').h
   const inject: typeof import('vue').inject
   const isCancellableStep: typeof import('../../src/utils/episode-versions').isCancellableStep
+  const isFollowed: typeof import('../../src/utils/mikan').isFollowed
   const isOffered: typeof import('../../src/utils/conflict-batch').isOffered
   const isProxy: typeof import('vue').isProxy
   const isReactive: typeof import('vue').isReactive
@@ -67,12 +78,14 @@ declare global {
   const isSlotSwapping: typeof import('../../src/utils/episode-versions').isSlotSwapping
   const isSwapFinished: typeof import('../../src/utils/episode-versions').isSwapFinished
   const it: typeof import('vitest').it
+  const languageKey: typeof import('../../src/utils/mikan').languageKey
   const mapActions: typeof import('pinia').mapActions
   const mapGetters: typeof import('pinia').mapGetters
   const mapState: typeof import('pinia').mapState
   const mapStores: typeof import('pinia').mapStores
   const mapWritableState: typeof import('pinia').mapWritableState
   const markRaw: typeof import('vue').markRaw
+  const mikanDate: typeof import('../../src/utils/mikan').mikanDate
   const needsBangumiRuleReview: typeof import('../../src/utils/review-status').needsBangumiRuleReview
   const nextTick: typeof import('vue').nextTick
   const normalizeEpisodeKey: typeof import('../../src/utils/episode-versions').normalizeEpisodeKey
@@ -103,6 +116,7 @@ declare global {
   const reactive: typeof import('vue').reactive
   const readonly: typeof import('vue').readonly
   const ref: typeof import('vue').ref
+  const remedyOf: typeof import('../../src/utils/mikan').remedyOf
   const requestsFor: typeof import('../../src/utils/conflict-batch').requestsFor
   const resolveComponent: typeof import('vue').resolveComponent
   const runBySlot: typeof import('../../src/utils/conflict-batch').runBySlot
@@ -112,10 +126,13 @@ declare global {
   const shallowReactive: typeof import('vue').shallowReactive
   const shallowReadonly: typeof import('vue').shallowReadonly
   const shallowRef: typeof import('vue').shallowRef
+  const sortDayGroups: typeof import('../../src/utils/mikan').sortDayGroups
   const storeToRefs: typeof import('pinia').storeToRefs
+  const subgroupAbState: typeof import('../../src/utils/mikan').subgroupAbState
   const suite: typeof import('vitest').suite
   const swapStage: typeof import('../../src/utils/episode-versions').swapStage
   const test: typeof import('vitest').test
+  const toMikanError: typeof import('../../src/api/mikan').toMikanError
   const toRaw: typeof import('vue').toRaw
   const toRef: typeof import('vue').toRef
   const toRefs: typeof import('vue').toRefs
@@ -138,6 +155,7 @@ declare global {
   const useLogStore: typeof import('../../src/store/log').useLogStore
   const useMergeHistoryStore: typeof import('../../src/store/mergeHistory').useMergeHistoryStore
   const useMessage: typeof import('../../src/hooks/useMessage').useMessage
+  const useMikanAccountStore: typeof import('../../src/store/mikanAccount').useMikanAccountStore
   const useModel: typeof import('vue').useModel
   const useMyI18n: typeof import('../../src/hooks/useMyI18n').useMyI18n
   const usePlayerStore: typeof import('../../src/store/player').usePlayerStore
@@ -190,6 +208,9 @@ declare global {
   // @ts-ignore
   export type { FreshRead } from '../../src/utils/fresh-read'
   import('../../src/utils/fresh-read')
+  // @ts-ignore
+  export type { AbState, CardState, CatalogFilter, ErrorRemedy } from '../../src/utils/mikan'
+  import('../../src/utils/mikan')
   // @ts-ignore
   export type { ReviewStatusInput } from '../../src/utils/review-status'
   import('../../src/utils/review-status')

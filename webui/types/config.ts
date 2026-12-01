@@ -69,6 +69,16 @@ export interface Notification {
   chat_id: string;
 }
 
+/** Mikan site settings; the login itself never lives in the config. */
+export interface Mikan {
+  base_url: string;
+  timeout_seconds: number;
+  max_concurrent: number;
+  min_interval_ms: number;
+  health_ok_window_hours: number;
+  health_down_threshold_hours: number;
+}
+
 export interface Config {
   program: Program;
   downloader: Downloader;
@@ -77,6 +87,7 @@ export interface Config {
   log: Log;
   proxy: Proxy;
   notification: Notification;
+  mikan: Mikan;
 }
 
 export const initConfig: Config = {
@@ -130,5 +141,13 @@ export const initConfig: Config = {
     type: 'telegram',
     token: '',
     chat_id: '',
+  },
+  mikan: {
+    base_url: 'https://mikanani.me',
+    timeout_seconds: 10,
+    max_concurrent: 2,
+    min_interval_ms: 500,
+    health_ok_window_hours: 1,
+    health_down_threshold_hours: 24,
   },
 };

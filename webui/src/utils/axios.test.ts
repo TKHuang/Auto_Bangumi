@@ -1,6 +1,7 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { axios } from '@/utils/axios';
 import { useMessage } from '@/hooks/useMessage';
+import { useAuth } from '@/hooks/useAuth';
 
 vi.mock('@/hooks/useMessage', () => {
   const message = { success: vi.fn(), error: vi.fn(), warning: vi.fn() };
@@ -11,8 +12,9 @@ vi.mock('@/hooks/useMyI18n', () => ({
     returnUserLangText: (texts: Record<string, string>) => texts.en,
   }),
 }));
+const isLoggedIn = { value: true };
 vi.mock('@/hooks/useAuth', () => ({
-  useAuth: () => ({ isLoggedIn: { value: true } }),
+  useAuth: () => ({ isLoggedIn }),
 }));
 
 describe('axios error interceptor', () => {
@@ -46,7 +48,32 @@ describe('axios error interceptor', () => {
       msg_en: 'changed elsewhere',
       msg_zh: '',
       error_type: 'version_conflict',
+      detail: conflict.response.data,
     });
+  });
+
+  it('keeps a Mikan error code and stays logged in to AutoBangumi', async () => {
+    const body = {
+      status: false,
+      error_code: 'mikan_auth_failed',
+      msg_en: 'Mikan rejected the saved password.',
+      msg_zh: '',
+    };
+    const reply = {
+      config: { suppressErrorMessage: true },
+      response: { status: 409, data: body },
+    };
+
+    await expect(
+      axios.post(
+        'api/v1/mikan/subscribe',
+        {},
+        {
+          adapter: () => Promise.reject(reply),
+        }
+      )
+    ).rejects.toMatchObject({ status: 409, detail: body });
+    expect(useAuth().isLoggedIn.value).toBe(true);
   });
 
   function notFound(suppressErrorMessage?: boolean) {

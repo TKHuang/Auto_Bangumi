@@ -19,9 +19,10 @@ withDefaults(
       h="38 pc:45"
       fx-cer
       justify-between
+      gap-x-10
       select-none
     >
-      <div text="h3 pc:h2">{{ title }}</div>
+      <div text="h3 pc:h2" truncate min-w-0 :title="title">{{ title }}</div>
 
       <slot name="title-right"></slot>
     </div>

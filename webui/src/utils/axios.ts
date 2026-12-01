@@ -89,6 +89,9 @@ axios.interceptors.response.use(
       msg_en,
       msg_zh,
       ...(error_type ? { error_type } : {}),
+      // The whole body, for callers that read a machine code and its fields
+      // (the Mikan routes' error_code, shared_bangumis, ...).
+      detail: err.response?.data,
     };
 
     return Promise.reject(error);

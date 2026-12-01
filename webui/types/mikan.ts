@@ -1,0 +1,215 @@
+/**
+ * Shapes of the /api/v1/mikan/* routes and of a bangumi's subscription
+ * source (backend/src/module/services/subscription.py, mikan_account.py,
+ * mikan_catalog.py).
+ */
+
+export type MikanAccountState = 'logged_out' | 'logged_in' | 'auth_failed';
+
+export interface MikanAccountStatus {
+  state: MikanAccountState;
+  username: string | null;
+  site: string | null;
+  /** The MyBangumi URL with its token masked: `token=••••3f2a`. */
+  my_bangumi_rss_url_display: string | null;
+  token_tail: string | null;
+  last_verified_at: string | null;
+  last_error: string | null;
+  bound_rss: { rss_id: number; name: string; enabled: boolean } | null;
+}
+
+export type SourceKind =
+  'mikan_aggregate' | 'other_aggregate' | 'single_rss' | 'shared_rss' | 'none';
+
+export interface AbRule {
+  bangumi_id: number;
+  subgroup_id: number | null;
+  group_name: string;
+  /** Not disabled and not pending review. */
+  active: boolean;
+  deleted: boolean;
+  pending_review: boolean;
+  /** Unsubscribed without keeping the card: hidden everywhere but here. */
+  unsubscribed: boolean;
+  source_type: SourceKind;
+  rss_id: number | null;
+}
+
+export interface MikanCard {
+  bangumi_id: number;
+  title: string;
+  poster_path: string | null;
+  poster_url: string | null;
+  update_date: string | null;
+  mikan_subscribed: boolean;
+  ab_rules: AbRule[];
+}
+
+export interface MikanDayGroup {
+  /** 0 Sunday … 6 Saturday, 7 movies, 8 OVA. */
+  day_of_week: number;
+  label: string;
+  cards: MikanCard[];
+}
+
+export interface MikanSeasonOption {
+  year: number;
+  season: string;
+  label: string;
+}
+
+export interface MikanCatalog {
+  year: number;
+  season: string;
+  seasons: MikanSeasonOption[];
+  groups: MikanDayGroup[];
+}
+
+export interface MikanSearchResult {
+  query: string;
+  results: MikanCard[];
+}
+
+export interface MikanEpisode {
+  title: string;
+  size: string | null;
+  published_at: string | null;
+  magnet: string | null;
+  torrent_url: string | null;
+  episode_url: string | null;
+  info_hash: string | null;
+}
+
+/** Mikan's subscription language: 0 all, 1 simplified, 2 traditional. */
+export type MikanLanguage = 0 | 1 | 2;
+
+export interface MikanSubgroup {
+  subgroup_id: number;
+  name: string;
+  updated_at: string | null;
+  mikan_subscribed: boolean;
+  language: MikanLanguage | null;
+  rss_url: string;
+  see_more_url: string;
+  episodes_truncated: boolean;
+  episodes: MikanEpisode[];
+  ab_bangumi_id: number | null;
+  ab_source_type: SourceKind;
+  ab_active: boolean;
+  ab_unsubscribed: boolean;
+  ab_owned_torrent_count: number;
+}
+
+export interface MikanDetail {
+  bangumi_id: number;
+  title: string | null;
+  jp_title: string | null;
+  poster_path: string | null;
+  poster_url: string | null;
+  air_day: string | null;
+  start_date: string | null;
+  official_url: string | null;
+  bgm_url: string | null;
+  mikan_url: string;
+  rss_url: string;
+  mikan_subscribed: boolean;
+  ab_rules: (AbRule & { owned_torrent_count: number })[];
+  subgroups: MikanSubgroup[];
+}
+
+export interface MikanEpisodePage {
+  bangumi_id: number;
+  subgroup_id: number;
+  episodes: MikanEpisode[];
+  episodes_truncated: boolean;
+}
+
+export interface MikanSubscribeResult {
+  remote: 'subscribed';
+  aggregate_rss_id: number | null;
+  refresh_scheduled: boolean;
+}
+
+export interface MikanUnsubscribeResult {
+  remote: 'unsubscribed';
+  kept_bangumi_ids: number[];
+  deleted_bangumi_ids: number[];
+}
+
+export interface BindRssResult {
+  rss_id: number;
+  created: boolean;
+  enabled: true;
+  account: MikanAccountStatus;
+}
+
+export interface SharedBangumi {
+  id: number;
+  official_title: string;
+  deleted: boolean;
+}
+
+export interface SubscriptionSource {
+  bangumi_id: number;
+  official_title: string;
+  kind: SourceKind;
+  rss_id: number | null;
+  rss_name: string | null;
+  rss_url_display: string | null;
+  rss_enabled: boolean | null;
+  mikan_bangumi_id: number | null;
+  mikan_subgroup_id: number | null;
+  mikan_ids_from: 'db' | 'rss_link' | 'mikan_url' | 'torrent' | null;
+  mikan_account_state: MikanAccountState;
+  shared_bangumis: SharedBangumi[];
+  /** Torrents whose files go when the card is not kept. */
+  owned_torrent_count: number;
+  deleted: boolean;
+  pending_review: boolean;
+}
+
+export interface UnsubscribeCardBody {
+  keep_bangumi: boolean;
+  confirm_shared_rss?: boolean;
+  manual_mikan_url?: string | null;
+}
+
+export interface UnsubscribeCardResult {
+  kind: SourceKind;
+  remote: 'unsubscribed' | 'skipped';
+  rss_deleted: boolean;
+  kept_bangumi_ids: number[];
+  deleted_bangumi_ids: number[];
+}
+
+export type MikanErrorCode =
+  | 'mikan_login_required'
+  | 'mikan_auth_failed'
+  | 'mikan_unreachable'
+  | 'mikan_unexpected'
+  | 'mikan_rss_url_unknown'
+  | 'bangumi_not_found'
+  | 'mikan_bangumi_not_found'
+  | 'shared_rss_confirm_required'
+  | 'unsupported_source'
+  | 'no_source'
+  | 'mikan_ids_missing'
+  | 'invalid_mikan_url'
+  | 'merged_loser'
+  | 'enabled_duplicate'
+  | 'local_failed'
+  | 'downloader_failed'
+  | 'invalid_season'
+  | 'invalid_query'
+  | 'invalid_credentials_body'
+  | 'invalid_poster_path';
+
+/** A failed Mikan call as the WebUI keeps it. Never a 401: those are AB's own. */
+export interface MikanApiError {
+  status: number;
+  error_code: MikanErrorCode | null;
+  msg_en: string;
+  msg_zh: string;
+  shared_bangumis?: SharedBangumi[];
+  bangumi_id?: number;
+}

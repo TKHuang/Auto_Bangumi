@@ -11,10 +11,12 @@ import {
   Play,
   Protect,
   SettingTwo,
+  TvOne,
   VideoOne,
 } from '@icon-park/vue-next';
 import rssSvg from '@/assets/rss.svg?raw';
 import { CONFLICTS_TTL } from '@/store/versionCenter';
+import { MIKAN_STATUS_TTL } from '@/store/mikanAccount';
 
 const props = withDefaults(
   defineProps<{
@@ -40,6 +42,11 @@ const conflictsPoll = useVisibleInterval(
 );
 conflictsPoll.resume();
 
+// The Mikan entry lights a dot when Mikan refused the saved password.
+const mikanAccount = useMikanAccountStore();
+const { needsAttention: mikanNeedsLogin } = storeToRefs(mikanAccount);
+useVisibleInterval(() => mikanAccount.load(), MIKAN_STATUS_TTL).resume();
+
 const show = ref(props.open);
 const toggle = () => (show.value = !show.value);
 
@@ -64,6 +71,13 @@ const items = [
     icon: RSS,
     label: () => t('sidebar.rss'),
     path: '/rss',
+  },
+  {
+    id: 12,
+    icon: TvOne,
+    label: () => t('sidebar.mikan'),
+    path: '/mikan',
+    dot: () => mikanNeedsLogin.value,
   },
   {
     id: 4,
@@ -207,6 +221,12 @@ const mobileItems = computed(() => items.filter((i) => i.id !== 4));
             >
               {{ i.badge() }}
             </span>
+            <span
+              v-if="i.dot && i.dot()"
+              class="sidebar-dot"
+              data-testid="mikan-attention-dot"
+              :title="$t('mikan.account.badge.auth_failed')"
+            ></span>
           </span>
 
           <div text-h2 whitespace-nowrap>{{ i.label() }}</div>
@@ -241,6 +261,7 @@ const mobileItems = computed(() => items.filter((i) => i.id !== 4));
             <span v-if="i.badge && i.badge() > 0" class="sidebar-badge">
               {{ i.badge() }}
             </span>
+            <span v-if="i.dot && i.dot()" class="sidebar-dot"></span>
           </span>
         </RouterLink>
 
@@ -255,6 +276,17 @@ const mobileItems = computed(() => items.filter((i) => i.id !== 4));
   position: relative;
   display: inline-flex;
   flex-shrink: 0;
+}
+
+.sidebar-dot {
+  position: absolute;
+  top: -3px;
+  right: -4px;
+  width: 10px;
+  height: 10px;
+  border-radius: 50%;
+  background: #f5c451;
+  box-shadow: 0 0 0 2px #fff;
 }
 
 .sidebar-badge {

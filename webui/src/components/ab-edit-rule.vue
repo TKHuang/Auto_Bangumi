@@ -7,6 +7,7 @@ import {
   UnorderedList,
 } from '@icon-park/vue-next';
 import type { BangumiRule } from '#/bangumi';
+import type { UnsubscribeCardResult } from '#/mikan';
 
 const props = withDefaults(
   defineProps<{
@@ -27,6 +28,7 @@ const emit = defineEmits<{
     type: 'disable' | 'delete',
     opts: { id: number; deleteFile: boolean }
   ): void;
+  (e: 'unsubscribed', result: UnsubscribeCardResult): void;
 }>();
 
 const { t } = useMyI18n();
@@ -90,6 +92,11 @@ function emitBackfillSource() {
   emit('backfillSource', rule.value.id);
 }
 
+function onUnsubscribed(result: UnsubscribeCardResult) {
+  emit('unsubscribed', result);
+  if (result.deleted_bangumi_ids.includes(rule.value.id)) close();
+}
+
 const popupTitle = computed(() => {
   if (rule.value.deleted) {
     return t('homepage.rule.enable_rule');
@@ -100,7 +107,7 @@ const popupTitle = computed(() => {
 
 const boxSize = computed(() => {
   if (rule.value.deleted) {
-    return 'w-300';
+    return 'w-340';
   } else {
     return 'w-380';
   }
@@ -118,6 +125,13 @@ const boxSize = computed(() => {
     <div v-if="rule.deleted">
       <div>{{ $t('homepage.rule.enable_hit') }}</div>
 
+      <ab-subscription-source
+        :bangumi-id="rule.id"
+        my-8
+        @unsubscribed="onUnsubscribed"
+        @leave="close"
+      />
+
       <div line my-8></div>
 
       <div f-cer gap-x-10>
@@ -132,6 +146,12 @@ const boxSize = computed(() => {
 
     <div v-else space-y-12>
       <ab-rule v-model:rule="rule"></ab-rule>
+
+      <ab-subscription-source
+        :bangumi-id="rule.id"
+        @unsubscribed="onUnsubscribed"
+        @leave="close"
+      />
 
       <div v-if="renameInProgress" class="rename-progress">
         <span class="rename-progress-icon" animate-spin>
