@@ -135,6 +135,13 @@ class _Slots:
     def __init__(self, session: AsyncSession):
         self.session = session
         self.repo = EpisodeVersionRepository(session)
+        self._auto_paused: dict[int, bool] = {}
+
+    async def auto_paused(self, series_id: int) -> bool:
+        """``series_has_multi_candidates``, asked once per series per request."""
+        if series_id not in self._auto_paused:
+            self._auto_paused[series_id] = await self.repo.series_has_multi_candidates(series_id)
+        return self._auto_paused[series_id]
 
     async def torrents(self, members: list[SlotMember]) -> dict[int, Torrent]:
         ids = {m.torrent_id for m in members}
@@ -148,7 +155,7 @@ class _Slots:
             slot,
             {m.id: release_facts(m) for m in members},
             swap_in_flight=inflight,
-            auto_paused=await self.repo.series_has_multi_candidates(slot.series_id),
+            auto_paused=await self.auto_paused(slot.series_id),
         )
 
     @staticmethod
@@ -284,10 +291,13 @@ async def list_episodes(session: AsyncSession, bangumi_id: int) -> Optional[list
     slots = _Slots(session)
     latest = await slots.repo.latest_swaps()
     policy = _policy()
+    season_slots = await slots.repo.list_slots(bangumi.series_id, bangumi.season)
+    members_by_slot = await slots.repo.members_of_slots([slot.id for slot in season_slots])
     result = []
-    for slot in await slots.repo.list_slots(bangumi.series_id, bangumi.season):
-        members = await slots.repo.members_of(slot.id)
-        result.append(await slots.slot_dict(slot, members, latest.get(slot.id), policy))
+    for slot in season_slots:
+        result.append(
+            await slots.slot_dict(slot, members_by_slot[slot.id], latest.get(slot.id), policy)
+        )
     return result
 
 
@@ -321,13 +331,9 @@ async def _slot_ids_of_bangumi(session: AsyncSession, bangumi_id: int) -> Option
 
 
 async def _bangumi_titles(session: AsyncSession, torrents: dict[int, Torrent]) -> dict[int, str]:
-    repo = BangumiRepository(session)
-    titles: dict[int, str] = {}
-    for torrent in torrents.values():
-        if torrent.bangumi_id is not None and torrent.bangumi_id not in titles:
-            bangumi = await repo.get_by_id(torrent.bangumi_id)
-            titles[torrent.bangumi_id] = bangumi.title if bangumi else ""
-    return titles
+    ids = {t.bangumi_id for t in torrents.values() if t.bangumi_id is not None}
+    rows = await BangumiRepository(session).get_by_ids(ids)
+    return {bangumi_id: rows[bangumi_id].title if bangumi_id in rows else "" for bangumi_id in ids}
 
 
 async def list_swaps(
@@ -344,15 +350,23 @@ async def list_swaps(
             return _not_found("bangumi")
     slots = _Slots(session)
     swaps = await slots.repo.find_swaps(max(1, min(limit, SWAP_LIST_MAX)), trigger_enum, slot_ids)
+    swap_slot_ids = {swap.slot_id for swap in swaps}
+    slot_rows = await slots.repo.get_slots(swap_slot_ids)
+    members_by_slot = await slots.repo.members_of_slots(swap_slot_ids)
+    to_members = {
+        swap.id: next((m for m in members_by_slot[swap.slot_id] if m.id == swap.to_member_id), None)
+        for swap in swaps
+    }
+    torrents = await slots.torrents([m for m in to_members.values() if m is not None])
+    titles = await _bangumi_titles(session, torrents)
     items = []
     for swap in swaps:
-        slot = await slots.repo.get_slot(swap.slot_id)
-        members = await slots.repo.members_of(swap.slot_id)
+        slot = slot_rows.get(swap.slot_id)
+        members = members_by_slot[swap.slot_id]
         labels = member_labels(members)
         by_id = {m.id: m for m in members}
-        torrents = await slots.torrents([m for m in members if m.id == swap.to_member_id])
-        titles = await _bangumi_titles(session, torrents)
-        torrent = next(iter(torrents.values()), None)
+        to_member = to_members[swap.id]
+        torrent = torrents.get(to_member.torrent_id) if to_member is not None else None
         item = slots.swap_dict(swap, labels, by_id)
         item.update(
             bangumi_id=torrent.bangumi_id if torrent else None,
@@ -379,14 +393,16 @@ async def list_conflicts(session: AsyncSession, bangumi_id: Optional[int]) -> Re
             continue
         slot_rows[slot.id] = slot
         groups[(slot.id, member.hold_reason)].append(member)
+    members_by_slot = await slots.repo.members_of_slots(slot_rows)
+    torrents = await slots.torrents([m for ms in members_by_slot.values() for m in ms])
+    titles = await _bangumi_titles(session, torrents)
+    inflight_ids = await slots.repo.inflight_slot_ids(slot_rows)
     items = []
     for (slot_id, reason), held in groups.items():
         slot = slot_rows[slot_id]
-        members = await slots.repo.members_of(slot_id)
+        members = members_by_slot[slot_id]
         labels = member_labels(members)
-        torrents = await slots.torrents(members)
-        titles = await _bangumi_titles(session, torrents)
-        inflight = await slots.repo.inflight_swap(slot_id) is not None
+        inflight = slot_id in inflight_ids
         active = next((m for m in members if m.id == slot.active_member_id), None)
         first_torrent = torrents.get(held[0].torrent_id)
         actions = sorted(a.value for a in allowed_actions_for_hold_reason(reason))

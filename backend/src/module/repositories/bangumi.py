@@ -1,3 +1,4 @@
+from collections.abc import Collection
 from typing import Optional
 
 from pydantic import BaseModel, ConfigDict
@@ -133,6 +134,15 @@ class BangumiRepository:
         
         bangumi.deleted = True
         await self.session.flush()
+
+    async def get_by_ids(self, ids: Collection[int]) -> dict[int, Bangumi]:
+        """``get_by_id`` for many ids in one query; a missing id is absent."""
+        if not ids:
+            return {}
+        result = await self.session.execute(
+            select(Bangumi).options(_WITH_SERIES).where(Bangumi.id.in_(list(ids)))
+        )
+        return {row.id: row for row in result.scalars()}
 
     async def get_listed(self) -> list[Bangumi]:
         """The bangumi the WebUI lists: every saved row but those pending

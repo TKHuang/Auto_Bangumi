@@ -51,7 +51,11 @@ from module.domain.episode_versions import (
     decide,
 )
 from module.domain.models.bangumi import Bangumi
-from module.domain.models.episode_version import MemberFileState, SlotMember
+from module.domain.models.episode_version import (
+    EpisodeSlot,
+    MemberFileState,
+    SlotMember,
+)
 from module.domain.models.torrent import RenameStatus, Torrent, TorrentState
 from module.domain.parser.analyser.bangumi_parser import BangumiParser
 from module.repositories.episode_version import EpisodeVersionRepository, release_facts
@@ -156,19 +160,19 @@ async def backfill_episode_slots(
             else:
                 groups[key].append(entry)
 
+    existing = await repo.slots_by_keys(groups)
+    to_fill: dict[EpisodeKey, list[_Entry]] = {}
     for key, entries in groups.items():
-        if _first_named(entries) is None and not await _has_active(repo, key):
+        slot = existing.get(key)
+        has_active = slot is not None and slot.active_member_id is not None
+        if _first_named(entries) is None and not has_active:
             report.skipped["unplaced_conflict"] += len(entries)
             report.unplaced_conflicts.extend(entry.torrent.id for entry in entries)
             continue
-        await _fill_slot(repo, key, entries, policy, report)
+        to_fill[key] = entries
+    await _fill_slots(repo, to_fill, existing, policy, report)
     await session.flush()
     return report
-
-
-async def _has_active(repo: EpisodeVersionRepository, key: EpisodeKey) -> bool:
-    slot = await repo.get_slot_by_key(key)
-    return slot is not None and slot.active_member_id is not None
 
 
 async def backfill_on_first_start(
@@ -191,62 +195,94 @@ def describe(report: BackfillReport) -> str:
     )
 
 
-async def _fill_slot(
+async def _fill_slots(
     repo: EpisodeVersionRepository,
-    key: EpisodeKey,
-    entries: list[_Entry],
+    to_fill: dict[EpisodeKey, list[_Entry]],
+    existing: dict[EpisodeKey, EpisodeSlot],
     policy: VersionPolicy,
     report: BackfillReport,
 ) -> None:
-    slot, created = await repo.get_or_create_slot(key, entries[0].official_name)
-    report.slots_created += created
+    """Create the missing slots and members, place the first named release
+    of each empty slot, then decide every new member against its slot.
 
-    new_members: dict[int, tuple[_Entry, SlotMember]] = {}
-    for entry in entries:
-        member, member_created = await repo.add_member(
-            slot.id, entry.torrent.id, "", entry.facts, MemberFileState.READY
-        )
-        if member_created:
-            await repo.session.refresh(member)
-            report.members_created += 1
-            new_members[entry.torrent.id] = (entry, member)
-        else:
-            report.members_existing += 1
+    Each key's slot and members are its own, so the keys are handled in
+    phases, each a few statements for all keys, instead of one after the
+    other. It runs before the app serves, with no other writer, so a row
+    read as missing is the row this call inserts."""
+    if not to_fill:
+        return
+    missing = {key: entries[0].official_name for key, entries in to_fill.items() if key not in existing}
+    await repo.create_slots(missing)
+    report.slots_created += len(missing)
+    slots = await repo.slots_by_keys(to_fill)
 
-    if slot.active_member_id is None:
-        first = _first_named([entry for entry, _ in new_members.values()])
-        if first is not None:
-            _, member = new_members.pop(first.torrent.id)
-            await repo.place(slot.id, member.id, slot.version, official_name=first.official_name)
-            report.placed += 1
-            if first.facts.version_marked and first.regular_episode:
-                report.legacy_version_names.append(first.torrent.id)
-        slot = await repo.get_slot(slot.id, fresh=True)
+    before = await repo.members_of_slots([slot.id for slot in slots.values()])
+    known = {
+        (m.slot_id, m.torrent_id) for members in before.values() for m in members if m.file_path == ""
+    }
+    new_rows = []
+    for key, entries in to_fill.items():
+        slot = slots[key]
+        for entry in entries:
+            if (slot.id, entry.torrent.id) in known:
+                report.members_existing += 1
+            else:
+                new_rows.append((slot.id, entry.torrent.id, "", entry.facts, MemberFileState.READY))
+    await repo.add_members(new_rows)
+    report.members_created += len(new_rows)
+    members_by_slot = await repo.members_of_slots([slot.id for slot in slots.values()])
+    member_of = {
+        (m.slot_id, m.torrent_id): m
+        for members in members_by_slot.values()
+        for m in members
+        if m.file_path == ""
+    }
 
-    members = await repo.members_of(slot.id)
-    view = SlotView.of(
-        slot,
-        {member.id: release_facts(member) for member in members},
-        swap_in_flight=False,
-        auto_paused=False,
-    )
+    new_members: dict[EpisodeKey, dict[int, tuple[_Entry, SlotMember]]] = {}
+    places: list[tuple[EpisodeSlot, int, str]] = []
+    for key, entries in to_fill.items():
+        slot = slots[key]
+        new_members[key] = {
+            entry.torrent.id: (entry, member_of[(slot.id, entry.torrent.id)])
+            for entry in entries
+            if (slot.id, entry.torrent.id) not in known
+        }
+        if slot.active_member_id is None:
+            first = _first_named([entry for entry, _ in new_members[key].values()])
+            if first is not None:
+                _, member = new_members[key].pop(first.torrent.id)
+                places.append((slot, member.id, first.official_name))
+                report.placed += 1
+                if first.facts.version_marked and first.regular_episode:
+                    report.legacy_version_names.append(first.torrent.id)
+    await repo.place_many(places)
+    if places:
+        slots = await repo.slots_by_keys(to_fill)
+
     every_rule = replace(policy, auto_upgrade_release=True, auto_upgrade_silent_repost=True)
-    for entry, member in new_members.values():
-        decision = decide(view, release_facts(member), [], every_rule)
-        if isinstance(decision, Replace):
-            await repo.hold_member(
-                member.id,
-                HoldReason.PRE_EXISTING,
-                "上線前就存在的新版本，等你批准後才換",
-                member.version,
-            )
-            report.pre_existing.append(entry.torrent.id)
-            report.holds[HoldReason.PRE_EXISTING.value] += 1
-        elif isinstance(decision, Hold):
-            await repo.hold_member(member.id, decision.reason, decision.detail, member.version)
-            report.holds[decision.reason.value] += 1
-        elif isinstance(decision, Standby):
-            report.standby[decision.reason.value] += 1
-        elif isinstance(decision, Place):
-            report.awaiting_place.append(entry.torrent.id)
-
+    for key in to_fill:
+        slot = slots[key]
+        view = SlotView.of(
+            slot,
+            {member.id: release_facts(member) for member in members_by_slot[slot.id]},
+            swap_in_flight=False,
+            auto_paused=False,
+        )
+        for entry, member in new_members[key].values():
+            decision = decide(view, release_facts(member), [], every_rule)
+            if isinstance(decision, Replace):
+                await repo.hold_member(
+                    member.id,
+                    HoldReason.PRE_EXISTING,
+                    "上線前就存在的新版本，等你批准後才換",
+                    member.version,
+                )
+                report.pre_existing.append(entry.torrent.id)
+                report.holds[HoldReason.PRE_EXISTING.value] += 1
+            elif isinstance(decision, Hold):
+                await repo.hold_member(member.id, decision.reason, decision.detail, member.version)
+                report.holds[decision.reason.value] += 1
+            elif isinstance(decision, Standby):
+                report.standby[decision.reason.value] += 1
+            elif isinstance(decision, Place):
+                report.awaiting_place.append(entry.torrent.id)

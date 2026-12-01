@@ -48,6 +48,7 @@ from module.domain.episode_versions import (
     release_shape,
 )
 from module.domain.models.episode_version import (
+    EpisodeSlot,
     MemberFileState,
     SlotMember,
     SwapTrigger,
@@ -165,8 +166,16 @@ class SlotPlanner:
         groups: dict[EpisodeKey, list[Candidate]] = defaultdict(list)
         for candidate in sorted(candidates, key=lambda c: (c.facts.first_seen_at, c.torrent_id)):
             groups[candidate.key].append(candidate)
+        # Each key touches only its own slot and members, so the slots that
+        # exist already and their members are read for every key at once.
+        existing = await self.repo.slots_by_keys(groups)
+        members = await self.repo.members_of_slots([slot.id for slot in existing.values()])
         for key, group in groups.items():
-            await self._plan_slot(key, group, active_sizes.get(key), result)
+            slot = existing.get(key)
+            await self._plan_slot(
+                key, group, active_sizes.get(key), result,
+                slot, members[slot.id] if slot is not None else None,
+            )
         await self.session.commit()
         return result
 
@@ -176,10 +185,14 @@ class SlotPlanner:
         group: list[Candidate],
         active_size: Optional[int],
         result: PlanResult,
+        slot: Optional[EpisodeSlot] = None,
+        slot_members: Optional[list[SlotMember]] = None,
     ) -> None:
-        slot, _ = await self.repo.get_or_create_slot(key, group[0].official_stem)
+        if slot is None or slot_members is None:
+            slot, _ = await self.repo.get_or_create_slot(key, group[0].official_stem)
+            slot_members = await self.repo.members_of(slot.id)
         known: dict[int, SlotMember] = {}
-        for member in await self.repo.members_of(slot.id):
+        for member in slot_members:
             known.setdefault(member.torrent_id, member)
         undecided: list[Candidate] = []
         for candidate in group:

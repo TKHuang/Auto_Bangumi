@@ -9,7 +9,7 @@ from collections.abc import Collection
 from datetime import datetime, timezone
 from typing import Optional
 
-from sqlalchemy import delete, desc, func, select, update
+from sqlalchemy import bindparam, delete, desc, func, select, update
 from sqlalchemy.dialects.sqlite import insert as sqlite_insert
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -31,6 +31,13 @@ from module.domain.models.episode_version import (
     VersionSwap,
 )
 from module.domain.models.torrent import Torrent
+
+_INSERT_CHUNK = 500
+
+
+def _chunks(rows: list[dict]) -> list[list[dict]]:
+    """Rows in groups small enough for one multi-row INSERT's bound parameters."""
+    return [rows[i : i + _INSERT_CHUNK] for i in range(0, len(rows), _INSERT_CHUNK)]
 
 
 def release_facts(member: SlotMember) -> ReleaseFacts:
@@ -55,6 +62,15 @@ class EpisodeVersionRepository:
     async def get_slot(self, slot_id: int, fresh: bool = False) -> Optional[EpisodeSlot]:
         return await self.session.get(EpisodeSlot, slot_id, populate_existing=fresh)
 
+    async def get_slots(self, slot_ids: Collection[int]) -> dict[int, EpisodeSlot]:
+        """``get_slot`` for many ids in one query; a missing id is absent."""
+        if not slot_ids:
+            return {}
+        result = await self.session.execute(
+            select(EpisodeSlot).where(EpisodeSlot.id.in_(list(slot_ids)))
+        )
+        return {slot.id: slot for slot in result.scalars()}
+
     async def get_slot_by_key(self, key: EpisodeKey) -> Optional[EpisodeSlot]:
         result = await self.session.execute(
             select(EpisodeSlot).where(
@@ -65,6 +81,43 @@ class EpisodeVersionRepository:
             .execution_options(populate_existing=True)
         )
         return result.scalar_one_or_none()
+
+    async def slots_by_keys(self, keys: Collection[EpisodeKey]) -> dict[EpisodeKey, EpisodeSlot]:
+        """``get_slot_by_key`` for many keys in one query, read fresh; a key
+        with no slot is absent."""
+        wanted = set(keys)
+        if not wanted:
+            return {}
+        result = await self.session.execute(
+            select(EpisodeSlot)
+            .where(EpisodeSlot.series_id.in_({key.series_id for key in wanted}))
+            .execution_options(populate_existing=True)
+        )
+        found: dict[EpisodeKey, EpisodeSlot] = {}
+        for slot in result.scalars():
+            key = EpisodeKey(slot.series_id, slot.season, slot.episode_key)
+            if key in wanted:
+                found[key] = slot
+        return found
+
+    async def create_slots(self, names: dict[EpisodeKey, str]) -> None:
+        """``get_or_create_slot`` without the read, for many keys: insert each
+        missing slot with its official name; an existing one is left as it is."""
+        rows = [
+            {
+                "series_id": key.series_id,
+                "season": key.season,
+                "episode_key": key.key,
+                "official_name": name,
+            }
+            for key, name in names.items()
+        ]
+        for chunk in _chunks(rows):
+            await self.session.execute(
+                sqlite_insert(EpisodeSlot)
+                .values(chunk)
+                .on_conflict_do_nothing(index_elements=["series_id", "season", "episode_key"])
+            )
 
     async def get_or_create_slot(
         self, key: EpisodeKey, official_name: str
@@ -140,6 +193,37 @@ class EpisodeVersionRepository:
         )
         return result.scalar_one(), created
 
+    async def add_members(
+        self, rows: list[tuple[int, int, str, ReleaseFacts, MemberFileState]]
+    ) -> None:
+        """``add_member`` without the read, for many
+        ``(slot_id, torrent_id, file_path, facts, file_state)``; an existing
+        member is left as it is."""
+        values = [
+            {
+                "slot_id": slot_id,
+                "torrent_id": torrent_id,
+                "file_path": file_path,
+                "release_version": facts.release_version,
+                "version_marked": facts.version_marked,
+                "title_key": facts.title_key,
+                "episode_token": facts.episode_token,
+                "group_key": facts.group_key,
+                "shape": facts.shape,
+                "file_size": facts.file_size,
+                "file_state": file_state,
+                "hold_reason": facts.hold_reason,
+                "first_seen_at": facts.first_seen_at,
+            }
+            for slot_id, torrent_id, file_path, facts, file_state in rows
+        ]
+        for chunk in _chunks(values):
+            await self.session.execute(
+                sqlite_insert(SlotMember)
+                .values(chunk)
+                .on_conflict_do_nothing(index_elements=["slot_id", "torrent_id", "file_path"])
+            )
+
     async def members_of(self, slot_id: int) -> list[SlotMember]:
         result = await self.session.execute(
             select(SlotMember)
@@ -148,6 +232,21 @@ class EpisodeVersionRepository:
             .execution_options(populate_existing=True)
         )
         return list(result.scalars().all())
+
+    async def members_of_slots(self, slot_ids: Collection[int]) -> dict[int, list[SlotMember]]:
+        """``members_of`` for many slots in one query; every id is a key."""
+        grouped: dict[int, list[SlotMember]] = {slot_id: [] for slot_id in slot_ids}
+        if not grouped:
+            return grouped
+        result = await self.session.execute(
+            select(SlotMember)
+            .where(SlotMember.slot_id.in_(list(grouped)))
+            .order_by(SlotMember.slot_id, SlotMember.first_seen_at, SlotMember.id)
+            .execution_options(populate_existing=True)
+        )
+        for member in result.scalars():
+            grouped[member.slot_id].append(member)
+        return grouped
 
     async def members_of_torrent(self, torrent_id: int) -> list[SlotMember]:
         result = await self.session.execute(
@@ -195,6 +294,40 @@ class EpisodeVersionRepository:
         if official_name is not None:
             values["official_name"] = official_name
         return await self._update_slot(slot_id, expected_version, **values)
+
+    async def place_many(self, places: list[tuple[EpisodeSlot, int, str]]) -> None:
+        """``place`` for many ``(slot, member_id, official_name)`` whose slot
+        the caller has just read, in one executemany. A slot whose version
+        moved since is left as it is, like ``place`` returning False."""
+        if not places:
+            return
+        table = EpisodeSlot.__table__
+        stmt = (
+            update(table)
+            .where(table.c.id == bindparam("b_id"), table.c.version == bindparam("b_version"))
+            .values(
+                active_member_id=bindparam("b_member"),
+                lineage_member_id=bindparam("b_lineage"),
+                official_name=bindparam("b_name"),
+                version=table.c.version + 1,
+                updated_at=datetime.now(timezone.utc),
+            )
+        )
+        await self.session.execute(
+            stmt,
+            [
+                {
+                    "b_id": slot.id,
+                    "b_version": slot.version,
+                    "b_member": member_id,
+                    "b_lineage": slot.lineage_member_id
+                    if slot.lineage_member_id is not None
+                    else member_id,
+                    "b_name": official_name,
+                }
+                for slot, member_id, official_name in places
+            ],
+        )
 
     async def set_pinned(
         self, slot_id: int, member_id: Optional[int], expected_version: int
@@ -329,6 +462,18 @@ class EpisodeVersionRepository:
             )
         )
         return result.scalar_one_or_none()
+
+    async def inflight_slot_ids(self, slot_ids: Collection[int]) -> set[int]:
+        """The ids among ``slot_ids`` with an unfinished swap (``inflight_swap``)."""
+        if not slot_ids:
+            return set()
+        result = await self.session.execute(
+            select(VersionSwap.slot_id).where(
+                VersionSwap.slot_id.in_(list(slot_ids)),
+                VersionSwap.step.not_in(FINISHED_SWAP_STEPS),
+            )
+        )
+        return set(result.scalars())
 
     async def inflight_swaps(self) -> list[VersionSwap]:
         result = await self.session.execute(
