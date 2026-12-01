@@ -626,7 +626,7 @@ dependencies = [
     { name = "uvicorn", extra = ["standard"] },
 ]
 
-[package.optional-dependencies]
+[package.dev-dependencies]
 dev = [
     { name = "anyio" },
     { name = "pytest" },
@@ -639,7 +639,6 @@ dev = [
 requires-dist = [
     { name = "aiosqlite", specifier = ">=0.22" },
     { name = "alembic", specifier = ">=1.20" },
-    { name = "anyio", marker = "extra == 'dev'", specifier = ">=4.16" },
     { name = "bcrypt", specifier = ">=5" },
     { name = "defusedxml", specifier = ">=0.7.1" },
     { name = "fastapi", specifier = ">=0.165" },
@@ -650,18 +649,22 @@ requires-dist = [
     { name = "pillow", specifier = ">=13.0" },
     { name = "pydantic", specifier = ">=2.14" },
     { name = "pyjwt", specifier = ">=2.15" },
-    { name = "pytest", marker = "extra == 'dev'", specifier = ">=9.2" },
-    { name = "pytest-asyncio", marker = "extra == 'dev'", specifier = ">=1.5" },
-    { name = "pytest-cov", marker = "extra == 'dev'", specifier = ">=7.1" },
     { name = "python-dotenv", specifier = ">=1.2" },
     { name = "python-multipart", specifier = ">=0.0.34" },
     { name = "qbittorrent-api", specifier = ">=2026.11" },
-    { name = "ruff", marker = "extra == 'dev'", specifier = ">=0.17" },
     { name = "sqlalchemy", extras = ["asyncio"], specifier = ">=2.1,<2.2" },
     { name = "sse-starlette", specifier = ">=3.7" },
     { name = "uvicorn", extras = ["standard"], specifier = ">=0.55" },
 ]
-provides-extras = ["dev"]
+
+[package.metadata.requires-dev]
+dev = [
+    { name = "anyio", specifier = ">=4.16" },
+    { name = "pytest", specifier = ">=9.2" },
+    { name = "pytest-asyncio", specifier = ">=1.5" },
+    { name = "pytest-cov", specifier = ">=7.1" },
+    { name = "ruff", specifier = ">=0.17" },
+]
 
 [[package]]
 name = "opencc"

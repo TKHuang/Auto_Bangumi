@@ -19,7 +19,7 @@ ENV UV_PROJECT_ENVIRONMENT=/opt/venv \
 # locked dependencies are installed here.
 COPY backend/pyproject.toml backend/uv.lock /opt/ab/
 RUN --mount=type=cache,target=/root/.cache/uv \
-    cd /opt/ab && uv sync --locked --extra dev --no-install-project
+    cd /opt/ab && uv sync --locked --no-install-project
 
 RUN mkdir -p /app/module && echo "VERSION='DEV_VERSION'" > /app/module/__version__.py
 RUN mkdir -p /app/config /app/data
