@@ -38,6 +38,7 @@ Several minutes (TLC runs once per rule and config). Each config has its own `.e
   - `BeforeKeepStops` (`UnsubscribeKeepDisables = FALSE`): `DisabledShowStaysOff` (a kept card only lost its feed).
   - `BeforeReviveShownFirst` (`ReviveShownFirst = FALSE`): `OneCardPerShow` (a show with a disabled card and a hidden tombstone revives the hidden one).
   - `BeforeEnableGuard` (`EnableRefusesTakenShow = FALSE`): `OneCardPerShow` (a stale page enables a buried card beside the disabled card a merge undo brought back).
+  - `BeforeRecheck` (`EnableRechecksAfterWrite = FALSE`): `OneCardPerShow` (an enable checks the show, another session's undo restores the loser or a subscribe brings a card back, the enable writes), `MergedLoserNeverDownloads` and `NoInvisibleRule` (another session merges the card away between the enable's check and its write).
 
 Exit 0 means every rule ended as its `.expected` says. Read every result with the `/statechart` skill: give it `model/BangumiLifecycle.tla`, `model/chart/BangumiLifecycle.cfg` (2 rules, 1 merge, small enough to draw) and `model/view.mjs`. It shows the life of rule 1 in the WebUI's words.
 
@@ -61,16 +62,16 @@ None. The earlier findings were fixed and their rules now pass:
 | `Taken` (guards on create, `Enable`, `Undo`) | partial UNIQUE index `(series_id, mikan_subgroup_id) WHERE deleted=0` in `domain/models/bangumi.py` |
 | `ActivatePending` | `services/bangumi_download.py` `activate_pending` -> `repositories/bangumi.py` `activate_pending` |
 | `Disable` | `services/bangumi_rules.py` `_disable_rule` / `_disable_rules` (`deleted=True`; refuses or skips a pending-review rule) |
-| `Enable` (`EnableRefusesMergedLoser`, `EnableRefusesTakenShow`) | `bangumi_rules.py` `enable_rule` (refuses a merged loser and a show another shown card holds: `cards_of_identity`) |
+| `Enable` (`EnableRefusesMergedLoser`, `EnableRefusesTakenShow`, `EnableRechecksAfterWrite`); `EnableCheck`, `EnableWrite` when the recheck is off | `bangumi_rules.py` `enable_rule` / `_enable_locked` / `_enable_refused` (refuses a merged loser and a show another shown card holds: `cards_of_identity`; writes; checks again after the write and rolls back). SQLite lets no other connection commit between a transaction's first write and its commit, so the recheck makes check and write one step |
 | `Merge` | `services/bangumi_merge.py` `BangumiMergeService.merge`; `merge_history.is_pair_blacklisted` |
-| `Undo` (`UndoRefusesTakenShow`) | `BangumiMergeService.undo` (restores `deleted` and `active` from `loser_snapshot`; the merge record's `sd`/`sa`); `merge_history.find_cascade_blockers`; refuses while another shown card holds the loser's identity (`BangumiRepository.cards_of_identity`) |
+| `Undo` (`UndoRefusesTakenShow`) | `undo_and_commit` -> `BangumiMergeService.undo` (restores `deleted` and `active` from `loser_snapshot`; the merge record's `sd`/`sa`); `merge_history.find_cascade_blockers`; refuses while another shown card holds the loser's identity (`_refuse_taken_show`: `cards_of_identity`, before and again after its flush, so one step like `Enable`) |
 | `HardDelete` | `bangumi_rules.py` `_delete_rule` -> `delete_one`; merge-history FKs set NULL (migration 0010) |
 | `Listed`, `InPendingList` | `repositories/bangumi.py` `get_listed`, `get_pending_review`; `webui/src/store/bangumi.ts` |
 | `Downloads` | `repositories/torrent.py` `_subscribable` |
 
-`off`, `on` and `unsub` are history variables (the identities whose latest user action was Disable/Unsubscribe or a subscribe, and the cards unsubscribed without keeping), not columns.
+`enabling` holds the enables that passed their checks and have not written yet. `off`, `on` and `unsub` are history variables (the identities whose latest user action was Disable/Unsubscribe or a subscribe, and the cards unsubscribed without keeping), not columns.
 
-Sync commit: `51503c70719256dc3625bb997609326f8b3ca03c` (2026-11-27); F1 tombstone added on the Mikan wave 1 branch (2026-12-01); bury, revive, the undo guard, keep-disables, revive-shown-first and the enable guard on the Mikan wave 3 branch (2026-12-01).
+Sync commit: `51503c70719256dc3625bb997609326f8b3ca03c` (2026-11-27); F1 tombstone added on the Mikan wave 1 branch (2026-12-01); bury, revive, the undo guard, keep-disables, revive-shown-first and the enable guard on the Mikan wave 3 branch (2026-12-01); the enable and undo recheck after their write (and `EnableCheck`/`EnableWrite` for the config without it) in wave 3 round 2 (2026-12-01).
 
 ## Does my change touch this?
 
@@ -87,7 +88,7 @@ Look for any write of `deleted`, `active` or `pending_review`, and any query tha
 
 ## Keeping the model true
 
-- A flag write is one step in the model because each request commits once. A new flag, a new writer of a flag, or a new list query needs a new action or operator, with a comment pointing at the code.
+- A flag write is one step in the model because each request commits once. A request that checks and then writes is one step only when it checks again after its write (`enable_rule`, `undo`); a check before the write alone lets other sessions commit in between (`EnableRechecksAfterWrite = FALSE` shows what that breaks). A new flag, a new writer of a flag, or a new list query needs a new action or operator, with a comment pointing at the code.
 - The constants mirror code choices. `Undo` restores the flags the merge recorded; if `undo` ever writes fixed values again, model them and expect `EnabledCardDownloads` to break.
 - `MaxMerges = 2` keeps each run near 10 seconds; two merges are enough for the cascade guard.
 - A rule that newly fails is a bug until shown otherwise: read the path with `/statechart`, then replay it with the real services on a test database. If the replay does not fail, fix the model, not the rule. Never weaken a rule.

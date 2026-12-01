@@ -1,0 +1,15 @@
+TypeOK pass
+# An enable checked a card, another session merged it away, and the enable
+# turned the loser on: it downloads beside the winner.
+MergedLoserNeverDownloads fail
+EnabledCardDownloads pass
+# The same merge, undone after the loser came on, restores a hidden
+# tombstone the user never unsubscribed.
+NoInvisibleRule fail
+DisabledShowStaysOff pass
+UnsubscribedCardStaysHidden pass
+ResubscribedShowComesBack pass
+# An enable checked the show, another session's undo then restored the merged
+# loser (or a subscribe brought a card back), and the enable wrote: two cards
+# of one show.
+OneCardPerShow fail
