@@ -2,6 +2,7 @@ import { createSharedComposable, useLocalStorage } from '@vueuse/core';
 import type { User } from '#/auth';
 import type { ApiError } from '#/api';
 import { router } from '@/router';
+import { noteWrite } from '@/utils/fresh-read';
 
 export const useAuth = createSharedComposable(() => {
   const message = useMessage();
@@ -48,6 +49,8 @@ export const useAuth = createSharedComposable(() => {
     apiAuth
       .login(user.username, user.password)
       .then(() => {
+        // Lists cached before this session are not this session's reads.
+        noteWrite();
         isLoggedIn.value = true;
         clearUser();
         message.success(t('notify.login_success'));
@@ -62,6 +65,9 @@ export const useAuth = createSharedComposable(() => {
   const { execute: logout } = useApi(apiAuth.logout, {
     showMessage: true,
     onSuccess() {
+      // Logout is a GET, which the axios interceptor never counts as a
+      // write; drop the cached lists so the next session reads them again.
+      noteWrite();
       clearUser();
       isLoggedIn.value = false;
     },

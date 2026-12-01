@@ -1,14 +1,24 @@
 #!/usr/bin/env sh
 # Check only, never rewrite: a hook that fixes files commits edits the
 # author did not review. Run `pnpm lint:fix && pnpm format` yourself.
-cd webui || exit 0
 
 # Commits that stage nothing under webui/ (backend work) skip the checks.
-git diff --cached --quiet -- . && exit 0
+# Git runs hooks from the top of the work tree.
+git diff --cached --quiet -- webui && exit 0
+
+# webui/ is staged from here on: a check that cannot run must stop the
+# commit, not let it through unchecked.
+if ! cd webui; then
+  echo "pre-commit: webui/ has staged changes but the hook cannot enter webui/." >&2
+  exit 1
+fi
 
 if [ ! -d node_modules ]; then
-  echo "pre-commit: webui/node_modules is missing; run pnpm install to lint." >&2
-  exit 0
+  echo "pre-commit: webui/ has staged changes but webui/node_modules is missing," >&2
+  echo "so lint and format cannot be checked. Install it, then commit again:" >&2
+  echo "  pnpm --dir webui install" >&2
+  echo "To commit without these checks, use: git commit --no-verify" >&2
+  exit 1
 fi
 
 pnpm run lint && pnpm run format:check

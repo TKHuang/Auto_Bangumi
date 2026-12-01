@@ -62,6 +62,7 @@ export const useVersionCenterStore = defineStore('versionCenter', () => {
   const renameRuns = ref<Record<number, RenameRetryRun>>({});
   const retrying = ref(false);
   let conflictsSeq = 0;
+  let refreshSeq = 0;
 
   const conflictCount = computed(
     () => conflicts.value.length + renameConflicts.value.length
@@ -129,17 +130,24 @@ export const useVersionCenterStore = defineStore('versionCenter', () => {
     return conflictsCache.read(options);
   }
 
+  /**
+   * Read the conflicts and the recent switches. Only the latest call writes
+   * the switches and ends `loading`: an older call that answers later must
+   * not put back an older list or end the load the newer call still runs.
+   */
   async function refresh(options?: { force?: boolean }) {
+    const seq = ++refreshSeq;
     loading.value = true;
     try {
       const [, nextSwaps] = await Promise.all([
         refreshConflicts(options),
         apiEpisodeVersions.listSwaps({ limit: 20 }).catch(() => null),
       ]);
+      if (seq !== refreshSeq) return;
       if (nextSwaps !== null) swaps.value = nextSwaps;
       swapsFailed.value = nextSwaps === null;
     } finally {
-      loading.value = false;
+      if (seq === refreshSeq) loading.value = false;
     }
   }
 
