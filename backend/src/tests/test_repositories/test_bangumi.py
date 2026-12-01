@@ -8,7 +8,6 @@ from module.domain.models.series import Series
 from module.repositories.bangumi import BangumiPatch, BangumiRepository, SeriesPatch
 from module.repositories.exceptions import ConcurrentModificationError
 
-
 # ---------------------------------------------------------------------------
 # Shared helpers: all helpers flush within the caller's transaction context
 # ---------------------------------------------------------------------------

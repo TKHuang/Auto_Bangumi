@@ -4,10 +4,10 @@ import time
 from dataclasses import dataclass
 
 from module.conf import TMDB_API
-
-logger = logging.getLogger(__name__)
 from module.network import RequestContent
 from module.utils import save_image
+
+logger = logging.getLogger(__name__)
 
 TMDB_URL = "https://api.themoviedb.org"
 

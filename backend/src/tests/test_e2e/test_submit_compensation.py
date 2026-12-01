@@ -11,7 +11,11 @@ from pathlib import Path
 import pytest
 
 from module.database.engine import DB_PATH
-from tests.test_e2e.conftest import DRAGON_MAID_RSS_URL, WILD_BOSS_RSS_URL, add_non_aggregate_rss
+from tests.test_e2e.conftest import (
+    DRAGON_MAID_RSS_URL,
+    WILD_BOSS_RSS_URL,
+    add_non_aggregate_rss,
+)
 
 
 def db(query, params=()):

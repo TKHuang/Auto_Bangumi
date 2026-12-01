@@ -1,7 +1,8 @@
 """Tests for RSS Engine Service."""
 
-import pytest
 from unittest.mock import AsyncMock, MagicMock, patch
+
+import pytest
 
 from module.domain.models.bangumi import Bangumi
 from module.domain.models.rss import RSSItem

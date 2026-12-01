@@ -35,9 +35,9 @@ from .interface import (
 if TYPE_CHECKING:
     from collections.abc import Sequence
 
-    from module.domain.value_objects import OwnedTorrents, TrackedTorrent
-
     from qbittorrentapi.torrents import TorrentDictionary
+
+    from module.domain.value_objects import OwnedTorrents, TrackedTorrent
 
 logger = logging.getLogger(__name__)
 

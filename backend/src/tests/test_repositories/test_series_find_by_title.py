@@ -1,4 +1,5 @@
 import pytest
+
 from module.domain.models.series import Series
 from module.repositories.series import SeriesRepository
 

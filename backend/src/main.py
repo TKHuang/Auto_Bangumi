@@ -8,7 +8,21 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse, RedirectResponse
 from fastapi.staticfiles import StaticFiles
 from fastapi.templating import Jinja2Templates
-from module.api.v1 import auth, bangumi, check, config, health, log, merge, pending_resolution, program, rss, search, series
+
+from module.api.v1 import (
+    auth,
+    bangumi,
+    check,
+    config,
+    health,
+    log,
+    merge,
+    pending_resolution,
+    program,
+    rss,
+    search,
+    series,
+)
 from module.conf import VERSION, settings, setup_logger
 from module.database.engine import AsyncSessionLocal
 from module.repositories.user import UserRepository

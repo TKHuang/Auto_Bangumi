@@ -3,8 +3,9 @@
 Note: The search endpoint uses SSE (EventSourceResponse). With TestClient,
 we may not receive full SSE events, so we verify the response starts correctly.
 """
-import pytest
 from unittest.mock import MagicMock, patch
+
+import pytest
 
 from tests.test_e2e.conftest import MockRequestContent
 

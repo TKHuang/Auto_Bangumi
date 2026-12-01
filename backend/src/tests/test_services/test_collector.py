@@ -1,8 +1,8 @@
 """Tests for Season Collector Service."""
 
-import pytest
 from unittest.mock import AsyncMock, MagicMock, patch
 
+import pytest
 from sqlalchemy import text
 
 from module.domain.models.bangumi import Bangumi
@@ -14,8 +14,8 @@ from module.models import BangumiCandidate
 from module.repositories.rss import RSSRepository
 from module.services.collector import SeasonCollectorService
 from module.services.download_submit import tracked_for_rollback
-from module.services.rss_engine import BackfillResult
 from module.services.downloader.interface import TorrentInfo
+from module.services.rss_engine import BackfillResult
 
 
 @pytest.fixture

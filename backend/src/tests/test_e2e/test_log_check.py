@@ -1,6 +1,7 @@
 """E2E tests for log and downloader check API endpoints."""
-import pytest
 from unittest.mock import patch
+
+import pytest
 
 
 @pytest.mark.e2e

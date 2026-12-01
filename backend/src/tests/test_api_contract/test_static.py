@@ -46,6 +46,7 @@ class TestStaticFileServing:
         monkeypatch.chdir(temp_posters_dir)
         
         import importlib
+
         import main as main_module
         importlib.reload(main_module)
         
@@ -77,6 +78,7 @@ class TestStaticFileServing:
         
         with patch("module.conf.VERSION", "DEV_VERSION"):
             import importlib
+
             import main as main_module
             importlib.reload(main_module)
             
@@ -96,6 +98,7 @@ class TestStaticFileServing:
         
         with patch("module.conf.VERSION", "DEV_VERSION"):
             import importlib
+
             import main as main_module
             importlib.reload(main_module)
             

@@ -1,12 +1,22 @@
 """Tests for config API endpoints."""
 import json
-import pytest
 from unittest.mock import AsyncMock, MagicMock, patch
+
+import pytest
+from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
 from module.api.v1.config import router
-from module.conf.models import Config, Program, Downloader, RSSParser, BangumiManage, Log, Proxy, Notification
-from fastapi import FastAPI
+from module.conf.models import (
+    BangumiManage,
+    Config,
+    Downloader,
+    Log,
+    Notification,
+    Program,
+    Proxy,
+    RSSParser,
+)
 
 
 @pytest.fixture
@@ -247,7 +257,9 @@ async def test_reschedule_preserves_stopped_scheduler():
                     get_scheduler.return_value = object()
                     has_active_schedules.return_value = False
 
-                    from module.api.v1.config import _reschedule_jobs_with_current_config
+                    from module.api.v1.config import (
+                        _reschedule_jobs_with_current_config,
+                    )
 
                     await _reschedule_jobs_with_current_config()
 

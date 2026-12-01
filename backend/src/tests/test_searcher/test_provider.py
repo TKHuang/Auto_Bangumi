@@ -1,10 +1,11 @@
 """Unit tests for module.searcher.provider.search_url function."""
 
-import pytest
 from unittest.mock import patch
 
-from module.searcher.provider import search_url
+import pytest
+
 from module.models import RSSItem
+from module.searcher.provider import search_url
 
 
 class TestSearchUrl:

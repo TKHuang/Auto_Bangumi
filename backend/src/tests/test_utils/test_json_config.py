@@ -1,6 +1,7 @@
 """Unit tests for module.utils.json_config module."""
 
 import json
+
 import pytest
 
 from module.utils.json_config import load, save

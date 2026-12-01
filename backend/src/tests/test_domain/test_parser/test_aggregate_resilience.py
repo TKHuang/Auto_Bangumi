@@ -14,8 +14,8 @@ from unittest.mock import patch
 
 import pytest
 
-from module.domain.value_objects import BangumiParsingError
 from module.domain.parser.title_parser import MikanParserResult
+from module.domain.value_objects import BangumiParsingError
 from module.models import BangumiCandidate, RSSItem, Torrent
 from module.rss.analyser import RSSAnalyser
 

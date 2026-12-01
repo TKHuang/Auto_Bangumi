@@ -2,8 +2,8 @@
 from fastapi import APIRouter, Depends, HTTPException, Query, status
 from sse_starlette.sse import EventSourceResponse
 
-from ..middleware.auth import get_current_user
 from ...services.search import get_providers, search
+from ..middleware.auth import get_current_user
 
 router = APIRouter(prefix="/search", tags=["search"])
 

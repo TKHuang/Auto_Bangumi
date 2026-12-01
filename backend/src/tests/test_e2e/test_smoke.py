@@ -6,9 +6,10 @@ from pathlib import Path
 backend_src = Path(__file__).parent.parent.parent.parent / "src"
 sys.path.insert(0, str(backend_src))
 
+from unittest.mock import patch
+
 import pytest
 from fastapi.testclient import TestClient
-from unittest.mock import patch
 
 from main import create_app
 

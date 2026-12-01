@@ -1,6 +1,7 @@
 """E2E tests for program control endpoints."""
+from unittest.mock import AsyncMock, patch
+
 import pytest
-from unittest.mock import patch, AsyncMock
 
 
 @pytest.mark.e2e

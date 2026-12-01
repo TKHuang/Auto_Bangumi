@@ -8,8 +8,8 @@ import asyncio
 import json
 import threading
 from pathlib import Path
-from urllib.parse import urlencode
 from unittest.mock import patch
+from urllib.parse import urlencode
 
 import pytest
 

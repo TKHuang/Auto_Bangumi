@@ -15,9 +15,9 @@ from pathlib import Path
 from typing import Optional
 
 import sqlalchemy as sa
+from alembic.config import Config as AlembicConfig
 
 from alembic import command as alembic_cmd
-from alembic.config import Config as AlembicConfig
 
 logger = logging.getLogger(__name__)
 

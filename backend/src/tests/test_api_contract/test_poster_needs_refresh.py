@@ -8,9 +8,9 @@ as stale so the refresh path re-fetches it. The '/images/...' case is the
 '躲在超市后门抽烟的两人' regression: the old predicate returned False for it,
 so the button silently skipped the broken cover.
 """
-from module.services.poster import poster_needs_refresh
 from module.domain.models.bangumi import Bangumi
 from module.domain.models.series import Series
+from module.services.poster import poster_needs_refresh
 
 
 def _bangumi(poster):

@@ -2,8 +2,8 @@
 import pytest
 
 from module.concurrency.registry import (
-    get_rate_limiter,
     build_mikan_limiter_from_settings,
+    get_rate_limiter,
 )
 
 
@@ -27,8 +27,8 @@ class TestRegistry:
         assert b.current_concurrent() == 1
 
     def test_build_mikan_limiter_reads_settings(self, monkeypatch):
-        from module.conf.models import Mikan
         from module.conf import settings
+        from module.conf.models import Mikan
 
         mikan_cfg = Mikan(max_concurrent=3, min_interval_ms=750)
         monkeypatch.setattr(settings, "mikan", mikan_cfg, raising=False)

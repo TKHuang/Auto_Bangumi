@@ -8,18 +8,18 @@ import pytest_asyncio
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_async_engine
 from sqlalchemy.pool import StaticPool
 
-from module.domain.models.base import Base
+import module.domain.models.bangumi  # noqa: F401
+import module.domain.models.episode_version  # noqa: F401
+import module.domain.models.merge_history  # noqa: F401
+import module.domain.models.mikan_ref  # noqa: F401
+import module.domain.models.pending_enrichment  # noqa: F401
+import module.domain.models.rss  # noqa: F401
+import module.domain.models.series  # noqa: F401
+import module.domain.models.torrent  # noqa: F401
 
 # Import every model module so its __tablename__ registers with Base.metadata.
 import module.domain.models.user  # noqa: F401
-import module.domain.models.rss  # noqa: F401
-import module.domain.models.bangumi  # noqa: F401
-import module.domain.models.torrent  # noqa: F401
-import module.domain.models.series  # noqa: F401
-import module.domain.models.mikan_ref  # noqa: F401
-import module.domain.models.pending_enrichment  # noqa: F401
-import module.domain.models.merge_history  # noqa: F401
-import module.domain.models.episode_version  # noqa: F401
+from module.domain.models.base import Base
 
 
 @pytest.fixture(scope="session")

@@ -13,7 +13,6 @@ from pydantic import BaseModel, Field
 
 from module.domain.parser.release import release_title_key
 
-
 # ==================== Enums ====================
 
 

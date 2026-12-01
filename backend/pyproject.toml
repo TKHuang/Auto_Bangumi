@@ -105,8 +105,13 @@ ignore = [
 ]
 fixable = ["A", "B", "C", "D", "E", "F", "G", "I", "N", "Q", "S", "T", "W", "ANN", "ARG", "BLE", "COM", "DJ", "DTZ", "EM", "ERA", "EXE", "FBT", "ICN", "INP", "ISC", "NPY", "PD", "PGH", "PIE", "PL", "PT", "PTH", "PYI", "RET", "RSE", "RUF", "SIM", "SLF", "TCH", "TID", "TRY", "UP", "YTT"]
 unfixable = []
-per-file-ignores = {}
 dummy-variable-rgx = "^(_+|(_+[a-zA-Z0-9_]*[a-zA-Z0-9]+?))$"
+
+[tool.ruff.lint.per-file-ignores]
+# Bangumi.deleted == False builds a SQL comparison; `not Bangumi.deleted` would not.
+"src/module/repositories/*.py" = ["E712"]
+# These tests put backend/ or backend/src on sys.path before importing from it.
+"src/tests/**/*.py" = ["E402"]
 
 [tool.ruff.lint.mccabe]
 max-complexity = 10

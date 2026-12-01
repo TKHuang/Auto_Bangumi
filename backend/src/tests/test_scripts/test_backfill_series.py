@@ -14,18 +14,16 @@ import pytest
 BACKEND_DIR = Path(__file__).parent.parent.parent.parent
 sys.path.insert(0, str(BACKEND_DIR))
 
-from scripts.backfill_series import (  # noqa: E402
-    extract_mikan_ids_from_rss,
-    backfill_torrents_for_bangumi,
-)
-
 from module.domain.models.bangumi import Bangumi
 from module.domain.models.series import Series
 from module.domain.models.torrent import Torrent
 from module.repositories.bangumi import BangumiRepository
 from module.repositories.series import SeriesRepository
 from module.repositories.torrent import TorrentRepository
-
+from scripts.backfill_series import (  # noqa: E402
+    backfill_torrents_for_bangumi,
+    extract_mikan_ids_from_rss,
+)
 
 _grp_counter = 0
 

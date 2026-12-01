@@ -120,16 +120,16 @@ def test_baseline_upgrade_on_empty_db_matches_metadata(tmp_path):
     db_tables = set(inspector.get_table_names()) - {"alembic_version", "sqlite_sequence"}
 
     sys.path.insert(0, str(BACKEND_DIR / "src"))
-    from module.domain.models.base import Base
-    import module.domain.models.user  # noqa: F401
-    import module.domain.models.rss  # noqa: F401
     import module.domain.models.bangumi  # noqa: F401
-    import module.domain.models.torrent  # noqa: F401
-    import module.domain.models.series  # noqa: F401
+    import module.domain.models.episode_version  # noqa: F401
+    import module.domain.models.merge_history  # noqa: F401
     import module.domain.models.mikan_ref  # noqa: F401
     import module.domain.models.pending_enrichment  # noqa: F401
-    import module.domain.models.merge_history  # noqa: F401
-    import module.domain.models.episode_version  # noqa: F401
+    import module.domain.models.rss  # noqa: F401
+    import module.domain.models.series  # noqa: F401
+    import module.domain.models.torrent  # noqa: F401
+    import module.domain.models.user  # noqa: F401
+    from module.domain.models.base import Base
 
     model_tables = set(Base.metadata.tables.keys())
     assert db_tables == model_tables, (

@@ -1,12 +1,13 @@
 """Tests for notification service."""
 
+from unittest.mock import MagicMock, Mock, patch
+
 import pytest
-from unittest.mock import MagicMock, patch, Mock
 
 from module.services.notification import (
-    TelegramNotification,
-    ServerChanNotification,
     BarkNotification,
+    ServerChanNotification,
+    TelegramNotification,
     WecomNotification,
     get_provider,
     send_notification,

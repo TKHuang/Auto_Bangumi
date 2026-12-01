@@ -1,16 +1,17 @@
-import pytest
 from unittest.mock import AsyncMock
 
+import pytest
+from fastapi import FastAPI
+from fastapi.testclient import TestClient
+
 from module.api.v1.program import (
-    router,
-    set_scheduler,
-    get_scheduler,
-    _remove_all_schedules,
     _add_all_schedules,
     _has_active_schedules,
+    _remove_all_schedules,
+    get_scheduler,
+    router,
+    set_scheduler,
 )
-from fastapi.testclient import TestClient
-from fastapi import FastAPI
 
 
 @pytest.fixture

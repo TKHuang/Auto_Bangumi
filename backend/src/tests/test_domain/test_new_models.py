@@ -1,8 +1,8 @@
 """Smoke tests for new ORM models (spec §6.1)."""
 import pytest
 
-from module.domain.models.series import Series
 from module.domain.models.mikan_ref import MikanEpisodeRef
+from module.domain.models.series import Series
 
 
 @pytest.mark.unit

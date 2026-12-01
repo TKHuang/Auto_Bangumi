@@ -1,7 +1,6 @@
 from pathlib import Path
 from unittest.mock import MagicMock, patch
 
-
 from module.domain.parser.title_parser import TitleParser
 
 

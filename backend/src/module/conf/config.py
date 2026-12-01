@@ -5,9 +5,8 @@ from pathlib import Path
 
 from dotenv import load_dotenv
 
-from .models import Config
-
 from .const import ENV_TO_ATTR
+from .models import Config
 
 logger = logging.getLogger(__name__)
 CONFIG_ROOT = Path("config")

@@ -14,13 +14,12 @@ from typing import TYPE_CHECKING
 from fastapi import APIRouter, Depends, HTTPException
 from fastapi.responses import JSONResponse
 
-from module.conf import VERSION, settings
 from module.api.middleware.auth import get_current_user
+from module.conf import VERSION, settings
+from module.scheduler.engine import ScheduleLookupError
 from module.scheduler.jobs.enrichment_retry import enrichment_retry_job
 from module.scheduler.jobs.rename import rename_job
 from module.scheduler.jobs.rss_refresh import rss_refresh_job
-
-from module.scheduler.engine import ScheduleLookupError
 
 if TYPE_CHECKING:
     from module.scheduler import AsyncScheduler

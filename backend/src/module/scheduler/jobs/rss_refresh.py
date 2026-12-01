@@ -22,10 +22,10 @@ from typing import Optional
 
 from sqlalchemy.ext.asyncio import AsyncSession  # type: ignore[unused-import]  # used in type hints below
 
-from ...conf import settings
 from ...concurrency.bangumi_lock import bangumi_locks
 from ...concurrency.registry import build_mikan_limiter_from_settings
 from ...concurrency.rss_lock import shared_rss_locks
+from ...conf import settings
 from ...database.engine import AsyncSessionLocal
 from ...domain.filters import (
     excludes_by_filter,
@@ -35,9 +35,9 @@ from ...domain.models.torrent import Torrent
 from ...domain.parser.title_parser import TitleParser
 from ...domain.value_objects import BangumiParsingError, folder_key
 from ...mikan.client import MikanClient
-from ...network.proxy import proxy_url
 from ...mikan.parser import extract_mikan_ids_from_rss
 from ...mikan.resolver import MikanResolver
+from ...network.proxy import proxy_url
 from ...repositories.bangumi import BangumiRepository
 from ...repositories.mikan_ref import MikanEpisodeRefRepository
 from ...repositories.rss import RSSRepository

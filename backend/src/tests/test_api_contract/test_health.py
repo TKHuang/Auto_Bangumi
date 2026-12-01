@@ -11,7 +11,6 @@ from fastapi.testclient import TestClient
 
 from module.api.v1.health import router as health_router
 
-
 # ---------------------------------------------------------------------------
 # App fixture
 # ---------------------------------------------------------------------------

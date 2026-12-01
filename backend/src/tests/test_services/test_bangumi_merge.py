@@ -9,7 +9,6 @@ from module.domain.models.torrent import Torrent
 from module.repositories.merge_history import BangumiMergeHistoryRepository
 from module.services.bangumi_merge import BangumiMergeService
 
-
 _grp_counter = 0
 
 

@@ -88,11 +88,11 @@ async def test_run_migrations_on_legacy_db_stamps_then_upgrades(tmp_path, monkey
 
     BACKEND_SRC = Path(__file__).parent.parent.parent
     sys.path.insert(0, str(BACKEND_SRC))
-    from module.domain.models.base import Base
-    import module.domain.models.user  # noqa: F401
-    import module.domain.models.rss  # noqa: F401
     import module.domain.models.bangumi  # noqa: F401
+    import module.domain.models.rss  # noqa: F401
     import module.domain.models.torrent  # noqa: F401
+    import module.domain.models.user  # noqa: F401
+    from module.domain.models.base import Base
 
     # Create only the 4 legacy tables (pre-0001_baseline state).
     # series was added in 0002_add_series and must NOT exist in the legacy DB

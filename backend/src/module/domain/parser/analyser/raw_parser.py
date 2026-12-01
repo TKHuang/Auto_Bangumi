@@ -1,7 +1,7 @@
 import logging
 
-from module.domain.value_objects import BangumiParsingError, Episode
 from module.domain.parser.analyser.bangumi_parser import BangumiParser
+from module.domain.value_objects import BangumiParsingError, Episode
 
 logger = logging.getLogger(__name__)
 

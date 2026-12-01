@@ -92,8 +92,8 @@ class _ResolverContext:
         from module.concurrency.registry import build_mikan_limiter_from_settings
         from module.conf import settings
         from module.mikan.client import MikanClient
-        from module.network.proxy import proxy_url
         from module.mikan.resolver import MikanResolver
+        from module.network.proxy import proxy_url
         from module.repositories.mikan_ref import MikanEpisodeRefRepository
 
         limiter = build_mikan_limiter_from_settings()

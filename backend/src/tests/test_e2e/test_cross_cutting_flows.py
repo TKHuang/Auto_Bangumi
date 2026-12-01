@@ -1,6 +1,7 @@
 """E2E tests for cross-cutting user journeys spanning multiple API calls."""
-import pytest
 from unittest.mock import patch
+
+import pytest
 
 from tests.test_e2e.conftest import (
     AGGREGATE_RSS_URL,

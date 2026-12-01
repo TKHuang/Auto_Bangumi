@@ -1,14 +1,15 @@
 """Tests for domain models (post-0008: Bangumi uses series_id, legacy cols dropped)."""
 
-import pytest
 from datetime import datetime, timezone
-from sqlalchemy import create_engine, select, event
+
+import pytest
+from sqlalchemy import create_engine, event, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from module.domain.models import (
-    Base,
     Bangumi,
+    Base,
     RSSItem,
     Torrent,
     TorrentState,

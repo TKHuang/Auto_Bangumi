@@ -14,17 +14,15 @@ import pytest
 BACKEND_DIR = Path(__file__).parent.parent.parent.parent
 sys.path.insert(0, str(BACKEND_DIR))
 
-from scripts.migrate_duplicates import (  # noqa: E402
-    MergePlan,
-    pick_winner,
-    execute_merges,
-)
-
 from module.domain.models.bangumi import Bangumi
 from module.domain.models.series import Series
 from module.domain.models.torrent import Torrent
 from module.repositories.merge_history import BangumiMergeHistoryRepository
-
+from scripts.migrate_duplicates import (  # noqa: E402
+    MergePlan,
+    execute_merges,
+    pick_winner,
+)
 
 _grp_counter = 0
 

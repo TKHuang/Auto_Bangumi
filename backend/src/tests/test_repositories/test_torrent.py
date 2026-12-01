@@ -945,8 +945,8 @@ class TestTorrentRepository:
 
 @pytest.mark.integration
 async def test_backfill_mikan_ids_persists_both(db_session):
-    from module.repositories.torrent import TorrentRepository
     from module.domain.models.torrent import Torrent
+    from module.repositories.torrent import TorrentRepository
 
     repo = TorrentRepository(db_session)
     t = Torrent(name="x", url="https://e.com", hash="abc", bangumi_id=None, rss_id=None)

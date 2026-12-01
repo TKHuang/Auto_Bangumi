@@ -4,7 +4,6 @@ from unittest.mock import MagicMock, patch
 from module.models import Torrent
 from module.network.request_contents import RequestContent
 
-
 SAMPLE_RSS_XML = """<?xml version="1.0" encoding="utf-8"?>
 <rss version="2.0">
   <channel>

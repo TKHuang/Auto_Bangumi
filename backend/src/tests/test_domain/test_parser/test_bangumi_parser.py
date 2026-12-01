@@ -2,8 +2,8 @@
 
 import pytest
 
-from module.domain.value_objects import SubtitleType
 from module.domain.parser.analyser.bangumi_parser import BangumiParser, BracketContent
+from module.domain.value_objects import SubtitleType
 
 
 class TestBracketExtraction:

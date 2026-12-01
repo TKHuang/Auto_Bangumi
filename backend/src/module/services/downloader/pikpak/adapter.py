@@ -15,13 +15,13 @@ from dataclasses import dataclass, field
 import httpx
 
 from ....conf import settings
-from ....network.proxy import proxy_url
 from ....domain.value_objects import (
     OwnedTorrents,
     TrackedTorrent,
     folder_below,
     folder_key,
 )
+from ....network.proxy import proxy_url
 from ..interface import (
     DownloaderCapabilities,
     FileIdentity,

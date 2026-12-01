@@ -15,7 +15,9 @@ from fastapi.testclient import TestClient
 
 from main import create_app
 from module.concurrency.rate_limiter import RateLimiter
-from module.database.engine import engine as _async_engine, sync_engine as _sync_engine, DB_PATH as _DB_PATH
+from module.database.engine import DB_PATH as _DB_PATH
+from module.database.engine import engine as _async_engine
+from module.database.engine import sync_engine as _sync_engine
 
 FIXTURES_DIR = Path(__file__).parent.parent / "fixtures"
 

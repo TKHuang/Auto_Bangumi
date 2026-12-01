@@ -15,10 +15,10 @@ from pikpakapi.PikpakException import PikpakException
 
 from module.conf import settings
 from module.domain.value_objects import OwnedTorrents, TrackedTorrent
-from module.services.downloader.pikpak import session as pikpak_session
-from module.services.downloader.pikpak import tasks as pikpak_tasks
 from module.services.downloader.interface import RenameOutcome, TorrentInfo
 from module.services.downloader.pikpak import PikPakDownloader
+from module.services.downloader.pikpak import session as pikpak_session
+from module.services.downloader.pikpak import tasks as pikpak_tasks
 
 DB_PATH = "/downloads/Bangumi"
 

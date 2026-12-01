@@ -11,7 +11,13 @@ from pathlib import PurePosixPath
 from typing import TYPE_CHECKING, Optional
 
 from sqlalchemy import (
-    Boolean, ForeignKey, Index, Integer, String, Text, text,
+    Boolean,
+    ForeignKey,
+    Index,
+    Integer,
+    String,
+    Text,
+    text,
 )
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 

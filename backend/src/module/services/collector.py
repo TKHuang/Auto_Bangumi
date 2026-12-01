@@ -17,16 +17,16 @@ from module.models import BangumiCandidate
 from module.repositories.bangumi import BangumiPatch, BangumiRepository
 from module.repositories.rss import RSSRepository
 from module.repositories.torrent import TorrentRepository
-from module.services.downloader.interface import DownloaderProtocol
-from module.services.identity_resolver import (
-    find_conflicting_mikan_subscription,
-    resolve_series_for_rss,
-)
 from module.services.download_submit import (
     mark_submitted,
     submit,
     tracked_for_rollback,
     undo_submitted,
+)
+from module.services.downloader.interface import DownloaderProtocol
+from module.services.identity_resolver import (
+    find_conflicting_mikan_subscription,
+    resolve_series_for_rss,
 )
 from module.services.rss_engine import BackfillResult, RSSEngine
 

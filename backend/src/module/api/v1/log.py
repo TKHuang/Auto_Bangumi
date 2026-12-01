@@ -2,7 +2,7 @@
 import asyncio
 
 from fastapi import APIRouter, Depends
-from fastapi.responses import Response, JSONResponse
+from fastapi.responses import JSONResponse, Response
 
 from module.api.middleware.auth import get_current_user
 from module.conf import LOG_PATH

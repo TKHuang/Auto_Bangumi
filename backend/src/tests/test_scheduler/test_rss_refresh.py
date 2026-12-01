@@ -2,8 +2,9 @@
 
 from __future__ import annotations
 
-import pytest
 from unittest.mock import AsyncMock, MagicMock, patch
+
+import pytest
 
 import module.scheduler.jobs.rss_refresh as _rss_refresh_module
 from module.scheduler.jobs.rss_refresh import (

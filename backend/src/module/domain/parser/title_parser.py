@@ -1,10 +1,15 @@
 import logging
 from dataclasses import dataclass
 from typing import Optional
-
 from urllib.parse import urlsplit
 
 from module.conf import settings
+from module.domain.parser.analyser import (
+    raw_parser,
+    tmdb_parser,
+    torrent_parser,
+)
+from module.domain.value_objects import BangumiParsingError
 from module.mikan.parser import (
     build_season_rss_url,
     parse_mikan_page,
@@ -13,12 +18,6 @@ from module.mikan.parser import (
 from module.models import BangumiCandidate
 from module.network import RequestContent
 from module.utils import save_image
-from module.domain.value_objects import BangumiParsingError
-from module.domain.parser.analyser import (
-    raw_parser,
-    tmdb_parser,
-    torrent_parser,
-)
 
 logger = logging.getLogger(__name__)
 

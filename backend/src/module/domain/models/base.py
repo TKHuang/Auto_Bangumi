@@ -7,7 +7,6 @@ import sqlalchemy as sa
 from sqlalchemy import MetaData, event
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column, object_session
 
-
 # Naming conventions for constraints
 convention = {
     "ix": "ix_%(column_0_label)s",

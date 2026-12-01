@@ -11,7 +11,6 @@ from fastapi.testclient import TestClient
 
 from module.api.v1.pending_resolution import router as pending_router
 
-
 # ---------------------------------------------------------------------------
 # App fixture — mirrors the pattern used by test_series.py / test_merge.py
 # ---------------------------------------------------------------------------

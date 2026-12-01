@@ -2,9 +2,9 @@
 import pytest
 
 from tests.test_e2e.conftest import (
+    WILD_BOSS_RSS_URL,
     add_non_aggregate_rss,
     get_all_bangumi,
-    WILD_BOSS_RSS_URL,
 )
 
 

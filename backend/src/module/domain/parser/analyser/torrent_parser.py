@@ -1,8 +1,8 @@
 import logging
 from pathlib import Path
 
-from module.domain.value_objects import EpisodeFile, SubtitleFile, SubtitleType
 from module.domain.parser.analyser.bangumi_parser import BangumiParser
+from module.domain.value_objects import EpisodeFile, SubtitleFile, SubtitleType
 
 logger = logging.getLogger(__name__)
 

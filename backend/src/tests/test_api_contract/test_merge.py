@@ -9,7 +9,6 @@ from fastapi.testclient import TestClient
 
 from module.api.v1.merge import router as merge_router
 
-
 # ---------------------------------------------------------------------------
 # Fixtures
 # ---------------------------------------------------------------------------

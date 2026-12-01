@@ -10,9 +10,9 @@ from module.api.response import u_response
 from module.database.engine import get_db_session
 from module.models.bangumi import BangumiRead, BangumiUpdate
 from module.models.episode_version import FollowLatest, ResolveConflict, SwitchVersion
-from module.services import bangumi_download, bangumi_rules, version_center
 from module.repositories.bangumi import BangumiRepository
 from module.repositories.torrent import TorrentRepository
+from module.services import bangumi_download, bangumi_rules, version_center
 from module.services.poster import refresh_poster_of, refresh_stale_posters
 from module.services.torrent_status import bangumi_torrent_status, completion_counts
 

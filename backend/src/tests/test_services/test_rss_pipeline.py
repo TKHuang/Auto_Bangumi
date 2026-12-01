@@ -3,21 +3,19 @@ from datetime import datetime
 from unittest.mock import AsyncMock, MagicMock
 
 import pytest
-
 from sqlalchemy import func, select
 
-from module.domain.models.rss import RSSItem
+from module.conf import settings
 from module.domain.models.bangumi import Bangumi
 from module.domain.models.pending_enrichment import PendingTorrentEnrichment
+from module.domain.models.rss import RSSItem
 from module.domain.models.torrent import Torrent
-from module.conf import settings
 from module.mikan.parser import MikanRef
 from module.services.pipeline.rss_pipeline import (
     FeedItem,
     PipelineResult,
     RssPipeline,
 )
-
 
 # ---------------------------------------------------------------------------
 # Helpers
@@ -182,6 +180,7 @@ async def test_resolved_idempotent_on_existing_bangumi(db_session):
     assert r2.items_resolved == 1
 
     from sqlalchemy import func, select
+
     from module.domain.models.bangumi import Bangumi
     from module.domain.models.torrent import Torrent
 
@@ -222,6 +221,7 @@ async def test_resolved_duplicate_torrent_keeps_pipeline_healthy(db_session):
     assert second.items_failed == 0
 
     from sqlalchemy import func, select
+
     from module.domain.models.torrent import Torrent
 
     torrent_count = (
@@ -269,6 +269,7 @@ async def test_resolved_prefers_page_mikan_ref_over_rss_link_ids(db_session):
     assert result.items_resolved == 1
 
     from sqlalchemy import select
+
     from module.domain.models.bangumi import Bangumi
     from module.domain.models.series import Series
     from module.domain.models.torrent import Torrent

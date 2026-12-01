@@ -13,18 +13,16 @@ import pytest
 BACKEND_DIR = Path(__file__).parent.parent.parent.parent
 sys.path.insert(0, str(BACKEND_DIR))
 
+from module.domain.models.bangumi import Bangumi
+from module.domain.models.series import Series
+from module.domain.models.torrent import Torrent
+from module.services.rss_engine import BackfillResult
 from scripts.audit_source_backfill import (  # noqa: E402
     audit_bangumi_source_coverage,
     classify_bangumi_source,
     execute_source_backfill,
     filter_bangumi_rows,
 )
-
-from module.domain.models.bangumi import Bangumi
-from module.domain.models.series import Series
-from module.domain.models.torrent import Torrent
-from module.services.rss_engine import BackfillResult
-
 
 _grp_counter = 0
 
