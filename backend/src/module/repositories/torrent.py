@@ -300,6 +300,40 @@ class TorrentRepository:
         result = await self.session.execute(stmt)
         return list(result.scalars().all())
 
+    async def get_visible_by_bangumi_ids(
+        self, bangumi_ids: Collection[int]
+    ) -> dict[int, list[Torrent]]:
+        """``get_visible_by_bangumi`` for many bangumi in one query.
+
+        Every id is a key, with an empty list when it has no visible torrent."""
+        grouped: dict[int, list[Torrent]] = {bangumi_id: [] for bangumi_id in bangumi_ids}
+        if not grouped:
+            return grouped
+        stmt = (
+            select(Torrent)
+            .where(
+                Torrent.bangumi_id.in_(list(grouped)),
+                Torrent.state != TorrentState.EXCLUDED,
+            )
+            .order_by(Torrent.id)
+        )
+        for torrent in (await self.session.execute(stmt)).scalars():
+            grouped[torrent.bangumi_id].append(torrent)
+        return grouped
+
+    async def count_visible_by_bangumi(self) -> dict[int, int]:
+        """{bangumi_id: number of its visible torrents}, in one query. A
+        bangumi with no visible torrent is absent."""
+        stmt = (
+            select(Torrent.bangumi_id, func.count())
+            .where(
+                Torrent.bangumi_id.is_not(None),
+                Torrent.state != TorrentState.EXCLUDED,
+            )
+            .group_by(Torrent.bangumi_id)
+        )
+        return {bangumi_id: count for bangumi_id, count in await self.session.execute(stmt)}
+
     async def get_hashes_owned_elsewhere(
         self, hashes: list[str], owner_ids: set[int]
     ) -> set[str]:

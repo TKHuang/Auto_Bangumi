@@ -20,12 +20,13 @@ async def completion_counts(session: AsyncSession) -> dict[int, int] | None:
 
     error_states = {"error", "missing"}
 
-    torrents_by_bangumi: dict[int, list] = {}
-    for orm_bangumi in await bangumi_repo.get_listed():
-        if orm_bangumi.id and not orm_bangumi.deleted:
-            torrents_by_bangumi[orm_bangumi.id] = (
-                await torrent_repo.get_visible_by_bangumi(orm_bangumi.id)
-            )
+    torrents_by_bangumi = await torrent_repo.get_visible_by_bangumi_ids(
+        [
+            orm_bangumi.id
+            for orm_bangumi in await bangumi_repo.get_listed()
+            if orm_bangumi.id and not orm_bangumi.deleted
+        ]
+    )
     hashes = [
         t.hash for torrents in torrents_by_bangumi.values() for t in torrents if t.hash
     ]
@@ -76,6 +77,14 @@ async def _online_torrents(
     return online, None
 
 
+def _by_hash(online_torrents: list) -> dict:
+    """{lowercase hash: the first online torrent with it}."""
+    by_hash: dict = {}
+    for online in online_torrents:
+        by_hash.setdefault(online.hash.lower(), online)
+    return by_hash
+
+
 def _unreachable(db_t, downloader_error: str) -> dict[str, Any]:
     return {
         "id": db_t.id, "name": db_t.name, "url": db_t.url,
@@ -101,14 +110,10 @@ async def bangumi_torrent_status(
         downloader, db_torrents, f"bangumi={bangumi_id}"
     )
 
+    online_by_hash = _by_hash(online_torrents)
     status_list = []
     for db_t in db_torrents:
-        matched_online = None
-        if db_t.hash:
-            matched_online = next(
-                (ot for ot in online_torrents if ot.hash.lower() == db_t.hash.lower()),
-                None,
-            )
+        matched_online = online_by_hash.get(db_t.hash.lower()) if db_t.hash else None
         if matched_online:
             status_list.append({
                 "id": db_t.id, "name": db_t.name, "url": db_t.url,
@@ -140,14 +145,10 @@ async def rss_torrent_status(session: AsyncSession, rss_id: int) -> list[dict]:
         downloader, db_torrents, f"rss={rss_id}"
     )
 
+    online_by_hash = _by_hash(online_torrents)
     status_list = []
     for db_t in db_torrents:
-        matched_online = None
-        if db_t.hash:
-            matched_online = next(
-                (ot for ot in online_torrents if ot.hash.lower() == db_t.hash.lower()),
-                None,
-            )
+        matched_online = online_by_hash.get(db_t.hash.lower()) if db_t.hash else None
         if matched_online:
             status_list.append({
                 "id": db_t.id, "name": db_t.name, "url": db_t.url,

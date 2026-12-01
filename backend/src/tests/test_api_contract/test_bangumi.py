@@ -89,7 +89,7 @@ class TestGetAllBangumi:
             mock_repo.get_listed.return_value = mock_list
             mock_torrent = AsyncMock()
             mock_torrent_cls.return_value = mock_torrent
-            mock_torrent.get_visible_by_bangumi.return_value = []
+            mock_torrent.count_visible_by_bangumi.return_value = {}
             response = client.get("/api/v1/bangumi/get/all")
             assert response.status_code == 200
             data = response.json()
@@ -114,8 +114,6 @@ class TestGetAllBangumi:
         # null so the UI can render a loading indicator instead of a
         # potentially-stale DB value.
         bangumi = _orm_bangumi(id=1, official_title="Test")
-        t1 = MagicMock(downloaded=True, hash="aaa", renamed_at=None)
-        t2 = MagicMock(downloaded=True, hash="bbb", renamed_at=None)
         mock_dl = MagicMock()
         with patch("module.api.v1.bangumi.BangumiRepository") as mock_repo_cls, \
              patch("module.api.v1.bangumi.TorrentRepository") as mock_torrent_cls, \
@@ -127,7 +125,7 @@ class TestGetAllBangumi:
             mock_repo.get_listed.return_value = [bangumi]
             mock_torrent = AsyncMock()
             mock_torrent_cls.return_value = mock_torrent
-            mock_torrent.get_visible_by_bangumi.return_value = [t1, t2]
+            mock_torrent.count_visible_by_bangumi.return_value = {1: 2}
             response = client.get("/api/v1/bangumi/get/all")
             assert response.status_code == 200
             data = response.json()
@@ -200,7 +198,7 @@ class TestGetCompletionStatus:
             mock_repo.get_listed.return_value = [bangumi]
             mock_torrent = AsyncMock()
             mock_torrent_cls.return_value = mock_torrent
-            mock_torrent.get_visible_by_bangumi.return_value = db_torrents
+            mock_torrent.get_visible_by_bangumi_ids.return_value = {1: db_torrents}
             dl = AsyncMock()
             mock_dl.return_value = dl
             dl.get_hash_status_map = AsyncMock(return_value=hash_status_map)
@@ -222,7 +220,9 @@ class TestGetCompletionStatus:
             mock_repo = AsyncMock()
             mock_repo_cls.return_value = mock_repo
             mock_repo.get_listed.return_value = [bangumi]
-            mock_torrent_cls.return_value = AsyncMock()
+            mock_torrent = AsyncMock()
+            mock_torrent_cls.return_value = mock_torrent
+            mock_torrent.get_visible_by_bangumi_ids.return_value = {1: []}
             mock_dl.side_effect = Exception("downloader unavailable")
             response = client.get("/api/v1/bangumi/completion-status")
             assert response.status_code == 503
@@ -250,7 +250,7 @@ class TestGetCompletionStatus:
 
             mock_torrent = AsyncMock()
             mock_torrent_cls.return_value = mock_torrent
-            mock_torrent.get_visible_by_bangumi.return_value = [torrent]
+            mock_torrent.get_visible_by_bangumi_ids.return_value = {1: [torrent]}
 
             downloader = AsyncMock()
             downloader.get_hash_status_map = AsyncMock(

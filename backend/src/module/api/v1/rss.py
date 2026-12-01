@@ -451,6 +451,25 @@ async def subscribe_batch(
 
 
 @router.get(
+    path="/pending-counts",
+    response_model=dict[str, dict[str, int]],
+    dependencies=[Depends(get_current_user)],
+)
+async def get_pending_counts(session: AsyncSession = Depends(get_db_session)):
+    """``/{rss_id}/pending-count`` for every feed at once:
+    ``{"counts": {"<rss_id>": pending_count}}``."""
+    feeds = await RSSRepository(session).get_all()
+    by_rss = await BangumiRepository(session).pending_counts_by_rss()
+    counts: dict[str, int] = {}
+    for rss in feeds:
+        count, has_bangumi = by_rss.get(rss.id, (0, False))
+        if count == 0 and not rss.aggregate and not has_bangumi:
+            count = 1
+        counts[str(rss.id)] = count
+    return {"counts": counts}
+
+
+@router.get(
     path="/{rss_id}/pending-count",
     response_model=dict,
     dependencies=[Depends(get_current_user)],

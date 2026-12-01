@@ -1,7 +1,7 @@
 from typing import Optional
 
 from pydantic import BaseModel, ConfigDict
-from sqlalchemy import and_, delete, func, or_, select, update
+from sqlalchemy import and_, case, delete, func, or_, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import contains_eager, joinedload
 
@@ -277,6 +277,25 @@ class BangumiRepository:
         )
         result = await self.session.execute(stmt)
         return result.scalar_one()
+
+    async def pending_counts_by_rss(self) -> dict[int, tuple[int, bool]]:
+        """{rss_id: (count_pending_by_rss_id, get_by_rss is not empty)} for
+        every feed that has a bangumi row, in one query."""
+        stmt = (
+            select(
+                Bangumi.rss_id,
+                func.sum(case((Bangumi.pending_review == True, 1), else_=0)),  # noqa: E712
+                func.count(Series.id),
+            )
+            .outerjoin(Series, Series.id == Bangumi.series_id)
+            .where(Bangumi.rss_id.is_not(None))
+            .group_by(Bangumi.rss_id)
+        )
+        result = await self.session.execute(stmt)
+        return {
+            rss_id: (int(pending or 0), linked > 0)
+            for rss_id, pending, linked in result.all()
+        }
 
     async def count_active_by_rss_id(self, rss_id: int) -> int:
         stmt = select(func.count()).select_from(Bangumi).where(

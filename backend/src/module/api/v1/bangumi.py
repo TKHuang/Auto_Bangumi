@@ -39,6 +39,7 @@ async def get_all_data(session: AsyncSession = Depends(get_db_session)):
     torrent_repo = TorrentRepository(session)
 
     orm_bangumi_list = await bangumi_repo.get_listed()
+    torrent_counts = await torrent_repo.count_visible_by_bangumi()
     schema_bangumi_list = []
 
     for orm_bangumi in orm_bangumi_list:
@@ -48,8 +49,7 @@ async def get_all_data(session: AsyncSession = Depends(get_db_session)):
         # /bangumi/completion-status separately.
         schema_bangumi.completed_count = None
         if orm_bangumi.id:
-            torrents = await torrent_repo.get_visible_by_bangumi(orm_bangumi.id)
-            schema_bangumi.torrent_count = len(torrents)
+            schema_bangumi.torrent_count = torrent_counts.get(orm_bangumi.id, 0)
         schema_bangumi_list.append(schema_bangumi)
 
     return schema_bangumi_list
