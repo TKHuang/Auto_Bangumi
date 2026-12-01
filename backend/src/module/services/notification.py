@@ -16,6 +16,35 @@ if TYPE_CHECKING:
 
 logger = logging.getLogger(__name__)
 
+MAX_REDIRECTS = 3
+_DEFAULT_PORTS = {"http": 80, "https": 443}
+
+
+def _origin(url: httpx.URL) -> tuple[str, str, int | None]:
+    return url.scheme, url.host, url.port or _DEFAULT_PORTS.get(url.scheme)
+
+
+def post_notification(url: str, data: dict) -> httpx.Response:
+    """POST ``data`` to ``url``, following a 307 or 308 that stays on the
+    same origin (scheme, host and port), at most ``MAX_REDIRECTS`` times.
+    A redirect to another origin is not followed, so the token in ``data``
+    or the URL never reaches another site; its response is returned as is."""
+    target = httpx.URL(url)
+    resp = httpx.post(str(target), data=data, timeout=5)
+    for _ in range(MAX_REDIRECTS):
+        location = resp.headers.get("location") if resp.status_code in (307, 308) else None
+        if not location:
+            return resp
+        following = target.join(location)
+        if _origin(following) != _origin(target):
+            logger.warning(
+                f"[Notification] Not following a redirect to another site: {following.scheme}://{following.host}"
+            )
+            return resp
+        target = following
+        resp = httpx.post(str(target), data=data, timeout=5)
+    return resp
+
 
 class NotificationProvider:
     """Base class for notification providers."""
@@ -52,7 +81,7 @@ class TelegramNotification(NotificationProvider):
             "disable_notification": True,
         }
         try:
-            resp = httpx.post(self.message_url, data=data, timeout=5)
+            resp = post_notification(self.message_url, data)
             logger.debug(f"Telegram notification: {resp.status_code}")
             return resp.status_code == 200
         except Exception as e:
@@ -76,7 +105,7 @@ class ServerChanNotification(NotificationProvider):
             "desp": message,
         }
         try:
-            resp = httpx.post(self.notification_url, data=data, timeout=5)
+            resp = post_notification(self.notification_url, data)
             logger.debug(f"ServerChan notification: {resp.status_code}")
             return resp.status_code == 200
         except Exception as e:
@@ -101,7 +130,7 @@ class BarkNotification(NotificationProvider):
             "device_key": self.token,
         }
         try:
-            resp = httpx.post(self.notification_url, data=data, timeout=5)
+            resp = post_notification(self.notification_url, data)
             logger.debug(f"Bark notification: {resp.status_code}")
             return resp.status_code == 200
         except Exception as e:
@@ -132,7 +161,7 @@ class WecomNotification(NotificationProvider):
             "msg": msg,
         }
         try:
-            resp = httpx.post(self.notification_url, data=data, timeout=5)
+            resp = post_notification(self.notification_url, data)
             logger.debug(f"WeCom notification: {resp.status_code}")
             return resp.status_code == 200
         except Exception as e:
