@@ -247,6 +247,68 @@ class TestPosterThumbnail:
         assert make.call_count == 2
         assert response.headers["content-type"] == "image/webp"
 
+    @pytest.mark.parametrize("link", ["../secret.jpg", "{site}/data/secret.jpg"])
+    def test_a_poster_symlink_leading_outside_is_404(self, client, site, link):
+        (site / "data/posters/evil.jpg").symlink_to(link.format(site=site))
+        response = client.get("/posters/thumb/evil.jpg")
+        assert response.status_code == 404
+        assert not (site / "data/posters/thumbs/evil.jpg.webp").exists()
+
+    def test_a_thumbs_folder_symlink_leading_outside_is_404(self, client, site):
+        outside = site / "elsewhere"
+        outside.mkdir()
+        (site / "data/posters/thumbs").symlink_to(outside)
+        response = client.get("/posters/thumb/big.jpg")
+        assert response.status_code == 404
+        assert list(outside.iterdir()) == []
+
+    def test_a_thumbnail_symlink_leading_outside_is_404(self, client, site):
+        thumbs = site / "data/posters/thumbs"
+        thumbs.mkdir()
+        (thumbs / "big.jpg.webp").symlink_to(site / "data/secret.jpg")
+        assert client.get("/posters/thumb/big.jpg").status_code == 404
+
+    def test_a_symlink_inside_the_posters_folder_is_served(self, client, site):
+        (site / "data/posters/alias.jpg").symlink_to("big.jpg")
+        response = client.get("/posters/thumb/alias.jpg")
+        assert response.status_code == 200
+        assert response.headers["content-type"] == "image/webp"
+
+    def test_a_failed_write_is_retried_and_its_fallback_is_not_cached(self, client, site):
+        blocker = site / "data/posters/thumbs"
+        blocker.write_bytes(b"a file where the thumbs folder goes")
+        failed = client.get("/posters/thumb/big.jpg")
+        assert failed.status_code == 200
+        assert failed.headers["content-type"] == "image/jpeg"
+        assert failed.headers["cache-control"] == "no-cache"
+
+        blocker.unlink()
+        recovered = client.get("/posters/thumb/big.jpg")
+        assert recovered.headers["content-type"] == "image/webp"
+        assert recovered.headers["cache-control"] == IMMUTABLE
+        assert _size(recovered.content) == (300, 425)
+
+    @pytest.mark.parametrize("mask, mode", [(0o077, 0o600), (0o022, 0o644), (0o027, 0o640)])
+    def test_the_thumbnail_honours_the_umask(self, client, site, mask, mode):
+        import os
+
+        poster_thumbs._umask.cache_clear()
+        previous = os.umask(mask)
+        try:
+            assert client.get("/posters/thumb/big.jpg").status_code == 200
+        finally:
+            os.umask(previous)
+            poster_thumbs._umask.cache_clear()
+        thumb = site / "data/posters/thumbs/big.jpg.webp"
+        assert thumb.stat().st_mode & 0o777 == mode
+
+    def test_save_image_never_writes_through_an_outside_thumbs_link(self, site):
+        outside = site / "elsewhere"
+        outside.mkdir()
+        (site / "data/posters/thumbs").symlink_to(outside)
+        assert poster_thumbs.make_thumbnail_of("big.jpg") is False
+        assert list(outside.iterdir()) == []
+
     def test_missing_poster_is_404(self, client):
         assert client.get("/posters/thumb/nope.jpg").status_code == 404
 

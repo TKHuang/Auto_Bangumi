@@ -1,6 +1,7 @@
 """Static files the app serves itself: posters, their thumbnails and the
 built WebUI, each with the Cache-Control its name allows."""
 
+import mimetypes
 import os
 
 from fastapi import FastAPI, HTTPException, Request
@@ -43,15 +44,19 @@ def mount_posters(app: FastAPI) -> None:
     async def poster_thumbnail(filename: str):
         if not poster_thumbs.is_poster_name(filename):
             raise HTTPException(status_code=404)
-        thumb = await poster_thumbs.thumbnail_for(filename)
-        if thumb is not None:
-            return FileResponse(
-                thumb, media_type="image/webp", headers={"Cache-Control": IMMUTABLE}
-            )
-        poster = poster_thumbs.poster_path(filename)
-        if poster.is_file():
-            return FileResponse(poster, headers={"Cache-Control": IMMUTABLE})
-        raise HTTPException(status_code=404)
+        served = await poster_thumbs.serve_thumbnail(filename)
+        if served is None:
+            raise HTTPException(status_code=404)
+        media_type = (
+            "image/webp"
+            if served.is_thumbnail
+            else mimetypes.guess_type(filename)[0] or "application/octet-stream"
+        )
+        return FileResponse(
+            served.path,
+            media_type=media_type,
+            headers={"Cache-Control": IMMUTABLE if served.final else NO_CACHE},
+        )
 
     app.mount(
         "/posters",
