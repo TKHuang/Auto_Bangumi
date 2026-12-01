@@ -13,9 +13,8 @@ defineEmits<{
   (e: 'add-bangumi', bangumiRule: BangumiRule): void;
 }>();
 
-const { providers, provider, loading, keyword, searchData } = storeToRefs(
-  useSearchStore()
-);
+const { providers, provider, loading, keyword, searchData } =
+  storeToRefs(useSearchStore());
 const { getProviders, clearSearch, openSearch } = useSearchStore();
 
 const panel = useTemplateRef('panel');
@@ -97,8 +96,9 @@ onMounted(() => {
   .search-list {
     margin-top: var(--_search-list-offset);
     max-height: calc(
-      100vh - var(--_offset-top) - var(--_offset-bottom) -
-        var(--_search-input-height) - var(--_search-list-offset)
+      100vh - var(--_offset-top) - var(--_offset-bottom) - var(
+          --_search-input-height
+        ) - var(--_search-list-offset)
     );
   }
 }

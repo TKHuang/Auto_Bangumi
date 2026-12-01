@@ -9,7 +9,11 @@ const TagStub = defineComponent({
   props: { title: String, loading: Boolean },
   setup(props) {
     return () =>
-      h('span', { class: 'tag', 'data-loading': String(props.loading) }, props.title);
+      h(
+        'span',
+        { class: 'tag', 'data-loading': String(props.loading) },
+        props.title
+      );
   },
 });
 
@@ -40,9 +44,11 @@ describe('ab-bangumi-card count tag', () => {
 
   it('shows no count for a disabled bangumi, whose status is never fetched', () => {
     const wrapper = mountCard({ deleted: true });
-    expect(wrapper.findAll('.tag').map((t) => t.text())).not.toContain('null/3');
-    expect(wrapper.findAll('.tag').map((t) => t.attributes('data-loading'))).not.toContain(
-      'true'
+    expect(wrapper.findAll('.tag').map((t) => t.text())).not.toContain(
+      'null/3'
     );
+    expect(
+      wrapper.findAll('.tag').map((t) => t.attributes('data-loading'))
+    ).not.toContain('true');
   });
 });

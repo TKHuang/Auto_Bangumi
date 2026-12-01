@@ -34,7 +34,12 @@ describe('rss store getAll', () => {
   it('keeps the latest list when an older request answers after it', async () => {
     let answerOld!: (rows: RSS[]) => void;
     vi.mocked(apiRSS.get)
-      .mockImplementationOnce(() => new Promise<RSS[]>((resolve) => { answerOld = resolve; }))
+      .mockImplementationOnce(
+        () =>
+          new Promise<RSS[]>((resolve) => {
+            answerOld = resolve;
+          })
+      )
       .mockResolvedValueOnce([feed(8)]);
     const store = useRSSStore();
     const older = store.getAll();
@@ -54,7 +59,12 @@ describe('rss store getAll', () => {
   it('shows an older reply when the newer request fails', async () => {
     let answerOld!: (rows: RSS[]) => void;
     vi.mocked(apiRSS.get)
-      .mockImplementationOnce(() => new Promise<RSS[]>((resolve) => { answerOld = resolve; }))
+      .mockImplementationOnce(
+        () =>
+          new Promise<RSS[]>((resolve) => {
+            answerOld = resolve;
+          })
+      )
       .mockRejectedValueOnce(new Error('503'));
     const store = useRSSStore();
     const older = store.getAll();
@@ -68,7 +78,12 @@ describe('rss store getAll', () => {
     let answerNew!: (rows: RSS[]) => void;
     vi.mocked(apiRSS.get)
       .mockResolvedValueOnce([feed(7)])
-      .mockImplementationOnce(() => new Promise<RSS[]>((resolve) => { answerNew = resolve; }));
+      .mockImplementationOnce(
+        () =>
+          new Promise<RSS[]>((resolve) => {
+            answerNew = resolve;
+          })
+      );
     const store = useRSSStore();
     const older = store.getAll();
     const newer = store.getAll();
@@ -83,7 +98,12 @@ describe('rss store getAll', () => {
     let answerOld!: (rows: RSS[]) => void;
     vi.mocked(apiRSS.get)
       .mockResolvedValueOnce([feed(7), feed(9)])
-      .mockImplementationOnce(() => new Promise<RSS[]>((resolve) => { answerOld = resolve; }))
+      .mockImplementationOnce(
+        () =>
+          new Promise<RSS[]>((resolve) => {
+            answerOld = resolve;
+          })
+      )
       .mockRejectedValueOnce(new Error('503'));
     const store = useRSSStore();
     await store.getAll();

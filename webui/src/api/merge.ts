@@ -15,7 +15,11 @@ export const apiMerge = {
       history_id: number;
       winner_id: number;
       loser_id: number;
-    }>('api/v1/bangumi/merge', { winner_id: winnerId, loser_id: loserId, reason });
+    }>('api/v1/bangumi/merge', {
+      winner_id: winnerId,
+      loser_id: loserId,
+      reason,
+    });
     return data;
   },
   async listHistory(limit = 50, offset = 0) {

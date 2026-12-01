@@ -73,7 +73,8 @@ export default defineConfig({
     proxy: {
       // Use env variable for Docker, fallback to localhost for local dev
       '^/api/.*': process.env.VITE_API_PROXY_TARGET || 'http://localhost:7893',
-      '^/posters/.*': process.env.VITE_API_PROXY_TARGET || 'http://localhost:7893',
+      '^/posters/.*':
+        process.env.VITE_API_PROXY_TARGET || 'http://localhost:7893',
     },
   },
 });

@@ -62,7 +62,13 @@ const countTagType = computed(() => {
           border="2 solid"
           @click.stop="$emit('select')"
         >
-          <CheckSmall v-if="selected" size="16" :stroke-width="4" theme="outline" fill="white" />
+          <CheckSmall
+            v-if="selected"
+            size="16"
+            :stroke-width="4"
+            theme="outline"
+            fill="white"
+          />
         </div>
 
         <div

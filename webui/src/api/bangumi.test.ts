@@ -36,7 +36,12 @@ describe('apiBangumi.updateRule', () => {
     expect(res).toMatchObject({
       msg_en: 'ok',
       msg_zh: '好',
-      data: { id: 5, filter: ['720', 'HEVC'], rss_link: ['a', 'b'], version: 4 },
+      data: {
+        id: 5,
+        filter: ['720', 'HEVC'],
+        rss_link: ['a', 'b'],
+        version: 4,
+      },
     });
   });
 

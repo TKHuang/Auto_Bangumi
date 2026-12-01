@@ -15,7 +15,9 @@ async function undoMerge(id: number) {
 <template>
   <div class="merge-page">
     <div class="toolbar">
-      <button class="btn" @click="store.refresh()">{{ t('common.refresh') }}</button>
+      <button class="btn" @click="store.refresh()">
+        {{ t('common.refresh') }}
+      </button>
       <span class="count">{{ store.total }} {{ t('merge.records') }}</span>
     </div>
 
@@ -42,7 +44,11 @@ async function undoMerge(id: number) {
           <td class="reason">{{ h.merge_reason }}</td>
           <td>{{ h.merged_by ?? '-' }}</td>
           <td>
-            <button v-if="!h.undone_at" class="btn btn-sm" @click="undoMerge(h.id)">
+            <button
+              v-if="!h.undone_at"
+              class="btn btn-sm"
+              @click="undoMerge(h.id)"
+            >
               {{ t('merge.undo') }}
             </button>
             <span v-else class="undone">

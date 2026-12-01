@@ -58,7 +58,11 @@ const exclude = computed(() => props.torrents.filter((t) => t.filter));
         >
           {{ torrent.name }}
         </div>
-        <div v-if="keep.length === 0 && !loading" text="12 gray-400 center" py-20>
+        <div
+          v-if="keep.length === 0 && !loading"
+          text="12 gray-400 center"
+          py-20
+        >
           {{ $t('rss.no_torrents') }}
         </div>
       </div>
@@ -93,7 +97,11 @@ const exclude = computed(() => props.torrents.filter((t) => t.filter));
         >
           {{ torrent.name }}
         </div>
-        <div v-if="exclude.length === 0 && !loading" text="12 gray-400 center" py-20>
+        <div
+          v-if="exclude.length === 0 && !loading"
+          text="12 gray-400 center"
+          py-20
+        >
           {{ $t('rss.no_torrents') }}
         </div>
       </div>

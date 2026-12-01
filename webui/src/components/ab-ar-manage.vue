@@ -589,7 +589,9 @@ watch(show, (visible) => {
                     <NDynamicTags
                       :value="getLocalFilter(item.id)"
                       size="small"
-                      @update:value="(val: string[]) => updateLocalFilter(item.id, val)"
+                      @update:value="
+                        (val: string[]) => updateLocalFilter(item.id, val)
+                      "
                     />
                   </div>
                 </div>
@@ -626,7 +628,9 @@ watch(show, (visible) => {
                   :loading="torrentPreviewLoading.has(item.id)"
                   :max-height="200"
                   :row-size="11"
-                  @toggle="(torrent) => toggleTorrentFilter(item.id, torrent.url)"
+                  @toggle="
+                    (torrent) => toggleTorrentFilter(item.id, torrent.url)
+                  "
                 />
               </div>
             </div>
@@ -646,8 +650,8 @@ watch(show, (visible) => {
             activating
               ? activationProgressText
               : selectedCount > 0
-              ? $t('rss.selected_count', { count: selectedCount })
-              : ''
+                ? $t('rss.selected_count', { count: selectedCount })
+                : ''
           }}
         </div>
         <ab-button
@@ -752,7 +756,9 @@ watch(show, (visible) => {
 }
 
 .bangumi-row {
-  transition: background-color 0.15s ease, border-color 0.15s ease;
+  transition:
+    background-color 0.15s ease,
+    border-color 0.15s ease;
   border: 1px solid transparent;
   margin: 4px 0;
 }

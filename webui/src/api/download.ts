@@ -108,7 +108,9 @@ export const apiDownload = {
     const postData = {
       bangumi_list: convertedList,
       rss,
-      torrent_selections: torrentSelections?.length ? torrentSelections : undefined,
+      torrent_selections: torrentSelections?.length
+        ? torrentSelections
+        : undefined,
     };
     const { data } = await axios.post<ApiSuccess>(
       `api/v1/rss/subscribe/batch?file=${deleteFiles}`,

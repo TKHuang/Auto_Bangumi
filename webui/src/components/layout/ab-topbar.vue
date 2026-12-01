@@ -354,7 +354,9 @@ onUnmounted(() => {
   font-weight: 600;
   line-height: 1;
   cursor: pointer;
-  transition: background-color 150ms ease, border-color 150ms ease;
+  transition:
+    background-color 150ms ease,
+    border-color 150ms ease;
 
   :deep(.i-icon) {
     color: #ffd36b;

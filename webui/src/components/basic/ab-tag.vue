@@ -14,9 +14,7 @@ const props = withDefaults(
 
 // When loading, force inactive (gray) styling regardless of the requested
 // type — a colored "X/Y" chip showing fake numbers would lie to the user.
-const effectiveType = computed(() =>
-  props.loading ? 'inactive' : props.type
-);
+const effectiveType = computed(() => (props.loading ? 'inactive' : props.type));
 const InnerStyle = computed(() => `${effectiveType.value}-inner`);
 </script>
 

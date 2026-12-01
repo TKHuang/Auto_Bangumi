@@ -257,8 +257,8 @@ const stepItems = computed(() =>
       index < stage.value
         ? 'done'
         : index === stage.value
-        ? 'active'
-        : 'waiting',
+          ? 'active'
+          : 'waiting',
   }))
 );
 

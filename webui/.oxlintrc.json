@@ -1,13 +1,6 @@
 {
   "$schema": "./node_modules/oxlint/configuration_schema.json",
-  "plugins": [
-    "typescript",
-    "unicorn",
-    "oxc",
-    "import",
-    "vitest",
-    "vue"
-  ],
+  "plugins": ["typescript", "unicorn", "oxc", "import", "vitest", "vue"],
   "categories": {
     "correctness": "error"
   },
@@ -15,11 +8,7 @@
     "browser": true,
     "es2024": true
   },
-  "ignorePatterns": [
-    "dist",
-    "dev-dist",
-    "types/dts"
-  ],
+  "ignorePatterns": ["dist", "dev-dist", "types/dts"],
   "rules": {
     "vitest/require-mock-type-parameters": "off",
     "import/default": "off"

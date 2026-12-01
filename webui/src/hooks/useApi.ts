@@ -10,7 +10,7 @@ interface Options<T = any> {
 
 export function useApi<
   TApi extends AnyAsyncFuntion = AnyAsyncFuntion,
-  TData = Awaited<ReturnType<TApi>>
+  TData = Awaited<ReturnType<TApi>>,
 >(
   api: TApi,
   {

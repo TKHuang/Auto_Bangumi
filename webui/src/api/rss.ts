@@ -49,7 +49,10 @@ export const apiRSS = {
       ? `api/v1/rss/add?${queryString}`
       : 'api/v1/rss/add';
 
-    const { data } = await axios.post<ApiSuccess & { rss_id?: number }>(url, rss);
+    const { data } = await axios.post<ApiSuccess & { rss_id?: number }>(
+      url,
+      rss
+    );
     return data;
   },
 
@@ -123,7 +126,11 @@ export const apiRSS = {
 
   async recreate(
     rss_id: number,
-    manualOverride?: { officialTitle?: string; season?: number; groupName?: string }
+    manualOverride?: {
+      officialTitle?: string;
+      season?: number;
+      groupName?: string;
+    }
   ) {
     // Build query params for manual override
     const params = new URLSearchParams();
@@ -176,10 +183,9 @@ export const apiRSS = {
 
   /** Bangumi no longer pending review in this feed are skipped. */
   async removePending(rss_id: number, bangumi_ids: number[]) {
-    const { data } = await axios.delete<ApiSuccess & { data: { removed: number } }>(
-      `api/v1/rss/aggregate/pending/${rss_id}`,
-      { data: bangumi_ids }
-    );
+    const { data } = await axios.delete<
+      ApiSuccess & { data: { removed: number } }
+    >(`api/v1/rss/aggregate/pending/${rss_id}`, { data: bangumi_ids });
     return data!;
   },
 };

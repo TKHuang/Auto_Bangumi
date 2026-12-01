@@ -421,7 +421,9 @@ function submitAssign() {
   border: 1px solid #ececf3;
   border-left: 4px solid #943c61;
   text-align: left;
-  transition: border-color 0.2s ease, box-shadow 0.2s ease;
+  transition:
+    border-color 0.2s ease,
+    box-shadow 0.2s ease;
 }
 
 .vs-conflict--picked {
@@ -518,7 +520,9 @@ function submitAssign() {
   border-radius: 8px;
   border: 2px solid #ececf3;
   font-size: 13px;
-  transition: border-color 0.2s ease, background 0.2s ease;
+  transition:
+    border-color 0.2s ease,
+    background 0.2s ease;
 }
 
 .vs-side--picked {

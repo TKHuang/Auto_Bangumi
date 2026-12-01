@@ -670,8 +670,8 @@ describe('skipped renames', () => {
       id === 11
         ? Promise.reject(notFound)
         : id === 12
-        ? Promise.reject(broken)
-        : Promise.resolve({ msg_en: '', msg_zh: '' })
+          ? Promise.reject(broken)
+          : Promise.resolve({ msg_en: '', msg_zh: '' })
     );
     const wrapper = mountPage();
     await flushPromises();

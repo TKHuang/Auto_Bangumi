@@ -18,8 +18,7 @@ const props = withDefaults(
 
 const emit = defineEmits(['update:modelValue']);
 
-const isString = (value: unknown): value is string =>
-  typeof value === 'string';
+const isString = (value: unknown): value is string => typeof value === 'string';
 
 const selected = ref<SelectItem | string>(
   props.modelValue || (props.items?.[0] ?? '')
