@@ -36,8 +36,6 @@ dependencies = [
     "apscheduler==4.0.0a6",
     "httpx[socks]>=0.29",
     "opencc==1.4.2",
-    "requests>=2.31",
-    "PySocks>=1.7",
     "pikpakapi==0.1.11",
     "qbittorrent-api>=2026.11",
     "PyJWT>=2.15",

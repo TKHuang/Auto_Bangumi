@@ -8,6 +8,8 @@ from __future__ import annotations
 import asyncio
 import logging
 
+import httpx
+
 logger = logging.getLogger(__name__)
 
 
@@ -39,8 +41,6 @@ class TelegramNotification(NotificationProvider):
 
     def send(self, title: str, message: str) -> bool:
         """Send message to Telegram."""
-        import requests
-
         text = f"{title}\n{message}"
         data = {
             "chat_id": self.chat_id,
@@ -48,7 +48,7 @@ class TelegramNotification(NotificationProvider):
             "disable_notification": True,
         }
         try:
-            resp = requests.post(self.message_url, data=data, timeout=5)
+            resp = httpx.post(self.message_url, data=data, timeout=5)
             logger.debug(f"Telegram notification: {resp.status_code}")
             return resp.status_code == 200
         except Exception as e:
@@ -67,14 +67,12 @@ class ServerChanNotification(NotificationProvider):
 
     def send(self, title: str, message: str) -> bool:
         """Send message to ServerChan."""
-        import requests
-
         data = {
             "title": title,
             "desp": message,
         }
         try:
-            resp = requests.post(self.notification_url, data=data, timeout=5)
+            resp = httpx.post(self.notification_url, data=data, timeout=5)
             logger.debug(f"ServerChan notification: {resp.status_code}")
             return resp.status_code == 200
         except Exception as e:
@@ -93,15 +91,13 @@ class BarkNotification(NotificationProvider):
 
     def send(self, title: str, message: str) -> bool:
         """Send message to Bark."""
-        import requests
-
         data = {
             "title": title,
             "body": message,
             "device_key": self.token,
         }
         try:
-            resp = requests.post(self.notification_url, data=data, timeout=5)
+            resp = httpx.post(self.notification_url, data=data, timeout=5)
             logger.debug(f"Bark notification: {resp.status_code}")
             return resp.status_code == 200
         except Exception as e:
@@ -121,8 +117,6 @@ class WecomNotification(NotificationProvider):
 
     def send(self, title: str, message: str) -> bool:
         """Send message to WeCom."""
-        import requests
-
         # Format title with prefix
         formatted_title = "【番剧更新】" + title
         msg = f"{title}\n{message}"
@@ -134,7 +128,7 @@ class WecomNotification(NotificationProvider):
             "msg": msg,
         }
         try:
-            resp = requests.post(self.notification_url, data=data, timeout=5)
+            resp = httpx.post(self.notification_url, data=data, timeout=5)
             logger.debug(f"WeCom notification: {resp.status_code}")
             return resp.status_code == 200
         except Exception as e:

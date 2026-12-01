@@ -27,13 +27,14 @@ class MikanFetchError(Exception):
 
 
 class MikanClient:
-    def __init__(self, base_url: str, timeout_seconds: int):
+    def __init__(self, base_url: str, timeout_seconds: int, proxy: Optional[str] = None):
         self._base_url = base_url.rstrip("/")
         self._timeout = timeout_seconds
+        self._proxy = proxy
         self._client: Optional[httpx.AsyncClient] = None
 
     async def __aenter__(self) -> "MikanClient":
-        self._client = httpx.AsyncClient(timeout=self._timeout)
+        self._client = httpx.AsyncClient(timeout=self._timeout, proxy=self._proxy)
         return self
 
     async def __aexit__(self, *exc) -> None:

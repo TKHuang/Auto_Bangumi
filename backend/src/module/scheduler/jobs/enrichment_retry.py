@@ -193,6 +193,7 @@ async def _run_enrichment_retry_once() -> None:
         from module.conf import settings
         from module.database.engine import AsyncSessionLocal
         from module.mikan.client import MikanClient
+        from module.network.proxy import proxy_url
         from module.mikan.resolver import MikanResolver
         from module.repositories.mikan_ref import MikanEpisodeRefRepository
 
@@ -201,6 +202,7 @@ async def _run_enrichment_retry_once() -> None:
             async with MikanClient(
                 base_url=settings.mikan.base_url,
                 timeout_seconds=settings.mikan.timeout_seconds,
+                proxy=proxy_url(settings.proxy),
             ) as client:
                 mikan_ref_repo = MikanEpisodeRefRepository(session)
                 resolver = MikanResolver(

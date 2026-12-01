@@ -139,15 +139,6 @@ class RequestContent(RequestURL):
         if req:
             return req.json()
 
-    def post_json(self, _url, data: dict) -> dict:
-        return self.post_url(_url, data).json()
-
-    def post_data(self, _url, data: dict) -> dict:
-        return self.post_url(_url, data)
-
-    def post_files(self, _url, data: dict, files: dict) -> dict:
-        return self.post_form(_url, data, files)
-
     def get_html(self, _url):
         return self.get_url(_url).text
 
@@ -155,9 +146,6 @@ class RequestContent(RequestURL):
         req = self.get_url(_url)
         if req:
             return req.content
-
-    def check_connection(self, _url):
-        return self.check_url(_url)
 
     def get_rss_title(self, _url):
         soup = self.get_xml(_url)

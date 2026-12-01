@@ -92,6 +92,7 @@ class _ResolverContext:
         from module.concurrency.registry import build_mikan_limiter_from_settings
         from module.conf import settings
         from module.mikan.client import MikanClient
+        from module.network.proxy import proxy_url
         from module.mikan.resolver import MikanResolver
         from module.repositories.mikan_ref import MikanEpisodeRefRepository
 
@@ -99,6 +100,7 @@ class _ResolverContext:
         self._client = MikanClient(
             base_url=settings.mikan.base_url,
             timeout_seconds=settings.mikan.timeout_seconds,
+            proxy=proxy_url(settings.proxy),
         )
         await self._client.__aenter__()
         mikan_ref_repo = MikanEpisodeRefRepository(self._session)

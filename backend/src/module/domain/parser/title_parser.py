@@ -2,7 +2,7 @@ import logging
 from dataclasses import dataclass
 from typing import Optional
 
-from urllib3.util import parse_url
+from urllib.parse import urlsplit
 
 from module.conf import settings
 from module.mikan.parser import (
@@ -22,6 +22,15 @@ from module.domain.parser.analyser import (
 )
 
 logger = logging.getLogger(__name__)
+
+
+def _site_root(url: str) -> str:
+    """``scheme://host`` of ``url``; a URL with no scheme is read as https."""
+    parts = urlsplit(url if "://" in url else f"//{url}")
+    host = parts.hostname or ""
+    if ":" in host:
+        host = f"[{host}]"
+    return f"{parts.scheme or 'https'}://{host}"
 
 
 @dataclass
@@ -134,8 +143,7 @@ class TitleParser:
         The poster is downloaded and cached; ``poster_link`` is its local path.
         Never raises on an unknown page: missing parts come back empty.
         """
-        parsed_url = parse_url(homepage)
-        base_url = f"{parsed_url.scheme or 'https'}://{parsed_url.host}"
+        base_url = _site_root(homepage)
 
         with RequestContent() as req:
             html = req.get_html(homepage)

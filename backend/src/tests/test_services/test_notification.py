@@ -26,7 +26,7 @@ class TestTelegramNotification:
 
     def test_send_success(self):
         """Test successful message send."""
-        with patch("requests.post") as mock_post:
+        with patch("httpx.post") as mock_post:
             mock_response = MagicMock()
             mock_response.status_code = 200
             mock_post.return_value = mock_response
@@ -43,7 +43,7 @@ class TestTelegramNotification:
 
     def test_send_failure(self):
         """Test failed message send."""
-        with patch("requests.post") as mock_post:
+        with patch("httpx.post") as mock_post:
             mock_response = MagicMock()
             mock_response.status_code = 400
             mock_post.return_value = mock_response
@@ -55,7 +55,7 @@ class TestTelegramNotification:
 
     def test_send_exception(self):
         """Test exception handling."""
-        with patch("requests.post") as mock_post:
+        with patch("httpx.post") as mock_post:
             mock_post.side_effect = Exception("Network error")
 
             provider = TelegramNotification(token="test_token", chat_id="123456")
@@ -76,7 +76,7 @@ class TestServerChanNotification:
 
     def test_send_success(self):
         """Test successful message send."""
-        with patch("requests.post") as mock_post:
+        with patch("httpx.post") as mock_post:
             mock_response = MagicMock()
             mock_response.status_code = 200
             mock_post.return_value = mock_response
@@ -92,7 +92,7 @@ class TestServerChanNotification:
 
     def test_send_failure(self):
         """Test failed message send."""
-        with patch("requests.post") as mock_post:
+        with patch("httpx.post") as mock_post:
             mock_response = MagicMock()
             mock_response.status_code = 400
             mock_post.return_value = mock_response
@@ -104,7 +104,7 @@ class TestServerChanNotification:
 
     def test_send_exception(self):
         """Test exception handling."""
-        with patch("requests.post") as mock_post:
+        with patch("httpx.post") as mock_post:
             mock_post.side_effect = Exception("Network error")
 
             provider = ServerChanNotification(token="test_token")
@@ -124,7 +124,7 @@ class TestBarkNotification:
 
     def test_send_success(self):
         """Test successful message send."""
-        with patch("requests.post") as mock_post:
+        with patch("httpx.post") as mock_post:
             mock_response = MagicMock()
             mock_response.status_code = 200
             mock_post.return_value = mock_response
@@ -141,7 +141,7 @@ class TestBarkNotification:
 
     def test_send_failure(self):
         """Test failed message send."""
-        with patch("requests.post") as mock_post:
+        with patch("httpx.post") as mock_post:
             mock_response = MagicMock()
             mock_response.status_code = 400
             mock_post.return_value = mock_response
@@ -153,7 +153,7 @@ class TestBarkNotification:
 
     def test_send_exception(self):
         """Test exception handling."""
-        with patch("requests.post") as mock_post:
+        with patch("httpx.post") as mock_post:
             mock_post.side_effect = Exception("Network error")
 
             provider = BarkNotification(token="test_token")
@@ -179,7 +179,7 @@ class TestWecomNotification:
 
     def test_send_success(self):
         """Test successful message send."""
-        with patch("requests.post") as mock_post:
+        with patch("httpx.post") as mock_post:
             mock_response = MagicMock()
             mock_response.status_code = 200
             mock_post.return_value = mock_response
@@ -197,7 +197,7 @@ class TestWecomNotification:
 
     def test_send_failure(self):
         """Test failed message send."""
-        with patch("requests.post") as mock_post:
+        with patch("httpx.post") as mock_post:
             mock_response = MagicMock()
             mock_response.status_code = 400
             mock_post.return_value = mock_response
@@ -209,7 +209,7 @@ class TestWecomNotification:
 
     def test_send_exception(self):
         """Test exception handling."""
-        with patch("requests.post") as mock_post:
+        with patch("httpx.post") as mock_post:
             mock_post.side_effect = Exception("Network error")
 
             provider = WecomNotification(token="test_token", chat_id="https://webhook.url")

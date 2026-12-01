@@ -11,6 +11,9 @@ from dataclasses import dataclass, field
 
 from pikpakapi import PikPakApi
 
+from ....conf import settings
+from ....network.proxy import proxy_url
+
 logger = logging.getLogger(__name__)
 
 # Token persistence file path (in /app/config volume)
@@ -159,7 +162,11 @@ class PikPakSession:
         self.token_expires_at: int = 0
 
         token_data = self._load_token()
-        self.client = PikPakApi(username=username, password=password)
+        self.client = PikPakApi(
+            username=username,
+            password=password,
+            httpx_client_args={"timeout": 10, "proxy": proxy_url(settings.proxy)},
+        )
 
         if token_data:
             self._apply_token(token_data)

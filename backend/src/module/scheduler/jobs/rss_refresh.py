@@ -35,6 +35,7 @@ from ...domain.models.torrent import Torrent
 from ...domain.parser.title_parser import TitleParser
 from ...domain.value_objects import BangumiParsingError, folder_key
 from ...mikan.client import MikanClient
+from ...network.proxy import proxy_url
 from ...mikan.parser import extract_mikan_ids_from_rss
 from ...mikan.resolver import MikanResolver
 from ...repositories.bangumi import BangumiRepository
@@ -394,6 +395,7 @@ async def run_refresh_once(rss_id: int | None = None) -> RefreshRunResult:
             async with MikanClient(
                 base_url=settings.mikan.base_url,
                 timeout_seconds=settings.mikan.timeout_seconds,
+                proxy=proxy_url(settings.proxy),
             ) as mikan_client:
                 mikan_ref_repo = MikanEpisodeRefRepository(session)
                 resolver = MikanResolver(

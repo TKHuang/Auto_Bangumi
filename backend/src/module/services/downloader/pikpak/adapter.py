@@ -15,6 +15,7 @@ from dataclasses import dataclass, field
 import httpx
 
 from ....conf import settings
+from ....network.proxy import proxy_url
 from ....domain.value_objects import (
     OwnedTorrents,
     TrackedTorrent,
@@ -121,7 +122,7 @@ class PikPakDownloader:
             True if PikPak API is reachable.
         """
         try:
-            async with httpx.AsyncClient() as client:
+            async with httpx.AsyncClient(proxy=proxy_url(settings.proxy)) as client:
                 response = await client.get(
                     "https://user.mypikpak.com/",
                     timeout=5,
