@@ -5,6 +5,7 @@ import { apiEpisodeVersions } from '@/api/episode-versions';
 import {
   makeMember,
   makeOtherLineConflict,
+  makeSwap,
 } from '@/components/episode-versions.fixtures';
 import { CONFLICTS_TTL, useVersionCenterStore } from '@/store/versionCenter';
 import { noteWrite } from '@/utils/fresh-read';
@@ -13,6 +14,7 @@ import type {
   RenameConflict,
   ResolveResult,
   VersionConflict,
+  VersionSwapRecord,
 } from '#/episode-version';
 
 vi.mock('@/api/episode-versions', () => ({
@@ -270,6 +272,110 @@ describe('reads that overtake each other', () => {
     expect(store.conflictCount).toBe(0);
     expect(store.renameConflicts).toEqual([]);
     expect(store.conflicts).toEqual([]);
+    expect(store.loadFailed).toBe(false);
+  });
+});
+
+function swapRecord(swap_id: number): VersionSwapRecord {
+  return {
+    ...makeSwap({ swap_id }),
+    bangumi_id: 1,
+    bangumi_title: '幼女戰記 第二季',
+    episode_key: 'E06',
+    episode_label: '第 6 集',
+  };
+}
+
+describe('switch lists that answer out of order', () => {
+  it('keeps the newer list when the older read answers last', async () => {
+    api.listConflicts.mockResolvedValue([]);
+    const store = useVersionCenterStore();
+    const older = deferred<VersionSwapRecord[]>();
+    const newer = deferred<VersionSwapRecord[]>();
+    api.listSwaps
+      .mockReturnValueOnce(older.promise)
+      .mockReturnValueOnce(newer.promise);
+
+    const leave = store.refresh();
+    const back = store.refresh({ force: true });
+    newer.resolve([swapRecord(2), swapRecord(1)]);
+    await back;
+    expect(store.loading).toBe(false);
+
+    older.resolve([swapRecord(1)]);
+    await leave;
+
+    expect(store.swaps.map((swap) => swap.swap_id)).toEqual([2, 1]);
+    expect(store.loadFailed).toBe(false);
+    expect(store.loading).toBe(false);
+  });
+
+  it('does not take a late failure of the older read as the state', async () => {
+    api.listConflicts.mockResolvedValue([]);
+    const store = useVersionCenterStore();
+    let failOlder: (reason: unknown) => void = () => undefined;
+    api.listSwaps
+      .mockReturnValueOnce(
+        new Promise((_resolve, reject) => {
+          failOlder = reject;
+        })
+      )
+      .mockResolvedValueOnce([swapRecord(3)]);
+
+    const leave = store.refresh();
+    await store.refresh({ force: true });
+    failOlder(new Error('503'));
+    await leave;
+
+    expect(store.swaps.map((swap) => swap.swap_id)).toEqual([3]);
+    expect(store.loadFailed).toBe(false);
+  });
+
+  it('stays loading when the older read ends first and the newer one still runs', async () => {
+    api.listConflicts.mockResolvedValue([]);
+    const store = useVersionCenterStore();
+    const older = deferred<VersionSwapRecord[]>();
+    const newer = deferred<VersionSwapRecord[]>();
+    api.listSwaps
+      .mockReturnValueOnce(older.promise)
+      .mockReturnValueOnce(newer.promise);
+
+    const leave = store.refresh();
+    const back = store.refresh({ force: true });
+    older.resolve([swapRecord(1)]);
+    await leave;
+
+    expect(store.loading).toBe(true);
+
+    newer.resolve([swapRecord(2), swapRecord(1)]);
+    await back;
+
+    expect(store.loading).toBe(false);
+    expect(store.swaps.map((swap) => swap.swap_id)).toEqual([2, 1]);
+  });
+
+  it('keeps the switches read after applying when a read sent before it answers later', async () => {
+    api.listConflicts.mockResolvedValue([heldBy(21)]);
+    api.resolveConflict.mockResolvedValue(OK);
+    const store = useVersionCenterStore();
+    await store.refresh();
+    store.decide(store.conflicts[0], { kind: 'keep_current' });
+    const beforeApply = deferred<VersionSwapRecord[]>();
+    api.listSwaps.mockReturnValueOnce(beforeApply.promise);
+    const revisit = store.refresh();
+    api.listConflicts.mockResolvedValue([]);
+    api.listSwaps.mockResolvedValueOnce([swapRecord(7)]);
+
+    const outcome = await store.applyDecisions(() => '');
+    expect(outcome).toMatchObject({ done: 1, failed: 0 });
+    expect(store.swaps.map((swap) => swap.swap_id)).toEqual([7]);
+
+    beforeApply.resolve([]);
+    await revisit;
+
+    expect(store.swaps.map((swap) => swap.swap_id)).toEqual([7]);
+    expect(store.conflicts).toEqual([]);
+    expect(store.loading).toBe(false);
     expect(store.loadFailed).toBe(false);
   });
 });
