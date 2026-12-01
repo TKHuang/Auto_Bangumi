@@ -38,7 +38,6 @@ logger = logging.getLogger(__name__)
 LOGIN_REQUIRED = "mikan_login_required"
 AUTH_FAILED = "mikan_auth_failed"
 UNREACHABLE = "mikan_unreachable"
-NOT_SUBSCRIBED = "mikan_not_subscribed"
 UNEXPECTED = "mikan_unexpected"
 
 _USER_AGENT = (
@@ -58,7 +57,6 @@ _PASSWORD_INPUT_RE = re.compile(r'<input[^>]*type="password"[^>]*name="Password"
 _MY_BANGUMI_RE = re.compile(
     r'(?:https?://[^\s"\'<>/]+)?/RSS/MyBangumi\?token=([^\s"\'<>&#]+)', re.IGNORECASE
 )
-_NOT_SUBSCRIBED_HINTS = ("not subscribed", "未订阅", "未訂閱", "没有订阅", "沒有訂閱")
 
 
 class MikanAccountError(Exception):
@@ -117,6 +115,17 @@ def extract_form_token(text: str) -> Optional[str]:
             return html_module.unescape(m.group(1))
     m = _FORM_TOKEN_RE.search(text or "")
     return html_module.unescape(m.group(1)) if m else None
+
+
+def rendered_logged_out(text: str) -> bool:
+    """True for a full Mikan page rendered for a logged-out visitor: its
+    header offers the login (``#modal-login`` or the login form) and has no
+    logout form. A partial page (``ExpandBangumi``, the cover flow) has no
+    header and is never taken for one."""
+    text = text or ""
+    if 'id="logoutForm"' in text:
+        return False
+    return 'data-target="#modal-login"' in text or looks_like_login_page(text)
 
 
 def extract_my_bangumi_url(text: str, base_url: str) -> Optional[str]:
@@ -320,16 +329,15 @@ class MikanAccountClient:
                 )
             self._raise_for_status(manage, "the account page")
 
-            rss_url = extract_my_bangumi_url(manage.text, base)
-            for path in ("/Home/MyBangumi", "/"):
-                if rss_url:
-                    break
-                try:
-                    page = await self._get(client, path)
-                except MikanAccountError:
-                    break
-                if page.status_code == 200:
-                    rss_url = extract_my_bangumi_url(page.text, base)
+            # The link is on /Home/MyBangumi (and /) only while the account
+            # subscribes something; subscribe_bangumi learns it later.
+            rss_url = None
+            try:
+                page = await self._get(client, "/Home/MyBangumi")
+            except MikanAccountError:
+                page = None
+            if page is not None and page.status_code == 200:
+                rss_url = extract_my_bangumi_url(page.text, base)
             return self._jar(client), rss_url
 
     async def login(self, username: str, password: str) -> AccountSnapshot:
@@ -454,9 +462,29 @@ class MikanAccountClient:
 
     async def fetch_page(self, path: str, params: Optional[dict[str, Any]] = None) -> str:
         """A public Mikan page, with the saved cookies when there are any so
-        the page marks what the account subscribed. Never logs in."""
+        the page marks what the account subscribed.
+
+        Mikan serves public pages to a dead cookie too, only rendered logged
+        out (no subscription marks). When the saved cookies came back with a
+        logged-out header, the client logs in again once with the saved
+        credentials and reads the page again; when that login fails, the
+        logged-out page is still returned, so browsing keeps working (a
+        refused password marks ``auth_failed`` as everywhere else)."""
         session = self._load()
         cookies = session.cookies if session and not session.auth_failed else {}
+        text = await self._public_get(cookies, path, params)
+        if not cookies or not rendered_logged_out(text):
+            return text
+        try:
+            session = await self._relogin(cookies)
+        except MikanAccountError as exc:
+            logger.info(f"[Mikan] Saved login could not be renewed for a public page: {exc.code}")
+            return text
+        return await self._public_get(session.cookies, path, params)
+
+    async def _public_get(
+        self, cookies: dict[str, str], path: str, params: Optional[dict[str, Any]]
+    ) -> str:
         async with self._client(cookies) as client:
             response = await self._get(client, path, params=params)
             if self._needs_login(response):
@@ -474,19 +502,29 @@ class MikanAccountClient:
     # ------------------------------------------------------- subscriptions
 
     async def _post_subscription(self, path: str, body: dict) -> Any:
+        """Mikan answers ``{"success": true}`` (tested on the real site,
+        2026-12-01) and needs no anti-forgery token."""
         self.generation += 1
         response = await self._authed("POST", path, json_body=body)
-        if response.status_code == 400:
-            # ASP.NET answers 400 when it wants an anti-forgery token: read
-            # one from a page and send it as the header its forms use.
-            page = await self._authed("GET", "/")
-            token = extract_form_token(page.text)
-            if token:
-                response = await self._authed(
-                    "POST", path, json_body=body, headers={"RequestVerificationToken": token}
-                )
         self._raise_for_status(response, path)
         return _json_body(response)
+
+    async def _learn_my_bangumi_url(self) -> None:
+        """Mikan shows the MyBangumi link (on ``/Home/MyBangumi`` and ``/``)
+        only once the account subscribes something, so a login with no
+        subscription cannot find it: read it after a subscribe."""
+        session = self._load()
+        if session is None or session.my_bangumi_rss_url:
+            return
+        try:
+            page = await self._authed("GET", "/Home/MyBangumi")
+        except MikanAccountError:
+            return
+        rss_url = extract_my_bangumi_url(page.text, self.base_url()) if page.status_code == 200 else None
+        session = self._load()
+        if rss_url and session is not None:
+            session.my_bangumi_rss_url = rss_url
+            self._save(session)
 
     async def subscribe_bangumi(
         self, bangumi_id: int, subgroup_id: Optional[int], language: int = 0
@@ -498,16 +536,16 @@ class MikanAccountClient:
         failure = _explicit_failure(body)
         if failure is not None:
             raise MikanAccountError(UNEXPECTED, f"Mikan refused the subscription: {failure}"[:200])
+        await self._learn_my_bangumi_url()
 
     async def unsubscribe_bangumi(self, bangumi_id: int, subgroup_id: Optional[int]) -> None:
+        """Mikan answers success for a show the account does not subscribe too."""
         body = await self._post_subscription(
             "/Home/UnsubscribeBangumi",
             {"BangumiID": bangumi_id, "SubtitleGroupID": subgroup_id},
         )
         failure = _explicit_failure(body)
         if failure is not None:
-            if any(hint in failure.lower() for hint in _NOT_SUBSCRIBED_HINTS):
-                raise MikanAccountError(NOT_SUBSCRIBED, "Mikan has no such subscription")
             raise MikanAccountError(UNEXPECTED, f"Mikan refused the unsubscription: {failure}"[:200])
 
 

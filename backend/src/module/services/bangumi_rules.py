@@ -1,6 +1,7 @@
 """Change a saved bangumi rule and the downloader files that belong to it."""
 
 import logging
+from collections.abc import Callable
 
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -125,6 +126,20 @@ async def owned_hashes(
         owner_ids = {bangumi.id}
     shared = await torrent_repo.get_hashes_owned_elsewhere(hashes, owner_ids)
     return [h for h in hashes if h not in shared]
+
+
+async def _trash_files(torrent_repo: TorrentRepository, bangumi) -> bool:
+    """Delete the downloader tasks and files only this bangumi owns; True
+    when there were any."""
+    hash_list = await owned_hashes(torrent_repo, bangumi)
+    if not hash_list:
+        return False
+    await create_downloader(settings).torrents_delete(
+        hash_list,
+        await torrent_repo.tracked_with_ownership(hash_list),
+        delete_files=True,
+    )
+    return True
 
 
 async def update_rule(
@@ -307,17 +322,9 @@ async def _delete_rule(
     _title = data.title
     torrent_msg_en = ""
     torrent_msg_zh = ""
-    if delete_files:
-        downloader = create_downloader(settings)
-        hash_list = await owned_hashes(torrent_repo, data)
-        if hash_list:
-            await downloader.torrents_delete(
-                hash_list,
-                await torrent_repo.tracked_with_ownership(hash_list),
-                delete_files=True,
-            )
-            torrent_msg_en = f"Delete rule and torrents for {_title}"
-            torrent_msg_zh = f"删除 {_title} 规则和种子"
+    if delete_files and await _trash_files(torrent_repo, data):
+        torrent_msg_en = f"Delete rule and torrents for {_title}"
+        torrent_msg_zh = f"删除 {_title} 规则和种子"
 
     await bangumi_repo.delete_one(bangumi_id)
     await session.commit()
@@ -326,6 +333,66 @@ async def _delete_rule(
         f"Delete rule for {_title}. {torrent_msg_en}",
         f"删除 {_title} 规则。{torrent_msg_zh}",
     )
+
+
+async def bury_rule(session: AsyncSession, bangumi_id: int) -> ResponseModel:
+    """Unsubscribe without keeping the card: delete its files and torrents
+    and keep the row as a hidden tombstone (``BangumiRepository.bury``), so
+    items the feed still holds never build it again."""
+    async with bangumi_locks([bangumi_id]):
+        bangumi_repo = BangumiRepository(session)
+        torrent_repo = TorrentRepository(session)
+        data = await bangumi_repo.get_by_id(bangumi_id, fresh=True)
+        if not data:
+            return _not_found(bangumi_id)
+        _title = data.title
+        await _trash_files(torrent_repo, data)
+        await bangumi_repo.bury(bangumi_id)
+        await session.commit()
+    return _ok(f"Delete rule and files for {_title}", f"删除 {_title} 规则和文件")
+
+
+async def revive_for_subscribe(
+    session: AsyncSession,
+    series_id: int,
+    subgroup_id: int | None,
+    *,
+    rss_id: int | None,
+    rss_link_of: Callable[[int], str],
+    group_name: str | None = None,
+) -> list[int]:
+    """The user subscribes a show on purpose (the Mikan page, a single feed of
+    it, the season collector): its tombstones, disabled or buried, come back
+    on instead of a new rule beside them. Only the refresh is stopped by a
+    tombstone.
+
+    With ``subgroup_id`` the tombstone of that subgroup comes back, else the
+    newest one moves to it (renamed ``group_name``); nothing when an enabled
+    rule already holds it. With None every Mikan subgroup with a tombstone
+    and no enabled rule comes back. A revived rule keeps its settings; it is
+    fed by ``rss_id`` when given. Returns the revived ids; does not commit."""
+    repo = BangumiRepository(session)
+    tombstones = [t for t in await repo.tombstones_of_series(series_id) if t.mikan_subgroup_id is not None]
+    targets: dict[int, object] = {}
+    if subgroup_id is None:
+        for row in tombstones:
+            sg = row.mikan_subgroup_id
+            if sg not in targets and not await repo.get_by_series_and_subgroup(series_id, sg):
+                targets[sg] = row
+    elif tombstones and not await repo.get_by_series_and_subgroup(series_id, subgroup_id):
+        same = [t for t in tombstones if t.mikan_subgroup_id == subgroup_id]
+        targets[subgroup_id] = (same or tombstones)[0]
+    for sg, row in targets.items():
+        if row.mikan_subgroup_id != sg:
+            row.mikan_subgroup_id = sg
+            row.group_name = group_name or row.group_name
+        row.rss_link = rss_link_of(sg)
+        row.deleted = False
+        row.active = True
+        if rss_id is not None:
+            row.rss_id = rss_id
+    await session.flush()
+    return [row.id for row in targets.values()]
 
 
 async def _delete_files_of(
@@ -394,17 +461,7 @@ async def _disable_rule(
             f"{_title} 正在等待审核，请启用或删除它。",
         )
 
-    deleted_torrents = False
-    if delete_files:
-        downloader = create_downloader(settings)
-        hash_list = await owned_hashes(torrent_repo, data)
-        if hash_list:
-            await downloader.torrents_delete(
-                hash_list,
-                await torrent_repo.tracked_with_ownership(hash_list),
-                delete_files=True,
-            )
-            deleted_torrents = True
+    deleted_torrents = delete_files and await _trash_files(torrent_repo, data)
 
     await bangumi_repo.update_simple(bangumi_id, BangumiPatch(deleted=True))
     await session.commit()

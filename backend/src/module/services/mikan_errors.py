@@ -11,7 +11,6 @@ from typing import Any
 from module.mikan.account_client import (
     AUTH_FAILED,
     LOGIN_REQUIRED,
-    NOT_SUBSCRIBED,
     UNEXPECTED,
     UNREACHABLE,
     MikanAccountError,
@@ -49,7 +48,6 @@ _REMOTE = {
         "Mikan gave an unexpected answer. Nothing was changed.",
         "Mikan 返回了无法识别的结果，未做任何变更。",
     ),
-    NOT_SUBSCRIBED: (409, "Mikan has no such subscription.", "Mikan 上没有这个订阅。"),
 }
 
 

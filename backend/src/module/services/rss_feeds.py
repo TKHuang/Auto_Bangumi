@@ -17,6 +17,7 @@ from module.repositories.bangumi import BangumiRepository
 from module.repositories.rss import RSSRepository
 from module.repositories.series import SeriesRepository
 from module.repositories.torrent import TorrentRepository
+from module.services.bangumi_rules import revive_for_subscribe
 from module.services.downloader.factory import create_downloader
 from module.services.identity_resolver import (
     find_conflicting_mikan_subscription,
@@ -141,7 +142,13 @@ async def add_feed(
             )
             _series_id = _resolved.series.id
 
-            created = await bangumi_repo.create({
+            revived = []
+            if _mikan_subgroup_id is not None:
+                revived = await revive_for_subscribe(
+                    session, _series_id, _mikan_subgroup_id, rss_id=new_rss.id,
+                    rss_link_of=lambda _sg: data.rss_link, group_name=data.group_name,
+                )
+            created_id = revived[0] if revived else (await bangumi_repo.create({
                 "series_id": _series_id,
                 "group_name": data.group_name or "Unknown",
                 "dpi": data.dpi,
@@ -157,14 +164,14 @@ async def add_feed(
                 "deleted": False,
                 "pending_review": False,
                 "active": True,
-            })
+            })).id
             await session.commit()
 
             downloader = create_downloader(settings)
-            download_result = await RSSEngine.download_bangumi(session, downloader, created.id)
+            download_result = await RSSEngine.download_bangumi(session, downloader, created_id)
 
             if download_result.all_filtered:
-                await bangumi_repo.update_pending_review(created.id, True, data.filter)
+                await bangumi_repo.update_pending_review(created_id, True, data.filter)
                 await session.commit()
                 logger.info(
                     f"[RSS] Bangumi {data.official_title} set to pending review "

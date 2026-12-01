@@ -18,14 +18,16 @@ uses. Siblings are exactly what ``cascade_delete`` would remove with it.
 
 - Mikan aggregate: unsubscribe on Mikan first. On any Mikan failure nothing
   local changes. Then keep the card (detached from the feed, files kept) or
-  delete the rule with its files.
+  delete its files and torrents and bury the rule (``bury_rule``): a hidden
+  tombstone, so items MyBangumi still holds never build it again.
+  ``mikan_subscribe`` lifts the tombstones of the show it subscribes.
 - Single feed: never calls Mikan. Keep: detach the bangumi, then delete the
   feed row. Delete: delete the feed with its bangumi and files.
 - Shared feed: as single, for every sibling, only with
   ``confirm_shared_rss``.
 
 Mikan is called with no bangumi lock held and no SQLite write pending; the
-local steps call ``delete_rule`` / ``delete_feed``, which take their own
+local steps call ``bury_rule`` / ``delete_feed``, which take their own
 locks. The feed's lock is taken before any bangumi lock.
 """
 from __future__ import annotations
@@ -43,11 +45,11 @@ from module.concurrency.rss_lock import shared_rss_locks
 from module.domain.models.rss import RSSItem
 from module.domain.models.torrent import Torrent
 from module.mikan.account_client import (
-    NOT_SUBSCRIBED,
     MikanAccountClient,
     MikanAccountError,
 )
 from module.mikan.parser import (
+    build_season_rss_url,
     extract_mikan_ids_from_rss,
     is_my_bangumi_url,
     parse_canonical_bangumi_url,
@@ -55,8 +57,9 @@ from module.mikan.parser import (
 from module.mikan.session_store import mask_my_bangumi_url
 from module.repositories.bangumi import BangumiRepository
 from module.repositories.rss import RSSRepository
+from module.repositories.series import SeriesRepository
 from module.repositories.torrent import TorrentRepository
-from module.services.bangumi_rules import delete_rule, owned_hashes
+from module.services.bangumi_rules import bury_rule, owned_hashes, revive_for_subscribe
 from module.services.mikan_errors import ServiceError, remote_error
 from module.services.rss_feeds import delete_feed
 
@@ -215,9 +218,9 @@ def _not_found(bangumi_id: int) -> ServiceError:
     )
 
 
-async def _local_delete_rule(session: AsyncSession, bangumi_id: int, remote: str) -> None:
+async def _local_bury_rule(session: AsyncSession, bangumi_id: int, remote: str) -> None:
     try:
-        result = await delete_rule(session, bangumi_id, delete_files=True)
+        result = await bury_rule(session, bangumi_id)
     except Exception as exc:
         await session.rollback()
         logger.exception("[Subscription] Deleting bangumi %s after unsubscribe failed", bangumi_id)
@@ -266,6 +269,23 @@ async def unsubscribe_card(
     source = await describe_source(session, bangumi_id)
     if source is None:
         raise _not_found(bangumi_id)
+    bangumi_repo = BangumiRepository(session)
+    if await bangumi_repo.is_merged_loser(bangumi_id):
+        raise ServiceError(
+            409, "merged_loser",
+            "This bangumi was merged into another one; unsubscribe that one, or undo the merge first.",
+            "这部番已合并到其他番剧，请对合并后的番剧取消订阅，或先撤销合并。",
+        )
+    row = await bangumi_repo.get_by_id(bangumi_id)
+    if row.deleted and row.mikan_subgroup_id is not None:
+        enabled = await bangumi_repo.get_by_series_and_subgroup(row.series_id, row.mikan_subgroup_id)
+        if enabled is not None:
+            raise ServiceError(
+                409, "enabled_duplicate",
+                "Another, enabled card downloads this show; unsubscribe on that card.",
+                "另一张启用中的卡片在追这部番，请在那张卡片上取消订阅。",
+                {"bangumi_id": enabled.id},
+            )
 
     if source.kind == SourceKind.MIKAN_AGGREGATE:
         mikan_bangumi_id, subgroup_id = source.mikan_bangumi_id, source.mikan_subgroup_id
@@ -290,15 +310,13 @@ async def unsubscribe_card(
         try:
             await account.unsubscribe_bangumi(mikan_bangumi_id, subgroup_id)
         except MikanAccountError as exc:
-            if exc.code != NOT_SUBSCRIBED:
-                raise remote_error(exc) from None
-            remote = "not_subscribed"
+            raise remote_error(exc) from None
         if keep_bangumi:
             await BangumiRepository(session).detach_from_rss([bangumi_id])
             await session.commit()
             local = {"kept_bangumi_ids": [bangumi_id], "deleted_bangumi_ids": []}
         else:
-            await _local_delete_rule(session, bangumi_id, remote)
+            await _local_bury_rule(session, bangumi_id, remote)
             local = {"kept_bangumi_ids": [], "deleted_bangumi_ids": [bangumi_id]}
         return {"kind": source.kind.value, "remote": remote, "rss_deleted": False, **local}
 
@@ -382,12 +400,27 @@ async def mikan_subscribe(
     subgroup_id: Optional[int],
     language: int,
     trigger_refresh: bool,
+    subgroup_name: Optional[str] = None,
 ) -> dict[str, Any]:
+    """Subscribe on Mikan, then bring the show's tombstones back on and feed
+    its detached cards from MyBangumi again (the owner changed their mind)."""
     try:
         await account.subscribe_bangumi(mikan_bangumi_id, subgroup_id, language)
     except MikanAccountError as exc:
         raise remote_error(exc) from None
     feed = bound_feed(await my_bangumi_feeds(session), account.snapshot().my_bangumi_rss_url)
+    series = await SeriesRepository(session).get_by_mikan_id(mikan_bangumi_id)
+    if series is not None:
+        feed_id = feed.id if feed is not None else None
+        await revive_for_subscribe(
+            session, series.id, subgroup_id, rss_id=feed_id, group_name=subgroup_name,
+            rss_link_of=lambda sg: build_season_rss_url(mikan_bangumi_id, sg),
+        )
+        if feed_id is not None:
+            for row in await BangumiRepository(session).list_by_series(series.id):
+                if row.rss_id is None and subgroup_id in (None, row.mikan_subgroup_id):
+                    row.rss_id = feed_id
+        await session.commit()
     refresh_rss_id = feed.id if feed is not None and feed.enabled else None
     scheduled = bool(trigger_refresh and refresh_rss_id is not None)
     if scheduled:
@@ -414,15 +447,14 @@ async def mikan_unsubscribe(
     try:
         await account.unsubscribe_bangumi(mikan_bangumi_id, subgroup_id)
     except MikanAccountError as exc:
-        if exc.code != NOT_SUBSCRIBED:
-            raise remote_error(exc) from None
-        remote = "not_subscribed"
+        raise remote_error(exc) from None
 
     rows = await BangumiRepository(session).mikan_rules([mikan_bangumi_id])
     targets = [
         row.bangumi_id
         for row in rows
         if (subgroup_id is None or row.mikan_subgroup_id == subgroup_id)
+        and not row.unsubscribed
         and classify_feed(row.rss_aggregate, row.rss_url, 0) == SourceKind.MIKAN_AGGREGATE
     ]
     if keep_bangumi:
@@ -430,5 +462,5 @@ async def mikan_unsubscribe(
         await session.commit()
         return {"remote": remote, "kept_bangumi_ids": targets, "deleted_bangumi_ids": []}
     for target in targets:
-        await _local_delete_rule(session, target, remote)
+        await _local_bury_rule(session, target, remote)
     return {"remote": remote, "kept_bangumi_ids": [], "deleted_bangumi_ids": targets}

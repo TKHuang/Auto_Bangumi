@@ -30,6 +30,7 @@ class MikanRuleRow(NamedTuple):
     rss_url: Optional[str]
     rss_aggregate: Optional[bool]
     rss_enabled: Optional[bool]
+    unsubscribed: bool
 
 
 class BangumiPatch(BaseModel):
@@ -84,6 +85,26 @@ def _merged_loser_ids():
     return select(BangumiMergeHistory.loser_bangumi_id).where(
         BangumiMergeHistory.undone_at.is_(None),
         BangumiMergeHistory.loser_bangumi_id.is_not(None),
+    )
+
+
+def buried():
+    """A rule the user unsubscribed without keeping it (``bury``): disabled,
+    inactive and not a merged loser. It is a tombstone the refresh respects
+    and the WebUI never lists."""
+    return and_(
+        Bangumi.deleted == True,  # noqa: E712
+        Bangumi.active == False,  # noqa: E712
+        Bangumi.id.not_in(_merged_loser_ids()),
+    )
+
+
+def series_with_only_buried_rules():
+    """Series whose every rule is buried: the series page hides them."""
+    of_series = Bangumi.series_id == Series.id
+    return and_(
+        select(Bangumi.id).where(of_series, buried()).exists(),
+        ~select(Bangumi.id).where(of_series, ~buried()).exists(),
     )
 
 
@@ -163,15 +184,16 @@ class BangumiRepository:
 
     async def get_listed(self) -> list[Bangumi]:
         """The bangumi the WebUI lists: every saved row but those pending
-        review and the losers of a merge that is not undone. Disabled rows
-        (``deleted``) stay, so their cards grey out and ``Enable Rule`` can
-        reach them."""
+        review, the losers of a merge that is not undone and buried rules.
+        Disabled rows (``deleted``) stay, so their cards grey out and
+        ``Enable Rule`` can reach them."""
         stmt = (
             select(Bangumi)
             .options(_WITH_SERIES)
             .where(
                 Bangumi.pending_review == False,  # noqa: E712
                 Bangumi.id.not_in(_merged_loser_ids()),
+                ~buried(),
             )
         )
         result = await self.session.execute(stmt)
@@ -455,6 +477,36 @@ class BangumiRepository:
         await self.session.flush()
         return result.rowcount
 
+    async def bury(self, id: int) -> None:
+        """Keep the rule only as a hidden tombstone (``buried``): its torrent
+        rows go, the row stays deleted and inactive so the refresh never
+        builds the show again from items its feed still holds."""
+        from module.domain.models.torrent import Torrent
+        await self.session.execute(delete(Torrent).where(Torrent.bangumi_id == id))
+        await self.session.execute(
+            update(Bangumi)
+            .where(Bangumi.id == id)
+            .values(deleted=True, active=False, version=Bangumi.version + 1)
+            .execution_options(synchronize_session=False)
+        )
+        await self.session.flush()
+
+    async def tombstones_of_series(self, series_id: int) -> list[Bangumi]:
+        """The series' disabled and buried rules (not merged losers), newest
+        first: the rules the refresh skips."""
+        result = await self.session.execute(
+            select(Bangumi)
+            .options(_WITH_SERIES)
+            .where(
+                Bangumi.series_id == series_id,
+                Bangumi.deleted == True,  # noqa: E712
+                Bangumi.id.not_in(_merged_loser_ids()),
+            )
+            .order_by(Bangumi.id.desc())
+            .execution_options(populate_existing=True)
+        )
+        return list(result.scalars().all())
+
     async def disable_many(self, ids: list[int]) -> int:
         if not ids:
             return 0
@@ -602,6 +654,7 @@ class BangumiRepository:
                     RSSItem.url,
                     RSSItem.aggregate,
                     RSSItem.enabled,
+                    and_(Bangumi.deleted, ~Bangumi.active),
                 )
                 .join(Series, Bangumi.series_id == Series.id)
                 .outerjoin(RSSItem, Bangumi.rss_id == RSSItem.id)

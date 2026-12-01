@@ -17,6 +17,7 @@ from module.models import BangumiCandidate
 from module.repositories.bangumi import BangumiPatch, BangumiRepository
 from module.repositories.rss import RSSRepository
 from module.repositories.torrent import TorrentRepository
+from module.services.bangumi_rules import revive_for_subscribe
 from module.services.download_submit import (
     mark_submitted,
     submit,
@@ -143,7 +144,11 @@ async def _insert(
         return None
     seen.add((series_id, subgroup_id))
 
-    created = await BangumiRepository(session).create({
+    revived = await revive_for_subscribe(
+        session, series_id, subgroup_id, rss_id=rss_id,
+        rss_link_of=lambda _sg: data.rss_link, group_name=data.group_name,
+    ) if subgroup_id is not None else []
+    bangumi_id = revived[0] if revived else (await BangumiRepository(session).create({
         "series_id": series_id,
         "mikan_subgroup_id": subgroup_id,
         "group_name": data.group_name or "Unknown",
@@ -159,16 +164,16 @@ async def _insert(
         "deleted": False,
         "pending_review": False,
         "active": True,
-    })
+    })).id
     if item.excluded_hashes:
         await TorrentRepository(session).exclude_hashes(
-            item.excluded_hashes, created.id, rss_id=rss_id
+            item.excluded_hashes, bangumi_id, rss_id=rss_id
         )
         logger.info(
             f"[Collector] Inserted {len(item.excluded_hashes)} excluded torrents "
             f"for {title}"
         )
-    return created.id
+    return bangumi_id
 
 
 class SeasonCollectorService:

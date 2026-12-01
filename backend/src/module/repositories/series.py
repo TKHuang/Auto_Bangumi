@@ -11,6 +11,7 @@ from sqlalchemy import and_, func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from module.domain.models.series import Series
+from module.repositories.bangumi import series_with_only_buried_rules
 
 
 class SeriesRepository:
@@ -99,11 +100,13 @@ class SeriesRepository:
     async def list_paginated(
         self, *, limit: int, offset: int
     ) -> tuple[list[Series], int]:
-        total_stmt = select(func.count(Series.id))
+        shown = ~series_with_only_buried_rules()
+        total_stmt = select(func.count(Series.id)).where(shown)
         total = (await self.session.execute(total_stmt)).scalar() or 0
 
         stmt = (
             select(Series)
+            .where(shown)
             .order_by(Series.canonical_title)
             .limit(limit)
             .offset(offset)

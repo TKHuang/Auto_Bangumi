@@ -27,6 +27,7 @@ class SubscribeBody(BaseModel):
     subgroup_id: Optional[int] = Field(default=None, gt=0)
     language: int = Field(default=0, ge=0, le=2)
     trigger_refresh: bool = True
+    subgroup_name: Optional[str] = Field(default=None, max_length=200)
 
 
 class UnsubscribeBody(BaseModel):
@@ -111,6 +112,7 @@ async def subscribe(body: SubscribeBody, session: AsyncSession = Depends(get_db_
         session, get_mikan_account(),
         mikan_bangumi_id=body.mikan_bangumi_id, subgroup_id=body.subgroup_id,
         language=body.language, trigger_refresh=body.trigger_refresh,
+        subgroup_name=body.subgroup_name,
     ))
 
 

@@ -103,6 +103,7 @@ def _rule_json(row: MikanRuleRow, rss_counts: dict[int, int]) -> dict[str, Any]:
         "active": not row.deleted and not row.pending_review,
         "deleted": bool(row.deleted),
         "pending_review": bool(row.pending_review),
+        "unsubscribed": bool(row.unsubscribed),
         "source_type": kind.value,
         "rss_id": row.rss_id,
     }
@@ -317,9 +318,10 @@ async def detail(
     }
 
 
-def _rank(rule: dict[str, Any]) -> tuple[bool, bool]:
-    """The rule a subgroup shows: an active one, else an undeleted one."""
-    return rule["active"], not rule["deleted"]
+def _rank(rule: dict[str, Any]) -> tuple[bool, bool, bool]:
+    """The rule a subgroup shows: an active one, else an undeleted one, else
+    a disabled card before one the owner unsubscribed."""
+    return rule["active"], not rule["deleted"], not rule["unsubscribed"]
 
 
 def _subgroup_json(
@@ -339,6 +341,7 @@ def _subgroup_json(
         "ab_bangumi_id": rule["bangumi_id"] if rule else None,
         "ab_source_type": rule["source_type"] if rule else SourceKind.NONE.value,
         "ab_active": bool(rule and rule["active"]),
+        "ab_unsubscribed": bool(rule and rule["unsubscribed"]),
         "ab_owned_torrent_count": counts.get(rule["bangumi_id"], 0) if rule else 0,
     }
 

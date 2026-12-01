@@ -7,7 +7,6 @@ import pytest
 from module.mikan.account_client import (
     AUTH_FAILED,
     LOGIN_REQUIRED,
-    NOT_SUBSCRIBED,
     UNEXPECTED,
     UNREACHABLE,
     MikanAccountError,
@@ -30,6 +29,7 @@ def account(site, tmp_path):
 
 
 async def test_login_saves_session_and_finds_my_bangumi(site, account):
+    site.subscriptions[(4031, 583)] = 2
     snap = await account.login("owner", "s3cret")
 
     assert snap.state == "logged_in"
@@ -92,6 +92,41 @@ async def test_concurrent_requests_with_expired_cookie_log_in_once(site, account
     assert len(site.subscriptions) == 6
 
 
+async def test_a_public_page_read_logged_out_with_saved_cookies_logs_in_again(site, account):
+    """Mikan still serves public pages to a dead cookie, only without the
+    account's marks; the client notices the logged-out header and logs in."""
+    site.subscriptions[(4031, 583)] = 2
+    await account.login("owner", "s3cret")
+    site.expire_sessions()
+
+    page = await account.fetch_page("/")
+
+    assert 'id="logoutForm"' in page
+    assert "js-subscribe_bangumi active" in page
+    assert site.login_posts == 2
+    assert account.snapshot().state == "logged_in"
+
+
+async def test_a_public_page_read_logged_out_with_a_changed_password_stays_readable(site, account):
+    await account.login("owner", "s3cret")
+    site.expire_sessions()
+    site.password = "changed"
+
+    page = await account.fetch_page("/")
+
+    assert "#modal-login" in page
+    assert account.snapshot().state == "auth_failed"
+    await account.fetch_page("/")
+    assert site.login_posts == 2
+
+
+async def test_a_public_page_without_a_saved_login_never_logs_in(site, account):
+    page = await account.fetch_page("/")
+
+    assert "#modal-login" in page
+    assert site.login_posts == 0
+
+
 async def test_changed_password_marks_auth_failed_and_stops_logging_in(site, account):
     await account.login("owner", "s3cret")
     site.expire_sessions()
@@ -145,30 +180,30 @@ async def test_unreachable_subscription_keeps_login(site, account):
     assert account.snapshot().state == "logged_in"
 
 
-async def test_anti_forgery_header_is_sent_when_mikan_asks(site, account):
+async def test_my_bangumi_url_is_learned_after_the_first_subscribe(site, account):
+    """Mikan shows the MyBangumi link only once the account subscribes
+    something, so a fresh account learns it after its first subscribe."""
+    assert (await account.login("owner", "s3cret")).my_bangumi_rss_url is None
+
+    await account.subscribe_bangumi(4031, 583, 2)
+
+    assert account.snapshot().my_bangumi_rss_url == f"https://mikanani.me/RSS/MyBangumi?token={TOKEN}"
+    assert site.subscriptions == {(4031, 583): 2}
+
+
+async def test_unsubscribing_a_show_not_subscribed_is_a_success(site, account):
+    """Mikan answers {"success": true} either way."""
     await account.login("owner", "s3cret")
-    site.require_antiforgery_header = True
-    site.page_overrides["/"] = (
-        '<form action="/Account/Logout" method="post">'
-        '<input name="__RequestVerificationToken" type="hidden" value="FIXTURE-FORM-TOKEN" /></form>'
-    )
-
-    await account.subscribe_bangumi(4031, 583)
-
-    assert (4031, 583) in site.subscriptions
+    await account.unsubscribe_bangumi(4031, 583)
+    assert site.subscriptions == {}
 
 
-async def test_explicit_not_subscribed_answer(site, account):
+async def test_an_explicit_refusal_is_unexpected(site, account):
     await account.login("owner", "s3cret")
-    site.unsubscribe_answer = {"success": False, "message": "未订阅该番组"}
+    site.unsubscribe_answer = {"success": False, "message": "server busy"}
     with pytest.raises(MikanAccountError) as err:
         await account.unsubscribe_bangumi(4031, 583)
-    assert err.value.code == NOT_SUBSCRIBED
-
-    site.unsubscribe_answer = {"success": False, "message": "server busy"}
-    with pytest.raises(MikanAccountError) as other:
-        await account.unsubscribe_bangumi(4031, 583)
-    assert other.value.code == UNEXPECTED
+    assert err.value.code == UNEXPECTED
 
 
 async def test_new_base_url_drops_cookies_but_keeps_credentials(site, tmp_path):

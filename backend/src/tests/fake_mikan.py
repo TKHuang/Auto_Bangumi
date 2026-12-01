@@ -44,7 +44,6 @@ class FakeMikan:
         self.login_fail: Optional[Union[str, int]] = None
         self.login_delay = 0.0
         self.login_posts = 0
-        self.require_antiforgery_header = False
         self.subscriptions: dict[tuple[int, Optional[int]], int] = {}
         self.calls: list[tuple[str, str]] = []
         self.unsubscribe_answer: Optional[dict] = None
@@ -110,29 +109,23 @@ class FakeMikan:
         if path == "/Account/Manage":
             if not self._logged_in(request):
                 return self._to_login("%2FAccount%2FManage")
-            return httpx.Response(200, text=(
-                "<html><body><h2>账号设置</h2>"
-                f'<input value="https://mikanani.me/RSS/MyBangumi?token={TOKEN}" readonly />'
-                "</body></html>"
-            ))
+            return httpx.Response(200, text="<html><body><h2>账号设置</h2></body></html>")
         if path == "/Home/MyBangumi":
             if not self._logged_in(request):
                 return httpx.Response(200, text=self._fixture("login_page.html"))
-            return httpx.Response(200, text=f'<a href="/RSS/MyBangumi?token={TOKEN}">RSS</a>')
+            return httpx.Response(200, text=self._my_bangumi_link())
         if path in ("/Home/SubscribeBangumi", "/Home/UnsubscribeBangumi"):
             if not self._logged_in(request):
                 return self._to_login("%2FHome")
-            if self.require_antiforgery_header and request.headers.get("RequestVerificationToken") != "FIXTURE-FORM-TOKEN":
-                return httpx.Response(400, text="Bad Request")
             body = json.loads(request.content)
             key = (body["BangumiID"], body["SubtitleGroupID"])
             if path == "/Home/SubscribeBangumi":
                 self.subscriptions[key] = body.get("Language", 0)
-                return httpx.Response(200, json={})
+                return httpx.Response(200, json={"success": True})
             if self.unsubscribe_answer is not None:
                 return httpx.Response(200, json=self.unsubscribe_answer)
             self.subscriptions.pop(key, None)
-            return httpx.Response(200, json={})
+            return httpx.Response(200, json={"success": True})
         return self._page(request)
 
     async def _login(self, request: httpx.Request) -> httpx.Response:
@@ -156,6 +149,24 @@ class FakeMikan:
             302, headers={"location": "/", "set-cookie": f"{IDENTITY}={session}; path=/; secure; httponly"},
         )
 
+    def _my_bangumi_link(self) -> str:
+        """Mikan shows the MyBangumi RSS link only while the account
+        subscribes something (real site, 2026-12-01)."""
+        if not self.subscriptions:
+            return '<div class="no-subscribe-bangumi"> >_< 您还没有订阅任何番组</div>'
+        return f'RSS订阅 <a href="/RSS/MyBangumi?token={TOKEN}" class="mikan-rss">RSS</a>'
+
+    @staticmethod
+    def _layout(text: str, logged_in: bool) -> str:
+        """The site header of a full page as Mikan renders it (2026-12-01):
+        the logout form for a logged-in visitor, the login modal otherwise."""
+        header = (
+            '<form action="/Account/Logout" id="logoutForm" method="post"></form>'
+            if logged_in else
+            '<a href="#" data-toggle="modal" data-target="#modal-login">登录</a>'
+        )
+        return text.replace("<body>", "<body>" + header, 1)
+
     def _page(self, request: httpx.Request) -> httpx.Response:
         path = request.url.path
         params = request.url.params
@@ -166,7 +177,9 @@ class FakeMikan:
             text = self._fixture("catalog_home.html")
             if not logged_in:
                 text = text.replace("js-subscribe_bangumi active", "js-subscribe_bangumi")
-            return httpx.Response(200, text=text)
+            else:
+                text = text.replace("</body>", self._my_bangumi_link() + "</body>")
+            return httpx.Response(200, text=self._layout(text, logged_in))
         if path == "/Home/BangumiCoverFlowByDayOfWeek":
             if params.get("year") == "2026" and params.get("seasonStr") == "春":
                 return httpx.Response(200, text=self._fixture("catalog_coverflow_2026_spring.html"))
@@ -177,7 +190,7 @@ class FakeMikan:
             text = self._fixture("expand_bangumi_4031.html")
             return httpx.Response(200, text=text if logged_in else text.replace(" js-subscribed", ""))
         if path == "/Home/Bangumi/4031":
-            return httpx.Response(200, text=self._fixture("bangumi_page_4031.html"))
+            return httpx.Response(200, text=self._layout(self._fixture("bangumi_page_4031.html"), logged_in))
         if path == "/Home/ExpandEpisodeTable":
             return httpx.Response(200, text=self._fixture("episode_table_4031_583.html"))
         if path.startswith("/images/Bangumi/"):

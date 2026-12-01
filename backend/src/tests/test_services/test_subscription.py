@@ -3,7 +3,8 @@
 remote failure, never Mikan for a plain feed, a confirmation for a shared
 feed, and ``keep_bangumi`` keeping the card and its files."""
 from contextlib import ExitStack
-from unittest.mock import AsyncMock, patch
+from datetime import datetime
+from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 from sqlalchemy import select
@@ -12,8 +13,12 @@ from module.domain.models.bangumi import Bangumi
 from module.domain.models.rss import RSSItem
 from module.domain.models.series import Series
 from module.domain.models.torrent import Torrent
+from module.mikan.parser import MikanRef
+from module.repositories.bangumi import BangumiRepository
+from module.repositories.series import SeriesRepository
 from module.services import subscription
 from module.services.mikan_errors import ServiceError
+from module.services.pipeline.rss_pipeline import FeedItem, RssPipeline
 from tests.fake_mikan import TOKEN, FakeMikan
 
 pytestmark = pytest.mark.asyncio
@@ -77,6 +82,57 @@ async def _rule(
 async def _bangumi(session, bangumi_id):
     session.expire_all()
     return (await session.execute(select(Bangumi).where(Bangumi.id == bangumi_id))).scalar_one_or_none()
+
+
+async def _refresh(session, rss_id: int, info_hash: str, *, mikan_id=4031, subgroup=583):
+    """One scheduled refresh of ``rss_id`` with one item Mikan resolves to
+    ``(mikan_id, subgroup)``."""
+    lock = MagicMock()
+    registry = MagicMock()
+    registry.try_acquire = AsyncMock(return_value=lock)
+    resolver = MagicMock()
+    resolver.resolve = AsyncMock(return_value=MikanRef(
+        mikan_bangumi_id=mikan_id, mikan_subgroup_id=subgroup, canonical_title="天是红河岸",
+    ))
+    item = FeedItem(
+        info_hash=info_hash, raw_name="[ANi] 天是红河岸 - 09", homepage=f"https://mikanani.me/Home/Episode/{info_hash}",
+        url=f"magnet:?xt=urn:btih:{info_hash}", rss_id=rss_id, published_at=None,
+        rss_link=f"https://mikanani.me/RSS/Bangumi?bangumiId={mikan_id}&subgroupid={subgroup}",
+        parsed_title="天是红河岸", parsed_season=1, parsed_poster=None,
+        globally_filtered=False, global_filter_matches=(),
+    )
+    pipeline = RssPipeline(session, lock_registry=registry, mikan_resolver=resolver)
+    return await pipeline.run_for_feed(rss_id=rss_id, items=[item])
+
+
+async def _rules_of(session, mikan_id=4031, subgroup=583) -> list[tuple[int, bool, bool]]:
+    """(id, deleted, active) of every rule of one Mikan identity."""
+    session.expire_all()
+    rows = await session.execute(
+        select(Bangumi.id, Bangumi.deleted, Bangumi.active)
+        .join(Series, Series.id == Bangumi.series_id)
+        .where(Series.mikan_bangumi_id == mikan_id, Bangumi.mikan_subgroup_id == subgroup)
+        .order_by(Bangumi.id)
+    )
+    return [tuple(row) for row in rows]
+
+
+async def _shown_anywhere(session, bangumi_id: int, mikan_id=4031) -> list[str]:
+    """The WebUI lists that show the rule: the home cards, the Mikan page's
+    local status (an unsubscribed rule shows there only as "unsubscribed")
+    and the series page."""
+    session.expire_all()
+    repo = BangumiRepository(session)
+    shown = []
+    if bangumi_id in {b.id for b in await repo.get_listed()}:
+        shown.append("cards")
+    if bangumi_id in {r.bangumi_id for r in await repo.mikan_rules([mikan_id]) if not r.unsubscribed}:
+        shown.append("mikan_page")
+    row = await session.get(Bangumi, bangumi_id)
+    series, _ = await SeriesRepository(session).list_paginated(limit=200, offset=0)
+    if row is not None and row.series_id in {s.id for s in series}:
+        shown.append("series")
+    return shown
 
 
 async def _feed_exists(session, rss_id) -> bool:
@@ -171,11 +227,148 @@ async def test_aggregate_delete_unsubscribes_then_deletes_rule_and_files(db_sess
 
     assert result["deleted_bangumi_ids"] == [10]
     assert ("POST", "/Home/UnsubscribeBangumi") in site.calls
-    assert await _bangumi(db_session, 10) is None
+    assert await _shown_anywhere(db_session, 10) == []
     assert await _bangumi(db_session, 11) is not None
     downloader.torrents_delete.assert_awaited_once()
     deleted_hashes = downloader.torrents_delete.await_args.args[0]
     assert deleted_hashes == ["b" * 40], "a hash another rule owns keeps its files"
+    torrents = (await db_session.execute(select(Torrent.bangumi_id))).scalars().all()
+    assert torrents == [11]
+
+
+async def test_aggregate_delete_is_not_rebuilt_by_items_left_in_the_feed(db_session, account, site, downloader):
+    """MyBangumi may keep the show's old items after Mikan unsubscribed it:
+    the next refresh must not build the rule again and download them."""
+    await _feed(db_session, 1, MY_BANGUMI, aggregate=True)
+    await _rule(db_session, 10, rss_id=1)
+    await subscription.unsubscribe_card(db_session, account, 10, keep_bangumi=False)
+
+    result = await _refresh(db_session, 1, "c" * 40)
+
+    assert result.items_failed == 0
+    assert [deleted for _, deleted, _ in await _rules_of(db_session)] == [True]
+    hashes = (await db_session.execute(select(Torrent.hash))).scalars().all()
+    assert hashes == []
+    assert await _shown_anywhere(db_session, 10) == []
+    marked = [(r.bangumi_id, r.unsubscribed) for r in await BangumiRepository(db_session).mikan_rules([4031])]
+    assert marked == [(10, True)], "the Mikan page offers to subscribe it again"
+
+
+async def test_subscribing_again_on_the_mikan_page_brings_back_the_same_card(
+    db_session, account, site, downloader
+):
+    """The owner changes their mind: the hidden rule comes back as it was
+    (one card, its own settings, fed by MyBangumi), and the refresh downloads
+    the episodes again."""
+    await _feed(db_session, 1, MY_BANGUMI, aggregate=True)
+    await _rule(db_session, 10, rss_id=1)
+    (await _bangumi(db_session, 10)).filter = "720"
+    await db_session.commit()
+    await subscription.unsubscribe_card(db_session, account, 10, keep_bangumi=False)
+
+    await subscription.mikan_subscribe(
+        db_session, account, mikan_bangumi_id=4031, subgroup_id=583, language=2, trigger_refresh=False
+    )
+    await _refresh(db_session, 1, "c" * 40)
+
+    assert await _rules_of(db_session) == [(10, False, True)]
+    row = await _bangumi(db_session, 10)
+    assert (row.rss_id, row.filter) == (1, "720")
+    assert await _shown_anywhere(db_session, 10) == ["cards", "mikan_page", "series"]
+    torrents = (await db_session.execute(select(Torrent.bangumi_id, Torrent.hash))).all()
+    assert torrents == [(10, "c" * 40)]
+
+
+async def test_subscribing_again_feeds_a_kept_card_from_my_bangumi(db_session, account, site, downloader):
+    await _feed(db_session, 1, MY_BANGUMI, aggregate=True)
+    await _rule(db_session, 10, rss_id=1)
+    await subscription.unsubscribe_card(db_session, account, 10, keep_bangumi=True)
+
+    await subscription.mikan_subscribe(
+        db_session, account, mikan_bangumi_id=4031, subgroup_id=583, language=2, trigger_refresh=False
+    )
+
+    assert (await subscription.describe_source(db_session, 10)).kind.value == "mikan_aggregate"
+
+
+async def test_subscribing_on_the_mikan_page_turns_a_disabled_rule_back_on(db_session, account, site, downloader):
+    await _feed(db_session, 1, MY_BANGUMI, aggregate=True)
+    await _rule(db_session, 10, rss_id=1)
+    (await _bangumi(db_session, 10)).deleted = True
+    await db_session.commit()
+
+    await subscription.mikan_subscribe(
+        db_session, account, mikan_bangumi_id=4031, subgroup_id=583, language=2, trigger_refresh=False
+    )
+    await _refresh(db_session, 1, "c" * 40)
+
+    assert await _rules_of(db_session) == [(10, False, True)]
+
+
+async def test_subscribing_another_subgroup_moves_the_card_to_it(db_session, account, site, downloader):
+    """Unsubscribed ANi (583), then subscribed LoliHouse (615): one card, now
+    LoliHouse's, never a second one."""
+    await _feed(db_session, 1, MY_BANGUMI, aggregate=True)
+    await _rule(db_session, 10, rss_id=1)
+    await subscription.unsubscribe_card(db_session, account, 10, keep_bangumi=False)
+
+    await subscription.mikan_subscribe(
+        db_session, account, mikan_bangumi_id=4031, subgroup_id=615, language=0, trigger_refresh=False,
+        subgroup_name="LoliHouse",
+    )
+    await _refresh(db_session, 1, "c" * 40, subgroup=615)
+
+    db_session.expire_all()
+    rules = (await db_session.execute(select(Bangumi.id, Bangumi.mikan_subgroup_id, Bangumi.deleted))).all()
+    assert rules == [(10, 615, False)]
+    row = await _bangumi(db_session, 10)
+    assert row.group_name == "LoliHouse"
+    assert row.rss_link.endswith("bangumiId=4031&subgroupid=615")
+
+
+async def test_adding_the_single_feed_again_brings_back_the_unsubscribed_card(db_session, account, site, downloader):
+    from module.models import BangumiCandidate
+    from module.models import RSSItem as RSSItemModel
+    from module.services import rss_feeds
+
+    await _feed(db_session, 1, MY_BANGUMI, aggregate=True)
+    await _rule(db_session, 10, rss_id=1)
+    await subscription.unsubscribe_card(db_session, account, 10, keep_bangumi=False)
+    analyser = MagicMock()
+    analyser.link_to_data = AsyncMock(return_value=BangumiCandidate(
+        official_title="天是红河岸10", season=1, group_name="ANi", rss_link=SINGLE, filter="",
+    ))
+
+    with patch.object(rss_feeds.RSSEngine, "download_bangumi", AsyncMock(return_value=MagicMock(all_filtered=False))) as download:
+        await rss_feeds.add_feed(
+            db_session, analyser, RSSItemModel(url=SINGLE, name="single", aggregate=False, parser="mikan"),
+            None, None, None, False,
+        )
+
+    assert await _rules_of(db_session) == [(10, False, True)]
+    new_feed = (await db_session.execute(select(RSSItem.id).where(RSSItem.url == SINGLE))).scalar_one()
+    assert (await _bangumi(db_session, 10)).rss_id == new_feed
+    assert download.await_args.args[2] == 10
+
+
+async def test_a_merged_loser_cannot_be_unsubscribed(db_session, account, site, downloader):
+    """Undoing the merge would bring the card back, so unsubscribe the winner."""
+    from module.domain.models.merge_history import BangumiMergeHistory
+
+    await _feed(db_session, 1, MY_BANGUMI, aggregate=True)
+    await _rule(db_session, 10, rss_id=1)
+    await _rule(db_session, 11, rss_id=1, subgroup=615, hashes=(), series_id=10)
+    db_session.add(BangumiMergeHistory(
+        merged_at=datetime.now(), merged_by="owner", merge_reason="manual", winner_bangumi_id=11,
+        loser_bangumi_id=10, loser_snapshot="{}", moved_torrent_ids="[]", dropped_torrents="[]",
+    ))
+    await db_session.commit()
+
+    with pytest.raises(ServiceError) as err:
+        await subscription.unsubscribe_card(db_session, account, 10, keep_bangumi=False)
+
+    assert (err.value.status_code, err.value.error_code) == (409, "merged_loser")
+    assert site.calls == []
 
 
 @pytest.mark.parametrize("setup,status,code", [
@@ -199,17 +392,6 @@ async def test_aggregate_remote_failure_changes_nothing_local(
     row = await _bangumi(db_session, 10)
     assert row is not None and row.rss_id == 1 and row.deleted is False
     downloader.torrents_delete.assert_not_called()
-
-
-async def test_aggregate_not_subscribed_on_mikan_still_handles_local(db_session, account, site, downloader):
-    site.unsubscribe_answer = {"success": False, "message": "not subscribed"}
-    await _feed(db_session, 1, MY_BANGUMI, aggregate=True)
-    await _rule(db_session, 10, rss_id=1)
-
-    result = await subscription.unsubscribe_card(db_session, account, 10, keep_bangumi=True)
-
-    assert result["remote"] == "not_subscribed"
-    assert (await _bangumi(db_session, 10)).rss_id is None
 
 
 async def test_aggregate_without_ids_needs_a_manual_url(db_session, account, site, downloader):
@@ -341,7 +523,9 @@ async def test_mikan_unsubscribe_handles_only_aggregate_rules(db_session, accoun
     )
 
     assert result == {"remote": "unsubscribed", "kept_bangumi_ids": [], "deleted_bangumi_ids": [10]}
-    assert await _bangumi(db_session, 10) is None
+    assert await _shown_anywhere(db_session, 10) == ["series"], "rule 12 keeps the series listed"
+    await _refresh(db_session, 1, "c" * 40)
+    assert [deleted for _, deleted, _ in await _rules_of(db_session)] == [True]
     assert (await _bangumi(db_session, 12)).rss_id == 3
 
 
@@ -381,3 +565,19 @@ async def test_mikan_subscribe_without_a_bound_feed_does_not_refresh(db_session,
         )
     assert result == {"remote": "subscribed", "aggregate_rss_id": None, "refresh_scheduled": False}
     schedule.assert_not_called()
+
+
+async def test_a_disabled_duplicate_card_sends_the_owner_to_the_enabled_one(db_session, account, site, downloader):
+    await _feed(db_session, 1, MY_BANGUMI, aggregate=True)
+    await _rule(db_session, 10, rss_id=1)
+    session_row = await _bangumi(db_session, 10)
+    session_row.deleted = True
+    await db_session.commit()
+    await _rule(db_session, 11, rss_id=1, hashes=(), series_id=10)
+
+    with pytest.raises(ServiceError) as err:
+        await subscription.unsubscribe_card(db_session, account, 10, keep_bangumi=False)
+
+    assert (err.value.status_code, err.value.error_code) == (409, "enabled_duplicate")
+    assert err.value.data == {"bangumi_id": 11}
+    assert site.calls == []

@@ -13,6 +13,9 @@ from tests.fake_mikan import IDENTITY, PNG, TOKEN, FakeMikan
 pytestmark = pytest.mark.e2e
 
 
+# Mikan shows the MyBangumi link only while the account subscribes something.
+OTHER_SHOW = (3437, None)
+
 @pytest.fixture
 def site(tmp_path, monkeypatch):
     fake = FakeMikan()
@@ -69,6 +72,7 @@ def test_account_flow_never_returns_secrets(authed_client, site):
                       headers={"content-type": "application/json"})
     assert bad.status_code == 422 and "leak-me" not in bad.text
 
+    site.subscriptions[OTHER_SHOW] = 0
     account = _login(client)
     assert account["state"] == "logged_in" and account["username"] == "owner"
     assert account["token_tail"] == "3f2a"
@@ -125,6 +129,7 @@ def test_catalog_search_detail(authed_client, site):
 
 def test_subscribe_and_unsubscribe_on_the_mikan_page(authed_client, site):
     client, _, _ = authed_client
+    site.subscriptions[OTHER_SHOW] = 0
     _login(client)
     client.post("/api/v1/mikan/account/bind-rss")
     with patch.object(subscription, "schedule_feed_refresh") as schedule:
@@ -134,17 +139,18 @@ def test_subscribe_and_unsubscribe_on_the_mikan_page(authed_client, site):
         )
     assert resp.status_code == 200 and resp.json()["refresh_scheduled"] is True
     schedule.assert_called_once()
-    assert site.subscriptions == {(4031, 583): 2}
+    assert site.subscriptions == {OTHER_SHOW: 0, (4031, 583): 2}
     assert client.post("/api/v1/mikan/subscribe", json={"mikan_bangumi_id": 4031, "language": 3}).status_code == 422
 
     resp = client.post("/api/v1/mikan/unsubscribe", json={"mikan_bangumi_id": 4031, "subgroup_id": 583})
     assert resp.status_code == 200
     assert resp.json() == {"remote": "unsubscribed", "kept_bangumi_ids": [], "deleted_bangumi_ids": []}
-    assert site.subscriptions == {}
+    assert site.subscriptions == {OTHER_SHOW: 0}
 
 
 def test_card_unsubscribe_of_an_aggregate_bangumi(authed_client, site):
     client, mock_dl, _ = authed_client
+    site.subscriptions[OTHER_SHOW] = 0
     _login(client)
     rss_id = client.post("/api/v1/mikan/account/bind-rss").json()["rss_id"]
     assert client.post(f"/api/v1/rss/refresh/{rss_id}").status_code == 200
