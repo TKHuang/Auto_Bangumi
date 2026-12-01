@@ -84,3 +84,34 @@ class TestPasswordIntegration:
         assert verify_password(password2, hash2) is True
         assert verify_password(password1, hash2) is False
         assert verify_password(password2, hash1) is False
+
+
+# Hashed by bcrypt 4.0.1, the version the Alpine image installed before the
+# 3.14 upgrade (py3-bcrypt). bcrypt 5 must still verify them.
+_BCRYPT_401_ADMINADMIN = "$2b$12$whfasplyZR.xGRjfZpynM.rCT8fXFwff2.00Jp5R4982zMay1.nwW"
+_LONG_PASSWORD = "密碼" * 20 + "x"  # 121 bytes in UTF-8; bcrypt reads only 72
+_BCRYPT_401_LONG_FIRST_72_BYTES = "$2b$12$2dLNE2QGVKrK3xR1IAhLDu4ImParzVQzp6Le38.NzuF.92o1Yij9O"
+
+
+@pytest.mark.unit
+class TestHashesFromOlderBcrypt:
+    def test_bcrypt_is_version_5(self):
+        import bcrypt
+
+        assert int(bcrypt.__version__.split(".")[0]) >= 5
+
+    def test_verifies_a_bcrypt_4_hash(self):
+        assert verify_password("adminadmin", _BCRYPT_401_ADMINADMIN) is True
+        assert verify_password("adminadmim", _BCRYPT_401_ADMINADMIN) is False
+
+    def test_verifies_a_password_longer_than_72_bytes(self):
+        """bcrypt 5 raises on more than 72 bytes; the password is cut first,
+        exactly as the hash was made."""
+        assert len(_LONG_PASSWORD.encode()) > 72
+        assert verify_password(_LONG_PASSWORD, _BCRYPT_401_LONG_FIRST_72_BYTES) is True
+        assert verify_password("密碼" * 11, _BCRYPT_401_LONG_FIRST_72_BYTES) is False
+
+    def test_hashes_a_password_longer_than_72_bytes(self):
+        hashed = hash_password(_LONG_PASSWORD)
+        assert hashed.startswith("$2b$12$")
+        assert verify_password(_LONG_PASSWORD, hashed) is True

@@ -4,7 +4,8 @@ import os
 from datetime import datetime, timedelta, timezone
 from functools import lru_cache
 
-from jose import JWTError, jwt
+import jwt
+from jwt import InvalidTokenError
 
 
 @lru_cache(maxsize=1)
@@ -74,23 +75,15 @@ def decode_access_token(token: str) -> dict[str, int | str]:
         Token payload dictionary containing 'sub' (username) and 'exp' (expiration)
 
     Raises:
-        JWTError: If token is invalid, expired, or missing required claims
+        InvalidTokenError: If token is invalid, expired, signed with another
+            algorithm, or missing required claims
     """
-    try:
-        payload = jwt.decode(token, SECRET_KEY, algorithms=[ALGORITHM])
-        username = payload.get("sub")
-        if username is None:
-            raise JWTError("Token missing username (sub)")
-
-        exp = payload.get("exp")
-        if exp is None:
-            raise JWTError("Token missing expiration (exp)")
-
-        return payload
-    except JWTError:
-        raise
-    except Exception as e:
-        raise JWTError(f"Token decode error: {str(e)}")
+    return jwt.decode(
+        token,
+        SECRET_KEY,
+        algorithms=[ALGORITHM],
+        options={"require": ["exp", "sub"]},
+    )
 
 
 def verify_token(token: str) -> dict[str, int | str] | None:
@@ -104,5 +97,5 @@ def verify_token(token: str) -> dict[str, int | str] | None:
     """
     try:
         return decode_access_token(token)
-    except JWTError:
+    except InvalidTokenError:
         return None

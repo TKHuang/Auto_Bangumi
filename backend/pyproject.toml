@@ -41,7 +41,6 @@ dependencies = [
     "PySocks>=1.7",
     "pikpakapi==0.1.11",
     "qbittorrent-api>=2026.11",
-    "python-jose[cryptography]>=3.3",
     "PyJWT>=2.15",
     "bcrypt>=5",
     "defusedxml>=0.7.1",
