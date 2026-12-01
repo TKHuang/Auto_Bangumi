@@ -1,77 +1,73 @@
 # syntax=docker/dockerfile:1
 
-ARG VERSION=0.0.0
-
-# Build stage: Build the webui
-FROM node:20-alpine AS webui-builder
+# WebUI: build the static files.
+FROM node:26-alpine AS webui-builder
 
 WORKDIR /webui
 
-RUN npm install -g pnpm@9
+# Node 26 ships no Corepack. HUSKY=0 skips the git hooks pnpm install sets up.
+RUN npm install -g pnpm@12.25.1
+ENV HUSKY=0
 
-COPY webui/package.json webui/pnpm-lock.yaml ./
+# pnpm-workspace.yaml carries allowBuilds; without it the install fails.
+COPY webui/package.json webui/pnpm-lock.yaml webui/pnpm-workspace.yaml ./
 RUN pnpm install --frozen-lockfile
 
 COPY webui/ ./
 RUN pnpm build
 
-# Production stage
-FROM alpine:3.18
 
-ARG VERSION=0.0.0
+# Backend dependencies: the locked venv, from the lock file alone, so a
+# change to the Python source reuses this layer. No ARG VERSION here: opencc's
+# setup reads a VERSION variable from the environment.
+FROM python:3.14-slim-trixie AS backend-builder
+
+COPY --from=ghcr.io/astral-sh/uv:0.13.10 /uv /usr/local/bin/uv
+
+ENV UV_PROJECT_ENVIRONMENT=/app/.venv \
+    UV_PYTHON_DOWNLOADS=never \
+    UV_LINK_MODE=copy \
+    UV_COMPILE_BYTECODE=1
+
+WORKDIR /app
+COPY backend/pyproject.toml backend/uv.lock backend/.python-version ./
+RUN --mount=type=cache,target=/root/.cache/uv \
+    uv sync --locked --no-dev --no-install-project
+
+
+# Runtime: the venv, the source and the WebUI; no compiler, no uv.
+FROM python:3.14-slim-trixie AS runtime
 
 ENV LANG="C.UTF-8" \
     TZ=Asia/Shanghai \
     PUID=1000 \
     PGID=1000 \
     UMASK=022 \
-    AB_BACKEND_DIR=/app
+    AB_BACKEND_DIR=/app \
+    PATH="/app/.venv/bin:$PATH"
+
+RUN set -ex && \
+    apt-get update && \
+    apt-get install -y --no-install-recommends tini gosu tzdata && \
+    rm -rf /var/lib/apt/lists/* && \
+    groupadd --system -g 911 ab && \
+    useradd --system -g ab -d /home/ab -s /usr/sbin/nologin -u 911 ab && \
+    mkdir -p /home/ab /app/config /app/data
 
 WORKDIR /app
 
-RUN set -ex && \
-    apk add --no-cache \
-        bash \
-        busybox-suid \
-        build-base \
-        cmake \
-        make \
-        python3 \
-        python3-dev \
-        py3-bcrypt \
-        py3-pip \
-        su-exec \
-        shadow \
-        tini \
-        openssl \
-        tzdata
-
-COPY --from=ghcr.io/astral-sh/uv:latest /uv /usr/local/bin/uv
-
-COPY backend/pyproject.toml /app/pyproject.toml
-COPY backend/src /app/src
-COPY backend/alembic /app/alembic
-COPY backend/alembic.ini /app/alembic.ini
-RUN set -ex && \
-    printf '# Auto Bangumi\n' > /app/README.md && \
-    python3 -m pip install --no-cache-dir . && \
-    mkdir -p /home/ab && \
-    addgroup -S ab -g 911 && \
-    adduser -S ab -G ab -h /home/ab -s /sbin/nologin -u 911
-
-COPY --chmod=755 backend/src/. .
-
-RUN echo "VERSION='${VERSION}'" > module/__version__.py
-
-COPY --from=webui-builder --chmod=755 /webui/dist ./dist
-
+COPY --from=backend-builder /app/.venv /app/.venv
+COPY backend/src/. ./
+COPY backend/alembic ./alembic
+COPY backend/alembic.ini ./alembic.ini
+COPY --from=webui-builder /webui/dist ./dist
 COPY --chmod=755 entrypoint.sh /entrypoint.sh
 
-RUN mkdir -p /app/config /app/data
-
-RUN rm -rf \
-        /root/.cache \
-        /tmp/*
+# Set last, so a new version only rebuilds this layer. Bytecode is compiled
+# here because the code is owned by root and the app cannot write it later.
+ARG VERSION=0.0.0
+RUN echo "VERSION='${VERSION}'" > module/__version__.py && \
+    python -m compileall -q /app/module /app/main.py /app/alembic
 
 ENTRYPOINT ["tini", "-g", "--", "/entrypoint.sh"]
 

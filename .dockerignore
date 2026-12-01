@@ -22,6 +22,14 @@ coverage.xml
 
 backend/src/tests
 backend/.venv
+**/.venv
+**/*.egg-info
+backend/config
+backend/data
+webui/node_modules
+**/node_modules
+webui/dist
+webui/dev-dist
 backend/src/module/conf/const_dev.py
 /docs
 /.github
