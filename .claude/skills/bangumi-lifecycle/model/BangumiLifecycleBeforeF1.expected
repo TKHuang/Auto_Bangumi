@@ -1,0 +1,2 @@
+# The code before the F1 fix: the refresh rebuilt a disabled rule.
+DisabledShowStaysOff fail

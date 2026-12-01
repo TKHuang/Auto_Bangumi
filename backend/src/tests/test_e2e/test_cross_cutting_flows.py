@@ -229,6 +229,11 @@ class TestEnableDisableFullFlow:
         refresh_resp = client.post(f"/api/v1/rss/refresh/{rss_id}")
         assert refresh_resp.status_code == 200
 
+        # The disabled rule is a tombstone: the refresh built no new rule.
+        after = get_all_bangumi(client).json()
+        assert len(after) == len(bangumi_list)
+        assert all(b["deleted"] for b in after if b["id"] == bangumi_id)
+
         # Step 5: Re-enable the bangumi
         enable_resp = client.patch(f"/api/v1/bangumi/enable/{bangumi_id}")
         assert enable_resp.status_code == 200

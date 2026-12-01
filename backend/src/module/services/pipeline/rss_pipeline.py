@@ -188,6 +188,16 @@ async def _persist_resolved_item(
     bangumi = await bangumi_repo.get_by_series_and_subgroup(
         resolved.series.id, mikan_ref.mikan_subgroup_id
     )
+    if bangumi is None and await bangumi_repo.has_disabled_for_series_and_subgroup(
+        resolved.series.id, mikan_ref.mikan_subgroup_id
+    ):
+        logger.debug(
+            "[pipeline] skip item of a disabled rule: hash=%s series=%s subgroup=%s",
+            item.info_hash,
+            resolved.series.id,
+            mikan_ref.mikan_subgroup_id,
+        )
+        return
     authoritative_rss_link = build_season_rss_url(
         mikan_ref.mikan_bangumi_id,
         mikan_ref.mikan_subgroup_id,

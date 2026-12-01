@@ -581,3 +581,85 @@ async def test_resolved_item_persists_authoritative_season_rss_link(db_session):
     assert bangumi.rss_link == (
         "https://mikanani.me/RSS/Bangumi?bangumiId=99&subgroupid=7"
     )
+
+
+# ---------------------------------------------------------------------------
+# F1: a disabled rule is a tombstone the refresh does not rebuild
+# ---------------------------------------------------------------------------
+
+
+async def _seed_feed(db_session, rss_id: int, *, aggregate: bool) -> None:
+    url = (
+        "https://mikanani.me/RSS/MyBangumi?token=abc"
+        if aggregate
+        else "https://mikanani.me/RSS/Bangumi?bangumiId=99&subgroupid=7"
+    )
+    db_session.add(
+        RSSItem(id=rss_id, name=f"feed{rss_id}", url=url, aggregate=aggregate, parser="mikan")
+    )
+    await db_session.flush()
+
+
+def _feed_item(rss_id: int, info_hash: str) -> FeedItem:
+    item = _item(info_hash=info_hash)
+    item.rss_id = rss_id
+    return item
+
+
+async def _rules(db_session) -> list[tuple[int, bool]]:
+    rows = await db_session.execute(
+        select(Bangumi.id, Bangumi.deleted).order_by(Bangumi.id)
+    )
+    return [(row.id, row.deleted) for row in rows]
+
+
+@pytest.mark.integration
+@pytest.mark.parametrize("aggregate", [True, False], ids=["aggregate", "single_rss"])
+async def test_refresh_does_not_recreate_disabled_rule(db_session, aggregate):
+    """A rule the user disabled stays the only rule of its (series, subgroup):
+    the next refresh of an aggregate or a single-bangumi Mikan feed skips the
+    item instead of creating a new enabled rule."""
+    await _seed_feed(db_session, 5, aggregate=aggregate)
+    ref = MikanRef(mikan_bangumi_id=99, mikan_subgroup_id=7, canonical_title="Show")
+    pipeline = RssPipeline(
+        db_session, lock_registry=_lock_registry(), mikan_resolver=_resolver(ref)
+    )
+    await pipeline.run_for_feed(rss_id=5, items=[_feed_item(5, "hA")])
+    (rule_id, _), = await _rules(db_session)
+    rule = await db_session.get(Bangumi, rule_id)
+    rule.deleted = True
+    await db_session.commit()
+
+    result = await pipeline.run_for_feed(rss_id=5, items=[_feed_item(5, "hB")])
+
+    assert result.items_failed == 0
+    assert await _rules(db_session) == [(rule_id, True)]
+    hashes = (await db_session.execute(select(Torrent.hash))).scalars().all()
+    assert hashes == ["ha"]
+    pending = (
+        await db_session.execute(select(func.count(PendingTorrentEnrichment.info_hash)))
+    ).scalar()
+    assert pending == 0
+
+
+@pytest.mark.integration
+async def test_refresh_recreates_hard_deleted_rule(db_session):
+    """Deleting a rule removes its row, so the next refresh may build it again."""
+    await _seed_feed(db_session, 5, aggregate=True)
+    ref = MikanRef(mikan_bangumi_id=99, mikan_subgroup_id=7, canonical_title="Show")
+    pipeline = RssPipeline(
+        db_session, lock_registry=_lock_registry(), mikan_resolver=_resolver(ref)
+    )
+    await pipeline.run_for_feed(rss_id=5, items=[_feed_item(5, "hA")])
+    (rule_id, _), = await _rules(db_session)
+    from module.repositories.bangumi import BangumiRepository
+
+    await BangumiRepository(db_session).delete_one(rule_id, gc_series=False)
+    await db_session.commit()
+
+    await pipeline.run_for_feed(rss_id=5, items=[_feed_item(5, "hB")])
+
+    assert len(await _rules(db_session)) == 1
+    assert (await _rules(db_session))[0][1] is False
+    hashes = (await db_session.execute(select(Torrent.hash))).scalars().all()
+    assert hashes == ["hb"]

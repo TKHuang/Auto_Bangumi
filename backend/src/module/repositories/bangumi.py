@@ -549,6 +549,25 @@ class BangumiRepository:
         result = await self.session.execute(stmt)
         return result.scalar_one_or_none()
 
+    async def has_disabled_for_series_and_subgroup(
+        self, series_id: int, mikan_subgroup_id: int
+    ) -> bool:
+        """True when a disabled (``deleted``) rule names this Mikan identity.
+
+        A disabled rule is a tombstone: the refresh skips its items instead of
+        creating a new rule beside it. A hard-deleted rule leaves no row, so
+        the refresh may create it again."""
+        stmt = select(
+            select(Bangumi.id)
+            .where(
+                Bangumi.series_id == series_id,
+                Bangumi.mikan_subgroup_id == mikan_subgroup_id,
+                Bangumi.deleted == True,  # noqa: E712
+            )
+            .exists()
+        )
+        return bool((await self.session.execute(stmt)).scalar())
+
     async def get_by_series_and_rss(
         self, series_id: int, rss_id: Optional[int]
     ) -> Optional[Bangumi]:

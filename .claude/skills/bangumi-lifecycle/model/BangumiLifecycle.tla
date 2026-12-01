@@ -3,9 +3,15 @@
    pending_review on the bangumi row, and the merge history rows.
 
    Each action is one request or job that commits once, so it is one step:
-     RssFeedCreates   services/pipeline/rss_pipeline.py finalize_resolved_item
-                      (active=True, pending_review=item.globally_filtered);
-                      also rss_feeds.add_rss / collector.subscribe / rss/analyser
+     RefreshCreates   services/pipeline/rss_pipeline.py finalize_resolved_item
+                      (the scheduled refresh and enrichment_retry; active=True,
+                      pending_review=item.globally_filtered). It attaches to
+                      the rule get_by_series_and_subgroup finds, and skips the
+                      item when has_disabled_for_series_and_subgroup finds a
+                      disabled rule of the same Mikan identity (a tombstone)
+     UserCreates      rss_feeds.add_rss / collector.subscribe /
+                      api/v1/pending_resolution.py resolve: the user adds the
+                      show on purpose, so a tombstone does not stop it
      ActivatePending  services/bangumi_download.py activate_pending ->
                       repositories/bangumi.py activate_pending
      Disable          services/bangumi_rules.py _disable_rule / _disable_rules
@@ -25,18 +31,32 @@
    (repositories/torrent.py _subscribable) are the operators below.
 
    Enable and Disable take any saved id: the API accepts it, and a WebUI page
-   loaded before a merge or a background change still offers the old card. *)
+   loaded before a merge or a background change still offers the old card.
+
+   Identity: a rule's Mikan identity is (series_id, mikan_subgroup_id). Rules
+   in SameShow share one identity; every other rule has its own. The partial
+   UNIQUE index (series_id, mikan_subgroup_id) WHERE deleted=0 (domain/models/
+   bangumi.py) lets at most one undeleted rule hold an identity, so a write
+   that would make a second one fails (IntegrityError) and changes nothing.
+
+   off is a history variable, not a column: the identities whose latest
+   explicit user action was Disable. *)
 EXTENDS Naturals, Sequences, FiniteSets
 
 CONSTANTS
     Rules,                     \* bangumi ids
+    SameShow,                  \* rules sharing one Mikan identity
     EnableRefusesMergedLoser,  \* bangumi_rules.enable_rule: is_merged_loser -> 409
+    RefreshSkipsDisabled,      \* rss_pipeline: a disabled rule is a tombstone
     MaxMerges                  \* bound on merge history rows (model size only)
 
 None == 0
 
-VARIABLES exists, deleted, active, pending, merges
-vars == <<exists, deleted, active, pending, merges>>
+\* Mikan identity. Rules are positive ids, so 0 never clashes with one.
+Key(r) == IF r \in SameShow THEN 0 ELSE r
+
+VARIABLES exists, deleted, active, pending, merges, off
+vars == <<exists, deleted, active, pending, merges, off>>
 
 IsLoser(r) == \E i \in 1..Len(merges) : merges[i].l = r /\ ~merges[i].undone
 
@@ -58,15 +78,22 @@ Blocked(i) == \E j \in (i + 1)..Len(merges) :
                  /\ ~merges[j].undone
                  /\ {merges[j].w, merges[j].l} \cap {merges[i].w, merges[i].l} # {}
 
+\* Another undeleted rule holds r's identity (the partial UNIQUE index).
+Taken(r) == \E s \in Rules : s # r /\ exists[s] /\ ~deleted[s] /\ Key(s) = Key(r)
+\* A disabled rule (or merged loser) of r's identity: a tombstone.
+Tombstone(r) == \E s \in Rules : s # r /\ exists[s] /\ deleted[s] /\ Key(s) = Key(r)
+
 Init ==
     /\ exists = [r \in Rules |-> FALSE]
     /\ deleted = [r \in Rules |-> FALSE]
     /\ active = [r \in Rules |-> FALSE]
     /\ pending = [r \in Rules |-> FALSE]
     /\ merges = <<>>
+    /\ off = {}
 
-RssFeedCreates(r) ==
+Create(r) ==
     /\ ~exists[r]
+    /\ ~Taken(r)    \* the refresh attaches to that rule; add_rss/subscribe fail
     /\ \E globallyFiltered \in BOOLEAN :
          /\ exists' = [exists EXCEPT ![r] = TRUE]
          /\ deleted' = [deleted EXCEPT ![r] = FALSE]
@@ -74,22 +101,34 @@ RssFeedCreates(r) ==
          /\ pending' = [pending EXCEPT ![r] = globallyFiltered]
     /\ UNCHANGED merges
 
+RefreshCreates(r) ==
+    /\ RefreshSkipsDisabled => ~Tombstone(r)
+    /\ Create(r)
+    /\ UNCHANGED off
+
+UserCreates(r) ==
+    /\ Create(r)
+    /\ off' = off \ {Key(r)}
+
 ActivatePending(r) ==
     /\ exists[r] /\ pending[r]
     /\ pending' = [pending EXCEPT ![r] = FALSE]
-    /\ UNCHANGED <<exists, deleted, active, merges>>
+    /\ UNCHANGED <<exists, deleted, active, merges, off>>
 
 Disable(r) ==
     /\ exists[r] /\ ~deleted[r]
     /\ ~pending[r]   \* _disable_rule answers 409, _disable_rules skips it
     /\ deleted' = [deleted EXCEPT ![r] = TRUE]
+    /\ off' = off \cup {Key(r)}
     /\ UNCHANGED <<exists, active, pending, merges>>
 
 Enable(r) ==
     /\ exists[r]
     /\ EnableRefusesMergedLoser => ~IsLoser(r)
+    /\ deleted[r] => ~Taken(r)
     /\ deleted' = [deleted EXCEPT ![r] = FALSE]
     /\ active' = [active EXCEPT ![r] = TRUE]
+    /\ off' = off \ {Key(r)}
     /\ UNCHANGED <<exists, pending, merges>>
 
 Merge(w, l) ==
@@ -99,7 +138,7 @@ Merge(w, l) ==
     /\ active' = [active EXCEPT ![l] = FALSE]
     /\ merges' = Append(merges, [w |-> w, l |-> l, undone |-> FALSE,
                                   sd |-> deleted[l], sa |-> active[l]])
-    /\ UNCHANGED <<exists, pending>>
+    /\ UNCHANGED <<exists, pending, off>>
 
 Undo(i) ==
     /\ i \in 1..Len(merges)
@@ -107,8 +146,11 @@ Undo(i) ==
     /\ merges[i].w # None /\ merges[i].l # None
     /\ ~Blocked(i)
     /\ LET l == merges[i].l IN
+         /\ ~merges[i].sd => ~Taken(l)
          /\ deleted' = [deleted EXCEPT ![l] = merges[i].sd]
          /\ active' = [active EXCEPT ![l] = merges[i].sa]
+         \* the user turns the loser back on
+         /\ off' = IF merges[i].sd THEN off ELSE off \ {Key(l)}
     /\ merges' = [merges EXCEPT ![i].undone = TRUE]
     /\ UNCHANGED <<exists, pending>>
 
@@ -118,12 +160,15 @@ HardDelete(r) ==
     /\ deleted' = [deleted EXCEPT ![r] = FALSE]
     /\ active' = [active EXCEPT ![r] = FALSE]
     /\ pending' = [pending EXCEPT ![r] = FALSE]
+    \* D2: deleting a rule says the user accepts it coming back
+    /\ off' = off \ {Key(r)}
     /\ merges' = [i \in 1..Len(merges) |->
                     [merges[i] EXCEPT !.w = IF @ = r THEN None ELSE @,
                                       !.l = IF @ = r THEN None ELSE @]]
 
 Next ==
-    \/ \E r \in Rules : RssFeedCreates(r)
+    \/ \E r \in Rules : RefreshCreates(r)
+    \/ \E r \in Rules : UserCreates(r)
     \/ \E r \in Rules : ActivatePending(r)
     \/ \E r \in Rules : Disable(r)
     \/ \E r \in Rules : Enable(r)
@@ -150,5 +195,10 @@ MergedLoserNeverDownloads == \A r \in Rules : IsLoser(r) => ~Downloads(r)
 \* pending-review list, or the merge history (as a loser).
 NoInvisibleRule ==
     \A r \in Rules : exists[r] => Listed(r) \/ InPendingList(r) \/ IsLoser(r)
+
+\* A show the user disabled gets no new episodes until the user turns it back
+\* on (enables it, adds it again, deletes the rule, or undoes the merge).
+DisabledShowStaysOff ==
+    \A s \in Rules : Downloads(s) => Key(s) \notin off
 
 =============================================================================

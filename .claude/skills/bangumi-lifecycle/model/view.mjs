@@ -17,7 +17,8 @@ export const group = (v) => (downloads(v, 1) ? "會下載新集數" : "不會下
 export const colors = { "會下載新集數": "teal", "不會下載": "tan" };
 
 const labels = {
-  RssFeedCreates: "RSS 更新找到這部番",
+  RefreshCreates: "RSS 更新找到這部番",
+  UserCreates: "你加入這部番（加 RSS、訂閱或手動解析）",
   ActivatePending: "你在待審核清單按啟用",
   Disable: "你停用它",
   Enable: "你啟用它",
