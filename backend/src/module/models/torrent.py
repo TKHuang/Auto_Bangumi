@@ -1,4 +1,4 @@
-"""Torrent schema models (pure Pydantic/SQLModel schemas — NOT ORM tables).
+"""Torrent schema models (pure Pydantic schemas — NOT ORM tables).
 
 The real ORM tables live in module.domain.models.torrent.
 These schemas are used for API serialization and sync-layer data containers.
@@ -7,11 +7,11 @@ These schemas are used for API serialization and sync-layer data containers.
 from datetime import datetime
 from typing import Optional
 
-from sqlmodel import Field, SQLModel
+from pydantic import BaseModel, ConfigDict, Field
 
 
-class Torrent(SQLModel, table=False):
-    model_config = {"from_attributes": True}
+class Torrent(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
 
     id: Optional[int] = Field(default=None)
     bangumi_id: Optional[int] = Field(default=None)
@@ -26,5 +26,7 @@ class Torrent(SQLModel, table=False):
     pikpak_cloud_path: Optional[str] = Field(default=None)
 
 
-class TorrentUpdate(SQLModel):
+class TorrentUpdate(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
     downloaded: bool = Field(default=False)

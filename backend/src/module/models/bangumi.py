@@ -1,4 +1,4 @@
-"""Bangumi wire shapes (Pydantic/SQLModel schemas, NOT ORM tables).
+"""Bangumi wire shapes (Pydantic schemas, NOT ORM tables).
 
 The ORM table lives in ``module.domain.models.bangumi``. Its title, season,
 year and poster live on ``Series``; these schemas carry them flat
@@ -13,15 +13,16 @@ because that is the JSON the WebUI reads and sends back.
 
 from typing import TYPE_CHECKING, Optional
 
-from pydantic import field_validator
-from sqlmodel import Field, SQLModel
+from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 if TYPE_CHECKING:
     from module.domain.models.bangumi import Bangumi
 
 
-class _BangumiFields(SQLModel, table=False):
+class _BangumiFields(BaseModel):
     """The flat bangumi shape the WebUI reads and sends back."""
+
+    model_config = ConfigDict(from_attributes=True)
 
     id: Optional[int] = Field(default=None)
     rss_id: Optional[int] = Field(default=None, title="RSS订阅ID")
@@ -95,8 +96,8 @@ class BangumiRead(_BangumiFields):
         )
 
 
-class BangumiUpdate(SQLModel):
-    model_config = {"from_attributes": True}
+class BangumiUpdate(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
 
     rss_id: Optional[int] = Field(default=None, title="RSS订阅ID")
     official_title: str = Field(default="official_title", title="番剧中文名")

@@ -1,4 +1,4 @@
-"""RSS schema models (pure Pydantic/SQLModel schemas — NOT ORM tables).
+"""RSS schema models (pure Pydantic schemas — NOT ORM tables).
 
 The real ORM tables live in module.domain.models.rss.
 These schemas are used for API serialization and request/response validation.
@@ -6,11 +6,11 @@ These schemas are used for API serialization and request/response validation.
 
 from typing import Optional
 
-from sqlmodel import Field, SQLModel
+from pydantic import BaseModel, ConfigDict, Field
 
 
-class RSSItem(SQLModel, table=False):
-    model_config = {"from_attributes": True}
+class RSSItem(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
 
     id: Optional[int] = Field(default=None)
     name: Optional[str] = Field(default=None)
@@ -23,8 +23,8 @@ class RSSItem(SQLModel, table=False):
     last_error: Optional[str] = Field(default=None)
 
 
-class RSSUpdate(SQLModel):
-    model_config = {"from_attributes": True}
+class RSSUpdate(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
 
     name: Optional[str] = Field(default=None)
     url: Optional[str] = Field(default=None)
