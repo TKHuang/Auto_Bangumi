@@ -1,20 +1,25 @@
-FROM python:3.11-slim
+FROM python:3.14-slim-trixie
 
 WORKDIR /app
 
-# build-essential + cmake are required to compile opencc from source on
-# architectures with no prebuilt wheel (notably linux/arm64 on Apple Silicon).
-# Prod uses Alpine with its own toolchain path, so this only affects dev.
-RUN apt-get update && apt-get install -y --no-install-recommends \
-        curl \
-        build-essential \
-        cmake \
+# curl serves the compose healthcheck. Every dependency, opencc included,
+# installs from a prebuilt wheel, so no compiler is needed.
+RUN apt-get update && apt-get install -y --no-install-recommends curl \
     && rm -rf /var/lib/apt/lists/*
 
-COPY --from=ghcr.io/astral-sh/uv:latest /uv /usr/local/bin/uv
+COPY --from=ghcr.io/astral-sh/uv:0.13.10 /uv /usr/local/bin/uv
 
-COPY backend/pyproject.toml /tmp/pyproject.toml
-RUN uv pip install --system --no-cache -r /tmp/pyproject.toml --extra dev
+ENV UV_PROJECT_ENVIRONMENT=/opt/venv \
+    UV_PYTHON_DOWNLOADS=never \
+    UV_LINK_MODE=copy \
+    UV_COMPILE_BYTECODE=1 \
+    PATH=/opt/venv/bin:$PATH
+
+# The source is mounted at /app by docker-compose.dev.yml, so only the
+# locked dependencies are installed here.
+COPY backend/pyproject.toml backend/uv.lock /opt/ab/
+RUN --mount=type=cache,target=/root/.cache/uv \
+    cd /opt/ab && uv sync --locked --extra dev --no-install-project
 
 RUN mkdir -p /app/module && echo "VERSION='DEV_VERSION'" > /app/module/__version__.py
 RUN mkdir -p /app/config /app/data
