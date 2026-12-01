@@ -1,7 +1,7 @@
 from os.path import expandvars
 from typing import Literal
 
-from pydantic import BaseModel, Field, field_validator as pydantic_field_validator
+from pydantic import BaseModel, Field
 
 
 class Program(BaseModel):
@@ -100,33 +100,6 @@ class Notification(BaseModel):
         return expandvars(self.chat_id_)
 
 
-class ExperimentalOpenAI(BaseModel):
-    enable: bool = Field(False, description="Enable experimental OpenAI")
-    api_key: str = Field("", description="OpenAI api key")
-    api_base: str = Field(
-        "https://api.openai.com/v1", description="OpenAI api base url"
-    )
-    api_type: Literal["azure", "openai"] = Field(
-        "openai", description="OpenAI api type, usually for azure"
-    )
-    api_version: str = Field(
-        "2023-05-15", description="OpenAI api version, only for Azure"
-    )
-    model: str = Field(
-        "gpt-3.5-turbo", description="OpenAI model, ignored when api type is azure"
-    )
-    deployment_id: str = Field(
-        "", description="Azure OpenAI deployment id, ignored when api type is openai"
-    )
-
-    @pydantic_field_validator("api_base")
-    @classmethod
-    def validate_api_base(cls, value: str):
-        if value == "https://api.openai.com/":
-            return "https://api.openai.com/v1"
-        return value
-
-
 class Mikan(BaseModel):
     base_url: str = Field(
         "https://mikanani.me",
@@ -163,7 +136,6 @@ class Config(BaseModel):
     proxy: Proxy = Field(default_factory=lambda: Proxy())
     notification: Notification = Field(default_factory=lambda: Notification())
     mikan: Mikan = Field(default_factory=lambda: Mikan())
-    experimental_openai: ExperimentalOpenAI = Field(default_factory=lambda: ExperimentalOpenAI())
 
     def model_dump(self, *args, by_alias=True, **kwargs):
         return super().model_dump(*args, by_alias=by_alias, **kwargs)

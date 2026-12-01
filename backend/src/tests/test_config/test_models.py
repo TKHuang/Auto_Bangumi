@@ -8,7 +8,6 @@ from module.conf.models import (
     BangumiManage,
     Config,
     Downloader,
-    ExperimentalOpenAI,
     Log,
     Notification,
     Program,
@@ -120,32 +119,6 @@ def test_expandvars_fields(model_cls, raw_attr, property_attr, env_var, env_valu
     assert getattr(instance, property_attr) == env_value
 
 
-class TestExperimentalOpenAI:
-    def test_openai_defaults(self):
-        openai = ExperimentalOpenAI()
-        assert openai.enable is False
-        assert openai.api_key == ""
-        assert openai.api_base == "https://api.openai.com/v1"
-        assert openai.api_type == "openai"
-        assert openai.api_version == "2023-05-15"
-        assert openai.model == "gpt-3.5-turbo"
-        assert openai.deployment_id == ""
-
-    def test_openai_api_base_validation(self):
-        openai = ExperimentalOpenAI(api_base="https://api.openai.com/")
-        assert openai.api_base == "https://api.openai.com/v1"
-
-    def test_openai_azure_config(self):
-        openai = ExperimentalOpenAI(
-            enable=True,
-            api_type="azure",
-            api_version="2024-02-15",
-            deployment_id="my-deployment",
-        )
-        assert openai.api_type == "azure"
-        assert openai.deployment_id == "my-deployment"
-
-
 class TestConfig:
     def test_config_defaults(self):
         config = Config()
@@ -156,7 +129,7 @@ class TestConfig:
         assert isinstance(config.log, Log)
         assert isinstance(config.proxy, Proxy)
         assert isinstance(config.notification, Notification)
-        assert isinstance(config.experimental_openai, ExperimentalOpenAI)
+        assert not hasattr(config, "experimental_openai")
 
     def test_config_model_dump_by_alias(self):
         config = Config()
@@ -305,3 +278,41 @@ class TestConfigLoading:
             config = Config.model_validate(loaded_data)
             assert config.program.rss_time == 900
             assert config.downloader.type == "qbittorrent"
+
+
+@pytest.mark.integration
+def test_settings_load_a_config_json_with_the_removed_openai_section(tmp_path, monkeypatch):
+    """A config.json written before the OpenAI parser was removed loads, keeps
+    every other value, and is saved back without the old section."""
+    from module.conf import config as config_module
+
+    config_file = tmp_path / "config.json"
+    config_file.write_text(
+        json.dumps(
+            {
+                "program": {"rss_time": 1234, "rename_time": 60, "webui_port": 7892},
+                "downloader": {"type": "pikpak", "path": "/downloads/Bangumi"},
+                "proxy": {"enable": True, "type": "socks5", "host": "h", "port": 1080},
+                "experimental_openai": {
+                    "enable": True,
+                    "api_key": "sk-old",
+                    "api_base": "https://api.openai.com/",
+                    "api_type": "azure",
+                    "api_version": "2023-05-15",
+                    "model": "gpt-3.5-turbo",
+                    "deployment_id": "dep",
+                },
+            }
+        ),
+        encoding="utf-8",
+    )
+    monkeypatch.setattr(config_module, "CONFIG_PATH", config_file)
+
+    settings = config_module.Settings()
+
+    assert settings.program.rss_time == 1234
+    assert settings.downloader.type == "pikpak"
+    assert settings.proxy.type == "socks5"
+    saved = json.loads(config_file.read_text(encoding="utf-8"))
+    assert "experimental_openai" not in saved
+    assert saved["program"]["rss_time"] == 1234

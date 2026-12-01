@@ -13,9 +13,8 @@ from module.mikan.parser import (
 from module.models import BangumiCandidate
 from module.network import RequestContent
 from module.utils import save_image
-from module.domain.value_objects import BangumiParsingError, Episode
+from module.domain.value_objects import BangumiParsingError
 from module.domain.parser.analyser import (
-    OpenAIParser,
     raw_parser,
     tmdb_parser,
     torrent_parser,
@@ -86,16 +85,9 @@ class TitleParser:
     def raw_parser(raw: str) -> BangumiCandidate | None:
         language = settings.rss_parser.language
         try:
-            # use OpenAI ChatGPT to parse raw title and get structured data
-            if settings.experimental_openai.enable:
-                kwargs = settings.experimental_openai.dict(exclude={"enable"})
-                gpt = OpenAIParser(**kwargs)
-                episode_dict = gpt.parse(raw, asdict=True)
-                episode = Episode(**episode_dict)
-            else:
-                logger.debug(f"Using raw parser to parse {raw}")
-                episode = raw_parser(raw)
-                logger.debug(f"Raw parser result: {episode}")
+            logger.debug(f"Using raw parser to parse {raw}")
+            episode = raw_parser(raw)
+            logger.debug(f"Raw parser result: {episode}")
 
             titles = {
                 "zh": episode.title_zh,

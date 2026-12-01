@@ -5,7 +5,7 @@ from unittest.mock import AsyncMock, MagicMock, patch
 from fastapi.testclient import TestClient
 
 from module.api.v1.config import router
-from module.conf.models import Config, Program, Downloader, RSSParser, BangumiManage, Log, Proxy, Notification, ExperimentalOpenAI
+from module.conf.models import Config, Program, Downloader, RSSParser, BangumiManage, Log, Proxy, Notification
 from fastapi import FastAPI
 
 
@@ -64,15 +64,6 @@ def mock_config():
             token_="",
             chat_id_="",
         ),
-        experimental_openai=ExperimentalOpenAI(
-            enable=False,
-            api_key="",
-            api_base="https://api.openai.com/v1",
-            api_type="openai",
-            api_version="2023-05-15",
-            model="gpt-3.5-turbo",
-            deployment_id="",
-        ),
     )
 
 
@@ -124,7 +115,7 @@ class TestGetConfig:
                 assert "log" in data
                 assert "proxy" in data
                 assert "notification" in data
-                assert "experimental_openai" in data
+                assert "experimental_openai" not in data
                 
                 # Verify program section
                 assert data["program"]["rss_time"] == 900
@@ -214,6 +205,28 @@ class TestUpdateConfig:
                 assert "username" in saved_config["downloader"]
                 assert "password" in saved_config["downloader"]
 
+
+    def test_update_config_ignores_the_removed_openai_section(self, client, mock_config):
+        """A WebUI built before the OpenAI parser was removed still sends
+        experimental_openai; the save succeeds and drops it."""
+        with patch("module.api.middleware.auth.decode_access_token") as mock_decode:
+            mock_decode.return_value = {"sub": "testuser"}
+
+            mock_settings = MagicMock()
+            with patch("module.api.v1.config.settings", mock_settings):
+                body = mock_config.model_dump(by_alias=True)
+                body["experimental_openai"] = {
+                    "enable": True,
+                    "api_key": "sk-old",
+                    "api_type": "azure",
+                }
+                response = client.patch(
+                    "/config/update", json=body, cookies={"token": "valid_token"}
+                )
+
+                assert response.status_code == 200
+                saved_config = mock_settings.save.call_args.kwargs["config_dict"]
+                assert "experimental_openai" not in saved_config
 
 @pytest.mark.anyio
 async def test_reschedule_preserves_stopped_scheduler():
