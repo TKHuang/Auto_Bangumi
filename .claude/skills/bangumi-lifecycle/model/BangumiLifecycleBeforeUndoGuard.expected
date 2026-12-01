@@ -1,0 +1,10 @@
+TypeOK pass
+MergedLoserNeverDownloads pass
+EnabledCardDownloads pass
+NoInvisibleRule pass
+DisabledShowStaysOff pass
+UnsubscribedCardStaysHidden pass
+ResubscribedShowComesBack pass
+# The undo restored a disabled loser beside the card added for its show
+# meanwhile: two cards of one show.
+OneCardPerShow fail

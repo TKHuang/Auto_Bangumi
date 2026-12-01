@@ -14,7 +14,10 @@ A bangumi's state is three flags on its row plus the merge history. No code name
 | `EnabledCardDownloads` | A card in the WebUI's enabled list gets new episodes. | The show looks subscribed and silently downloads nothing. |
 | `MergedLoserNeverDownloads` | A bangumi merged into another one never downloads on its own. | Episodes download twice into two folders. |
 | `NoInvisibleRule` | Every saved rule appears in the bangumi list, the pending-review list, or the merge history. | A rule nobody can see or enable again. |
-| `DisabledShowStaysOff` | A show the user disabled gets no new episodes until the user turns it back on (enable, add it again, delete the rule, undo the merge). | The next refresh rebuilds a disabled Mikan rule as a new enabled one, so the user cannot stop one show of an aggregate feed. |
+| `DisabledShowStaysOff` | A show the user disabled or unsubscribed gets no new episodes until the user turns it back on (enable, add it again, delete the rule, undo the merge). | The next refresh rebuilds a disabled Mikan rule as a new enabled one, so the user cannot stop one show of an aggregate feed. |
+| `UnsubscribedCardStaysHidden` | A card unsubscribed without keeping it stays out of every list. | A card the user removed comes back. |
+| `ResubscribedShowComesBack` | A show the user subscribes again on purpose downloads again. | The tombstone the unsubscribe left blocks the show forever. |
+| `OneCardPerShow` | The WebUI lists at most one card per Mikan identity. | Two cards of one show, one of them dead. |
 
 ## Run
 
@@ -22,11 +25,19 @@ A bangumi's state is three flags on its row plus the merge history. No code name
 scripts/formal/check.sh bangumi-lifecycle
 ```
 
-About 20 seconds. Three configs, each with its own `.expected`:
+Several minutes (TLC runs once per rule and config). Each config has its own `.expected`:
 
-- `BangumiLifecycle.cfg`: 3 rules, each its own show, up to 2 merges (about 56,000 states).
-- `BangumiLifecycleSameShow.cfg`: rules 1 and 2 share one Mikan identity `(series_id, mikan_subgroup_id)`, so the partial UNIQUE index and the disabled-rule tombstone matter (about 44,000 states).
-- `BangumiLifecycleBeforeF1.cfg`: `RefreshSkipsDisabled = FALSE`, the code before the F1 fix; `DisabledShowStaysOff` is expected to fail there in 8 states (disable, then the refresh builds a second rule).
+- `BangumiLifecycle.cfg`: 3 rules, each its own show, up to 2 merges.
+- `BangumiLifecycleSameShow.cfg`: rules 1 and 2 share one Mikan identity `(series_id, mikan_subgroup_id)`, so the partial UNIQUE index and the tombstones matter.
+- `BangumiLifecycleSameShowNoMerge.cfg`: the same without merges.
+- The `Before*` configs each switch one fix off and expect the rule it fixed to fail:
+  - `BeforeF1` (`RefreshSkipsDisabled = FALSE`): `DisabledShowStaysOff` (disable, then the refresh builds a second rule).
+  - `BeforeBury` (`UnsubscribeBuries = FALSE`): `DisabledShowStaysOff` (the deleted row is built again from MyBangumi).
+  - `BeforeRevive` (`SubscribeRevives = FALSE`): `ResubscribedShowComesBack`.
+  - `BeforeUndoGuard` (`UndoRefusesTakenShow = FALSE`): `OneCardPerShow` (an undo restores a disabled loser beside the show's new card).
+  - `BeforeKeepStops` (`UnsubscribeKeepDisables = FALSE`): `DisabledShowStaysOff` (a kept card only lost its feed).
+  - `BeforeReviveShownFirst` (`ReviveShownFirst = FALSE`): `OneCardPerShow` (a show with a disabled card and a hidden tombstone revives the hidden one).
+  - `BeforeEnableGuard` (`EnableRefusesTakenShow = FALSE`): `OneCardPerShow` (a stale page enables a buried card beside the disabled card a merge undo brought back).
 
 Exit 0 means every rule ended as its `.expected` says. Read every result with the `/statechart` skill: give it `model/BangumiLifecycle.tla`, `model/chart/BangumiLifecycle.cfg` (2 rules, 1 merge, small enough to draw) and `model/view.mjs`. It shows the life of rule 1 in the WebUI's words.
 
@@ -44,20 +55,22 @@ None. The earlier findings were fixed and their rules now pass:
 | Model action | Code |
 |---|---|
 | `RefreshCreates` | `services/pipeline/rss_pipeline.py` `finalize_resolved_item` (scheduled refresh and `enrichment_retry`; `active=True`, `pending_review=item.globally_filtered`; attaches to `get_by_series_and_subgroup`, skips on `has_disabled_for_series_and_subgroup`) |
-| `UserCreates` | `rss_feeds.add_rss`, `collector.subscribe`, `api/v1/pending_resolution.py` resolve: the user adds the show on purpose, so a tombstone does not stop it |
+| `UserSubscribes` (`SubscribeRevives`, `ReviveShownFirst`) | `subscription.mikan_subscribe`, `rss_feeds.add_feed`, `collector._insert_bangumi`, `pending_enrichment.resolve_with_mikan_url`: `bangumi_rules.revive_for_subscribe` turns a tombstone back on (a shown disabled card before a hidden one) instead of a rule beside it |
+| `Unsubscribe` (`UnsubscribeBuries`) | `subscription.unsubscribe_card` / `mikan_unsubscribe` with `keep_bangumi=False` -> `bangumi_rules.bury_rule` (`deleted=True, active=False`) |
+| `UnsubscribeKeep` (`UnsubscribeKeepDisables`) | the same with `keep_bangumi=True`, and a feed removed keeping its cards -> `repositories/bangumi.py` `stop_kept` / `stop_kept_many` (`deleted=True`, no feed) |
 | `Taken` (guards on create, `Enable`, `Undo`) | partial UNIQUE index `(series_id, mikan_subgroup_id) WHERE deleted=0` in `domain/models/bangumi.py` |
 | `ActivatePending` | `services/bangumi_download.py` `activate_pending` -> `repositories/bangumi.py` `activate_pending` |
 | `Disable` | `services/bangumi_rules.py` `_disable_rule` / `_disable_rules` (`deleted=True`; refuses or skips a pending-review rule) |
-| `Enable` (`EnableRefusesMergedLoser`) | `bangumi_rules.py` `enable_rule` |
+| `Enable` (`EnableRefusesMergedLoser`, `EnableRefusesTakenShow`) | `bangumi_rules.py` `enable_rule` (refuses a merged loser and a show another shown card holds: `cards_of_identity`) |
 | `Merge` | `services/bangumi_merge.py` `BangumiMergeService.merge`; `merge_history.is_pair_blacklisted` |
-| `Undo` | `BangumiMergeService.undo` (restores `deleted` and `active` from `loser_snapshot`; the merge record's `sd`/`sa`); `merge_history.find_cascade_blockers` |
+| `Undo` (`UndoRefusesTakenShow`) | `BangumiMergeService.undo` (restores `deleted` and `active` from `loser_snapshot`; the merge record's `sd`/`sa`); `merge_history.find_cascade_blockers`; refuses while another shown card holds the loser's identity (`BangumiRepository.cards_of_identity`) |
 | `HardDelete` | `bangumi_rules.py` `_delete_rule` -> `delete_one`; merge-history FKs set NULL (migration 0010) |
 | `Listed`, `InPendingList` | `repositories/bangumi.py` `get_listed`, `get_pending_review`; `webui/src/store/bangumi.ts` |
 | `Downloads` | `repositories/torrent.py` `_subscribable` |
 
-`off` is a history variable (the identities whose latest user action was Disable), not a column.
+`off`, `on` and `unsub` are history variables (the identities whose latest user action was Disable/Unsubscribe or a subscribe, and the cards unsubscribed without keeping), not columns.
 
-Sync commit: `51503c70719256dc3625bb997609326f8b3ca03c` (2026-11-27); F1 tombstone added on the Mikan wave 1 branch (2026-12-01).
+Sync commit: `51503c70719256dc3625bb997609326f8b3ca03c` (2026-11-27); F1 tombstone added on the Mikan wave 1 branch (2026-12-01); bury, revive, the undo guard, keep-disables, revive-shown-first and the enable guard on the Mikan wave 3 branch (2026-12-01).
 
 ## Does my change touch this?
 
@@ -66,7 +79,8 @@ git diff --stat 51503c70719256dc3625bb997609326f8b3ca03c -- \
   backend/src/module/services/bangumi_rules.py backend/src/module/services/bangumi_merge.py \
   backend/src/module/repositories/bangumi.py backend/src/module/repositories/merge_history.py \
   backend/src/module/repositories/torrent.py backend/src/module/services/bangumi_download.py \
-  backend/src/module/services/pipeline/rss_pipeline.py webui/src/store/bangumi.ts
+  backend/src/module/services/pipeline/rss_pipeline.py backend/src/module/services/subscription.py \
+  backend/src/module/services/pending_enrichment.py webui/src/store/bangumi.ts
 ```
 
 Look for any write of `deleted`, `active` or `pending_review`, and any query that lists or downloads by them.

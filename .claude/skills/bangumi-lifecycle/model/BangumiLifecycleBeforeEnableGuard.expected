@@ -1,0 +1,10 @@
+TypeOK pass
+MergedLoserNeverDownloads pass
+EnabledCardDownloads pass
+NoInvisibleRule pass
+DisabledShowStaysOff pass
+UnsubscribedCardStaysHidden pass
+ResubscribedShowComesBack pass
+# A stale page enabled a buried card beside the disabled card a merge undo
+# brought back: two cards of one show.
+OneCardPerShow fail

@@ -12,7 +12,9 @@
      UserSubscribes   the user subscribes the show on purpose:
                       subscription.mikan_subscribe (the Mikan page),
                       rss_feeds.add_feed (a single feed of it) and
-                      collector._insert_bangumi. bangumi_rules
+                      collector._insert_bangumi, and the pending-resolution
+                      resolve (services/pending_enrichment.py
+                      resolve_with_mikan_url). bangumi_rules
                       revive_for_subscribe turns a tombstone of the show
                       (disabled or buried) back on instead of a rule beside
                       it; with none, add_feed and the collector create one
@@ -24,15 +26,21 @@
                       (writes deleted=True; "disable" in the WebUI; refuses
                       a pending-review rule)
      Enable           services/bangumi_rules.py enable_rule
-                      (refuses a merged loser, then deleted=False, active=True)
+                      (refuses a merged loser, and a show another shown card,
+                      enabled or disabled, holds: repositories/bangumi.py
+                      cards_of_identity; then deleted=False, active=True.
+                      Before, a stale page could turn a buried card on
+                      beside the show's card: EnableRefusesTakenShow = FALSE)
      Merge            services/bangumi_merge.py BangumiMergeService.merge
      Undo             services/bangumi_merge.py BangumiMergeService.undo
                       (restores the loser's deleted and active from
-                      loser_snapshot, which merge wrote from _serialize_bangumi)
+                      loser_snapshot, which merge wrote from _serialize_bangumi;
+                      refuses while another shown card, enabled or disabled,
+                      holds the loser's show: repositories/bangumi.py
+                      cards_of_identity. Before that it restored the loser
+                      beside it: UndoRefusesTakenShow = FALSE)
      HardDelete       services/bangumi_rules.py _delete_rule -> delete_one
-                      (merge_history FKs go to NULL, migration 0010); also
-                      api/v1/pending_resolution.py resolve, which adds a
-                      rule beside a tombstone; it is not modelled
+                      (merge_history FKs go to NULL, migration 0010)
      Unsubscribe      services/subscription.py unsubscribe_card and
                       mikan_unsubscribe of a Mikan aggregate rule with
                       keep_bangumi=False -> services/bangumi_rules.py
@@ -41,6 +49,14 @@
                       refuses a merged loser and a disabled card whose show
                       another card has on. Before it buried, it deleted
                       the row (UnsubscribeBuries = FALSE)
+     UnsubscribeKeep  the same with keep_bangumi=True, and a single or
+                      shared feed removed keeping its cards: the card keeps
+                      its files, loses its feed and is disabled
+                      (repositories/bangumi.py stop_kept / stop_kept_many;
+                      deleted=True, pending_review=False), a tombstone the
+                      refresh respects. Before, it only lost its feed and
+                      kept downloading what another feed brought
+                      (UnsubscribeKeepDisables = FALSE)
 
    What the WebUI shows (repositories/bangumi.py get_listed, get_pending_review,
    webui/src/store/bangumi.ts) and what the refresh downloads
@@ -68,6 +84,10 @@ CONSTANTS
     RefreshSkipsDisabled,      \* rss_pipeline: a disabled rule is a tombstone
     UnsubscribeBuries,         \* bury_rule keeps the row; FALSE: it was deleted
     SubscribeRevives,          \* revive_for_subscribe; FALSE: the tombstone stays
+    UndoRefusesTakenShow,      \* undo refuses a show another shown card holds
+    UnsubscribeKeepDisables,   \* a kept card is disabled; FALSE: only detached
+    ReviveShownFirst,          \* revive a shown disabled card before a hidden one
+    EnableRefusesTakenShow,    \* enable refuses a show another shown card holds
     MaxMerges                  \* bound on merge history rows (model size only)
 
 None == 0
@@ -135,6 +155,15 @@ RefreshCreates(r) ==
 \* A tombstone of r's show that a subscribe may turn back on.
 Revivable(s, r) == exists[s] /\ deleted[s] /\ ~IsLoser(s) /\ Key(s) = Key(r)
 
+\* revive_for_subscribe sorts the tombstones so a disabled card the WebUI
+\* still lists comes back before a hidden one. Without that, a show with both
+\* (a merge undo left the disabled card, an unsubscribe buried the other)
+\* came back as two cards (BangumiLifecycleBeforeReviveShownFirst).
+RevivePick(s, r) ==
+    /\ Revivable(s, r)
+    /\ (ReviveShownFirst /\ Buried(s)) =>
+           ~\E t \in Rules : Revivable(t, r) /\ ~Buried(t)
+
 Revive(s) ==
     /\ deleted' = [deleted EXCEPT ![s] = FALSE]
     /\ active' = [active EXCEPT ![s] = TRUE]
@@ -148,7 +177,7 @@ UserSubscribes(r) ==
        THEN UNCHANGED <<exists, deleted, active, pending, merges, unsub>>
        ELSE IF \E s \in Rules : Revivable(s, r)
        THEN IF SubscribeRevives
-            THEN \E s \in Rules : Revivable(s, r) /\ Revive(s)
+            THEN \E s \in Rules : RevivePick(s, r) /\ Revive(s)
             ELSE UNCHANGED <<exists, deleted, active, pending, merges, unsub>>
        ELSE Create(r)
 
@@ -165,9 +194,15 @@ Disable(r) ==
     /\ on' = on \ {Key(r)}
     /\ UNCHANGED <<exists, active, pending, merges, unsub>>
 
+\* Another card the WebUI shows (enabled or disabled) holds r's show
+\* (repositories/bangumi.py cards_of_identity).
+ShownElsewhere(r) ==
+    \E s \in Rules : s # r /\ exists[s] /\ ~IsLoser(s) /\ ~Buried(s) /\ Key(s) = Key(r)
+
 Enable(r) ==
     /\ exists[r]
     /\ EnableRefusesMergedLoser => ~IsLoser(r)
+    /\ EnableRefusesTakenShow => ~ShownElsewhere(r)
     /\ deleted[r] => ~Taken(r)
     /\ deleted' = [deleted EXCEPT ![r] = FALSE]
     /\ active' = [active EXCEPT ![r] = TRUE]
@@ -192,6 +227,7 @@ Undo(i) ==
     /\ ~Blocked(i)
     /\ LET l == merges[i].l IN
          /\ ~merges[i].sd => ~Taken(l)
+         /\ UndoRefusesTakenShow => ~ShownElsewhere(l)
          /\ deleted' = [deleted EXCEPT ![l] = merges[i].sd]
          /\ active' = [active EXCEPT ![l] = merges[i].sa]
          \* the user turns the loser back on
@@ -233,6 +269,19 @@ Unsubscribe(r) ==
             /\ UNCHANGED <<exists, pending, merges>>
        ELSE DeleteRow(r)
 
+\* Stop the source and keep the card with its files.
+UnsubscribeKeep(r) ==
+    /\ exists[r]
+    /\ ~IsLoser(r)
+    /\ deleted[r] => ~Taken(r)
+    /\ off' = off \cup {Key(r)}
+    /\ on' = on \ {Key(r)}
+    /\ IF UnsubscribeKeepDisables
+       THEN /\ deleted' = [deleted EXCEPT ![r] = TRUE]
+            /\ pending' = [pending EXCEPT ![r] = FALSE]
+       ELSE UNCHANGED <<deleted, pending>>
+    /\ UNCHANGED <<exists, active, merges, unsub>>
+
 Next ==
     \/ \E r \in Rules : RefreshCreates(r)
     \/ \E r \in Rules : UserSubscribes(r)
@@ -243,6 +292,7 @@ Next ==
     \/ \E i \in 1..MaxMerges : Undo(i)
     \/ \E r \in Rules : HardDelete(r)
     \/ \E r \in Rules : Unsubscribe(r)
+    \/ \E r \in Rules : UnsubscribeKeep(r)
 
 Bound == Len(merges) <= MaxMerges
 
@@ -274,9 +324,15 @@ ResubscribedShowComesBack ==
         \/ ~\E s \in Rules : exists[s] /\ deleted[s] /\ Key(s) = k
 
 \* A show has at most one card in the WebUI. Undoing the merge of a disabled
-\* loser after the show was added again breaks it (BangumiLifecycleSameShow
-\* expects the failure); BangumiLifecycleSameShowNoMerge shows that no
-\* subscribe, refresh, disable, enable or unsubscribe does.
+\* loser after the show was added again broke it until the undo refused a
+\* show another card holds (BangumiLifecycleBeforeUndoGuard expects the old
+\* failure), and a subscribe of a show with a disabled card and a hidden
+\* tombstone listed both until it revived the shown one first
+\* (BangumiLifecycleBeforeReviveShownFirst), and enabling a buried card a
+\* stale page offered listed it beside the show's card after such an undo
+\* (BangumiLifecycleBeforeEnableGuard); BangumiLifecycleSameShowNoMerge
+\* shows that no subscribe,
+\* refresh, disable, enable or unsubscribe does.
 OneCardPerShow ==
     \A r, s \in Rules : r # s /\ Listed(r) /\ Listed(s) => Key(r) # Key(s)
 

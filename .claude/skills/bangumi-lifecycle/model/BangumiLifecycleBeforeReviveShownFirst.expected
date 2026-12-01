@@ -1,0 +1,10 @@
+TypeOK pass
+MergedLoserNeverDownloads pass
+EnabledCardDownloads pass
+NoInvisibleRule pass
+DisabledShowStaysOff pass
+UnsubscribedCardStaysHidden pass
+ResubscribedShowComesBack pass
+# A show with a disabled card (left by a merge undo) and a hidden tombstone:
+# the subscribe revived the hidden one and listed two cards.
+OneCardPerShow fail

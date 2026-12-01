@@ -1,0 +1,10 @@
+TypeOK pass
+MergedLoserNeverDownloads pass
+EnabledCardDownloads pass
+NoInvisibleRule pass
+# A kept card only lost its feed and kept downloading what another feed
+# brought, though the user stopped the show.
+DisabledShowStaysOff fail
+UnsubscribedCardStaysHidden pass
+ResubscribedShowComesBack pass
+OneCardPerShow pass
