@@ -349,7 +349,8 @@
     "series": "Series",
     "title": "菜单",
     "version_center": "版本中心",
-    "mikan": "Mikan"
+    "mikan": "Mikan",
+    "more": "更多"
   },
   "topbar": {
     "add": {
@@ -698,12 +699,14 @@
       "badge": {
         "logged_in": "已登录 · 自动续登中",
         "logged_out": "未登录",
-        "auth_failed": "Mikan 登录需要处理"
+        "auth_failed": "Mikan 登录需要处理",
+        "site_changed": "Mikan 站点已变更"
       },
       "state": {
         "logged_in": "已登录",
         "logged_out": "未登录",
-        "auth_failed": "Mikan 拒绝了已保存的密码"
+        "auth_failed": "Mikan 拒绝了已保存的密码",
+        "site_changed": "站点已变更，需重新登录"
       },
       "user": "账号",
       "verified": "上次验证",
@@ -728,7 +731,9 @@
       "new_password": "新密码",
       "show_password": "显示密码",
       "login_note": "登录一次即可：用户名、密码与 Cookie 加密保存在服务器上，Cookie 过期时 AutoBangumi 会在背景自动重新登录；只有 Mikan 明确拒绝密码时才会停下来提醒你。",
-      "auth_failed_note": "Mikan 拒绝了已保存的密码（是否改过密码？）。为免账号被锁，已停止自动重登。RSS 刷新不受影响；重新登录后才能订阅或退订。"
+      "auth_failed_note": "Mikan 拒绝了已保存的密码（是否改过密码？）。为免账号被锁，已停止自动重登。RSS 刷新不受影响；重新登录后才能订阅或退订。",
+      "site_changed_note": "设置中的 Mikan 站点已与登录时不同。为保护账号，已保存的密码与登录状态不会发送到新站点；请在下方登录新站点。",
+      "test_failed": "测试失败：{reason}"
     },
     "settings": {
       "title": "站点设置",
@@ -765,7 +770,7 @@
       "shared_disabled": "已停用",
       "shared_confirm": "我了解以上 {n} 部都会失去这条 RSS",
       "keep_title": "保留番剧卡片与已下载文件",
-      "keep_on": "开启：保留卡片与影片，只停止追新集。",
+      "keep_on": "开启：保留卡片与影片，卡片改为停用，不再追新集。",
       "keep_off": "关闭：一并删除番剧卡片与已下载文件！",
       "keep_off_files": "关闭：一并删除番剧卡片与 {n} 个种子的已下载文件！",
       "keep_off_shared": "关闭：一并删除这 {n} 部番的卡片与文件！",
@@ -775,14 +780,16 @@
       "submit_keep": "确认取消订阅",
       "submit_delete": "取消订阅并删除文件",
       "retry_local": "重试本机处理",
-      "done_kept": "已取消订阅「{title}」，卡片保留",
-      "done_deleted": "已取消订阅「{title}」并删除文件"
+      "done_kept": "已取消订阅「{title}」，卡片保留为停用",
+      "done_deleted": "已取消订阅「{title}」并删除文件",
+      "need_site_login": "设置中的 Mikan 站点已变更，请先登录新站点。",
+      "shared_changed": "这条 RSS 供应的番剧刚刚变了，请看过新的名单后再确认一次。"
     },
     "page": {
       "season": "季度",
       "search_placeholder": "搜索 Mikan 番剧…",
       "all_days": "全部",
-      "only_subscribed": "只看已订阅",
+      "only_subscribed": "只看追番中",
       "search_results": "「{q}」· {n} 笔结果",
       "back_to_season": "回到季度",
       "account_hint": "Mikan 账号设置",
@@ -822,7 +829,10 @@
         "6": "六",
         "7": "剧场版",
         "8": "OVA"
-      }
+      },
+      "banner_site_changed": "Mikan 站点已变更：登录新站点前暂停订阅与退订。",
+      "mark_ab_group": "AB · {group}",
+      "only_subscribed_hint": "Mikan 已订，或 AutoBangumi 有启用中的规则（含单番 RSS）"
     },
     "expand": {
       "subscribed_groups": "Mikan 已订 {n} 组",
@@ -889,10 +899,14 @@
       "invalid_mikan_url": "这不是 Mikan 番剧链接，例如 https://mikanani.me/Home/Bangumi/4031#583。",
       "merged_loser": "这张卡片已合并到其他番剧，请对合并后的卡片取消订阅，或先撤销合并。",
       "enabled_duplicate": "另一张启用中的卡片在追这部番，请在那张卡片上取消订阅。",
-      "local_failed": "已在 Mikan 退订，但本机处理失败，请重试本机处理。",
-      "downloader_failed": "下载器删除文件失败，没有移除任何内容，请重试。",
+      "local_failed": "已在 Mikan 退订，但本机处理失败；部分文件可能已删除。请重新加载查看后重试本机处理。",
+      "downloader_failed": "下载器删除文件失败；RSS 与卡片都还在，但部分文件可能已删除。请重新加载查看后重试。",
       "unsupported_source": "这条 RSS 不是 Mikan 的，AutoBangumi 无法替你退订。",
-      "no_source": "这张卡片没有可停止的 RSS 来源。"
+      "no_source": "这张卡片没有可停止的 RSS 来源。",
+      "mikan_site_changed": "设置中的 Mikan 站点与登录时不同。请登录新站点；在你登录之前不会把密码或登录状态发送过去。没有做任何变更。",
+      "mikan_insecure_site": "Mikan 站点必须使用 HTTPS，AutoBangumi 才会发送你的密码。",
+      "mikan_account_mismatch": "这张卡片的「我的番组」RSS 不属于目前登录的 Mikan 账号（或还不知道这个账号的 RSS）。没有做任何变更：请登录拥有它的账号，或在设置绑定这个账号的 RSS。",
+      "local_changed": "已在 Mikan 退订，但等待期间这张卡片变了（被删除、合并或换了来源），本机没有做任何改动。请重新加载后确认。"
     }
   }
 }

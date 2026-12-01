@@ -67,12 +67,6 @@ const tagTitle = computed(() => {
   return t(`mikan.source.kind.${s.kind}`);
 });
 
-const summary = computed(() => {
-  const s = source.value;
-  if (!s || s.kind === 'none') return t('mikan.source.none_summary');
-  return `#${s.rss_id} ${s.rss_name ?? ''}`.trim();
-});
-
 const disabledReason = computed(() => {
   const s = source.value;
   if (!s) return '';
@@ -80,6 +74,15 @@ const disabledReason = computed(() => {
     return t('mikan.source.other_aggregate_hint');
   if (s.kind === 'none') return t('mikan.source.none_hint');
   return '';
+});
+
+// Why the button is off is said on the row itself: a title tooltip never
+// shows on a phone, and a disabled button takes no keyboard focus.
+const summary = computed(() => {
+  const s = source.value;
+  if (disabledReason.value) return disabledReason.value;
+  if (!s || s.kind === 'none') return t('mikan.source.none_summary');
+  return `#${s.rss_id} ${s.rss_name ?? ''}`.trim();
 });
 
 const accountText = computed(() =>
@@ -129,6 +132,7 @@ function onDone(result: UnsubscribeCardResult) {
           class="source__unsub"
           :disabled="Boolean(disabledReason)"
           :title="disabledReason || undefined"
+          :aria-describedby="disabledReason ? 'source-why' : undefined"
           data-testid="open-unsubscribe"
           @click="showDialog = true"
         >
@@ -144,7 +148,14 @@ function onDone(result: UnsubscribeCardResult) {
       :aria-expanded="open"
       @click="open = !open"
     >
-      <span class="source__summary" :title="summary">{{ summary }}</span>
+      <span
+        id="source-why"
+        class="source__summary"
+        :class="{ 'source__summary--why': disabledReason }"
+        :title="summary"
+        data-testid="source-summary"
+        >{{ summary }}</span
+      >
       <Component :is="open ? Up : Down" size="14" class="source__chev" />
     </button>
 
@@ -181,7 +192,6 @@ function onDone(result: UnsubscribeCardResult) {
           </button>
         </dd>
       </template>
-      <p v-if="disabledReason" class="source__hint">{{ disabledReason }}</p>
     </dl>
 
     <ab-unsubscribe-dialog
@@ -241,10 +251,11 @@ function onDone(result: UnsubscribeCardResult) {
 .source__toggle {
   display: flex;
   align-items: center;
+  justify-content: flex-end;
   gap: 6px;
-  width: calc(100% + 12px);
+  width: 100%;
   padding: 4px 6px;
-  margin: 4px -6px 0;
+  margin: 4px 0 0;
   border: none;
   border-radius: 8px;
   background: transparent;
@@ -261,18 +272,24 @@ function onDone(result: UnsubscribeCardResult) {
 }
 
 .source__summary {
-  flex: 1;
+  flex: 0 1 auto;
   min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
   font-size: 12px;
   color: #6b6385;
+  text-align: right;
+
+  &--why {
+    white-space: normal;
+    color: #7a4a00;
+  }
 }
 
 .source__chev {
   flex-shrink: 0;
-  color: #8a81a3;
+  color: #6b6385;
 }
 
 .source__unsub {
@@ -290,7 +307,7 @@ function onDone(result: UnsubscribeCardResult) {
 
 .source__muted {
   font-size: 12px;
-  color: #8a81a3;
+  color: #6b6385;
 }
 
 .source__details {
@@ -305,7 +322,7 @@ function onDone(result: UnsubscribeCardResult) {
   color: #433a5e;
 
   dt {
-    color: #7a7194;
+    color: #6b6385;
     font-weight: 600;
   }
 
@@ -318,15 +335,9 @@ function onDone(result: UnsubscribeCardResult) {
 
 .source__url {
   margin-top: 2px;
-  color: #7a7194;
+  color: #6b6385;
   font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
-  font-size: 11px;
-}
-
-.source__hint {
-  grid-column: 1 / -1;
-  margin: 0;
-  color: #7a7194;
+  font-size: 12px;
 }
 
 @keyframes source-shimmer {

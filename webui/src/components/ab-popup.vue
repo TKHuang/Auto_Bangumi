@@ -5,7 +5,7 @@ import {
   TransitionChild,
   TransitionRoot,
 } from '@headlessui/vue';
-import { onMounted, onUnmounted } from 'vue';
+import { useEscapeLayer } from '@/hooks/useEscapeLayer';
 
 const props = withDefaults(
   defineProps<{
@@ -31,25 +31,10 @@ function handleBackdropClose() {
   // Do nothing - click outside is disabled
 }
 
-// Global keydown handler for Escape key (works regardless of focus)
-function handleGlobalKeydown(e: KeyboardEvent) {
-  if (!show.value) return; // Only when dialog is open
-  if (e.key === 'Escape') {
-    if (props.escapeClose) {
-      show.value = false;
-    }
-    e.preventDefault();
-    e.stopPropagation();
-  }
-}
-
-// Register global keydown listener
-onMounted(() => {
-  window.addEventListener('keydown', handleGlobalKeydown);
-});
-
-onUnmounted(() => {
-  window.removeEventListener('keydown', handleGlobalKeydown);
+// Esc closes this dialog only when it is the layer opened last; a dialog
+// under it, or the page, keeps the key (useEscapeLayer).
+useEscapeLayer(show, () => {
+  if (props.escapeClose) show.value = false;
 });
 
 function closeDialog() {

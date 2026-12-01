@@ -48,6 +48,8 @@ export interface CardState {
   ab: AbState;
   /** Active AutoBangumi rules on the show. */
   activeRules: number;
+  /** Their subtitle groups, in rule order. */
+  activeGroups: string[];
   /**
    * The two sides disagree: Mikan subscribes the show but AutoBangumi turned
    * it off, or an AutoBangumi rule fed by MyBangumi follows a show Mikan no
@@ -58,7 +60,9 @@ export interface CardState {
 
 export function cardState(card: MikanCard, mikanKnown: boolean): CardState {
   const ab = abStateOf(card.ab_rules);
-  const activeRules = card.ab_rules.filter((r) => r.active).length;
+  const active = card.ab_rules.filter((r) => r.active);
+  const activeRules = active.length;
+  const activeGroups = active.map((r) => r.group_name);
   const fedByMyBangumi = card.ab_rules.some(
     (r) => r.active && r.source_type === 'mikan_aggregate'
   );
@@ -66,7 +70,13 @@ export function cardState(card: MikanCard, mikanKnown: boolean): CardState {
     mikanKnown &&
     ((card.mikan_subscribed && (ab === 'disabled' || ab === 'unsubscribed')) ||
       (!card.mikan_subscribed && fedByMyBangumi));
-  return { mikan: card.mikan_subscribed, ab, activeRules, outOfSync };
+  return {
+    mikan: card.mikan_subscribed,
+    ab,
+    activeRules,
+    activeGroups,
+    outOfSync,
+  };
 }
 
 export interface CatalogFilter {
@@ -107,6 +117,8 @@ export function remedyOf(err: MikanApiError): ErrorRemedy {
   switch (err.error_code) {
     case 'mikan_login_required':
     case 'mikan_auth_failed':
+    case 'mikan_site_changed':
+    case 'mikan_account_mismatch':
       return 'login';
     case 'local_failed':
       return 'retry_local';
@@ -130,6 +142,10 @@ export function remedyOf(err: MikanApiError): ErrorRemedy {
 const WORDED = new Set([
   'mikan_login_required',
   'mikan_auth_failed',
+  'mikan_site_changed',
+  'mikan_insecure_site',
+  'mikan_account_mismatch',
+  'local_changed',
   'mikan_unreachable',
   'mikan_unexpected',
   'mikan_rss_url_unknown',
@@ -153,6 +169,12 @@ export function errorKey(err: MikanApiError): string | null {
   }
   if (err.status === 0) return 'mikan.errors.mikan_unreachable';
   return null;
+}
+
+/** The saved login needs the owner: Mikan refused the password, or the
+ * site in the settings is not the one the owner logged in to. */
+export function needsRelogin(state: MikanAccountState | undefined): boolean {
+  return state === 'auth_failed' || state === 'site_changed';
 }
 
 /** Subscribing and unsubscribing on Mikan need a working login. */

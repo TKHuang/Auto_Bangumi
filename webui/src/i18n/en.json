@@ -349,7 +349,8 @@
     "series": "Series",
     "title": "Menu",
     "version_center": "Versions",
-    "mikan": "Mikan"
+    "mikan": "Mikan",
+    "more": "More"
   },
   "topbar": {
     "add": {
@@ -698,12 +699,14 @@
       "badge": {
         "logged_in": "Logged in · re-login on",
         "logged_out": "Not logged in",
-        "auth_failed": "Mikan login needs attention"
+        "auth_failed": "Mikan login needs attention",
+        "site_changed": "Mikan site changed"
       },
       "state": {
         "logged_in": "Logged in",
         "logged_out": "Not logged in",
-        "auth_failed": "Mikan rejected the saved password"
+        "auth_failed": "Mikan rejected the saved password",
+        "site_changed": "site changed; log in again"
       },
       "user": "Account",
       "verified": "Last verified",
@@ -728,7 +731,9 @@
       "new_password": "New password",
       "show_password": "Show password",
       "login_note": "Log in once. The username, password and cookie are stored encrypted on the server, and AutoBangumi logs in again on its own when the cookie expires. It stops and tells you only when Mikan rejects the password.",
-      "auth_failed_note": "Mikan rejected the saved password (was it changed?). AutoBangumi stopped logging in so the account is not locked. RSS refreshes keep working; log in again to subscribe or unsubscribe."
+      "auth_failed_note": "Mikan rejected the saved password (was it changed?). AutoBangumi stopped logging in so the account is not locked. RSS refreshes keep working; log in again to subscribe or unsubscribe.",
+      "site_changed_note": "The Mikan site in Settings is not the one you logged in to. To keep your account safe, the saved password and login are never sent to the new site; log in to it below.",
+      "test_failed": "Test failed: {reason}"
     },
     "settings": {
       "title": "Site",
@@ -765,7 +770,7 @@
       "shared_disabled": "disabled",
       "shared_confirm": "I understand all {n} shows lose this feed",
       "keep_title": "Keep the card and downloaded files",
-      "keep_on": "On: the card and its videos stay; only new episodes stop.",
+      "keep_on": "On: the card and its videos stay; the card is disabled and gets no new episodes.",
       "keep_off": "Off: the card and its downloaded files are deleted!",
       "keep_off_files": "Off: the card and the files of {n} torrent are deleted! | Off: the card and the files of {n} torrents are deleted!",
       "keep_off_shared": "Off: the cards and files of all {n} shows are deleted!",
@@ -775,14 +780,16 @@
       "submit_keep": "Unsubscribe",
       "submit_delete": "Unsubscribe and delete files",
       "retry_local": "Retry the local part",
-      "done_kept": "Unsubscribed “{title}”; the card stays",
-      "done_deleted": "Unsubscribed “{title}” and deleted its files"
+      "done_kept": "Unsubscribed “{title}”; the card stays, disabled",
+      "done_deleted": "Unsubscribed “{title}” and deleted its files",
+      "need_site_login": "The Mikan site in Settings changed; log in to the new site first.",
+      "shared_changed": "The shows this feed brings just changed. Check the new list and confirm again."
     },
     "page": {
       "season": "Season",
       "search_placeholder": "Search Mikan…",
       "all_days": "All",
-      "only_subscribed": "Only subscribed",
+      "only_subscribed": "Only shows I follow",
       "search_results": "“{q}” · {n} result | “{q}” · {n} results",
       "back_to_season": "Back to the season",
       "account_hint": "Mikan account settings",
@@ -822,7 +829,10 @@
         "6": "Sat",
         "7": "Movies",
         "8": "OVA"
-      }
+      },
+      "banner_site_changed": "The Mikan site changed: subscribing is paused until you log in to it.",
+      "mark_ab_group": "AB · {group}",
+      "only_subscribed_hint": "Subscribed on Mikan, or followed by an enabled AutoBangumi rule (single feeds too)"
     },
     "expand": {
       "subscribed_groups": "Subscribed · {n}",
@@ -889,10 +899,14 @@
       "invalid_mikan_url": "That is not a Mikan show link, e.g. https://mikanani.me/Home/Bangumi/4031#583.",
       "merged_loser": "This card was merged into another one. Unsubscribe that card, or undo the merge first.",
       "enabled_duplicate": "Another, enabled card follows this show. Unsubscribe on that card.",
-      "local_failed": "Unsubscribed on Mikan, but the local part failed. Retry the local part.",
-      "downloader_failed": "Deleting the files failed in the downloader. Nothing was removed; try again.",
+      "local_failed": "Unsubscribed on Mikan, but the local part failed; some files may already be gone. Reload to see what is left, then retry the local part.",
+      "downloader_failed": "Deleting the files failed in the downloader. The feed and its cards are still here, but some files may already be gone; reload to check, then try again.",
       "unsupported_source": "This feed is not Mikan's; AutoBangumi cannot unsubscribe it.",
-      "no_source": "This card has no RSS feed to stop."
+      "no_source": "This card has no RSS feed to stop.",
+      "mikan_site_changed": "The Mikan site in Settings is not the one you logged in to. Log in to the new site; your password and login are not sent there until you do. Nothing was changed.",
+      "mikan_insecure_site": "The Mikan site must use HTTPS before AutoBangumi sends your password to it.",
+      "mikan_account_mismatch": "This card’s MyBangumi feed is not the logged-in Mikan account’s (or that account’s feed is not known yet). Nothing was changed: log in to the account that owns it, or bind this account’s feed in Settings.",
+      "local_changed": "Unsubscribed on Mikan, but the card changed meanwhile (deleted, merged or moved to another feed), so nothing here was changed. Reload and check it."
     }
   }
 }

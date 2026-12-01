@@ -74,6 +74,7 @@ function source(over: Partial<SubscriptionSource> = {}): SubscriptionSource {
     mikan_subgroup_id: 583,
     mikan_ids_from: 'db',
     mikan_account_state: 'logged_in',
+    mikan_account_matches: true,
     shared_bangumis: [],
     owned_torrent_count: 12,
     deleted: false,
@@ -122,6 +123,7 @@ describe('ab-unsubscribe-dialog', () => {
     expect(unsubscribeCard).toHaveBeenCalledWith(10, {
       keep_bangumi: true,
       confirm_shared_rss: false,
+      confirmed_bangumi_ids: null,
       manual_mikan_url: null,
     });
   });
@@ -167,6 +169,37 @@ describe('ab-unsubscribe-dialog', () => {
     await w.get('[data-testid="confirm-input"]').setValue(true);
 
     expect(submit(w).attributes('disabled')).toBeUndefined();
+  });
+
+  it('sends the cards the owner accepted and asks again when the feed changed meanwhile', async () => {
+    const shared = [
+      { id: 10, official_title: 'A', deleted: false },
+      { id: 11, official_title: 'B', deleted: false },
+    ];
+    unsubscribeCard.mockRejectedValueOnce({
+      error_code: 'shared_rss_confirm_required',
+      shared_bangumis: [
+        ...shared,
+        { id: 13, official_title: 'D', deleted: false },
+      ],
+    });
+    const w = mountDialog(
+      source({ kind: 'shared_rss', shared_bangumis: shared })
+    );
+    await w.get('[data-testid="confirm-input"]').setValue(true);
+    await submit(w).trigger('click');
+    await flushPromises();
+
+    expect(unsubscribeCard).toHaveBeenCalledWith(
+      10,
+      expect.objectContaining({
+        confirm_shared_rss: true,
+        confirmed_bangumi_ids: [10, 11],
+      })
+    );
+    expect(w.text()).toContain('D');
+    expect(w.text()).toContain(en.mikan.unsub.shared_changed);
+    expect(submit(w).attributes('disabled')).toBeDefined();
   });
 
   it('shows a Mikan failure in words and offers the retry, keeping the dialog open', async () => {

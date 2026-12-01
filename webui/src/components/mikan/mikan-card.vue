@@ -46,17 +46,22 @@ const state = computed(() => cardState(props.card, props.mikanKnown));
       </div>
 
       <div class="mcard__marks">
-        <span v-if="state.mikan" class="mark mark--mikan"
-          >◆ {{ $t('mikan.page.mark_mikan') }}</span
+        <span
+          v-if="state.ab === 'active'"
+          class="mark mark--ab"
+          :title="state.activeGroups.join(' · ')"
         >
-        <span v-if="state.ab === 'active'" class="mark mark--ab">
           ◇
           {{
-            $t(
-              'mikan.page.mark_ab',
-              { n: state.activeRules },
-              state.activeRules
-            )
+            state.activeRules === 1
+              ? $t('mikan.page.mark_ab_group', {
+                  group: state.activeGroups[0],
+                })
+              : $t(
+                  'mikan.page.mark_ab',
+                  { n: state.activeRules },
+                  state.activeRules
+                )
           }}
         </span>
         <span v-else-if="state.ab === 'pending'" class="mark mark--gray">
@@ -133,7 +138,7 @@ const state = computed(() => cardState(props.card, props.mikanKnown));
   border-radius: 999px;
   background: #5b3cc4;
   color: #fff;
-  font-size: 10.5px;
+  font-size: 11px;
   font-weight: 700;
   box-shadow: 0 2px 6px rgba(40, 20, 100, 0.3);
 }
@@ -151,7 +156,7 @@ const state = computed(() => cardState(props.card, props.mikanKnown));
   -webkit-box-orient: vertical;
   overflow: hidden;
   min-height: 2.8em;
-  font-size: 12.5px;
+  font-size: 13px;
   font-weight: 700;
   line-height: 1.4;
   color: #241d3b;
@@ -159,8 +164,8 @@ const state = computed(() => cardState(props.card, props.mikanKnown));
 }
 
 .mcard__date {
-  font-size: 11px;
-  color: #8a81a3;
+  font-size: 12px;
+  color: #6b6385;
 }
 
 .mcard__marks {
@@ -176,7 +181,7 @@ const state = computed(() => cardState(props.card, props.mikanKnown));
   max-width: 100%;
   padding: 1px 6px;
   border-radius: 999px;
-  font-size: 10.5px;
+  font-size: 11px;
   font-weight: 700;
   white-space: nowrap;
   overflow: hidden;

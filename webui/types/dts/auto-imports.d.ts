@@ -87,6 +87,7 @@ declare global {
   const markRaw: typeof import('vue').markRaw
   const mikanDate: typeof import('../../src/utils/mikan').mikanDate
   const needsBangumiRuleReview: typeof import('../../src/utils/review-status').needsBangumiRuleReview
+  const needsRelogin: typeof import('../../src/utils/mikan').needsRelogin
   const nextTick: typeof import('vue').nextTick
   const normalizeEpisodeKey: typeof import('../../src/utils/episode-versions').normalizeEpisodeKey
   const noteWrite: typeof import('../../src/utils/fresh-read').noteWrite
@@ -107,6 +108,7 @@ declare global {
   const onUnmounted: typeof import('vue').onUnmounted
   const onUpdated: typeof import('vue').onUpdated
   const onWatcherCleanup: typeof import('vue').onWatcherCleanup
+  const openEscapeLayers: typeof import('../../src/hooks/useEscapeLayer').openEscapeLayers
   const orderedActions: typeof import('../../src/utils/episode-versions').orderedActions
   const parseApiMessage: typeof import('../../src/utils/rename-conflicts').parseApiMessage
   const parseRenameConflicts: typeof import('../../src/utils/rename-conflicts').parseRenameConflicts
@@ -149,6 +151,7 @@ declare global {
   const useConfigStore: typeof import('../../src/store/config').useConfigStore
   const useCssModule: typeof import('vue').useCssModule
   const useCssVars: typeof import('vue').useCssVars
+  const useEscapeLayer: typeof import('../../src/hooks/useEscapeLayer').useEscapeLayer
   const useHealthStore: typeof import('../../src/store/health').useHealthStore
   const useI18n: typeof import('vue-i18n').useI18n
   const useId: typeof import('vue').useId

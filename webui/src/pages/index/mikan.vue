@@ -7,7 +7,13 @@ import type {
   MikanCatalog,
   MikanDayGroup,
 } from '#/mikan';
-import { DAY_ORDER, errorKey, filterGroups, isFollowed } from '@/utils/mikan';
+import {
+  DAY_ORDER,
+  errorKey,
+  filterGroups,
+  isFollowed,
+  needsRelogin,
+} from '@/utils/mikan';
 
 definePage({
   name: 'Mikan',
@@ -239,14 +245,16 @@ const showBanner = computed(
     <div
       v-if="showBanner"
       class="mp__banner"
-      :class="{ 'mp__banner--warn': state === 'auth_failed' }"
+      :class="{ 'mp__banner--warn': needsRelogin(state) }"
       role="status"
     >
       <span>
         {{
           state === 'auth_failed'
             ? $t('mikan.page.banner_auth_failed')
-            : $t('mikan.page.banner_logged_out')
+            : state === 'site_changed'
+              ? $t('mikan.page.banner_site_changed')
+              : $t('mikan.page.banner_logged_out')
         }}
       </span>
       <span class="mp__banner-actions">
@@ -308,8 +316,8 @@ const showBanner = computed(
             <template v-if="state === 'logged_in'"
               >● {{ status?.username }}</template
             >
-            <template v-else-if="state === 'auth_failed'"
-              >⚠ {{ $t('mikan.account.badge.auth_failed') }}</template
+            <template v-else-if="needsRelogin(state)"
+              >⚠ {{ $t(`mikan.account.badge.${state}`) }}</template
             >
             <template v-else
               >○ {{ $t('mikan.account.badge.logged_out') }}</template
@@ -367,9 +375,11 @@ const showBanner = computed(
         </div>
         <ab-checkbox v-model="onlySubscribed" small class="mp__only">
           <template #after>
-            <span class="mp__only-text">{{
-              $t('mikan.page.only_subscribed')
-            }}</span>
+            <span
+              class="mp__only-text"
+              :title="$t('mikan.page.only_subscribed_hint')"
+              >{{ $t('mikan.page.only_subscribed') }}</span
+            >
           </template>
         </ab-checkbox>
       </div>
@@ -433,6 +443,7 @@ const showBanner = computed(
                 class="mp__unfold"
               >
                 <mikan-expand
+                  :key="selected.id"
                   :mikan-id="selected.id"
                   :card="selectedCard"
                   :account-state="state"
@@ -450,6 +461,7 @@ const showBanner = computed(
     <Teleport to="body">
       <mikan-expand
         v-if="isMobile && selected"
+        :key="selected.id"
         fullscreen
         :mikan-id="selected.id"
         :card="selectedCard"
@@ -571,7 +583,7 @@ const showBanner = computed(
 .mp__search-icon {
   position: absolute;
   left: 11px;
-  color: #8a81a3;
+  color: #6b6385;
   pointer-events: none;
 }
 
@@ -607,7 +619,8 @@ const showBanner = computed(
     color: #1f7a42;
   }
 
-  &--auth_failed {
+  &--auth_failed,
+  &--site_changed {
     border-color: #f4d28b;
     background: #fff4df;
     color: #9a5d00;
@@ -672,7 +685,7 @@ const showBanner = computed(
 }
 
 .mp__only-text {
-  font-size: 12.5px;
+  font-size: 13px;
   color: #3c3354;
   white-space: nowrap;
 }
@@ -695,7 +708,7 @@ const showBanner = computed(
   align-items: center;
   gap: 10px;
   margin: 0;
-  font-size: 14px;
+  font-size: 15px;
   font-weight: 800;
   color: #3c247c;
 }
@@ -709,7 +722,7 @@ const showBanner = computed(
 .mp__group-count {
   font-size: 12px;
   font-weight: 600;
-  color: #8a81a3;
+  color: #6b6385;
 }
 
 .mp__grid {
@@ -731,7 +744,7 @@ const showBanner = computed(
   border: 1px dashed #d8d1ee;
   border-radius: 12px;
   background: #fff;
-  color: #6b6285;
+  color: #6b6385;
   font-size: 13px;
   text-align: center;
 }

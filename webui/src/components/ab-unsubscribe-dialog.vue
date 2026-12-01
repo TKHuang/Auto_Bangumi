@@ -26,6 +26,10 @@ const message = useMessage();
 
 const keep = ref(true);
 const confirmShared = ref(false);
+// The cards a removed feed takes along, as the owner last saw them; the
+// backend checks this list again under the feed's lock.
+const sharedList = ref(props.source.shared_bangumis);
+const listChanged = ref(false);
 const manualUrl = ref('');
 const running = ref(false);
 const error = ref<MikanApiError | null>(null);
@@ -34,22 +38,34 @@ watch(show, (open) => {
   if (!open) return;
   keep.value = true;
   confirmShared.value = false;
+  sharedList.value = props.source.shared_bangumis;
+  listChanged.value = false;
   manualUrl.value = '';
   error.value = null;
 });
 
 const kind = computed(() => props.source.kind);
 const isAggregate = computed(() => kind.value === 'mikan_aggregate');
-const isShared = computed(() => kind.value === 'shared_rss');
+const isShared = computed(
+  () => kind.value === 'shared_rss' || sharedList.value.length > 1
+);
 const needsLogin = computed(
   () => isAggregate.value && !canWriteMikan(props.source.mikan_account_state)
+);
+/** The card hangs off another Mikan account's MyBangumi feed (or the
+ * account's feed is not known yet): this login may not unsubscribe it. */
+const accountMismatch = computed(
+  () =>
+    isAggregate.value &&
+    !needsLogin.value &&
+    props.source.mikan_account_matches === false
 );
 const idsMissing = computed(
   () =>
     isAggregate.value &&
     !(props.source.mikan_bangumi_id && props.source.mikan_subgroup_id)
 );
-const sharedCount = computed(() => props.source.shared_bangumis.length);
+const sharedCount = computed(() => sharedList.value.length);
 
 const deletesText = computed(() =>
   isShared.value
@@ -67,6 +83,7 @@ const canSubmit = computed(
   () =>
     !running.value &&
     !needsLogin.value &&
+    !accountMismatch.value &&
     (!isShared.value || confirmShared.value) &&
     (!idsMissing.value || manualUrl.value.trim().length > 0)
 );
@@ -98,6 +115,9 @@ async function submit() {
     const result = await apiMikan.unsubscribeCard(props.source.bangumi_id, {
       keep_bangumi: keep.value,
       confirm_shared_rss: isShared.value ? confirmShared.value : false,
+      confirmed_bangumi_ids: isShared.value
+        ? sharedList.value.map((b) => b.id)
+        : null,
       manual_mikan_url: idsMissing.value ? manualUrl.value.trim() : null,
     });
     message.success(
@@ -108,7 +128,16 @@ async function submit() {
     show.value = false;
     emit('done', result);
   } catch (err) {
-    error.value = err as MikanApiError;
+    const e = err as MikanApiError;
+    if (e.error_code === 'shared_rss_confirm_required' && e.shared_bangumis) {
+      // The feed's cards changed meanwhile: show the new list and ask again.
+      sharedList.value = e.shared_bangumis;
+      confirmShared.value = false;
+      listChanged.value = true;
+      error.value = null;
+      return;
+    }
+    error.value = e;
   } finally {
     running.value = false;
   }
@@ -155,8 +184,11 @@ async function submit() {
           <div class="unsub__warn-title">
             {{ $t('mikan.unsub.shared_lead', { n: sharedCount }) }}
           </div>
+          <p v-if="listChanged" class="unsub__changed" role="alert">
+            {{ $t('mikan.unsub.shared_changed') }}
+          </p>
           <ul class="unsub__shared">
-            <li v-for="b in source.shared_bangumis" :key="b.id">
+            <li v-for="b in sharedList" :key="b.id">
               <span class="unsub__shared-name">{{ b.official_title }}</span>
               <span v-if="b.id === source.bangumi_id" class="unsub__chip">
                 {{ $t('mikan.unsub.shared_this') }}
@@ -180,11 +212,24 @@ async function submit() {
       <div v-if="needsLogin" class="unsub__note unsub__note--warn">
         <span>
           {{
-            source.mikan_account_state === 'auth_failed'
-              ? $t('mikan.unsub.need_relogin')
-              : $t('mikan.unsub.need_login')
+            source.mikan_account_state === 'site_changed'
+              ? $t('mikan.unsub.need_site_login')
+              : source.mikan_account_state === 'auth_failed'
+                ? $t('mikan.unsub.need_relogin')
+                : $t('mikan.unsub.need_login')
           }}
         </span>
+        <ab-action-button size="sm" variant="primary" @click="goLogin">
+          {{ $t('mikan.common.go_settings') }}
+        </ab-action-button>
+      </div>
+
+      <div
+        v-else-if="accountMismatch"
+        class="unsub__note unsub__note--warn"
+        data-testid="account-mismatch"
+      >
+        <span>{{ $t('mikan.errors.mikan_account_mismatch') }}</span>
         <ab-action-button size="sm" variant="primary" @click="goLogin">
           {{ $t('mikan.common.go_settings') }}
         </ab-action-button>
@@ -254,6 +299,12 @@ async function submit() {
   color: #2c2547;
 }
 
+.unsub__changed {
+  margin: 0 0 6px;
+  font-weight: 700;
+  color: #8a4b00;
+}
+
 .unsub__lead {
   margin: 0;
   line-height: 1.55;
@@ -276,7 +327,7 @@ async function submit() {
 
 .unsub__target-meta {
   font-size: 12px;
-  color: #766d90;
+  color: #6b6385;
 }
 
 .unsub__warn {
@@ -342,7 +393,7 @@ async function submit() {
   gap: 10px;
   padding: 10px 12px;
   border-radius: 10px;
-  font-size: 12.5px;
+  font-size: 13px;
   line-height: 1.5;
 
   &--warn {
@@ -363,7 +414,7 @@ async function submit() {
   display: flex;
   flex-direction: column;
   gap: 6px;
-  font-size: 12.5px;
+  font-size: 13px;
   color: #4a4166;
 }
 
@@ -375,7 +426,7 @@ async function submit() {
 .unsub__hint {
   margin: -4px 0 0;
   font-size: 12px;
-  color: #766d90;
+  color: #6b6385;
 }
 
 .unsub__footer {

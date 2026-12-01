@@ -74,7 +74,7 @@ $active-map: (
 $notify-map: (
   border: #f5c451,
   inner: #fff4db,
-  font: #a76e18,
+  font: #7a4a00,
 );
 
 $types-map: (

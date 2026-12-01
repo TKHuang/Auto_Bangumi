@@ -8,6 +8,7 @@ import {
   Log,
   Logout,
   MenuUnfold,
+  More,
   Play,
   Protect,
   SettingTwo,
@@ -17,6 +18,7 @@ import {
 import rssSvg from '@/assets/rss.svg?raw';
 import { CONFLICTS_TTL } from '@/store/versionCenter';
 import { MIKAN_STATUS_TTL } from '@/store/mikanAccount';
+import { moreSignal, splitMobileNav } from './mobile-nav';
 
 const props = withDefaults(
   defineProps<{
@@ -155,7 +157,53 @@ function Exit() {
   );
 }
 
-const mobileItems = computed(() => items.filter((i) => i.id !== 4));
+// The phone's bar: four entries and a "more" sheet with the rest.
+const mobileNav = computed(() => splitMobileNav(items, [4]));
+const more = computed(() => moreSignal(mobileNav.value.more, route.path));
+const moreOpen = ref(false);
+const moreButton = ref<HTMLButtonElement | null>(null);
+const moreSheet = ref<HTMLElement | null>(null);
+
+watch(
+  () => route.path,
+  () => (moreOpen.value = false)
+);
+
+async function toggleMore() {
+  moreOpen.value = !moreOpen.value;
+  if (moreOpen.value) {
+    await nextTick();
+    moreSheet.value?.querySelector<HTMLElement>('a, button')?.focus();
+  }
+}
+
+function closeMore() {
+  moreOpen.value = false;
+  moreButton.value?.focus();
+}
+
+function onMoreKeydown(e: KeyboardEvent) {
+  if (e.key !== 'Escape' || !moreOpen.value) return;
+  e.preventDefault();
+  e.stopPropagation();
+  closeMore();
+}
+
+function onDocumentPointer(e: PointerEvent) {
+  const target = e.target as Node;
+  if (
+    moreOpen.value &&
+    !moreSheet.value?.contains(target) &&
+    !moreButton.value?.contains(target)
+  ) {
+    moreOpen.value = false;
+  }
+}
+
+onMounted(() => document.addEventListener('pointerdown', onDocumentPointer));
+onUnmounted(() =>
+  document.removeEventListener('pointerdown', onDocumentPointer)
+);
 </script>
 
 <template>
@@ -225,7 +273,7 @@ const mobileItems = computed(() => items.filter((i) => i.id !== 4));
               v-if="i.dot && i.dot()"
               class="sidebar-dot"
               data-testid="mikan-attention-dot"
-              :title="$t('mikan.account.badge.auth_failed')"
+              :title="$t(`mikan.account.badge.${mikanAccount.state}`)"
             ></span>
           </span>
 
@@ -237,27 +285,23 @@ const mobileItems = computed(() => items.filter((i) => i.id !== 4));
     </div>
 
     <template #mobile>
-      <div bg-white flex rounded-10 overflow-hidden>
+      <nav
+        class="mnav"
+        :aria-label="$t('sidebar.title')"
+        @keydown="onMoreKeydown"
+      >
         <RouterLink
-          v-for="i in mobileItems"
+          v-for="i in mobileNav.bar"
           :key="i.id"
           :to="i.path"
           replace
-          flex-1
-          fx-cer
-          px-24
-          gap-x-42
-          h-40
-          is-btn
-          transition-colors
-          rounded-10
-          :class="[
-            route.path === i.path && 'bg-theme-row text-white',
-            i.hidden && 'hidden',
-          ]"
+          class="mnav__item"
+          :class="route.path === i.path && 'mnav__item--active'"
+          :aria-label="i.label()"
+          :title="i.label()"
         >
           <span class="sidebar-icon">
-            <Component :is="i.icon" :size="24" />
+            <Component :is="i.icon" :size="22" />
             <span v-if="i.badge && i.badge() > 0" class="sidebar-badge">
               {{ i.badge() }}
             </span>
@@ -265,13 +309,185 @@ const mobileItems = computed(() => items.filter((i) => i.id !== 4));
           </span>
         </RouterLink>
 
-        <Exit />
-      </div>
+        <button
+          ref="moreButton"
+          type="button"
+          class="mnav__item"
+          :class="(more.active || moreOpen) && 'mnav__item--active'"
+          :aria-label="$t('sidebar.more')"
+          :title="$t('sidebar.more')"
+          :aria-expanded="moreOpen"
+          aria-controls="mnav-more"
+          data-testid="mobile-nav-more"
+          @click="toggleMore"
+        >
+          <span class="sidebar-icon">
+            <More :size="22" />
+            <span v-if="more.badge > 0" class="sidebar-badge">
+              {{ more.badge }}
+            </span>
+            <span v-else-if="more.dot" class="sidebar-dot"></span>
+          </span>
+        </button>
+
+        <Transition name="mnav-sheet">
+          <div
+            v-if="moreOpen"
+            id="mnav-more"
+            ref="moreSheet"
+            class="mnav__sheet"
+            data-testid="mobile-nav-sheet"
+          >
+            <RouterLink
+              v-for="i in mobileNav.more"
+              :key="i.id"
+              :to="i.path"
+              replace
+              class="mnav__row"
+              :class="route.path === i.path && 'mnav__row--active'"
+              :aria-current="route.path === i.path ? 'page' : undefined"
+            >
+              <Component :is="i.icon" :size="20" />
+              <span class="mnav__label">{{ i.label() }}</span>
+              <span v-if="i.badge && i.badge() > 0" class="mnav__count">
+                {{ i.badge() }}
+              </span>
+              <span v-if="i.dot && i.dot()" class="mnav__dot"></span>
+            </RouterLink>
+            <button
+              type="button"
+              class="mnav__row mnav__row--exit"
+              @click="logout"
+            >
+              <Logout :size="20" />
+              <span class="mnav__label">{{ $t('sidebar.logout') }}</span>
+            </button>
+          </div>
+        </Transition>
+      </nav>
     </template>
   </media-query>
 </template>
 
 <style scoped>
+.mnav {
+  position: relative;
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  padding: 4px;
+  background: #fff;
+  border-radius: 12px;
+}
+
+.mnav__item {
+  flex: 1 1 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  height: 40px;
+  border: 0;
+  border-radius: 10px;
+  background: transparent;
+  color: #2a1c52;
+  cursor: pointer;
+  transition: background-color 0.15s;
+}
+
+.mnav__item--active {
+  background: linear-gradient(90deg, #492897, #783674);
+  color: #fff;
+}
+
+.mnav__item:focus-visible,
+.mnav__row:focus-visible {
+  outline: 2px solid #8a6be0;
+  outline-offset: 2px;
+}
+
+.mnav__sheet {
+  position: absolute;
+  right: 4px;
+  bottom: calc(100% + 8px);
+  z-index: 30;
+  min-width: 220px;
+  padding: 6px;
+  border-radius: 14px;
+  background: #fff;
+  box-shadow:
+    0 12px 32px rgba(42, 28, 82, 0.22),
+    0 0 0 1px #e8e2f7;
+}
+
+.mnav__row {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  width: 100%;
+  min-height: 44px;
+  padding: 0 14px;
+  border: 0;
+  border-radius: 10px;
+  background: transparent;
+  color: #2a1c52;
+  font-size: 15px;
+  text-align: left;
+  cursor: pointer;
+}
+
+.mnav__row:hover {
+  background: #f4f1fb;
+}
+
+.mnav__row--active {
+  background: #efe9fb;
+  font-weight: 700;
+}
+
+.mnav__row--exit {
+  margin-top: 4px;
+  border-top: 1px solid #eee9f7;
+  border-radius: 0 0 10px 10px;
+  color: #6b6385;
+}
+
+.mnav__label {
+  flex: 1;
+}
+
+.mnav__count {
+  min-width: 20px;
+  height: 20px;
+  padding: 0 6px;
+  border-radius: 999px;
+  background: #f5c451;
+  color: #2a1c52;
+  font-size: 12px;
+  font-weight: 800;
+  line-height: 20px;
+  text-align: center;
+}
+
+.mnav__dot {
+  width: 10px;
+  height: 10px;
+  border-radius: 50%;
+  background: #f5c451;
+}
+
+.mnav-sheet-enter-active,
+.mnav-sheet-leave-active {
+  transition:
+    opacity 0.15s,
+    transform 0.15s;
+}
+
+.mnav-sheet-enter-from,
+.mnav-sheet-leave-to {
+  opacity: 0;
+  transform: translateY(6px);
+}
+
 .sidebar-icon {
   position: relative;
   display: inline-flex;

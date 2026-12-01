@@ -4,7 +4,8 @@
  * mikan_catalog.py).
  */
 
-export type MikanAccountState = 'logged_out' | 'logged_in' | 'auth_failed';
+export type MikanAccountState =
+  'logged_out' | 'logged_in' | 'auth_failed' | 'site_changed';
 
 export interface MikanAccountStatus {
   state: MikanAccountState;
@@ -161,6 +162,8 @@ export interface SubscriptionSource {
   mikan_subgroup_id: number | null;
   mikan_ids_from: 'db' | 'rss_link' | 'mikan_url' | 'torrent' | null;
   mikan_account_state: MikanAccountState;
+  /** A Mikan aggregate card: its feed is the logged-in account's MyBangumi. */
+  mikan_account_matches: boolean | null;
   shared_bangumis: SharedBangumi[];
   /** Torrents whose files go when the card is not kept. */
   owned_torrent_count: number;
@@ -171,6 +174,8 @@ export interface SubscriptionSource {
 export interface UnsubscribeCardBody {
   keep_bangumi: boolean;
   confirm_shared_rss?: boolean;
+  /** The cards the owner saw the shared feed take along. */
+  confirmed_bangumi_ids?: number[] | null;
   manual_mikan_url?: string | null;
 }
 
@@ -185,6 +190,10 @@ export interface UnsubscribeCardResult {
 export type MikanErrorCode =
   | 'mikan_login_required'
   | 'mikan_auth_failed'
+  | 'mikan_site_changed'
+  | 'mikan_insecure_site'
+  | 'mikan_account_mismatch'
+  | 'local_changed'
   | 'mikan_unreachable'
   | 'mikan_unexpected'
   | 'mikan_rss_url_unknown'

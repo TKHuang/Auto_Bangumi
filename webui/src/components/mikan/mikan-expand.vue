@@ -21,6 +21,7 @@ import {
   remedyOf,
   subgroupAbState,
 } from '@/utils/mikan';
+import { useEscapeLayer } from '@/hooks/useEscapeLayer';
 
 /**
  * One show opened like Mikan's own ExpandBangumi: subgroups on the left
@@ -69,11 +70,18 @@ function describe(err: MikanApiError): string {
   );
 }
 
+// Each read is numbered: an answer for a show the panel no longer shows
+// (the user opened another one meanwhile) is dropped, never drawn.
+let loadSeq = 0;
+
 async function load(keepSelection = false) {
+  const seq = ++loadSeq;
+  const id = props.mikanId;
   loading.value = !detail.value || !keepSelection;
   loadError.value = null;
   try {
-    const data = await apiMikan.detail(props.mikanId);
+    const data = await apiMikan.detail(id);
+    if (seq !== loadSeq || id !== props.mikanId) return;
     detail.value = data;
     if (
       !keepSelection ||
@@ -84,23 +92,12 @@ async function load(keepSelection = false) {
       selectedId.value = first?.subgroup_id ?? null;
     }
   } catch (err) {
+    if (seq !== loadSeq) return;
     loadError.value = err as MikanApiError;
   } finally {
-    loading.value = false;
+    if (seq === loadSeq) loading.value = false;
   }
 }
-
-watch(
-  () => props.mikanId,
-  () => {
-    detail.value = null;
-    onlyFollowed.value = false;
-    langFor.value = null;
-    rowError.value = null;
-    load();
-  },
-  { immediate: true }
-);
 
 const title = computed(() => detail.value?.title ?? props.card?.title ?? '');
 const poster = computed(
@@ -138,6 +135,45 @@ function setOnlyFollowed(value: boolean) {
   }
 }
 
+function chipOf(id: number) {
+  return document.querySelector<HTMLElement>(`[data-testid="sub-chip-${id}"]`);
+}
+
+/** Close the language bubble; focus goes back to its ＋ button. */
+function closeLang() {
+  const id = langFor.value;
+  langFor.value = null;
+  if (id !== null) nextTick(() => chipOf(id)?.focus());
+}
+
+const LANGS: MikanLanguage[] = [2, 1, 0];
+
+// On a wide screen the poster is cut to about 175px high (192px wide), as in
+// the design, so the show's facts sit beside the releases instead of
+// pushing the panel taller than the middle column.
+const POSTER_WIDE = 1.1;
+
+function focusLang(lang: MikanLanguage) {
+  nextTick(() =>
+    document.querySelector<HTMLElement>(`[data-testid="lang-${lang}"]`)?.focus()
+  );
+}
+
+/** Arrow keys move the choice, as in any radio group. */
+function onLangKey(e: KeyboardEvent) {
+  const step =
+    e.key === 'ArrowRight' || e.key === 'ArrowDown'
+      ? 1
+      : e.key === 'ArrowLeft' || e.key === 'ArrowUp'
+        ? -1
+        : 0;
+  if (!step) return;
+  e.preventDefault();
+  const i = LANGS.indexOf(draftLang.value);
+  draftLang.value = LANGS[(i + step + LANGS.length) % LANGS.length];
+  focusLang(draftLang.value);
+}
+
 function goLogin() {
   emit('close');
   router.push({ path: '/config', query: { panel: 'mikan' } });
@@ -151,7 +187,12 @@ function onChip(s: MikanSubgroup) {
     return;
   }
   draftLang.value = s.language ?? 2;
-  langFor.value = langFor.value === s.subgroup_id ? null : s.subgroup_id;
+  if (langFor.value === s.subgroup_id) {
+    closeLang();
+    return;
+  }
+  langFor.value = s.subgroup_id;
+  if (canWrite.value) focusLang(draftLang.value);
 }
 
 async function subscribe(s: MikanSubgroup) {
@@ -194,17 +235,31 @@ async function subscribe(s: MikanSubgroup) {
 
 // ---------------------------------------------------------------- unsubscribe
 
+// The dialog keeps the whole target (show id, title, subgroup) it was
+// opened for; opening another show closes it.
 const unsub = reactive<{
   show: boolean;
+  mikanId: number;
+  title: string;
   sub: MikanSubgroup | null;
   keep: boolean;
   running: boolean;
   error: MikanApiError | null;
-}>({ show: false, sub: null, keep: true, running: false, error: null });
+}>({
+  show: false,
+  mikanId: 0,
+  title: '',
+  sub: null,
+  keep: true,
+  running: false,
+  error: null,
+});
 
 function openUnsub(s: MikanSubgroup) {
   Object.assign(unsub, {
     show: true,
+    mikanId: props.mikanId,
+    title: title.value,
     sub: s,
     keep: true,
     running: false,
@@ -244,13 +299,13 @@ async function confirmUnsub() {
   try {
     const keep = unsubHasCard.value ? unsub.keep : true;
     await apiMikan.unsubscribe({
-      mikan_bangumi_id: props.mikanId,
+      mikan_bangumi_id: unsub.mikanId,
       subgroup_id: s.subgroup_id,
       keep_bangumi: keep,
     });
     unsub.show = false;
     message.success(
-      t('mikan.expand.unsubscribed', { title: title.value, group: s.name })
+      t('mikan.expand.unsubscribed', { title: unsub.title, group: s.name })
     );
     emit('changed');
     await load(true);
@@ -293,6 +348,20 @@ watch(
       load(true);
     }
   }
+);
+
+watch(
+  () => props.mikanId,
+  () => {
+    detail.value = null;
+    onlyFollowed.value = false;
+    langFor.value = null;
+    rowError.value = null;
+    unsub.show = false;
+    addRss.show = false;
+    load();
+  },
+  { immediate: true }
 );
 
 async function refreshMyBangumi() {
@@ -350,12 +419,20 @@ function subMeta(s: MikanSubgroup) {
   }
 }
 
-function onKeydown(e: KeyboardEvent) {
-  if (e.key === 'Escape' && props.fullscreen && !unsub.show && !addRss.show)
-    emit('close');
-}
-onMounted(() => window.addEventListener('keydown', onKeydown));
-onUnmounted(() => window.removeEventListener('keydown', onKeydown));
+// Esc closes the top layer only: a dialog over the panel, then the language
+// bubble, then the panel itself (full screen or not). A page kept alive in
+// the background holds no layer.
+const pageActive = ref(true);
+onActivated(() => (pageActive.value = true));
+onDeactivated(() => (pageActive.value = false));
+useEscapeLayer(
+  computed(() => pageActive.value),
+  () => emit('close')
+);
+useEscapeLayer(
+  computed(() => pageActive.value && langFor.value !== null),
+  closeLang
+);
 </script>
 
 <template>
@@ -468,14 +545,19 @@ onUnmounted(() => window.removeEventListener('keydown', onKeydown));
             :key="s.subgroup_id"
             class="sg"
             :class="{ 'is-selected': s.subgroup_id === selectedId }"
-            role="button"
-            tabindex="0"
             :data-testid="`subgroup-${s.subgroup_id}`"
             @click="select(s)"
-            @keydown.enter.self="select(s)"
           >
             <div class="sg__top">
-              <span class="sg__name" :title="s.name">{{ s.name }}</span>
+              <button
+                type="button"
+                class="sg__name"
+                :title="s.name"
+                :aria-pressed="s.subgroup_id === selectedId"
+                @click.stop="select(s)"
+              >
+                {{ s.name }}
+              </button>
               <button
                 type="button"
                 class="chip"
@@ -513,20 +595,27 @@ onUnmounted(() => window.removeEventListener('keydown', onKeydown));
                     type="button"
                     class="pop__x"
                     :aria-label="$t('mikan.common.close')"
-                    @click="langFor = null"
+                    @click="closeLang"
                   >
                     ✕
                   </button>
                 </div>
-                <div class="pop__langs" role="radiogroup">
+                <div
+                  class="pop__langs"
+                  role="radiogroup"
+                  :aria-label="$t('mikan.expand.lang_title')"
+                  @keydown="onLangKey"
+                >
                   <button
-                    v-for="lang in [2, 1, 0] as MikanLanguage[]"
+                    v-for="lang in LANGS"
                     :key="lang"
                     type="button"
                     role="radio"
                     class="pop__lang"
                     :class="{ 'is-on': draftLang === lang }"
                     :aria-checked="draftLang === lang"
+                    :tabindex="draftLang === lang ? 0 : -1"
+                    :data-testid="`lang-${lang}`"
                     @click="draftLang = lang"
                   >
                     {{ $t(languageKey(lang)) }}
@@ -537,7 +626,7 @@ onUnmounted(() => window.removeEventListener('keydown', onKeydown));
                   {{ $t('mikan.expand.revive_note') }}
                 </p>
                 <div class="pop__actions">
-                  <ab-action-button size="sm" @click="langFor = null">{{
+                  <ab-action-button size="sm" @click="closeLang">{{
                     $t('mikan.common.cancel')
                   }}</ab-action-button>
                   <ab-action-button
@@ -554,9 +643,11 @@ onUnmounted(() => window.removeEventListener('keydown', onKeydown));
               <template v-else>
                 <p class="pop__note">
                   {{
-                    accountState === 'auth_failed'
-                      ? $t('mikan.unsub.need_relogin')
-                      : $t('mikan.expand.login_to_subscribe')
+                    accountState === 'site_changed'
+                      ? $t('mikan.unsub.need_site_login')
+                      : accountState === 'auth_failed'
+                        ? $t('mikan.unsub.need_relogin')
+                        : $t('mikan.expand.login_to_subscribe')
                   }}
                 </p>
                 <div class="pop__actions">
@@ -696,7 +787,7 @@ onUnmounted(() => window.removeEventListener('keydown', onKeydown));
           <ab-image
             :src="poster"
             :thumb="false"
-            :aspect-ratio="1 / 1.4"
+            :aspect-ratio="fullscreen ? 1 / 1.4 : POSTER_WIDE"
             w-full
           ></ab-image>
           <span v-if="detail.mikan_subscribed" class="info__corner"
@@ -722,18 +813,6 @@ onUnmounted(() => window.removeEventListener('keydown', onKeydown));
                 rel="noopener noreferrer"
               >
                 {{ $t('mikan.expand.official_link') }} ↗
-              </a>
-              <span v-else>—</span>
-            </dd>
-            <dt>Bangumi</dt>
-            <dd>
-              <a
-                v-if="detail.bgm_url"
-                :href="detail.bgm_url"
-                target="_blank"
-                rel="noopener noreferrer"
-              >
-                {{ $t('mikan.expand.bgm') }} ↗
               </a>
               <span v-else>—</span>
             </dd>
@@ -827,9 +906,11 @@ onUnmounted(() => window.removeEventListener('keydown', onKeydown));
         <p v-else class="dlg__info">{{ $t('mikan.expand.unsub_no_card') }}</p>
         <div v-if="!canWrite" class="dlg__error" role="alert">
           <span>{{
-            accountState === 'auth_failed'
-              ? $t('mikan.unsub.need_relogin')
-              : $t('mikan.unsub.need_login')
+            accountState === 'site_changed'
+              ? $t('mikan.unsub.need_site_login')
+              : accountState === 'auth_failed'
+                ? $t('mikan.unsub.need_relogin')
+                : $t('mikan.unsub.need_login')
           }}</span>
           <ab-action-button
             size="sm"
@@ -906,7 +987,7 @@ $line: #ebe5f7;
   justify-content: space-between;
   gap: 10px;
   padding: 10px 14px;
-  background: linear-gradient(90deg, #4b2ea8 0%, #6f42c1 65%, #914699 100%);
+  background: linear-gradient(90.5deg, #492897 1.53%, #783674 96.48%);
   color: #fff;
 
   .mx--full & {
@@ -935,7 +1016,7 @@ $line: #ebe5f7;
 
 .mx__jp,
 .mx__id {
-  font-size: 11.5px;
+  font-size: 12px;
   opacity: 0.85;
 }
 
@@ -961,7 +1042,7 @@ $line: #ebe5f7;
   border-radius: 999px;
   background: rgba(255, 255, 255, 0.16);
   color: #fff;
-  font-size: 11.5px;
+  font-size: 12px;
   font-weight: 600;
   text-decoration: none;
   white-space: nowrap;
@@ -1052,7 +1133,7 @@ $line: #ebe5f7;
   align-items: center;
   gap: 10px;
   padding: 48px 16px;
-  color: #6b6285;
+  color: #6b6385;
   font-size: 13px;
   text-align: center;
 }
@@ -1060,7 +1141,7 @@ $line: #ebe5f7;
 .mx__empty {
   margin: 0;
   padding: 20px 10px;
-  color: #8a81a3;
+  color: #6b6385;
   font-size: 12px;
   text-align: center;
   list-style: none;
@@ -1153,13 +1234,26 @@ $line: #ebe5f7;
 }
 
 .sg__name {
+  flex: 1;
   min-width: 0;
+  padding: 0;
+  border: 0;
+  background: none;
+  font: inherit;
+  text-align: left;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
-  font-size: 12.5px;
+  font-size: 13px;
   font-weight: 700;
   color: #271d45;
+  cursor: pointer;
+}
+
+.sg__name:focus-visible {
+  outline: 2px solid #8a6be0;
+  outline-offset: 2px;
+  border-radius: 4px;
 }
 
 .chip {
@@ -1199,8 +1293,8 @@ $line: #ebe5f7;
   align-items: center;
   justify-content: space-between;
   gap: 6px;
-  font-size: 10.5px;
-  color: #726a8a;
+  font-size: 12px;
+  color: #6b6385;
 }
 
 .sg__date {
@@ -1220,7 +1314,7 @@ $line: #ebe5f7;
   }
 
   &--off {
-    color: #6b6480;
+    color: #6b6385;
     font-weight: 600;
   }
 }
@@ -1234,7 +1328,7 @@ $line: #ebe5f7;
   border-radius: 8px;
   background: #fff2f4;
   color: #a62639;
-  font-size: 11px;
+  font-size: 12px;
   font-weight: 600;
   cursor: default;
 }
@@ -1265,7 +1359,7 @@ $line: #ebe5f7;
 .pop__title {
   display: flex;
   justify-content: space-between;
-  font-size: 11px;
+  font-size: 12px;
   font-weight: 700;
   color: #3a2475;
 }
@@ -1274,7 +1368,7 @@ $line: #ebe5f7;
   padding: 0 2px;
   border: none;
   background: none;
-  color: #8a81a3;
+  color: #6b6385;
   cursor: pointer;
 }
 
@@ -1290,7 +1384,7 @@ $line: #ebe5f7;
   border-radius: 7px;
   background: #faf8ff;
   color: #3e2e6b;
-  font-size: 11.5px;
+  font-size: 12px;
   font-weight: 600;
   cursor: pointer;
 
@@ -1303,7 +1397,7 @@ $line: #ebe5f7;
 
 .pop__note {
   margin: 0;
-  font-size: 10.5px;
+  font-size: 12px;
   line-height: 1.45;
   color: #746c8c;
 
@@ -1420,7 +1514,7 @@ $line: #ebe5f7;
   align-items: center;
   justify-content: space-between;
   gap: 6px;
-  font-size: 11px;
+  font-size: 12px;
   color: #6e6687;
 }
 
@@ -1437,7 +1531,7 @@ $line: #ebe5f7;
   background: #f3f0fa;
   color: #473775;
   font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
-  font-size: 10.5px;
+  font-size: 11px;
   font-weight: 600;
 }
 
@@ -1472,8 +1566,8 @@ $line: #ebe5f7;
   padding: 8px 12px;
   border-top: 1px solid #f0ebf8;
   background: #fcfbfe;
-  font-size: 11.5px;
-  color: #6b6285;
+  font-size: 12px;
+  color: #6b6385;
 }
 
 /* right */
@@ -1492,7 +1586,7 @@ $line: #ebe5f7;
   border-radius: 999px;
   background: rgba(255, 255, 255, 0.92);
   color: #4b2ea8;
-  font-size: 10.5px;
+  font-size: 11px;
   font-weight: 700;
 }
 
@@ -1512,8 +1606,8 @@ $line: #ebe5f7;
 }
 
 .info__jp {
-  font-size: 11px;
-  color: #7a7194;
+  font-size: 12px;
+  color: #6b6385;
   word-break: break-word;
 }
 
@@ -1522,11 +1616,11 @@ $line: #ebe5f7;
   grid-template-columns: max-content minmax(0, 1fr);
   gap: 5px 10px;
   margin: 6px 0 0;
-  font-size: 11.5px;
+  font-size: 12px;
   color: #433a5e;
 
   dt {
-    color: #7a7194;
+    color: #6b6385;
   }
 
   dd {
@@ -1562,7 +1656,7 @@ $line: #ebe5f7;
   border: 1px solid #e3dcf5;
   border-radius: 10px;
   background: #fff;
-  font-size: 11.5px;
+  font-size: 12px;
 }
 
 .info__ab-title {
@@ -1588,13 +1682,13 @@ $line: #ebe5f7;
   }
 
   .is-off {
-    color: #6b6480;
+    color: #6b6385;
   }
 }
 
 .info__none {
   margin: 0;
-  color: #8a81a3;
+  color: #6b6385;
   line-height: 1.45;
 }
 
@@ -1616,8 +1710,12 @@ $line: #ebe5f7;
   }
 
   &--poster {
-    aspect-ratio: 1 / 1.4;
+    aspect-ratio: 1.1;
     border-radius: 10px;
+
+    .mx--full & {
+      aspect-ratio: 1 / 1.4;
+    }
   }
 
   &--line {

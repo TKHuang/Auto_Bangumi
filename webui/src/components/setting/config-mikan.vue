@@ -23,6 +23,7 @@ const password = ref('');
 const showPassword = ref(false);
 const editing = ref(false);
 const error = ref<MikanApiError | null>(null);
+const errorFrom = ref<'login' | 'test' | 'logout' | 'bind' | null>(null);
 
 onMounted(() => account.load());
 
@@ -45,8 +46,13 @@ const badge = computed(() => {
       };
     case 'auth_failed':
       return {
-        type: 'warn' as const,
+        type: 'notify' as const,
         text: t('mikan.account.badge.auth_failed'),
+      };
+    case 'site_changed':
+      return {
+        type: 'notify' as const,
+        text: t('mikan.account.badge.site_changed'),
       };
     default:
       return {
@@ -58,23 +64,54 @@ const badge = computed(() => {
 
 const verifiedAt = computed(() => {
   const at = status.value?.last_verified_at;
-  return at ? new Date(at).toLocaleString(lang.value) : '—';
+  return at
+    ? new Date(at).toLocaleString(lang.value, {
+        year: 'numeric',
+        month: '2-digit',
+        day: '2-digit',
+        hour: '2-digit',
+        minute: '2-digit',
+      })
+    : '—';
 });
+
+/** The MyBangumi URL as shown, its masked token kept on one line. */
+const feedParts = computed(() => {
+  const url = status.value?.my_bangumi_rss_url_display ?? '';
+  const at = url.indexOf('token=');
+  return at === -1
+    ? { head: url, token: '' }
+    : { head: url.slice(0, at + 6), token: url.slice(at + 6) };
+});
+
+/** The note above already says the login needs the owner; the same
+ * refusal is not shown a second time below. */
+const STATE_ERRORS: Record<string, string> = {
+  auth_failed: 'mikan_auth_failed',
+  site_changed: 'mikan_site_changed',
+};
+const showError = computed(
+  () =>
+    !!error.value && STATE_ERRORS[state.value ?? ''] !== error.value.error_code
+);
 
 const errorText = computed(() => {
   if (!error.value) return '';
   const key = errorKey(error.value);
-  if (key) return t(key);
-  return (
-    returnUserLangText({
-      en: error.value.msg_en,
-      'zh-CN': error.value.msg_zh,
-    }) || t('mikan.errors.generic')
-  );
+  const reason = key
+    ? t(key)
+    : returnUserLangText({
+        en: error.value.msg_en,
+        'zh-CN': error.value.msg_zh,
+      }) || t('mikan.errors.generic');
+  return errorFrom.value === 'test'
+    ? t('mikan.account.test_failed', { reason })
+    : reason;
 });
 
 async function login() {
   if (!username.value.trim() || !password.value) return;
+  errorFrom.value = 'login';
   error.value = await account.login(username.value.trim(), password.value);
   password.value = '';
   if (!error.value) {
@@ -84,17 +121,20 @@ async function login() {
 }
 
 async function test() {
+  errorFrom.value = 'test';
   error.value = await account.test();
   if (!error.value) message.success(t('mikan.account.test_done'));
 }
 
 async function logout() {
+  errorFrom.value = 'logout';
   error.value = await account.logout();
   editing.value = false;
   password.value = '';
 }
 
 async function bind() {
+  errorFrom.value = 'bind';
   error.value = await account.bindRss();
   if (!error.value) message.success(t('mikan.account.bind_done'));
 }
@@ -155,9 +195,10 @@ const siteItems: SettingItem<Mikan>[] = [
             <div class="mk__feed-label">
               {{ $t('mikan.account.my_bangumi') }}
             </div>
-            <code v-if="status.my_bangumi_rss_url_display" class="mk__code">
-              {{ status.my_bangumi_rss_url_display }}
-            </code>
+            <code v-if="status.my_bangumi_rss_url_display" class="mk__code"
+              >{{ feedParts.head
+              }}<span class="mk__token">{{ feedParts.token }}</span></code
+            >
             <div
               v-if="!status.my_bangumi_rss_url_display"
               class="mk__feed-state mk__feed-state--muted"
@@ -224,10 +265,21 @@ const siteItems: SettingItem<Mikan>[] = [
 
         <div
           v-if="state === 'auth_failed'"
-          class="mk__note mk__note--danger"
+          class="mk__note mk__note--warn"
           role="alert"
         >
           {{ $t('mikan.account.auth_failed_note') }}
+        </div>
+        <div
+          v-else-if="state === 'site_changed'"
+          class="mk__note mk__note--warn"
+          role="alert"
+          data-testid="site-changed-note"
+        >
+          {{ $t('mikan.account.site_changed_note') }}
+          <span v-if="status?.site" class="mk__muted">
+            · {{ status.site }}</span
+          >
         </div>
 
         <!-- Log in, log in again, or change the password -->
@@ -280,7 +332,7 @@ const siteItems: SettingItem<Mikan>[] = [
               {{ $t('mikan.common.cancel') }}
             </ab-action-button>
             <ab-action-button
-              v-if="state === 'auth_failed'"
+              v-if="state === 'auth_failed' || state === 'site_changed'"
               size="sm"
               variant="danger-ghost"
               :loading="busy === 'logout'"
@@ -305,7 +357,12 @@ const siteItems: SettingItem<Mikan>[] = [
           </div>
         </form>
 
-        <div v-if="error" class="mk__note mk__note--danger" role="alert">
+        <div
+          v-if="showError"
+          class="mk__note mk__note--danger"
+          role="alert"
+          data-testid="mikan-account-error"
+        >
           {{ errorText }}
         </div>
       </section>
@@ -360,8 +417,8 @@ const siteItems: SettingItem<Mikan>[] = [
 
 .mk__sub {
   margin-top: 2px;
-  font-size: 11.5px;
-  color: #8a81a3;
+  font-size: 12px;
+  color: #6b6385;
 }
 
 .mk__facts {
@@ -371,7 +428,7 @@ const siteItems: SettingItem<Mikan>[] = [
   margin: 0;
 
   dt {
-    color: #7a7194;
+    color: #6b6385;
   }
 
   dd {
@@ -383,7 +440,7 @@ const siteItems: SettingItem<Mikan>[] = [
 }
 
 .mk__muted {
-  color: #8a81a3;
+  color: #6b6385;
   font-weight: 400;
 }
 
@@ -405,9 +462,13 @@ const siteItems: SettingItem<Mikan>[] = [
 
 .mk__code {
   font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
-  font-size: 11.5px;
+  font-size: 12px;
   color: #463770;
-  word-break: break-all;
+  overflow-wrap: anywhere;
+}
+
+.mk__token {
+  white-space: nowrap;
 }
 
 .mk__feed-row {
@@ -419,7 +480,7 @@ const siteItems: SettingItem<Mikan>[] = [
 }
 
 .mk__feed-state {
-  font-size: 12.5px;
+  font-size: 13px;
   font-weight: 600;
 
   &--ok {
@@ -431,7 +492,7 @@ const siteItems: SettingItem<Mikan>[] = [
   }
 
   &--muted {
-    color: #7a7194;
+    color: #6b6385;
     font-weight: 400;
   }
 }
@@ -479,7 +540,7 @@ const siteItems: SettingItem<Mikan>[] = [
   padding: 2px;
   border: none;
   background: transparent;
-  color: #7a7194;
+  color: #6b6385;
   cursor: pointer;
 }
 
@@ -494,6 +555,13 @@ const siteItems: SettingItem<Mikan>[] = [
     border: 1px solid #d2defc;
     background: #f2f5ff;
     color: #2f4b8f;
+  }
+
+  &--warn {
+    border: 1px solid #f1d08a;
+    background: #fff8e8;
+    color: #7a4a00;
+    font-weight: 600;
   }
 
   &--danger {

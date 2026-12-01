@@ -1,3 +1,4 @@
+import { needsRelogin } from '@/utils/mikan';
 import type { MikanAccountStatus, MikanApiError } from '#/mikan';
 
 /** How often the sidebar rereads the saved login state (no Mikan call). */
@@ -15,7 +16,7 @@ export const useMikanAccountStore = defineStore('mikanAccount', () => {
   const state = computed(() => status.value?.state ?? 'logged_out');
   const loggedIn = computed(() => state.value === 'logged_in');
   /** Mikan refused the saved password: the sidebar lights its dot. */
-  const needsAttention = computed(() => state.value === 'auth_failed');
+  const needsAttention = computed(() => needsRelogin(state.value));
   const boundRss = computed(() => status.value?.bound_rss ?? null);
 
   async function load() {

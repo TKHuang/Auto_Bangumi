@@ -39,6 +39,14 @@ function card(over: Partial<MikanCard> = {}): MikanCard {
 }
 
 describe('cardState', () => {
+  it('names the subtitle group of each active rule', () => {
+    const one = cardState(
+      card({ ab_rules: [rule({ group_name: 'ANi' })] }),
+      true
+    );
+    expect([one.activeRules, one.activeGroups]).toEqual([1, ['ANi']]);
+  });
+
   it('flags a show Mikan subscribes but AutoBangumi turned off', () => {
     const disabled = rule({ active: false, deleted: true });
     expect(
