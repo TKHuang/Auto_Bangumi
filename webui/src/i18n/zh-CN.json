@@ -683,7 +683,9 @@
         "error": "✕ 失敗：{error}（可再按一次重試）"
       },
       "result": "已排入 {done} 筆改名重試",
-      "result_failed": "已排入 {done} 筆，{failed} 筆失敗（失敗的可再按一次重試）"
+      "result_failed": "已排入 {done} 筆，{failed} 筆失敗（失敗的可再按一次重試）",
+      "result_gone": "已排入 {done} 筆；{gone} 筆已不在衝突清單（可能已被處理或刪除），清單已重新整理",
+      "result_failed_gone": "已排入 {done} 筆，{failed} 筆失敗（失敗的可再按一次重試）；{gone} 筆已不在衝突清單，清單已重新整理"
     }
   }
 }

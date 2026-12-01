@@ -12,6 +12,7 @@ import {
   makeSwap,
 } from '@/components/episode-versions.fixtures';
 import { apiEpisodeVersions } from '@/api/episode-versions';
+import { useMessage } from '@/hooks/useMessage';
 import { useMyI18n } from '@/hooks/useMyI18n';
 import { useVersionCenterStore } from '@/store/versionCenter';
 import type {
@@ -35,9 +36,10 @@ vi.mock('@/api/episode-versions', () => ({
 vi.mock('@/api/config', () => ({
   apiConfig: { getConfig: vi.fn(() => new Promise(() => undefined)) },
 }));
-vi.mock('@/hooks/useMessage', () => ({
-  useMessage: () => ({ success: vi.fn(), error: vi.fn(), warning: vi.fn() }),
-}));
+vi.mock('@/hooks/useMessage', () => {
+  const message = { success: vi.fn(), error: vi.fn(), warning: vi.fn() };
+  return { useMessage: () => message };
+});
 
 const EpisodePanelStub = defineComponent({
   props: {
@@ -588,5 +590,103 @@ describe('skipped renames', () => {
     expect(wrapper.find('[data-testid="rename-conflicts"]').exists()).toBe(
       true
     );
+  });
+
+  it('says nothing is left only once both lists were read', async () => {
+    let answer: (list: RenameConflict[]) => void = () => undefined;
+    api.listRenameConflicts.mockReturnValue(
+      new Promise<RenameConflict[]>((resolve) => {
+        answer = resolve;
+      })
+    );
+    const wrapper = mountPage();
+    await flushPromises();
+
+    expect(wrapper.find('[data-testid="conflicts-empty"]').exists()).toBe(
+      false
+    );
+    answer(skippedRenames());
+    await flushPromises();
+
+    expect(wrapper.find('[data-testid="conflicts-empty"]').exists()).toBe(
+      false
+    );
+    expect(wrapper.find('[data-testid="rename-conflict-11"]').exists()).toBe(
+      true
+    );
+  });
+
+  it('shows only the load error when the skipped renames cannot be read', async () => {
+    api.listRenameConflicts.mockRejectedValue({ status: 503 });
+    const wrapper = mountPage();
+    await flushPromises();
+
+    expect(wrapper.find('.vc-error').exists()).toBe(true);
+    expect(wrapper.find('[data-testid="conflicts-empty"]').exists()).toBe(
+      false
+    );
+  });
+
+  it('shows no queued mark on a torrent that collided again', async () => {
+    const wrapper = mountPage();
+    await flushPromises();
+    const [first, ...rest] = skippedRenames();
+    api.listRenameConflicts.mockResolvedValue([
+      { ...first, conflict_target: '幼女战记 第二季 S01E03.mp4' },
+      ...rest,
+    ]);
+
+    await wrapper
+      .get('[data-testid="rename-conflict-11"] [data-testid="rename-retry"]')
+      .trigger('click');
+    await flushPromises();
+
+    const row = wrapper.get('[data-testid="rename-conflict-11"]');
+    expect(row.text()).toContain('幼女战记 第二季 S01E03.mp4');
+    expect(row.find('[data-testid="rename-run"]').exists()).toBe(false);
+  });
+
+  it('says once that torrents removed elsewhere are no longer listed', async () => {
+    const notFound = { status: 404, msg_en: 'gone', msg_zh: '找不到' };
+    api.retryRenameConflict.mockRejectedValue(notFound);
+    const wrapper = mountPage();
+    await flushPromises();
+    api.listRenameConflicts.mockResolvedValue([]);
+
+    await wrapper.get('[data-testid="rename-retry-all"]').trigger('click');
+    await flushPromises();
+
+    expect(useMessage().warning).toHaveBeenCalledTimes(1);
+    expect(useMessage().warning).toHaveBeenCalledWith(
+      '已排入 0 筆；5 筆已不在衝突清單（可能已被處理或刪除），清單已重新整理'
+    );
+    expect(wrapper.find('[data-testid="conflicts-empty"]').exists()).toBe(true);
+  });
+
+  it('asks to retry again only for failures still listed', async () => {
+    const notFound = { status: 404, msg_en: 'gone', msg_zh: '找不到' };
+    const broken = { status: 500, msg_en: 'oops', msg_zh: '出錯' };
+    api.retryRenameConflict.mockImplementation((id) =>
+      id === 11
+        ? Promise.reject(notFound)
+        : id === 12
+        ? Promise.reject(broken)
+        : Promise.resolve({ msg_en: '', msg_zh: '' })
+    );
+    const wrapper = mountPage();
+    await flushPromises();
+    api.listRenameConflicts.mockResolvedValue([skippedRenames()[1]]);
+
+    await wrapper.get('[data-testid="rename-retry-all"]').trigger('click');
+    await flushPromises();
+
+    expect(useMessage().warning).toHaveBeenCalledWith(
+      '已排入 3 筆，1 筆失敗（失敗的可再按一次重試）；1 筆已不在衝突清單，清單已重新整理'
+    );
+    expect(
+      wrapper
+        .get('[data-testid="rename-conflict-12"] [data-testid="rename-retry"]')
+        .attributes('disabled')
+    ).toBeUndefined();
   });
 });

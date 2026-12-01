@@ -24,6 +24,7 @@ const {
   conflicts,
   renameConflicts,
   conflictCount,
+  allClear,
   swaps,
   loading,
   loadFailed,
@@ -212,8 +213,12 @@ async function apply(items: readonly PickedConflict[]) {
 
 async function retryRenames(torrentIds: number[]) {
   const outcome = await store.retryRenameConflicts(torrentIds);
-  if (outcome.failed > 0) {
+  if (outcome.failed > 0 && outcome.gone > 0) {
+    message.warning(t('versions.rename.result_failed_gone', { ...outcome }));
+  } else if (outcome.failed > 0) {
     message.warning(t('versions.rename.result_failed', { ...outcome }));
+  } else if (outcome.gone > 0) {
+    message.warning(t('versions.rename.result_gone', { ...outcome }));
   } else if (outcome.done > 0) {
     message.success(t('versions.rename.result', { ...outcome }));
   }
@@ -276,10 +281,7 @@ function stepTone(swap: VersionSwapRecord) {
         {{ $t('versions.center.load_failed') }}
       </div>
 
-      <section
-        v-if="conflicts.length > 0 || renameConflicts.length === 0"
-        class="vc-section"
-      >
+      <section v-if="conflicts.length > 0 || allClear" class="vc-section">
         <header class="vc-section__head">
           <span>⚠️ {{ $t('versions.center.conflicts_title') }}</span>
           <span class="vc-section__note">
@@ -287,11 +289,7 @@ function stepTone(swap: VersionSwapRecord) {
           </span>
         </header>
         <div class="vc-section__body">
-          <div
-            v-if="conflicts.length === 0"
-            class="vc-empty"
-            data-testid="conflicts-empty"
-          >
+          <div v-if="allClear" class="vc-empty" data-testid="conflicts-empty">
             {{ $t('versions.center.conflicts_empty') }}
           </div>
           <ab-version-conflict

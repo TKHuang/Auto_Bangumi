@@ -8,6 +8,7 @@ import { ruleTemplate } from '#/bangumi';
 vi.mock('@/api/bangumi', () => ({
   apiBangumi: {
     updateRule: vi.fn(),
+    retriggerRename: vi.fn(),
     getAll: vi.fn().mockResolvedValue([]),
     getCompletionStatus: vi.fn().mockResolvedValue({}),
   },
@@ -75,6 +76,32 @@ describe('bangumi store updateRule', () => {
     expect(useMessage().error).toHaveBeenCalledWith('notify.rename_busy');
   });
 
+  it('shows the server message when the rule is gone', async () => {
+    vi.mocked(apiBangumi.updateRule).mockRejectedValue({
+      status: 404,
+      msg_en: 'Bangumi 1 not found.',
+      msg_zh: '',
+    });
+    const store = useBangumiStore();
+
+    await store.updateRule(1, { ...ruleTemplate, id: 1 });
+
+    expect(useMessage().error).toHaveBeenCalledWith('Bangumi 1 not found.');
+  });
+
+  it('shows the server message when a re-rename finds no bangumi', async () => {
+    vi.mocked(apiBangumi.retriggerRename).mockRejectedValue({
+      status: 404,
+      msg_en: 'Bangumi 1 not found.',
+      msg_zh: '',
+    });
+    const store = useBangumiStore();
+
+    await store.retriggerRename(1);
+
+    expect(useMessage().error).toHaveBeenCalledWith('Bangumi 1 not found.');
+  });
+
   it('holds the saved row before the list reload answers', async () => {
     const loaded = {
       ...ruleTemplate,
@@ -117,7 +144,8 @@ describe('bangumi store updateRule', () => {
   it('shows the server message when a failed file move saved nothing', async () => {
     vi.mocked(apiBangumi.updateRule).mockRejectedValue({
       status: 502,
-      msg_en: 'Files are still in /old/Season 1. Nothing was saved; save again.',
+      msg_en:
+        'Files are still in /old/Season 1. Nothing was saved; save again.',
       msg_zh: '',
     });
     const store = useBangumiStore();

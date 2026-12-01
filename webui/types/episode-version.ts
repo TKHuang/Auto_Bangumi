@@ -175,7 +175,7 @@ export interface RenameConflict {
   bangumi_id: number | null;
   bangumi_title: string;
   torrent_name: string;
-  torrent_hash: string;
+  torrent_hash: string | null;
   conflict_target: string | null;
 }
 

@@ -188,10 +188,10 @@ async function executeDelete(deleteFile: boolean) {
       await getAll();
       await refreshPendingCounts(true);
     } catch (e) {
-      // The request is quiet only where axios lets it be: 401, 404 and 406
+      // The request is quiet only where axios lets it be: 401 and 406
       // already showed the server's message.
       const status = (e as { status?: number } | undefined)?.status;
-      if (status !== 401 && status !== 404 && status !== 406) {
+      if (status !== 401 && status !== 406) {
         message.error(t('rss.delete_failed'));
       }
     }

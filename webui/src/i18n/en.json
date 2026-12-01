@@ -683,7 +683,9 @@
         "error": "✕ Failed: {error} (press Retry again)"
       },
       "result": "{done} queued for the next rename",
-      "result_failed": "{done} queued, {failed} failed (press Retry again for those)"
+      "result_failed": "{done} queued, {failed} failed (press Retry again for those)",
+      "result_gone": "{done} queued; {gone} are no longer in the list (handled or removed elsewhere), so the list was reloaded",
+      "result_failed_gone": "{done} queued, {failed} failed (press Retry again for those); {gone} are no longer in the list, so the list was reloaded"
     }
   }
 }

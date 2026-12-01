@@ -134,10 +134,11 @@ describe('the skipped renames beside the held versions', () => {
     api.listRenameConflicts.mockResolvedValue([skipped(1), skipped(2, 2)]);
     const store = useVersionCenterStore();
 
-    expect(await store.refreshConflicts()).toBe(true);
+    await store.refreshConflicts();
 
     expect(store.conflictCount).toBe(3);
     expect(store.loadFailed).toBe(false);
+    expect(store.allClear).toBe(false);
   });
 
   it('keeps the list it read when the other one fails, and says the load failed', async () => {
@@ -148,7 +149,7 @@ describe('the skipped renames beside the held versions', () => {
 
     api.listConflicts.mockRejectedValue(new Error('offline'));
     api.listRenameConflicts.mockResolvedValue([skipped(1), skipped(2)]);
-    expect(await store.refreshConflicts()).toBe(false);
+    await store.refreshConflicts();
 
     expect(store.conflicts).toHaveLength(1);
     expect(store.renameConflicts.map((c) => c.torrent_id)).toEqual([1, 2]);
@@ -192,7 +193,7 @@ describe('retrying skipped renames', () => {
 
     const outcome = await store.retryRenameConflicts([1, 2, 3, 4, 5]);
 
-    expect(outcome).toEqual({ done: 4, failed: 1 });
+    expect(outcome).toEqual({ done: 4, failed: 1, gone: 0 });
     expect(
       api.retryRenameConflict.mock.calls.map((call) => call[0]).sort()
     ).toEqual([1, 2, 3, 4, 5]);
@@ -227,10 +228,130 @@ describe('retrying skipped renames', () => {
     expect(await store.retryRenameConflicts([1, 2])).toEqual({
       done: 0,
       failed: 0,
+      gone: 0,
     });
     replies.forEach((reply) => reply({ msg_en: '', msg_zh: '' }));
     await first;
 
     expect(api.retryRenameConflict.mock.calls).toEqual([[1]]);
+  });
+});
+
+function deferred<T>() {
+  let settle: (value: T) => void = () => undefined;
+  const promise = new Promise<T>((resolve) => {
+    settle = resolve;
+  });
+  return { promise, resolve: settle };
+}
+
+describe('reads that overtake each other', () => {
+  it('drops an older read that answers after a newer one', async () => {
+    api.listConflicts.mockResolvedValue([]);
+    api.listRenameConflicts.mockResolvedValue([skipped(42)]);
+    const store = useVersionCenterStore();
+    await store.refresh();
+
+    const slowVersions = deferred<VersionConflict[]>();
+    api.listConflicts.mockReturnValueOnce(slowVersions.promise);
+    const sidebarRead = store.refreshConflicts();
+
+    api.listConflicts.mockResolvedValue([]);
+    api.listRenameConflicts.mockResolvedValue([]);
+    api.retryRenameConflict.mockResolvedValue({ msg_en: '', msg_zh: '' });
+    await store.retryRenameConflicts([42]);
+    expect(store.conflictCount).toBe(0);
+
+    api.listConflicts.mockRejectedValue(new Error('not asked again'));
+    slowVersions.resolve([heldBy(21)]);
+    await sidebarRead;
+
+    expect(store.conflictCount).toBe(0);
+    expect(store.renameConflicts).toEqual([]);
+    expect(store.conflicts).toEqual([]);
+    expect(store.loadFailed).toBe(false);
+  });
+});
+
+describe('when the version center says nothing is left', () => {
+  it('waits for the first read of both lists', async () => {
+    const renames = deferred<RenameConflict[]>();
+    api.listConflicts.mockResolvedValue([]);
+    api.listRenameConflicts.mockReturnValueOnce(renames.promise);
+    const store = useVersionCenterStore();
+
+    const load = store.refresh();
+    expect(store.allClear).toBe(false);
+    renames.resolve([]);
+    await load;
+
+    expect(store.allClear).toBe(true);
+  });
+
+  it('does not say so while a list could not be read', async () => {
+    api.listConflicts.mockResolvedValue([]);
+    api.listRenameConflicts.mockRejectedValue(new Error('503'));
+    const store = useVersionCenterStore();
+
+    await store.refresh();
+
+    expect(store.loadFailed).toBe(true);
+    expect(store.allClear).toBe(false);
+  });
+});
+
+describe('the run shown on each skipped rename', () => {
+  it('drops a done mark when the reread still lists the torrent, and keeps an error', async () => {
+    api.listConflicts.mockResolvedValue([]);
+    api.listRenameConflicts.mockResolvedValue([skipped(1), skipped(2)]);
+    const store = useVersionCenterStore();
+    await store.refresh();
+    const refused = { msg_en: 'busy', msg_zh: '忙碌' };
+    api.retryRenameConflict.mockImplementation((id) =>
+      id === 2
+        ? Promise.reject(refused)
+        : Promise.resolve({ msg_en: '', msg_zh: '' })
+    );
+
+    const outcome = await store.retryRenameConflicts([1, 2]);
+
+    expect(outcome).toEqual({ done: 1, failed: 1, gone: 0 });
+    expect(store.renameRuns[1]).toBeUndefined();
+    expect(store.renameRuns[2]).toMatchObject({ phase: 'error' });
+  });
+
+  it('counts a failure whose row is gone after the reread as gone, not failed', async () => {
+    api.listConflicts.mockResolvedValue([]);
+    api.listRenameConflicts.mockResolvedValue([skipped(1), skipped(2)]);
+    const store = useVersionCenterStore();
+    await store.refresh();
+    const notFound = { status: 404, msg_en: 'gone', msg_zh: '找不到' };
+    const broken = { status: 500, msg_en: 'oops', msg_zh: '出錯' };
+    api.retryRenameConflict.mockImplementation((id) =>
+      Promise.reject(id === 1 ? notFound : broken)
+    );
+    api.listRenameConflicts.mockResolvedValue([skipped(2)]);
+
+    const outcome = await store.retryRenameConflicts([1, 2]);
+
+    expect(outcome).toEqual({ done: 0, failed: 1, gone: 1 });
+    expect(Object.keys(store.renameRuns)).toEqual(['2']);
+  });
+
+  it('counts an unreadable receipt as a failure', async () => {
+    api.listConflicts.mockResolvedValue([]);
+    api.listRenameConflicts.mockResolvedValue([skipped(1)]);
+    const store = useVersionCenterStore();
+    await store.refresh();
+    api.retryRenameConflict.mockRejectedValue(
+      new Error('Unexpected reply: not a JSON object')
+    );
+
+    expect(await store.retryRenameConflicts([1])).toEqual({
+      done: 0,
+      failed: 1,
+      gone: 0,
+    });
+    expect(store.renameRuns[1]).toMatchObject({ phase: 'error' });
   });
 });

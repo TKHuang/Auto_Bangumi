@@ -13,7 +13,9 @@ axios.interceptors.response.use(
     const msg_en = err.response?.data.msg_en ?? '';
     const msg_zh = err.response?.data.msg_zh ?? '';
     const error_type = err.response?.data.error_type;
-    const suppressErrorMessage = Boolean((err.config as any)?.suppressErrorMessage);
+    const suppressErrorMessage = Boolean(
+      (err.config as any)?.suppressErrorMessage
+    );
 
     const message = useMessage();
     const { returnUserLangText } = useMyI18n();
@@ -33,7 +35,7 @@ axios.interceptors.response.use(
         break;
       /** 资源未找到 */
       case 404:
-        if (errorMsg) message.error(errorMsg);
+        if (!suppressErrorMessage && errorMsg) message.error(errorMsg);
         break;
       /** 执行失败 */
       case 406:

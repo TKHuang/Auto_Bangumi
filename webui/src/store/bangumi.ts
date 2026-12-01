@@ -104,6 +104,8 @@ export const useBangumiStore = defineStore('bangumi', () => {
   function showRenameBusy(error: any) {
     if (error?.status === 409) {
       message.error(t('notify.rename_busy'));
+    } else if (error?.status === 404) {
+      message.error(returnUserLangMsg(error) || t('notify.update_failed'));
     }
   }
 
@@ -118,7 +120,7 @@ export const useBangumiStore = defineStore('bangumi', () => {
       return;
     }
     // updateRule suppresses the axios toast; it still shows these itself.
-    if ([401, 404, 406].includes(error?.status)) return;
+    if ([401, 406].includes(error?.status)) return;
     // A failed file move saved nothing and says where the files still are.
     message.error(returnUserLangMsg(error) || t('notify.update_failed'));
   }

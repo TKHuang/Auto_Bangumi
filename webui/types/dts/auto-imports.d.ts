@@ -81,6 +81,8 @@ declare global {
   const onUnmounted: typeof import('vue')['onUnmounted']
   const onUpdated: typeof import('vue')['onUpdated']
   const orderedActions: typeof import('../../src/utils/episode-versions')['orderedActions']
+  const parseApiMessage: typeof import('../../src/utils/rename-conflicts')['parseApiMessage']
+  const parseRenameConflicts: typeof import('../../src/utils/rename-conflicts')['parseRenameConflicts']
   const parseUtcIso: typeof import('../../src/utils/episode-versions')['parseUtcIso']
   const provide: typeof import('vue')['provide']
   const reactive: typeof import('vue')['reactive']

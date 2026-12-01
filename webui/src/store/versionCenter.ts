@@ -38,7 +38,10 @@ export type RenameRetryRun =
 
 export interface RetryOutcome {
   done: number;
+  /** Failed and still listed: the row shows why, and Retry works again. */
   failed: number;
+  /** Failed and no longer listed after the reread, e.g. removed elsewhere. */
+  gone: number;
 }
 
 export const useVersionCenterStore = defineStore('versionCenter', () => {
@@ -47,6 +50,7 @@ export const useVersionCenterStore = defineStore('versionCenter', () => {
   const swaps = ref<VersionSwapRecord[]>([]);
   const loading = ref(false);
   const conflictsFailed = ref(false);
+  const conflictsRead = ref(false);
   const swapsFailed = ref(false);
   const loadFailed = computed(() => conflictsFailed.value || swapsFailed.value);
   const decisions = ref<Record<string, ConflictDecision>>({});
@@ -55,9 +59,17 @@ export const useVersionCenterStore = defineStore('versionCenter', () => {
   const applyProgress = ref({ finished: 0, total: 0 });
   const renameRuns = ref<Record<number, RenameRetryRun>>({});
   const retrying = ref(false);
+  let conflictsSeq = 0;
 
   const conflictCount = computed(
     () => conflicts.value.length + renameConflicts.value.length
+  );
+  const allClear = computed(
+    () =>
+      conflictsRead.value &&
+      !loadFailed.value &&
+      conflicts.value.length === 0 &&
+      renameConflicts.value.length === 0
   );
   const selected = computed<PickedConflict[]>(() =>
     conflicts.value.flatMap((conflict) => {
@@ -80,26 +92,30 @@ export const useVersionCenterStore = defineStore('versionCenter', () => {
       if (!byKey.has(key)) delete runs.value[key];
     }
     const listed = new Set(renameConflicts.value.map((c) => c.torrent_id));
-    for (const id of Object.keys(renameRuns.value).map(Number)) {
-      if (!listed.has(id)) delete renameRuns.value[id];
+    for (const [key, run] of Object.entries(renameRuns.value)) {
+      const id = Number(key);
+      if (!listed.has(id) || run.phase === 'done') delete renameRuns.value[id];
     }
   }
 
   /**
    * Read the held versions and the skipped renames. Each list keeps its last
-   * good value when its read fails; returns whether both were read.
+   * good value when its read fails. A read that a later one overtook is
+   * dropped, so an old reply never puts back what a newer read removed.
    */
   async function refreshConflicts() {
+    const seq = ++conflictsSeq;
     const [versions, renames] = await Promise.allSettled([
       apiEpisodeVersions.listConflicts(),
       apiEpisodeVersions.listRenameConflicts(),
     ]);
+    if (seq !== conflictsSeq) return;
     if (versions.status === 'fulfilled') conflicts.value = versions.value;
     if (renames.status === 'fulfilled') renameConflicts.value = renames.value;
     forgetGone();
     conflictsFailed.value =
       versions.status === 'rejected' || renames.status === 'rejected';
-    return !conflictsFailed.value;
+    if (!conflictsFailed.value) conflictsRead.value = true;
   }
 
   async function refresh() {
@@ -210,16 +226,18 @@ export const useVersionCenterStore = defineStore('versionCenter', () => {
   /**
    * Ask the renamer to try each skipped torrent again on its next tick, a few
    * at a time. A failed one does not stop the others and keeps its error; the
-   * list is read once, after all of them ran.
+   * list is read once, after all of them ran. A failure whose row is gone
+   * after that read counts as `gone`, not `failed`: there is nothing to retry.
    */
   async function retryRenameConflicts(
     torrentIds: readonly number[]
   ): Promise<RetryOutcome> {
-    const outcome: RetryOutcome = { done: 0, failed: 0 };
+    const outcome: RetryOutcome = { done: 0, failed: 0, gone: 0 };
     const ids = [...new Set(torrentIds)];
     if (retrying.value || ids.length === 0) return outcome;
     retrying.value = true;
     for (const id of ids) renameRuns.value[id] = { phase: 'queued' };
+    const failedIds: number[] = [];
     try {
       await runBySlot({
         items: ids,
@@ -236,11 +254,15 @@ export const useVersionCenterStore = defineStore('versionCenter', () => {
               phase: 'error',
               error: toVersionApiError(err),
             };
-            outcome.failed += 1;
+            failedIds.push(id);
           }
         },
       });
       await refreshConflicts();
+      for (const id of failedIds) {
+        if (renameRuns.value[id]?.phase === 'error') outcome.failed += 1;
+        else outcome.gone += 1;
+      }
     } finally {
       retrying.value = false;
     }
@@ -254,6 +276,7 @@ export const useVersionCenterStore = defineStore('versionCenter', () => {
     loading,
     loadFailed,
     conflictCount,
+    allClear,
     decisions,
     runs,
     applying,

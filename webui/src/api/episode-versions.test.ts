@@ -114,4 +114,43 @@ describe('apiEpisodeVersions', () => {
     ]);
     expect(reply).toEqual({ msg_en: 'cleared', msg_zh: '已清除' });
   });
+
+  const loginPage = '<!DOCTYPE html><title>Sign in</title>';
+
+  it('refuses a rename-conflict list that is not one', async () => {
+    for (const data of [
+      loginPage,
+      {},
+      { conflicts: 'none' },
+      { conflicts: [{ torrent_id: '3', torrent_name: 'a' }] },
+    ]) {
+      vi.mocked(axios.get).mockResolvedValueOnce({ data });
+      await expect(apiEpisodeVersions.listRenameConflicts()).rejects.toThrow(
+        'Unexpected reply'
+      );
+    }
+  });
+
+  it('accepts a skipped rename with no bangumi, hash or target', async () => {
+    const orphan = {
+      torrent_id: 3,
+      bangumi_id: null,
+      bangumi_title: '',
+      torrent_name: 'a.mkv',
+      torrent_hash: null,
+      conflict_target: null,
+    };
+    vi.mocked(axios.get).mockResolvedValue({ data: { conflicts: [orphan] } });
+
+    expect(await apiEpisodeVersions.listRenameConflicts()).toEqual([orphan]);
+  });
+
+  it('refuses a retry answered with anything but a receipt', async () => {
+    for (const data of [loginPage, null, {}, { msg_en: 1 }]) {
+      vi.mocked(axios.post).mockResolvedValueOnce({ data });
+      await expect(apiEpisodeVersions.retryRenameConflict(4)).rejects.toThrow(
+        'Unexpected reply'
+      );
+    }
+  });
 });
