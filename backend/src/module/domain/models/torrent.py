@@ -104,6 +104,8 @@ class Torrent(Base, TimestampMixin, VersionMixin):
             unique=True,
             sqlite_where=text("hash IS NOT NULL AND bangumi_id IS NULL"),
         ),
+        Index("ix_torrent_bangumi_state", "bangumi_id", "state"),
+        Index("ix_torrent_rss_id", "rss_id"),
     )
 
     id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
