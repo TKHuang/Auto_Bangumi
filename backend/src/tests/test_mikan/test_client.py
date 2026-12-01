@@ -1,13 +1,12 @@
 """MikanClient HTTP wrapper tests."""
 import pytest
-from pytest_httpx import HTTPXMock
 
 from module.mikan.client import MikanClient, MikanFetchError
 
 
 @pytest.mark.unit
 class TestMikanClientFetchEpisode:
-    async def test_fetches_episode_page(self, httpx_mock: HTTPXMock):
+    async def test_fetches_episode_page(self, httpx_mock):
         httpx_mock.add_response(
             url="https://mikanani.me/Home/Episode/abc123",
             text="<html><body>ok</body></html>",
@@ -18,7 +17,7 @@ class TestMikanClientFetchEpisode:
         assert status == 200
         assert "<html>" in html
 
-    async def test_uses_configured_base_url(self, httpx_mock: HTTPXMock):
+    async def test_uses_configured_base_url(self, httpx_mock):
         httpx_mock.add_response(
             url="https://custom-mirror.example/Home/Episode/xyz",
             text="<html></html>",
@@ -26,9 +25,9 @@ class TestMikanClientFetchEpisode:
         )
         async with MikanClient(base_url="https://custom-mirror.example", timeout_seconds=5) as c:
             await c.fetch_episode_page("xyz")
-        # pytest_httpx fails if no matching request
+        # httpx_mock fails if no matching request
 
-    async def test_raises_on_http_503(self, httpx_mock: HTTPXMock):
+    async def test_raises_on_http_503(self, httpx_mock):
         httpx_mock.add_response(
             url="https://mikanani.me/Home/Episode/boom",
             status_code=503,
@@ -39,7 +38,7 @@ class TestMikanClientFetchEpisode:
                 await c.fetch_episode_page("boom")
         assert exc.value.status == 503
 
-    async def test_raises_on_http_429(self, httpx_mock: HTTPXMock):
+    async def test_raises_on_http_429(self, httpx_mock):
         httpx_mock.add_response(
             url="https://mikanani.me/Home/Episode/throttled",
             status_code=429,
@@ -49,7 +48,7 @@ class TestMikanClientFetchEpisode:
                 await c.fetch_episode_page("throttled")
         assert exc.value.status == 429
 
-    async def test_raises_on_network_error(self, httpx_mock: HTTPXMock):
+    async def test_raises_on_network_error(self, httpx_mock):
         import httpx
         httpx_mock.add_exception(httpx.ConnectError("boom"))
         async with MikanClient(base_url="https://mikanani.me", timeout_seconds=1) as c:

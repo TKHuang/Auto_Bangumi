@@ -3,7 +3,6 @@ from pathlib import Path
 from unittest.mock import patch
 
 import pytest
-from pytest_httpx import HTTPXMock
 
 from module.concurrency.rate_limiter import RateLimiter
 from module.mikan.client import MikanClient
@@ -25,7 +24,7 @@ def fake_limiter():
 @pytest.mark.integration
 class TestMikanResolverCacheHit:
     async def test_returns_cached_ok_without_network(
-        self, db_session, fake_limiter, httpx_mock: HTTPXMock
+        self, db_session, fake_limiter, httpx_mock
     ):
         repo = MikanEpisodeRefRepository(db_session)
         await repo.upsert(
@@ -51,7 +50,7 @@ class TestMikanResolverCacheHit:
 @pytest.mark.integration
 class TestMikanResolverCacheMiss:
     async def test_fetches_parses_persists(
-        self, db_session, fake_limiter, httpx_mock: HTTPXMock
+        self, db_session, fake_limiter, httpx_mock
     ):
         httpx_mock.add_response(
             url="https://mikanani.me/Home/Episode/newhash",
@@ -90,7 +89,7 @@ class TestMikanResolverCacheMiss:
         assert row.poster_url == "posters/abc12345.jpg"
 
     async def test_poster_fetch_failure_drops_unrenderable_url(
-        self, db_session, fake_limiter, httpx_mock: HTTPXMock
+        self, db_session, fake_limiter, httpx_mock
     ):
         """If the poster image can't be cached locally, store None — never the
         raw Mikan-relative path. The WebUI can only render a local 'posters/*'
@@ -124,7 +123,7 @@ class TestMikanResolverCacheMiss:
         assert row.poster_url is None
 
     async def test_non_mikan_page_persists_as_non_mikan(
-        self, db_session, fake_limiter, httpx_mock: HTTPXMock
+        self, db_session, fake_limiter, httpx_mock
     ):
         httpx_mock.add_response(
             url="https://mikanani.me/Home/Episode/notmikan",
@@ -143,7 +142,7 @@ class TestMikanResolverCacheMiss:
         assert row.parse_status == "non_mikan"
 
     async def test_http_error_persists_as_failed_and_records_limiter(
-        self, db_session, fake_limiter, httpx_mock: HTTPXMock
+        self, db_session, fake_limiter, httpx_mock
     ):
         httpx_mock.add_response(
             url="https://mikanani.me/Home/Episode/boom",
@@ -168,7 +167,7 @@ class TestMikanResolverSkipsCachedNonMikan:
     """Once cached as non_mikan, never retried per spec §6.1."""
 
     async def test_cached_non_mikan_is_not_refetched(
-        self, db_session, fake_limiter, httpx_mock: HTTPXMock
+        self, db_session, fake_limiter, httpx_mock
     ):
         repo = MikanEpisodeRefRepository(db_session)
         await repo.upsert(info_hash="skip", parse_status="non_mikan")
