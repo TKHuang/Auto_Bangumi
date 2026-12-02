@@ -658,6 +658,7 @@ class TorrentRepository:
         torrent.renamed_file_count = file_count
         torrent.rename_status = RenameStatus.DONE
         torrent.rename_conflict_target = None
+        torrent.rename_error = None
         if cloud_path:
             torrent.pikpak_cloud_path = cloud_path
 
@@ -681,26 +682,30 @@ class TorrentRepository:
             raise ValueError(f"Torrent with id {id} not found")
         torrent.rename_status = RenameStatus.CONFLICT
         torrent.rename_conflict_target = conflict_target
+        torrent.rename_error = None
         await self.session.flush()
 
     async def clear_rename_conflict(self, id: int) -> None:
-        """Move a CONFLICT row back to PENDING so the next rename tick retries."""
+        """Move a CONFLICT or ERROR row back to PENDING so the next rename
+        tick retries it."""
         torrent = await self.session.get(Torrent, id)
         if not torrent:
             raise ValueError(f"Torrent with id {id} not found")
         torrent.rename_status = RenameStatus.PENDING
         torrent.rename_conflict_target = None
+        torrent.rename_error = None
         await self.session.flush()
 
     async def get_rename_conflicts(
         self, bangumi_id: Optional[int] = None
     ) -> list[Torrent]:
-        """Return all torrents currently stuck on a rename name conflict.
+        """Return all torrents whose rename stopped on a name conflict or
+        failed (``ERROR``, retried every tick): the ones the user should see.
 
         Optionally narrow to a single bangumi.
         """
         stmt = select(Torrent).where(
-            Torrent.rename_status == RenameStatus.CONFLICT,
+            Torrent.rename_status.in_([RenameStatus.CONFLICT, RenameStatus.ERROR]),
             Torrent.state != TorrentState.EXCLUDED,
         )
         if bangumi_id is not None:
@@ -742,6 +747,7 @@ class TorrentRepository:
             "renamed_file_count": None,
             "rename_status": RenameStatus.PENDING,
             "rename_conflict_target": None,
+            "rename_error": None,
         }
         stmt = (
             update(Torrent)

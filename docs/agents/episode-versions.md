@@ -92,7 +92,7 @@ The WebUI reads and answers slots through `services/version_center.py` (routes a
 - A switch, follow-latest, retry or resolve writes only the intent (the pin, a requested swap), conditional on `slot_version`, and wakes the worker. It answers 409 when `slot_version` is stale or a swap is in flight.
 - A choice that the hold's reason does not offer (`allowed_actions_for_hold_reason`) answers 422.
 - `keep_current` is the one choice that calls the downloader itself (`retire_member_file`, by id, in the downloader lane).
-- `GET /bangumi/rename-conflicts` lists only conflicts with no slot member. Held versions are in `GET /bangumi/version-conflicts`.
+- `GET /bangumi/rename-conflicts` lists only conflicts with no slot member, and failed renames (`rename_status=error`, the reason in `rename_error`: `no_media`, `unparsed`, `downloader`, `subtitle`). A failed rename is retried every tick; a conflict waits for the retry. Held versions are in `GET /bangumi/version-conflicts`.
 
 ## Episode counts on a bangumi card
 

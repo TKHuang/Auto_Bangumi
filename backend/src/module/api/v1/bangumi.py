@@ -278,10 +278,12 @@ async def list_rename_conflicts(
     bangumi_id: Optional[int] = Query(default=None),
     session: AsyncSession = Depends(get_db_session),
 ):
-    """List torrents that the renamer skipped due to a name collision.
+    """List torrents that were not renamed: skipped on a name collision
+    (``status`` ``conflict``) or failed (``status`` ``error``, with the reason
+    in ``error``).
 
-    These torrents are stuck on ``rename_status=CONFLICT`` and the auto-renamer
-    will NOT retry them. The user must either delete one of the duplicates
+    A conflict stays on ``rename_status=CONFLICT`` and the auto-renamer
+    will NOT retry it; an error is retried on every rename tick. The user must either delete one of the duplicates
     (``DELETE /bangumi/torrent/{torrent_id}``), tweak the bangumi rule so the
     targets no longer collide, or call
     ``POST /bangumi/rename-conflicts/{torrent_id}/retry`` to ask the renamer
@@ -312,6 +314,8 @@ async def list_rename_conflicts(
                     "torrent_name": row.name,
                     "torrent_hash": row.hash,
                     "conflict_target": row.rename_conflict_target,
+                    "status": row.rename_status.value,
+                    "error": row.rename_error,
                 }
                 for row in rows
             ],
@@ -327,7 +331,7 @@ async def retry_rename_conflict(
     torrent_id: int,
     session: AsyncSession = Depends(get_db_session),
 ):
-    """Move a CONFLICT row back to PENDING so the renamer retries it.
+    """Move a CONFLICT or ERROR row back to PENDING so the renamer retries it.
 
     Use after the user has manually resolved the collision (e.g. removed the
     duplicate file in the cloud, or changed the bangumi rule).

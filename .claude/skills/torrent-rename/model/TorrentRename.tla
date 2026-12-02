@@ -8,8 +8,9 @@
                  _unrenamed_base_stmt returns (renamed_at NULL, not CONFLICT)
                  and their bangumi's title/season/offset
      JobRenames  downloader.torrents_rename_file -> RenameOutcome OK/CONFLICT/ERROR
-     JobCommits  services/renamer.py:350-371: OK -> DONE + renamed_at;
-                 CONFLICT -> CONFLICT; ERROR -> row left as it was
+     JobCommits  services/renamer.py _rename: OK -> DONE + renamed_at;
+                 CONFLICT -> CONFLICT; ERROR -> ERROR + rename_error (a row
+                 with renamed_at set is never renamed, so never marked)
    Edit rule: services/bangumi_rules.py _update_rule
      EditSaves   rename_lock_guard() (409 when held), update_if_unchanged; when
                  title or season changed: clear_rename_status (PENDING,
@@ -18,7 +19,8 @@
      then UserReads / UserRenames / UserCommits = RenamerService.rename_bangumi
    Re-rename: services/bangumi_rules.py retrigger_rename (rename lock, clears
      and renames) and api/v1/series.py title change (same, under the lock).
-   Retry conflict: api/v1/bangumi.py retry_rename_conflict -> clear_rename_conflict
+   Retry conflict or error: api/v1/bangumi.py retry_rename_conflict ->
+     clear_rename_conflict (PENDING)
 
    The title stands for title and season: both name the file the same way. *)
 EXTENDS Naturals
@@ -48,7 +50,8 @@ Outcomes == {"ok", "conflict", "error"}
 Written(out, rule) ==
     CASE out = "ok" -> /\ status' = "done" /\ renamedAt' = TRUE
       [] out = "conflict" -> /\ status' = "conflict" /\ UNCHANGED renamedAt
-      [] OTHER -> UNCHANGED <<status, renamedAt>>
+      [] OTHER -> /\ status' = IF renamedAt THEN status ELSE "error"
+                  /\ UNCHANGED renamedAt
 
 JobStarts ==
     /\ job = "idle" /\ lock = "free"
@@ -123,7 +126,7 @@ UserReleases ==
     /\ UNCHANGED <<title, offset, file, status, renamedAt, job, jobIncl, jobRule, jobOut>>
 
 RetryConflict ==
-    /\ status = "conflict"
+    /\ status \in {"conflict", "error"}
     /\ status' = "pending"
     /\ UNCHANGED <<title, offset, file, renamedAt, lock, job, jobIncl, jobRule, jobOut,
                    user, userRule, userOut>>
@@ -136,7 +139,7 @@ Next ==
 
 TypeOK ==
     /\ file \in Names
-    /\ status \in {"pending", "done", "conflict"}
+    /\ status \in {"pending", "done", "conflict", "error"}
     /\ lock \in {"free", "job", "user"}
 
 Idle == job = "idle" /\ user = "idle"

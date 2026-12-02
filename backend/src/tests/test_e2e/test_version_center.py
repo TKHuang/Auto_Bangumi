@@ -601,6 +601,24 @@ class TestConflicts:
 
         assert [c["torrent_id"] for c in conflicts] == [ids["plain"]]
 
+    def test_rename_conflicts_list_a_failed_rename_with_its_reason(self, authed_client):
+        client, _, _ = authed_client
+
+        def failed(s, bangumi, slot, ids):
+            torrent = Torrent(bangumi_id=bangumi.id, name="[Group] Show - 11", hash="8" * 40, url="u",
+                              rename_status=RenameStatus.ERROR, rename_error="no_media")
+            s.add(torrent)
+            s.flush()
+            ids["failed"] = torrent.id
+
+        ids = seed(failed)
+
+        [row] = client.get("/api/v1/bangumi/rename-conflicts").json()["conflicts"]
+        assert (row["torrent_id"], row["status"], row["error"]) == (ids["failed"], "error", "no_media")
+
+        assert client.post(f"/api/v1/bangumi/rename-conflicts/{ids['failed']}/retry").status_code == 200
+        assert client.get("/api/v1/bangumi/rename-conflicts").json()["conflicts"] == []
+
 
 @pytest.mark.e2e
 class TestVersionSettings:

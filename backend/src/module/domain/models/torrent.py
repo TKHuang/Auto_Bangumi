@@ -74,14 +74,25 @@ class RenameStatus(str, enum.Enum):
                        and the user can decide what to do (delete one of
                        the duplicates, rename with a quality suffix, etc.).
                        The renamer will not auto-retry; the user must act.
-      * ``ERROR``    — transient failure (network, missing file). The
-                       renamer will retry on the next tick.
+      * ``ERROR``    — the rename failed for another reason; ``rename_error``
+                       holds why (``RenameError``). The renamer retries it
+                       on every tick, and the WebUI lists it with the
+                       reason until a rename succeeds.
     """
 
     PENDING = "pending"
     DONE = "done"
     CONFLICT = "conflict"
     ERROR = "error"
+
+
+class RenameError(str, enum.Enum):
+    """Why the latest rename of a torrent failed (``rename_error``)."""
+
+    NO_MEDIA = "no_media"  # the downloader lists no video file for it
+    UNPARSED = "unparsed"  # no episode number could be read from its names
+    DOWNLOADER = "downloader"  # the downloader refused or failed the rename
+    SUBTITLE = "subtitle"  # a subtitle could not be parsed or renamed
 
 
 class Torrent(Base, TimestampMixin, VersionMixin):
@@ -140,6 +151,7 @@ class Torrent(Base, TimestampMixin, VersionMixin):
     rename_conflict_target: Mapped[Optional[str]] = mapped_column(
         String, nullable=True
     )
+    rename_error: Mapped[Optional[str]] = mapped_column(String, nullable=True)
     pikpak_cloud_path: Mapped[Optional[str]] = mapped_column(String, nullable=True)
     pikpak_task_id: Mapped[Optional[str]] = mapped_column(String, nullable=True)
     mikan_bangumi_id: Mapped[Optional[int]] = mapped_column(Integer, nullable=True)

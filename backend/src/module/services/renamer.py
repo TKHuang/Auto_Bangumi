@@ -20,7 +20,7 @@ from module.domain.episode_naming import (
 )
 from module.domain.episode_versions import EpisodeKey, VersionPolicy
 from module.domain.models.bangumi import Bangumi
-from module.domain.models.torrent import RenameStatus, Torrent
+from module.domain.models.torrent import RenameError, RenameStatus, Torrent
 from module.domain.parser.title_parser import TitleParser
 from module.domain.value_objects import (
     MEDIA_EXTENSIONS,
@@ -284,6 +284,7 @@ class RenamerService:
 
         rename_successes: list[tuple[int, int]] = []
         rename_conflicts: list[tuple[int, str]] = []
+        rename_errors: list[tuple[int, RenameError]] = []
         named: list[VersionPlan] = []
         unmanaged: list[tuple[VersionPlan, str]] = []
         planner = SlotPlanner(self.session, self.policy)
@@ -314,9 +315,7 @@ class RenamerService:
                 retry_subtitles=retry_subtitles,
                 holds_name=plan is not None and plan.kind is PlanKind.ACTIVE,
             )
-            if outcome is None:
-                continue
-            success, file_count, conflict_target = outcome
+            success, file_count, conflict_target, error = outcome
             if conflict_target is not None:
                 rename_conflicts.append((db_torrent.id, conflict_target))
                 if plan is not None and plan.kind is PlanKind.PLACE:
@@ -331,8 +330,10 @@ class RenamerService:
                     f"[Renamer] Successfully renamed torrent {db_torrent.id} with {file_count} files"
                 )
             else:
+                error = error or RenameError.DOWNLOADER
+                rename_errors.append((db_torrent.id, error))
                 logger.warning(
-                    f"[Renamer] Failed to rename torrent {db_torrent.id}"
+                    f"[Renamer] Failed to rename torrent {db_torrent.id}: {error.value}"
                 )
 
         for plan in named:
@@ -350,6 +351,7 @@ class RenamerService:
                 db_torrent.renamed_file_count = file_count
                 db_torrent.rename_status = RenameStatus.DONE
                 db_torrent.rename_conflict_target = None
+                db_torrent.rename_error = None
             renamed_results.append(
                 {"torrent_id": torrent_id, "file_count": file_count}
             )
@@ -359,11 +361,18 @@ class RenamerService:
             if db_torrent:
                 db_torrent.rename_status = RenameStatus.CONFLICT
                 db_torrent.rename_conflict_target = target
+                db_torrent.rename_error = None
             renamed_results.append(
                 {"torrent_id": torrent_id, "file_count": 0, "conflict": target}
             )
 
-        if rename_successes or rename_conflicts or named or unmanaged:
+        for torrent_id, error in rename_errors:
+            db_torrent = torrents_by_id.get(torrent_id)
+            if db_torrent:
+                db_torrent.rename_status = RenameStatus.ERROR
+                db_torrent.rename_error = error.value
+
+        if rename_successes or rename_conflicts or rename_errors or named or unmanaged:
             await self.session.commit()
 
         await self._notify_holds(planned)
@@ -466,11 +475,13 @@ class RenamerService:
         *,
         retry_subtitles: bool,
         holds_name: bool = False,
-    ) -> Optional[tuple[bool, int, Optional[str]]]:
+    ) -> tuple[bool, int, Optional[str], Optional[RenameError]]:
         """Rename one torrent's media files, then its subtitles.
 
-        Returns ``(success, file_count, conflict_target)``, or ``None`` when a
-        subtitle rename errors: the torrent is then left for the next run.
+        Returns ``(success, file_count, conflict_target, error)``; ``error``
+        says why an unsuccessful rename failed. A subtitle that fails to
+        rename makes it ``SUBTITLE`` even when the media renamed: the torrent
+        is then renamed again on the next run.
         ``retry_subtitles`` renames subtitles even when the media rename failed.
         ``holds_name``: its episode slot made this release the one under the
         official name, so another torrent listing that name is the release it
@@ -478,8 +489,9 @@ class RenamerService:
         """
         success = False
         file_count = 0
+        error: Optional[RenameError] = None
         if len(media_files) == 1:
-            success, file_count, conflict_target = await self._rename_single_file(
+            success, file_count, conflict_target, error = await self._rename_single_file(
                 torrent_info,
                 media_files[0],
                 db_torrent.name,
@@ -488,7 +500,7 @@ class RenamerService:
                 [] if holds_name else all_torrent_info,
             )
         elif len(media_files) > 1:
-            success, file_count, conflict_target = await self._rename_collection(
+            success, file_count, conflict_target, error = await self._rename_collection(
                 torrent_info,
                 media_files,
                 bangumi,
@@ -499,8 +511,9 @@ class RenamerService:
                 f"[Renamer] Torrent {db_torrent.id} has no media files"
             )
             conflict_target = None
+            error = RenameError.NO_MEDIA
         if conflict_target is not None:
-            return success, file_count, conflict_target
+            return success, file_count, conflict_target, None
 
         if subtitle_files and (success or retry_subtitles or not media_files):
             subtitle_outcome, subtitle_conflict = await self._rename_subtitles(
@@ -510,10 +523,10 @@ class RenamerService:
                 downloader,
             )
             if subtitle_conflict is not None:
-                return success, file_count, subtitle_conflict
+                return success, file_count, subtitle_conflict, None
             if subtitle_outcome == RenameOutcome.ERROR:
-                return None
-        return success, file_count, None
+                return False, file_count, None, RenameError.SUBTITLE
+        return success, file_count, None, error
 
     async def _rename_single_file(
         self,
@@ -523,17 +536,18 @@ class RenamerService:
         bangumi: Bangumi,
         downloader: DownloaderProtocol,
         all_torrent_info: list,
-    ) -> tuple[bool, int, Optional[str]]:
-        """Returns (success, file_count, conflict_target).
+    ) -> tuple[bool, int, Optional[str], Optional[RenameError]]:
+        """Returns (success, file_count, conflict_target, error).
 
         conflict_target is a non-None target path string when a rename was
-        skipped due to a collision (spec §10.3).
+        skipped due to a collision (spec §10.3); error says why a rename
+        failed otherwise.
         """
         _season = bangumi.season
         _title = bangumi.title
         ep = self._parse_episode(torrent_info, media_path, source_torrent_name, bangumi)
         if ep is None:
-            return False, 0, None
+            return False, 0, None, RenameError.UNPARSED
 
         new_path = self.generate_rename_path(
             ep, _title, self.rename_method
@@ -545,7 +559,7 @@ class RenamerService:
 
         if media_path == new_path:
             logger.debug("[Renamer] Skipped (same path): %s", media_path)
-            return True, 1, None
+            return True, 1, None, None
 
         if self._target_exists_with_different_hash(
             all_torrent_info, torrent_info.hash, new_path,
@@ -554,22 +568,22 @@ class RenamerService:
                 f"[Renamer] Conflict: '{new_path}' already exists for a "
                 f"different torrent — skipping (spec §10.3)"
             )
-            return False, 0, new_path
+            return False, 0, new_path, None
 
         outcome = await downloader.torrents_rename_file(
             torrent_info, media_path, new_path
         )
         if outcome == RenameOutcome.OK:
-            return True, 1, None
+            return True, 1, None, None
         if outcome == RenameOutcome.CONFLICT:
             logger.warning(
                 "[Renamer] Downloader-reported name conflict for '%s' -> '%s'",
                 media_path,
                 new_path,
             )
-            return False, 0, new_path
+            return False, 0, new_path, None
         logger.warning(f"[Renamer] rename_torrent_file failed: {media_path}")
-        return False, 0, None
+        return False, 0, None, RenameError.DOWNLOADER
 
     def _parse_episode(
         self,
@@ -636,8 +650,11 @@ class RenamerService:
         media_files: list[str],
         bangumi: Bangumi,
         downloader: DownloaderProtocol,
-    ) -> tuple[bool, int, Optional[str]]:
-        """Returns ``(success, file_count, conflict_target)``.
+    ) -> tuple[bool, int, Optional[str], Optional[RenameError]]:
+        """Returns ``(success, file_count, conflict_target, error)``.
+
+        A file that already carries its official name counts as renamed, so
+        a collection renamed again after a retrigger is done, not failed.
 
         For multi-file torrents we still report the *first* file that
         encounters a name conflict. Other files in the same torrent that
@@ -650,6 +667,8 @@ class RenamerService:
         _title = bangumi.title
         _offset = bangumi.offset or 0
         rename_plan: list[tuple[str, str]] = []
+        already_named = 0
+        unparsed = 0
         for media_path in media_files:
             if not self._is_media_file(media_path):
                 continue
@@ -660,6 +679,7 @@ class RenamerService:
             )
             if not ep:
                 logger.warning(f"[Renamer] Failed to parse: {media_path}")
+                unparsed += 1
                 continue
 
             ep = self._apply_offset(ep, _offset)
@@ -668,6 +688,7 @@ class RenamerService:
 
             new_path = self.generate_rename_path(ep, _title, self.rename_method)
             if media_path == new_path:
+                already_named += 1
                 continue
 
             rename_plan.append((media_path, new_path))
@@ -691,7 +712,7 @@ class RenamerService:
                         target_path,
                         media_path,
                     )
-                    return False, 0, target_path
+                    return False, 0, target_path, None
 
                 torrent_ep = self.parser.torrent_parser(
                     torrent_name=torrent_info.name,
@@ -699,10 +720,10 @@ class RenamerService:
                     season=_season,
                 )
                 if not torrent_ep:
-                    return False, 0, target_path
+                    return False, 0, target_path, None
                 torrent_ep = self._apply_offset(torrent_ep, _offset)
                 if torrent_ep is None:
-                    return False, 0, target_path
+                    return False, 0, target_path, None
                 episode_target = self.generate_rename_path(
                     torrent_ep, _title, self.rename_method
                 )
@@ -717,7 +738,7 @@ class RenamerService:
                     "[Renamer] Collection target '%s' has duplicate source labels",
                     target_path,
                 )
-                return False, 0, target_path
+                return False, 0, target_path, None
             for index, disambiguated_target in disambiguated:
                 media_path, _ = rename_plan[index]
                 rename_plan[index] = (media_path, disambiguated_target)
@@ -729,7 +750,7 @@ class RenamerService:
                 for target in final_targets
                 if final_targets.count(target) > 1
             )
-            return False, 0, conflict_target
+            return False, 0, conflict_target, None
 
         renamed_count = 0
         for media_path, new_path in rename_plan:
@@ -745,12 +766,15 @@ class RenamerService:
                     media_path,
                     new_path,
                 )
-                return False, 0, new_path
+                return False, 0, new_path, None
             else:
                 logger.warning(f"[Renamer] {media_path} rename failed")
-                return False, 0, None
+                return False, 0, None, RenameError.DOWNLOADER
 
-        return renamed_count > 0, renamed_count, None
+        named = renamed_count + already_named
+        if named > 0:
+            return True, named, None, None
+        return False, 0, None, RenameError.UNPARSED if unparsed else RenameError.NO_MEDIA
 
     @staticmethod
     def _source_edition_label(media_path: str) -> str | None:

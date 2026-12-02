@@ -10,7 +10,12 @@ from module.domain.models.bangumi import Bangumi
 from module.domain.models.series import Series
 from module.domain.models.torrent import RenameStatus, Torrent, TorrentState
 from module.domain.value_objects import EpisodeFile, EpisodeType, SubtitleFile
-from module.services.downloader.interface import RenameOutcome, TorrentFile, TorrentInfo
+from module.services.downloader.interface import (
+    DownloaderCapabilities,
+    RenameOutcome,
+    TorrentFile,
+    TorrentInfo,
+)
 from module.services.renamer import RenamerService
 
 # ---------------------------------------------------------------------------
@@ -1511,3 +1516,141 @@ class TestRenameAllMediaZero:
         await db_session.refresh(torrent)
         assert torrent.renamed_at is None
         assert torrent.renamed_file_count is None
+
+
+class TestRenameErrorStatus:
+    """A rename that fails for any reason but a name conflict is recorded as
+    ``RenameStatus.ERROR`` with the reason, so the WebUI can say why the
+    episode is not renamed; the renamer keeps retrying it."""
+
+    class FakeCloud:
+        capabilities = DownloaderCapabilities(can_stage=False, retire_actions=frozenset({"delete"}))
+
+        def __init__(self, files: dict[str, int], outcome=RenameOutcome.OK):
+            self.files = dict(files)
+            self.outcome = outcome
+
+        async def torrents_info(self, _tracked, **_kwargs):
+            return [
+                TorrentInfo(
+                    hash="err01",
+                    name="[Group] Test Bangumi - 05",
+                    state="completed",
+                    progress=1.0,
+                    save_path="Bangumi/Test Bangumi/Season 1",
+                    size=0,
+                    files=[TorrentFile(name=p, size=s, path=p) for p, s in self.files.items()],
+                )
+            ]
+
+        async def torrents_rename_file(self, _torrent, old_path, new_path):
+            if self.outcome == RenameOutcome.OK:
+                self.files[new_path] = self.files.pop(old_path)
+            return self.outcome
+
+    async def _torrent(self, db_session) -> Torrent:
+        series = await _add_series(db_session, title="Test Bangumi")
+        bangumi = Bangumi(series_id=series.id, group_name="Group")
+        db_session.add(bangumi)
+        await db_session.flush()
+        torrent = Torrent(
+            bangumi_id=bangumi.id,
+            name="[Group] Test Bangumi - 05",
+            url="https://example.com/err.torrent",
+            hash="err01",
+            state=TorrentState.COMPLETED,
+            downloaded=True,
+            renamed_at=None,
+        )
+        db_session.add(torrent)
+        await db_session.flush()
+        return torrent
+
+    async def _run(self, db_session, cloud) -> None:
+        await RenamerService(db_session, rename_method="advance").rename_all(cloud)
+
+    @pytest.mark.asyncio
+    async def test_downloader_failure_is_an_error_with_its_reason(self, db_session):
+        torrent = await self._torrent(db_session)
+        await self._run(
+            db_session,
+            self.FakeCloud({"[Group] Test Bangumi - 05.mkv": 1}, RenameOutcome.ERROR),
+        )
+        await db_session.refresh(torrent)
+        assert torrent.rename_status == RenameStatus.ERROR
+        assert torrent.rename_error == "downloader"
+        assert torrent.renamed_at is None
+
+    @pytest.mark.asyncio
+    async def test_no_video_file_is_an_error(self, db_session):
+        torrent = await self._torrent(db_session)
+        await self._run(db_session, self.FakeCloud({"_____padding_file_0_.txt": 1}))
+        await db_session.refresh(torrent)
+        assert torrent.rename_status == RenameStatus.ERROR
+        assert torrent.rename_error == "no_media"
+
+    @pytest.mark.asyncio
+    async def test_unreadable_episode_is_an_error(self, db_session):
+        torrent = await self._torrent(db_session)
+        service = RenamerService(db_session, rename_method="advance")
+        with patch.object(service, "_parse_episode", return_value=None):
+            await service.rename_all(self.FakeCloud({"[Group] Test Bangumi - 05.mkv": 1}))
+        await db_session.refresh(torrent)
+        assert torrent.rename_status == RenameStatus.ERROR
+        assert torrent.rename_error == "unparsed"
+
+    @pytest.mark.asyncio
+    async def test_subtitle_failure_is_an_error(self, db_session):
+        torrent = await self._torrent(db_session)
+        service = RenamerService(db_session, rename_method="advance")
+        with patch.object(
+            service,
+            "_rename_subtitles",
+            new_callable=AsyncMock,
+            return_value=(RenameOutcome.ERROR, None),
+        ):
+            await service.rename_all(
+                self.FakeCloud({"[Group] Test Bangumi - 05.mkv": 1, "[Group] Test Bangumi - 05.ass": 1})
+            )
+        await db_session.refresh(torrent)
+        assert torrent.rename_status == RenameStatus.ERROR
+        assert torrent.rename_error == "subtitle"
+
+    @pytest.mark.asyncio
+    async def test_an_error_is_retried_and_cleared_once_it_renames(self, db_session):
+        torrent = await self._torrent(db_session)
+        cloud = self.FakeCloud({"[Group] Test Bangumi - 05.mkv": 1}, RenameOutcome.ERROR)
+        await self._run(db_session, cloud)
+        cloud.outcome = RenameOutcome.OK
+        await self._run(db_session, cloud)
+        await db_session.refresh(torrent)
+        assert torrent.rename_status == RenameStatus.DONE
+        assert torrent.rename_error is None
+        assert torrent.renamed_at is not None
+
+    @pytest.mark.asyncio
+    async def test_collection_already_named_is_done(self, db_session):
+        """A retriggered collection whose files already carry their official
+        names has nothing left to rename; it must not stay pending forever."""
+        from module.repositories.torrent import TorrentRepository
+
+        torrent = await self._torrent(db_session)
+        cloud = self.FakeCloud(
+            {
+                "[Group] Test Bangumi [05-06]/[Group] Test Bangumi - 05.mkv": 1,
+                "[Group] Test Bangumi [05-06]/[Group] Test Bangumi - 06.mkv": 1,
+            }
+        )
+        await self._run(db_session, cloud)
+        await db_session.refresh(torrent)
+        assert torrent.rename_status == RenameStatus.DONE
+        named = dict(cloud.files)
+
+        await TorrentRepository(db_session).clear_rename_status(torrent.bangumi_id)
+        await db_session.commit()
+        await self._run(db_session, cloud)
+
+        await db_session.refresh(torrent)
+        assert cloud.files == named
+        assert torrent.rename_status == RenameStatus.DONE
+        assert torrent.renamed_file_count == 2
