@@ -123,7 +123,7 @@ describe('ab-unsubscribe-dialog', () => {
     expect(unsubscribeCard).toHaveBeenCalledWith(10, {
       keep_bangumi: true,
       confirm_shared_rss: false,
-      confirmed_bangumi_ids: null,
+      confirmed_bangumi_keys: null,
       manual_mikan_url: null,
     });
   });
@@ -156,9 +156,9 @@ describe('ab-unsubscribe-dialog', () => {
 
   it('lets a shared feed go only after the owner accepts every show it takes', async () => {
     const shared = [
-      { id: 10, official_title: 'A', deleted: false },
-      { id: 11, official_title: 'B', deleted: false },
-      { id: 12, official_title: 'C', deleted: true },
+      { id: 10, key: '10:a', official_title: 'A', deleted: false },
+      { id: 11, key: '11:b', official_title: 'B', deleted: false },
+      { id: 12, key: '12:c', official_title: 'C', deleted: true },
     ];
     const w = mountDialog(
       source({ kind: 'shared_rss', shared_bangumis: shared })
@@ -171,16 +171,16 @@ describe('ab-unsubscribe-dialog', () => {
     expect(submit(w).attributes('disabled')).toBeUndefined();
   });
 
-  it('sends the cards the owner accepted and asks again when the feed changed meanwhile', async () => {
+  it('sends the cards the owner accepted by their keys and asks again when the feed changed meanwhile', async () => {
     const shared = [
-      { id: 10, official_title: 'A', deleted: false },
-      { id: 11, official_title: 'B', deleted: false },
+      { id: 10, key: '10:a', official_title: 'A', deleted: false },
+      { id: 11, key: '11:b', official_title: 'B', deleted: false },
     ];
     unsubscribeCard.mockRejectedValueOnce({
       error_code: 'shared_rss_confirm_required',
       shared_bangumis: [
         ...shared,
-        { id: 13, official_title: 'D', deleted: false },
+        { id: 13, key: '13:d', official_title: 'D', deleted: false },
       ],
     });
     const w = mountDialog(
@@ -194,7 +194,7 @@ describe('ab-unsubscribe-dialog', () => {
       10,
       expect.objectContaining({
         confirm_shared_rss: true,
-        confirmed_bangumi_ids: [10, 11],
+        confirmed_bangumi_keys: ['10:a', '11:b'],
       })
     );
     expect(w.text()).toContain('D');

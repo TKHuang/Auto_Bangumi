@@ -65,6 +65,8 @@ async function submitResolve() {
       mikan_bangumi_url: resolveUrl.value.trim(),
       title: resolveTitle.value.trim(),
       season: resolveSeason.value,
+      rss_id: resolveTarget.value.rss_id,
+      first_seen_at: resolveTarget.value.first_seen_at,
     });
     closeResolve();
     await refresh();

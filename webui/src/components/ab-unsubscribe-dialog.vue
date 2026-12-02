@@ -115,8 +115,8 @@ async function submit() {
     const result = await apiMikan.unsubscribeCard(props.source.bangumi_id, {
       keep_bangumi: keep.value,
       confirm_shared_rss: isShared.value ? confirmShared.value : false,
-      confirmed_bangumi_ids: isShared.value
-        ? sharedList.value.map((b) => b.id)
+      confirmed_bangumi_keys: isShared.value
+        ? sharedList.value.map((b) => b.key)
         : null,
       manual_mikan_url: idsMissing.value ? manualUrl.value.trim() : null,
     });

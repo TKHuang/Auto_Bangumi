@@ -148,6 +148,8 @@ export interface BindRssResult {
 
 export interface SharedBangumi {
   id: number;
+  /** The card in a string no other row shares (ids are reused). */
+  key: string;
   official_title: string;
   deleted: boolean;
 }
@@ -176,8 +178,8 @@ export interface SubscriptionSource {
 export interface UnsubscribeCardBody {
   keep_bangumi: boolean;
   confirm_shared_rss?: boolean;
-  /** The cards the owner saw the shared feed take along. */
-  confirmed_bangumi_ids?: number[] | null;
+  /** The cards the owner saw the shared feed take along (their keys). */
+  confirmed_bangumi_keys?: string[] | null;
   manual_mikan_url?: string | null;
 }
 

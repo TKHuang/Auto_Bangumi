@@ -22,6 +22,9 @@ export interface ResolveRequest {
   mikan_bangumi_url: string;
   title: string;
   season?: number;
+  /** The queued row the owner looked at; another one answers 409. */
+  rss_id?: number;
+  first_seen_at?: string | null;
 }
 
 export interface ResolveResult {
