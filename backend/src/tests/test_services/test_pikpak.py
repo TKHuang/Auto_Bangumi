@@ -2668,6 +2668,51 @@ class TestCollectionRetriggerRootFiles:
         assert files[0].name == f"{self.FOLDER_NAME}/ep01.mkv"
         assert files[1].name == f"{self.FOLDER_NAME}/ep02.mkv"
 
+    @pytest.mark.asyncio
+    async def test_task_that_saved_the_torrent_file_is_an_error_not_the_season(
+        self, pikpak_downloader, mock_pikpak_api
+    ):
+        """PikPak sometimes fetches a Mikan ``.torrent`` URL as a plain file:
+        the task completes with ``file_name`` ``<hash>.torrent`` and no
+        episode. It is a failed download, and it must not take the other
+        episodes in the season folder as its files (prod torrent 1036)."""
+        _, mock_instance = mock_pikpak_api
+        torrent_hash = "24fe1aa35f507c2edc30492d44309e7d913f91f9"
+        mock_instance.offline_list = AsyncMock(
+            return_value={
+                "tasks": [
+                    {
+                        "id": "task_torrent_file",
+                        "name": f"{torrent_hash}.torrent",
+                        "phase": "PHASE_TYPE_COMPLETE",
+                        "progress": 100,
+                        "file_url": (
+                            "https://mikanani.me/Download/20260629/"
+                            f"{torrent_hash}.torrent"
+                        ),
+                        "file_name": f"{torrent_hash}.torrent",
+                        "file_size": 0,
+                    }
+                ]
+            }
+        )
+        mock_instance.path_to_id = AsyncMock(side_effect=resolve_every_path("season_id"))
+        mock_instance.file_list = AsyncMock(
+            return_value={
+                "files": [
+                    {"id": "e2", "name": "Rakudai S01E02.mkv", "kind": "drive#file"},
+                    {"id": "e3", "name": "Rakudai S01E03.mkv", "kind": "drive#file"},
+                    {"id": "t", "name": f"{torrent_hash}.torrent", "kind": "drive#file"},
+                ]
+            }
+        )
+        tracked = track([torrent_hash], "Bangumi/Rakudai/Season 1")
+
+        assert await pikpak_downloader.torrents_info(tracked, status_filter="completed") == []
+        [info] = await pikpak_downloader.torrents_info(tracked)
+        assert info.state == "error"
+        assert info.files == []
+
 
 class TestListDirectFilesInFolder:
 

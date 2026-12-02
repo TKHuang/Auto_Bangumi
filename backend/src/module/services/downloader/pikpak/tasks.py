@@ -190,6 +190,13 @@ def _name_has_download_file_extension(name: str) -> bool:
     return bool(name) and name.lower().endswith(DOWNLOAD_FILE_EXTENSIONS)
 
 
+def saved_torrent_file(task: dict[str, Any]) -> bool:
+    """Whether PikPak fetched the ``.torrent`` URL as a plain file instead of
+    downloading what it describes: the task completes holding only
+    ``<hash>.torrent``, so the episode was never downloaded."""
+    return _task_display_name(task).lower().endswith(".torrent")
+
+
 def _filter_root_files_for_task(
     task: dict[str, Any],
     root_files: list[TorrentFile],
@@ -222,6 +229,9 @@ def normalize_task_state(
     files: list[TorrentFile],
 ) -> str:
     """Map stale PikPak task state to the user-visible status."""
+    if state == "completed" and saved_torrent_file(task):
+        return "error"
+
     if state == "completed" and not files:
         return "missing"
 
@@ -247,6 +257,13 @@ async def resolve_task_files(
 ) -> list[TorrentFile]:
     """Best-effort file resolution for a PikPak task."""
     task_file_name = task.get("file_name", "")
+
+    if state == "completed" and saved_torrent_file(task):
+        logger.warning(
+            f"[PikPak] Task '{task.get('name')}' saved the .torrent file, "
+            "not its contents; re-download it"
+        )
+        return []
 
     if state == "completed":
         return await _resolve_completed_task_files(fs, task, save_path)
