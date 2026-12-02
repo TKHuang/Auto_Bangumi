@@ -1,0 +1,4 @@
+# G1/G4/G5 (round 4): the card is deleted and a new one gets its id; a
+# request for the old card deletes the new card's files.
+NoStaleDelete pass
+NoWrongCardDeleted fail

@@ -64,7 +64,7 @@ None. The earlier findings were fixed and their rules now pass:
 | `Disable` | `services/bangumi_rules.py` `_disable_rule` / `_disable_rules` (`deleted=True`; refuses or skips a pending-review rule) |
 | `EnableCheck`, `EnableWrite` (`EnableRefusesMergedLoser`, `EnableRefusesTakenShow`) | `bangumi_rules.py` `enable_rule` / `_enable_refused` (refuses a merged loser and a show another shown card holds: `cards_of_identity`; then writes), check and write in one `serialized()` turn |
 | `SubscribeCheck`, `SubscribeWrite` | the choice `revive_for_subscribe` makes (which tombstone, or create) and its write, in the caller's `serialized()` turn |
-| `QueueFree` (`GlobalQueue`) | `concurrency/mutation.py` `mutation()` / `serialized()`: one `asyncio.Lock` every change waits in |
+| `QueueFree` (`GlobalQueue`) | `concurrency/mutation.py` `mutation()` / `serialized()`: one `asyncio.Lock` every change waits in (round 4: downloader calls run outside it in `downloader_lane()`; the flag checks and writes this model covers stay in one queue turn) |
 | `Merge` | `services/bangumi_merge.py` `BangumiMergeService.merge`; `merge_history.is_pair_blacklisted` |
 | `Undo` (`UndoRefusesTakenShow`) | `undo_and_commit` -> `BangumiMergeService.undo` (restores `deleted` and `active` from `loser_snapshot`; the merge record's `sd`/`sa`); `merge_history.find_cascade_blockers`; refuses while another shown card holds the loser's identity (`_refuse_taken_show`: `cards_of_identity`, in the same queue turn as the write, so one step) |
 | `HardDelete` | `bangumi_rules.py` `_delete_rule` -> `delete_one`; merge-history FKs set NULL (migration 0010) |
@@ -73,7 +73,7 @@ None. The earlier findings were fixed and their rules now pass:
 
 `inflight` holds the enable or subscribe that passed its check and has not written yet (`NoOp` when none); with `GlobalQueue` nothing else runs then. `off`, `on` and `unsub` are history variables (the identities whose latest user action was Disable/Unsubscribe or a subscribe, and the cards unsubscribed without keeping), not columns.
 
-Sync commit: `51503c70719256dc3625bb997609326f8b3ca03c` (2026-11-27); F1 tombstone added on the Mikan wave 1 branch (2026-12-01); bury, revive, the undo guard, keep-disables, revive-shown-first and the enable guard on the Mikan wave 3 branch (2026-12-01); the enable and undo recheck after their write (and `EnableCheck`/`EnableWrite` for the config without it) in wave 3 round 2 (2026-12-01); the one change queue (`GlobalQueue`, `SubscribeCheck`/`SubscribeWrite`, `inflight`) in wave 3 round 3 (2026-12-02).
+Sync commit: `51503c70719256dc3625bb997609326f8b3ca03c` (2026-11-27); F1 tombstone added on the Mikan wave 1 branch (2026-12-01); bury, revive, the undo guard, keep-disables, revive-shown-first and the enable guard on the Mikan wave 3 branch (2026-12-01); the enable and undo recheck after their write (and `EnableCheck`/`EnableWrite` for the config without it) in wave 3 round 2 (2026-12-01); the one change queue (`GlobalQueue`, `SubscribeCheck`/`SubscribeWrite`, `inflight`) in wave 3 round 3 (2026-12-02). Round 4 (2026-12-02) changed nothing this model draws: the subscribe's remote order, epochs and ids that are never reused are in `mikan-intent`.
 
 ## Does my change touch this?
 

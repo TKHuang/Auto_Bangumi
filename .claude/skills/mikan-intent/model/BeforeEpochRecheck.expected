@@ -1,0 +1,4 @@
+# G3 (round 4): a logout while the answered unsubscribe waits for its turn;
+# the turn still deletes the files.
+NoStaleDelete fail
+NoWrongCardDeleted pass

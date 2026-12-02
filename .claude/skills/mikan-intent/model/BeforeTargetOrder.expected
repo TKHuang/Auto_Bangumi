@@ -1,0 +1,4 @@
+# G3 (round 4): an unsubscribe answered late, a resubscribe sent meanwhile,
+# then the old answer's local step deletes the files Mikan subscribes again.
+NoStaleDelete fail
+NoWrongCardDeleted pass

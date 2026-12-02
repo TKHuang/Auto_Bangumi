@@ -41,7 +41,7 @@ None. Both earlier findings came from the merge undo and were replayed against t
 | Model action | Code |
 |---|---|
 | `RefreshPicks` | `scheduler/jobs/rss_refresh.py` `_trigger_downloads`: `get_downloadable()` outside any lock |
-| `RefreshLocks` (`RefreshHoldsLock`) | `rss_refresh.py` `async with serialized(session)` around `_submit_one` (the one change queue, `concurrency/mutation.py`; the model's per-bangumi lock is a weaker stand-in, so what holds for it holds for the queue) |
+| `RefreshLocks` (`RefreshHoldsLock`) | `rss_refresh.py` `async with downloader_lane(), serialized(session)` around `_submit_one` (round 4: the downloader lane, `concurrency/mutation.py`, held from the read through the record; the queue is handed back while the downloader answers; the model's per-bangumi lock is a weaker stand-in, so what holds for it holds for the lane) |
 | `RefreshReads` | `repositories/torrent.py` `downloadable_with_owner` (owner, `_waits_for_downloader`, `_subscribable`) |
 | `RefreshAdopts` / `RefreshClearsFolder` (`RefreshChecksHeld`) | `rss_refresh.py` `_settle_other_folder`: `held_hashes`; held -> `_record_submitted` with the named folder; not held -> `clear_location_if_downloadable` + commit |
 | `RefreshSubmits` | `services/download_submit.py` `submit` -> `add_torrents` (a held hash keeps its task) |
@@ -51,7 +51,7 @@ None. Both earlier findings came from the merge undo and were replayed against t
 | `Enable` | `bangumi_rules.py` `enable_rule` (refuses a merged loser) |
 | `Undo` (`UndoTakesLocks`, `UndoInScope`, `UndoRecordsWinnerFolder`) | `services/bangumi_merge.py` `undo_and_commit` (one queue turn from its reads through its commit) -> `BangumiMergeService.undo` (moves rows back, names the winner's folder on unrecorded ones, restores the loser's flags from the snapshot), called by `api/v1/merge.py` `undo_merge` |
 
-Sync commit: `51503c70719256dc3625bb997609326f8b3ca03c` (2026-11-27). The model describes the code listed above at that commit. Wave 3 round 3 (2026-12-02) replaced the per-bangumi locks with the one change queue (`mutation()`); the model's locks are a weaker version of it, so its passing rules still hold.
+Sync commit: `51503c70719256dc3625bb997609326f8b3ca03c` (2026-11-27). The model describes the code listed above at that commit. Wave 3 round 3 (2026-12-02) replaced the per-bangumi locks with the one change queue (`mutation()`); the model's locks are a weaker version of it, so its passing rules still hold. Round 4 (2026-12-02) moved every downloader change into `downloader_lane()`: one lane from the read that decides through the record, the queue handed back for each downloader call, and the cards it works on marked busy so another change of them waits (`serialized(..., cards=)`). Torrent rows that stand for tasks move only inside the lane (merge, undo, rename, delete, submit), so the lane plays the model's lock; the per-bangumi lock is still the weaker stand-in. A recreate deletes the old tasks before it deletes the old rows, and keeps both when the downloader does not confirm (`RecreateRefused`, 502).
 
 ## Does my change touch this?
 
