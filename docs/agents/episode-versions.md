@@ -1,0 +1,103 @@
+# Episode versions
+
+Read this before you change renaming, episode slots, version swaps, the version center, or the episode counts on a bangumi card. Paths are under `backend/src/module/`. The `version-swap` and `torrent-rename` skills model these rules.
+
+## Names and slots
+
+An official file name names an episode, never a release. v1, v2 and a silent repost of episode 6 all rename to `Title S01E06.*`: `generate_rename_path` drops `vN`, and `episode_key_for_name` still reads legacy `S01E06v2` names as episode 6.
+
+The episode slot decides which release holds the name (`domain/models/episode_version.py`):
+
+- `episode_slot`: one per series, season and `episode_key` (such as `E06`, `SP01`, `MOVIE`). It owns `active_member_id`, `pinned_member_id` and `lineage_member_id`.
+- `slot_member`: one file of one torrent that fits the slot.
+- `version_swap`: one switch and its step. A slot has at most one unfinished swap (`uq_swap_inflight`).
+
+Rules with `path_override` and batch torrents are not managed yet. `BangumiRead.custom_save_path` tells the WebUI which rules those are.
+
+## Decisions
+
+The decisions are pure functions in `domain/episode_versions.py`.
+
+- `decide` places a release in an empty slot. It replaces the active release only with a newer release of its line: same group, shape, episode token and title, an explicit `vN` or a silent repost within 10% size, one candidate, not pinned. Otherwise it holds the release (`hold_reason`) and touches no file.
+- `desired_member` names the member a slot should end with.
+- A hold that looks like a misread episode (`multi_candidates`, `parse_disagree`, `token_mismatch`) never offers an action that removes a file.
+
+## Startup backfill
+
+`services/episode_backfill.py` fills the slots from renamed and conflicted torrents without the downloader. A newer release that already sat beside the active one is held as `pre_existing` for the owner to approve. An episode whose torrents are all conflicts gets no slot, so they stay in `GET /bangumi/rename-conflicts` for a retry.
+
+`main.py` runs it at startup after the migrations through `backfill_on_first_start`, only while no slot exists. After that the renamer keeps the slots, and a rerun would add back a release the owner dismissed.
+
+## Swaps
+
+`services/version_swap.py` (`VersionSwapService`) runs a `version_swap`, download before delete: `requested -> fetching -> staged -> old_retired -> placed -> done`.
+
+- Each step reads the cloud, commits, calls the downloader, then moves on with `advance_swap` from the step it read. It runs in the downloader lane (`downloader_lane()`, `docs/agents/locks.md`) and hands the change queue back for each downloader call (`yielding`); the caller holds the rename lock.
+- The file in use is removed only in `staged`, by the downloader's `retire_file`: one file by its id, strictly below the base path, never a folder or a task. PikPak does it only through `CloudFs`.
+- A release no longer in the Season folder is downloaded again into `<base>/.ab-staging/<slot_id>` with `stage_torrent`, as a new task. Never use `add_torrents` for it: its cleanup deletes tasks with the same hash.
+
+### Which file belongs to a release
+
+A file belongs to a release only by evidence (`member_media`):
+
+- it is the file AutoBangumi put under the official name for that member (`slot_member.cloud_file_id`, recorded by the renamer's `PLACE` and by a swap's `old_retired`, cleared when the file is retired); or
+- the downloader says it is that torrent's download (`FileIdentity.owner_hash`, set by `list_folder`: the qBittorrent torrent, the PikPak offline task whose `file_id` it is, None once that task is gone).
+
+The swap takes the release's file from the Season folder only that way. It waits while the file is not `complete`: still downloading, or downloading again after a qBittorrent recheck, when its listed size is only what the torrent announced.
+
+### Retire and place
+
+- `staged` retires the file under the official name only when it is the replaced release's file and the release switched to is still there and complete. Otherwise it fails `retire_refused` or `source_dead` and removes nothing. It records the retire action with the id, and a rerun uses the recorded action, never the current setting.
+- With no release replaced (an assigned episode into an empty slot), any media file of any extension under the official name fails `name_taken`. So does one that appears before `old_retired` places the file.
+- PikPak still lists a file for a moment after it moved it to the recycle bin. So `old_retired` waits while only the retired file's id (`retired_file_id`) holds the name. It lists again after `RETIRED_SETTLE_DELAYS` (`sleep` is injected), then leaves the swap for the next run, and fails `name_taken` only past `RETIRED_SETTLE_TIMEOUT` after the retire (`deadline_at`).
+- Any other file under the name, or one with no id, fails at once. So does a `place_file` CONFLICT, unless the listing right after it shows the retired file alone. A folder with the same name, or an entry with no id, never counts as that listing.
+- `old_retired` marks the torrent switched to as renamed.
+- `placed` retires the old release's subtitles (`<official>.<ext>` or `<official>.<lang>.<ext>` of the same episode only) and commits `old_subtitles_retired`. Only then does it give the new release's subtitles the official name (those named like its file before the switch, or its download). So a rerun never retires them.
+
+### Failures
+
+- A failure before `old_retired` only marks the swap `failed` and cleans what it staged.
+- Two failures can come after a file was retired, and both keep `retired_file_id`: `name_taken`, and `source_dead` when the release switched to vanished after the retire.
+- `source_dead` in `staged` keeps any `retired_file_id` it recorded, because the listing cannot tell the old file still there from the retired one still listed.
+- A swap fails `rule_disabled` before it removes anything when the rule of the release switched to, or of the one it replaces, is disabled.
+- Only a `manual_assign` swap (the user assigned the episode) is not checked against the parser's reading of the file name. "Use this one" (`conflict_resolve`) is checked.
+
+### Reconcile
+
+`reconcile_slots` starts a swap where `desired_member` differs from the active member. It never starts one:
+
+- that repeats a swap that failed or was cancelled;
+- for a disabled rule;
+- where the downloader cannot retire the way `replaced_file_action` asks;
+- to a release no longer in the Season folder, when the downloader cannot stage (`DownloaderProtocol.capabilities`). The version center reads the same `can_stage` through `downloader_capabilities` for `can_switch`, switch, follow-latest and retry.
+
+Settings (`version_policy`): `bangumi_manage.auto_upgrade_release`, `auto_upgrade_silent_repost`, `replaced_file_action` (`trash` or `delete`), `notify_version_conflict`.
+
+## The renamer and the rename job
+
+The renamer plans each managed single-file torrent first (`services/episode_slots.py` `SlotPlanner`, one commit, with file sizes read before it):
+
+- An empty slot gets one `PLACE` per tick. Its other new releases get a `DEFER` and stay as they are until the next tick compares them with the placed one.
+- The active release is renamed as before.
+- A `Replace` starts an `auto_upgrade` swap. The renamer never runs the swap itself. `rename_job` runs it right after the renamer, or the next tick does.
+- A `Standby` leaves the file.
+- A `Hold` renames nothing and marks the torrent CONFLICT. This includes P3 `parse_disagree`, where the torrent name and the file name read different episodes.
+
+`rename_job` runs the pending swaps, the renamer, `reconcile_slots` and the swaps again in one tick. It converts lone legacy `S01E06v2` names once per process. `wake_version_swaps()` runs the swaps right after an API call.
+
+## Version center
+
+The WebUI reads and answers slots through `services/version_center.py` (routes at the end of `api/v1/bangumi.py`).
+
+- A switch, follow-latest, retry or resolve writes only the intent (the pin, a requested swap), conditional on `slot_version`, and wakes the worker. It answers 409 when `slot_version` is stale or a swap is in flight.
+- A choice that the hold's reason does not offer (`allowed_actions_for_hold_reason`) answers 422.
+- `keep_current` is the one choice that calls the downloader itself (`retire_member_file`, by id, in the downloader lane).
+- `GET /bangumi/rename-conflicts` lists only conflicts with no slot member. Held versions are in `GET /bangumi/version-conflicts`.
+
+## Episode counts on a bangumi card
+
+A bangumi card shows episodes, not torrents: `completed_count/episode_count`.
+
+- An episode is a slot that one of the bangumi's visible torrents has a file in, however many releases it holds (a retired v1, a held duplicate). A visible torrent in no slot (not renamed yet, a batch, a `path_override` rule) is an episode of its own.
+- `GET /bangumi/get/all` returns `episode_count` (and `torrent_count`, the visible rows) from one `GROUP BY`.
+- `GET /bangumi/completion-status` counts an episode as downloaded when the torrent that stands for it is downloaded: the slot's active release, else the torrent itself. A slot with no active release is not downloaded. It asks the downloader only about those torrents.
