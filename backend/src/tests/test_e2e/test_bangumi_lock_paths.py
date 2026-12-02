@@ -242,7 +242,9 @@ def test_series_title_change_waits_for_a_refresh_submit(authed_client):
 @pytest.mark.parametrize(
     "body", [{"default_filter": "1080"}, {"poster_url": "/p.jpg"}]
 )
-def test_series_edit_that_moves_no_folder_waits_for_the_submit_too(authed_client, body):
+def test_series_edit_that_moves_no_folder_does_not_wait_for_a_slow_submit(authed_client, body):
+    """Round 4: an edit that only writes rows never waits for the downloader
+    (the submit hands the queue back while the downloader answers)."""
     client, dl, _ = authed_client
     one_bangumi_waiting_for_the_downloader(client)
     fake = FakeTasks(dl, slow_add=2)
@@ -257,7 +259,7 @@ def test_series_edit_that_moves_no_folder_waits_for_the_submit_too(authed_client
     )
 
     assert edit.status_code == 200
-    assert seconds > 0.3
+    assert seconds < 0.3
 
 
 def test_overlapping_locked_paths_all_finish(authed_client):

@@ -22,9 +22,10 @@ from typing import Optional
 
 from sqlalchemy.ext.asyncio import AsyncSession  # type: ignore[unused-import]  # used in type hints below
 
-from ...concurrency.mutation import serialized
+from ...concurrency.mutation import downloader_lane, outside_queue, serialized
 from ...concurrency.registry import build_mikan_limiter_from_settings
 from ...concurrency.rss_lock import shared_rss_locks
+from ...concurrency.seen import NETWORK_TIMEOUT, look, still
 from ...conf import settings
 from ...database.engine import AsyncSessionLocal
 from ...domain.filters import (
@@ -119,12 +120,14 @@ async def _trigger_downloads(
 ) -> None:
     """Send every torrent ``get_downloadable`` returns to the downloader.
 
-    One torrent at a time, each one change in the queue (``mutation()``):
-    READ it again, NETWORK through ``submit`` with no write pending, then a
-    SHORT WRITE of that one row, committed before the queue moves on. So no
-    SQLite write lock is held while the downloader answers, a WebUI change
-    waits for at most one submit, and the rest of the run sees what the
-    WebUI wrote meanwhile:
+    One torrent at a time, each one turn of the downloader lane: READ it
+    again in a queue turn, NETWORK through ``submit`` (which hands the
+    queue back while the downloader answers), then a SHORT WRITE of that
+    one row in the next queue turn, committed before the lane moves on. So
+    no SQLite write lock is held while the downloader answers, a WebUI edit
+    never waits for the downloader, a WebUI change that deletes or moves
+    tasks waits for at most one submit, and the rest of the run sees what
+    the WebUI wrote meanwhile:
 
     - a disable, delete or move of the bangumi waits for the one submit in
       flight, then sees it recorded and acts on its task with the user's
@@ -143,14 +146,14 @@ async def _trigger_downloads(
 
     owners = [(t.id, t.bangumi_id) for t in downloadable]
     for torrent_id, bangumi_id in owners:
-        async with serialized(session):
+        async with downloader_lane(), serialized(session):
             await _submit_one(session, downloader, torrent_id, bangumi_id)
 
 
 async def _submit_one(
     session: AsyncSession, downloader, torrent_id: int, bangumi_id: int
 ) -> None:
-    """Submit and record one torrent, inside ``mutation()``."""
+    """Submit and record one torrent, in the lane and the queue."""
     rows = await TorrentRepository(session).downloadable_with_owner(torrent_id)
     if rows is None:
         return
@@ -203,7 +206,8 @@ async def _settle_other_folder(
     it cannot leave the row naming a folder its task is not in.
     """
     try:
-        held = {h.lower() for h in await downloader.held_hashes([row.torrent_hash])}
+        async with outside_queue(session):
+            held = {h.lower() for h in await downloader.held_hashes([row.torrent_hash])}
     except Exception as exc:
         logger.warning(
             "[rss_refresh] cannot tell whether %s is already downloading; the "
@@ -430,15 +434,24 @@ async def run_refresh_once(rss_id: int | None = None) -> RefreshRunResult:
                 global_filter_rules = settings.rss_parser.filter
 
                 for rss in rss_items:
+                    # The feed as it is before its fetch: what the fetch and
+                    # every item resolved from it rely on (concurrency/seen.py).
+                    seen = await look(session, feeds=[rss.id])
+                    await session.commit()
+                    facts = seen.rows[0][2]
+                    if facts is None or facts[0] != rss.url:
+                        continue
                     try:
-                        raw_torrents = await RSSEngine.parse_rss_feed(rss.url)
+                        async with asyncio.timeout(NETWORK_TIMEOUT):
+                            raw_torrents = await RSSEngine.parse_rss_feed(rss.url)
                     except Exception as exc:
                         logger.error(
                             "[rss_refresh] fetch failed rss_id=%d name=%s: %s",
                             rss.id, rss.name, exc,
                         )
                         async with serialized(session):
-                            await rss_repo.update_status(rss.id, "Error", feed_error_text(exc))
+                            if await still(session, seen):
+                                await rss_repo.update_status(rss.id, "Error", feed_error_text(exc))
                             await session.commit()
                         continue
 
@@ -477,7 +490,7 @@ async def run_refresh_once(rss_id: int | None = None) -> RefreshRunResult:
                             )
                         )
 
-                    pipeline_result = await pipeline.run_for_feed(rss.id, feed_items)
+                    pipeline_result = await pipeline.run_for_feed(rss.id, feed_items, seen=seen)
                     logger.info(
                         "[rss_refresh] rss_id=%d name=%s pipeline=%s",
                         rss.id, rss.name, pipeline_result,
@@ -492,8 +505,16 @@ async def run_refresh_once(rss_id: int | None = None) -> RefreshRunResult:
                         continue
 
                     async with serialized(session):
-                        await rss_repo.update_status(rss.id, "Success", None)
+                        changed = not await still(session, seen)
+                        if not changed:
+                            await rss_repo.update_status(rss.id, "Success", None)
                         await session.commit()
+                    if changed:
+                        logger.info(
+                            "[rss_refresh] rss_id=%d changed while it was refreshed; the next refresh reads it again",
+                            rss.id,
+                        )
+                        continue
 
                     await _run_eps_completion(
                         session,

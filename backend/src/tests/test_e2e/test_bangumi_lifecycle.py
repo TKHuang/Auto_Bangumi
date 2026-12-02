@@ -161,7 +161,7 @@ class TestPendingReview:
                 json={"filter": "720p"},
             )
             # Non-pending → 400; pending → 200
-            assert resp.status_code in (200, 400)
+            assert resp.status_code in (200, 409)
 
     def test_activate_non_pending(self, authed_client):
         """Activate a non-pending bangumi returns 400."""
@@ -172,11 +172,12 @@ class TestPendingReview:
         bangumi_id = bangumi["id"]
 
         # This bangumi is NOT pending_review, so activate should fail
+        # (round 4: a conflict the WebUI words, as a second activate is)
         resp = client.post(
             f"/api/v1/bangumi/{bangumi_id}/activate",
             json={"filter": None},
         )
-        assert resp.status_code == 400
+        assert resp.status_code == 409
 
     def test_pending_set_when_all_filtered(self, authed_client):
         """When all torrents from a non-agg RSS are filtered out,

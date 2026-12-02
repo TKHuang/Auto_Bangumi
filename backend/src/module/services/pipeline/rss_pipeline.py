@@ -26,6 +26,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from module.concurrency.mutation import serialized
 from module.concurrency.rss_lock import RssLockRegistry
+from module.concurrency.seen import Seen, look, still
 from module.conf import settings
 from module.domain.filters import excludes_by_filter
 from module.mikan.parser import MikanRef, build_season_rss_url
@@ -64,10 +65,17 @@ class PipelineResult:
     items_enqueued: int = 0
     items_resolved: int = 0
     items_failed: int = 0
+    #: Items dropped because their feed changed (URL, enabled, deleted)
+    #: while they were fetched or resolved; the next refresh reads them again.
+    items_stale: int = 0
 
 
 class _Pending(Exception):
     """Internal control-flow signal: this item went to the pending queue."""
+
+
+class _Stale(Exception):
+    """Internal control-flow signal: the feed changed under this item."""
 
 
 class RssPipeline:
@@ -86,14 +94,23 @@ class RssPipeline:
         self._torrent_repo = TorrentRepository(session)
 
     async def run_for_feed(
-        self, rss_id: int, items: list[FeedItem]
+        self, rss_id: int, items: list[FeedItem], *, seen: Optional[Seen] = None
     ) -> PipelineResult:
         """Process every item in `items` under a per-RSS lock.
 
         If another task holds rss_id's lock, returns immediately with
         skipped_locked=True (spec §9.1).
+
+        ``seen``: the feed as it was when its items were fetched (the caller
+        looked before the fetch; now when None). An item is written only
+        while the feed is still that feed (``concurrency/seen.py``): one
+        edited to another URL, disabled or deleted meanwhile gets nothing
+        from items read for the old one.
         """
         result = PipelineResult()
+        if seen is None:
+            seen = await look(self.session, feeds=[rss_id])
+            await self.session.commit()
 
         lock = await self.lock_registry.try_acquire(rss_id)
         if lock is None:
@@ -105,10 +122,12 @@ class RssPipeline:
             for item in items:
                 result.items_seen += 1
                 try:
-                    await self._process_item(item)
+                    await self._process_item(item, seen)
                     result.items_resolved += 1
                 except _Pending:
                     result.items_enqueued += 1
+                except _Stale:
+                    result.items_stale += 1
                 except Exception as exc:
                     await self.session.rollback()
                     logger.exception("[pipeline] item failed: hash=%s error=%s", item.info_hash, exc)
@@ -118,7 +137,7 @@ class RssPipeline:
 
         return result
 
-    async def _process_item(self, item: FeedItem) -> None:
+    async def _process_item(self, item: FeedItem, seen: Seen) -> None:
         # Try to resolve via Mikan using info_hash as the page key.
         #
         # Note: homepage may be missing in some RSS feeds, but resolution is
@@ -138,6 +157,12 @@ class RssPipeline:
             )
             return
         async with serialized(self.session):
+            if not await still(self.session, seen):
+                logger.info(
+                    "[pipeline] rss_id=%d changed while its items were read; dropping %s",
+                    item.rss_id, item.info_hash,
+                )
+                raise _Stale
             if mikan_ref is None:
                 await self._pending.enqueue(
                     info_hash=item.info_hash,

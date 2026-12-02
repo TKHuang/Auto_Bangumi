@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from unittest.mock import AsyncMock, MagicMock, patch
+from unittest.mock import ANY, AsyncMock, MagicMock, patch
 
 import pytest
 
@@ -53,7 +53,31 @@ def _reset_rss_refresh_lock():
 # ---------------------------------------------------------------------------
 
 
+class _AnyValue:
+    """Equal to whatever the job compares it with."""
+
+    def __eq__(self, _other):
+        return True
+
+    def __ne__(self, _other):
+        return False
+
+
 class TestRssRefreshJob:
+    @pytest.fixture(autouse=True)
+    def _feeds_never_move(self):
+        """A mock session has no rows; a feed moved while it was fetched is
+        covered with a real database in test_wave3_round4."""
+        from module.concurrency.seen import Seen
+
+        async def look(_session, *, feeds=(), cards=(), series=()):
+            return Seen(tuple(("feed", i, (_AnyValue(), True, False)) for i in feeds))
+
+        with patch("module.scheduler.jobs.rss_refresh.look", look), patch(
+            "module.scheduler.jobs.rss_refresh.still", AsyncMock(return_value=True)
+        ):
+            yield
+
     @pytest.mark.asyncio
     async def test_job_iterates_enabled_rss_items(self):
         """Job should fetch and process each enabled RSS item."""
@@ -101,7 +125,7 @@ class TestRssRefreshJob:
             await rss_refresh_job()
 
         # Pipeline was called for the RSS item
-        mock_pipeline.run_for_feed.assert_called_once_with(1, [])
+        mock_pipeline.run_for_feed.assert_called_once_with(1, [], seen=ANY)
         mock_rss_repo.update_status.assert_called_once_with(1, "Success", None)
 
     @pytest.mark.asyncio
@@ -147,7 +171,7 @@ class TestRssRefreshJob:
         mock_session.execute = AsyncMock(return_value=mock_execute_result)
         mock_session.commit = AsyncMock()
 
-        async def capture_run_for_feed(rss_id, items):
+        async def capture_run_for_feed(rss_id, items, **_kw):
             captured_feed_items.append(list(items))
             return PipelineResult(items_seen=len(items))
 
@@ -288,7 +312,7 @@ class TestRssRefreshJob:
 
             await rss_refresh_job()
 
-        mock_pipeline.run_for_feed.assert_called_once_with(1, [])
+        mock_pipeline.run_for_feed.assert_called_once_with(1, [], seen=ANY)
         mock_rss_repo.update_status.assert_not_called()
 
     @pytest.mark.asyncio

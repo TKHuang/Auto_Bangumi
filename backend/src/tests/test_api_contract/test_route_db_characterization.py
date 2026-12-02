@@ -104,7 +104,9 @@ class TestRedownloadTorrent:
             False, 3, "/stale",
         )
 
-    async def test_delete_failure_still_submits(self, db_session):
+    async def test_delete_failure_adds_nothing(self, db_session):
+        """Round 4 (G7): the old task may still be there, so nothing is
+        added beside it; the owner retries."""
         from module.api.v1 import bangumi as bangumi_api
 
         await _seed(db_session)
@@ -115,8 +117,8 @@ class TestRedownloadTorrent:
             _patch_downloader(stack, downloader)
             response = await bangumi_api.download_torrent(torrent_id=1, session=db_session)
 
-        assert response.status_code == 200
-        downloader.add_torrents.assert_awaited_once()
+        assert response.status_code == 502
+        downloader.add_torrents.assert_not_awaited()
 
     async def test_hash_the_matched_bangumi_already_has_leaves_downloader_alone(
         self, db_session

@@ -338,6 +338,7 @@ class _FakeResolverCtx:
 
 class TestResolvePending:
     _URL = "https://mikanani.me/Home/Bangumi/3901#1243"
+    _SEEN = {"rss_id": 3, "first_seen_at": "2026-12-01T00:00:00"}
 
     @pytest.mark.asyncio
     async def test_rejects_url_missing_subgroup(self, client: TestClient) -> None:
@@ -366,7 +367,7 @@ class TestResolvePending:
         ):
             resp = client.post(
                 "/api/v1/pending-resolution/h1/resolve",
-                json={"mikan_bangumi_url": self._URL, "title": "Test Anime"},
+                json={"mikan_bangumi_url": self._URL, "title": "Test Anime", **self._SEEN},
             )
         assert resp.status_code == 404
 
@@ -379,7 +380,7 @@ class TestResolvePending:
         with patch("module.api.v1.pending_resolution.resolve_with_mikan_url", resolve):
             resp = client.post(
                 "/api/v1/pending-resolution/h1/resolve",
-                json={"mikan_bangumi_url": self._URL, "title": " Test Anime ", "season": 2},
+                json={"mikan_bangumi_url": self._URL, "title": " Test Anime ", "season": 2, **self._SEEN},
             )
 
         assert resp.status_code == 200
@@ -388,6 +389,20 @@ class TestResolvePending:
             "short_circuited": short_circuited,
         }
         assert resolve.await_args.args[1:] == ("h1", self._URL, "Test Anime", 2)
+        assert resolve.await_args.kwargs == {"expect_rss_id": 3, "expect_first_seen_at": "2026-12-01T00:00:00"}
+
+    @pytest.mark.asyncio
+    async def test_a_resolve_without_the_row_it_saw_is_asked_to_reload(self, client: TestClient) -> None:
+        """Round 4 (G8): a page loaded before the WebUI sent the queued row
+        it shows cannot apply its choice to another feed's row."""
+        resolve = AsyncMock()
+        with patch("module.api.v1.pending_resolution.resolve_with_mikan_url", resolve):
+            resp = client.post(
+                "/api/v1/pending-resolution/h1/resolve",
+                json={"mikan_bangumi_url": self._URL, "title": "Test Anime"},
+            )
+        assert resp.status_code == 409
+        resolve.assert_not_awaited()
 
     @pytest.mark.asyncio
     async def test_another_queued_row_under_the_hash_answers_409(self, client: TestClient) -> None:

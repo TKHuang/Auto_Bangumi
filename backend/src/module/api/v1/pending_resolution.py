@@ -58,7 +58,8 @@ class ResolveRequest(BaseModel):
     title: str
     season: int = 1
     # The queued row the owner looked at (``PendingItem.rss_id`` and
-    # ``first_seen_at``); another row under the same hash answers 409.
+    # ``first_seen_at``); another row under the same hash, or a request
+    # without them (a page loaded before they existed), answers 409.
     rss_id: Optional[int] = None
     first_seen_at: Optional[str] = None
 
@@ -173,6 +174,10 @@ async def retry_pending(
     ).scalar_one_or_none()
     if row is None:
         raise HTTPException(404, f"pending info_hash {info_hash!r} not found")
+    # The row this retry is for: the attempt is counted on it only, never
+    # on a row another feed queued under the same hash meanwhile.
+    seen = {"rss_id": row.rss_id, "first_seen_at": row.first_seen_at}
+    await session.commit()
 
     svc = PendingEnrichmentService(session)
     resolver_ctx = _build_resolver_for_retry(session)
@@ -183,7 +188,7 @@ async def retry_pending(
             except Exception as exc:
                 error_msg = f"{type(exc).__name__}: {exc}"
                 async with serialized(session):
-                    await svc.mark_attempted(info_hash, error=error_msg)
+                    await svc.mark_attempted(info_hash, error=error_msg, **seen)
                     await session.commit()
                 return RetryResponse(info_hash=info_hash, resolved=False, error=error_msg)
     except HTTPException:
@@ -193,7 +198,7 @@ async def retry_pending(
 
     if ref is None:
         async with serialized(session):
-            await svc.mark_attempted(info_hash, error="resolver returned None")
+            await svc.mark_attempted(info_hash, error="resolver returned None", **seen)
             await session.commit()
         return RetryResponse(
             info_hash=info_hash, resolved=False, error="resolver returned None"
@@ -202,7 +207,7 @@ async def retry_pending(
     # Row stays in queue; pipeline integration is a later task.
     async with serialized(session):
         await svc.mark_attempted(
-            info_hash, error="(resolved; awaiting pipeline integration)"
+            info_hash, error="(resolved; awaiting pipeline integration)", **seen
         )
         await session.commit()
     return RetryResponse(
@@ -245,6 +250,11 @@ async def resolve_pending(
     if not title:
         raise HTTPException(400, "title is required")
 
+    if body.rss_id is None or body.first_seen_at is None:
+        raise HTTPException(
+            409,
+            "This page is out of date: reload the pending list and resolve the torrent again.",
+        )
     result = await resolve_with_mikan_url(
         session, info_hash, body.mikan_bangumi_url, title, body.season,
         expect_rss_id=body.rss_id, expect_first_seen_at=body.first_seen_at,

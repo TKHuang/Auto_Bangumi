@@ -20,8 +20,9 @@ from module.models import (
 from module.models.bangumi import BangumiRead
 from module.repositories.bangumi import BangumiRepository
 from module.repositories.rss import RSSRepository
-from module.services.collector import SeasonCollectorService
+from module.services.collector import RecreateRefused, SeasonCollectorService
 from module.services.downloader.factory import create_downloader
+from module.services.downloader.interface import DownloaderRefused
 from module.services.rss_feeds import (
     FeedEdit,
     PreviewRejected,
@@ -137,6 +138,12 @@ async def enable_many_rss(rss_ids: list[int], session: AsyncSession = Depends(ge
     ))
 
 
+_FILES_NOT_DELETED = {
+    "msg_en": "The downloader did not confirm deleting the files; the RSS feed was kept. Try again.",
+    "msg_zh": "下载器未确认删除文件，已保留该 RSS 订阅。请重试。",
+}
+
+
 @router.delete(
     path="/delete/{rss_id}",
     dependencies=[Depends(get_current_user)],
@@ -146,7 +153,11 @@ async def delete_rss(
     file: bool = False,
     session: AsyncSession = Depends(get_db_session),
 ):
-    if await delete_feed(session, rss_id, file):
+    try:
+        deleted = await delete_feed(session, rss_id, file)
+    except DownloaderRefused:
+        return JSONResponse(status_code=502, content=_FILES_NOT_DELETED)
+    if deleted:
         return JSONResponse(
             status_code=200,
             content={"msg_en": "Delete RSS successfully.", "msg_zh": "删除 RSS 成功。"},
@@ -168,10 +179,21 @@ async def delete_many_rss(
     file: bool = False,
     session: AsyncSession = Depends(get_db_session),
 ):
-    deleted = await delete_feeds(session, rss_ids, file)
+    result = await delete_feeds(session, rss_ids, file)
+    if result.kept:
+        return u_response(ResponseModel(
+            status=False, status_code=502,
+            msg_en=(
+                f"Deleted {result.deleted} RSS feeds; {result.kept} kept because the "
+                "downloader did not confirm deleting their files. Try again."
+            ),
+            msg_zh=(
+                f"已删除 {result.deleted} 个 RSS 订阅；{result.kept} 个因下载器未确认删除文件而保留，请重试。"
+            ),
+        ))
     return u_response(ResponseModel(
         status=True, status_code=200,
-        msg_en=f"Deleted {deleted} RSS feeds.", msg_zh=f"已删除 {deleted} 个 RSS 订阅。",
+        msg_en=f"Deleted {result.deleted} RSS feeds.", msg_zh=f"已删除 {result.deleted} 个 RSS 订阅。",
     ))
 
 
@@ -455,6 +477,8 @@ async def subscribe(
             excluded_hashes=excluded_hashes,
         )
         return u_response(result)
+    except RecreateRefused as e:
+        return u_response(e.response())
     except ValueError as e:
         return u_response(ResponseModel(
             status=False, status_code=409,
@@ -480,6 +504,8 @@ async def subscribe_batch(
             torrent_selections=torrent_selections,
         )
         return u_response(result)
+    except RecreateRefused as e:
+        return u_response(e.response())
     except Exception as e:
         logger.error(f"Batch subscription failed: {e}")
         return u_response(ResponseModel(

@@ -26,6 +26,7 @@ from module.mikan.parser import build_canonical_bangumi_url
 from module.services import download_submit, subscription
 from module.services.mikan_errors import ServiceError
 from module.services.pending_enrichment import resolve_with_mikan_url
+from tests.pending_helpers import resolve_as_seen
 from tests.test_services import test_subscription_safety as _safety
 from tests.test_services.test_subscription import (
     MY_BANGUMI,
@@ -202,7 +203,11 @@ async def _pending_on(session, rss_id, info_hash="d" * 40):
     await session.commit()
 
 
-async def test_n4_a_pending_resolve_during_a_feed_delete_waits_for_it(db_session, account, downloader):
+async def test_n4_a_pending_resolve_during_a_feed_delete_runs_and_its_card_stays(db_session, account, downloader):
+    """Round 4: a resolve only writes rows, so it no longer waits for the
+    downloader deleting the feed's files (the queue is handed back during
+    the downloader call). The card it makes on the feed is not one the
+    owner confirmed deleting: it stays, detached from the deleted feed."""
     await _feed(db_session, 1, SINGLE, aggregate=False)
     await _rule(db_session, 10, rss_id=1)
     await _pending_on(db_session, 1)
@@ -210,21 +215,22 @@ async def test_n4_a_pending_resolve_during_a_feed_delete_waits_for_it(db_session
 
     async def resolve_in_other_session():
         async with _other_session(db_session) as other:
-            return await resolve_with_mikan_url(other, "d" * 40, build_canonical_bangumi_url(789, 123), "Other", 1)
+            return await resolve_as_seen(other, "d" * 40, build_canonical_bangumi_url(789, 123), "Other", 1)
 
     async def delete(*_a, **_k):
         tasks.append(asyncio.create_task(resolve_in_other_session()))
-        await asyncio.sleep(0.05)
-        assert not tasks[0].done(), "the resolve waits for the change in flight"
+        await asyncio.wait_for(asyncio.shield(tasks[0]), 1)
         return True
 
     downloader.torrents_delete.side_effect = delete
     result = await subscription.unsubscribe_card(db_session, account, 10, keep_bangumi=False)
 
     assert result["deleted_bangumi_ids"] == [10]
-    assert await tasks[0] is None, "its queued row went with the feed"
+    resolved = await tasks[0]
     db_session.expire_all()
-    assert (await db_session.execute(select(Bangumi.id))).scalars().all() == []
+    kept = await _bangumi(db_session, resolved.bangumi_id)
+    assert kept is not None and kept.rss_id is None
+    assert (await db_session.execute(select(Bangumi.id))).scalars().all() == [resolved.bangumi_id]
 
 
 async def test_n4_a_card_attached_to_the_feed_meanwhile_is_kept_detached(db_session, account, downloader):
@@ -441,7 +447,7 @@ async def test_n10_resolving_the_old_subgroups_url_after_a_move_finds_the_old_su
     await db_session.flush()
     await _pending_on(db_session, 2, "h" * 40)
 
-    result = await resolve_with_mikan_url(db_session, "h" * 40, before, "Show", 1)
+    result = await resolve_as_seen(db_session, "h" * 40, before, "Show", 1)
 
     row = await _bangumi(db_session, result.bangumi_id)
     assert (row.mikan_subgroup_id, row.mikan_bangumi_url) == (583, before)
@@ -459,7 +465,7 @@ async def test_n10_a_url_stamped_on_a_card_of_another_subgroup_is_not_taken_for_
     await _feed(db_session, 2, "https://mikanani.me/RSS/Bangumi?bangumiId=4031", aggregate=False)
     await _pending_on(db_session, 2, "h" * 40)
 
-    result = await resolve_with_mikan_url(db_session, "h" * 40, stale, "Show", 1)
+    result = await resolve_as_seen(db_session, "h" * 40, stale, "Show", 1)
 
     assert result.bangumi_id != 5
     assert (await _bangumi(db_session, result.bangumi_id)).mikan_subgroup_id == 583
@@ -686,7 +692,8 @@ async def test_n12_a_downloader_refusing_the_delete_leaves_the_card_and_its_rows
     with pytest.raises(ServiceError) as err:
         await subscription.unsubscribe_card(db_session, account, 10, keep_bangumi=False)
 
-    assert err.value.error_code == "local_failed"
+    assert err.value.error_code == "downloader_failed"
+    assert err.value.status_code == 502
     assert err.value.data["remote"] == "unsubscribed"
     assert not (await _bangumi(db_session, 10)).deleted
     assert await _torrents_of(db_session, 10)

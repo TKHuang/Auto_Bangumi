@@ -6,7 +6,7 @@ from dataclasses import dataclass
 
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from module.concurrency.mutation import serialized
+from module.concurrency.mutation import lane_if, outside_queue, serialized
 from module.conf import settings
 from module.domain.filters import excludes_by_filter
 from module.domain.value_objects import ResponseModel
@@ -77,16 +77,13 @@ async def add_feed(
     if not isinstance(saved, int):
         return saved
 
+    # The new card downloads in its own turns: its feed is read outside the
+    # queue and checked again in it (``download_bangumi``), and a card whose
+    # torrents the filter rejects all of turns pending review in that turn.
     downloader = create_downloader(settings)
-    download_result = await RSSEngine.download_bangumi(session, downloader, saved)
-    if download_result.all_filtered:
-        async with serialized(session):
-            await BangumiRepository(session).update_pending_review(saved, True, data.filter)
-            await session.commit()
-        logger.info(
-            f"[RSS] Bangumi {data.official_title} set to pending review "
-            f"(all torrents filtered by: {data.filter})"
-        )
+    await RSSEngine.download_bangumi(
+        session, downloader, saved, pending_filter=data.filter or ""
+    )
     return FeedAdded()
 
 
@@ -215,31 +212,37 @@ async def _cascade_delete_files(
     rss_repo: RSSRepository, rss_id: int, session: AsyncSession, only: set[int] | None = None
 ) -> None:
     """Trash PikPak/qBittorrent files for every torrent reachable from this RSS
-    (of the bangumi in ``only``, when given). Raises when the downloader fails
-    or refuses, so the feed stays for a retry instead of going with its files
-    left behind. The caller holds ``mutation()``."""
+    (of the bangumi in ``only``, when given). Raises ``DownloaderRefused``
+    when the downloader fails, refuses or does not answer in time, so the
+    feed stays for a retry instead of going with its files left behind. The
+    caller holds the lane and the queue; the queue is handed back while the
+    downloader answers."""
     hashes = await rss_repo.collect_cascade_hashes(rss_id, only=only)
     if not hashes:
         return
+    tracked = await TorrentRepository(session).tracked_with_ownership(hashes)
+    await session.commit()
     downloader = create_downloader(settings)
-    if not await downloader.torrents_delete(
-        hashes,
-        await TorrentRepository(session).tracked_with_ownership(hashes),
-        delete_files=True,
-    ):
+    try:
+        async with outside_queue(session):
+            done = await downloader.torrents_delete(hashes, tracked, delete_files=True)
+    except TimeoutError as e:
+        raise DownloaderRefused(f"The downloader did not answer the delete of {len(hashes)} torrent(s)") from e
+    if not done:
         raise DownloaderRefused(f"The downloader refused to delete {len(hashes)} torrent(s)")
 
 
 async def delete_feed(
     session: AsyncSession, rss_id: int, delete_files: bool, only: set[int] | None = None
 ) -> bool:
-    """Delete the feed with its bangumi (and their files), as one change.
+    """Delete the feed with its bangumi (and their files), as one change in
+    the downloader lane when files go (``DownloaderRefused`` keeps it all).
 
     ``only``: the bangumi the caller checked inside the same ``mutation()``
     block. Any other bangumi of the feed keeps its row and files and only
     loses the feed."""
     rss_repo = RSSRepository(session)
-    async with serialized(session):
+    async with lane_if(delete_files), serialized(session):
         if delete_files:
             await _cascade_delete_files(rss_repo, rss_id, session, only)
         result = await rss_repo.cascade_delete(rss_id, only=only)
@@ -337,19 +340,25 @@ async def update_feed(session: AsyncSession, rss_id: int, data) -> str:
         return FeedEdit.UPDATED
 
 
-async def delete_feeds(session: AsyncSession, rss_ids: list[int], delete_files: bool) -> int:
-    rss_repo = RSSRepository(session)
-    async with serialized(session):
-        deleted = 0
-        for rss_id in rss_ids:
-            if delete_files:
-                await _cascade_delete_files(rss_repo, rss_id, session)
-            if await rss_repo.cascade_delete(rss_id):
+@dataclass(frozen=True)
+class FeedsDeleted:
+    deleted: int
+    kept: int
+
+
+async def delete_feeds(session: AsyncSession, rss_ids: list[int], delete_files: bool) -> FeedsDeleted:
+    """``delete_feed`` for each feed, one change each: a feed whose files
+    the downloader did not confirm deleting stays (``kept``)."""
+    deleted = kept = 0
+    for rss_id in rss_ids:
+        try:
+            if await delete_feed(session, rss_id, delete_files):
                 deleted += 1
-            # Commit each feed: the next feed's file delete awaits the
-            # downloader, which must not happen with a write pending.
-            await session.commit()
-        return deleted
+        except DownloaderRefused as e:
+            await session.rollback()
+            logger.warning(f"[RSS] Feed {rss_id} kept: {e}")
+            kept += 1
+    return FeedsDeleted(deleted, kept)
 
 
 async def pending_torrent_preview(

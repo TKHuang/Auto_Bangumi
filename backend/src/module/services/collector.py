@@ -7,8 +7,9 @@ from typing import Literal, Optional
 
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from module.concurrency.mutation import serialized
+from module.concurrency.mutation import downloader_lane, outside_queue, serialized
 from module.concurrency.rss_lock import shared_rss_locks
+from module.concurrency.seen import NETWORK_TIMEOUT, Seen, look, still
 from module.conf import settings
 from module.domain.models.torrent import Torrent
 from module.domain.value_objects import ResponseModel, TrackedTorrent, gen_save_path
@@ -23,7 +24,7 @@ from module.services.download_submit import (
     submit,
     undo_submitted,
 )
-from module.services.downloader.interface import DownloaderProtocol
+from module.services.downloader.interface import DownloaderProtocol, DownloaderRefused
 from module.services.identity_resolver import (
     find_conflicting_mikan_subscription,
     resolve_series_for_rss,
@@ -53,6 +54,194 @@ class SubscribeOutcome:
     kind: Literal["subscribed", "duplicate", "failed", "download_failed"]
     bangumi_id: int | None = None
     download: BackfillResult | None = None
+
+
+class RecreateRefused(Exception):
+    """A feed recreate that did not happen, or not all of it; ``response``
+    says what the owner sees. The old cards and their rows stay, so running
+    it again retries."""
+
+    def __init__(self, status_code: int, msg_en: str, msg_zh: str):
+        super().__init__(msg_en)
+        self.status_code = status_code
+        self.msg_en = msg_en
+        self.msg_zh = msg_zh
+
+    def response(self) -> ResponseModel:
+        return ResponseModel(
+            status=False, status_code=self.status_code, msg_en=self.msg_en, msg_zh=self.msg_zh
+        )
+
+    @classmethod
+    def changed(cls) -> "RecreateRefused":
+        return cls(
+            409,
+            "The feed or its bangumi changed before they could be replaced; nothing "
+            "was changed. Reload and try again.",
+            "订阅源或其番剧在替换前已变更，未做任何改动。请刷新后重试。",
+        )
+
+    @classmethod
+    def changed_after_delete(cls) -> "RecreateRefused":
+        return cls(
+            409,
+            "The feed or its bangumi changed while their old downloads were removed; "
+            "the bangumi were kept. Reload and try again.",
+            "移除旧下载任务期间订阅源或其番剧已变更，番剧已保留。请刷新后重试。",
+        )
+
+    @classmethod
+    def not_deleted(cls, title: str) -> "RecreateRefused":
+        return cls(
+            502,
+            f"The downloader did not confirm removing the old downloads of {title}; "
+            "the old bangumi and their records were kept. Try again.",
+            f"下载器未确认移除「{title}」的旧下载任务，已保留旧番剧及其记录。请重试。",
+        )
+
+
+@dataclass(frozen=True)
+class FeedChoice:
+    """The feed ``subscribe_season`` picked and the cards it had then.
+    Ids are never handed out twice (migration 0017), so a feed deleted and
+    added again, or a card that joined or left, does not hold."""
+
+    rss_id: int
+    rss_link: str | None
+    members: tuple[int, ...]
+    seen: Seen
+
+    @classmethod
+    async def take(cls, session: AsyncSession, rss_id: int, rss_link: str | None) -> "FeedChoice":
+        members = tuple(sorted(b.id for b in await BangumiRepository(session).get_by_rss(rss_id)))
+        return cls(rss_id, rss_link, members, await look(session, feeds=[rss_id], cards=members))
+
+    async def holds(self, session: AsyncSession) -> bool:
+        members = tuple(sorted(b.id for b in await BangumiRepository(session).get_by_rss(self.rss_id)))
+        if members != self.members or not await still(session, self.seen):
+            return False
+        conflict = await find_conflicting_mikan_subscription(
+            session, rss_link=self.rss_link, exclude_rss_id=self.rss_id
+        ) if self.rss_link else None
+        return conflict is None
+
+
+@dataclass(frozen=True)
+class _OldCards:
+    """A feed's cards before a recreate and the tasks it removes."""
+
+    choice: FeedChoice
+    tasks: list[tuple[list[str], str, list[TrackedTorrent], int]]
+
+
+async def _read_old_cards(
+    session: AsyncSession, rss_id: int, expect: FeedChoice | None
+) -> _OldCards:
+    """Step 1 of a recreate, in its queue turn."""
+    if expect is not None and not await expect.holds(session):
+        raise RecreateRefused.changed()
+    choice = expect or await FeedChoice.take(session, rss_id, None)
+    torrent_repo = TorrentRepository(session)
+    old_ids = set(choice.members)
+    tasks = []
+    for bangumi in await BangumiRepository(session).get_by_rss(rss_id):
+        rows = await torrent_repo.get_visible_by_bangumi(bangumi.id)
+        hashes = [t.hash for t in rows if t.hash]
+        # A hash a card outside this feed owns keeps its task.
+        shared = await torrent_repo.get_hashes_owned_elsewhere(hashes, old_ids)
+        mine = [h for h in hashes if TorrentRepository._norm(h) not in shared]
+        if mine:
+            tasks.append((mine, bangumi.title, TorrentRepository.tracked(rows), bangumi.series_id))
+    await session.commit()
+    return _OldCards(choice, tasks)
+
+
+async def _delete_old_tasks(
+    session: AsyncSession,
+    downloader: DownloaderProtocol,
+    old: _OldCards,
+    delete_files: bool,
+) -> None:
+    """Step 2 of a recreate, in the lane and outside the queue: anything but
+    a confirmed delete stops the recreate before a row is deleted."""
+    torrent_repo = TorrentRepository(session)
+    for hashes, title, tracked, series_id in old.tasks:
+        try:
+            async with outside_queue(session):
+                done = await downloader.torrents_delete(
+                    hashes,
+                    torrent_repo.deleted_with_ownership(hashes, tracked, series_id),
+                    delete_files=delete_files,
+                )
+        except (TimeoutError, DownloaderRefused) as e:
+            logger.warning(f"[Collector] Removing the old downloads of {title} failed: {e!r}")
+            done = False
+        if done is False:
+            raise RecreateRefused.not_deleted(title)
+        logger.info(
+            f"[Collector] Deleted {len(hashes)} torrents for {title} "
+            f"(delete_files={delete_files})"
+        )
+
+
+async def _replace_cards(
+    session: AsyncSession,
+    rss_id: int,
+    old: _OldCards,
+    items: list["SubscribeItem"],
+    partial: bool,
+    created_ids: set[int],
+) -> list[SubscribeOutcome]:
+    """Step 3 of a recreate, in its queue turn."""
+    if not await old.choice.holds(session):
+        raise RecreateRefused.changed_after_delete() if old.tasks else RecreateRefused.changed()
+    bangumi_repo = BangumiRepository(session)
+    if old.choice.members:
+        # gc_series=False: the inserts below reuse these series rows;
+        # removing them now would FK-violate those inserts. Series GC
+        # belongs to the user-initiated bangumi DELETE only.
+        deleted_count = await bangumi_repo.delete_many(list(old.choice.members), gc_series=False)
+        logger.info(
+            f"[Collector] Deleted {deleted_count} bangumi from RSS ID "
+            f"{rss_id} before inserting {len(items)} new ones"
+        )
+
+    outcomes: list[SubscribeOutcome] = []
+    seen: set[tuple[int, int | None]] = set()
+    for item in items:
+        title = item.data.official_title or ""
+        try:
+            bangumi_id = await _insert(session, rss_id, item, seen)
+        except Exception as e:
+            if not partial:
+                raise
+            logger.error("[Collector] Failed to insert %s: %r", title, e)
+            outcomes.append(SubscribeOutcome(title, "failed"))
+            continue
+        if bangumi_id is None:
+            outcomes.append(SubscribeOutcome(title, "duplicate"))
+            continue
+        created_ids.add(bangumi_id)
+        outcomes.append(SubscribeOutcome(title, "subscribed", bangumi_id))
+
+    await session.commit()
+    logger.info(
+        f"[Collector] Committed {len(created_ids)}/{len(items)} bangumi for RSS ID {rss_id}"
+    )
+    return outcomes
+
+
+class _CardChanged(Exception):
+    """The card a season collect is for changed while the downloader answered."""
+
+
+def _card_changed(title: str) -> ResponseModel:
+    return ResponseModel(
+        status=False,
+        status_code=409,
+        msg_en=f"{title} changed while its episodes were searched; nothing was downloaded. Try again.",
+        msg_zh=f"搜索期间「{title}」已变更，未下载任何内容。请重试。",
+    )
 
 
 async def _mark_rss_error(session: AsyncSession, rss_id: int) -> None:
@@ -210,14 +399,22 @@ class SeasonCollectorService:
                 else:
                     return st.get_torrents(link, bangumi.filter)
 
-        legacy_torrents = await asyncio.to_thread(_fetch_torrents)
+        # The card the search is for, as it is now (concurrency/seen.py): a
+        # card disabled, deleted or moved while the search ran gets nothing.
+        seen = await look(session, cards=[bangumi.id]) if bangumi.id else Seen()
+        await session.commit()
+        async with asyncio.timeout(NETWORK_TIMEOUT):
+            legacy_torrents = await asyncio.to_thread(_fetch_torrents)
 
         # The search above is network only. From the database check of
         # which torrents are new through the record (or the rollback) it is
-        # one change, in the one queue.
-        async with serialized(session):
+        # one change in the downloader lane, with short queue turns around
+        # each downloader call.
+        async with downloader_lane(cards=[bangumi.id]), serialized(session):
+            if not await still(session, seen):
+                return _card_changed(_title)
             return await SeasonCollectorService._collect(
-                session, downloader, bangumi, legacy_torrents
+                session, downloader, bangumi, legacy_torrents, seen
             )
 
     @staticmethod
@@ -226,6 +423,7 @@ class SeasonCollectorService:
         downloader: DownloaderProtocol,
         bangumi: BangumiCandidate,
         legacy_torrents: list,
+        seen: Seen,
     ) -> ResponseModel:
         _title = bangumi.official_title or ""
         _season = bangumi.season or 1
@@ -262,11 +460,15 @@ class SeasonCollectorService:
                 msg_zh=f"{_title} 没有找到新剧集。",
             )
 
-        # Pre-filter against downloader existing hashes
+        # Pre-filter against downloader existing hashes (a read: the queue
+        # is handed back while the downloader answers, then checked again).
         already_in_qb_torrents = []
-        qb_torrents = await downloader.torrents_info(
-            await torrent_repo.tracked_by_hashes([t.hash for t in new_torrents if t.hash])
-        )
+        tracked = await torrent_repo.tracked_by_hashes([t.hash for t in new_torrents if t.hash])
+        await session.commit()
+        async with outside_queue(session):
+            qb_torrents = await downloader.torrents_info(tracked)
+        if not await still(session, seen):
+            return _card_changed(_title)
         qb_existing_hashes = {t.hash.lower() for t in qb_torrents if t.hash}
 
         if qb_existing_hashes:
@@ -330,6 +532,8 @@ class SeasonCollectorService:
                 logger.info(f"Collections of {_title} Season {_season} completed.")
                 successfully_added_hashes = result.added
 
+                if not await still(session, seen):
+                    raise _CardChanged(_title)
                 # --- Phase 3: SHORT write transaction ---
                 await mark_submitted(session, bangumi.id, result)
                 bangumi.eps_collect = True
@@ -353,6 +557,7 @@ class SeasonCollectorService:
 
         except Exception as e:
             logger.error(f"[Collector] Collection failed: {e}")
+            await session.rollback()
             # The common rollback: it keeps a task another bangumi owns.
             await undo_submitted(
                 session,
@@ -360,6 +565,8 @@ class SeasonCollectorService:
                 dict.fromkeys(successfully_added_hashes, save_path),
                 {bangumi.id} if bangumi.id else set(),
             )
+            if isinstance(e, _CardChanged):
+                return _card_changed(_title)
             raise
 
     @staticmethod
@@ -371,105 +578,47 @@ class SeasonCollectorService:
         *,
         delete_files: bool,
         partial: bool,
+        expect: "FeedChoice | None" = None,
     ) -> list[SubscribeOutcome]:
         """Replace every bangumi of ``rss_id`` with ``items`` and download them.
 
-        WRITE: delete the RSS's bangumi and insert ``items`` in one commit.
-        NETWORK, with no transaction held: remove the old bangumi's downloader
-        tasks (``delete_files`` keeps or deletes their files), then download
-        each new bangumi. Excluded rows and hashes another bangumi also owns
-        are not removed. Returns one outcome per item, in order.
+        Holds the feed's reservation (``shared_rss_locks().hold``) to the
+        end, so a refresh skips the feed meanwhile; nothing about it is
+        stored, so a restart cannot leave the feed skipped. Then, in the
+        downloader lane:
 
-        With ``partial``, an item that fails to insert or download is
-        reported and the others go on. Otherwise its error aborts the call.
-        Any abort rolls back the transaction, removes the torrents this call
-        submitted, marks the RSS Error, and raises.
+        1. One queue turn reads the feed's cards and their tasks. ``expect``
+           (the feed and cards ``subscribe_season`` chose in its own turn)
+           must still hold, else ``RecreateRefused`` (409), nothing changed.
+        2. The old cards' tasks are deleted (``delete_files`` keeps or
+           deletes their files) with the queue handed back. A hash a card
+           outside the old ones owns keeps its task. When the downloader
+           refuses, fails or times out, the old cards and their rows stay
+           and ``RecreateRefused`` (502) says the recreate is not done;
+           running it again retries.
+        3. One queue turn deletes the old cards and inserts ``items``,
+           after checking the feed and its cards did not move meanwhile.
 
-        Holds the feed's lock (``shared_rss_locks().hold``) throughout, so a
-        refresh skips the feed meanwhile; nothing about the recreate is
-        stored, so a restart cannot leave the feed skipped. Inside it the
-        whole recreate is one change in the one queue (``mutation()``),
-        downloads included: an explicit, rare action the owner waits for.
+        Then each new card downloads in its own turns (``download_bangumi``:
+        its feed is read outside the queue and the lane). With ``partial``,
+        an item that fails to insert or download is reported and the others
+        go on. Otherwise its error aborts the call: the torrents this call
+        submitted are removed again, the RSS is marked Error, and the error
+        is raised.
         """
-        bangumi_repo = BangumiRepository(session)
-        torrent_repo = TorrentRepository(session)
-        rss_repo = RSSRepository(session)
         submitted: dict[str, str] = {}
         created_ids: set[int] = set()
 
-        async with shared_rss_locks().hold(rss_id), serialized(session):
+        async with shared_rss_locks().hold(rss_id):
             try:
-                old_tasks: list[tuple[list[str], str, list[TrackedTorrent], int]] = []
-                existing = await bangumi_repo.get_by_rss(rss_id)
-                old_ids = [b.id for b in existing]
-                for bangumi in existing:
-                    db_torrents = await torrent_repo.get_visible_by_bangumi(bangumi.id)
-                    hash_list = [t.hash for t in db_torrents if t.hash]
-                    if hash_list:
-                        old_tasks.append((
-                            hash_list,
-                            bangumi.title,
-                            TorrentRepository.tracked(db_torrents),
-                            bangumi.series_id,
-                        ))
-                if existing:
-                    # gc_series=False: the inserts below reuse these series rows;
-                    # removing them now would FK-violate those inserts. Series GC
-                    # belongs to the user-initiated bangumi DELETE only.
-                    deleted_count = await bangumi_repo.delete_many(
-                        old_ids, gc_series=False
-                    )
-                    logger.info(
-                        f"[Collector] Deleted {deleted_count} bangumi from RSS ID "
-                        f"{rss_id} before inserting {len(items)} new ones"
-                    )
-
-                outcomes: list[SubscribeOutcome] = []
-                seen: set[tuple[int, int | None]] = set()
-                for item in items:
-                    title = item.data.official_title or ""
-                    try:
-                        bangumi_id = await _insert(session, rss_id, item, seen)
-                    except Exception as e:
-                        if not partial:
-                            raise
-                        logger.error("[Collector] Failed to insert %s: %r", title, e)
-                        outcomes.append(SubscribeOutcome(title, "failed"))
-                        continue
-                    if bangumi_id is None:
-                        outcomes.append(SubscribeOutcome(title, "duplicate"))
-                        continue
-                    created_ids.add(bangumi_id)
-                    outcomes.append(SubscribeOutcome(title, "subscribed", bangumi_id))
-
-                await session.commit()
-                logger.info(
-                    f"[Collector] Committed {len(created_ids)}/{len(items)} bangumi "
-                    f"for RSS ID {rss_id}"
-                )
-
-                # A hash another bangumi (an old one kept elsewhere, or a new
-                # one of this feed) owns keeps its task.
-                for candidates, title, tracked, series_id in old_tasks:
-                    shared = await torrent_repo.get_hashes_owned_elsewhere(
-                        candidates, created_ids
-                    ) | await torrent_repo.get_hashes_downloaded_by(
-                        candidates, created_ids
-                    )
-                    hash_list = [
-                        h for h in candidates if TorrentRepository._norm(h) not in shared
-                    ]
-                    if not hash_list:
-                        continue
-                    await downloader.torrents_delete(
-                        hash_list,
-                        torrent_repo.deleted_with_ownership(hash_list, tracked, series_id),
-                        delete_files=delete_files,
-                    )
-                    logger.info(
-                        f"[Collector] Deleted {len(hash_list)} torrents for {title} "
-                        f"(delete_files={delete_files})"
-                    )
+                async with downloader_lane():
+                    async with serialized(session):
+                        old = await _read_old_cards(session, rss_id, expect)
+                    await _delete_old_tasks(session, downloader, old, delete_files)
+                    async with serialized(session):
+                        outcomes = await _replace_cards(
+                            session, rss_id, old, items, partial, created_ids
+                        )
 
                 for index, (item, outcome) in enumerate(zip(items, outcomes)):
                     if outcome.bangumi_id is None:
@@ -480,18 +629,10 @@ class SeasonCollectorService:
                             downloader,
                             outcome.bangumi_id,
                             included_hashes=item.included_hashes,
+                            pending_filter=item.data.filter or "",
                         )
                         submitted.update(dict.fromkeys(result.added, result.save_path))
                         outcomes[index] = replace(outcome, download=result)
-                        if result.all_filtered:
-                            await bangumi_repo.update_pending_review(
-                                outcome.bangumi_id, True, item.data.filter
-                            )
-                            await session.commit()
-                            logger.info(
-                                f"[Collector] Bangumi {outcome.title} set to pending "
-                                f"review (all torrents filtered by: {item.data.filter})"
-                            )
                     except Exception as e:
                         if not partial:
                             raise
@@ -500,15 +641,20 @@ class SeasonCollectorService:
                         )
                         outcomes[index] = replace(outcomes[index], kind="download_failed")
 
-                await rss_repo.set_status(rss_id, "Success")
-                await session.commit()
+                async with serialized(session):
+                    await RSSRepository(session).set_status(rss_id, "Success")
+                    await session.commit()
                 return outcomes
 
+            except RecreateRefused:
+                await session.rollback()
+                raise
             except Exception as e:
                 logger.error(
                     f"[Collector] Subscription for RSS ID {rss_id} failed, "
                     f"rolling back: {e}"
                 )
+                await session.rollback()
                 await undo_submitted(session, downloader, submitted, created_ids)
                 await _mark_rss_error(session, rss_id)
                 raise
@@ -527,7 +673,9 @@ class SeasonCollectorService:
 
         The RSS comes from ``data.rss_id`` or ``data.rss_link`` and is created
         when missing. Raises ValueError when another RSS already subscribes
-        this Mikan show and fansub group.
+        this Mikan show and fansub group. The feed and cards chosen here
+        (``FeedChoice``) must still be there, unchanged, when ``subscribe``
+        has the feed's reservation, else ``RecreateRefused`` (409).
         """
         title = data.official_title or ""
         try:
@@ -548,6 +696,7 @@ class SeasonCollectorService:
                         f"Bangumi '{title}' (group: {group_name}) is already subscribed "
                         f"from another RSS source (ID: {existing.rss_id}). Delete the existing subscription first."
                     )
+                choice = await FeedChoice.take(session, rss_id, data.rss_link)
                 await session.commit()
         except Exception as e:
             logger.error(f"[Collector] Failed to subscribe bangumi {title}: {e}")
@@ -563,6 +712,7 @@ class SeasonCollectorService:
             [SubscribeItem(data, included_hashes or [], excluded_hashes or [])],
             delete_files=delete_files,
             partial=False,
+            expect=choice,
         )
         result = outcome.download
         return ResponseModel(

@@ -564,7 +564,7 @@ async def test_mikan_subscribe_schedules_refresh_of_the_bound_feed(db_session, a
             db_session, account, mikan_bangumi_id=4031, subgroup_id=615, language=0, trigger_refresh=False
         )
 
-    assert result == {"remote": "subscribed", "aggregate_rss_id": 1, "refresh_scheduled": True}
+    assert result == {"remote": "subscribed", "aggregate_rss_id": 1, "refresh_scheduled": True, "skipped_bangumi_ids": []}
     assert no_refresh["refresh_scheduled"] is False
     schedule.assert_called_once_with(1)
     assert site.subscriptions == {(4031, 583): 2, (4031, 615): 0}
@@ -575,7 +575,7 @@ async def test_mikan_subscribe_without_a_bound_feed_does_not_refresh(db_session,
         result = await subscription.mikan_subscribe(
             db_session, account, mikan_bangumi_id=4031, subgroup_id=None, language=0, trigger_refresh=True
         )
-    assert result == {"remote": "subscribed", "aggregate_rss_id": None, "refresh_scheduled": False}
+    assert result == {"remote": "subscribed", "aggregate_rss_id": None, "refresh_scheduled": False, "skipped_bangumi_ids": []}
     schedule.assert_not_called()
 
 

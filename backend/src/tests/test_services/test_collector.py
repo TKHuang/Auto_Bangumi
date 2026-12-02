@@ -1,6 +1,7 @@
 """Tests for Season Collector Service."""
 
-from unittest.mock import AsyncMock, MagicMock, patch
+from types import SimpleNamespace
+from unittest.mock import ANY, AsyncMock, MagicMock, patch
 
 import pytest
 from sqlalchemy import text
@@ -771,6 +772,7 @@ class TestSubscribeBatch:
             mock_downloader,
             all_bangumi[0].id,
             included_hashes=["batchhash"],
+            pending_filter=ANY,
         )
 
         torrents = await torrent_repo.get_by_bangumi(all_bangumi[0].id)
@@ -1064,7 +1066,7 @@ class TestBatchDownloadError:
     def _fail_download_of(bangumi_title: str):
         from module.repositories.bangumi import BangumiRepository
 
-        async def download(session, downloader, bangumi_id, included_hashes=None):
+        async def download(session, downloader, bangumi_id, included_hashes=None, **_kw):
             bangumi = await BangumiRepository(session).get_by_id(bangumi_id)
             if bangumi.title == bangumi_title:
                 raise ConnectionError("downloader offline")
@@ -1319,17 +1321,18 @@ class TestRecreateCleansExpiredTaskFiles:
         assert cloud.trashed == []
 
     @pytest.mark.asyncio
-    async def test_a_refresh_submit_started_during_the_recreate_waits_for_all_of_it(
+    async def test_a_refresh_submit_started_during_the_recreate_waits_for_its_delete(
         self, db_session
     ):
-        """One change at a time: a refresh that wants to record hash ``a``
-        for the new bangumi while the recreate removes the old bangumi's
-        tasks waits for the whole recreate, then records it."""
+        """A refresh that wants to record hash ``a`` for the new bangumi
+        while the recreate removes the old bangumi's tasks waits in the
+        downloader lane (recording a download happens only there) until the
+        old cards are replaced, then records it for the new one."""
         import asyncio
 
         from sqlalchemy.ext.asyncio import AsyncSession
 
-        from module.concurrency.mutation import mutation
+        from module.concurrency.mutation import downloader_lane, mutation
         from module.repositories.bangumi import BangumiRepository
         from module.repositories.torrent import TorrentRepository
 
@@ -1342,7 +1345,7 @@ class TestRecreateCleansExpiredTaskFiles:
         refreshes: list[asyncio.Task] = []
 
         async def refresh():
-            async with mutation():
+            async with downloader_lane(), mutation():
                 async with AsyncSession(db_session.bind, expire_on_commit=False) as other:
                     [new] = await BangumiRepository(other).get_by_rss(rss.id)
                     await TorrentRepository(other).create({
@@ -1364,7 +1367,6 @@ class TestRecreateCleansExpiredTaskFiles:
 
         cloud.torrents_delete = delete_while_a_refresh_waits
         await self._recreate(db_session, series, rss, cloud)
-        assert not refreshes[0].done()
         await refreshes[0]
 
         assert cloud.deleted == [["a"]]
@@ -1457,16 +1459,28 @@ async def test_batch_pending_review_records_the_filter_like_single(
     data = _dto(series, rss.url)
     data.filter = "合集,简"
 
-    with patch("module.services.rss_engine.RSSEngine.download_bangumi") as mock_dl:
-        mock_dl.return_value = BackfillResult(
-            ok=False, message="All torrents filtered out", all_filtered=True
-        )
+    class _Feed:
+        """The card's feed holds only a batch the filter rejects."""
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *_exc):
+            return False
+
+        def get_torrents(self, _link, _filter=""):
+            return [SimpleNamespace(
+                name="Anime Filtered 01-12 合集", url="magnet:?xt=f", homepage=None, hash="f" * 40,
+            )]
+
+    with patch("module.services.rss_engine.RequestContent", _Feed):
         await SeasonCollectorService.subscribe_batch(
             async_session, mock_downloader, [data], rss.id
         )
 
     [bangumi] = await BangumiRepository(async_session).get_by_rss(rss.id)
     assert bangumi.pending_review is True
+    mock_downloader.add_torrents.assert_not_awaited()
     assert bangumi.global_filter_matches == "合集,简"
 
 

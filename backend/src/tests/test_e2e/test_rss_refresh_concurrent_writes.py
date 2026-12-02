@@ -560,8 +560,10 @@ def test_reused_torrent_id_is_not_marked_by_an_old_submit(authed_client, monkeyp
             "select id, downloaded, pikpak_cloud_path from torrent where hash=?",
             (new_hash,),
         ).fetchone()
-    assert reused == (1,)
-    assert after == (1, 0, None)
+    # Migration 0017: the new row never gets the deleted row's id 1, so the
+    # old submit's write (by id) cannot mark it; it stays undownloaded.
+    assert reused is not None and reused[0] != 1
+    assert after == (reused[0], 0, None)
 
 
 def test_refresh_with_nothing_to_submit_reads_no_task_list(authed_client, monkeypatch):

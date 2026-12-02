@@ -165,17 +165,23 @@ async def health():
 
 @router.get("/status", dependencies=[Depends(get_current_user)])
 async def program_status():
-    """Get program status."""
+    """Get program status, with the last changes that ran outside their
+    queue (``queue_warnings``: logged and shown, the owner's action went
+    on)."""
+    from module.concurrency.mutation import queue_warnings
+
     try:
         has_jobs = await _has_active_schedules()
         return {
             "status": has_jobs,
             "version": VERSION,
+            "queue_warnings": queue_warnings(),
         }
     except Exception:
         return {
             "status": False,
             "version": VERSION,
+            "queue_warnings": queue_warnings(),
         }
 
 

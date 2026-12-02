@@ -14,6 +14,7 @@ import posixpath
 from dataclasses import dataclass
 from typing import Optional
 
+from module.concurrency.mutation import downloader_change, downloader_read
 from module.conf import settings
 from module.domain.value_objects import folder_below, folder_key
 from module.services.downloader.interface import (
@@ -91,6 +92,7 @@ class FakeCloud:
         if self.crash_at is not None and self.mutations == self.crash_at:
             raise Crash(f"crash after change #{self.mutations}")
 
+    @downloader_read
     async def torrents_info(self, tracked, status_filter=None, category=None, tag=None):
         infos = []
         for torrent in tracked:
@@ -106,6 +108,7 @@ class FakeCloud:
                 ))
         return infos
 
+    @downloader_change
     async def torrents_rename_file(self, torrent, old_path, new_path):
         files = self.live(torrent.save_path)
         source = files.get(old_path)
@@ -118,6 +121,7 @@ class FakeCloud:
         self._changed()
         return RenameOutcome.OK
 
+    @downloader_read
     async def list_folder(self, folder):
         return [
             FileIdentity(
@@ -127,6 +131,7 @@ class FakeCloud:
             for f in self.live(folder).values()
         ]
 
+    @downloader_change
     async def retire_file(self, torrent, target, action):
         if not folder_below(settings.downloader.path, target.folder):
             return RetireOutcome.REFUSED, None
@@ -151,6 +156,7 @@ class FakeCloud:
             self._changed()
         return RetireOutcome.RETIRED, match.file_id
 
+    @downloader_change
     async def stage_torrent(self, url, staging_folder):
         task_id = self._id("t")
         self.tasks[task_id] = {
@@ -161,6 +167,7 @@ class FakeCloud:
         self._changed()
         return StagedTask(task_id=task_id)
 
+    @downloader_read
     async def inspect_staged(self, staging_folder, torrent_hash, task_id=None):
         folder = folder_key(staging_folder)
         if task_id:
@@ -184,6 +191,7 @@ class FakeCloud:
             file=FileIdentity(staging_folder, file.name, file.file_id, file.size),
         )
 
+    @downloader_change
     async def place_file(self, source, dest_folder, dest_name):
         file = self.files.get(source.file_id) if source.file_id else self.live(source.folder).get(source.name)
         if file is None or file.state != "live":
@@ -198,6 +206,7 @@ class FakeCloud:
         self._changed()
         return RenameOutcome.OK
 
+    @downloader_change
     async def cleanup_staging(self, staging_folder, task_id=None, file_id=None):
         folder = folder_key(staging_folder)
         if task_id and task_id in self.tasks:

@@ -13,7 +13,7 @@ import httpx
 import pytest
 from sqlalchemy import select
 
-from module.concurrency.mutation import mutation, serialized
+from module.concurrency.mutation import downloader_lane, mutation, serialized
 from module.domain.models.bangumi import Bangumi
 from module.domain.models.rss import RSSItem
 from module.domain.models.series import Series
@@ -32,6 +32,7 @@ from module.services.pending_enrichment import (
 )
 from module.services.rss_feeds import update_feed
 from tests.fake_mikan import IDENTITY
+from tests.pending_helpers import resolve_as_seen
 from tests.test_services import test_subscription_safety as _safety
 from tests.test_services.test_subscription import (
     MY_BANGUMI,
@@ -128,7 +129,10 @@ async def test_f2_a_resubscribe_queued_behind_a_feed_edit_never_feeds_the_card_f
 # --------------------------- F3: a confirmed card list and SQLite's ids
 
 
-async def _new_card_with_a_recycled_id(other, *, rss_id, card_id, info_hash):
+async def _new_card_after(other, *, rss_id, card_id, info_hash):
+    """A new card made after card ``card_id`` was deleted. SQLite used to
+    give it the deleted card's id; migration 0017 makes ids never reused,
+    so it gets a new one (returned)."""
     async with serialized(other):
         other.add(Series(id=20, mikan_bangumi_id=777, canonical_title="new", normalized_title="new",
                          season=1, root_path="/new"))
@@ -137,9 +141,10 @@ async def _new_card_with_a_recycled_id(other, *, rss_id, card_id, info_hash):
                        group_name="other", filter="")
         other.add(card)
         await other.flush()
-        assert card.id == card_id
+        assert card.id > card_id
         other.add(Torrent(bangumi_id=card.id, rss_id=rss_id, hash=info_hash, url="new", name="other"))
         await other.commit()
+        return card.id
 
 
 async def test_f3_a_card_made_while_a_feed_delete_runs_waits_and_keeps_its_files(db_session, account, downloader):
@@ -152,7 +157,7 @@ async def test_f3_a_card_made_while_a_feed_delete_runs_waits_and_keeps_its_files
     async def remake_card_1():
         async with _other_session(db_session) as session:
             await bangumi_rules.delete_rule(session, 1, False)
-            await _new_card_with_a_recycled_id(session, rss_id=None, card_id=1, info_hash="e" * 40)
+            return await _new_card_after(session, rss_id=None, card_id=1, info_hash="e" * 40)
 
     async def delete_with_a_request_sent_meanwhile(*args, **kwargs):
         other.append(asyncio.create_task(remake_card_1()))
@@ -166,7 +171,7 @@ async def test_f3_a_card_made_while_a_feed_delete_runs_waits_and_keeps_its_files
     assert response["deleted_bangumi_ids"] == [1]
     deleted = {h for call in downloader.torrents_delete.await_args_list for h in call.args[0]}
     assert "e" * 40 not in deleted
-    remade = await _bangumi(db_session, 1)
+    remade = await _bangumi(db_session, other[0].result())
     assert remade is not None and remade.series_id == 20
 
 
@@ -186,10 +191,10 @@ async def test_f3_a_confirmation_of_a_card_whose_id_another_card_took_is_asked_a
     async with _other_session(db_session) as other:
         assert (await bangumi_rules.delete_rule(other, 2, False)).status
         await _pending_on(other, 1)
-        new = await resolve_with_mikan_url(other, "d" * 40, build_canonical_bangumi_url(777, 123), "New", 1)
-        assert new.bangumi_id == 2
+        new = await resolve_as_seen(other, "d" * 40, build_canonical_bangumi_url(777, 123), "New", 1)
+        assert new.bangumi_id > 2
         async with serialized(other):
-            other.add(Torrent(bangumi_id=2, rss_id=1, name="new", url="u", hash="e" * 40))
+            other.add(Torrent(bangumi_id=new.bangumi_id, rss_id=1, name="new", url="u", hash="e" * 40))
             await other.commit()
 
     with pytest.raises(ServiceError) as again:
@@ -199,16 +204,16 @@ async def test_f3_a_confirmation_of_a_card_whose_id_another_card_took_is_asked_a
         )
     assert again.value.error_code == "shared_rss_confirm_required"
     assert downloader.torrents_delete.await_count == 0
-    assert await _bangumi(db_session, 2) is not None
+    assert await _bangumi(db_session, new.bangumi_id) is not None
     now = again.value.data["shared_bangumis"]
-    assert [card["id"] for card in now] == [1, 2]
+    assert [card["id"] for card in now] == [1, new.bangumi_id]
     assert now[1]["key"] != shown[1]["key"]
 
     result = await subscription.unsubscribe_card(
         db_session, account, 1, keep_bangumi=False, confirm_shared_rss=True,
         confirmed_bangumi_keys=[card["key"] for card in now],
     )
-    assert set(result["deleted_bangumi_ids"]) == {1, 2}
+    assert set(result["deleted_bangumi_ids"]) == {1, new.bangumi_id}
 
 
 # ------------------------------------------ F4: a failed season collect
@@ -244,7 +249,7 @@ async def _two_cards_on_one_feed(db_session):
 
 async def _submit_for_card_2(db_session, downloader, info_hash):
     async with _other_session(db_session) as other:
-        async with serialized(other):
+        async with downloader_lane(), serialized(other):
             row = Torrent(bangumi_id=2, rss_id=1, name="B", url="u", hash=info_hash)
             other.add(row)
             await other.commit()
@@ -367,7 +372,7 @@ async def test_a_second_activation_sent_meanwhile_finds_the_card_no_longer_pendi
         gate.set()
         answers = sorted([(await first).status_code, (await second).status_code])
 
-    assert answers == [200, 400]
+    assert answers == [200, 409]
 
 
 # --------------------- F6: an automatic re-login stays on the site it began

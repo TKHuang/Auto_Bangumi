@@ -22,7 +22,7 @@ from typing import Optional
 
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from module.concurrency.mutation import serialized
+from module.concurrency.mutation import downloader_lane, serialized
 from module.domain.models.bangumi import Bangumi
 from module.domain.models.merge_history import BangumiMergeHistory
 from module.domain.models.torrent import Torrent, TorrentState
@@ -94,8 +94,11 @@ async def merge_and_commit(
 ) -> BangumiMergeHistory:
     """``BangumiMergeService.merge`` and its commit, in one ``mutation()``
     block: no refresh submit, enable or undo lands between the merge's
-    reads and its commit. Raises ValueError like ``merge``."""
-    async with serialized(session):
+    reads and its commit. In the downloader lane: it moves torrent rows,
+    which stand for downloader tasks, so a delete in flight (which read the
+    hashes it owns) finishes before rows move under it. Raises ValueError
+    like ``merge``."""
+    async with downloader_lane(), serialized(session):
         history = await BangumiMergeService(session).merge(
             winner_id=winner_id,
             loser_id=loser_id,
@@ -113,8 +116,9 @@ async def undo_and_commit(
     block: the check that no other card the WebUI lists holds the loser's
     show and the restore see the same rows, so an enable, a subscribe or a
     refresh never brings a second card of the show back in between. Raises
-    ValueError like ``undo`` (and rolls back)."""
-    async with serialized(session):
+    ValueError like ``undo`` (and rolls back). In the downloader lane, like
+    ``merge_and_commit``."""
+    async with downloader_lane(), serialized(session):
         try:
             history = await BangumiMergeService(session).undo(
                 history_id=history_id, undone_by=undone_by

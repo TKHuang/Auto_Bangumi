@@ -91,7 +91,10 @@ async def logout(session: AsyncSession, account: MikanAccountClient) -> dict[str
 
 async def bind_rss(session: AsyncSession, account: MikanAccountClient) -> dict[str, Any]:
     """Add the account's MyBangumi feed as an aggregate feed, or enable the
-    one already added. The token never leaves the backend."""
+    one already added. The token never leaves the backend. Only while the
+    login the URL came from is still logged in when the change runs: a
+    logout or another login meanwhile adds nothing."""
+    epoch = account.epoch
     snap = account.snapshot()
     if snap.state == "logged_out":
         raise remote_error(MikanAccountError("mikan_login_required", ""))
@@ -109,6 +112,12 @@ async def bind_rss(session: AsyncSession, account: MikanAccountClient) -> dict[s
         )
     rss_repo = RSSRepository(session)
     async with serialized(session):
+        if account.epoch != epoch or account.snapshot().state == "logged_out":
+            raise ServiceError(
+                409, "local_changed",
+                "The Mikan login changed meanwhile; no feed was added. Reload and try again.",
+                "期间 Mikan 登录已变更，未添加任何 RSS。请重新加载后重试。",
+            )
         feed = bound_feed(await my_bangumi_feeds(session), url)
         created = False
         if feed is None:

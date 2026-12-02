@@ -21,7 +21,13 @@ from dataclasses import dataclass
 
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from module.concurrency.mutation import mutation, serialized
+from module.concurrency.mutation import (
+    downloader_lane,
+    lane_held,
+    mutation_held,
+    outside_queue,
+    serialized,
+)
 from module.domain.models.torrent import Torrent
 from module.domain.value_objects import OwnedTorrents, TrackedTorrent
 from module.repositories.torrent import TorrentRepository
@@ -49,16 +55,21 @@ async def submit(
     torrent_repo = TorrentRepository(session)
     hashes = [t.hash for t in torrents if t.hash]
     urls = [t.url for t in torrents]
-    # Adding a task is a change: it waits for any delete of the same hash
-    # (concurrency/mutation.py). Callers that read rows to decide what to
-    # submit and record it afterwards hold mutation() around all of it.
-    async with mutation():
+    tracked = await torrent_repo.tracked_by_hashes(hashes)
+    # Adding a task is a downloader change: it runs in the lane, which a
+    # delete of the same hash also holds, and hands the change queue back
+    # while the downloader answers (concurrency/mutation.py). Callers that
+    # read rows to decide what to submit and record it afterwards hold the
+    # lane around all of it.
+    if mutation_held() and not lane_held():
+        raise RuntimeError("submit() runs in downloader_lane(); take it before mutation()")
+    async with downloader_lane(), outside_queue(session):
         held = await _held_before_submit(downloader, hashes) if rollback else None
         ok = await downloader.add_torrents(
             urls=urls,
             save_path=save_path,
             torrent_files=None,
-            tracked=await torrent_repo.tracked_by_hashes(hashes),
+            tracked=tracked,
         )
     if not ok:
         return SubmitResult(ok=False, save_path=save_path, submitted=[], added=[])
@@ -147,10 +158,10 @@ async def undo_submitted(
     if not submitted:
         return
     torrent_repo = TorrentRepository(session)
-    # Inside the one queue: a submit of one of these hashes for another
-    # bangumi lands before this delete (and is seen here as that bangumi's)
-    # or after it (and adds the task again).
-    async with serialized(session):
+    # In the downloader lane, which every submit holds: a submit of one of
+    # these hashes for another bangumi lands before this delete (and is
+    # seen here as that bangumi's) or after it (and adds the task again).
+    async with downloader_lane(), serialized(session):
         try:
             shared = await torrent_repo.get_hashes_owned_elsewhere(list(submitted), owner_ids)
         except Exception as e:
@@ -168,12 +179,11 @@ async def undo_submitted(
         logger.warning(
             f"[Submit] Rolling back - removing {len(owned)} torrents from downloader"
         )
+        tracked = await tracked_for_rollback(torrent_repo, owned)
         try:
-            if not await downloader.torrents_delete(
-                list(owned),
-                await tracked_for_rollback(torrent_repo, owned),
-                delete_files=True,
-            ):
+            async with outside_queue(session):
+                removed = await downloader.torrents_delete(list(owned), tracked, delete_files=True)
+            if not removed:
                 logger.error("[Submit] The downloader refused to remove the rolled-back torrents")
         except Exception as cleanup_error:
             logger.error(f"[Submit] Failed to cleanup downloader: {cleanup_error}")

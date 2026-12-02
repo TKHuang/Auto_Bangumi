@@ -4,7 +4,7 @@ import logging
 
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from module.concurrency.mutation import serialized
+from module.concurrency.mutation import downloader_lane, outside_queue, serialized
 from module.conf import settings
 from module.conf.const import is_mikan_season_rss
 from module.domain.filters import excludes_by_filter
@@ -28,9 +28,12 @@ def _response(status_code: int, msg_en: str, msg_zh: str) -> ResponseModel:
 
 async def redownload_torrent(session: AsyncSession, torrent_id: int) -> ResponseModel:
     """Delete the torrent's task and add it again for its bangumi, or for
-    the bangumi its name matches when it has none, as one change
-    (``mutation()``) from a fresh read through the commit."""
-    async with serialized(session):
+    the bangumi its name matches when it has none. In the downloader lane
+    from a fresh read through the commit; the queue is handed back while
+    the downloader answers. A task another bangumi also records is never
+    deleted with its files (409), and a delete the downloader did not
+    confirm adds nothing (502)."""
+    async with downloader_lane(), serialized(session):
         found = await _redownload_owners(session, torrent_id, fresh=True)
         if isinstance(found, ResponseModel):
             return found
@@ -97,18 +100,41 @@ async def _redownload_locked(
 ) -> ResponseModel:
     torrent_repo = TorrentRepository(session)
     downloader = create_downloader(settings)
+    torrent_id, torrent_hash, torrent_name = torrent.id, torrent.hash, torrent.name
+    owners = {bangumi.id} | ({torrent.bangumi_id} if torrent.bangumi_id else set())
 
-    if torrent.hash:
-        try:
-            await downloader.torrents_delete(
-                [torrent.hash],
-                await torrent_repo.tracked_with_ownership([torrent.hash]),
-                delete_files=True,
+    if torrent_hash:
+        if await torrent_repo.get_hashes_owned_elsewhere([torrent_hash], owners):
+            return _response(
+                409,
+                f"Another bangumi also has {torrent_name}; deleting its files would break that one. "
+                "Re-download it from the downloader instead.",
+                f"另一部番剧也有 {torrent_name}，删除它的文件会连带影响那部番剧，"
+                "所以没有重新下载。请在下载器里处理这个任务。",
             )
-        except Exception:
-            logger.debug(f"Failed to delete old torrent {torrent.hash} before re-download (may not exist)")
+        tracked = await torrent_repo.tracked_with_ownership([torrent_hash])
+        await session.commit()
+        try:
+            async with outside_queue(session):
+                deleted = await downloader.torrents_delete([torrent_hash], tracked, delete_files=True)
+        except Exception as exc:
+            logger.warning(f"[Redownload] Deleting the old task of {torrent_name} failed: {exc}")
+            deleted = False
+        if not deleted:
+            return _response(
+                502,
+                f"The downloader did not confirm it removed the old {torrent_name}; nothing was added. Try again.",
+                f"下载器没有确认已删除旧的 {torrent_name}，所以没有重新加入，请稍后再试。",
+            )
 
     result = await submit(session, downloader, bangumi.save_path, [torrent])
+    torrent = await torrent_repo.get_by_id(torrent_id, fresh=True)
+    if result.ok and torrent is None:
+        return _response(
+            409,
+            f"{torrent_name} was removed while it was re-added; the downloader keeps the new task.",
+            f"重新加入 {torrent_name} 期间它已被删除，下载器里保留新的任务。",
+        )
 
     if result.ok:
         torrent.downloaded = True
@@ -119,14 +145,14 @@ async def _redownload_locked(
         await session.commit()
         return _response(
             200,
-            f"Successfully re-added {torrent.name} to downloader.",
-            f"成功将 {torrent.name} 重新添加到下载器。",
+            f"Successfully re-added {torrent_name} to downloader.",
+            f"成功将 {torrent_name} 重新添加到下载器。",
         )
     else:
         return _response(
             404,
-            f"Failed to add {torrent.name} to downloader. It might already exist.",
-            f"添加 {torrent.name} 失败，可能已存在。",
+            f"Failed to add {torrent_name} to downloader. It might already exist.",
+            f"添加 {torrent_name} 失败，可能已存在。",
         )
 
 
@@ -144,7 +170,14 @@ async def activate_pending(
     async with serialized(session):
         success, message = await bangumi_repo.activate_pending(bangumi_id, filter)
         if not success:
-            return _response(400, message, "该番剧不在待审核状态")
+            if message == "Bangumi not found":
+                return _response(404, message, "找不到这部番剧，可能已被删除，请重新整理。")
+            # A second click, or another tab, activated it first.
+            return _response(
+                409,
+                "This bangumi is already active (an earlier click activated it).",
+                "这部番剧已经启用了（刚才那次点击已经生效），不用再启用一次。",
+            )
 
         if excluded_hashes:
             bangumi = await bangumi_repo.get_by_id(bangumi_id)

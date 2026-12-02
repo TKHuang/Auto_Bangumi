@@ -10,7 +10,7 @@ from sqlalchemy.exc import InvalidRequestError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from module.api.middleware.auth import get_current_user
-from module.concurrency.mutation import serialized
+from module.concurrency.mutation import lane_if, serialized
 from module.concurrency.rename_lock import rename_lock_guard
 from module.conf import settings
 from module.database.engine import get_db_session
@@ -94,9 +94,14 @@ async def patch_series(
     updates = body.model_dump(exclude_unset=True)
     if updates.get("default_filter") == "":
         updates["default_filter"] = None
+    # A title change moves files: it runs in the downloader lane, so look
+    # first whether this patch changes the title (an edit of anything else
+    # never waits for the downloader).
+    before = await SeriesRepository(session).get_by_id(series_id)
+    moves = before is not None and updates.get("canonical_title", before.canonical_title) != before.canonical_title
     # One change (``mutation()``): the title check, the write and the
     # re-rename of every bangumi saved under the root see the same rows.
-    async with serialized(session):
+    async with lane_if(moves), serialized(session):
         s = await SeriesRepository(session).get_by_id(series_id)
         if s is None:
             raise HTTPException(status_code=404, detail="series not found")
@@ -106,6 +111,11 @@ async def patch_series(
             await _reload(session, s)
             return SeriesOut.model_validate(s)
 
+        if not moves:
+            return _busy(
+                "The series changed meanwhile. Please try Save again.",
+                "该番剧系列已被修改，请重新保存。",
+            )
         # The title names both the root folder and every episode file, so a
         # title change re-renames the series' files into the new root now.
         async with rename_lock_guard() as lock:

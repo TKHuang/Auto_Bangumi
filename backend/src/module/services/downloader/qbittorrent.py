@@ -16,6 +16,7 @@ from qbittorrentapi.exceptions import (
     Forbidden403Error,
 )
 
+from module.concurrency.mutation import downloader_change, downloader_read
 from module.conf import settings
 from module.domain.value_objects import folder_below, folder_key
 
@@ -120,6 +121,7 @@ class QBittorrentDownloader:
         except APIConnectionError:
             return False
 
+    @downloader_change
     async def add_torrents(
         self,
         urls: list[str] | None = None,
@@ -140,6 +142,7 @@ class QBittorrentDownloader:
         )
         return resp == "Ok."
 
+    @downloader_read
     async def torrents_info(
         self,
         tracked: Sequence[TrackedTorrent],
@@ -209,6 +212,7 @@ class QBittorrentDownloader:
             )
         return result
 
+    @downloader_change
     async def torrents_rename_file(
         self, torrent: TorrentInfo, old_path: str, new_path: str
     ) -> RenameOutcome:
@@ -243,6 +247,7 @@ class QBittorrentDownloader:
             )
             return RenameOutcome.ERROR
 
+    @downloader_change
     async def torrents_delete(
         self,
         hashes: list[str],
@@ -257,6 +262,7 @@ class QBittorrentDownloader:
         )
         return True
 
+    @downloader_change
     async def move_torrent(
         self,
         hashes: list[str],
@@ -275,6 +281,7 @@ class QBittorrentDownloader:
         )
         return []
 
+    @downloader_read
     async def held_hashes(self, hashes: Sequence[str]) -> set[str]:
         if not hashes:
             return set()
@@ -288,6 +295,7 @@ class QBittorrentDownloader:
                 held.add(str(hash_val).lower())
         return held
 
+    @downloader_read
     async def get_hash_status_map(
         self, tracked: Sequence[TrackedTorrent], category: str = "Bangumi"
     ) -> dict[str, str]:
@@ -336,6 +344,7 @@ class QBittorrentDownloader:
             result.append((torrent, list(files)))
         return result
 
+    @downloader_read
     async def list_folder(self, folder: str) -> list[FileIdentity]:
         """The files of the single-file torrents saved in ``folder``. A file
         is ``complete`` only when its torrent reports progress 1 (and the
@@ -360,6 +369,7 @@ class QBittorrentDownloader:
                     )
         return found
 
+    @downloader_change
     async def retire_file(
         self, torrent: TrackedTorrent, target: FileIdentity, action: RetireAction
     ) -> tuple[RetireOutcome, str | None]:
@@ -388,14 +398,17 @@ class QBittorrentDownloader:
         )
         return RetireOutcome.RETIRED, torrent_hash
 
+    @downloader_change
     async def stage_torrent(self, url: str, staging_folder: str) -> StagedTask:
         raise DownloaderUnsupported(_NO_STAGING)
 
+    @downloader_read
     async def inspect_staged(
         self, staging_folder: str, torrent_hash: str, task_id: str | None = None
     ) -> StagedStatus:
         raise DownloaderUnsupported(_NO_STAGING)
 
+    @downloader_change
     async def place_file(
         self, source: FileIdentity, dest_folder: str, dest_name: str
     ) -> RenameOutcome:
@@ -413,6 +426,7 @@ class QBittorrentDownloader:
         )
         return await self.torrents_rename_file(info, source.name, dest_name)
 
+    @downloader_change
     async def cleanup_staging(
         self,
         staging_folder: str,

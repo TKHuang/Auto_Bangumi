@@ -81,7 +81,7 @@ from typing import TYPE_CHECKING, Optional
 
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from module.concurrency.mutation import serialized
+from module.concurrency.mutation import downloader_lane, serialized, yielding
 from module.conf import settings
 from module.domain.episode_naming import read_episode, slot_key_of
 from module.domain.episode_versions import (
@@ -317,7 +317,9 @@ class VersionSwapService:
         sleep: Callable[[float], Awaitable[None]] = asyncio.sleep,
     ):
         self.session = session
-        self.downloader = downloader
+        # Every cloud call hands the change queue back while it runs; the
+        # steps that call it hold the downloader lane (concurrency/mutation.py).
+        self.downloader = yielding(downloader, session)
         self.policy = policy
         self.now = now
         self.sleep = sleep
@@ -333,8 +335,12 @@ class VersionSwapService:
         with a release in use when the downloader cannot remove a file the
         way the settings ask, or whose desired release is no longer in the
         Season folder when the downloader cannot download it again
-        (``can_stage``). Commits.
+        (``can_stage``). One queue turn from the reads through the commit.
         """
+        async with serialized(self.session):
+            return await self._reconcile_slots()
+
+    async def _reconcile_slots(self) -> list[int]:
         latest = await self.repo.latest_swaps()
         paused = await self.repo.series_with_multi_candidates()
         disabled = await self.repo.members_of_disabled_rules()
@@ -404,7 +410,7 @@ class VersionSwapService:
         if swap is None or swap.step in FINISHED_SWAP_STEPS:
             await self.session.commit()
             return False
-        async with serialized(self.session):
+        async with downloader_lane(), serialized(self.session):
             ctx = await self._load(swap_id)
             await self.session.commit()
             if ctx is None:
@@ -843,19 +849,27 @@ class VersionSwapService:
                 logger.warning(f"[VersionSwap] Keeping subtitle {file.name}: {outcome.value}")
 
     async def _clean_cancelled(self) -> None:
-        """Clean what a swap cancelled while fetching had staged, once."""
-        for swap in await self.repo.cancelled_with_staging():
-            swap_id, slot_id, task_id = swap.id, swap.slot_id, swap.staging_task_id
-            await self.session.commit()
-            try:
-                await self.downloader.cleanup_staging(staging_folder(slot_id), task_id)
-            except DownloaderUnsupported:
-                pass
-            await self.repo.advance_swap(
-                swap_id, SwapStep.CANCELLED, SwapStep.CANCELLED,
-                staging_task_id=None, staging_file_id=None,
-            )
-            await self.session.commit()
+        """Clean what a swap cancelled while fetching had staged, once. Each
+        one in a turn of the downloader lane: read again (still cancelled,
+        same staging task), clean, record."""
+        swaps = [(s.id, s.staging_task_id) for s in await self.repo.cancelled_with_staging()]
+        await self.session.commit()
+        for swap_id, task_id in swaps:
+            async with downloader_lane(), serialized(self.session):
+                swap = await self.repo.get_swap(swap_id, fresh=True)
+                if swap is None or swap.step != SwapStep.CANCELLED or swap.staging_task_id != task_id:
+                    continue
+                slot_id = swap.slot_id
+                await self.session.commit()
+                try:
+                    await self.downloader.cleanup_staging(staging_folder(slot_id), task_id)
+                except DownloaderUnsupported:
+                    pass
+                await self.repo.advance_swap(
+                    swap_id, SwapStep.CANCELLED, SwapStep.CANCELLED,
+                    staging_task_id=None, staging_file_id=None,
+                )
+                await self.session.commit()
 
     async def converge_legacy_names(self) -> list[str]:
         """Rename a lone ``<official>v2.mp4`` (named before official names
@@ -878,7 +892,7 @@ class VersionSwapService:
                 logger.warning(f"[VersionSwap] Cannot list {folder} for legacy names: {e}")
                 continue
             for slot_id, official_name, bangumi_ids in slots:
-                async with serialized(self.session):
+                async with downloader_lane(), serialized(self.session):
                     renamed += await self._converge_one(folder, official_name, files)
         return renamed
 

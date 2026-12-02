@@ -502,15 +502,16 @@ async def test_renaming_a_series_with_an_upgrade_waiting_does_not_deadlock(stack
 
 
 async def test_the_renamer_never_waits_for_the_change_queue_its_caller_holds(stack):
-    """Review: an update of the rule renamed under its own lock and drove the swap inside it."""
-    from module.concurrency.mutation import mutation
+    """Review: an update of the rule renamed under its own lock and drove the swap inside it.
+    The caller holds the downloader lane and the queue, as every rule update that renames does."""
+    from module.concurrency.mutation import downloader_lane, mutation
 
     [bangumi], season = await stack.series("Show")
     await stack.release(bangumi, season, "[Group] Show - 06 [1080p]")
     await stack.tick()
     await stack.release(bangumi, season, "[Group] Show - 06v2 [1080p]", minutes=60)
 
-    async with mutation(), stack.maker() as s:
+    async with downloader_lane(), mutation(), stack.maker() as s:
         renamer = RenamerService(s, rename_method="advance")
         await asyncio.wait_for(renamer.rename_bangumi(stack.cloud, bangumi), timeout=5)
 

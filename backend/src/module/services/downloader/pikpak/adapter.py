@@ -14,6 +14,8 @@ from dataclasses import dataclass, field
 
 import httpx
 
+from module.concurrency.mutation import downloader_change, downloader_read
+
 from ....conf import settings
 from ....domain.value_objects import (
     OwnedTorrents,
@@ -205,6 +207,7 @@ class PikPakDownloader:
         except Exception as e:
             logger.debug(f"Error checking/deleting existing tasks: {e}")
 
+    @downloader_change
     @pikpak_retry_async(max_retries=3, initial_delay=5.0)
     async def add_torrents(
         self,
@@ -291,6 +294,7 @@ class PikPakDownloader:
         self._tasks.invalidate()
         return True
 
+    @downloader_read
     @pikpak_retry_async(max_retries=3, initial_delay=5.0)
     async def torrents_info(
         self,
@@ -392,6 +396,7 @@ class PikPakDownloader:
         logger.debug(f"Found {len(torrents)} offline tasks in PikPak (after dedup)")
         return torrents
 
+    @downloader_change
     @pikpak_retry_async(max_retries=3, initial_delay=5.0)
     async def torrents_rename_file(
         self, torrent: TorrentInfo, old_path: str, new_path: str
@@ -680,6 +685,7 @@ class PikPakDownloader:
             return "unknown"
         return "here" if parent == folder_ids[path] else "elsewhere"
 
+    @downloader_change
     async def torrents_delete(
         self,
         hashes: list[str],
@@ -841,6 +847,7 @@ class PikPakDownloader:
         self._tasks.invalidate()
         return tasks_deleted
 
+    @downloader_change
     @pikpak_retry_async(max_retries=3, initial_delay=5.0)
     async def move_torrent(
         self,
@@ -1003,6 +1010,7 @@ class PikPakDownloader:
             await self._remove_owned_moved_out_folder(source_folder, movers, tracked)
         return [*already_there, *hashes_to_update]
 
+    @downloader_read
     async def held_hashes(self, hashes: Sequence[str]) -> set[str]:
         """Which of ``hashes`` have an offline task, from the task list."""
         if not hashes:
@@ -1011,11 +1019,13 @@ class PikPakDownloader:
         tasks = await self._tasks.get_all(fresh=True)
         return {h for h in (task_hash(task) for task in tasks) if h in wanted}
 
+    @downloader_read
     @pikpak_retry_async(max_retries=3, initial_delay=5.0)
     async def list_folder(self, folder: str) -> list[FileIdentity]:
         await self._session.ensure_valid_token()
         return await self._single.list_folder(folder)
 
+    @downloader_change
     @pikpak_retry_async(max_retries=3, initial_delay=5.0)
     async def retire_file(
         self, torrent: TrackedTorrent, target: FileIdentity, action: RetireAction
@@ -1026,6 +1036,7 @@ class PikPakDownloader:
         await self._session.ensure_valid_token()
         return await self._single.retire_file(target, action)
 
+    @downloader_change
     async def stage_torrent(self, url: str, staging_folder: str) -> StagedTask:
         """A new offline task in ``staging_folder``; unlike ``add_torrents``
         it deletes no task the account holds for the hash. Not retried: a
@@ -1033,6 +1044,7 @@ class PikPakDownloader:
         caller looks for it with ``inspect_staged`` before staging again."""
         return await self._single.stage_torrent(url, staging_folder)
 
+    @downloader_read
     @pikpak_retry_async(max_retries=3, initial_delay=5.0)
     async def inspect_staged(
         self, staging_folder: str, torrent_hash: str, task_id: str | None = None
@@ -1040,6 +1052,7 @@ class PikPakDownloader:
         await self._session.ensure_valid_token()
         return await self._single.inspect_staged(staging_folder, torrent_hash, task_id)
 
+    @downloader_change
     @pikpak_retry_async(max_retries=3, initial_delay=5.0)
     async def place_file(
         self, source: FileIdentity, dest_folder: str, dest_name: str
@@ -1047,6 +1060,7 @@ class PikPakDownloader:
         await self._session.ensure_valid_token()
         return await self._single.place_file(source, dest_folder, dest_name)
 
+    @downloader_change
     async def cleanup_staging(
         self,
         staging_folder: str,
@@ -1055,6 +1069,7 @@ class PikPakDownloader:
     ) -> None:
         await self._single.cleanup_staging(staging_folder, task_id, file_id)
 
+    @downloader_read
     async def get_hash_status_map(
         self, tracked: Sequence[TrackedTorrent], category: str | None = None
     ) -> dict[str, str]:

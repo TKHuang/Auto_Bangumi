@@ -24,7 +24,7 @@ from typing import Any, Optional
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from module.concurrency.mutation import serialized
+from module.concurrency.mutation import downloader_lane, lane_if, serialized, yielding
 from module.domain.episode_naming import (
     is_slot_key,
     official_stem,
@@ -583,7 +583,6 @@ async def cancel_swap(session: AsyncSession, swap_id: int) -> ResponseModel:
                   en="Switch cancelled", zh="已取消換版")
 
 
-@_one_change
 async def resolve_conflict(
     session: AsyncSession,
     slot_id: int,
@@ -591,7 +590,20 @@ async def resolve_conflict(
     member_id: Optional[int] = None,
     episode_key: Optional[str] = None,
 ) -> ResponseModel:
-    """Answer a held release with one of the choices its reason allows."""
+    """Answer a held release with one of the choices its reason allows.
+    One queue turn; ``keep_current`` removes a file, so it runs in the
+    downloader lane and hands the queue back while the file is removed."""
+    async with lane_if(action == ConflictAction.KEEP_CURRENT.value), serialized(session):
+        return await _resolve_conflict(session, slot_id, action, member_id, episode_key)
+
+
+async def _resolve_conflict(
+    session: AsyncSession,
+    slot_id: int,
+    action: str,
+    member_id: Optional[int],
+    episode_key: Optional[str],
+) -> ResponseModel:
     repo = EpisodeVersionRepository(session)
     slot = await repo.get_slot(slot_id, fresh=True)
     if slot is None:
@@ -740,11 +752,12 @@ async def _keep_current(session, slot, target, group, reason, episode_key) -> Re
 
     repo = EpisodeVersionRepository(session)
     member_id, slot_id = target.id, slot.id
-    async with serialized(session):
+    async with downloader_lane(), serialized(session):
         if await repo.inflight_swap(slot_id) is not None:
             return _in_flight()
         try:
-            outcome = await retire_member_file(session, create_downloader(settings), _policy(), member_id)
+            downloader = yielding(create_downloader(settings), session)
+            outcome = await retire_member_file(session, downloader, _policy(), member_id)
         except Exception as e:
             await session.rollback()
             logger.warning(f"[VersionCenter] keep_current on slot {slot_id} failed: {e}")

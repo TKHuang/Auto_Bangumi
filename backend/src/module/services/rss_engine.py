@@ -6,7 +6,8 @@ from dataclasses import dataclass, field
 
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from module.concurrency.mutation import serialized
+from module.concurrency.mutation import downloader_lane, serialized
+from module.concurrency.seen import NETWORK_TIMEOUT, Seen, look, still
 from module.domain.filters import excludes_by_filter
 from module.domain.models.bangumi import Bangumi
 from module.domain.models.torrent import Torrent
@@ -30,6 +31,12 @@ class BackfillResult:
     all_filtered: bool = False
     added: list[str] = field(default_factory=list)
     save_path: str = ""
+
+
+_CHANGED = BackfillResult(
+    ok=False,
+    message="The bangumi changed while its feed was read; nothing was downloaded",
+)
 
 
 class RSSEngine:
@@ -69,12 +76,15 @@ class RSSEngine:
         discovered from aggregate RSS can preview the whole source feed before
         activation, while keeping every torrent undownloaded until the user
         confirms the selection. The feed is fetched outside ``mutation()``;
-        the bangumi is read again and the rows written and committed inside.
+        inside, the bangumi must still be the one it was fetched for
+        (``concurrency/seen.py``), and the rows are written and committed.
         """
         bangumi_repo = BangumiRepository(session)
         bangumi = await bangumi_repo.get_by_id(bangumi_id)
         if not bangumi or not bangumi.pending_review or not bangumi.rss_link:
             return 0
+        seen = await look(session, cards=[bangumi_id])
+        await session.commit()
 
         def _fetch():
             with RequestContent() as req:
@@ -90,7 +100,8 @@ class RSSEngine:
                 ]
 
         try:
-            all_torrents = await asyncio.to_thread(_fetch)
+            async with asyncio.timeout(NETWORK_TIMEOUT):
+                all_torrents = await asyncio.to_thread(_fetch)
         except Exception as exc:
             logger.warning(
                 "[Engine] Failed to collect pending candidates from source for bangumi=%s: %s",
@@ -100,9 +111,10 @@ class RSSEngine:
             return 0
 
         async with serialized(session):
-            bangumi = await bangumi_repo.get_by_id(bangumi_id)
-            if not bangumi or not bangumi.pending_review or not bangumi.rss_link:
+            if not await still(session, seen):
+                logger.info("[Engine] bangumi=%s changed while its source feed was read", bangumi_id)
                 return 0
+            bangumi = await bangumi_repo.get_by_id(bangumi_id)
             inserted = await RSSEngine._record_pending_candidates(session, bangumi, all_torrents)
             await session.commit()
             return inserted
@@ -176,18 +188,27 @@ class RSSEngine:
         downloader: DownloaderProtocol,
         bangumi_id: int,
         included_hashes: list[str] | None = None,
+        pending_filter: str | None = None,
     ) -> BackfillResult:
         """Download all episodes for bangumi (collection/backfill).
 
-        Fetch the bangumi's feed outside the change queue, then hold
-        ``mutation()`` from a fresh read of the bangumi through the commit: READ, NETWORK through ``submit``, then a SHORT WRITE. So a
-        disable, delete or move of the bangumi waits for this submit and
-        sees it recorded, and one that came first is seen here: a bangumi
-        disabled meanwhile gets no submit. No DB write lock is held during
-        the slow downloader call, and rows the downloader rejects stay
-        undownloaded for the next RSS refresh to retry. If the SHORT WRITE
-        fails, the torrents this call added to the downloader (not ones it
-        already held) are removed again and the error is raised.
+        Fetch the bangumi's feed outside the change queue and the lane,
+        then in the downloader lane: READ in a queue turn (the bangumi must
+        still be the one the feed was fetched for, ``concurrency/seen.py``,
+        else nothing happens), NETWORK through ``submit``, then a SHORT
+        WRITE in the next queue turn, after the same check. So a delete or
+        move of the bangumi waits for this submit and sees it recorded, one
+        that came first is seen here, and a bangumi that was disabled,
+        deleted, moved to another feed or replaced while its feed was read
+        gets nothing. No DB write lock is held during the slow downloader
+        call, and rows the downloader rejects stay undownloaded for the next
+        RSS refresh to retry. If the SHORT WRITE fails or the bangumi
+        changed while the downloader answered, the torrents this call added
+        to the downloader (not ones it already held) are removed again.
+
+        With ``pending_filter``, a bangumi whose torrents the filter rejects
+        all of is set to pending review with that filter, in the same queue
+        turn (a new feed's or a recreate's card).
 
         Enter it with no write pending: it may wait for the lock.
         """
@@ -195,6 +216,8 @@ class RSSEngine:
         if not bangumi:
             return BackfillResult(ok=False, message="Bangumi not found")
         rss_link = bangumi.rss_link
+        seen = await look(session, cards=[bangumi_id])
+        await session.commit()
 
         def _fetch():
             with RequestContent() as req:
@@ -209,14 +232,18 @@ class RSSEngine:
                     for t in legacy_torrents
                 ]
 
-        all_torrents = await asyncio.to_thread(_fetch)
+        async with asyncio.timeout(NETWORK_TIMEOUT):
+            all_torrents = await asyncio.to_thread(_fetch)
 
         if not all_torrents:
             return BackfillResult(ok=False, message="No torrents found in RSS feed")
 
-        async with serialized(session):
+        async with downloader_lane(cards=[bangumi_id]), serialized(session):
+            if not await still(session, seen):
+                return _CHANGED
             return await RSSEngine._download_locked(
-                session, downloader, bangumi_id, all_torrents, included_hashes
+                session, downloader, bangumi_id, all_torrents, included_hashes, seen,
+                pending_filter,
             )
 
     @staticmethod
@@ -226,8 +253,10 @@ class RSSEngine:
         bangumi_id: int,
         all_torrents: list[Torrent],
         included_hashes: list[str] | None,
+        seen: Seen,
+        pending_filter: str | None = None,
     ) -> BackfillResult:
-        """``download_bangumi`` after the fetch, inside ``mutation()``."""
+        """``download_bangumi`` after the fetch, in the lane and the queue."""
         bangumi_repo = BangumiRepository(session)
         torrent_repo = TorrentRepository(session)
 
@@ -272,6 +301,13 @@ class RSSEngine:
         ]
 
         if not filtered_torrents:
+            if pending_filter is not None:
+                await bangumi_repo.update_pending_review(bangumi_id, True, pending_filter)
+                await session.commit()
+                logger.info(
+                    f"[Engine] Bangumi {bangumi.title} set to pending review "
+                    f"(all torrents filtered by: {pending_filter})"
+                )
             return BackfillResult(
                 ok=False, message="All torrents filtered out", all_filtered=True
             )
@@ -312,6 +348,15 @@ class RSSEngine:
             )
 
         # --- Phase 3: SHORT write transaction (persist results) ---
+        if not await still(session, seen):
+            logger.info(
+                f"[Engine] download_bangumi {bangumi_id}: the bangumi changed while the "
+                "downloader answered; removing what this call added"
+            )
+            await undo_submitted(
+                session, downloader, dict.fromkeys(result.added, result.save_path), {bangumi_id},
+            )
+            return _CHANGED
         try:
             inserted_count = await torrent_repo.add_all_or_ignore(new_torrents)
             logger.debug("[Engine] download_bangumi: inserted %s/%s torrents", inserted_count, len(new_torrents))

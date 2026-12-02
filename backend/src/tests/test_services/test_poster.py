@@ -100,6 +100,17 @@ class TestFetchPoster:
 class TestRefreshPoster:
     """Tests for refresh_poster method."""
 
+    @pytest.fixture(autouse=True)
+    def _rows_never_move(self):
+        """A mock session has no rows; the card-moved check is covered with
+        a real database in test_wave3_round4."""
+        from module.concurrency.seen import Seen
+
+        with patch("module.services.poster.look", AsyncMock(return_value=Seen())), patch(
+            "module.services.poster.still", AsyncMock(return_value=True)
+        ):
+            yield
+
     @pytest.mark.asyncio
     @pytest.mark.parametrize(
         "title, poster_link",

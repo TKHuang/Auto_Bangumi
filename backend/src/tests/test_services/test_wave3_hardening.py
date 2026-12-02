@@ -18,6 +18,7 @@ from module.domain.models.series import Series
 from module.domain.models.torrent import Torrent
 from module.mikan.account_client import MikanAccountError
 from module.services.mikan_errors import ServiceError
+from tests.pending_helpers import resolve_as_seen
 
 pytestmark = pytest.mark.asyncio
 
@@ -227,7 +228,7 @@ async def test_resolving_a_pending_torrent_brings_back_the_shows_tombstone(db_se
                            filter="720,custom", deleted=True, active=False))
     await _pending(db_session)
 
-    result = await resolve_with_mikan_url(
+    result = await resolve_as_seen(
         db_session, "h" * 40, "https://mikanani.me/Home/Bangumi/3901#1243", "Show", 1
     )
 
@@ -248,7 +249,7 @@ async def test_resolving_a_pending_torrent_of_a_show_with_an_enabled_card_uses_i
     db_session.add(Bangumi(id=5, series_id=1, mikan_subgroup_id=1243, rss_link="", group_name="ANi", filter=""))
     await _pending(db_session)
 
-    result = await resolve_with_mikan_url(
+    result = await resolve_as_seen(
         db_session, "h" * 40, "https://mikanani.me/Home/Bangumi/3901#1243", "Other title", 1
     )
 

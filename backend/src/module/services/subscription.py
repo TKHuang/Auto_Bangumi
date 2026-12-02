@@ -57,7 +57,8 @@ from urllib.parse import parse_qs, urlsplit
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from module.concurrency.mutation import serialized
+from module.concurrency.keyed_locks import KeyedLocks
+from module.concurrency.mutation import changing, lane_if, serialized
 from module.domain.models.rss import RSSItem
 from module.domain.models.torrent import Torrent
 from module.mikan.account_client import (
@@ -79,6 +80,7 @@ from module.repositories.rss import RSSRepository
 from module.repositories.series import SeriesRepository
 from module.repositories.torrent import TorrentRepository
 from module.services.bangumi_rules import bury_rule, owned_hashes, revive_for_subscribe
+from module.services.downloader.interface import DownloaderRefused
 from module.services.mikan_errors import ServiceError, remote_error
 from module.services.rss_feeds import delete_feed
 
@@ -316,6 +318,65 @@ def _login_changed(remote: str) -> ServiceError:
     )
 
 
+_targets = KeyedLocks()
+_intents: dict[int, int] = {}
+
+
+@dataclass(frozen=True)
+class _Intent:
+    """The owner's latest subscribe or unsubscribe of one Mikan show. Each
+    request takes a new version when it arrives; the requests of one show
+    run one after another (``_one_show``), and a request whose version is
+    no longer the latest when its local step starts leaves everything
+    local as it is: the owner asked again meanwhile, and the newer request
+    decides."""
+
+    show: int
+    version: int
+
+    @classmethod
+    def new(cls, show: int) -> "_Intent":
+        version = _intents.get(show, 0) + 1
+        _intents[show] = version
+        return cls(show, version)
+
+    def latest(self) -> bool:
+        return _intents.get(self.show) == self.version
+
+
+def _one_show(show: int):
+    """The Mikan commands of one show, one at a time, each through its
+    local step. Taken before the lane and the queue."""
+    return _targets.hold([show])
+
+
+def _superseded(remote: str) -> ServiceError:
+    if remote == "skipped":
+        return ServiceError(
+            409, "superseded",
+            "A newer subscribe or unsubscribe of this show came in before this one was sent "
+            "to Mikan. Nothing was changed; the newer one decides.",
+            "送出前已收到这部番较新的订阅或退订操作，未做任何改动，以较新的操作为准。",
+            {"remote": remote},
+        )
+    return ServiceError(
+        409, "superseded",
+        f"Mikan {remote} the show, but a newer subscribe or unsubscribe of it came in "
+        "meanwhile. Nothing local was changed; the newer one decides.",
+        "Mikan 已处理这部番，但期间又收到这部番较新的订阅或退订操作，本地没有做任何改动，以较新的操作为准。",
+        {"remote": remote},
+    )
+
+
+def _still_yours(account: MikanAccountClient, ticket: "_Ticket", intent: Optional[_Intent], remote: str) -> None:
+    """Inside the queue turn of a local step: the login Mikan acted for is
+    still the one logged in, and the owner did not ask again meanwhile."""
+    if not ticket.still_current(account):
+        raise _login_changed(remote)
+    if intent is not None and not intent.latest():
+        raise _superseded(remote)
+
+
 def _account_gate(account: MikanAccountClient, feed_url: Optional[str]) -> _Ticket:
     """The login, unless it cannot act for the card's MyBangumi feed."""
     ticket = _Ticket.now(account)
@@ -351,6 +412,16 @@ async def _local_bury_rule(
 ) -> None:
     try:
         result = await bury_rule(session, bangumi_id, identity.matches if identity else None)
+    except (DownloaderRefused, TimeoutError):
+        await session.rollback()
+        logger.warning("[Subscription] The downloader did not confirm deleting bangumi %s's files", bangumi_id)
+        raise ServiceError(
+            502, "downloader_failed",
+            "Unsubscribed on Mikan, but the downloader did not confirm deleting the card's files. "
+            "The card and its records were kept; reload to see what is left, then retry.",
+            "已在 Mikan 退订，但下载器未确认删除卡片的文件。卡片及其记录已保留，请重新加载查看后重试。",
+            {"remote": remote, "local_state": "unknown", **(progress or {})},
+        ) from None
     except Exception as exc:
         await session.rollback()
         logger.exception("[Subscription] Deleting bangumi %s after unsubscribe failed", bangumi_id)
@@ -396,7 +467,7 @@ async def _stop_feed(
     the card it acted on and, for a shared feed, exactly the cards it
     confirmed (``CardIdentity.key``)."""
     rss_id = source.rss_id
-    async with serialized(session):
+    async with lane_if(not keep_bangumi), serialized(session):
         rss_repo = RSSRepository(session)
         feed = await rss_repo.get_by_id(rss_id)
         if feed is None or feed.url != source.feed_url:
@@ -406,9 +477,12 @@ async def _stop_feed(
         keys = {CardIdentity.of(row).key for row in members.values()}
         if not identity.matches(members.get(identity.bangumi_id)):
             raise _local_changed("skipped")
-        if keys != {identity.key}:
+        # A confirmation names exactly the cards the owner saw, the card it
+        # acted on among them: it holds only while the feed has exactly
+        # those cards, however many there are now.
+        if confirmed_bangumi_keys or keys != {identity.key}:
             confirmed = set(confirmed_bangumi_keys or [])
-            if keys != confirmed:
+            if keys != confirmed or identity.key not in confirmed:
                 raise ServiceError(
                     409, "shared_rss_confirm_required",
                     "This RSS feeds other bangumi too (the list may have changed). "
@@ -423,7 +497,7 @@ async def _stop_feed(
             return {"rss_deleted": True, "kept_bangumi_ids": kept, "deleted_bangumi_ids": []}
         try:
             await delete_feed(session, rss_id, delete_files=True, only=set(member_ids))
-        except Exception as exc:
+        except (Exception, TimeoutError) as exc:
             await session.rollback()
             logger.exception("[Subscription] Deleting feed %s with its files failed", rss_id)
             raise ServiceError(
@@ -439,16 +513,21 @@ async def _stop_feed(
 
 async def _act_for_account(
     session: AsyncSession,
+    account: MikanAccountClient,
     identity: CardIdentity,
     ticket: _Ticket,
     keep_bangumi: bool,
     remote: str,
     progress: Optional[dict[str, Any]] = None,
+    intent: Optional[_Intent] = None,
 ) -> None:
-    """Keep or bury the card as one change, only while the feed is still the
-    MyBangumi feed of the login Mikan acted for."""
+    """Keep or bury the card as one change, only while the login Mikan
+    acted for is still logged in, the owner did not ask again meanwhile
+    (``intent``) and the feed is still that login's MyBangumi feed; a bury
+    deletes files, so it runs in the downloader lane."""
     rss_id = identity.rss_id
-    async with serialized(session):
+    async with changing(session, cards=[identity.bangumi_id], downloader=not keep_bangumi):
+        _still_yours(account, ticket, intent, remote)
         feed = await RSSRepository(session).get_by_id(rss_id) if rss_id is not None else None
         if feed is None or not same_my_bangumi_account(feed.url, ticket.rss_url):
             await session.rollback()
@@ -527,13 +606,17 @@ async def unsubscribe_card(
             )
         await session.commit()
         remote = "unsubscribed"
-        try:
-            await account.unsubscribe_bangumi(mikan_bangumi_id, subgroup_id, epoch=ticket.epoch)
-        except MikanAccountError as exc:
-            raise remote_error(exc, sent=True) from None
-        if not ticket.still_current(account):
-            raise _login_changed(remote)
-        await _act_for_account(session, identity, ticket, keep_bangumi, remote)
+        intent = _Intent.new(mikan_bangumi_id)
+        async with _one_show(mikan_bangumi_id):
+            if not intent.latest():
+                raise _superseded("skipped")
+            try:
+                await account.unsubscribe_bangumi(mikan_bangumi_id, subgroup_id, epoch=ticket.epoch)
+            except MikanAccountError as exc:
+                raise remote_error(exc, sent=True) from None
+            if not ticket.still_current(account):
+                raise _login_changed(remote)
+            await _act_for_account(session, account, identity, ticket, keep_bangumi, remote, intent=intent)
         if keep_bangumi:
             local = {"kept_bangumi_ids": [bangumi_id], "deleted_bangumi_ids": []}
         else:
@@ -621,51 +704,66 @@ async def mikan_subscribe(
     trigger_refresh: bool,
     subgroup_name: Optional[str] = None,
 ) -> dict[str, Any]:
-    """Subscribe on Mikan, then bring the show's tombstones back on and feed
-    its detached cards from MyBangumi again (the owner changed their mind)."""
-    epoch = account.epoch
-    try:
-        await account.subscribe_bangumi(mikan_bangumi_id, subgroup_id, language, epoch=epoch)
-    except MikanAccountError as exc:
-        raise remote_error(exc, sent=True) from None
-    if account.epoch != epoch:
-        raise _login_changed("subscribed")
-    # Everything local is one change: the feed is chosen here, inside it,
-    # never from a read before the wait (an edit may have moved it to
-    # another account meanwhile).
-    async with serialized(session):
-        if account.epoch != epoch:
-            raise _login_changed("subscribed")
-        # The same login as the subscribe: it may have learned its MyBangumi URL.
-        rss_url = account.snapshot().my_bangumi_rss_url
-        feed = bound_feed(await my_bangumi_feeds(session), rss_url)
-        feed_id = feed.id if feed is not None else None
-        series = await SeriesRepository(session).get_by_mikan_id(mikan_bangumi_id)
-        if series is not None:
-            await revive_for_subscribe(
-                session, series.id, subgroup_id, rss_id=feed_id, group_name=subgroup_name,
-                rss_link_of=lambda sg: build_season_rss_url(mikan_bangumi_id, sg),
-            )
-            feeds = {f.id: f for f in await RSSRepository(session).get_all()}
-            for row in await BangumiRepository(session).list_by_series(series.id):
-                if subgroup_id not in (None, row.mikan_subgroup_id):
-                    continue
-                own = feeds.get(row.rss_id)
-                if own is not None and is_my_bangumi_url(own.url) and not same_my_bangumi_account(own.url, rss_url):
-                    # Another account's MyBangumi feed: this account's
-                    # subscribe must not download through it.
-                    row.rss_id = None
-                if row.rss_id is None:
-                    row.rss_id = feed_id
-            await session.commit()
-        refresh_rss_id = feed_id if feed is not None and feed.enabled else None
+    """Subscribe on Mikan, then bring the show's tombstones back on, fed by
+    this account's MyBangumi feed (the owner changed their mind). Only the
+    cards it revives change: an enabled card of the show another feed
+    downloads stays as it is (``skipped_bangumi_ids``)."""
+    await session.commit()
+    ticket = _Ticket.now(account)
+    intent = _Intent.new(mikan_bangumi_id)
+    remote = "subscribed"
+    async with _one_show(mikan_bangumi_id):
+        if not intent.latest():
+            raise _superseded("skipped")
+        try:
+            await account.subscribe_bangumi(mikan_bangumi_id, subgroup_id, language, epoch=ticket.epoch)
+        except MikanAccountError as exc:
+            raise remote_error(exc, sent=True) from None
+        if not ticket.still_current(account):
+            raise _login_changed(remote)
+        # Everything local is one change: the feed is chosen here, inside
+        # it, never from a read before the wait (an edit may have moved it
+        # to another account meanwhile).
+        async with serialized(session):
+            _still_yours(account, ticket, intent, remote)
+            # The same login as the subscribe: it may have learned its
+            # MyBangumi URL.
+            rss_url = account.snapshot().my_bangumi_rss_url
+            feed = bound_feed(await my_bangumi_feeds(session), rss_url)
+            feed_id = feed.id if feed is not None else None
+            skipped: list[int] = []
+            series = await SeriesRepository(session).get_by_mikan_id(mikan_bangumi_id)
+            if series is not None:
+                revived = set(await revive_for_subscribe(
+                    session, series.id, subgroup_id, rss_id=feed_id, group_name=subgroup_name,
+                    rss_link_of=lambda sg: build_season_rss_url(mikan_bangumi_id, sg),
+                ))
+                feeds = {f.id: f for f in await RSSRepository(session).get_all()}
+                for row in await BangumiRepository(session).list_by_series(series.id):
+                    if subgroup_id not in (None, row.mikan_subgroup_id):
+                        continue
+                    own = feeds.get(row.rss_id)
+                    foreign = (
+                        own is not None and is_my_bangumi_url(own.url)
+                        and not same_my_bangumi_account(own.url, rss_url)
+                    )
+                    if row.id in revived:
+                        if foreign:
+                            # Another account's MyBangumi feed must not
+                            # download what this account subscribed.
+                            row.rss_id = None
+                    elif foreign and not row.deleted:
+                        skipped.append(row.id)
+                await session.commit()
+            refresh_rss_id = feed_id if feed is not None and feed.enabled else None
     scheduled = bool(trigger_refresh and refresh_rss_id is not None)
     if scheduled:
         schedule_feed_refresh(refresh_rss_id)
     return {
-        "remote": "subscribed",
+        "remote": remote,
         "aggregate_rss_id": feed_id,
         "refresh_scheduled": scheduled,
+        "skipped_bangumi_ids": skipped,
     }
 
 
@@ -678,41 +776,50 @@ async def mikan_unsubscribe(
     keep_bangumi: bool,
 ) -> dict[str, Any]:
     """Unsubscribe on Mikan, then handle the rules this account's MyBangumi
-    feed built for it. Single-feed rules, and rules of another account's
-    MyBangumi feed, are left alone (``skipped_bangumi_ids``)."""
+    feed built for it, one card per change. Single-feed rules, and rules of
+    another account's MyBangumi feed, are left alone
+    (``skipped_bangumi_ids``)."""
     await session.commit()
     ticket = _Ticket.now(account)
     account_rss_url = ticket.rss_url
+    intent = _Intent.new(mikan_bangumi_id)
     remote = "unsubscribed"
-    try:
-        await account.unsubscribe_bangumi(mikan_bangumi_id, subgroup_id, epoch=ticket.epoch)
-    except MikanAccountError as exc:
-        raise remote_error(exc, sent=True) from None
-    if not ticket.still_current(account):
-        raise _login_changed(remote)
+    async with _one_show(mikan_bangumi_id):
+        if not intent.latest():
+            raise _superseded("skipped")
+        try:
+            await account.unsubscribe_bangumi(mikan_bangumi_id, subgroup_id, epoch=ticket.epoch)
+        except MikanAccountError as exc:
+            raise remote_error(exc, sent=True) from None
+        if not ticket.still_current(account):
+            raise _login_changed(remote)
 
-    async with serialized(session):
-        repo = BangumiRepository(session)
-        rows = [
-            row for row in await repo.mikan_rules([mikan_bangumi_id])
-            if (subgroup_id is None or row.mikan_subgroup_id == subgroup_id)
-            and not row.unsubscribed
-            and classify_feed(row.rss_aggregate, row.rss_url, 0) == SourceKind.MIKAN_AGGREGATE
-        ]
-        targets = [row.bangumi_id for row in rows if same_my_bangumi_account(row.rss_url, account_rss_url)]
-        skipped = [row.bangumi_id for row in rows if row.bangumi_id not in targets]
-        identities = {
-            bangumi_id: CardIdentity.of(row)
-            for bangumi_id, row in (await repo.get_by_ids(targets)).items()
-        }
+        async with serialized(session):
+            _still_yours(account, ticket, intent, remote)
+            repo = BangumiRepository(session)
+            rows = [
+                row for row in await repo.mikan_rules([mikan_bangumi_id])
+                if (subgroup_id is None or row.mikan_subgroup_id == subgroup_id)
+                and not row.unsubscribed
+                and classify_feed(row.rss_aggregate, row.rss_url, 0) == SourceKind.MIKAN_AGGREGATE
+            ]
+            targets = [row.bangumi_id for row in rows if same_my_bangumi_account(row.rss_url, account_rss_url)]
+            skipped = [row.bangumi_id for row in rows if row.bangumi_id not in targets]
+            identities = {
+                bangumi_id: CardIdentity.of(row)
+                for bangumi_id, row in (await repo.get_by_ids(targets)).items()
+            }
+            await session.commit()
         done: list[int] = []
         changed: list[int] = []
         for target in targets:
             progress = {"done_bangumi_ids": list(done), "pending_bangumi_ids": [t for t in targets if t not in done]}
             try:
-                await _act_for_account(session, identities[target], ticket, keep_bangumi, remote, progress)
+                await _act_for_account(
+                    session, account, identities[target], ticket, keep_bangumi, remote, progress, intent
+                )
             except ServiceError as exc:
-                if exc.error_code != "local_changed":
+                if exc.error_code != "local_changed" or not ticket.still_current(account):
                     raise
                 changed.append(target)
                 continue

@@ -7,7 +7,8 @@ from typing import TYPE_CHECKING, Any
 
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from module.concurrency.mutation import serialized
+from module.concurrency.mutation import cards_free, serialized
+from module.concurrency.seen import NETWORK_TIMEOUT, look, still
 from module.conf.config import settings
 from module.domain.parser.title_parser import TitleParser
 from module.repositories import BangumiRepository, RSSRepository, TorrentRepository
@@ -95,6 +96,10 @@ class PosterService:
             ValueError: If bangumi not found
         """
         logger.info(f"Refreshing poster for bangumi_id={bangumi_id}")
+        # A save moving this card's files is finished first: the poster is
+        # looked up for the card as that save left it.
+        await self.session.commit()
+        await cards_free([bangumi_id])
 
         # Get bangumi
         bangumi = await self.bangumi_repo.get_by_id(bangumi_id)
@@ -104,13 +109,26 @@ class PosterService:
 
         _title = bangumi.title
         _season = bangumi.season
+        # The card and the show the poster is fetched for, as they are now
+        # (concurrency/seen.py): a card moved to another show, or a show
+        # renamed, while the fetch ran gets no poster from it.
+        seen = await look(self.session, cards=[bangumi.id], series=[bangumi.series_id])
+        await self.session.commit()
         try:
-            poster_link = await self._fetch_mikan_poster(bangumi, _title)
-            if not poster_link:
-                poster_link = await self.fetch_poster(_title, _season)
+            async with asyncio.timeout(NETWORK_TIMEOUT):
+                poster_link = await self._fetch_mikan_poster(bangumi, _title)
+                if not poster_link:
+                    poster_link = await self.fetch_poster(_title, _season)
             if poster_link:
                 # The fetch is network; the write is one change.
-                async with serialized(self.session):
+                async with serialized(self.session, cards=[bangumi.id]):
+                    if not await still(self.session, seen):
+                        logger.info(f"[Poster] {_title} changed while its poster was fetched; not saved")
+                        return {
+                            "success": False,
+                            "poster_link": None,
+                            "message": f"{_title} changed while its poster was fetched; try again",
+                        }
                     await self.bangumi_repo.update_simple(
                         bangumi.id, series=SeriesPatch(poster_url=poster_link)
                     )

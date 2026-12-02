@@ -705,18 +705,21 @@ class TestGetTorrentStatus:
 class TestDownloadTorrent:
 
     @pytest.mark.parametrize(
-        "torrent_hash,delete_side_effect,expect_delete_called,expect_delete_args",
+        "torrent_hash,delete_side_effect,expect_delete_called,expect_delete_args,expect_status",
         [
-            ("abc", None, True, None),
-            ("existing_hash", None, True, (["existing_hash"],)),
-            ("old_hash", Exception("delete failed"), True, None),
-            (None, None, False, None),
+            ("abc", None, True, None, 200),
+            ("existing_hash", None, True, (["existing_hash"],), 200),
+            # Round 4 (G7): a delete the downloader did not confirm adds
+            # nothing, so the old task is never doubled or left orphaned.
+            ("old_hash", Exception("delete failed"), True, None, 502),
+            (None, None, False, None, 200),
         ],
-        ids=["success", "deletes_old_before_add", "continues_if_delete_fails", "no_hash_skips_delete"],
+        ids=["success", "deletes_old_before_add", "adds_nothing_if_delete_fails", "no_hash_skips_delete"],
     )
     @pytest.mark.asyncio
     async def test_download_torrent_variants(
-        self, client, torrent_hash, delete_side_effect, expect_delete_called, expect_delete_args
+        self, client, torrent_hash, delete_side_effect, expect_delete_called, expect_delete_args,
+        expect_status,
     ):
         with patch("module.services.bangumi_download.TorrentRepository") as mock_t_cls:
             with patch("module.services.bangumi_download.BangumiRepository") as mock_b_cls:
@@ -725,6 +728,7 @@ class TestDownloadTorrent:
                     mock_t = AsyncMock()
                     mock_t_cls.return_value = mock_t
                     mock_t.is_excluded = MagicMock(return_value=False)
+                    mock_t.get_hashes_owned_elsewhere.return_value = set()
                     torrent = MagicMock()
                     torrent.id = 1
                     torrent.name = "Test"
@@ -742,7 +746,7 @@ class TestDownloadTorrent:
                     dl.torrents_delete = AsyncMock(side_effect=delete_side_effect, return_value=True)
                     with patch("module.services.bangumi_download.settings"):
                         response = client.post("/api/v1/bangumi/torrent/download", params={"torrent_id": 1})
-                    assert response.status_code == 200
+                    assert response.status_code == expect_status
                     assert "msg_en" in response.json()
                     if expect_delete_called:
                         if expect_delete_args:
@@ -755,7 +759,10 @@ class TestDownloadTorrent:
                             dl.torrents_delete.assert_called_once()
                     else:
                         dl.torrents_delete.assert_not_called()
-                    dl.add_torrents.assert_called_once()
+                    if expect_status == 200:
+                        dl.add_torrents.assert_called_once()
+                    else:
+                        dl.add_torrents.assert_not_called()
 
 
 class TestActivatePendingBangumi:
@@ -829,7 +836,9 @@ class TestActivatePendingBangumi:
             mock_b_cls.return_value = mock_b
             mock_b.activate_pending.return_value = (False, "Bangumi not in pending review status")
             response = client.post("/api/v1/bangumi/1/activate")
-            assert response.status_code == 400
+            # Round 4: a second activate (a double click, two tabs) is a
+            # conflict the WebUI words, not a bad request.
+            assert response.status_code == 409
             assert "msg_en" in response.json()
 
 

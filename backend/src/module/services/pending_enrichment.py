@@ -8,7 +8,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 from datetime import datetime, timezone
-from typing import Optional
+from typing import Any, Optional
 
 from sqlalchemy import delete, select, update
 from sqlalchemy.dialects.sqlite import insert as sqlite_insert
@@ -60,11 +60,20 @@ class PendingEnrichmentService:
         )
         return list(result.scalars().all())
 
-    async def mark_attempted(self, info_hash: str, *, error: str) -> None:
+    async def mark_attempted(
+        self, info_hash: str, *, error: str, rss_id: Optional[int] = None,
+        first_seen_at: Optional[datetime] = None,
+    ) -> None:
+        """Count an attempt; with ``rss_id`` / ``first_seen_at`` only on the
+        row read before the attempt (another feed may have queued the hash
+        since)."""
+        stmt = update(PendingTorrentEnrichment).where(PendingTorrentEnrichment.info_hash == info_hash)
+        if rss_id is not None:
+            stmt = stmt.where(PendingTorrentEnrichment.rss_id == rss_id)
+        if first_seen_at is not None:
+            stmt = stmt.where(PendingTorrentEnrichment.first_seen_at == first_seen_at)
         await self.session.execute(
-            update(PendingTorrentEnrichment)
-            .where(PendingTorrentEnrichment.info_hash == info_hash)
-            .values(
+            stmt.values(
                 attempt_count=PendingTorrentEnrichment.attempt_count + 1,
                 last_error=error,
                 last_attempt_at=datetime.now(timezone.utc),
@@ -99,6 +108,11 @@ def _seen_at(row: PendingTorrentEnrichment) -> Optional[str]:
     return row.first_seen_at.isoformat() if row.first_seen_at else None
 
 
+def seen_pending(row: PendingTorrentEnrichment) -> dict[str, Any]:
+    """The ``expect_*`` arguments naming ``row`` as the owner saw it."""
+    return {"expect_rss_id": row.rss_id, "expect_first_seen_at": _seen_at(row)}
+
+
 async def resolve_with_mikan_url(
     session: AsyncSession,
     info_hash: str,
@@ -106,16 +120,17 @@ async def resolve_with_mikan_url(
     title: str,
     season: int,
     *,
-    expect_rss_id: Optional[int] = None,
-    expect_first_seen_at: Optional[str] = None,
+    expect_rss_id: int,
+    expect_first_seen_at: str,
 ) -> ResolvedPending | PendingChanged | None:
     """The owner names the Mikan show and subgroup of a queued torrent
     (``https://mikanani.me/Home/Bangumi/<id>#<subgroup>``). None when the
     URL is not of that form or nothing is queued under ``info_hash``.
 
     ``expect_rss_id`` / ``expect_first_seen_at``: the queued row the owner
-    saw (``GET /pending-resolution``). When the row under the hash now is
-    another one, nothing changes and ``PendingChanged`` says what is queued.
+    saw (``GET /pending-resolution``), both required. When the row under
+    the hash now is another one, nothing changes and ``PendingChanged``
+    says what is queued.
 
     The show is found by its Mikan id (never a title fallback series). Its
     card is, in order: the card already bound to this URL, the enabled card
@@ -141,9 +156,7 @@ async def resolve_with_mikan_url(
         ).scalar_one_or_none()
         if row is None:
             return None
-        if (expect_rss_id is not None and row.rss_id != expect_rss_id) or (
-            expect_first_seen_at is not None and _seen_at(row) != expect_first_seen_at
-        ):
+        if row.rss_id != expect_rss_id or _seen_at(row) != expect_first_seen_at:
             return PendingChanged(row.rss_id, _seen_at(row))
         pending_rss_id = row.rss_id
         if await RSSRepository(session).get_by_id(pending_rss_id) is None:

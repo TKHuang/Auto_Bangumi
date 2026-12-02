@@ -11,7 +11,7 @@ from typing import TYPE_CHECKING, Any, Optional
 
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from module.concurrency.mutation import serialized
+from module.concurrency.mutation import downloader_lane, serialized, yielding
 from module.domain.episode_naming import (
     apply_offset,
     read_episode,
@@ -81,9 +81,11 @@ class RenamerService:
     ) -> list[dict[str, Any]]:
         """Rename every unrenamed torrent, one bangumi at a time. The
         downloader's list of completed torrents is read once, outside the
-        change queue; each bangumi's torrents are read again and renamed
-        and recorded as one change (``mutation()``), so a WebUI change waits
-        for at most one bangumi's rename and never renames rows it deleted."""
+        change queue; each bangumi's torrents are read again, renamed and
+        recorded in one turn of the downloader lane, which hands the queue
+        back while the downloader renames (``yielding``): a WebUI edit never
+        waits for a rename, a delete or move waits for one bangumi's, and
+        no rename touches rows deleted before it read them."""
         logger.debug("[Renamer] Start rename_all process.")
 
         unrenamed_torrents = await self.torrent_repo.get_unrenamed()
@@ -98,7 +100,7 @@ class RenamerService:
 
         renamed_results: list[dict[str, Any]] = []
         for owner in owners:
-            async with serialized(self.session):
+            async with downloader_lane(cards=[owner]), serialized(self.session):
                 db_torrents = [
                     t for t in await self.torrent_repo.get_unrenamed() if t.bangumi_id == owner
                 ]
@@ -110,7 +112,7 @@ class RenamerService:
                     if bangumi:
                         bangumi_cache[owner] = bangumi
                 renamed_results += await self._rename(
-                    downloader,
+                    yielding(downloader, self.session),
                     db_torrents,
                     all_torrent_info,
                     bangumi_cache,
@@ -130,10 +132,10 @@ class RenamerService:
         """Rename one bangumi's torrents: READ them (``retrigger`` first
         clears their rename status), move them to the bangumi's current
         season folder and commit where they went, then ``_rename``. No
-        write is pending while the downloader answers. One change
-        (``mutation()``)."""
-        async with serialized(self.session):
-            return await self._rename_bangumi(downloader, bangumi_id, retrigger)
+        write is pending while the downloader answers. In the downloader
+        lane, handing the queue back for each downloader call."""
+        async with downloader_lane(cards=[bangumi_id]), serialized(self.session):
+            return await self._rename_bangumi(yielding(downloader, self.session), bangumi_id, retrigger)
 
     async def _rename_bangumi(
         self, downloader: DownloaderProtocol, bangumi_id: int, retrigger: bool
