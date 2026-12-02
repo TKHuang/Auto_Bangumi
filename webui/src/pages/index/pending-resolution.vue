@@ -142,9 +142,19 @@ onBeforeUnmount(() => window.clearInterval(timer));
             </a>
             <template v-else>{{ item.raw_name }}</template>
           </td>
-          <td>{{ item.attempt_count }}</td>
-          <td class="err">{{ item.last_error || '-' }}</td>
-          <td class="date">{{ item.first_seen_at ?? '-' }}</td>
+          <td class="attempts" :data-label="t('pending.col.attempts')">
+            {{ item.attempt_count }}
+          </td>
+          <td
+            class="err"
+            :class="!item.last_error && 'err--none'"
+            :data-label="t('pending.col.last_error')"
+          >
+            {{ item.last_error || '-' }}
+          </td>
+          <td class="date" :data-label="t('pending.col.first_seen')">
+            {{ item.first_seen_at ?? '-' }}
+          </td>
           <td class="actions">
             <button
               class="btn btn-sm"
@@ -421,5 +431,90 @@ onBeforeUnmount(() => window.clearInterval(timer));
   gap: 8px;
   justify-content: flex-end;
   margin-top: 8px;
+}
+
+// A phone has no room for five columns: each row becomes a card, the
+// name on top in full, then the counts and the buttons.
+@include forMobile {
+  .pending-table {
+    display: block;
+
+    thead {
+      position: absolute;
+      width: 1px;
+      height: 1px;
+      overflow: hidden;
+      clip-path: inset(50%);
+    }
+
+    tbody {
+      display: block;
+    }
+
+    tr {
+      display: grid;
+      grid-template-areas:
+        'name name'
+        'attempts date'
+        'err err'
+        'actions actions';
+      grid-template-columns: auto 1fr;
+      gap: 6px 16px;
+      padding: 12px 2px;
+      border-bottom: 1px solid rgba(0, 0, 0, 0.06);
+    }
+
+    td {
+      padding: 0;
+      border: 0;
+    }
+
+    td[data-label]::before {
+      content: attr(data-label) ' ';
+      color: #888;
+      font-size: 11px;
+      font-weight: 600;
+      text-transform: uppercase;
+    }
+  }
+
+  .name {
+    grid-area: name;
+    max-width: none;
+    font-size: 14px;
+    white-space: normal;
+    overflow-wrap: anywhere;
+  }
+
+  .attempts {
+    grid-area: attempts;
+    font-size: 13px;
+  }
+
+  .date {
+    grid-area: date;
+    justify-self: end;
+  }
+
+  .err {
+    grid-area: err;
+    max-width: none;
+    white-space: normal;
+    overflow-wrap: anywhere;
+  }
+
+  .err--none {
+    display: none;
+  }
+
+  .actions {
+    grid-area: actions;
+    justify-content: flex-end;
+
+    .btn-sm {
+      padding: 6px 14px;
+      font-size: 13px;
+    }
+  }
 }
 </style>

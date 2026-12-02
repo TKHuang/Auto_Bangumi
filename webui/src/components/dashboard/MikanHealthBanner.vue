@@ -37,8 +37,13 @@ const bannerClass = computed(() =>
   border-radius: 6px;
   margin-bottom: 12px;
   display: flex;
-  gap: 12px;
+  flex-wrap: wrap;
+  gap: 4px 12px;
   align-items: center;
+
+  > * {
+    white-space: nowrap;
+  }
 }
 
 .banner-warn {

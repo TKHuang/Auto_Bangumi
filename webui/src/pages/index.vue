@@ -4,7 +4,29 @@ definePage({
   redirect: '/bangumi',
 });
 
-const title = computed(() => useRoute().name);
+const { t } = useMyI18n();
+const route = useRoute();
+
+// Each page is titled with its sidebar label, in the chosen language.
+const titleKeys: Record<string, string> = {
+  '/bangumi': 'sidebar.homepage',
+  '/calendar': 'sidebar.calendar',
+  '/rss': 'sidebar.rss',
+  '/mikan': 'sidebar.mikan',
+  '/player': 'sidebar.player',
+  '/downloader': 'sidebar.downloader',
+  '/log': 'sidebar.log',
+  '/config': 'sidebar.config',
+  '/series': 'sidebar.series',
+  '/pending-resolution': 'sidebar.pending',
+  '/merge-history': 'sidebar.merge',
+  '/version-center': 'sidebar.version_center',
+};
+
+const title = computed(() => {
+  const key = titleKeys[route.path];
+  return key ? t(key) : String(route.name ?? '');
+});
 </script>
 
 <template>

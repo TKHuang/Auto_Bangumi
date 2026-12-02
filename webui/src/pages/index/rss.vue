@@ -1,5 +1,5 @@
 <script lang="tsx" setup>
-import { NDataTable, NDropdown, NTooltip } from 'naive-ui';
+import { NCheckbox, NDataTable, NDropdown, NEmpty, NTooltip } from 'naive-ui';
 import type { DropdownOption } from 'naive-ui';
 import type { RSS } from '#/rss';
 import { rssTemplate } from '#/rss';
@@ -11,6 +11,7 @@ definePage({
 });
 
 const { t } = useMyI18n();
+const { isMobile } = useBreakpointQuery();
 const rssStore = useRSSStore();
 const { rss, selectedRSS, pendingCounts } = storeToRefs(rssStore);
 const {
@@ -248,9 +249,106 @@ onActivated(async () => {
   await refreshPendingCounts(true);
 });
 
+// A feed's state: the pending-review badge, last refresh, parser,
+// aggregate and on/off. ``inline`` lays it out in one wrapping row (the
+// phone's card) instead of two right-aligned rows (the table).
+function RssStatus({ rss, inline }: { rss: RSS; inline?: boolean }) {
+  const pendingCount = pendingCounts.value[rss.id] || 0;
+  const first = [
+    pendingCount > 0 && (
+      <NTooltip trigger="hover">
+        {{
+          trigger: () => (
+            <button
+              type="button"
+              class="inline-flex items-center px-6 py-2 rounded-10 border-0
+                     bg-amber-500 hover:bg-amber-600
+                     text-white text-11 font-semibold
+                     cursor-pointer transition-colors"
+              style={{ gap: '4px' }}
+              aria-label={t('rss.pending_review_count', {
+                count: pendingCount,
+              })}
+              onClick={(e: Event) => {
+                e.stopPropagation();
+                handlePendingClick(rss);
+              }}
+            >
+              <span
+                class="i-mdi:alert-circle"
+                style={{ width: '12px', height: '12px', flexShrink: 0 }}
+              />
+              <span>{pendingCount}</span>
+            </button>
+          ),
+          default: () => t('rss.pending_review_count', { count: pendingCount }),
+        }}
+      </NTooltip>
+    ),
+    rss.last_status === 'Success' && <ab-tag type="active" title="Success" />,
+    rss.last_status === 'Error' && (
+      <NTooltip trigger="hover">
+        {{
+          trigger: () => <ab-tag type="inactive" title="Error" />,
+          default: () => rss.last_error,
+        }}
+      </NTooltip>
+    ),
+    rss.parser && <ab-tag type="primary" title={rss.parser} />,
+  ];
+  const second = [
+    rss.aggregate && <ab-tag type="primary" title="Agg" />,
+    rss.enabled ? (
+      <ab-tag type="active" title="On" />
+    ) : (
+      <ab-tag type="inactive" title="Off" />
+    ),
+  ];
+  if (inline) {
+    return (
+      <div flex="~ wrap gap-4 items-center">
+        {first}
+        {second}
+      </div>
+    );
+  }
+  return (
+    <div flex="~ col gap-y-4 items-end">
+      <div flex="~ gap-x-4 items-center">{first}</div>
+      <div flex="~ gap-x-4 items-center">{second}</div>
+    </div>
+  );
+}
+
+function RssActions({ rss }: { rss: RSS }) {
+  return (
+    <NDropdown
+      trigger="click"
+      placement="bottom-end"
+      options={actionOptions}
+      onSelect={(key: string | number) => handleActionSelect(key, rss)}
+    >
+      <button
+        type="button"
+        class="rss-actions"
+        aria-label={t('common.actions')}
+        title={t('common.actions')}
+      >
+        <span class="i-mdi:dots-vertical w-18 h-18" />
+      </button>
+    </NDropdown>
+  );
+}
+
+function toggleSelected(id: number, on: boolean) {
+  selectedRSS.value = on
+    ? [...selectedRSS.value, id]
+    : selectedRSS.value.filter((selected) => selected !== id);
+}
+
 const RSSTableOptions = computed(() => {
-  // Access pendingCounts.value at top level to track as dependency for Vue reactivity
-  const currentPendingCounts = pendingCounts.value;
+  // Read the counts here so the table renders again when they change.
+  void pendingCounts.value;
 
   const columns = [
     {
@@ -285,88 +383,14 @@ const RSSTableOptions = computed(() => {
       className: 'text-h3',
       align: 'right',
       width: 180,
-      render(rss: RSS) {
-        const pendingCount = currentPendingCounts[rss.id] || 0;
-        return (
-          <div flex="~ col gap-y-4 items-end">
-            {/* Row 1: Pending badge, Status, Parser */}
-            <div flex="~ gap-x-4 items-center">
-              {pendingCount > 0 && (
-                <NTooltip trigger="hover">
-                  {{
-                    trigger: () => (
-                      <div
-                        class="inline-flex items-center px-6 py-2 rounded-10
-                               bg-amber-500 hover:bg-amber-600
-                               text-white text-11 font-semibold
-                               cursor-pointer transition-colors"
-                        style={{ gap: '4px' }}
-                        onClick={(e: Event) => {
-                          e.stopPropagation();
-                          handlePendingClick(rss);
-                        }}
-                      >
-                        <span
-                          class="i-mdi:alert-circle"
-                          style={{
-                            width: '12px',
-                            height: '12px',
-                            flexShrink: 0,
-                          }}
-                        />
-                        <span>{pendingCount}</span>
-                      </div>
-                    ),
-                    default: () =>
-                      t('rss.pending_review_count', { count: pendingCount }),
-                  }}
-                </NTooltip>
-              )}
-              {rss.last_status === 'Success' && (
-                <ab-tag type="active" title="Success" />
-              )}
-              {rss.last_status === 'Error' && (
-                <NTooltip trigger="hover">
-                  {{
-                    trigger: () => <ab-tag type="inactive" title="Error" />,
-                    default: () => rss.last_error,
-                  }}
-                </NTooltip>
-              )}
-              {rss.parser && <ab-tag type="primary" title={rss.parser} />}
-            </div>
-            {/* Row 2: Agg, On/Off */}
-            <div flex="~ gap-x-4 items-center">
-              {rss.aggregate && <ab-tag type="primary" title="Agg" />}
-              {rss.enabled ? (
-                <ab-tag type="active" title="On" />
-              ) : (
-                <ab-tag type="inactive" title="Off" />
-              )}
-            </div>
-          </div>
-        );
-      },
+      render: (rss: RSS) => <RssStatus rss={rss} />,
     },
     {
       title: '',
       key: 'action',
       width: 50,
       align: 'center',
-      render(rss: RSS) {
-        return (
-          <NDropdown
-            trigger="click"
-            placement="bottom-end"
-            options={actionOptions}
-            onSelect={(key: string | number) => handleActionSelect(key, rss)}
-          >
-            <div class="cursor-pointer p-4 hover:bg-gray-100 dark:hover:bg-gray-700 rounded-4">
-              <div class="i-mdi:dots-vertical w-18 h-18" />
-            </div>
-          </NDropdown>
-        );
-      },
+      render: (rss: RSS) => <RssActions rss={rss} />,
     },
   ];
 
@@ -394,9 +418,42 @@ const RSSTableOptions = computed(() => {
   <div overflow-auto mt-12 flex-grow>
     <ab-container :title="$t('rss.title')">
       <NDataTable
+        v-if="!isMobile"
         v-bind="RSSTableOptions"
+        :checked-row-keys="selectedRSS"
         @update:checked-row-keys="(e) => (selectedRSS = (e as number[]))"
       ></NDataTable>
+
+      <template v-else>
+        <NEmpty v-if="rss.length === 0" class="rss-cards__empty" />
+        <ul v-else class="rss-cards">
+          <li
+            v-for="item in rss"
+            :key="item.id"
+            class="rss-card"
+            :class="selectedRSS.includes(item.id) && 'rss-card--selected'"
+            @contextmenu="handleContextMenu($event, item)"
+          >
+            <NCheckbox
+              class="rss-card__check"
+              :checked="selectedRSS.includes(item.id)"
+              :aria-label="item.name"
+              @update:checked="(on: boolean) => toggleSelected(item.id, on)"
+            />
+            <div class="rss-card__main">
+              <div class="rss-card__name">{{ item.name }}</div>
+              <div class="rss-card__url" :title="item.url">{{ item.url }}</div>
+              <div class="rss-card__meta">
+                <RssStatus :rss="item" :inline="true" />
+                <span v-if="item.last_update" class="rss-card__time">
+                  {{ item.last_update }}
+                </span>
+              </div>
+            </div>
+            <RssActions :rss="item" />
+          </li>
+        </ul>
+      </template>
 
       <div v-if="selectedRSS.length > 0">
         <div line my-12></div>
@@ -492,6 +549,98 @@ const RSSTableOptions = computed(() => {
 </template>
 
 <style lang="scss" scoped>
+// Rendered by RssActions (TSX), which carries no scope attribute.
+:deep(.rss-actions) {
+  display: flex;
+  flex-shrink: 0;
+  align-items: center;
+  justify-content: center;
+  width: 32px;
+  height: 32px;
+  border: 0;
+  border-radius: 8px;
+  background: transparent;
+  color: #493475;
+  cursor: pointer;
+
+  &:hover {
+    background: #f1edf9;
+  }
+
+  &:focus-visible {
+    outline: 2px solid #8a6be0;
+  }
+}
+
+.rss-cards {
+  display: flex;
+  flex-direction: column;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+
+  &__empty {
+    padding: 24px 0;
+  }
+}
+
+.rss-card {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+  padding: 12px 2px;
+
+  & + & {
+    border-top: 1px solid #eee9f7;
+  }
+
+  &--selected {
+    background: #faf8fe;
+  }
+
+  &__check {
+    padding-top: 2px;
+  }
+
+  &__main {
+    display: flex;
+    flex: 1;
+    flex-direction: column;
+    gap: 4px;
+    min-width: 0;
+  }
+
+  &__name {
+    color: #2a1c52;
+    font-size: 15px;
+    font-weight: 600;
+    line-height: 1.35;
+    overflow-wrap: anywhere;
+  }
+
+  &__url {
+    overflow: hidden;
+    color: #6b6385;
+    font-size: 12px;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  &__meta {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: 6px 12px;
+    margin-top: 4px;
+  }
+
+  &__time {
+    color: #6b6385;
+    font-size: 12px;
+  }
+}
+
 .rss-delete {
   display: flex;
   flex-direction: column;
