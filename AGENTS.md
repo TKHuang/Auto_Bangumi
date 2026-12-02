@@ -1,1 +1,66 @@
-CLAUDE.md
+# AutoBangumi
+
+AutoBangumi subscribes to anime RSS feeds (mostly Mikan Project), downloads the torrents through qBittorrent or PikPak, renames the files to `Title S01E01` names for media libraries, and has a Vue WebUI.
+
+`AGENTS.md` files are the only source of agent instructions. Each `CLAUDE.md` only imports the `AGENTS.md` beside it.
+
+## Map
+
+- `backend/`: the FastAPI app. Entry point `backend/src/main.py`, code in `backend/src/module/`, tests in `backend/src/tests/`, migrations in `backend/alembic/versions/`.
+- `webui/`: Vue 3, Vite 8 and UnoCSS. Pages in `webui/src/pages/`, API clients in `webui/src/api/`, strings in `en.json` and `zh-CN.json`. In production FastAPI serves the build (`backend/src/module/api/static.py`).
+- `.claude/skills/`: `verify` drives the dev stack; the other skills are TLA+ models (see "Hard rules").
+- `scripts/formal/check.sh`: runs the TLA+ models.
+- `docs/`: the user documentation site. `docs/agents/` holds the agent docs listed below.
+- `.scratch/`: local issues and specs.
+- `Makefile`, `docker-compose.dev.yml`, `Dockerfile`, `entrypoint.sh`: the dev stack and the production image.
+- Settings: `backend/src/module/conf/` reads `config/config.json` under the working directory (`/app/config` in the image, a mounted volume). A dev build, which has no `module/__version__.py`, reads `config/config_dev.json` instead.
+
+## Commands
+
+Backend (Python 3.14, uv). `uv run` installs the dev tools (pytest, ruff) from the lock file.
+
+```bash
+cd backend
+mkdir -p config    # a fresh worktree has no backend/config/; without it the tests fail to write config_dev.json
+
+uv run python -m pytest src/tests -q    # full suite, about 6 min
+uv run python -m pytest src/tests/test_repositories/ src/tests/test_domain/ src/tests/test_services/ -q    # fast unit tests
+uv run python -m pytest src/tests/test_repositories/test_torrent.py::TestTorrentRepository::test_create_torrent_success -q
+uv run ruff check src
+```
+
+WebUI (Node 24.15 or newer, pnpm 12). The image builds with Node 26, which has no Corepack, so install pnpm with `npm install -g pnpm@12.25.1`.
+
+```bash
+cd webui
+pnpm install
+pnpm test --run   # vitest; without --run it watches and never exits
+pnpm build
+pnpm lint:fix     # oxlint and eslint
+pnpm format       # prettier
+```
+
+A commit that stages files under `webui/` runs `pnpm lint` and `pnpm format:check` in the pre-commit hook (`webui/.husky/pre-commit`). The hook only checks, so run `pnpm lint:fix && pnpm format` first.
+
+Dev stack: `make dev`, `make down`, `make logs-backend`, `make clean` (also removes the named volumes). Start the stack only through `make`, as `.claude/skills/verify/SKILL.md` says.
+
+## Hard rules
+
+- **PikPak and production.** Follow `.claude/skills/verify/SKILL.md` before you start the dev stack. Dev and production share one paid PikPak account: a dev login logs production out, and repeated failed logins ban the account for 24 h. Dev downloads go only to `Bangumi-dev`. Touch the production container `ab` only as that skill allows.
+- **Schema.** Change the database schema only with a new Alembic revision. The commands are in `backend/AGENTS.md`.
+- **Formal models.** When a change touches code that a TLA+ model covers, follow that model's skill before and after the change, and run `scripts/formal/check.sh <name>` (no argument runs all, about a minute). The models are `bangumi-lifecycle`, `rss-feed-recreate`, `torrent-download-locks`, `torrent-rename`, `mikan-resolution`, `pikpak-session` and `version-swap` (`.claude/skills/<name>/SKILL.md`); each skill names the code it covers. Known findings are expected failures in each model's `.expected` file.
+- **Commits.** Write the subject as `type(scope): Capitalized imperative`, for example `fix(api): Count an episode only once its release finished downloading`.
+- **Agent docs.** Keep this file under 16 KB. Put a rule that only one subsystem needs in that subsystem's doc below, and add one line here that says when to read it.
+
+## Read before you change
+
+- `backend/AGENTS.md`: anything under `backend/`. It holds the layer rules, the write and lock rules, the torrent and bangumi types, and how to write tests.
+- `docs/agents/locks.md`: code that submits, deletes or moves downloader tasks, moves torrent rows between bangumi, or takes a bangumi or feed lock.
+- `docs/agents/downloader.md`: `services/downloader/`, or code that gives the downloader save paths and folder ownership.
+- `docs/agents/episode-versions.md`: renaming, episode slots, version swaps, the version center, or the episode counts on a bangumi card.
+
+## Agent skills
+
+- Issue tracker: local Markdown under `.scratch/`, not GitHub. See `docs/agents/issue-tracker.md`.
+- Triage labels: the five default role labels, used as they are. See `docs/agents/triage-labels.md`.
+- Domain docs: single context, root `GLOSSARY.md` and `docs/adr/` once they exist. See `docs/agents/domain.md`.

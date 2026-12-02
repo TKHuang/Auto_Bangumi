@@ -5,7 +5,7 @@ description: Model-check (TLA+) the race between the scheduled RSS refresh submi
 
 # Torrent download vs. disable, delete and undo (TLA+)
 
-The refresh submits one torrent at a time while holding its bangumi's lock (CLAUDE.md, "A loop of submits"). This model checks every order of those steps against the WebUI requests that touch the same rows.
+The refresh submits one torrent at a time while holding its bangumi's lock (`docs/agents/locks.md`, "A loop of submits"). This model checks every order of those steps against the WebUI requests that touch the same rows.
 
 ## Rules
 
