@@ -18,6 +18,7 @@ from module.database.engine import get_db_session
 from module.mikan.account_client import get_mikan_account
 from module.services import mikan_account, mikan_catalog, mikan_poster, subscription
 from module.services.mikan_errors import ServiceError
+from module.services.shown import Shown
 
 router = APIRouter(prefix="/mikan", tags=["mikan"], dependencies=[Depends(get_current_user)])
 
@@ -34,6 +35,8 @@ class UnsubscribeBody(BaseModel):
     mikan_bangumi_id: int = Field(gt=0)
     subgroup_id: Optional[int] = Field(default=None, gt=0)
     keep_bangumi: bool = True
+    # The subgroup's ``ab_shown`` from the show's detail.
+    shown: Optional[Shown] = None
 
 
 async def _call(coro):
@@ -124,6 +127,7 @@ async def unsubscribe(
         session, get_mikan_account(),
         mikan_bangumi_id=body.mikan_bangumi_id, subgroup_id=body.subgroup_id,
         keep_bangumi=body.keep_bangumi,
+        shown=body.shown,
     ))
 
 

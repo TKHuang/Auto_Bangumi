@@ -20,6 +20,7 @@ from module.database.engine import DB_PATH, AsyncSessionLocal
 from module.domain.models.bangumi import Bangumi
 from module.scheduler.jobs.rss_refresh import _trigger_downloads
 from module.services.downloader.interface import TorrentInfo
+from tests.shown_helpers import disable_card
 from tests.test_e2e.conftest import add_non_aggregate_rss
 
 
@@ -118,7 +119,7 @@ def test_backfill_holds_the_lock_so_disable_with_files_removes_its_tasks(authed_
     backfill, disable = while_in_flight(
         fake,
         lambda: client.post("/api/v1/bangumi/1/backfill-source"),
-        lambda: client.delete("/api/v1/bangumi/disable/1?file=true"),
+        lambda: disable_card(client, 1, file=True),
     )
 
     assert backfill.status_code == disable.status_code == 200
@@ -131,7 +132,7 @@ def test_backfill_after_a_disable_with_files_submits_nothing(authed_client):
     sql("delete from torrent")
     fake = FakeTasks(dl)
 
-    assert client.delete("/api/v1/bangumi/disable/1?file=true").status_code == 200
+    assert disable_card(client, 1, file=True).status_code == 200
     assert client.post("/api/v1/bangumi/1/backfill-source").status_code == 200
 
     assert fake.adds == 0
@@ -147,7 +148,7 @@ def test_redownload_holds_the_lock_so_disable_with_files_removes_its_task(authed
     redownload, disable = while_in_flight(
         fake,
         lambda: client.post("/api/v1/bangumi/torrent/download?torrent_id=1"),
-        lambda: client.delete("/api/v1/bangumi/disable/1?file=true"),
+        lambda: disable_card(client, 1, file=True),
     )
 
     assert redownload.status_code == disable.status_code == 200
@@ -300,7 +301,7 @@ def test_redownload_of_a_disabled_bangumi_is_refused(authed_client):
     subscribe(client)
     fake = FakeTasks(dl)
     fake.tasks.update({h: "/old" for (h,) in sql("select hash from torrent")})
-    assert client.delete("/api/v1/bangumi/disable/1?file=true").status_code == 200
+    assert disable_card(client, 1, file=True).status_code == 200
 
     resp = client.post("/api/v1/bangumi/torrent/download?torrent_id=1")
 

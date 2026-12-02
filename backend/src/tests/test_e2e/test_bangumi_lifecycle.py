@@ -1,6 +1,7 @@
 """E2E tests for bangumi lifecycle: disable, enable, pending review, rename."""
 import pytest
 
+from tests.shown_helpers import disable_card, disable_cards
 from tests.test_e2e.conftest import (
     AGGREGATE_RSS_URL,
     WILD_BOSS_RSS_URL,
@@ -26,7 +27,7 @@ class TestDisableBangumi:
         assert len(bangumis) >= 1
         bangumi_id = bangumis[0]["id"]
 
-        resp = client.delete(f"/api/v1/bangumi/disable/{bangumi_id}?file=false")
+        resp = disable_card(client, bangumi_id)
         assert resp.status_code == 200
 
         # The list keeps it, marked deleted, so the WebUI greys its card
@@ -44,7 +45,7 @@ class TestDisableBangumi:
 
         bangumi_id = get_all_bangumi(client).json()[0]["id"]
 
-        resp = client.delete(f"/api/v1/bangumi/disable/{bangumi_id}?file=true")
+        resp = disable_card(client, bangumi_id, file=True)
         assert resp.status_code == 200
 
         detail = client.get(f"/api/v1/bangumi/get/{bangumi_id}").json()
@@ -53,7 +54,7 @@ class TestDisableBangumi:
     def test_disable_nonexistent(self, authed_client):
         """DELETE /bangumi/disable/999 returns 404."""
         client, mock_dl, token = authed_client
-        resp = client.delete("/api/v1/bangumi/disable/999?file=false")
+        resp = disable_card(client, 999)
         assert resp.status_code == 404
 
     def test_disable_many(self, authed_client):
@@ -65,11 +66,7 @@ class TestDisableBangumi:
         ids = [b["id"] for b in bangumis]
         assert len(ids) >= 1
 
-        resp = client.request(
-            "DELETE",
-            "/api/v1/bangumi/disable?file=false",
-            json=ids,
-        )
+        resp = disable_cards(client, ids)
         assert resp.status_code == 200
 
         listed = get_all_bangumi(client).json()
@@ -92,7 +89,7 @@ class TestEnableBangumi:
         bangumi_id = get_all_bangumi(client).json()[0]["id"]
 
         # Disable
-        client.delete(f"/api/v1/bangumi/disable/{bangumi_id}?file=false")
+        disable_card(client, bangumi_id)
         detail = client.get(f"/api/v1/bangumi/get/{bangumi_id}").json()
         assert detail["deleted"] is True
         listed = {b["id"]: b["deleted"] for b in get_all_bangumi(client).json()}
@@ -129,7 +126,7 @@ class TestEnableBangumi:
         # Reset call count before disable/enable cycle
         mock_dl.add_torrents.reset_mock()
 
-        client.delete(f"/api/v1/bangumi/disable/{bangumi_id}?file=false")
+        disable_card(client, bangumi_id)
         client.patch(f"/api/v1/bangumi/enable/{bangumi_id}")
 
         # Enable does NOT call add_torrents
@@ -232,7 +229,7 @@ class TestEnableDisableInteraction:
         bangumi_id = bangumi["id"]
 
         # Disable the bangumi
-        client.delete(f"/api/v1/bangumi/disable/{bangumi_id}?file=false")
+        disable_card(client, bangumi_id)
 
         # Enable it back
         resp = client.patch(f"/api/v1/bangumi/enable/{bangumi_id}")
@@ -271,7 +268,7 @@ class TestEnableDisableInteraction:
             # Disable the first bangumi
             victim_id = bangumis_before[0]["id"]
             victim_title = bangumis_before[0]["official_title"]
-            client.delete(f"/api/v1/bangumi/disable/{victim_id}?file=false")
+            disable_card(client, victim_id)
 
             # Refresh RSS again
             client.post("/api/v1/rss/refresh/all")
@@ -303,7 +300,7 @@ class TestEnableDisableInteraction:
         original_filter = bangumi["filter"]
 
         # Disable then enable
-        client.delete(f"/api/v1/bangumi/disable/{bangumi_id}?file=false")
+        disable_card(client, bangumi_id)
         client.patch(f"/api/v1/bangumi/enable/{bangumi_id}")
 
         detail = client.get(f"/api/v1/bangumi/get/{bangumi_id}").json()

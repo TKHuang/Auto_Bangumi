@@ -33,6 +33,13 @@ from module.services.pending_enrichment import (
 from module.services.pipeline.rss_pipeline import RssPipeline
 from module.services.rss_engine import RSSEngine
 from module.services.rss_feeds import update_feed
+from tests.shown_helpers import (
+    mikan_shown,
+    page_choice,
+    season_shown,
+    shown_of,
+    unsub_shown,
+)
 from tests.test_services import test_subscription_safety as _safety
 from tests.test_services import test_version_swap as _swap
 from tests.test_services.test_subscription import (
@@ -74,11 +81,11 @@ async def test_g1_an_old_confirmation_never_deletes_a_card_made_after_it(db_sess
     for card in (1, 2):
         await _rule(db_session, card, rss_id=1, mikan_id=card, hashes=(str(card) * 40,))
     with pytest.raises(ServiceError) as confirm:
-        await subscription.unsubscribe_card(db_session, account, 1, keep_bangumi=False)
+        await subscription.unsubscribe_card(db_session, account, 1, keep_bangumi=False, shown=await unsub_shown(db_session, 1))
     keys = [card["key"] for card in confirm.value.data["shared_bangumis"]]
     async with _other_session(db_session) as other:
         for card in (2, 1):
-            assert (await bangumi_rules.delete_rule(other, card, False)).status
+            assert (await bangumi_rules.delete_rule(other, card, False, await shown_of(other, cards=[card]))).status
         await _pending_on(other, 1)
         new = await _resolve(other, "d" * 40, build_canonical_bangumi_url(777, 123), "New")
         async with serialized(other):
@@ -92,6 +99,7 @@ async def test_g1_an_old_confirmation_never_deletes_a_card_made_after_it(db_sess
                 await subscription.unsubscribe_card(
                     request, account, target, keep_bangumi=False,
                     confirm_shared_rss=True, confirmed_bangumi_keys=keys,
+                    shown=await unsub_shown(request, target),
                 )
             assert refused.value.status_code in (404, 409)
 
@@ -107,6 +115,7 @@ async def test_g1_a_confirmation_must_name_the_card_acted_on(db_session, account
         await subscription.unsubscribe_card(
             db_session, account, 1, keep_bangumi=False, confirm_shared_rss=True,
             confirmed_bangumi_keys=["2:2026-01-01T00:00:00.000000:9:9"],
+            shown=await unsub_shown(db_session, 1),
         )
     assert refused.value.status_code == 409
     downloader.torrents_delete.assert_not_awaited()
@@ -136,7 +145,7 @@ async def test_g3_a_resubscribe_sent_while_an_unsubscribe_waits_wins(db_session,
     account._transport = httpx.MockTransport(slow_unsubscribe)
     async with _other_session(db_session) as other:
         unsubscribing = asyncio.create_task(
-            subscription.unsubscribe_card(other, account, 1, keep_bangumi=False)
+            subscription.unsubscribe_card(other, account, 1, keep_bangumi=False, shown=await unsub_shown(other, 1))
         )
         await asyncio.wait_for(sent.wait(), 2)
         resubscribing = asyncio.create_task(subscription.mikan_subscribe(
@@ -160,18 +169,23 @@ async def test_g3_a_logout_while_the_unsubscribe_waits_for_its_turn_keeps_the_fi
     await _feed(db_session, 1, MY_BANGUMI, aggregate=True)
     await _rule(db_session, 1, rss_id=1, hashes=("a" * 40,))
     await db_session.commit()
-    queued = asyncio.Event()
+    queued, proceed = asyncio.Event(), asyncio.Event()
     act = subscription._act_for_account
 
     async def signal(*args, **kwargs):
         queued.set()
+        await proceed.wait()
         return await act(*args, **kwargs)
 
     async with _other_session(db_session) as other:
         with patch.object(subscription, "_act_for_account", signal):
+            shown = await unsub_shown(other, 1)
+            task = asyncio.create_task(subscription.unsubscribe_card(other, account, 1, keep_bangumi=False, shown=shown))
+            await asyncio.wait_for(queued.wait(), 2)
+            # Mikan answered; the local step now waits for its queue turn.
             async with mutation():
-                task = asyncio.create_task(subscription.unsubscribe_card(other, account, 1, keep_bangumi=False))
-                await asyncio.wait_for(queued.wait(), 2)
+                proceed.set()
+                await _still_waiting(task)
                 account.logout()
             with pytest.raises(ServiceError) as refused:
                 await asyncio.wait_for(task, 2)
@@ -247,7 +261,7 @@ async def test_g5_a_backfill_of_a_card_deleted_meanwhile_downloads_nothing(db_se
         with patch("asyncio.to_thread", side_effect=fetch):
             task = asyncio.create_task(RSSEngine.download_bangumi(db_session, downloader, 1))
             await asyncio.wait_for(fetching.wait(), 2)
-            assert (await bangumi_rules.delete_rule(other, 1, False)).status
+            assert (await bangumi_rules.delete_rule(other, 1, False, await shown_of(other, cards=[1]))).status
             await _pending_on(other, 1)
             card = await _resolve(other, "d" * 40, build_canonical_bangumi_url(777, 123), "New")
             release.set()
@@ -355,10 +369,10 @@ async def test_g4_a_recreate_whose_feed_was_replaced_meanwhile_changes_nothing(d
         async with _other_session(db_session) as other:
             async with shared_rss_locks().hold(1):
                 task = asyncio.create_task(
-                    SeasonCollectorService.subscribe_season(db_session, downloader, posted, delete_files=True)
+                    SeasonCollectorService.subscribe_season(db_session, downloader, posted, delete_files=True, shown=await season_shown(db_session, posted))
                 )
                 await asyncio.wait_for(waiting.wait(), 3)
-                await delete_feed(other, 1, delete_files=False)
+                await delete_feed(other, 1, False, await shown_of(other, feeds=[1]))
                 async with serialized(other):
                     feed = await RSSRepository(other).create({"url": OTHER_ACCOUNT, "name": "new", "aggregate": True})
                     await other.commit()
@@ -451,7 +465,7 @@ async def test_g7_a_recreate_the_downloader_refused_keeps_the_old_cards(db_sessi
     downloader.torrents_delete.return_value = False
 
     with pytest.raises(Exception) as refused:
-        await SeasonCollectorService.subscribe(db_session, downloader, 1, [], partial=True, delete_files=True)
+        await SeasonCollectorService.subscribe(db_session, downloader, 1, [], partial=True, delete_files=True, expect=await page_choice(db_session, 1))
 
     assert getattr(refused.value, "status_code", None) == 502
     assert await _bangumi(db_session, 1) is not None
@@ -506,6 +520,7 @@ async def test_g2_a_subscribe_leaves_another_accounts_enabled_card_alone(db_sess
 
     unsubscribed = await subscription.mikan_unsubscribe(
         db_session, account, mikan_bangumi_id=4031, subgroup_id=583, keep_bangumi=False,
+        shown=await mikan_shown(db_session, 4031, 583),
     )
     assert unsubscribed["deleted_bangumi_ids"] == []
     assert 7 in unsubscribed["skipped_bangumi_ids"]

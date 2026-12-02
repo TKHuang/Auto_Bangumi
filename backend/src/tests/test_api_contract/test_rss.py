@@ -7,6 +7,7 @@ from fastapi.testclient import TestClient
 
 from module.api.v1.rss import router as rss_router
 from module.domain.value_objects import ResponseModel
+from tests.shown_helpers import shown_of
 
 
 @pytest.fixture
@@ -95,8 +96,11 @@ class TestAddRSS:
     @pytest.mark.asyncio
     async def test_add_rss_skip_bangumi(self, client):
         """Test adding RSS with skip_bangumi flag."""
+        from module.services.shown import Shown
+
         new_rss = _mock_rss_obj(id=10)
-        with patch("module.services.rss_feeds.RSSRepository") as mock_rss_cls:
+        with patch("module.services.rss_feeds.RSSRepository") as mock_rss_cls, \
+                patch("module.api.v1.rss.shown_now", AsyncMock(return_value=Shown(feeds={10: 1}))):
             with patch("module.services.rss_feeds.BangumiRepository"):
                 mock_rss_repo = AsyncMock()
                 mock_rss_cls.return_value = mock_rss_repo
@@ -117,6 +121,8 @@ class TestAddRSS:
                 data = response.json()
                 assert data["msg_en"] == "RSS added successfully."
                 assert data["rss_id"] == 10
+                # The add dialog sends this back with its subscribe.
+                assert data["shown"] == {"feeds": {"10": 1}, "cards": {}}
 
     @pytest.mark.asyncio
     async def test_add_rss_with_manual_input(self, client):
@@ -195,6 +201,17 @@ class TestAddRSS:
                         assert "42" in data["msg_en"]
 
 
+@pytest.fixture
+def page_shown():
+    """The page showed what the mocked repositories hold: the check of
+    ``services/shown.py`` (its own tests cover it) lets the delete through."""
+    from module.services.shown import Shown
+
+    with patch("module.services.rss_feeds.shown_check.require", AsyncMock(return_value=Shown())):
+        yield
+
+
+@pytest.mark.usefixtures("page_shown")
 class TestDeleteRSS:
     """Test DELETE /rss/delete/{rss_id} endpoint."""
 
@@ -206,7 +223,7 @@ class TestDeleteRSS:
             mock_repo_cls.return_value = mock_repo
             mock_repo.cascade_delete.return_value = True
 
-            response = client.delete("/api/v1/rss/delete/1")
+            response = client.request("DELETE", "/api/v1/rss/delete/1", json={"shown": {}})
 
             assert response.status_code == 200
             data = response.json()
@@ -221,7 +238,7 @@ class TestDeleteRSS:
             mock_repo_cls.return_value = mock_repo
             mock_repo.cascade_delete.return_value = False
 
-            response = client.delete("/api/v1/rss/delete/999")
+            response = client.request("DELETE", "/api/v1/rss/delete/999", json={"shown": {}})
 
             assert response.status_code == 404
             data = response.json()
@@ -245,7 +262,7 @@ class TestDeleteRSS:
             dl.torrents_delete = AsyncMock(return_value=True)
             mock_create_dl.return_value = dl
 
-            response = client.delete("/api/v1/rss/delete/1", params={"file": True})
+            response = client.request("DELETE", "/api/v1/rss/delete/1", params={"file": True}, json={"shown": {}})
 
             assert response.status_code == 200
             assert [c.args for c in mock_repo.collect_cascade_hashes.await_args_list] == [(1,)]
@@ -255,7 +272,7 @@ class TestDeleteRSS:
             assert args[1] is mock_t.tracked_with_ownership.return_value
             mock_t.tracked_with_ownership.assert_awaited_once_with(hashes)
             assert kwargs.get("delete_files") is True
-            mock_repo.cascade_delete.assert_awaited_once_with(1, only=None)
+            mock_repo.cascade_delete.assert_awaited_once_with(1, only=set())
 
     @pytest.mark.asyncio
     async def test_delete_rss_without_files_skips_downloader(self, client):
@@ -269,13 +286,14 @@ class TestDeleteRSS:
             mock_repo_cls.return_value = mock_repo
             mock_repo.cascade_delete.return_value = True
 
-            response = client.delete("/api/v1/rss/delete/1")
+            response = client.request("DELETE", "/api/v1/rss/delete/1", json={"shown": {}})
 
             assert response.status_code == 200
             mock_repo.collect_cascade_hashes.assert_not_called()
             mock_create_dl.assert_not_called()
 
 
+@pytest.mark.usefixtures("page_shown")
 class TestDeleteManyRSS:
     """Test POST /rss/delete/many endpoint."""
 
@@ -287,7 +305,7 @@ class TestDeleteManyRSS:
             mock_repo_cls.return_value = mock_repo
             mock_repo.cascade_delete.return_value = True
 
-            response = client.post("/api/v1/rss/delete/many", json=[1, 2, 3])
+            response = client.post("/api/v1/rss/delete/many", json={"rss_ids": [1, 2, 3], "shown": {}})
 
             assert response.status_code == 200
             data = response.json()
@@ -313,7 +331,7 @@ class TestDeleteManyRSS:
 
             response = client.post(
                 "/api/v1/rss/delete/many",
-                json=[1, 2, 3],
+                json={"rss_ids": [1, 2, 3], "shown": {}},
                 params={"file": True},
             )
 
@@ -1018,7 +1036,7 @@ class TestDeleteRSSFilesOwnership:
 
         downloader = AsyncMock()
         with patch.object(rss_feeds, "create_downloader", return_value=downloader):
-            response = await rss_api.delete_rss(2, True, session)
+            response = await rss_api.delete_rss(2, True, await shown_of(session, feeds=[2]), session)
         assert response.status_code == 200
         return downloader
 
@@ -1034,7 +1052,7 @@ class TestDeleteRSSFilesOwnership:
 
         with patch.object(rss_feeds, "create_downloader", return_value=downloader), \
                 pytest.raises(RuntimeError):
-            await rss_api.delete_rss(1, True, db_session)
+            await rss_api.delete_rss(1, True, await shown_of(db_session, feeds=[1]), db_session)
 
         await db_session.rollback()
         assert await db_session.get(RSSItem, 1) is not None

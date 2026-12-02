@@ -3,6 +3,7 @@ from unittest.mock import patch
 
 import pytest
 
+from tests.shown_helpers import delete_feed, disable_card
 from tests.test_e2e.conftest import (
     AGGREGATE_RSS_URL,
     DRAGON_MAID_RSS_URL,
@@ -215,7 +216,7 @@ class TestEnableDisableFullFlow:
         bangumi_id = bangumi_list[0]["id"]
 
         # Step 2: Disable the bangumi (soft delete)
-        disable_resp = client.delete(f"/api/v1/bangumi/disable/{bangumi_id}")
+        disable_resp = disable_card(client, bangumi_id)
         assert disable_resp.status_code == 200
 
         # Step 3: Verify it's disabled (deleted=True)
@@ -268,7 +269,7 @@ class TestCascadeDelete:
         rss_id = rss_list[0]["id"]
 
         # Step 4: Delete RSS (cascade)
-        delete_resp = client.delete(f"/api/v1/rss/delete/{rss_id}")
+        delete_resp = delete_feed(client, rss_id)
         assert delete_resp.status_code == 200
 
         # Step 5: Verify RSS is gone

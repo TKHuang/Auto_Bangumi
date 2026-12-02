@@ -287,6 +287,16 @@ class TestGetBangumiById:
             assert response.status_code == 404
 
 
+@pytest.fixture
+def page_shown():
+    """The page showed what the mocked repositories hold: the check of
+    ``services/shown.py`` (its own tests cover it) lets the delete through."""
+    from module.services.shown import Shown
+
+    with patch("module.services.bangumi_rules.shown_check.require", AsyncMock(return_value=Shown())):
+        yield
+
+
 class TestUpdateBangumi:
 
     @pytest.mark.asyncio
@@ -298,7 +308,7 @@ class TestUpdateBangumi:
             "filter": "1080p", "rss_link": "https://example.com/new",
             "poster_link": "", "year": "2024", "added": False, "deleted": False,
             "eps_collect": False, "offset": 0, "rule_name": "Updated Bangumi",
-            "save_path": "/downloads", "rss_id": 1,
+            "save_path": "/downloads", "rss_id": 1, "version": 1,
         }
         with patch("module.services.bangumi_rules.BangumiRepository") as mock_b_cls:
             with patch("module.services.bangumi_rules.TorrentRepository") as mock_t_cls:
@@ -331,7 +341,7 @@ class TestUpdateBangumi:
             "filter": "1080p", "rss_link": "https://example.com/new",
             "poster_link": "", "year": "2024", "added": False, "deleted": False,
             "eps_collect": False, "offset": 0, "rule_name": "Updated Bangumi",
-            "save_path": "/downloads", "rss_id": 1,
+            "save_path": "/downloads", "rss_id": 1, "version": 1,
         }
         with patch("module.services.bangumi_rules.BangumiRepository") as mock_b_cls:
             with patch("module.services.bangumi_rules.TorrentRepository"):
@@ -352,13 +362,13 @@ class TestUpdateBangumi:
             "filter": "1080p", "rss_link": "https://example.com/new",
             "poster_link": "", "year": "2024", "added": False, "deleted": False,
             "eps_collect": False, "offset": 0, "rule_name": "Updated Bangumi",
-            "save_path": "/downloads", "rss_id": 1,
+            "save_path": "/downloads", "rss_id": 1, "version": 1,
         }
         with patch("module.services.bangumi_rules.BangumiRepository") as mock_b_cls:
             with patch("module.concurrency.rename_lock.try_acquire_rename_lock", new=AsyncMock(return_value=None)):
                 mock_b = AsyncMock()
                 mock_b_cls.return_value = mock_b
-                mock_b.get_by_id.return_value = _mock_bangumi_obj()
+                mock_b.get_by_id.return_value = _mock_bangumi_obj(version=1)
 
                 response = client.patch("/api/v1/bangumi/update/1", json=update_data)
 
@@ -367,6 +377,7 @@ class TestUpdateBangumi:
                 assert body["msg_en"] == "Rename is already in progress. Please try Apply again shortly."
 
 
+@pytest.mark.usefixtures("page_shown")
 class TestDeleteBangumi:
 
     @pytest.mark.asyncio
@@ -376,11 +387,12 @@ class TestDeleteBangumi:
                 mock_b = AsyncMock()
                 mock_b_cls.return_value = mock_b
                 mock_b.get_by_id.return_value = _mock_bangumi_obj()
-                response = client.delete("/api/v1/bangumi/delete/1", params={"file": False})
+                response = client.request("DELETE", "/api/v1/bangumi/delete/1", params={"file": False}, json={"shown": {}})
                 assert response.status_code == 200
                 assert "msg_en" in response.json()
 
 
+@pytest.mark.usefixtures("page_shown")
 class TestDeleteManyBangumi:
 
     @pytest.mark.asyncio
@@ -390,7 +402,7 @@ class TestDeleteManyBangumi:
                 mock_b = AsyncMock()
                 mock_b_cls.return_value = mock_b
                 mock_b.delete_many.return_value = 3
-                response = client.request("DELETE", "/api/v1/bangumi/delete", json=[1, 2, 3], params={"file": False})
+                response = client.request("DELETE", "/api/v1/bangumi/delete", json={"bangumi_id": [1, 2, 3], "shown": {}}, params={"file": False})
                 assert response.status_code == 200
                 assert "msg_en" in response.json()
 
@@ -440,7 +452,7 @@ class TestDeleteManyBangumi:
 
             response = client.request(
                 "DELETE", "/api/v1/bangumi/delete",
-                json=[1], params={"file": True},
+                json={"bangumi_id": [1], "shown": {}}, params={"file": True},
             )
 
         assert response.status_code == 200, response.json()
@@ -484,7 +496,7 @@ class TestDeleteManyBangumi:
             dl.torrents_info = AsyncMock(return_value=[sibling])
             dl.torrents_delete = AsyncMock(return_value=True)
 
-            response = client.delete("/api/v1/bangumi/delete/2", params={"file": True})
+            response = client.request("DELETE", "/api/v1/bangumi/delete/2", params={"file": True}, json={"shown": {}})
 
         assert response.status_code == 200, response.json()
         dl.torrents_delete.assert_not_called()
@@ -513,7 +525,7 @@ class TestDeleteManyBangumi:
             mock_dl.return_value = dl
             dl.torrents_delete = AsyncMock(return_value=True)
 
-            response = client.delete("/api/v1/bangumi/delete/2", params={"file": True})
+            response = client.request("DELETE", "/api/v1/bangumi/delete/2", params={"file": True}, json={"shown": {}})
 
         assert response.status_code == 200, response.json()
         dl.torrents_delete.assert_awaited_once_with(
@@ -549,7 +561,7 @@ class TestDisableManyBangumi:
                 mock_b = AsyncMock()
                 mock_b_cls.return_value = mock_b
                 mock_b.disable_many.return_value = 3
-                response = client.request("DELETE", "/api/v1/bangumi/disable", json=[1, 2, 3], params={"file": False})
+                response = client.request("DELETE", "/api/v1/bangumi/disable", json={"bangumi_id": [1, 2, 3]}, params={"file": False})
                 assert response.status_code == 200
                 assert "msg_en" in response.json()
 

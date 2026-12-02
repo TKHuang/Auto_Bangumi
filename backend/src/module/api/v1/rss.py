@@ -36,6 +36,7 @@ from module.services.rss_feeds import (
     update_feed,
 )
 from module.services.search_adapter import AsyncRSSAnalyserAdapter
+from module.services.shown import FeedChange, Shown, answers_stale_view, shown_now
 from module.services.torrent_status import rss_torrent_status
 
 logger = logging.getLogger(__name__)
@@ -111,9 +112,15 @@ async def add_rss(
     if isinstance(result, ResponseModel):
         return u_response(result)
     if result.rss_id is not None:
+        # The new feed as the add dialog now shows it: its subscribe sends
+        # this back (``services/shown.py``).
+        shown = await shown_now(session, feeds=[result.rss_id], change="recreate")
         return JSONResponse(
             status_code=200,
-            content={"status": True, "msg_en": "RSS added successfully.", "msg_zh": "RSS 添加成功。", "rss_id": result.rss_id},
+            content={
+                "status": True, "msg_en": "RSS added successfully.", "msg_zh": "RSS 添加成功。",
+                "rss_id": result.rss_id, "shown": shown.model_dump(mode="json"),
+            },
         )
     return JSONResponse(
         status_code=200,
@@ -144,17 +151,50 @@ _FILES_NOT_DELETED = {
 }
 
 
+@router.get(
+    path="/targets",
+    response_model=dict,
+    dependencies=[Depends(get_current_user)],
+)
+async def get_targets(
+    rss_id: list[int] = Query(...),
+    change: FeedChange = "delete",
+    session: AsyncSession = Depends(get_db_session),
+):
+    """What deleting (``change=delete``) or recreating these feeds
+    touches, as a page shows it before the owner confirms: ``shown`` (send
+    it back with the change) and the cards it lists."""
+    shown = await shown_now(session, feeds=rss_id, change=change)
+    rows = await BangumiRepository(session).get_by_ids(list(shown.cards))
+    return {
+        "shown": shown.model_dump(),
+        "bangumi": [
+            {
+                "id": row.id,
+                "rss_id": row.rss_id,
+                "official_title": row.title,
+                "group_name": row.group_name,
+                "deleted": bool(row.deleted),
+                "version": row.version,
+            }
+            for row in (rows[i] for i in sorted(rows))
+        ],
+    }
+
+
 @router.delete(
     path="/delete/{rss_id}",
     dependencies=[Depends(get_current_user)],
 )
+@answers_stale_view
 async def delete_rss(
     rss_id: int,
     file: bool = False,
+    shown: Shown | None = Body(default=None, embed=True),
     session: AsyncSession = Depends(get_db_session),
 ):
     try:
-        deleted = await delete_feed(session, rss_id, file)
+        deleted = await delete_feed(session, rss_id, file, shown)
     except DownloaderRefused:
         return JSONResponse(status_code=502, content=_FILES_NOT_DELETED)
     if deleted:
@@ -174,12 +214,14 @@ async def delete_rss(
     response_model=APIResponse,
     dependencies=[Depends(get_current_user)],
 )
+@answers_stale_view
 async def delete_many_rss(
-    rss_ids: list[int],
+    rss_ids: list[int] = Body(...),
     file: bool = False,
+    shown: Shown | None = Body(default=None, embed=True),
     session: AsyncSession = Depends(get_db_session),
 ):
-    result = await delete_feeds(session, rss_ids, file)
+    result = await delete_feeds(session, rss_ids, file, shown)
     if result.kept:
         return u_response(ResponseModel(
             status=False, status_code=502,
@@ -450,6 +492,7 @@ async def analysis_torrents(
 @router.post(
     "/collect", response_model=APIResponse, dependencies=[Depends(get_current_user)]
 )
+@answers_stale_view
 async def download_collection(data: BangumiCandidate, session: AsyncSession = Depends(get_db_session)):
     if not await restore_masked_urls(session, None, [data]):
         return _masked_url_response()
@@ -465,6 +508,7 @@ async def subscribe(
     data: BangumiCandidate, rss: RSSItem, file: bool = False,
     included_hashes: list[str] | None = Body(default=None),
     excluded_hashes: list[str] | None = Body(default=None),
+    shown: Shown | None = Body(default=None),
     session: AsyncSession = Depends(get_db_session),
 ):
     if not await restore_masked_urls(session, rss, [data]):
@@ -475,6 +519,7 @@ async def subscribe(
             session, downloader, data, parser=rss.parser, delete_files=file,
             included_hashes=included_hashes,
             excluded_hashes=excluded_hashes,
+            shown=shown,
         )
         return u_response(result)
     except RecreateRefused as e:
@@ -493,6 +538,7 @@ async def subscribe(
 async def subscribe_batch(
     bangumi_list: list[BangumiCandidate], rss: RSSItem, file: bool = False,
     torrent_selections: list[dict[str, list[str]]] | None = Body(default=None),
+    shown: Shown | None = Body(default=None),
     session: AsyncSession = Depends(get_db_session),
 ):
     if not await restore_masked_urls(session, rss, bangumi_list):
@@ -502,6 +548,7 @@ async def subscribe_batch(
         result = await SeasonCollectorService.subscribe_batch(
             session, downloader, bangumi_list, rss.id, parser=rss.parser, delete_files=file,
             torrent_selections=torrent_selections,
+            shown=shown,
         )
         return u_response(result)
     except RecreateRefused as e:

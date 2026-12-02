@@ -6,6 +6,7 @@ from sqlalchemy import event
 from sqlalchemy.util.concurrency import await_only
 
 from module.database.engine import engine
+from tests.shown_helpers import http_cards
 from tests.test_e2e.conftest import add_non_aggregate_rss
 
 
@@ -15,6 +16,7 @@ def test_read_survives_delete_committed_mid_request(authed_client, read_url):
     assert add_non_aggregate_rss(client).status_code == 200
     assert client.get("/api/v1/bangumi/get/1").status_code == 200
 
+    shown = http_cards(client, 1)
     deletes: list[int] = []
     triggered = False
 
@@ -23,7 +25,7 @@ def test_read_survives_delete_committed_mid_request(authed_client, read_url):
         async with httpx.AsyncClient(
             transport=transport, base_url="http://testserver", cookies={"token": token}
         ) as writer:
-            result = await writer.delete("/api/v1/bangumi/delete/1")
+            result = await writer.request("DELETE", "/api/v1/bangumi/delete/1", json={"shown": shown})
             deletes.append(result.status_code)
 
     def after_bangumi_read(conn, cursor, statement, *_):

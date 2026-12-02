@@ -157,7 +157,11 @@ def test_subscribe_and_unsubscribe_on_the_mikan_page(authed_client, site):
     assert site.subscriptions == {OTHER_SHOW: 0, (4031, 583): 2}
     assert client.post("/api/v1/mikan/subscribe", json={"mikan_bangumi_id": 4031, "language": 3}).status_code == 422
 
-    resp = client.post("/api/v1/mikan/unsubscribe", json={"mikan_bangumi_id": 4031, "subgroup_id": 583})
+    detail = client.get("/api/v1/mikan/bangumi/4031").json()
+    shown = next(s["ab_shown"] for s in detail["subgroups"] if s["subgroup_id"] == 583)
+    resp = client.post(
+        "/api/v1/mikan/unsubscribe", json={"mikan_bangumi_id": 4031, "subgroup_id": 583, "shown": shown}
+    )
     assert resp.status_code == 200
     assert resp.json() == {
         "remote": "unsubscribed", "kept_bangumi_ids": [], "deleted_bangumi_ids": [],
@@ -185,13 +189,16 @@ def test_card_unsubscribe_of_an_aggregate_bangumi(authed_client, site):
     assert body["mikan_bangumi_id"] and body["mikan_subgroup_id"]
 
     site.fail = "timeout"
-    failed = client.post(f"/api/v1/bangumi/{target}/unsubscribe", json={"keep_bangumi": False})
+    failed = client.post(
+        f"/api/v1/bangumi/{target}/unsubscribe", json={"keep_bangumi": False, "shown": body["shown"]}
+    )
     assert failed.status_code == 502 and failed.json()["error_code"] == "mikan_unreachable"
     assert client.get(f"/api/v1/bangumi/get/{target}").json()["rss_id"] == rss_id
     mock_dl.torrents_delete.assert_not_called()
     site.fail = None
 
-    kept = client.post(f"/api/v1/bangumi/{target}/unsubscribe", json={})
+    shown = client.get(f"/api/v1/bangumi/{target}/subscription").json()["shown"]
+    kept = client.post(f"/api/v1/bangumi/{target}/unsubscribe", json={"shown": shown})
     assert kept.status_code == 200, kept.text
     assert kept.json()["kept_bangumi_ids"] == [target]
     row = client.get(f"/api/v1/bangumi/get/{target}").json()
@@ -209,8 +216,11 @@ def test_card_unsubscribe_of_a_single_feed_never_calls_mikan(authed_client, site
     rss_id = get_all_rss(client).json()[0]["id"]
     target = client.get("/api/v1/bangumi/get/all").json()[0]["id"]
 
-    assert client.get(f"/api/v1/bangumi/{target}/subscription").json()["kind"] == "single_rss"
-    resp = client.post(f"/api/v1/bangumi/{target}/unsubscribe", json={"keep_bangumi": True})
+    source = client.get(f"/api/v1/bangumi/{target}/subscription").json()
+    assert source["kind"] == "single_rss"
+    resp = client.post(
+        f"/api/v1/bangumi/{target}/unsubscribe", json={"keep_bangumi": True, "shown": source["shown"]}
+    )
 
     assert resp.status_code == 200, resp.text
     assert resp.json()["rss_deleted"] is True and resp.json()["remote"] == "skipped"

@@ -3,6 +3,7 @@
 import asyncio
 import logging
 from dataclasses import dataclass
+from typing import Optional
 
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -17,6 +18,7 @@ from module.repositories.bangumi import BangumiRepository
 from module.repositories.rss import RSSRepository
 from module.repositories.series import SeriesRepository
 from module.repositories.torrent import TorrentRepository
+from module.services import shown as shown_check
 from module.services.bangumi_rules import revive_for_subscribe
 from module.services.downloader.factory import create_downloader
 from module.services.downloader.interface import DownloaderRefused
@@ -26,6 +28,7 @@ from module.services.identity_resolver import (
 )
 from module.services.rss_engine import RSSEngine
 from module.services.search_adapter import AsyncRSSAnalyserAdapter
+from module.services.shown import Shown
 
 logger = logging.getLogger(__name__)
 
@@ -233,16 +236,33 @@ async def _cascade_delete_files(
 
 
 async def delete_feed(
-    session: AsyncSession, rss_id: int, delete_files: bool, only: set[int] | None = None
+    session: AsyncSession, rss_id: int, delete_files: bool, shown: Optional[Shown]
 ) -> bool:
-    """Delete the feed with its bangumi (and their files), as one change in
-    the downloader lane when files go (``DownloaderRefused`` keeps it all).
+    """The owner deletes a feed: it and the cards the page showed with it
+    (``shown``, ``services/shown.py``), with their files when asked. A page
+    that no longer shows what the feed would delete answers 409
+    ``stale_view`` before anything is deleted; a card that joins the feed
+    or matches its new URL while the files go stays, without the feed
+    (Wave 3B H2). False when the feed is gone."""
+    cards = list(shown.cards) if shown is not None else []
+    async with lane_if(delete_files, cards), serialized(session):
+        if await RSSRepository(session).get_by_id(rss_id) is None:
+            return False
+        checked = await shown_check.require(session, shown, feeds=[rss_id])
+        await session.commit()
+        return await delete_feed_of(session, rss_id, delete_files, only=set(checked.cards))
 
-    ``only``: the bangumi the caller checked inside the same ``mutation()``
-    block. Any other bangumi of the feed keeps its row and files and only
-    loses the feed."""
+
+async def delete_feed_of(
+    session: AsyncSession, rss_id: int, delete_files: bool, *, only: set[int]
+) -> bool:
+    """Delete the feed with the bangumi in ``only`` (and their files), as
+    one change in the downloader lane when files go (``DownloaderRefused``
+    keeps it all). The caller checked ``only`` against what the owner saw;
+    any other bangumi of the feed, then or by the time the downloader
+    answered, keeps its row and files and only loses the feed."""
     rss_repo = RSSRepository(session)
-    async with lane_if(delete_files), serialized(session):
+    async with lane_if(delete_files, only), serialized(session):
         if delete_files:
             await _cascade_delete_files(rss_repo, rss_id, session, only)
         result = await rss_repo.cascade_delete(rss_id, only=only)
@@ -346,13 +366,23 @@ class FeedsDeleted:
     kept: int
 
 
-async def delete_feeds(session: AsyncSession, rss_ids: list[int], delete_files: bool) -> FeedsDeleted:
-    """``delete_feed`` for each feed, one change each: a feed whose files
-    the downloader did not confirm deleting stays (``kept``)."""
+async def delete_feeds(
+    session: AsyncSession, rss_ids: list[int], delete_files: bool, shown: Optional[Shown]
+) -> FeedsDeleted:
+    """The owner deletes several feeds: ``shown`` names them with their
+    cards as the page showed them, checked in one turn first (409
+    ``stale_view``, nothing deleted). Then each feed goes in its own change
+    with only those cards: a feed whose files the downloader did not
+    confirm deleting stays (``kept``)."""
+    async with serialized(session):
+        existing = [i for i in rss_ids if await RSSRepository(session).get_by_id(i) is not None]
+        checked = await shown_check.require(session, shown, feeds=existing)
+        await session.commit()
+    only = set(checked.cards)
     deleted = kept = 0
-    for rss_id in rss_ids:
+    for rss_id in existing:
         try:
-            if await delete_feed(session, rss_id, delete_files):
+            if await delete_feed_of(session, rss_id, delete_files, only=only):
                 deleted += 1
         except DownloaderRefused as e:
             await session.rollback()

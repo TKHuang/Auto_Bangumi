@@ -315,5 +315,5 @@ async def test_analysis_candidate_json(client):
         "poster_link": "posters/f.jpg", "added": False, "rule_name": None,
         "save_path": None, "deleted": False, "pending_review": False,
         "global_filter_matches": None, "torrent_count": 0, "episode_count": 0,
-        "completed_count": None,
+        "completed_count": None, "version": None,
     })

@@ -30,14 +30,19 @@ from module.domain.models.bangumi import Bangumi
 from module.domain.models.rss import RSSItem
 from module.domain.models.series import Series
 
-#: The columns that decide what a network result may change.
+#: The columns that decide what a network result may change. ``version``
+#: moves with every change of a deciding column (``domain/models/
+#: versioning.py``), so a card whose filter, folder or feed changed while
+#: the network answered does not hold either (Wave 3B H6).
 _FACTS: dict[str, tuple[Any, tuple]] = {
-    "feed": (RSSItem, (RSSItem.url, RSSItem.enabled, RSSItem.aggregate)),
+    "feed": (RSSItem, (RSSItem.version, RSSItem.url, RSSItem.enabled, RSSItem.aggregate)),
     "card": (Bangumi, (
-        Bangumi.series_id, Bangumi.mikan_subgroup_id, Bangumi.rss_id,
+        Bangumi.version, Bangumi.series_id, Bangumi.mikan_subgroup_id, Bangumi.rss_id,
         Bangumi.deleted, Bangumi.active, Bangumi.pending_review, Bangumi.rss_link,
     )),
-    "series": (Series, (Series.mikan_bangumi_id, Series.canonical_title, Series.season)),
+    "series": (Series, (
+        Series.version, Series.mikan_bangumi_id, Series.canonical_title, Series.season, Series.root_path,
+    )),
 }
 
 #: How long a network read for a change may take (an RSS feed, a search,
@@ -60,6 +65,15 @@ class Seen:
 
     def ids(self, kind: str) -> list[int]:
         return [row_id for k, row_id, _ in self.rows if k == kind]
+
+    def value(self, kind: str, row_id: int, column: str) -> Any:
+        """The value ``column`` had when it was looked at; None for a row
+        that was not there."""
+        names = [c.key for c in _FACTS[kind][1]]
+        for k, i, facts in self.rows:
+            if k == kind and i == row_id:
+                return None if facts is None else facts[names.index(column)]
+        raise KeyError((kind, row_id))
 
 
 class Stale:

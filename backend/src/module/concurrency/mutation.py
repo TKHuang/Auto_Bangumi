@@ -110,6 +110,12 @@ class _Queue:
         self.owner, self.depth = asyncio.current_task(), 1
 
     def release(self) -> None:
+        """Let the next waiter in. Only the task that holds the queue can:
+        a task cancelled while it waited to take it again
+        (``outside_queue``) holds nothing, and its ``finally`` must not
+        let a third task in while another one is inside (Wave 3B H7)."""
+        if not self.held():
+            return
         self.owner, self.depth = None, 0
         self.lock.release()
 

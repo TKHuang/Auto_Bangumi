@@ -15,9 +15,11 @@ from module.domain.models.torrent import Torrent
 from module.domain.value_objects import ResponseModel, TrackedTorrent, gen_save_path
 from module.mikan.parser import extract_mikan_ids_from_rss
 from module.models import BangumiCandidate
+from module.models.bangumi import BangumiRead
 from module.repositories.bangumi import BangumiPatch, BangumiRepository
 from module.repositories.rss import RSSRepository
 from module.repositories.torrent import TorrentRepository
+from module.services import shown as shown_check
 from module.services.bangumi_rules import revive_for_subscribe
 from module.services.download_submit import (
     mark_submitted,
@@ -29,7 +31,9 @@ from module.services.identity_resolver import (
     find_conflicting_mikan_subscription,
     resolve_series_for_rss,
 )
+from module.services.mikan_errors import ServiceError
 from module.services.rss_engine import BackfillResult, RSSEngine
+from module.services.shown import STALE_VIEW, Shown, shown_now
 
 logger = logging.getLogger(__name__)
 
@@ -61,16 +65,22 @@ class RecreateRefused(Exception):
     says what the owner sees. The old cards and their rows stay, so running
     it again retries."""
 
-    def __init__(self, status_code: int, msg_en: str, msg_zh: str):
+    def __init__(self, status_code: int, msg_en: str, msg_zh: str, error_type: str | None = None):
         super().__init__(msg_en)
         self.status_code = status_code
         self.msg_en = msg_en
         self.msg_zh = msg_zh
+        self.error_type = error_type
 
     def response(self) -> ResponseModel:
         return ResponseModel(
-            status=False, status_code=self.status_code, msg_en=self.msg_en, msg_zh=self.msg_zh
+            status=False, status_code=self.status_code, msg_en=self.msg_en, msg_zh=self.msg_zh,
+            error_type=self.error_type,
         )
+
+    @classmethod
+    def stale(cls, error: ServiceError) -> "RecreateRefused":
+        return cls(error.status_code, error.msg_en, error.msg_zh, STALE_VIEW)
 
     @classmethod
     def changed(cls) -> "RecreateRefused":
@@ -78,7 +88,8 @@ class RecreateRefused(Exception):
             409,
             "The feed or its bangumi changed before they could be replaced; nothing "
             "was changed. Reload and try again.",
-            "订阅源或其番剧在替换前已变更，未做任何改动。请刷新后重试。",
+            "画面已过期：订阅源或其番剧在替换前已变更，未做任何改动。请重新整理后重试。",
+            STALE_VIEW,
         )
 
     @classmethod
@@ -87,7 +98,8 @@ class RecreateRefused(Exception):
             409,
             "The feed or its bangumi changed while their old downloads were removed; "
             "the bangumi were kept. Reload and try again.",
-            "移除旧下载任务期间订阅源或其番剧已变更，番剧已保留。请刷新后重试。",
+            "移除旧下载任务期间订阅源或其番剧已变更，番剧已保留。请重新整理后重试。",
+            STALE_VIEW,
         )
 
     @classmethod
@@ -102,23 +114,34 @@ class RecreateRefused(Exception):
 
 @dataclass(frozen=True)
 class FeedChoice:
-    """The feed ``subscribe_season`` picked and the cards it had then.
-    Ids are never handed out twice (migration 0017), so a feed deleted and
-    added again, or a card that joined or left, does not hold."""
+    """The feed a recreate replaces the cards of, and those cards, as the
+    owner's page showed them (``shown``, ``change="recreate"``). A recreate
+    deletes exactly these cards: it starts only while the feed's own cards
+    are these, at these versions (409 ``stale_view`` otherwise, before any
+    downloader call, Wave 3B H1), and replaces them only while they still
+    are. Ids are never handed out twice (migration 0017)."""
 
     rss_id: int
     rss_link: str | None
-    members: tuple[int, ...]
-    seen: Seen
+    shown: Shown
+
+    @property
+    def members(self) -> tuple[int, ...]:
+        return tuple(sorted(self.shown.cards))
 
     @classmethod
-    async def take(cls, session: AsyncSession, rss_id: int, rss_link: str | None) -> "FeedChoice":
-        members = tuple(sorted(b.id for b in await BangumiRepository(session).get_by_rss(rss_id)))
-        return cls(rss_id, rss_link, members, await look(session, feeds=[rss_id], cards=members))
+    async def take(
+        cls, session: AsyncSession, rss_id: int, rss_link: str | None, shown: Shown | None
+    ) -> "FeedChoice":
+        """In a queue turn; raises ``stale_view`` when ``shown`` is not the
+        feed's cards now."""
+        checked = await shown_check.require(session, shown, feeds=[rss_id], change="recreate")
+        return cls(rss_id, rss_link, checked)
 
     async def holds(self, session: AsyncSession) -> bool:
-        members = tuple(sorted(b.id for b in await BangumiRepository(session).get_by_rss(self.rss_id)))
-        if members != self.members or not await still(session, self.seen):
+        try:
+            await shown_check.require(session, self.shown, feeds=[self.rss_id], change="recreate")
+        except ServiceError:
             return False
         conflict = await find_conflicting_mikan_subscription(
             session, rss_link=self.rss_link, exclude_rss_id=self.rss_id
@@ -135,16 +158,16 @@ class _OldCards:
 
 
 async def _read_old_cards(
-    session: AsyncSession, rss_id: int, expect: FeedChoice | None
+    session: AsyncSession, rss_id: int, choice: FeedChoice
 ) -> _OldCards:
-    """Step 1 of a recreate, in its queue turn."""
-    if expect is not None and not await expect.holds(session):
+    """Step 1 of a recreate, in its queue turn: the cards the owner saw."""
+    if not await choice.holds(session):
         raise RecreateRefused.changed()
-    choice = expect or await FeedChoice.take(session, rss_id, None)
     torrent_repo = TorrentRepository(session)
     old_ids = set(choice.members)
     tasks = []
-    for bangumi in await BangumiRepository(session).get_by_rss(rss_id):
+    old_cards = await BangumiRepository(session).get_by_ids(choice.members)
+    for bangumi in (old_cards[i] for i in choice.members):
         rows = await torrent_repo.get_visible_by_bangumi(bangumi.id)
         hashes = [t.hash for t in rows if t.hash]
         # A hash a card outside this feed owns keeps its task.
@@ -386,6 +409,24 @@ class SeasonCollectorService:
         Returns:
             ResponseModel with collection status
         """
+        if bangumi.id:
+            # A saved card: the page must show it as it is (its version),
+            # and the search uses its feed, filter and folder as they are
+            # now, never the ones the page sent (Wave 3B H4).
+            async with serialized(session):
+                await shown_check.require(
+                    session,
+                    Shown(cards={bangumi.id: bangumi.version}) if bangumi.version is not None else None,
+                    cards=[bangumi.id],
+                )
+                row = await BangumiRepository(session).get_by_id(bangumi.id, fresh=True)
+                saved = BangumiRead.from_row(row)
+                bangumi = BangumiCandidate.model_validate(
+                    {**saved.model_dump(), "version": saved.version}
+                )
+                if link:
+                    link = bangumi.rss_link
+                await session.commit()
         _title = bangumi.official_title or ""
         _season = bangumi.season or 1
         logger.info(f"Start collecting {_title} Season {_season}...")
@@ -578,7 +619,7 @@ class SeasonCollectorService:
         *,
         delete_files: bool,
         partial: bool,
-        expect: "FeedChoice | None" = None,
+        expect: FeedChoice,
     ) -> list[SubscribeOutcome]:
         """Replace every bangumi of ``rss_id`` with ``items`` and download them.
 
@@ -588,7 +629,8 @@ class SeasonCollectorService:
         downloader lane:
 
         1. One queue turn reads the feed's cards and their tasks. ``expect``
-           (the feed and cards ``subscribe_season`` chose in its own turn)
+           (the feed and the cards the owner's page showed, checked by
+           ``subscribe_season`` / ``subscribe_batch`` in their own turn)
            must still hold, else ``RecreateRefused`` (409), nothing changed.
         2. The old cards' tasks are deleted (``delete_files`` keeps or
            deletes their files) with the queue handed back. A hash a card
@@ -668,19 +710,27 @@ class SeasonCollectorService:
         delete_files: bool = False,
         included_hashes: list[str] | None = None,
         excluded_hashes: list[str] | None = None,
+        *,
+        shown: Shown | None,
     ) -> ResponseModel:
         """Subscribe one bangumi: ``subscribe`` with one item, all or nothing.
 
         The RSS comes from ``data.rss_id`` or ``data.rss_link`` and is created
         when missing. Raises ValueError when another RSS already subscribes
-        this Mikan show and fansub group. The feed and cards chosen here
-        (``FeedChoice``) must still be there, unchanged, when ``subscribe``
-        has the feed's reservation, else ``RecreateRefused`` (409).
+        this Mikan show and fansub group. ``shown``: the feed and its cards
+        as the owner's page showed them (an empty ``Shown`` when the page
+        showed no feed: then only a feed this call creates is used); they
+        are replaced only while they are still those (``FeedChoice``),
+        else ``RecreateRefused`` (409 ``stale_view``).
         """
         title = data.official_title or ""
         try:
             async with serialized(session):
+                known = {feed.id for feed in await RSSRepository(session).get_all()}
                 rss_id = await _resolve_rss_id(session, data, parser)
+                if rss_id not in known and shown is not None and shown == Shown():
+                    # A feed this call created: the page could show nothing of it.
+                    shown = await shown_now(session, feeds=[rss_id], change="recreate")
                 existing = await find_conflicting_mikan_subscription(
                     session, rss_link=data.rss_link, exclude_rss_id=rss_id
                 )
@@ -696,8 +746,11 @@ class SeasonCollectorService:
                         f"Bangumi '{title}' (group: {group_name}) is already subscribed "
                         f"from another RSS source (ID: {existing.rss_id}). Delete the existing subscription first."
                     )
-                choice = await FeedChoice.take(session, rss_id, data.rss_link)
+                choice = await FeedChoice.take(session, rss_id, data.rss_link, shown)
                 await session.commit()
+        except ServiceError as e:
+            await session.rollback()
+            raise RecreateRefused.stale(e) from None
         except Exception as e:
             logger.error(f"[Collector] Failed to subscribe bangumi {title}: {e}")
             await session.rollback()
@@ -731,10 +784,14 @@ class SeasonCollectorService:
         parser: str = "mikan",
         delete_files: bool = False,
         torrent_selections: list[dict[str, list[str]]] | None = None,
+        *,
+        shown: Shown | None,
     ) -> ResponseModel:
         """Subscribe ``bangumi_list`` to ``rss_id``: ``subscribe`` with
         partial success. ``torrent_selections[i]`` holds the manual choices
-        for ``bangumi_list[i]``."""
+        for ``bangumi_list[i]``. ``shown``: the feed and its cards as the
+        recreate preview showed them; a feed whose cards changed since
+        answers 409 ``stale_view`` before any downloader call."""
         if not bangumi_list:
             return ResponseModel(
                 status=False,
@@ -753,8 +810,16 @@ class SeasonCollectorService:
                 excluded_hashes=[h for h in selection.get("excluded_hashes", []) if h],
             ))
 
+        try:
+            async with serialized(session):
+                choice = await FeedChoice.take(session, rss_id, None, shown)
+                await session.commit()
+        except ServiceError as e:
+            await session.rollback()
+            raise RecreateRefused.stale(e) from None
         outcomes = await SeasonCollectorService.subscribe(
-            session, downloader, rss_id, items, delete_files=delete_files, partial=True
+            session, downloader, rss_id, items, delete_files=delete_files, partial=True,
+            expect=choice,
         )
 
         total = len(bangumi_list)

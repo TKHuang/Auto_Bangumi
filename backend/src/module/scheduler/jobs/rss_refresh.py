@@ -438,8 +438,11 @@ async def run_refresh_once(rss_id: int | None = None) -> RefreshRunResult:
                     # every item resolved from it rely on (concurrency/seen.py).
                     seen = await look(session, feeds=[rss.id])
                     await session.commit()
-                    facts = seen.rows[0][2]
-                    if facts is None or facts[0] != rss.url:
+                    if seen.value("feed", rss.id, "url") != rss.url:
+                        continue
+                    if rss_id is None and not seen.value("feed", rss.id, "enabled"):
+                        # Disabled after this run listed it (Wave 3B H8):
+                        # the scheduled run reads enabled feeds only.
                         continue
                     try:
                         async with asyncio.timeout(NETWORK_TIMEOUT):

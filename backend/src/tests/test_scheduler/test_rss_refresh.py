@@ -71,7 +71,7 @@ class TestRssRefreshJob:
         from module.concurrency.seen import Seen
 
         async def look(_session, *, feeds=(), cards=(), series=()):
-            return Seen(tuple(("feed", i, (_AnyValue(), True, False)) for i in feeds))
+            return Seen(tuple(("feed", i, (_AnyValue(), _AnyValue(), True, False)) for i in feeds))
 
         with patch("module.scheduler.jobs.rss_refresh.look", look), patch(
             "module.scheduler.jobs.rss_refresh.still", AsyncMock(return_value=True)

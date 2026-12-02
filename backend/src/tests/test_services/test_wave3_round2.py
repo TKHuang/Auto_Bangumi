@@ -27,6 +27,7 @@ from module.services import download_submit, subscription
 from module.services.mikan_errors import ServiceError
 from module.services.pending_enrichment import resolve_with_mikan_url
 from tests.pending_helpers import resolve_as_seen
+from tests.shown_helpers import unsub_shown
 from tests.test_services import test_subscription_safety as _safety
 from tests.test_services.test_subscription import (
     MY_BANGUMI,
@@ -57,7 +58,7 @@ async def test_n1_an_uppercase_success_key_is_not_a_confirmation(db_session, acc
     site.unsubscribe_answer = {"Success": True}
 
     with pytest.raises(ServiceError) as err:
-        await subscription.unsubscribe_card(db_session, account, 10, keep_bangumi=False)
+        await subscription.unsubscribe_card(db_session, account, 10, keep_bangumi=False, shown=await unsub_shown(db_session, 10))
 
     assert err.value.status_code == 502
     assert not (await _bangumi(db_session, 10)).deleted
@@ -74,6 +75,7 @@ async def test_n2_a_login_to_another_account_before_the_unsubscribe_is_sent_stop
     await _feed(db_session, 1, MY_BANGUMI, aggregate=True)
     await _rule(db_session, 10, rss_id=1)
     site.subscriptions[(4031, 583)] = 0
+    shown = await unsub_shown(db_session, 10)
     commit = db_session.commit
     switched = False
 
@@ -86,7 +88,7 @@ async def test_n2_a_login_to_another_account_before_the_unsubscribe_is_sent_stop
             await account.login("second", site.password)
 
     with patch.object(db_session, "commit", commit_then_switch), pytest.raises(ServiceError) as err:
-        await subscription.unsubscribe_card(db_session, account, 10, keep_bangumi=False)
+        await subscription.unsubscribe_card(db_session, account, 10, keep_bangumi=False, shown=shown)
 
     assert err.value.error_code == LOGIN_REQUIRED
     assert (4031, 583) in site.subscriptions, "nothing was sent with the second login"
@@ -111,7 +113,7 @@ async def test_n2_a_login_to_another_account_while_mikan_answers_an_unsubscribe_
 
     account._transport = httpx.MockTransport(switch_on_answer)
     with pytest.raises(ServiceError) as err:
-        await subscription.unsubscribe_card(db_session, account, 10, keep_bangumi=False)
+        await subscription.unsubscribe_card(db_session, account, 10, keep_bangumi=False, shown=await unsub_shown(db_session, 10))
 
     assert err.value.error_code == "local_changed"
     assert err.value.data["remote"] == "unsubscribed"
@@ -125,7 +127,7 @@ async def test_n2_a_login_to_another_account_while_mikan_answers_a_subscribe_cha
     await _feed(db_session, 1, MY_BANGUMI, aggregate=True)
     await _feed(db_session, 2, OTHER_ACCOUNT, aggregate=True)
     await _rule(db_session, 10, rss_id=1)
-    await subscription.unsubscribe_card(db_session, account, 10, keep_bangumi=False)
+    await subscription.unsubscribe_card(db_session, account, 10, keep_bangumi=False, shown=await unsub_shown(db_session, 10))
     handle = site.handle
 
     async def switch_on_answer(request):
@@ -168,7 +170,7 @@ async def test_n3_a_feed_moved_to_another_account_while_mikan_answers_is_left_al
 
     account._transport = httpx.MockTransport(rebind_feed)
     with pytest.raises(ServiceError) as err:
-        await subscription.unsubscribe_card(db_session, account, 10, keep_bangumi=False)
+        await subscription.unsubscribe_card(db_session, account, 10, keep_bangumi=False, shown=await unsub_shown(db_session, 10))
 
     assert err.value.error_code == "local_changed"
     assert not (await _bangumi(db_session, 10)).deleted
@@ -223,7 +225,7 @@ async def test_n4_a_pending_resolve_during_a_feed_delete_runs_and_its_card_stays
         return True
 
     downloader.torrents_delete.side_effect = delete
-    result = await subscription.unsubscribe_card(db_session, account, 10, keep_bangumi=False)
+    result = await subscription.unsubscribe_card(db_session, account, 10, keep_bangumi=False, shown=await unsub_shown(db_session, 10))
 
     assert result["deleted_bangumi_ids"] == [10]
     resolved = await tasks[0]
@@ -248,7 +250,7 @@ async def test_n4_a_card_attached_to_the_feed_meanwhile_is_kept_detached(db_sess
         return True
 
     downloader.torrents_delete.side_effect = attach_another_card
-    result = await subscription.unsubscribe_card(db_session, account, 10, keep_bangumi=False)
+    result = await subscription.unsubscribe_card(db_session, account, 10, keep_bangumi=False, shown=await unsub_shown(db_session, 10))
 
     assert result["deleted_bangumi_ids"] == [10]
     kept = await _bangumi(db_session, 11)
@@ -437,7 +439,7 @@ async def test_n10_resolving_the_old_subgroups_url_after_a_move_finds_the_old_su
     before = build_canonical_bangumi_url(4031, 583)
     (await _bangumi(db_session, 10)).mikan_bangumi_url = before
     await db_session.commit()
-    await subscription.unsubscribe_card(db_session, account, 10, keep_bangumi=False)
+    await subscription.unsubscribe_card(db_session, account, 10, keep_bangumi=False, shown=await unsub_shown(db_session, 10))
     await subscription.mikan_subscribe(
         db_session, account, mikan_bangumi_id=4031, subgroup_id=615, language=0, trigger_refresh=False
     )
@@ -690,7 +692,7 @@ async def test_n12_a_downloader_refusing_the_delete_leaves_the_card_and_its_rows
     downloader.torrents_delete.return_value = False
 
     with pytest.raises(ServiceError) as err:
-        await subscription.unsubscribe_card(db_session, account, 10, keep_bangumi=False)
+        await subscription.unsubscribe_card(db_session, account, 10, keep_bangumi=False, shown=await unsub_shown(db_session, 10))
 
     assert err.value.error_code == "downloader_failed"
     assert err.value.status_code == 502
@@ -705,7 +707,7 @@ async def test_n12_a_downloader_refusing_a_feed_delete_keeps_the_feed(db_session
     downloader.torrents_delete.return_value = False
 
     with pytest.raises(ServiceError) as err:
-        await subscription.unsubscribe_card(db_session, account, 10, keep_bangumi=False)
+        await subscription.unsubscribe_card(db_session, account, 10, keep_bangumi=False, shown=await unsub_shown(db_session, 10))
 
     assert err.value.error_code == "downloader_failed"
     db_session.expire_all()
@@ -725,7 +727,7 @@ async def test_n12_an_unconfirmed_unsubscribe_never_claims_mikan_is_unchanged(
         site.unsubscribe_answer = {}
 
     with pytest.raises(ServiceError) as err:
-        await subscription.unsubscribe_card(db_session, account, 10, keep_bangumi=False)
+        await subscription.unsubscribe_card(db_session, account, 10, keep_bangumi=False, shown=await unsub_shown(db_session, 10))
 
     assert "Nothing was changed" not in err.value.msg_en
     assert "may" in err.value.msg_en and "nothing local" in err.value.msg_en.lower()

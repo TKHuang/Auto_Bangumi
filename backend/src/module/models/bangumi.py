@@ -57,7 +57,11 @@ class _BangumiFields(BaseModel):
 
 
 class BangumiCandidate(_BangumiFields):
-    """A bangumi that is not in the database yet."""
+    """A bangumi that is not in the database yet, or (``id`` set) a saved
+    card a season collect is for: then ``version`` is the version the page
+    showed (``services/shown.py``)."""
+
+    version: Optional[int] = Field(default=None, title="番剧版本")
 
 
 class BangumiRead(_BangumiFields):

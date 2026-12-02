@@ -161,7 +161,7 @@ class TestUpdateRule:
         data = BangumiUpdate(
             official_title="New Show", season=1, title_raw="Old Show",
             group_name="G", filter="", rss_link="", eps_collect=False, offset=0,
-            added=False, deleted=False,
+            added=False, deleted=False, version=1,
         )
         with ExitStack() as stack:
             _patch_downloader(stack, downloader)
@@ -314,7 +314,8 @@ class TestAddRss:
 
         assert response.status_code == 200
         assert response.body.decode() == (
-            '{"status":true,"msg_en":"RSS added successfully.","msg_zh":"RSS 添加成功。","rss_id":1}'
+            '{"status":true,"msg_en":"RSS added successfully.","msg_zh":"RSS 添加成功。","rss_id":1,'
+            '"shown":{"feeds":{"1":1},"cards":{}}}'
         )
         db_session.expire_all()
         assert (await db_session.execute(select(Bangumi))).scalars().all() == []

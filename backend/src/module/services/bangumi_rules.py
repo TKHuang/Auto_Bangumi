@@ -2,6 +2,7 @@
 
 import logging
 from collections.abc import Callable
+from typing import Optional
 
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -22,9 +23,11 @@ from module.domain.value_objects import ResponseModel, folder_key, gen_save_path
 from module.models.bangumi import BangumiRead, BangumiUpdate
 from module.repositories.bangumi import BangumiPatch, BangumiRepository, SeriesPatch
 from module.repositories.torrent import TorrentRepository
+from module.services import shown as shown_check
 from module.services.downloader.factory import create_downloader
 from module.services.downloader.interface import DownloaderRefused
 from module.services.renamer import RenamerService
+from module.services.shown import Shown
 
 logger = logging.getLogger(__name__)
 
@@ -66,6 +69,10 @@ def _is_stale(
         and data.series_version is not None
         and data.series_version != row.series.version
     )
+
+
+#: Bangumi columns whose change needs the version the page showed.
+_REBINDS = {"rss_id", "rss_link", "path_override"}
 
 
 def _version_conflict(msg_en: str, msg_zh: str) -> ResponseModel:
@@ -241,6 +248,11 @@ async def _update_rule(
             "This bangumi was changed elsewhere. Reload the page and edit again.",
             "该番剧已在别处被修改，请重新加载页面后再编辑。",
         )
+    if data.version is None and _REBINDS & set(columns):
+        # Rebinding a card to another feed, or moving its files, answers
+        # what the page showed: without its version it may be another card
+        # state than the owner saw (``services/shown.py``).
+        raise shown_check.stale_view(missing=True)
     if not columns and not series_fields:
         # Nothing to save: no rename lock, no downloader call.
         return await _saved_response(bangumi_repo, bangumi_id, old_data.title, 0)
@@ -349,9 +361,11 @@ async def _saved_response(
 
 
 async def delete_rule(
-    session: AsyncSession, bangumi_id: int, delete_files: bool
+    session: AsyncSession, bangumi_id: int, delete_files: bool, shown: Optional[Shown] = None
 ) -> ResponseModel:
     async with changing(session, cards=[bangumi_id], downloader=delete_files):
+        if True:
+            await shown_check.require(session, shown, cards=[bangumi_id], gone_ok=True)
         try:
             return await _delete_rule(session, bangumi_id, delete_files)
         except (DownloaderRefused, TimeoutError) as exc:
@@ -520,9 +534,11 @@ async def _delete_files_of(
 
 
 async def delete_rules(
-    session: AsyncSession, bangumi_ids: list[int], delete_files: bool
+    session: AsyncSession, bangumi_ids: list[int], delete_files: bool, shown: Optional[Shown] = None
 ) -> ResponseModel:
     async with changing(session, cards=bangumi_ids, downloader=delete_files):
+        if True:
+            await shown_check.require(session, shown, cards=bangumi_ids, gone_ok=True)
         try:
             return await _delete_rules(session, bangumi_ids, delete_files)
         except (DownloaderRefused, TimeoutError) as exc:
@@ -546,9 +562,11 @@ async def _delete_rules(
 
 
 async def disable_rule(
-    session: AsyncSession, bangumi_id: int, delete_files: bool
+    session: AsyncSession, bangumi_id: int, delete_files: bool, shown: Optional[Shown] = None
 ) -> ResponseModel:
     async with changing(session, cards=[bangumi_id], downloader=delete_files):
+        if delete_files:
+            await shown_check.require(session, shown, cards=[bangumi_id], gone_ok=True)
         try:
             return await _disable_rule(session, bangumi_id, delete_files)
         except (DownloaderRefused, TimeoutError) as exc:
@@ -588,9 +606,11 @@ async def _disable_rule(
 
 
 async def disable_rules(
-    session: AsyncSession, bangumi_ids: list[int], delete_files: bool
+    session: AsyncSession, bangumi_ids: list[int], delete_files: bool, shown: Optional[Shown] = None
 ) -> ResponseModel:
     async with changing(session, cards=bangumi_ids, downloader=delete_files):
+        if delete_files:
+            await shown_check.require(session, shown, cards=bangumi_ids, gone_ok=True)
         try:
             return await _disable_rules(session, bangumi_ids, delete_files)
         except (DownloaderRefused, TimeoutError) as exc:

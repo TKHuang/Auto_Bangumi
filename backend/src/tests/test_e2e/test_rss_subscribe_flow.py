@@ -3,6 +3,7 @@ from unittest.mock import MagicMock, patch
 
 import pytest
 
+from tests.shown_helpers import http_feeds
 from tests.test_e2e.conftest import (
     AGGREGATE_RSS_URL,
     WILD_BOSS_RSS_URL,
@@ -104,6 +105,7 @@ class TestSubscribe:
         resp = client.post(
             "/api/v1/rss/subscribe",
             json={
+                "shown": {},
                 "data": bangumi_data,
                 "rss": {
                     "url": WILD_BOSS_RSS_URL,
@@ -145,6 +147,7 @@ class TestSubscribe:
         resp1 = client.post(
             "/api/v1/rss/subscribe",
             json={
+                "shown": {},
                 "data": bangumi_data,
                 "rss": {
                     "url": WILD_BOSS_RSS_URL,
@@ -159,9 +162,11 @@ class TestSubscribe:
 
         # Second subscribe with same data should succeed (recreate behavior)
         # or fail with 409 if from different RSS
+        rss_id = get_all_rss(client).json()[0]["id"]
         resp2 = client.post(
             "/api/v1/rss/subscribe",
             json={
+                "shown": http_feeds(client, rss_id, change="recreate"),
                 "data": bangumi_data,
                 "rss": {
                     "url": WILD_BOSS_RSS_URL,
@@ -207,6 +212,7 @@ class TestBatchSubscribe:
         resp = client.post(
             "/api/v1/rss/subscribe/batch",
             json={
+                "shown": http_feeds(client, rss_id, change="recreate"),
                 "bangumi_list": [bangumi_data],
                 "rss": {
                     "id": rss_id,
@@ -274,6 +280,7 @@ class TestBatchSubscribe:
         resp = client.post(
             "/api/v1/rss/subscribe/batch",
             json={
+                "shown": http_feeds(client, rss_id, change="recreate"),
                 "bangumi_list": [bangumi_data],
                 "rss": {
                     "id": rss_id,

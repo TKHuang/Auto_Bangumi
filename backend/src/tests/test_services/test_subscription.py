@@ -20,6 +20,7 @@ from module.services import subscription
 from module.services.mikan_errors import ServiceError
 from module.services.pipeline.rss_pipeline import FeedItem, RssPipeline
 from tests.fake_mikan import TOKEN, FakeMikan
+from tests.shown_helpers import mikan_shown, unsub_shown
 
 pytestmark = pytest.mark.asyncio
 
@@ -208,7 +209,7 @@ async def test_aggregate_keep_unsubscribes_then_detaches_and_disables(db_session
     await _feed(db_session, 1, MY_BANGUMI, aggregate=True)
     await _rule(db_session, 10, rss_id=1)
 
-    result = await subscription.unsubscribe_card(db_session, account, 10, keep_bangumi=True)
+    result = await subscription.unsubscribe_card(db_session, account, 10, keep_bangumi=True, shown=await unsub_shown(db_session, 10))
 
     assert result == {
         "kind": "mikan_aggregate", "remote": "unsubscribed", "rss_deleted": False,
@@ -228,7 +229,7 @@ async def test_aggregate_delete_unsubscribes_then_deletes_rule_and_files(db_sess
     await _rule(db_session, 10, rss_id=1, hashes=("a" * 40, "b" * 40))
     await _rule(db_session, 11, rss_id=1, mikan_id=99, hashes=("a" * 40,))
 
-    result = await subscription.unsubscribe_card(db_session, account, 10, keep_bangumi=False)
+    result = await subscription.unsubscribe_card(db_session, account, 10, keep_bangumi=False, shown=await unsub_shown(db_session, 10))
 
     assert result["deleted_bangumi_ids"] == [10]
     assert ("POST", "/Home/UnsubscribeBangumi") in site.calls
@@ -246,7 +247,7 @@ async def test_aggregate_delete_is_not_rebuilt_by_items_left_in_the_feed(db_sess
     the next refresh must not build the rule again and download them."""
     await _feed(db_session, 1, MY_BANGUMI, aggregate=True)
     await _rule(db_session, 10, rss_id=1)
-    await subscription.unsubscribe_card(db_session, account, 10, keep_bangumi=False)
+    await subscription.unsubscribe_card(db_session, account, 10, keep_bangumi=False, shown=await unsub_shown(db_session, 10))
 
     result = await _refresh(db_session, 1, "c" * 40)
 
@@ -269,7 +270,7 @@ async def test_subscribing_again_on_the_mikan_page_brings_back_the_same_card(
     await _rule(db_session, 10, rss_id=1)
     (await _bangumi(db_session, 10)).filter = "720"
     await db_session.commit()
-    await subscription.unsubscribe_card(db_session, account, 10, keep_bangumi=False)
+    await subscription.unsubscribe_card(db_session, account, 10, keep_bangumi=False, shown=await unsub_shown(db_session, 10))
 
     await subscription.mikan_subscribe(
         db_session, account, mikan_bangumi_id=4031, subgroup_id=583, language=2, trigger_refresh=False
@@ -287,7 +288,7 @@ async def test_subscribing_again_on_the_mikan_page_brings_back_the_same_card(
 async def test_subscribing_again_feeds_a_kept_card_from_my_bangumi(db_session, account, site, downloader):
     await _feed(db_session, 1, MY_BANGUMI, aggregate=True)
     await _rule(db_session, 10, rss_id=1)
-    await subscription.unsubscribe_card(db_session, account, 10, keep_bangumi=True)
+    await subscription.unsubscribe_card(db_session, account, 10, keep_bangumi=True, shown=await unsub_shown(db_session, 10))
 
     await subscription.mikan_subscribe(
         db_session, account, mikan_bangumi_id=4031, subgroup_id=583, language=2, trigger_refresh=False
@@ -315,7 +316,7 @@ async def test_subscribing_another_subgroup_moves_the_card_to_it(db_session, acc
     LoliHouse's, never a second one. ANi keeps a hidden stop record."""
     await _feed(db_session, 1, MY_BANGUMI, aggregate=True)
     await _rule(db_session, 10, rss_id=1)
-    await subscription.unsubscribe_card(db_session, account, 10, keep_bangumi=False)
+    await subscription.unsubscribe_card(db_session, account, 10, keep_bangumi=False, shown=await unsub_shown(db_session, 10))
 
     await subscription.mikan_subscribe(
         db_session, account, mikan_bangumi_id=4031, subgroup_id=615, language=0, trigger_refresh=False,
@@ -339,7 +340,7 @@ async def test_adding_the_single_feed_again_brings_back_the_unsubscribed_card(db
 
     await _feed(db_session, 1, MY_BANGUMI, aggregate=True)
     await _rule(db_session, 10, rss_id=1)
-    await subscription.unsubscribe_card(db_session, account, 10, keep_bangumi=False)
+    await subscription.unsubscribe_card(db_session, account, 10, keep_bangumi=False, shown=await unsub_shown(db_session, 10))
     analyser = MagicMock()
     analyser.link_to_data = AsyncMock(return_value=BangumiCandidate(
         official_title="天是红河岸10", season=1, group_name="ANi", rss_link=SINGLE, filter="",
@@ -371,7 +372,7 @@ async def test_a_merged_loser_cannot_be_unsubscribed(db_session, account, site, 
     await db_session.commit()
 
     with pytest.raises(ServiceError) as err:
-        await subscription.unsubscribe_card(db_session, account, 10, keep_bangumi=False)
+        await subscription.unsubscribe_card(db_session, account, 10, keep_bangumi=False, shown=await unsub_shown(db_session, 10))
 
     assert (err.value.status_code, err.value.error_code) == (409, "merged_loser")
     assert site.calls == []
@@ -392,7 +393,7 @@ async def test_aggregate_remote_failure_changes_nothing_local(
     setup(site, account)
 
     with pytest.raises(ServiceError) as err:
-        await subscription.unsubscribe_card(db_session, account, 10, keep_bangumi=keep)
+        await subscription.unsubscribe_card(db_session, account, 10, keep_bangumi=keep, shown=await unsub_shown(db_session, 10))
 
     assert (err.value.status_code, err.value.error_code) == (status, code)
     row = await _bangumi(db_session, 10)
@@ -405,16 +406,17 @@ async def test_aggregate_without_ids_needs_a_manual_url(db_session, account, sit
     await _rule(db_session, 10, rss_id=1, mikan_id=None, subgroup=None, rss_link="", hashes=())
 
     with pytest.raises(ServiceError) as err:
-        await subscription.unsubscribe_card(db_session, account, 10)
+        await subscription.unsubscribe_card(db_session, account, 10, shown=await unsub_shown(db_session, 10))
     assert (err.value.status_code, err.value.error_code) == (422, "mikan_ids_missing")
     with pytest.raises(ServiceError) as bad:
-        await subscription.unsubscribe_card(db_session, account, 10, manual_mikan_url="https://x/y")
+        await subscription.unsubscribe_card(db_session, account, 10, manual_mikan_url="https://x/y", shown=await unsub_shown(db_session, 10))
     assert bad.value.error_code == "invalid_mikan_url"
     assert site.calls == []
 
     site.subscriptions[(4031, 615)] = 0
     await subscription.unsubscribe_card(
-        db_session, account, 10, manual_mikan_url="https://mikanani.me/Home/Bangumi/4031#615"
+        db_session, account, 10, manual_mikan_url="https://mikanani.me/Home/Bangumi/4031#615",
+        shown=await unsub_shown(db_session, 10),
     )
     assert site.subscriptions == {}
 
@@ -428,7 +430,7 @@ async def test_single_keep_detaches_then_deletes_feed_without_mikan(db_session, 
     db_session.add(Torrent(rss_id=3, bangumi_id=None, name="orphan", url="u", hash="e" * 40))
     await db_session.commit()
 
-    result = await subscription.unsubscribe_card(db_session, account, 12, keep_bangumi=True)
+    result = await subscription.unsubscribe_card(db_session, account, 12, keep_bangumi=True, shown=await unsub_shown(db_session, 12))
 
     assert result == {
         "kind": "single_rss", "remote": "skipped", "rss_deleted": True,
@@ -448,7 +450,7 @@ async def test_single_delete_removes_feed_rule_and_files_without_mikan(db_sessio
     await _feed(db_session, 3, SINGLE, aggregate=False)
     await _rule(db_session, 12, rss_id=3, hashes=("c" * 40,))
 
-    result = await subscription.unsubscribe_card(db_session, account, 12, keep_bangumi=False)
+    result = await subscription.unsubscribe_card(db_session, account, 12, keep_bangumi=False, shown=await unsub_shown(db_session, 12))
 
     assert result["deleted_bangumi_ids"] == [12] and result["rss_deleted"] is True
     assert site.calls == []
@@ -463,7 +465,7 @@ async def test_single_delete_keeps_everything_when_the_downloader_fails(db_sessi
     await _rule(db_session, 12, rss_id=3)
 
     with pytest.raises(ServiceError) as err:
-        await subscription.unsubscribe_card(db_session, account, 12, keep_bangumi=False)
+        await subscription.unsubscribe_card(db_session, account, 12, keep_bangumi=False, shown=await unsub_shown(db_session, 12))
 
     assert (err.value.status_code, err.value.error_code) == (502, "downloader_failed")
     assert await _feed_exists(db_session, 3)
@@ -477,7 +479,7 @@ async def test_shared_feed_needs_confirmation(db_session, account, site, downloa
     await _rule(db_session, 14, rss_id=4, mikan_id=14, hashes=("2" * 40,))
 
     with pytest.raises(ServiceError) as err:
-        await subscription.unsubscribe_card(db_session, account, 13, keep_bangumi=keep)
+        await subscription.unsubscribe_card(db_session, account, 13, keep_bangumi=keep, shown=await unsub_shown(db_session, 13))
     assert (err.value.status_code, err.value.error_code) == (409, "shared_rss_confirm_required")
     shared = err.value.data["shared_bangumis"]
     assert [b["id"] for b in shared] == [13, 14]
@@ -486,6 +488,7 @@ async def test_shared_feed_needs_confirmation(db_session, account, site, downloa
     result = await subscription.unsubscribe_card(
         db_session, account, 13, keep_bangumi=keep, confirm_shared_rss=True,
         confirmed_bangumi_keys=[b["key"] for b in shared],
+        shown=await unsub_shown(db_session, 13),
     )
 
     assert site.calls == []
@@ -509,10 +512,10 @@ async def test_other_aggregate_and_no_source_are_refused(db_session, account, si
 
     for bangumi_id, code in ((11, "unsupported_source"), (15, "no_source")):
         with pytest.raises(ServiceError) as err:
-            await subscription.unsubscribe_card(db_session, account, bangumi_id)
+            await subscription.unsubscribe_card(db_session, account, bangumi_id, shown=await unsub_shown(db_session, bangumi_id))
         assert (err.value.status_code, err.value.error_code) == (400, code)
     with pytest.raises(ServiceError) as missing:
-        await subscription.unsubscribe_card(db_session, account, 404)
+        await subscription.unsubscribe_card(db_session, account, 404, shown=await unsub_shown(db_session, 404))
     assert missing.value.status_code == 404
     assert site.calls == []
 
@@ -528,7 +531,8 @@ async def test_mikan_unsubscribe_handles_only_aggregate_rules(db_session, accoun
     await _rule(db_session, 12, rss_id=3, subgroup=615, hashes=(), series_id=10)
 
     result = await subscription.mikan_unsubscribe(
-        db_session, account, mikan_bangumi_id=4031, subgroup_id=None, keep_bangumi=False
+        db_session, account, mikan_bangumi_id=4031, subgroup_id=None, keep_bangumi=False,
+        shown=await mikan_shown(db_session, 4031, None),
     )
 
     assert result == {
@@ -548,7 +552,8 @@ async def test_mikan_unsubscribe_failure_changes_nothing(db_session, account, si
 
     with pytest.raises(ServiceError):
         await subscription.mikan_unsubscribe(
-            db_session, account, mikan_bangumi_id=4031, subgroup_id=583, keep_bangumi=False
+            db_session, account, mikan_bangumi_id=4031, subgroup_id=583, keep_bangumi=False,
+            shown=await mikan_shown(db_session, 4031, 583),
         )
     assert (await _bangumi(db_session, 10)).rss_id == 1
 
@@ -588,7 +593,7 @@ async def test_a_disabled_duplicate_card_sends_the_owner_to_the_enabled_one(db_s
     await _rule(db_session, 11, rss_id=1, hashes=(), series_id=10)
 
     with pytest.raises(ServiceError) as err:
-        await subscription.unsubscribe_card(db_session, account, 10, keep_bangumi=False)
+        await subscription.unsubscribe_card(db_session, account, 10, keep_bangumi=False, shown=await unsub_shown(db_session, 10))
 
     assert (err.value.status_code, err.value.error_code) == (409, "enabled_duplicate")
     assert err.value.data == {"bangumi_id": 11}

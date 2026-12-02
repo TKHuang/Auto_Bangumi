@@ -26,6 +26,7 @@ from module.services.downloader.pikpak.adapter import PikPakDownloader
 from module.services.downloader.pikpak.tasks import OfflineTasks
 from module.services.downloader.qbittorrent import QBittorrentDownloader
 from module.services.rss_engine import RSSEngine
+from tests.shown_helpers import delete_card, disable_card
 from tests.test_e2e.conftest import (
     DRAGON_MAID_RSS_URL,
     add_non_aggregate_rss,
@@ -96,7 +97,7 @@ def test_disable_with_files_while_refresh_submits_leaves_no_task(authed_client):
     tasks, in_flight = fake_downloader_tasks(dl)
 
     resp = during_second_add(
-        client, in_flight, lambda: client.delete("/api/v1/bangumi/disable/1?file=true")
+        client, in_flight, lambda: disable_card(client, 1, file=True)
     )
 
     assert resp.status_code == 200
@@ -115,7 +116,8 @@ def test_move_while_refresh_submits_keeps_db_paths_equal_to_downloader(
     def redownload_then_move():
         if redownload_first:
             assert client.post("/api/v1/bangumi/torrent/download?torrent_id=1").status_code == 200
-        return client.patch("/api/v1/bangumi/update/1", json={"year": "2028"})
+        version = client.get("/api/v1/bangumi/get/1").json()["version"]
+        return client.patch("/api/v1/bangumi/update/1", json={"year": "2028", "version": version})
 
     resp = during_second_add(client, in_flight, redownload_then_move)
 
@@ -355,7 +357,7 @@ def test_keep_files_stop_while_refresh_submits_removes_no_task(
     with ThreadPoolExecutor(max_workers=1) as pool:
         job = pool.submit(client.portal.call, run_refresh_once, 1)
         assert in_flight.wait(10)
-        resp = client.delete(f"/api/v1/bangumi/{action}/1?file=false")
+        resp = (disable_card if action == "disable" else delete_card)(client, 1)
         assert job.result(10).ok
 
     assert resp.status_code == 200
@@ -381,7 +383,7 @@ def test_delete_files_stop_while_refresh_submits_removes_the_new_task_too(
     with ThreadPoolExecutor(max_workers=1) as pool:
         job = pool.submit(client.portal.call, run_refresh_once, 1)
         assert in_flight.wait(10)
-        resp = client.delete(f"/api/v1/bangumi/{action}/1?file=true")
+        resp = (disable_card if action == "disable" else delete_card)(client, 1, file=True)
         assert job.result(10).ok
 
     assert resp.status_code == 200
@@ -434,7 +436,7 @@ def test_other_bangumi_collecting_the_same_hash_keeps_its_task(authed_client, mo
         searcher.get_torrents.return_value = [shared]
         job = pool.submit(client.portal.call, run_refresh_once, 1)
         assert in_flight.wait(10)
-        assert client.delete("/api/v1/bangumi/disable/1?file=false").status_code == 200
+        assert disable_card(client, 1).status_code == 200
         disabled.set()
         assert job.result(10).ok
         if not collected:

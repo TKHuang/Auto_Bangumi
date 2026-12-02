@@ -33,6 +33,7 @@ from module.services.pending_enrichment import (
 from module.services.rss_feeds import update_feed
 from tests.fake_mikan import IDENTITY
 from tests.pending_helpers import resolve_as_seen
+from tests.shown_helpers import shown_of, unsub_shown
 from tests.test_services import test_subscription_safety as _safety
 from tests.test_services.test_subscription import (
     MY_BANGUMI,
@@ -99,7 +100,7 @@ async def test_f2_a_resubscribe_queued_behind_a_feed_edit_never_feeds_the_card_f
 ):
     await _feed(db_session, 1, MY_BANGUMI, aggregate=True)
     await _rule(db_session, 10, rss_id=1)
-    await subscription.unsubscribe_card(db_session, account, 10, keep_bangumi=False)
+    await subscription.unsubscribe_card(db_session, account, 10, keep_bangumi=False, shown=await unsub_shown(db_session, 10))
 
     async def edit():
         async with _other_session(db_session) as other:
@@ -151,12 +152,12 @@ async def test_f3_a_card_made_while_a_feed_delete_runs_waits_and_keeps_its_files
     await _feed(db_session, 1, SINGLE, aggregate=False)
     await _rule(db_session, 1, rss_id=1)
     await db_session.commit()
-    delete = subscription.delete_feed
+    delete = subscription.delete_feed_of
     other: list[asyncio.Task] = []
 
     async def remake_card_1():
         async with _other_session(db_session) as session:
-            await bangumi_rules.delete_rule(session, 1, False)
+            await bangumi_rules.delete_rule(session, 1, False, await shown_of(session, cards=[1]))
             return await _new_card_after(session, rss_id=None, card_id=1, info_hash="e" * 40)
 
     async def delete_with_a_request_sent_meanwhile(*args, **kwargs):
@@ -164,8 +165,8 @@ async def test_f3_a_card_made_while_a_feed_delete_runs_waits_and_keeps_its_files
         await _still_waiting(other[0])
         return await delete(*args, **kwargs)
 
-    with patch.object(subscription, "delete_feed", delete_with_a_request_sent_meanwhile):
-        response = await subscription.unsubscribe_card(db_session, account, 1, keep_bangumi=False)
+    with patch.object(subscription, "delete_feed_of", delete_with_a_request_sent_meanwhile):
+        response = await subscription.unsubscribe_card(db_session, account, 1, keep_bangumi=False, shown=await unsub_shown(db_session, 1))
         await asyncio.wait_for(other[0], 3)
 
     assert response["deleted_bangumi_ids"] == [1]
@@ -182,14 +183,14 @@ async def test_f3_a_confirmation_of_a_card_whose_id_another_card_took_is_asked_a
     await _rule(db_session, 1, rss_id=1, mikan_id=11, hashes=("a" * 40,))
     await _rule(db_session, 2, rss_id=1, mikan_id=22, hashes=("b" * 40,))
     with pytest.raises(ServiceError) as asked:
-        await subscription.unsubscribe_card(db_session, account, 1, keep_bangumi=False)
+        await subscription.unsubscribe_card(db_session, account, 1, keep_bangumi=False, shown=await unsub_shown(db_session, 1))
     assert asked.value.error_code == "shared_rss_confirm_required"
     shown = asked.value.data["shared_bangumis"]
     assert [card["id"] for card in shown] == [1, 2]
     await db_session.commit()
 
     async with _other_session(db_session) as other:
-        assert (await bangumi_rules.delete_rule(other, 2, False)).status
+        assert (await bangumi_rules.delete_rule(other, 2, False, await shown_of(other, cards=[2]))).status
         await _pending_on(other, 1)
         new = await resolve_as_seen(other, "d" * 40, build_canonical_bangumi_url(777, 123), "New", 1)
         assert new.bangumi_id > 2
@@ -201,6 +202,7 @@ async def test_f3_a_confirmation_of_a_card_whose_id_another_card_took_is_asked_a
         await subscription.unsubscribe_card(
             db_session, account, 1, keep_bangumi=False, confirm_shared_rss=True,
             confirmed_bangumi_keys=[card["key"] for card in shown],
+            shown=await unsub_shown(db_session, 1),
         )
     assert again.value.error_code == "shared_rss_confirm_required"
     assert downloader.torrents_delete.await_count == 0
@@ -212,6 +214,7 @@ async def test_f3_a_confirmation_of_a_card_whose_id_another_card_took_is_asked_a
     result = await subscription.unsubscribe_card(
         db_session, account, 1, keep_bangumi=False, confirm_shared_rss=True,
         confirmed_bangumi_keys=[card["key"] for card in now],
+        shown=await unsub_shown(db_session, 1),
     )
     assert set(result["deleted_bangumi_ids"]) == {1, new.bangumi_id}
 

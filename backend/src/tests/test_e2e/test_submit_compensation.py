@@ -11,6 +11,7 @@ from pathlib import Path
 import pytest
 
 from module.database.engine import DB_PATH
+from tests.shown_helpers import http_feeds
 from tests.test_e2e.conftest import (
     DRAGON_MAID_RSS_URL,
     WILD_BOSS_RSS_URL,
@@ -76,7 +77,10 @@ def test_rollback_keeps_preexisting_and_shared_tasks(authed_client, stage):
         )
         resp = client.post(
             "/api/v1/rss/subscribe",
-            json={"rss": {"id": 1, "url": WILD_BOSS_RSS_URL, "name": "Test"}, "data": old},
+            json={
+                "rss": {"id": 1, "url": WILD_BOSS_RSS_URL, "name": "Test"}, "data": old,
+                "shown": http_feeds(client, 1, change="recreate"),
+            },
         )
 
     assert resp.status_code == 500

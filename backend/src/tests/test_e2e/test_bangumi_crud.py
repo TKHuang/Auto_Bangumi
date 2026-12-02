@@ -1,6 +1,7 @@
 """E2E tests for bangumi CRUD operations."""
 import pytest
 
+from tests.shown_helpers import delete_card, delete_cards, disable_card, disable_cards
 from tests.test_e2e.conftest import (
     WILD_BOSS_RSS_URL,
     add_non_aggregate_rss,
@@ -30,6 +31,9 @@ def _bangumi_to_update_payload(bangumi: dict) -> dict:
         "rule_name": bangumi.get("rule_name"),
         "save_path": bangumi.get("save_path"),
         "deleted": bangumi.get("deleted", False),
+        # The edit dialog sends the version it loaded; a folder move or a
+        # feed rebind needs it (``services/shown.py``).
+        "version": bangumi.get("version"),
     }
 
 
@@ -359,7 +363,9 @@ class TestUpdateVersionConflict:
         assert (after["official_title"], after["filter"]) == ("Renamed Once", "HEVC")
 
     def test_edit_without_version_still_writes(self, authed_client):
-        """Old tabs and other clients send no version: last write wins, as before."""
+        """Old tabs and other clients send no version: an edit that moves no
+        files and rebinds no feed still writes, last write wins. (A folder
+        move or a feed rebind without it is refused: ``test_wave3_round5``.)"""
         client, mock_dl, token = authed_client
         add_non_aggregate_rss(client)
         loaded = get_all_bangumi(client).json()[0]
@@ -370,6 +376,7 @@ class TestUpdateVersionConflict:
         ).status_code == 200
 
         payload = _bangumi_to_update_payload(loaded)
+        del payload["version"]
         payload["filter"] = "HEVC"
         resp = client.patch(f"/api/v1/bangumi/update/{bangumi_id}", json=payload)
 
@@ -478,9 +485,7 @@ class TestUpdateVersionRaces:
         loaded = get_all_bangumi(client).json()[0]
         bangumi_id = loaded["id"]
 
-        disabled = client.request(
-            "DELETE", "/api/v1/bangumi/disable", json=[bangumi_id]
-        )
+        disabled = disable_cards(client, [bangumi_id])
         assert disabled.status_code == 200, disabled.text
         resp = client.patch(
             f"/api/v1/bangumi/update/{bangumi_id}",
@@ -708,9 +713,7 @@ class TestDisabledBangumiStaysListed:
         add_non_aggregate_rss(client)
         bangumi_id = get_all_bangumi(client).json()[0]["id"]
 
-        assert client.delete(
-            f"/api/v1/bangumi/disable/{bangumi_id}", params={"file": False}
-        ).status_code == 200
+        assert disable_card(client, bangumi_id).status_code == 200
         listed = {b["id"]: b["deleted"] for b in get_all_bangumi(client).json()}
         assert listed == {bangumi_id: True}
 
@@ -776,9 +779,7 @@ class TestListedDisabledBangumiIsSafe:
             "/api/v1/bangumi/merge", json={"winner_id": 1, "loser_id": loser_id}
         ).status_code == 200
         assert client.post("/api/v1/merge-history/1/undo").status_code == 200
-        assert client.delete(
-            f"/api/v1/bangumi/disable/{loser_id}?file=false"
-        ).status_code == 200
+        assert disable_card(client, loser_id).status_code == 200
 
         listed = {b["id"]: b["deleted"] for b in get_all_bangumi(client).json()}
         assert listed == {1: False, loser_id: True}
@@ -791,7 +792,7 @@ class TestListedDisabledBangumiIsSafe:
         client, mock_dl, token = authed_client
         add_non_aggregate_rss(client)
         [(subgroup,)] = _sql("select mikan_subgroup_id from bangumi where id=1")
-        assert client.delete("/api/v1/bangumi/disable/1?file=false").status_code == 200
+        assert disable_card(client, 1).status_code == 200
         _add_second_bangumi(client, mikan_subgroup_id=subgroup)
 
         resp = client.patch("/api/v1/bangumi/enable/1")
@@ -809,12 +810,10 @@ class TestListedDisabledBangumiIsSafe:
     ):
         client, mock_dl, token = authed_client
         add_non_aggregate_rss(client)
-        assert client.delete("/api/v1/bangumi/disable/1?file=false").status_code == 200
+        assert disable_card(client, 1).status_code == 200
         mock_dl.torrents_delete.reset_mock()
 
-        resp = client.request(
-            "DELETE", "/api/v1/bangumi/disable?file=true", json=[1]
-        )
+        resp = disable_cards(client, [1], file=True)
 
         assert resp.status_code == 200
         mock_dl.torrents_delete.assert_not_awaited()
@@ -824,10 +823,10 @@ class TestListedDisabledBangumiIsSafe:
     ):
         client, mock_dl, token = authed_client
         add_non_aggregate_rss(client)
-        assert client.delete("/api/v1/bangumi/disable/1?file=false").status_code == 200
+        assert disable_card(client, 1).status_code == 200
         mock_dl.torrents_delete.reset_mock()
 
-        resp = client.delete("/api/v1/bangumi/disable/1?file=true")
+        resp = disable_card(client, 1, file=True)
 
         assert resp.status_code == 200
         mock_dl.torrents_delete.assert_not_awaited()
@@ -840,12 +839,12 @@ class TestListedDisabledBangumiIsSafe:
         assert _sql("select count(*) from torrent where bangumi_id=1")[0][0] > 0
         mock_dl.torrents_delete.side_effect = RuntimeError("too frequent")
 
-        assert client.delete("/api/v1/bangumi/disable/1?file=true").status_code >= 500
+        assert disable_card(client, 1, file=True).status_code >= 500
 
         assert _sql("select deleted from bangumi where id=1") == [(0,)]
         mock_dl.torrents_delete.side_effect = None
         mock_dl.torrents_delete.reset_mock()
-        assert client.delete("/api/v1/bangumi/disable/1?file=true").status_code == 200
+        assert disable_card(client, 1, file=True).status_code == 200
         mock_dl.torrents_delete.assert_awaited_once()
         assert _sql("select deleted from bangumi where id=1") == [(1,)]
 
@@ -853,7 +852,7 @@ class TestListedDisabledBangumiIsSafe:
         client, mock_dl, token = authed_client
         add_non_aggregate_rss(client)
         [(subgroup,)] = _sql("select mikan_subgroup_id from bangumi where id=1")
-        assert client.delete("/api/v1/bangumi/disable/1?file=false").status_code == 200
+        assert disable_card(client, 1).status_code == 200
         _add_second_bangumi(client, mikan_subgroup_id=subgroup)
         payload = _bangumi_to_update_payload(
             client.get("/api/v1/bangumi/get/1").json()
@@ -873,7 +872,7 @@ class TestListedDisabledBangumiIsSafe:
     def test_completion_status_skips_disabled_bangumi(self, authed_client):
         client, mock_dl, token = authed_client
         add_non_aggregate_rss(client)
-        assert client.delete("/api/v1/bangumi/disable/1?file=false").status_code == 200
+        assert disable_card(client, 1).status_code == 200
         mock_dl.get_hash_status_map.reset_mock()
 
         resp = client.get("/api/v1/bangumi/completion-status")
@@ -893,12 +892,10 @@ class TestUpdateVersionOnlyMovesOnChange:
         client, mock_dl, token = authed_client
         add_non_aggregate_rss(client)
         bangumi_id = get_all_bangumi(client).json()[0]["id"]
-        assert client.request(
-            "DELETE", "/api/v1/bangumi/disable", json=[bangumi_id]
-        ).status_code == 200
+        assert disable_cards(client, [bangumi_id]).status_code == 200
         loaded = client.get(f"/api/v1/bangumi/get/{bangumi_id}").json()
 
-        again = client.request("DELETE", "/api/v1/bangumi/disable", json=[bangumi_id])
+        again = disable_cards(client, [bangumi_id])
         save = client.patch(
             f"/api/v1/bangumi/update/{bangumi_id}",
             json={"filter": "user", "version": loaded["version"]},
@@ -1104,7 +1101,10 @@ class TestUpdateVersionOnlyMovesOnChange:
             try:
                 assert entered.wait(6)
                 disabling = pool.submit(
-                    client.delete, f"/api/v1/bangumi/disable/{bangumi_id}?file={file}"
+                    client.request,
+                    "DELETE",
+                    f"/api/v1/bangumi/disable/{bangumi_id}?file={file}",
+                    json={"shown": {"cards": {str(bangumi_id): loaded["version"]}}},
                 )
                 time.sleep(0.5)
                 answered_during_move = disabling.done()
@@ -1116,17 +1116,19 @@ class TestUpdateVersionOnlyMovesOnChange:
         return answered_during_move, save, disabled, stored
 
     def test_a_disable_deleting_files_waits_for_a_save_move(self, authed_client):
-        """It acts on the tasks the save is moving, so it runs after the save;
-        the save reports the row it saw."""
+        """It waits for the save, then finds the card moved since the page
+        showed it: it deletes nothing and asks for a reload."""
         client, mock_dl, token = authed_client
         answered_during_move, save, disabled, stored = self._disable_during_a_save_move(
             client, mock_dl, delete_files=True
         )
 
         assert not answered_during_move
-        assert (save.status_code, disabled.status_code) == (200, 200), save.text
-        assert save.json()["data"]["deleted"] is False
-        assert stored["deleted"] is True
+        assert save.status_code == 200, save.text
+        assert disabled.status_code == 409
+        assert disabled.json()["error_type"] == "stale_view"
+        mock_dl.torrents_delete.assert_not_awaited()
+        assert stored["deleted"] is False
 
     def test_a_disable_keeping_files_waits_for_a_save_move_too(self, authed_client):
         """One change at a time, whatever it touches: the disable runs after
@@ -1177,7 +1179,7 @@ class TestUpdateVersionOnlyMovesOnChange:
                 release.set()
             holder.result(8)
             assert save.result(8).status_code == 200
-        disabled = client.delete(f"/api/v1/bangumi/disable/{bangumi_id}?file=false")
+        disabled = disable_card(client, bangumi_id)
         assert disabled.status_code == 200
 
 
@@ -1197,7 +1199,7 @@ class TestDeleteBangumi:
         assert len(bangumis) >= 1
         bangumi_id = bangumis[0]["id"]
 
-        resp = client.delete(f"/api/v1/bangumi/delete/{bangumi_id}?file=false")
+        resp = delete_card(client, bangumi_id)
         assert resp.status_code == 200
 
         # Verify it's gone
@@ -1212,7 +1214,7 @@ class TestDeleteBangumi:
         bangumis = get_all_bangumi(client).json()
         bangumi_id = bangumis[0]["id"]
 
-        resp = client.delete(f"/api/v1/bangumi/delete/{bangumi_id}?file=true")
+        resp = delete_card(client, bangumi_id, file=True)
         assert resp.status_code == 200
 
         # Verify bangumi is gone
@@ -1222,7 +1224,7 @@ class TestDeleteBangumi:
     def test_delete_nonexistent(self, authed_client):
         """DELETE /bangumi/delete/999 returns 404."""
         client, mock_dl, token = authed_client
-        resp = client.delete("/api/v1/bangumi/delete/999?file=false")
+        resp = delete_card(client, 999)
         assert resp.status_code == 404
 
     def test_delete_many(self, authed_client):
@@ -1235,11 +1237,7 @@ class TestDeleteBangumi:
         ids = [b["id"] for b in bangumis]
         assert len(ids) >= 1
 
-        resp = client.request(
-            "DELETE",
-            "/api/v1/bangumi/delete?file=false",
-            json=ids,
-        )
+        resp = delete_cards(client, ids)
         assert resp.status_code == 200
 
         remaining = get_all_bangumi(client).json()

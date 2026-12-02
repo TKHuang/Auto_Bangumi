@@ -152,6 +152,7 @@ class TestReDownload:
             "rule_name": original.get("rule_name"),
             "save_path": original.get("save_path"),
             "deleted": original.get("deleted", False),
+            "version": original["version"],
         }
         client.patch(f"/api/v1/bangumi/update/{bangumi_id}", json=payload)
 

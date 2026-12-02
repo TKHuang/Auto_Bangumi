@@ -1,3 +1,5 @@
+from tests.shown_helpers import season_shown, shown_of
+
 """Tests for Season Collector Service."""
 
 from types import SimpleNamespace
@@ -278,7 +280,8 @@ class TestSubscribeSeason:
             mock_dl.return_value = BackfillResult(ok=True, message="Downloaded 2 torrents", count=2)
 
             result = await SeasonCollectorService.subscribe_season(
-                async_session, mock_downloader, new_bangumi, parser="mikan"
+                async_session, mock_downloader, new_bangumi, parser="mikan",
+                shown=await season_shown(async_session, new_bangumi),
             )
 
         assert isinstance(result, ResponseModel)
@@ -354,7 +357,8 @@ class TestSubscribeSeason:
             mock_dl.return_value = BackfillResult(ok=True, message="ok", count=0)
             # post-0008: composite-key stub always returns None → no duplicate error
             result = await SeasonCollectorService.subscribe_season(
-                async_session, mock_downloader, new_bangumi, parser="mikan"
+                async_session, mock_downloader, new_bangumi, parser="mikan",
+                shown=await season_shown(async_session, new_bangumi),
             )
 
         # No ValueError raised; subscription proceeds
@@ -395,7 +399,8 @@ class TestSubscribeSeason:
 
         with pytest.raises(ValueError, match="already subscribed"):
             await SeasonCollectorService.subscribe_season(
-                async_session, mock_downloader, new_bangumi, parser="mikan"
+                async_session, mock_downloader, new_bangumi, parser="mikan",
+                shown=await season_shown(async_session, new_bangumi),
             )
 
     @pytest.mark.asyncio
@@ -468,6 +473,7 @@ class TestSubscribeSeason:
                 new_bangumi,
                 parser="mikan",
                 delete_files=False,
+                shown=await season_shown(async_session, new_bangumi),
             )
 
         assert isinstance(result, ResponseModel)
@@ -512,7 +518,8 @@ class TestSubscribeSeason:
             mock_dl.return_value = BackfillResult(ok=True, message="Downloaded 1 torrent", count=1)
 
             result = await SeasonCollectorService.subscribe_season(
-                async_session, mock_downloader, new_bangumi, parser="mikan"
+                async_session, mock_downloader, new_bangumi, parser="mikan",
+                shown=await season_shown(async_session, new_bangumi),
             )
 
         assert isinstance(result, ResponseModel)
@@ -577,7 +584,8 @@ class TestSubscribeBatch:
             mock_dl.return_value = BackfillResult(ok=True, message="Downloaded torrents", count=1)
 
             result = await SeasonCollectorService.subscribe_batch(
-                async_session, mock_downloader, bangumi_list, rss.id, parser="mikan"
+                async_session, mock_downloader, bangumi_list, rss.id, parser="mikan",
+                shown=await shown_of(async_session, feeds=[rss.id], change="recreate"),
             )
 
         assert result.status is True
@@ -590,7 +598,8 @@ class TestSubscribeBatch:
     @pytest.mark.asyncio
     async def test_subscribe_batch_empty_list(self, async_session, mock_downloader):
         result = await SeasonCollectorService.subscribe_batch(
-            async_session, mock_downloader, [], 1, parser="mikan"
+            async_session, mock_downloader, [], 1, parser="mikan",
+            shown=await shown_of(async_session, feeds=[1], change="recreate"),
         )
 
         assert result.status is False
@@ -633,7 +642,8 @@ class TestSubscribeBatch:
             mock_dl.return_value = BackfillResult(ok=True, message="Downloaded torrents", count=1)
 
             result = await SeasonCollectorService.subscribe_batch(
-                async_session, mock_downloader, bangumi_list, rss.id, parser="mikan"
+                async_session, mock_downloader, bangumi_list, rss.id, parser="mikan",
+                shown=await shown_of(async_session, feeds=[rss.id], change="recreate"),
             )
 
         assert result.status is True
@@ -699,7 +709,8 @@ class TestSubscribeBatch:
             mock_dl.return_value = BackfillResult(ok=True, message="Downloaded torrents", count=1)
 
             result = await SeasonCollectorService.subscribe_batch(
-                async_session, mock_downloader, bangumi_list, rss.id, parser="mikan"
+                async_session, mock_downloader, bangumi_list, rss.id, parser="mikan",
+                shown=await shown_of(async_session, feeds=[rss.id], change="recreate"),
             )
 
         assert result.status is True
@@ -759,6 +770,7 @@ class TestSubscribeBatch:
                         "excluded_hashes": ["skiphash"],
                     }
                 ],
+                shown=await shown_of(async_session, feeds=[rss.id], change="recreate"),
             )
 
         assert result.status is True
@@ -872,10 +884,12 @@ def _candidate(series: Series, **fields) -> BangumiCandidate:
 
 
 def _posted(series: Series, row: Bangumi) -> BangumiCandidate:
-    """The candidate /rss/collect receives for a saved ``row``."""
+    """The candidate /rss/collect receives for a saved ``row``, from a page
+    that shows it as it is now."""
     return _candidate(
         series,
         id=row.id,
+        version=row.version,
         rss_id=row.rss_id,
         group_name=row.group_name,
         rss_link=row.rss_link,
@@ -918,6 +932,7 @@ class TestSubscribeCompensation:
                     mock_downloader,
                     _dto(series, rss.url, rss.id),
                     excluded_hashes=["c"],
+                    shown=await season_shown(async_session, _dto(series, rss.url, rss.id)),
                 )
         finally:
             request.stop()
@@ -940,6 +955,7 @@ class TestSubscribeCompensation:
                     [_dto(series, rss.url)],
                     rss.id,
                     torrent_selections=[{"excluded_hashes": ["c"]}],
+                    shown=await shown_of(async_session, feeds=[rss.id], change="recreate"),
                 )
         finally:
             request.stop()
@@ -981,6 +997,7 @@ class TestSubscribeCompensation:
                     async_session,
                     mock_downloader,
                     _dto(series, rss.url, rss.id),
+                    shown=await season_shown(async_session, _dto(series, rss.url, rss.id)),
                 )
         finally:
             request.stop()
@@ -1032,7 +1049,8 @@ class TestWriteFailsAfterSubmit:
         try:
             with _fail_after_submit(), pytest.raises(RuntimeError):
                 await SeasonCollectorService.subscribe_season(
-                    async_session, mock_downloader, _dto(series, rss.url, rss.id)
+                    async_session, mock_downloader, _dto(series, rss.url, rss.id),
+                    shown=await season_shown(async_session, _dto(series, rss.url, rss.id)),
                 )
         finally:
             request.stop()
@@ -1050,7 +1068,8 @@ class TestWriteFailsAfterSubmit:
         try:
             with _fail_after_submit():
                 await SeasonCollectorService.subscribe_batch(
-                    async_session, mock_downloader, [_dto(series, rss.url)], rss.id
+                    async_session, mock_downloader, [_dto(series, rss.url)], rss.id,
+                    shown=await shown_of(async_session, feeds=[rss.id], change="recreate"),
                 )
         finally:
             request.stop()
@@ -1090,6 +1109,7 @@ class TestBatchDownloadError:
                 mock_downloader,
                 [_dto(ok_series, rss.url), _dto(bad_series, rss.url)],
                 rss.id,
+                shown=await shown_of(async_session, feeds=[rss.id], change="recreate"),
             )
 
         assert (result.status, result.status_code) == (True, 200)
@@ -1103,7 +1123,8 @@ class TestBatchDownloadError:
 
         with self._fail_download_of("Anime Bad"):
             result = await SeasonCollectorService.subscribe_batch(
-                async_session, mock_downloader, [_dto(series, rss.url)], rss.id
+                async_session, mock_downloader, [_dto(series, rss.url)], rss.id,
+                shown=await shown_of(async_session, feeds=[rss.id], change="recreate"),
             )
 
         assert (result.status, result.status_code) == (False, 500)
@@ -1169,6 +1190,7 @@ class TestRecreateRemovesOldTasks:
                 mock_downloader,
                 _dto(series, rss.url, rss.id),
                 delete_files=True,
+                shown=await season_shown(async_session, _dto(series, rss.url, rss.id)),
             )
 
         assert _deleted_hashes(mock_downloader) == [["a"]]
@@ -1234,7 +1256,8 @@ class TestRecreateCleansExpiredTaskFiles:
             return_value=BackfillResult(ok=True, message="ok"),
         ):
             await SeasonCollectorService.subscribe_season(
-                session, cloud, _dto(series, rss.url, rss.id), delete_files=True
+                session, cloud, _dto(series, rss.url, rss.id), delete_files=True,
+                shown=await season_shown(session, _dto(series, rss.url, rss.id)),
             )
 
     @pytest.mark.asyncio
@@ -1410,6 +1433,7 @@ class TestSubscribeInsertFailure:
                 mock_downloader,
                 [_dto(ok_series, rss.url), _dto(bad_series, rss.url)],
                 rss.id,
+                shown=await shown_of(async_session, feeds=[rss.id], change="recreate"),
             )
 
         assert (result.status, result.status_code) == (True, 200)
@@ -1438,7 +1462,8 @@ class TestSubscribeInsertFailure:
 
         with _fail_to_resolve("Anime Bad"), pytest.raises(RuntimeError):
             await SeasonCollectorService.subscribe_season(
-                async_session, mock_downloader, _dto(series, rss.url, rss.id)
+                async_session, mock_downloader, _dto(series, rss.url, rss.id),
+                shown=await season_shown(async_session, _dto(series, rss.url, rss.id)),
             )
 
         [kept] = await BangumiRepository(async_session).get_by_rss(rss.id)
@@ -1475,7 +1500,8 @@ async def test_batch_pending_review_records_the_filter_like_single(
 
     with patch("module.services.rss_engine.RequestContent", _Feed):
         await SeasonCollectorService.subscribe_batch(
-            async_session, mock_downloader, [data], rss.id
+            async_session, mock_downloader, [data], rss.id,
+            shown=await shown_of(async_session, feeds=[rss.id], change="recreate"),
         )
 
     [bangumi] = await BangumiRepository(async_session).get_by_rss(rss.id)
@@ -1511,6 +1537,7 @@ class TestRecreateHoldsTheFeedLock:
             await SeasonCollectorService.subscribe_season(
                 db_session, mock_downloader, _dto(series, rss.url, rss.id),
                 delete_files=False,
+                shown=await season_shown(db_session, _dto(series, rss.url, rss.id)),
             )
 
         async with AsyncSession(db_session.bind) as fresh:
@@ -1548,6 +1575,7 @@ class TestRecreateHoldsTheFeedLock:
             recreate = asyncio.create_task(SeasonCollectorService.subscribe_season(
                 db_session, mock_downloader, _dto(series, rss.url, rss.id),
                 delete_files=False,
+                shown=await season_shown(db_session, _dto(series, rss.url, rss.id)),
             ))
             await downloading.wait()
             try:

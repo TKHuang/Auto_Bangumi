@@ -1,6 +1,7 @@
 """E2E tests for RSS management endpoints (CRUD, disable/enable, refresh, torrent status)."""
 import pytest
 
+from tests.shown_helpers import delete_feed, delete_feeds
 from tests.test_e2e.conftest import (
     AGGREGATE_RSS_URL,
     DRAGON_MAID_RSS_URL,
@@ -280,7 +281,7 @@ class TestDeleteRSS:
         assert len(bangumi_before) >= 1
 
         # Delete RSS (cascade)
-        resp = client.delete(f"/api/v1/rss/delete/{rss_id}")
+        resp = delete_feed(client, rss_id)
         assert resp.status_code == 200
 
         # Verify RSS gone
@@ -294,7 +295,7 @@ class TestDeleteRSS:
     def test_delete_nonexistent(self, authed_client):
         client, mock_dl, token = authed_client
 
-        resp = client.delete("/api/v1/rss/delete/999")
+        resp = delete_feed(client, 999)
         assert resp.status_code == 404
 
     def test_delete_many(self, authed_client):
@@ -307,7 +308,7 @@ class TestDeleteRSS:
         assert len(rss_list) == 2
         rss_ids = [r["id"] for r in rss_list]
 
-        resp = client.post("/api/v1/rss/delete/many", json=rss_ids)
+        resp = delete_feeds(client, rss_ids)
         assert resp.status_code == 200
 
         assert len(get_all_rss(client).json()) == 0

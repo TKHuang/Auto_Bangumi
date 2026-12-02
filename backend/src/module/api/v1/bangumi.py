@@ -23,6 +23,7 @@ from module.services import (
 )
 from module.services.mikan_errors import ServiceError
 from module.services.poster import refresh_poster_of, refresh_stale_posters
+from module.services.shown import Shown, answers_stale_view, shown_now
 from module.services.torrent_status import bangumi_torrent_status, completion_counts
 
 logger = logging.getLogger(__name__)
@@ -107,6 +108,7 @@ async def get_data(bangumi_id: int, session: AsyncSession = Depends(get_db_sessi
     "/update/{bangumi_id}",
     dependencies=[Depends(get_current_user)],
 )
+@answers_stale_view
 async def update_rule(
     bangumi_id: int,
     data: BangumiUpdate,
@@ -119,36 +121,60 @@ async def update_rule(
     path="/delete/{bangumi_id}",
     dependencies=[Depends(get_current_user)],
 )
-async def delete_rule(bangumi_id: int, file: bool = False, session: AsyncSession = Depends(get_db_session)):
-    return u_response(await bangumi_rules.delete_rule(session, bangumi_id, file))
+@answers_stale_view
+async def delete_rule(
+    bangumi_id: int,
+    file: bool = False,
+    shown: Shown | None = Body(default=None, embed=True),
+    session: AsyncSession = Depends(get_db_session),
+):
+    return u_response(await bangumi_rules.delete_rule(session, bangumi_id, file, shown))
 
 
 @router.delete(
     path="/delete",
     dependencies=[Depends(get_current_user)],
 )
-async def delete_many_rule(bangumi_id: list[int] = Body(...), file: bool = False, session: AsyncSession = Depends(get_db_session)):
+@answers_stale_view
+async def delete_many_rule(
+    bangumi_id: list[int] = Body(...),
+    file: bool = False,
+    shown: Shown | None = Body(default=None),
+    session: AsyncSession = Depends(get_db_session),
+):
     if not bangumi_id:
         return _no_ids()
-    return u_response(await bangumi_rules.delete_rules(session, bangumi_id, file))
+    return u_response(await bangumi_rules.delete_rules(session, bangumi_id, file, shown))
 
 
 @router.delete(
     path="/disable/{bangumi_id}",
     dependencies=[Depends(get_current_user)],
 )
-async def disable_rule(bangumi_id: int, file: bool = False, session: AsyncSession = Depends(get_db_session)):
-    return u_response(await bangumi_rules.disable_rule(session, bangumi_id, file))
+@answers_stale_view
+async def disable_rule(
+    bangumi_id: int,
+    file: bool = False,
+    shown: Shown | None = Body(default=None, embed=True),
+    session: AsyncSession = Depends(get_db_session),
+):
+    return u_response(await bangumi_rules.disable_rule(session, bangumi_id, file, shown))
 
 
 @router.delete(
     path="/disable",
     dependencies=[Depends(get_current_user)],
 )
-async def disable_many_rule(bangumi_id: list[int] = Body(...), file: bool = False, session: AsyncSession = Depends(get_db_session)):
+@answers_stale_view
+async def disable_many_rule(
+    bangumi_id: list[int] = Body(...),
+    file: bool = False,
+    shown: Shown | None = Body(default=None),
+    session: AsyncSession = Depends(get_db_session),
+):
     if not bangumi_id:
         return _no_ids()
-    return u_response(await bangumi_rules.disable_rules(session, bangumi_id, file))
+    return u_response(await bangumi_rules.disable_rules(session, bangumi_id, file, shown))
 
 
 @router.patch(
@@ -409,6 +435,8 @@ class UnsubscribeBody(BaseModel):
     # ``shared_bangumis[].key`` of every card the owner confirmed.
     confirmed_bangumi_keys: Optional[list[str]] = None
     manual_mikan_url: Optional[str] = None
+    # The card (and its feed) as ``GET /{id}/subscription`` showed it.
+    shown: Optional[Shown] = None
 
 
 @router.get(path="/{bangumi_id}/subscription", dependencies=[Depends(get_current_user)])
@@ -423,7 +451,9 @@ async def get_subscription(bangumi_id: int, session: AsyncSession = Depends(get_
             },
         )
     snap = get_mikan_account().snapshot()
-    return source.to_json(snap.state, snap.my_bangumi_rss_url)
+    shown = await subscription.unsubscribe_shown(session, bangumi_id)
+    # What an unsubscribe from this dialog acts on: send it back.
+    return {**source.to_json(snap.state, snap.my_bangumi_rss_url), "shown": shown.model_dump(mode="json")}
 
 
 @router.post(path="/{bangumi_id}/unsubscribe", dependencies=[Depends(get_current_user)])
@@ -441,6 +471,7 @@ async def unsubscribe(
             confirm_shared_rss=body.confirm_shared_rss,
             confirmed_bangumi_keys=body.confirmed_bangumi_keys,
             manual_mikan_url=body.manual_mikan_url,
+            shown=body.shown,
         )
     except ServiceError as error:
         return error_response(error)

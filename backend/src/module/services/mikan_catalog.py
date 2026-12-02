@@ -36,7 +36,12 @@ from module.mikan.catalog_parser import (
 from module.repositories.bangumi import BangumiRepository, MikanRuleRow
 from module.repositories.torrent import TorrentRepository
 from module.services.mikan_errors import ServiceError, remote_error
-from module.services.subscription import SourceKind, classify_feed
+from module.services.shown import shown_now
+from module.services.subscription import (
+    SourceKind,
+    classify_feed,
+    mikan_unsubscribe_cards,
+)
 
 CATALOG_TTL = 600.0
 SEARCH_TTL = 300.0
@@ -317,6 +322,12 @@ async def detail(
             by_subgroup[rule["subgroup_id"]] = rule
     poster = page.poster_path or expand.poster_path
     title = page.title or expand.title
+    shown_of = {
+        sub.subgroup_id: (await shown_now(
+            session, cards=await mikan_unsubscribe_cards(session, mikan_bangumi_id, sub.subgroup_id),
+        )).model_dump(mode="json")
+        for sub in subgroups
+    }
     return {
         "bangumi_id": mikan_bangumi_id,
         "title": title,
@@ -332,7 +343,11 @@ async def detail(
         "mikan_subscribed": any(s.mikan_subscribed for s in subgroups),
         "ab_rules": [{**rule, "owned_torrent_count": counts.get(rule["bangumi_id"], 0)} for rule in show_rules],
         "subgroups": [
-            _subgroup_json(sub, mikan_bangumi_id, base, by_subgroup.get(sub.subgroup_id), counts)
+            {
+                **_subgroup_json(sub, mikan_bangumi_id, base, by_subgroup.get(sub.subgroup_id), counts),
+                # What an unsubscribe of this subgroup acts on: send it back.
+                "ab_shown": shown_of[sub.subgroup_id],
+            }
             for sub in subgroups
         ],
     }

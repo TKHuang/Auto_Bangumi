@@ -21,6 +21,7 @@ from module.repositories.torrent import TorrentRepository
 from module.services import subscription
 from module.services.mikan_errors import ServiceError
 from tests.fake_mikan import TOKEN, FakeMikan
+from tests.shown_helpers import mikan_shown, unsub_shown
 from tests.test_services.test_subscription import (
     MY_BANGUMI,
     SINGLE,
@@ -78,7 +79,7 @@ async def test_an_unconfirmed_unsubscribe_changes_nothing_local(db_session, acco
     await _rule(db_session, 10, rss_id=1)
 
     with pytest.raises(ServiceError) as err:
-        await subscription.unsubscribe_card(db_session, account, 10, keep_bangumi=False)
+        await subscription.unsubscribe_card(db_session, account, 10, keep_bangumi=False, shown=await unsub_shown(db_session, 10))
 
     assert (err.value.status_code, err.value.error_code) == (502, "mikan_unexpected")
     assert site.subscriptions == {(4031, 583): 0}
@@ -95,7 +96,7 @@ async def test_a_card_of_another_accounts_feed_is_not_unsubscribed(db_session, a
     await _rule(db_session, 10, rss_id=1)
 
     with pytest.raises(ServiceError) as err:
-        await subscription.unsubscribe_card(db_session, account, 10, keep_bangumi=keep)
+        await subscription.unsubscribe_card(db_session, account, 10, keep_bangumi=keep, shown=await unsub_shown(db_session, 10))
 
     assert (err.value.status_code, err.value.error_code) == (409, "mikan_account_mismatch")
     assert site.calls == []
@@ -112,7 +113,7 @@ async def test_a_card_is_not_unsubscribed_while_the_accounts_feed_is_unknown(db_
     await _rule(db_session, 10, rss_id=1)
 
     with pytest.raises(ServiceError) as err:
-        await subscription.unsubscribe_card(db_session, account, 10, keep_bangumi=False)
+        await subscription.unsubscribe_card(db_session, account, 10, keep_bangumi=False, shown=await unsub_shown(db_session, 10))
 
     assert (err.value.status_code, err.value.error_code) == (409, "mikan_account_mismatch")
     assert await _rules_of(db_session) == [(10, False, True)]
@@ -126,7 +127,8 @@ async def test_the_mikan_page_unsubscribe_leaves_cards_of_another_accounts_feed(
     await _rule(db_session, 11, rss_id=1, subgroup=615, hashes=("b" * 40,), series_id=10)
 
     result = await subscription.mikan_unsubscribe(
-        db_session, account, mikan_bangumi_id=4031, subgroup_id=None, keep_bangumi=False
+        db_session, account, mikan_bangumi_id=4031, subgroup_id=None, keep_bangumi=False,
+        shown=await mikan_shown(db_session, 4031, None),
     )
 
     assert result["deleted_bangumi_ids"] == [11]
@@ -185,7 +187,7 @@ async def test_a_card_deleted_and_rebuilt_while_mikan_answers_is_left_alone(db_s
     account._transport = httpx.MockTransport(handle)
 
     with pytest.raises(ServiceError) as err:
-        await subscription.unsubscribe_card(db_session, account, 10, keep_bangumi=keep)
+        await subscription.unsubscribe_card(db_session, account, 10, keep_bangumi=keep, shown=await unsub_shown(db_session, 10))
 
     assert (err.value.status_code, err.value.error_code) == (409, "local_changed")
     assert err.value.data["remote"] == "unsubscribed"
@@ -215,7 +217,7 @@ async def test_a_card_merged_while_mikan_answers_is_left_alone(db_session, accou
     account._transport = httpx.MockTransport(handle)
 
     with pytest.raises(ServiceError) as err:
-        await subscription.unsubscribe_card(db_session, account, 10, keep_bangumi=False)
+        await subscription.unsubscribe_card(db_session, account, 10, keep_bangumi=False, shown=await unsub_shown(db_session, 10))
 
     assert err.value.error_code == "local_changed"
     downloader.torrents_delete.assert_not_called()
@@ -238,7 +240,7 @@ async def test_a_card_moved_to_another_feed_while_mikan_answers_is_left_alone(db
     account._transport = httpx.MockTransport(handle)
 
     with pytest.raises(ServiceError) as err:
-        await subscription.unsubscribe_card(db_session, account, 10, keep_bangumi=True)
+        await subscription.unsubscribe_card(db_session, account, 10, keep_bangumi=True, shown=await unsub_shown(db_session, 10))
 
     assert err.value.error_code == "local_changed"
     assert (await _bangumi(db_session, 10)).rss_id == 3
@@ -252,7 +254,7 @@ async def test_a_sibling_added_while_waiting_for_the_feed_is_not_deleted(db_sess
     await _rule(db_session, 12, rss_id=3, hashes=("c" * 40,))
 
     async with shared_rss_locks().hold(3):
-        task = asyncio.create_task(subscription.unsubscribe_card(db_session, account, 12, keep_bangumi=False))
+        task = asyncio.create_task(subscription.unsubscribe_card(db_session, account, 12, keep_bangumi=False, shown=await unsub_shown(db_session, 12)))
         for _ in range(50):
             await asyncio.sleep(0)
         async with _other_session(db_session) as other:
@@ -266,8 +268,13 @@ async def test_a_sibling_added_while_waiting_for_the_feed_is_not_deleted(db_sess
 
     with pytest.raises(ServiceError) as err:
         await task
-    assert (err.value.status_code, err.value.error_code) == (409, "shared_rss_confirm_required")
-    assert [b["id"] for b in err.value.data["shared_bangumis"]] == [12, 13]
+    # The sibling is written outside the change queue here, so it may land
+    # between the confirmation check and the page check of the same turn:
+    # either refusal keeps everything.
+    assert err.value.status_code == 409
+    assert err.value.error_code in ("shared_rss_confirm_required", "stale_view")
+    if err.value.error_code == "shared_rss_confirm_required":
+        assert [b["id"] for b in err.value.data["shared_bangumis"]] == [12, 13]
     assert await _feed_exists(db_session, 3)
     assert await _bangumi(db_session, 13) is not None
     downloader.torrents_delete.assert_not_called()
@@ -284,6 +291,7 @@ async def test_a_shared_feed_confirmation_covers_only_the_cards_it_named(db_sess
         await subscription.unsubscribe_card(
             db_session, account, 13, keep_bangumi=False, confirm_shared_rss=True,
             confirmed_bangumi_keys=[keys[13], keys[14]],
+            shown=await unsub_shown(db_session, 13),
         )
     assert err.value.error_code == "shared_rss_confirm_required"
     assert [b["id"] for b in err.value.data["shared_bangumis"]] == [13, 14, 15]
@@ -292,6 +300,7 @@ async def test_a_shared_feed_confirmation_covers_only_the_cards_it_named(db_sess
     result = await subscription.unsubscribe_card(
         db_session, account, 13, keep_bangumi=False, confirm_shared_rss=True,
         confirmed_bangumi_keys=[keys[15], keys[14], keys[13]],
+        shown=await unsub_shown(db_session, 13),
     )
     assert sorted(result["deleted_bangumi_ids"]) == [13, 14, 15]
 
@@ -309,7 +318,7 @@ async def test_a_kept_card_downloads_no_new_episode(db_session, account, site, d
         await _rule(db_session, 10, rss_id=1, hashes=("a" * 40,))
     await _feed(db_session, 2, OTHER_ACCOUNT, aggregate=True)
 
-    await subscription.unsubscribe_card(db_session, account, 10, keep_bangumi=True)
+    await subscription.unsubscribe_card(db_session, account, 10, keep_bangumi=True, shown=await unsub_shown(db_session, 10))
     await _refresh(db_session, 2, "c" * 40)
 
     db_session.expire_all()
@@ -322,7 +331,7 @@ async def test_a_kept_card_downloads_no_new_episode(db_session, account, site, d
 async def test_subscribing_a_kept_card_again_turns_it_back_on(db_session, account, site, downloader):
     await _feed(db_session, 1, MY_BANGUMI, aggregate=True)
     await _rule(db_session, 10, rss_id=1)
-    await subscription.unsubscribe_card(db_session, account, 10, keep_bangumi=True)
+    await subscription.unsubscribe_card(db_session, account, 10, keep_bangumi=True, shown=await unsub_shown(db_session, 10))
 
     await subscription.mikan_subscribe(
         db_session, account, mikan_bangumi_id=4031, subgroup_id=583, language=2, trigger_refresh=False
@@ -338,7 +347,7 @@ async def test_subscribing_a_kept_card_again_turns_it_back_on(db_session, accoun
 async def test_moving_the_card_to_another_subgroup_keeps_the_old_one_stopped(db_session, account, site, downloader):
     await _feed(db_session, 1, MY_BANGUMI, aggregate=True)
     await _rule(db_session, 10, rss_id=1)
-    await subscription.unsubscribe_card(db_session, account, 10, keep_bangumi=False)
+    await subscription.unsubscribe_card(db_session, account, 10, keep_bangumi=False, shown=await unsub_shown(db_session, 10))
     await subscription.mikan_subscribe(
         db_session, account, mikan_bangumi_id=4031, subgroup_id=615, language=0, trigger_refresh=False,
         subgroup_name="LoliHouse",
@@ -363,7 +372,7 @@ async def test_a_failed_feed_delete_does_not_claim_nothing_was_removed(db_sessio
     await _rule(db_session, 12, rss_id=3)
 
     with pytest.raises(ServiceError) as err:
-        await subscription.unsubscribe_card(db_session, account, 12, keep_bangumi=False)
+        await subscription.unsubscribe_card(db_session, account, 12, keep_bangumi=False, shown=await unsub_shown(db_session, 12))
 
     assert "Nothing was removed" not in err.value.msg_en
     assert "未移除任何" not in err.value.msg_zh
@@ -378,7 +387,8 @@ async def test_a_mikan_page_unsubscribe_that_fails_midway_lists_what_is_done(db_
 
     with pytest.raises(ServiceError) as err:
         await subscription.mikan_unsubscribe(
-            db_session, account, mikan_bangumi_id=4031, subgroup_id=None, keep_bangumi=False
+            db_session, account, mikan_bangumi_id=4031, subgroup_id=None, keep_bangumi=False,
+            shown=await mikan_shown(db_session, 4031, None),
         )
 
     assert err.value.error_code == "local_failed"
@@ -413,7 +423,7 @@ async def test_a_submit_of_the_same_hash_waits_for_the_delete(db_session, accoun
 
     downloader.torrents_delete.side_effect = slow_delete
     downloader.add_torrents.side_effect = add
-    bury = asyncio.create_task(subscription.unsubscribe_card(db_session, account, 10, keep_bangumi=False))
+    bury = asyncio.create_task(subscription.unsubscribe_card(db_session, account, 10, keep_bangumi=False, shown=await unsub_shown(db_session, 10)))
     while "delete-start" not in order:
         await asyncio.sleep(0)
 
@@ -439,7 +449,7 @@ async def test_a_hash_another_card_took_before_the_delete_locked_it_is_kept(db_s
     await _rule(db_session, 11, rss_id=1, mikan_id=99, hashes=(), title="other")
 
     async with mutation():
-        bury = asyncio.create_task(subscription.unsubscribe_card(db_session, account, 10, keep_bangumi=False))
+        bury = asyncio.create_task(subscription.unsubscribe_card(db_session, account, 10, keep_bangumi=False, shown=await unsub_shown(db_session, 10)))
         for _ in range(200):
             await asyncio.sleep(0)
         async with _other_session(db_session) as other:
@@ -459,7 +469,7 @@ async def test_a_kept_card_that_waited_for_review_stays_visible(db_session, acco
     (await _bangumi(db_session, 10)).pending_review = True
     await db_session.commit()
 
-    await subscription.unsubscribe_card(db_session, account, 10, keep_bangumi=True)
+    await subscription.unsubscribe_card(db_session, account, 10, keep_bangumi=True, shown=await unsub_shown(db_session, 10))
 
     db_session.expire_all()
     listed = {b.id: b.deleted for b in await BangumiRepository(db_session).get_listed()}

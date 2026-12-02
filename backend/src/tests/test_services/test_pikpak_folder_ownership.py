@@ -21,6 +21,7 @@ from module.domain.models.torrent import Torrent
 from module.services import bangumi_rules
 from module.services.downloader.interface import TorrentInfo
 from module.services.downloader.pikpak import PikPakDownloader
+from tests.shown_helpers import shown_of
 
 HASH_A = "a" * 40
 HASH_B = "b" * 40
@@ -107,7 +108,7 @@ async def test_delete_keeps_folder_another_group_saved_into_meanwhile(sessions, 
     downloader = pikpak_where_b_lands_during(maker, "ensure_valid_token")
 
     with patch.object(bangumi_rules, "create_downloader", return_value=downloader):
-        response = await getattr(bangumi_api, route)(1, True, session)
+        response = await getattr(bangumi_api, route)(1, True, await shown_of(session, cards=[1]), session)
 
     assert response.status_code == 200
     downloader._tasks.delete.assert_awaited_once()
@@ -122,7 +123,7 @@ async def test_delete_trashes_folder_no_other_group_uses(sessions, route, monkey
     downloader = pikpak_where_b_lands_during(maker, None)
 
     with patch.object(bangumi_rules, "create_downloader", return_value=downloader):
-        await getattr(bangumi_api, route)(1, True, session)
+        await getattr(bangumi_api, route)(1, True, await shown_of(session, cards=[1]), session)
 
     downloader._client.delete_to_trash.assert_awaited_with(ids=["season_folder"])
 
