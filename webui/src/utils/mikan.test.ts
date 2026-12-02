@@ -163,6 +163,10 @@ describe('errors', () => {
     expect(errorKey(err('invalid_query', 422))).toBeNull();
   });
 
+  it('words a request a newer one of the same show overtook', () => {
+    expect(errorKey(err('superseded', 409))).toBe('mikan.errors.superseded');
+  });
+
   it('never says nothing changed on Mikan when a sent change went unanswered', () => {
     for (const code of ['mikan_unreachable', 'mikan_unexpected']) {
       expect(errorKey({ ...err(code, 502), remote_state: 'unknown' })).toBe(

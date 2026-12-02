@@ -12,9 +12,11 @@ import type { UnsubscribeCardResult } from '#/mikan';
 const props = withDefaults(
   defineProps<{
     renameInProgress?: boolean;
+    busy?: boolean;
   }>(),
   {
     renameInProgress: false,
+    busy: false,
   }
 );
 
@@ -135,7 +137,12 @@ const boxSize = computed(() => {
       <div line my-8></div>
 
       <div f-cer gap-x-10>
-        <ab-button size="small" type="warn" @click="() => emitEnable()">
+        <ab-button
+          size="small"
+          type="warn"
+          :loading="busy"
+          @click="() => emitEnable()"
+        >
           {{ $t('homepage.rule.yes_btn') }}
         </ab-button>
         <ab-button size="small" @click="() => close()">
@@ -227,12 +234,18 @@ const boxSize = computed(() => {
             <ab-button-multi
               size="small"
               type="warn"
+              :loading="busy"
               :selections="deleteLabels"
               @click="showDeleteFileDialog"
             />
           </div>
 
-          <ab-button size="small" class="apply-accent" @click="emitApply">
+          <ab-button
+            size="small"
+            class="apply-accent"
+            :loading="busy"
+            @click="emitApply"
+          >
             <div class="apply-inner">
               <span class="apply-icon">
                 <CheckOne theme="outline" size="15" :stroke-width="4" />
@@ -267,10 +280,19 @@ const boxSize = computed(() => {
       <div line my-8></div>
 
       <div f-cer gap-x-10>
-        <ab-button size="small" type="warn" @click="() => emitdeleteFile(true)">
+        <ab-button
+          size="small"
+          type="warn"
+          :loading="busy"
+          @click="() => emitdeleteFile(true)"
+        >
           {{ $t('homepage.rule.yes_btn') }}
         </ab-button>
-        <ab-button size="small" @click="() => emitdeleteFile(false)">
+        <ab-button
+          size="small"
+          :loading="busy"
+          @click="() => emitdeleteFile(false)"
+        >
           {{ $t('homepage.rule.no_btn') }}
         </ab-button>
       </div>

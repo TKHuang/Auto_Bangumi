@@ -117,6 +117,8 @@
     "join": "Join",
     "reset": "Reset",
     "title": "Log",
+    "queue_warnings": "Change queue warnings",
+    "queue_warnings_note": "These changes ran outside the change queue. They were not stopped; the backend log has the details. Please report them.",
     "update_now": "Update Now"
   },
   "login": {
@@ -253,6 +255,7 @@
     }
   },
   "common": {
+    "cancel": "Cancel",
     "refresh": "Refresh",
     "actions": "Actions"
   },
@@ -301,18 +304,21 @@
       "first_seen": "First Seen"
     },
     "retry": "Retry",
+    "retrying": "Retrying…",
     "resolve": {
       "action": "Resolve",
       "title": "Resolve bangumi identity",
       "url_label": "Mikan bangumi URL",
-      "url_help": "Paste the canonical page URL (Home/Bangumi/{id}#{sub}) from Mikan.",
+      "url_help": "Paste the canonical page URL from Mikan (Home/Bangumi/ID#subgroup ID).",
       "title_label": "Canonical title",
       "season_label": "Season",
       "submit": "Save",
       "submitting": "Saving…",
-      "error_invalid_url": "URL must contain /Home/Bangumi/{id}#{sub}.",
+      "error_invalid_url": "The URL must contain /Home/Bangumi/ID#subgroup ID.",
       "error_empty_title": "Title is required.",
-      "error_generic": "Resolve failed."
+      "error_generic": "Resolve failed.",
+      "error_changed": "This torrent was queued again from another feed (or the page is out of date). Reload the list and resolve it again.",
+      "error_gone": "This torrent is no longer waiting; reload the list."
     }
   },
   "merge": {
@@ -901,12 +907,13 @@
       "merged_loser": "This card was merged into another one. Unsubscribe that card, or undo the merge first.",
       "enabled_duplicate": "Another, enabled card follows this show. Unsubscribe on that card.",
       "local_failed": "Unsubscribed on Mikan, but the local part failed; some files may already be gone. Reload to see what is left, then retry the local part.",
-      "downloader_failed": "Deleting the files failed in the downloader. The feed and its cards are still here, but some files may already be gone; reload to check, then try again.",
+      "downloader_failed": "The downloader did not confirm deleting the files. The cards and their records were kept (some files may already be gone); reload to check, then try again.",
       "unsupported_source": "This feed is not Mikan's; AutoBangumi cannot unsubscribe it.",
       "no_source": "This card has no RSS feed to stop.",
       "mikan_site_changed": "The Mikan site in Settings is not the one you logged in to. Log in to the new site; your password and login are not sent there until you do. Nothing was changed.",
       "mikan_insecure_site": "The Mikan site must use HTTPS before AutoBangumi sends your password to it.",
       "mikan_account_mismatch": "This card’s MyBangumi feed is not the logged-in Mikan account’s (or that account’s feed is not known yet). Nothing was changed: log in to the account that owns it, or bind this account’s feed in Settings.",
+      "superseded": "A newer subscribe or unsubscribe of this show came in meanwhile. The newer one decides; this one changed nothing here.",
       "local_changed": "Mikan did the change, but the card or the Mikan login changed while it answered, so nothing here was changed. Reload and check it.",
       "remote_unknown": "Mikan did not confirm the change, so it may or may not have happened on Mikan. Nothing here was changed; check the show on Mikan, then retry."
     }

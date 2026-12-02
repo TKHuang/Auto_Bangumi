@@ -1,5 +1,11 @@
 import type { ApiSuccess } from '#/api';
 
+/** A change that ran outside its queue in production: logged, not refused. */
+export interface QueueWarning {
+  at: string;
+  message: string;
+}
+
 export const apiProgram = {
   /**
    * 重启
@@ -29,9 +35,11 @@ export const apiProgram = {
    * 状态
    */
   async status() {
-    const { data } = await axios.get<{ status: boolean; version: string }>(
-      'api/v1/status'
-    );
+    const { data } = await axios.get<{
+      status: boolean;
+      version: string;
+      queue_warnings?: QueueWarning[];
+    }>('api/v1/status');
 
     return data!;
   },

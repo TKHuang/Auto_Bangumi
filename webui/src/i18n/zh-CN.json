@@ -117,6 +117,8 @@
     "join": "加入",
     "reset": "重置",
     "title": "日志",
+    "queue_warnings": "变更队列警告",
+    "queue_warnings_note": "以下变更没有经过变更队列。操作没有被拦下，详细记录在后端日志，请反馈。",
     "update_now": "立即更新"
   },
   "login": {
@@ -253,6 +255,7 @@
     }
   },
   "common": {
+    "cancel": "取消",
     "refresh": "刷新",
     "actions": "操作"
   },
@@ -301,18 +304,21 @@
       "first_seen": "首次出現"
     },
     "retry": "重試",
+    "retrying": "重試中…",
     "resolve": {
       "action": "手動解析",
       "title": "手動指定番組身份",
       "url_label": "Mikan 番組頁 URL",
-      "url_help": "貼上 Mikan 上的規範頁網址 (Home/Bangumi/{id}#{sub})。",
+      "url_help": "貼上 Mikan 上的規範頁網址（Home/Bangumi/番組編號#字幕組編號）。",
       "title_label": "規範標題",
       "season_label": "季數",
       "submit": "儲存",
       "submitting": "儲存中…",
-      "error_invalid_url": "URL 需包含 /Home/Bangumi/{id}#{sub}。",
+      "error_invalid_url": "URL 需包含 /Home/Bangumi/番組編號#字幕組編號。",
       "error_empty_title": "必須填寫標題。",
-      "error_generic": "手動解析失敗。"
+      "error_generic": "手動解析失敗。",
+      "error_changed": "這個種子已改由其他 RSS 排入（或頁面已過期），請重新整理清單後再解析。",
+      "error_gone": "這個種子已不在待解析清單，請重新整理。"
     }
   },
   "merge": {
@@ -901,12 +907,13 @@
       "merged_loser": "这张卡片已合并到其他番剧，请对合并后的卡片取消订阅，或先撤销合并。",
       "enabled_duplicate": "另一张启用中的卡片在追这部番，请在那张卡片上取消订阅。",
       "local_failed": "已在 Mikan 退订，但本机处理失败；部分文件可能已删除。请重新加载查看后重试本机处理。",
-      "downloader_failed": "下载器删除文件失败；RSS 与卡片都还在，但部分文件可能已删除。请重新加载查看后重试。",
+      "downloader_failed": "下载器没有确认删除文件；卡片与记录都保留着（部分文件可能已删除）。请重新加载查看后重试。",
       "unsupported_source": "这条 RSS 不是 Mikan 的，AutoBangumi 无法替你退订。",
       "no_source": "这张卡片没有可停止的 RSS 来源。",
       "mikan_site_changed": "设置中的 Mikan 站点与登录时不同。请登录新站点；在你登录之前不会把密码或登录状态发送过去。没有做任何变更。",
       "mikan_insecure_site": "Mikan 站点必须使用 HTTPS，AutoBangumi 才会发送你的密码。",
       "mikan_account_mismatch": "这张卡片的「我的番组」RSS 不属于目前登录的 Mikan 账号（或还不知道这个账号的 RSS）。没有做任何变更：请登录拥有它的账号，或在设置绑定这个账号的 RSS。",
+      "superseded": "期间又收到这部番较新的订阅或退订操作，以较新的为准；这次操作没有改动本机任何东西。",
       "local_changed": "Mikan 已处理，但等待期间卡片或 Mikan 登录变了，本机没有做任何改动。请重新加载后确认。",
       "remote_unknown": "Mikan 没有确认这次变更，Mikan 那边可能已处理也可能没有。本机没有做任何改动；请在 Mikan 上确认后重试。"
     }

@@ -7,7 +7,7 @@ definePage({
 
 const { onUpdate, offUpdate, reset, copy, getLog } = useLogStore();
 const { log } = storeToRefs(useLogStore());
-const { version } = useAppInfo();
+const { version, queueWarnings } = useAppInfo();
 
 const formatLog = computed(() => {
   const list = log.value
@@ -120,6 +120,23 @@ onDeactivated(() => {
       </ab-container>
 
       <div grow w-500 space-y-20>
+        <ab-container
+          v-if="queueWarnings.length"
+          :title="$t('log.queue_warnings')"
+          data-testid="queue-warnings"
+        >
+          <p class="queue-note">{{ $t('log.queue_warnings_note') }}</p>
+          <ul class="queue-list">
+            <li
+              v-for="w in queueWarnings.slice().reverse()"
+              :key="w.at + w.message"
+            >
+              <time>{{ w.at.replace('T', ' ').slice(0, 19) }}</time>
+              <span>{{ w.message }}</span>
+            </li>
+          </ul>
+        </ab-container>
+
         <ab-container :title="$t('log.contact_info')">
           <div space-y-12>
             <ab-label label="Github">
@@ -191,3 +208,40 @@ onDeactivated(() => {
     </div>
   </div>
 </template>
+
+<style scoped>
+.queue-note {
+  margin: 0 0 10px;
+  font-size: 13px;
+  line-height: 1.5;
+  color: #6b6385;
+}
+
+.queue-list {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  max-height: 240px;
+  overflow: auto;
+}
+
+.queue-list li {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  padding: 8px 0;
+  border-bottom: 1px solid rgba(78, 60, 148, 0.12);
+  font-size: 13px;
+  color: #7a4a0c;
+  word-break: break-word;
+}
+
+.queue-list li:last-child {
+  border-bottom: 0;
+}
+
+.queue-list time {
+  font-size: 12px;
+  color: #6b6385;
+}
+</style>

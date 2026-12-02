@@ -49,7 +49,8 @@ const loadingSize = computed(() => {
     outline-none
     f-cer
     :class="[`type-${type}`, buttonSize]"
-    @click="$emit('click')"
+    :aria-busy="loading || undefined"
+    @click="!loading && $emit('click')"
   >
     <NSpin :show="loading" :size="loadingSize">
       <slot></slot>

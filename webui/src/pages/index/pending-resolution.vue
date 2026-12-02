@@ -28,9 +28,26 @@ async function refresh() {
   }
 }
 
+const retrying = ref(new Set<string>());
+
 async function retryOne(infoHash: string) {
-  await apiPendingResolution.retry(infoHash);
-  await refresh();
+  if (retrying.value.has(infoHash)) return;
+  retrying.value = new Set(retrying.value).add(infoHash);
+  try {
+    await apiPendingResolution.retry(infoHash);
+    await refresh();
+  } finally {
+    const next = new Set(retrying.value);
+    next.delete(infoHash);
+    retrying.value = next;
+  }
+}
+
+function resolveErrorText(e: unknown): string {
+  const status = (e as { status?: number } | null)?.status;
+  if (status === 409) return t('pending.resolve.error_changed');
+  if (status === 404) return t('pending.resolve.error_gone');
+  return t('pending.resolve.error_generic');
 }
 
 function openResolve(item: PendingItem) {
@@ -71,10 +88,8 @@ async function submitResolve() {
     closeResolve();
     await refresh();
   } catch (e: unknown) {
-    const detail =
-      (e as { response?: { data?: { detail?: string } } })?.response?.data
-        ?.detail ?? t('pending.resolve.error_generic');
-    resolveError.value = detail;
+    resolveError.value = resolveErrorText(e);
+    if ((e as { status?: number } | null)?.status === 409) await refresh();
   } finally {
     resolveSubmitting.value = false;
   }
@@ -131,8 +146,17 @@ onBeforeUnmount(() => window.clearInterval(timer));
           <td class="err">{{ item.last_error || '-' }}</td>
           <td class="date">{{ item.first_seen_at ?? '-' }}</td>
           <td class="actions">
-            <button class="btn btn-sm" @click="retryOne(item.info_hash)">
-              {{ t('pending.retry') }}
+            <button
+              class="btn btn-sm"
+              :disabled="retrying.has(item.info_hash)"
+              :aria-busy="retrying.has(item.info_hash) || undefined"
+              @click="retryOne(item.info_hash)"
+            >
+              {{
+                retrying.has(item.info_hash)
+                  ? t('pending.retrying')
+                  : t('pending.retry')
+              }}
             </button>
             <button class="btn btn-sm btn-primary" @click="openResolve(item)">
               {{ t('pending.resolve.action') }}

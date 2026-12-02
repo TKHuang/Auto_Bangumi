@@ -194,6 +194,9 @@ declare global {
   export type { PendingItem, RetryResult, ResolveRequest, ResolveResult } from '../../src/api/pendingResolution'
   import('../../src/api/pendingResolution')
   // @ts-ignore
+  export type { QueueWarning } from '../../src/api/program'
+  import('../../src/api/program')
+  // @ts-ignore
   export type { PendingTorrentPreview } from '../../src/api/rss'
   import('../../src/api/rss')
   // @ts-ignore

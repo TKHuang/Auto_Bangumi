@@ -126,10 +126,11 @@ function toggleSelections() {
       wh-full
       pl-12
       :class="[`type-${type}`]"
+      :aria-busy="loading || undefined"
       @click="
         () => {
           onMainAction();
-          $emit('click', selected, selectedIndex);
+          if (!loading) $emit('click', selected, selectedIndex);
         }
       "
     >

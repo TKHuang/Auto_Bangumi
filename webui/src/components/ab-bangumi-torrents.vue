@@ -92,7 +92,8 @@ const columns = computed<any[]>(() => [
         {
           size: 'small',
           type: canRedownload ? 'primary' : undefined,
-          disabled: !canRedownload,
+          disabled: !canRedownload || redownloading.value.has(row.id),
+          loading: redownloading.value.has(row.id),
           onClick: () => handleDownload(row.id),
         },
         {
@@ -141,18 +142,31 @@ async function getTorrents() {
   }
 }
 
+// A re-download may wait for another downloader change (a refresh submit,
+// a slow PikPak); its button spins meanwhile and takes no second click.
+const redownloading = ref(new Set<number>());
+
 async function handleDownload(torrentId: number) {
+  if (redownloading.value.has(torrentId)) return;
+  redownloading.value = new Set(redownloading.value).add(torrentId);
   try {
     await apiBangumi.downloadTorrent(torrentId);
     message.success(t('notify.update_success'));
     getTorrents();
   } catch (e: any) {
-    // Show specific backend error message or generic fallback
-    const errorMsg =
-      e?.msg_en || e?.msg_zh
-        ? returnUserLangText({ en: e.msg_en || '', 'zh-CN': e.msg_zh || '' })
-        : t('notify.update_failed');
-    message.error(errorMsg);
+    // The request layer already showed the server's words for these.
+    const shown = [404, 406, 409, 500, 502, 503, 504].includes(e?.status);
+    if (!(shown && (e?.msg_en || e?.msg_zh))) {
+      message.error(
+        e?.msg_en || e?.msg_zh
+          ? returnUserLangText({ en: e.msg_en || '', 'zh-CN': e.msg_zh || '' })
+          : t('notify.update_failed')
+      );
+    }
+  } finally {
+    const next = new Set(redownloading.value);
+    next.delete(torrentId);
+    redownloading.value = next;
   }
 }
 

@@ -1,10 +1,13 @@
 <script lang="ts" setup>
+import { onBeforeRouteLeave } from 'vue-router';
+
 definePage({
   name: 'Bangumi List',
 });
 
 const store = useBangumiStore();
-const { bangumi, editRule, selectMode, selectedCount } = storeToRefs(store);
+const { bangumi, editRule, ruleBusy, selectMode, selectedCount } =
+  storeToRefs(store);
 const {
   getAll,
   updateRule,
@@ -53,6 +56,14 @@ function executeBatchAction(deleteFile: boolean) {
 
 onActivated(() => {
   getAll();
+});
+
+// The rule window is teleported out of this kept-alive page: leaving the
+// page (browser back, a link) closes it first, while the page is still
+// active, instead of leaving it over the next page.
+onBeforeRouteLeave(() => {
+  editRule.value.show = false;
+  deleteFileDialog.show = false;
 });
 </script>
 
@@ -122,6 +133,7 @@ onActivated(() => {
         v-model:show="editRule.show"
         v-model:rule="editRule.item"
         :rename-in-progress="isRenaming(editRule.item.id)"
+        :busy="ruleBusy"
         @enable="(id) => enableRule(id)"
         @retrigger-rename="(id) => retriggerRename(id)"
         @backfill-source="(id) => backfillSource(id)"

@@ -161,7 +161,7 @@ export const useBangumiStore = defineStore('bangumi', () => {
     },
   };
 
-  const { execute: updateRule } = useApi(apiBangumi.updateRule, {
+  const update = useApi(apiBangumi.updateRule, {
     showMessage: true,
     onSuccess(res) {
       if (res.data) keepSaved(res.data);
@@ -169,9 +169,19 @@ export const useBangumiStore = defineStore('bangumi', () => {
     },
     onError: showUpdateConflict,
   });
-  const { execute: enableRule } = useApi(apiBangumi.enableRule, opts);
-  const { execute: disableRule } = useApi(apiBangumi.disableRule, opts);
-  const { execute: deleteRule } = useApi(apiBangumi.deleteRule, opts);
+  const enable = useApi(apiBangumi.enableRule, opts);
+  const disable = useApi(apiBangumi.disableRule, opts);
+  const remove = useApi(apiBangumi.deleteRule, opts);
+  const updateRule = update.execute;
+  const enableRule = enable.execute;
+  const disableRule = disable.execute;
+  const deleteRule = remove.execute;
+  // A change may wait for another one in the backend's queue (a refresh
+  // submit, a slow downloader); its buttons show that and take no second
+  // click meanwhile.
+  const ruleBusy = computed(() =>
+    [update, enable, disable, remove].some((call) => call.isLoading.value)
+  );
   const { execute: refreshPoster } = useApi(apiBangumi.refreshPoster, opts);
   const { execute: backfillSource } = useApi(apiBangumi.backfillSource, opts);
 
@@ -237,6 +247,7 @@ export const useBangumiStore = defineStore('bangumi', () => {
     bangumi,
     editRule,
     renamingIds,
+    ruleBusy,
     selectMode,
     selectedIds,
     selectedCount,

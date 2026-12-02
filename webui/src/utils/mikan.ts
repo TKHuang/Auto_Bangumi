@@ -146,6 +146,7 @@ const WORDED = new Set([
   'mikan_insecure_site',
   'mikan_account_mismatch',
   'local_changed',
+  'superseded',
   'mikan_unreachable',
   'mikan_unexpected',
   'mikan_rss_url_unknown',
