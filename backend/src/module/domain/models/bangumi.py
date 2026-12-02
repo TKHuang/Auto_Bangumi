@@ -53,6 +53,8 @@ class Bangumi(Base, TimestampMixin, VersionMixin):
                 "mikan_bangumi_url IS NOT NULL AND deleted = 0"
             ),
         ),
+        # An id names one row forever (migration 0017).
+        {"sqlite_autoincrement": True},
     )
 
     id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)

@@ -22,6 +22,7 @@ class BangumiMergeHistory(Base):
     __table_args__ = (
         Index("ix_bangumi_merge_history_winner", "winner_bangumi_id"),
         Index("ix_bangumi_merge_history_loser", "loser_bangumi_id"),
+        {"sqlite_autoincrement": True},
     )
 
     id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)

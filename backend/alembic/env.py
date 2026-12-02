@@ -99,6 +99,9 @@ async def run_async_migrations() -> None:
     connectable: AsyncEngine = project_engine
     async with connectable.connect() as connection:
         await connection.run_sync(do_run_migrations)
+        # A migration that rebuilds tables turns foreign keys off (0017);
+        # the pooled connection goes back to the app with them on.
+        await connection.exec_driver_sql("PRAGMA foreign_keys=ON")
 
 
 def run_migrations_online() -> None:

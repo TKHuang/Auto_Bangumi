@@ -39,6 +39,8 @@ class Series(Base, TimestampMixin, VersionMixin):
                 "mikan_bangumi_id IS NULL AND cour_part IS NULL"
             ),
         ),
+        # An id names one series forever (migration 0017).
+        {"sqlite_autoincrement": True},
     )
 
     id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)

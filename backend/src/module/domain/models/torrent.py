@@ -106,6 +106,8 @@ class Torrent(Base, TimestampMixin, VersionMixin):
         ),
         Index("ix_torrent_bangumi_state", "bangumi_id", "state"),
         Index("ix_torrent_rss_id", "rss_id"),
+        # An id names one torrent row forever (migration 0017).
+        {"sqlite_autoincrement": True},
     )
 
     id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)

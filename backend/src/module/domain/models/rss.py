@@ -12,6 +12,8 @@ class RSSItem(Base, TimestampMixin, VersionMixin):
     """RSS feed entity."""
 
     __tablename__ = "rssitem"
+    # An id names one feed forever (migration 0017).
+    __table_args__ = {"sqlite_autoincrement": True}
 
     id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
     name: Mapped[Optional[str]] = mapped_column(String, nullable=True)
