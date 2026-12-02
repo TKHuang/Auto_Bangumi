@@ -24,6 +24,7 @@ from typing import Optional
 
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from module.concurrency.mutation import serialized
 from module.concurrency.rss_lock import RssLockRegistry
 from module.conf import settings
 from module.domain.filters import excludes_by_filter
@@ -109,9 +110,9 @@ class RssPipeline:
                 except _Pending:
                     result.items_enqueued += 1
                 except Exception as exc:
+                    await self.session.rollback()
                     logger.exception("[pipeline] item failed: hash=%s error=%s", item.info_hash, exc)
                     result.items_failed += 1
-            await self.session.commit()
         finally:
             lock.release()
 
@@ -123,29 +124,37 @@ class RssPipeline:
         # Note: homepage may be missing in some RSS feeds, but resolution is
         # still possible via info_hash alone. We therefore resolve first and
         # only fall back to pending/global-filter decisions on failure.
+        #
+        # The Mikan read is network: outside the change queue. What it
+        # decides is written and committed per item inside it, so a WebUI
+        # change waits for at most one item and every tombstone check sees
+        # what is committed now.
         mikan_ref = await self.mikan_resolver.resolve(item.info_hash)
-        if mikan_ref is None:
-            if item.globally_filtered:
-                logger.debug(
-                    "[pipeline] skip globally filtered unresolved item: hash=%s name=%s",
-                    item.info_hash,
-                    item.raw_name,
-                )
-                return
-            await self._pending.enqueue(
-                info_hash=item.info_hash,
-                raw_name=item.raw_name,
-                homepage=item.homepage,
-                url=item.url,
-                rss_id=item.rss_id,
-                published_at=item.published_at,
+        if mikan_ref is None and item.globally_filtered:
+            logger.debug(
+                "[pipeline] skip globally filtered unresolved item: hash=%s name=%s",
+                item.info_hash,
+                item.raw_name,
             )
-            raise _Pending
+            return
+        async with serialized(self.session):
+            if mikan_ref is None:
+                await self._pending.enqueue(
+                    info_hash=item.info_hash,
+                    raw_name=item.raw_name,
+                    homepage=item.homepage,
+                    url=item.url,
+                    rss_id=item.rss_id,
+                    published_at=item.published_at,
+                )
+                await self.session.commit()
+                raise _Pending
 
-        # Resolved → ensure Series + Bangumi + Torrent exist.
-        await finalize_resolved_item(
-            self.session, item=item, mikan_ref=mikan_ref
-        )
+            # Resolved → ensure Series + Bangumi + Torrent exist.
+            await finalize_resolved_item(
+                self.session, item=item, mikan_ref=mikan_ref
+            )
+            await self.session.commit()
 
 
 async def finalize_resolved_item(

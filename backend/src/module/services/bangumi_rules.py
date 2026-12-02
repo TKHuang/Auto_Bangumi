@@ -6,7 +6,7 @@ from collections.abc import Callable
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from module.concurrency.bangumi_lock import bangumi_locks, hash_locks, series_locks
+from module.concurrency.mutation import mutation_held, serialized
 from module.concurrency.rename_lock import rename_lock_guard
 from module.conf import settings
 from module.domain.models.bangumi import Bangumi
@@ -134,25 +134,19 @@ async def delete_owned_tasks(
     torrent_repo: TorrentRepository, downloader, bangumi, owner_ids: set[int] | None = None
 ) -> bool:
     """Delete the downloader tasks and files only this bangumi (or
-    ``owner_ids``) owns; True when there were any.
-
-    The hashes are locked, then read again: a bangumi outside ``owner_ids``
-    that got a row of one of them meanwhile keeps its task, and a submit of
-    one of them waits for the delete (``hash_locks``)."""
-    candidates = await owned_hashes(torrent_repo, bangumi, owner_ids)
-    if not candidates:
+    ``owner_ids``) owns; True when there were any. The caller holds
+    ``mutation()`` from the read that decided the delete through its
+    commit, so no submit of one of these hashes for another bangumi lands
+    in between."""
+    hash_list = await owned_hashes(torrent_repo, bangumi, owner_ids)
+    if not hash_list:
         return False
-    async with hash_locks(candidates):
-        still = set(await owned_hashes(torrent_repo, bangumi, owner_ids))
-        hash_list = [h for h in candidates if h in still]
-        if not hash_list:
-            return False
-        if not await downloader.torrents_delete(
-            hash_list,
-            await torrent_repo.tracked_with_ownership(hash_list),
-            delete_files=True,
-        ):
-            raise DownloaderRefused(f"The downloader refused to delete {len(hash_list)} torrent(s)")
+    if not await downloader.torrents_delete(
+        hash_list,
+        await torrent_repo.tracked_with_ownership(hash_list),
+        delete_files=True,
+    ):
+        raise DownloaderRefused(f"The downloader refused to delete {len(hash_list)} torrent(s)")
     return True
 
 
@@ -165,19 +159,10 @@ async def _trash_files(torrent_repo: TorrentRepository, bangumi) -> bool:
 async def update_rule(
     session: AsyncSession, bangumi_id: int, data: BangumiUpdate
 ) -> ResponseModel:
-    """Save the rule. A change of title, season or year moves its files and
-    holds the bangumi's lock, so a refresh submit in flight lands first. Any
-    other save takes no lock and never waits for the downloader."""
-    current = await BangumiRepository(session).get_by_id(bangumi_id)
-    moves = current is not None and _new_location(current, data) is not None
-    session.expire_all()
-    if not moves:
-        result = await _update_rule(session, bangumi_id, data, holds_lock=False)
-        if result is not None:
-            return result
-        session.expire_all()
-    async with bangumi_locks([bangumi_id]):
-        return await _update_rule(session, bangumi_id, data, holds_lock=True)
+    """Save the rule, inside the one change queue (a change of title,
+    season or year also moves its files)."""
+    async with serialized(session):
+        return await _update_rule(session, bangumi_id, data)
 
 
 def _new_location(row, data: BangumiUpdate) -> tuple[str, int, str | None] | None:
@@ -194,10 +179,8 @@ def _new_location(row, data: BangumiUpdate) -> tuple[str, int, str | None] | Non
 
 
 async def _update_rule(
-    session: AsyncSession, bangumi_id: int, data: BangumiUpdate, *, holds_lock: bool
-) -> ResponseModel | None:
-    """None when the save turns out to move files without holding the lock
-    (another request changed the row since ``update_rule`` looked)."""
+    session: AsyncSession, bangumi_id: int, data: BangumiUpdate
+) -> ResponseModel:
     bangumi_repo = BangumiRepository(session)
     torrent_repo = TorrentRepository(session)
 
@@ -214,8 +197,6 @@ async def _update_rule(
     # them unchanged keeps the files where they are, including a folder the
     # user picked by hand.
     location = _new_location(old_data, data)
-    if location is not None and not holds_lock:
-        return None
     title, season, _year = location or (old_data.title, old_data.season, None)
     path = gen_save_path(settings.downloader.path, *location) if location else None
     columns = _bangumi_changes(old_data, data, path)
@@ -325,7 +306,7 @@ async def _saved_response(
 async def delete_rule(
     session: AsyncSession, bangumi_id: int, delete_files: bool
 ) -> ResponseModel:
-    async with bangumi_locks([bangumi_id] if delete_files else []):
+    async with serialized(session):
         return await _delete_rule(session, bangumi_id, delete_files)
 
 
@@ -378,7 +359,7 @@ async def bury_rule(
     the caller decided on (409 ``card_changed`` and nothing done when not):
     the row id alone may name another card by now (SQLite reuses ids) or one
     merged into another meanwhile."""
-    async with bangumi_locks([bangumi_id]):
+    async with serialized(session):
         bangumi_repo = BangumiRepository(session)
         torrent_repo = TorrentRepository(session)
         data = await bangumi_repo.get_by_id(bangumi_id, fresh=True)
@@ -415,7 +396,13 @@ async def revive_for_subscribe(
     and no enabled rule comes back. A revived rule keeps its settings; it is
     fed by ``rss_id`` when given. A tombstone moved to another subgroup
     leaves a hidden stop record (``buried``) for its old one. Returns the
-    revived ids; does not commit."""
+    revived ids; does not commit.
+
+    The caller holds ``mutation()`` from before this call through its
+    commit: the pick (which tombstone, whether an enabled rule holds the
+    subgroup) and the write must see the same rows."""
+    if not mutation_held():
+        raise RuntimeError("revive_for_subscribe runs inside mutation()")
     repo = BangumiRepository(session)
     tombstones = [t for t in await repo.tombstones_of_series(series_id) if t.mikan_subgroup_id is not None]
     # A disabled card the user still sees comes back before a hidden
@@ -472,7 +459,7 @@ async def _delete_files_of(
 async def delete_rules(
     session: AsyncSession, bangumi_ids: list[int], delete_files: bool
 ) -> ResponseModel:
-    async with bangumi_locks(bangumi_ids if delete_files else []):
+    async with serialized(session):
         return await _delete_rules(session, bangumi_ids, delete_files)
 
 
@@ -494,7 +481,7 @@ async def _delete_rules(
 async def disable_rule(
     session: AsyncSession, bangumi_id: int, delete_files: bool
 ) -> ResponseModel:
-    async with bangumi_locks([bangumi_id] if delete_files else []):
+    async with serialized(session):
         return await _disable_rule(session, bangumi_id, delete_files)
 
 
@@ -532,7 +519,7 @@ async def _disable_rule(
 async def disable_rules(
     session: AsyncSession, bangumi_ids: list[int], delete_files: bool
 ) -> ResponseModel:
-    async with bangumi_locks(bangumi_ids if delete_files else []):
+    async with serialized(session):
         return await _disable_rules(session, bangumi_ids, delete_files)
 
 
@@ -558,52 +545,27 @@ async def _disable_rules(
 
 
 async def enable_rule(session: AsyncSession, bangumi_id: int) -> ResponseModel:
-    """Turn a rule back on. The show's series lock is held from the check
-    that no other card the WebUI lists holds the show through the commit,
-    as a merge undo holds it, so the two never both bring a card back. Paths
-    that take no series lock (unsubscribe, subscribe, disable, merge) may
-    still commit between the check and the write, so the checks run again
-    after the write, in its transaction: from the write on, no other
-    connection can commit until this one does."""
-    bangumi_repo = BangumiRepository(session)
-    data = await bangumi_repo.get_by_id(bangumi_id)
-    if not data:
-        return _not_found(bangumi_id)
-    series_id = data.series_id
-    await session.commit()
-    async with series_locks([series_id]):
-        return await _enable_locked(session, bangumi_id, series_id)
-
-
-async def _enable_locked(session: AsyncSession, bangumi_id: int, series_id: int) -> ResponseModel:
-    bangumi_repo = BangumiRepository(session)
-    data = await bangumi_repo.get_by_id(bangumi_id, fresh=True)
-    if not data:
-        return _not_found(bangumi_id)
-    _title = data.title
-    if data.series_id != series_id:
-        return _conflict(
-            f"{_title} moved to another show meanwhile. Reload and try again.",
-            f"{_title} 已移到其他番剧，请重新加载后再试。",
-        )
-    refused = await _enable_refused(bangumi_repo, data, _title)
-    if refused:
-        return refused
-
-    try:
-        await bangumi_repo.update_simple(bangumi_id, BangumiPatch(deleted=False, active=True))
+    """Turn a rule back on, unless it is a merged loser or another card the
+    WebUI lists holds its show. The check and the write run in one
+    ``mutation()`` block, so no undo, subscribe or merge lands between them."""
+    async with serialized(session):
+        bangumi_repo = BangumiRepository(session)
+        data = await bangumi_repo.get_by_id(bangumi_id)
+        if not data:
+            return _not_found(bangumi_id)
+        _title = data.title
         refused = await _enable_refused(bangumi_repo, data, _title)
         if refused:
-            await session.rollback()
             return refused
-        await session.commit()
-    except IntegrityError:
-        await session.rollback()
-        return _conflict(
-            f"{_title} is already subscribed by another enabled rule.",
-            f"{_title} 已有另一条启用中的规则订阅。",
-        )
-
+        try:
+            await bangumi_repo.update_simple(bangumi_id, BangumiPatch(deleted=False, active=True))
+            await session.commit()
+        except IntegrityError:
+            await session.rollback()
+            return _conflict(
+                f"{_title} is already subscribed by another enabled rule.",
+                f"{_title} 已有另一条启用中的规则订阅。",
+            )
     return _ok(f"Enable rule for {_title}", f"启用 {_title} 规则")
 
 

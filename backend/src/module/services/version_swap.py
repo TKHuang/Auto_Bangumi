@@ -81,7 +81,7 @@ from typing import TYPE_CHECKING, Optional
 
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from module.concurrency.bangumi_lock import bangumi_locks
+from module.concurrency.mutation import serialized
 from module.conf import settings
 from module.domain.episode_naming import read_episode, slot_key_of
 from module.domain.episode_versions import (
@@ -404,9 +404,7 @@ class VersionSwapService:
         if swap is None or swap.step in FINISHED_SWAP_STEPS:
             await self.session.commit()
             return False
-        lock_ids = await self.repo.bangumi_ids_of_slot(swap.slot_id)
-        await self.session.commit()
-        async with bangumi_locks(lock_ids):
+        async with serialized(self.session):
             ctx = await self._load(swap_id)
             await self.session.commit()
             if ctx is None:
@@ -880,7 +878,7 @@ class VersionSwapService:
                 logger.warning(f"[VersionSwap] Cannot list {folder} for legacy names: {e}")
                 continue
             for slot_id, official_name, bangumi_ids in slots:
-                async with bangumi_locks(bangumi_ids):
+                async with serialized(self.session):
                     renamed += await self._converge_one(folder, official_name, files)
         return renamed
 

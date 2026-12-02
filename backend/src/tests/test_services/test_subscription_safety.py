@@ -279,16 +279,19 @@ async def test_a_shared_feed_confirmation_covers_only_the_cards_it_named(db_sess
     await _rule(db_session, 14, rss_id=4, mikan_id=14, hashes=("2" * 40,))
     await _rule(db_session, 15, rss_id=4, mikan_id=15, hashes=("3" * 40,))
 
+    keys = {b["id"]: b["key"] for b in (await subscription.describe_source(db_session, 13)).shared_bangumis}
     with pytest.raises(ServiceError) as err:
         await subscription.unsubscribe_card(
-            db_session, account, 13, keep_bangumi=False, confirm_shared_rss=True, confirmed_bangumi_ids=[13, 14],
+            db_session, account, 13, keep_bangumi=False, confirm_shared_rss=True,
+            confirmed_bangumi_keys=[keys[13], keys[14]],
         )
     assert err.value.error_code == "shared_rss_confirm_required"
     assert [b["id"] for b in err.value.data["shared_bangumis"]] == [13, 14, 15]
     downloader.torrents_delete.assert_not_called()
 
     result = await subscription.unsubscribe_card(
-        db_session, account, 13, keep_bangumi=False, confirm_shared_rss=True, confirmed_bangumi_ids=[15, 14, 13],
+        db_session, account, 13, keep_bangumi=False, confirm_shared_rss=True,
+        confirmed_bangumi_keys=[keys[15], keys[14], keys[13]],
     )
     assert sorted(result["deleted_bangumi_ids"]) == [13, 14, 15]
 
@@ -429,13 +432,13 @@ async def test_a_submit_of_the_same_hash_waits_for_the_delete(db_session, accoun
 
 
 async def test_a_hash_another_card_took_before_the_delete_locked_it_is_kept(db_session, account, site, downloader):
-    from module.concurrency.bangumi_lock import hash_locks
+    from module.concurrency.mutation import mutation
 
     await _feed(db_session, 1, MY_BANGUMI, aggregate=True)
     await _rule(db_session, 10, rss_id=1, hashes=("a" * 40, "b" * 40))
     await _rule(db_session, 11, rss_id=1, mikan_id=99, hashes=(), title="other")
 
-    async with hash_locks(["a" * 40]):
+    async with mutation():
         bury = asyncio.create_task(subscription.unsubscribe_card(db_session, account, 10, keep_bangumi=False))
         for _ in range(200):
             await asyncio.sleep(0)

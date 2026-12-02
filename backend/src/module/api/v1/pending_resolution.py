@@ -9,11 +9,13 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from module.api.middleware.auth import get_current_user
+from module.concurrency.mutation import serialized
 from module.conf import settings
 from module.database.engine import get_db_session
 from module.domain.models.pending_enrichment import PendingTorrentEnrichment
 from module.mikan.parser import parse_canonical_bangumi_url
 from module.services.pending_enrichment import (
+    PendingChanged,
     PendingEnrichmentService,
     resolve_with_mikan_url,
 )
@@ -55,6 +57,10 @@ class ResolveRequest(BaseModel):
     mikan_bangumi_url: str
     title: str
     season: int = 1
+    # The queued row the owner looked at (``PendingItem.rss_id`` and
+    # ``first_seen_at``); another row under the same hash answers 409.
+    rss_id: Optional[int] = None
+    first_seen_at: Optional[str] = None
 
 
 class ResolveResponse(BaseModel):
@@ -176,8 +182,9 @@ async def retry_pending(
                 ref = await resolver.resolve(info_hash)
             except Exception as exc:
                 error_msg = f"{type(exc).__name__}: {exc}"
-                await svc.mark_attempted(info_hash, error=error_msg)
-                await session.commit()
+                async with serialized(session):
+                    await svc.mark_attempted(info_hash, error=error_msg)
+                    await session.commit()
                 return RetryResponse(info_hash=info_hash, resolved=False, error=error_msg)
     except HTTPException:
         raise
@@ -185,17 +192,19 @@ async def retry_pending(
         raise HTTPException(500, str(exc)) from exc
 
     if ref is None:
-        await svc.mark_attempted(info_hash, error="resolver returned None")
-        await session.commit()
+        async with serialized(session):
+            await svc.mark_attempted(info_hash, error="resolver returned None")
+            await session.commit()
         return RetryResponse(
             info_hash=info_hash, resolved=False, error="resolver returned None"
         )
 
     # Row stays in queue; pipeline integration is a later task.
-    await svc.mark_attempted(
-        info_hash, error="(resolved; awaiting pipeline integration)"
-    )
-    await session.commit()
+    async with serialized(session):
+        await svc.mark_attempted(
+            info_hash, error="(resolved; awaiting pipeline integration)"
+        )
+        await session.commit()
     return RetryResponse(
         info_hash=info_hash,
         resolved=True,
@@ -237,8 +246,15 @@ async def resolve_pending(
         raise HTTPException(400, "title is required")
 
     result = await resolve_with_mikan_url(
-        session, info_hash, body.mikan_bangumi_url, title, body.season
+        session, info_hash, body.mikan_bangumi_url, title, body.season,
+        expect_rss_id=body.rss_id, expect_first_seen_at=body.first_seen_at,
     )
+    if isinstance(result, PendingChanged):
+        raise HTTPException(
+            409,
+            f"pending info_hash {info_hash!r} is now queued from feed {result.rss_id}; "
+            "reload the list and check it",
+        )
     if result is None:
         raise HTTPException(404, f"pending info_hash {info_hash!r} not found")
     return ResolveResponse(

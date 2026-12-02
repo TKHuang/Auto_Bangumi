@@ -10,6 +10,7 @@ from typing import Any, Optional
 
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from module.concurrency.mutation import serialized
 from module.mikan.account_client import (
     AccountSnapshot,
     MikanAccountClient,
@@ -107,18 +108,19 @@ async def bind_rss(session: AsyncSession, account: MikanAccountClient) -> dict[s
             "在 Mikan 上找不到这个账号的「我的番组」RSS。",
         )
     rss_repo = RSSRepository(session)
-    feed = bound_feed(await my_bangumi_feeds(session), url)
-    created = False
-    if feed is None:
-        feed = await rss_repo.create({
-            "url": url, "name": _BOUND_FEED_NAME, "aggregate": True,
-            "parser": "mikan", "enabled": True,
-        })
-        created = True
-    elif not feed.enabled:
-        await rss_repo.enable(feed.id)
-    rss_id = feed.id
-    await session.commit()
+    async with serialized(session):
+        feed = bound_feed(await my_bangumi_feeds(session), url)
+        created = False
+        if feed is None:
+            feed = await rss_repo.create({
+                "url": url, "name": _BOUND_FEED_NAME, "aggregate": True,
+                "parser": "mikan", "enabled": True,
+            })
+            created = True
+        elif not feed.enabled:
+            await rss_repo.enable(feed.id)
+        rss_id = feed.id
+        await session.commit()
     logger.info("[Mikan] Bound the MyBangumi feed as RSS %s (created=%s)", rss_id, created)
     status = await account_status(session, account)
     return {"rss_id": rss_id, "created": created, "enabled": True, "account": status}

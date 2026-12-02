@@ -179,14 +179,14 @@ async def test_undo_refuses_when_later_history_references_merge(db_session):
 @pytest.mark.integration
 async def test_undo_waits_for_a_refresh_submit_of_a_moved_row(db_session):
     """A refresh submits a moved row for the winner while it holds the
-    winner's lock. The undo waits for that submit to be recorded, then moves
+    change queue. The undo waits for that submit to be recorded, then moves
     the recorded row back, so a later delete with files sees its task."""
     import asyncio
 
     from sqlalchemy.ext.asyncio import AsyncSession
 
     from module.api.v1.merge import undo_merge
-    from module.concurrency.bangumi_lock import bangumi_locks
+    from module.concurrency.mutation import mutation
     from module.repositories.torrent import TorrentRepository
 
     _, winner, loser = await _seed(db_session)
@@ -202,7 +202,7 @@ async def test_undo_waits_for_a_refresh_submit_of_a_moved_row(db_session):
     holding = asyncio.Event()
 
     async def refresh_submit() -> bool:
-        async with bangumi_locks([winner_id]):
+        async with mutation():
             holding.set()
             await asyncio.sleep(0.2)
             async with AsyncSession(db_session.bind) as refresh:

@@ -1,5 +1,6 @@
 """Every path that submits, deletes or moves a bangumi's downloader tasks, or
-moves its torrent rows, holds that bangumi's lock.
+moves its torrent rows, runs as one change in the one queue
+(``module/concurrency/mutation.py``).
 
 Each test runs one path while another path's downloader call is in flight,
 and checks that the downloader and the database agree afterwards.
@@ -193,7 +194,9 @@ def test_merge_waits_for_a_refresh_submit_of_the_loser(authed_client):
     assert sql("select count(*) from torrent where bangumi_id=2") == [(0,)]
 
 
-def test_merge_of_a_loser_without_torrents_does_not_wait(authed_client):
+def test_merge_of_a_loser_without_torrents_waits_for_the_submit_too(authed_client):
+    """One change at a time: even a merge that moves no torrent row waits
+    for the refresh submit in flight, then goes through."""
     client, dl, _ = authed_client
     two_bangumi_with_pending_torrents(client)
     sql("delete from torrent where bangumi_id=1")
@@ -209,7 +212,7 @@ def test_merge_of_a_loser_without_torrents_does_not_wait(authed_client):
     )
 
     assert merge.status_code == 200
-    assert seconds < 0.5
+    assert seconds > 0.3
 
 
 def one_bangumi_waiting_for_the_downloader(client):
@@ -239,7 +242,7 @@ def test_series_title_change_waits_for_a_refresh_submit(authed_client):
 @pytest.mark.parametrize(
     "body", [{"default_filter": "1080"}, {"poster_url": "/p.jpg"}]
 )
-def test_series_edit_that_moves_no_folder_does_not_wait(authed_client, body):
+def test_series_edit_that_moves_no_folder_waits_for_the_submit_too(authed_client, body):
     client, dl, _ = authed_client
     one_bangumi_waiting_for_the_downloader(client)
     fake = FakeTasks(dl, slow_add=2)
@@ -254,7 +257,7 @@ def test_series_edit_that_moves_no_folder_does_not_wait(authed_client, body):
     )
 
     assert edit.status_code == 200
-    assert seconds < 0.5
+    assert seconds > 0.3
 
 
 def test_overlapping_locked_paths_all_finish(authed_client):
@@ -307,16 +310,16 @@ def test_redownload_of_a_disabled_bangumi_is_refused(authed_client):
 
 @contextmanager
 def renames_seen_with_locks():
-    """``{bangumi_id: whether its lock was held}`` for every
+    """``{bangumi_id: whether the change queue was held}`` for every
     ``rename_bangumi`` call in the block."""
-    from module.concurrency import bangumi_lock
+    from module.concurrency.mutation import mutation_held
     from module.services.renamer import RenamerService
 
     seen: dict[int, bool] = {}
     original = RenamerService.rename_bangumi
 
     async def spy(self, downloader, bangumi_id, retrigger=False):
-        seen[bangumi_id] = bangumi_lock.bangumi_locked(bangumi_id)
+        seen[bangumi_id] = mutation_held()
         return await original(self, downloader, bangumi_id, retrigger=retrigger)
 
     with patch.object(RenamerService, "rename_bangumi", spy):

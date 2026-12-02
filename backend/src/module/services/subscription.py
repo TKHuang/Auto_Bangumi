@@ -30,26 +30,24 @@ uses. Siblings are exactly what ``cascade_delete`` would remove with it.
 - Shared feed: as single, for every sibling, only with
   ``confirm_shared_rss`` and the list of cards the user confirmed.
 
-Mikan is called with no bangumi lock held and no SQLite write pending. The
-login the card was checked against is the one Mikan is called with and the
-one still logged in when Mikan answered (``_Ticket``: the account's epoch and
-its MyBangumi URL, taken together); a login or logout in between stops the
-request before it is sent, or leaves everything local as it was after it
-(409 ``local_changed`` with what Mikan did). The card is checked again after
-Mikan answered, under its feed's lock, which a feed URL edit also takes
-(``CardIdentity``: the id, its creation time, show, subgroup and feed, not
-merged away, and the feed still the account's); when it changed, nothing
-local happens (409 ``local_changed``, Mikan already done).
-A feed's cards are read again under the feed's lock and must be the ones
-the user confirmed. The local steps call ``bury_rule`` / ``delete_feed``,
-which take their own locks; the feed's lock is taken before any bangumi
-lock.
+Mikan is called outside the change queue (``mutation()``) with no SQLite
+write pending. The login the card was checked against is the one Mikan is
+called with and the one still logged in when Mikan answered (``_Ticket``:
+the account's epoch and its MyBangumi URL, taken together); a login or
+logout in between stops the request before it is sent, or leaves
+everything local as it was after it (409 ``local_changed`` with what Mikan
+did). Everything local is one change inside ``mutation()``: the card is
+read again and must be the card the user acted on (``CardIdentity``: the
+id, its creation time, show, subgroup and feed, not merged away) and its
+feed still the account's; a feed's cards must be exactly the ones the user
+confirmed, by ``CardIdentity.key`` (an id alone may name another card by
+now: SQLite reuses ids). When anything changed, nothing local happens
+(409 ``local_changed`` or a new confirmation).
 """
 from __future__ import annotations
 
 import asyncio
 import logging
-from contextlib import nullcontext
 from dataclasses import dataclass, field
 from datetime import datetime
 from enum import StrEnum
@@ -59,7 +57,7 @@ from urllib.parse import parse_qs, urlsplit
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from module.concurrency.rss_lock import shared_rss_locks
+from module.concurrency.mutation import serialized
 from module.domain.models.rss import RSSItem
 from module.domain.models.torrent import Torrent
 from module.mikan.account_client import (
@@ -206,12 +204,9 @@ async def describe_source(session: AsyncSession, bangumi_id: int) -> Optional[Su
     kind = classify_feed(feed.aggregate if feed else None, feed.url if feed else None, len(sibling_ids))
 
     siblings = await bangumi_repo.get_by_ids(sibling_ids) if sibling_ids else {}
-    shared = [
-        {"id": bangumi.id, "official_title": bangumi.title, "deleted": bool(bangumi.deleted)}
-    ] + [
-        {"id": row.id, "official_title": row.title, "deleted": bool(row.deleted)}
-        for row in sorted(siblings.values(), key=lambda row: row.id)
-    ] if kind == SourceKind.SHARED_RSS else []
+    shared = _shared_json(
+        bangumi.id, {bangumi.id: bangumi, **siblings}
+    ) if kind == SourceKind.SHARED_RSS else []
 
     if kind in (SourceKind.SINGLE_RSS, SourceKind.SHARED_RSS):
         owned = len(await rss_repo.collect_cascade_hashes(feed.id))
@@ -274,7 +269,15 @@ class CardIdentity:
         return cls(row.id, row.created_at, row.series_id, row.mikan_subgroup_id, row.rss_id)
 
     def matches(self, row) -> bool:
-        return row is not None and CardIdentity.of(row) == self
+        return row is not None and CardIdentity.of(row).key == self.key and row.rss_id == self.rss_id
+
+    @property
+    def key(self) -> str:
+        """The card in one string no other row can share (the WebUI sends it
+        back to confirm a shared feed): the id with its creation time to the
+        microsecond, show and subgroup."""
+        created = self.created_at.replace(tzinfo=None).isoformat(timespec="microseconds")
+        return f"{self.bangumi_id}:{created}:{self.series_id}:{self.subgroup_id}"
 
 
 def _local_changed(remote: str) -> ServiceError:
@@ -370,7 +373,12 @@ async def _local_bury_rule(
 def _shared_json(bangumi_id: int, members: dict[int, Any]) -> list[dict[str, Any]]:
     order = [bangumi_id] + sorted(i for i in members if i != bangumi_id)
     return [
-        {"id": i, "official_title": members[i].title, "deleted": bool(members[i].deleted)}
+        {
+            "id": i,
+            "key": CardIdentity.of(members[i]).key,
+            "official_title": members[i].title,
+            "deleted": bool(members[i].deleted),
+        }
         for i in order if i in members
     ]
 
@@ -378,30 +386,35 @@ def _shared_json(bangumi_id: int, members: dict[int, Any]) -> list[dict[str, Any
 async def _stop_feed(
     session: AsyncSession,
     source: SubscriptionSource,
+    identity: CardIdentity,
     keep_bangumi: bool,
-    confirmed_bangumi_ids: Optional[list[int]],
+    confirmed_bangumi_keys: Optional[list[str]],
 ) -> dict[str, Any]:
     """Delete the feed, keeping its bangumi (disabled, with their files) or
-    deleting them with their files. Under the feed's lock the feed and its
-    cards are read again: a card the user did not confirm stops it."""
+    deleting them with their files, as one change: the feed and its cards
+    are read again inside ``mutation()`` and must be the feed the user saw,
+    the card it acted on and, for a shared feed, exactly the cards it
+    confirmed (``CardIdentity.key``)."""
     rss_id = source.rss_id
-    async with shared_rss_locks().hold(rss_id):
-        session.expire_all()
+    async with serialized(session):
         rss_repo = RSSRepository(session)
         feed = await rss_repo.get_by_id(rss_id)
         if feed is None or feed.url != source.feed_url:
             raise _local_changed("skipped")
         member_ids = await rss_repo.cascade_bangumi_ids(rss_id)
-        if set(member_ids) != {source.bangumi_id}:
-            confirmed = set(confirmed_bangumi_ids or [])
-            if set(member_ids) != confirmed or source.bangumi_id not in confirmed:
-                members = await BangumiRepository(session).get_by_ids(member_ids)
+        members = await BangumiRepository(session).get_by_ids(member_ids)
+        keys = {CardIdentity.of(row).key for row in members.values()}
+        if not identity.matches(members.get(identity.bangumi_id)):
+            raise _local_changed("skipped")
+        if keys != {identity.key}:
+            confirmed = set(confirmed_bangumi_keys or [])
+            if keys != confirmed:
                 raise ServiceError(
                     409, "shared_rss_confirm_required",
                     "This RSS feeds other bangumi too (the list may have changed). "
                     "Confirm the cards below to remove the whole feed.",
                     "这个 RSS 还供应其他番剧（名单可能已变动），确认下列卡片后才会移除整条 RSS。",
-                    {"shared_bangumis": _shared_json(source.bangumi_id, members), "rss_id": rss_id},
+                    {"shared_bangumis": _shared_json(identity.bangumi_id, members), "rss_id": rss_id},
                 )
         if keep_bangumi:
             kept = await rss_repo.delete_keeping_bangumi(rss_id)
@@ -432,11 +445,10 @@ async def _act_for_account(
     remote: str,
     progress: Optional[dict[str, Any]] = None,
 ) -> None:
-    """Keep or bury the card under its feed's lock, only while the feed is
-    still the MyBangumi feed of the login Mikan acted for."""
+    """Keep or bury the card as one change, only while the feed is still the
+    MyBangumi feed of the login Mikan acted for."""
     rss_id = identity.rss_id
-    async with shared_rss_locks().hold(rss_id) if rss_id is not None else nullcontext():
-        session.expire_all()
+    async with serialized(session):
         feed = await RSSRepository(session).get_by_id(rss_id) if rss_id is not None else None
         if feed is None or not same_my_bangumi_account(feed.url, ticket.rss_url):
             await session.rollback()
@@ -448,8 +460,8 @@ async def _act_for_account(
 
 
 async def _keep_card(session: AsyncSession, identity: CardIdentity, remote: str) -> None:
-    """Detach and disable the card, if it is still the one the user meant."""
-    session.expire_all()
+    """Detach and disable the card, if it is still the one the user meant.
+    Inside ``mutation()``."""
     repo = BangumiRepository(session)
     row = await repo.get_by_id(identity.bangumi_id, fresh=True)
     if (
@@ -469,7 +481,7 @@ async def unsubscribe_card(
     *,
     keep_bangumi: bool = True,
     confirm_shared_rss: bool = False,
-    confirmed_bangumi_ids: Optional[list[int]] = None,
+    confirmed_bangumi_keys: Optional[list[str]] = None,
     manual_mikan_url: Optional[str] = None,
 ) -> dict[str, Any]:
     source = await describe_source(session, bangumi_id)
@@ -529,15 +541,14 @@ async def unsubscribe_card(
         return {"kind": source.kind.value, "remote": remote, "rss_deleted": False, **local}
 
     if source.kind in (SourceKind.SINGLE_RSS, SourceKind.SHARED_RSS):
-        if source.kind == SourceKind.SHARED_RSS and not (confirm_shared_rss and confirmed_bangumi_ids):
+        if source.kind == SourceKind.SHARED_RSS and not (confirm_shared_rss and confirmed_bangumi_keys):
             raise ServiceError(
                 409, "shared_rss_confirm_required",
                 "This RSS feeds other bangumi too. Confirm to remove the whole feed.",
                 "这个 RSS 还供应其他番剧，确认后才会移除整条 RSS。",
                 {"shared_bangumis": source.shared_bangumis, "rss_id": source.rss_id},
             )
-        await session.commit()
-        result = await _stop_feed(session, source, keep_bangumi, confirmed_bangumi_ids)
+        result = await _stop_feed(session, source, identity, keep_bangumi, confirmed_bangumi_keys)
         return {"kind": source.kind.value, "remote": "skipped", **result}
 
     if source.kind == SourceKind.OTHER_AGGREGATE:
@@ -619,29 +630,41 @@ async def mikan_subscribe(
         raise remote_error(exc, sent=True) from None
     if account.epoch != epoch:
         raise _login_changed("subscribed")
-    # The same login as the subscribe: it may have learned its MyBangumi URL.
-    rss_url = account.snapshot().my_bangumi_rss_url
-    feed = bound_feed(await my_bangumi_feeds(session), rss_url)
-    series = await SeriesRepository(session).get_by_mikan_id(mikan_bangumi_id)
-    if series is not None:
+    # Everything local is one change: the feed is chosen here, inside it,
+    # never from a read before the wait (an edit may have moved it to
+    # another account meanwhile).
+    async with serialized(session):
+        if account.epoch != epoch:
+            raise _login_changed("subscribed")
+        # The same login as the subscribe: it may have learned its MyBangumi URL.
+        rss_url = account.snapshot().my_bangumi_rss_url
+        feed = bound_feed(await my_bangumi_feeds(session), rss_url)
         feed_id = feed.id if feed is not None else None
-        async with shared_rss_locks().hold(feed_id) if feed_id is not None else nullcontext():
+        series = await SeriesRepository(session).get_by_mikan_id(mikan_bangumi_id)
+        if series is not None:
             await revive_for_subscribe(
                 session, series.id, subgroup_id, rss_id=feed_id, group_name=subgroup_name,
                 rss_link_of=lambda sg: build_season_rss_url(mikan_bangumi_id, sg),
             )
-            if feed_id is not None:
-                for row in await BangumiRepository(session).list_by_series(series.id):
-                    if row.rss_id is None and subgroup_id in (None, row.mikan_subgroup_id):
-                        row.rss_id = feed_id
+            feeds = {f.id: f for f in await RSSRepository(session).get_all()}
+            for row in await BangumiRepository(session).list_by_series(series.id):
+                if subgroup_id not in (None, row.mikan_subgroup_id):
+                    continue
+                own = feeds.get(row.rss_id)
+                if own is not None and is_my_bangumi_url(own.url) and not same_my_bangumi_account(own.url, rss_url):
+                    # Another account's MyBangumi feed: this account's
+                    # subscribe must not download through it.
+                    row.rss_id = None
+                if row.rss_id is None:
+                    row.rss_id = feed_id
             await session.commit()
-    refresh_rss_id = feed.id if feed is not None and feed.enabled else None
+        refresh_rss_id = feed_id if feed is not None and feed.enabled else None
     scheduled = bool(trigger_refresh and refresh_rss_id is not None)
     if scheduled:
         schedule_feed_refresh(refresh_rss_id)
     return {
         "remote": "subscribed",
-        "aggregate_rss_id": feed.id if feed is not None else None,
+        "aggregate_rss_id": feed_id,
         "refresh_scheduled": scheduled,
     }
 
@@ -668,31 +691,32 @@ async def mikan_unsubscribe(
     if not ticket.still_current(account):
         raise _login_changed(remote)
 
-    repo = BangumiRepository(session)
-    rows = [
-        row for row in await repo.mikan_rules([mikan_bangumi_id])
-        if (subgroup_id is None or row.mikan_subgroup_id == subgroup_id)
-        and not row.unsubscribed
-        and classify_feed(row.rss_aggregate, row.rss_url, 0) == SourceKind.MIKAN_AGGREGATE
-    ]
-    targets = [row.bangumi_id for row in rows if same_my_bangumi_account(row.rss_url, account_rss_url)]
-    skipped = [row.bangumi_id for row in rows if row.bangumi_id not in targets]
-    identities = {
-        bangumi_id: CardIdentity.of(row)
-        for bangumi_id, row in (await repo.get_by_ids(targets)).items()
-    }
-    done: list[int] = []
-    changed: list[int] = []
-    for target in targets:
-        progress = {"done_bangumi_ids": list(done), "pending_bangumi_ids": [t for t in targets if t not in done]}
-        try:
-            await _act_for_account(session, identities[target], ticket, keep_bangumi, remote, progress)
-        except ServiceError as exc:
-            if exc.error_code != "local_changed":
-                raise
-            changed.append(target)
-            continue
-        done.append(target)
+    async with serialized(session):
+        repo = BangumiRepository(session)
+        rows = [
+            row for row in await repo.mikan_rules([mikan_bangumi_id])
+            if (subgroup_id is None or row.mikan_subgroup_id == subgroup_id)
+            and not row.unsubscribed
+            and classify_feed(row.rss_aggregate, row.rss_url, 0) == SourceKind.MIKAN_AGGREGATE
+        ]
+        targets = [row.bangumi_id for row in rows if same_my_bangumi_account(row.rss_url, account_rss_url)]
+        skipped = [row.bangumi_id for row in rows if row.bangumi_id not in targets]
+        identities = {
+            bangumi_id: CardIdentity.of(row)
+            for bangumi_id, row in (await repo.get_by_ids(targets)).items()
+        }
+        done: list[int] = []
+        changed: list[int] = []
+        for target in targets:
+            progress = {"done_bangumi_ids": list(done), "pending_bangumi_ids": [t for t in targets if t not in done]}
+            try:
+                await _act_for_account(session, identities[target], ticket, keep_bangumi, remote, progress)
+            except ServiceError as exc:
+                if exc.error_code != "local_changed":
+                    raise
+                changed.append(target)
+                continue
+            done.append(target)
     result = {"remote": remote, "skipped_bangumi_ids": skipped, "changed_bangumi_ids": changed}
     if keep_bangumi:
         return {**result, "kept_bangumi_ids": done, "deleted_bangumi_ids": []}

@@ -15,6 +15,7 @@ from typing import Any, Optional
 
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from module.concurrency.mutation import serialized
 from module.concurrency.rss_lock import shared_rss_locks
 from module.domain.parser.title_parser import TitleParser
 from module.domain.value_objects import BangumiParsingError
@@ -87,12 +88,29 @@ async def _drain_one(
     row,
     mikan_resolver: Any,
 ) -> str:
-    """Resolve and finalize one pending row; returns the summary key."""
+    """Resolve one pending row over the network, then record what that
+    decided as one change (``mutation()``), against the row as it is now;
+    returns the summary key, or None when the row went meanwhile (the owner
+    resolved it, or its feed was deleted)."""
+    info_hash, rss_id, first_seen_at = row.info_hash, row.rss_id, row.first_seen_at
+    error_msg = None
+    ref = None
     try:
-        ref = await mikan_resolver.resolve(row.info_hash)
+        ref = await mikan_resolver.resolve(info_hash)
     except Exception as exc:
         error_msg = f"{type(exc).__name__}: {exc}"
-        logger.warning("[enrichment_retry] %s failed: %s", row.info_hash, error_msg)
+        logger.warning("[enrichment_retry] %s failed: %s", info_hash, error_msg)
+    async with serialized(session):
+        row = await svc.get(info_hash)
+        if row is None or (row.rss_id, row.first_seen_at) != (rss_id, first_seen_at):
+            return None
+        key = await _record_one(session, svc, rss_repo, row, ref, error_msg)
+        await session.commit()
+        return key
+
+
+async def _record_one(session, svc, rss_repo, row, ref, error_msg) -> str:
+    if error_msg is not None:
         await svc.mark_attempted(row.info_hash, error=error_msg)
         return "still_pending"
 
@@ -110,11 +128,13 @@ async def _drain_one(
     try:
         await finalize_resolved_item(session, item=feed_item, mikan_ref=ref)
     except Exception as exc:
+        info_hash = row.info_hash
         error_msg = f"finalize_failed: {type(exc).__name__}: {exc}"
         logger.exception(
-            "[enrichment_retry] finalize failed for %s: %s", row.info_hash, exc
+            "[enrichment_retry] finalize failed for %s: %s", info_hash, exc
         )
-        await svc.mark_attempted(row.info_hash, error=error_msg)
+        await session.rollback()
+        await svc.mark_attempted(info_hash, error=error_msg)
         return "still_pending"
 
     logger.debug("[enrichment_retry] %s resolved and persisted", row.info_hash)
@@ -135,7 +155,8 @@ async def drain_pending(
     Returns:
         Summary dict with keys: attempted, resolved, still_pending.
 
-    Each row is resolved and committed while its feed's lock
+    Each row is resolved over the network, then recorded and committed in
+    the change queue (``mutation()``), while its feed's lock
     (``shared_rss_locks``) is held; a row whose feed the refresh pipeline or
     a re-subscribe holds waits for the next tick, so the pipeline cannot queue
     a torrent again right after the drain removed it.
@@ -157,8 +178,9 @@ async def drain_pending(
             summary["still_pending"] += 1
             continue
         try:
-            summary[await _drain_one(session, svc, rss_repo, row, mikan_resolver)] += 1
-            await session.commit()
+            key = await _drain_one(session, svc, rss_repo, row, mikan_resolver)
+            if key is not None:
+                summary[key] += 1
         finally:
             lock.release()
 

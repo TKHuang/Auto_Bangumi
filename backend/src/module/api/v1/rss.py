@@ -6,6 +6,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from module.api.middleware.auth import get_current_user
 from module.api.response import u_response
+from module.concurrency.mutation import serialized
 from module.conf import settings
 from module.conf.log import mask_secrets
 from module.database.engine import get_db_session
@@ -126,9 +127,10 @@ async def add_rss(
 )
 async def enable_many_rss(rss_ids: list[int], session: AsyncSession = Depends(get_db_session)):
     rss_repo = RSSRepository(session)
-    for rss_id in rss_ids:
-        await rss_repo.enable(rss_id)
-    await session.commit()
+    async with serialized(session):
+        for rss_id in rss_ids:
+            await rss_repo.enable(rss_id)
+        await session.commit()
     return u_response(ResponseModel(
         status=True, status_code=200,
         msg_en="Enable RSS successfully.", msg_zh="启用 RSS 成功。",
@@ -179,8 +181,9 @@ async def delete_many_rss(
 )
 async def disable_rss(rss_id: int, session: AsyncSession = Depends(get_db_session)):
     rss_repo = RSSRepository(session)
-    result = await rss_repo.disable(rss_id)
-    await session.commit()
+    async with serialized(session):
+        result = await rss_repo.disable(rss_id)
+        await session.commit()
     if result:
         return JSONResponse(
             status_code=200,
@@ -200,9 +203,10 @@ async def disable_rss(rss_id: int, session: AsyncSession = Depends(get_db_sessio
 )
 async def disable_many_rss(rss_ids: list[int], session: AsyncSession = Depends(get_db_session)):
     rss_repo = RSSRepository(session)
-    for rss_id in rss_ids:
-        await rss_repo.disable(rss_id)
-    await session.commit()
+    async with serialized(session):
+        for rss_id in rss_ids:
+            await rss_repo.disable(rss_id)
+        await session.commit()
     return u_response(ResponseModel(
         status=True, status_code=200,
         msg_en="Disable RSS successfully.", msg_zh="禁用 RSS 成功。",
@@ -404,7 +408,7 @@ async def analysis(rss: RSSItem, session: AsyncSession = Depends(get_db_session)
         return _masked_url_response()
     data = await analyser.link_to_data(rss)
     if isinstance(data, BangumiCandidate):
-        return data
+        return mask_candidate_urls([data])[0]
     else:
         return u_response(data)
 

@@ -7,6 +7,7 @@ from typing import TYPE_CHECKING, Any
 
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from module.concurrency.mutation import serialized
 from module.conf.config import settings
 from module.domain.parser.title_parser import TitleParser
 from module.repositories import BangumiRepository, RSSRepository, TorrentRepository
@@ -108,9 +109,12 @@ class PosterService:
             if not poster_link:
                 poster_link = await self.fetch_poster(_title, _season)
             if poster_link:
-                await self.bangumi_repo.update_simple(
-                    bangumi.id, series=SeriesPatch(poster_url=poster_link)
-                )
+                # The fetch is network; the write is one change.
+                async with serialized(self.session):
+                    await self.bangumi_repo.update_simple(
+                        bangumi.id, series=SeriesPatch(poster_url=poster_link)
+                    )
+                    await self.session.commit()
                 logger.info(f"Updated poster for {_title}: {poster_link}")
                 return {
                     "success": True,

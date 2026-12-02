@@ -21,7 +21,7 @@ from dataclasses import dataclass
 
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from module.concurrency.bangumi_lock import hash_locks
+from module.concurrency.mutation import mutation, serialized
 from module.domain.models.torrent import Torrent
 from module.domain.value_objects import OwnedTorrents, TrackedTorrent
 from module.repositories.torrent import TorrentRepository
@@ -49,9 +49,10 @@ async def submit(
     torrent_repo = TorrentRepository(session)
     hashes = [t.hash for t in torrents if t.hash]
     urls = [t.url for t in torrents]
-    # A delete of another bangumi's task of the same hash finishes first
-    # (or waits for this submit); see concurrency/bangumi_lock.py.
-    async with hash_locks(hashes):
+    # Adding a task is a change: it waits for any delete of the same hash
+    # (concurrency/mutation.py). Callers that read rows to decide what to
+    # submit and record it afterwards hold mutation() around all of it.
+    async with mutation():
         held = await _held_before_submit(downloader, hashes) if rollback else None
         ok = await downloader.add_torrents(
             urls=urls,
@@ -139,16 +140,17 @@ async def undo_submitted(
     Only ``submitted`` hashes are removed (pass ``SubmitResult.added``, the
     hashes the downloader did not hold before), and only those no bangumi outside
     ``owner_ids`` also owns: they share one downloader task. If that cannot
-    be read, nothing is removed.
+    be read, nothing is removed. Every rollback of a submit goes through
+    here (the refresh's callers, the recreate, the season collection).
     """
     await session.rollback()
     if not submitted:
         return
     torrent_repo = TorrentRepository(session)
-    # The same locks as a submit and every other delete: a submit of one of
-    # these hashes for another bangumi waits for this delete and adds the
-    # task again, or lands first and is seen here as that bangumi's.
-    async with hash_locks(list(submitted)):
+    # Inside the one queue: a submit of one of these hashes for another
+    # bangumi lands before this delete (and is seen here as that bangumi's)
+    # or after it (and adds the task again).
+    async with serialized(session):
         try:
             shared = await torrent_repo.get_hashes_owned_elsewhere(list(submitted), owner_ids)
         except Exception as e:

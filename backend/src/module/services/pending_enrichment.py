@@ -45,6 +45,13 @@ class PendingEnrichmentService:
         stmt = stmt.on_conflict_do_nothing(index_elements=["info_hash"])
         await self.session.execute(stmt)
 
+    async def get(self, info_hash: str) -> Optional[PendingTorrentEnrichment]:
+        return (
+            await self.session.execute(
+                select(PendingTorrentEnrichment).where(PendingTorrentEnrichment.info_hash == info_hash)
+            )
+        ).scalar_one_or_none()
+
     async def list_pending(self) -> list[PendingTorrentEnrichment]:
         result = await self.session.execute(
             select(PendingTorrentEnrichment).order_by(
@@ -79,52 +86,68 @@ class ResolvedPending:
     short_circuited: bool
 
 
+@dataclass(frozen=True)
+class PendingChanged:
+    """The queued row under the hash is not the one the owner looked at (it
+    went and another feed queued the same hash). Nothing was changed."""
+
+    rss_id: int
+    first_seen_at: Optional[str]
+
+
+def _seen_at(row: PendingTorrentEnrichment) -> Optional[str]:
+    return row.first_seen_at.isoformat() if row.first_seen_at else None
+
+
 async def resolve_with_mikan_url(
     session: AsyncSession,
     info_hash: str,
     mikan_bangumi_url: str,
     title: str,
     season: int,
-) -> Optional[ResolvedPending]:
+    *,
+    expect_rss_id: Optional[int] = None,
+    expect_first_seen_at: Optional[str] = None,
+) -> ResolvedPending | PendingChanged | None:
     """The owner names the Mikan show and subgroup of a queued torrent
     (``https://mikanani.me/Home/Bangumi/<id>#<subgroup>``). None when the
     URL is not of that form or nothing is queued under ``info_hash``.
+
+    ``expect_rss_id`` / ``expect_first_seen_at``: the queued row the owner
+    saw (``GET /pending-resolution``). When the row under the hash now is
+    another one, nothing changes and ``PendingChanged`` says what is queued.
 
     The show is found by its Mikan id (never a title fallback series). Its
     card is, in order: the card already bound to this URL, the enabled card
     of the show and subgroup, the show's tombstone brought back on
     (``revive_for_subscribe``: same id and settings, as any explicit
     subscribe), or a new card. The card is stamped with the URL so later
-    items of the show bind to it; the queued row goes. Commits."""
-    from module.concurrency.rss_lock import shared_rss_locks
+    items of the show bind to it; the queued row goes. All of it, from the
+    read of the queued row through the commit, is one change
+    (``mutation()``). Commits."""
+    from module.concurrency.mutation import serialized
     from module.mikan.parser import parse_canonical_bangumi_url
+    from module.repositories.rss import RSSRepository
 
     ids = parse_canonical_bangumi_url(mikan_bangumi_url)
     if ids is None:
         return None
 
-    async def queued():
-        return (
+    async with serialized(session):
+        row = (
             await session.execute(
                 select(PendingTorrentEnrichment).where(PendingTorrentEnrichment.info_hash == info_hash)
             )
         ).scalar_one_or_none()
-
-    row = await queued()
-    if row is None:
-        return None
-    pending_rss_id = row.rss_id
-    await session.commit()
-    # A card added to the feed waits for a delete of the feed the user
-    # confirmed, and sees the queued row gone with it.
-    async with shared_rss_locks().hold(pending_rss_id):
-        from module.repositories.rss import RSSRepository
-
-        session.expire_all()
-        if await queued() is None:
+        if row is None:
             return None
+        if (expect_rss_id is not None and row.rss_id != expect_rss_id) or (
+            expect_first_seen_at is not None and _seen_at(row) != expect_first_seen_at
+        ):
+            return PendingChanged(row.rss_id, _seen_at(row))
+        pending_rss_id = row.rss_id
         if await RSSRepository(session).get_by_id(pending_rss_id) is None:
-            # The feed was deleted meanwhile; its queue goes with it.
+            # The feed was deleted; its queue goes with it.
             await PendingEnrichmentService(session).remove(info_hash)
             await session.commit()
             return None

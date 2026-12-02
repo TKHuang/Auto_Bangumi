@@ -497,6 +497,7 @@ class TestUpdateVersionRaces:
         """Send ``payload`` and land a poster refresh while its file move
         waits. Returns (save response, refresh response)."""
         import asyncio
+        import time
         from concurrent.futures import ThreadPoolExecutor
         from threading import Event
         from unittest.mock import patch
@@ -512,21 +513,22 @@ class TestUpdateVersionRaces:
 
         mock_dl.move_torrent.side_effect = slow_move
         bangumi_id = url.rsplit("/", 1)[1]
-        with ThreadPoolExecutor(1) as pool:
+        with ThreadPoolExecutor(2) as pool, patch.object(
+            PosterService, "_fetch_mikan_poster", return_value="posters/refresh.jpg"
+        ):
             pending = pool.submit(client.patch, url, json=payload)
             try:
                 assert entered.wait(6)
-                with patch.object(
-                    PosterService, "_fetch_mikan_poster", return_value="posters/refresh.jpg"
-                ):
-                    refresh = client.post(f"/api/v1/bangumi/refresh/poster/{bangumi_id}")
+                refreshing = pool.submit(client.post, f"/api/v1/bangumi/refresh/poster/{bangumi_id}")
+                time.sleep(0.3)
+                assert not refreshing.done(), "the poster write waits for the save in flight"
             finally:
                 release.set()
-            return pending.result(8), refresh
+            return pending.result(8), refreshing.result(8)
 
-    def test_poster_refresh_during_a_slow_save_is_kept(self, authed_client):
-        """D: the final write checks the versions it read; the file move that
-        already happened is still recorded."""
+    def test_poster_refresh_during_a_slow_save_lands_after_it(self, authed_client):
+        """One change at a time: the poster write waits for the save, which
+        moves the files and saves everything; the poster lands after it."""
         client, mock_dl, token = authed_client
         add_non_aggregate_rss(client)
         loaded = get_all_bangumi(client).json()[0]
@@ -546,15 +548,12 @@ class TestUpdateVersionRaces:
         )
 
         assert refresh.status_code == 200, refresh.text
-        assert save.status_code == 409, save.text
-        assert save.json()["error_type"] == "version_conflict"
+        assert save.status_code == 200, save.text
         mock_dl.move_torrent.assert_awaited_once()
         new_path = mock_dl.move_torrent.await_args.args[2]
         after = client.get(f"/api/v1/bangumi/get/{bangumi_id}").json()
         assert after["poster_link"] == "posters/refresh.jpg"
-        assert (after["official_title"], after["filter"]) == (
-            loaded["official_title"], loaded["filter"],
-        )
+        assert (after["official_title"], after["filter"]) == ("Moved Title", "slow")
         assert after["save_path"] == new_path
         from sqlalchemy import select
         from sqlalchemy.orm import Session
@@ -1124,32 +1123,28 @@ class TestUpdateVersionOnlyMovesOnChange:
         assert save.json()["data"]["deleted"] is False
         assert stored["deleted"] is True
 
-    def test_a_disable_keeping_files_does_not_wait_for_a_save_move(self, authed_client):
-        """It touches no downloader task, so it answers at once; the slow save
-        then sees the newer version, records only the folder the files moved
-        to, and asks the user to reload."""
+    def test_a_disable_keeping_files_waits_for_a_save_move_too(self, authed_client):
+        """One change at a time, whatever it touches: the disable runs after
+        the save, which saved the row it read."""
         client, mock_dl, token = authed_client
         answered_during_move, save, disabled, stored = self._disable_during_a_save_move(
             client, mock_dl, delete_files=False
         )
 
-        assert answered_during_move
-        assert disabled.status_code == 200, disabled.text
-        assert save.status_code == 409, save.text
-        assert save.json()["error_type"] == "version_conflict"
+        assert not answered_during_move
+        assert (save.status_code, disabled.status_code) == (200, 200), save.text
         assert stored["deleted"] is True
         assert "Moved Title" in stored["save_path"]
 
-    def test_only_a_location_change_or_a_file_delete_waits_for_the_lock(
-        self, authed_client
-    ):
-        """A filter edit sent as the full WebUI form, and a disable that keeps
-        files, finish while a refresh submit holds the bangumi's lock."""
+    def test_every_change_waits_for_the_one_in_flight(self, authed_client):
+        """A filter edit and a disable that keeps files wait while a refresh
+        submit holds the change queue, then both go through."""
         import asyncio
+        import time
         from concurrent.futures import ThreadPoolExecutor
         from threading import Event
 
-        from module.concurrency.bangumi_lock import bangumi_locks
+        from module.concurrency.mutation import mutation
 
         client, mock_dl, token = authed_client
         add_non_aggregate_rss(client)
@@ -1158,25 +1153,27 @@ class TestUpdateVersionOnlyMovesOnChange:
         held, release = Event(), Event()
 
         async def hold():
-            async with bangumi_locks([bangumi_id]):
+            async with mutation():
                 held.set()
                 await asyncio.to_thread(release.wait, 8)
 
-        with ThreadPoolExecutor(1) as pool:
+        with ThreadPoolExecutor(3) as pool:
             holder = pool.submit(client.portal.call, hold)
             try:
                 assert held.wait(6)
-                save = client.patch(
+                save = pool.submit(
+                    client.patch,
                     f"/api/v1/bangumi/update/{bangumi_id}",
                     json=_edit_from(loaded, filter="HEVC"),
                 )
-                disabled = client.delete(f"/api/v1/bangumi/disable/{bangumi_id}?file=false")
-                assert not holder.done()
+                time.sleep(0.3)
+                assert not save.done()
             finally:
                 release.set()
             holder.result(8)
-
-        assert (save.status_code, disabled.status_code) == (200, 200), save.text
+            assert save.result(8).status_code == 200
+        disabled = client.delete(f"/api/v1/bangumi/disable/{bangumi_id}?file=false")
+        assert disabled.status_code == 200
 
 
 # ---------------------------------------------------------------------------

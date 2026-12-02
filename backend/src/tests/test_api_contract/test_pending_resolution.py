@@ -388,3 +388,18 @@ class TestResolvePending:
             "short_circuited": short_circuited,
         }
         assert resolve.await_args.args[1:] == ("h1", self._URL, "Test Anime", 2)
+
+    @pytest.mark.asyncio
+    async def test_another_queued_row_under_the_hash_answers_409(self, client: TestClient) -> None:
+        from module.services.pending_enrichment import PendingChanged
+
+        seen = "2024-01-01T00:00:00+00:00"
+        resolve = AsyncMock(return_value=PendingChanged(2, "2024-02-01T00:00:00+00:00"))
+        with patch("module.api.v1.pending_resolution.resolve_with_mikan_url", resolve):
+            resp = client.post(
+                "/api/v1/pending-resolution/h1/resolve",
+                json={"mikan_bangumi_url": self._URL, "title": "Test Anime", "rss_id": 1, "first_seen_at": seen},
+            )
+
+        assert resp.status_code == 409
+        assert resolve.await_args.kwargs == {"expect_rss_id": 1, "expect_first_seen_at": seen}

@@ -248,7 +248,7 @@ class TestDeleteRSS:
             response = client.delete("/api/v1/rss/delete/1", params={"file": True})
 
             assert response.status_code == 200
-            assert [c.args for c in mock_repo.collect_cascade_hashes.await_args_list] == [(1,), (1,)]
+            assert [c.args for c in mock_repo.collect_cascade_hashes.await_args_list] == [(1,)]
             dl.torrents_delete.assert_awaited_once()
             args, kwargs = dl.torrents_delete.call_args
             assert list(args[0]) == hashes
@@ -303,10 +303,8 @@ class TestDeleteManyRSS:
             mock_t_cls.return_value = mock_t
             mock_repo = AsyncMock()
             mock_repo_cls.return_value = mock_repo
-            # Each feed's hashes are read, then read again under their locks.
-            mock_repo.collect_cascade_hashes.side_effect = [
-                ["h1"], ["h1"], ["h2", "h3"], ["h2", "h3"], [],
-            ]
+            # Each feed's hashes are read once, inside the change queue.
+            mock_repo.collect_cascade_hashes.side_effect = [["h1"], ["h2", "h3"], []]
             mock_repo.cascade_delete.return_value = True
 
             dl = AsyncMock()
@@ -320,7 +318,7 @@ class TestDeleteManyRSS:
             )
 
             assert response.status_code == 200
-            assert mock_repo.collect_cascade_hashes.await_count == 5
+            assert mock_repo.collect_cascade_hashes.await_count == 3
             assert dl.torrents_delete.await_count == 2
             called_hashes = [list(c.args[0]) for c in dl.torrents_delete.await_args_list]
             assert called_hashes == [["h1"], ["h2", "h3"]]

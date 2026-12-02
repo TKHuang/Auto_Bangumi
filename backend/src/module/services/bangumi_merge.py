@@ -22,7 +22,7 @@ from typing import Optional
 
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from module.concurrency.bangumi_lock import bangumi_locks, series_locks
+from module.concurrency.mutation import serialized
 from module.domain.models.bangumi import Bangumi
 from module.domain.models.merge_history import BangumiMergeHistory
 from module.domain.models.torrent import Torrent, TorrentState
@@ -92,15 +92,10 @@ async def merge_and_commit(
     merge_reason: str,
     merged_by: str,
 ) -> BangumiMergeHistory:
-    """``BangumiMergeService.merge`` and its commit.
-
-    When the loser has torrent rows, both bangumi's locks are held from the
-    merge's reads through the commit, so a refresh submit of a loser row
-    in flight is recorded before the row moves to the winner. A merge that
-    moves no row takes no lock. Raises ValueError like ``merge``.
-    """
-    moves_rows = await TorrentRepository(session).has_rows_of(loser_id)
-    async with bangumi_locks([winner_id, loser_id] if moves_rows else []):
+    """``BangumiMergeService.merge`` and its commit, in one ``mutation()``
+    block: no refresh submit, enable or undo lands between the merge's
+    reads and its commit. Raises ValueError like ``merge``."""
+    async with serialized(session):
         history = await BangumiMergeService(session).merge(
             winner_id=winner_id,
             loser_id=loser_id,
@@ -114,36 +109,15 @@ async def merge_and_commit(
 async def undo_and_commit(
     session: AsyncSession, *, history_id: int, undone_by: str
 ) -> BangumiMergeHistory:
-    """``BangumiMergeService.undo`` and its commit.
-
-    When the merge moved or dropped torrent rows, both bangumi's locks are
-    held from the undo's reads through the commit, so a refresh submit of a
-    winner row in flight is recorded before the row moves back to the loser.
-    An undo that moves no row takes no bangumi lock. The loser's series lock
-    is held from the check that no other card shows its show through the
-    commit, as ``enable_rule`` holds it, so the two never both bring a card
-    of one show back. Raises ValueError like ``undo``.
-    """
-    history = await BangumiMergeHistoryRepository(session).get_by_id(history_id)
-    loser = (
-        await BangumiRepository(session).get_by_id(history.loser_bangumi_id)
-        if history is not None and history.loser_bangumi_id is not None else None
-    )
-    series = [loser.series_id] if loser is not None else []
-    ids: list[int] = []
-    if history is not None and (
-        json.loads(history.moved_torrent_ids or "[]")
-        or json.loads(history.dropped_torrents or "[]")
-    ):
-        ids = [
-            i for i in (history.winner_bangumi_id, history.loser_bangumi_id)
-            if i is not None
-        ]
-    await session.commit()
-    async with bangumi_locks(ids), series_locks(series):
+    """``BangumiMergeService.undo`` and its commit, in one ``mutation()``
+    block: the check that no other card the WebUI lists holds the loser's
+    show and the restore see the same rows, so an enable, a subscribe or a
+    refresh never brings a second card of the show back in between. Raises
+    ValueError like ``undo`` (and rolls back)."""
+    async with serialized(session):
         try:
             history = await BangumiMergeService(session).undo(
-                history_id=history_id, undone_by=undone_by, series_id=series[0] if series else None
+                history_id=history_id, undone_by=undone_by
             )
         except ValueError:
             await session.rollback()
@@ -237,7 +211,6 @@ class BangumiMergeService:
         *,
         history_id: int,
         undone_by: str,
-        series_id: Optional[int] = None,
     ) -> BangumiMergeHistory:
         """Reverse a previous merge by restoring the loser bangumi.
 
@@ -270,8 +243,6 @@ class BangumiMergeService:
         loser = await self._bangumi_repo.get_by_id(history.loser_bangumi_id, fresh=True)
         if loser is None:
             raise ValueError(f"loser bangumi id={history.loser_bangumi_id} missing")
-        if series_id is not None and loser.series_id != series_id:
-            raise ValueError("the loser moved to another show meanwhile; retry the undo")
         winner = await self._bangumi_repo.get_by_id(history.winner_bangumi_id, fresh=True)
 
         # One card per show: a card added for the loser's show after the
@@ -321,11 +292,6 @@ class BangumiMergeService:
         history.undone_by = undone_by
 
         await self.session.flush()
-        # A subscribe takes no series lock and may have brought a card of the
-        # show back since the check. From the flush on, no other connection
-        # can commit until this one does, so this second check is final; the
-        # caller rolls the undo back on the ValueError.
-        await self._refuse_taken_show(loser)
         return history
 
     async def _refuse_taken_show(self, loser: Bangumi) -> None:

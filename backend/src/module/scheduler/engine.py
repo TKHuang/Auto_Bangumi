@@ -21,6 +21,8 @@ import logging
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field
 
+from module.concurrency.mutation import checked_entry
+
 logger = logging.getLogger(__name__)
 
 Job = Callable[[], Awaitable[None]]
@@ -130,7 +132,8 @@ class AsyncScheduler:
             async with lock:
                 schedule.running = True
                 try:
-                    await schedule.func()
+                    with checked_entry(f"job {schedule.id}"):
+                        await schedule.func()
                 except Exception:
                     logger.exception(f"Scheduled job {schedule.id} failed")
                 finally:

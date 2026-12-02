@@ -175,14 +175,14 @@ async def test_n3_a_feed_moved_to_another_account_while_mikan_answers_is_left_al
     downloader.torrents_delete.assert_not_awaited()
 
 
-async def test_n3_a_feed_url_edit_waits_for_the_feed_lock(db_session):
-    from module.concurrency.rss_lock import shared_rss_locks
+async def test_n3_a_feed_url_edit_waits_for_the_change_in_flight(db_session):
+    from module.concurrency.mutation import mutation
     from module.models import RSSUpdate
     from module.services.rss_feeds import update_feed
 
     await _feed(db_session, 1, MY_BANGUMI, aggregate=True)
     await db_session.commit()
-    async with shared_rss_locks().hold(1):
+    async with mutation():
         edit = asyncio.create_task(update_feed(db_session, 1, RSSUpdate(url=OTHER_ACCOUNT)))
         await asyncio.sleep(0.05)
         assert not edit.done(), "a feed edit waits while an unsubscribe holds the feed"
@@ -215,7 +215,7 @@ async def test_n4_a_pending_resolve_during_a_feed_delete_waits_for_it(db_session
     async def delete(*_a, **_k):
         tasks.append(asyncio.create_task(resolve_in_other_session()))
         await asyncio.sleep(0.05)
-        assert not tasks[0].done(), "the resolve waits for the feed's lock"
+        assert not tasks[0].done(), "the resolve waits for the change in flight"
         return True
 
     downloader.torrents_delete.side_effect = delete
@@ -589,11 +589,12 @@ async def test_n11_a_merge_started_while_an_enable_checks_the_card_never_leaves_
     assert loser.deleted and not loser.active
 
 
-async def test_n11_an_enable_whose_show_got_another_card_after_its_check_is_refused(db_session):
-    """TLC's path with the series lock on enable, merge and undo: the enable
-    of card 1 checks the show; meanwhile another session unsubscribes card 1,
-    subscribes the show again (card 2 comes back) and disables card 2. None
-    of those takes the series lock, so only the enable's write can notice."""
+async def test_n11_changes_started_while_an_enable_checks_the_show_wait_for_it(db_session):
+    """TLC's path before the queue: while the enable of card 1 checks the
+    show, another session unsubscribes card 1, subscribes the show again
+    (card 2 comes back) and disables card 2. Now they wait for the enable
+    and run after it, so the show still ends with one card."""
+    from module.concurrency.mutation import mutation
     from module.repositories.bangumi import BangumiRepository
     from module.services import bangumi_rules
 
@@ -611,33 +612,36 @@ async def test_n11_an_enable_whose_show_got_another_card_after_its_check_is_refu
 
     async def unsubscribe_resubscribe_disable():
         async with _other_session(db_session) as other:
-            await BangumiRepository(other).bury(1)
-            await other.commit()
-            revived = await bangumi_rules.revive_for_subscribe(
-                other, 1, 371, rss_id=None, rss_link_of=lambda sg: f"rss/{sg}"
-            )
-            await other.commit()
-            assert revived == [2]
-            assert (await bangumi_rules.disable_rule(other, 2, delete_files=False)).status
+            async with mutation():
+                await BangumiRepository(other).bury(1)
+                await other.commit()
+                revived = await bangumi_rules.revive_for_subscribe(
+                    other, 1, 371, rss_id=None, rss_link_of=lambda sg: f"rss/{sg}"
+                )
+                await other.commit()
+            assert (await bangumi_rules.disable_rule(other, revived[0], delete_files=False)).status
 
-    async def enable_reads_then_others_run(repo, *args, **kwargs):
+    async def enable_reads_then_others_start(repo, *args, **kwargs):
         found = await original(repo, *args, **kwargs)
         if kwargs.get("exclude") == 1 and not others:
             others.append(asyncio.create_task(unsubscribe_resubscribe_disable()))
-            await others[0]
+            await asyncio.sleep(0.05)
+            assert not others[0].done(), "the other changes wait for the enable"
         return found
 
-    with patch.object(BangumiRepository, "cards_of_identity", enable_reads_then_others_run):
+    with patch.object(BangumiRepository, "cards_of_identity", enable_reads_then_others_start):
         result = await bangumi_rules.enable_rule(db_session, 1)
+    await others[0]
 
-    assert result.status_code == 409
-    assert await _listed_of_identity(db_session) == [2]
+    assert result.status
+    assert len(await _listed_of_identity(db_session)) == 1
 
 
-async def test_n11_an_undo_whose_show_came_back_after_its_check_is_refused(db_session):
-    """The undo checks the loser's show; meanwhile another session subscribes
-    the show again, which brings the buried card back and takes no series
-    lock. Restoring the disabled loser then would list two cards."""
+async def test_n11_a_subscribe_started_while_an_undo_checks_the_show_waits_for_it(db_session):
+    """The undo checks the loser's show; a subscribe of the show started
+    meanwhile waits for it, then turns the restored (disabled) loser back
+    on instead of reviving the hidden tombstone beside it."""
+    from module.concurrency.mutation import mutation
     from module.repositories.bangumi import BangumiRepository
     from module.services import bangumi_rules
     from module.services.bangumi_merge import undo_and_commit
@@ -647,25 +651,26 @@ async def test_n11_an_undo_whose_show_came_back_after_its_check_is_refused(db_se
     others: list[asyncio.Task] = []
 
     async def resubscribe():
-        async with _other_session(db_session) as other:
+        async with _other_session(db_session) as other, mutation():
             revived = await bangumi_rules.revive_for_subscribe(
                 other, 1, 371, rss_id=None, rss_link_of=lambda sg: f"rss/{sg}"
             )
             await other.commit()
-            assert revived == [3]
+            return revived
 
-    async def undo_reads_then_resubscribe_runs(repo, *args, **kwargs):
+    async def undo_reads_then_resubscribe_starts(repo, *args, **kwargs):
         found = await original(repo, *args, **kwargs)
         if kwargs.get("exclude") == 2 and not others:
             others.append(asyncio.create_task(resubscribe()))
-            await others[0]
+            await asyncio.sleep(0.05)
+            assert not others[0].done(), "the subscribe waits for the undo"
         return found
 
-    with patch.object(BangumiRepository, "cards_of_identity", undo_reads_then_resubscribe_runs):
-        with pytest.raises(ValueError, match="undo unavailable"):
-            await undo_and_commit(db_session, history_id=history_id, undone_by="user")
+    with patch.object(BangumiRepository, "cards_of_identity", undo_reads_then_resubscribe_starts):
+        await undo_and_commit(db_session, history_id=history_id, undone_by="user")
+    assert await others[0] == [2]
 
-    assert await _listed_of_identity(db_session) == [3]
+    assert await _listed_of_identity(db_session) == [2]
 
 
 # ------------------------- N12: a refused delete is not a done delete

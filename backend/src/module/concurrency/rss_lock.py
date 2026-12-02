@@ -14,7 +14,7 @@ from __future__ import annotations
 from contextlib import asynccontextmanager
 from typing import AsyncIterator, Optional
 
-from module.concurrency.bangumi_lock import KeyedLocks
+from module.concurrency.keyed_locks import KeyedLocks
 
 
 class _HeldFeed:

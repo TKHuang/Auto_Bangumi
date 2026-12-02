@@ -22,7 +22,7 @@ from typing import Optional
 
 from sqlalchemy.ext.asyncio import AsyncSession  # type: ignore[unused-import]  # used in type hints below
 
-from ...concurrency.bangumi_lock import bangumi_locks
+from ...concurrency.mutation import serialized
 from ...concurrency.registry import build_mikan_limiter_from_settings
 from ...concurrency.rss_lock import shared_rss_locks
 from ...conf import settings
@@ -119,11 +119,12 @@ async def _trigger_downloads(
 ) -> None:
     """Send every torrent ``get_downloadable`` returns to the downloader.
 
-    One torrent at a time, holding its bangumi's lock: READ it again,
-    NETWORK through ``submit`` with no write pending, then a SHORT WRITE of
-    that one row, committed before the lock is released. So no SQLite write
-    lock is held while the downloader answers, and the rest of the run sees
-    what the WebUI wrote meanwhile:
+    One torrent at a time, each one change in the queue (``mutation()``):
+    READ it again, NETWORK through ``submit`` with no write pending, then a
+    SHORT WRITE of that one row, committed before the queue moves on. So no
+    SQLite write lock is held while the downloader answers, a WebUI change
+    waits for at most one submit, and the rest of the run sees what the
+    WebUI wrote meanwhile:
 
     - a disable, delete or move of the bangumi waits for the one submit in
       flight, then sees it recorded and acts on its task with the user's
@@ -142,14 +143,14 @@ async def _trigger_downloads(
 
     owners = [(t.id, t.bangumi_id) for t in downloadable]
     for torrent_id, bangumi_id in owners:
-        async with bangumi_locks([bangumi_id]):
+        async with serialized(session):
             await _submit_one(session, downloader, torrent_id, bangumi_id)
 
 
 async def _submit_one(
     session: AsyncSession, downloader, torrent_id: int, bangumi_id: int
 ) -> None:
-    """Submit and record one torrent. The caller holds ``bangumi_id``'s lock."""
+    """Submit and record one torrent, inside ``mutation()``."""
     rows = await TorrentRepository(session).downloadable_with_owner(torrent_id)
     if rows is None:
         return
@@ -436,8 +437,9 @@ async def run_refresh_once(rss_id: int | None = None) -> RefreshRunResult:
                             "[rss_refresh] fetch failed rss_id=%d name=%s: %s",
                             rss.id, rss.name, exc,
                         )
-                        await rss_repo.update_status(rss.id, "Error", feed_error_text(exc))
-                        await session.commit()
+                        async with serialized(session):
+                            await rss_repo.update_status(rss.id, "Error", feed_error_text(exc))
+                            await session.commit()
                         continue
 
                     feed_items: list[FeedItem] = []
@@ -489,8 +491,9 @@ async def run_refresh_once(rss_id: int | None = None) -> RefreshRunResult:
                         )
                         continue
 
-                    await rss_repo.update_status(rss.id, "Success", None)
-                    await session.commit()
+                    async with serialized(session):
+                        await rss_repo.update_status(rss.id, "Success", None)
+                        await session.commit()
 
                     await _run_eps_completion(
                         session,

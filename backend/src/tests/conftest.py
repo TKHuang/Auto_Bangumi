@@ -1,5 +1,6 @@
 import asyncio
 import json
+import os
 from pathlib import Path
 from typing import AsyncGenerator
 
@@ -19,7 +20,13 @@ import module.domain.models.torrent  # noqa: F401
 
 # Import every model module so its __tablename__ registers with Base.metadata.
 import module.domain.models.user  # noqa: F401
+from module.concurrency.mutation import install_mutation_guard
 from module.domain.models.base import Base
+
+# A request or a scheduled job that writes rules, feeds, torrents, pending
+# items or the merge history outside mutation() fails the test.
+os.environ.setdefault("AB_STRICT_MUTATIONS", "1")
+install_mutation_guard()
 
 
 @pytest.fixture(scope="session")

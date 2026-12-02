@@ -14,6 +14,7 @@ stale page gets 409; a choice the hold does not allow gets 422.
 
 from __future__ import annotations
 
+import functools
 import logging
 from collections import defaultdict
 from dataclasses import replace
@@ -23,7 +24,7 @@ from typing import Any, Optional
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from module.concurrency.bangumi_lock import bangumi_locks
+from module.concurrency.mutation import serialized
 from module.domain.episode_naming import (
     is_slot_key,
     official_stem,
@@ -65,6 +66,18 @@ from module.repositories.torrent import TorrentRepository
 logger = logging.getLogger(__name__)
 
 SWAP_LIST_MAX = 100
+
+
+def _one_change(fn):
+    """Run a version-center action as one change (``mutation()``): its
+    checks of the slot and its writes see the same rows."""
+
+    @functools.wraps(fn)
+    async def run(session, *args, **kwargs):
+        async with serialized(session):
+            return await fn(session, *args, **kwargs)
+
+    return run
 
 
 def _reply(status_code: int, data: Optional[dict] = None, error_type: Optional[str] = None,
@@ -429,6 +442,7 @@ async def list_conflicts(session: AsyncSession, bangumi_id: Optional[int]) -> Re
     return _reply(200, data={"conflicts": items})
 
 
+@_one_change
 async def switch(
     session: AsyncSession,
     slot_id: int,
@@ -480,6 +494,7 @@ async def switch(
                   en="Pinned the version in use", zh="已鎖定使用中的版本")
 
 
+@_one_change
 async def follow_latest(session: AsyncSession, slot_id: int, slot_version: int) -> ResponseModel:
     """Unpin, then request a swap when the newest of the line is not active."""
     repo = EpisodeVersionRepository(session)
@@ -521,6 +536,7 @@ async def follow_latest(session: AsyncSession, slot_id: int, slot_version: int) 
                   en="Following the latest version", zh="已恢復自動追蹤最新")
 
 
+@_one_change
 async def retry_swap(session: AsyncSession, swap_id: int) -> ResponseModel:
     repo = EpisodeVersionRepository(session)
     swap = await repo.get_swap(swap_id, fresh=True)
@@ -548,6 +564,7 @@ async def retry_swap(session: AsyncSession, swap_id: int) -> ResponseModel:
     return _reply(202, data={"swap_id": new_id}, en="Retrying the switch", zh="已重新開始換版")
 
 
+@_one_change
 async def cancel_swap(session: AsyncSession, swap_id: int) -> ResponseModel:
     repo = EpisodeVersionRepository(session)
     swap = await repo.get_swap(swap_id, fresh=True)
@@ -566,6 +583,7 @@ async def cancel_swap(session: AsyncSession, swap_id: int) -> ResponseModel:
                   en="Switch cancelled", zh="已取消換版")
 
 
+@_one_change
 async def resolve_conflict(
     session: AsyncSession,
     slot_id: int,
@@ -721,12 +739,10 @@ async def _keep_current(session, slot, target, group, reason, episode_key) -> Re
     from module.services.version_swap import retire_member_file
 
     repo = EpisodeVersionRepository(session)
-    if await repo.inflight_swap(slot.id) is not None:
-        return _in_flight()
-    lock_ids = await repo.bangumi_ids_of_slot(slot.id)
     member_id, slot_id = target.id, slot.id
-    await session.commit()
-    async with bangumi_locks(lock_ids):
+    async with serialized(session):
+        if await repo.inflight_swap(slot_id) is not None:
+            return _in_flight()
         try:
             outcome = await retire_member_file(session, create_downloader(settings), _policy(), member_id)
         except Exception as e:

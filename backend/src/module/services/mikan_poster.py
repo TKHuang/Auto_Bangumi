@@ -14,7 +14,7 @@ import re
 from pathlib import Path
 from typing import Optional
 
-from module.concurrency.bangumi_lock import KeyedLocks
+from module.concurrency.keyed_locks import KeyedLocks
 from module.mikan.account_client import MikanAccountClient, MikanAccountError
 from module.services.mikan_errors import ServiceError, remote_error
 

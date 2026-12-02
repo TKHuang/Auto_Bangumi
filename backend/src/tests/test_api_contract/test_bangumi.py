@@ -520,10 +520,10 @@ class TestDeleteManyBangumi:
             ["own1111"], mock_t.tracked_with_ownership.return_value, delete_files=True
         )
         mock_t.tracked_with_ownership.assert_awaited_once_with(["own1111"])
-        # read, then read again under the hash lock
+        # read once, inside the change queue
         assert [c.args for c in mock_t.get_hashes_owned_elsewhere.await_args_list] == [
             (["own1111", "shared2222"], {2}),
-        ] * 2
+        ]
 
 
 class TestDisableBangumi:
@@ -831,20 +831,6 @@ class TestActivatePendingBangumi:
             response = client.post("/api/v1/bangumi/1/activate")
             assert response.status_code == 400
             assert "msg_en" in response.json()
-
-    @pytest.mark.asyncio
-    async def test_activate_returns_conflict_when_already_running(self, client):
-        with patch(
-            "module.services.bangumi_download.try_acquire_bangumi_activation_lock",
-            new=AsyncMock(return_value=None),
-        ), patch("module.services.bangumi_download.BangumiRepository") as mock_b_cls, patch(
-            "module.services.bangumi_download.RSSEngine"
-        ) as mock_engine:
-            response = client.post("/api/v1/bangumi/1/activate")
-
-        assert response.status_code == 409
-        mock_b_cls.assert_not_called()
-        mock_engine.download_bangumi.assert_not_called()
 
 
 class TestRetriggerRename:

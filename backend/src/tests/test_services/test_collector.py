@@ -1319,69 +1319,58 @@ class TestRecreateCleansExpiredTaskFiles:
         assert cloud.trashed == []
 
     @pytest.mark.asyncio
-    async def test_keeps_a_task_a_refresh_submits_for_the_new_bangumi(self, db_session):
-        """A refresh holding the new bangumi's lock records hash ``a`` while the
-        recreate is about to remove the old bangumi's ``a``: the new
-        subscription's task and folder stay."""
+    async def test_a_refresh_submit_started_during_the_recreate_waits_for_all_of_it(
+        self, db_session
+    ):
+        """One change at a time: a refresh that wants to record hash ``a``
+        for the new bangumi while the recreate removes the old bangumi's
+        tasks waits for the whole recreate, then records it."""
         import asyncio
-        from contextlib import asynccontextmanager
 
         from sqlalchemy.ext.asyncio import AsyncSession
 
+        from module.concurrency.mutation import mutation
         from module.repositories.bangumi import BangumiRepository
         from module.repositories.torrent import TorrentRepository
-        from module.services import collector
 
         series = await _add_series(db_session, "Anime Comp")
         rss = await _rss(db_session, "https://example.com/rss/comp")
-        old = await self._old_bangumi(db_session, series, rss, "a")
-        other_rss = await _rss(db_session, "https://example.com/rss/other")
-        await BangumiRepository(db_session).create({
-            "series_id": (await _add_series(db_session, "Anime Other")).id,
-            "group_name": "OtherGroup",
-            "rss_link": other_rss.url,
-            "rss_id": other_rss.id,
-            "filter": "",
-        })
+        await self._old_bangumi(db_session, series, rss, "a")
         await db_session.commit()
         cloud = _ExpiredTaskCloud(self.FOLDER)
-        real_locks = collector.bangumi_locks
+        real_delete = cloud.torrents_delete
         refreshes: list[asyncio.Task] = []
 
-        async def refresh(bangumi_id: int, holding: asyncio.Event):
-            async with real_locks([bangumi_id]):
-                holding.set()
-                await asyncio.sleep(0.2)
+        async def refresh():
+            async with mutation():
                 async with AsyncSession(db_session.bind, expire_on_commit=False) as other:
+                    [new] = await BangumiRepository(other).get_by_rss(rss.id)
                     await TorrentRepository(other).create({
                         "name": "[TestGroup] Anime Comp a",
                         "url": "https://example.com/a.torrent",
                         "hash": "a",
-                        "bangumi_id": bangumi_id,
+                        "bangumi_id": new.id,
                         "rss_id": rss.id,
                         "downloaded": True,
                         "pikpak_cloud_path": self.FOLDER,
                     })
                     await other.commit()
 
-        @asynccontextmanager
-        async def locks(ids):
-            if not refreshes:
-                async with AsyncSession(db_session.bind) as other:
-                    [new] = await BangumiRepository(other).get_by_rss(rss.id)
-                holding = asyncio.Event()
-                refreshes.append(asyncio.create_task(refresh(new.id, holding)))
-                await holding.wait()
-            async with real_locks(ids):
-                yield
+        async def delete_while_a_refresh_waits(hashes, tracked, delete_files=True):
+            refreshes.append(asyncio.create_task(refresh()))
+            await asyncio.sleep(0.05)
+            assert not refreshes[0].done()
+            return await real_delete(hashes, tracked, delete_files)
 
-        with patch.object(collector, "bangumi_locks", locks):
-            await self._recreate(db_session, series, rss, cloud)
+        cloud.torrents_delete = delete_while_a_refresh_waits
+        await self._recreate(db_session, series, rss, cloud)
+        assert not refreshes[0].done()
         await refreshes[0]
 
+        assert cloud.deleted == [["a"]]
         [new] = await BangumiRepository(db_session).get_by_rss(rss.id)
-        assert new.id != old.id
-        assert (cloud.deleted, cloud.trashed) == ([], [])
+        rows = await TorrentRepository(db_session).get_by_bangumi(new.id, fresh=True)
+        assert [t.hash for t in rows] == ["a"]
 
 
 def _fail_to_resolve(title: str):

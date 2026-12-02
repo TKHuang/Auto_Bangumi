@@ -6,7 +6,7 @@ from dataclasses import dataclass, field
 
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from module.concurrency.bangumi_lock import bangumi_locks
+from module.concurrency.mutation import serialized
 from module.domain.filters import excludes_by_filter
 from module.domain.models.bangumi import Bangumi
 from module.domain.models.torrent import Torrent
@@ -68,7 +68,8 @@ class RSSEngine:
         This mirrors eps_complete_from_source for manual review: a bangumi
         discovered from aggregate RSS can preview the whole source feed before
         activation, while keeping every torrent undownloaded until the user
-        confirms the selection.
+        confirms the selection. The feed is fetched outside ``mutation()``;
+        the bangumi is read again and the rows written and committed inside.
         """
         bangumi_repo = BangumiRepository(session)
         bangumi = await bangumi_repo.get_by_id(bangumi_id)
@@ -98,6 +99,18 @@ class RSSEngine:
             )
             return 0
 
+        async with serialized(session):
+            bangumi = await bangumi_repo.get_by_id(bangumi_id)
+            if not bangumi or not bangumi.pending_review or not bangumi.rss_link:
+                return 0
+            inserted = await RSSEngine._record_pending_candidates(session, bangumi, all_torrents)
+            await session.commit()
+            return inserted
+
+    @staticmethod
+    async def _record_pending_candidates(
+        session: AsyncSession, bangumi: Bangumi, all_torrents: list[Torrent]
+    ) -> int:
         mikan_bangumi_id, mikan_subgroup_id = extract_mikan_ids_from_rss(
             bangumi.rss_link
         )
@@ -166,9 +179,8 @@ class RSSEngine:
     ) -> BackfillResult:
         """Download all episodes for bangumi (collection/backfill).
 
-        Fetch the bangumi's feed with no lock held, then hold its lock
-        (``bangumi_locks``) from a fresh read of the bangumi through the
-        commit: READ, NETWORK through ``submit``, then a SHORT WRITE. So a
+        Fetch the bangumi's feed outside the change queue, then hold
+        ``mutation()`` from a fresh read of the bangumi through the commit: READ, NETWORK through ``submit``, then a SHORT WRITE. So a
         disable, delete or move of the bangumi waits for this submit and
         sees it recorded, and one that came first is seen here: a bangumi
         disabled meanwhile gets no submit. No DB write lock is held during
@@ -202,7 +214,7 @@ class RSSEngine:
         if not all_torrents:
             return BackfillResult(ok=False, message="No torrents found in RSS feed")
 
-        async with bangumi_locks([bangumi_id]):
+        async with serialized(session):
             return await RSSEngine._download_locked(
                 session, downloader, bangumi_id, all_torrents, included_hashes
             )
@@ -215,8 +227,7 @@ class RSSEngine:
         all_torrents: list[Torrent],
         included_hashes: list[str] | None,
     ) -> BackfillResult:
-        """``download_bangumi`` after the fetch. The caller holds
-        ``bangumi_id``'s lock."""
+        """``download_bangumi`` after the fetch, inside ``mutation()``."""
         bangumi_repo = BangumiRepository(session)
         torrent_repo = TorrentRepository(session)
 

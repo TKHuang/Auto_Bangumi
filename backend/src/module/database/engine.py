@@ -9,6 +9,12 @@ from sqlalchemy.ext.asyncio import (
     create_async_engine,
 )
 
+from module.concurrency.mutation import install_mutation_guard
+
+# Every change to the guarded tables in a request or a job must run inside
+# mutation() (concurrency/mutation.py).
+install_mutation_guard()
+
 DATA_DIR = Path("data")
 DATA_DIR.mkdir(exist_ok=True)
 DB_PATH = DATA_DIR / "bangumi.db"

@@ -4,8 +4,7 @@ import logging
 
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from module.concurrency.activation_lock import try_acquire_bangumi_activation_lock
-from module.concurrency.bangumi_lock import bangumi_locks
+from module.concurrency.mutation import serialized
 from module.conf import settings
 from module.conf.const import is_mikan_season_rss
 from module.domain.filters import excludes_by_filter
@@ -29,29 +28,13 @@ def _response(status_code: int, msg_en: str, msg_zh: str) -> ResponseModel:
 
 async def redownload_torrent(session: AsyncSession, torrent_id: int) -> ResponseModel:
     """Delete the torrent's task and add it again for its bangumi, or for
-    the bangumi its name matches when it has none. Holds the locks of the
-    bangumi it belongs to and the one it is added for, from a fresh read
-    through the commit, so a refresh submit or a disable with files of
-    either one does not run in between."""
-    found = await _redownload_owners(session, torrent_id, fresh=False)
-    if isinstance(found, ResponseModel):
-        return found
-    locked = _owner_ids(*found)
-    async with bangumi_locks(locked):
+    the bangumi its name matches when it has none, as one change
+    (``mutation()``) from a fresh read through the commit."""
+    async with serialized(session):
         found = await _redownload_owners(session, torrent_id, fresh=True)
         if isinstance(found, ResponseModel):
             return found
-        if not _owner_ids(*found) <= locked:
-            return _response(
-                409,
-                "The torrent changed meanwhile. Please try again.",
-                "种子已被修改，请重试。",
-            )
         return await _redownload_locked(session, *found)
-
-
-def _owner_ids(torrent: Torrent, bangumi: Bangumi) -> set[int]:
-    return {bangumi.id} | ({torrent.bangumi_id} if torrent.bangumi_id else set())
 
 
 async def _redownload_owners(
@@ -154,42 +137,24 @@ async def activate_pending(
     included_hashes: list[str] | None,
     excluded_hashes: list[str] | None,
 ) -> ResponseModel:
-    activation_lock = await try_acquire_bangumi_activation_lock(bangumi_id)
-    if activation_lock is None:
-        return _response(
-            409, "Bangumi activation is already running.", "该番剧正在激活中，请稍后再试。"
-        )
-
-    try:
-        return await _activate_pending_locked(
-            session, bangumi_id, filter, included_hashes, excluded_hashes
-        )
-    finally:
-        activation_lock.release()
-
-
-async def _activate_pending_locked(
-    session: AsyncSession,
-    bangumi_id: int,
-    filter: str | None,
-    included_hashes: list[str] | None,
-    excluded_hashes: list[str] | None,
-) -> ResponseModel:
+    """Take the bangumi out of review (one change: a second activation of
+    the same bangumi waits and finds it no longer pending), then download."""
     bangumi_repo = BangumiRepository(session)
     torrent_repo = TorrentRepository(session)
-    success, message = await bangumi_repo.activate_pending(bangumi_id, filter)
-    if not success:
-        return _response(400, message, "该番剧不在待审核状态")
+    async with serialized(session):
+        success, message = await bangumi_repo.activate_pending(bangumi_id, filter)
+        if not success:
+            return _response(400, message, "该番剧不在待审核状态")
 
-    if excluded_hashes:
-        bangumi = await bangumi_repo.get_by_id(bangumi_id)
-        await torrent_repo.exclude_hashes(
-            excluded_hashes,
-            bangumi_id,
-            rss_id=bangumi.rss_id if bangumi else None,
-        )
+        if excluded_hashes:
+            bangumi = await bangumi_repo.get_by_id(bangumi_id)
+            await torrent_repo.exclude_hashes(
+                excluded_hashes,
+                bangumi_id,
+                rss_id=bangumi.rss_id if bangumi else None,
+            )
 
-    await session.commit()
+        await session.commit()
 
     bangumi = await bangumi_repo.get_by_id(bangumi_id)
     if not bangumi:

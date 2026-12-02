@@ -479,11 +479,13 @@ async def test_shared_feed_needs_confirmation(db_session, account, site, downloa
     with pytest.raises(ServiceError) as err:
         await subscription.unsubscribe_card(db_session, account, 13, keep_bangumi=keep)
     assert (err.value.status_code, err.value.error_code) == (409, "shared_rss_confirm_required")
-    assert [b["id"] for b in err.value.data["shared_bangumis"]] == [13, 14]
+    shared = err.value.data["shared_bangumis"]
+    assert [b["id"] for b in shared] == [13, 14]
     assert await _feed_exists(db_session, 4)
 
     result = await subscription.unsubscribe_card(
-        db_session, account, 13, keep_bangumi=keep, confirm_shared_rss=True, confirmed_bangumi_ids=[13, 14],
+        db_session, account, 13, keep_bangumi=keep, confirm_shared_rss=True,
+        confirmed_bangumi_keys=[b["key"] for b in shared],
     )
 
     assert site.calls == []

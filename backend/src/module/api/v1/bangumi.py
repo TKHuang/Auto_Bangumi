@@ -8,6 +8,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from module.api.middleware.auth import get_current_user
 from module.api.response import error_response, u_response
+from module.concurrency.mutation import serialized
 from module.database.engine import get_db_session
 from module.mikan.account_client import get_mikan_account
 from module.models.bangumi import BangumiRead, BangumiUpdate
@@ -163,8 +164,9 @@ async def enable_rule(bangumi_id: int, session: AsyncSession = Depends(get_db_se
 )
 async def reset_all(session: AsyncSession = Depends(get_db_session)):
     bangumi_repo = BangumiRepository(session)
-    await bangumi_repo.delete_all()
-    await session.commit()
+    async with serialized(session):
+        await bangumi_repo.delete_all()
+        await session.commit()
     return JSONResponse(
         status_code=200,
         content={"msg_en": "Reset all rules successfully.", "msg_zh": "重置所有规则成功。"},
@@ -305,17 +307,18 @@ async def retry_rename_conflict(
     duplicate file in the cloud, or changed the bangumi rule).
     """
     torrent_repo = TorrentRepository(session)
-    torrent = await torrent_repo.get_by_id(torrent_id)
-    if torrent is None:
-        return JSONResponse(
-            status_code=404,
-            content={
-                "msg_en": f"Torrent {torrent_id} not found.",
-                "msg_zh": f"找不到 torrent {torrent_id}。",
-            },
-        )
-    await torrent_repo.clear_rename_conflict(torrent_id)
-    await session.commit()
+    async with serialized(session):
+        torrent = await torrent_repo.get_by_id(torrent_id)
+        if torrent is None:
+            return JSONResponse(
+                status_code=404,
+                content={
+                    "msg_en": f"Torrent {torrent_id} not found.",
+                    "msg_zh": f"找不到 torrent {torrent_id}。",
+                },
+            )
+        await torrent_repo.clear_rename_conflict(torrent_id)
+        await session.commit()
     return JSONResponse(
         status_code=200,
         content={
@@ -403,7 +406,8 @@ async def resolve_version_conflict(slot_id: int, body: ResolveConflict, session:
 class UnsubscribeBody(BaseModel):
     keep_bangumi: bool = True
     confirm_shared_rss: bool = False
-    confirmed_bangumi_ids: Optional[list[int]] = None
+    # ``shared_bangumis[].key`` of every card the owner confirmed.
+    confirmed_bangumi_keys: Optional[list[str]] = None
     manual_mikan_url: Optional[str] = None
 
 
@@ -435,7 +439,7 @@ async def unsubscribe(
             bangumi_id,
             keep_bangumi=body.keep_bangumi,
             confirm_shared_rss=body.confirm_shared_rss,
-            confirmed_bangumi_ids=body.confirmed_bangumi_ids,
+            confirmed_bangumi_keys=body.confirmed_bangumi_keys,
             manual_mikan_url=body.manual_mikan_url,
         )
     except ServiceError as error:

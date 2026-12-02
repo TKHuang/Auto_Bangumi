@@ -25,6 +25,7 @@ from module.api.v1 import (
     search,
     series,
 )
+from module.concurrency.mutation import checked_entry
 from module.conf import VERSION, settings, setup_logger
 from module.database.engine import AsyncSessionLocal
 from module.repositories.user import UserRepository
@@ -119,6 +120,22 @@ async def lifespan(app: FastAPI):
     logger.info("Application shutdown complete")
 
 
+class CheckedRequests:
+    """Mark every HTTP request as work whose writes to rules, feeds,
+    torrents and the merge history must run inside ``mutation()``
+    (``concurrency/mutation.py``)."""
+
+    def __init__(self, app) -> None:
+        self.app = app
+
+    async def __call__(self, scope, receive, send) -> None:
+        if scope["type"] != "http":
+            await self.app(scope, receive, send)
+            return
+        with checked_entry(f"{scope['method']} {scope['path']}"):
+            await self.app(scope, receive, send)
+
+
 def create_app() -> FastAPI:
     app = FastAPI(lifespan=lifespan, title="Auto Bangumi", version=VERSION)
 
@@ -144,6 +161,7 @@ def create_app() -> FastAPI:
     # Compress text bodies of 1 KB or more. Starlette's GZipMiddleware passes
     # text/event-stream (the /search SSE stream) and images through untouched.
     app.add_middleware(GZipMiddleware, minimum_size=1024)
+    app.add_middleware(CheckedRequests)
 
     app.include_router(auth.router, prefix="/api/v1")
     app.include_router(bangumi.router, prefix="/api/v1")
