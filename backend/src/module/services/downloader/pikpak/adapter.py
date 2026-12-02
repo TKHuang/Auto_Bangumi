@@ -706,13 +706,14 @@ class PikPakDownloader:
             delete_files: If True, also delete the downloaded files.
 
         Returns:
-            True on success.
+            True on success; False when the batch task delete failed (PikPak
+            may or may not have deleted them): the caller keeps its rows, and
+            the files this call could clean are cleaned all the same.
         """
         if not hashes:
             return True
         plan = await self._plan_delete(hashes, tracked)
-        await self._carry_out_delete(plan, tracked, delete_files)
-        return True
+        return await self._carry_out_delete(plan, tracked, delete_files)
 
     @pikpak_retry_async(max_retries=3, initial_delay=5.0)
     async def _plan_delete(self, hashes: list[str], tracked: OwnedTorrents) -> _DeletePlan:
@@ -755,11 +756,13 @@ class PikPakDownloader:
 
     async def _carry_out_delete(
         self, plan: _DeletePlan, tracked: OwnedTorrents, delete_files: bool
-    ) -> None:
+    ) -> bool:
         """Delete the planned tasks, then clean up their files and folders.
-        Never raises a PikPak error into a rerun of the delete."""
+        Never raises a PikPak error into a rerun of the delete. False when
+        the task delete itself failed."""
         tracked_by_hash = plan.tracked_by_hash
         unsure = plan.unsure
+        tasks_deleted = True
         if plan.task_ids:
             task_ids = [
                 task_id
@@ -772,6 +775,7 @@ class PikPakDownloader:
             try:
                 await self._tasks.delete(task_ids, delete_files=delete_files)
             except Exception as e:
+                tasks_deleted = False
                 logger.error(f"Batch task deletion failed: {e}")
 
         hashes_without_task = [
@@ -835,6 +839,7 @@ class PikPakDownloader:
                     await clean_folder(h)
 
         self._tasks.invalidate()
+        return tasks_deleted
 
     @pikpak_retry_async(max_retries=3, initial_delay=5.0)
     async def move_torrent(

@@ -549,6 +549,24 @@ class TestPikPakDownloaderTorrents:
         mock_instance.offline_list.assert_called()
 
     @pytest.mark.asyncio
+    async def test_torrents_delete_whose_task_delete_failed_is_not_reported_done(
+        self, pikpak_downloader, mock_pikpak_api
+    ):
+        """N12: PikPak may or may not have deleted the tasks. False keeps the
+        caller's rows (``DownloaderRefused``), so the owner sees what is left
+        and retries, instead of losing the record of files still there."""
+        _, mock_instance = mock_pikpak_api
+        target = "abc123def456abc123def456abc123def456abc1"
+        mock_instance.offline_list = AsyncMock(
+            return_value={"tasks": [{"id": "task_1", "file_url": f"magnet:?xt=urn:btih:{target}"}]}
+        )
+        mock_instance.httpx_client.request = AsyncMock(side_effect=Exception("connection reset"))
+
+        result = await pikpak_downloader.torrents_delete([target], owned([target]))
+
+        assert result is False
+
+    @pytest.mark.asyncio
     async def test_torrents_delete_multiple_hashes(
         self, pikpak_downloader, mock_pikpak_api
     ):

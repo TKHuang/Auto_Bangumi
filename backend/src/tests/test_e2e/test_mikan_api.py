@@ -338,3 +338,44 @@ def test_a_masked_url_of_no_feed_is_refused(authed_client, site):
     answer = client.post("/api/v1/rss/analysis/torrents", json=stray)
 
     assert answer.status_code == 422
+
+
+async def _falls_back_to_the_feed_url(rss, *_a, **_k):
+    """The analyser found no season RSS: the candidate's ``rss_link`` is the
+    feed's own URL (``RSSAnalyser.torrent_to_data`` fallback)."""
+    from module.models import BangumiCandidate
+
+    return BangumiCandidate(official_title="Show", rss_link=rss.url, rss_id=rss.id)
+
+
+def test_f7_an_analysis_answer_never_carries_the_token(authed_client, site):
+    client, _, _ = authed_client
+    feed = _bound_feed(client, site)
+
+    with patch("module.api.v1.rss.analyser.link_to_data", _falls_back_to_the_feed_url):
+        answer = client.post("/api/v1/rss/analysis", json=feed)
+
+    assert answer.status_code == 200
+    assert TOKEN not in answer.text
+    assert answer.json()["rss_link"] == feed["url"]
+
+
+def test_f7_an_analysed_new_feed_comes_back_whole_from_the_url_sent_with_it(authed_client, site):
+    from module.domain.value_objects import ResponseModel
+
+    client, _, _ = authed_client
+    new_feed = {"name": "new", "url": f"https://mikanani.me/RSS/MyBangumi?token={TOKEN}", "aggregate": False}
+    seen = []
+
+    async def subscribe_season(session, downloader, data, **_k):
+        seen.append(data.rss_link)
+        return ResponseModel(status=True, status_code=200, msg_en="ok", msg_zh="ok")
+
+    with patch("module.api.v1.rss.analyser.link_to_data", _falls_back_to_the_feed_url), \
+            patch("module.api.v1.rss.SeasonCollectorService.subscribe_season", subscribe_season):
+        candidate = client.post("/api/v1/rss/analysis", json=new_feed).json()
+        subscribed = client.post("/api/v1/rss/subscribe", json={"data": candidate, "rss": new_feed})
+
+    assert TOKEN not in candidate["rss_link"]
+    assert subscribed.status_code == 200
+    assert seen == [new_feed["url"]]

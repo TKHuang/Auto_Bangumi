@@ -15,7 +15,8 @@ RetireAction = Literal["trash", "delete"]
 
 
 class DownloaderRefused(RuntimeError):
-    """The downloader answered False to a delete: it did not do it. The
+    """The downloader answered False to a delete: it did not do it, or not
+    all of it (PikPak: the task delete failed, some files may be gone). The
     caller keeps its rows so the user sees what is left and can retry."""
 
 
