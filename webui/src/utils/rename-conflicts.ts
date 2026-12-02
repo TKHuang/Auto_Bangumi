@@ -27,7 +27,12 @@ function isRenameConflict(value: unknown): value is RenameConflict {
     isString(field(value, 'bangumi_title')) &&
     isString(field(value, 'torrent_name')) &&
     isNullable(field(value, 'torrent_hash'), isString) &&
-    isNullable(field(value, 'conflict_target'), isString)
+    isNullable(field(value, 'conflict_target'), isString) &&
+    ['conflict', 'error', undefined].includes(
+      field(value, 'status') as string | undefined
+    ) &&
+    (field(value, 'error') === undefined ||
+      isNullable(field(value, 'error'), isString))
   );
 }
 
@@ -40,7 +45,11 @@ export function parseRenameConflicts(body: unknown): RenameConflict[] {
   if (!Array.isArray(conflicts) || !conflicts.every(isRenameConflict)) {
     throw new Error('Unexpected reply from GET /bangumi/rename-conflicts');
   }
-  return conflicts;
+  return conflicts.map((conflict) => ({
+    ...conflict,
+    status: conflict.status ?? 'conflict',
+    error: conflict.error ?? null,
+  }));
 }
 
 /** The `{ msg_en, msg_zh }` receipt of a write; throws when the reply is not one. */

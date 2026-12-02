@@ -1,0 +1,63 @@
+// @vitest-environment jsdom
+import { mount } from '@vue/test-utils';
+import { describe, expect, it } from 'vitest';
+import AbRenameConflicts from './ab-rename-conflicts.vue';
+import { useMyI18n } from '@/hooks/useMyI18n';
+import type { RenameConflict } from '#/episode-version';
+
+localStorage.setItem('lang', 'zh-CN');
+await useMyI18n().ready;
+
+function row(
+  torrent_id: number,
+  status: RenameConflict['status'],
+  error: string | null = null
+): RenameConflict {
+  return {
+    torrent_id,
+    bangumi_id: 1,
+    bangumi_title: '令和的斑小姐',
+    torrent_name: `[TV版&无修版] 令和的斑小姐 - EP${torrent_id}`,
+    torrent_hash: `h${torrent_id}`,
+    conflict_target: status === 'conflict' ? '令和的斑小姐 S01E10.mp4' : null,
+    status,
+    error,
+  };
+}
+
+function mountList(conflicts: RenameConflict[]) {
+  return mount(AbRenameConflicts, {
+    props: { conflicts, runs: {}, busy: false },
+    global: { plugins: [useMyI18n().i18n] },
+  });
+}
+
+describe('files not renamed', () => {
+  it('says why a failed rename failed, and offers a retry', async () => {
+    const wrapper = mountList([row(11, 'error', 'no_media')]);
+    const item = wrapper.get('[data-testid="rename-conflict-11"]');
+
+    expect(item.get('[data-testid="rename-error"]').text()).toContain(
+      '下载器里这个种子没有视频文件'
+    );
+    expect(item.text()).not.toContain('撞到的文件名');
+    expect(wrapper.text()).toContain('系统会在每次改名排程自动再试');
+
+    await item.get('[data-testid="rename-retry"]').trigger('click');
+    expect(wrapper.emitted('retry')).toEqual([[[11]]]);
+  });
+
+  it('names the taken file for a conflict and explains both kinds in one group', () => {
+    const wrapper = mountList([row(10, 'conflict'), row(12, 'error', 'nope')]);
+
+    expect(wrapper.get('[data-testid="rename-conflict-10"]').text()).toContain(
+      '撞到的文件名：'
+    );
+    expect(
+      wrapper
+        .get('[data-testid="rename-conflict-12"] [data-testid="rename-error"]')
+        .text()
+    ).toContain('没有记录原因');
+    expect(wrapper.findAll('.rc-group__why')).toHaveLength(2);
+  });
+});

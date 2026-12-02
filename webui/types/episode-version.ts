@@ -177,6 +177,10 @@ export interface RenameConflict {
   torrent_name: string;
   torrent_hash: string | null;
   conflict_target: string | null;
+  /** `conflict`: skipped on a taken name; `error`: the rename failed and is retried every run. */
+  status: 'conflict' | 'error';
+  /** Why an `error` row failed: `no_media`, `unparsed`, `downloader` or `subtitle`. */
+  error: string | null;
 }
 
 export interface ApiMessage {

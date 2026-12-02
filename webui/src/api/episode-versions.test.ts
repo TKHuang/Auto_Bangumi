@@ -89,10 +89,24 @@ describe('apiEpisodeVersions', () => {
       torrent_name: '[LoliHouse] Youjo Senki II - 02.mp4',
       torrent_hash: 'abc',
       conflict_target: '幼女战记 第二季 S01E02.mp4',
+      status: 'conflict',
+      error: null,
     };
-    vi.mocked(axios.get).mockResolvedValue({ data: { conflicts: [skipped] } });
+    const failed = {
+      ...skipped,
+      torrent_id: 4,
+      conflict_target: null,
+      status: 'error',
+      error: 'no_media',
+    };
+    vi.mocked(axios.get).mockResolvedValue({
+      data: { conflicts: [skipped, failed] },
+    });
 
-    expect(await apiEpisodeVersions.listRenameConflicts()).toEqual([skipped]);
+    expect(await apiEpisodeVersions.listRenameConflicts()).toEqual([
+      skipped,
+      failed,
+    ]);
     expect(vi.mocked(axios.get).mock.calls[0]).toEqual([
       'api/v1/bangumi/rename-conflicts',
     ]);
@@ -123,6 +137,19 @@ describe('apiEpisodeVersions', () => {
       {},
       { conflicts: 'none' },
       { conflicts: [{ torrent_id: '3', torrent_name: 'a' }] },
+      {
+        conflicts: [
+          {
+            torrent_id: 3,
+            bangumi_id: null,
+            bangumi_title: '',
+            torrent_name: 'a',
+            torrent_hash: null,
+            conflict_target: null,
+            status: 'done',
+          },
+        ],
+      },
     ]) {
       vi.mocked(axios.get).mockResolvedValueOnce({ data });
       await expect(apiEpisodeVersions.listRenameConflicts()).rejects.toThrow(
@@ -131,7 +158,7 @@ describe('apiEpisodeVersions', () => {
     }
   });
 
-  it('accepts a skipped rename with no bangumi, hash or target', async () => {
+  it('accepts a skipped rename with no bangumi, hash, target or status', async () => {
     const orphan = {
       torrent_id: 3,
       bangumi_id: null,
@@ -142,7 +169,9 @@ describe('apiEpisodeVersions', () => {
     };
     vi.mocked(axios.get).mockResolvedValue({ data: { conflicts: [orphan] } });
 
-    expect(await apiEpisodeVersions.listRenameConflicts()).toEqual([orphan]);
+    expect(await apiEpisodeVersions.listRenameConflicts()).toEqual([
+      { ...orphan, status: 'conflict', error: null },
+    ]);
   });
 
   it('refuses a retry answered with anything but a receipt', async () => {

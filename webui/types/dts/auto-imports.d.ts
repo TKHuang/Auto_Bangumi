@@ -16,6 +16,7 @@ declare global {
   const MIKAN_STATUS_TTL: typeof import('../../src/store/mikanAccount').MIKAN_STATUS_TTL
   const STALE_ERRORS: typeof import('../../src/utils/episode-versions').STALE_ERRORS
   const STALE_VIEW: typeof import('../../src/utils/stale-view').STALE_VIEW
+  const TRADITIONAL_ONLY: typeof import('../../src/utils/traditional-chars').TRADITIONAL_ONLY
   const abStateOf: typeof import('../../src/utils/mikan').abStateOf
   const acceptHMRUpdate: typeof import('pinia').acceptHMRUpdate
   const afterAll: typeof import('vitest').afterAll

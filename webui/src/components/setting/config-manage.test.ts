@@ -56,10 +56,10 @@ describe('version update settings', () => {
     const wrapper = mountManage();
     const text = wrapper.get('[data-testid="version-policy"]').text();
 
-    expect(text).toContain('自動採用新版（v2、v3…）');
-    expect(text).toContain('同字幕組同名重發也自動換');
-    expect(text).toContain('被換下的舊檔');
-    expect(text).toContain('有異常被攔下時通知我');
+    expect(text).toContain('自动采用新版（v2、v3…）');
+    expect(text).toContain('同字幕组同名重发也自动换');
+    expect(text).toContain('被换下的旧文件');
+    expect(text).toContain('有异常被拦下时通知我');
     expect(summaryKeys(wrapper)).toEqual([
       'release',
       'silent',
@@ -83,7 +83,7 @@ describe('version update settings', () => {
     expect(store.config.bangumi_manage.auto_upgrade_release).toBe(false);
     const silent = wrapper.get('[data-testid="vp-silent"]');
     expect(silent.attributes('disabled')).toBeDefined();
-    expect(silent.text()).toContain('需要先開啟「自動採用新版」');
+    expect(silent.text()).toContain('需要先开启「自动采用新版」');
     expect(summaryKeys(wrapper)).not.toContain('silent');
 
     await silent.get('[role="switch"]').trigger('click');
@@ -97,16 +97,16 @@ describe('version update settings', () => {
     await flushPromises();
 
     expect(wrapper.get('[data-testid="vp-qb-warning"]').text()).toContain(
-      '要讓換版完成，請選「直接永久刪除」'
+      '要让换版完成，请选「直接永久删除」'
     );
     const summary = wrapper.get('[data-testid="vp-summary"]').text();
-    expect(summary).toContain('換版會在移除舊檔前停下，什麼都不刪');
+    expect(summary).toContain('换版会在移除旧文件前停下，什么都不删');
     expect(summary).not.toContain('PikPak 回收站');
 
     store.config.bangumi_manage.replaced_file_action = 'delete';
     await flushPromises();
     expect(wrapper.get('[data-testid="vp-summary"]').text()).toContain(
-      '直接永久刪除'
+      '直接永久删除'
     );
   });
 
@@ -134,7 +134,7 @@ describe('version update settings', () => {
       notify_version_conflict: false,
     });
     expect(wrapper.get('[data-testid="vp-summary"]').text()).toContain(
-      '有東西被攔下時不發通知'
+      '有东西被拦下时不发通知'
     );
   });
 });

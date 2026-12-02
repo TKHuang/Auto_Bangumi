@@ -102,14 +102,14 @@ describe('episode versions list', () => {
 
     const first = wrapper.get('[data-testid="slot-row-1"]').text();
     expect(first).toContain('第 6 集');
-    expect(first).toContain('自動最新 · 修正版 #2');
+    expect(first).toContain('自动最新 · 修正版 #2');
     expect(first).toContain('女友的朋友 S01E06');
-    expect(first).toContain('2 個版本 · 換過 1 次');
+    expect(first).toContain('2 个版本 · 换过 1 次');
     const second = wrapper.get('[data-testid="slot-row-2"]').text();
-    expect(second).toContain('📌 手動鎖定 · 初版 #1');
-    expect(second).toContain('有較新版本');
-    expect(second).toContain('有異常');
-    expect(wrapper.text()).toContain('2 集 · 1 集手動鎖定 · 1 集需要確認');
+    expect(second).toContain('📌 手动锁定 · 初版 #1');
+    expect(second).toContain('有较新版本');
+    expect(second).toContain('有异常');
+    expect(wrapper.text()).toContain('2 集 · 1 集手动锁定 · 1 集需要确认');
   });
 
   it('drops the newer-version chip while the episode is switching', async () => {
@@ -131,8 +131,8 @@ describe('episode versions list', () => {
     await flushPromises();
 
     const row = wrapper.get('[data-testid="slot-row-1"]').text();
-    expect(row).toContain('換版中');
-    expect(row).not.toContain('有較新版本');
+    expect(row).toContain('换版中');
+    expect(row).not.toContain('有较新版本');
   });
 
   it('says a custom-path rule has no version management, without asking the API', async () => {
@@ -140,7 +140,7 @@ describe('episode versions list', () => {
     await flushPromises();
 
     expect(wrapper.get('[data-testid="custom-path-notice"]').text()).toContain(
-      '此規則使用自訂路徑，不支援版本管理'
+      '此规则使用自定义路径，不支持版本管理'
     );
     expect(api.listEpisodes).not.toHaveBeenCalled();
   });
@@ -168,15 +168,15 @@ describe('switching a version', () => {
     const member = wrapper.get('[data-testid="member-1"]');
     expect(member.text()).toContain('11/09');
     expect(member.text()).toContain('123.78 MiB');
-    expect(member.text()).toContain('已換下 · 在回收站');
+    expect(member.text()).toContain('已换下 · 在回收站');
 
     await member.get('[data-testid="member-switch"]').trigger('click');
     const dialog = wrapper.get('[data-testid="switch-confirm"]').text();
     expect(dialog).toContain('第 6 集目前用的是「修正版 #2」');
-    expect(dialog).toContain('重新下載「初版 #1」');
+    expect(dialog).toContain('重新下载「初版 #1」');
     expect(dialog).toContain('移到 PikPak 回收站');
-    expect(dialog).toContain('改名為 女友的朋友 S01E06');
-    expect(dialog).toContain('什麼都不刪');
+    expect(dialog).toContain('改名为 女友的朋友 S01E06');
+    expect(dialog).toContain('什么都不删');
     expect(api.switchVersion).not.toHaveBeenCalled();
 
     const swapping = makeSlot({
@@ -208,10 +208,10 @@ describe('switching a version', () => {
     });
     expect(wrapper.find('[data-testid="switch-confirm"]').exists()).toBe(false);
     expect(wrapper.get('[data-testid="slot-row-1"]').text()).toContain(
-      '📌 手動鎖定 · 換版中'
+      '📌 手动锁定 · 换版中'
     );
     const progress = wrapper.get('[data-testid="swap-progress"]');
-    expect(progress.text()).toContain('正在切換到「初版 #1」');
+    expect(progress.text()).toContain('正在切换到「初版 #1」');
     expect(
       progress
         .findAll('[data-step-status]')
@@ -256,10 +256,10 @@ describe('switching a version', () => {
     vi.advanceTimersByTime(3000);
     await flushPromises();
     expect(message.success).toHaveBeenLastCalledWith(
-      '切換完成：第 6 集現在是「初版 #1」'
+      '切换完成：第 6 集现在是「初版 #1」'
     );
     expect(wrapper.get('[data-testid="slot-row-1"]').text()).toContain(
-      '📌 手動鎖定 · 初版 #1'
+      '📌 手动锁定 · 初版 #1'
     );
     expect(wrapper.find('[data-testid="pinned-notice"]').exists()).toBe(true);
 
@@ -295,13 +295,13 @@ describe('switching a version', () => {
       .get('[data-testid="member-2"] [data-testid="member-switch"]')
       .trigger('click');
     const dialog = wrapper.get('[data-testid="switch-confirm"]').text();
-    expect(dialog).toContain('檔案還在資料夾裡，不用重新下載');
+    expect(dialog).toContain('文件还在文件夹里，不用重新下载');
     expect(dialog).toContain(
-      '確認「v2」的檔案沒問題後，才把「初版 #1」移到 PikPak 回收站'
+      '确认「v2」的文件没问题后，才把「初版 #1」移到 PikPak 回收站'
     );
-    expect(dialog).toContain('任何一步失敗：什麼都不刪，繼續用「初版 #1」');
-    expect(dialog).not.toContain('下載完成');
-    expect(dialog).not.toContain('下載失敗');
+    expect(dialog).toContain('任何一步失败：什么都不删，继续用「初版 #1」');
+    expect(dialog).not.toContain('下载完成');
+    expect(dialog).not.toContain('下载失败');
   });
 
   it('reloads the episode when the page was stale (409)', async () => {
@@ -310,7 +310,7 @@ describe('switching a version', () => {
     api.switchVersion.mockRejectedValue({
       status: 409,
       msg_en: 'The episode changed meanwhile; reload it',
-      msg_zh: '這一集剛被改過，請重新整理',
+      msg_zh: '这一集刚被改过，请刷新',
       error_type: 'version_conflict',
     });
     const wrapper = mountPanel();
@@ -323,7 +323,7 @@ describe('switching a version', () => {
     await flushPromises();
 
     expect(message.warning).toHaveBeenCalledWith(
-      '這一集剛被別處更新，已重新載入最新狀態，請再確認一次。'
+      '这一集刚被别处更新，已重新加载最新状态，请再确认一次。'
     );
     expect(message.error).not.toHaveBeenCalled();
     expect(api.getEpisode).toHaveBeenCalledTimes(2);
@@ -364,7 +364,7 @@ describe('switching a version', () => {
     await flushPromises();
 
     expect(api.cancelSwap).toHaveBeenCalledWith(5);
-    expect(message.info).toHaveBeenCalledWith('已取消換版，沒有動任何檔案');
+    expect(message.info).toHaveBeenCalledWith('已取消换版，没有动任何文件');
     expect(wrapper.find('[data-testid="swap-progress"]').exists()).toBe(false);
     wrapper.unmount();
   });
@@ -400,14 +400,14 @@ describe('switching a version', () => {
     await expandFirst(wrapper);
 
     const panel = wrapper.get('[data-testid="swap-failed"]').text();
-    expect(panel).toContain('上一次切換沒有完成');
+    expect(panel).toContain('上一次切换没有完成');
     expect(panel).toContain('VN-file-9');
-    expect(panel).toContain('舊檔沒有被永久刪除');
+    expect(panel).toContain('旧文件没有被永久删除');
 
     await wrapper.get('[data-testid="swap-retry"]').trigger('click');
     await flushPromises();
     expect(api.retrySwap).toHaveBeenCalledWith(5);
-    expect(message.success).toHaveBeenCalledWith('已重新開始切換');
+    expect(message.success).toHaveBeenCalledWith('已重新开始切换');
     wrapper.unmount();
   });
 
@@ -431,8 +431,8 @@ describe('switching a version', () => {
     await expandFirst(wrapper);
 
     const panel = wrapper.get('[data-testid="swap-failed"]').text();
-    expect(panel).toContain('目前的下載器不支援這種切換');
-    expect(panel).toContain('沒有刪除任何檔案');
+    expect(panel).toContain('目前的下载器不支持这种切换');
+    expect(panel).toContain('没有删除任何文件');
   });
 
   it('says a disabled rule stopped the switch before removing anything', async () => {
@@ -453,8 +453,8 @@ describe('switching a version', () => {
     await expandFirst(wrapper);
 
     const panel = wrapper.get('[data-testid="swap-failed"]').text();
-    expect(panel).toContain('這個規則已停用');
-    expect(panel).toContain('沒有刪除任何檔案');
+    expect(panel).toContain('这个规则已停用');
+    expect(panel).toContain('没有删除任何文件');
   });
 
   it('follows the latest again from a pinned episode', async () => {
@@ -475,7 +475,7 @@ describe('switching a version', () => {
     await expandFirst(wrapper);
 
     expect(wrapper.get('[data-testid="pinned-notice"]').text()).toContain(
-      '有較新版本'
+      '有较新版本'
     );
     await wrapper.get('[data-testid="follow-latest"]').trigger('click');
     await flushPromises();
@@ -484,7 +484,7 @@ describe('switching a version', () => {
       slotId: 1,
       slotVersion: 6,
     });
-    expect(message.success).toHaveBeenCalledWith('已恢復自動追蹤最新');
+    expect(message.success).toHaveBeenCalledWith('已恢复自动追踪最新');
   });
 
   it('warns when following the latest cannot download the newest version', async () => {
@@ -508,9 +508,9 @@ describe('switching a version', () => {
     await flushPromises();
 
     expect(message.warning).toHaveBeenCalledWith(
-      '已恢復自動追蹤最新；目前的下載器無法重新下載最新的版本，暫不切換'
+      '已恢复自动追踪最新；目前的下载器无法重新下载最新的版本，暂不切换'
     );
-    expect(message.success).not.toHaveBeenCalledWith('已恢復自動追蹤最新');
+    expect(message.success).not.toHaveBeenCalledWith('已恢复自动追踪最新');
   });
 
   it('opens the confirm for the old version when asked to switch back', async () => {

@@ -49,6 +49,18 @@ function retry(rows: readonly RenameRow[]) {
   );
 }
 
+// The reasons the renamer writes (backend RenameError).
+const REASONS = ['no_media', 'unparsed', 'downloader', 'subtitle'];
+
+function errorText(conflict: RenameConflict) {
+  return conflict.error && REASONS.includes(conflict.error)
+    ? t(`versions.rename.error.${conflict.error}`)
+    : t('versions.rename.error.unknown');
+}
+
+const hasStatus = (group: BangumiGroup, status: RenameConflict['status']) =>
+  group.rows.some((row) => row.conflict.status === status);
+
 function inFlight(run: RenameRetryRun | null) {
   return run?.phase === 'queued' || run?.phase === 'running';
 }
@@ -100,7 +112,12 @@ function runText(run: RenameRetryRun) {
           {{ $t('versions.rename.retry_group', { count: group.rows.length }) }}
         </button>
       </div>
-      <p class="rc-group__why">{{ $t('versions.rename.explain') }}</p>
+      <p v-if="hasStatus(group, 'conflict')" class="rc-group__why">
+        {{ $t('versions.rename.explain') }}
+      </p>
+      <p v-if="hasStatus(group, 'error')" class="rc-group__why">
+        {{ $t('versions.rename.explain_error') }}
+      </p>
       <ul class="rc-list">
         <li
           v-for="row in group.rows"
@@ -110,7 +127,15 @@ function runText(run: RenameRetryRun) {
         >
           <div class="rc-item__main">
             <div class="rc-item__name">{{ row.conflict.torrent_name }}</div>
-            <div class="rc-item__target">
+            <div
+              v-if="row.conflict.status === 'error'"
+              class="rc-item__target"
+              data-testid="rename-error"
+            >
+              {{ $t('versions.rename.error_label') }}
+              <span class="rc-item__error">{{ errorText(row.conflict) }}</span>
+            </div>
+            <div v-else class="rc-item__target">
               {{ $t('versions.rename.target') }}
               <code>{{
                 row.conflict.conflict_target ??
@@ -227,6 +252,10 @@ function runText(run: RenameRetryRun) {
   code {
     color: #943c61;
   }
+}
+
+.rc-item__error {
+  color: #892f2f;
 }
 
 .rc-status {

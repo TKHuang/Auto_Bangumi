@@ -666,13 +666,22 @@
       "cancelled": "Cancelled"
     },
     "rename": {
-      "title": "Skipped renames (name collision)",
+      "title": "Files not renamed",
       "note": "None of these files was renamed or deleted",
       "lock_note": "Retry only queues the file for the next rename run; it never deletes a file.",
       "explain": "The official name was already taken when the renamer got to these files, so it kept them as they are and stopped retrying. If the rule or the parser is fixed now, Retry renames them on the next rename run; no file is deleted.",
+      "explain_error": "The rename failed. The renamer tries these again on every run; the reason is under each file. Once the cause is fixed, Retry renames them on the next run.",
       "count": "{count} files",
       "target": "Name already taken:",
       "target_unknown": "(not recorded)",
+      "error_label": "Why:",
+      "error": {
+        "no_media": "The downloader lists no video file for this torrent (the cloud may have removed it, or only subtitles came down). Re-download it from the bangumi's torrent list.",
+        "unparsed": "No episode number could be read from the file names. Check the rule's title, season and episode offset.",
+        "downloader": "The downloader failed to rename the file (a network error, or the file moved). It is tried again automatically.",
+        "subtitle": "A subtitle could not be renamed. It is tried again automatically.",
+        "unknown": "The reason was not recorded."
+      },
       "unknown_bangumi": "(bangumi not found)",
       "retry": "Retry rename",
       "retry_group": "Retry this bangumi ({count})",

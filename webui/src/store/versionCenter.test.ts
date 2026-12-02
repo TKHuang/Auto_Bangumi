@@ -128,6 +128,8 @@ function skipped(torrent_id: number, bangumi_id = 1): RenameConflict {
     torrent_name: `torrent ${torrent_id}`,
     torrent_hash: `hash${torrent_id}`,
     conflict_target: '幼女战记 第二季 S01E02.mp4',
+    status: 'conflict',
+    error: null,
   };
 }
 

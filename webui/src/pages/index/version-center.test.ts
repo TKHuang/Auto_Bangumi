@@ -132,17 +132,17 @@ describe('version center', () => {
     const wrapper = mountPage();
     await flushPromises();
 
-    expect(wrapper.text()).toContain('需要你確認的異常');
+    expect(wrapper.text()).toContain('需要你确认的异常');
     expect(wrapper.text()).toContain('碧藍之海 第三季');
     const auto = wrapper.get('[data-testid="swap-1"]').text();
-    expect(auto).toContain('自動');
+    expect(auto).toContain('自动');
     expect(auto).toContain('初版 #1');
     expect(auto).toContain('修正版 #2');
-    expect(auto).toContain('同字幕組同名重發');
-    expect(auto).toContain('舊檔在 PikPak 回收站');
+    expect(auto).toContain('同字幕组同名重发');
+    expect(auto).toContain('旧文件在 PikPak 回收站');
     const failed = wrapper.get('[data-testid="swap-2"]').text();
-    expect(failed).toContain('失敗');
-    expect(failed).toContain('種子已失效');
+    expect(failed).toContain('失败');
+    expect(failed).toContain('种子已失效');
     expect(
       wrapper
         .find('[data-testid="swap-2"] [data-testid="swap-switch-back"]')
@@ -204,7 +204,7 @@ function fourConflicts(): VersionConflict[] {
     }),
     makeOtherLineConflict({
       slot_id: 10,
-      bangumi_title: '純潔龐克',
+      bangumi_title: '纯洁庞克',
       reason: 'pre_existing',
       hold_kind: 'same_line',
       held: [makeMember({ member_id: 51, label: 'v2', file_state: 'ready' })],
@@ -247,10 +247,10 @@ describe('picking decisions and applying them together', () => {
 
     expect(api.resolveConflict).not.toHaveBeenCalled();
     const bar = wrapper.get('[data-testid="batch-bar"]').text();
-    expect(bar).toContain('已選 4 項：');
-    expect(bar).toContain('2 筆保留左側、1 筆改用右側、1 筆重新解析');
+    expect(bar).toContain('已选 4 项：');
+    expect(bar).toContain('2 条保留左侧、1 条改用右侧、1 条重新解析');
     expect(wrapper.get('[data-testid="batch-apply"]').text()).toBe(
-      '一次執行已選 (4)'
+      '一次执行已选 (4)'
     );
   });
 
@@ -264,7 +264,7 @@ describe('picking decisions and applying them together', () => {
     await wrapper.get(`${card} [data-action="use_this"]`).trigger('click');
     expect(
       wrapper.get(`${card} [data-testid="conflict-picked"]`).text()
-    ).toContain('改用右側');
+    ).toContain('改用右侧');
     await wrapper.get(`${card} [data-action="use_this"]`).trigger('click');
 
     expect(
@@ -301,10 +301,10 @@ describe('picking decisions and applying them together', () => {
       .findAll('[data-testid="batch-confirm"] li')
       .map((li) => li.text());
     expect(lines).toEqual([
-      '悲劇 BOSS 第二季 第 1 集 → 保留左側「LoliHouse · 初版 #1」，右側「弗里吉亚宫内厅字幕组&LoliHouse · 初版 #1」移到 PikPak 回收站',
-      'Re:Zero 第三季 第 1 集 → 改用右側「ANi · 初版 #1」並鎖定；新檔確認沒問題後，左側「DHR动研字幕组&LoliHouse · 初版 #1」才移到 PikPak 回收站（會先重新下載）',
-      '純潔龐克 第 1 集 → 保留左側「LoliHouse · 初版 #1」，右側「今晚月色真美 · v2」移到 PikPak 回收站',
-      '碧藍之海 第三季 第 3 集 → 重新解析，不刪檔',
+      '悲劇 BOSS 第二季 第 1 集 → 保留左侧「LoliHouse · 初版 #1」，右侧「弗里吉亚宫内厅字幕组&LoliHouse · 初版 #1」移到 PikPak 回收站',
+      'Re:Zero 第三季 第 1 集 → 改用右侧「ANi · 初版 #1」并锁定；新文件确认没问题后，左侧「DHR动研字幕组&LoliHouse · 初版 #1」才移到 PikPak 回收站（会先重新下载）',
+      '纯洁庞克 第 1 集 → 保留左侧「LoliHouse · 初版 #1」，右侧「今晚月色真美 · v2」移到 PikPak 回收站',
+      '碧藍之海 第三季 第 3 集 → 重新解析，不删档',
     ]);
     const loadsBefore = api.listConflicts.mock.calls.length;
 
@@ -365,7 +365,7 @@ describe('picking decisions and applying them together', () => {
         ...slot8.held,
         makeMember({
           member_id: 23,
-          group_name: '後來才出現',
+          group_name: '后来才出现',
           hold_reason: 'other_group',
           hold_kind: 'other_line',
           file_state: 'ready',
@@ -390,7 +390,7 @@ describe('picking decisions and applying them together', () => {
   it('shows each card queued, working, then done or failed, and keeps the failed pick', async () => {
     api.listConflicts.mockResolvedValue(fourConflicts());
     const pending: Array<() => void> = [];
-    const refused = { error_type: 'retire_refused', msg_zh: '檔案沒有被移除' };
+    const refused = { error_type: 'retire_refused', msg_zh: '文件没有被移除' };
     api.resolveConflict.mockImplementation(
       (slotId) =>
         new Promise((resolve, reject) => {
@@ -408,10 +408,10 @@ describe('picking decisions and applying them together', () => {
       wrapper
         .get(`[data-testid="${slot}"] [data-testid="conflict-run"]`)
         .text();
-    expect(status('conflict-8-other_group')).toBe('處理中…');
-    expect(status('conflict-11-multi_candidates')).toBe('排隊中…');
+    expect(status('conflict-8-other_group')).toBe('处理中…');
+    expect(status('conflict-11-multi_candidates')).toBe('排队中…');
     expect(wrapper.get('[data-testid="batch-bar"]').text()).toContain(
-      '處理中 0/4…'
+      '处理中 0/4…'
     );
     expect(api.listConflicts).toHaveBeenCalledTimes(1);
 
@@ -423,10 +423,10 @@ describe('picking decisions and applying them together', () => {
 
     expect(api.listConflicts).toHaveBeenCalledTimes(2);
     expect(status('conflict-9-other_group')).toContain(
-      '✕ 失敗：檔案沒有被移除'
+      '✕ 失败：文件没有被移除'
     );
     expect(wrapper.get('[data-testid="batch-bar"]').text()).toContain(
-      '已選 1 項：'
+      '已选 1 项：'
     );
   });
 });
@@ -439,6 +439,8 @@ function skippedRenames(): RenameConflict[] {
     torrent_name: `[LoliHouse] Youjo Senki II - ${episode} [1080p].mkv`,
     torrent_hash: `y${torrent_id}`,
     conflict_target: '幼女战记 第二季 S01E02.mp4',
+    status: 'conflict',
+    error: null,
   });
   const blue = (torrent_id: number, episode: string): RenameConflict => ({
     torrent_id,
@@ -447,6 +449,8 @@ function skippedRenames(): RenameConflict[] {
     torrent_name: `[ANi] Grand Blue S3 - ${episode} [1080p].mp4`,
     torrent_hash: `b${torrent_id}`,
     conflict_target: '碧蓝之海 第三季 S01E03.mp4',
+    status: 'conflict',
+    error: null,
   });
   return [
     youjo(11, '02'),
@@ -474,11 +478,11 @@ describe('skipped renames', () => {
       false
     );
     const section = wrapper.get('[data-testid="rename-conflicts"]');
-    expect(section.text()).toContain('未改名撞名（需重試）');
-    expect(section.text()).toContain('不會刪除任何檔案');
+    expect(section.text()).toContain('未改名的文件');
+    expect(section.text()).toContain('不会删除任何文件');
     const youjo = wrapper.get('[data-testid="rename-group-1"]');
     expect(youjo.text()).toContain('幼女戰記 第二季');
-    expect(youjo.get('[data-testid="rename-group-count"]').text()).toBe('3 筆');
+    expect(youjo.get('[data-testid="rename-group-count"]').text()).toBe('3 条');
     expect(youjo.text()).toContain('幼女战记 第二季 S01E02.mp4');
     expect(
       youjo
@@ -492,10 +496,10 @@ describe('skipped renames', () => {
     const blue = wrapper.get('[data-testid="rename-group-2"]');
     expect(blue.findAll('[data-testid="rename-retry"]')).toHaveLength(2);
     expect(blue.get('[data-testid="rename-retry-group"]').text()).toBe(
-      '整部重試 (2)'
+      '整部重试 (2)'
     );
     expect(wrapper.get('[data-testid="rename-retry-all"]').text()).toBe(
-      '全部重試 (5)'
+      '全部重试 (5)'
     );
     const labels = section.findAll('button').map((button) => button.text());
     expect(labels.some((label) => /刪|移除|delete|trash/i.test(label))).toBe(
@@ -575,7 +579,7 @@ describe('skipped renames', () => {
       wrapper
         .get('[data-testid="rename-conflict-12"] [data-testid="rename-run"]')
         .text()
-    ).toBe('✕ 失敗：找不到 torrent 12。（可再按一次重試）');
+    ).toBe('✕ 失败：找不到 torrent 12。（可再按一次重试）');
     expect(wrapper.find('[data-testid="rename-retry-all"]').exists()).toBe(
       false
     );
@@ -587,7 +591,7 @@ describe('skipped renames', () => {
     await flushPromises();
 
     expect(wrapper.get('.vc-stat__num--warn').text()).toBe('6');
-    expect(wrapper.text()).toContain('需要你確認的異常');
+    expect(wrapper.text()).toContain('需要你确认的异常');
     expect(wrapper.find('[data-testid="rename-conflicts"]').exists()).toBe(
       true
     );
@@ -659,14 +663,14 @@ describe('skipped renames', () => {
 
     expect(useMessage().warning).toHaveBeenCalledTimes(1);
     expect(useMessage().warning).toHaveBeenCalledWith(
-      '已排入 0 筆；5 筆已不在衝突清單（可能已被處理或刪除），清單已重新整理'
+      '已排入 0 条；5 条已不在冲突列表（可能已被处理或删除），列表已刷新'
     );
     expect(wrapper.find('[data-testid="conflicts-empty"]').exists()).toBe(true);
   });
 
   it('asks to retry again only for failures still listed', async () => {
     const notFound = { status: 404, msg_en: 'gone', msg_zh: '找不到' };
-    const broken = { status: 500, msg_en: 'oops', msg_zh: '出錯' };
+    const broken = { status: 500, msg_en: 'oops', msg_zh: '出错' };
     api.retryRenameConflict.mockImplementation((id) =>
       id === 11
         ? Promise.reject(notFound)
@@ -682,7 +686,7 @@ describe('skipped renames', () => {
     await flushPromises();
 
     expect(useMessage().warning).toHaveBeenCalledWith(
-      '已排入 3 筆，1 筆失敗（失敗的可再按一次重試）；1 筆已不在衝突清單，清單已重新整理'
+      '已排入 3 条，1 条失败（失败的可再按一次重试）；1 条已不在冲突列表，列表已刷新'
     );
     expect(
       wrapper

@@ -61,8 +61,8 @@ describe('a misread-episode hold', () => {
       expect(
         actionsShown(wrapper).some((a) => FILE_REMOVING.includes(a ?? ''))
       ).toBe(false);
-      expect(wrapper.text()).toContain('重新解析（推薦）');
-      expect(wrapper.text()).toContain('這類異常不提供刪檔按鈕');
+      expect(wrapper.text()).toContain('重新解析（推荐）');
+      expect(wrapper.text()).toContain('这类异常不提供删档按钮');
       expect(wrapper.text()).not.toContain('回收站');
       expect(wrapper.find('[data-testid="side-left"]').exists()).toBe(false);
     }
@@ -72,7 +72,7 @@ describe('a misread-episode hold', () => {
     const wrapper = mountConflict(makeConflict());
 
     expect(wrapper.text()).toContain(
-      '有 2 個檔案都被算成第 3 集，都想改名成 碧藍之海 S03E03。'
+      '有 2 个文件都被算成第 3 集，都想改名成 碧藍之海 S03E03。'
     );
     expect(wrapper.text()).not.toContain('[ANi] 碧藍之海 第三季 - 3 - 04');
     await wrapper.get('.vs-conflict__toggle').trigger('click');
@@ -119,7 +119,7 @@ describe('a misread-episode hold', () => {
     const wrapper = mountConflict(makeConflict(), { decision });
 
     expect(wrapper.get('[data-testid="conflict-picked"]').text()).toBe(
-      '✓ 已選：放進 E04'
+      '✓ 已选：放进 E04'
     );
     await wrapper.get('[data-action="assign_episode"]').trigger('click');
     expect(decided(wrapper)).toEqual([decision]);
@@ -132,23 +132,23 @@ describe('a release of another line', () => {
     const left = wrapper.get('[data-testid="side-left"]');
     const right = wrapper.get('[data-testid="held-21"]');
 
-    expect(left.text()).toContain('目前使用中 · 左側');
+    expect(left.text()).toContain('目前使用中 · 左侧');
     expect(left.text()).toContain('LoliHouse · 初版 #1');
     expect(left.get('[data-action="keep_current"]').text()).toBe(
-      '保留左側這份（右側移到回收站）'
+      '保留左侧这份（右侧移到回收站）'
     );
     expect(left.find('[data-action="use_this"]').exists()).toBe(false);
 
-    expect(right.text()).toContain('另一份候選 · 右側');
+    expect(right.text()).toContain('另一份候选 · 右侧');
     expect(right.text()).toContain('弗里吉亚宫内厅字幕组&LoliHouse · 初版 #1');
     expect(right.get('[data-action="use_this"]').text()).toBe(
-      '改用右側這份（取代左側並鎖定）'
+      '改用右侧这份（取代左侧并锁定）'
     );
     expect(right.find('[data-action="keep_current"]').exists()).toBe(false);
 
     const footer = wrapper.get('.vs-conflict__footer');
-    expect(footer.get('[data-action="keep_both"]').text()).toBe('兩份都保留');
-    expect(wrapper.text()).not.toContain('這類異常不提供刪檔按鈕');
+    expect(footer.get('[data-action="keep_both"]').text()).toBe('两份都保留');
+    expect(wrapper.text()).not.toContain('这类异常不提供删档按钮');
   });
 
   it('says the right side is deleted for good under the delete setting', () => {
@@ -158,10 +158,10 @@ describe('a release of another line', () => {
     });
 
     expect(wrapper.get('[data-action="keep_current"]').text()).toContain(
-      '保留左側這份（永久刪除右側）'
+      '保留左侧这份（永久删除右侧）'
     );
     expect(wrapper.get('[data-testid="conflict-picked"]').text()).toBe(
-      '✓ 已選：保留左側（永久刪除右側）'
+      '✓ 已选：保留左侧（永久删除右侧）'
     );
   });
 
@@ -201,7 +201,7 @@ describe('a release of another line', () => {
       wrapper.get('[data-action="use_this"]').attributes('aria-pressed')
     ).toBe('true');
     expect(wrapper.get('[data-testid="conflict-picked"]').text()).toBe(
-      '✓ 已選：改用右側「弗里吉亚宫内厅字幕组&LoliHouse · 初版 #1」（左側移到回收站）'
+      '✓ 已选：改用右侧「弗里吉亚宫内厅字幕组&LoliHouse · 初版 #1」（左侧移到回收站）'
     );
   });
 
@@ -218,10 +218,10 @@ describe('a release of another line', () => {
     );
 
     expect(wrapper.get('[data-testid="held-31"]').text()).toContain(
-      '較新版本 · 右側'
+      '较新版本 · 右侧'
     );
     expect(wrapper.get('[data-action="keep_current"]').text()).toBe(
-      '保留左側這份（右側 2 份都移到回收站）'
+      '保留左侧这份（右侧 2 份都移到回收站）'
     );
     expect(wrapper.get('[data-action="keep_both"]').text()).toBe('全部都保留');
     await wrapper
@@ -237,7 +237,7 @@ describe('a release of another line', () => {
       locked: true,
     });
 
-    expect(wrapper.get('[data-testid="conflict-run"]').text()).toBe('處理中…');
+    expect(wrapper.get('[data-testid="conflict-run"]').text()).toBe('处理中…');
     expect(
       wrapper
         .findAll('[data-action]')
@@ -253,13 +253,13 @@ describe('a release of another line', () => {
         error: {
           errorType: 'retire_refused',
           msg_en: '',
-          msg_zh: '檔案沒有被移除',
+          msg_zh: '文件没有被移除',
         },
       },
     });
 
     expect(wrapper.get('[data-testid="conflict-run"]').text()).toContain(
-      '✕ 失敗：檔案沒有被移除'
+      '✕ 失败：文件没有被移除'
     );
     expect(wrapper.classes()).toContain('vs-conflict--failed');
   });
@@ -277,7 +277,7 @@ describe('an official name held by an unknown file', () => {
     );
 
     expect(actionsShown(wrapper)).toEqual(['recheck']);
-    expect(wrapper.text()).toContain('系統不會動那個檔案');
+    expect(wrapper.text()).toContain('系统不会动那个文件');
     await wrapper.get('[data-action="recheck"]').trigger('click');
     expect(decided(wrapper)).toEqual([{ kind: 'recheck' }]);
   });

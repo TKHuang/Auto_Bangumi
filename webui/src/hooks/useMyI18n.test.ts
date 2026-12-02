@@ -32,7 +32,7 @@ describe('useMyI18n', () => {
     expect([...i18n.global.availableLocales].sort()).toEqual(['en', 'zh-CN']);
     expect(t('sidebar.homepage')).toBe('主页');
     expect(t('versions.batch.count.keep_current', { n: 2 })).toBe(
-      '2 筆保留左側'
+      '2 条保留左侧'
     );
 
     changeLocale();
