@@ -1,0 +1,21 @@
+TypeOK pass
+# Before the one queue, another session committed between a check and its
+# write. The shortest trace: a subscribe found no card of the show and chose
+# to create one, the refresh built a card and the user disabled it, then the
+# create wrote: two cards of one show. F1 of the re-check is the same class:
+# a re-subscribe picked a buried card, a merge undo brought the hidden
+# disabled loser back, the revive wrote (trace with only the revive split:
+# /private/tmp/ab-modernize/mikan-wave3fix-r3-tla-f1-trace.txt).
+OneCardPerShow fail
+# An enable checked a card, another session merged it away, and the enable
+# turned the loser on: it downloads beside the winner.
+MergedLoserNeverDownloads fail
+# The same merge, undone after the loser came on, restores a hidden
+# tombstone the user never unsubscribed.
+NoInvisibleRule fail
+EnabledCardDownloads pass
+DisabledShowStaysOff pass
+UnsubscribedCardStaysHidden pass
+# A subscribe found the show's card on and kept it, another session disabled
+# it, and the subscribe recorded the show as wanted: nothing turns it on.
+ResubscribedShowComesBack fail

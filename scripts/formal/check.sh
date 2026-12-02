@@ -48,7 +48,7 @@ check_model() {
     { cat "$cfg"; echo; echo "INVARIANT $rule"; } > "$tmp/run.cfg"
     local out got
     out=$(cd "$tmp" && "$JAVA" -XX:+UseParallelGC -cp "$TLC_JAR" tlc2.TLC \
-      -config run.cfg -deadlock -workers 1 -metadir "$tmp/states" \
+      -config run.cfg -deadlock -workers "${TLC_WORKERS:-auto}" -metadir "$tmp/states" \
       -cleanup "$name.tla" 2>&1) || true
     if grep -q "is violated" <<<"$out"; then
       got=fail

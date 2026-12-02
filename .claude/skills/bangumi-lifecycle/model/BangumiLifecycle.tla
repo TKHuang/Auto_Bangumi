@@ -2,7 +2,15 @@
 (* The life of a saved bangumi rule: the flags deleted, active and
    pending_review on the bangumi row, and the merge history rows.
 
-   Each action is one request or job that commits once, so it is one step:
+   Every change waits in one queue (backend/src/module/concurrency/
+   mutation.py): its checks, its write and its commit run while it holds the
+   queue, so no other change runs in between. Most actions are one step.
+   Enable and UserSubscribes are two, a check (Check) and a write (Write),
+   with the request in flight in between (inflight). GlobalQueue = TRUE
+   lets nothing else run while one is in flight (the queue);
+   GlobalQueue = FALSE is the code before it, where another session could
+   commit between a check and its write (BangumiLifecycleBeforeQueue):
+
      RefreshCreates   services/pipeline/rss_pipeline.py finalize_resolved_item
                       (the scheduled refresh and enrichment_retry; active=True,
                       pending_review=item.globally_filtered). It attaches to
@@ -19,7 +27,9 @@
                       (disabled or buried) back on instead of a rule beside
                       it; with none, add_feed and the collector create one
                       and the Mikan page leaves it to the refresh. An
-                      enabled rule of the show changes nothing
+                      enabled rule of the show changes nothing.
+                      SubscribeCheck picks what to do (revive which
+                      tombstone, create, nothing), SubscribeWrite does it
      ActivatePending  services/bangumi_download.py activate_pending ->
                       repositories/bangumi.py activate_pending
      Disable          services/bangumi_rules.py _disable_rule / _disable_rules
@@ -31,22 +41,15 @@
                       cards_of_identity; then deleted=False, active=True.
                       Before, a stale page could turn a buried card on
                       beside the show's card: EnableRefusesTakenShow = FALSE.
-                      The checks run again after the write, in its
-                      transaction: from SQLite's first write on no other
-                      connection commits until this one does, so check
-                      and write are one step. Before, another session's
-                      merge, undo, unsubscribe or subscribe could commit
-                      between the check and the write:
-                      EnableRechecksAfterWrite = FALSE splits it into
-                      EnableCheck and EnableWrite)
+                      EnableCheck, then EnableWrite)
      Merge            services/bangumi_merge.py BangumiMergeService.merge
      Undo             services/bangumi_merge.py BangumiMergeService.undo
                       (restores the loser's deleted and active from
                       loser_snapshot, which merge wrote from _serialize_bangumi;
                       refuses while another shown card, enabled or disabled,
                       holds the loser's show: repositories/bangumi.py
-                      cards_of_identity, checked again after its write
-                      like Enable, so it is one step. Before that it
+                      cards_of_identity, in the same queue turn as its
+                      write, so it is one step. Before that it
                       restored the loser beside it:
                       UndoRefusesTakenShow = FALSE)
      HardDelete       services/bangumi_rules.py _delete_rule -> delete_one
@@ -98,7 +101,7 @@ CONSTANTS
     UnsubscribeKeepDisables,   \* a kept card is disabled; FALSE: only detached
     ReviveShownFirst,          \* revive a shown disabled card before a hidden one
     EnableRefusesTakenShow,    \* enable refuses a show another shown card holds
-    EnableRechecksAfterWrite,  \* enable checks again after its write
+    GlobalQueue,               \* nothing runs between a check and its write
     MaxMerges                  \* bound on merge history rows (model size only)
 
 None == 0
@@ -106,8 +109,11 @@ None == 0
 \* Mikan identity. Rules are positive ids, so 0 never clashes with one.
 Key(r) == IF r \in SameShow THEN 0 ELSE r
 
-VARIABLES exists, deleted, active, pending, merges, off, on, unsub, enabling
-vars == <<exists, deleted, active, pending, merges, off, on, unsub, enabling>>
+VARIABLES exists, deleted, active, pending, merges, off, on, unsub, inflight
+vars == <<exists, deleted, active, pending, merges, off, on, unsub, inflight>>
+
+NoOp == [op |-> "none", r |-> 0, s |-> 0]
+Rows == <<exists, deleted, active, pending, merges, off, on, unsub>>
 
 IsLoser(r) == \E i \in 1..Len(merges) : merges[i].l = r /\ ~merges[i].undone
 
@@ -146,7 +152,7 @@ Init ==
     /\ off = {}
     /\ on = {}
     /\ unsub = {}
-    /\ enabling = {}
+    /\ inflight = NoOp
 
 Create(r) ==
     /\ ~exists[r]
@@ -182,16 +188,39 @@ Revive(s) ==
     /\ unsub' = unsub \ {s}
     /\ UNCHANGED <<exists, pending, merges>>
 
-UserSubscribes(r) ==
-    /\ off' = off \ {Key(r)}
-    /\ on' = on \cup {Key(r)}
-    /\ IF \E s \in Rules : exists[s] /\ ~deleted[s] /\ Key(s) = Key(r)
-       THEN UNCHANGED <<exists, deleted, active, pending, merges, unsub>>
-       ELSE IF \E s \in Rules : Revivable(s, r)
-       THEN IF SubscribeRevives
-            THEN \E s \in Rules : RevivePick(s, r) /\ Revive(s)
+\* What a subscribe of r's show decides under its check: nothing (an enabled
+\* card of the show is there), revive a tombstone s, or create r.
+SubscribePlan(r) ==
+    IF \E s \in Rules : exists[s] /\ ~deleted[s] /\ Key(s) = Key(r)
+    THEN {[op |-> "keep", r |-> r, s |-> 0]}
+    ELSE IF \E s \in Rules : Revivable(s, r)
+    THEN IF SubscribeRevives
+         THEN {[op |-> "revive", r |-> r, s |-> s] : s \in {t \in Rules : RevivePick(t, r)}}
+         ELSE {[op |-> "keep", r |-> r, s |-> 0]}
+    ELSE IF ~exists[r] THEN {[op |-> "create", r |-> r, s |-> r]}
+    ELSE {}
+
+SubscribeCheck(r) ==
+    /\ inflight = NoOp
+    /\ \E plan \in SubscribePlan(r) : inflight' = plan
+    /\ UNCHANGED Rows
+
+\* The write the check chose, on the rows as they are now: a revive is an
+\* UPDATE of that row by id (nothing when it is gone, or when the partial
+\* UNIQUE index refuses a second undeleted rule), a create an INSERT the
+\* index may refuse.
+SubscribeWrite ==
+    /\ inflight.op \in {"keep", "revive", "create"}
+    /\ inflight' = NoOp
+    /\ LET r == inflight.r
+           s == inflight.s IN
+         /\ off' = off \ {Key(r)}
+         /\ on' = on \cup {Key(r)}
+         /\ IF inflight.op = "revive" /\ exists[s] /\ ~Taken(s)
+            THEN Revive(s)
+            ELSE IF inflight.op = "create" /\ ~exists[r] /\ ~Taken(r)
+            THEN Create(r)
             ELSE UNCHANGED <<exists, deleted, active, pending, merges, unsub>>
-       ELSE Create(r)
 
 ActivatePending(r) ==
     /\ exists[r] /\ pending[r]
@@ -225,29 +254,19 @@ EnableWrites(r) ==
     /\ unsub' = unsub \ {r}
     /\ UNCHANGED <<exists, pending, merges, on>>
 
-Enable(r) ==
-    /\ EnableRechecksAfterWrite
-    /\ EnableAllowed(r)
-    /\ EnableWrites(r)
-    /\ UNCHANGED enabling
-
-\* Before the recheck: the request passed its checks and has not written
-\* yet, while other sessions commit (BangumiLifecycleBeforeRecheck). One
-\* enable in flight at a time keeps the state space small and is enough to
-\* put any other step between a check and its write.
 EnableCheck(r) ==
-    /\ ~EnableRechecksAfterWrite
-    /\ enabling = {}
+    /\ inflight = NoOp
     /\ EnableAllowed(r)
-    /\ enabling' = enabling \cup {r}
-    /\ UNCHANGED <<exists, deleted, active, pending, merges, off, on, unsub>>
+    /\ inflight' = [op |-> "enable", r |-> r, s |-> r]
+    /\ UNCHANGED Rows
 
-EnableWrite(r) ==
-    /\ r \in enabling
-    /\ enabling' = enabling \ {r}
-    /\ IF exists[r] /\ (deleted[r] => ~Taken(r))
-       THEN EnableWrites(r)
-       ELSE UNCHANGED <<exists, deleted, active, pending, merges, off, on, unsub>>
+EnableWrite ==
+    /\ inflight.op = "enable"
+    /\ inflight' = NoOp
+    /\ LET r == inflight.r IN
+         IF exists[r] /\ (deleted[r] => ~Taken(r))
+         THEN EnableWrites(r)
+         ELSE UNCHANGED Rows
 
 Merge(w, l) ==
     /\ w # l /\ exists[w] /\ exists[l]
@@ -321,13 +340,17 @@ UnsubscribeKeep(r) ==
        ELSE UNCHANGED <<deleted, pending>>
     /\ UNCHANGED <<exists, active, merges, unsub>>
 
+\* The queue: while a check waits for its write, nothing else runs.
+QueueFree == GlobalQueue => inflight = NoOp
+
 Next ==
-    \/ \E r \in Rules : Enable(r)
     \/ \E r \in Rules : EnableCheck(r)
-    \/ \E r \in Rules : EnableWrite(r)
-    \/ /\ UNCHANGED enabling
+    \/ EnableWrite
+    \/ \E r \in Rules : SubscribeCheck(r)
+    \/ SubscribeWrite
+    \/ /\ QueueFree
+       /\ UNCHANGED inflight
        /\ \/ \E r \in Rules : RefreshCreates(r)
-          \/ \E r \in Rules : UserSubscribes(r)
           \/ \E r \in Rules : ActivatePending(r)
           \/ \E r \in Rules : Disable(r)
           \/ \E w, l \in Rules : Merge(w, l)
@@ -372,13 +395,12 @@ ResubscribedShowComesBack ==
 \* tombstone listed both until it revived the shown one first
 \* (BangumiLifecycleBeforeReviveShownFirst), and enabling a buried card a
 \* stale page offered listed it beside the show's card after such an undo
-\* (BangumiLifecycleBeforeEnableGuard), and an enable whose check ran before
-\* another session's undo or subscribe wrote listed both until it checked
-\* again after its write (BangumiLifecycleBeforeRecheck, where a merge between
-\* the check and the write also left a loser downloading);
-\* BangumiLifecycleSameShowNoMerge
-\* shows that no subscribe,
-\* refresh, disable, enable or unsubscribe does.
+\* (BangumiLifecycleBeforeEnableGuard), and an enable or a subscribe whose
+\* check ran before another session's change wrote listed both until every
+\* change waited in one queue (BangumiLifecycleBeforeQueue, where a merge
+\* between the check and the write also left a loser downloading);
+\* BangumiLifecycleSameShowNoMerge shows that no subscribe, refresh,
+\* disable, enable or unsubscribe does.
 OneCardPerShow ==
     \A r, s \in Rules : r # s /\ Listed(r) /\ Listed(s) => Key(r) # Key(s)
 

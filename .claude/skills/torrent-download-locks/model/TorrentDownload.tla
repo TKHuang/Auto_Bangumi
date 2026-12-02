@@ -6,7 +6,9 @@
 
    Refresh: scheduler/jobs/rss_refresh.py _trigger_downloads / _submit_one
      RefreshPicks    get_downloadable(), outside any lock      (:140)
-     RefreshLocks    async with bangumi_locks([bangumi_id])     (:145)
+     RefreshLocks    async with serialized(session): the one change
+                     queue (concurrency/mutation.py); a per-bangumi lock
+                     here, which allows more than the queue does
      RefreshReads    downloadable_with_owner(torrent_id), owner checked (:153)
      RefreshAdopts / RefreshClearsFolder  _settle_other_folder: a row whose
                      pikpak_cloud_path names another folder than its bangumi's
@@ -16,13 +18,13 @@
      RefreshRecords  mark_downloaded_if_downloadable + commit; the write can
                      fail (database is locked) and is then rolled back
    Disable / delete with files: services/bangumi_rules.py _disable_rule
-     (bangumi_locks([id] if delete_files else [])  :372)
+     (serialized(session); the model keeps no lock for keep-files)
      DwfLocks / DwfReads (owned_hashes: every visible row of the bangumi)
      / DwfDeletes (downloader.torrents_delete) / DwfCommits (deleted=True)
    Disable keeping files: same function, no lock, one commit.
    Enable: services/bangumi_rules.py enable_rule (deleted=False, active=True).
    Undo: services/bangumi_merge.py undo_and_commit, called from
-     api/v1/merge.py undo_merge; it holds both bangumi's locks from its reads
+     api/v1/merge.py undo_merge; it holds the queue from its reads
      through its one commit (when the merge moved rows), which moves the rows
      back to bangumi 2, names the winner's folder on each moved row with no
      pikpak_cloud_path and not downloaded, and restores bangumi 2's flags

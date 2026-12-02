@@ -1,6 +1,6 @@
 ---
 name: torrent-download-locks
-description: Model-check (TLA+) the race between the scheduled RSS refresh submitting torrents and the WebUI disabling, deleting with files, enabling, or undoing a merge of the same bangumi. Use before and after changing scheduler/jobs/rss_refresh.py _trigger_downloads/_submit_one, concurrency/bangumi_lock.py, services/bangumi_rules.py disable/delete, services/bangumi_merge.py merge/undo, api/v1/merge.py, repositories/torrent.py downloadable_with_owner / mark_downloaded_if_downloadable / owned rows, or anything that moves torrent rows between bangumi.
+description: Model-check (TLA+) the race between the scheduled RSS refresh submitting torrents and the WebUI disabling, deleting with files, enabling, or undoing a merge of the same bangumi. Use before and after changing scheduler/jobs/rss_refresh.py _trigger_downloads/_submit_one, concurrency/mutation.py, services/bangumi_rules.py disable/delete, services/bangumi_merge.py merge/undo, api/v1/merge.py, repositories/torrent.py downloadable_with_owner / mark_downloaded_if_downloadable / owned rows, or anything that moves torrent rows between bangumi.
 ---
 
 # Torrent download vs. disable, delete and undo (TLA+)
@@ -41,23 +41,23 @@ None. Both earlier findings came from the merge undo and were replayed against t
 | Model action | Code |
 |---|---|
 | `RefreshPicks` | `scheduler/jobs/rss_refresh.py` `_trigger_downloads`: `get_downloadable()` outside any lock |
-| `RefreshLocks` (`RefreshHoldsLock`) | `rss_refresh.py` `async with bangumi_locks([bangumi_id])` |
+| `RefreshLocks` (`RefreshHoldsLock`) | `rss_refresh.py` `async with serialized(session)` around `_submit_one` (the one change queue, `concurrency/mutation.py`; the model's per-bangumi lock is a weaker stand-in, so what holds for it holds for the queue) |
 | `RefreshReads` | `repositories/torrent.py` `downloadable_with_owner` (owner, `_waits_for_downloader`, `_subscribable`) |
 | `RefreshAdopts` / `RefreshClearsFolder` (`RefreshChecksHeld`) | `rss_refresh.py` `_settle_other_folder`: `held_hashes`; held -> `_record_submitted` with the named folder; not held -> `clear_location_if_downloadable` + commit |
 | `RefreshSubmits` | `services/download_submit.py` `submit` -> `add_torrents` (a held hash keeps its task) |
 | `RefreshRecords` | `rss_refresh.py` `_record_submitted` -> `mark_downloaded_if_downloadable` (id, hash and bangumi must match; the write may fail) |
-| `DwfLocks/Reads/Deletes/Commits` (`DisableWithFilesTakesLock`) | `services/bangumi_rules.py` `disable_rule` / `_disable_rule` (and `delete_rule`): `bangumi_locks([id] if delete_files else [])`, `owned_hashes` (every visible row), `torrents_delete`, `deleted=True` |
-| `DisableKeepingFiles` | `_disable_rule` with `delete_files=False`, no lock |
+| `DwfLocks/Reads/Deletes/Commits` (`DisableWithFilesTakesLock`) | `services/bangumi_rules.py` `disable_rule` / `_disable_rule` (and `delete_rule`): `serialized(session)` (every disable now; the model keeps the old choice of no lock for keep-files, a superset of what the code does), `owned_hashes` (every visible row), `torrents_delete`, `deleted=True` |
+| `DisableKeepingFiles` | `_disable_rule` with `delete_files=False`, one commit (it waits in the queue too since wave 3 round 3; modeled without the lock, which allows more interleavings) |
 | `Enable` | `bangumi_rules.py` `enable_rule` (refuses a merged loser) |
-| `Undo` (`UndoTakesLocks`, `UndoInScope`, `UndoRecordsWinnerFolder`) | `services/bangumi_merge.py` `undo_and_commit` (both locks when the merge moved rows) -> `BangumiMergeService.undo` (moves rows back, names the winner's folder on unrecorded ones, restores the loser's flags from the snapshot), called by `api/v1/merge.py` `undo_merge` |
+| `Undo` (`UndoTakesLocks`, `UndoInScope`, `UndoRecordsWinnerFolder`) | `services/bangumi_merge.py` `undo_and_commit` (one queue turn from its reads through its commit) -> `BangumiMergeService.undo` (moves rows back, names the winner's folder on unrecorded ones, restores the loser's flags from the snapshot), called by `api/v1/merge.py` `undo_merge` |
 
-Sync commit: `51503c70719256dc3625bb997609326f8b3ca03c` (2026-11-27). The model describes the code listed above at that commit.
+Sync commit: `51503c70719256dc3625bb997609326f8b3ca03c` (2026-11-27). The model describes the code listed above at that commit. Wave 3 round 3 (2026-12-02) replaced the per-bangumi locks with the one change queue (`mutation()`); the model's locks are a weaker version of it, so its passing rules still hold.
 
 ## Does my change touch this?
 
 ```sh
 git diff --stat 51503c70719256dc3625bb997609326f8b3ca03c -- \
-  backend/src/module/scheduler/jobs/rss_refresh.py backend/src/module/concurrency/bangumi_lock.py \
+  backend/src/module/scheduler/jobs/rss_refresh.py backend/src/module/concurrency/mutation.py \
   backend/src/module/services/bangumi_rules.py backend/src/module/services/bangumi_merge.py \
   backend/src/module/api/v1/merge.py backend/src/module/repositories/torrent.py \
   backend/src/module/services/download_submit.py
