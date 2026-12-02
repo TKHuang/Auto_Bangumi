@@ -14,7 +14,12 @@ import { ruleTemplate } from '#/bangumi';
 import type { RSS } from '#/rss';
 
 vi.mock('@/api/rss', () => ({
-  apiRSS: { get: vi.fn(), getPendingBangumi: vi.fn(), recreate: vi.fn() },
+  apiRSS: {
+    get: vi.fn(),
+    getPendingBangumi: vi.fn(),
+    recreate: vi.fn(),
+    targets: vi.fn(),
+  },
 }));
 vi.mock('@/api/download', () => ({
   apiDownload: {
@@ -42,6 +47,7 @@ const api = {
   rssGet: vi.mocked(apiRSS.get),
   getPendingBangumi: vi.mocked(apiRSS.getPendingBangumi),
   recreate: vi.mocked(apiRSS.recreate),
+  targets: vi.mocked(apiRSS.targets),
   analysisTorrents: vi.mocked(apiDownload.analysisTorrents),
   subscribe: vi.mocked(apiDownload.subscribe),
   subscribeBatch: vi.mocked(apiDownload.subscribeBatch),
@@ -85,6 +91,9 @@ const ButtonStub = defineComponent({
       h('button', { onClick: () => emit('click') }, slots.default?.());
   },
 });
+
+// What the review dialog read of the feed before its preview.
+const SHOWN = { feeds: { '1': 4 }, cards: { '11': 2 } };
 
 const rss: RSS = {
   id: 7,
@@ -134,6 +143,7 @@ async function openRecreate({
   api.rssGet.mockResolvedValue([rss]);
   api.getPendingBangumi.mockResolvedValue(pending);
   api.recreate.mockResolvedValue(data);
+  api.targets.mockResolvedValue({ shown: SHOWN, bangumi: [] });
   wrapper = mount(AbRssRecreate, {
     props: { autoDeleteOnCancel },
     global: {
@@ -227,7 +237,7 @@ describe('ab-rss-recreate with one bangumi', () => {
 
     expect(api.subscribeBatch).not.toHaveBeenCalled();
     expect(api.subscribe).toHaveBeenCalledTimes(1);
-    const [rule, sentRss, deleteFiles, included, excluded] =
+    const [rule, sentRss, shown, deleteFiles, included, excluded] =
       api.subscribe.mock.calls[0];
     expect(rule).toMatchObject({
       title_raw: 'Solo',
@@ -235,6 +245,7 @@ describe('ab-rss-recreate with one bangumi', () => {
       filter: ['720'],
       rss_link: [rss.url],
     });
+    expect(shown).toEqual(SHOWN);
     expect([sentRss, deleteFiles, included, excluded]).toEqual([
       rss,
       false,
@@ -244,6 +255,37 @@ describe('ab-rss-recreate with one bangumi', () => {
     expect(api.message.success).toHaveBeenCalledWith('notify.update_success');
     expect(api.getAll).toHaveBeenCalledTimes(1);
     expect(wrapper!.emitted('subscribed')).toHaveLength(1);
+  });
+
+  it('reads the feed again when the subscribe finds the preview out of date', async () => {
+    api.analysisTorrents.mockResolvedValue([torrent('ep1', false)]);
+    await openRecreate({
+      data: [bangumiApi({ title_raw: 'Solo', official_title: 'Solo Title' })],
+    });
+    await waitDebounce();
+    api.subscribe.mockRejectedValueOnce({
+      status: 409,
+      error_type: 'stale_view',
+      msg_en: '',
+      msg_zh: '',
+    });
+    const fresh = { feeds: { '1': 5 }, cards: {} };
+    api.targets.mockResolvedValueOnce({ shown: fresh, bangumi: [] });
+
+    await wrapper!.find('button').trigger('click');
+    await flushPromises();
+    await waitDebounce();
+
+    expect(api.targets).toHaveBeenCalledTimes(2);
+    expect(api.recreate).toHaveBeenCalledTimes(2);
+    expect(api.message.error).not.toHaveBeenCalled();
+    expect(wrapper!.emitted('subscribed')).toBeUndefined();
+
+    await flushPromises();
+    await waitDebounce();
+    await wrapper!.find('button').trigger('click');
+    await flushPromises();
+    expect(api.subscribe.mock.calls[1][2]).toEqual(fresh);
   });
 
   it('sends one preview on open, so no later reply overwrites a choice made on it', async () => {
@@ -265,7 +307,7 @@ describe('ab-rss-recreate with one bangumi', () => {
     await flushPromises();
     await wrapper!.find('button').trigger('click');
     await flushPromises();
-    expect(api.subscribe.mock.calls[0].slice(3)).toEqual([[], ['h-ep1']]);
+    expect(api.subscribe.mock.calls[0].slice(4)).toEqual([[], ['h-ep1']]);
     expect(api.analysisTorrents).toHaveBeenCalledTimes(1);
   });
 
@@ -291,7 +333,7 @@ describe('ab-rss-recreate with one bangumi', () => {
     await button.trigger('click');
     await flushPromises();
     expect(
-      api.subscribe.mock.calls.map((call) => [call[0].filter, call[3], call[4]])
+      api.subscribe.mock.calls.map((call) => [call[0].filter, call[4], call[5]])
     ).toEqual([]);
     expect(button.attributes('loading')).toBe('true');
 
@@ -301,7 +343,7 @@ describe('ab-rss-recreate with one bangumi', () => {
     await button.trigger('click');
     await flushPromises();
     expect(api.subscribe).toHaveBeenCalledTimes(1);
-    const [rule, , , included, excluded] = api.subscribe.mock.calls[0];
+    const [rule, , , , included, excluded] = api.subscribe.mock.calls[0];
     expect([rule.filter, included, excluded]).toEqual([
       ['1080'],
       ['h-ep3'],
@@ -368,6 +410,7 @@ describe('ab-rss-recreate with one bangumi', () => {
 
     expect(api.subscribe.mock.calls[0].slice(1)).toEqual([
       rss,
+      SHOWN,
       true,
       ['h-ep1'],
       [],
@@ -438,7 +481,7 @@ describe('ab-rss-recreate with several bangumi', () => {
 
     expect(api.subscribe).not.toHaveBeenCalled();
     expect(api.subscribeBatch).toHaveBeenCalledTimes(1);
-    const [list, sentRss, deleteFiles, selections] =
+    const [list, sentRss, shown, deleteFiles, selections] =
       api.subscribeBatch.mock.calls[0];
     expect(
       list.map((b: BangumiRule) => [b.title_raw, b.official_title, b.filter])
@@ -446,6 +489,7 @@ describe('ab-rss-recreate with several bangumi', () => {
       ['A', 'Title A', ['720']],
       ['B', 'Pending B', ['720', '简']],
     ]);
+    expect(shown).toEqual(SHOWN);
     expect([sentRss, deleteFiles, selections]).toEqual([
       rss,
       false,
@@ -525,7 +569,7 @@ describe('ab-rss-recreate with several bangumi', () => {
     expect(wrapper!.text()).toContain('rss.preview_failed');
     await wrapper!.findAll('button').at(-1)!.trigger('click');
     await flushPromises();
-    const [list, , , selections] = api.subscribeBatch.mock.calls[0];
+    const [list, , , , selections] = api.subscribeBatch.mock.calls[0];
     expect(list.map((b: BangumiRule) => b.filter)).toEqual([['720'], ['1080']]);
     expect(selections).toEqual([
       { included_hashes: ['h-a1'], excluded_hashes: ['h-a2'] },
@@ -565,7 +609,7 @@ it('keeps the new batch selections when a previous single preview arrives late',
   await flushPromises();
   await wrapper!.findAll('button').at(-1)!.trigger('click');
   await flushPromises();
-  const choices = api.subscribeBatch.mock.calls[0][3];
+  const choices = api.subscribeBatch.mock.calls[0][4];
   expect(choices?.[0]).toEqual({
     included_hashes: ['h-New A'],
     excluded_hashes: [],
@@ -599,7 +643,7 @@ it('drops a reply sent before reopening the same feed when the new preview fails
   expect(wrapper!.text()).not.toContain('ForeignExcluded');
   await wrapper!.find('button').trigger('click');
   await flushPromises();
-  expect(api.subscribe.mock.calls[0].slice(3)).toEqual([[], []]);
+  expect(api.subscribe.mock.calls[0].slice(4)).toEqual([[], []]);
 });
 
 describe('preview replies applied in request order', () => {
@@ -651,7 +695,7 @@ describe('preview replies applied in request order', () => {
     expect(wrapper!.text()).toContain('ep1');
     await wrapper!.find('button').trigger('click');
     await flushPromises();
-    expect(api.subscribe.mock.calls[0].slice(3)).toEqual([
+    expect(api.subscribe.mock.calls[0].slice(4)).toEqual([
       ['h-ep1'],
       ['h-ep2'],
     ]);
@@ -669,7 +713,7 @@ describe('preview replies applied in request order', () => {
     );
     await wrapper!.find('button').trigger('click');
     await flushPromises();
-    expect(api.subscribe.mock.calls[0].slice(3)).toEqual([['h-ep1'], []]);
+    expect(api.subscribe.mock.calls[0].slice(4)).toEqual([['h-ep1'], []]);
   });
 
   it('shows a later request for the current filter when an earlier one fails', async () => {
@@ -681,7 +725,7 @@ describe('preview replies applied in request order', () => {
     expect(wrapper!.text()).toContain('ep');
     await wrapper!.find('button').trigger('click');
     await flushPromises();
-    expect(api.subscribe.mock.calls[0].slice(3)).toEqual([['h-ep'], []]);
+    expect(api.subscribe.mock.calls[0].slice(4)).toEqual([['h-ep'], []]);
   });
 
   it('keeps a manual exclusion when an older reply for the same filter arrives after it', async () => {
@@ -696,7 +740,7 @@ describe('preview replies applied in request order', () => {
     await flushPromises();
     await wrapper!.find('button').trigger('click');
     await flushPromises();
-    expect(api.subscribe.mock.calls[0].slice(3)).toEqual([[], ['h-ep1']]);
+    expect(api.subscribe.mock.calls[0].slice(4)).toEqual([[], ['h-ep1']]);
   });
 
   it('shows a card-expand reload that returns after an earlier reload', async () => {
@@ -724,7 +768,7 @@ describe('preview replies applied in request order', () => {
     expect(wrapper!.text()).toContain('ep2');
     await wrapper!.findAll('button').at(-1)!.trigger('click');
     await flushPromises();
-    expect(api.subscribeBatch.mock.calls[0][3]?.[1]).toEqual({
+    expect(api.subscribeBatch.mock.calls[0][4]?.[1]).toEqual({
       included_hashes: ['h-ep1', 'h-ep2'],
       excluded_hashes: [],
     });
@@ -751,7 +795,7 @@ describe('preview replies applied in request order', () => {
     expect(wrapper!.text()).toContain('ep2');
     await wrapper!.find('button').trigger('click');
     await flushPromises();
-    expect(api.subscribe.mock.calls[0].slice(3)).toEqual([
+    expect(api.subscribe.mock.calls[0].slice(4)).toEqual([
       ['h-ep1', 'h-ep2'],
       [],
     ]);
@@ -765,7 +809,7 @@ describe('preview replies applied in request order', () => {
     await flushPromises();
     await buttonNamed('topbar.add.subscribe')!.trigger('click');
     await flushPromises();
-    return api.subscribe.mock.calls[0].slice(3);
+    return api.subscribe.mock.calls[0].slice(4);
   }
 
   it('keeps a manual exclusion when a retry for the same filter answers after it', async () => {
@@ -824,7 +868,7 @@ describe('preview replies applied in request order', () => {
     expect(wrapper!.text()).toContain('Anew');
     await wrapper!.findAll('button').at(-1)!.trigger('click');
     await flushPromises();
-    expect(api.subscribeBatch.mock.calls[0][3]?.[0]).toEqual({
+    expect(api.subscribeBatch.mock.calls[0][4]?.[0]).toEqual({
       included_hashes: ['h-Anew'],
       excluded_hashes: ['h-Aone'],
     });
@@ -946,7 +990,7 @@ describe('issue 13 review follow-ups', () => {
     await wrapper!.find('button').trigger('click');
     await flushPromises();
     expect(nextCalls).toBe(1);
-    expect(api.subscribe.mock.calls.map((call) => call.slice(3))).toEqual([
+    expect(api.subscribe.mock.calls.map((call) => call.slice(4))).toEqual([
       [[], ['h-new']],
     ]);
   });
@@ -968,7 +1012,7 @@ describe('a failed preview for an edited filter (issue 13 item 17)', () => {
     await buttonNamed('topbar.add.subscribe')!.trigger('click');
     await flushPromises();
     expect(
-      api.subscribe.mock.calls.map((call) => [call[0].filter, call[3], call[4]])
+      api.subscribe.mock.calls.map((call) => [call[0].filter, call[4], call[5]])
     ).toEqual([[['1080'], [], []]]);
   });
 
@@ -992,7 +1036,7 @@ describe('a failed preview for an edited filter (issue 13 item 17)', () => {
     expect(wrapper!.text()).not.toContain('rss.preview_failed');
     await buttonNamed('topbar.add.subscribe')!.trigger('click');
     await flushPromises();
-    expect(api.subscribe.mock.calls[0].slice(3)).toEqual([
+    expect(api.subscribe.mock.calls[0].slice(4)).toEqual([
       ['h-ep3'],
       ['h-ep4'],
     ]);
@@ -1032,7 +1076,7 @@ describe('a preview that never answers', () => {
     expect(wrapper!.text()).not.toContain('ForeignExcluded');
     await buttonNamed('topbar.add.subscribe')!.trigger('click');
     await flushPromises();
-    expect(api.subscribe.mock.calls.map((call) => call.slice(3))).toEqual([
+    expect(api.subscribe.mock.calls.map((call) => call.slice(4))).toEqual([
       [['h-new'], []],
     ]);
   });
@@ -1054,7 +1098,7 @@ describe('a preview that never answers', () => {
     await subscribe.trigger('click');
     await flushPromises();
     expect(api.analysisTorrents).toHaveBeenCalledTimes(2);
-    expect(api.subscribe.mock.calls.map((call) => call.slice(3))).toEqual([
+    expect(api.subscribe.mock.calls.map((call) => call.slice(4))).toEqual([
       [['h-ep1'], []],
     ]);
   });
@@ -1087,7 +1131,7 @@ describe('a preview that never answers', () => {
     expect(wrapper!.text()).not.toContain('rss.parsing_torrents');
     await wrapper!.findAll('button').at(-1)!.trigger('click');
     await flushPromises();
-    expect(api.subscribeBatch.mock.calls[0][3]).toEqual([
+    expect(api.subscribeBatch.mock.calls[0][4]).toEqual([
       { included_hashes: ['h-A1'], excluded_hashes: [] },
       { included_hashes: ['h-B1'], excluded_hashes: [] },
     ]);

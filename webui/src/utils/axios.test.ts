@@ -2,6 +2,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { axios } from '@/utils/axios';
 import { useMessage } from '@/hooks/useMessage';
 import { useAuth } from '@/hooks/useAuth';
+import { onStaleView } from '@/utils/stale-view';
 
 vi.mock('@/hooks/useMessage', () => {
   const message = { success: vi.fn(), error: vi.fn(), warning: vi.fn() };
@@ -9,6 +10,7 @@ vi.mock('@/hooks/useMessage', () => {
 });
 vi.mock('@/hooks/useMyI18n', () => ({
   useMyI18n: () => ({
+    t: (key: string) => key,
     returnUserLangText: (texts: Record<string, string>) => texts.en,
   }),
 }));
@@ -20,6 +22,36 @@ vi.mock('@/hooks/useAuth', () => ({
 describe('axios error interceptor', () => {
   beforeEach(() => {
     vi.mocked(useMessage().error).mockClear();
+  });
+
+  it('words a stale_view 409 plainly, even for a quiet caller, and asks pages to reload', async () => {
+    vi.mocked(useMessage().warning).mockClear();
+    const reload = vi.fn();
+    const stop = onStaleView(reload);
+    const stale = {
+      config: { suppressErrorMessage: true },
+      response: {
+        status: 409,
+        data: {
+          status: false,
+          error_code: 'stale_view',
+          msg_en: 'This page was loaded before AutoBangumi checked it.',
+          msg_zh: '',
+          error_type: 'stale_view',
+        },
+      },
+    };
+
+    await expect(
+      axios.delete('api/v1/rss/delete/1', {
+        adapter: () => Promise.reject(stale),
+      })
+    ).rejects.toMatchObject({ status: 409, error_type: 'stale_view' });
+    stop();
+
+    expect(useMessage().warning).toHaveBeenCalledWith('notify.stale_view');
+    expect(useMessage().error).not.toHaveBeenCalled();
+    expect(reload).toHaveBeenCalledTimes(1);
   });
 
   it('passes the error_type of a 409 on to the caller', async () => {

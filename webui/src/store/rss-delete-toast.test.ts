@@ -38,7 +38,7 @@ describe('rss store batch delete while the server is down', () => {
   it('shows the delete error once and rereads the list silently', async () => {
     const store = useRSSStore();
     store.selectedRSS = [1, 2];
-    await store.deleteSelected(true);
+    await store.deleteSelected(true, {});
     await flushPromises();
     expect(useMessage().error).toHaveBeenCalledTimes(1);
   });
@@ -58,7 +58,7 @@ describe('rss store batch delete while the server is down', () => {
     };
     const store = useRSSStore();
     store.selectedRSS = [1, 2];
-    await store.deleteSelected(true);
+    await store.deleteSelected(true, {});
     await flushPromises();
     await flushPromises();
     expect(store.rss.map(({ id }) => id)).toEqual([2, 1]);

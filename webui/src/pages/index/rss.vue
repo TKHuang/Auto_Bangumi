@@ -3,6 +3,8 @@ import { NDataTable, NDropdown, NTooltip } from 'naive-ui';
 import type { DropdownOption } from 'naive-ui';
 import type { RSS } from '#/rss';
 import { rssTemplate } from '#/rss';
+import type { FeedTargets } from '#/shown';
+import { isStaleView, onStaleView } from '@/utils/stale-view';
 
 definePage({
   name: 'RSS',
@@ -158,47 +160,88 @@ interface DeleteDialogState {
   show: boolean;
   mode: 'single' | 'batch';
   target: RSS | null;
+  // What the delete touches, read when the dialog opens: the list it shows
+  // and the versions the delete sends back (`GET /rss/targets`).
+  targets: FeedTargets | null;
+  loading: boolean;
+  deleting: boolean;
 }
 
 const deleteDialog = reactive<DeleteDialogState>({
   show: false,
   mode: 'single',
   target: null,
+  targets: null,
+  loading: false,
+  deleting: false,
 });
 
-function handleDeleteRSS(rss: RSS) {
-  deleteDialog.mode = 'single';
-  deleteDialog.target = rss;
+let targetsRequest = 0;
+
+async function openDeleteDialog(mode: 'single' | 'batch', ids: number[]) {
+  deleteDialog.mode = mode;
+  deleteDialog.targets = null;
+  deleteDialog.loading = true;
   deleteDialog.show = true;
+  const request = ++targetsRequest;
+  try {
+    const targets = await apiRSS.targets(ids, 'delete');
+    if (request === targetsRequest) deleteDialog.targets = targets;
+  } catch {
+    if (request === targetsRequest) deleteDialog.show = false;
+  } finally {
+    if (request === targetsRequest) deleteDialog.loading = false;
+  }
+}
+
+function handleDeleteRSS(rss: RSS) {
+  deleteDialog.target = rss;
+  openDeleteDialog('single', [rss.id]);
 }
 
 function handleBatchDelete() {
   if (selectedRSS.value.length === 0) return;
-  deleteDialog.mode = 'batch';
   deleteDialog.target = null;
-  deleteDialog.show = true;
+  openDeleteDialog('batch', [...selectedRSS.value]);
 }
 
+const deleteTargetCards = computed(() =>
+  (deleteDialog.targets?.bangumi ?? []).filter((b) => !b.deleted)
+);
+
 async function executeDelete(deleteFile: boolean) {
-  deleteDialog.show = false;
-  if (deleteDialog.mode === 'single' && deleteDialog.target) {
-    try {
-      await deleteOne(deleteDialog.target.id, deleteFile);
-      message.success(t('rss.delete_success'));
-      await getAll();
-      await refreshPendingCounts(true);
-    } catch (e) {
-      // The request is quiet only where axios lets it be: 401 and 406
-      // already showed the server's message.
-      const status = (e as { status?: number } | undefined)?.status;
-      if (status !== 401 && status !== 406) {
-        message.error(t('rss.delete_failed'));
+  const targets = deleteDialog.targets;
+  if (!targets || deleteDialog.deleting) return;
+  deleteDialog.deleting = true;
+  try {
+    if (deleteDialog.mode === 'single' && deleteDialog.target) {
+      try {
+        await deleteOne(deleteDialog.target.id, deleteFile, targets.shown);
+        message.success(t('rss.delete_success'));
+        await getAll();
+        await refreshPendingCounts(true);
+      } catch (e) {
+        // The request is quiet only where axios lets it be: 401 and 406
+        // already showed the server's message, and a stale page its own.
+        const status = (e as { status?: number } | undefined)?.status;
+        if (status !== 401 && status !== 406 && !isStaleView(e)) {
+          message.error(t('rss.delete_failed'));
+        }
       }
+    } else {
+      await deleteSelected(deleteFile, targets.shown);
     }
-  } else {
-    deleteSelected(deleteFile);
+  } finally {
+    deleteDialog.deleting = false;
+    deleteDialog.show = false;
   }
 }
+
+// A delete refused because the list was out of date reloads it.
+onStaleView(async () => {
+  await getAll();
+  await refreshPendingCounts(true);
+});
 
 onActivated(async () => {
   await getAll();
@@ -403,16 +446,101 @@ const RSSTableOptions = computed(() => {
           : $t('rss.delete_many_confirm', { count: selectedRSS.length })
       "
     >
-      <div>{{ $t('rss.delete_files_confirm') }}</div>
+      <div class="rss-delete" :aria-busy="deleteDialog.loading || undefined">
+        <p v-if="deleteDialog.loading" class="rss-delete__note">
+          {{ $t('rss.delete_targets_loading') }}
+        </p>
+        <template v-else>
+          <p class="rss-delete__note">
+            {{
+              deleteTargetCards.length
+                ? $t('rss.delete_targets', { count: deleteTargetCards.length })
+                : $t('rss.delete_targets_none')
+            }}
+          </p>
+          <ul v-if="deleteTargetCards.length" class="rss-delete__list">
+            <li v-for="card in deleteTargetCards" :key="card.id">
+              <span class="rss-delete__title">{{ card.official_title }}</span>
+              <span v-if="card.group_name" class="rss-delete__group">{{
+                card.group_name
+              }}</span>
+            </li>
+          </ul>
+        </template>
+        <p class="rss-delete__note">{{ $t('rss.delete_files_confirm') }}</p>
+      </div>
       <div line my-8></div>
       <div f-cer gap-x-10>
-        <ab-button size="normal" type="warn" @click="executeDelete(true)">
+        <ab-button
+          size="normal"
+          type="warn"
+          :loading="deleteDialog.loading || deleteDialog.deleting"
+          @click="executeDelete(true)"
+        >
           {{ $t('rss.delete_with_files') }}
         </ab-button>
-        <ab-button size="normal" @click="executeDelete(false)">
+        <ab-button
+          size="normal"
+          :loading="deleteDialog.loading || deleteDialog.deleting"
+          @click="executeDelete(false)"
+        >
           {{ $t('rss.delete_keep_files') }}
         </ab-button>
       </div>
     </ab-popup>
   </div>
 </template>
+
+<style lang="scss" scoped>
+.rss-delete {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  max-width: 360px;
+  text-align: left;
+
+  &__note {
+    margin: 0;
+    font-size: 13px;
+    line-height: 1.5;
+    color: #6b6385;
+  }
+
+  &__list {
+    margin: 0;
+    padding: 0;
+    list-style: none;
+    max-height: 180px;
+    overflow-y: auto;
+    border: 1px solid #e6e1f2;
+    border-radius: 6px;
+
+    li {
+      display: flex;
+      align-items: baseline;
+      justify-content: space-between;
+      gap: 12px;
+      padding: 6px 10px;
+      font-size: 13px;
+
+      & + li {
+        border-top: 1px solid #f0ecf8;
+      }
+    }
+  }
+
+  &__title {
+    color: #2c2640;
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  &__group {
+    flex-shrink: 0;
+    font-size: 12px;
+    color: #6b6385;
+  }
+}
+</style>

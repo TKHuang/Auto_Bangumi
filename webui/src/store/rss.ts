@@ -1,3 +1,4 @@
+import type { Shown } from '#/shown';
 import type { RSS } from '#/rss';
 import {
   getPendingReviewSources,
@@ -58,16 +59,16 @@ export const useRSSStore = defineStore('rss', () => {
     selectedRSS.value = selectedRSS.value.filter((selected) => selected !== id);
   }
 
-  async function deleteOne(id: number, file = false) {
-    const res = await apiRSS.delete(id, file, true);
+  async function deleteOne(id: number, file: boolean, shown: Shown) {
+    const res = await apiRSS.delete(id, file, shown, true);
     forgetDeleted(id);
     return res;
   }
 
   // A batch delete that succeeds removed every listed feed. One that fails
   // partway is told apart only by the reread after it.
-  async function deleteFeeds(ids: number[], file = false) {
-    const res = await apiRSS.deleteMany(ids, file);
+  async function deleteFeeds(ids: number[], file: boolean, shown: Shown) {
+    const res = await apiRSS.deleteMany(ids, file, shown);
     for (const id of ids) forgetDeleted(id);
     return res;
   }
@@ -161,7 +162,8 @@ export const useRSSStore = defineStore('rss', () => {
   const { execute: refreshRSS } = useApi(apiRSS.refresh, opts);
 
   const disableSelected = () => disableRSS(selectedRSS.value);
-  const deleteSelected = (file = false) => deleteRSS(selectedRSS.value, file);
+  const deleteSelected = (file: boolean, shown: Shown) =>
+    deleteRSS(selectedRSS.value, file, shown);
   const enableSelected = () => enableRSS(selectedRSS.value);
 
   return {

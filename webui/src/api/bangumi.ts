@@ -1,6 +1,7 @@
 import { omit } from '@/utils/omit';
 import type { BangumiAPI, BangumiRule } from '#/bangumi';
 import type { ApiSuccess } from '#/api';
+import type { Shown } from '#/shown';
 
 function toRule(bangumi: BangumiAPI): BangumiRule {
   return {
@@ -72,20 +73,22 @@ export const apiBangumi = {
    * 删除指定 bangumiId 的数据库规则，会在重新匹配到后重建
    * @param bangumiId - 需要删除的 bangumi 的 id
    * @param file - 是否同时删除关联文件。
+   * @param shown - 页面显示时这些规则的版本（`services/shown.py`）。
    * @returns axios 请求返回的数据
    */
-  async deleteRule(bangumiId: number | number[], file: boolean) {
+  async deleteRule(bangumiId: number | number[], file: boolean, shown: Shown) {
     const url = 'api/v1/bangumi/delete';
 
     if (typeof bangumiId === 'number') {
       const { data } = await axios.delete<ApiSuccess>(`${url}/${bangumiId}`, {
         params: { file },
+        data: { shown },
       });
       return data;
     } else {
-      // DELETE /bangumi/delete with body containing array of IDs
+      // DELETE /bangumi/delete with the ids and what the page showed of them
       const { data } = await axios.delete<ApiSuccess>(url, {
-        data: bangumiId,
+        data: { bangumi_id: bangumiId, shown },
         params: { file },
       });
       return data;
@@ -96,20 +99,22 @@ export const apiBangumi = {
    * 删除指定 bangumiId 的规则。如果 file 为 true，则同时删除关联文件。
    * @param bangumiId - 需要删除规则的 bangumi 的 id。
    * @param file - 是否同时删除关联文件。
+   * @param shown - 页面显示时这些规则的版本（`services/shown.py`）。
    * @returns axios 请求返回的数据
    */
-  async disableRule(bangumiId: number | number[], file: boolean) {
+  async disableRule(bangumiId: number | number[], file: boolean, shown: Shown) {
     const url = 'api/v1/bangumi/disable';
 
     if (typeof bangumiId === 'number') {
       const { data } = await axios.delete<ApiSuccess>(`${url}/${bangumiId}`, {
         params: { file },
+        data: { shown },
       });
       return data;
     } else {
-      // DELETE /bangumi/disable with body containing array of IDs
+      // DELETE /bangumi/disable with the ids and what the page showed of them
       const { data } = await axios.delete<ApiSuccess>(url, {
-        data: bangumiId,
+        data: { bangumi_id: bangumiId, shown },
         params: { file },
       });
       return data;

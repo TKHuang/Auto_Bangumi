@@ -5,6 +5,7 @@ import type {
   UnsubscribeCardResult,
 } from '#/mikan';
 import { canWriteMikan, errorKey, remedyOf } from '@/utils/mikan';
+import { isStaleView } from '@/utils/stale-view';
 
 /**
  * Stop where a card's episodes come from (design §6 v2): one switch, keep
@@ -114,6 +115,7 @@ async function submit() {
   try {
     const result = await apiMikan.unsubscribeCard(props.source.bangumi_id, {
       keep_bangumi: keep.value,
+      shown: props.source.shown,
       confirm_shared_rss: isShared.value ? confirmShared.value : false,
       confirmed_bangumi_keys: isShared.value
         ? sharedList.value.map((b) => b.key)
@@ -129,6 +131,13 @@ async function submit() {
     emit('done', result);
   } catch (err) {
     const e = err as MikanApiError;
+    if (isStaleView(e)) {
+      // The card or its feed changed since this dialog read them: axios
+      // said so and the page reloads; this dialog's facts are old.
+      show.value = false;
+      emit('leave');
+      return;
+    }
     if (e.error_code === 'shared_rss_confirm_required' && e.shared_bangumis) {
       // The feed's cards changed meanwhile: show the new list and ask again.
       sharedList.value = e.shared_bangumis;

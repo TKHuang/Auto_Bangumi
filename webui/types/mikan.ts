@@ -1,3 +1,4 @@
+import type { Shown } from '#/shown';
 /**
  * Shapes of the /api/v1/mikan/* routes and of a bangumi's subscription
  * source (backend/src/module/services/subscription.py, mikan_account.py,
@@ -99,6 +100,8 @@ export interface MikanSubgroup {
   ab_active: boolean;
   ab_unsubscribed: boolean;
   ab_owned_torrent_count: number;
+  /** What an unsubscribe of this subgroup acts on, as this page shows it. */
+  ab_shown: Shown;
 }
 
 export interface MikanDetail {
@@ -169,6 +172,8 @@ export interface SubscriptionSource {
   /** A Mikan aggregate card: its feed is the logged-in account's MyBangumi. */
   mikan_account_matches: boolean | null;
   shared_bangumis: SharedBangumi[];
+  /** The card and feed as this answer shows them: send it with the unsubscribe. */
+  shown: Shown;
   /** Torrents whose files go when the card is not kept. */
   owned_torrent_count: number;
   deleted: boolean;
@@ -177,6 +182,7 @@ export interface SubscriptionSource {
 
 export interface UnsubscribeCardBody {
   keep_bangumi: boolean;
+  shown: Shown;
   confirm_shared_rss?: boolean;
   /** The cards the owner saw the shared feed take along (their keys). */
   confirmed_bangumi_keys?: string[] | null;
@@ -198,6 +204,7 @@ export type MikanErrorCode =
   | 'mikan_insecure_site'
   | 'mikan_account_mismatch'
   | 'local_changed'
+  | 'stale_view'
   | 'mikan_unreachable'
   | 'mikan_unexpected'
   | 'mikan_rss_url_unknown'

@@ -22,6 +22,7 @@ import {
   subgroupAbState,
 } from '@/utils/mikan';
 import { useEscapeLayer } from '@/hooks/useEscapeLayer';
+import { isStaleView } from '@/utils/stale-view';
 
 /**
  * One show opened like Mikan's own ExpandBangumi: subgroups on the left
@@ -302,6 +303,7 @@ async function confirmUnsub() {
       mikan_bangumi_id: unsub.mikanId,
       subgroup_id: s.subgroup_id,
       keep_bangumi: keep,
+      shown: s.ab_shown,
     });
     unsub.show = false;
     message.success(
@@ -321,6 +323,13 @@ async function confirmUnsub() {
     emit('changed');
     await load(true);
   } catch (err) {
+    if (isStaleView(err)) {
+      // The cards this subgroup acts on changed since the page showed them:
+      // axios said so; show what holds now and let the owner decide again.
+      unsub.show = false;
+      await load(true);
+      return;
+    }
     unsub.error = err as MikanApiError;
   } finally {
     unsub.running = false;

@@ -61,7 +61,7 @@ describe('rss store after a batch delete', () => {
     vi.mocked(apiRSS.get).mockResolvedValueOnce([]);
     const store = useRSSStore();
     store.selectedRSS = [1, 2];
-    await store.deleteSelected(true);
+    await store.deleteSelected(true, {});
     await flushPromises();
     expect(apiRSS.get).toHaveBeenCalledTimes(1);
     expect(store.rss).toEqual([]);
@@ -82,7 +82,7 @@ describe('rss store after a batch delete', () => {
     await store.getAll();
     const beforeDelete = store.getAll();
     store.selectedRSS = [1, 2];
-    await store.deleteSelected();
+    await store.deleteSelected(false, {});
     await flushPromises();
     older.answer([feed(1), feed(2), feed(3)]);
     await beforeDelete;
@@ -102,7 +102,7 @@ describe('rss store after a batch delete', () => {
     vi.mocked(apiRSS.deleteMany).mockRejectedValueOnce({ status: 401 });
     const store = useRSSStore();
     store.selectedRSS = [1];
-    await store.deleteSelected();
+    await store.deleteSelected(false, {});
     await flushPromises();
     expect(apiRSS.get).not.toHaveBeenCalled();
   });
@@ -126,8 +126,13 @@ describe('rss store single delete', () => {
     const store = useRSSStore();
     await store.getAll();
     const beforeDelete = store.getAll();
-    await store.deleteOne(9, false);
-    expect(apiRSS.delete).toHaveBeenCalledWith(9, false, true);
+    await store.deleteOne(9, false, { feeds: { '9': 2 } });
+    expect(apiRSS.delete).toHaveBeenCalledWith(
+      9,
+      false,
+      { feeds: { '9': 2 } },
+      true
+    );
     expect(store.rss.map(({ id }) => id)).toEqual([7]);
     older.answer([feed(7), feed(9)]);
     await beforeDelete;
@@ -139,7 +144,9 @@ describe('rss store single delete', () => {
     vi.mocked(apiRSS.delete).mockRejectedValueOnce({ status: 500 });
     const store = useRSSStore();
     await store.getAll();
-    await expect(store.deleteOne(9, false)).rejects.toEqual({ status: 500 });
+    await expect(store.deleteOne(9, false, {})).rejects.toEqual({
+      status: 500,
+    });
     expect(store.rss.map(({ id }) => id)).toEqual([9, 7]);
   });
 });

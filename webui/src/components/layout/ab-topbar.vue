@@ -111,7 +111,9 @@ async function handleRecreateCancel(rssId: number) {
   console.log('[Topbar] Recreate cancelled, deleting RSS:', rssId);
   if (pendingRssId.value === rssId) {
     try {
-      await apiRSS.delete(rssId);
+      // The feed this dialog just made, with what it holds now.
+      const { shown } = await apiRSS.targets([rssId], 'delete');
+      await apiRSS.delete(rssId, false, shown);
       rssStore.forgetDeleted(rssId);
       console.log('[Topbar] Orphan RSS deleted:', rssId);
     } catch (e) {

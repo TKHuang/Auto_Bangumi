@@ -58,6 +58,7 @@ function sub(id: number, name: string, subscribed = false): MikanSubgroup {
     rss_url: '',
     see_more_url: '',
     episodes_truncated: false,
+    ab_shown: { cards: {} },
     episodes: [],
     ab_bangumi_id: null,
     ab_source_type: 'none',

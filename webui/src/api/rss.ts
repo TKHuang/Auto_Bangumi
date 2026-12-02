@@ -2,6 +2,7 @@ import type { RSS } from '#/rss';
 import type { Torrent } from '#/torrent';
 import type { ApiSuccess } from '#/api';
 import type { BangumiAPI } from '#/bangumi';
+import type { FeedChange, FeedTargets, Shown } from '#/shown';
 
 export interface PendingTorrentPreview {
   name: string;
@@ -56,19 +57,33 @@ export const apiRSS = {
     return data;
   },
 
-  /** `quiet`: the caller shows the failure, so the server error is not shown too. */
-  async delete(rss_id: number, file = false, quiet = false) {
-    const { data } = await axios.delete<ApiSuccess>(
-      `api/v1/rss/delete/${rss_id}`,
-      { params: { file }, suppressErrorMessage: quiet } as any
+  /**
+   * What deleting or re-creating these feeds touches, as the confirm dialog
+   * shows it: send its `shown` back with the change.
+   */
+  async targets(rssIds: number[], change: FeedChange) {
+    const params = new URLSearchParams();
+    for (const id of rssIds) params.append('rss_id', String(id));
+    params.append('change', change);
+    const { data } = await axios.get<FeedTargets>(
+      `api/v1/rss/targets?${params.toString()}`
     );
     return data!;
   },
 
-  async deleteMany(rss_list: number[], file = false) {
+  /** `quiet`: the caller shows the failure, so the server error is not shown too. */
+  async delete(rss_id: number, file: boolean, shown: Shown, quiet = false) {
+    const { data } = await axios.delete<ApiSuccess>(
+      `api/v1/rss/delete/${rss_id}`,
+      { params: { file }, data: { shown }, suppressErrorMessage: quiet } as any
+    );
+    return data!;
+  },
+
+  async deleteMany(rss_list: number[], file: boolean, shown: Shown) {
     const { data } = await axios.post<ApiSuccess>(
       `api/v1/rss/delete/many`,
-      rss_list,
+      { rss_ids: rss_list, shown },
       { params: { file } }
     );
     return data!;

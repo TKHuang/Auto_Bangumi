@@ -5,11 +5,14 @@ import { apiBangumi } from '@/api/bangumi';
 import { useMessage } from '@/hooks/useMessage';
 import { ruleTemplate } from '#/bangumi';
 import { noteWrite } from '@/utils/fresh-read';
+import { announceStaleView } from '@/utils/stale-view';
 
 vi.mock('@/api/bangumi', () => ({
   apiBangumi: {
     updateRule: vi.fn(),
     retriggerRename: vi.fn(),
+    disableRule: vi.fn().mockResolvedValue({ msg_en: '', msg_zh: '' }),
+    deleteRule: vi.fn().mockResolvedValue({ msg_en: '', msg_zh: '' }),
     getAll: vi.fn().mockResolvedValue([]),
     getCompletionStatus: vi.fn().mockResolvedValue({}),
   },
@@ -294,3 +297,54 @@ function deferredStatus() {
   });
   return { promise, resolve };
 }
+
+describe('bangumi store destructive changes', () => {
+  beforeEach(() => {
+    setActivePinia(createPinia());
+    vi.mocked(apiBangumi.disableRule).mockClear();
+    vi.mocked(apiBangumi.deleteRule).mockClear();
+  });
+
+  function card(id: number, version: number) {
+    return { ...ruleTemplate, id, version };
+  }
+
+  it('sends the version each card had on the page', async () => {
+    const store = useBangumiStore();
+    store.bangumi = [card(1, 4), card(2, 9)];
+
+    store.ruleManage('delete', 1, true);
+    store.batchManage('disable', [1, 2], false);
+
+    expect(apiBangumi.deleteRule).toHaveBeenCalledWith(1, true, {
+      cards: { '1': 4 },
+    });
+    expect(apiBangumi.disableRule).toHaveBeenCalledWith([1, 2], false, {
+      cards: { '1': 4, '2': 9 },
+    });
+  });
+
+  it('sends what the open edit popup showed, not a list read after it', async () => {
+    const store = useBangumiStore();
+    store.bangumi = [card(1, 6)];
+    store.editRule.show = true;
+    store.editRule.item = card(1, 5);
+
+    store.ruleManage('disable', 1, true);
+
+    expect(apiBangumi.disableRule).toHaveBeenCalledWith(1, true, {
+      cards: { '1': 5 },
+    });
+  });
+
+  it('closes the old popup and reads the list again when a change was stale', async () => {
+    const store = useBangumiStore();
+    store.editRule.show = true;
+    vi.mocked(apiBangumi.getAll).mockClear();
+
+    announceStaleView();
+
+    expect(store.editRule.show).toBe(false);
+    expect(apiBangumi.getAll).toHaveBeenCalled();
+  });
+});

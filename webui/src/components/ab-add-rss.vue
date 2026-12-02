@@ -238,6 +238,8 @@ function subscribe() {
     }).execute(
       rule.value,
       rss.value,
+      // A feed not saved yet: the page showed nothing of it.
+      {},
       false,
       torrentsKeep.value
         .map((t) => t.hash)

@@ -13,6 +13,7 @@ import type {
   UnsubscribeCardBody,
   UnsubscribeCardResult,
 } from '#/mikan';
+import type { Shown } from '#/shown';
 
 /** Every Mikan call answers its own errors on screen: no generic toast. */
 const quiet = { suppressErrorMessage: true };
@@ -129,6 +130,7 @@ export const apiMikan = {
     mikan_bangumi_id: number;
     subgroup_id: number | null;
     keep_bangumi: boolean;
+    shown: Shown;
   }) {
     return call(() =>
       axios.post<MikanUnsubscribeResult>(

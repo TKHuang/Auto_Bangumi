@@ -4,6 +4,8 @@ import { onBeforeUnmount } from 'vue';
 import type { BangumiAPI, BangumiRule } from '#/bangumi';
 import { ruleTemplate } from '#/bangumi';
 import type { RSS } from '#/rss';
+import type { Shown } from '#/shown';
+import { isStaleView } from '@/utils/stale-view';
 import { needsBangumiRuleReview } from '@/utils/review-status';
 
 type TorrentPreview = Awaited<
@@ -27,6 +29,7 @@ const emit = defineEmits<{
 const show = defineModel<boolean>('show', { default: false });
 
 const rssId = ref(0);
+const shown = ref<Shown>({});
 const rssItem = ref<RSS | null>(null);
 
 const bangumiList = ref<BangumiRule[]>([]);
@@ -339,6 +342,7 @@ function cleanupState() {
   }
 
   resetBangumi();
+  shown.value = {};
   parsingError.msgEn = '';
   parsingError.msgZh = '';
 
@@ -431,6 +435,12 @@ async function loadBangumi() {
       // Ignore errors - proceed with fresh parse
     }
     if (closed()) return;
+
+    // What the subscribe replaces, read before the preview: it sends this
+    // back, so a card that changes meanwhile stops it (`stale_view`).
+    const targets = await apiRSS.targets([rssId.value], 'recreate');
+    if (closed()) return;
+    shown.value = targets.shown;
 
     const data = await apiRSS.recreate(rssId.value);
     if (closed()) return;
@@ -539,13 +549,20 @@ async function doSubscribe(deleteFiles: boolean) {
       await apiDownload.subscribe(
         list[0],
         rss,
+        shown.value,
         deleteFiles,
         only.included_hashes,
         only.excluded_hashes
       );
       message.success(t('notify.update_success'));
     } else {
-      await apiDownload.subscribeBatch(list, rss, deleteFiles, selections);
+      await apiDownload.subscribeBatch(
+        list,
+        rss,
+        shown.value,
+        deleteFiles,
+        selections
+      );
       message.success(t('rss.subscribe_success_count', { count: list.length }));
     }
     getAll({ force: true });
@@ -555,6 +572,17 @@ async function doSubscribe(deleteFiles: boolean) {
     show.value = false;
   } catch (e) {
     console.error('Subscribe failed:', e);
+    if (isStaleView(e)) {
+      // axios said the preview was out of date: read the feed again, so
+      // the owner reviews what it holds now.
+      // The reload starts a new preview generation, so this call no longer
+      // owns the button: free it first.
+      if (!replaced()) {
+        loading.subscribe = false;
+        void loadBangumi();
+      }
+      return;
+    }
     message.error(t('notify.update_failed'));
   } finally {
     if (!replaced()) loading.subscribe = false;

@@ -140,7 +140,8 @@
     "version_conflict": "该番剧已在别的分页或被其他用户修改，请重新加载页面后再编辑。",
     "success": "成功!",
     "update_failed": "更新失败!",
-    "update_success": "更新成功!"
+    "update_success": "更新成功!",
+    "stale_view": "页面内容已经过期（别处刚改过），已重新载入，请确认后再操作一次。"
   },
   "bangumi": {
     "no_torrents_hint": "未找到此番剧的种子。请尝试刷新 RSS 订阅。",
@@ -252,7 +253,10 @@
       "detected_info": "已检测信息",
       "resolution": "分辨率",
       "subtitle": "字幕"
-    }
+    },
+    "delete_targets_loading": "正在读取这次会删除的番剧…",
+    "delete_targets": "会一并删除这 {count} 部番剧：",
+    "delete_targets_none": "这个 RSS 底下没有番剧。"
   },
   "common": {
     "cancel": "取消",

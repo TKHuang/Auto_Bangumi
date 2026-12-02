@@ -22,8 +22,7 @@ const {
   selectAll,
   isSelected,
   isRenaming,
-  batchDelete,
-  batchDisable,
+  batchManage,
 } = store;
 
 const { isMobile } = useBreakpointQuery();
@@ -47,11 +46,7 @@ function startBatchAction(action: 'delete' | 'disable') {
 function executeBatchAction(deleteFile: boolean) {
   const ids = Array.from(store.selectedIds);
   deleteFileDialog.show = false;
-  if (deleteFileDialog.action === 'delete') {
-    batchDelete(ids, deleteFile);
-  } else {
-    batchDisable(ids, deleteFile);
-  }
+  batchManage(deleteFileDialog.action, ids, deleteFile);
 }
 
 onActivated(() => {
@@ -96,11 +91,16 @@ onBeforeRouteLeave(() => {
           <ab-button
             size="small"
             type="warn"
+            :loading="ruleBusy"
             @click="startBatchAction('delete')"
           >
             {{ t('bangumi.batch_delete') }}
           </ab-button>
-          <ab-button size="small" @click="startBatchAction('disable')">
+          <ab-button
+            size="small"
+            :loading="ruleBusy"
+            @click="startBatchAction('disable')"
+          >
             {{ t('bangumi.batch_disable') }}
           </ab-button>
         </div>

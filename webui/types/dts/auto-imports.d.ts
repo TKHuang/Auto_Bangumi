@@ -15,10 +15,12 @@ declare global {
   const MIKAN_SETTINGS_ROUTE: typeof import('../../src/utils/mikan').MIKAN_SETTINGS_ROUTE
   const MIKAN_STATUS_TTL: typeof import('../../src/store/mikanAccount').MIKAN_STATUS_TTL
   const STALE_ERRORS: typeof import('../../src/utils/episode-versions').STALE_ERRORS
+  const STALE_VIEW: typeof import('../../src/utils/stale-view').STALE_VIEW
   const abStateOf: typeof import('../../src/utils/mikan').abStateOf
   const acceptHMRUpdate: typeof import('pinia').acceptHMRUpdate
   const afterAll: typeof import('vitest').afterAll
   const afterEach: typeof import('vitest').afterEach
+  const announceStaleView: typeof import('../../src/utils/stale-view').announceStaleView
   const apiAuth: typeof import('../../src/api/auth').apiAuth
   const apiBangumi: typeof import('../../src/api/bangumi').apiBangumi
   const apiCheck: typeof import('../../src/api/check').apiCheck
@@ -40,6 +42,7 @@ declare global {
   const beforeEach: typeof import('vitest').beforeEach
   const canWriteMikan: typeof import('../../src/utils/mikan').canWriteMikan
   const cardState: typeof import('../../src/utils/mikan').cardState
+  const cardsShown: typeof import('../../src/utils/stale-view').cardsShown
   const chai: typeof import('vitest').chai
   const computed: typeof import('vue').computed
   const conflictKey: typeof import('../../src/utils/conflict-batch').conflictKey
@@ -76,6 +79,7 @@ declare global {
   const isRef: typeof import('vue').isRef
   const isShallow: typeof import('vue').isShallow
   const isSlotSwapping: typeof import('../../src/utils/episode-versions').isSlotSwapping
+  const isStaleView: typeof import('../../src/utils/stale-view').isStaleView
   const isSwapFinished: typeof import('../../src/utils/episode-versions').isSwapFinished
   const it: typeof import('vitest').it
   const languageKey: typeof import('../../src/utils/mikan').languageKey
@@ -105,6 +109,7 @@ declare global {
   const onRenderTriggered: typeof import('vue').onRenderTriggered
   const onScopeDispose: typeof import('vue').onScopeDispose
   const onServerPrefetch: typeof import('vue').onServerPrefetch
+  const onStaleView: typeof import('../../src/utils/stale-view').onStaleView
   const onUnmounted: typeof import('vue').onUnmounted
   const onUpdated: typeof import('vue').onUpdated
   const onWatcherCleanup: typeof import('vue').onWatcherCleanup

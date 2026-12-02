@@ -1,6 +1,7 @@
 import type { BangumiAPI, BangumiRule } from '#/bangumi';
 import type { RSS } from '#/rss';
 import type { ApiSuccess } from '#/api';
+import type { Shown } from '#/shown';
 
 export const apiDownload = {
   /**
@@ -62,9 +63,14 @@ export const apiDownload = {
     return data;
   },
 
+  /**
+   * `shown`: the feed as the review dialog showed it (`GET /rss/targets`,
+   * change `recreate`), or `{}` for a feed not saved yet.
+   */
   async subscribe(
     bangumiData: BangumiRule,
     rss: RSS,
+    shown: Shown,
     deleteFiles = false,
     includedHashes?: string[],
     excludedHashes?: string[]
@@ -78,6 +84,7 @@ export const apiDownload = {
     const postData = {
       data: bangumi,
       rss,
+      shown,
       included_hashes: includedHashes?.length ? includedHashes : undefined,
       excluded_hashes: excludedHashes?.length ? excludedHashes : undefined,
     };
@@ -91,6 +98,7 @@ export const apiDownload = {
   async subscribeBatch(
     bangumiList: BangumiRule[],
     rss: RSS,
+    shown: Shown,
     deleteFiles = false,
     torrentSelections?: {
       included_hashes?: string[];
@@ -108,6 +116,7 @@ export const apiDownload = {
     const postData = {
       bangumi_list: convertedList,
       rss,
+      shown,
       torrent_selections: torrentSelections?.length
         ? torrentSelections
         : undefined,

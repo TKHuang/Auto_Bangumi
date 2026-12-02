@@ -1,5 +1,7 @@
 import type { BangumiRule } from '#/bangumi';
 import { ruleTemplate } from '#/bangumi';
+import type { Shown } from '#/shown';
+import { cardsShown, isStaleView, onStaleView } from '@/utils/stale-view';
 
 /** How long a read of the list answers for a return to the page. */
 const LIST_TTL = 10_000;
@@ -139,6 +141,8 @@ export const useBangumiStore = defineStore('bangumi', () => {
   }
 
   function showUpdateConflict(error: any) {
+    // axios said the page was out of date and the list reloads.
+    if (isStaleView(error)) return;
     if (error?.status === 409) {
       if (error?.error_type === 'version_conflict') {
         // The server says what was kept, e.g. where the files were moved.
@@ -180,7 +184,9 @@ export const useBangumiStore = defineStore('bangumi', () => {
   // submit, a slow downloader); its buttons show that and take no second
   // click meanwhile.
   const ruleBusy = computed(() =>
-    [update, enable, disable, remove].some((call) => call.isLoading.value)
+    [update, enable, disable, remove, batchRemove, batchStop].some(
+      (call) => call.isLoading.value
+    )
   );
   const { execute: refreshPoster } = useApi(apiBangumi.refreshPoster, opts);
   const { execute: backfillSource } = useApi(apiBangumi.backfillSource, opts);
@@ -213,8 +219,10 @@ export const useBangumiStore = defineStore('bangumi', () => {
       getAll({ force: true });
     },
   };
-  const { execute: batchDelete } = useApi(apiBangumi.deleteRule, batchOpts);
-  const { execute: batchDisable } = useApi(apiBangumi.disableRule, batchOpts);
+  const batchRemove = useApi(apiBangumi.deleteRule, batchOpts);
+  const batchStop = useApi(apiBangumi.disableRule, batchOpts);
+  const batchDelete = batchRemove.execute;
+  const batchDisable = batchStop.execute;
 
   function openEditPopup(data: BangumiRule) {
     editRule.show = true;
@@ -227,21 +235,53 @@ export const useBangumiStore = defineStore('bangumi', () => {
     };
   }
 
+  /**
+   * What the page showed of these cards: the open edit popup's copy for its
+   * card, else the list. A delete or disable sends it back, so the server
+   * refuses it when a card changed since (`stale_view`).
+   */
+  function shownOf(ids: number[]): Shown {
+    const wanted = new Set(ids);
+    const listed = (bangumi.value ?? []).filter((b) => wanted.has(b.id));
+    const edited =
+      editRule.show && wanted.has(editRule.item.id) ? [editRule.item] : [];
+    const editedIds = new Set(edited.map((b) => b.id));
+    return cardsShown([
+      ...edited,
+      ...listed.filter((b) => !editedIds.has(b.id)),
+    ]);
+  }
+
   function ruleManage(
     type: 'disable' | 'delete',
     id: number,
     deleteFile: boolean
   ) {
+    const shown = shownOf([id]);
     switch (type) {
       case 'disable':
-        disableRule(id, deleteFile);
+        disableRule(id, deleteFile, shown);
         break;
 
       case 'delete':
-        deleteRule(id, deleteFile);
+        deleteRule(id, deleteFile, shown);
         break;
     }
   }
+
+  function batchManage(
+    type: 'disable' | 'delete',
+    ids: number[],
+    deleteFile: boolean
+  ) {
+    const shown = shownOf(ids);
+    if (type === 'delete') batchDelete(ids, deleteFile, shown);
+    else batchDisable(ids, deleteFile, shown);
+  }
+
+  // A change refused because a card moved since the page showed it: the
+  // popup holds the old copy, so it closes, and the list reads again.
+  onStaleView(refreshData);
 
   return {
     bangumi,
@@ -270,5 +310,7 @@ export const useBangumiStore = defineStore('bangumi', () => {
     isRenaming,
     batchDelete,
     batchDisable,
+    batchManage,
+    shownOf,
   };
 });

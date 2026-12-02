@@ -76,6 +76,7 @@ function source(over: Partial<SubscriptionSource> = {}): SubscriptionSource {
     mikan_account_state: 'logged_in',
     mikan_account_matches: true,
     shared_bangumis: [],
+    shown: { cards: { '10': 3 } },
     owned_torrent_count: 12,
     deleted: false,
     pending_review: false,
@@ -122,10 +123,28 @@ describe('ab-unsubscribe-dialog', () => {
     await flushPromises();
     expect(unsubscribeCard).toHaveBeenCalledWith(10, {
       keep_bangumi: true,
+      shown: { cards: { '10': 3 } },
       confirm_shared_rss: false,
       confirmed_bangumi_keys: null,
       manual_mikan_url: null,
     });
+  });
+
+  it('closes when the card changed since it read it, leaving the reload to the page', async () => {
+    unsubscribeCard.mockRejectedValue({
+      status: 409,
+      error_code: 'stale_view',
+      msg_en: 'This page is out of date.',
+      msg_zh: '',
+    });
+    const w = mountDialog(source({ kind: 'single_rss', rss_id: 14 }));
+
+    await submit(w).trigger('click');
+    await flushPromises();
+
+    expect(w.emitted('update:show')?.at(-1)).toEqual([false]);
+    expect(w.emitted('leave')).toHaveLength(1);
+    expect(w.emitted('done')).toBeUndefined();
   });
 
   it('keeps the card by default; switching it off turns the button dangerous and says what goes', async () => {

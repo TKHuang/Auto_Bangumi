@@ -2,6 +2,7 @@ import Axios from 'axios';
 import type { AxiosError, AxiosResponse } from 'axios';
 import type { ApiError, StatusCode } from '#/api';
 import { noteWrite } from '@/utils/fresh-read';
+import { STALE_VIEW, announceStaleView } from '@/utils/stale-view';
 
 export const axios = Axios.create({
   withCredentials: true,
@@ -58,6 +59,17 @@ axios.interceptors.response.use(
         break;
       /** 冲突 (如重复订阅) */
       case 409:
+        if (
+          error_type === STALE_VIEW ||
+          (err.response?.data as { error_code?: string })?.error_code ===
+            STALE_VIEW
+        ) {
+          // The page this change came from is out of date: say so in plain
+          // words, whoever sent it, and let every page reload what it shows.
+          message.warning(useMyI18n().t('notify.stale_view'));
+          announceStaleView();
+          break;
+        }
         if (!suppressErrorMessage && errorMsg) message.error(errorMsg);
         break;
       /** 验证失败 (如解析失败需要手动输入) */

@@ -140,7 +140,8 @@
     "version_conflict": "This bangumi was changed in another tab or by another user. Reload the page and edit again.",
     "success": "Success!",
     "update_failed": "Update Failed!",
-    "update_success": "Update Success!"
+    "update_success": "Update Success!",
+    "stale_view": "This page was out of date (something changed meanwhile). It has been reloaded; check it and try again."
   },
   "bangumi": {
     "no_torrents_hint": "No torrents found for this Bangumi. Try refreshing the RSS feed.",
@@ -252,7 +253,10 @@
       "detected_info": "Detected Info",
       "resolution": "Resolution",
       "subtitle": "Subtitle"
-    }
+    },
+    "delete_targets_loading": "Reading what this delete removes…",
+    "delete_targets": "These {count} bangumi go with it:",
+    "delete_targets_none": "No bangumi comes from this RSS."
   },
   "common": {
     "cancel": "Cancel",
