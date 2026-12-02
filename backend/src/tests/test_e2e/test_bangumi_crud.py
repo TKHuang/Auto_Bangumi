@@ -797,6 +797,11 @@ class TestListedDisabledBangumiIsSafe:
         resp = client.patch("/api/v1/bangumi/enable/1")
 
         assert resp.status_code == 409
+        body = resp.json()
+        [(other,)] = _sql("select id from bangumi where id != 1 and deleted = 0")
+        assert body["error_type"] == "show_taken"
+        assert body["data"] == {"bangumi_id": other}
+        assert f"#{other}" in body["msg_zh"] and f"#{other}" in body["msg_en"]
         assert _sql("select deleted from bangumi where id=1") == [(1,)]
 
     def test_batch_disable_with_files_keeps_files_of_an_already_disabled_rule(
