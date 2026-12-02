@@ -1,5 +1,5 @@
 import pytest
-from sqlalchemy import select
+from sqlalchemy import select, text
 
 from module.domain.models import Torrent, TorrentState
 from module.domain.models.bangumi import Bangumi
@@ -20,6 +20,13 @@ async def _create_series_and_bangumi(session) -> int:
     session.add(b)
     await session.flush()
     return b.id
+
+
+async def _torrent_seq(session) -> int:
+    seq = (await session.execute(text(
+        "SELECT seq FROM sqlite_sequence WHERE name = 'torrent'"
+    ))).scalar()
+    return seq or 0
 
 
 @pytest.mark.anyio
@@ -212,6 +219,68 @@ class TestTorrentRepository:
         assert inserted == 1
         assert len(rows) == 1
         assert rows[0].name == "Unbound Torrent 1"
+
+    async def test_create_or_ignore_of_known_torrent_uses_no_id(
+        self, async_session
+    ):
+        """SQLite spends an AUTOINCREMENT id on an ignored INSERT; a row that
+        already exists must not reach the INSERT at all."""
+        repo = TorrentRepository(async_session)
+        bound = {"name": "B", "url": "u", "hash": "AAA111", "bangumi_id": 1, "rss_id": 1}
+        unbound = {"name": "U", "url": "u", "hash": "bbb222", "bangumi_id": None, "rss_id": 1}
+
+        async with async_session.begin():
+            assert await repo.create_or_ignore(bound) is True
+            assert await repo.create_or_ignore(unbound) is True
+
+        async with async_session.begin():
+            seq = await _torrent_seq(async_session)
+            changes = (await async_session.execute(text("SELECT total_changes()"))).scalar()
+            assert await repo.create_or_ignore({**bound, "hash": "aaa111"}) is False
+            assert await repo.create_or_ignore({**unbound, "hash": "BBB222"}) is False
+            assert await _torrent_seq(async_session) == seq
+            assert (
+                await async_session.execute(text("SELECT total_changes()"))
+            ).scalar() == changes
+
+    async def test_add_all_or_ignore_spends_ids_only_on_new_rows(
+        self, async_session
+    ):
+        repo = TorrentRepository(async_session)
+
+        def torrent(hash_: str | None, bangumi_id: int | None) -> Torrent:
+            return Torrent(
+                name=f"{hash_}-{bangumi_id}", url="u", hash=hash_,
+                bangumi_id=bangumi_id, rss_id=1,
+            )
+
+        async with async_session.begin():
+            assert await repo.add_all_or_ignore([
+                torrent("known", 1), torrent("known-unbound", None),
+            ]) == 2
+
+        async with async_session.begin():
+            seq = await _torrent_seq(async_session)
+            inserted = await repo.add_all_or_ignore([
+                torrent("KNOWN", 1),
+                torrent("known-unbound", None),
+                torrent("known", 2),
+                torrent("new", 1),
+                torrent("NEW", 1),
+                torrent("new-unbound", None),
+                torrent("new-unbound", None),
+                torrent(None, 1),
+                torrent(None, 1),
+            ])
+            assert inserted == 5
+            assert await _torrent_seq(async_session) == seq + 5
+
+        async with async_session.begin():
+            seq = await _torrent_seq(async_session)
+            assert await repo.add_all_or_ignore([
+                torrent("known", 1), torrent("new", 1), torrent("new-unbound", None),
+            ]) == 0
+            assert await _torrent_seq(async_session) == seq
 
     async def test_get_by_bangumi_returns_torrents(self, async_session):
         repo = TorrentRepository(async_session)

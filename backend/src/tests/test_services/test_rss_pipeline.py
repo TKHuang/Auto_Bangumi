@@ -232,6 +232,44 @@ async def test_resolved_duplicate_torrent_keeps_pipeline_healthy(db_session):
 
 
 @pytest.mark.integration
+async def test_refresh_of_a_known_torrent_uses_no_torrent_id(db_session):
+    """Every refresh hands each feed item to the pipeline again. An item
+    whose torrent row exists must write nothing: an ignored INSERT into the
+    AUTOINCREMENT table would still use up an id and dirty a page."""
+    from sqlalchemy import text
+
+    await _seed_rss(db_session)
+    mikan_ref = MikanRef(
+        mikan_bangumi_id=99,
+        mikan_subgroup_id=7,
+        canonical_title="Show",
+        poster_url=None,
+    )
+    pipeline = RssPipeline(
+        db_session,
+        lock_registry=_lock_registry(),
+        mikan_resolver=_resolver(ref=mikan_ref),
+    )
+    items = [_item(info_hash="known-a"), _item(info_hash="known-b")]
+    await pipeline.run_for_feed(rss_id=1, items=items)
+
+    async def seq_and_changes() -> tuple[int, int]:
+        seq = (await db_session.execute(text(
+            "SELECT seq FROM sqlite_sequence WHERE name = 'torrent'"
+        ))).scalar()
+        changes = (await db_session.execute(text("SELECT total_changes()"))).scalar()
+        return seq, changes
+
+    before = await seq_and_changes()
+    for _ in range(2):
+        again = await pipeline.run_for_feed(rss_id=1, items=items)
+        assert again.items_resolved == 2
+        assert again.items_failed == 0
+
+    assert await seq_and_changes() == before
+
+
+@pytest.mark.integration
 async def test_resolved_prefers_page_mikan_ref_over_rss_link_ids(db_session):
     """When the RSS link has no bangumiId (aggregate feed) but the Mikan
     episode page returns authoritative ids, the pipeline must build a Tier 1

@@ -86,7 +86,7 @@ class TorrentRepository:
         batch: list[dict] = []
         batch_unbound_hash: Optional[bool] = None
 
-        for value in values:
+        for value in await self._only_new(values):
             unbound_hash = self._uses_unbound_hash_index(value)
             if batch and unbound_hash != batch_unbound_hash:
                 inserted += await self._execute_insert_ignore(
@@ -103,6 +103,29 @@ class TorrentRepository:
                 unbound_hash=bool(batch_unbound_hash),
             )
         return inserted
+
+    async def _only_new(self, values: list[dict]) -> list[dict]:
+        """``values`` without the rows the table or an earlier value already
+        holds under the same (hash, bangumi_id). SQLite spends an
+        AUTOINCREMENT id on every INSERT it ignores, so the refresh that
+        sees each known torrent again must not send one."""
+        hashes = [value["hash"] for value in values if value["hash"] is not None]
+        taken: set[tuple[str, Optional[int]]] = set()
+        for chunk in in_chunks(hashes):
+            rows = await self.session.execute(
+                select(Torrent.hash, Torrent.bangumi_id).where(Torrent.hash.in_(chunk))
+            )
+            taken.update((row.hash, row.bangumi_id) for row in rows)
+
+        new: list[dict] = []
+        for value in values:
+            if value["hash"] is not None:
+                key = (value["hash"], value["bangumi_id"])
+                if key in taken:
+                    continue
+                taken.add(key)
+            new.append(value)
+        return new
 
     async def get_by_hash(self, hash: str) -> Optional[Torrent]:
         normalized = self._norm(hash)
@@ -217,11 +240,7 @@ class TorrentRepository:
             "mikan_bangumi_id": data.get("mikan_bangumi_id"),
             "mikan_subgroup_id": data.get("mikan_subgroup_id"),
         }
-        inserted = await self._execute_insert_ignore(
-            [values],
-            unbound_hash=self._uses_unbound_hash_index(values),
-        )
-        return inserted > 0
+        return await self._execute_insert_ignore_batches([values]) > 0
 
     async def add_all_or_ignore(self, torrents: list[Torrent]) -> int:
         if not torrents:
