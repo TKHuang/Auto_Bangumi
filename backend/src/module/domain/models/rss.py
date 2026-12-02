@@ -5,6 +5,7 @@ from typing import Optional
 from sqlalchemy import Boolean, Integer, String
 from sqlalchemy.orm import Mapped, mapped_column
 
+from . import versioning
 from .base import Base, TimestampMixin, VersionMixin
 
 
@@ -26,3 +27,6 @@ class RSSItem(Base, TimestampMixin, VersionMixin):
     last_update: Mapped[Optional[str]] = mapped_column(String, nullable=True)
     last_status: Mapped[Optional[str]] = mapped_column(String, nullable=True)
     last_error: Mapped[Optional[str]] = mapped_column(String, nullable=True)
+
+
+versioning.install(RSSItem.__table__)

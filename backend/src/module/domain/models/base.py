@@ -73,8 +73,19 @@ class VersionMixin:
 @event.listens_for(VersionMixin, "before_update", propagate=True)
 def increment_version(mapper: Any, connection: Any, target: VersionMixin) -> None:
     """Increment version when a column value really changes. The event also
-    fires for rows whose attributes were set to the value they already had."""
+    fires for rows whose attributes were set to the value they already had.
+    A card, a feed or a series moves only when a column that decides what
+    it does changed (``versioning.DECIDING_COLUMNS``, the rule its database
+    trigger follows): the refresh writing a feed's status must not make
+    every open page stale."""
+    from .versioning import DECIDING_COLUMNS
+
     session = object_session(target)
     if session is not None and not session.is_modified(target, include_collections=False):
         return
+    deciding = DECIDING_COLUMNS.get(getattr(target, "__tablename__", ""))
+    if deciding is not None:
+        state = sa.inspect(target)
+        if not any(state.attrs[column].history.has_changes() for column in deciding):
+            return
     target.version += 1

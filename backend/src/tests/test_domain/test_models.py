@@ -119,7 +119,15 @@ class TestVersionMixin:
 
         assert bangumi.version == 2
 
+        # Bookkeeping a refresh or a collect writes leaves the version: an
+        # open page stays current (``versioning.DECIDING_COLUMNS``).
         bangumi.eps_collect = True
+        session.commit()
+        session.refresh(bangumi)
+
+        assert bangumi.version == 2
+
+        bangumi.filter = "720"
         session.commit()
         session.refresh(bangumi)
 

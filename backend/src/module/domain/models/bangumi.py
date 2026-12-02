@@ -21,6 +21,7 @@ from sqlalchemy import (
 )
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
+from . import versioning
 from .base import Base, TimestampMixin, VersionMixin
 
 if TYPE_CHECKING:
@@ -132,3 +133,6 @@ class Bangumi(Base, TimestampMixin, VersionMixin):
         if self.path_override:
             return self.path_override
         return str(PurePosixPath(self.series.root_path) / f"Season {self.season}")
+
+
+versioning.install(Bangumi.__table__)

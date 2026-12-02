@@ -10,6 +10,7 @@ from typing import Optional
 from sqlalchemy import Boolean, Index, Integer, String, UniqueConstraint, text
 from sqlalchemy.orm import Mapped, mapped_column
 
+from . import versioning
 from .base import Base, TimestampMixin, VersionMixin
 
 
@@ -55,3 +56,6 @@ class Series(Base, TimestampMixin, VersionMixin):
     default_filter: Mapped[Optional[str]] = mapped_column(String, nullable=True)
     default_offset: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
     pending_review: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
+
+
+versioning.install(Series.__table__)
