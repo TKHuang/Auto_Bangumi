@@ -2,3 +2,4 @@
 # the turn still deletes the files.
 NoStaleDelete fail
 NoWrongCardDeleted pass
+LastClickHonored pass

@@ -1,0 +1,6 @@
+# H1/H5 (round 5): the server decided the targets from the database when
+# the owner confirmed, so a card rebound or added after the dialog showed
+# the list was deleted, and a tab without versions deleted too.
+TypeOK pass
+NoUnseenCardDeleted fail
+OldTabNeverDeletes fail

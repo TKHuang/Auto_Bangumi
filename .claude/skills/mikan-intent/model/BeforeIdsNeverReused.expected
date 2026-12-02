@@ -2,3 +2,4 @@
 # request for the old card deletes the new card's files.
 NoStaleDelete pass
 NoWrongCardDeleted fail
+LastClickHonored pass

@@ -12,6 +12,7 @@ export const state = (v) => {
 
 const labels = {
   Ask: "你按下訂閱／退訂",
+  Take: "（舊版）等了一下才拿到請求序號",
   Send: "送到 Mikan",
   Local: "本機處理（佇列內）",
   Logout: "登出 Mikan",

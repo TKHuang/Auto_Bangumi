@@ -2,3 +2,4 @@
 # then the old answer's local step deletes the files Mikan subscribes again.
 NoStaleDelete fail
 NoWrongCardDeleted pass
+LastClickHonored fail

@@ -1,0 +1,5 @@
+# H2 (round 5): the versions matched, but the delete took the feed's cards
+# when it ran, so a card the refresh added while the files went was deleted.
+TypeOK pass
+NoUnseenCardDeleted fail
+OldTabNeverDeletes pass
