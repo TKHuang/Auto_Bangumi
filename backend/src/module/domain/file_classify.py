@@ -4,12 +4,17 @@
 each component cleaned the way names are cleaned, or the same path saved
 with no extension (PikPak saves some single files so). It never pairs by
 size and folder depth alone: a file no path names is reported in
-``unmatched_files`` for the owner.
+``unmatched_files`` for the owner, and so are two different files listed
+under one path.
 
 ``classify_attempt`` gives a video an episode only when every source that
-names one agrees: its file name, its folder and the torrent's title. Any
-disagreement leaves the video without a slot and the attempt
-``ambiguous_episode``.
+names one agrees: its file name, every folder above it and the torrent's
+title, on the episode and on the season wherever one is written out
+(``S02E11``, ``Season 2``, ``2nd Season``, ``第二季``), and the season of the
+slots when the caller gives it. A source with no season written (``EP11``)
+says nothing about the season. Any disagreement, a video no source gives an
+episode, or several videos of one episode whose sizes are not all known
+leaves those videos without a slot and the attempt ``ambiguous_episode``.
 """
 
 from __future__ import annotations
@@ -38,6 +43,14 @@ Parse = Callable[[str], Optional[tuple[int, Episode]]]
 
 _BATCH = re.compile(r"(?<![\w.])\d{1,4}\s*[-~～]\s*\d{1,4}(?![\w.])|合集|全集|batch", re.IGNORECASE)
 _SEASON_FOLDER = re.compile(r"^\s*(?:season\s*\d+|s\d+|第[一二三四五六七八九十\d]+季)\s*$", re.IGNORECASE)
+_SEASON = re.compile(
+    r"(?<![A-Za-z0-9])S(\d{1,2})(?=E\d|[^A-Za-z0-9]|$)"
+    r"|(?<![A-Za-z])Season[\s._-]*(\d{1,2})(?!\d)"
+    r"|(?<!\d)(\d{1,2})(?:st|nd|rd|th)[\s._-]*Season(?![A-Za-z])"
+    r"|第([一二三四五六七八九十\d]{1,3})季",
+    re.IGNORECASE,
+)
+_CHINESE_DIGITS = {c: n for n, c in enumerate("一二三四五六七八九", start=1)}
 
 
 @dataclass(frozen=True)
@@ -46,6 +59,7 @@ class SeenFile:
 
     rel_path: str
     size: Optional[int]
+    file_id: Optional[str] = None
 
 
 @dataclass(frozen=True)
@@ -85,9 +99,18 @@ with no known extension."""
 def match_manifest(manifest: Manifest, seen: Iterable[SeenFile]) -> ManifestMatch:
     """Pair each seen file with the manifest entry its path names. A key that
     two entries or two files share pairs nothing, and a known size that
-    differs refuses the pair."""
+    differs refuses the pair. A file listed twice is one file; two different
+    files under one path pair nothing and are both unmatched."""
     entries = {entry.index: entry for entry in manifest.files}
-    files = {f.rel_path: f for f in seen}
+    files: dict[str, SeenFile] = {}
+    clashing: dict[str, set[SeenFile]] = defaultdict(set)
+    for f in seen:
+        known = files.get(f.rel_path)
+        if known is not None and known != f:
+            clashing[f.rel_path] |= {known, f}
+        files.setdefault(f.rel_path, f)
+    for path in clashing:
+        del files[path]
     matched: list[tuple[str, ManifestFile]] = []
     for entry_key, seen_key in _TIERS:
         by_entry: dict[str, list[ManifestFile]] = defaultdict(list)
@@ -111,7 +134,7 @@ def match_manifest(manifest: Manifest, seen: Iterable[SeenFile]) -> ManifestMatc
     missing = sorted(entries.values(), key=lambda e: e.index)
     return ManifestMatch(
         matched=tuple(sorted(matched, key=lambda pair: pair[1].index)),
-        unmatched_files=tuple(sorted(files)),
+        unmatched_files=tuple(sorted([*files, *(path for path, fs in clashing.items() for _ in fs)])),
         missing_required=tuple(e for e in missing if e.kind in REQUIRED_KINDS),
         missing_optional=tuple(e for e in missing if e.kind not in REQUIRED_KINDS),
     )
@@ -137,6 +160,7 @@ class EpisodeVerdict:
     extra: bool = False
     edition: Optional[EditionKind] = None
     label: Optional[str] = None
+    season: Optional[int] = None
 
 
 @dataclass(frozen=True)
@@ -166,33 +190,74 @@ def _episode(parse: Parse, text: str) -> Optional[Episode]:
     return found[1] if found else None
 
 
-def _evidence(f: AttemptFile, title: str, parse: Parse) -> dict[str, Episode]:
-    folder = posixpath.basename(posixpath.dirname(f.rel_path))
-    sources = {
-        "file name": _episode(parse, posixpath.basename(f.rel_path)),
-        "folder": None if _SEASON_FOLDER.match(folder) else _episode(parse, folder),
-        "torrent title": _episode(parse, title),
-    }
-    return {source: value for source, value in sources.items() if value is not None}
+def _season_number(text: str) -> int:
+    if text.isdigit():
+        return int(text)
+    tens, _, ones = text.rpartition("十")
+    if "十" not in text:
+        return _CHINESE_DIGITS.get(text, 0)
+    return (_CHINESE_DIGITS.get(tens, 0) if tens else 1) * 10 + _CHINESE_DIGITS.get(ones, 0)
 
 
-def _verdict(f: AttemptFile, title: str, parse: Parse, slots: Mapping[Episode, int]) -> EpisodeVerdict:
+def _seasons(text: str) -> set[int]:
+    """Every season ``text`` writes out; none for ``EP11`` or ``- 11``."""
+    return {_season_number(next(g for g in m.groups() if g)) for m in _SEASON.finditer(text or "")}
+
+
+def _evidence(f: AttemptFile, title: str, parse: Parse) -> list[tuple[str, set[int], Optional[Episode]]]:
+    """(source, seasons it writes, episode it names) for the file name, each
+    folder above the file (a Season folder names only its season) and the
+    torrent title."""
+    *folders, name = f.rel_path.split("/")
+    out = [("file name", _seasons(name), _episode(parse, name))]
+    for folder in folders:
+        if folder.strip():
+            episode = None if _SEASON_FOLDER.match(folder) else _episode(parse, folder)
+            out.append((f"folder {folder!r}", _seasons(folder), episode))
+    out.append(("torrent title", _seasons(title), _episode(parse, title)))
+    return out
+
+
+def _verdict(
+    f: AttemptFile, title: str, parse: Parse, slots: Mapping[Episode, int], season: Optional[int]
+) -> EpisodeVerdict:
     evidence = _evidence(f, title, parse)
-    if len(set(evidence.values())) > 1:
-        said = ", ".join(f"{source} says {value}" for source, value in evidence.items())
-        return EpisodeVerdict(f.file_ref, f.kind, None, None, conflict=said)
-    episode = next(iter(evidence.values()), None)
-    slot_id = slots.get(episode) if episode is not None else None
-    return EpisodeVerdict(f.file_ref, f.kind, episode, slot_id)
+    episodes = {episode for _, _, episode in evidence if episode is not None}
+    seasons = set().union(*(said for _, said, _ in evidence))
+    clash = len(episodes) > 1 or len(seasons) > 1 or (season is not None and bool(seasons - {season}))
+    if clash:
+        said = [
+            f"{source} says " + " ".join([*(f"S{n}" for n in sorted(named)), *([str(e)] if e is not None else [])])
+            for source, named, e in evidence if named or e is not None
+        ]
+        if season is not None:
+            said.append(f"the slots are S{season}")
+        return EpisodeVerdict(f.file_ref, f.kind, None, None, conflict=", ".join(said))
+    episode = next(iter(episodes), None)
+    known_season = next(iter(seasons), None)
+    if episode is None:
+        if f.kind is FileKind.VIDEO:
+            return EpisodeVerdict(f.file_ref, f.kind, None, None, conflict="no source names its episode",
+                                  season=known_season)
+        return EpisodeVerdict(f.file_ref, f.kind, None, None, season=known_season)
+    return EpisodeVerdict(f.file_ref, f.kind, episode, slots.get(episode), season=known_season)
+
+
+def _unsure(videos: list[tuple[AttemptFile, EpisodeVerdict]], detail: str) -> list[EpisodeVerdict]:
+    return [EpisodeVerdict(v.file_ref, v.kind, None, None, conflict=detail, season=v.season) for _, v in videos]
 
 
 def _editions(videos: list[tuple[AttemptFile, EpisodeVerdict]], title: str) -> list[EpisodeVerdict]:
     """Mark previews as extras and give each video of a multi-video episode
-    its edition; full videos no edition tells apart are a conflict."""
+    its edition; full videos no edition tells apart are a conflict, and so
+    are several videos when a size is unknown (a full video of unknown size
+    must not lose to a preview)."""
+    if len(videos) > 1 and any(f.size is None for f, _ in videos):
+        return _unsure(videos, f"{len(videos)} videos of episode {videos[0][1].episode} and a size unknown")
     largest = max((f.size or 0 for f, _ in videos), default=0)
     full = [(f, v) for f, v in videos if not is_preview(f.size, largest)]
     out = [
-        EpisodeVerdict(v.file_ref, v.kind, v.episode, v.slot_id, extra=True)
+        EpisodeVerdict(v.file_ref, v.kind, v.episode, v.slot_id, extra=True, season=v.season)
         for f, v in videos
         if is_preview(f.size, largest)
     ]
@@ -205,13 +270,12 @@ def _editions(videos: list[tuple[AttemptFile, EpisodeVerdict]], title: str) -> l
     kinds = classify(entries, title)
     if len(set(kinds.values())) != len(full):
         detail = f"{len(full)} videos of episode {full[0][1].episode} and no edition tells them apart"
-        return out + [
-            EpisodeVerdict(v.file_ref, v.kind, None, None, conflict=detail) for _, v in full
-        ]
+        return out + _unsure(full, detail)
     labels = labels_for(entries, kinds)
     return out + [
         EpisodeVerdict(
-            v.file_ref, v.kind, v.episode, v.slot_id, edition=kinds[v.file_ref], label=labels[v.file_ref]
+            v.file_ref, v.kind, v.episode, v.slot_id, edition=kinds[v.file_ref], label=labels[v.file_ref],
+            season=v.season,
         )
         for _, v in full
     ]
@@ -222,17 +286,20 @@ def classify_attempt(
     torrent_title: str,
     slots: Mapping[Episode, int],
     parse: Parse = _default_parse,
+    *,
+    season: Optional[int] = None,
 ) -> Classification:
     """One verdict per video and subtitle of an attempt. ``slots`` maps an
-    episode number to its slot id. The attempt is ``ambiguous_episode`` when
-    any video's sources disagree; ``no_media`` (``no_extension`` when a file
-    is still of unknown kind) when it holds no video."""
+    episode number to its slot id; ``season`` is those slots' season, when
+    known. The attempt is ``ambiguous_episode`` when any video's sources
+    disagree or name no episode; ``no_extension`` while a file is still of
+    unknown kind; ``no_media`` when it holds no video."""
     by_episode: dict[Episode, list[tuple[AttemptFile, EpisodeVerdict]]] = defaultdict(list)
     verdicts: list[EpisodeVerdict] = []
     for f in files:
         if f.kind not in (FileKind.VIDEO, FileKind.SUBTITLE):
             continue
-        verdict = _verdict(f, torrent_title, parse, slots)
+        verdict = _verdict(f, torrent_title, parse, slots, season)
         if f.kind is FileKind.VIDEO and verdict.episode is not None:
             by_episode[verdict.episode].append((f, verdict))
         else:
@@ -243,7 +310,8 @@ def classify_attempt(
     problem: Optional[AttemptProblem] = None
     if any(v.kind is FileKind.VIDEO and v.conflict for v in verdicts):
         problem = AttemptProblem.AMBIGUOUS_EPISODE
+    elif any(f.kind is FileKind.UNKNOWN for f in files):
+        problem = AttemptProblem.NO_EXTENSION
     elif not any(f.kind is FileKind.VIDEO for f in files):
-        unknown = any(f.kind is FileKind.UNKNOWN for f in files)
-        problem = AttemptProblem.NO_EXTENSION if unknown else AttemptProblem.NO_MEDIA
+        problem = AttemptProblem.NO_MEDIA
     return Classification(tuple(verdicts), problem)

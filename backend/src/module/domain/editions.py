@@ -117,7 +117,9 @@ def classify(files: Sequence[EditionFile], context: str) -> dict[Hashable, Editi
 
 
 def is_preview(size: Optional[int], largest: Optional[int]) -> bool:
-    return bool(largest) and (size or 0) < PREVIEW_SHARE * largest
+    """A video of unknown size is never called a preview: a full episode
+    whose size the cloud did not give must not lose to an 80 MB PV."""
+    return size is not None and bool(largest) and size < PREVIEW_SHARE * largest
 
 
 def pick_official(editions: Sequence[tuple[K, EditionKind, Optional[int]]]) -> K:

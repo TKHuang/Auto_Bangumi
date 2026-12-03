@@ -58,3 +58,10 @@ def test_labels_and_shelf_names():
     assert shelf_name("Show S01E10", "TV/Cut", ".mkv") == "Show S01E10 - TV／Cut.mkv"
     taken = frozenset({"Show S01E10 - TV.mkv", "Show S01E10 - TV (2).mkv"})
     assert free_shelf_name("Show S01E10", "TV", ".mkv", taken) == "Show S01E10 - TV (3).mkv"
+
+
+def test_a_video_of_unknown_size_is_never_a_preview():
+    from module.domain.editions import is_preview
+
+    assert not is_preview(None, 1_000_000_000)
+    assert is_preview(80_000_000, 1_000_000_000)

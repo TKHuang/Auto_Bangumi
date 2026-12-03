@@ -106,3 +106,59 @@ def test_an_attempt_with_no_video_says_why():
     assert unknown.problem is AttemptProblem.NO_EXTENSION
     other = classify_attempt([AttemptFile(1, "a.txt", 5, FileKind.OTHER)], "Reiwa - 11", SLOTS)
     assert other.problem is AttemptProblem.NO_MEDIA
+
+
+# Regressions of the U1 reviews (2026-12-03): seasons, every folder above a
+# file, videos no source places, sizes not known, one path listed twice.
+
+
+def test_seasons_written_out_must_agree():
+    cross = classify_attempt([video(1, "Show S02E11.mkv")], "Show S01E11", {11: 811})
+    assert cross.problem is AttemptProblem.AMBIGUOUS_EPISODE and cross.verdicts[0].slot_id is None
+    assert "S2" in cross.verdicts[0].conflict and "S1" in cross.verdicts[0].conflict
+    folder = classify_attempt([video(1, "Root/Season 2/Show - 11.mkv")], "[Sub] Show - 11", {11: 811}, season=1)
+    assert folder.problem is AttemptProblem.AMBIGUOUS_EPISODE and folder.verdicts[0].slot_id is None
+
+
+def test_a_name_with_no_season_written_says_nothing_about_the_season():
+    plain = classify_attempt([video(1, "[Sub] Show EP11.mkv")], "[Sub] Show EP11", {11: 811}, season=2)
+    assert plain.problem is None and plain.verdicts[0].slot_id == 811
+    agreed = classify_attempt([video(1, "Show S02E11.mkv")], "[Sub] Show S2 - 11", {11: 811}, season=2)
+    assert agreed.problem is None and (agreed.verdicts[0].slot_id, agreed.verdicts[0].season) == (811, 2)
+
+
+def test_every_folder_above_a_file_is_a_source():
+    nested = classify_attempt([video(1, "Root/Show S01E12/Video/Show S01E11.mkv")], "[Sub] Show", {11: 811, 12: 812})
+    assert nested.problem is AttemptProblem.AMBIGUOUS_EPISODE and nested.verdicts[0].slot_id is None
+
+
+def test_a_video_no_source_places_makes_the_attempt_ambiguous():
+    result = classify_attempt([video(1, "B/Show - 11.mkv"), video(2, "B/Making of.mkv")], "[Sub] Show [01-12]",
+                              {11: 811})
+    assert result.problem is AttemptProblem.AMBIGUOUS_EPISODE
+    assert {v.file_ref: v.slot_id for v in result.verdicts} == {1: 811, 2: None}
+
+
+def test_a_full_video_of_unknown_size_never_loses_to_a_preview():
+    files = [video(1, f"{ROOT}/Show - 10.mkv", size=None), video(2, f"{ROOT}/Show - 10 PV.mkv", size=80)]
+    result = classify_attempt(files, "[Sub] Show - 10", SLOTS)
+    assert result.problem is AttemptProblem.AMBIGUOUS_EPISODE and {v.slot_id for v in result.verdicts} == {None}
+    alone = classify_attempt([video(1, f"{ROOT}/Show - 10.mkv", size=None)], "[Sub] Show - 10", SLOTS)
+    assert alone.problem is None and alone.verdicts[0].slot_id == 110
+
+
+def test_a_file_still_of_unknown_kind_holds_the_attempt():
+    result = classify_attempt([video(1, "Show - 10.mkv"), AttemptFile(2, "Show - 11", 900, FileKind.UNKNOWN)],
+                              "[Sub] Show [10-11]", SLOTS)
+    assert result.problem is AttemptProblem.NO_EXTENSION
+
+
+def test_one_file_listed_twice_is_one_file_and_two_files_on_one_path_pair_nothing():
+    m = manifest((f"{ROOT}/a.mp4", 900, FileKind.VIDEO), (f"{ROOT}/b.mp4", 900, FileKind.VIDEO))
+    twice = match_manifest(m, [SeenFile(f"{ROOT}/a.mp4", 900, "id-a"), SeenFile(f"{ROOT}/a.mp4", 900, "id-a")])
+    assert [e.index for _, e in twice.matched] == [0] and twice.unmatched_files == ()
+    clash = match_manifest(m, [SeenFile(f"{ROOT}/a.mp4", 900, "id-a"), SeenFile(f"{ROOT}/a.mp4", 900, "id-x"),
+                               SeenFile(f"{ROOT}/b.mp4", 900, "id-b")])
+    assert [e.index for _, e in clash.matched] == [1]
+    assert clash.unmatched_files == (f"{ROOT}/a.mp4", f"{ROOT}/a.mp4")
+    assert [e.index for e in clash.missing_required] == [0] and clash.problem is AttemptProblem.UNMATCHED_FILES

@@ -67,7 +67,7 @@ def random_world(rng: random.Random):
         kind = rng.choice([FileKind.VIDEO, FileKind.VIDEO, FileKind.SUBTITLE, FileKind.OTHER])
         placement = Placement.INBOX if rng.random() < 0.85 else rng.choice(list(Placement))
         attempt = ATTEMPT if rng.random() < 0.95 else ATTEMPT + 1
-        slot = rng.choice(slots + [None])
+        slot = rng.choice(slots) if rng.random() < 0.95 else None
         name = {FileKind.VIDEO: f"v{id_}.mkv", FileKind.SUBTITLE: f"s{id_}.sc.ass", FileKind.OTHER: f"o{id_}.txt"}[kind]
         files.append(LedgerFile(id_, kind, placement, name, slot_id=slot, attempt_id=attempt,
                                 size=rng.choice([100, 900, 1000])))
@@ -77,13 +77,14 @@ def random_world(rng: random.Random):
                                            edition=edition, label=edition.value if edition else None))
     stray = [EpisodeVerdict(99, FileKind.VIDEO, 1, 1)] if rng.random() < 0.05 else []
     classification = Classification(tuple(verdicts + stray), None)
-    targets = {s: target(s) for s in slots if rng.random() < 0.8}
+    targets = {s: target(s) for s in slots if rng.random() < 0.93}
     return files, classification, targets
 
 
 def test_place_properties_over_random_worlds():
     rng = random.Random(20261203)
     planned = refused = 0
+    reasons: dict[str, int] = {}
     for _ in range(CASES):
         files, classification, targets = random_world(rng)
         by_id = {f.id: f for f in files}
@@ -92,6 +93,7 @@ def test_place_properties_over_random_worlds():
             refused += 1
             if any(f.placement is not Placement.INBOX for f in files):
                 assert result.reason in ("not_in_inbox", "other_attempt")
+            reasons[result.reason] = reasons.get(result.reason, 0) + 1
             continue
         planned += 1
         # 1. Every step names a file it was handed.
@@ -99,6 +101,10 @@ def test_place_properties_over_random_worlds():
         # 2. PLACE never plans a file that is not in the inbox.
         assert all(by_id[ref].placement is Placement.INBOX for ref in result.file_refs)
         assert all(by_id[ref].attempt_id == ATTEMPT for ref in result.file_refs)
+        # PLACE never leaves a video it was handed behind in the inbox.
+        assert {f.id for f in files if f.kind is FileKind.VIDEO} <= result.file_refs
+        # Every step into an episode's folders names the slot the file joins.
+        assert all(s.target_slot_id is not None for s in result.steps if s.to_placement is not Placement.PREPARED)
         # 3. At most one official video per slot, each activated right after it lands.
         landed = [(seq, s) for seq, s in enumerate(result.steps, 1)
                   if s.to_placement is Placement.OFFICIAL and by_id[s.file_ref].kind is FileKind.VIDEO]
@@ -113,7 +119,7 @@ def test_place_properties_over_random_worlds():
             assert all(not s.required for s, k in zip(result.steps, kinds) if k is FileKind.SUBTITLE)
         # Nothing is trashed or sent to recovery by a first placement.
         assert {s.to_placement for s in result.steps} <= {Placement.PREPARED, Placement.OFFICIAL, Placement.SHELF}
-    assert planned > 500 and refused > 300
+    assert planned > 500 and refused > 300 and reasons.get("unplanned_video", 0) > 100, (planned, reasons)
 
 
 @pytest.mark.parametrize("placement", [p for p in Placement if p is not Placement.INBOX])
@@ -165,8 +171,9 @@ def swap_world(rng: random.Random):
     incoming = video(1, placement=mostly(Placement.INBOX, list(Placement)), slot_id=mostly(1, [None, 2]))
     outgoing = video(2, placement=mostly(Placement.OFFICIAL, list(Placement)), slot_id=mostly(1, [2]),
                      edition_kind=rng.choice([None, EditionKind.TV]))
-    subs_in = [subtitle(10 + i, placement=mostly(Placement.INBOX, [Placement.TRASH]))
-               for i in range(rng.randint(0, 2))]
+    subs_in = [subtitle(10 + i, placement=mostly(Placement.INBOX, [Placement.TRASH]),
+                        name=mostly(f"Show - 01.{tag}.ass", ["Show - 12.sc.ass"]))
+               for i, tag in enumerate(["sc", "tc"][: rng.randint(0, 2)])]
     subs_out = [subtitle(20 + i, placement=mostly(Placement.OFFICIAL, [Placement.INBOX]), slot_id=1, attempt_id=3)
                 for i in range(rng.randint(0, 2))]
     return slot, incoming, outgoing, subs_in, subs_out
@@ -200,7 +207,7 @@ def test_replace_properties_over_random_worlds():
         if isinstance(result, Refused):
             assert (incoming.placement is not Placement.INBOX or outgoing.placement is not Placement.OFFICIAL
                     or incoming.slot_id not in (None, 1) or outgoing.slot_id != 1
-                    or any(s.placement is not Placement.INBOX for s in subs_in)
+                    or any(s.placement is not Placement.INBOX or "12" in s.name for s in subs_in)
                     or any(s.placement is not Placement.OFFICIAL for s in subs_out))
             continue
         planned += 1
@@ -313,4 +320,89 @@ def test_a_file_handed_twice_is_refused():
     ("[Sub] Show - 10 [1080p].srt", ".srt"),
 ])
 def test_subtitle_suffix_keeps_only_a_language_tag(name, suffix):
+    assert subtitle_suffix(name) == suffix
+
+
+# Regressions of the U1 reviews (2026-12-03).
+
+
+def test_place_refuses_rather_than_leave_a_video_behind():
+    files = [video(1, name="Show - 11.mkv"), video(2, name="Making of.mkv")]
+    unplaced = Classification((EpisodeVerdict(1, FileKind.VIDEO, 11, 1), EpisodeVerdict(2, FileKind.VIDEO, None, None)),
+                              None)
+    assert plan_place(ATTEMPT, unplaced, files, {1: target(1)}) == Refused("unplanned_video", "2")
+    batch = Classification((EpisodeVerdict(1, FileKind.VIDEO, 11, 1), EpisodeVerdict(2, FileKind.VIDEO, 12, 2)), None)
+    assert plan_place(ATTEMPT, batch, files, {1: target(1)}) == Refused("unplanned_video", "2")
+    unknown = [video(1), LedgerFile(3, FileKind.UNKNOWN, Placement.INBOX, "Show - 12", attempt_id=ATTEMPT)]
+    single = Classification((EpisodeVerdict(1, FileKind.VIDEO, 11, 1),), None)
+    assert plan_place(ATTEMPT, single, unknown, {1: target(1)}) == Refused("unplanned_video", "3")
+
+
+def test_every_step_into_an_episode_names_its_slot():
+    files = [video(1, name="Show - 10 [TV].mkv"), video(2, name="Show - 10 [无修].mkv"), subtitle(3, name="Show - 10.sc.ass")]
+    classification = Classification((
+        EpisodeVerdict(1, FileKind.VIDEO, 10, 1, edition=EditionKind.TV, label="TV"),
+        EpisodeVerdict(2, FileKind.VIDEO, 10, 1, edition=EditionKind.UNCENSORED, label="Uncensored"),
+        EpisodeVerdict(3, FileKind.SUBTITLE, 10, 1),
+    ), None)
+    plan = plan_place(ATTEMPT, classification, files, {1: target(1)})
+    assert [(s.file_ref, s.to_placement, s.target_slot_id) for s in plan.steps] == [
+        (2, Placement.PREPARED, None), (2, Placement.OFFICIAL, 1), (1, Placement.SHELF, 1), (3, Placement.OFFICIAL, 1)]
+
+
+def test_replace_by_a_two_video_release_shelves_the_other_video_as_a_required_step():
+    incoming = video(1, name="Show - 01 [无修].mkv", edition_kind=EditionKind.UNCENSORED)
+    sibling = video(3, name="Show - 01 [TV].mkv", edition_kind=EditionKind.TV)
+    outgoing = video(2, Placement.OFFICIAL, slot_id=1, name="Show S01E01.mkv")
+    plan = plan_replace(target(1), incoming, outgoing, trigger=OpTrigger.OWNER, multi_version=True,
+                        sibling_videos=[sibling])
+    assert [(s.file_ref, s.to_parent, s.to_name, s.to_placement, s.required, s.target_slot_id) for s in plan.steps] == [
+        (1, None, "Show S01E01.mkv", Placement.PREPARED, True, None),
+        (2, None, "Show S01E01.mkv", Placement.RECOVERY, True, None),
+        (1, "season-1", "Show S01E01.mkv", Placement.OFFICIAL, True, 1),
+        (2, "versions-1", "Show S01E01 - Previous.mkv", Placement.SHELF, True, 1),
+        (3, "versions-1", "Show S01E01 - TV.mkv", Placement.SHELF, True, 1),
+    ]
+    auto = plan_replace(target(1), incoming, outgoing, trigger=OpTrigger.AUTO, multi_version=False,
+                        sibling_videos=[sibling])
+    assert auto == Refused(LaterRelease.AWAITING_OWNER.value)
+    other_attempt = video(4, attempt_id=ATTEMPT + 1)
+    assert plan_replace(target(1), incoming, outgoing, trigger=OpTrigger.OWNER, multi_version=True,
+                        sibling_videos=[other_attempt]).reason == "not_a_sibling_video"
+
+
+def test_replace_takes_only_subtitles_of_its_own_episode():
+    incoming, outgoing = video(1, name="Show - 11.mkv"), video(2, Placement.OFFICIAL, slot_id=1)
+    other = subtitle(3, name="Show - 12.sc.ass")
+    assert plan_replace(target(1), incoming, outgoing, trigger=OpTrigger.OWNER, multi_version=False,
+                        incoming_subtitles=[other]) == Refused("subtitle_of_another_episode", "3")
+    own = [subtitle(4, name="Show - 11.简体.ass"), subtitle(5, name="Show - 11.繁体.ass"),
+           subtitle(6, name="whatever.ass", slot_id=1)]
+    plan = plan_replace(target(1), incoming, outgoing, trigger=OpTrigger.OWNER, multi_version=False,
+                        incoming_subtitles=own)
+    assert [s.to_name for s in plan.steps if s.file_ref in (4, 5, 6)] == [
+        "Show S01E01.简体.ass", "Show S01E01.繁体.ass", "Show S01E01.ass"]
+
+
+def test_purge_claims_the_slots_of_the_files_it_trashes():
+    plan = plan_purge([video(1, Placement.OFFICIAL, slot_id=4), subtitle(2, Placement.OFFICIAL, slot_id=4),
+                       video(3, Placement.SHELF, slot_id=5), video(6, Placement.TRASH, slot_id=9), video(7)])
+    assert plan.slots == {4, 5}
+
+
+@pytest.mark.parametrize(("name", "suffix"), [
+    ("Show - 10.简体.ass", ".简体.ass"),
+    ("Show - 10.繁体.ass", ".繁体.ass"),
+    ("Show - 10.简中.ass", ".简中.ass"),
+    ("Show - 10.繁中.ass", ".繁中.ass"),
+    ("Show - 10.簡體.ass", ".簡體.ass"),
+    ("Show - 10.简日.ass", ".简日.ass"),
+    ("Show - 10.tc.ass", ".tc.ass"),
+    ("Show - 10.chs.ass", ".chs.ass"),
+    ("Show - 10.cht.ass", ".cht.ass"),
+    ("Show - 10.gb.ass", ".gb.ass"),
+    ("Show - 10.big5.ass", ".big5.ass"),
+    ("Show - 10.zh-hant.ass", ".zh-hant.ass"),
+])
+def test_chinese_subtitle_tags_keep_simplified_and_traditional_apart(name, suffix):
     assert subtitle_suffix(name) == suffix
