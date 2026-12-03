@@ -484,3 +484,47 @@ def test_replace_never_places_a_subtitle_by_its_slot_alone():
     of_sibling_not_handed = subtitle(6, name="Show E11 TV.sc.ass", slot_id=1)
     assert plan_replace(target(1), incoming, outgoing, trigger=OpTrigger.OWNER, multi_version=False,
                         incoming_subtitles=[of_sibling_not_handed]) == Refused("subtitle_of_another_episode", "6")
+
+
+# Regressions of the third U1 review round (2026-12-03): an automatic
+# replace takes the incoming video only when its classification places it
+# in the slot with no conflict.
+
+
+def _classified_replace(path: str, title: str, slots: dict, trigger: OpTrigger):
+    from module.domain.file_classify import AttemptFile, classify_attempt
+
+    classification = classify_attempt([AttemptFile(1, path, 1000, FileKind.VIDEO)], title, slots, season=1)
+    incoming = video(1, name=path.rsplit("/", 1)[-1])
+    outgoing = video(2, Placement.OFFICIAL, slot_id=11, name="Show S01E11.mkv")
+    return plan_replace(target(11), incoming, outgoing, trigger=trigger, multi_version=False,
+                        classification=classification)
+
+
+def test_an_automatic_replace_refuses_a_video_its_classification_does_not_place_in_the_slot():
+    assert _classified_replace("Show Ｓ０２Ｅ１１.mkv", "Show S01E11", {11: 11}, OpTrigger.AUTO
+                               ) == Refused("ambiguous_episode", "1")
+    assert _classified_replace("Show S01E11 Uncensored.mkv", "Show S01E12 [2026-12-03]", {11: 11, 12: 12},
+                               OpTrigger.AUTO) == Refused("ambiguous_episode", "1")
+    assert _classified_replace("Show S01E11.mkv", "[Group] Show S01E12 [2026-01]", {11: 11, 12: 12},
+                               OpTrigger.AUTO) == Refused("ambiguous_episode", "1")
+    assert _classified_replace("Show S01E12.mkv", "Show S01E12", {11: 11}, OpTrigger.AUTO
+                               ) == Refused("video_of_another_episode", "1")
+    incoming = video(1, name="Show S01E11.mkv")
+    outgoing = video(2, Placement.OFFICIAL, slot_id=11, name="Show S01E11.mkv")
+    unclassified = Classification((EpisodeVerdict(9, FileKind.VIDEO, 11, 11),), None)
+    assert plan_replace(target(11), incoming, outgoing, trigger=OpTrigger.AUTO, multi_version=False,
+                        classification=unclassified) == Refused("unclassified_video", "1")
+
+
+def test_a_replace_of_a_video_classified_into_the_slot_or_picked_by_the_owner_still_plans():
+    auto = _classified_replace("Show S01E11.mkv", "Show S01E11 [2026-12-03]", {11: 11}, OpTrigger.AUTO)
+    assert isinstance(auto, OpPlan) and auto.trigger is OpTrigger.AUTO
+    assert [(s.file_ref, s.to_placement) for s in auto.steps][:2] == [(1, Placement.PREPARED), (2, Placement.RECOVERY)]
+    picked = _classified_replace("Show Ｓ０２Ｅ１１.mkv", "Show S01E11", {11: 11}, OpTrigger.OWNER)
+    assert isinstance(picked, OpPlan) and picked.trigger is OpTrigger.OWNER
+    assert _classified_replace("Show S01E12.mkv", "Show S01E12", {11: 11, 12: 12}, OpTrigger.OWNER
+                               ) == Refused("video_of_another_episode", "1")
+    plain = plan_replace(target(11), video(1), video(2, Placement.OFFICIAL, slot_id=11), trigger=OpTrigger.AUTO,
+                         multi_version=False)
+    assert isinstance(plain, OpPlan)

@@ -45,6 +45,7 @@ from module.domain.editions import (
 )
 from module.domain.file_classify import Classification, EpisodeVerdict
 from module.domain.ledger_states import (
+    AttemptProblem,
     FileKind,
     OpKind,
     OpTrigger,
@@ -368,12 +369,20 @@ def _video_stem(name: str) -> str:
 
 
 def _check_siblings(target: SlotTarget, incoming: LedgerFile, sibling_videos: Sequence[LedgerFile],
-                    classification: Optional[Classification]) -> None:
+                    classification: Optional[Classification], trigger: OpTrigger) -> None:
     """Each sibling is of this attempt and this episode: bound to the slot,
     or placed in it by ``classification``; and no video ``classification``
-    puts in the slot is left out of the op."""
+    puts in the slot is left out of the op. An automatic replace takes the
+    incoming video only when ``classification`` places it in the slot with
+    no conflict; the owner may pick it for the slot when the classification
+    gave it none."""
     verdicts = {v.file_ref: v for v in classification.verdicts} if classification else {}
-    if incoming.id in verdicts:
+    if classification is not None and trigger is OpTrigger.AUTO:
+        verdict = verdicts.get(incoming.id)
+        _require(verdict is not None, "unclassified_video", str(incoming.id))
+        _require(not verdict.conflict, AttemptProblem.AMBIGUOUS_EPISODE.value, str(incoming.id))
+        _require(verdict.slot_id == target.slot_id, "video_of_another_episode", str(incoming.id))
+    elif incoming.id in verdicts:
         slot = verdicts[incoming.id].slot_id
         _require(slot in (None, target.slot_id), "video_of_another_episode", str(incoming.id))
     for v in sibling_videos:
@@ -414,7 +423,11 @@ def plan_replace(
 
     A sibling must be of this episode: bound to the slot, or placed in it by
     ``classification`` (the attempt's classification). Given a
-    classification, every video it puts in the slot must be handed in. A new
+    classification, every video it puts in the slot must be handed in, and
+    an automatic replace needs the incoming video placed in the slot with no
+    conflict (refused ``ambiguous_episode`` or ``video_of_another_episode``
+    otherwise); an owner replace may take a video the classification gave
+    no slot, never one it placed in another slot. A new
     subtitle goes with the video it is named after (``Show - 11.sc.ass`` for
     ``Show - 11.mkv``): the incoming video's to the official names, a
     sibling's to the shelf beside it; a slot alone never places one. A
@@ -425,7 +438,7 @@ def plan_replace(
     _require(incoming.kind is FileKind.VIDEO and incoming.placement is Placement.INBOX
              and incoming.slot_id in (None, target.slot_id), "not_an_inbox_video", str(incoming.id))
     _check_official(outgoing, target)
-    _check_siblings(target, incoming, sibling_videos, classification)
+    _check_siblings(target, incoming, sibling_videos, classification, trigger)
     owners = {_video_stem(incoming.name): incoming.id}
     for v in sibling_videos:
         owners.setdefault(_video_stem(v.name), v.id)
