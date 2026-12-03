@@ -204,11 +204,13 @@ class FakeDrive:
     # Internals
 
     def _trashed(self, node: Node) -> bool:
+        seen = {node.file_id}
         while True:
             if node.trashed:
                 return True
-            if node.parent_id == ROOT:
+            if node.parent_id == ROOT or node.parent_id in seen:
                 return False
+            seen.add(node.parent_id)
             node = self.nodes[node.parent_id]
 
     def _is_live(self, file_id: str) -> bool:
@@ -230,6 +232,13 @@ class FakeDrive:
             if n.name == name and n.file_id != besides and (folder is None or n.is_folder == folder):
                 return n.file_id
         return None
+
+    def _folder_for(self, parent_id: str, name: str) -> str:
+        """The folder ``name`` in ``parent_id``, made when missing. A file of
+        that name refuses the folder under ``reject``."""
+        if self.name_policy == "reject" and self._child_named(parent_id, name, folder=False) is not None:
+            raise DriveError(f"file_name_duplicated: {name!r} is a file in {parent_id or '/'}")
+        return self._child_named(parent_id, name, folder=True) or self._add(parent_id, name, is_folder=True)
 
     def _free_name(self, folder_id: str, name: str, file_id: str) -> str:
         """The name the file gets in ``folder_id`` under ``name_policy``."""
@@ -275,14 +284,26 @@ class FakeDrive:
 
     @downloader_change
     async def ensure_folder(self, path: str) -> str:
-        self._record("ensure_folder", (path,), write=True)
-        folder = ROOT
-        for part in (p.strip() for p in path.split("/") if p.strip()):
-            folder = self._child_named(folder, part, folder=True) or self._add(folder, part, is_folder=True)
-        if folder == ROOT:
+        """As ``PikPakDrive``: two folders of a name or a file of it at any
+        level raise."""
+        parts = [check_name(p) for p in path.split("/") if p]
+        if not parts:
             raise DriveError(f"no folder for {path!r}")
-        self._after()
-        return folder
+        made: list[str] = []
+
+        def apply() -> None:
+            folder = ROOT
+            for part in parts:
+                named = [n for n in self._kids(folder) if n.name == part]
+                if len(named) > 1 or (named and not named[0].is_folder):
+                    raise DriveError(f"{len(named)} entries named {part!r} in {folder or '/'}, not one folder")
+                folder = named[0].file_id if named else self._add(folder, part, is_folder=True)
+            made.append(folder)
+
+        self._write("ensure_folder", (path,), apply)
+        if not made:
+            raise DriveError(f"no folder made for {path!r}")
+        return made[0]
 
     @downloader_change
     async def create_child_folder(self, parent_id: str, name: str) -> str:
@@ -291,7 +312,7 @@ class FakeDrive:
 
         def apply() -> None:
             self._live_folder_or_raise(parent_id)
-            made.append(self._child_named(parent_id, name, folder=True) or self._add(parent_id, name, is_folder=True))
+            made.append(self._folder_for(parent_id, name))
 
         self._write("create_child_folder", (parent_id, name), apply)
         if not made:
@@ -399,6 +420,9 @@ class FakeDrive:
 
     @downloader_read
     async def is_under(self, file_id: str, ancestor_folder_id: str) -> Optional[bool]:
+        """As ``PikPakDrive``: a loop is checked first, and the folder the
+        chain reaches is read by its own ID (``blind``, ``vanish`` and the
+        recycle bin apply to it)."""
         self._read("is_under", (file_id, ancestor_folder_id))
         current, seen = file_id, {file_id}
         answer: Optional[bool] = None
@@ -407,18 +431,26 @@ class FakeDrive:
             if found.seen is not Seen.LIVE or found.entry is None:
                 break
             parent = found.entry.parent_id
+            if parent in seen:
+                break
             if parent == ancestor_folder_id:
-                answer = True
+                answer = self._live_ancestor(ancestor_folder_id)
                 break
             if parent == ROOT:
                 answer = False
-                break
-            if parent in seen:
                 break
             seen.add(parent)
             current = parent
         self._after()
         return answer
+
+    def _live_ancestor(self, folder_id: str) -> Optional[bool]:
+        found = self._stat(folder_id)
+        if found.seen is Seen.NOT_VISIBLE:
+            return None
+        if found.seen is not Seen.LIVE or found.entry is None or not found.entry.is_folder:
+            return False
+        return None if found.entry.parent_id == folder_id else True
 
     def _movable(self, file_id: str) -> Node:
         node = self.nodes.get(file_id)

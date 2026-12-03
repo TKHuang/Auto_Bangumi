@@ -225,3 +225,49 @@ class TestFailures:
         await drive.move(file_id, folder)
         assert [name for name, _ in drive.write_calls] == ["ensure_folder", "move"]
         assert seen == ["ensure_folder", "walk", "stat", "is_under", "move"]
+
+
+# Regressions of the first U2 review round (2026-12-03): ensure_folder takes
+# the write failures too, and under ``reject`` a file holds its name against
+# a folder.
+
+
+class TestFolderWritesFailAsOthers:
+    @pytest.mark.parametrize("mode", ["refuse", "noop"])
+    async def test_a_refused_or_empty_ensure_folder_makes_nothing_and_uses_up_the_failure(self, mode):
+        drive = FakeDrive()
+        drive.fail_next_write(mode)
+        with pytest.raises(DriveError):
+            await drive.ensure_folder("/Bangumi-dev-inbox/a")
+        assert drive.nodes == {}
+        root = await drive.ensure_folder("/Bangumi-dev-inbox")
+        assert await drive.create_child_folder(root, "a") == drive._child_named(root, "a", folder=True)
+
+    async def test_a_phantom_ensure_folder_makes_the_folder_and_raises(self):
+        drive = FakeDrive()
+        drive.fail_next_write("phantom")
+        with pytest.raises(DriveError, match="timed out"):
+            await drive.ensure_folder("/Bangumi-dev-inbox/a")
+        assert drive.path_of(await drive.ensure_folder("/Bangumi-dev-inbox/a")) == "/Bangumi-dev-inbox/a"
+
+    async def test_a_file_of_the_name_refuses_a_folder_under_reject(self):
+        drive = FakeDrive(name_policy="reject")
+        root = await drive.ensure_folder("/Bangumi-dev-inbox")
+        drive.put_file(root, "7")
+        with pytest.raises(DriveError):
+            await drive.create_child_folder(root, "7")
+        with pytest.raises(DriveError):
+            await drive.ensure_folder("/Bangumi-dev-inbox/7")
+        assert drive.names_in(root) == ["7"]
+        allowing = FakeDrive(name_policy="allow_duplicate")
+        other = await allowing.ensure_folder("/Bangumi-dev-inbox")
+        allowing.put_file(other, "7")
+        assert await allowing.create_child_folder(other, "7")
+
+    async def test_ensure_folder_refuses_two_folders_of_a_name(self):
+        drive = FakeDrive(name_policy="allow_duplicate")
+        root = await drive.ensure_folder("/Bangumi-dev-inbox")
+        drive.put_folder(root, "a")
+        drive.put_folder(root, "a")
+        with pytest.raises(DriveError, match="not one folder"):
+            await drive.ensure_folder("/Bangumi-dev-inbox/a")
