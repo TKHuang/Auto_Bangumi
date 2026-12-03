@@ -60,7 +60,7 @@ _SEASON = re.compile(
 _CHINESE_DIGITS = {c: n for n, c in enumerate("一二三四五六七八九", start=1)}
 _DATE = re.compile(
     r"(?<!\d)(?:19|20)\d{2}"
-    r"(?:([-./_])\d{1,2}\1\d{1,2}|年\d{1,2}月(?:\d{1,2}日?)?|[-./_](?:0[1-9]|1[0-2]))(?!\d)"
+    r"(?:([-./_])\d{1,2}\1\d{1,2}|年\d{1,2}月(?:\d{1,2}日?)?|[-./_](?:0?[1-9]|1[0-2]))(?!\d)"
 )
 _EPISODE_MARK = re.compile(
     r"(?<![A-Za-z0-9])S\d{1,3}E(\d{1,4}(?:\.\d+)?)(?![\d.]*\d)"
@@ -161,12 +161,16 @@ def match_manifest(manifest: Manifest, seen: Iterable[SeenFile]) -> ManifestMatc
 
 @dataclass(frozen=True)
 class AttemptFile:
-    """A ledger file of one attempt, as the classifier needs it."""
+    """A ledger file of one attempt, as the classifier needs it. ``kind`` is
+    a ``FileKind`` even when handed as its value."""
 
     file_ref: int
     rel_path: str
     size: Optional[int]
     kind: FileKind
+
+    def __post_init__(self) -> None:
+        object.__setattr__(self, "kind", FileKind(self.kind))
 
 
 @dataclass(frozen=True)
@@ -181,11 +185,20 @@ class EpisodeVerdict:
     label: Optional[str] = None
     season: Optional[int] = None
 
+    def __post_init__(self) -> None:
+        object.__setattr__(self, "kind", FileKind(self.kind))
+        if self.edition is not None:
+            object.__setattr__(self, "edition", EditionKind(self.edition))
+
 
 @dataclass(frozen=True)
 class Classification:
     verdicts: tuple[EpisodeVerdict, ...]
     problem: Optional[AttemptProblem]
+
+    def __post_init__(self) -> None:
+        if self.problem is not None:
+            object.__setattr__(self, "problem", AttemptProblem(self.problem))
 
     def videos_of(self, slot_id: int) -> tuple[EpisodeVerdict, ...]:
         return tuple(v for v in self.verdicts if v.kind is FileKind.VIDEO and v.slot_id == slot_id)

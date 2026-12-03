@@ -9,6 +9,7 @@ from sqlalchemy import event, select, text
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_async_engine
 
+from module.domain.editions import EditionKind
 from module.domain.ledger_plan import (
     LedgerFile,
     SlotTarget,
@@ -652,3 +653,64 @@ class TestSettleAndAttemptAccounts:
         with pytest.raises(ValueError, match="not an attempt of"):
             await repo.open_op(plan, account_key=ACCOUNT, positions={})
         assert await session.scalar(select(text("count(*)")).select_from(LedgerOp)) == 0
+
+
+# Regressions of the fourth U1 review round (2026-12-03): a state handed as
+# its value is that state, so ``"committed"`` passes only where
+# ``OpState.COMMITTED`` would, and a value that names no state raises.
+
+
+@pytest.mark.integration
+class TestStatesHandedAsValues:
+    async def test_an_op_never_commits_by_the_states_value(self, repo, world, session):
+        op, *_ = await replace_op(repo, world)
+        assert await repo.advance(op.id, "planned", "running", prepared_folder_id="P", recovery_folder_id="R")
+        steps = await repo.steps(op.id)
+        assert await repo.verify_step(steps[0], "pending", parent_id="P", name=steps[0].to_name)
+        op_id = op.id
+        for new in (OpState.COMMITTED, "committed"):
+            assert not await repo.advance(op_id, "running", new)
+        session.expire_all()
+        assert (await repo.get_op(op_id)).state is OpState.RUNNING
+        assert [s.state for s in await repo.steps(op_id)] == [StepState.VERIFIED] + [StepState.PENDING] * 3
+        assert [o.id for o in await repo.unfinished_ops()] == [op_id]
+        claimed = await session.scalar(select(text("count(*)")).select_from(CloudFile).where(CloudFile.op_id == op_id))
+        assert claimed == 2
+
+    async def test_a_value_that_names_no_state_raises(self, repo, world):
+        op, *_ = await replace_op(repo, world)
+        with pytest.raises(ValueError):
+            await repo.advance(op.id, "planned", "done")
+        with pytest.raises(ValueError):
+            await repo.advance(op.id, "nowhere", OpState.RUNNING)
+        torrent, _ = world
+        attempt = await repo.live_attempt(torrent.id)
+        with pytest.raises(ValueError):
+            await repo.advance_attempt(attempt.id, "submitting", "finished")
+        with pytest.raises(ValueError):
+            await repo.set_attempt_problem(attempt.id, "no_such_problem")
+        with pytest.raises(ValueError):
+            await repo.record_seen(1, "gone")
+        with pytest.raises(ValueError):
+            await repo.save_candidate(1, "bound")
+        with pytest.raises(ValueError):
+            await repo.record_file(account_key=ACCOUNT, file_id="x", origin="attempt", kind="movie")
+        steps = await repo.steps(op.id)
+        with pytest.raises(ValueError):
+            await repo.verify_step(steps[0], "done", parent_id="P", name=steps[0].to_name)
+        with pytest.raises(ValueError):
+            await repo.add_compensation(steps[0], to_placement="elsewhere")
+
+    async def test_values_are_written_as_their_states(self, repo, world, session):
+        torrent, (slot, _) = world
+        attempt = await repo.create_attempt(torrent_id=torrent.id, info_hash=torrent.hash, account_key=ACCOUNT)
+        assert await repo.advance_attempt(attempt.id, "submitting", "failed")
+        row = await repo.record_file(account_key=ACCOUNT, file_id="v", origin="attempt", kind="video",
+                                     placement="official", slot_id=slot.id, edition_kind="tv", name="v.mkv")
+        assert (row.origin, row.kind, row.placement, row.edition_kind) == (
+            CloudOrigin.ATTEMPT, FileKind.VIDEO, Placement.OFFICIAL, EditionKind.TV)
+        attempt_id = attempt.id
+        session.expire_all()
+        finished = await session.scalar(text("SELECT finished_at FROM download_attempt WHERE id = :id"),
+                                         {"id": attempt_id})
+        assert finished is not None

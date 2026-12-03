@@ -1,6 +1,8 @@
 """file_classify: pair files with manifest entries by path only, and give a
 video an episode only when every source agrees."""
 
+import pytest
+
 from module.domain.editions import EditionKind
 from module.domain.file_classify import (
     AttemptFile,
@@ -236,3 +238,29 @@ def test_a_three_digit_season_is_read():
     assert "S2" in result.verdicts[0].conflict
     agreed = classify_attempt([video(1, "Show S001E11.mkv")], "Show S01E11", {11: 811}, season=1)
     assert agreed.problem is None and agreed.verdicts[0].slot_id == 811
+
+
+# Regressions of the fourth U1 review round (2026-12-03): a year-month tag
+# with a month of one digit is a date too, never a batch range.
+
+
+def test_a_year_month_tag_of_one_digit_is_not_a_batch_and_keeps_its_episode_mark():
+    for tag in ("2026-1", "2026.9", "2026/3", "2026_7", "1999-1"):
+        differs = classify_attempt([video(1, "Show S01E11.mkv")], f"[Group] Show S01E12 [{tag}]", {11: 811, 12: 812})
+        assert differs.problem is AttemptProblem.AMBIGUOUS_EPISODE, tag
+        assert differs.verdicts[0].slot_id is None and "torrent title says S1 12" in differs.verdicts[0].conflict, tag
+        same = classify_attempt([video(1, "Show S01E11.mkv")], f"[Group] Show S01E11 [{tag}]", {11: 811})
+        assert same.problem is None and same.verdicts[0].slot_id == 811, tag
+    for title in ("[Group] Show [01-12]", "[Group] Show 01-24 [1080p]", "[Group] Show [1-9]"):
+        pack = classify_attempt([video(1, f"{title}/Show S01E11.mkv")], title, {11: 811})
+        assert pack.problem is None and pack.verdicts[0].slot_id == 811, title
+    half = classify_attempt([video(1, "Show EP11.5.mkv")], "[Group] Show EP11.5 [2026-1]", {11.5: 815})
+    assert half.problem is None and half.verdicts[0].slot_id == 815
+
+
+def test_a_kind_handed_as_its_value_is_the_kind():
+    from module.domain.file_classify import AttemptFile
+
+    assert AttemptFile(1, "Show S01E11.mkv", 900, "video") == video(1, "Show S01E11.mkv")
+    with pytest.raises(ValueError):
+        AttemptFile(1, "Show S01E11.mkv", 900, "movie")

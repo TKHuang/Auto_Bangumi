@@ -528,3 +528,49 @@ def test_a_replace_of_a_video_classified_into_the_slot_or_picked_by_the_owner_st
     plain = plan_replace(target(11), video(1), video(2, Placement.OFFICIAL, slot_id=11), trigger=OpTrigger.AUTO,
                          multi_version=False)
     assert isinstance(plain, OpPlan)
+
+
+# Regressions of the fourth U1 review round (2026-12-03): a trigger, kind or
+# placement handed as its value is that enum, so ``"auto"`` is checked as
+# ``OpTrigger.AUTO``; a value that names none raises.
+
+
+def test_an_automatic_replace_by_the_triggers_value_is_checked_as_automatic():
+    for trigger in (OpTrigger.AUTO, "auto"):
+        assert _classified_replace("Show Ｓ０２Ｅ１１.mkv", "Show S01E11", {11: 11}, trigger
+                                   ) == Refused("ambiguous_episode", "1"), trigger
+        assert _classified_replace("Show S01E11.mkv", "[Group] Show S01E12 [2026-1]", {11: 11, 12: 12}, trigger
+                                   ) == Refused("ambiguous_episode", "1"), trigger
+        assert plan_replace(target(11), video(1), video(2, Placement.OFFICIAL, slot_id=11), trigger=trigger,
+                            multi_version=True) == Refused("awaiting_owner"), trigger
+    owner = _classified_replace("Show Ｓ０２Ｅ１１.mkv", "Show S01E11", {11: 11}, "owner")
+    assert isinstance(owner, OpPlan) and owner.trigger is OpTrigger.OWNER
+    with pytest.raises(ValueError):
+        _classified_replace("Show S01E11.mkv", "Show S01E11", {11: 11}, "automatic")
+
+
+def test_a_place_by_the_triggers_value_is_that_trigger():
+    from module.domain.file_classify import AttemptFile, classify_attempt
+
+    classification = classify_attempt([AttemptFile(1, "Show S01E11.mkv", 1000, FileKind.VIDEO)], "Show S01E11",
+                                      {11: 11}, season=1)
+    plan = plan_place(ATTEMPT, classification, [video(1, name="Show S01E11.mkv")], {11: target(11)}, "auto")
+    assert isinstance(plan, OpPlan) and plan.trigger is OpTrigger.AUTO
+    with pytest.raises(ValueError):
+        plan_place(ATTEMPT, classification, [video(1, name="Show S01E11.mkv")], {11: target(11)}, "robot")
+
+
+def test_a_ledger_file_or_plan_handed_values_holds_their_enums():
+    from module.domain.ledger_plan import StepPlan
+
+    f = LedgerFile(1, "video", "shelf", "a.mkv", edition_kind="tv")
+    assert (f.kind, f.placement, f.edition_kind) == (FileKind.VIDEO, Placement.SHELF, EditionKind.TV)
+    assert is_multi_version([f])
+    step = StepPlan(1, "trash", None, None, "trash")
+    assert (step.action, step.to_placement) == (StepAction.TRASH, Placement.TRASH)
+    plan = OpPlan("reject", "owner", 1, (step,))
+    assert (plan.kind, plan.trigger) == (OpKind.REJECT, OpTrigger.OWNER)
+    for bad in (lambda: LedgerFile(1, "movie", "inbox", "a"), lambda: LedgerFile(1, "video", "attic", "a"),
+                lambda: StepPlan(1, "copy", None, None, "trash"), lambda: OpPlan("place", "robot", 1, ())):
+        with pytest.raises(ValueError):
+            bad()

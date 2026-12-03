@@ -63,7 +63,10 @@ _LANGUAGE_TAG = re.compile(
 
 @dataclass(frozen=True)
 class LedgerFile:
-    """A ``cloud_file`` row as a planner sees it."""
+    """A ``cloud_file`` row as a planner sees it. Its kind, placement and
+    edition are their enums even when handed as values (``"video"``), so a
+    value never passes where the enum would not; any other value raises
+    ``ValueError``."""
 
     id: int
     kind: FileKind
@@ -75,6 +78,12 @@ class LedgerFile:
     edition_kind: Optional[EditionKind] = None
     edition_label: Optional[str] = None
     size: Optional[int] = None
+
+    def __post_init__(self) -> None:
+        object.__setattr__(self, "kind", FileKind(self.kind))
+        object.__setattr__(self, "placement", Placement(self.placement))
+        if self.edition_kind is not None:
+            object.__setattr__(self, "edition_kind", EditionKind(self.edition_kind))
 
 
 @dataclass(frozen=True)
@@ -101,6 +110,10 @@ class StepPlan:
     required: bool = True
     target_slot_id: Optional[int] = None
 
+    def __post_init__(self) -> None:
+        object.__setattr__(self, "action", StepAction(self.action))
+        object.__setattr__(self, "to_placement", Placement(self.to_placement))
+
 
 @dataclass(frozen=True)
 class SlotActivation:
@@ -121,6 +134,10 @@ class OpPlan:
     steps: tuple[StepPlan, ...]
     activations: tuple[SlotActivation, ...] = ()
     other_slots: frozenset[int] = frozenset()
+
+    def __post_init__(self) -> None:
+        object.__setattr__(self, "kind", OpKind(self.kind))
+        object.__setattr__(self, "trigger", OpTrigger(self.trigger))
 
     @property
     def file_refs(self) -> frozenset[int]:
@@ -321,7 +338,9 @@ def plan_place(
     official name (uncensored first); its other editions and extras go to
     ``.versions/``; subtitles of the official video follow, not required.
     Refused unless every video and every file of unknown kind it is handed
-    gets a step."""
+    gets a step. ``trigger`` is an ``OpTrigger`` or its value; any other
+    value raises ``ValueError``."""
+    trigger = OpTrigger(trigger)
     _require(classification.problem is None, "attempt_problem",
              classification.problem.value if classification.problem else "")
     authorized = _authorize(files)
@@ -431,7 +450,10 @@ def plan_replace(
     subtitle goes with the video it is named after (``Show - 11.sc.ass`` for
     ``Show - 11.mkv``): the incoming video's to the official names, a
     sibling's to the shelf beside it; a slot alone never places one. A
-    release with several videos is never automatic."""
+    release with several videos is never automatic. ``trigger`` is an
+    ``OpTrigger`` or its value (``"auto"`` is ``OpTrigger.AUTO``); any other
+    value raises ``ValueError``."""
+    trigger = OpTrigger(trigger)
     if trigger is OpTrigger.AUTO:
         _require(not multi_version and not sibling_videos, LaterRelease.AWAITING_OWNER.value)
     authorized = _authorize([incoming, outgoing, *sibling_videos, *incoming_subtitles, *outgoing_subtitles])

@@ -86,7 +86,7 @@ def own_kind(text: str) -> EditionKind:
 
 
 def kind_label(kind: EditionKind) -> Optional[str]:
-    return {EditionKind.UNCENSORED: UNCENSORED_LABEL, EditionKind.TV: TV_LABEL}.get(kind)
+    return {EditionKind.UNCENSORED: UNCENSORED_LABEL, EditionKind.TV: TV_LABEL}.get(EditionKind(kind))
 
 
 def edition_label(name: str) -> Optional[str]:
@@ -129,7 +129,7 @@ def pick_official(editions: Sequence[tuple[K, EditionKind, Optional[int]]]) -> K
     full = [item for item in editions if not is_preview(item[2], largest)] or list(editions)
     best = min(
         full,
-        key=lambda item: (item[1] is not EditionKind.UNCENSORED, -(item[2] or 0), item[0]),
+        key=lambda item: (EditionKind(item[1]) is not EditionKind.UNCENSORED, -(item[2] or 0), item[0]),
     )
     return best[0]
 

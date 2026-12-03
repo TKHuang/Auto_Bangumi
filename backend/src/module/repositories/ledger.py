@@ -125,6 +125,7 @@ class LedgerRepository:
     ) -> bool:
         """Record the files of an info-hash; False when it already has a
         manifest (a manifest never changes)."""
+        source = ManifestSource(source)
         row = TorrentManifest(
             info_hash=manifest.info_hash,
             source=source,
@@ -192,6 +193,7 @@ class LedgerRepository:
         self, attempt_id: int, expected: AttemptState, new: AttemptState, **values
     ) -> bool:
         """Move an attempt from ``expected`` to ``new`` with ``values``."""
+        expected, new = AttemptState(expected), AttemptState(new)
         check_attempt_move(expected, new)
         if new in _FINISHED_ATTEMPT_STATES:
             values.setdefault("finished_at", _now())
@@ -204,6 +206,7 @@ class LedgerRepository:
         detail: Optional[str] = None,
         next_check_at: Optional[datetime] = None,
     ) -> None:
+        problem = None if problem is None else AttemptProblem(problem)
         await self.session.execute(
             update(DownloadAttempt)
             .where(DownloadAttempt.id == attempt_id)
@@ -242,6 +245,8 @@ class LedgerRepository:
         """Put a file in the ledger as it was first seen; None when its id,
         its path in the attempt or its manifest entry is already recorded.
         Raises ``ValueError`` for an attempt that is not of ``account_key``."""
+        origin, kind, placement = CloudOrigin(origin), FileKind(kind), Placement(placement)
+        edition_kind = None if edition_kind is None else EditionKind(edition_kind)
         await self._check_attempt_account(attempt_id, account_key)
         row = CloudFile(
             account_key=account_key, file_id=file_id, origin=origin, kind=kind, placement=placement,
@@ -281,6 +286,7 @@ class LedgerRepository:
         at: Optional[datetime] = None,
     ) -> None:
         """What the cloud showed of a file. Only the ``seen*`` columns change."""
+        seen = Seen(seen)
         await self.session.execute(
             update(CloudFile)
             .where(CloudFile.id == file_ref)
@@ -364,7 +370,9 @@ class LedgerRepository:
         (parent id, name); a step's ``from`` is where the step before it left
         the file. None when a slot or file is claimed by another op. Raises
         ``ValueError`` for a file of another account or not in the ledger,
-        and for an attempt of another account."""
+        and for an attempt of another account. The plan's kind, trigger,
+        actions and placements are their enums (``OpPlan`` and ``StepPlan``
+        convert values)."""
         await self._check_attempt_account(plan.attempt_id, account_key)
         own = 0
         for chunk in in_chunks(plan.file_refs):
@@ -439,7 +447,10 @@ class LedgerRepository:
     async def advance(self, op_id: int, expected: OpState, new: OpState, **values) -> bool:
         """Move an op from ``expected`` to ``new``; a finished op frees its
         claims. ``committed`` only once the op has steps and every required
-        one is verified."""
+        one is verified. ``expected`` and ``new`` are ``OpState`` or their
+        values (``"committed"`` is ``OpState.COMMITTED`` and is checked as
+        it); any other value raises ``ValueError``."""
+        expected, new = OpState(expected), OpState(new)
         check_op_move(expected, new)
         if new in FINISHED_OP_STATES:
             values.setdefault("finished_at", _now())
@@ -498,7 +509,7 @@ class LedgerRepository:
         written, when the step was not ``expected``, the file is somewhere
         else or still live after a trash step, or the database refuses the
         placement (another official video holds the slot)."""
-        seen = Seen(seen)
+        expected, seen = StepState(expected), Seen(seen)
         placement = Placement(step.to_placement)
         if placement is Placement.TRASH:
             if seen not in (Seen.TRASHED, Seen.CONFIRMED_GONE):
@@ -526,8 +537,9 @@ class LedgerRepository:
     async def add_compensation(self, step: LedgerStep, *, to_placement: Placement) -> Optional[LedgerStep]:
         """A step that moves the file of ``step`` back where ``step`` found it.
         The database refuses it unless the file is already in the op."""
+        to_placement = Placement(to_placement)
         seq = await self.session.scalar(select(func.max(LedgerStep.seq)).where(LedgerStep.op_id == step.op_id))
-        action = StepAction.UNTRASH if step.action is StepAction.TRASH else StepAction.MOVE
+        action = StepAction.UNTRASH if StepAction(step.action) is StepAction.TRASH else StepAction.MOVE
         row = LedgerStep(
             op_id=step.op_id, seq=(seq or 0) + 1, file_ref=step.file_ref, action=action,
             from_parent_id=step.to_parent_id, from_name=step.to_name, to_parent_id=step.from_parent_id,
@@ -550,6 +562,7 @@ class LedgerRepository:
     ) -> None:
         """What an audit found for a member with no file id: a candidate,
         never a binding."""
+        audit_state = AuditState(audit_state)
         values = dict(
             slot_member_id=slot_member_id, audit_state=audit_state.value, candidate_file_id=file_id,
             candidate_name=name, candidate_size=size, candidate_parent_id=parent_id,
