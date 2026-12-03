@@ -162,3 +162,46 @@ def test_one_file_listed_twice_is_one_file_and_two_files_on_one_path_pair_nothin
     assert [e.index for _, e in clash.matched] == [1]
     assert clash.unmatched_files == (f"{ROOT}/a.mp4", f"{ROOT}/a.mp4")
     assert [e.index for e in clash.missing_required] == [0] and clash.problem is AttemptProblem.UNMATCHED_FILES
+
+
+# Regressions of the second U1 review round (2026-12-03): full-width
+# seasons, dates in a title, two seasons of one episode in a pack, and bare
+# numbers in folder names.
+
+
+def test_a_full_width_season_is_read_as_its_ascii_form():
+    result = classify_attempt([video(1, "Show Ｓ０２Ｅ１１.mkv")], "Show S01E11", {11: 811}, season=1)
+    assert result.problem is AttemptProblem.AMBIGUOUS_EPISODE and result.verdicts[0].slot_id is None
+    assert "S2" in result.verdicts[0].conflict
+    agreed = classify_attempt([video(1, "Show Ｓ０１Ｅ１１.mkv")], "Show S01E11", {11: 811}, season=1)
+    assert agreed.problem is None and agreed.verdicts[0].slot_id == 811
+
+
+def test_a_date_in_the_title_is_not_a_batch_and_keeps_its_episode_mark():
+    for date in ("2026-12-03", "2026.12.03", "2026/12/03", "2026_12_03", "2026年12月3日"):
+        differs = classify_attempt([video(1, "Show S01E11.mkv")], f"[Fansub] Show S01E12 [{date}]", {11: 811, 12: 812})
+        assert differs.problem is AttemptProblem.AMBIGUOUS_EPISODE, date
+        assert "torrent title says S1 12" in differs.verdicts[0].conflict, date
+        same = classify_attempt([video(1, "Show S01E11.mkv")], f"[Fansub] Show S01E11 [{date}]", {11: 811})
+        assert same.problem is None and same.verdicts[0].slot_id == 811, date
+
+
+def test_videos_of_one_episode_that_write_different_seasons_get_no_slot():
+    files = [video(1, "Pack/TV/Show S01E11.mkv"), video(2, "Pack/Uncensored/Show S02E11.mkv")]
+    result = classify_attempt(files, "Show 01-12", {11: 211, 12: 212})
+    assert result.problem is AttemptProblem.AMBIGUOUS_EPISODE
+    assert {v.file_ref: v.slot_id for v in result.verdicts} == {1: None, 2: None}
+    assert all("S1 and S2" in v.conflict for v in result.verdicts)
+    one_season = classify_attempt([video(1, "Pack/TV/Show S01E11.mkv"), video(2, "Pack/Uncensored/Show EP11.mkv")],
+                                  "Show 01-12", {11: 211})
+    assert {v.slot_id for v in one_season.verdicts} == {211}
+
+
+def test_a_bare_number_at_the_end_of_a_folder_is_not_an_episode():
+    for folder in ("Show 2026", "Show 86", "86", "2026"):
+        result = classify_attempt([video(1, f"{folder}/Video/EP11.mkv")], "Show EP11", {11: 811}, season=1)
+        assert result.problem is None and result.verdicts[0].slot_id == 811, folder
+    for folder in ("Show S01E12", "Show EP12", "Show E12", "Show 第12話", "[Sub] Show - 12 [1080p]",
+                   "[Sub][Show][12][1080p]"):
+        result = classify_attempt([video(1, f"{folder}/Show EP11.mkv")], "Show EP11", {11: 811, 12: 812})
+        assert result.problem is AttemptProblem.AMBIGUOUS_EPISODE, folder

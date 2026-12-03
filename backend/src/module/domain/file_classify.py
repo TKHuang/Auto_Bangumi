@@ -12,15 +12,22 @@ names one agrees: its file name, every folder above it and the torrent's
 title, on the episode and on the season wherever one is written out
 (``S02E11``, ``Season 2``, ``2nd Season``, ``第二季``), and the season of the
 slots when the caller gives it. A source with no season written (``EP11``)
-says nothing about the season. Any disagreement, a video no source gives an
-episode, or several videos of one episode whose sizes are not all known
-leaves those videos without a slot and the attempt ``ambiguous_episode``.
+says nothing about the season. Every source is read after NFKC (full-width
+``Ｓ０２Ｅ１１`` is ``S02E11``) and with its dates (``2026-12-03``) taken out,
+so a date is never a batch range. A folder names an episode only with a
+written episode mark (``S01E11``, ``EP11``, ``E11``, ``第11話``, `` - 11``,
+``[11]``): a bare trailing number in a folder (``Show 2026``, ``86``) is the
+show's name or year. Any disagreement, a video no source gives an episode,
+videos of one episode that write different seasons, or several videos of one
+episode whose sizes are not all known leaves those videos without a slot and
+the attempt ``ambiguous_episode``.
 """
 
 from __future__ import annotations
 
 import posixpath
 import re
+import unicodedata
 from collections import defaultdict
 from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass
@@ -51,6 +58,17 @@ _SEASON = re.compile(
     re.IGNORECASE,
 )
 _CHINESE_DIGITS = {c: n for n, c in enumerate("一二三四五六七八九", start=1)}
+_DATE = re.compile(
+    r"(?<!\d)(?:19|20)\d{2}(?:([-./_])\d{1,2}\1\d{1,2}|年\d{1,2}月\d{1,2}日?)(?!\d)"
+)
+_EPISODE_MARK = re.compile(
+    r"(?<![A-Za-z0-9])S\d{1,3}E(\d{1,4}(?:\.\d+)?)(?![\d.]*\d)"
+    r"|(?<![A-Za-z0-9])E(?:P|PISODE)?[\s._-]*(\d{1,4}(?:\.\d+)?)(?:v\d+)?(?![\d.]*\d)"
+    r"|第\s*(\d{1,4})\s*[話话集]"
+    r"|\s-\s*(\d{1,4}(?:\.\d+)?)(?:v\d+)?(?=\s|$|[\[(【])"
+    r"|\[(\d{1,3})(?:v\d+)?\]",
+    re.IGNORECASE,
+)
 
 
 @dataclass(frozen=True)
@@ -190,6 +208,30 @@ def _episode(parse: Parse, text: str) -> Optional[Episode]:
     return found[1] if found else None
 
 
+def _folder_episode(parse: Parse, folder: str) -> Optional[Episode]:
+    """The episode a folder writes with an episode mark; a folder with no mark,
+    or with marks of several episodes the parser does not pick from, names
+    none."""
+    if _SEASON_FOLDER.match(folder) or _BATCH.search(folder):
+        return None
+    marked = {float(next(g for g in m.groups() if g)) for m in _EPISODE_MARK.finditer(folder)}
+    if not marked:
+        return None
+    found = parse(folder)
+    if found is not None and float(found[1]) in marked:
+        return found[1]
+    if len(marked) == 1:
+        value = marked.pop()
+        return int(value) if value.is_integer() else value
+    return None
+
+
+def _normalize(text: str) -> str:
+    """NFKC with dates taken out; a slash NFKC makes (``／``) stays full-width
+    so a name never gains a path separator."""
+    return _DATE.sub(" ", unicodedata.normalize("NFKC", text or "")).replace("/", "／")
+
+
 def _season_number(text: str) -> int:
     if text.isdigit():
         return int(text)
@@ -208,12 +250,12 @@ def _evidence(f: AttemptFile, title: str, parse: Parse) -> list[tuple[str, set[i
     """(source, seasons it writes, episode it names) for the file name, each
     folder above the file (a Season folder names only its season) and the
     torrent title."""
-    *folders, name = f.rel_path.split("/")
+    *folders, name = (_normalize(part) for part in f.rel_path.split("/"))
+    title = _normalize(title)
     out = [("file name", _seasons(name), _episode(parse, name))]
     for folder in folders:
         if folder.strip():
-            episode = None if _SEASON_FOLDER.match(folder) else _episode(parse, folder)
-            out.append((f"folder {folder!r}", _seasons(folder), episode))
+            out.append((f"folder {folder!r}", _seasons(folder), _folder_episode(parse, folder)))
     out.append(("torrent title", _seasons(title), _episode(parse, title)))
     return out
 
@@ -304,7 +346,12 @@ def classify_attempt(
             by_episode[verdict.episode].append((f, verdict))
         else:
             verdicts.append(verdict)
-    for videos in by_episode.values():
+    for episode, videos in by_episode.items():
+        seasons = sorted({v.season for _, v in videos if v.season is not None})
+        if len(seasons) > 1:
+            said = " and ".join(f"S{n}" for n in seasons)
+            verdicts.extend(_unsure(videos, f"videos of episode {episode} write seasons {said}"))
+            continue
         verdicts.extend(_editions(videos, torrent_title))
     verdicts.sort(key=lambda v: v.file_ref)
     problem: Optional[AttemptProblem] = None
