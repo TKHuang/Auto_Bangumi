@@ -29,7 +29,7 @@ from module.domain.ledger_states import (
 )
 from module.domain.media_types import media_extension
 from module.domain.models.ledger import CloudFile
-from module.services.downloader.cloud_drive import DriveError
+from module.services.downloader.cloud_drive import SubmitRefused
 from module.services.inbox import EMPTY_FOLDER_GAP, LISTING_PATIENCE, InventoryNote
 from tests.inbox_helpers import Inbox, ledger_session
 
@@ -78,7 +78,7 @@ class TestRc04RetriesAreSeparateAttempts:
             if same and reuse:
                 return same[0].state()
             if same:
-                raise DriveError("task_duplicated: the resource already exists")
+                raise SubmitRefused("duplicate", "task_duplicated: the resource already exists")
             return await real(url, parent_id)
 
         ib.drive.submit = submit
@@ -108,7 +108,7 @@ class TestRc04RetriesAreSeparateAttempts:
         assert other.hash == torrent.hash
         self.refuse_a_known_hash(ib)
         live = await start(ib, other)
-        assert live.state is AttemptState.SUBMITTING
+        assert (live.state, live.problem) == (AttemptState.FAILED, AttemptProblem.TASK_ERROR)
         forgotten = [args[0] for name, args in ib.drive.write_calls if name == "forget_task"]
         assert stranger.task_id not in forgotten
         assert forgotten == [first.pikpak_task_id]
@@ -381,4 +381,3 @@ class TestRc06FirstSightIsKept:
         row = await ib.attempt(attempt.id)
         assert (row.state, row.problem) == (AttemptState.INVENTORYING, AttemptProblem.NO_MEDIA)
         assert sorted(f.kind for f in await ib.files(attempt.id)) == [FileKind.OTHER, FileKind.OTHER]
-

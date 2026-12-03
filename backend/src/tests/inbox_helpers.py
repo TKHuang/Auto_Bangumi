@@ -152,4 +152,3 @@ class Inbox:
     def a_folder(self) -> Optional[str]:
         inbox = self.drive._child_named("", INBOX.strip("/"), folder=True)
         return None if inbox is None else self.drive._child_named(inbox, "a", folder=True)
-

@@ -28,6 +28,15 @@ MIME_EXTENSIONS = {
 
 DEFAULT_VIDEO_EXTENSION = ".mp4"
 
+WEAK_MIME_TYPES = frozenset({"", "application/octet-stream"})
+"""MIME types that say nothing of what a file is: a later read may give its
+real one (``LedgerRepository.settle_file_kind``)."""
+
+
+def weak_mime(mime_type: Optional[str]) -> bool:
+    return (mime_type or "").lower() in WEAK_MIME_TYPES
+
+
 NOT_VIDEO_EXTENSIONS: tuple[str, ...] = (
     ".torrent", ".txt", ".nfo", ".md5", ".sfv", ".url", ".htm", ".html", ".pdf", ".log", ".cue",
     ".jpg", ".jpeg", ".png", ".gif", ".webp", ".bmp", ".zip", ".rar", ".7z", ".exe", ".json", ".xml",

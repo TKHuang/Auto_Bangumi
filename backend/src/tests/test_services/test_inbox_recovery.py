@@ -78,12 +78,13 @@ class TestSubmitCrashes:
         assert list(ib.drive.tasks) == [task_id]
         assert await ib.call("advance", attempt.id) is AttemptState.COMPLETE
 
-    async def test_a_submit_that_made_no_task_is_sent_again_only_after_the_cooldown(self, ib):
+    async def test_a_submit_the_drive_refused_for_now_is_sent_again_only_after_the_cooldown(self, ib):
         torrent = await ib.torrent(EP11, length=700)
-        ib.drive.fail_next_write("noop")
-        ib.drive._write_failures.insert(0, None)
-        ib.drive._write_failures.insert(0, None)
+        ib.drive._write_failures[:] = [None, None, "throttled"]
         attempt_id = await ib.call("submit", torrent.id)
+        attempt = await ib.attempt(attempt_id)
+        assert (attempt.state, InventoryNote.read(attempt.problem_detail).submit) == (AttemptState.SUBMITTING,
+                                                                                       "not_sent")
         assert ib.drive.tasks == {}
         await ib.call("recover_submitting")
         assert ib.drive.tasks == {}
@@ -92,7 +93,26 @@ class TestSubmitCrashes:
         assert len(ib.drive.tasks) == 1
         assert (await ib.attempt(attempt_id)).state is AttemptState.DOWNLOADING
 
-    async def test_two_tasks_in_one_folder_are_left_to_the_owner(self, ib):
+    async def test_a_submit_of_unknown_outcome_is_never_sent_again_and_fails_after_the_patience(self, ib):
+        torrent = await ib.torrent(EP11, length=700)
+        ib.drive._write_failures[:] = [None, None, "noop"]
+        attempt_id = await ib.call("submit", torrent.id)
+        attempt = await ib.attempt(attempt_id)
+        assert (attempt.state, InventoryNote.read(attempt.problem_detail).submit) == (AttemptState.SUBMITTING,
+                                                                                       "uncertain")
+        for minutes in (11, 10, 8):
+            ib.clock.tick(minutes=minutes)
+            await ib.call("recover_submitting")
+            assert (await ib.attempt(attempt_id)).state is AttemptState.SUBMITTING
+        ib.clock.tick(minutes=2)
+        await ib.call("recover_submitting")
+        attempt = await ib.attempt(attempt_id)
+        assert (attempt.state, attempt.problem) == (AttemptState.FAILED, AttemptProblem.TASK_ERROR)
+        assert "submit_outcome_unknown" in InventoryNote.read(attempt.problem_detail).message
+        assert [name for name, _ in ib.drive.write_calls].count("submit") == 1
+        assert await ib.call("submit", torrent.id) not in (None, attempt_id)
+
+    async def test_two_tasks_in_one_folder_fail_the_attempt_for_the_owner(self, ib):
         torrent, attempt = await crashed_submit(ib, 4)
         (first,) = ib.drive.tasks
         second = await ib.drive.submit(torrent.url, attempt.inbox_folder_id)
@@ -101,7 +121,7 @@ class TestSubmitCrashes:
         await ib.call("recover_submitting")
         attempt = await ib.attempt(attempt.id)
         assert (attempt.state, attempt.problem, attempt.pikpak_task_id) == (
-            AttemptState.SUBMITTING, AttemptProblem.UNMATCHED_FILES, None)
+            AttemptState.FAILED, AttemptProblem.UNMATCHED_FILES, None)
         assert len(ib.drive.tasks) == 2
 
     async def test_files_and_no_task_in_the_folder_are_never_sent_over(self, ib):
@@ -213,4 +233,3 @@ class TestInventoryCrashes:
         ib.drive.unomit(hidden)
         assert await ib.call("reinventory", attempt.id) is AttemptState.COMPLETE
         assert len(await ib.files(attempt.id)) == 3
-

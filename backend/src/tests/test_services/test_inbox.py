@@ -107,7 +107,7 @@ class TestDownloadAsPikPakAnswers:
         ib.drive.stale_task_reads = 3
         ib.drive.finish_task(attempt.pikpak_task_id, {EP11: (700, "video/x-matroska")})
         assert await ib.call("advance", attempt.id) is AttemptState.COMPLETE
-        assert ib.drive._stale[attempt.pikpak_task_id][0] == 2
+        assert ib.drive._stale[attempt.pikpak_task_id][0] == 1
 
     async def test_a_folder_download_the_task_list_still_runs_is_done_by_its_full_listing(self, ib):
         files = {"Show - 11.mkv": 700, "Show - 11.ass": 5}
@@ -168,4 +168,3 @@ class TestTheGuard:
         ib.drive.finish_task(attempt.pikpak_task_id, {EP11: 700})
         await ib.call("run_once")
         assert (await ib.attempt(attempt.id)).state is AttemptState.COMPLETE
-

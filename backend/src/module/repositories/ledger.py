@@ -47,6 +47,7 @@ from module.domain.ledger_states import (
     check_op_move,
     check_step_move,
 )
+from module.domain.media_types import WEAK_MIME_TYPES
 from module.domain.models.episode_version import EpisodeSlot
 from module.domain.models.ledger import (
     CloudFile,
@@ -198,10 +199,15 @@ class LedgerRepository:
         )
         return result.scalar_one_or_none()
 
-    async def attempts_in(self, states: Collection[AttemptState]) -> list[DownloadAttempt]:
+    async def attempts_in(self, states: Collection[AttemptState], *,
+                          account_key: Optional[str] = None) -> list[DownloadAttempt]:
+        """Attempts in ``states``; ``account_key``: of that account only."""
         states = [AttemptState(s) for s in states]
+        conditions = [DownloadAttempt.state.in_(states)]
+        if account_key is not None:
+            conditions.append(DownloadAttempt.account_key == account_key)
         result = await self.session.execute(
-            select(DownloadAttempt).where(DownloadAttempt.state.in_(states)).order_by(DownloadAttempt.id)
+            select(DownloadAttempt).where(*conditions).order_by(DownloadAttempt.id)
             .execution_options(populate_existing=True)
         )
         return list(result.scalars())
@@ -209,8 +215,9 @@ class LedgerRepository:
     async def finished_tasks_of_hash(self, account_key: str, info_hash: str, *, besides: int) -> list[str]:
         """The task IDs that finished attempts (``complete``, ``failed``,
         ``abandoned``; never ``legacy``) of this account and info-hash
-        recorded, other than attempt ``besides``: the only tasks a submit
-        refused for its hash may forget."""
+        recorded, other than attempt ``besides`` and other than one that
+        failed ``unmatched_files`` (its task may be someone else's): the
+        only tasks a submit refused for its hash may forget."""
         result = await self.session.execute(
             select(DownloadAttempt.pikpak_task_id).where(
                 DownloadAttempt.account_key == account_key,
@@ -218,6 +225,7 @@ class LedgerRepository:
                 DownloadAttempt.id != besides,
                 DownloadAttempt.state.in_(_FINISHED_ATTEMPT_STATES),
                 DownloadAttempt.pikpak_task_id.is_not(None),
+                DownloadAttempt.problem.is_(None) | (DownloadAttempt.problem != AttemptProblem.UNMATCHED_FILES),
             ).order_by(DownloadAttempt.id)
         )
         return list(dict.fromkeys(result.scalars()))
@@ -357,6 +365,24 @@ class LedgerRepository:
             .values(seen=seen, seen_parent_id=parent_id, seen_name=name, seen_at=at or _now())
             .execution_options(synchronize_session=False)
         )
+
+    async def settle_file_kind(self, file_ref: int, *, mime_type: str, kind: FileKind) -> bool:
+        """A file first recorded with no MIME type or a bare
+        ``application/octet-stream`` (so ``unknown`` or ``other``) whose MIME
+        type the cloud now gives as a video or subtitle: that type and
+        ``kind`` replace the weak ones. One way only: a file already of
+        another kind, or with another MIME type, is never changed."""
+        kind = FileKind(kind)
+        if kind not in (FileKind.VIDEO, FileKind.SUBTITLE) or not mime_type:
+            return False
+        result = await self.session.execute(
+            update(CloudFile)
+            .where(CloudFile.id == file_ref, CloudFile.kind.in_([FileKind.UNKNOWN, FileKind.OTHER]),
+                   CloudFile.mime_type.is_(None) | CloudFile.mime_type.in_(sorted(WEAK_MIME_TYPES)))
+            .values(mime_type=mime_type, kind=kind)
+            .execution_options(synchronize_session=False)
+        )
+        return result.rowcount == 1
 
     # Official names
 
