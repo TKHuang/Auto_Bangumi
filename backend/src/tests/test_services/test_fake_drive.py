@@ -58,13 +58,15 @@ class TestTree:
     async def test_a_task_finishes_into_its_folder_and_is_found_there(self, drive):
         folder = await inbox(drive)
         task = await drive.submit("magnet:?xt=urn:btih:" + "a" * 40, folder)
-        assert (task.phase, task.root_file_id) == ("pending", None)
+        assert task.phase == "pending" and task.root_file_id is not None
+        assert (await drive.stat(task.root_file_id)).seen is Seen.CONFIRMED_GONE
         drive.start_task(task.task_id)
         assert (await drive.task(task.task_id)).phase == "running"
         root = drive.finish_task(task.task_id, {"Show/EP11.mkv": 500, "Show/EP11.ass": 5, "Show/SPs/x.mkv": 9},
                                  root_name="[Group] Show")
         done = await drive.task(task.task_id)
-        assert (done.phase, done.root_file_id, done.file_size) == ("complete", root, 514)
+        assert (done.phase, done.root_file_id, done.file_size) == ("complete", task.root_file_id, 514)
+        assert root == task.root_file_id
         walk = await drive.walk(folder)
         assert walk.exhaustive
         assert [p for p, _ in walk.files()] == ["[Group] Show/Show/EP11.ass", "[Group] Show/Show/EP11.mkv",
@@ -271,3 +273,84 @@ class TestFolderWritesFailAsOthers:
         drive.put_folder(root, "a")
         with pytest.raises(DriveError, match="not one folder"):
             await drive.ensure_folder("/Bangumi-dev-inbox/a")
+
+
+# U3 Part 0: what the 2026-12-03 live PikPak probe showed, played by FakeDrive
+# (/private/tmp/ab-modernize/arena-core/u2-pikpak-contract.md).
+
+
+class TestAsPikPakProbed:
+    async def test_the_default_policies_are_pikpaks_a_move_gets_a_suffix_a_rename_is_refused(self):
+        drive = FakeDrive()
+        assert (drive.move_name_policy, drive.rename_name_policy, drive.name_policy) == (
+            "auto_suffix", "reject", None)
+        folder = await inbox(drive)
+        season = await drive.ensure_folder("/Bangumi-dev/Show/Season 1")
+        theirs = drive.put_file(season, "rfc2606.txt")
+        mine = drive.put_file(folder, "rfc2606.txt")
+        await drive.move(mine, season)
+        assert (await drive.stat(mine)).position == (season, "rfc2606(1).txt")
+        assert (await drive.stat(theirs)).position == (season, "rfc2606.txt")
+        with pytest.raises(DriveError, match="file_name_duplicated"):
+            await drive.rename(mine, "rfc2606.txt")
+        assert (await drive.stat(mine)).entry.name == "rfc2606(1).txt"
+
+    @pytest.mark.parametrize("policy", ["auto_suffix", "reject", "allow_duplicate"])
+    def test_name_policy_sets_both(self, policy):
+        drive = FakeDrive(name_policy=policy)
+        assert drive.move_name_policy == drive.rename_name_policy == drive.name_policy == policy
+        split = FakeDrive(move_name_policy="reject", rename_name_policy="allow_duplicate")
+        assert (split.move_name_policy, split.rename_name_policy) == ("reject", "allow_duplicate")
+
+    async def test_a_submitted_tasks_root_is_named_at_once_and_confirmed_gone_until_written(self, drive):
+        folder = await inbox(drive)
+        task = await drive.submit("u", folder)
+        drive.start_task(task.task_id)
+        assert (await drive.task(task.task_id)).root_file_id == task.root_file_id
+        assert (await drive.stat(task.root_file_id)).seen is Seen.CONFIRMED_GONE
+        assert await drive.tasks_in(folder) == []
+        drive.gone_after_finish = 2
+        root = drive.finish_task(task.task_id, {"x.mkv": (5, "video/x-matroska")})
+        assert root == task.root_file_id
+        seen = [(await drive.stat(root)).seen for _ in range(3)]
+        assert seen == [Seen.CONFIRMED_GONE, Seen.CONFIRMED_GONE, Seen.LIVE]
+
+    async def test_a_failed_task_never_writes_its_root(self, drive):
+        folder = await inbox(drive)
+        task = await drive.submit("u", folder)
+        drive.fail_task(task.task_id, "bad torrent")
+        assert (await drive.task(task.task_id)).phase == "error"
+        assert (await drive.stat(task.root_file_id)).seen is Seen.CONFIRMED_GONE
+
+    async def test_the_task_list_can_lag_behind_the_finished_file(self, drive):
+        folder = await inbox(drive)
+        task = await drive.submit("u", folder)
+        drive.start_task(task.task_id)
+        drive.stale_task_reads = 3
+        root = drive.finish_task(task.task_id, {"x.mkv": 5})
+        assert (await drive.stat(root)).entry.complete
+        phases = [(await drive.task(task.task_id)).phase for _ in range(2)]
+        phases += [t.phase for t in await drive.tasks_in(folder)]
+        phases.append((await drive.task(task.task_id)).phase)
+        assert phases == ["running", "running", "running", "complete"]
+
+    async def test_stale_tasks_freezes_one_task_for_n_reads(self, drive):
+        folder = await inbox(drive)
+        task = await drive.submit("u", folder)
+        drive.stale_tasks(task.task_id, 1)
+        drive.finish_task(task.task_id, {"x.mkv": 5})
+        assert (await drive.task(task.task_id)).phase == "pending"
+        assert (await drive.task(task.task_id)).phase == "complete"
+
+    async def test_omit_for_some_listings_then_lists_the_file_again(self, drive):
+        folder = await inbox(drive)
+        kept, hidden = drive.put_file(folder, "a.mkv"), drive.put_file(folder, "b.mkv")
+        drive.omit(hidden, listings=2)
+        for _ in range(2):
+            walk = await drive.walk(folder)
+            assert walk.exhaustive and [e.file_id for _, e in walk.entries] == [kept]
+        assert [e.file_id for _, e in (await drive.walk(folder)).entries] == [kept, hidden]
+        drive.omit(hidden)
+        assert len((await drive.children(folder)).entries) == 1
+        drive.unomit(hidden)
+        assert len((await drive.children(folder)).entries) == 2

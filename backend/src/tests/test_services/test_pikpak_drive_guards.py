@@ -522,6 +522,33 @@ class TestTasksAreReadInFullOrRaise:
         folder.tasks = [[task_row("T1", "F1")], [task_row("T1", "F1")]]
         assert [(t.task_id, t.root_file_id) for t in await drive.tasks_in("R")] == [("T1", "F1")]
 
+    @pytest.mark.parametrize("pages", [
+        [("T1", "F1", "PHASE_TYPE_RUNNING"), ("T1", "F1", "PHASE_TYPE_COMPLETE")],
+        [("T1", "F1", "PHASE_TYPE_COMPLETE"), ("T1", "F1", "PHASE_TYPE_RUNNING")],
+        [("T1", None, "PHASE_TYPE_PENDING"), ("T1", "F1", "PHASE_TYPE_COMPLETE")],
+        [("T1", "F1", "PHASE_TYPE_COMPLETE"), ("T1", "", "PHASE_TYPE_RUNNING")],
+    ], ids=["running_then_complete", "complete_then_running", "rootless_then_complete", "complete_then_rootless"])
+    async def test_one_task_on_two_pages_read_at_different_times_is_kept_at_its_later_phase(
+            self, folder, drive, pages):
+        folder.tasks = [[task_row(*row)] for row in pages]
+        assert [(t.task_id, t.phase, t.root_file_id) for t in await drive.tasks_in("R")] == [("T1", "complete", "F1")]
+
+    async def test_one_running_task_with_and_without_its_root_is_one_task_with_it(self, folder, drive):
+        folder.tasks = [[task_row("T1", None, "PHASE_TYPE_RUNNING")], [task_row("T1", "F1", "PHASE_TYPE_RUNNING")]]
+        assert (await drive.task("T1")).root_file_id == "F1"
+
+    @pytest.mark.parametrize("pages", [
+        [("T1", "F1", "PHASE_TYPE_RUNNING"), ("T1", "F2", "PHASE_TYPE_COMPLETE")],
+        [("T1", "F1", "PHASE_TYPE_ERROR"), ("T1", "F1", "PHASE_TYPE_COMPLETE")],
+        [("T1", "F1", "PHASE_TYPE_RUNNING"), ("T1", "F2", "PHASE_TYPE_RUNNING")],
+    ], ids=["two_roots_across_phases", "error_and_complete", "two_roots_running"])
+    async def test_two_roots_or_two_finishing_phases_still_raise(self, folder, drive, pages):
+        folder.tasks = [[task_row(*row)] for row in pages]
+        with pytest.raises(DriveError, match="twice"):
+            await drive.tasks_in("R")
+        with pytest.raises(DriveError, match="twice"):
+            await drive.task("T1")
+
     async def test_a_rootless_or_unknown_phase_task_is_still_read(self, folder, drive):
         folder.tasks = [[task_row("T1", "", "PHASE_TYPE_PENDING"), task_row("T2", "F1", "PHASE_TYPE_NEW")]]
         assert [(t.task_id, t.phase) for t in await drive.tasks_in("R")] == [("T2", "pending")]

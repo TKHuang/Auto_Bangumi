@@ -25,7 +25,10 @@ which pikpakapi drops:
   level it found and before it answers, so a parent moved away during the
   call (into /Bangumi, say) is never written in. An entry of another name
   that is merely not plain (a trailing space or NBSP) does not stop it.
-* A finished offline task names its file; one that does not raises.
+* A finished offline task names its file; one that does not raises. The
+  task list lags 1–2 minutes and its pages may be read at different times:
+  a task on two pages is kept at its later phase with the root either page
+  names (``_listed_again``); two roots or two finishing phases raise.
 * ``files:batchMove`` with no target moves to the root, and an offline
   download with no parent goes to "My Pack", so both refuse an empty ID.
 
@@ -37,6 +40,7 @@ from __future__ import annotations
 
 import json
 import logging
+from dataclasses import replace
 from typing import Any, Optional
 
 from module.concurrency.mutation import downloader_change, downloader_read
@@ -181,6 +185,33 @@ def task_state(raw: dict) -> Optional[TaskState]:
         file_size=_int(raw.get("file_size")),
         error_detail=str(detail) if phase == "error" else "",
     )
+
+
+_PHASE_ORDER: dict[str, int] = {"pending": 0, "running": 1, "complete": 2, "error": 2}
+
+
+def _listed_again(known: TaskState, again: TaskState) -> TaskState:
+    """One task on two pages of the task list. Its root file never changes
+    and a task only moves forward (pending, running, then complete or
+    error), so two pages read at different times may show it with no root
+    then a root, or at an earlier then a later phase: the later one is
+    kept, with the root either page names. Two different roots, two
+    finishing phases (complete and error), or two rows at one phase that
+    differ in anything but a missing root raise: which one is true is
+    unknown."""
+    if known == again:
+        return known
+    roots = {known.root_file_id, again.root_file_id} - {None}
+    if len(roots) > 1:
+        raise DriveError(f"PikPak listed task {known.task_id} twice, as {known} and {again}")
+    root = next(iter(roots), None)
+    first, second = _PHASE_ORDER[known.phase], _PHASE_ORDER[again.phase]
+    if first == second:
+        if replace(known, root_file_id=root) != replace(again, root_file_id=root):
+            raise DriveError(f"PikPak listed task {known.task_id} twice, as {known} and {again}")
+        return replace(known, root_file_id=root)
+    later = again if second > first else known
+    return replace(later, root_file_id=root)
 
 
 class PikPakDrive:
@@ -342,8 +373,9 @@ class PikPakDrive:
         return task_state(raw)
 
     async def _tasks(self) -> list[TaskState]:
-        """Every offline task, each once. A task ID listed again with
-        another root, phase or size raises: which one is true is unknown."""
+        """Every offline task, each once. PikPak's list lags 1–2 minutes and
+        its pages may be read at different times, so a task listed again is
+        kept as ``_listed_again`` says."""
         tasks: dict[str, TaskState] = {}
         token: Optional[str] = None
         tokens: set[str] = set()
@@ -365,10 +397,8 @@ class PikPakDrive:
                 raise DriveError(f"PikPak could not list tasks: {_describe(status, page)}")
             for row in raw:
                 task = task_state(row)
-                known = tasks.setdefault(task.task_id, task)
-                if (known.root_file_id, known.phase, known.file_size) != (
-                        task.root_file_id, task.phase, task.file_size):
-                    raise DriveError(f"PikPak listed task {task.task_id} twice, as {known} and {task}")
+                known = tasks.get(task.task_id)
+                tasks[task.task_id] = task if known is None else _listed_again(known, task)
             readable, token = _next_token(page)
             if not readable:
                 raise DriveError(f"PikPak answered page token {page.get('next_page_token')!r} listing tasks")

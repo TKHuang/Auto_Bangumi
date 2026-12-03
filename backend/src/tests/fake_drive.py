@@ -4,12 +4,24 @@ A tree of files and folders by ID (IDs are never reused), a recycle bin,
 offline tasks a test finishes with ``finish_task``, and every write in
 ``write_calls``. The failures a test can switch on:
 
-* ``name_policy``: what a move or rename onto a taken name does:
-  ``auto_suffix`` (the drive renames it ``name(1).mkv``), ``reject`` (it
-  raises and nothing moves) or ``allow_duplicate`` (two files, one name).
-* ``omit(file_id)``: listings leave the file out and still say exhaustive,
-  as PikPak's listing once did (#5). ``break_listing(folder_id)``: listings
-  of the folder stop after ``after`` entries and say not exhaustive.
+* ``move_name_policy`` and ``rename_name_policy``: what a move, or a rename,
+  onto a taken name does: ``auto_suffix`` (the drive renames it
+  ``name(1).mkv``), ``reject`` (it raises and nothing moves) or
+  ``allow_duplicate`` (two files, one name). The defaults are PikPak's,
+  probed 2026-12-03: a move gets ``(1)``, a rename is refused. A new folder
+  and an untrash follow the rename and the move policy.
+  ``name_policy`` sets both.
+* ``omit(file_id, listings=None)``: listings leave the file out and still
+  say exhaustive, as PikPak's listing once did (#5), for good or for the
+  next ``listings`` listings. ``break_listing(folder_id)``: listings of the
+  folder stop after ``after`` entries and say not exhaustive.
+* A submitted task names its root file at once, as PikPak's does; until
+  ``finish_task`` writes it, ``stat`` of that ID is ``confirmed_gone`` (a
+  real 404 ``file_not_found`` in the first second). ``gone_after_finish``:
+  that many more stats of a finished root still say ``confirmed_gone``.
+* ``stale_tasks(task_id, reads)`` freezes what ``task`` and ``tasks_in``
+  answer for the task for the next ``reads`` reads, as PikPak's task list
+  lags 1–2 minutes; ``stale_task_reads``: every ``finish_task`` does so.
 * ``ghost_after_trash``: after ``trash``, the next ``n`` stats of the file
   still answer ``live`` (its old entry) or ``not_visible``.
 * ``blind(file_id, n)``: the next ``n`` stats answer ``not_visible`` (a 404,
@@ -94,24 +106,41 @@ def suffixed(name: str, n: int) -> str:
 
 
 class FakeDrive:
-    def __init__(self, account_key: str = "fake:0000000000000000", *, name_policy: NamePolicy = "reject",
+    def __init__(self, account_key: str = "fake:0000000000000000", *, name_policy: Optional[NamePolicy] = None,
+                 move_name_policy: NamePolicy = "auto_suffix", rename_name_policy: NamePolicy = "reject",
                  max_depth: int = 20):
         self.account_key = account_key
-        self.name_policy: NamePolicy = name_policy
+        self.move_name_policy: NamePolicy = move_name_policy
+        self.rename_name_policy: NamePolicy = rename_name_policy
+        if name_policy is not None:
+            self.name_policy = name_policy
         self.max_depth = max_depth
+        self.gone_after_finish = 0
+        self.stale_task_reads = 0
+        self._gone_reads: dict[str, int] = {}
+        self._stale: dict[str, tuple[int, TaskState]] = {}
         self.nodes: dict[str, Node] = {}
         self.tasks: dict[str, Task] = {}
         self.write_calls: list[tuple[str, tuple]] = []
         self.calls: list[tuple[str, tuple]] = []
         self.on_call: Optional[Callable[[str, tuple], None]] = None
         self._ids = itertools.count(1)
-        self._omitted: set[str] = set()
+        self._omitted: dict[str, Optional[int]] = {}
         self._broken: dict[str, int] = {}
         self._blind: dict[str, int] = {}
         self._ghosts: dict[str, tuple[int, Seen, CloudEntry]] = {}
         self.ghost_after_trash: Optional[tuple[int, Seen]] = None
         self._write_failures: list[WriteFailure] = []
         self._crash_in: Optional[int] = None
+
+    @property
+    def name_policy(self) -> Optional[NamePolicy]:
+        """The policy of both moves and renames; None when they differ."""
+        return self.move_name_policy if self.move_name_policy == self.rename_name_policy else None
+
+    @name_policy.setter
+    def name_policy(self, policy: NamePolicy) -> None:
+        self.move_name_policy = self.rename_name_policy = policy
 
     # Test controls
 
@@ -125,15 +154,19 @@ class FakeDrive:
                  complete: bool = True) -> str:
         return self._add(parent_id, name, is_folder=False, size=size, mime_type=mime_type, complete=complete)
 
-    def _add(self, parent_id: str, name: str, **fields) -> str:
+    def _add(self, parent_id: str, name: str, *, file_id: Optional[str] = None, **fields) -> str:
         if parent_id != ROOT:
             self._live_folder_or_raise(parent_id)
-        node = Node(self.new_id("D" if fields.get("is_folder") else "F"), parent_id, name, **fields)
+        node = Node(file_id or self.new_id("D" if fields.get("is_folder") else "F"), parent_id, name, **fields)
         self.nodes[node.file_id] = node
         return node.file_id
 
-    def omit(self, file_id: str) -> None:
-        self._omitted.add(file_id)
+    def omit(self, file_id: str, listings: Optional[int] = None) -> None:
+        """Leave the file out of listings: for good, or of the next ``listings``."""
+        self._omitted[file_id] = listings
+
+    def unomit(self, file_id: str) -> None:
+        self._omitted.pop(file_id, None)
 
     def break_listing(self, folder_id: str, after: int = 0) -> None:
         self._broken[folder_id] = after
@@ -155,6 +188,10 @@ class FakeDrive:
         took effect (1: the next one)."""
         self._crash_in = calls
 
+    def stale_tasks(self, task_id: str, reads: int) -> None:
+        """The next ``reads`` reads of the task list show the task as it is now."""
+        self._stale[task_id] = (reads, self.tasks[task_id].state())
+
     def start_task(self, task_id: str) -> None:
         self.tasks[task_id].phase = "running"
 
@@ -166,14 +203,18 @@ class FakeDrive:
                     root_name: Optional[str] = None) -> str:
         """Write the task's files into its folder: one file directly, several
         under a folder ``root_name``. Paths may hold subfolders. Returns the
-        task's root file ID."""
+        task's root file ID: the one it named when submitted."""
         task = self.tasks[task_id]
+        if self.stale_task_reads:
+            self.stale_tasks(task_id, self.stale_task_reads)
+        named = task.root_file_id if task.root_file_id not in self.nodes else None
         if len(files) == 1 and root_name is None:
             (path, spec), = files.items()
             size, mime = spec if isinstance(spec, tuple) else (spec, None)
-            root = self._add(task.parent_id, posixpath.basename(path), is_folder=False, size=size, mime_type=mime)
+            root = self._add(task.parent_id, posixpath.basename(path), file_id=named, is_folder=False, size=size,
+                             mime_type=mime)
         else:
-            root = self._add(task.parent_id, root_name or "download", is_folder=True)
+            root = self._add(task.parent_id, root_name or "download", file_id=named, is_folder=True)
             for path, spec in files.items():
                 size, mime = spec if isinstance(spec, tuple) else (spec, None)
                 folder = root
@@ -182,6 +223,8 @@ class FakeDrive:
                     folder = self._child_named(folder, part, folder=True) or self._add(folder, part, is_folder=True)
                 self._add(folder, name, is_folder=False, size=size, mime_type=mime)
         task.phase, task.root_file_id = "complete", root
+        if self.gone_after_finish:
+            self._gone_reads[root] = self.gone_after_finish
         task.file_size = sum((s[0] if isinstance(s, tuple) else s) for s in files.values())
         return root
 
@@ -235,16 +278,16 @@ class FakeDrive:
 
     def _folder_for(self, parent_id: str, name: str) -> str:
         """The folder ``name`` in ``parent_id``, made when missing. A file of
-        that name refuses the folder under ``reject``."""
-        if self.name_policy == "reject" and self._child_named(parent_id, name, folder=False) is not None:
+        that name refuses the folder when renames are refused."""
+        if self.rename_name_policy == "reject" and self._child_named(parent_id, name, folder=False) is not None:
             raise DriveError(f"file_name_duplicated: {name!r} is a file in {parent_id or '/'}")
         return self._child_named(parent_id, name, folder=True) or self._add(parent_id, name, is_folder=True)
 
-    def _free_name(self, folder_id: str, name: str, file_id: str) -> str:
-        """The name the file gets in ``folder_id`` under ``name_policy``."""
-        if self._child_named(folder_id, name, besides=file_id) is None or self.name_policy == "allow_duplicate":
+    def _free_name(self, folder_id: str, name: str, file_id: str, policy: NamePolicy) -> str:
+        """The name the file gets in ``folder_id`` under ``policy``."""
+        if self._child_named(folder_id, name, besides=file_id) is None or policy == "allow_duplicate":
             return name
-        if self.name_policy == "reject":
+        if policy == "reject":
             raise DriveError(f"file_name_duplicated: {name!r} is taken in {folder_id}")
         n = 1
         while self._child_named(folder_id, suffixed(name, n), besides=file_id) is not None:
@@ -325,7 +368,7 @@ class FakeDrive:
 
         def apply() -> None:
             self._live_folder_or_raise(parent_id)
-            task = Task(self.new_id("T"), url, parent_id)
+            task = Task(self.new_id("T"), url, parent_id, root_file_id=self.new_id("F"))
             self.tasks[task.task_id] = task
             made.append(task)
 
@@ -334,12 +377,24 @@ class FakeDrive:
             raise DriveError("no task made")
         return made[0].state()
 
+    def _listed(self, task: Task) -> TaskState:
+        """The task as the task list shows it: a stale copy while one lasts."""
+        stale = self._stale.get(task.task_id)
+        if stale is None:
+            return task.state()
+        left, state = stale
+        if left > 1:
+            self._stale[task.task_id] = (left - 1, state)
+        else:
+            del self._stale[task.task_id]
+        return state
+
     @downloader_read
     async def task(self, task_id: str) -> Optional[TaskState]:
         self._read("task", (task_id,))
         task = self.tasks.get(task_id)
         self._after()
-        return task.state() if task else None
+        return self._listed(task) if task else None
 
     @downloader_read
     async def tasks_in(self, parent_id: str) -> list[TaskState]:
@@ -349,7 +404,8 @@ class FakeDrive:
             raise DriveError(f"cannot list {parent_id} in full")
         held = {entry.file_id for _, entry in listing.entries}
         self._after()
-        return sorted((t.state() for t in self.tasks.values() if t.root_file_id in held), key=lambda t: t.task_id)
+        listed = [self._listed(t) for t in self.tasks.values()]
+        return sorted((t for t in listed if t.root_file_id in held), key=lambda t: t.task_id)
 
     @downloader_change
     async def forget_task(self, task_id: str) -> None:
@@ -358,6 +414,13 @@ class FakeDrive:
     def _listing(self, folder_id: str, *, recursive: bool) -> Walk:
         if not self._is_live(folder_id) or not self.nodes[folder_id].is_folder:
             return Walk(folder_id, (), False)
+        hidden = set(self._omitted)
+        for file_id, left in list(self._omitted.items()):
+            if left is not None:
+                if left > 1:
+                    self._omitted[file_id] = left - 1
+                else:
+                    del self._omitted[file_id]
         found: list[tuple[str, CloudEntry]] = []
         complete = True
         pending = [(folder_id, "", 0)]
@@ -367,7 +430,7 @@ class FakeDrive:
             if current in self._broken:
                 kids, complete = kids[: self._broken[current]], False
             for node in kids:
-                if node.file_id in self._omitted:
+                if node.file_id in hidden:
                     continue
                 path = prefix + node.name
                 found.append((path, node.entry()))
@@ -404,6 +467,9 @@ class FakeDrive:
             else:
                 del self._ghosts[file_id]
             return FileStat(Seen.LIVE, entry) if seen is Seen.LIVE else NOT_VISIBLE
+        if self._gone_reads.get(file_id):
+            self._gone_reads[file_id] -= 1
+            return CONFIRMED_GONE
         node = self.nodes.get(file_id)
         if node is None or node.gone:
             return CONFIRMED_GONE
@@ -470,7 +536,7 @@ class FakeDrive:
                 folder = self.nodes[folder].parent_id
             if node.parent_id == to_parent_id:
                 return
-            node.name = self._free_name(to_parent_id, node.name, file_id)
+            node.name = self._free_name(to_parent_id, node.name, file_id, self.move_name_policy)
             node.parent_id = to_parent_id
 
         self._write("move", (file_id, to_parent_id), apply)
@@ -482,7 +548,7 @@ class FakeDrive:
         def apply() -> None:
             node = self._movable(file_id)
             if node.name != name:
-                node.name = self._free_name(node.parent_id, name, file_id)
+                node.name = self._free_name(node.parent_id, name, file_id, self.rename_name_policy)
 
         self._write("rename", (file_id, name), apply)
 
@@ -507,7 +573,7 @@ class FakeDrive:
             if node is None or node.gone:
                 raise DriveError(f"file_not_found: {file_id}")
             if node.trashed:
-                node.name = self._free_name(node.parent_id, node.name, file_id)
+                node.name = self._free_name(node.parent_id, node.name, file_id, self.move_name_policy)
                 node.trashed = False
                 self._ghosts.pop(file_id, None)
 

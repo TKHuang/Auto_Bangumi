@@ -206,6 +206,22 @@ class TestRc03OnlyTheSourcesReadBackVerifies:
         rows = await setup.repo.files([setup.row_id])
         assert [(r.file_id, r.placement) for r in rows] == [(setup.source, Placement.OFFICIAL)]
 
+    async def test_pikpaks_own_policies_the_default_move_suffix_is_not_verified(self, session):
+        """FakeDrive's defaults are PikPak's (probe 2026-12-03): a move onto
+        a taken name gets ``(1)``, a rename onto one is refused. Neither is
+        taken for the step, and the foreign file stays out of the ledger."""
+        drive = FakeDrive()
+        setup = await Setup(drive, LedgerRepository(session)).build(session, foreign_name="Show S01E11.mkv")
+        prepare, into_season = await setup.repo.steps(setup.op_id)
+        assert await setup.run(prepare)
+        assert not await setup.run(into_season)
+        await session.commit()
+        assert (await drive.stat(setup.source)).position == (setup.season, "Show S01E11(1).mkv")
+        assert (await drive.stat(setup.foreign)).position == (setup.season, "Show S01E11.mkv")
+        assert (await setup.repo.file_by_cloud_id(drive.account_key, setup.foreign)) is None
+        session.expire_all()
+        assert (await setup.repo.files([setup.row_id]))[0].placement is Placement.PREPARED
+
     async def test_a_source_that_is_not_visible_is_not_verified(self, session):
         drive = FakeDrive()
         setup = await Setup(drive, LedgerRepository(session)).build(session)
