@@ -138,6 +138,40 @@ class TestManifestsAndAttempts:
                     await session.execute(text(f"UPDATE download_attempt SET {column} = :v WHERE id = :id"),
                                           {"v": value, "id": second.id})
 
+    async def test_an_attempts_folder_and_root_are_set_once_and_never_another_attempts(self, repo, world):
+        torrent, _ = world
+        first = await repo.create_attempt(torrent_id=torrent.id, info_hash=torrent.hash, account_key=ACCOUNT)
+        assert await repo.set_attempt_folder(first.id, "folder-1")
+        assert await repo.set_attempt_folder(first.id, "folder-1")
+        assert not await repo.set_attempt_folder(first.id, "folder-2")
+        assert await repo.set_attempt_root(first.id, "root-1")
+        assert not await repo.set_attempt_root(first.id, "root-2")
+        await repo.advance_attempt(first.id, AttemptState.SUBMITTING, AttemptState.FAILED, pikpak_task_id="task-1")
+        assert not await repo.set_attempt_folder(first.id, "folder-1")
+        second = await repo.create_attempt(torrent_id=torrent.id, info_hash=torrent.hash, account_key=ACCOUNT)
+        assert not await repo.set_attempt_folder(second.id, "folder-1")
+        assert await repo.set_attempt_folder(second.id, "folder-3")
+        assert [a.id for a in await repo.attempts_in([AttemptState.SUBMITTING])] == [second.id]
+
+    async def test_only_finished_attempts_of_the_hash_and_account_give_tasks_to_forget(self, repo, world, session):
+        torrent, _ = world
+        states = [AttemptState.FAILED, AttemptState.ABANDONED, AttemptState.DOWNLOADING]
+        ids = []
+        for n, state in enumerate(states):
+            row = await repo.create_attempt(torrent_id=None, info_hash=torrent.hash, account_key=ACCOUNT)
+            await session.execute(text("UPDATE download_attempt SET state = :s, pikpak_task_id = :t WHERE id = :id"),
+                                  {"s": state.value, "t": f"task-{n}", "id": row.id})
+            ids.append(row.id)
+        legacy = await repo.create_attempt(torrent_id=None, info_hash=torrent.hash, account_key=ACCOUNT)
+        await session.execute(text("UPDATE download_attempt SET state = 'legacy', pikpak_task_id = 'old' "
+                                   "WHERE id = :id"), {"id": legacy.id})
+        other = await repo.create_attempt(torrent_id=None, info_hash=torrent.hash, account_key="other")
+        await session.execute(text("UPDATE download_attempt SET state = 'failed', pikpak_task_id = 'x' "
+                                   "WHERE id = :id"), {"id": other.id})
+        assert await repo.finished_tasks_of_hash(ACCOUNT, torrent.hash, besides=-1) == ["task-0", "task-1"]
+        assert await repo.finished_tasks_of_hash(ACCOUNT, torrent.hash, besides=ids[0]) == ["task-1"]
+        assert await repo.finished_tasks_of_hash(ACCOUNT, "f" * 40, besides=-1) == []
+
 
 @pytest.mark.integration
 class TestCloudFiles:

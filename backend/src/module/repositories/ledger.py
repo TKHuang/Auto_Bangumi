@@ -198,6 +198,58 @@ class LedgerRepository:
         )
         return result.scalar_one_or_none()
 
+    async def attempts_in(self, states: Collection[AttemptState]) -> list[DownloadAttempt]:
+        states = [AttemptState(s) for s in states]
+        result = await self.session.execute(
+            select(DownloadAttempt).where(DownloadAttempt.state.in_(states)).order_by(DownloadAttempt.id)
+            .execution_options(populate_existing=True)
+        )
+        return list(result.scalars())
+
+    async def finished_tasks_of_hash(self, account_key: str, info_hash: str, *, besides: int) -> list[str]:
+        """The task IDs that finished attempts (``complete``, ``failed``,
+        ``abandoned``; never ``legacy``) of this account and info-hash
+        recorded, other than attempt ``besides``: the only tasks a submit
+        refused for its hash may forget."""
+        result = await self.session.execute(
+            select(DownloadAttempt.pikpak_task_id).where(
+                DownloadAttempt.account_key == account_key,
+                DownloadAttempt.info_hash == info_hash,
+                DownloadAttempt.id != besides,
+                DownloadAttempt.state.in_(_FINISHED_ATTEMPT_STATES),
+                DownloadAttempt.pikpak_task_id.is_not(None),
+            ).order_by(DownloadAttempt.id)
+        )
+        return list(dict.fromkeys(result.scalars()))
+
+    async def _set_once(self, attempt_id: int, column, value: str, states: Collection[AttemptState]) -> bool:
+        """Set an attempt's cloud id once: True when it is now ``value``
+        (also when it already was); False when it holds another, the
+        attempt is in none of ``states``, or another attempt holds the id."""
+        try:
+            async with self._savepoint():
+                result = await self.session.execute(
+                    update(DownloadAttempt)
+                    .where(DownloadAttempt.id == attempt_id, DownloadAttempt.state.in_(list(states)),
+                           (column.is_(None)) | (column == value))
+                    .values({column.key: value})
+                    .execution_options(synchronize_session=False)
+                )
+                if result.rowcount != 1:
+                    raise _Lost
+        except (_Lost, IntegrityError):
+            return False
+        return True
+
+    async def set_attempt_folder(self, attempt_id: int, folder_id: str) -> bool:
+        """Record the inbox folder made for a ``submitting`` attempt."""
+        return await self._set_once(attempt_id, DownloadAttempt.inbox_folder_id, folder_id,
+                                    (AttemptState.SUBMITTING,))
+
+    async def set_attempt_root(self, attempt_id: int, root_file_id: str) -> bool:
+        """Record the root file the attempt's task named, once it is known."""
+        return await self._set_once(attempt_id, DownloadAttempt.root_file_id, root_file_id, LIVE_ATTEMPT_STATES)
+
     async def advance_attempt(
         self, attempt_id: int, expected: AttemptState, new: AttemptState, **values
     ) -> bool:
