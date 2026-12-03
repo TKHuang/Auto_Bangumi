@@ -85,6 +85,14 @@ GUARDED_TABLES = frozenset({
     "episode_slot",
     "slot_member",
     "version_swap",
+    "torrent_manifest",
+    "manifest_entry",
+    "download_attempt",
+    "cloud_file",
+    "official_target",
+    "ledger_op",
+    "ledger_step",
+    "legacy_bind_candidate",
 })
 
 #: How long one downloader call may take before the change gives up on it

@@ -1,0 +1,246 @@
+"""file_ledger
+
+Revision ID: 0020_file_ledger
+Revises: 0019_add_rename_error
+Create Date: 2026-12-03
+
+The file ledger (``module/domain/models/ledger.py``): one row per cloud file
+by its id, the download attempts that brought them, the manifests that say
+what an attempt should hold, official-name reservations, and the operations
+that move files with their steps. Two triggers freeze an operation's files
+once it leaves ``planned``. Nothing runs on these tables yet.
+
+Data, without one guess:
+
+* every torrent that is not ``excluded`` and has a hash gets one
+  ``download_attempt(state='legacy')`` holding its old rename status and path;
+* every member that recorded a cloud file id gets that file as
+  ``cloud_file(origin='legacy_known', seen='not_visible')`` (official when it
+  is the slot's active member, trash when it was trashed, else shelf) and
+  ``binding='verified'``; every other member stays ``unverified`` with no file;
+* ``disposition`` is ``awaiting_owner`` for a held member, ``retired`` for a
+  trashed one, else ``kept``. ``version_swap`` is left as it is.
+
+The SQL is the DDL verified on the production copy
+(``tests/test_migrations/test_0020_file_ledger.py`` checks that it matches
+what ``create_all`` makes). The downgrade drops the added columns in place
+(SQLite 3.35+): rebuilding ``slot_member`` or ``episode_slot`` with foreign
+keys on would fire ``ON DELETE`` and clear every slot's active member.
+"""
+from typing import Sequence, Union
+
+from alembic import op
+
+revision: str = "0020_file_ledger"
+down_revision: Union[str, Sequence[str], None] = "0019_add_rename_error"
+branch_labels: Union[str, Sequence[str], None] = None
+depends_on: Union[str, Sequence[str], None] = None
+
+_NOW = "(strftime('%Y-%m-%d %H:%M:%f','now'))"
+
+_TABLES = (
+    f"""CREATE TABLE torrent_manifest (
+  info_hash TEXT PRIMARY KEY,
+  source TEXT NOT NULL CHECK (source IN ('torrent_file','owner_confirmed')),
+  root_name TEXT NOT NULL,
+  file_count INTEGER NOT NULL,
+  total_size INTEGER NOT NULL,
+  created_at DATETIME NOT NULL DEFAULT {_NOW}
+)""",
+    """CREATE TABLE manifest_entry (
+  info_hash TEXT NOT NULL REFERENCES torrent_manifest(info_hash) ON DELETE CASCADE,
+  file_index INTEGER NOT NULL,
+  rel_path TEXT NOT NULL,
+  size INTEGER NOT NULL,
+  kind TEXT NOT NULL CHECK (kind IN ('video','subtitle','other','unknown')),
+  PRIMARY KEY (info_hash, file_index),
+  UNIQUE (info_hash, rel_path)
+)""",
+    f"""CREATE TABLE download_attempt (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  torrent_id INTEGER NOT NULL REFERENCES torrent(id) ON DELETE RESTRICT,
+  info_hash TEXT NOT NULL,
+  account_key TEXT NOT NULL,
+  state TEXT NOT NULL CHECK (state IN ('legacy','submitting','downloading','inventorying','complete','failed','abandoned')),
+  inbox_folder_id TEXT,
+  pikpak_task_id TEXT,
+  root_file_id TEXT,
+  problem TEXT,
+  problem_detail TEXT,
+  next_check_at DATETIME,
+  legacy_rename_status TEXT,
+  legacy_save_path TEXT,
+  created_at DATETIME NOT NULL DEFAULT {_NOW},
+  finished_at DATETIME
+)""",
+    """CREATE UNIQUE INDEX uq_attempt_inbox_folder ON download_attempt(account_key, inbox_folder_id)
+  WHERE inbox_folder_id IS NOT NULL""",
+    """CREATE UNIQUE INDEX uq_attempt_task ON download_attempt(account_key, pikpak_task_id)
+  WHERE pikpak_task_id IS NOT NULL""",
+    """CREATE UNIQUE INDEX uq_attempt_live ON download_attempt(torrent_id)
+  WHERE state IN ('submitting','downloading','inventorying')""",
+    f"""CREATE TABLE ledger_op (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  account_key TEXT NOT NULL,
+  kind TEXT NOT NULL CHECK (kind IN ('place','replace','reject','switch','purge','restore')),
+  trigger TEXT NOT NULL CHECK (trigger IN ('auto','owner')),
+  attempt_id INTEGER REFERENCES download_attempt(id) ON DELETE RESTRICT,
+  state TEXT NOT NULL CHECK (state IN ('planned','running','placed','committed','rolling_back','rolled_back','needs_owner')),
+  shown_slot_version INTEGER,
+  prepared_folder_id TEXT,
+  recovery_folder_id TEXT,
+  error_code TEXT,
+  error_detail TEXT,
+  legacy_swap_id INTEGER,
+  created_at DATETIME NOT NULL DEFAULT {_NOW},
+  finished_at DATETIME
+)""",
+    """CREATE TABLE cloud_file (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  account_key TEXT NOT NULL,
+  file_id TEXT NOT NULL,
+  origin TEXT NOT NULL CHECK (origin IN ('attempt','owner_confirmed','legacy_known')),
+  attempt_id INTEGER REFERENCES download_attempt(id) ON DELETE RESTRICT,
+  manifest_index INTEGER,
+  source_rel_path TEXT NOT NULL DEFAULT '',
+  size INTEGER,
+  mime_type TEXT,
+  kind TEXT NOT NULL CHECK (kind IN ('video','subtitle','other','unknown')),
+  slot_id INTEGER REFERENCES episode_slot(id) ON DELETE SET NULL,
+  edition_kind TEXT,
+  edition_label TEXT,
+  episode_note TEXT,
+  placement TEXT NOT NULL CHECK (placement IN ('inbox','prepared','recovery','official','shelf','trash','gone')),
+  seen TEXT NOT NULL DEFAULT 'live' CHECK (seen IN ('live','not_visible','trashed','confirmed_gone')),
+  seen_parent_id TEXT,
+  seen_name TEXT,
+  seen_at DATETIME,
+  op_id INTEGER REFERENCES ledger_op(id) ON DELETE SET NULL,
+  UNIQUE (account_key, file_id),
+  CHECK (NOT (placement = 'official' AND kind = 'video') OR slot_id IS NOT NULL)
+)""",
+    """CREATE UNIQUE INDEX uq_attempt_relpath ON cloud_file(attempt_id, source_rel_path)
+  WHERE attempt_id IS NOT NULL AND source_rel_path <> ''""",
+    """CREATE UNIQUE INDEX uq_attempt_manifest ON cloud_file(attempt_id, manifest_index)
+  WHERE attempt_id IS NOT NULL AND manifest_index IS NOT NULL""",
+    """CREATE UNIQUE INDEX uq_one_official_video ON cloud_file(slot_id)
+  WHERE placement = 'official' AND kind = 'video'""",
+    """CREATE TABLE official_target (
+  account_key TEXT NOT NULL,
+  season_folder_id TEXT NOT NULL,
+  stem_key TEXT NOT NULL,
+  slot_id INTEGER NOT NULL REFERENCES episode_slot(id) ON DELETE CASCADE,
+  state TEXT NOT NULL CHECK (state IN ('current','reserved')),
+  PRIMARY KEY (account_key, season_folder_id, stem_key)
+)""",
+    "CREATE UNIQUE INDEX uq_official_target_current ON official_target(slot_id) WHERE state = 'current'",
+    "CREATE UNIQUE INDEX uq_official_target_reserved ON official_target(slot_id) WHERE state = 'reserved'",
+    """CREATE TABLE ledger_step (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  op_id INTEGER NOT NULL REFERENCES ledger_op(id) ON DELETE CASCADE,
+  seq INTEGER NOT NULL,
+  file_ref INTEGER NOT NULL REFERENCES cloud_file(id) ON DELETE RESTRICT,
+  action TEXT NOT NULL CHECK (action IN ('move','rename','trash','untrash')),
+  from_parent_id TEXT,
+  from_name TEXT,
+  to_parent_id TEXT,
+  to_name TEXT,
+  to_placement TEXT NOT NULL,
+  required INTEGER NOT NULL DEFAULT 1,
+  compensates INTEGER REFERENCES ledger_step(id),
+  state TEXT NOT NULL DEFAULT 'pending' CHECK (state IN ('pending','sent','verified','failed','skipped')),
+  detail TEXT,
+  UNIQUE (op_id, seq)
+)""",
+    f"""CREATE TABLE legacy_bind_candidate (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  slot_member_id INTEGER NOT NULL UNIQUE REFERENCES slot_member(id) ON DELETE CASCADE,
+  candidate_file_id TEXT,
+  candidate_name TEXT,
+  candidate_size INTEGER,
+  candidate_parent_id TEXT,
+  audit_state TEXT NOT NULL CHECK (audit_state IN ('candidate','ambiguous','missing','confirmed','dismissed')),
+  evidence_note TEXT,
+  audited_at DATETIME NOT NULL DEFAULT {_NOW}
+)""",
+)
+
+# Frozen copies of module/domain/models/ledger.py FROZEN_ADD_TRIGGER and
+# FROZEN_COMP_TRIGGER at this revision.
+_TRIGGERS = (
+    "CREATE TRIGGER ledger_step_frozen_add BEFORE INSERT ON ledger_step\n"
+    "WHEN (SELECT state FROM ledger_op WHERE id = NEW.op_id) <> 'planned' AND NEW.compensates IS NULL\n"
+    "BEGIN\n"
+    "  SELECT RAISE(ABORT, 'authorized id set is frozen once an op leaves planned');\n"
+    "END",
+    "CREATE TRIGGER ledger_step_frozen_comp BEFORE INSERT ON ledger_step\n"
+    "WHEN NEW.compensates IS NOT NULL\n"
+    "  AND NOT EXISTS (SELECT 1 FROM ledger_step WHERE op_id = NEW.op_id AND file_ref = NEW.file_ref)\n"
+    "BEGIN\n"
+    "  SELECT RAISE(ABORT, 'compensation step may only reference an already-authorized file_ref');\n"
+    "END",
+)
+
+_COLUMNS = (
+    "ALTER TABLE episode_slot ADD COLUMN op_id INTEGER REFERENCES ledger_op(id) ON DELETE SET NULL",
+    "ALTER TABLE slot_member ADD COLUMN file_ref INTEGER REFERENCES cloud_file(id) ON DELETE SET NULL",
+    "ALTER TABLE slot_member ADD COLUMN binding TEXT NOT NULL DEFAULT 'unverified'"
+    " CHECK (binding IN ('verified','candidate','unverified'))",
+    "ALTER TABLE slot_member ADD COLUMN edition_kind TEXT",
+    "ALTER TABLE slot_member ADD COLUMN edition_label TEXT",
+    "ALTER TABLE slot_member ADD COLUMN disposition TEXT NOT NULL DEFAULT 'kept'"
+    " CHECK (disposition IN ('kept','awaiting_owner','rejected','retired'))",
+    "CREATE UNIQUE INDEX uq_member_file ON slot_member(file_ref) WHERE file_ref IS NOT NULL",
+)
+
+_DATA = (
+    """INSERT INTO download_attempt(torrent_id, info_hash, account_key, state, legacy_rename_status,
+                             legacy_save_path, created_at)
+  SELECT id, hash, 'legacy', 'legacy', rename_status, pikpak_cloud_path, created_at
+  FROM torrent WHERE hash IS NOT NULL AND state <> 'excluded'""",
+    """INSERT INTO cloud_file(account_key, file_id, origin, attempt_id, source_rel_path, size, kind, slot_id,
+                       placement, seen)
+  SELECT 'legacy', m.cloud_file_id, 'legacy_known', NULL, '', m.file_size, 'video', m.slot_id,
+         CASE WHEN m.file_state = 'trashed' THEN 'trash'
+              WHEN s.active_member_id = m.id THEN 'official' ELSE 'shelf' END,
+         CASE WHEN m.file_state = 'trashed' THEN 'trashed' ELSE 'not_visible' END
+  FROM slot_member m JOIN episode_slot s ON s.id = m.slot_id
+  WHERE m.cloud_file_id IS NOT NULL""",
+    """UPDATE slot_member
+  SET file_ref = (SELECT c.id FROM cloud_file c
+                  WHERE c.account_key = 'legacy' AND c.file_id = slot_member.cloud_file_id),
+      binding = 'verified'
+  WHERE cloud_file_id IS NOT NULL""",
+    """UPDATE slot_member SET disposition = CASE
+  WHEN hold_reason IS NOT NULL THEN 'awaiting_owner'
+  WHEN file_state = 'trashed' THEN 'retired'
+  ELSE 'kept' END""",
+)
+
+
+def upgrade() -> None:
+    for statement in (*_TABLES, *_TRIGGERS, *_COLUMNS, *_DATA):
+        op.execute(statement)
+
+
+def downgrade() -> None:
+    for statement in (
+        "DROP INDEX IF EXISTS uq_member_file",
+        "ALTER TABLE slot_member DROP COLUMN disposition",
+        "ALTER TABLE slot_member DROP COLUMN edition_label",
+        "ALTER TABLE slot_member DROP COLUMN edition_kind",
+        "ALTER TABLE slot_member DROP COLUMN binding",
+        "ALTER TABLE slot_member DROP COLUMN file_ref",
+        "ALTER TABLE episode_slot DROP COLUMN op_id",
+        "DROP TRIGGER IF EXISTS ledger_step_frozen_comp",
+        "DROP TRIGGER IF EXISTS ledger_step_frozen_add",
+        "DROP TABLE IF EXISTS legacy_bind_candidate",
+        "DROP TABLE IF EXISTS ledger_step",
+        "DROP TABLE IF EXISTS official_target",
+        "DROP TABLE IF EXISTS cloud_file",
+        "DROP TABLE IF EXISTS ledger_op",
+        "DROP TABLE IF EXISTS download_attempt",
+        "DROP TABLE IF EXISTS manifest_entry",
+        "DROP TABLE IF EXISTS torrent_manifest",
+    ):
+        op.execute(statement)

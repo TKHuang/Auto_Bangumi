@@ -81,13 +81,21 @@ def test_domain_models_package_registers_all_tables():
     assert set(tables.split(",")) == {
         "bangumi",
         "bangumi_merge_history",
+        "cloud_file",
+        "download_attempt",
         "episode_slot",
+        "ledger_op",
+        "ledger_step",
+        "legacy_bind_candidate",
+        "manifest_entry",
         "mikan_episode_ref",
+        "official_target",
         "pending_torrent_enrichment",
         "rssitem",
         "series",
         "slot_member",
         "torrent",
+        "torrent_manifest",
         "user",
         "version_swap",
     }
@@ -122,6 +130,7 @@ def test_baseline_upgrade_on_empty_db_matches_metadata(tmp_path):
     sys.path.insert(0, str(BACKEND_DIR / "src"))
     import module.domain.models.bangumi  # noqa: F401
     import module.domain.models.episode_version  # noqa: F401
+    import module.domain.models.ledger  # noqa: F401
     import module.domain.models.merge_history  # noqa: F401
     import module.domain.models.mikan_ref  # noqa: F401
     import module.domain.models.pending_enrichment  # noqa: F401

@@ -71,7 +71,7 @@ def test_0018_moves_a_version_once_per_change_and_never_for_status(tmp_path):
 
 def test_0018_downgrade_removes_only_its_triggers(tmp_path):
     db = tmp_path / "ab.db"
-    _alembic("upgrade", "head", db)
+    _alembic("upgrade", "0018_version_triggers", db)
     others = {name for name in _triggers(db) if not name.endswith("_version_moves")}
     _alembic("downgrade", "0017_ids_never_reused", db)
     assert set(_triggers(db)) == others

@@ -1,6 +1,6 @@
 # The change queue, the downloader lane and feed reservations
 
-Read this before you change code that writes a bangumi rule, a series, a feed or its binding, a torrent row, a pending item, the merge history or a version slot (`episode_slot`, `slot_member`, `version_swap`), or that adds, deletes, moves or renames a downloader task or file. Paths are under `backend/src/module/`. The design is in the docstring of `concurrency/mutation.py`; the `torrent-download-locks`, `rss-feed-recreate`, `bangumi-lifecycle` and `stale-view` skills model it.
+Read this before you change code that writes a bangumi rule, a series, a feed or its binding, a torrent row, a pending item, the merge history, a version slot (`episode_slot`, `slot_member`, `version_swap`) or the file ledger (`torrent_manifest`, `manifest_entry`, `download_attempt`, `cloud_file`, `official_target`, `ledger_op`, `ledger_step`, `legacy_bind_candidate`), or that adds, deletes, moves or renames a downloader task or file. Paths are under `backend/src/module/`. The design is in the docstring of `concurrency/mutation.py`; the `torrent-download-locks`, `rss-feed-recreate`, `bangumi-lifecycle` and `stale-view` skills model it.
 
 AutoBangumi has one owner and one process: one uvicorn worker runs the app and the scheduler on one event loop. The per-bangumi, per-hash, per-series and activation locks of earlier versions are gone; the queue and the lane below replace them. Do not add a lock per row again.
 

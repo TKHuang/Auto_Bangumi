@@ -11,6 +11,7 @@ from sqlalchemy.pool import StaticPool
 
 import module.domain.models.bangumi  # noqa: F401
 import module.domain.models.episode_version  # noqa: F401
+import module.domain.models.ledger  # noqa: F401
 import module.domain.models.merge_history  # noqa: F401
 import module.domain.models.mikan_ref  # noqa: F401
 import module.domain.models.pending_enrichment  # noqa: F401
