@@ -13,15 +13,16 @@ Rules every plan keeps:
   the plan, never stays behind in the inbox unnoticed.
 * A slot gets at most one video under its official name.
 * REPLACE, SWITCH and RESTORE run: the new video to the op's ``prepared/``
-  folder under the official name, the current official video to the op's
+  folder under the official name, the release's other videos (REPLACE
+  only) to ``.versions/``, the current official video to the op's
   ``recovery/`` folder (never the trash), the new video into the Season
   folder (the slot switches here), then the old video to ``.versions/``,
-  where it stays. A REPLACE by a release with several videos shelves the
-  others in the same op, as required steps.
+  where it stays. Every required video of a REPLACE is of its episode.
 * A step into an episode's Season folder or ``.versions/`` names the slot
   (``target_slot_id``) the file belongs to once it is verified.
 * Subtitles are never required and move after every video; a release's
-  subtitle goes only to its own episode.
+  subtitle goes only with the video it is named after, and a shelved
+  video's name leaves its subtitles' names free too.
 * A later release of an episode that has more than one version waits for
   the owner; a single-version episode's same-group upgrade may run alone.
 """
@@ -30,6 +31,7 @@ from __future__ import annotations
 
 import functools
 import re
+import unicodedata
 from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
 from enum import Enum
@@ -37,9 +39,9 @@ from typing import Optional, Union
 
 from module.domain.editions import (
     EditionKind,
-    free_shelf_name,
     kind_label,
     pick_official,
+    shelf_name,
 )
 from module.domain.file_classify import Classification, EpisodeVerdict
 from module.domain.ledger_states import (
@@ -236,30 +238,51 @@ class _Shelf:
     target: SlotTarget
     taken: set[str] = field(default_factory=set)
 
-    def name(self, label: str, extension: str) -> str:
-        name = free_shelf_name(
-            self.target.official_name, label, extension, frozenset(self.taken | self.target.shelf_taken)
-        )
-        self.taken.add(name)
-        return name
+    def name(self, label: str, extension: str, subtitle_suffixes: Iterable[str] = ()) -> str:
+        """A free ``.versions`` name for a video whose subtitles (one per
+        suffix) go beside it: ``label``, else ``label (2)`` … until the video
+        and every subtitle name are free."""
+        taken = self.taken | self.target.shelf_taken
+        suffixes = sorted(set(subtitle_suffixes))
+        candidate, n = label, 1
+        while True:
+            video = shelf_name(self.target.official_name, candidate, extension)
+            names = {video, *(_stem(video, extension) + suffix for suffix in suffixes)}
+            if len(names) == 1 + len(suffixes) and not names & taken:
+                break
+            n += 1
+            candidate = f"{label} ({n})"
+        self.taken |= names
+        return video
 
 
 def _swap_in(b: _Builder, target: SlotTarget, incoming: LedgerFile, outgoing: Optional[LedgerFile],
-             outgoing_label: Optional[str], shelf: Optional[_Shelf] = None) -> Optional[str]:
-    """prepared -> recovery -> official (slot switches) -> shelf. Returns the
-    shelved video's name without its extension."""
+             outgoing_label: Optional[str], shelf: Optional[_Shelf] = None, *,
+             siblings: Sequence[tuple[LedgerFile, Sequence[str]]] = (),
+             outgoing_suffixes: Sequence[str] = ()) -> tuple[Optional[str], dict[int, str]]:
+    """prepared -> the release's other videos to the shelf -> recovery ->
+    official (slot switches) -> shelf. Every shelved video's name is chosen
+    with its subtitles' names (``siblings`` and ``outgoing_suffixes``).
+    Returns the shelved old video's stem and each sibling's stem."""
+    shelf = shelf or _Shelf(target)
     official, _ = _video_name(target.official_name, incoming)
     b.step(incoming.id, StepAction.MOVE, None, official, Placement.PREPARED)
+    sibling_stems: dict[int, str] = {}
+    for f, suffixes in siblings:
+        _, extension = _video_name(target.official_name, f)
+        name = shelf.name(_label(f, EXTRA_LABEL), extension, suffixes)
+        b.into(target, f.id, target.versions_folder_id, name, Placement.SHELF)
+        sibling_stems[f.id] = _stem(name, extension)
     if outgoing is not None:
         b.step(outgoing.id, StepAction.MOVE, None, outgoing.name, Placement.RECOVERY)
     placed = b.into(target, incoming.id, target.season_folder_id, official, Placement.OFFICIAL)
     b.activate(target.slot_id, incoming.id, placed)
     if outgoing is None:
-        return None
+        return None, sibling_stems
     _, extension = _video_name(target.official_name, outgoing)
-    name = (shelf or _Shelf(target)).name(outgoing_label or _label(outgoing, PREVIOUS_LABEL), extension)
+    name = shelf.name(outgoing_label or _label(outgoing, PREVIOUS_LABEL), extension, outgoing_suffixes)
     b.into(target, outgoing.id, target.versions_folder_id, name, Placement.SHELF)
-    return name[: -len(extension)]
+    return _stem(name, extension), sibling_stems
 
 
 def _shelve(b: _Builder, shelf: _Shelf, f: LedgerFile, label: str) -> None:
@@ -336,6 +359,39 @@ def plan_place(
     return b.plan(OpKind.PLACE, trigger, attempt_id)
 
 
+def _subtitle_stem(name: str) -> str:
+    return unicodedata.normalize("NFKC", _stem(name, subtitle_suffix(name))).casefold()
+
+
+def _video_stem(name: str) -> str:
+    return unicodedata.normalize("NFKC", _stem(name, known_extension(name) or "")).casefold()
+
+
+def _check_siblings(target: SlotTarget, incoming: LedgerFile, sibling_videos: Sequence[LedgerFile],
+                    classification: Optional[Classification]) -> None:
+    """Each sibling is of this attempt and this episode: bound to the slot,
+    or placed in it by ``classification``; and no video ``classification``
+    puts in the slot is left out of the op."""
+    verdicts = {v.file_ref: v for v in classification.verdicts} if classification else {}
+    if incoming.id in verdicts:
+        slot = verdicts[incoming.id].slot_id
+        _require(slot in (None, target.slot_id), "video_of_another_episode", str(incoming.id))
+    for v in sibling_videos:
+        _require(v.kind is FileKind.VIDEO and v.placement is Placement.INBOX and v.attempt_id == incoming.attempt_id,
+                 "not_a_sibling_video", str(v.id))
+        verdict = verdicts.get(v.id)
+        of_episode = (
+            (v.slot_id == target.slot_id and (verdict is None or verdict.slot_id == target.slot_id))
+            or (v.slot_id is None and verdict is not None and verdict.slot_id == target.slot_id
+                and not verdict.conflict)
+        )
+        _require(of_episode, "sibling_of_another_episode", str(v.id))
+    if classification is not None:
+        handed = {incoming.id, *(v.id for v in sibling_videos)}
+        left = sorted(v.file_ref for v in classification.videos_of(target.slot_id) if v.file_ref not in handed)
+        _require(not left, "unplanned_video", ", ".join(map(str, left)))
+
+
 @_refusing
 def plan_replace(
     target: SlotTarget,
@@ -348,46 +404,59 @@ def plan_replace(
     incoming_subtitles: Sequence[LedgerFile] = (),
     outgoing_subtitles: Sequence[LedgerFile] = (),
     outgoing_label: Optional[str] = None,
+    classification: Optional[Classification] = None,
 ) -> PlanResult:
     """Replace the official video with a newer release from the inbox. The
-    old video ends on ``.versions/`` (never the trash), its ledger subtitles
-    with it; the release's other videos (``sibling_videos``, its other
-    editions) go to ``.versions/`` too, required; then the new subtitles take
-    the official names. A new subtitle must be of this episode: already in
-    the slot, or named as the incoming video is (``Show - 11.sc.ass`` for
-    ``Show - 11.mkv``). A release with several videos is never automatic."""
+    release's other videos (``sibling_videos``, its other editions) go to
+    ``.versions/`` first, required, before the old video is touched; the old
+    video ends on ``.versions/`` (never the trash), its ledger subtitles
+    with it; then the new subtitles take the official names.
+
+    A sibling must be of this episode: bound to the slot, or placed in it by
+    ``classification`` (the attempt's classification). Given a
+    classification, every video it puts in the slot must be handed in. A new
+    subtitle goes with the video it is named after (``Show - 11.sc.ass`` for
+    ``Show - 11.mkv``): the incoming video's to the official names, a
+    sibling's to the shelf beside it; a slot alone never places one. A
+    release with several videos is never automatic."""
     if trigger is OpTrigger.AUTO:
         _require(not multi_version and not sibling_videos, LaterRelease.AWAITING_OWNER.value)
     authorized = _authorize([incoming, outgoing, *sibling_videos, *incoming_subtitles, *outgoing_subtitles])
     _require(incoming.kind is FileKind.VIDEO and incoming.placement is Placement.INBOX
              and incoming.slot_id in (None, target.slot_id), "not_an_inbox_video", str(incoming.id))
     _check_official(outgoing, target)
+    _check_siblings(target, incoming, sibling_videos, classification)
+    owners = {_video_stem(incoming.name): incoming.id}
     for v in sibling_videos:
-        _require(v.kind is FileKind.VIDEO and v.placement is Placement.INBOX and v.attempt_id == incoming.attempt_id
-                 and v.slot_id in (None, target.slot_id), "not_a_sibling_video", str(v.id))
-    incoming_stem = _stem(incoming.name, known_extension(incoming.name) or "")
+        owners.setdefault(_video_stem(v.name), v.id)
+    paired: dict[int, list[LedgerFile]] = {}
     for s in incoming_subtitles:
         _require(s.kind is FileKind.SUBTITLE and s.placement is Placement.INBOX
                  and s.attempt_id == incoming.attempt_id, "not_an_inbox_subtitle", str(s.id))
-        of_episode = s.slot_id == target.slot_id or (
-            s.slot_id is None and _stem(s.name, subtitle_suffix(s.name)) == incoming_stem)
-        _require(of_episode, "subtitle_of_another_episode", str(s.id))
+        owner = owners.get(_subtitle_stem(s.name))
+        _require(owner is not None and s.slot_id in (None, target.slot_id), "subtitle_of_another_episode", str(s.id))
+        paired.setdefault(owner, []).append(s)
     for s in outgoing_subtitles:
         _require(s.kind is FileKind.SUBTITLE and s.placement is Placement.OFFICIAL
                  and s.slot_id == target.slot_id, "not_an_official_subtitle", str(s.id))
     b = _Builder(authorized)
-    shelf = _Shelf(target)
-    shelved = _swap_in(b, target, incoming, outgoing, outgoing_label, shelf)
-    for v in sibling_videos:
-        _shelve(b, shelf, v, _label(v, EXTRA_LABEL))
+    siblings = [(v, [subtitle_suffix(s.name) for s in paired.get(v.id, [])]) for v in sibling_videos]
+    shelved, sibling_stems = _swap_in(b, target, incoming, outgoing, outgoing_label, siblings=siblings,
+                                      outgoing_suffixes=[subtitle_suffix(s.name) for s in outgoing_subtitles])
     names: set[str] = set()
     for s in outgoing_subtitles:
         name = f"{shelved}{subtitle_suffix(s.name)}"
         if name not in names:
             names.add(name)
             b.into(target, s.id, target.versions_folder_id, name, Placement.SHELF, required=False)
+    for v in sibling_videos:
+        for s in paired.get(v.id, []):
+            name = f"{sibling_stems[v.id]}{subtitle_suffix(s.name)}"
+            if name not in names:
+                names.add(name)
+                b.into(target, s.id, target.versions_folder_id, name, Placement.SHELF, required=False)
     names.clear()
-    for s in incoming_subtitles:
+    for s in paired.get(incoming.id, []):
         name = target.official_name + subtitle_suffix(s.name)
         if name not in names:
             names.add(name)

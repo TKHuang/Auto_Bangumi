@@ -354,14 +354,16 @@ def test_replace_by_a_two_video_release_shelves_the_other_video_as_a_required_st
     incoming = video(1, name="Show - 01 [无修].mkv", edition_kind=EditionKind.UNCENSORED)
     sibling = video(3, name="Show - 01 [TV].mkv", edition_kind=EditionKind.TV)
     outgoing = video(2, Placement.OFFICIAL, slot_id=1, name="Show S01E01.mkv")
+    same_episode = Classification((EpisodeVerdict(1, FileKind.VIDEO, 1, 1), EpisodeVerdict(3, FileKind.VIDEO, 1, 1)),
+                                  None)
     plan = plan_replace(target(1), incoming, outgoing, trigger=OpTrigger.OWNER, multi_version=True,
-                        sibling_videos=[sibling])
+                        sibling_videos=[sibling], classification=same_episode)
     assert [(s.file_ref, s.to_parent, s.to_name, s.to_placement, s.required, s.target_slot_id) for s in plan.steps] == [
         (1, None, "Show S01E01.mkv", Placement.PREPARED, True, None),
+        (3, "versions-1", "Show S01E01 - TV.mkv", Placement.SHELF, True, 1),
         (2, None, "Show S01E01.mkv", Placement.RECOVERY, True, None),
         (1, "season-1", "Show S01E01.mkv", Placement.OFFICIAL, True, 1),
         (2, "versions-1", "Show S01E01 - Previous.mkv", Placement.SHELF, True, 1),
-        (3, "versions-1", "Show S01E01 - TV.mkv", Placement.SHELF, True, 1),
     ]
     auto = plan_replace(target(1), incoming, outgoing, trigger=OpTrigger.AUTO, multi_version=False,
                         sibling_videos=[sibling])
@@ -377,7 +379,7 @@ def test_replace_takes_only_subtitles_of_its_own_episode():
     assert plan_replace(target(1), incoming, outgoing, trigger=OpTrigger.OWNER, multi_version=False,
                         incoming_subtitles=[other]) == Refused("subtitle_of_another_episode", "3")
     own = [subtitle(4, name="Show - 11.简体.ass"), subtitle(5, name="Show - 11.繁体.ass"),
-           subtitle(6, name="whatever.ass", slot_id=1)]
+           subtitle(6, name="Show - 11.ass", slot_id=1)]
     plan = plan_replace(target(1), incoming, outgoing, trigger=OpTrigger.OWNER, multi_version=False,
                         incoming_subtitles=own)
     assert [s.to_name for s in plan.steps if s.file_ref in (4, 5, 6)] == [
@@ -406,3 +408,79 @@ def test_purge_claims_the_slots_of_the_files_it_trashes():
 ])
 def test_chinese_subtitle_tags_keep_simplified_and_traditional_apart(name, suffix):
     assert subtitle_suffix(name) == suffix
+
+
+# Regressions of the second U1 review round (2026-12-03): a REPLACE takes
+# only videos of its own episode, shelves the release's other videos before
+# the old video moves, and keeps subtitle names apart on the shelf.
+
+
+def _dual_replace_world():
+    incoming = video(1, name="Show E11 Uncensored.mkv", edition_kind=EditionKind.UNCENSORED)
+    outgoing = video(2, Placement.OFFICIAL, slot_id=1, name="Show S01E01.mkv", edition_kind=EditionKind.TV)
+    sibling = video(3, name="Show E11 TV.mkv", edition_kind=EditionKind.TV)
+    return incoming, outgoing, sibling
+
+
+def test_replace_refuses_an_unbound_sibling_no_classification_places_in_the_episode():
+    incoming, outgoing, _ = _dual_replace_world()
+    other_episode = video(4, name="Show EP12.mkv")
+    unproven = plan_replace(target(1), incoming, outgoing, trigger=OpTrigger.OWNER, multi_version=True,
+                            sibling_videos=[other_episode])
+    assert unproven == Refused("sibling_of_another_episode", "4")
+    classified_elsewhere = Classification((EpisodeVerdict(1, FileKind.VIDEO, 1, 1),
+                                           EpisodeVerdict(4, FileKind.VIDEO, 12, None)), None)
+    assert plan_replace(target(1), incoming, outgoing, trigger=OpTrigger.OWNER, multi_version=True,
+                        sibling_videos=[other_episode], classification=classified_elsewhere
+                        ) == Refused("sibling_of_another_episode", "4")
+    bound_elsewhere = video(5, slot_id=2)
+    assert plan_replace(target(1), incoming, outgoing, trigger=OpTrigger.OWNER, multi_version=True,
+                        sibling_videos=[bound_elsewhere]) == Refused("sibling_of_another_episode", "5")
+    conflicted = Classification((EpisodeVerdict(4, FileKind.VIDEO, None, 1, conflict="seasons"),), None)
+    assert plan_replace(target(1), incoming, outgoing, trigger=OpTrigger.OWNER, multi_version=True,
+                        sibling_videos=[other_episode], classification=conflicted
+                        ) == Refused("sibling_of_another_episode", "4")
+
+
+def test_replace_refuses_when_a_video_of_the_episode_is_left_out():
+    incoming, outgoing, sibling = _dual_replace_world()
+    group = Classification((EpisodeVerdict(1, FileKind.VIDEO, 1, 1), EpisodeVerdict(3, FileKind.VIDEO, 1, 1),
+                            EpisodeVerdict(6, FileKind.VIDEO, 1, 1, extra=True)), None)
+    assert plan_replace(target(1), incoming, outgoing, trigger=OpTrigger.OWNER, multi_version=True,
+                        sibling_videos=[sibling], classification=group) == Refused("unplanned_video", "6")
+    elsewhere = Classification((EpisodeVerdict(1, FileKind.VIDEO, 2, 2),), None)
+    assert plan_replace(target(1), incoming, outgoing, trigger=OpTrigger.OWNER, multi_version=False,
+                        classification=elsewhere) == Refused("video_of_another_episode", "1")
+
+
+def test_replace_shelves_new_siblings_before_the_old_video_moves_and_keeps_shelf_subtitle_names_free():
+    incoming, outgoing, sibling = _dual_replace_world()
+    group = Classification((EpisodeVerdict(1, FileKind.VIDEO, 1, 1), EpisodeVerdict(3, FileKind.VIDEO, 1, 1)), None)
+    taken = frozenset({"Show S01E01 - TV.mkv", "Show S01E01 - TV (2).sc.ass"})
+    plan = plan_replace(target(1, shelf_taken=taken), incoming, outgoing, trigger=OpTrigger.OWNER,
+                        multi_version=True, sibling_videos=[sibling], classification=group,
+                        incoming_subtitles=[subtitle(6, name="Show E11 TV.sc.ass", slot_id=1),
+                                            subtitle(8, name="Show E11 Uncensored.sc.ass")],
+                        outgoing_subtitles=[subtitle(7, Placement.OFFICIAL, slot_id=1, name="Show S01E01.sc.ass")])
+    assert [(s.file_ref, s.to_placement, s.to_name) for s in plan.steps] == [
+        (1, Placement.PREPARED, "Show S01E01.mkv"),
+        (3, Placement.SHELF, "Show S01E01 - TV (3).mkv"),
+        (2, Placement.RECOVERY, "Show S01E01.mkv"),
+        (1, Placement.OFFICIAL, "Show S01E01.mkv"),
+        (2, Placement.SHELF, "Show S01E01 - TV (4).mkv"),
+        (7, Placement.SHELF, "Show S01E01 - TV (4).sc.ass"),
+        (6, Placement.SHELF, "Show S01E01 - TV (3).sc.ass"),
+        (8, Placement.OFFICIAL, "Show S01E01.sc.ass"),
+    ]
+    shelved = [s.to_name for s in plan.steps if s.to_placement is Placement.SHELF]
+    assert len(shelved) == len(set(shelved)) and not set(shelved) & taken
+
+
+def test_replace_never_places_a_subtitle_by_its_slot_alone():
+    incoming, outgoing, _ = _dual_replace_world()
+    preassigned = subtitle(5, name="Show EP12.sc.ass", slot_id=1)
+    assert plan_replace(target(1), incoming, outgoing, trigger=OpTrigger.OWNER, multi_version=False,
+                        incoming_subtitles=[preassigned]) == Refused("subtitle_of_another_episode", "5")
+    of_sibling_not_handed = subtitle(6, name="Show E11 TV.sc.ass", slot_id=1)
+    assert plan_replace(target(1), incoming, outgoing, trigger=OpTrigger.OWNER, multi_version=False,
+                        incoming_subtitles=[of_sibling_not_handed]) == Refused("subtitle_of_another_episode", "6")
