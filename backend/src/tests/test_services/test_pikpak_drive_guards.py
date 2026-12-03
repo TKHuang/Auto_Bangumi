@@ -87,6 +87,8 @@ class Cloud:
         route = self.routes.get((method, path))
         answered = route(params, body) if route else None
         status, payload = answered if answered is not None else self._default(method, path, params, body)
+        if isinstance(payload, bytes):
+            return httpx.Response(status, content=payload, headers={"Content-Type": "text/html"})
         return httpx.Response(status, json=payload) if payload is not None else httpx.Response(status)
 
     def _default(self, method: str, path: str, params: dict, body: Optional[dict]) -> Answer:
@@ -111,6 +113,19 @@ class Cloud:
             last = index + 1 == len(self.tasks)
             return 200, {"tasks": self.tasks[index], "next_page_token": "" if last else str(index + 1)}
         raise AssertionError(f"unexpected request {method} {path} {params} {body}")
+
+
+class Relogin:
+    """A session whose new login works, counted."""
+
+    def __init__(self, client):
+        self.client, self.logins = client, 0
+
+    async def ensure_valid_token(self):
+        pass
+
+    async def recover_revoked_session(self, error):
+        self.logins += 1
 
 
 class Session:
@@ -579,11 +594,14 @@ class TestASubmitSaysWhetherItMadeATask:
     @pytest.mark.parametrize("answer,reason", [
         ((400, {"error": "task_duplicated", "error_description": "the task already exists"}), "duplicate"),
         (THROTTLED, "throttled"),
-        ((403, {"error": "permission_denied"}), "throttled"),
+        ((403, {"error": "permission_denied"}), "rejected"),
+        ((401, {"error": "unauthenticated", "error_description": "please re-login"}), "rejected"),
+        ((403, {"error": "too_many_requests", "error_description": "too frequent"}), "throttled"),
         ((400, {"error": "task_daily_create_limit"}), "throttled"),
         ((400, {"error": "invalid_argument", "error_description": "url is not supported"}), "rejected"),
         ((404, {"error": "file_not_found", "error_code": 5}), "rejected"),
-    ], ids=["duplicate", "429", "403", "daily_limit", "bad_url", "no_parent"])
+    ], ids=["duplicate", "429", "403", "401_login_failed", "403_rate_limit", "daily_limit", "bad_url",
+            "no_parent"])
     async def test_an_answer_that_made_no_task_is_refused_with_its_reason(self, cloud, drive, answer, reason):
         cloud.answer("POST", "files", lambda _p, _b: answer)
         with pytest.raises(SubmitRefused) as refused:
@@ -597,12 +615,61 @@ class TestASubmitSaysWhetherItMadeATask:
         (200, {"error": "unknown", "task": None}),
         (200, {"task": None}),
         (200, ["not", "an", "object"]),
-    ], ids=["500", "502_no_body", "408", "200_with_error", "200_no_task", "200_not_object"])
+        (429, b"<html>gateway</html>"),
+        (403, b"<html>forbidden</html>"),
+        (400, ["not", "an", "object"]),
+        (200, {"error_code": 16, "task": TASK}),
+        (200, {"error": "task_run_failed", "task": TASK}),
+    ], ids=["500", "502_no_body", "408", "200_with_error", "200_no_task", "200_not_object", "429_html", "403_html",
+            "400_not_object", "200_error_code_with_task", "200_error_with_task"])
     async def test_any_other_answer_leaves_the_outcome_unknown(self, cloud, drive, answer):
         cloud.answer("POST", "files", lambda _p, _b: answer)
         with pytest.raises(DriveError) as unknown:
             await drive.submit("https://mikan.invalid/a.torrent", "R")
         assert not isinstance(unknown.value, SubmitRefused)
+
+    @pytest.mark.parametrize("status", [500, 502, 503])
+    async def test_a_5xx_naming_a_lost_login_is_never_sent_again(self, cloud, status):
+        """Verify R2 P1-01 / Sol R2-01: the first POST made the task, its
+        answer was a 5xx saying the session is gone, and the old code
+        logged in again and sent the same POST into the same folder."""
+        posts = []
+
+        def made(_p, body):
+            posts.append(body["parent_id"])
+            return status, {"error": "unauthenticated", "error_description": "please re-login"}
+
+        cloud.answer("POST", "files", made)
+        relogin = Relogin(pikpak_client(cloud))
+        async with relogin.client.httpx_client:
+            with pytest.raises(DriveError) as unknown:
+                await PikPakDrive(relogin, "pikpak:offline").submit("https://mikan.invalid/a.torrent", "R")
+        assert not isinstance(unknown.value, SubmitRefused)
+        assert posts == ["R"] and relogin.logins == 0
+
+    async def test_a_401_with_a_json_body_is_sent_again_once_after_a_new_login(self, cloud):
+        posts = []
+
+        def answer(_p, body):
+            posts.append(body["parent_id"])
+            if len(posts) == 1:
+                return 401, {"error": "unauthenticated", "error_description": "please re-login"}
+            return 200, {"task": self.TASK}
+
+        cloud.answer("POST", "files", answer)
+        relogin = Relogin(pikpak_client(cloud))
+        async with relogin.client.httpx_client:
+            task = await PikPakDrive(relogin, "pikpak:offline").submit("https://mikan.invalid/a.torrent", "R")
+        assert task.task_id == "T9" and posts == ["R", "R"] and relogin.logins == 1
+
+    async def test_a_401_that_is_not_json_is_never_sent_again(self, cloud):
+        posts = []
+        cloud.answer("POST", "files", lambda _p, body: posts.append(1) or (401, b"<html>unauthenticated</html>"))
+        relogin = Relogin(pikpak_client(cloud))
+        async with relogin.client.httpx_client:
+            with pytest.raises(DriveError) as unknown:
+                await PikPakDrive(relogin, "pikpak:offline").submit("https://mikan.invalid/a.torrent", "R")
+        assert not isinstance(unknown.value, SubmitRefused) and posts == [1] and relogin.logins == 0
 
     async def test_a_dropped_connection_leaves_the_outcome_unknown(self, cloud, drive):
         def drop(_p, _b):
@@ -617,3 +684,24 @@ class TestASubmitSaysWhetherItMadeATask:
         cloud.answer("POST", "files", lambda _p, _b: (200, {"task": self.TASK}))
         task = await drive.submit("https://mikan.invalid/a.torrent", "R")
         assert (task.task_id, task.root_file_id, task.phase, task.file_size) == ("T9", "F9", "running", 700)
+
+
+class TestForgettingATask:
+    """Sol U3 round-2 P2: only PikPak's word that the task is gone counts
+    as forgotten, never an empty read of the lagging task list."""
+
+    async def test_a_task_pikpak_answers_404_for_is_forgotten(self, cloud, drive):
+        cloud.answer("DELETE", "tasks", lambda _p, _b: (404, {"error": "task_not_found", "error_code": 5}))
+        await drive.forget_task("T1")
+
+    @pytest.mark.parametrize("answer", [(500, {"error": "internal"}), (404, None), (403, {"error": "denied"})],
+                             ids=["500", "404_no_body", "403"])
+    async def test_any_other_failure_raises(self, cloud, drive, answer):
+        cloud.answer("DELETE", "tasks", lambda _p, _b: answer)
+        with pytest.raises(DriveError):
+            await drive.forget_task("T1")
+
+    async def test_a_plain_answer_is_forgotten(self, cloud, drive):
+        cloud.answer("DELETE", "tasks", lambda _p, _b: (200, {}))
+        await drive.forget_task("T1")
+        assert cloud.requests[-1][2] == {"task_ids": "T1", "delete_files": "false"}

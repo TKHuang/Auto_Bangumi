@@ -31,12 +31,19 @@ which pikpakapi drops:
   names (``_listed_again``); two roots or two finishing phases raise.
 * ``files:batchMove`` with no target moves to the root, and an offline
   download with no parent goes to "My Pack", so both refuse an empty ID.
-* ``submit`` raises ``SubmitRefused`` only for an answer in 4xx (408
-  aside): 401, 403, 429 or a rate-limit error is ``throttled``, an error
-  naming a duplicate task ``duplicate`` (PikPak's own words for it are not
-  probed yet), any other ``rejected``. A transport error, a 408, a 5xx, a
-  200 with an error or no task, or an answer it cannot read leaves the
-  outcome unknown (``DriveError``).
+* ``submit`` is never sent twice by this class: a revoked session is
+  logged in again and the submit sent again only after a 401 whose body
+  is a JSON object (the login check stopped it before any write); a 5xx is
+  never sent again, whatever it says. It raises ``SubmitRefused`` only for
+  a 4xx (408 aside) whose body is a JSON object: a 429 or a rate-limit
+  error is ``throttled``, an error naming a duplicate task ``duplicate``
+  (PikPak's own words for it are not probed yet), any other (a 401 the
+  login did not mend, a 403 ``permission_denied``) ``rejected``. A
+  transport error, a 408, a 5xx, a 4xx it cannot read as JSON (a gateway's
+  HTML 429 may come after PikPak took the task), a 200 with an
+  ``error_code`` or ``error``, even beside a task, or a 200 with no task
+  leaves the outcome unknown (``DriveError``).
+* ``forget_task`` of a task PikPak answers 404 for is done: it is gone.
 
 What the real drive did in the dev contract probe is in
 ``docs/agents/episode-versions.md``.
@@ -84,7 +91,6 @@ TRASHED_ERRORS = frozenset({"file_in_recycle_bin"})
 GONE_ERROR_CODES = frozenset({5})
 TRASHED_ERROR_CODES = frozenset({9})
 DUPLICATE_NAME_MARKERS = ("cannot be repeated", "file_name_duplicated", "file_duplicated_name", "already exist")
-THROTTLED_STATUSES = frozenset({401, 403, 429})
 THROTTLED_MARKERS = ("too_many", "rate_limit", "frequen", "daily_create_limit")
 DUPLICATE_TASK_MARKERS = ("task_duplicat", "duplicate_task", "task_already_exist", "task_exist")
 
@@ -119,13 +125,15 @@ def _describe(status: int, body: dict) -> str:
     return f"HTTP {status} {_error(body)} {body.get('error_description', '')}".strip()
 
 
-def submit_refusal(status: int, body: dict) -> Optional[SubmitRefusal]:
+def submit_refusal(status: int, body: Optional[dict]) -> Optional[SubmitRefusal]:
     """Why PikPak made no task, when its answer to a submit says so; None
-    when the answer leaves it unknown whether a task was made."""
-    if not 400 <= status < 500 or status == 408:
+    when the answer leaves it unknown whether a task was made. ``body``
+    is None when the answer was not a JSON object: then nothing shows it
+    came from PikPak's API rather than a proxy in front of it."""
+    if not 400 <= status < 500 or status == 408 or body is None:
         return None
     words = f"{_error(body)} {body.get('error_description', '')}".lower()
-    if status in THROTTLED_STATUSES or any(marker in words for marker in THROTTLED_MARKERS):
+    if status == 429 or any(marker in words for marker in THROTTLED_MARKERS):
         return "throttled"
     if any(marker in words for marker in DUPLICATE_TASK_MARKERS):
         return "duplicate"
@@ -258,6 +266,15 @@ class PikPakDrive:
         (empty when it sent none). A revoked session is logged in again once,
         through the shared session, and the call sent again. Raises only
         what the transport raises."""
+        status, answer, _ = await self._call(method, path, params=params, body=body, resend=True)
+        return status, answer
+
+    async def _call(self, method: str, path: str, *, params: Optional[dict], body: Optional[dict],
+                    resend: bool) -> tuple[int, dict, bool]:
+        """``_request``, and whether the body was a JSON object. With
+        ``resend`` false (a call that is not safe to send twice) the call is
+        sent again after a new login only for a 401 whose body is a JSON
+        object; when that login fails, the 401 is the answer."""
         await self._session.ensure_valid_token()
         recovered = False
         while True:
@@ -272,16 +289,25 @@ class PikPakDrive:
             try:
                 answer = response.json()
             except ValueError:
+                answer = None
+            plain = isinstance(answer, dict)
+            if answer is None:
                 answer = {}
-            if not isinstance(answer, dict):
+            elif not plain:
                 answer = {"error": "malformed_answer"}
             if not recovered and _error(answer):
                 described = RuntimeError(_describe(response.status_code, answer))
-                if is_revoked_session(described):
+                if is_revoked_session(described) and (resend or (response.status_code == 401 and plain)):
                     recovered = True
-                    await self._session.recover_revoked_session(described)
+                    try:
+                        await self._session.recover_revoked_session(described)
+                    except Exception as e:
+                        if resend:
+                            raise
+                        logger.warning(f"[PikPak] {method} {path}: no new login, not sent again: {e}")
+                        return response.status_code, answer, plain
                     continue
-            return response.status_code, answer
+            return response.status_code, answer, plain
 
     async def _write(self, method: str, path: str, *, params: Optional[dict] = None,
                      body: Optional[dict] = None) -> dict:
@@ -386,19 +412,19 @@ class PikPakDrive:
     async def submit(self, url: str, parent_id: str) -> TaskState:
         _require_id(parent_id)
         try:
-            status, answer = await self._request("POST", "files", body={
+            status, answer, plain = await self._call("POST", "files", params=None, body={
                 "kind": FILE_KIND,
                 "name": None,
                 "upload_type": "UPLOAD_TYPE_URL",
                 "url": {"url": url},
                 "folder_type": "",
                 "parent_id": parent_id,
-            })
+            }, resend=False)
         except Exception as e:
             raise DriveError(f"PikPak POST files: {e}") from e
-        if status != 200 or _error(answer):
+        if status != 200 or _error(answer) or not _no_error_code(answer):
             described = f"PikPak POST files: {_describe(status, answer)}"
-            refusal = submit_refusal(status, answer)
+            refusal = submit_refusal(status, answer if plain else None)
             if refusal is not None:
                 raise SubmitRefused(refusal, described)
             raise DriveError(described)
@@ -463,7 +489,15 @@ class PikPakDrive:
     @downloader_change
     async def forget_task(self, task_id: str) -> None:
         _require_id(task_id)
-        await self._write("DELETE", "tasks", params={"task_ids": task_id, "delete_files": "false"})
+        try:
+            status, answer = await self._request("DELETE", "tasks",
+                                                 params={"task_ids": task_id, "delete_files": "false"})
+        except Exception as e:
+            raise DriveError(f"PikPak DELETE tasks: {e}") from e
+        if status == 404 and "not_found" in _error(answer):
+            return
+        if status != 200 or _error(answer):
+            raise DriveError(f"PikPak DELETE tasks: {_describe(status, answer)}")
 
     # Reading files
 
