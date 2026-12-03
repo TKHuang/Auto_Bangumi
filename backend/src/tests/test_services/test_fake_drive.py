@@ -1,0 +1,227 @@
+"""FakeDrive keeps the CloudDrive contract, and each failure it can play
+does what the tests of U2–U6 rely on."""
+
+import inspect
+
+import pytest
+
+from module.domain.ledger_states import Seen
+from module.services.downloader.cloud_drive import CloudDrive, DriveError, FileStat
+from module.services.downloader.pikpak.drive import PikPakDrive
+from tests.fake_drive import Crash, FakeDrive, suffixed
+
+PROTOCOL_METHODS = sorted(
+    name for name, member in vars(CloudDrive).items() if inspect.iscoroutinefunction(member)
+)
+
+
+def test_both_drives_have_every_protocol_method_with_its_signature():
+    assert PROTOCOL_METHODS == sorted([
+        "children", "create_child_folder", "ensure_folder", "forget_task", "is_under", "move", "rename", "stat",
+        "submit", "task", "tasks_in", "trash", "untrash", "walk",
+    ])
+    for cls in (FakeDrive, PikPakDrive):
+        for name in PROTOCOL_METHODS:
+            want = inspect.signature(getattr(CloudDrive, name))
+            have = inspect.signature(inspect.unwrap(getattr(cls, name)))
+            assert list(have.parameters) == list(want.parameters), (cls.__name__, name)
+    assert isinstance(FakeDrive(), CloudDrive)
+
+
+def test_writes_return_none_in_both_drives():
+    for cls in (FakeDrive, PikPakDrive):
+        for name in ("move", "rename", "trash", "untrash", "forget_task"):
+            annotation = inspect.signature(inspect.unwrap(getattr(cls, name))).return_annotation
+            assert annotation in (None, "None"), (cls.__name__, name)
+
+
+@pytest.fixture
+def drive():
+    return FakeDrive()
+
+
+async def inbox(drive):
+    return await drive.ensure_folder("/Bangumi-dev-inbox/a")
+
+
+class TestTree:
+    async def test_ids_are_never_reused_and_folders_are_made_once(self, drive):
+        a = await drive.ensure_folder("/Bangumi-dev-inbox/a")
+        assert await drive.ensure_folder("Bangumi-dev-inbox/a/") == a
+        child = await drive.create_child_folder(a, "1")
+        assert await drive.create_child_folder(a, "1") == child
+        file_id = drive.put_file(child, "x.mkv")
+        await drive.trash(file_id)
+        assert drive.put_file(child, "x.mkv") != file_id
+        assert drive.path_of(child) == "/Bangumi-dev-inbox/a/1"
+
+    async def test_a_task_finishes_into_its_folder_and_is_found_there(self, drive):
+        folder = await inbox(drive)
+        task = await drive.submit("magnet:?xt=urn:btih:" + "a" * 40, folder)
+        assert (task.phase, task.root_file_id) == ("pending", None)
+        drive.start_task(task.task_id)
+        assert (await drive.task(task.task_id)).phase == "running"
+        root = drive.finish_task(task.task_id, {"Show/EP11.mkv": 500, "Show/EP11.ass": 5, "Show/SPs/x.mkv": 9},
+                                 root_name="[Group] Show")
+        done = await drive.task(task.task_id)
+        assert (done.phase, done.root_file_id, done.file_size) == ("complete", root, 514)
+        walk = await drive.walk(folder)
+        assert walk.exhaustive
+        assert [p for p, _ in walk.files()] == ["[Group] Show/Show/EP11.ass", "[Group] Show/Show/EP11.mkv",
+                                                "[Group] Show/Show/SPs/x.mkv"]
+        assert [t.task_id for t in await drive.tasks_in(folder)] == [task.task_id]
+        assert await drive.is_under(walk.files()[0][1].file_id, folder) is True
+        other = await drive.ensure_folder("/Bangumi-dev")
+        assert await drive.is_under(walk.files()[0][1].file_id, other) is False
+
+    async def test_forget_task_keeps_the_files(self, drive):
+        folder = await inbox(drive)
+        task = await drive.submit("u", folder)
+        root = drive.finish_task(task.task_id, {"a.mkv": 1})
+        await drive.forget_task(task.task_id)
+        assert await drive.task(task.task_id) is None
+        assert (await drive.stat(root)).seen is Seen.LIVE
+        assert drive.write_calls[-1] == ("forget_task", (task.task_id,))
+
+    async def test_a_trashed_folder_trashes_what_is_in_it_and_untrash_brings_it_back(self, drive):
+        folder = await inbox(drive)
+        sub = drive.put_folder(folder, "sub")
+        file_id = drive.put_file(sub, "a.mkv")
+        await drive.trash(sub)
+        assert (await drive.stat(file_id)).seen is Seen.TRASHED
+        assert drive.names_in(folder) == []
+        await drive.untrash(sub)
+        assert (await drive.stat(file_id)).position == (sub, "a.mkv")
+
+    async def test_moves_into_a_missing_folder_or_into_itself_are_refused(self, drive):
+        folder = await inbox(drive)
+        sub = drive.put_folder(folder, "sub")
+        with pytest.raises(DriveError):
+            await drive.move(folder, sub)
+        with pytest.raises(DriveError):
+            await drive.move(sub, "D999999")
+
+
+class TestNamePolicies:
+    async def setup(self, drive):
+        folder = await inbox(drive)
+        season = await drive.ensure_folder("/Bangumi-dev/Show/Season 1")
+        mine = drive.put_file(folder, "Show S01E11.mkv")
+        theirs = drive.put_file(season, "Show S01E11.mkv")
+        return folder, season, mine, theirs
+
+    async def test_auto_suffix_renames_the_moved_file(self, drive):
+        drive.name_policy = "auto_suffix"
+        _, season, mine, theirs = await self.setup(drive)
+        await drive.move(mine, season)
+        assert (await drive.stat(mine)).position == (season, "Show S01E11(1).mkv")
+        assert (await drive.stat(theirs)).position == (season, "Show S01E11.mkv")
+        other = drive.put_file(season, "b.mkv")
+        await drive.rename(other, "Show S01E11.mkv")
+        assert (await drive.stat(other)).entry.name == suffixed("Show S01E11.mkv", 2)
+
+    async def test_reject_moves_nothing(self, drive):
+        drive.name_policy = "reject"
+        folder, season, mine, _ = await self.setup(drive)
+        with pytest.raises(DriveError, match="file_name_duplicated"):
+            await drive.move(mine, season)
+        assert (await drive.stat(mine)).position == (folder, "Show S01E11.mkv")
+
+    async def test_allow_duplicate_keeps_two_files_of_one_name(self, drive):
+        drive.name_policy = "allow_duplicate"
+        _, season, mine, theirs = await self.setup(drive)
+        await drive.move(mine, season)
+        assert drive.names_in(season) == ["Show S01E11.mkv", "Show S01E11.mkv"]
+        assert {(await drive.stat(f)).entry.file_id for f in (mine, theirs)} == {mine, theirs}
+
+
+class TestFailures:
+    async def test_an_omitted_file_is_missing_from_an_exhaustive_listing(self, drive):
+        folder = await inbox(drive)
+        kept, hidden = drive.put_file(folder, "a.mkv"), drive.put_file(folder, "b.mkv")
+        drive.omit(hidden)
+        walk = await drive.walk(folder)
+        assert walk.exhaustive and [e.file_id for _, e in walk.entries] == [kept]
+        assert (await drive.stat(hidden)).seen is Seen.LIVE
+
+    async def test_a_broken_listing_is_partial_and_not_exhaustive(self, drive):
+        folder = await inbox(drive)
+        for name in "abc":
+            drive.put_file(folder, f"{name}.mkv")
+        drive.break_listing(folder, after=1)
+        for walk in (await drive.walk(folder), await drive.children(folder)):
+            assert not walk.exhaustive and len(walk.entries) == 1
+        with pytest.raises(DriveError):
+            await drive.tasks_in(folder)
+        drive.mend_listing(folder)
+        assert (await drive.children(folder)).exhaustive
+
+    async def test_a_missing_or_trashed_folder_is_never_listed_as_empty(self, drive):
+        folder = await inbox(drive)
+        await drive.trash(folder)
+        assert not (await drive.walk(folder)).exhaustive
+        assert not (await drive.children("D424242")).exhaustive
+
+    @pytest.mark.parametrize("ghost", [Seen.LIVE, Seen.NOT_VISIBLE])
+    async def test_a_trashed_file_can_still_look_live_or_unseen_for_a_while(self, drive, ghost):
+        folder = await inbox(drive)
+        file_id = drive.put_file(folder, "a.mkv")
+        drive.ghost_after_trash = (2, ghost)
+        await drive.trash(file_id)
+        assert [(await drive.stat(file_id)).seen for _ in range(3)] == [ghost, ghost, Seen.TRASHED]
+
+    async def test_blind_is_not_visible_and_vanish_is_confirmed_gone(self, drive):
+        folder = await inbox(drive)
+        file_id = drive.put_file(folder, "a.mkv")
+        drive.blind(file_id, 2)
+        assert [(await drive.stat(file_id)).seen for _ in range(3)] == [Seen.NOT_VISIBLE] * 2 + [Seen.LIVE]
+        drive.blind(folder, 1)
+        assert await drive.is_under(file_id, "elsewhere") is None
+        drive.vanish(file_id)
+        assert await drive.stat(file_id) == FileStat(Seen.CONFIRMED_GONE)
+        assert await drive.stat("F999999") == FileStat(Seen.CONFIRMED_GONE)
+
+    async def test_a_phantom_write_happens_and_raises(self, drive):
+        folder = await inbox(drive)
+        file_id = drive.put_file(folder, "a.mkv")
+        drive.fail_next_write("phantom")
+        with pytest.raises(DriveError, match="timed out"):
+            await drive.rename(file_id, "b.mkv")
+        assert (await drive.stat(file_id)).entry.name == "b.mkv"
+
+    async def test_a_noop_write_returns_and_changes_nothing(self, drive):
+        folder = await inbox(drive)
+        file_id = drive.put_file(folder, "a.mkv")
+        drive.fail_next_write("noop")
+        assert await drive.rename(file_id, "b.mkv") is None
+        assert (await drive.stat(file_id)).entry.name == "a.mkv"
+
+    async def test_a_refused_write_raises_and_changes_nothing(self, drive):
+        folder = await inbox(drive)
+        file_id = drive.put_file(folder, "a.mkv")
+        drive.fail_next_write("refuse")
+        with pytest.raises(DriveError):
+            await drive.trash(file_id)
+        assert (await drive.stat(file_id)).seen is Seen.LIVE
+
+    async def test_a_crash_after_a_call_keeps_its_effect(self, drive):
+        folder = await inbox(drive)
+        file_id = drive.put_file(folder, "a.mkv")
+        drive.crash_after(2)
+        await drive.stat(file_id)
+        with pytest.raises(Crash):
+            await drive.rename(file_id, "b.mkv")
+        assert (await drive.stat(file_id)).entry.name == "b.mkv"
+
+    async def test_every_call_is_seen_and_every_write_counted(self, drive):
+        seen = []
+        drive.on_call = lambda name, args: seen.append(name)
+        folder = await inbox(drive)
+        file_id = drive.put_file(folder, "a.mkv")
+        await drive.walk(folder)
+        await drive.stat(file_id)
+        await drive.is_under(file_id, folder)
+        assert [name for name, _ in drive.write_calls] == ["ensure_folder"]
+        await drive.move(file_id, folder)
+        assert [name for name, _ in drive.write_calls] == ["ensure_folder", "move"]
+        assert seen == ["ensure_folder", "walk", "stat", "is_under", "move"]
