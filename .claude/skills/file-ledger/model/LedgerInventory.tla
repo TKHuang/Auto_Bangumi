@@ -1,41 +1,51 @@
 ---------------------------- MODULE LedgerInventory ----------------------------
 (* One download attempt from its submit to a complete inventory, with a crash
-   after any step, a drive that lists files in part (or leaves one out and
+   after any step, a send whose outcome is unknown (a timeout that may have
+   made the task), a drive that lists files in part (or leaves one out and
    still says the listing is complete, #5), a task that shows up in the task
-   list late, a manifest that may never be fetched, and the owner dropping
-   their own files and tasks into the attempt's inbox folder.
+   list late or never in the folder (its root file not there yet), a
+   manifest that may never be fetched, recorded files that leave the folder,
+   and the owner dropping their own files (named like the torrent's) and
+   tasks into the attempt's inbox folder.
 
    Code: backend/src/module/services/inbox.py (InboxService)
      MakeFolder      submit / _make_folder: ensure_folder + create_child_folder,
                      then set_attempt_folder (committed)
-     Send            _send: next_check_at set (cooldown) and committed, then
-                     CloudDrive.submit; the task may be made even when the
-                     call raises (a phantom write)
-     SendRefused     _send: the drive refused and made nothing
+     Send            _send: next_check_at and submit=sending committed, then
+                     CloudDrive.submit returns the task it made
+     SendUncertain   _send: the call raised with the outcome unknown (a
+                     DriveError, not SubmitRefused): the task may exist
+     SendRefused     _send: SubmitRefused('throttled'): the drive made none
      RecordReturned  _record_task with the task the submit returned
      Crash           the process dies: what submit returned is lost
-     Recover         recover_submitting / _recover_in_folder: tasks_in(folder)
-                     -> a task when no send was ever tried (next_check_at
-                     NULL: tried) or two or more leave the owner a problem;
-                     exactly one is recorded; none -> resend only into an
-                     empty folder listed in full after the cooldown
+     Recover         recover_submitting: with no send begun or the drive's
+                     word that it made none (_recover_unsent) a task in the
+                     folder is the owner's; with a send of unknown outcome
+                     (_recover_sent) one task is recorded, two or none (after
+                     SUBMIT_PATIENCE) fail the attempt; never a second send
      StartInventory  advance / _check_download -> inventorying. The code
                      waits for a live complete root file or a finished task;
                      the model lets it start at any time, a superset.
      Inventory       _inventory + _settle: walk(folder), record_file for each
-                     complete file match_manifest names, complete only when
-                     the walk is exhaustive, every required entry is
-                     recorded and one of them is a video
-   Environment: Arrive (a torrent file lands), Drop (an owner file), Stranger
-   (an owner task into the folder), Visible (the task list catches up),
-   Cooled (the 10 minute cooldown: it passes only once every task this
-   attempt made is listed, PikPak's lag being 1-2 minutes), Fetch (the
-   .torrent manifest is fetched and its hash checked).
+                     complete file under the task's root that match_manifest
+                     names; a recorded file counts only when this walk shows
+                     it or a stat by its id finds it under the root; complete
+                     only when the walk is exhaustive, every required entry
+                     counts and one of them is a video
+   Environment: Arrive (a torrent file lands), Leave (a file there is
+   deleted, trashed or moved out), Drop (an owner file, outside the task's
+   root, named like a required entry), Stranger (an owner task into the
+   folder), Visible (the task list catches up), Cooled (the 10 minute
+   cooldown passes, with no promise that the task is listed by then), Fetch
+   (the .torrent manifest is fetched and its hash checked).
 
    OldListing: the renamer before U3: whatever one listing shows is the
-   download, recorded and complete. OldRecover: a crashed submit is found
-   again by its hash (tasks.file_id_for), which also finds an old attempt's
-   task. *)
+   download. OldRecover: a crashed submit is found again by its hash
+   (tasks.file_id_for). ResendUncertain: U3 round 1: a send of unknown
+   outcome was sent again into the same folder (at once after forgetting an
+   old task, or after the cooldown). OldEvidence: U3 round 1: a recorded
+   file counted whether or not it was still there. ScopeToRoot FALSE: the
+   whole folder is matched against the manifest, not the task's root. *)
 EXTENDS Naturals, FiniteSets
 
 CONSTANTS
@@ -46,7 +56,9 @@ CONSTANTS
     MaxSends,     \* submits this attempt may make
     OldListing,
     OldRecover,
-    CooldownCoversLag, \* FALSE: the cooldown may pass before a sent task is listed
+    ResendUncertain,    \* TRUE: a send of unknown outcome is sent again into its folder
+    OldEvidence,        \* TRUE: a recorded file counts though it left
+    ScopeToRoot,        \* FALSE: files outside the task's root are matched too
     RecoverChecksTried, \* FALSE: recovery takes a lone task even when it never sent one
     OwnerTasks          \* TRUE: the owner may add a download into the attempt's folder
 
@@ -54,14 +66,17 @@ None == 0
 OldTask == 100          \* a finished attempt's task of the same hash
 StrangerTask == 101     \* a task the owner put into the folder
 Tasks == (1..MaxSends) \cup {OldTask, StrangerTask}
+Twin == CHOOSE e \in Required : TRUE   \* the entry an owner file is named like
 
 VARIABLES state, folder, mine, visible, stranger, returned, recorded, cooled,
-          problem, arrived, dropped, manifest, ledger, completedOn, recovered, tried
+          problem, arrived, gone, dropped, manifest, ledger, completedOn, recovered,
+          tried, notSent
 vars == <<state, folder, mine, visible, stranger, returned, recorded, cooled,
-          problem, arrived, dropped, manifest, ledger, completedOn, recovered, tried>>
+          problem, arrived, gone, dropped, manifest, ledger, completedOn, recovered,
+          tried, notSent>>
 
 TypeOK ==
-    /\ state \in {"submitting", "downloading", "inventorying", "complete"}
+    /\ state \in {"submitting", "downloading", "inventorying", "complete", "failed"}
     /\ folder \in BOOLEAN
     /\ mine \subseteq 1..MaxSends
     /\ visible \subseteq Tasks
@@ -71,12 +86,14 @@ TypeOK ==
     /\ cooled \in BOOLEAN
     /\ problem \in BOOLEAN
     /\ arrived \subseteq Entries
+    /\ gone \subseteq Entries
     /\ dropped \subseteq Foreign
     /\ manifest \in BOOLEAN
     /\ ledger \subseteq Entries \cup Foreign
-    /\ completedOn \subseteq Entries \cup Foreign
+    /\ completedOn \subseteq Entries
     /\ recovered \in BOOLEAN
     /\ tried \in BOOLEAN
+    /\ notSent \in BOOLEAN
 
 Init ==
     /\ state = "submitting"
@@ -89,12 +106,14 @@ Init ==
     /\ cooled = TRUE
     /\ problem = FALSE
     /\ arrived = {}
+    /\ gone = {}
     /\ dropped = {}
     /\ manifest = FALSE
     /\ ledger = {}
     /\ completedOn = {}
     /\ recovered = FALSE
     /\ tried = FALSE
+    /\ notSent = FALSE
 
 InFolder == mine \cup (IF stranger THEN {StrangerTask} ELSE {})
 Listed == InFolder \cap visible
@@ -103,11 +122,14 @@ MakeFolder ==
     /\ state = "submitting" /\ ~folder
     /\ folder' = TRUE
     /\ UNCHANGED <<state, mine, visible, stranger, returned, recorded, cooled, problem,
-                   arrived, dropped, manifest, ledger, completedOn, recovered, tried>>
+                   arrived, gone, dropped, manifest, ledger, completedOn, recovered, tried, notSent>>
 
 \* The code sends only into a folder whose listing shows no file and whose
-\* task list shows no task, and again only after the cooldown.
-CanSend == state = "submitting" /\ folder /\ cooled /\ Listed = {} /\ arrived = {} /\ dropped = {} /\ ~problem
+\* task list shows no task, again only after the cooldown, and never again
+\* after a send whose outcome is unknown.
+CanSend ==
+    /\ state = "submitting" /\ folder /\ cooled /\ Listed = {} /\ arrived = {} /\ dropped = {} /\ ~problem
+    /\ (ResendUncertain \/ ~tried \/ notSent)
 
 Send ==
     /\ CanSend
@@ -117,29 +139,44 @@ Send ==
         /\ returned' = t
     /\ cooled' = FALSE
     /\ tried' = TRUE
-    /\ UNCHANGED <<state, folder, visible, stranger, recorded, problem, arrived, dropped,
+    /\ notSent' = FALSE
+    /\ UNCHANGED <<state, folder, visible, stranger, recorded, problem, arrived, gone, dropped,
                    manifest, ledger, completedOn, recovered>>
+
+SendUncertain ==
+    /\ CanSend
+    /\ Cardinality(mine) < MaxSends
+    /\ \E made \in BOOLEAN :
+        mine' = IF made THEN mine \cup {Cardinality(mine) + 1} ELSE mine
+    /\ cooled' = FALSE
+    /\ tried' = TRUE
+    /\ notSent' = FALSE
+    /\ UNCHANGED <<state, folder, visible, stranger, returned, recorded, problem, arrived, gone,
+                   dropped, manifest, ledger, completedOn, recovered>>
 
 SendRefused ==
     /\ CanSend
     /\ cooled' = FALSE
     /\ tried' = TRUE
+    /\ notSent' = TRUE
     /\ UNCHANGED <<state, folder, mine, visible, stranger, returned, recorded, problem,
-                   arrived, dropped, manifest, ledger, completedOn, recovered>>
+                   arrived, gone, dropped, manifest, ledger, completedOn, recovered>>
 
 RecordReturned ==
     /\ state = "submitting" /\ returned # None
     /\ recorded' = returned
     /\ state' = "downloading"
     /\ returned' = None
-    /\ UNCHANGED <<folder, mine, visible, stranger, cooled, problem, arrived, dropped,
-                   manifest, ledger, completedOn, recovered, tried>>
+    /\ UNCHANGED <<folder, mine, visible, stranger, cooled, problem, arrived, gone, dropped,
+                   manifest, ledger, completedOn, recovered, tried, notSent>>
 
 Crash ==
     /\ returned # None
     /\ returned' = None
     /\ UNCHANGED <<state, folder, mine, visible, stranger, recorded, cooled, problem,
-                   arrived, dropped, manifest, ledger, completedOn, recovered, tried>>
+                   arrived, gone, dropped, manifest, ledger, completedOn, recovered, tried, notSent>>
+
+Unsent == ~tried \/ notSent
 
 Recover ==
     /\ state = "submitting" /\ folder /\ returned = None /\ ~problem
@@ -147,7 +184,7 @@ Recover ==
        THEN /\ recorded' = OldTask
             /\ state' = "downloading"
             /\ UNCHANGED problem
-       ELSE IF RecoverChecksTried /\ ~tried /\ Listed # {}
+       ELSE IF RecoverChecksTried /\ Unsent /\ Listed # {}
        THEN /\ problem' = TRUE
             /\ UNCHANGED <<state, recorded>>
        ELSE IF Cardinality(Listed) = 1
@@ -155,75 +192,95 @@ Recover ==
             /\ state' = "downloading"
             /\ UNCHANGED problem
        ELSE IF Cardinality(Listed) > 1
-       THEN /\ problem' = TRUE
-            /\ UNCHANGED <<state, recorded>>
+       THEN IF Unsent
+            THEN /\ problem' = TRUE
+                 /\ UNCHANGED <<state, recorded>>
+            ELSE /\ state' = "failed"
+                 /\ UNCHANGED <<problem, recorded>>
+       ELSE IF ~Unsent /\ ~ResendUncertain
+       THEN /\ state' = "failed"
+            /\ UNCHANGED <<problem, recorded>>
        ELSE FALSE
     /\ recovered' = (state' = "downloading")
-    /\ UNCHANGED <<folder, mine, visible, stranger, returned, cooled, arrived, dropped,
-                   manifest, ledger, completedOn, tried>>
+    /\ UNCHANGED <<folder, mine, visible, stranger, returned, cooled, arrived, gone, dropped,
+                   manifest, ledger, completedOn, tried, notSent>>
 
 StartInventory ==
     /\ state = "downloading"
     /\ state' = "inventorying"
     /\ UNCHANGED <<folder, mine, visible, stranger, returned, recorded, cooled, problem,
-                   arrived, dropped, manifest, ledger, completedOn, recovered, tried>>
+                   arrived, gone, dropped, manifest, ledger, completedOn, recovered, tried, notSent>>
 
 \* One walk: any part of what is in the folder, saying exhaustive or not
-\* whatever it left out (#5).
+\* whatever it left out (#5); and a stat by id of recorded files the walk
+\* left out, which finds some of those still there.
 Inventory ==
     /\ state = "inventorying"
-    /\ \E seen \in SUBSET (arrived \cup dropped), exhaustive \in BOOLEAN :
-        LET new == IF OldListing THEN ledger \cup seen
-                   ELSE IF manifest THEN ledger \cup (seen \cap Entries)
+    /\ \E seen \in SUBSET (arrived \cup dropped), statSeen \in SUBSET (ledger \cap arrived),
+          exhaustive \in BOOLEAN :
+        LET inRoot == seen \cap Entries
+            claimed == IF ScopeToRoot THEN {} ELSE seen \cap dropped
+            standIn == IF claimed # {} THEN {Twin} ELSE {}
+            new == IF OldListing THEN ledger \cup seen
+                   ELSE IF manifest THEN ledger \cup inRoot \cup claimed
                    ELSE ledger
+            counted == IF OldEvidence THEN (new \cap Entries) \cup standIn
+                       ELSE inRoot \cup statSeen \cup standIn
             done == IF OldListing THEN exhaustive /\ new \cap Videos # {}
-                    ELSE manifest /\ exhaustive /\ Required \subseteq new /\ new \cap Videos # {}
+                    ELSE manifest /\ exhaustive /\ Required \subseteq counted /\ counted \cap Videos # {}
         IN /\ ledger' = new
-           /\ IF done THEN state' = "complete" /\ completedOn' = seen
+           /\ IF done THEN state' = "complete" /\ completedOn' = arrived
               ELSE UNCHANGED <<state, completedOn>>
     /\ UNCHANGED <<folder, mine, visible, stranger, returned, recorded, cooled, problem,
-                   arrived, dropped, manifest, recovered, tried>>
+                   arrived, gone, dropped, manifest, recovered, tried, notSent>>
 
 Arrive ==
     /\ InFolder # {}
-    /\ \E e \in Entries \ arrived : arrived' = arrived \cup {e}
+    /\ \E e \in Entries \ (arrived \cup gone) : arrived' = arrived \cup {e}
     /\ UNCHANGED <<state, folder, mine, visible, stranger, returned, recorded, cooled, problem,
-                   dropped, manifest, ledger, completedOn, recovered, tried>>
+                   gone, dropped, manifest, ledger, completedOn, recovered, tried, notSent>>
+
+Leave ==
+    /\ \E e \in arrived :
+        /\ arrived' = arrived \ {e}
+        /\ gone' = gone \cup {e}
+    /\ UNCHANGED <<state, folder, mine, visible, stranger, returned, recorded, cooled, problem,
+                   dropped, manifest, ledger, completedOn, recovered, tried, notSent>>
 
 Drop ==
     /\ folder
     /\ \E x \in Foreign \ dropped : dropped' = dropped \cup {x}
     /\ UNCHANGED <<state, folder, mine, visible, stranger, returned, recorded, cooled, problem,
-                   arrived, manifest, ledger, completedOn, recovered, tried>>
+                   arrived, gone, manifest, ledger, completedOn, recovered, tried, notSent>>
 
 Stranger ==
     /\ OwnerTasks /\ folder /\ ~stranger
     /\ stranger' = TRUE
     /\ visible' = visible \cup {StrangerTask}
-    /\ UNCHANGED <<state, folder, mine, returned, recorded, cooled, problem, arrived, dropped,
-                   manifest, ledger, completedOn, recovered, tried>>
+    /\ UNCHANGED <<state, folder, mine, returned, recorded, cooled, problem, arrived, gone, dropped,
+                   manifest, ledger, completedOn, recovered, tried, notSent>>
 
 Visible ==
     /\ \E t \in mine \ visible : visible' = visible \cup {t}
     /\ UNCHANGED <<state, folder, mine, stranger, returned, recorded, cooled, problem, arrived,
-                   dropped, manifest, ledger, completedOn, recovered, tried>>
+                   gone, dropped, manifest, ledger, completedOn, recovered, tried, notSent>>
 
 Cooled ==
-    /\ ~cooled /\ (CooldownCoversLag => mine \subseteq visible)
+    /\ ~cooled
     /\ cooled' = TRUE
     /\ UNCHANGED <<state, folder, mine, visible, stranger, returned, recorded, problem, arrived,
-                   dropped, manifest, ledger, completedOn, recovered, tried>>
+                   gone, dropped, manifest, ledger, completedOn, recovered, tried, notSent>>
 
 Fetch ==
     /\ ~manifest
     /\ manifest' = TRUE
     /\ UNCHANGED <<state, folder, mine, visible, stranger, returned, recorded, cooled, problem,
-                   arrived, dropped, ledger, completedOn, recovered, tried>>
+                   arrived, gone, dropped, ledger, completedOn, recovered, tried, notSent>>
 
 Next ==
-    \/ MakeFolder \/ Send \/ SendRefused \/ RecordReturned \/ Crash \/ Recover
+    \/ MakeFolder \/ Send \/ SendUncertain \/ SendRefused \/ RecordReturned \/ Crash \/ Recover
     \/ StartInventory \/ Inventory
-    \/ Arrive \/ Drop \/ Stranger \/ Visible \/ Cooled \/ Fetch
+    \/ Arrive \/ Leave \/ Drop \/ Stranger \/ Visible \/ Cooled \/ Fetch
 
 Spec == Init /\ [][Next]_vars
 
@@ -231,20 +288,23 @@ Spec == Init /\ [][Next]_vars
 (* Rules *)
 
 \* A complete attempt has its hash-checked manifest, and every required
-\* entry of it is a ledger file that is really in the folder.
+\* entry of it is a ledger file that was really in the folder when it
+\* completed.
 CompleteImpliesManifest ==
-    state = "complete" => manifest /\ Required \subseteq ledger /\ Required \subseteq arrived
+    state = "complete" => manifest /\ Required \subseteq ledger /\ Required \subseteq completedOn
 
-\* A file the owner dropped into the folder is never in the ledger.
+\* A file the owner dropped into the folder is never in the ledger, even
+\* when it is named like one the torrent promises.
 ForeignNeverLedgered == ledger \cap Foreign = {}
 
-\* However the drive leaves files out of a listing, an attempt completes only
-\* once every required file is really there and recorded.
+\* However the drive leaves files out of a listing, and whatever left the
+\* folder since it was recorded, an attempt completes only while every
+\* required file is really there and recorded.
 PartialListingNeverCompletes ==
-    state = "complete" => Required \subseteq arrived /\ Required \subseteq ledger
+    state = "complete" => Required \subseteq completedOn /\ Required \subseteq ledger
 
-\* The task an attempt records is one it sent itself, and a crash never makes
-\* it send a second while the first may still exist.
+\* The task an attempt records is one it sent itself, and neither a crash
+\* nor a send of unknown outcome makes it send a second.
 OneAttemptOneTask ==
     /\ recorded \in (1..MaxSends) \cup {None}
     /\ Cardinality(mine) <= 1
@@ -256,4 +316,5 @@ RecordsOnlyAfterSend == recorded # None => tried
 NeverComplete == state # "complete"
 NeverRecovered == ~recovered
 NeverOwnerProblem == ~problem
+NeverFailed == state # "failed"
 =============================================================================

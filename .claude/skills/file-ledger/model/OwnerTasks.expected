@@ -3,8 +3,9 @@ CompleteImpliesManifest pass
 ForeignNeverLedgered pass
 PartialListingNeverCompletes pass
 OneAttemptOneTask fail
-# known finding: a download the owner adds into a/<id>/ after a send of the attempt was tried is taken as its task (docs in SKILL.md)
+# known finding: a download the owner adds into a/<id>/ after a send of the attempt began is taken as its task (docs in SKILL.md)
 RecordsOnlyAfterSend pass
 NeverComplete fail
 NeverRecovered fail
 NeverOwnerProblem fail
+NeverFailed fail

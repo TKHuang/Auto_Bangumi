@@ -1,0 +1,10 @@
+TypeOK pass
+CompleteImpliesManifest fail
+ForeignNeverLedgered fail
+PartialListingNeverCompletes fail
+OneAttemptOneTask pass
+RecordsOnlyAfterSend pass
+NeverComplete fail
+NeverRecovered fail
+NeverOwnerProblem pass
+NeverFailed fail

@@ -7,3 +7,4 @@ RecordsOnlyAfterSend fail
 NeverComplete fail
 NeverRecovered fail
 NeverOwnerProblem pass
+NeverFailed pass
