@@ -1,0 +1,108 @@
+"""file_classify: pair files with manifest entries by path only, and give a
+video an episode only when every source agrees."""
+
+from module.domain.editions import EditionKind
+from module.domain.file_classify import (
+    AttemptFile,
+    SeenFile,
+    classify_attempt,
+    match_manifest,
+)
+from module.domain.ledger_states import AttemptProblem, FileKind
+from module.domain.torrent_manifest import Manifest, ManifestFile
+
+ROOT = "[Sub] Show - 10 [TV&Uncut]"
+
+
+def manifest(*files: tuple[str, int, FileKind]) -> Manifest:
+    return Manifest("a" * 40, ROOT, tuple(ManifestFile(i, p, s, k) for i, (p, s, k) in enumerate(files)))
+
+
+def test_paths_match_exactly_or_cleaned_and_report_the_rest():
+    m = manifest((f"{ROOT}/TV/Show: 10.mp4", 700, FileKind.VIDEO), (f"{ROOT}/Show - 10.ass", 5, FileKind.SUBTITLE),
+                 (f"{ROOT}/Uncut/Show - 10.mp4", 900, FileKind.VIDEO))
+    result = match_manifest(m, [SeenFile(f"{ROOT}/TV/Show： 10.mp4", 700), SeenFile(f"{ROOT}/Uncut/Show - 10.mp4", 900),
+                                SeenFile(f"{ROOT}/x10.mp4", 5)])
+    assert [(seen, e.index) for seen, e in result.matched] == [(f"{ROOT}/TV/Show： 10.mp4", 0),
+                                                             (f"{ROOT}/Uncut/Show - 10.mp4", 2)]
+    assert result.unmatched_files == (f"{ROOT}/x10.mp4",)
+    assert [e.index for e in result.missing_optional] == [1] and result.missing_required == ()
+    assert result.problem is AttemptProblem.UNMATCHED_FILES
+
+
+def test_a_single_file_saved_with_no_extension_still_matches():
+    m = Manifest("a" * 40, "[Sub] Reiwa - 11 [1080p].mp4",
+                 (ManifestFile(0, "[Sub] Reiwa - 11 [1080p].mp4", 500, FileKind.VIDEO),))
+    result = match_manifest(m, [SeenFile("[Sub] Reiwa - 11 [1080p]", 500)])
+    assert [e.index for _, e in result.matched] == [0] and result.problem is None
+
+
+def test_size_and_depth_alone_never_pair_a_file():
+    m = manifest((f"{ROOT}/Show - 10.mp4", 900, FileKind.VIDEO))
+    result = match_manifest(m, [SeenFile(f"{ROOT}/renamed.mp4", 900)])
+    assert result.matched == ()
+    assert result.unmatched_files == (f"{ROOT}/renamed.mp4",)
+    assert [e.index for e in result.missing_required] == [0]
+
+
+def test_a_known_size_that_differs_refuses_the_pair():
+    result = match_manifest(manifest((f"{ROOT}/a.mp4", 900, FileKind.VIDEO)), [SeenFile(f"{ROOT}/a.mp4", 899)])
+    assert result.matched == () and result.unmatched_files == (f"{ROOT}/a.mp4",)
+
+
+def test_a_cleaned_key_two_entries_share_pairs_neither():
+    m = manifest((f"{ROOT}/a:b.mp4", 1, FileKind.VIDEO), (f"{ROOT}/a：b.mp4", 1, FileKind.VIDEO))
+    result = match_manifest(m, [SeenFile(f"{ROOT}/a_b.mp4", 1)])
+    assert result.matched == () and len(result.missing_required) == 2
+
+
+def video(ref, path, size=900):
+    return AttemptFile(ref, path, size, FileKind.VIDEO)
+
+
+SLOTS = {1: 101, 2: 102, 10: 110}
+
+
+def test_title_saying_10_and_files_saying_01_and_02_is_ambiguous():
+    files = [video(1, f"{ROOT}/Show - 01.mp4"), video(2, f"{ROOT}/Show - 02.mp4")]
+    result = classify_attempt(files, "[Sub] Show - 10 [1080p]", SLOTS)
+    assert result.problem is AttemptProblem.AMBIGUOUS_EPISODE
+    assert all(v.slot_id is None and "torrent title says 10" in v.conflict for v in result.verdicts)
+
+
+def test_a_folder_that_disagrees_with_its_file_is_ambiguous():
+    result = classify_attempt([video(1, "Show - 02/Show - 01.mp4")], "[Sub] Show [01-12]", SLOTS)
+    assert result.problem is AttemptProblem.AMBIGUOUS_EPISODE
+    assert result.verdicts[0].slot_id is None
+
+
+def test_agreeing_sources_give_the_slot_and_a_batch_title_or_season_folder_says_nothing():
+    batch = classify_attempt([video(1, "[Sub] Show [01-12]/Season 1/Show - 02.mp4")], "[Sub] Show [01-12][1080p]", SLOTS)
+    assert batch.problem is None and batch.verdicts[0].slot_id == 102
+    single = classify_attempt([video(1, "[Sub] Show - 10 [1080p].mp4")], "[Sub] Show - 10 [1080p]", SLOTS)
+    assert single.problem is None and (single.verdicts[0].episode, single.verdicts[0].slot_id) == (10, 110)
+
+
+def test_a_two_edition_torrent_gives_each_video_its_edition_and_subtitles_their_episode():
+    files = [video(1, f"{ROOT}/TV/Show - 10 [TV].mkv"), video(2, f"{ROOT}/Uncut/Show - 10 [无修].mkv"),
+             video(3, f"{ROOT}/Show - 10 NCOP.mkv", size=50), AttemptFile(4, f"{ROOT}/Show - 10.sc.ass", 5, FileKind.SUBTITLE),
+             AttemptFile(5, f"{ROOT}/readme.txt", 5, FileKind.OTHER)]
+    result = classify_attempt(files, "[Sub] Show - 10 [TV版&無修版]", SLOTS)
+    assert result.problem is None
+    got = {v.file_ref: (v.slot_id, v.extra, v.edition, v.label) for v in result.verdicts}
+    assert got == {1: (110, False, EditionKind.TV, "TV"), 2: (110, False, EditionKind.UNCENSORED, "Uncensored"),
+                   3: (110, True, None, None), 4: (110, False, None, None)}
+
+
+def test_two_full_videos_no_edition_tells_apart_are_ambiguous():
+    files = [video(1, f"{ROOT}/a/Show - 10.mkv"), video(2, f"{ROOT}/b/Show - 10.mkv")]
+    result = classify_attempt(files, "[Sub] Show - 10", SLOTS)
+    assert result.problem is AttemptProblem.AMBIGUOUS_EPISODE
+    assert {v.slot_id for v in result.verdicts} == {None}
+
+
+def test_an_attempt_with_no_video_says_why():
+    unknown = classify_attempt([AttemptFile(1, "Reiwa - 11", 5, FileKind.UNKNOWN)], "Reiwa - 11", SLOTS)
+    assert unknown.problem is AttemptProblem.NO_EXTENSION
+    other = classify_attempt([AttemptFile(1, "a.txt", 5, FileKind.OTHER)], "Reiwa - 11", SLOTS)
+    assert other.problem is AttemptProblem.NO_MEDIA
