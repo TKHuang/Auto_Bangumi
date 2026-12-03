@@ -725,3 +725,45 @@ class TestForgettingATask:
     async def test_a_404_task_not_found_with_no_code_is_forgotten(self, cloud, drive):
         cloud.answer("DELETE", "tasks", lambda _p, _b: (404, {"error": "task_not_found"}))
         await drive.forget_task("T1")
+
+
+class TestPikPakTaskAnswersAreChecked:
+    """Sol R4 P1-2/P2-3, verify R4 #1, grok R4 P2: a 200 task list with a
+    non-zero ``error_code`` was believed, and a 200 HTML page answering a
+    task delete was taken for a forgotten task."""
+
+    @pytest.mark.parametrize("page", [
+        {"tasks": [], "error_code": 16},
+        {"tasks": [task_row("T9", "F9")], "error_code": "16"},
+        {"tasks": [task_row("T9", "F9")], "error_code": 16, "error": ""},
+    ], ids=["empty_code", "rows_text_code", "rows_code"])
+    async def test_a_task_list_with_an_error_code_raises(self, cloud, drive, page):
+        cloud.answer("GET", "tasks", lambda _p, _b: (200, page))
+        for read in (drive.list_tasks(), drive.task("T9")):
+            with pytest.raises(DriveError):
+                await read
+
+    async def test_a_task_list_page_of_html_raises(self, cloud, drive):
+        cloud.answer("GET", "tasks", lambda _p, _b: (200, b"<html>proxy</html>"))
+        with pytest.raises(DriveError):
+            await drive.list_tasks()
+
+    async def test_a_plain_task_list_still_reads(self, cloud, drive):
+        cloud.tasks = [[task_row("T9", "F9")]]
+        assert [t.task_id for t in await drive.list_tasks()] == ["T9"]
+        cloud.answer("GET", "tasks", lambda _p, _b: (200, {"tasks": [task_row("T9", "F9")], "error_code": 0}))
+        assert (await drive.task("T9")).task_id == "T9"
+
+    @pytest.mark.parametrize("payload", [b"<html>502 bad gateway</html>", b"not json", b"[1, 2]"],
+                             ids=["html", "text", "json_list"])
+    async def test_a_200_that_is_not_a_json_object_is_not_forgotten(self, cloud, drive, payload):
+        cloud.answer("DELETE", "tasks", lambda _p, _b: (200, payload))
+        with pytest.raises(DriveError):
+            await drive.forget_task("T1")
+
+    @pytest.mark.parametrize("payload", [None, b"", b"  \n", {}, {"error_code": 0}],
+                             ids=["no_body", "empty", "blank", "object", "zero_code"])
+    async def test_an_empty_or_plain_200_is_forgotten(self, cloud, drive, payload):
+        cloud.answer("DELETE", "tasks", lambda _p, _b: (200, payload))
+        await drive.forget_task("T1")
+        assert cloud.requests[-1][2] == {"task_ids": "T1", "delete_files": "false"}

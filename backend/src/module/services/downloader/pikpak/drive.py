@@ -271,15 +271,16 @@ class PikPakDrive:
         (empty when it sent none). A revoked session is logged in again once,
         through the shared session, and the call sent again. Raises only
         what the transport raises."""
-        status, answer, _ = await self._call(method, path, params=params, body=body, resend=True)
+        status, answer, _, _ = await self._call(method, path, params=params, body=body, resend=True)
         return status, answer
 
     async def _call(self, method: str, path: str, *, params: Optional[dict], body: Optional[dict],
-                    resend: bool) -> tuple[int, dict, bool]:
-        """``_request``, and whether the body was a JSON object. With
-        ``resend`` false (a call that is not safe to send twice) the call is
-        sent again after a new login only for a 401 whose body is a JSON
-        object; when that login fails, the 401 is the answer."""
+                    resend: bool) -> tuple[int, dict, bool, bool]:
+        """``_request``, whether the body was a JSON object, and whether it
+        was empty (or only whitespace). With ``resend`` false (a call that
+        is not safe to send twice) the call is sent again after a new login
+        only for a 401 whose body is a JSON object; when that login fails,
+        the 401 is the answer."""
         await self._session.ensure_valid_token()
         recovered = False
         while True:
@@ -296,6 +297,7 @@ class PikPakDrive:
             except ValueError:
                 answer = None
             plain = isinstance(answer, dict)
+            blank = answer is None and not (getattr(response, "content", b"") or b"").strip()
             if answer is None:
                 answer = {}
             elif not plain:
@@ -310,9 +312,9 @@ class PikPakDrive:
                         if resend:
                             raise
                         logger.warning(f"[PikPak] {method} {path}: no new login, not sent again: {e}")
-                        return response.status_code, answer, plain
+                        return response.status_code, answer, plain, blank
                     continue
-            return response.status_code, answer, plain
+            return response.status_code, answer, plain, blank
 
     async def _write(self, method: str, path: str, *, params: Optional[dict] = None,
                      body: Optional[dict] = None) -> dict:
@@ -417,7 +419,7 @@ class PikPakDrive:
     async def submit(self, url: str, parent_id: str) -> TaskState:
         _require_id(parent_id)
         try:
-            status, answer, plain = await self._call("POST", "files", params=None, body={
+            status, answer, plain, _ = await self._call("POST", "files", params=None, body={
                 "kind": FILE_KIND,
                 "name": None,
                 "upload_type": "UPLOAD_TYPE_URL",
@@ -459,7 +461,7 @@ class PikPakDrive:
             except Exception as e:
                 raise DriveError(f"PikPak could not list tasks: {e}") from e
             raw = page.get("tasks")
-            if status != 200 or _error(page) or not isinstance(raw, list):
+            if status != 200 or _error(page) or not _no_error_code(page) or not isinstance(raw, list):
                 raise DriveError(f"PikPak could not list tasks: {_describe(status, page)}")
             for row in raw:
                 task = task_state(row)
@@ -497,16 +499,21 @@ class PikPakDrive:
 
     @downloader_change
     async def forget_task(self, task_id: str) -> None:
+        """Forget the task record, never its files (``delete_files=false``).
+        Done on a 200 whose body is empty or a JSON object with no error
+        and a zero ``error_code`` at most, or on a 404 ``task_not_found``;
+        anything else raises, a 200 HTML page from a proxy too."""
         _require_id(task_id)
         try:
-            status, answer = await self._request("DELETE", "tasks",
-                                                 params={"task_ids": task_id, "delete_files": "false"})
+            status, answer, plain, blank = await self._call(
+                "DELETE", "tasks", params={"task_ids": task_id, "delete_files": "false"}, body=None, resend=True)
         except Exception as e:
             raise DriveError(f"PikPak DELETE tasks: {e}") from e
         if status == 404 and _error(answer) in TASK_GONE_ERRORS:
             return
-        if status != 200 or _error(answer) or not _no_error_code(answer):
-            raise DriveError(f"PikPak DELETE tasks: {_describe(status, answer)}")
+        if status != 200 or not (plain or blank) or _error(answer) or not _no_error_code(answer):
+            raise DriveError(f"PikPak DELETE tasks: {_describe(status, answer)}"
+                             + ("" if plain or blank else " (not a JSON object)"))
 
     # Reading files
 
