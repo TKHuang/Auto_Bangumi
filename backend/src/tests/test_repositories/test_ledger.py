@@ -168,9 +168,13 @@ class TestManifestsAndAttempts:
         other = await repo.create_attempt(torrent_id=None, info_hash=torrent.hash, account_key="other")
         await session.execute(text("UPDATE download_attempt SET state = 'failed', pikpak_task_id = 'x' "
                                    "WHERE id = :id"), {"id": other.id})
-        assert await repo.finished_tasks_of_hash(ACCOUNT, torrent.hash, besides=-1) == ["task-0", "task-1"]
-        assert await repo.finished_tasks_of_hash(ACCOUNT, torrent.hash, besides=ids[0]) == ["task-1"]
-        assert await repo.finished_tasks_of_hash(ACCOUNT, "f" * 40, besides=-1) == []
+        async def tasks(info_hash, besides):
+            rows = await repo.finished_attempts_of_hash(ACCOUNT, info_hash, besides=besides)
+            return [row.pikpak_task_id for row in rows]
+
+        assert await tasks(torrent.hash, -1) == ["task-0", "task-1"]
+        assert await tasks(torrent.hash, ids[0]) == ["task-1"]
+        assert await tasks("f" * 40, -1) == []
 
 
 @pytest.mark.integration

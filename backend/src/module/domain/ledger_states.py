@@ -151,7 +151,9 @@ ATTEMPT_NEXT: dict[AttemptState, frozenset[AttemptState]] = {
     AttemptState.DOWNLOADING: frozenset(
         {AttemptState.INVENTORYING, AttemptState.FAILED, AttemptState.ABANDONED}
     ),
-    AttemptState.INVENTORYING: frozenset({AttemptState.COMPLETE, AttemptState.ABANDONED}),
+    AttemptState.INVENTORYING: frozenset(
+        {AttemptState.COMPLETE, AttemptState.FAILED, AttemptState.ABANDONED}
+    ),
     AttemptState.COMPLETE: frozenset({AttemptState.ABANDONED}),
     AttemptState.FAILED: frozenset({AttemptState.ABANDONED}),
     AttemptState.ABANDONED: frozenset(),

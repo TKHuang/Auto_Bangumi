@@ -212,23 +212,25 @@ class LedgerRepository:
         )
         return list(result.scalars())
 
-    async def finished_tasks_of_hash(self, account_key: str, info_hash: str, *, besides: int) -> list[str]:
-        """The task IDs that finished attempts (``complete``, ``failed``,
-        ``abandoned``; never ``legacy``) of this account and info-hash
-        recorded, other than attempt ``besides`` and other than one that
-        failed ``unmatched_files`` (its task may be someone else's): the
-        only tasks a submit refused for its hash may forget."""
+    async def finished_attempts_of_hash(self, account_key: str, info_hash: str, *,
+                                        besides: int) -> list[DownloadAttempt]:
+        """The finished attempts (``complete``, ``failed``, ``abandoned``;
+        never ``legacy``) of this account and info-hash that hold a task,
+        other than attempt ``besides`` and other than one that failed
+        ``unmatched_files`` (its task may be someone else's): the only
+        attempts whose tasks a submit refused for its hash may forget, and
+        only those of them the caller finds proven its own."""
         result = await self.session.execute(
-            select(DownloadAttempt.pikpak_task_id).where(
+            select(DownloadAttempt).where(
                 DownloadAttempt.account_key == account_key,
                 DownloadAttempt.info_hash == info_hash,
                 DownloadAttempt.id != besides,
                 DownloadAttempt.state.in_(_FINISHED_ATTEMPT_STATES),
                 DownloadAttempt.pikpak_task_id.is_not(None),
                 DownloadAttempt.problem.is_(None) | (DownloadAttempt.problem != AttemptProblem.UNMATCHED_FILES),
-            ).order_by(DownloadAttempt.id)
+            ).order_by(DownloadAttempt.id).execution_options(populate_existing=True)
         )
-        return list(dict.fromkeys(result.scalars()))
+        return list(result.scalars())
 
     async def _set_once(self, attempt_id: int, column, value: str, states: Collection[AttemptState]) -> bool:
         """Set an attempt's cloud id once: True when it is now ``value``
@@ -378,7 +380,7 @@ class LedgerRepository:
         result = await self.session.execute(
             update(CloudFile)
             .where(CloudFile.id == file_ref, CloudFile.kind.in_([FileKind.UNKNOWN, FileKind.OTHER]),
-                   CloudFile.mime_type.is_(None) | CloudFile.mime_type.in_(sorted(WEAK_MIME_TYPES)))
+                   CloudFile.mime_type.is_(None) | func.lower(CloudFile.mime_type).in_(sorted(WEAK_MIME_TYPES)))
             .values(mime_type=mime_type, kind=kind)
             .execution_options(synchronize_session=False)
         )

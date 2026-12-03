@@ -130,11 +130,14 @@ class TestDownloadAsPikPakAnswers:
 
     async def test_a_task_in_error_fails_the_attempt(self, ib):
         _, attempt = await submitted(ib)
-        ib.drive.fail_task(attempt.pikpak_task_id, "torrent has no seeds")
+        task_id = attempt.pikpak_task_id
+        ib.drive.fail_task(task_id, "torrent has no seeds")
         assert await ib.call("advance", attempt.id) is AttemptState.FAILED
         row = await ib.attempt(attempt.id)
         assert row.problem is AttemptProblem.TASK_ERROR
-        assert InventoryNote.read(row.problem_detail).message == "torrent has no seeds"
+        note = InventoryNote.read(row.problem_detail)
+        assert note.message.startswith("torrent has no seeds")
+        assert (row.pikpak_task_id, note.dropped_task) == (None, task_id)
 
     async def test_a_root_file_outside_the_folder_fails_the_attempt_and_is_never_recorded(self, ib):
         _, attempt = await submitted(ib, length=700)

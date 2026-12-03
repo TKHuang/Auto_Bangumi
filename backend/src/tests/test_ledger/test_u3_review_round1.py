@@ -233,7 +233,7 @@ class TestP1_03ATaskNotProvenTheAttemptsIsNeverKeptOrForgotten:
         await ib.repo.advance_attempt(attempt.id, AttemptState.DOWNLOADING, AttemptState.FAILED,
                                       problem=AttemptProblem.UNMATCHED_FILES)
         await ib.session.commit()
-        assert await ib.repo.finished_tasks_of_hash(ib.drive.account_key, attempt.info_hash, besides=0) == []
+        assert await ib.repo.finished_attempts_of_hash(ib.drive.account_key, attempt.info_hash, besides=0) == []
 
 
 class TestP1_04OnlyTheDrivesAccountAndOnlyItsInbox:
@@ -308,9 +308,10 @@ class TestP1_04OnlyTheDrivesAccountAndOnlyItsInbox:
         ib.drive.finish_task(attempt.pikpak_task_id, {EP11: 700})
         elsewhere = ib.drive.put_folder("", "elsewhere")
         ib.drive.nodes[attempt.inbox_folder_id].parent_id = elsewhere
-        assert await ib.call("advance", attempt.id) is AttemptState.INVENTORYING
+        assert await ib.call("advance", attempt.id) is AttemptState.FAILED
         row = await ib.attempt(attempt.id)
         assert row.problem is AttemptProblem.UNMATCHED_FILES and await ib.files(attempt.id) == []
+        assert "inbox_folder_relocated" in InventoryNote.read(row.problem_detail).message
 
 
 class TestP1_05ARecordedFileCountsOnlyWithEvidenceOfThisRun:
@@ -368,7 +369,7 @@ class TestP1_06AWeakMimeTypeIsSettledOnce:
         attempt = await start(ib, torrent)
         root = ib.drive.finish_task(attempt.pikpak_task_id, {"[Sub] Reiwa - 11": (700, first)})
         assert await ib.call("advance", attempt.id) is AttemptState.INVENTORYING
-        assert (await ib.attempt(attempt.id)).problem is AttemptProblem.NO_EXTENSION
+        assert (await ib.attempt(attempt.id)).problem is AttemptProblem.WAITING_LISTING
         ib.drive.nodes[root].mime_type = "video/x-matroska"
         assert await ib.call("reinventory", attempt.id) is AttemptState.COMPLETE
         (row,) = await ib.files(attempt.id)

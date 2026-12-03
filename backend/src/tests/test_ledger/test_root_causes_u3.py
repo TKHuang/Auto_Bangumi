@@ -14,6 +14,7 @@ records path, MIME type and kind the first time a file is seen and keeps
 them; an extensionless ``video/x-matroska`` file is a video (令和 EP11/12).
 """
 
+import json
 from datetime import timedelta
 
 import pytest
@@ -23,7 +24,6 @@ from module.domain.ledger_states import (
     AttemptProblem,
     AttemptState,
     FileKind,
-    ManifestSource,
     Placement,
     Seen,
 )
@@ -243,9 +243,10 @@ class TestRc05ListingsAreNeverTakenAsComplete:
         assert ib.fetches == []
         assert await ib.call("confirm_seen_files", attempt.id)
         assert (await ib.attempt(attempt.id)).state is AttemptState.COMPLETE
-        source, manifest = await ib.repo.manifest(attempt.info_hash)
-        assert source is ManifestSource.OWNER_CONFIRMED
-        assert [m.rel_path for m in manifest.files] == [f"{self.ROOT}/Show - 11.ass", f"{self.ROOT}/Show - 11.mkv"]
+        assert await ib.repo.manifest(attempt.info_hash) is None
+        confirmed = json.loads(InventoryNote.read((await ib.attempt(attempt.id)).problem_detail).confirmed)
+        assert [path for _, path, _, _ in confirmed["files"]] == [f"{self.ROOT}/Show - 11.ass",
+                                                                  f"{self.ROOT}/Show - 11.mkv"]
         assert len(await ib.files(attempt.id)) == 2
 
     async def test_a_listing_that_changed_since_it_was_offered_is_never_confirmed(self, ib):
@@ -361,6 +362,10 @@ class TestRc06FirstSightIsKept:
         torrent = await ib.torrent("[Sub] Reiwa - 11.mkv", length=700)
         attempt = await downloaded(ib, torrent, {name: (700, mime)})
         await ib.call("advance", attempt.id)
+        row = await ib.attempt(attempt.id)
+        assert (row.state, row.problem) == (AttemptState.INVENTORYING, AttemptProblem.WAITING_LISTING)
+        ib.clock.tick(minutes=31)
+        await ib.call("reinventory", attempt.id)
         row = await ib.attempt(attempt.id)
         assert (row.state, row.problem) == (AttemptState.INVENTORYING, AttemptProblem.NO_EXTENSION)
         (f,) = await ib.files(attempt.id)
