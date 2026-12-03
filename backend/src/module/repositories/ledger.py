@@ -463,8 +463,10 @@ class LedgerRepository:
         self, step_id: int, expected: StepState, new: StepState, *, detail: Optional[str] = None
     ) -> bool:
         """Move a step from ``expected`` to ``new``. Raises ``ValueError``
-        for ``verified``: only ``verify_step`` verifies a step, together with
-        what the cloud showed."""
+        for ``verified`` (the enum or its value) and for a value that names
+        no state: only ``verify_step`` verifies a step, together with what
+        the cloud showed."""
+        expected, new = StepState(expected), StepState(new)
         if new is StepState.VERIFIED:
             raise ValueError("a step is verified only by verify_step")
         return await self._advance_step(step_id, expected, new, detail=detail)

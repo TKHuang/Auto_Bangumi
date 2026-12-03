@@ -550,6 +550,24 @@ class TestVerifiedOnlyByEvidence:
         assert {s.state for s in await repo.steps(op_id)} == {StepState.PENDING}
         assert not await repo.advance(op_id, OpState.RUNNING, OpState.COMMITTED)
 
+    async def test_advance_step_never_verifies_by_the_states_value(self, repo, world, session):
+        op, *_ = await replace_op(repo, world)
+        await repo.advance(op.id, OpState.PLANNED, OpState.RUNNING, prepared_folder_id="P", recovery_folder_id="R")
+        steps = await repo.steps(op.id)
+        for step in steps:
+            for expected in (StepState.PENDING, "pending"):
+                with pytest.raises(ValueError, match="verify_step"):
+                    await repo.advance_step(step.id, expected, StepState.VERIFIED.value)
+        with pytest.raises(ValueError):
+            await repo.advance_step(steps[0].id, "pending", "done")
+        with pytest.raises(ValueError):
+            await repo.advance_step(steps[0].id, "nowhere", StepState.SENT)
+        assert await repo.advance_step(steps[0].id, "pending", "sent")
+        op_id = op.id
+        session.expire_all()
+        assert [s.state for s in await repo.steps(op_id)] == [StepState.SENT] + [StepState.PENDING] * (len(steps) - 1)
+        assert not await repo.advance(op_id, OpState.RUNNING, OpState.COMMITTED)
+
     async def test_a_trash_step_needs_the_file_seen_trashed_or_gone(self, repo, world, session):
         from module.domain.ledger_plan import plan_purge
 
