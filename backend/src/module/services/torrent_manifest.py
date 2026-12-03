@@ -4,8 +4,10 @@
 it runs outside the change queue, with a timeout, and writes nothing. The
 bytes it gets are believed only through ``parse_manifest``, which refuses
 them unless ``sha1(info)`` is the tracked info-hash; a magnet, a network
-error, a timeout, a file too large, a malformed torrent and a hash that
-differs all give None (and a log line), never a manifest. The caller saves
+error, a timeout, a redirect away from http(s), a file too large (checked
+before each chunk is kept), a malformed torrent (an integer too long to read
+too) and a hash that differs all give None (and a log line), never a
+manifest. The caller saves
 one with ``save_manifest`` in its next queue turn; a manifest never
 changes, so saving it again is a no-op.
 
@@ -49,12 +51,19 @@ class TorrentTooLarge(ValueError):
     pass
 
 
+class TorrentRefused(ValueError):
+    """A ``.torrent`` source the fetcher will not read from."""
+
+
 def fixture_fetcher(directory: str | os.PathLike[str]) -> Fetcher:
-    """A fetcher that reads ``<directory>/<info_hash>.torrent`` and never the network."""
+    """A fetcher that reads ``<directory>/<info_hash>.torrent`` and never
+    the network; never through a symlink or out of ``directory``."""
     root = Path(directory)
 
     async def fetch(_url: str, info_hash: str) -> bytes:
         path = root / f"{normalize_info_hash(info_hash)}.torrent"
+        if path.is_symlink() or not path.resolve().is_relative_to(root.resolve()):
+            raise TorrentRefused(f"{path.name} is a link or out of {root}")
         if path.stat().st_size > MAX_TORRENT_BYTES:
             raise TorrentTooLarge(f"{path.name} is over {MAX_TORRENT_BYTES} bytes")
         return path.read_bytes()
@@ -72,13 +81,15 @@ async def http_fetcher(url: str, info_hash: str) -> bytes:
     from module.network.proxy import proxy_url
 
     async with httpx.AsyncClient(proxy=proxy_url(settings.proxy), follow_redirects=True) as client:
-        async with client.stream("GET", url) as response:
+        async with client.stream("GET", url, headers={"Accept-Encoding": "identity"}) as response:
+            if not is_torrent_url(str(response.url)):
+                raise TorrentRefused(f"redirected to {response.url.scheme}:, not http(s)")
             response.raise_for_status()
             data = bytearray()
             async for chunk in response.aiter_bytes():
-                data.extend(chunk)
-                if len(data) > MAX_TORRENT_BYTES:
+                if len(data) + len(chunk) > MAX_TORRENT_BYTES:
                     raise TorrentTooLarge(f"over {MAX_TORRENT_BYTES} bytes")
+                data.extend(chunk)
             return bytes(data)
 
 
@@ -122,7 +133,7 @@ async def fetch_manifest(
         return None
     try:
         manifest = parse_manifest(bytes(data), info_hash)
-    except ManifestError as e:
+    except (ManifestError, ValueError, RecursionError) as e:
         logger.warning("[manifest] %s: refused: %s", info_hash[:12], e)
         return None
     logger.info("[manifest] %s: %d files, %d bytes", info_hash[:12], len(manifest.files), manifest.total_size)
@@ -133,4 +144,3 @@ async def save_fetched(repo: LedgerRepository, manifest: Manifest) -> bool:
     """Record a fetched manifest (``torrent_file``); False when the hash
     already has one. Run inside the caller's queue turn."""
     return await repo.save_manifest(manifest, ManifestSource.TORRENT_FILE)
-

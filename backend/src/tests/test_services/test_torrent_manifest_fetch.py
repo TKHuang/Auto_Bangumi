@@ -4,6 +4,7 @@ in tests (an injected fetcher, or AB_MANIFEST_FIXTURE_DIR)."""
 
 import asyncio
 
+import httpx
 import pytest
 
 from module.concurrency.mutation import mutation
@@ -12,6 +13,8 @@ from module.repositories.ledger import LedgerRepository
 from module.services import torrent_manifest as service
 from module.services.torrent_manifest import (
     MAX_TORRENT_BYTES,
+    TorrentRefused,
+    TorrentTooLarge,
     fetch_manifest,
     fixture_fetcher,
     http_fetcher,
@@ -122,3 +125,80 @@ async def test_saving_one_manifest_twice_keeps_the_first(tmp_path):
         source, saved = await repo.manifest(info_hash)
         assert source is ManifestSource.TORRENT_FILE and saved == manifest
 
+
+async def test_an_integer_too_long_to_read_gives_none():
+    """Sol U3 review P2: Python's integer digit limit raised ValueError out of fetch_manifest."""
+    _, info_hash = torrent_bytes("a.mkv", length=5)
+    data = b"d4:infoi" + b"1" * 4500 + b"ee"
+    assert await fetch_manifest(URL, info_hash, fetcher=fetcher_of(data)) is None
+
+
+async def test_a_fixture_reached_through_a_symlink_is_never_read(tmp_path):
+    data, info_hash = torrent_bytes("a.mkv", length=5)
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    (outside / "secret.torrent").write_bytes(data)
+    fixtures = tmp_path / "fixtures"
+    fixtures.mkdir()
+    (fixtures / f"{info_hash}.torrent").symlink_to(outside / "secret.torrent")
+    with pytest.raises(TorrentRefused):
+        await fixture_fetcher(fixtures)(URL, info_hash)
+    assert await fetch_manifest(URL, info_hash, fetcher=fixture_fetcher(fixtures)) is None
+
+
+class _Chunks(httpx.AsyncByteStream):
+    def __init__(self, chunks):
+        self.chunks, self.sent = chunks, 0
+
+    async def __aiter__(self):
+        for chunk in self.chunks:
+            self.sent += 1
+            yield chunk
+
+
+def offline_http(monkeypatch, handler):
+    real = httpx.AsyncClient
+
+    def client(**kwargs):
+        kwargs.pop("proxy", None)
+        return real(transport=httpx.MockTransport(handler), **kwargs)
+
+    monkeypatch.delenv(service.FIXTURE_DIR_ENV, raising=False)
+    monkeypatch.setattr(service.httpx, "AsyncClient", client)
+
+
+async def test_the_size_limit_is_checked_before_a_chunk_is_kept(monkeypatch):
+    """Sol U3 review P2: the size was checked only after the chunk was kept."""
+    kept = []
+
+    class Kept(bytearray):
+        def extend(self, chunk):
+            super().extend(chunk)
+            kept.append(len(self))
+
+    monkeypatch.setattr(service, "bytearray", Kept, raising=False)
+    stream = _Chunks([b"x" * (MAX_TORRENT_BYTES - 10), b"y" * 20, b"z" * MAX_TORRENT_BYTES])
+    offline_http(monkeypatch, lambda request: httpx.Response(200, stream=stream))
+    with pytest.raises(TorrentTooLarge):
+        await http_fetcher(URL, "a" * 40)
+    assert stream.sent == 2 and kept == [MAX_TORRENT_BYTES - 10]
+
+
+async def test_a_redirect_is_followed_to_http_only(monkeypatch):
+    seen = []
+
+    def handler(request):
+        seen.append(str(request.url))
+        if request.url.path.endswith("x.torrent"):
+            return httpx.Response(302, headers={"Location": "https://mirror.invalid/y.torrent"})
+        if request.url.path.endswith(("y.torrent", "z.torrent")):
+            return httpx.Response(200, content=b"d4:infode")
+        return httpx.Response(302, headers={"Location": "ftp://mirror.invalid/z.torrent"})
+
+    offline_http(monkeypatch, handler)
+    assert await http_fetcher(URL, "a" * 40) == b"d4:infode"
+    assert seen == [URL, "https://mirror.invalid/y.torrent"]
+    with pytest.raises(TorrentRefused):
+        await http_fetcher("https://mikan.invalid/Download/w.torrent", "a" * 40)
+    _, info_hash = torrent_bytes("a.mkv", length=5)
+    assert await fetch_manifest("https://mikan.invalid/Download/w.torrent", info_hash) is None
