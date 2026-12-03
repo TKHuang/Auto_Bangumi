@@ -62,12 +62,21 @@ from module.domain.torrent_manifest import Manifest, ManifestFile
 from module.repositories.batching import in_chunks
 
 _FINISHED_ATTEMPT_STATES = frozenset({AttemptState.COMPLETE, AttemptState.FAILED, AttemptState.ABANDONED})
+_RESERVED_VALUES = frozenset({"id", "state", "op_id", "account_key", "created_at"})
+"""Columns a move never sets through its ``values``: the row's identity and
+the state the move itself sets."""
 
 Position = tuple[Optional[str], Optional[str]]
 
 
 def _now() -> datetime:
     return datetime.now(timezone.utc)
+
+
+def _check_values(values: dict) -> None:
+    reserved = _RESERVED_VALUES.intersection(values)
+    if reserved:
+        raise ValueError(f"a move never sets {sorted(reserved)} through its values")
 
 
 class _Lost(Exception):
@@ -195,6 +204,9 @@ class LedgerRepository:
         """Move an attempt from ``expected`` to ``new`` with ``values``."""
         expected, new = AttemptState(expected), AttemptState(new)
         check_attempt_move(expected, new)
+        _check_values(values)
+        if values.get("problem") is not None:
+            values["problem"] = AttemptProblem(values["problem"])
         if new in _FINISHED_ATTEMPT_STATES:
             values.setdefault("finished_at", _now())
         return await self._cas(DownloadAttempt, attempt_id, DownloadAttempt.state, expected, new, **values)
@@ -452,6 +464,7 @@ class LedgerRepository:
         it); any other value raises ``ValueError``."""
         expected, new = OpState(expected), OpState(new)
         check_op_move(expected, new)
+        _check_values(values)
         if new in FINISHED_OP_STATES:
             values.setdefault("finished_at", _now())
         unless = None

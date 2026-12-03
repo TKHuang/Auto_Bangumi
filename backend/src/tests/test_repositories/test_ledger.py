@@ -17,6 +17,7 @@ from module.domain.ledger_plan import (
     plan_replace,
 )
 from module.domain.ledger_states import (
+    AttemptProblem,
     AttemptState,
     AuditState,
     CloudOrigin,
@@ -33,7 +34,7 @@ from module.domain.ledger_states import (
 from module.domain.models.bangumi import Bangumi
 from module.domain.models.base import Base
 from module.domain.models.episode_version import EpisodeSlot, SlotMember
-from module.domain.models.ledger import CloudFile, LedgerOp, LedgerStep
+from module.domain.models.ledger import CloudFile, DownloadAttempt, LedgerOp, LedgerStep
 from module.domain.models.series import Series
 from module.domain.models.torrent import Torrent
 from module.domain.torrent_manifest import Manifest, ManifestFile
@@ -714,3 +715,34 @@ class TestStatesHandedAsValues:
         finished = await session.scalar(text("SELECT finished_at FROM download_attempt WHERE id = :id"),
                                          {"id": attempt_id})
         assert finished is not None
+
+
+# Regression of the first U2 review round (2026-12-03): a move never sets the
+# row's identity or its state through ``values``, and a problem is read as
+# the problem it names.
+
+
+@pytest.mark.integration
+class TestMovesSetOnlyWhatTheyMay:
+    @pytest.mark.parametrize("column", ["state", "id", "account_key", "created_at"])
+    async def test_an_op_move_never_sets_a_reserved_column(self, repo, world, session, column):
+        op, *_ = await replace_op(repo, world)
+        op_id = op.id
+        with pytest.raises(ValueError, match="never sets"):
+            await repo.advance(op_id, "planned", "running", **{column: "committed"})
+        session.expire_all()
+        assert (await repo.get_op(op_id)).state is OpState.PLANNED
+
+    async def test_an_attempt_move_never_sets_its_state_and_reads_its_problem(self, repo, world, session):
+        torrent, _ = world
+        attempt = await repo.create_attempt(torrent_id=torrent.id, info_hash=torrent.hash, account_key=ACCOUNT)
+        attempt_id = attempt.id
+        with pytest.raises(ValueError, match="never sets"):
+            await repo.advance_attempt(attempt_id, "submitting", "downloading", state="complete")
+        with pytest.raises(ValueError):
+            await repo.advance_attempt(attempt_id, "submitting", "downloading", problem="typo")
+        problem = next(iter(AttemptProblem))
+        assert await repo.advance_attempt(attempt_id, "submitting", "downloading", problem=problem.value)
+        session.expire_all()
+        stored = await session.get(DownloadAttempt, attempt_id)
+        assert (stored.state, stored.problem) == (AttemptState.DOWNLOADING, problem)
