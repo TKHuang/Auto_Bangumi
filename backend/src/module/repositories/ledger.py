@@ -1,0 +1,468 @@
+"""The file ledger: manifests, download attempts, cloud files, official-name
+reservations, operations and their steps, legacy bind candidates.
+
+Writes that race are conditional, as in ``episode_version.py``: a state moves
+only from the state the caller read (and only along ``ledger_states``), a
+claim takes only free rows, a reservation only a free name. A False or None
+return means someone else got there first. Nothing here commits: the caller
+writes inside its queue turn (``docs/agents/locks.md``) and commits.
+
+``placement`` is written in two places only: when a file is first recorded,
+and when a step is verified (``verify_step``). Observations go through
+``record_seen`` and never change it.
+"""
+
+from __future__ import annotations
+
+from collections.abc import Collection, Mapping
+from datetime import datetime, timezone
+from typing import Optional
+
+from sqlalchemy import delete, func, select, update
+from sqlalchemy.dialects.sqlite import insert as sqlite_insert
+from sqlalchemy.exc import IntegrityError
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from module.domain.editions import EditionKind
+from module.domain.ledger_plan import OpPlan
+from module.domain.ledger_states import (
+    FINISHED_OP_STATES,
+    LIVE_ATTEMPT_STATES,
+    AttemptProblem,
+    AttemptState,
+    AuditState,
+    CloudOrigin,
+    FileKind,
+    ManifestSource,
+    OpState,
+    Placement,
+    Seen,
+    StepAction,
+    StepState,
+    TargetState,
+    check_attempt_move,
+    check_op_move,
+    check_step_move,
+)
+from module.domain.models.episode_version import EpisodeSlot
+from module.domain.models.ledger import (
+    CloudFile,
+    DownloadAttempt,
+    LedgerOp,
+    LedgerStep,
+    LegacyBindCandidate,
+    ManifestEntry,
+    OfficialTarget,
+    TorrentManifest,
+)
+from module.domain.torrent_manifest import Manifest, ManifestFile
+from module.repositories.batching import in_chunks
+
+_FINISHED_ATTEMPT_STATES = frozenset({AttemptState.COMPLETE, AttemptState.FAILED, AttemptState.ABANDONED})
+
+Position = tuple[Optional[str], Optional[str]]
+
+
+def _now() -> datetime:
+    return datetime.now(timezone.utc)
+
+
+class _Lost(Exception):
+    """Rolls back a savepoint whose conditional write found the row taken."""
+
+
+class LedgerRepository:
+    def __init__(self, session: AsyncSession):
+        self.session = session
+
+    async def _insert(self, row) -> bool:
+        """Add ``row`` in a savepoint: False (and nothing written) when a
+        unique key or a constraint refuses it."""
+        try:
+            async with self.session.begin_nested():
+                self.session.add(row)
+                await self.session.flush()
+        except IntegrityError:
+            return False
+        return True
+
+    async def _cas(self, model, row_id: int, column, expected, new, **values) -> bool:
+        result = await self.session.execute(
+            update(model)
+            .where(model.id == row_id, column == expected)
+            .values({column.key: new, **values})
+            .execution_options(synchronize_session=False)
+        )
+        return result.rowcount == 1
+
+    # Manifests
+
+    async def save_manifest(
+        self, manifest: Manifest, source: ManifestSource = ManifestSource.TORRENT_FILE
+    ) -> bool:
+        """Record the files of an info-hash; False when it already has a
+        manifest (a manifest never changes)."""
+        row = TorrentManifest(
+            info_hash=manifest.info_hash,
+            source=source,
+            root_name=manifest.root_name,
+            file_count=len(manifest.files),
+            total_size=manifest.total_size,
+        )
+        try:
+            async with self.session.begin_nested():
+                self.session.add(row)
+                await self.session.flush()
+                self.session.add_all(
+                    ManifestEntry(info_hash=manifest.info_hash, file_index=f.index, rel_path=f.rel_path,
+                                  size=f.size, kind=f.kind)
+                    for f in manifest.files
+                )
+                await self.session.flush()
+        except IntegrityError:
+            return False
+        return True
+
+    async def manifest(self, info_hash: str) -> Optional[tuple[ManifestSource, Manifest]]:
+        head = await self.session.get(TorrentManifest, info_hash)
+        if head is None:
+            return None
+        entries = await self.session.execute(
+            select(ManifestEntry).where(ManifestEntry.info_hash == info_hash).order_by(ManifestEntry.file_index)
+        )
+        files = tuple(
+            ManifestFile(e.file_index, e.rel_path, e.size, FileKind(e.kind)) for e in entries.scalars()
+        )
+        return ManifestSource(head.source), Manifest(info_hash, head.root_name, files)
+
+    # Download attempts
+
+    async def create_attempt(
+        self, *, torrent_id: int, info_hash: str, account_key: str
+    ) -> Optional[DownloadAttempt]:
+        """A new ``submitting`` attempt; None while the torrent has a live one."""
+        row = DownloadAttempt(
+            torrent_id=torrent_id, info_hash=info_hash, account_key=account_key, state=AttemptState.SUBMITTING
+        )
+        return row if await self._insert(row) else None
+
+    async def get_attempt(self, attempt_id: int) -> Optional[DownloadAttempt]:
+        return await self.session.get(DownloadAttempt, attempt_id)
+
+    async def attempt_by_task(self, account_key: str, task_id: str) -> Optional[DownloadAttempt]:
+        result = await self.session.execute(
+            select(DownloadAttempt).where(
+                DownloadAttempt.account_key == account_key, DownloadAttempt.pikpak_task_id == task_id
+            )
+        )
+        return result.scalar_one_or_none()
+
+    async def live_attempt(self, torrent_id: int) -> Optional[DownloadAttempt]:
+        result = await self.session.execute(
+            select(DownloadAttempt).where(
+                DownloadAttempt.torrent_id == torrent_id, DownloadAttempt.state.in_(LIVE_ATTEMPT_STATES)
+            )
+        )
+        return result.scalar_one_or_none()
+
+    async def advance_attempt(
+        self, attempt_id: int, expected: AttemptState, new: AttemptState, **values
+    ) -> bool:
+        """Move an attempt from ``expected`` to ``new`` with ``values``."""
+        check_attempt_move(expected, new)
+        if new in _FINISHED_ATTEMPT_STATES:
+            values.setdefault("finished_at", _now())
+        return await self._cas(DownloadAttempt, attempt_id, DownloadAttempt.state, expected, new, **values)
+
+    async def set_attempt_problem(
+        self,
+        attempt_id: int,
+        problem: Optional[AttemptProblem],
+        detail: Optional[str] = None,
+        next_check_at: Optional[datetime] = None,
+    ) -> None:
+        await self.session.execute(
+            update(DownloadAttempt)
+            .where(DownloadAttempt.id == attempt_id)
+            .values(problem=problem, problem_detail=detail, next_check_at=next_check_at)
+            .execution_options(synchronize_session=False)
+        )
+
+    # Cloud files
+
+    async def record_file(
+        self,
+        *,
+        account_key: str,
+        file_id: str,
+        origin: CloudOrigin,
+        kind: FileKind,
+        placement: Placement = Placement.INBOX,
+        attempt_id: Optional[int] = None,
+        manifest_index: Optional[int] = None,
+        source_rel_path: str = "",
+        size: Optional[int] = None,
+        mime_type: Optional[str] = None,
+        slot_id: Optional[int] = None,
+        edition_kind: Optional[EditionKind] = None,
+        edition_label: Optional[str] = None,
+        parent_id: Optional[str] = None,
+        name: Optional[str] = None,
+    ) -> Optional[CloudFile]:
+        """Put a file in the ledger as it was first seen; None when its id,
+        its path in the attempt or its manifest entry is already recorded."""
+        row = CloudFile(
+            account_key=account_key, file_id=file_id, origin=origin, kind=kind, placement=placement,
+            attempt_id=attempt_id, manifest_index=manifest_index, source_rel_path=source_rel_path,
+            size=size, mime_type=mime_type, slot_id=slot_id, edition_kind=edition_kind,
+            edition_label=edition_label, seen=Seen.LIVE, seen_parent_id=parent_id, seen_name=name,
+            seen_at=_now(),
+        )
+        return row if await self._insert(row) else None
+
+    async def file_by_cloud_id(self, account_key: str, file_id: str) -> Optional[CloudFile]:
+        result = await self.session.execute(
+            select(CloudFile).where(CloudFile.account_key == account_key, CloudFile.file_id == file_id)
+        )
+        return result.scalar_one_or_none()
+
+    async def files(self, ids: Collection[int]) -> list[CloudFile]:
+        rows: list[CloudFile] = []
+        for chunk in in_chunks(ids):
+            result = await self.session.execute(select(CloudFile).where(CloudFile.id.in_(chunk)))
+            rows.extend(result.scalars())
+        return sorted(rows, key=lambda row: row.id)
+
+    async def files_of_attempt(self, attempt_id: int) -> list[CloudFile]:
+        result = await self.session.execute(
+            select(CloudFile).where(CloudFile.attempt_id == attempt_id).order_by(CloudFile.id)
+        )
+        return list(result.scalars())
+
+    async def record_seen(
+        self,
+        file_ref: int,
+        seen: Seen,
+        *,
+        parent_id: Optional[str] = None,
+        name: Optional[str] = None,
+        at: Optional[datetime] = None,
+    ) -> None:
+        """What the cloud showed of a file. Only the ``seen*`` columns change."""
+        await self.session.execute(
+            update(CloudFile)
+            .where(CloudFile.id == file_ref)
+            .values(seen=seen, seen_parent_id=parent_id, seen_name=name, seen_at=at or _now())
+            .execution_options(synchronize_session=False)
+        )
+
+    # Official names
+
+    async def reserve_official_target(
+        self, account_key: str, season_folder_id: str, stem_key: str, slot_id: int
+    ) -> bool:
+        """Reserve an official name in a Season folder for a slot. True when
+        the slot holds or now reserves it; False when another slot does, or
+        this slot already reserves another name."""
+        held = await self.session.get(OfficialTarget, (account_key, season_folder_id, stem_key))
+        if held is not None:
+            return held.slot_id == slot_id
+        return await self._insert(
+            OfficialTarget(account_key=account_key, season_folder_id=season_folder_id, stem_key=stem_key,
+                           slot_id=slot_id, state=TargetState.RESERVED)
+        )
+
+    async def settle_official_target(
+        self, account_key: str, season_folder_id: str, stem_key: str, slot_id: int
+    ) -> bool:
+        """The slot's file now holds the name it reserved: that name becomes
+        its current one, and the name it held before is freed."""
+        name = (
+            (OfficialTarget.account_key == account_key)
+            & (OfficialTarget.season_folder_id == season_folder_id)
+            & (OfficialTarget.stem_key == stem_key)
+        )
+        await self.session.execute(
+            delete(OfficialTarget)
+            .where(OfficialTarget.slot_id == slot_id, OfficialTarget.state == TargetState.CURRENT, ~name)
+            .execution_options(synchronize_session=False)
+        )
+        result = await self.session.execute(
+            update(OfficialTarget)
+            .where(name, OfficialTarget.slot_id == slot_id)
+            .values(state=TargetState.CURRENT)
+            .execution_options(synchronize_session=False)
+        )
+        return result.rowcount == 1
+
+    async def release_official_target(
+        self, account_key: str, season_folder_id: str, stem_key: str, slot_id: int
+    ) -> None:
+        """Give back a reservation the slot did not use."""
+        await self.session.execute(
+            delete(OfficialTarget)
+            .where(OfficialTarget.account_key == account_key, OfficialTarget.season_folder_id == season_folder_id,
+                   OfficialTarget.stem_key == stem_key, OfficialTarget.slot_id == slot_id,
+                   OfficialTarget.state == TargetState.RESERVED)
+            .execution_options(synchronize_session=False)
+        )
+
+    # Operations
+
+    async def open_op(
+        self,
+        plan: OpPlan,
+        *,
+        account_key: str,
+        positions: Mapping[int, Position],
+        shown_slot_version: Optional[int] = None,
+    ) -> Optional[LedgerOp]:
+        """Write a planned op with all its steps and claim its slots and
+        files, all or nothing. ``positions`` is where each file is now
+        (parent id, name); a step's ``from`` is where the step before it left
+        the file. None when a slot or file is claimed by another op."""
+        op = LedgerOp(account_key=account_key, kind=plan.kind, trigger=plan.trigger,
+                      attempt_id=plan.attempt_id, state=OpState.PLANNED, shown_slot_version=shown_slot_version)
+        where = {ref: positions.get(ref, (None, None)) for ref in plan.file_refs}
+        try:
+            async with self.session.begin_nested():
+                self.session.add(op)
+                await self.session.flush()
+                for seq, step in enumerate(plan.steps, start=1):
+                    from_parent, from_name = where[step.file_ref]
+                    self.session.add(LedgerStep(
+                        op_id=op.id, seq=seq, file_ref=step.file_ref, action=step.action,
+                        from_parent_id=from_parent, from_name=from_name, to_parent_id=step.to_parent,
+                        to_name=step.to_name, to_placement=step.to_placement, required=step.required,
+                    ))
+                    where[step.file_ref] = (step.to_parent, step.to_name)
+                await self.session.flush()
+                if not await self._claim(op.id, plan.slots, plan.file_refs):
+                    raise _Lost
+        except _Lost:
+            return None
+        return op
+
+    async def claim(self, op_id: int, *, slots: Collection[int], files: Collection[int]) -> bool:
+        """Claim free slots and files for an op, all or none."""
+        try:
+            async with self.session.begin_nested():
+                if not await self._claim(op_id, slots, files):
+                    raise _Lost
+        except _Lost:
+            return False
+        return True
+
+    async def _claim(self, op_id: int, slots: Collection[int], files: Collection[int]) -> bool:
+        for model, ids in ((EpisodeSlot, slots), (CloudFile, files)):
+            for chunk in in_chunks(ids):
+                result = await self.session.execute(
+                    update(model)
+                    .where(model.id.in_(chunk), model.op_id.is_(None))
+                    .values(op_id=op_id)
+                    .execution_options(synchronize_session=False)
+                )
+                if result.rowcount != len(set(chunk)):
+                    return False
+        return True
+
+    async def release_claims(self, op_id: int) -> None:
+        for model in (EpisodeSlot, CloudFile):
+            await self.session.execute(
+                update(model).where(model.op_id == op_id).values(op_id=None)
+                .execution_options(synchronize_session=False)
+            )
+
+    async def get_op(self, op_id: int) -> Optional[LedgerOp]:
+        return await self.session.get(LedgerOp, op_id)
+
+    async def unfinished_ops(self) -> list[LedgerOp]:
+        result = await self.session.execute(
+            select(LedgerOp).where(LedgerOp.state.not_in(FINISHED_OP_STATES)).order_by(LedgerOp.id)
+        )
+        return list(result.scalars())
+
+    async def advance(self, op_id: int, expected: OpState, new: OpState, **values) -> bool:
+        """Move an op from ``expected`` to ``new``; a finished op frees its claims."""
+        check_op_move(expected, new)
+        if new in FINISHED_OP_STATES:
+            values.setdefault("finished_at", _now())
+        moved = await self._cas(LedgerOp, op_id, LedgerOp.state, expected, new, **values)
+        if moved and new in FINISHED_OP_STATES:
+            await self.release_claims(op_id)
+        return moved
+
+    async def steps(self, op_id: int) -> list[LedgerStep]:
+        result = await self.session.execute(
+            select(LedgerStep).where(LedgerStep.op_id == op_id).order_by(LedgerStep.seq)
+        )
+        return list(result.scalars())
+
+    async def advance_step(
+        self, step_id: int, expected: StepState, new: StepState, *, detail: Optional[str] = None
+    ) -> bool:
+        check_step_move(expected, new)
+        return await self._cas(LedgerStep, step_id, LedgerStep.state, expected, new, detail=detail)
+
+    async def verify_step(self, step: LedgerStep, expected: StepState, *, parent_id: Optional[str],
+                          name: Optional[str]) -> bool:
+        """The cloud showed the step's file where the step puts it: the step
+        is verified and the file's placement and sighting follow it."""
+        if not await self.advance_step(step.id, expected, StepState.VERIFIED):
+            return False
+        seen = Seen.TRASHED if step.to_placement is Placement.TRASH else Seen.LIVE
+        await self.session.execute(
+            update(CloudFile)
+            .where(CloudFile.id == step.file_ref)
+            .values(placement=step.to_placement, seen=seen, seen_parent_id=parent_id, seen_name=name,
+                    seen_at=_now())
+            .execution_options(synchronize_session=False)
+        )
+        return True
+
+    async def add_compensation(self, step: LedgerStep, *, to_placement: Placement) -> Optional[LedgerStep]:
+        """A step that moves the file of ``step`` back where ``step`` found it.
+        The database refuses it unless the file is already in the op."""
+        seq = await self.session.scalar(select(func.max(LedgerStep.seq)).where(LedgerStep.op_id == step.op_id))
+        action = StepAction.UNTRASH if step.action is StepAction.TRASH else StepAction.MOVE
+        row = LedgerStep(
+            op_id=step.op_id, seq=(seq or 0) + 1, file_ref=step.file_ref, action=action,
+            from_parent_id=step.to_parent_id, from_name=step.to_name, to_parent_id=step.from_parent_id,
+            to_name=step.from_name, to_placement=to_placement, required=step.required, compensates=step.id,
+        )
+        return row if await self._insert(row) else None
+
+    # Legacy bind candidates
+
+    async def save_candidate(
+        self,
+        slot_member_id: int,
+        audit_state: AuditState,
+        *,
+        file_id: Optional[str] = None,
+        name: Optional[str] = None,
+        size: Optional[int] = None,
+        parent_id: Optional[str] = None,
+        evidence_note: Optional[str] = None,
+    ) -> None:
+        """What an audit found for a member with no file id: a candidate,
+        never a binding."""
+        values = dict(
+            slot_member_id=slot_member_id, audit_state=audit_state.value, candidate_file_id=file_id,
+            candidate_name=name, candidate_size=size, candidate_parent_id=parent_id,
+            evidence_note=evidence_note, audited_at=_now(),
+        )
+        statement = sqlite_insert(LegacyBindCandidate).values(values)
+        await self.session.execute(statement.on_conflict_do_update(
+            index_elements=["slot_member_id"],
+            set_={key: statement.excluded[key] for key in values if key != "slot_member_id"},
+        ))
+
+    async def candidates(self, member_ids: Collection[int]) -> list[LegacyBindCandidate]:
+        rows: list[LegacyBindCandidate] = []
+        for chunk in in_chunks(member_ids):
+            result = await self.session.execute(
+                select(LegacyBindCandidate).where(LegacyBindCandidate.slot_member_id.in_(chunk))
+            )
+            rows.extend(result.scalars())
+        return sorted(rows, key=lambda row: row.slot_member_id)
