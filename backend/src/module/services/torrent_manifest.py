@@ -4,12 +4,13 @@
 it runs outside the change queue, with a timeout, and writes nothing. The
 bytes it gets are believed only through ``parse_manifest``, which refuses
 them unless ``sha1(info)`` is the tracked info-hash; a magnet, a network
-error, a timeout, a redirect away from http(s), a file too large (checked
-before each chunk is kept), an answer sent compressed (decoding it could
-grow one chunk past the limit), a malformed torrent (an integer too long to
-read too) and a hash that differs all give None (and a log line), never a
-manifest. The caller saves one with ``save_manifest`` in its next queue
-turn; a manifest never changes, so saving it again is a no-op.
+error, a timeout, a redirect away from http(s) or past ``MAX_REDIRECTS``
+(a redirect's body is never read), a file too large (checked before each
+chunk is kept), an answer sent compressed (decoding it could grow one chunk
+past the limit), a malformed torrent (an integer too long to read too) and
+a hash that differs all give None (and a log line), never a manifest. The
+caller saves one with ``save_manifest`` in its next queue turn; a manifest
+never changes, so saving it again is a no-op.
 
 Tests and the dev stack never reach Mikan (``AGENTS.md``): tests hand in a
 ``fetcher``, and ``AB_MANIFEST_FIXTURE_DIR`` makes the default one read
@@ -41,6 +42,7 @@ logger = logging.getLogger(__name__)
 
 FETCH_TIMEOUT = 10.0
 MAX_TORRENT_BYTES = 16 * 1024 * 1024
+MAX_REDIRECTS = 5
 FIXTURE_DIR_ENV = "AB_MANIFEST_FIXTURE_DIR"
 
 Fetcher = Callable[[str, str], Awaitable[bytes]]
@@ -78,26 +80,40 @@ def fixture_fetcher(directory: str | os.PathLike[str]) -> Fetcher:
 
 async def http_fetcher(url: str, info_hash: str) -> bytes:
     """GET ``url`` through the configured proxy, at most ``MAX_TORRENT_BYTES``.
-    With ``AB_MANIFEST_FIXTURE_DIR`` set, the fixture file instead."""
+    Redirects are followed here, at most ``MAX_REDIRECTS``, each only to
+    http(s) and with its body never read (HTTPX reads the first chunk of a
+    redirect it follows itself, decoded). With ``AB_MANIFEST_FIXTURE_DIR``
+    set, the fixture file instead."""
     fixtures = os.getenv(FIXTURE_DIR_ENV)
     if fixtures:
         return await fixture_fetcher(fixtures)(url, info_hash)
     from module.conf import settings
     from module.network.proxy import proxy_url
 
-    async with httpx.AsyncClient(proxy=proxy_url(settings.proxy), follow_redirects=True) as client:
-        async with client.stream("GET", url, headers={"Accept-Encoding": "identity"}) as response:
-            if not is_torrent_url(str(response.url)):
-                raise TorrentRefused(f"redirected to {response.url.scheme}:, not http(s)")
-            response.raise_for_status()
-            if _compressed(response):
-                raise TorrentRefused(f"sent with Content-Encoding {response.headers['content-encoding']!r}")
-            data = bytearray()
-            async for chunk in response.aiter_bytes():
-                if len(data) + len(chunk) > MAX_TORRENT_BYTES:
-                    raise TorrentTooLarge(f"over {MAX_TORRENT_BYTES} bytes")
-                data.extend(chunk)
-            return bytes(data)
+    async with httpx.AsyncClient(proxy=proxy_url(settings.proxy), follow_redirects=False) as client:
+        target = url
+        for _ in range(MAX_REDIRECTS + 1):
+            async with client.stream("GET", target, headers={"Accept-Encoding": "identity"}) as response:
+                if 300 <= response.status_code < 400:
+                    location = response.headers.get("location")
+                    if not location:
+                        raise TorrentRefused(f"HTTP {response.status_code} with no Location")
+                    target = str(response.url.join(location))
+                    if not is_torrent_url(target):
+                        raise TorrentRefused(f"redirected to {httpx.URL(target).scheme}:, not http(s)")
+                    continue
+                if not is_torrent_url(str(response.url)):
+                    raise TorrentRefused(f"answered from {response.url.scheme}:, not http(s)")
+                response.raise_for_status()
+                if _compressed(response):
+                    raise TorrentRefused(f"sent with Content-Encoding {response.headers['content-encoding']!r}")
+                data = bytearray()
+                async for chunk in response.aiter_bytes():
+                    if len(data) + len(chunk) > MAX_TORRENT_BYTES:
+                        raise TorrentTooLarge(f"over {MAX_TORRENT_BYTES} bytes")
+                    data.extend(chunk)
+                return bytes(data)
+        raise TorrentRefused(f"more than {MAX_REDIRECTS} redirects")
 
 
 def is_torrent_url(url: str) -> bool:

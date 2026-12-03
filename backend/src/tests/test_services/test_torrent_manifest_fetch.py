@@ -223,3 +223,44 @@ async def test_an_identity_answer_is_read_as_sent(monkeypatch):
     offline_http(monkeypatch, lambda request: httpx.Response(200, stream=_Chunks([b"d4:", b"infode"]),
                                                              headers={"Content-Encoding": "identity"}))
     assert await http_fetcher(URL, "a" * 40) == b"d4:infode"
+
+
+@pytest.mark.parametrize("coding", ["gzip", "deflate"])
+async def test_a_redirects_body_is_never_read(monkeypatch, coding):
+    """Verify R3 #3: HTTPX read the first chunk of each compressed 3xx body
+    while it followed the redirect, before ``http_fetcher`` saw an answer."""
+    import gzip
+    import zlib
+
+    packed = gzip.compress(b"\0" * 1024) if coding == "gzip" else zlib.compress(b"\0" * 1024)
+    hops = []
+
+    def handler(request):
+        if request.url.path.endswith("y.torrent"):
+            return httpx.Response(200, content=b"d4:infode")
+        stream = _Chunks([packed])
+        hops.append(stream)
+        return httpx.Response(302, stream=stream, headers={"Location": "/y.torrent", "Content-Encoding": coding})
+
+    offline_http(monkeypatch, handler)
+    assert await http_fetcher(URL, "a" * 40) == b"d4:infode"
+    assert [hop.sent for hop in hops] == [0]
+
+
+async def test_too_many_redirects_are_refused(monkeypatch):
+    seen = []
+
+    def handler(request):
+        seen.append(str(request.url))
+        return httpx.Response(302, stream=_Chunks([b"x"]), headers={"Location": f"/hop{len(seen)}.torrent"})
+
+    offline_http(monkeypatch, handler)
+    with pytest.raises(TorrentRefused):
+        await http_fetcher(URL, "a" * 40)
+    assert len(seen) == service.MAX_REDIRECTS + 1
+
+
+async def test_a_redirect_with_no_location_is_refused(monkeypatch):
+    offline_http(monkeypatch, lambda request: httpx.Response(302, stream=_Chunks([b"x"])))
+    with pytest.raises((TorrentRefused, httpx.HTTPStatusError)):
+        await http_fetcher(URL, "a" * 40)
