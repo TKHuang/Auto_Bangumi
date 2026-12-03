@@ -264,3 +264,16 @@ def test_a_kind_handed_as_its_value_is_the_kind():
     assert AttemptFile(1, "Show S01E11.mkv", 900, "video") == video(1, "Show S01E11.mkv")
     with pytest.raises(ValueError):
         AttemptFile(1, "Show S01E11.mkv", 900, "movie")
+
+
+# Regression of the first U2 review round (2026-12-03): a year-month tag
+# starts after a bracket, a space or the start, never right after a letter or
+# a digit, so a four-digit half episode is no date.
+
+
+def test_a_four_digit_half_episode_is_not_a_date():
+    half = classify_attempt([video(1, "Show S01E2001.1.mkv")], "[Group] Show S01E2001.1", {2001.1: 821})
+    assert half.problem is None and half.verdicts[0].slot_id == 821
+    for tag in ("[2026-1]", "[2026.9]", "[2026/3]", "[2026_7]", "[2026年1月]", "2026-1"):
+        differs = classify_attempt([video(1, "Show S01E11.mkv")], f"[Group] Show S01E12 {tag}", {11: 811, 12: 812})
+        assert differs.problem is AttemptProblem.AMBIGUOUS_EPISODE, tag

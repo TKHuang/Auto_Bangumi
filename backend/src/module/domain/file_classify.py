@@ -59,7 +59,7 @@ _SEASON = re.compile(
 )
 _CHINESE_DIGITS = {c: n for n, c in enumerate("一二三四五六七八九", start=1)}
 _DATE = re.compile(
-    r"(?<!\d)(?:19|20)\d{2}"
+    r"(?<![A-Za-z0-9])(?:19|20)\d{2}"
     r"(?:([-./_])\d{1,2}\1\d{1,2}|年\d{1,2}月(?:\d{1,2}日?)?|[-./_](?:0?[1-9]|1[0-2]))(?!\d)"
 )
 _EPISODE_MARK = re.compile(
