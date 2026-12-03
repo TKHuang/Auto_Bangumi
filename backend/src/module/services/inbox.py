@@ -23,7 +23,9 @@ folder recorded means no task was sent, so it makes the folder and sends;
 a folder recorded means a task may exist, so it takes the one task whose
 root is in the folder, stops at two (``unmatched_files``), and sends again
 only into a folder listed in full and empty, and only ``RESUBMIT_COOLDOWN``
-after the last send.
+after the last send. ``next_check_at`` is set and committed before every
+send, so a task in a folder whose attempt has none was never sent by it and
+is left to the owner (found by ``LedgerInventory``'s ``OneAttemptOneTask``).
 
 ``advance`` checks a ``downloading`` attempt by its root file before the
 task list, which lags 1–2 minutes (PikPak, probed 2026-12-03): a live,
@@ -450,6 +452,14 @@ class InboxService:
     async def _recover_in_folder(self, attempt: _Attempt, url: Optional[str]) -> None:
         folder_id = attempt.inbox_folder_id
         tasks = await self.drive.tasks_in(folder_id)
+        if tasks and attempt.next_check_at is None:
+            note = InventoryNote(message="tasks " + ", ".join(t.task_id for t in tasks)
+                                 + " in the folder before any submit")
+            async with self._turn():
+                await self.repo.set_attempt_problem(attempt.id, AttemptProblem.UNMATCHED_FILES, note.text())
+            logger.warning("[inbox] attempt %s: a task it never sent is in its folder; left to the owner",
+                           attempt.id)
+            return
         if len(tasks) == 1:
             await self._record_task(attempt.id, url or "", attempt.info_hash, folder_id, tasks[0],
                                     may_retry=False)
@@ -457,7 +467,8 @@ class InboxService:
         if len(tasks) > 1:
             note = InventoryNote(message="tasks " + ", ".join(t.task_id for t in tasks) + " in one folder")
             async with self._turn():
-                await self.repo.set_attempt_problem(attempt.id, AttemptProblem.UNMATCHED_FILES, note.text())
+                await self.repo.set_attempt_problem(attempt.id, AttemptProblem.UNMATCHED_FILES, note.text(),
+                                                    attempt.next_check_at)
             logger.warning("[inbox] attempt %s: %d tasks in its folder; left to the owner", attempt.id, len(tasks))
             return
         listing = await self.drive.walk(folder_id)

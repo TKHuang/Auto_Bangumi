@@ -120,6 +120,21 @@ class TestSubmitCrashes:
         await ib.call("recover_submitting")
         assert ib.drive.tasks == {}
 
+    async def test_a_task_in_the_folder_before_any_send_is_never_taken(self, ib):
+        """TLC's first ``OneAttemptOneTask`` trace (LedgerInventory): a crash
+        after the folder was listed, then someone else's download in it.
+        ``next_check_at`` is set before every send, so with none it is not
+        this attempt's task."""
+        torrent, attempt = await crashed_submit(ib, 3)
+        assert attempt.next_check_at is None
+        other = await ib.drive.submit(torrent.url, attempt.inbox_folder_id)
+        ib.drive.finish_task(other.task_id, {EP11: 700})
+        await ib.call("recover_submitting")
+        attempt = await ib.attempt(attempt.id)
+        assert (attempt.state, attempt.problem, attempt.pikpak_task_id) == (
+            AttemptState.SUBMITTING, AttemptProblem.UNMATCHED_FILES, None)
+        assert "before any submit" in InventoryNote.read(attempt.problem_detail).message
+
     async def test_a_folder_made_before_the_crash_that_now_holds_a_file_is_never_sent_into(self, ib):
         _, attempt = await crashed_submit(ib, 2)
         (folder,) = folders_named(ib, str(attempt.id))
