@@ -12,6 +12,7 @@ Read this before you change `services/downloader/`, or code that gives the downl
 - `cloud_fs.py` (`CloudFs`): path lookup, listing and folder cleanup.
 - `tasks.py`: the offline task cache (`OfflineTasks`), `task_hash`, task states and the files each task resolves to.
 - `adapter.py` (`PikPakDownloader`): the protocol, built from the three above.
+- `drive.py` (`PikPakDrive`): the file ledger's `CloudDrive` (`services/downloader/cloud_drive.py`), by ID only. Nothing calls it yet; the paths above are unchanged. Its contract (writes return None and only `stat` of the same ID is believed, `not_visible` versus `confirmed_gone`, `exhaustive` listings, `forget_task` never deletes files) is in `cloud_drive.py`; tests run against `tests/fake_drive.py`.
 
 ## PikPak paths
 
