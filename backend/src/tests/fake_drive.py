@@ -61,6 +61,9 @@ from module.services.downloader.cloud_drive import (
     TaskState,
     Walk,
     check_name,
+    info_hash_of,
+    magnet_name,
+    source_of,
 )
 
 NamePolicy = Literal["auto_suffix", "reject", "allow_duplicate"]
@@ -99,9 +102,12 @@ class Task:
     root_file_id: Optional[str] = None
     file_size: Optional[int] = None
     error_detail: str = ""
+    name: Optional[str] = None
 
     def state(self) -> TaskState:
-        return TaskState(self.task_id, self.phase, self.root_file_id, self.file_size, self.error_detail)
+        source = source_of(self.url)
+        return TaskState(self.task_id, self.phase, self.root_file_id, self.file_size, self.error_detail,
+                         name=self.name or magnet_name(self.url), source_url=source, info_hash=info_hash_of(source))
 
 
 def suffixed(name: str, n: int) -> str:

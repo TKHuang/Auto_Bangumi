@@ -30,8 +30,10 @@ from __future__ import annotations
 import hashlib
 from dataclasses import dataclass
 from typing import Literal, Optional, Protocol, runtime_checkable
+from urllib.parse import parse_qsl, urlsplit, urlunsplit
 
 from module.domain.ledger_states import Seen
+from module.domain.torrent_manifest import ManifestError, normalize_info_hash
 
 TaskPhase = Literal["pending", "running", "complete", "error"]
 SubmitRefusal = Literal["duplicate", "rejected", "throttled"]
@@ -114,6 +116,67 @@ class TaskState:
     root_file_id: Optional[str]
     file_size: Optional[int]
     error_detail: str = ""
+    name: Optional[str] = None
+    """The task's name as the drive lists it, for the owner to tell tasks apart."""
+    source_url: Optional[str] = None
+    """What the task downloads (``source_of``: a magnet as sent, a web
+    address without its user or password)."""
+    info_hash: Optional[str] = None
+    """The torrent's info-hash (40 lowercase hex) when ``source_url`` names one."""
+
+
+_SECRET_PARAMS = frozenset({"password", "passwd", "pass", "pwd", "token", "access_token", "secret", "key",
+                            "api_key", "apikey", "auth", "sig", "signature", "passkey"})
+
+
+def info_hash_of(url: Optional[str]) -> Optional[str]:
+    """The BitTorrent info-hash a magnet link names (``xt=urn:btih:``, hex or
+    base32) as 40 lowercase hex; None for anything else."""
+    if not isinstance(url, str) or not url.lower().startswith("magnet:?"):
+        return None
+    for key, value in parse_qsl(url[len("magnet:?"):], keep_blank_values=True):
+        urn = value.strip()
+        if key.lower() != "xt" or not urn.lower().startswith("urn:btih:"):
+            continue
+        try:
+            return normalize_info_hash(urn[len("urn:btih:"):])
+        except (ManifestError, ValueError):
+            continue
+    return None
+
+
+def source_of(url: object) -> Optional[str]:
+    """``url`` safe to show the owner: None when not a non-blank string; a
+    magnet as it is; a web address without the user and password before
+    its host and with the values of secret-looking query fields masked."""
+    if not isinstance(url, str) or not url.strip():
+        return None
+    url = url.strip()
+    if url.lower().startswith("magnet:"):
+        return url
+    try:
+        parts = urlsplit(url)
+    except ValueError:
+        return None
+    netloc = parts.netloc.rpartition("@")[2]
+    query = parts.query
+    if query:
+        masked = []
+        for item in query.split("&"):
+            key, sep, value = item.partition("=")
+            masked.append(f"{key}=***" if sep and key.lower() in _SECRET_PARAMS else item)
+        query = "&".join(masked)
+    return urlunsplit((parts.scheme, netloc, parts.path, query, parts.fragment))
+
+
+def magnet_name(url: Optional[str]) -> Optional[str]:
+    """The display name (``dn=``) a magnet link carries, if any."""
+    if not isinstance(url, str) or not url.lower().startswith("magnet:?"):
+        return None
+    for key, value in parse_qsl(url[len("magnet:?"):], keep_blank_values=True):
+        if key.lower() == "dn" and value.strip():
+            return value.strip()
+    return None
 
 
 @runtime_checkable

@@ -75,7 +75,9 @@ from ..cloud_drive import (
     Walk,
     account_key_for,
     check_name,
+    info_hash_of,
     is_plain_name,
+    source_of,
 )
 from .cloud_fs import EVERY_PHASE_FILTER, MAX_FOLDER_DEPTH
 from .session import PikPakSession, is_revoked_session
@@ -215,13 +217,26 @@ def task_state(raw: dict) -> Optional[TaskState]:
         raise DriveError(f"PikPak listed finished task {task_id} with root file {root!r}")
     params = raw.get("params") if isinstance(raw.get("params"), dict) else {}
     detail = params.get("error_detail") or raw.get("message") or ""
+    source = source_of(params.get("url"))
     return TaskState(
         task_id=task_id,
         phase=phase,
         root_file_id=root or None,
         file_size=_int(raw.get("file_size")),
         error_detail=str(detail) if phase == "error" else "",
+        name=_task_name(raw),
+        source_url=source,
+        info_hash=info_hash_of(source),
     )
+
+
+def _task_name(raw: dict) -> Optional[str]:
+    """The task's ``name``, else its ``file_name``: the first that is a non-blank string."""
+    for key in ("name", "file_name"):
+        value = raw.get(key)
+        if isinstance(value, str) and value.strip():
+            return value.strip()
+    return None
 
 
 _PHASE_ORDER: dict[str, int] = {"pending": 0, "running": 1, "complete": 2, "error": 2}
