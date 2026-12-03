@@ -438,13 +438,14 @@ class LedgerRepository:
 
     async def advance(self, op_id: int, expected: OpState, new: OpState, **values) -> bool:
         """Move an op from ``expected`` to ``new``; a finished op frees its
-        claims. ``committed`` only once every required step is verified."""
+        claims. ``committed`` only once the op has steps and every required
+        one is verified."""
         check_op_move(expected, new)
         if new in FINISHED_OP_STATES:
             values.setdefault("finished_at", _now())
         unless = None
         if new is OpState.COMMITTED:
-            unless = exists().where(
+            unless = ~exists().where(LedgerStep.op_id == op_id) | exists().where(
                 LedgerStep.op_id == op_id, LedgerStep.required.is_(True), LedgerStep.state != StepState.VERIFIED
             )
         moved = await self._cas(LedgerOp, op_id, LedgerOp.state, expected, new, unless=unless, **values)

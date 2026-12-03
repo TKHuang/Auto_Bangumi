@@ -190,9 +190,25 @@ _TRIGGERS = (
     "END",
     "CREATE TRIGGER ledger_step_frozen_comp BEFORE INSERT ON ledger_step\n"
     "WHEN NEW.compensates IS NOT NULL\n"
-    "  AND NOT EXISTS (SELECT 1 FROM ledger_step WHERE op_id = NEW.op_id AND file_ref = NEW.file_ref)\n"
+    "  AND (NOT EXISTS (SELECT 1 FROM ledger_step WHERE op_id = NEW.op_id AND file_ref = NEW.file_ref)\n"
+    "       OR NOT EXISTS (SELECT 1 FROM ledger_step AS orig\n"
+    "                      WHERE orig.id = NEW.compensates AND orig.op_id = NEW.op_id\n"
+    "                        AND orig.file_ref = NEW.file_ref))\n"
     "BEGIN\n"
-    "  SELECT RAISE(ABORT, 'compensation step may only reference an already-authorized file_ref');\n"
+    "  SELECT RAISE(ABORT, 'compensation step may only reference an already-authorized file_ref and its own step');\n"
+    "END",
+    "CREATE TRIGGER ledger_step_frozen_replace BEFORE INSERT ON ledger_step\n"
+    "WHEN EXISTS (SELECT 1 FROM ledger_step AS prior\n"
+    "             WHERE (prior.id = NEW.id OR (prior.op_id = NEW.op_id AND prior.seq = NEW.seq))\n"
+    "               AND ((SELECT state FROM ledger_op WHERE id = prior.op_id) <> 'planned'\n"
+    "                    OR (SELECT state FROM ledger_op WHERE id = NEW.op_id) <> 'planned'))\n"
+    "BEGIN\n"
+    "  SELECT RAISE(ABORT, 'a step of an op that left planned is never replaced');\n"
+    "END",
+    "CREATE TRIGGER ledger_step_frozen_delete BEFORE DELETE ON ledger_step\n"
+    "WHEN (SELECT state FROM ledger_op WHERE id = OLD.op_id) <> 'planned'\n"
+    "BEGIN\n"
+    "  SELECT RAISE(ABORT, 'a step of an op that left planned is never deleted');\n"
     "END",
     "CREATE TRIGGER ledger_step_frozen_edit BEFORE UPDATE ON ledger_step\n"
     "WHEN ((SELECT state FROM ledger_op WHERE id = OLD.op_id) <> 'planned'\n"
@@ -210,6 +226,11 @@ _TRIGGERS = (
     "WHEN OLD.state <> 'planned' AND NEW.state = 'planned'\n"
     "BEGIN\n"
     "  SELECT RAISE(ABORT, 'an op that left planned never goes back to planned');\n"
+    "END",
+    "CREATE TRIGGER ledger_op_frozen_delete BEFORE DELETE ON ledger_op\n"
+    "WHEN OLD.state <> 'planned'\n"
+    "BEGIN\n"
+    "  SELECT RAISE(ABORT, 'an op that left planned is never deleted');\n"
     "END",
     "CREATE TRIGGER ledger_slot_release BEFORE DELETE ON episode_slot\n"
     "BEGIN\n"
@@ -284,8 +305,11 @@ def downgrade() -> None:
     _atomic()
     for statement in (
         "DROP TRIGGER IF EXISTS ledger_slot_release",
+        "DROP TRIGGER IF EXISTS ledger_op_frozen_delete",
         "DROP TRIGGER IF EXISTS ledger_op_never_replanned",
         "DROP TRIGGER IF EXISTS ledger_step_frozen_edit",
+        "DROP TRIGGER IF EXISTS ledger_step_frozen_delete",
+        "DROP TRIGGER IF EXISTS ledger_step_frozen_replace",
         "DROP TRIGGER IF EXISTS ledger_step_frozen_comp",
         "DROP TRIGGER IF EXISTS ledger_step_frozen_add",
         "DROP INDEX IF EXISTS uq_member_file",

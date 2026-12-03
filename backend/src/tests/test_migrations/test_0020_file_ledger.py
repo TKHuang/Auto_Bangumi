@@ -180,6 +180,7 @@ def test_0020_round_trip_keeps_every_row_and_slot_link(migrated):
     after_down = _schema(db)
     assert not LEDGER_TABLES & {name for _, name in after_down["names"]}
     assert not ADDED_COLUMNS & {*after_down["columns"]["slot_member"], *after_down["columns"]["episode_slot"]}
+    assert after_down["triggers"] == {}
     _alembic(cwd, "upgrade", "head")
     assert _digest(db) == before
     assert _health(db) == ([], [("ok",)])
@@ -200,6 +201,10 @@ def test_0020_makes_what_create_all_makes(tmp_path):
     engine.dispose()
     got, want = _schema(migrated), _schema(created)
     assert got["triggers"] == want["triggers"] == {sql.split()[2]: sql for sql in LEDGER_TRIGGERS}
+    assert set(got["triggers"]) == {
+        "ledger_step_frozen_add", "ledger_step_frozen_comp", "ledger_step_frozen_replace",
+        "ledger_step_frozen_delete", "ledger_step_frozen_edit", "ledger_op_never_replanned",
+        "ledger_op_frozen_delete", "ledger_slot_release"}
     assert got["columns"] == want["columns"]
     assert got["nullability"] == want["nullability"]
     ledger_indexes = {name for kind, name in got["names"] if kind == "index"} & LEDGER_INDEXES
@@ -346,3 +351,58 @@ def test_0020_freezes_a_running_ops_steps(migrated):
         _raises(con, "INSERT INTO torrent_manifest(info_hash, source, root_name, file_count, total_size)"
                 " VALUES (NULL, 'torrent_file', 'r', 0, 0)", match="NOT NULL")
         con.rollback()
+
+
+# Regressions of the second U1 review round (2026-12-03): a running op's
+# steps can be neither deleted nor replaced, with or without recursive
+# triggers, and a compensation names a step of its own op and file.
+
+
+def _running_op(con: sqlite3.Connection, files: list[int], slot: int) -> tuple[int, int, int]:
+    op = con.execute("INSERT INTO ledger_op(account_key, kind, trigger, state)"
+                     " VALUES ('legacy', 'switch', 'owner', 'planned')").lastrowid
+    add = "INSERT INTO ledger_step(op_id, seq, file_ref, action, to_placement, target_slot_id) VALUES (?, ?, ?, ?, ?, ?)"
+    first = con.execute(add, (op, 1, files[0], "move", "official", slot)).lastrowid
+    second = con.execute(add, (op, 2, files[1], "move", "shelf", slot)).lastrowid
+    con.execute("UPDATE ledger_op SET state = 'running' WHERE id = ?", (op,))
+    return op, first, second
+
+
+@pytest.mark.integration
+@pytest.mark.parametrize("recursive", [0, 1])
+def test_0020_never_deletes_or_replaces_a_running_ops_steps(migrated, recursive):
+    _, db, ids, _ = migrated
+    with closing(_connect(db)) as con:
+        con.execute(f"PRAGMA recursive_triggers = {recursive}")
+        files = [r[0] for r in con.execute("SELECT id FROM cloud_file ORDER BY id")]
+        op, first, second = _running_op(con, files, ids["slot_one"])
+        _raises(con, "DELETE FROM ledger_step WHERE id = ?", (first,), "never deleted")
+        _raises(con, "DELETE FROM ledger_step WHERE op_id = ?", (op,), "never deleted")
+        _raises(con, "DELETE FROM ledger_op WHERE id = ?", (op,), "never deleted")
+        replace = ("INSERT OR REPLACE INTO ledger_step(id, op_id, seq, file_ref, action, to_placement, required,"
+                   " compensates) VALUES (?, ?, ?, ?, 'trash', 'trash', 0, ?)")
+        _raises(con, replace, (first, op, 1, files[0], first), "never replaced")
+        _raises(con, replace, (None, op, 2, files[1], second), "never replaced")
+        _raises(con, replace, (first, op, 9, files[0], None), "never replaced")
+        assert con.execute("SELECT id, seq, file_ref, action, required FROM ledger_step WHERE op_id = ? ORDER BY seq",
+                           (op,)).fetchall() == [(first, 1, files[0], "move", 1), (second, 2, files[1], "move", 1)]
+
+        other, other_first, _ = _running_op(con, files, ids["slot_two"])
+        add_comp = ("INSERT INTO ledger_step(op_id, seq, file_ref, action, to_placement, compensates)"
+                    " VALUES (?, ?, ?, 'move', 'recovery', ?)")
+        _raises(con, add_comp, (op, 3, files[0], other_first), "already-authorized")
+        _raises(con, add_comp, (op, 3, files[1], first), "already-authorized")
+        _raises(con, add_comp, (op, 3, files[0], 999_999), "already-authorized")
+        con.execute(add_comp, (op, 3, files[0], first))
+
+        planned = con.execute("INSERT INTO ledger_op(account_key, kind, trigger, state)"
+                              " VALUES ('legacy', 'switch', 'owner', 'planned')").lastrowid
+        con.execute("INSERT INTO ledger_step(op_id, seq, file_ref, action, to_placement) VALUES (?, 1, ?, 'move', 'shelf')",
+                    (planned, files[2]))
+        con.execute("INSERT OR REPLACE INTO ledger_step(op_id, seq, file_ref, action, to_placement)"
+                    " VALUES (?, 1, ?, 'move', 'recovery')", (planned, files[2]))
+        con.execute("DELETE FROM ledger_op WHERE id = ?", (planned,))
+        assert con.execute("SELECT count(*) FROM ledger_step WHERE op_id = ?", (planned,)).fetchone() == (0,)
+        con.commit()
+    _alembic(migrated[0], "downgrade", "0019_add_rename_error")
+    assert _schema(db)["triggers"] == {} and _health(db) == ([], [("ok",)])

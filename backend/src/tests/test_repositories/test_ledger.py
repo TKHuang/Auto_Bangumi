@@ -587,6 +587,22 @@ class TestVerifiedOnlyByEvidence:
                                           seen=Seen.TRASHED)
         assert await repo.verify_step(first, StepState.PENDING, parent_id="P", name=first.to_name)
 
+    async def test_an_op_with_no_steps_never_commits(self, repo, session):
+        empty = LedgerOp(account_key=ACCOUNT, kind="reject", trigger="owner", state=OpState.PLANNED)
+        session.add(empty)
+        await session.flush()
+        assert await repo.advance(empty.id, OpState.PLANNED, OpState.RUNNING)
+        assert not await repo.advance(empty.id, OpState.RUNNING, OpState.COMMITTED)
+        assert await session.scalar(select(LedgerOp.state).where(LedgerOp.id == empty.id)) is OpState.RUNNING
+
+    async def test_a_running_op_whose_steps_are_deleted_never_commits(self, repo, world, session):
+        op, *_ = await replace_op(repo, world)
+        await repo.advance(op.id, OpState.PLANNED, OpState.RUNNING)
+        with pytest.raises(IntegrityError, match="never deleted"):
+            async with session.begin_nested():
+                await session.execute(text("DELETE FROM ledger_step WHERE op_id = :id"), {"id": op.id})
+        assert not await repo.advance(op.id, OpState.RUNNING, OpState.COMMITTED)
+
 
 @pytest.mark.integration
 class TestSettleAndAttemptAccounts:
