@@ -349,8 +349,10 @@ Spec == Init /\ [][Next]_vars
 CompleteImpliesManifest ==
     state = "complete" => manifest /\ Required \subseteq ledger /\ Required \subseteq completedOn
 
-\* A file the owner dropped into the folder is never in the ledger, even
-\* when it is named like one the torrent promises.
+\* A file the owner dropped into the folder outside the task's root is never
+\* in the ledger, even when it is named like one the torrent promises.
+\* (Drop puts owner files beside the root only: one inside the task's root
+\* with the right name and size is taken for the download, out of scope.)
 ForeignNeverLedgered == ledger \cap Foreign = {}
 
 \* However the drive leaves files out of a listing, and whatever left the
