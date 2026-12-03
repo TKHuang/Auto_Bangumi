@@ -5,9 +5,12 @@ move them.
 ``cloud_file.placement`` is where AutoBangumi put a file (written only after
 a read-back by file id shows it there); ``seen*`` is what the cloud last
 showed. A ``ledger_op`` names every file it may touch in its steps before it
-runs: two triggers freeze that set once the op leaves ``planned``, and let a
-compensating step name only a file already in it. Migration
-``0020_file_ledger`` creates the same tables, indexes and triggers.
+runs: triggers freeze that set and every step's plan once the op leaves
+``planned`` (no new step, no edited step, no way back to ``planned``), and
+let a compensating step name only a file already in it. Deleting an episode
+slot (a card's last rule, its feed) gives up the official name its files
+held: they become ``gone``, AutoBangumi's no longer, and keep no slot.
+Migration ``0020_file_ledger`` creates the same tables, indexes and triggers.
 """
 
 from __future__ import annotations
@@ -70,6 +73,41 @@ FROZEN_COMP_TRIGGER = (
     "  SELECT RAISE(ABORT, 'compensation step may only reference an already-authorized file_ref');\n"
     "END"
 )
+FROZEN_EDIT_TRIGGER = (
+    "CREATE TRIGGER ledger_step_frozen_edit BEFORE UPDATE ON ledger_step\n"
+    "WHEN ((SELECT state FROM ledger_op WHERE id = OLD.op_id) <> 'planned'\n"
+    "      OR (SELECT state FROM ledger_op WHERE id = NEW.op_id) <> 'planned')\n"
+    "  AND (NEW.op_id IS NOT OLD.op_id OR NEW.seq IS NOT OLD.seq OR NEW.file_ref IS NOT OLD.file_ref\n"
+    "       OR NEW.action IS NOT OLD.action OR NEW.from_parent_id IS NOT OLD.from_parent_id\n"
+    "       OR NEW.from_name IS NOT OLD.from_name OR NEW.to_parent_id IS NOT OLD.to_parent_id\n"
+    "       OR NEW.to_name IS NOT OLD.to_name OR NEW.to_placement IS NOT OLD.to_placement\n"
+    "       OR NEW.target_slot_id IS NOT OLD.target_slot_id OR NEW.required IS NOT OLD.required\n"
+    "       OR NEW.compensates IS NOT OLD.compensates)\n"
+    "BEGIN\n"
+    "  SELECT RAISE(ABORT, 'a step keeps its plan once its op leaves planned');\n"
+    "END"
+)
+NEVER_REPLANNED_TRIGGER = (
+    "CREATE TRIGGER ledger_op_never_replanned BEFORE UPDATE OF state ON ledger_op\n"
+    "WHEN OLD.state <> 'planned' AND NEW.state = 'planned'\n"
+    "BEGIN\n"
+    "  SELECT RAISE(ABORT, 'an op that left planned never goes back to planned');\n"
+    "END"
+)
+SLOT_RELEASE_TRIGGER = (
+    "CREATE TRIGGER ledger_slot_release BEFORE DELETE ON episode_slot\n"
+    "BEGIN\n"
+    "  UPDATE cloud_file SET placement = 'gone', slot_id = NULL\n"
+    "  WHERE slot_id = OLD.id AND placement = 'official';\n"
+    "END"
+)
+"""SQLite runs it for a slot an ``ON DELETE CASCADE`` of its series deletes
+too, before ``cloud_file.slot_id``'s ``SET NULL``: without it that SET NULL
+would leave an official video with no slot, which the CHECK refuses."""
+
+LEDGER_TRIGGERS = (
+    FROZEN_ADD_TRIGGER, FROZEN_COMP_TRIGGER, FROZEN_EDIT_TRIGGER, NEVER_REPLANNED_TRIGGER, SLOT_RELEASE_TRIGGER
+)
 
 
 def _checked(enum_class: type[enum.Enum], name: str) -> Enum:
@@ -92,7 +130,7 @@ class TorrentManifest(Base):
 
     __tablename__ = "torrent_manifest"
 
-    info_hash: Mapped[str] = mapped_column(String, primary_key=True)
+    info_hash: Mapped[str] = mapped_column(String, primary_key=True, nullable=False)
     source: Mapped[ManifestSource] = mapped_column(_checked(ManifestSource, "manifest_source"), nullable=False)
     root_name: Mapped[str] = mapped_column(String, nullable=False)
     file_count: Mapped[int] = mapped_column(Integer, nullable=False)
@@ -119,7 +157,10 @@ class ManifestEntry(Base):
 
 
 class DownloadAttempt(Base):
-    """One submit of a torrent to the cloud, into its own inbox folder."""
+    """One submit of a torrent to the cloud, into its own inbox folder.
+
+    ``torrent_id`` becomes NULL when the torrent row is deleted (a card or a
+    feed deleted): the attempt, its hash and its files stay in the ledger."""
 
     __tablename__ = "download_attempt"
     __table_args__ = (
@@ -128,14 +169,12 @@ class DownloadAttempt(Base):
         Index("uq_attempt_task", "account_key", "pikpak_task_id", unique=True,
               sqlite_where=text("pikpak_task_id IS NOT NULL")),
         Index("uq_attempt_live", "torrent_id", unique=True,
-              sqlite_where=text("state IN ('submitting','downloading','inventorying')")),
+              sqlite_where=text("torrent_id IS NOT NULL AND state IN ('submitting','downloading','inventorying')")),
         {"sqlite_autoincrement": True},
     )
 
     id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
-    torrent_id: Mapped[int] = mapped_column(
-        Integer, ForeignKey("torrent.id", ondelete="RESTRICT"), nullable=False
-    )
+    torrent_id: Mapped[Optional[int]] = mapped_column(Integer, ForeignKey("torrent.id", ondelete="SET NULL"))
     info_hash: Mapped[str] = mapped_column(String, nullable=False)
     account_key: Mapped[str] = mapped_column(String, nullable=False)
     state: Mapped[AttemptState] = mapped_column(_checked(AttemptState, "attempt_state"), nullable=False)
@@ -243,7 +282,13 @@ class OfficialTarget(Base):
 
 
 class LedgerStep(Base):
-    """One cloud change of an op; the op's steps' ``file_ref`` set is all it may touch."""
+    """One cloud change of an op; the op's steps' ``file_ref`` set is all it may touch.
+
+    ``target_slot_id``: the slot the file belongs to once the step is
+    verified (a step into an episode's Season folder or ``.versions/``).
+    The step that puts a video there as ``official`` is where the slot
+    switches to it. No foreign key: slot ids are never reused, and a step
+    keeps its plan after its slot is deleted."""
 
     __tablename__ = "ledger_step"
     __table_args__ = (
@@ -264,7 +309,8 @@ class LedgerStep(Base):
     from_name: Mapped[Optional[str]] = mapped_column(String)
     to_parent_id: Mapped[Optional[str]] = mapped_column(String)
     to_name: Mapped[Optional[str]] = mapped_column(String)
-    to_placement: Mapped[Placement] = mapped_column(_plain(Placement), nullable=False)
+    to_placement: Mapped[Placement] = mapped_column(_checked(Placement, "step_placement"), nullable=False)
+    target_slot_id: Mapped[Optional[int]] = mapped_column(Integer)
     required: Mapped[bool] = mapped_column(Boolean, nullable=False, default=True, server_default=text("1"))
     compensates: Mapped[Optional[int]] = mapped_column(Integer, ForeignKey("ledger_step.id"))
     state: Mapped[StepState] = mapped_column(
@@ -293,5 +339,7 @@ class LegacyBindCandidate(Base):
     audited_at: Mapped[datetime] = mapped_column(DateTime, nullable=False, server_default=_NOW)
 
 
-for _trigger in (FROZEN_ADD_TRIGGER, FROZEN_COMP_TRIGGER):
+for _trigger in (FROZEN_ADD_TRIGGER, FROZEN_COMP_TRIGGER, FROZEN_EDIT_TRIGGER):
     event.listen(LedgerStep.__table__, "after_create", DDL(_trigger).execute_if(dialect="sqlite"))
+event.listen(LedgerOp.__table__, "after_create", DDL(NEVER_REPLANNED_TRIGGER).execute_if(dialect="sqlite"))
+event.listen(CloudFile.__table__, "after_create", DDL(SLOT_RELEASE_TRIGGER).execute_if(dialect="sqlite"))

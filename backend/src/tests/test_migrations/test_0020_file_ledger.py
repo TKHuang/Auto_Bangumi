@@ -17,7 +17,7 @@ import pytest
 from sqlalchemy import create_engine
 
 from module.domain.models import Base
-from module.domain.models.ledger import FROZEN_ADD_TRIGGER, FROZEN_COMP_TRIGGER
+from module.domain.models.ledger import LEDGER_TRIGGERS
 
 BACKEND_DIR = Path(__file__).resolve().parent.parent.parent.parent
 STAMP = "2026-12-01 00:00:00"
@@ -119,7 +119,12 @@ def _schema(path: Path) -> dict:
         triggers = dict(db.execute("SELECT name, sql FROM sqlite_master WHERE type = 'trigger' AND name LIKE 'ledger%'"))
         columns = {t: sorted(r[1] for r in db.execute(f"PRAGMA table_info({t})"))
                    for t in LEDGER_TABLES | {"slot_member", "episode_slot"}}
-        return {"names": names, "triggers": triggers, "columns": columns}
+        # (name, NOT NULL, primary key) of each ledger column; a rowid alias
+        # (INTEGER PRIMARY KEY) is never NULL whatever it declares.
+        nullability = {t: sorted((r[1], bool(r[3]) or (r[5] == 1 and r[2].upper() == "INTEGER"), r[5])
+                                 for r in db.execute(f"PRAGMA table_info({t})"))
+                       for t in LEDGER_TABLES}
+        return {"names": names, "triggers": triggers, "columns": columns, "nullability": nullability}
 
 
 @pytest.fixture
@@ -194,9 +199,9 @@ def test_0020_makes_what_create_all_makes(tmp_path):
     Base.metadata.create_all(engine)
     engine.dispose()
     got, want = _schema(migrated), _schema(created)
-    assert got["triggers"] == want["triggers"] == {
-        "ledger_step_frozen_add": FROZEN_ADD_TRIGGER, "ledger_step_frozen_comp": FROZEN_COMP_TRIGGER}
+    assert got["triggers"] == want["triggers"] == {sql.split()[2]: sql for sql in LEDGER_TRIGGERS}
     assert got["columns"] == want["columns"]
+    assert got["nullability"] == want["nullability"]
     ledger_indexes = {name for kind, name in got["names"] if kind == "index"} & LEDGER_INDEXES
     assert ledger_indexes == LEDGER_INDEXES
     assert ledger_indexes <= {name for kind, name in want["names"] if kind == "index"}
@@ -240,3 +245,104 @@ def test_0020_database_guards(migrated):
         _raises(con, "UPDATE slot_member SET file_ref = ? WHERE id = ?", (stranger, ids["active_unknown"]),
                 "UNIQUE constraint failed: slot_member.file_ref")
         _raises(con, "DELETE FROM cloud_file WHERE id = ?", (mine,), "FOREIGN KEY")
+
+
+# Regressions of the U1 reviews (2026-12-03).
+
+
+def _version(path: Path) -> str:
+    with closing(sqlite3.connect(path)) as db:
+        return db.execute("SELECT version_num FROM alembic_version").fetchone()[0]
+
+
+def _alembic_fails(cwd: Path, command: str, target: str) -> str:
+    env = os.environ.copy()
+    env.pop("AB_ALEMBIC_DB_URL", None)
+    done = subprocess.run(
+        [sys.executable, "-m", "alembic", "-c", str(BACKEND_DIR / "alembic.ini"), command, target],
+        cwd=cwd, env=env, capture_output=True, text=True,
+    )
+    assert done.returncode != 0
+    return done.stderr
+
+
+@pytest.mark.integration
+def test_0020_leaves_members_sharing_one_file_id_for_the_owner(tmp_path):
+    (tmp_path / "data").mkdir()
+    db = tmp_path / "data" / "bangumi.db"
+    _alembic(tmp_path, "upgrade", "0019_add_rename_error")
+    ids = _seed(db)
+    with closing(_connect(db)) as con, con:
+        con.execute("UPDATE slot_member SET cloud_file_id = 'cf-active' WHERE id = ?", (ids["spare_known"],))
+        con.execute("UPDATE slot_member SET cloud_file_id = '' WHERE id = ?", (ids["held"],))
+    before = _digest(db)
+    _alembic(tmp_path, "upgrade", "head")
+    assert _digest(db) == before and _health(db) == ([], [("ok",)])
+    with closing(sqlite3.connect(db)) as con:
+        assert [r[0] for r in con.execute("SELECT file_id FROM cloud_file ORDER BY file_id")] == ["cf-trashed"]
+        members = dict((m, (cf, ref, binding)) for m, cf, ref, binding in con.execute(
+            "SELECT id, cloud_file_id, file_ref, binding FROM slot_member"))
+    assert members[ids["active_known"]] == ("cf-active", None, "unverified")
+    assert members[ids["spare_known"]] == ("cf-active", None, "unverified")
+    assert members[ids["held"]] == ("", None, "unverified")
+    trashed = members[ids["trashed"]]
+    assert trashed[0] == "cf-trashed" and trashed[1] is not None and trashed[2] == "verified"
+
+
+@pytest.mark.integration
+def test_0020_failing_halfway_leaves_0019_and_runs_again(tmp_path):
+    (tmp_path / "data").mkdir()
+    db = tmp_path / "data" / "bangumi.db"
+    _alembic(tmp_path, "upgrade", "0019_add_rename_error")
+    _seed(db)
+    before, schema_before = _digest(db), _schema(db)["names"]
+    with closing(_connect(db)) as con, con:
+        con.execute("CREATE TRIGGER block_backfill BEFORE UPDATE OF file_ref ON slot_member"
+                    " BEGIN SELECT RAISE(ABORT, 'injected failure'); END")
+    assert "injected failure" in _alembic_fails(tmp_path, "upgrade", "head")
+    assert _version(db) == "0019_add_rename_error"
+    assert _schema(db)["names"] - {("trigger", "block_backfill")} == schema_before
+    assert _digest(db) == before
+    with closing(_connect(db)) as con, con:
+        con.execute("DROP TRIGGER block_backfill")
+    _alembic(tmp_path, "upgrade", "head")
+    assert _version(db) == "0020_file_ledger" and _digest(db) == before
+    assert _health(db) == ([], [("ok",)])
+
+
+@pytest.mark.integration
+def test_0020_keeps_deleting_torrents_and_series_as_before(migrated):
+    _, db, ids, _ = migrated
+    with closing(_connect(db)) as con, con:
+        con.execute("DELETE FROM torrent WHERE bangumi_id IS NOT NULL")
+        con.execute("DELETE FROM bangumi")
+        con.execute("DELETE FROM series")
+        assert con.execute("SELECT count(*), count(torrent_id) FROM download_attempt").fetchone() == (2, 0)
+        assert con.execute("SELECT file_id, placement, slot_id FROM cloud_file ORDER BY file_id").fetchall() == [
+            ("cf-active", "gone", None), ("cf-spare", "shelf", None), ("cf-trashed", "trash", None)]
+    assert _health(db) == ([], [("ok",)])
+
+
+@pytest.mark.integration
+def test_0020_freezes_a_running_ops_steps(migrated):
+    _, db, ids, _ = migrated
+    with closing(_connect(db)) as con:
+        files = [r[0] for r in con.execute("SELECT id FROM cloud_file ORDER BY id")]
+        op = con.execute("INSERT INTO ledger_op(account_key, kind, trigger, state)"
+                         " VALUES ('legacy', 'switch', 'owner', 'planned')").lastrowid
+        step = con.execute("INSERT INTO ledger_step(op_id, seq, file_ref, action, to_placement, target_slot_id)"
+                           " VALUES (?, 1, ?, 'move', 'shelf', ?)", (op, files[0], ids["slot_one"])).lastrowid
+        con.execute("UPDATE ledger_step SET to_name = 'edited while planned' WHERE id = ?", (step,))
+        con.execute("UPDATE ledger_op SET state = 'running' WHERE id = ?", (op,))
+        for column, value in (("file_ref", files[1]), ("to_placement", "trash"), ("to_name", "x"),
+                              ("target_slot_id", ids["slot_two"]), ("required", 0)):
+            _raises(con, f"UPDATE ledger_step SET {column} = ? WHERE id = ?", (value, step), "keeps its plan")
+        con.execute("UPDATE ledger_step SET state = 'sent', detail = 'sent' WHERE id = ?", (step,))
+        _raises(con, "UPDATE ledger_op SET state = 'planned' WHERE id = ?", (op,), "never goes back to planned")
+        planned = con.execute("INSERT INTO ledger_op(account_key, kind, trigger, state)"
+                              " VALUES ('legacy', 'switch', 'owner', 'planned')").lastrowid
+        _raises(con, "INSERT INTO ledger_step(op_id, seq, file_ref, action, to_placement) VALUES (?, 1, ?, 'move', 'nowhere')",
+                (planned, files[0]), "CHECK constraint failed")
+        _raises(con, "INSERT INTO torrent_manifest(info_hash, source, root_name, file_count, total_size)"
+                " VALUES (NULL, 'torrent_file', 'r', 0, 0)", match="NOT NULL")
+        con.rollback()
