@@ -5,8 +5,11 @@
    still says the listing is complete, #5), a task that shows up in the task
    list late or never in the folder (its root file not there yet), a
    manifest that may never be fetched, recorded files that leave the folder,
-   and the owner dropping their own files (named like the torrent's) and
-   tasks into the attempt's inbox folder.
+   the owner dropping their own files (named like the torrent's) and tasks
+   into the attempt's inbox folder, the task's phase (running, complete or
+   error) that one read of the task list may not show (unavailable), an
+   optional entry (a subtitle) that arrives last, and the root or the
+   folder lost once the task is complete.
 
    Code: backend/src/module/services/inbox.py (InboxService)
      MakeFolder      submit / _make_folder: ensure_folder + create_child_folder,
@@ -26,18 +29,25 @@
      StartInventory  advance / _check_download -> inventorying. The code
                      waits for a live complete root file or a finished task;
                      the model lets it start at any time, a superset.
-     Inventory       _inventory + _settle: walk(folder), record_file for each
-                     complete file under the task's root that match_manifest
-                     names; a recorded file counts only when this walk shows
-                     it or a stat by its id finds it under the root; complete
-                     only when the walk is exhaustive, every required entry
-                     counts and one of them is a video
+     Inventory       _inventory + _settle: _task_phase first (the phase, or
+                     unavailable when the read fails or leaves it out); an
+                     error, or a complete task whose root or folder is lost,
+                     fails the attempt; else walk(folder), record_file for
+                     each complete file under the task's root that
+                     match_manifest names; a recorded file counts only when
+                     this walk shows it or a stat by its id finds it under
+                     the root; complete only when the walk is exhaustive,
+                     every required entry counts and one of them is a video,
+                     and, unless the task read complete, every entry counts
+                     (the optional ones too)
    Environment: Arrive (a torrent file lands), Leave (a file there is
    deleted, trashed or moved out), Drop (an owner file, outside the task's
    root, named like a required entry), Stranger (an owner task into the
    folder), Visible (the task list catches up), Cooled (the 10 minute
    cooldown passes, with no promise that the task is listed by then), Fetch
-   (the .torrent manifest is fetched and its hash checked).
+   (the .torrent manifest is fetched and its hash checked), TaskComplete
+   (once every entry was written), TaskError, LoseRoot (the owner trashes or
+   deletes the finished task's root, or its folder).
 
    OldListing: the renamer before U3: whatever one listing shows is the
    download. OldRecover: a crashed submit is found again by its hash
@@ -45,7 +55,11 @@
    outcome was sent again into the same folder (at once after forgetting an
    old task, or after the cooldown). OldEvidence: U3 round 1: a recorded
    file counted whether or not it was still there. ScopeToRoot FALSE: the
-   whole folder is matched against the manifest, not the task's root. *)
+   whole folder is matched against the manifest, not the task's root.
+   OldTaskRead: U3 round 2: a read of the task list that failed or left the
+   task out let optional entries stay missing, as a complete one does.
+   OldInventoryEnds: U3 round 2: once inventorying, a task in error or a
+   lost root kept the attempt waiting for good. *)
 EXTENDS Naturals, FiniteSets
 
 CONSTANTS
@@ -60,7 +74,9 @@ CONSTANTS
     OldEvidence,        \* TRUE: a recorded file counts though it left
     ScopeToRoot,        \* FALSE: files outside the task's root are matched too
     RecoverChecksTried, \* FALSE: recovery takes a lone task even when it never sent one
-    OwnerTasks          \* TRUE: the owner may add a download into the attempt's folder
+    OwnerTasks,         \* TRUE: the owner may add a download into the attempt's folder
+    OldTaskRead,        \* TRUE: an unavailable task read lets optional entries be missing
+    OldInventoryEnds    \* TRUE: inventorying never fails on an error or a lost root
 
 None == 0
 OldTask == 100          \* a finished attempt's task of the same hash
@@ -70,10 +86,13 @@ Twin == CHOOSE e \in Required : TRUE   \* the entry an owner file is named like
 
 VARIABLES state, folder, mine, visible, stranger, returned, recorded, cooled,
           problem, arrived, gone, dropped, manifest, ledger, completedOn, recovered,
-          tried, notSent
+          tried, notSent, phase, rootLost, lastRead
 vars == <<state, folder, mine, visible, stranger, returned, recorded, cooled,
           problem, arrived, gone, dropped, manifest, ledger, completedOn, recovered,
-          tried, notSent>>
+          tried, notSent, phase, rootLost, lastRead>>
+
+Optional == Entries \ Required
+Reads == {"none", "running", "complete", "error", "unavailable", "lost"}
 
 TypeOK ==
     /\ state \in {"submitting", "downloading", "inventorying", "complete", "failed"}
@@ -94,6 +113,9 @@ TypeOK ==
     /\ recovered \in BOOLEAN
     /\ tried \in BOOLEAN
     /\ notSent \in BOOLEAN
+    /\ phase \in {"running", "complete", "error"}
+    /\ rootLost \in BOOLEAN
+    /\ lastRead \in Reads
 
 Init ==
     /\ state = "submitting"
@@ -114,6 +136,9 @@ Init ==
     /\ recovered = FALSE
     /\ tried = FALSE
     /\ notSent = FALSE
+    /\ phase = "running"
+    /\ rootLost = FALSE
+    /\ lastRead = "none"
 
 InFolder == mine \cup (IF stranger THEN {StrangerTask} ELSE {})
 Listed == InFolder \cap visible
@@ -122,7 +147,7 @@ MakeFolder ==
     /\ state = "submitting" /\ ~folder
     /\ folder' = TRUE
     /\ UNCHANGED <<state, mine, visible, stranger, returned, recorded, cooled, problem,
-                   arrived, gone, dropped, manifest, ledger, completedOn, recovered, tried, notSent>>
+                   arrived, gone, dropped, manifest, ledger, completedOn, recovered, tried, notSent, phase, rootLost, lastRead>>
 
 \* The code sends only into a folder whose listing shows no file and whose
 \* task list shows no task, again only after the cooldown, and never again
@@ -141,7 +166,7 @@ Send ==
     /\ tried' = TRUE
     /\ notSent' = FALSE
     /\ UNCHANGED <<state, folder, visible, stranger, recorded, problem, arrived, gone, dropped,
-                   manifest, ledger, completedOn, recovered>>
+                   manifest, ledger, completedOn, recovered, phase, rootLost, lastRead>>
 
 SendUncertain ==
     /\ CanSend
@@ -152,7 +177,7 @@ SendUncertain ==
     /\ tried' = TRUE
     /\ notSent' = FALSE
     /\ UNCHANGED <<state, folder, visible, stranger, returned, recorded, problem, arrived, gone,
-                   dropped, manifest, ledger, completedOn, recovered>>
+                   dropped, manifest, ledger, completedOn, recovered, phase, rootLost, lastRead>>
 
 SendRefused ==
     /\ CanSend
@@ -160,7 +185,7 @@ SendRefused ==
     /\ tried' = TRUE
     /\ notSent' = TRUE
     /\ UNCHANGED <<state, folder, mine, visible, stranger, returned, recorded, problem,
-                   arrived, gone, dropped, manifest, ledger, completedOn, recovered>>
+                   arrived, gone, dropped, manifest, ledger, completedOn, recovered, phase, rootLost, lastRead>>
 
 RecordReturned ==
     /\ state = "submitting" /\ returned # None
@@ -168,13 +193,13 @@ RecordReturned ==
     /\ state' = "downloading"
     /\ returned' = None
     /\ UNCHANGED <<folder, mine, visible, stranger, cooled, problem, arrived, gone, dropped,
-                   manifest, ledger, completedOn, recovered, tried, notSent>>
+                   manifest, ledger, completedOn, recovered, tried, notSent, phase, rootLost, lastRead>>
 
 Crash ==
     /\ returned # None
     /\ returned' = None
     /\ UNCHANGED <<state, folder, mine, visible, stranger, recorded, cooled, problem,
-                   arrived, gone, dropped, manifest, ledger, completedOn, recovered, tried, notSent>>
+                   arrived, gone, dropped, manifest, ledger, completedOn, recovered, tried, notSent, phase, rootLost, lastRead>>
 
 Unsent == ~tried \/ notSent
 
@@ -203,21 +228,22 @@ Recover ==
        ELSE FALSE
     /\ recovered' = (state' = "downloading")
     /\ UNCHANGED <<folder, mine, visible, stranger, returned, cooled, arrived, gone, dropped,
-                   manifest, ledger, completedOn, tried, notSent>>
+                   manifest, ledger, completedOn, tried, notSent, phase, rootLost, lastRead>>
 
 StartInventory ==
     /\ state = "downloading"
     /\ state' = "inventorying"
     /\ UNCHANGED <<folder, mine, visible, stranger, returned, recorded, cooled, problem,
-                   arrived, gone, dropped, manifest, ledger, completedOn, recovered, tried, notSent>>
+                   arrived, gone, dropped, manifest, ledger, completedOn, recovered, tried, notSent, phase, rootLost, lastRead>>
 
-\* One walk: any part of what is in the folder, saying exhaustive or not
-\* whatever it left out (#5); and a stat by id of recorded files the walk
-\* left out, which finds some of those still there.
+\* One read of the task list, then one walk: any part of what is in the
+\* folder, saying exhaustive or not whatever it left out (#5); and a stat by
+\* id of recorded files the walk left out, which finds some of those still
+\* there.
 Inventory ==
     /\ state = "inventorying"
-    /\ \E seen \in SUBSET (arrived \cup dropped), statSeen \in SUBSET (ledger \cap arrived),
-          exhaustive \in BOOLEAN :
+    /\ \E read \in {phase, "unavailable"}, seen \in SUBSET (arrived \cup dropped),
+          statSeen \in SUBSET (ledger \cap arrived), exhaustive \in BOOLEAN :
         LET inRoot == seen \cap Entries
             claimed == IF ScopeToRoot THEN {} ELSE seen \cap dropped
             standIn == IF claimed # {} THEN {Twin} ELSE {}
@@ -226,61 +252,91 @@ Inventory ==
                    ELSE ledger
             counted == IF OldEvidence THEN (new \cap Entries) \cup standIn
                        ELSE inRoot \cup statSeen \cup standIn
+            relaxed == read = "complete" \/ (OldTaskRead /\ read = "unavailable")
             done == IF OldListing THEN exhaustive /\ new \cap Videos # {}
-                    ELSE manifest /\ exhaustive /\ Required \subseteq counted /\ counted \cap Videos # {}
-        IN /\ ledger' = new
-           /\ IF done THEN state' = "complete" /\ completedOn' = arrived
-              ELSE UNCHANGED <<state, completedOn>>
+                    ELSE /\ manifest /\ exhaustive /\ Required \subseteq counted /\ counted \cap Videos # {}
+                         /\ (relaxed \/ Entries \subseteq counted)
+            lost == read = "complete" /\ rootLost
+            ends == ~OldInventoryEnds /\ (read = "error" \/ lost)
+        IN /\ lastRead' = IF lost THEN "lost" ELSE read
+           /\ IF ends
+              THEN /\ state' = "failed"
+                   /\ UNCHANGED <<ledger, completedOn>>
+              ELSE /\ ledger' = new
+                   /\ IF done /\ ~(read = "error" \/ lost)
+                      THEN state' = "complete" /\ completedOn' = arrived
+                      ELSE UNCHANGED <<state, completedOn>>
     /\ UNCHANGED <<folder, mine, visible, stranger, returned, recorded, cooled, problem,
-                   arrived, gone, dropped, manifest, recovered, tried, notSent>>
+                   arrived, gone, dropped, manifest, recovered, tried, notSent, phase, rootLost>>
 
 Arrive ==
-    /\ InFolder # {}
+    /\ InFolder # {} /\ phase = "running"
     /\ \E e \in Entries \ (arrived \cup gone) : arrived' = arrived \cup {e}
     /\ UNCHANGED <<state, folder, mine, visible, stranger, returned, recorded, cooled, problem,
-                   gone, dropped, manifest, ledger, completedOn, recovered, tried, notSent>>
+                   gone, dropped, manifest, ledger, completedOn, recovered, tried, notSent, phase, rootLost, lastRead>>
 
 Leave ==
     /\ \E e \in arrived :
         /\ arrived' = arrived \ {e}
         /\ gone' = gone \cup {e}
     /\ UNCHANGED <<state, folder, mine, visible, stranger, returned, recorded, cooled, problem,
-                   dropped, manifest, ledger, completedOn, recovered, tried, notSent>>
+                   dropped, manifest, ledger, completedOn, recovered, tried, notSent, phase, rootLost, lastRead>>
 
 Drop ==
     /\ folder
     /\ \E x \in Foreign \ dropped : dropped' = dropped \cup {x}
     /\ UNCHANGED <<state, folder, mine, visible, stranger, returned, recorded, cooled, problem,
-                   arrived, gone, manifest, ledger, completedOn, recovered, tried, notSent>>
+                   arrived, gone, manifest, ledger, completedOn, recovered, tried, notSent, phase, rootLost, lastRead>>
 
 Stranger ==
     /\ OwnerTasks /\ folder /\ ~stranger
     /\ stranger' = TRUE
     /\ visible' = visible \cup {StrangerTask}
     /\ UNCHANGED <<state, folder, mine, returned, recorded, cooled, problem, arrived, gone, dropped,
-                   manifest, ledger, completedOn, recovered, tried, notSent>>
+                   manifest, ledger, completedOn, recovered, tried, notSent, phase, rootLost, lastRead>>
 
 Visible ==
     /\ \E t \in mine \ visible : visible' = visible \cup {t}
     /\ UNCHANGED <<state, folder, mine, stranger, returned, recorded, cooled, problem, arrived,
-                   gone, dropped, manifest, ledger, completedOn, recovered, tried, notSent>>
+                   gone, dropped, manifest, ledger, completedOn, recovered, tried, notSent, phase, rootLost, lastRead>>
 
 Cooled ==
     /\ ~cooled
     /\ cooled' = TRUE
     /\ UNCHANGED <<state, folder, mine, visible, stranger, returned, recorded, problem, arrived,
-                   gone, dropped, manifest, ledger, completedOn, recovered, tried, notSent>>
+                   gone, dropped, manifest, ledger, completedOn, recovered, tried, notSent, phase, rootLost, lastRead>>
 
 Fetch ==
     /\ ~manifest
     /\ manifest' = TRUE
     /\ UNCHANGED <<state, folder, mine, visible, stranger, returned, recorded, cooled, problem,
-                   arrived, gone, dropped, ledger, completedOn, recovered, tried, notSent>>
+                   arrived, gone, dropped, ledger, completedOn, recovered, tried, notSent, phase, rootLost, lastRead>>
+
+TaskComplete ==
+    /\ phase = "running" /\ InFolder # {} /\ Entries \subseteq arrived \cup gone
+    /\ phase' = "complete"
+    /\ UNCHANGED <<state, folder, mine, visible, stranger, returned, recorded, cooled, problem, arrived,
+                   gone, dropped, manifest, ledger, completedOn, recovered, tried, notSent, rootLost, lastRead>>
+
+TaskError ==
+    /\ phase = "running" /\ InFolder # {}
+    /\ phase' = "error"
+    /\ UNCHANGED <<state, folder, mine, visible, stranger, returned, recorded, cooled, problem, arrived,
+                   gone, dropped, manifest, ledger, completedOn, recovered, tried, notSent, rootLost, lastRead>>
+
+LoseRoot ==
+    /\ phase = "complete" /\ ~rootLost
+    /\ rootLost' = TRUE
+    /\ gone' = gone \cup arrived
+    /\ arrived' = {}
+    /\ UNCHANGED <<state, folder, mine, visible, stranger, returned, recorded, cooled, problem,
+                   dropped, manifest, ledger, completedOn, recovered, tried, notSent, phase, lastRead>>
 
 Next ==
     \/ MakeFolder \/ Send \/ SendUncertain \/ SendRefused \/ RecordReturned \/ Crash \/ Recover
     \/ StartInventory \/ Inventory
     \/ Arrive \/ Leave \/ Drop \/ Stranger \/ Visible \/ Cooled \/ Fetch
+    \/ TaskComplete \/ TaskError \/ LoseRoot
 
 Spec == Init /\ [][Next]_vars
 
@@ -312,9 +368,22 @@ OneAttemptOneTask ==
 \* Recovery takes a task only once the attempt tried a send of its own.
 RecordsOnlyAfterSend == recorded # None => tried
 
+\* While the task runs, or a read of the task list fails or leaves it out,
+\* an attempt completes only with every entry, the optional ones too, in
+\* the folder: a late subtitle is never left behind.
+OptionalNeverLost ==
+    state = "complete" => lastRead = "complete" \/ Entries \subseteq completedOn
+
+\* An inventory that read the task in error, or complete with its root or
+\* folder lost, ends the attempt: it never stays inventorying, holding the
+\* torrent's one live attempt so the owner cannot retry.
+InventoryEnds == ~(state = "inventorying" /\ lastRead \in {"error", "lost"})
+
 \* Witnesses: each fails when the normal path is reachable.
 NeverComplete == state # "complete"
 NeverRecovered == ~recovered
 NeverOwnerProblem == ~problem
 NeverFailed == state # "failed"
+NeverCompleteUnread == ~(state = "complete" /\ lastRead = "unavailable")
+NeverFailedInInventory == ~(state = "failed" /\ lastRead \in {"error", "lost"})
 =============================================================================

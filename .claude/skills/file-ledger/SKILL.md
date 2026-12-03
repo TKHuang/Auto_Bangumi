@@ -1,6 +1,6 @@
 ---
 name: file-ledger
-description: Model-check (TLA+) one download attempt of the file ledger from its submit to a complete inventory (LedgerInventory), with a crash after any step, a send whose outcome is unknown, a drive that leaves files out of a listing it calls complete, a task list that lags, a manifest that may never be fetched, recorded files that leave the folder, and the owner dropping files (named like the torrent's) and downloads into the attempt's inbox folder. Use before and after changing services/inbox.py (submit, _send, _submit, _record_task, recover_submitting, _recover_unsent, _recover_sent, _check_download, _root, _inventory, _settle, confirm_seen_files), CloudDrive.submit / SubmitRefused, services/torrent_manifest.py, domain/file_classify.py match_manifest, or repositories/ledger.py set_attempt_folder / finished_tasks_of_hash / record_file / settle_file_kind.
+description: Model-check (TLA+) one download attempt of the file ledger from its submit to a complete inventory (LedgerInventory), with a crash after any step, a send whose outcome is unknown, a drive that leaves files out of a listing it calls complete, a task list that lags, a manifest that may never be fetched, recorded files that leave the folder, the owner dropping files (named like the torrent's) and downloads into the attempt's inbox folder, a task that runs, completes or fails and that one read of the task list may not show, an optional subtitle that arrives last, and a finished task's root or folder lost while inventorying. Use before and after changing services/inbox.py (submit, _send, _submit, _record_task, _forget_finished_tasks, recover_submitting, _recover_unsent, _recover_sent, _check_download, _fail, _root, _task_phase, _inventory, _settle, confirm_seen_files), CloudDrive.submit / SubmitRefused, PikPakDrive.submit, services/torrent_manifest.py, domain/file_classify.py match_manifest, domain/ledger_states.py ATTEMPT_NEXT, or repositories/ledger.py set_attempt_folder / finished_attempts_of_hash / record_file / settle_file_kind.
 ---
 
 # File ledger: one attempt's inventory (TLA+)
@@ -12,11 +12,13 @@ An attempt downloads into its own inbox folder `a/<attempt id>`, and the ledger 
 | Rule | Plain sentence | Harm when broken |
 |---|---|---|
 | `CompleteImpliesManifest` | A complete attempt has its manifest, and every required entry (video, unknown) is a ledger file that was really in the folder when it completed. | An episode counts as downloaded with a file missing (#5), or one deleted since it was recorded. |
-| `ForeignNeverLedgered` | A file the owner put in the attempt's folder is never in the ledger, even one named like a file the torrent promises. | A later tidy or reject moves or trashes the owner's file (#1, #7). |
+| `ForeignNeverLedgered` | A file the owner put in the attempt's folder outside the task's root is never in the ledger, even one named like a file the torrent promises. The model's `Drop` puts owner files beside the root only; one put inside the task's root with the right name and size is taken for the download (accepted, sol R2 P2). | A later tidy or reject moves or trashes the owner's file (#1, #7). |
 | `PartialListingNeverCompletes` | However the drive leaves files out of a listing, and whatever left the folder since, the attempt completes only while every required file is really there and recorded. | Same as the first rule, from PikPak's listing (#5). |
 | `OneAttemptOneTask` | The task an attempt records is one it sent, and neither a crash nor a send of unknown outcome makes it send a second. | The ledger follows another attempt's files (#4), or two tasks download into one folder. |
 | `RecordsOnlyAfterSend` | Recovery takes a task only once the attempt began a send of its own (`next_check_at` is set before every send). | Someone else's download is taken for the attempt's. |
-| `NeverComplete`, `NeverRecovered`, `NeverOwnerProblem`, `NeverFailed` | Witnesses: they fail when completion, a recovery, the owner problem and a failed attempt are reachable. | A rule that passes only because nothing happens. |
+| `OptionalNeverLost` | While the task runs, or a read of the task list fails or leaves it out, an attempt completes only with every entry, the optional subtitles too, in the folder. | A subtitle that lands after the video is never recorded (U3 round 2, R2-03). |
+| `InventoryEnds` | An inventory that reads the task in `error`, or complete with its root or folder lost, fails the attempt instead of waiting. | The attempt holds the torrent's one live slot (`uq_attempt_live`) for good; the owner cannot retry (R2-03, R2-05). |
+| `NeverComplete`, `NeverRecovered`, `NeverOwnerProblem`, `NeverFailed`, `NeverCompleteUnread`, `NeverFailedInInventory` | Witnesses: they fail when completion, a recovery, the owner problem, a failed attempt, a completion while the task list lags (every entry here), and an inventory that fails the attempt are reachable. | A rule that passes only because nothing happens. |
 
 ## Run
 
@@ -24,17 +26,19 @@ An attempt downloads into its own inbox folder `a/<attempt id>`, and the ledger 
 scripts/formal/check.sh file-ledger
 ```
 
-About 50 seconds. Configs in `model/`:
+About two minutes. Configs in `model/`:
 
 | Config | What it is | Expected |
 |---|---|---|
-| `Inventory.cfg` | `InboxService` as written: unknown send outcomes, PikPak's lag and partial listings, crashes, files leaving, owner files named like the torrent's. No assumption that a sent task is listed before the cooldown ends | every rule passes, witnesses fail |
+| `Inventory.cfg` | `InboxService` as written: unknown send outcomes, PikPak's lag and partial listings, crashes, files leaving, owner files named like the torrent's, a task that runs, completes or fails and a read of it that may fail, a root lost after the task completes. No assumption that a sent task is listed before the cooldown ends | every rule passes, witnesses fail |
+| `OldTaskRead.cfg` | U3 round 2: a failed or empty read of the task let optional entries stay missing | `OptionalNeverLost` fails |
+| `OldInventoryEnds.cfg` | U3 round 2: once inventorying, a task error or a lost root kept the attempt waiting | `InventoryEnds` fails |
 | `OwnerTasks.cfg` | the same, and the owner may add a download into `a/<id>/` | `OneAttemptOneTask` fails (known finding 1) |
 | `NoTriedCheck.cfg` | recovery without the "began a send" check | `OneAttemptOneTask`, `RecordsOnlyAfterSend` fail |
 | `OldResend.cfg` | U3 round 1: a send of unknown outcome sent again into its folder (at once after forgetting an old task, or after the cooldown) | `OneAttemptOneTask` fails |
-| `OldEvidence.cfg` | U3 round 1: a recorded file counts though it left the folder | `CompleteImpliesManifest`, `PartialListingNeverCompletes` fail |
-| `NoRootScope.cfg` | the whole folder matched against the manifest, not the task's root | `ForeignNeverLedgered` and both completion rules fail |
-| `OldListing.cfg` | the renamer before U3: one listing is the download | `CompleteImpliesManifest`, `ForeignNeverLedgered`, `PartialListingNeverCompletes` fail |
+| `OldEvidence.cfg` | U3 round 1: a recorded file counts though it left the folder | `CompleteImpliesManifest`, `PartialListingNeverCompletes`, `OptionalNeverLost` fail |
+| `NoRootScope.cfg` | the whole folder matched against the manifest, not the task's root | `ForeignNeverLedgered`, both completion rules and `OptionalNeverLost` fail |
+| `OldListing.cfg` | the renamer before U3: one listing is the download | `CompleteImpliesManifest`, `ForeignNeverLedgered`, `PartialListingNeverCompletes`, `OptionalNeverLost` fail |
 | `OldRecover.cfg` | a crashed submit found again by hash (`tasks.file_id_for`) | `OneAttemptOneTask`, `RecordsOnlyAfterSend` fail |
 
 ## Known findings (current code)
@@ -47,6 +51,7 @@ Fixed by the model:
 - U3 round 1 relied on `CooldownCoversLag` (a sent task is listed in its folder before the 10 minute cooldown ends). The review showed it false: a slow torrent's root file is not in the folder yet, and a phantom submit was sent again at once after forgetting an old task. A send of unknown outcome is now never repeated into its folder (`OldResend.cfg` shows the old trace); recovery fails the attempt after `SUBMIT_PATIENCE` instead. Regressions: `test_u3_review_round1.py::TestP1_01*`, `TestP1_02*`.
 - U3 round 1 counted a recorded file that had left the folder (`OldEvidence.cfg`); the inventory now needs this run's walk or a `stat` under the root. Regression: `TestP1_05*`.
 - A file named like a manifest entry outside the task's root was claimed (`NoRootScope.cfg`); the inventory now matches only the root's subtree. Regression: `TestP1_07*`.
+- U3 round 2: a read of the task list that failed or left the task out let a running folder complete without its subtitle (`OldTaskRead.cfg`); only a task read `complete` lets optional entries stay missing now. A task in `error` or a finished task's lost root kept an inventorying attempt waiting for good (`OldInventoryEnds.cfg`); `inventorying -> failed` is an edge now and the inventory reads the task first. Regressions: `test_u3_review_round2.py::TestP1_03*`, `TestP1_05*`.
 
 ## What the model covers
 
@@ -60,17 +65,19 @@ Fixed by the model:
 | `Crash` | any await: what the submit returned is lost |
 | `Recover` | `recover_submitting`: `_recover_unsent` (no send begun or `not_sent`: a listed task or file -> `unmatched_files`; none -> `_send` into an empty folder once `next_check_at` passed) or `_recover_sent` (one task -> recorded; two, or none after `SUBMIT_PATIENCE` -> `failed`). The model fails it at any time, a superset of the patience |
 | `StartInventory` | `_check_download` -> `inventorying` (the code waits for a live complete root file in the folder or a finished task; the model allows it at any time, a superset) |
-| `Inventory` | `_inventory` + `_settle`: `walk`, `_root` (the task's root and its subtree), `match_manifest`, `record_file` only for matched complete files under the root; a recorded file counts from the walk or a `stat` under the root; `complete` only on an exhaustive walk with every required entry counted and a video |
+| `Inventory` | `_inventory` + `_settle`: `_task_phase` before the walk (`complete`, `error`, `running`, or `unavailable` for a failed or empty read); `error`, or `complete` with the root trashed, gone (after `ROOT_GONE_GRACE`, collapsed in the model) or moved out, or the folder out of `<inbox>/a`, fails it; else `walk`, `_root` (the task's root and its subtree), `match_manifest`, `record_file` only for matched complete files under the root; a recorded file counts from the walk or a `stat` under the root; `complete` only on an exhaustive walk with every required entry counted and a video, and every entry unless the task read `complete` |
+| `TaskComplete`, `TaskError` | PikPak finishing the task once it wrote every entry, or failing it |
+| `LoseRoot` | the owner trashing or deleting a finished task's root or its folder |
 | `Leave` | the owner or another program deletes, trashes or moves out a file that arrived |
 | `Cooled` | `RESUBMIT_COOLDOWN` (10 minutes) passes, with no promise about the task list |
 | `Fetch` | `_ensure_manifest` -> `fetch_manifest` + `save_fetched` |
 
-Sync commit: `67aeb311` (2026-12-03).
+Sync commit: the U3 round-2 fix commit `fix(ledger): ...` on `TKHuang/feat-file-ledger` (2026-12-03); `git log -1 --format=%h -- .claude/skills/file-ledger/model` names it.
 
 ## Does my change touch this?
 
 ```sh
-git diff --stat 67aeb311 -- backend/src/module/services/inbox.py backend/src/module/services/torrent_manifest.py \
+git diff --stat "$(git log -1 --format=%h -- .claude/skills/file-ledger/model)" -- backend/src/module/services/inbox.py backend/src/module/services/torrent_manifest.py \
   backend/src/module/domain/file_classify.py backend/src/module/repositories/ledger.py
 ```
 
@@ -78,10 +85,10 @@ If it lists files, reread the functions in the table and check each action still
 
 ## Keeping the model true
 
-- A constant stands for each choice the code made (`OldListing`, `OldRecover`, `ResendUncertain`, `OldEvidence`, `ScopeToRoot`, `RecoverChecksTried`) or an environment it allows (`OwnerTasks`). If your change adds or drops one, add a constant and a config, then rerun.
+- A constant stands for each choice the code made (`OldListing`, `OldRecover`, `ResendUncertain`, `OldEvidence`, `ScopeToRoot`, `RecoverChecksTried`, `OldTaskRead`, `OldInventoryEnds`) or an environment it allows (`OwnerTasks`). If your change adds or drops one, add a constant and a config, then rerun.
 - A rule that newly fails is a bug until shown otherwise. Replay the trace against the real code with `FakeDrive` (`tests/inbox_helpers.py`, `crash_after`, `omit`, `stale_tasks`); if the replay does not fail, fix the action, not the rule.
 - Never weaken a rule to get a pass. Change an `.expected` line only when the code changed on purpose and you replayed the new result.
 
 ## Not covered
 
-One attempt and one manifest; files that U4 moves out on purpose; the owner's "these are all" (`confirm_seen_files`), which writes an `owner_confirmed` manifest from a full listing of the root (`test_u3_review_round1.py::TestP1_08*`); the empty-folder check (`check_empty_inbox_folder`, read-only); a folder moved out of `<inbox>/a`, task errors, a root outside the folder and a finished task's root gone (all fail the attempt, `TestP1_03*`, `TestP1_04*`, `TestP1_09*`); a running folder task held for its optional files and size (`TestP1_07*`).
+One attempt and one manifest; files that U4 moves out on purpose; the owner's "these are all" (`confirm_seen_files`), which keeps the confirmed listing in this attempt's note, never the hash's manifest, and refuses a folder out of `<inbox>/a` (`test_u3_review_round2.py::TestP1_06*`); the empty-folder check (`check_empty_inbox_folder`, read-only, also refuses a folder out of `<inbox>/a`); which task a retry may forget (only a `complete` attempt's or one whose root was read in its folder, `root_verified`; `TestP1_02*`); `PikPakDrive` sending a submit twice itself (it never does: `test_pikpak_drive_guards.py::TestASubmitSaysWhetherItMadeATask`); a required file whose MIME type is weak (`TestP1_04*`); a folder moved out while downloading, task errors while downloading, a root outside the folder (`TestP1_03*`, `TestP1_04*`, `TestP1_09*` of round 1, `TestP1_05*` of round 2); the task's size while it runs (`TestP1_07*`); the window between the walk and the commit of one inventory (the model's `Inventory` is one atomic step).

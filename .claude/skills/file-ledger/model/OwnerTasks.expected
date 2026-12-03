@@ -9,3 +9,7 @@ NeverComplete fail
 NeverRecovered fail
 NeverOwnerProblem fail
 NeverFailed fail
+OptionalNeverLost pass
+InventoryEnds pass
+NeverCompleteUnread fail
+NeverFailedInInventory fail
