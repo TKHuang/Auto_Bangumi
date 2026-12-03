@@ -4,6 +4,7 @@ independent verify's four failures) and its P2s, against FakeDrive
 playing PikPak's failures. Every call runs as a checked entry under
 AB_STRICT_MUTATIONS."""
 
+import json
 from dataclasses import replace
 
 import pytest
@@ -228,18 +229,22 @@ class TestP1_03ATaskNotProvenTheAttemptsIsNeverKeptOrForgotten:
         await start(ib, torrent)
         assert calls(ib, "forget_task") == [] and owners.task_id in ib.drive.tasks
 
-    @pytest.mark.parametrize("proof", [None, "root_verified", "task_born_here"])
-    async def test_a_finished_attempts_task_is_forgotten_only_with_proof_whatever_its_problem(self, ib, proof):
+    @pytest.mark.parametrize(("proof", "forgettable"), [(None, False), ("root_verified", True),
+                                                       ("task_born_here", False)])
+    async def test_a_finished_attempts_task_is_forgotten_only_with_proof_whatever_its_problem(
+            self, ib, proof, forgettable):
         """Round 3 (sol R3 P1-3): the problem never decides; only a proof
-        that the task is the attempt's does (``_forgettable``)."""
+        that the task is the attempt's does (``_forgettable``). Round 4: a
+        task list that lacked the task before the send (the old
+        ``task_born_here``) is no proof."""
         torrent = await ib.torrent(EP11, length=700)
         attempt = await start(ib, torrent)
-        note = None if proof is None else InventoryNote(**{proof: True}).text()
+        note = None if proof is None else json.dumps({proof: True})
         await ib.repo.advance_attempt(attempt.id, AttemptState.DOWNLOADING, AttemptState.FAILED,
                                       problem=AttemptProblem.UNMATCHED_FILES, problem_detail=note)
         await ib.session.commit()
         (row,) = await ib.repo.finished_attempts_of_hash(ib.drive.account_key, attempt.info_hash, besides=0)
-        assert _forgettable(row, attempt.info_hash) is (proof is not None)
+        assert _forgettable(row, attempt.info_hash) is forgettable
 
 
 class TestP1_04OnlyTheDrivesAccountAndOnlyItsInbox:

@@ -7,6 +7,7 @@ extension (令和 EP11/12). Such a file is still a video when the cloud calls it
 
 from __future__ import annotations
 
+import re
 from typing import Optional
 
 from module.domain.ledger_states import FileKind
@@ -32,9 +33,26 @@ WEAK_MIME_TYPES = frozenset({"", "application/octet-stream"})
 """MIME types that say nothing of what a file is: a later read may give its
 real one (``LedgerRepository.settle_file_kind``)."""
 
+_TOKEN = r"[!#$%&'*+.^_`|~0-9a-z-]+"
+_ESSENCE = re.compile(rf"{_TOKEN}/{_TOKEN}")
+
+
+def mime_essence(mime_type: Optional[str]) -> Optional[str]:
+    """``type/subtype`` of a MIME type, lowercased, its parameters dropped
+    (``Video/MP4; codecs=avc1`` is ``video/mp4``); None when it is missing
+    or not of that form (``definitely not a media type``)."""
+    essence = (mime_type or "").split(";", 1)[0].strip().lower()
+    return essence if _ESSENCE.fullmatch(essence) else None
+
 
 def weak_mime(mime_type: Optional[str]) -> bool:
-    return (mime_type or "").lower() in WEAK_MIME_TYPES
+    """A MIME type that says nothing of the file: missing, malformed, or
+    ``application/octet-stream`` with or without parameters."""
+    return (mime_essence(mime_type) or "") in WEAK_MIME_TYPES
+
+
+def video_mime(mime_type: Optional[str]) -> bool:
+    return (mime_essence(mime_type) or "").startswith("video/")
 
 
 NOT_VIDEO_EXTENSIONS: tuple[str, ...] = (
@@ -68,10 +86,9 @@ def file_kind(name: str, mime_type: Optional[str] = None) -> FileKind:
         return FileKind.SUBTITLE
     if extension:
         return FileKind.OTHER
-    mime = (mime_type or "").lower()
-    if not mime:
+    if not (mime_type or "").strip():
         return FileKind.UNKNOWN
-    return FileKind.VIDEO if mime.startswith("video/") else FileKind.OTHER
+    return FileKind.VIDEO if video_mime(mime_type) else FileKind.OTHER
 
 
 def media_extension(name: str, mime_type: Optional[str]) -> Optional[str]:
@@ -82,4 +99,4 @@ def media_extension(name: str, mime_type: Optional[str]) -> Optional[str]:
     own = known_extension(name)
     if own:
         return own
-    return MIME_EXTENSIONS.get((mime_type or "").lower(), DEFAULT_VIDEO_EXTENSION)
+    return MIME_EXTENSIONS.get(mime_essence(mime_type) or "", DEFAULT_VIDEO_EXTENSION)

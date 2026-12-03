@@ -137,7 +137,7 @@ class TestDownloadAsPikPakAnswers:
         assert row.problem is AttemptProblem.TASK_ERROR
         note = InventoryNote.read(row.problem_detail)
         assert note.message.startswith("torrent has no seeds")
-        assert (row.pikpak_task_id, note.dropped_task, note.task_born_here) == (task_id, None, True)
+        assert (row.pikpak_task_id, note.dropped_task, note.proven_foreign) == (None, task_id, False)
 
     async def test_a_root_file_outside_the_folder_fails_the_attempt_and_is_never_recorded(self, ib):
         _, attempt = await submitted(ib, length=700)

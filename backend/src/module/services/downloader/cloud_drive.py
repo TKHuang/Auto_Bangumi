@@ -144,7 +144,9 @@ class CloudDrive(Protocol):
 
     async def list_tasks(self) -> list[TaskState]:
         """Every offline task the drive lists now (PikPak's list lags 1–2
-        minutes). Raises ``DriveError`` when it cannot be read in full."""
+        minutes and names no folder: a task missing from it may still exist,
+        so it never proves whose a task is). Raises ``DriveError`` when it
+        cannot be read in full or answers with an ``error_code``."""
         ...
 
     async def tasks_in(self, parent_id: str) -> list[TaskState]:

@@ -50,7 +50,7 @@ from module.domain.ledger_states import (
     check_op_move,
     check_step_move,
 )
-from module.domain.media_types import WEAK_MIME_TYPES, weak_mime
+from module.domain.media_types import weak_mime
 from module.domain.models.episode_version import EpisodeSlot
 from module.domain.models.ledger import (
     CloudFile,
@@ -371,20 +371,32 @@ class LedgerRepository:
         )
 
     async def settle_file_kind(self, file_ref: int, *, mime_type: str, kind: FileKind) -> bool:
-        """A file first recorded with no MIME type or a bare
-        ``application/octet-stream`` in any case (so ``unknown`` or
-        ``other``) whose MIME type the cloud now gives: that type and the
-        ``kind`` it gives (a video, a subtitle, or ``other`` such as
-        ``text/plain``) replace the weak ones. One way only: a weak type
-        never replaces anything, and a file already of another kind, or with
-        a type that is not weak, is never changed."""
+        """A file whose kind is still open, now that the cloud gives a MIME
+        type that is not weak (``weak_mime``: missing, malformed or
+        ``application/octet-stream`` with any parameters): that type and the
+        ``kind`` it gives replace the stored ones. Open is ``unknown`` or
+        ``other`` with a weak stored type: it becomes a video, a subtitle or
+        ``other`` (``text/plain``). An ``unknown`` file whose stored type is
+        not weak (a manifest video the cloud first called ``text/plain``) may
+        become a video only, never ``other``. One way only: a weak type never
+        replaces anything, and a video, a subtitle or an ``other`` with a
+        type that is not weak never changes."""
         kind = FileKind(kind)
         if kind is FileKind.UNKNOWN or weak_mime(mime_type):
             return False
+        row = await self.session.get(CloudFile, file_ref, populate_existing=True)
+        if row is None:
+            return False
+        current = FileKind(row.kind)
+        if current is FileKind.UNKNOWN:
+            if not weak_mime(row.mime_type) and kind is not FileKind.VIDEO:
+                return False
+        elif current is not FileKind.OTHER or not weak_mime(row.mime_type):
+            return False
+        stored = CloudFile.mime_type.is_(None) if row.mime_type is None else CloudFile.mime_type == row.mime_type
         result = await self.session.execute(
             update(CloudFile)
-            .where(CloudFile.id == file_ref, CloudFile.kind.in_([FileKind.UNKNOWN, FileKind.OTHER]),
-                   CloudFile.mime_type.is_(None) | func.lower(CloudFile.mime_type).in_(sorted(WEAK_MIME_TYPES)))
+            .where(CloudFile.id == file_ref, CloudFile.kind == current, stored)
             .values(mime_type=mime_type, kind=kind)
             .execution_options(synchronize_session=False)
         )
