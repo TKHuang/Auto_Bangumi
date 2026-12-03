@@ -51,7 +51,7 @@ Dev stack: `make dev`, `make down`, `make logs-backend`, `make clean` (also remo
 - **Mikan secrets.** The Mikan username, password, cookies and MyBangumi token live only in `data/mikan_session.enc`. Never put them in a log line, an API answer, `config.json`, the database (the feed URL aside, `docs/agents/mikan.md`), a test fixture or a commit; answers show the token's last 4 characters only. Never answer 401 for a Mikan problem: the WebUI logs out on any 401.
 - **Changes wait in one queue.** Every write and every downloader change goes through `concurrency/mutation.py` (`docs/agents/locks.md`); a destructive request checks the versions its page showed (`docs/agents/stale-view.md`). Do not add per-row locks.
 - **No network to Mikan from dev or tests.** Tests use `tests/fake_mikan.py`; never log in to or POST to the real Mikan.
-- **Formal models.** When a change touches code that a TLA+ model covers, follow that model's skill before and after the change, and run `scripts/formal/check.sh <name>` (no argument runs all, about a minute). The models are `bangumi-lifecycle`, `rss-feed-recreate`, `torrent-download-locks`, `torrent-rename`, `mikan-resolution`, `mikan-intent`, `stale-view`, `pikpak-session` and `version-swap` (`.claude/skills/<name>/SKILL.md`); each skill names the code it covers. Known findings are expected failures in each model's `.expected` file.
+- **Formal models.** When a change touches code that a TLA+ model covers, follow that model's skill before and after the change, and run `scripts/formal/check.sh <name>` (no argument runs all, about a minute). The models are `bangumi-lifecycle`, `rss-feed-recreate`, `torrent-download-locks`, `torrent-rename`, `mikan-resolution`, `mikan-intent`, `stale-view`, `pikpak-session`, `version-swap` and `file-ledger` (`.claude/skills/<name>/SKILL.md`); each skill names the code it covers. Known findings are expected failures in each model's `.expected` file.
 - **Commits.** Write the subject as `type(scope): Capitalized imperative`, for example `fix(api): Count an episode only once its release finished downloading`.
 - **Agent docs.** Keep this file under 16 KB. Put a rule that only one subsystem needs in that subsystem's doc below, and add one line here that says when to read it.
 
@@ -63,7 +63,7 @@ Dev stack: `make dev`, `make down`, `make logs-backend`, `make clean` (also remo
 - `docs/agents/bangumi-lifecycle.md`: disable, delete, enable, merge undo, bury or revive of a card, the pending resolve, or anything a subscribe creates.
 - `docs/agents/mikan.md`: `mikan/`, `services/mikan_*.py`, `services/subscription.py`, `api/v1/mikan.py`, or the WebUI's Mikan page. It also lists the known gaps the owner accepted (I1–I10).
 - `docs/agents/downloader.md`: `services/downloader/`, or code that gives the downloader save paths and folder ownership.
-- `docs/agents/episode-versions.md`: renaming, episode slots, version swaps, the version center, or the episode counts on a bangumi card.
+- `docs/agents/episode-versions.md`: renaming, episode slots, version swaps, the version center, the episode counts on a bangumi card, or the file ledger and its download inbox.
 
 ## Agent skills
 
