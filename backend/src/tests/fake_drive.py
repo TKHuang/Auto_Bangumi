@@ -406,6 +406,14 @@ class FakeDrive:
         return self._listed(task) if task else None
 
     @downloader_read
+    async def list_tasks(self) -> list[TaskState]:
+        """Not counted by ``crash_after``: it changes nothing, so a crash
+        after it is the crash before the send that ``crash_after`` already
+        reaches after the folder's listing."""
+        self._read("list_tasks", ())
+        return [task.state() for task in self.tasks.values()]
+
+    @downloader_read
     async def tasks_in(self, parent_id: str) -> list[TaskState]:
         self._read("tasks_in", (parent_id,))
         listing = self._listing(parent_id, recursive=False)

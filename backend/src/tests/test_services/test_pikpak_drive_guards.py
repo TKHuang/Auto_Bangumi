@@ -705,3 +705,23 @@ class TestForgettingATask:
         cloud.answer("DELETE", "tasks", lambda _p, _b: (200, {}))
         await drive.forget_task("T1")
         assert cloud.requests[-1][2] == {"task_ids": "T1", "delete_files": "false"}
+
+    @pytest.mark.parametrize("answer", [
+        (200, {"error_code": 16}),
+        (200, {"error_code": "16"}),
+        (404, {"error": "route_not_found", "error_code": 16}),
+        (404, {"error": "file_not_found"}),
+        (404, {"error": "permission_denied"}),
+        (404, {}),
+        (403, {"error": "task_not_found"}),
+    ], ids=["200_code", "200_text_code", "404_route", "404_file", "404_denied", "404_bare", "403_task"])
+    async def test_only_a_plain_200_or_pikpaks_task_not_found_is_forgotten(self, cloud, drive, answer):
+        """Verify R3 #4, sol R3 P2-4: a 200 with an ``error_code`` and a 404
+        for a route, not the task, were taken as forgotten."""
+        cloud.answer("DELETE", "tasks", lambda _p, _b: answer)
+        with pytest.raises(DriveError):
+            await drive.forget_task("T1")
+
+    async def test_a_404_task_not_found_with_no_code_is_forgotten(self, cloud, drive):
+        cloud.answer("DELETE", "tasks", lambda _p, _b: (404, {"error": "task_not_found"}))
+        await drive.forget_task("T1")

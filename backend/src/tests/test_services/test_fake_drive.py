@@ -17,8 +17,8 @@ PROTOCOL_METHODS = sorted(
 
 def test_both_drives_have_every_protocol_method_with_its_signature():
     assert PROTOCOL_METHODS == sorted([
-        "children", "create_child_folder", "ensure_folder", "forget_task", "is_under", "move", "rename", "stat",
-        "submit", "task", "tasks_in", "trash", "untrash", "walk",
+        "children", "create_child_folder", "ensure_folder", "forget_task", "is_under", "list_tasks", "move", "rename",
+        "stat", "submit", "task", "tasks_in", "trash", "untrash", "walk",
     ])
     for cls in (FakeDrive, PikPakDrive):
         for name in PROTOCOL_METHODS:

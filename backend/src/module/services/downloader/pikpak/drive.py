@@ -43,7 +43,10 @@ which pikpakapi drops:
   HTML 429 may come after PikPak took the task), a 200 with an
   ``error_code`` or ``error``, even beside a task, or a 200 with no task
   leaves the outcome unknown (``DriveError``).
-* ``forget_task`` of a task PikPak answers 404 for is done: it is gone.
+* ``forget_task`` is done only on a 200 with no ``error`` and no
+  ``error_code`` but 0, or a 404 whose ``error`` is ``task_not_found``
+  (the task is gone). Any other answer raises: a 200 with a code, a 404
+  for a route or a file, a bare 404, a 403 whatever it names.
 
 What the real drive did in the dev contract probe is in
 ``docs/agents/episode-versions.md``.
@@ -93,6 +96,8 @@ TRASHED_ERROR_CODES = frozenset({9})
 DUPLICATE_NAME_MARKERS = ("cannot be repeated", "file_name_duplicated", "file_duplicated_name", "already exist")
 THROTTLED_MARKERS = ("too_many", "rate_limit", "frequen", "daily_create_limit")
 DUPLICATE_TASK_MARKERS = ("task_duplicat", "duplicate_task", "task_already_exist", "task_exist")
+TASK_GONE_ERRORS = frozenset({"task_not_found"})
+"""PikPak's errors that say, for a task delete, that no such task exists."""
 
 PHASES: dict[str, TaskPhase] = {
     "PHASE_TYPE_PENDING": "pending",
@@ -477,6 +482,10 @@ class PikPakDrive:
         return found[0] if found else None
 
     @downloader_read
+    async def list_tasks(self) -> list[TaskState]:
+        return await self._tasks()
+
+    @downloader_read
     async def tasks_in(self, parent_id: str) -> list[TaskState]:
         _require_id(parent_id)
         tasks = await self._tasks()
@@ -494,9 +503,9 @@ class PikPakDrive:
                                                  params={"task_ids": task_id, "delete_files": "false"})
         except Exception as e:
             raise DriveError(f"PikPak DELETE tasks: {e}") from e
-        if status == 404 and "not_found" in _error(answer):
+        if status == 404 and _error(answer) in TASK_GONE_ERRORS:
             return
-        if status != 200 or _error(answer):
+        if status != 200 or _error(answer) or not _no_error_code(answer):
             raise DriveError(f"PikPak DELETE tasks: {_describe(status, answer)}")
 
     # Reading files
