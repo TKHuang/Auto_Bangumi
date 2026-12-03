@@ -347,7 +347,8 @@ class TestTasks:
     async def test_tasks_in_are_the_tasks_whose_root_is_in_the_folder(self, wire, drive):
         folder = (200, file_json(INBOX, "VOroot", "1", folder=True))
         wire.on("GET", "tasks", (200, {"tasks": [task_json("T1", "F1"), task_json("T2", "F7"),
-                                                 task_json("T3", "")], "next_page_token": ""}))
+                                                 task_json("T3", "", "PHASE_TYPE_RUNNING")],
+                                       "next_page_token": ""}))
         wire.on("GET", f"files/{INBOX}", folder)
         wire.on("GET", "files", listing(file_json("F1", INBOX, "a.mkv")))
         assert [t.task_id for t in await drive.tasks_in(INBOX)] == ["T1"]

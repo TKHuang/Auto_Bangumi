@@ -7,11 +7,12 @@ which pikpakapi drops:
 
 * ``GET /drive/v1/files/<id>``: 200 with the file (``trashed`` true for one
   in the recycle bin, false for a live one; any other value or none at all
-  is ``not_visible``), 400 ``file_in_recycle_bin`` (``error_code`` 9) for a
-  trashed file, and 404 ``file_not_found`` (``error_code`` 5) for one that
-  does not exist. Only that answer is ``confirmed_gone``; another status or
-  ``error_code`` with it (16 is a failed login), any other answer, error or
-  exception is ``not_visible``.
+  is ``not_visible``, and so is a 200 that carries an ``error_code`` other
+  than 0), 400 ``file_in_recycle_bin`` (``error_code`` 9) for a trashed
+  file, and 404 ``file_not_found`` (``error_code`` 5) for one that does not
+  exist. Only that answer is ``confirmed_gone``; another status or
+  ``error_code`` with it (16 is a failed login, and a null one is not "no
+  code"), any other answer, error or exception is ``not_visible``.
 * A listing of a folder that does not exist may answer an empty page, so
   ``walk`` and ``children`` first read the folder itself and are
   exhaustive only when it is a live folder; ``walk`` reads each subfolder
@@ -19,7 +20,12 @@ which pikpakapi drops:
   entry listed twice or a folder listed in itself is not exhaustive.
 * ``ensure_folder`` reads every level of the path afresh, by listing and
   ``stat``: pikpakapi's ``path_to_id`` answers from a cache, so a folder
-  moved, renamed or made again since would still be found at the path.
+  moved, renamed or made again since would still be found at the path. It
+  reads the whole chain from the root again before it makes a folder in a
+  level it found and before it answers, so a parent moved away during the
+  call (into /Bangumi, say) is never written in. An entry of another name
+  that is merely not plain (a trailing space or NBSP) does not stop it.
+* A finished offline task names its file; one that does not raises.
 * ``files:batchMove`` with no target moves to the root, and an offline
   download with no parent goes to "My Pack", so both refuse an empty ID.
 
@@ -99,9 +105,18 @@ def _describe(status: int, body: dict) -> str:
 
 
 def _error_code_in(body: dict, allowed: frozenset[int]) -> bool:
-    """No ``error_code``, or an integer one among ``allowed``."""
+    """No ``error_code`` key, or an integer one among ``allowed``; a null
+    one is not "no code"."""
+    if "error_code" not in body:
+        return True
+    code = body["error_code"]
+    return type(code) is int and code in allowed
+
+
+def _no_error_code(body: dict) -> bool:
+    """A plain answer: no ``error_code``, or an empty or zero one."""
     code = body.get("error_code")
-    return code is None or (type(code) is int and code in allowed)
+    return code is None or code == "" or (type(code) is int and code == 0)
 
 
 def _next_token(page: dict) -> tuple[bool, Optional[str]]:
@@ -154,9 +169,11 @@ def task_state(raw: dict) -> Optional[TaskState]:
     root = raw.get("file_id")
     if root is not None and not isinstance(root, str):
         raise DriveError(f"PikPak listed task {task_id} with root file {root!r}")
+    phase = PHASES.get(raw_phase, "pending")
+    if phase == "complete" and not root:
+        raise DriveError(f"PikPak listed finished task {task_id} with root file {root!r}")
     params = raw.get("params") if isinstance(raw.get("params"), dict) else {}
     detail = params.get("error_detail") or raw.get("message") or ""
-    phase = PHASES.get(raw_phase, "pending")
     return TaskState(
         task_id=task_id,
         phase=phase,
@@ -225,15 +242,31 @@ class PikPakDrive:
     async def ensure_folder(self, path: str) -> str:
         """Each level is listed in full and the one folder of its name read
         back by ID, or made when there is none; never a cached ID. Two of
-        the name, a file of the name, or a level not read in full raises."""
+        the name, a file of the name, or a level not read in full raises.
+        Before it makes a folder in a level it found, every level so far is
+        read again by ID from the root, and before it answers every level
+        above the last (just read back): one moved, renamed or trashed
+        since raises."""
         parts = [check_name(part) for part in path.split("/") if part]
         if not parts:
             raise DriveError(f"PikPak has no folder to make for {path!r}")
         folder = ""
+        chain: list[tuple[str, str, str]] = []
         for part in parts:
             found = await self._only_folder_named(folder, part)
-            folder = found if found is not None else await self._make_folder(folder, part)
+            if found is None:
+                await self._check_chain(chain)
+                found = await self._make_folder(folder, part)
+            chain.append((found, folder, part))
+            folder = found
+        await self._check_chain(chain[:-1])
         return folder
+
+    async def _check_chain(self, chain: list[tuple[str, str, str]]) -> None:
+        """Each ``(folder, parent, name)`` from the root down is still the
+        live folder ``name`` in ``parent``."""
+        for folder_id, parent_id, name in chain:
+            await self._check_folder_at(folder_id, parent_id, name)
 
     @downloader_change
     async def create_child_folder(self, parent_id: str, name: str) -> str:
@@ -244,8 +277,9 @@ class PikPakDrive:
     async def _only_folder_named(self, parent_id: str, name: str) -> Optional[str]:
         """The one live folder ``name`` in ``parent_id`` (``""``: the root),
         read back by ID; None when the level, read in full, holds nothing
-        of that name."""
-        entries, complete = await self._list(parent_id)
+        of that name. An entry whose name is merely not plain but stripped
+        is still not ``name`` does not count against the level."""
+        entries, complete = await self._list(parent_id, looking_for=name)
         if not complete:
             raise DriveError(f"PikPak could not list folder {parent_id or '/'} in full to find {name!r}")
         named = [e for e in entries if e.name == name]
@@ -383,6 +417,8 @@ class PikPakDrive:
             return FileStat(Seen.TRASHED)
         if status != 200 or error:
             return NOT_VISIBLE
+        if not _no_error_code(answer):
+            return NOT_VISIBLE
         entry = _entry(answer)
         if entry is None or entry.file_id != file_id:
             return NOT_VISIBLE
@@ -411,10 +447,13 @@ class PikPakDrive:
             return None
         return page
 
-    async def _list(self, folder_id: str) -> tuple[list[CloudEntry], bool]:
+    async def _list(self, folder_id: str, *, looking_for: Optional[str] = None) -> tuple[list[CloudEntry], bool]:
         """Every entry directly in ``folder_id`` that PikPak described well,
         and whether every page was read and every entry was such a one, each
-        once and none of them the folder itself."""
+        once and none of them the folder itself. With ``looking_for``, a
+        live, whole entry whose name is not plain is left out without making
+        the listing incomplete, when its name has no ``/`` and stripped is
+        not ``looking_for``: it cannot be the one entry looked for."""
         entries: list[CloudEntry] = []
         listed: set[str] = set()
         complete = True
@@ -428,9 +467,13 @@ class PikPakDrive:
                 entry = _entry(raw)
                 if entry is not None and (entry.file_id == folder_id or entry.file_id in listed):
                     return entries, False
-                if (entry is None or raw.get("trashed") is not False or entry.parent_id != folder_id
-                        or not is_plain_name(entry.name)):
+                if entry is None or raw.get("trashed") is not False or entry.parent_id != folder_id:
                     complete = False
+                    continue
+                if not is_plain_name(entry.name):
+                    listed.add(entry.file_id)
+                    if not _unrelated(entry.name, looking_for):
+                        complete = False
                     continue
                 listed.add(entry.file_id)
                 entries.append(entry)
@@ -507,23 +550,24 @@ class PikPakDrive:
             if parent in seen:
                 return None
             if parent == ancestor_folder_id:
-                return await self._is_live_ancestor(ancestor_folder_id)
+                return await self._is_live_ancestor(ancestor_folder_id, seen)
             if not parent:
                 return False
             seen.add(parent)
             current = parent
         return None
 
-    async def _is_live_ancestor(self, folder_id: str) -> Optional[bool]:
+    async def _is_live_ancestor(self, folder_id: str, seen: set[str]) -> Optional[bool]:
         """The folder a parent chain reached, read by its own ID: True only
-        for a live folder, None when it is not visible or lists itself as
-        its parent, False when it is trashed, gone or a file."""
+        for a live folder, None when it is not visible or its parent is
+        itself or a file the chain went through (a loop), False when it is
+        trashed, gone or a file."""
         found = await self.stat(folder_id)
         if found.seen is Seen.NOT_VISIBLE:
             return None
         if found.seen is not Seen.LIVE or found.entry is None or not found.entry.is_folder:
             return False
-        if found.entry.parent_id == folder_id:
+        if found.entry.parent_id == folder_id or found.entry.parent_id in seen:
             return None
         return True
 
@@ -562,6 +606,11 @@ def _require_id(value: str) -> None:
     """An ID PikPak gave: never empty (the root, "My Pack"), never a path."""
     if not isinstance(value, str) or not value or "/" in value or value != value.strip():
         raise ValueError(f"not a PikPak ID: {value!r}")
+
+
+def _unrelated(name: str, looking_for: Optional[str]) -> bool:
+    """A name that is not plain yet cannot be taken for ``looking_for``."""
+    return looking_for is not None and "/" not in name and name.strip() != looking_for
 
 
 def _walk(root_id: str, found: list[tuple[str, CloudEntry]], complete: bool) -> Walk:

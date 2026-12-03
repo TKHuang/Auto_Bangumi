@@ -434,7 +434,7 @@ class FakeDrive:
             if parent in seen:
                 break
             if parent == ancestor_folder_id:
-                answer = self._live_ancestor(ancestor_folder_id)
+                answer = self._live_ancestor(ancestor_folder_id, seen)
                 break
             if parent == ROOT:
                 answer = False
@@ -444,13 +444,13 @@ class FakeDrive:
         self._after()
         return answer
 
-    def _live_ancestor(self, folder_id: str) -> Optional[bool]:
+    def _live_ancestor(self, folder_id: str, seen: set[str]) -> Optional[bool]:
         found = self._stat(folder_id)
         if found.seen is Seen.NOT_VISIBLE:
             return None
         if found.seen is not Seen.LIVE or found.entry is None or not found.entry.is_folder:
             return False
-        return None if found.entry.parent_id == folder_id else True
+        return None if found.entry.parent_id == folder_id or found.entry.parent_id in seen else True
 
     def _movable(self, file_id: str) -> Node:
         node = self.nodes.get(file_id)

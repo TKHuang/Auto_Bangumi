@@ -160,10 +160,12 @@ class TestEnsureFolderReadsEveryLevelAfresh:
         assert cloud.nodes[made] == node(made, ops, "7", folder=True)
         assert cloud.paths() == [
             ("GET", "files"), ("GET", "files/D_IN"),
-            ("GET", "files"), ("POST", "files"), ("GET", f"files/{ops}"),
-            ("GET", "files"), ("POST", "files"), ("GET", f"files/{made}"),
+            ("GET", "files"), ("GET", "files/D_IN"), ("POST", "files"), ("GET", f"files/{ops}"),
+            ("GET", "files"), ("GET", "files/D_IN"), ("GET", f"files/{ops}"), ("POST", "files"),
+            ("GET", f"files/{made}"),
+            ("GET", "files/D_IN"), ("GET", f"files/{ops}"),
         ]
-        assert cloud.requests[3][3] == {"kind": "drive#folder", "name": "ops", "parent_id": "D_IN"}
+        assert cloud.requests[4][3] == {"kind": "drive#folder", "name": "ops", "parent_id": "D_IN"}
 
     async def test_a_folder_at_the_root_is_made_with_no_parent(self, cloud, drive):
         made = await drive.ensure_folder("Bangumi-dev-inbox")
