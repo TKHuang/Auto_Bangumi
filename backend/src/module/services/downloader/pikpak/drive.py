@@ -31,6 +31,12 @@ which pikpakapi drops:
   names (``_listed_again``); two roots or two finishing phases raise.
 * ``files:batchMove`` with no target moves to the root, and an offline
   download with no parent goes to "My Pack", so both refuse an empty ID.
+* ``submit`` raises ``SubmitRefused`` only for an answer in 4xx (408
+  aside): 401, 403, 429 or a rate-limit error is ``throttled``, an error
+  naming a duplicate task ``duplicate`` (PikPak's own words for it are not
+  probed yet), any other ``rejected``. A transport error, a 408, a 5xx, a
+  200 with an error or no task, or an answer it cannot read leaves the
+  outcome unknown (``DriveError``).
 
 What the real drive did in the dev contract probe is in
 ``docs/agents/episode-versions.md``.
@@ -52,6 +58,8 @@ from ..cloud_drive import (
     CloudEntry,
     DriveError,
     FileStat,
+    SubmitRefusal,
+    SubmitRefused,
     TaskPhase,
     TaskState,
     Walk,
@@ -76,6 +84,9 @@ TRASHED_ERRORS = frozenset({"file_in_recycle_bin"})
 GONE_ERROR_CODES = frozenset({5})
 TRASHED_ERROR_CODES = frozenset({9})
 DUPLICATE_NAME_MARKERS = ("cannot be repeated", "file_name_duplicated", "file_duplicated_name", "already exist")
+THROTTLED_STATUSES = frozenset({401, 403, 429})
+THROTTLED_MARKERS = ("too_many", "rate_limit", "frequen", "daily_create_limit")
+DUPLICATE_TASK_MARKERS = ("task_duplicat", "duplicate_task", "task_already_exist", "task_exist")
 
 PHASES: dict[str, TaskPhase] = {
     "PHASE_TYPE_PENDING": "pending",
@@ -106,6 +117,19 @@ def _error(body: dict) -> str:
 
 def _describe(status: int, body: dict) -> str:
     return f"HTTP {status} {_error(body)} {body.get('error_description', '')}".strip()
+
+
+def submit_refusal(status: int, body: dict) -> Optional[SubmitRefusal]:
+    """Why PikPak made no task, when its answer to a submit says so; None
+    when the answer leaves it unknown whether a task was made."""
+    if not 400 <= status < 500 or status == 408:
+        return None
+    words = f"{_error(body)} {body.get('error_description', '')}".lower()
+    if status in THROTTLED_STATUSES or any(marker in words for marker in THROTTLED_MARKERS):
+        return "throttled"
+    if any(marker in words for marker in DUPLICATE_TASK_MARKERS):
+        return "duplicate"
+    return "rejected"
 
 
 def _error_code_in(body: dict, allowed: frozenset[int]) -> bool:
@@ -195,23 +219,25 @@ def _listed_again(known: TaskState, again: TaskState) -> TaskState:
     and a task only moves forward (pending, running, then complete or
     error), so two pages read at different times may show it with no root
     then a root, or at an earlier then a later phase: the later one is
-    kept, with the root either page names. Two different roots, two
+    kept, with the root either page names and the size of the page read
+    later, else the size the other names. Two different roots, two
     finishing phases (complete and error), or two rows at one phase that
-    differ in anything but a missing root raise: which one is true is
-    unknown."""
+    differ in anything but the root or the size raise: which one is true
+    is unknown."""
     if known == again:
         return known
     roots = {known.root_file_id, again.root_file_id} - {None}
     if len(roots) > 1:
         raise DriveError(f"PikPak listed task {known.task_id} twice, as {known} and {again}")
     root = next(iter(roots), None)
+    size = again.file_size if again.file_size is not None else known.file_size
     first, second = _PHASE_ORDER[known.phase], _PHASE_ORDER[again.phase]
     if first == second:
-        if replace(known, root_file_id=root) != replace(again, root_file_id=root):
+        if replace(known, root_file_id=root, file_size=size) != replace(again, root_file_id=root, file_size=size):
             raise DriveError(f"PikPak listed task {known.task_id} twice, as {known} and {again}")
-        return replace(known, root_file_id=root)
+        return replace(known, root_file_id=root, file_size=size)
     later = again if second > first else known
-    return replace(later, root_file_id=root)
+    return replace(later, root_file_id=root, file_size=later.file_size if later.file_size is not None else size)
 
 
 class PikPakDrive:
@@ -359,14 +385,23 @@ class PikPakDrive:
     @downloader_change
     async def submit(self, url: str, parent_id: str) -> TaskState:
         _require_id(parent_id)
-        answer = await self._write("POST", "files", body={
-            "kind": FILE_KIND,
-            "name": None,
-            "upload_type": "UPLOAD_TYPE_URL",
-            "url": {"url": url},
-            "folder_type": "",
-            "parent_id": parent_id,
-        })
+        try:
+            status, answer = await self._request("POST", "files", body={
+                "kind": FILE_KIND,
+                "name": None,
+                "upload_type": "UPLOAD_TYPE_URL",
+                "url": {"url": url},
+                "folder_type": "",
+                "parent_id": parent_id,
+            })
+        except Exception as e:
+            raise DriveError(f"PikPak POST files: {e}") from e
+        if status != 200 or _error(answer):
+            described = f"PikPak POST files: {_describe(status, answer)}"
+            refusal = submit_refusal(status, answer)
+            if refusal is not None:
+                raise SubmitRefused(refusal, described)
+            raise DriveError(described)
         raw = answer.get("task")
         if not raw:
             raise DriveError(f"PikPak answered no task for an offline download into {parent_id}")

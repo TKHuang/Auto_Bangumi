@@ -21,7 +21,7 @@ from pikpakapi import PikPakApi
 from module.domain.ledger_plan import LedgerFile, plan_reject
 from module.domain.ledger_states import CloudOrigin, FileKind, OpState, Seen, StepState
 from module.repositories.ledger import LedgerRepository
-from module.services.downloader.cloud_drive import DriveError
+from module.services.downloader.cloud_drive import DriveError, SubmitRefused
 from module.services.downloader.pikpak.drive import PikPakDrive
 from tests.fake_drive import FakeDrive
 from tests.test_repositories.test_ledger import world  # noqa: F401
@@ -512,7 +512,7 @@ class TestTasksAreReadInFullOrRaise:
         with pytest.raises(DriveError, match="page token"):
             await drive.tasks_in("R")
 
-    @pytest.mark.parametrize("changed", [{"file_id": "F2"}, {"phase": "PHASE_TYPE_ERROR"}, {"file_size": "9"}])
+    @pytest.mark.parametrize("changed", [{"file_id": "F2"}, {"phase": "PHASE_TYPE_ERROR"}])
     async def test_one_task_listed_twice_differently_raises(self, folder, drive, changed):
         folder.tasks = [[task_row("T1", "F1")], [task_row("T1", "F1") | changed]]
         with pytest.raises(DriveError, match="twice"):
@@ -553,3 +553,67 @@ class TestTasksAreReadInFullOrRaise:
         folder.tasks = [[task_row("T1", "", "PHASE_TYPE_PENDING"), task_row("T2", "F1", "PHASE_TYPE_NEW")]]
         assert [(t.task_id, t.phase) for t in await drive.tasks_in("R")] == [("T2", "pending")]
         assert (await drive.task("T1")).root_file_id is None
+
+    @pytest.mark.parametrize("pages,size", [
+        ([("T1", "F1", "PHASE_TYPE_RUNNING", "1000"), ("T1", "F1", "PHASE_TYPE_COMPLETE", None)], 1000),
+        ([("T1", "F1", "PHASE_TYPE_COMPLETE", None), ("T1", "F1", "PHASE_TYPE_RUNNING", "1000")], 1000),
+        ([("T1", "F1", "PHASE_TYPE_RUNNING", None), ("T1", "F1", "PHASE_TYPE_RUNNING", "1000")], 1000),
+        ([("T1", "F1", "PHASE_TYPE_RUNNING", "1000"), ("T1", "F1", "PHASE_TYPE_RUNNING", "1200")], 1200),
+    ], ids=["sized_running_then_unsized_complete", "unsized_complete_then_sized_running",
+            "unsized_then_sized", "resized"])
+    async def test_a_size_one_page_lacks_or_updates_never_loses_it_or_the_list(self, folder, drive, pages, size):
+        """Sol U3 review P2: ``running(1000)`` then ``complete(None)`` lost
+        the size the owner's confirmation needs, and a new size at one
+        phase made the whole task list raise."""
+        folder.tasks = [[task_row(task, root, phase, file_size=bytes_)] for task, root, phase, bytes_ in pages]
+        (task,) = await drive.tasks_in("R")
+        assert task.file_size == size
+
+
+class TestASubmitSaysWhetherItMadeATask:
+    """Direction A U3 review P1-01: only an answer that made no task is
+    ``SubmitRefused``; anything else leaves the outcome unknown."""
+
+    TASK = {"id": "T9", "file_id": "F9", "phase": "PHASE_TYPE_RUNNING", "file_size": "700"}
+
+    @pytest.mark.parametrize("answer,reason", [
+        ((400, {"error": "task_duplicated", "error_description": "the task already exists"}), "duplicate"),
+        (THROTTLED, "throttled"),
+        ((403, {"error": "permission_denied"}), "throttled"),
+        ((400, {"error": "task_daily_create_limit"}), "throttled"),
+        ((400, {"error": "invalid_argument", "error_description": "url is not supported"}), "rejected"),
+        ((404, {"error": "file_not_found", "error_code": 5}), "rejected"),
+    ], ids=["duplicate", "429", "403", "daily_limit", "bad_url", "no_parent"])
+    async def test_an_answer_that_made_no_task_is_refused_with_its_reason(self, cloud, drive, answer, reason):
+        cloud.answer("POST", "files", lambda _p, _b: answer)
+        with pytest.raises(SubmitRefused) as refused:
+            await drive.submit("https://mikan.invalid/a.torrent", "R")
+        assert refused.value.reason == reason
+
+    @pytest.mark.parametrize("answer", [
+        (500, {"error": "internal"}),
+        (502, None),
+        (408, {"error": "timeout"}),
+        (200, {"error": "unknown", "task": None}),
+        (200, {"task": None}),
+        (200, ["not", "an", "object"]),
+    ], ids=["500", "502_no_body", "408", "200_with_error", "200_no_task", "200_not_object"])
+    async def test_any_other_answer_leaves_the_outcome_unknown(self, cloud, drive, answer):
+        cloud.answer("POST", "files", lambda _p, _b: answer)
+        with pytest.raises(DriveError) as unknown:
+            await drive.submit("https://mikan.invalid/a.torrent", "R")
+        assert not isinstance(unknown.value, SubmitRefused)
+
+    async def test_a_dropped_connection_leaves_the_outcome_unknown(self, cloud, drive):
+        def drop(_p, _b):
+            raise httpx.ReadTimeout("the answer never came")
+
+        cloud.answer("POST", "files", drop)
+        with pytest.raises(DriveError) as unknown:
+            await drive.submit("https://mikan.invalid/a.torrent", "R")
+        assert not isinstance(unknown.value, SubmitRefused)
+
+    async def test_a_made_task_is_read(self, cloud, drive):
+        cloud.answer("POST", "files", lambda _p, _b: (200, {"task": self.TASK}))
+        task = await drive.submit("https://mikan.invalid/a.torrent", "R")
+        assert (task.task_id, task.root_file_id, task.phase, task.file_size) == ("T9", "F9", "running", 700)

@@ -20,6 +20,9 @@ The contract:
   folder was read with no error, no loop and no folder left deeper than the
   depth limit. A listing that is not exhaustive never says a file is absent.
 * ``forget_task`` deletes the task record only, never its files.
+* ``submit`` raises ``SubmitRefused`` only when the drive answered and made
+  no task; any other ``DriveError`` from it leaves the outcome unknown (a
+  task may exist).
 """
 
 from __future__ import annotations
@@ -31,11 +34,23 @@ from typing import Literal, Optional, Protocol, runtime_checkable
 from module.domain.ledger_states import Seen
 
 TaskPhase = Literal["pending", "running", "complete", "error"]
+SubmitRefusal = Literal["duplicate", "rejected", "throttled"]
 
 
 class DriveError(RuntimeError):
     """The drive refused a call or did not answer it. For a write, the
     change may or may not have happened; ``stat`` tells."""
+
+
+class SubmitRefused(DriveError):
+    """The drive answered a submit and made no task. ``reason``:
+    ``duplicate`` (it already has a task of this torrent), ``rejected`` (it
+    will not take this download) or ``throttled`` (not now: a rate limit or
+    a login that failed)."""
+
+    def __init__(self, reason: SubmitRefusal, message: str):
+        super().__init__(message)
+        self.reason: SubmitRefusal = reason
 
 
 @dataclass(frozen=True)
@@ -118,7 +133,9 @@ class CloudDrive(Protocol):
         ...
 
     async def submit(self, url: str, parent_id: str) -> TaskState:
-        """An offline download of ``url`` into ``parent_id``."""
+        """An offline download of ``url`` into ``parent_id``. Raises
+        ``SubmitRefused`` when the drive answered that it made no task, and
+        ``DriveError`` when the outcome is unknown."""
         ...
 
     async def task(self, task_id: str) -> Optional[TaskState]:

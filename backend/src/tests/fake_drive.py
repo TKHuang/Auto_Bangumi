@@ -29,7 +29,10 @@ offline tasks a test finishes with ``finish_task``, and every write in
   ``confirmed_gone``.
 * ``fail_next_write(mode)``: the next write is ``phantom`` (it happens, the
   call raises as a timeout), ``noop`` (the call returns, nothing happens) or
-  ``refuse`` (it raises, nothing happens).
+  ``refuse`` (it raises, nothing happens). A submit may also be refused as
+  PikPak answers it: ``duplicate``, ``rejected`` or ``throttled`` raise
+  ``SubmitRefused`` and nothing happens; ``refuse`` there is a plain
+  ``DriveError``, an outcome the caller cannot tell from ``phantom``.
 * ``crash_after(n)``: the n-th call from now raises ``Crash`` after it took
   effect, as a process killed before it could record the answer;
   ``on_call`` sees every call before it runs.
@@ -53,6 +56,7 @@ from module.services.downloader.cloud_drive import (
     CloudEntry,
     DriveError,
     FileStat,
+    SubmitRefused,
     TaskPhase,
     TaskState,
     Walk,
@@ -60,7 +64,8 @@ from module.services.downloader.cloud_drive import (
 )
 
 NamePolicy = Literal["auto_suffix", "reject", "allow_duplicate"]
-WriteFailure = Literal["phantom", "noop", "refuse"]
+WriteFailure = Literal["phantom", "noop", "refuse", "duplicate", "rejected", "throttled"]
+SUBMIT_REFUSALS = ("duplicate", "rejected", "throttled")
 ROOT = ""
 
 
@@ -312,6 +317,10 @@ class FakeDrive:
     def _write(self, name: str, args: tuple, apply: Callable[[], None]) -> None:
         self._record(name, args, write=True)
         mode = self._write_failures.pop(0) if self._write_failures else None
+        if mode in SUBMIT_REFUSALS:
+            if name == "submit":
+                raise SubmitRefused(mode, f"{name} refused: {mode}")
+            mode = "refuse"
         if mode == "refuse":
             raise DriveError(f"{name} refused")
         if mode != "noop":
