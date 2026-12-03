@@ -249,6 +249,16 @@ class LedgerRepository:
         )
         return list(result.scalars())
 
+    async def attempts_in_folder(self, account_key: str, folder_id: str) -> list[DownloadAttempt]:
+        """The attempts of this account whose inbox folder is ``folder_id``."""
+        result = await self.session.execute(
+            select(DownloadAttempt).where(
+                DownloadAttempt.account_key == account_key,
+                DownloadAttempt.inbox_folder_id == folder_id,
+            ).order_by(DownloadAttempt.id).execution_options(populate_existing=True)
+        )
+        return list(result.scalars())
+
     async def _set_once(self, attempt_id: int, column, value: str, states: Collection[AttemptState]) -> bool:
         """Set an attempt's cloud id once: True when it is now ``value``
         (also when it already was); False when it holds another, the

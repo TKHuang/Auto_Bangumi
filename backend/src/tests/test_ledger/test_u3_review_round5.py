@@ -360,14 +360,12 @@ class TestTheOwnerForgetsAFailedTaskNoAttemptKnows:
         assert not await ib.call("forget_error_task_by_id", target)
         assert forgets(ib) == []
 
-    @pytest.mark.parametrize("where", ["live_in_inbox", "live_outside", "not_visible", "trashed_outside"])
+    @pytest.mark.parametrize("where", ["live_outside", "not_visible", "trashed_outside"])
     async def test_a_root_that_is_not_gone_is_refused(self, ib, monkeypatch, where):
         _, first, task_id = await lost_reply(ib, monkeypatch)
         root = ib.drive.new_id("F")
         ib.drive.tasks[task_id].root_file_id = root
-        if where == "live_in_inbox":
-            ib.drive._add(first.inbox_folder_id, EP, file_id=root, is_folder=False, size=700)
-        elif where == "not_visible":
+        if where == "not_visible":
             ib.drive._add(first.inbox_folder_id, EP, file_id=root, is_folder=False, size=700)
             ib.drive.blind(root)
         else:
