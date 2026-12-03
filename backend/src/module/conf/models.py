@@ -1,5 +1,5 @@
 from os.path import expandvars
-from typing import Literal
+from typing import Literal, Optional
 
 from pydantic import BaseModel, Field
 
@@ -19,6 +19,11 @@ class Downloader(BaseModel):
         "adminadmin", alias="password", description="Downloader password"
     )
     path: str = Field("/downloads/Bangumi", description="Downloader path")
+    inbox_path: Optional[str] = Field(
+        None,
+        description="Download inbox outside the library; None means '<path>-inbox'"
+        " (see domain/inbox_paths.py)",
+    )
     ssl: bool = Field(False, description="Downloader ssl")
 
     @property
