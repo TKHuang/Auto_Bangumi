@@ -46,7 +46,7 @@ Dev stack: `make dev`, `make down`, `make logs-backend`, `make clean` (also remo
 
 ## Hard rules
 
-- **PikPak and production.** Follow `.claude/skills/verify/SKILL.md` before you start the dev stack. Dev and production share one paid PikPak account: a dev login logs production out, and repeated failed logins ban the account for 24 h. Dev downloads go only to `Bangumi-dev`. Touch the production container `ab` only as that skill allows.
+- **PikPak and production.** Follow `.claude/skills/verify/SKILL.md` before you start the dev stack. Dev and production share one paid PikPak account: a dev login logs production out, and repeated failed logins ban the account for 24 h. Dev downloads go only to `Bangumi-dev`, and the file ledger's inbox (not wired yet) only to `Bangumi-dev-inbox` (`docs/agents/episode-versions.md`). Touch the production container `ab` only as that skill allows.
 - **Schema.** Change the database schema only with a new Alembic revision. The commands are in `backend/AGENTS.md`.
 - **Mikan secrets.** The Mikan username, password, cookies and MyBangumi token live only in `data/mikan_session.enc`. Never put them in a log line, an API answer, `config.json`, the database (the feed URL aside, `docs/agents/mikan.md`), a test fixture or a commit; answers show the token's last 4 characters only. Never answer 401 for a Mikan problem: the WebUI logs out on any 401.
 - **Changes wait in one queue.** Every write and every downloader change goes through `concurrency/mutation.py` (`docs/agents/locks.md`); a destructive request checks the versions its page showed (`docs/agents/stale-view.md`). Do not add per-row locks.
