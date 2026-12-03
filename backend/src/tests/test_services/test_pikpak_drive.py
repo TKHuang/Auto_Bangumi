@@ -206,6 +206,7 @@ def listing(*files, token=""):
 class TestListings:
     def tree(self, wire):
         wire.on("GET", f"files/{INBOX}", (200, file_json(INBOX, "VOroot", "1", folder=True)))
+        wire.answer("GET", "files/D1", lambda _p, _b: (200, file_json("D1", INBOX, "Show", folder=True)))
 
         def files(params, _):
             pages = {
@@ -234,6 +235,7 @@ class TestListings:
         assert [path for path, _ in walk.files()] == ["Show/Show - 11.ass", "Show/Show - 11.mkv", "readme.txt",
                                                       "zz.mkv"]
         assert all(r[0] == "GET" for r in wire.requests)
+        assert [r[1] for r in wire.requests if r[1] != "files"] == [f"files/{INBOX}", "files/D1"]
 
     async def test_children_reads_one_level(self, wire, drive):
         self.tree(wire)
@@ -272,6 +274,7 @@ class TestListings:
         drive = PikPakDrive(Session(wire), "pikpak:x", max_depth=1)
         folder = (200, file_json(INBOX, "VOroot", "1", folder=True))
         wire.on("GET", f"files/{INBOX}", folder, folder)
+        wire.answer("GET", "files/D1", lambda _p, _b: (200, file_json("D1", INBOX, "a", folder=True)))
         wire.answer("GET", "files", lambda params, _: {
             INBOX: listing(file_json("D1", INBOX, "a", folder=True)),
             "D1": listing(file_json("D2", "D1", "b", folder=True)),
@@ -322,7 +325,10 @@ class TestTasks:
         failed = task_state(task_json("T", "", "PHASE_TYPE_ERROR"))
         assert (failed.phase, failed.root_file_id, failed.error_detail) == ("error", None, "Saved")
         assert task_state(task_json("T", "F", "PHASE_TYPE_SOMETHING")).phase == "pending"
-        assert task_state({"file_id": "F"}) is None
+        for bad in ({"file_id": "F", "phase": "PHASE_TYPE_RUNNING"}, task_json("", "F"), task_json("T", "F", ["x"]),
+                    task_json("T", "F", None), task_json("T", 7), ["T"]):
+            with pytest.raises(DriveError):
+                task_state(bad)
 
     async def test_task_reads_every_page_of_every_phase(self, wire, drive):
         wire.on("GET", "tasks", (200, {"tasks": [task_json("T1", "F1")], "next_page_token": "n"}),
@@ -410,20 +416,24 @@ class TestFolders:
     async def test_a_child_folder_is_made_by_parent_id(self, wire, drive):
         wire.on("POST", "files", (200, {"upload_type": "UPLOAD_TYPE_UNKNOWN",
                                         "file": file_json("D9", INBOX, "17", folder=True), "task": None}))
+        wire.on("GET", "files/D9", (200, file_json("D9", INBOX, "17", folder=True)))
         assert await drive.create_child_folder(INBOX, "17") == "D9"
-        assert wire.requests == [("POST", "files", None, {"kind": "drive#folder", "name": "17", "parent_id": INBOX})]
+        assert wire.requests == [("POST", "files", None, {"kind": "drive#folder", "name": "17", "parent_id": INBOX}),
+                                 ("GET", "files/D9", None, None)]
 
     async def test_a_taken_name_answers_the_one_folder_of_that_name(self, wire, drive):
         taken = (400, {"error": "file_duplicated_name", "error_description": "The file name cannot be repeated"})
-        folder = (200, file_json(INBOX, "VOroot", "1", folder=True))
         wire.on("POST", "files", taken)
-        wire.on("GET", f"files/{INBOX}", folder)
         wire.on("GET", "files", listing(file_json("D9", INBOX, "17", folder=True), file_json("F1", INBOX, "17x")))
+        wire.on("GET", "files/D9", (200, file_json("D9", INBOX, "17", folder=True)))
         assert await drive.create_child_folder(INBOX, "17") == "D9"
         wire.on("POST", "files", taken)
-        wire.on("GET", f"files/{INBOX}", folder)
         wire.on("GET", "files", listing(file_json("F1", INBOX, "17")))
-        with pytest.raises(DriveError, match="lists 0"):
+        with pytest.raises(DriveError, match="not one folder"):
+            await drive.create_child_folder(INBOX, "17")
+        wire.on("POST", "files", taken)
+        wire.on("GET", "files", listing())
+        with pytest.raises(DriveError, match="lists no such folder"):
             await drive.create_child_folder(INBOX, "17")
 
     async def test_a_folder_made_elsewhere_or_another_error_raises(self, wire, drive):
@@ -448,7 +458,7 @@ class TestIsUnder:
             wire.answer("GET", f"files/{file_id}", lambda _p, _b, f=file_id: answer(f))
 
     async def test_the_parent_chain_reaches_the_inbox(self, wire, drive):
-        self.chain(wire, {"F1": "D2", "D2": "D1", "D1": INBOX})
+        self.chain(wire, {"F1": "D2", "D2": "D1", "D1": INBOX, INBOX: "VOroot"})
         assert await drive.is_under("F1", INBOX) is True
         assert await drive.is_under("F1", "D2") is True
 

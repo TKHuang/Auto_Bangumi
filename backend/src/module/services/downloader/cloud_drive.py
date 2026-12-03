@@ -107,7 +107,9 @@ class CloudDrive(Protocol):
 
     async def ensure_folder(self, path: str) -> str:
         """The ID of the folder at ``path``, made with its parents when
-        missing. The only call that takes a path."""
+        missing. The only call that takes a path. Every level is read
+        afresh; two entries of one name, a file of the name, or a level not
+        read in full raises ``DriveError``."""
         ...
 
     async def create_child_folder(self, parent_id: str, name: str) -> str:
@@ -139,7 +141,10 @@ class CloudDrive(Protocol):
     async def is_under(self, file_id: str, ancestor_folder_id: str) -> Optional[bool]:
         """Whether ``ancestor_folder_id`` is among the folders above
         ``file_id``, read up the parent chain; None when a link of it is not
-        live, loops, or is deeper than the depth limit."""
+        live, loops, or is deeper than the depth limit. The folder the chain
+        reaches is read by its own ID: True only when it is a live folder,
+        None when it is not visible, False when it is trashed, gone or a
+        file."""
         ...
 
     async def move(self, file_id: str, to_parent_id: str) -> None: ...

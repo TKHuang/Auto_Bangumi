@@ -6,13 +6,20 @@ through PikPak's drive API directly, so it sees PikPak's own error codes,
 which pikpakapi drops:
 
 * ``GET /drive/v1/files/<id>``: 200 with the file (``trashed`` true for one
-  in the recycle bin), ``file_in_recycle_bin`` for a trashed file, and
-  ``file_not_found`` for one that does not exist. Only that code is
-  ``confirmed_gone``; any other answer, error or exception is
-  ``not_visible``.
+  in the recycle bin, false for a live one; any other value or none at all
+  is ``not_visible``), 400 ``file_in_recycle_bin`` (``error_code`` 9) for a
+  trashed file, and 404 ``file_not_found`` (``error_code`` 5) for one that
+  does not exist. Only that answer is ``confirmed_gone``; another status or
+  ``error_code`` with it (16 is a failed login), any other answer, error or
+  exception is ``not_visible``.
 * A listing of a folder that does not exist may answer an empty page, so
   ``walk`` and ``children`` first read the folder itself and are
-  exhaustive only when it is a live folder.
+  exhaustive only when it is a live folder; ``walk`` reads each subfolder
+  the same way before it lists it. A page token that is not a string, an
+  entry listed twice or a folder listed in itself is not exhaustive.
+* ``ensure_folder`` reads every level of the path afresh, by listing and
+  ``stat``: pikpakapi's ``path_to_id`` answers from a cache, so a folder
+  moved, renamed or made again since would still be found at the path.
 * ``files:batchMove`` with no target moves to the root, and an offline
   download with no parent goes to "My Pack", so both refuse an empty ID.
 
@@ -42,7 +49,7 @@ from ..cloud_drive import (
     check_name,
     is_plain_name,
 )
-from .cloud_fs import EVERY_PHASE_FILTER, MAX_FOLDER_DEPTH, CloudFs
+from .cloud_fs import EVERY_PHASE_FILTER, MAX_FOLDER_DEPTH
 from .session import PikPakSession, is_revoked_session
 from .tasks import ALL_PHASES
 
@@ -56,6 +63,8 @@ MAX_PAGES = 1000
 GONE_ERRORS = frozenset({"file_not_found"})
 """PikPak's error codes that say, for one file ID, that no such file exists."""
 TRASHED_ERRORS = frozenset({"file_in_recycle_bin"})
+GONE_ERROR_CODES = frozenset({5})
+TRASHED_ERROR_CODES = frozenset({9})
 DUPLICATE_NAME_MARKERS = ("cannot be repeated", "file_name_duplicated", "file_duplicated_name", "already exist")
 
 PHASES: dict[str, TaskPhase] = {
@@ -89,13 +98,30 @@ def _describe(status: int, body: dict) -> str:
     return f"HTTP {status} {_error(body)} {body.get('error_description', '')}".strip()
 
 
+def _error_code_in(body: dict, allowed: frozenset[int]) -> bool:
+    """No ``error_code``, or an integer one among ``allowed``."""
+    code = body.get("error_code")
+    return code is None or (type(code) is int and code in allowed)
+
+
+def _next_token(page: dict) -> tuple[bool, Optional[str]]:
+    """``(readable, token)``: the next page's token, None at the end (no
+    token or an empty one). Anything but a string is not readable."""
+    token = page.get("next_page_token")
+    if token is None or token == "":
+        return True, None
+    if isinstance(token, str):
+        return True, token
+    return False, None
+
+
 def _entry(raw: Any) -> Optional[CloudEntry]:
     """The entry PikPak described, or None when a field it needs is missing
     or malformed."""
     if not isinstance(raw, dict):
         return None
     file_id, name, kind = raw.get("id"), raw.get("name"), raw.get("kind")
-    parent_id = raw.get("parent_id", "")
+    parent_id = raw.get("parent_id")
     if not isinstance(file_id, str) or not file_id or kind not in (FILE_KIND, FOLDER_KIND):
         return None
     if not isinstance(name, str) or not name or not isinstance(parent_id, str):
@@ -113,19 +139,28 @@ def _entry(raw: Any) -> Optional[CloudEntry]:
 
 
 def task_state(raw: dict) -> Optional[TaskState]:
-    """A PikPak offline task as a ``TaskState``; None without an ID. A phase
-    PikPak names otherwise is ``pending``: not finished, not failed."""
+    """A PikPak offline task as a ``TaskState``. A phase PikPak names
+    otherwise is ``pending``: not finished, not failed. Raises
+    ``DriveError`` for a row it cannot tell apart: not an object, no ID, a
+    phase or root file that is not a string."""
+    if not isinstance(raw, dict):
+        raise DriveError(f"PikPak listed a task that is not an object: {raw!r}")
     task_id = raw.get("id")
     if not isinstance(task_id, str) or not task_id:
-        return None
+        raise DriveError(f"PikPak listed a task with no ID (root {raw.get('file_id')!r})")
+    raw_phase = raw.get("phase")
+    if not isinstance(raw_phase, str):
+        raise DriveError(f"PikPak listed task {task_id} with phase {raw_phase!r}")
     root = raw.get("file_id")
+    if root is not None and not isinstance(root, str):
+        raise DriveError(f"PikPak listed task {task_id} with root file {root!r}")
     params = raw.get("params") if isinstance(raw.get("params"), dict) else {}
     detail = params.get("error_detail") or raw.get("message") or ""
-    phase = PHASES.get(raw.get("phase", ""), "pending")
+    phase = PHASES.get(raw_phase, "pending")
     return TaskState(
         task_id=task_id,
         phase=phase,
-        root_file_id=root if isinstance(root, str) and root else None,
+        root_file_id=root or None,
         file_size=_int(raw.get("file_size")),
         error_detail=str(detail) if phase == "error" else "",
     )
@@ -188,39 +223,71 @@ class PikPakDrive:
 
     @downloader_change
     async def ensure_folder(self, path: str) -> str:
-        await self._session.ensure_valid_token()
-        fs = CloudFs(self._client)
-        try:
-            folder_id = await fs.get_or_create_folder(path)
-        except Exception as e:
-            raise DriveError(f"PikPak could not make folder {path}: {e}") from e
-        if not folder_id:
-            raise DriveError(f"PikPak made no folder for {path!r}")
-        return folder_id
+        """Each level is listed in full and the one folder of its name read
+        back by ID, or made when there is none; never a cached ID. Two of
+        the name, a file of the name, or a level not read in full raises."""
+        parts = [check_name(part) for part in path.split("/") if part]
+        if not parts:
+            raise DriveError(f"PikPak has no folder to make for {path!r}")
+        folder = ""
+        for part in parts:
+            found = await self._only_folder_named(folder, part)
+            folder = found if found is not None else await self._make_folder(folder, part)
+        return folder
 
     @downloader_change
     async def create_child_folder(self, parent_id: str, name: str) -> str:
         _require_id(parent_id)
         check_name(name)
+        return await self._make_folder(parent_id, name)
+
+    async def _only_folder_named(self, parent_id: str, name: str) -> Optional[str]:
+        """The one live folder ``name`` in ``parent_id`` (``""``: the root),
+        read back by ID; None when the level, read in full, holds nothing
+        of that name."""
+        entries, complete = await self._list(parent_id)
+        if not complete:
+            raise DriveError(f"PikPak could not list folder {parent_id or '/'} in full to find {name!r}")
+        named = [e for e in entries if e.name == name]
+        if not named:
+            return None
+        if len(named) > 1 or not named[0].is_folder:
+            raise DriveError(f"PikPak lists {len(named)} entries named {name!r} in {parent_id or '/'}, "
+                             f"not one folder")
+        await self._check_folder_at(named[0].file_id, parent_id, name)
+        return named[0].file_id
+
+    async def _check_folder_at(self, folder_id: str, parent_id: str, name: str) -> None:
+        found = await self.stat(folder_id)
+        entry = found.entry
+        if (found.seen is not Seen.LIVE or entry is None or not entry.is_folder
+                or entry.parent_id != parent_id or entry.name != name):
+            raise DriveError(f"PikPak reads {folder_id} as {found}, not the live folder {name!r} in "
+                             f"{parent_id or '/'}")
+
+    async def _make_folder(self, parent_id: str, name: str) -> str:
+        """A new folder ``name`` in ``parent_id`` (``""``: the root), read
+        back by ID; when PikPak says the name is taken, the one live folder
+        of that name there."""
         try:
             status, answer = await self._request(
-                "POST", "files", body={"kind": FOLDER_KIND, "name": name, "parent_id": parent_id}
+                "POST", "files", body={"kind": FOLDER_KIND, "name": name, "parent_id": parent_id or None}
             )
         except Exception as e:
-            raise DriveError(f"PikPak could not make folder {name!r} in {parent_id}: {e}") from e
-        made = _entry(answer.get("file"))
-        if status == 200 and not _error(answer) and made is not None:
-            if not made.is_folder or made.name != name or made.parent_id != parent_id:
-                raise DriveError(f"PikPak made {made} for folder {name!r} in {parent_id}")
+            raise DriveError(f"PikPak could not make folder {name!r} in {parent_id or '/'}: {e}") from e
+        if status == 200 and not _error(answer):
+            made = _entry(answer.get("file"))
+            if made is None or not made.is_folder or made.name != name or made.parent_id != parent_id:
+                raise DriveError(f"PikPak made {made} for folder {name!r} in {parent_id or '/'}")
+            await self._check_folder_at(made.file_id, parent_id, name)
             return made.file_id
         described = _describe(status, answer)
         if not any(marker in described.lower() for marker in DUPLICATE_NAME_MARKERS):
-            raise DriveError(f"PikPak could not make folder {name!r} in {parent_id}: {described}")
-        listing = await self.children(parent_id)
-        found = [e for _, e in listing.entries if e.is_folder and e.name == name]
-        if not listing.exhaustive or len(found) != 1:
-            raise DriveError(f"PikPak says {name!r} is taken in {parent_id} but lists {len(found)} such folders")
-        return found[0].file_id
+            raise DriveError(f"PikPak could not make folder {name!r} in {parent_id or '/'}: {described}")
+        found = await self._only_folder_named(parent_id, name)
+        if found is None:
+            raise DriveError(f"PikPak says {name!r} is taken in {parent_id or '/'} but lists no such folder")
+        return found
 
     # Tasks
 
@@ -235,13 +302,15 @@ class PikPakDrive:
             "folder_type": "",
             "parent_id": parent_id,
         })
-        task = task_state(answer.get("task") or {})
-        if task is None:
+        raw = answer.get("task")
+        if not raw:
             raise DriveError(f"PikPak answered no task for an offline download into {parent_id}")
-        return task
+        return task_state(raw)
 
     async def _tasks(self) -> list[TaskState]:
-        tasks: list[TaskState] = []
+        """Every offline task, each once. A task ID listed again with
+        another root, phase or size raises: which one is true is unknown."""
+        tasks: dict[str, TaskState] = {}
         token: Optional[str] = None
         tokens: set[str] = set()
         for _ in range(MAX_PAGES):
@@ -260,10 +329,17 @@ class PikPakDrive:
             raw = page.get("tasks")
             if status != 200 or _error(page) or not isinstance(raw, list):
                 raise DriveError(f"PikPak could not list tasks: {_describe(status, page)}")
-            tasks.extend(t for t in map(task_state, (r for r in raw if isinstance(r, dict))) if t is not None)
-            token = page.get("next_page_token") or None
+            for row in raw:
+                task = task_state(row)
+                known = tasks.setdefault(task.task_id, task)
+                if (known.root_file_id, known.phase, known.file_size) != (
+                        task.root_file_id, task.phase, task.file_size):
+                    raise DriveError(f"PikPak listed task {task.task_id} twice, as {known} and {task}")
+            readable, token = _next_token(page)
+            if not readable:
+                raise DriveError(f"PikPak answered page token {page.get('next_page_token')!r} listing tasks")
             if token is None:
-                return tasks
+                return list(tasks.values())
             if token in tokens:
                 raise DriveError("PikPak repeated a page token listing tasks")
             tokens.add(token)
@@ -301,9 +377,9 @@ class PikPakDrive:
             logger.debug(f"[PikPak] stat {file_id}: {e}")
             return NOT_VISIBLE
         error = _error(answer)
-        if status in (400, 404) and error in GONE_ERRORS:
+        if status == 404 and error in GONE_ERRORS and _error_code_in(answer, GONE_ERROR_CODES):
             return CONFIRMED_GONE
-        if status in (400, 404) and error in TRASHED_ERRORS:
+        if status == 400 and error in TRASHED_ERRORS and _error_code_in(answer, TRASHED_ERROR_CODES):
             return FileStat(Seen.TRASHED)
         if status != 200 or error:
             return NOT_VISIBLE
@@ -313,9 +389,9 @@ class PikPakDrive:
         trashed = answer.get("trashed")
         if trashed is True:
             return FileStat(Seen.TRASHED, entry)
-        if trashed not in (False, None):
-            return NOT_VISIBLE
-        return FileStat(Seen.LIVE, entry)
+        if trashed is False:
+            return FileStat(Seen.LIVE, entry)
+        return NOT_VISIBLE
 
     async def _page(self, folder_id: str, token: Optional[str]) -> Optional[dict]:
         params = {
@@ -337,8 +413,10 @@ class PikPakDrive:
 
     async def _list(self, folder_id: str) -> tuple[list[CloudEntry], bool]:
         """Every entry directly in ``folder_id`` that PikPak described well,
-        and whether every page was read and every entry was such a one."""
+        and whether every page was read and every entry was such a one, each
+        once and none of them the folder itself."""
         entries: list[CloudEntry] = []
+        listed: set[str] = set()
         complete = True
         token: Optional[str] = None
         tokens: set[str] = set()
@@ -348,12 +426,17 @@ class PikPakDrive:
                 return entries, False
             for raw in page["files"]:
                 entry = _entry(raw)
-                if (entry is None or raw.get("trashed") is True or entry.parent_id != folder_id
+                if entry is not None and (entry.file_id == folder_id or entry.file_id in listed):
+                    return entries, False
+                if (entry is None or raw.get("trashed") is not False or entry.parent_id != folder_id
                         or not is_plain_name(entry.name)):
                     complete = False
                     continue
+                listed.add(entry.file_id)
                 entries.append(entry)
-            token = page.get("next_page_token") or None
+            readable, token = _next_token(page)
+            if not readable:
+                return entries, False
             if token is None:
                 return entries, complete
             if token in tokens:
@@ -381,9 +464,12 @@ class PikPakDrive:
         found: list[tuple[str, CloudEntry]] = []
         visited = {folder_id}
         complete = True
-        pending: list[tuple[str, str, int]] = [(folder_id, "", 0)]
+        pending: list[tuple[str, str, int, Optional[CloudEntry]]] = [(folder_id, "", 0, None)]
         while pending:
-            current, prefix, depth = pending.pop()
+            current, prefix, depth, listed_as = pending.pop()
+            if listed_as is not None and not await self._still_listed_folder(listed_as):
+                complete = False
+                continue
             entries, listed = await self._list(current)
             complete = complete and listed
             for entry in entries:
@@ -397,8 +483,16 @@ class PikPakDrive:
                     if depth + 1 > self.max_depth:
                         complete = False
                         continue
-                    pending.append((entry.file_id, f"{path}/", depth + 1))
+                    pending.append((entry.file_id, f"{path}/", depth + 1, entry))
         return _walk(folder_id, found, complete)
+
+    async def _still_listed_folder(self, listed: CloudEntry) -> bool:
+        """The subfolder is, read by its ID, a live folder where its
+        parent's listing put it."""
+        found = await self.stat(listed.file_id)
+        entry = found.entry
+        return (found.seen is Seen.LIVE and entry is not None and entry.is_folder
+                and entry.parent_id == listed.parent_id and entry.name == listed.name)
 
     @downloader_read
     async def is_under(self, file_id: str, ancestor_folder_id: str) -> Optional[bool]:
@@ -410,15 +504,28 @@ class PikPakDrive:
             if found.seen is not Seen.LIVE or found.entry is None:
                 return None
             parent = found.entry.parent_id
-            if parent == ancestor_folder_id:
-                return True
-            if not parent:
-                return False
             if parent in seen:
                 return None
+            if parent == ancestor_folder_id:
+                return await self._is_live_ancestor(ancestor_folder_id)
+            if not parent:
+                return False
             seen.add(parent)
             current = parent
         return None
+
+    async def _is_live_ancestor(self, folder_id: str) -> Optional[bool]:
+        """The folder a parent chain reached, read by its own ID: True only
+        for a live folder, None when it is not visible or lists itself as
+        its parent, False when it is trashed, gone or a file."""
+        found = await self.stat(folder_id)
+        if found.seen is Seen.NOT_VISIBLE:
+            return None
+        if found.seen is not Seen.LIVE or found.entry is None or not found.entry.is_folder:
+            return False
+        if found.entry.parent_id == folder_id:
+            return None
+        return True
 
     # Writing files
 
