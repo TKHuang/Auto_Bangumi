@@ -258,7 +258,8 @@ class TestOperations:
         self, repo, world, session
     ):
         op, _, incoming, outgoing, slot = await replace_op(repo, world)
-        await repo.advance(op.id, OpState.PLANNED, OpState.RUNNING)
+        await repo.advance(op.id, OpState.PLANNED, OpState.RUNNING, prepared_folder_id="prepared",
+                           recovery_folder_id="recovery")
         steps = await repo.steps(op.id)
         assert await repo.advance_step(steps[0].id, StepState.PENDING, StepState.SENT)
         assert not await repo.advance_step(steps[0].id, StepState.PENDING, StepState.SENT)
@@ -267,6 +268,9 @@ class TestOperations:
         assert placement is Placement.PREPARED
         with pytest.raises(IllegalTransition):
             await repo.advance(op.id, OpState.RUNNING, OpState.PLANNED)
+        assert not await repo.advance(op.id, OpState.RUNNING, OpState.COMMITTED)
+        for step, parent in zip(steps[1:], ("recovery", "season", "versions")):
+            assert await repo.verify_step(step, StepState.PENDING, parent_id=parent, name=step.to_name)
         assert await repo.advance(op.id, OpState.RUNNING, OpState.COMMITTED)
         assert await session.scalar(select(EpisodeSlot.op_id).where(EpisodeSlot.id == slot.id)) is None
         assert set((await session.execute(select(CloudFile.op_id))).scalars()) == {None}
@@ -295,3 +299,232 @@ async def test_a_legacy_candidate_is_one_row_per_member_and_grants_nothing(repo,
         AuditState.AMBIGUOUS, None, "two files")
     await session.refresh(member)
     assert member.file_ref is None and member.binding.value == "unverified"
+
+
+# Regressions of the U1 reviews (2026-12-03).
+
+
+@pytest_asyncio.fixture
+async def app_sessions(tmp_path):
+    """Two sessions on the app's own engine setup: aiosqlite, a file, WAL,
+    foreign keys on, no StaticPool, so each session has its own connection."""
+    from module.database.engine import set_sqlite_pragma
+
+    engine = create_async_engine(f"sqlite+aiosqlite:///{tmp_path / 'app.db'}")
+    event.listen(engine.sync_engine, "connect", set_sqlite_pragma)
+    async with engine.begin() as conn:
+        await conn.run_sync(Base.metadata.create_all)
+    maker = async_sessionmaker(engine, class_=AsyncSession, expire_on_commit=False)
+    async with maker() as writer, maker() as reader:
+        yield writer, reader
+    await engine.dispose()
+
+
+async def counts(reader: AsyncSession) -> tuple[int, ...]:
+    """What another connection sees: attempts, files, ops, steps, claimed slots, claimed files."""
+    out = []
+    for sql in ("SELECT count(*) FROM download_attempt", "SELECT count(*) FROM cloud_file",
+                "SELECT count(*) FROM ledger_op", "SELECT count(*) FROM ledger_step",
+                "SELECT count(*) FROM episode_slot WHERE op_id IS NOT NULL",
+                "SELECT count(*) FROM cloud_file WHERE op_id IS NOT NULL"):
+        out.append((await reader.execute(text(sql))).scalar_one())
+    await reader.rollback()
+    return tuple(out)
+
+
+@pytest.mark.integration
+class TestCallerOwnsTheTransaction:
+    async def test_nothing_is_seen_before_commit_and_nothing_stays_after_rollback(self, app_sessions):
+        from module.concurrency.mutation import serialized
+
+        writer, reader = app_sessions
+        torrent, (slot, _) = await _world(writer)
+        torrent_id, slot_target = torrent.id, target(slot)
+        repo = LedgerRepository(writer)
+        async with serialized(writer):
+            attempt = await repo.create_attempt(torrent_id=torrent_id, info_hash="a" * 40, account_key=ACCOUNT)
+            assert attempt is not None
+            await record(repo, "new", attempt_id=attempt.id)
+            assert await counts(reader) == (0, 0, 0, 0, 0, 0)
+            await writer.rollback()
+        assert await counts(reader) == (0, 0, 0, 0, 0, 0)
+
+        async with serialized(writer):
+            attempt = await repo.create_attempt(torrent_id=torrent_id, info_hash="a" * 40, account_key=ACCOUNT)
+            incoming = await record(repo, "new", attempt_id=attempt.id)
+            outgoing = await record(repo, "old", placement=Placement.OFFICIAL, slot_id=slot_target.slot_id)
+            await writer.commit()
+        assert await counts(reader) == (1, 2, 0, 0, 0, 0)
+
+        plan = plan_replace(slot_target, as_ledger(incoming), as_ledger(outgoing), trigger=OpTrigger.OWNER,
+                            multi_version=False)
+        async with serialized(writer):
+            assert await repo.open_op(plan, account_key=ACCOUNT, positions={}) is not None
+            assert await counts(reader) == (1, 2, 0, 0, 0, 0)
+            await writer.rollback()
+        assert await counts(reader) == (1, 2, 0, 0, 0, 0)
+
+        async with serialized(reader):
+            assert await LedgerRepository(reader).open_op(plan, account_key=ACCOUNT, positions={}) is not None
+            await reader.commit()
+        async with serialized(writer):
+            assert await repo.open_op(plan, account_key=ACCOUNT, positions={}) is None
+            await writer.commit()
+        assert await counts(reader) == (1, 2, 1, 4, 1, 2)
+
+
+async def _world(session):
+    series = Series(canonical_title="Show", normalized_title="show", season=1, root_path="Bangumi/Show")
+    session.add(series)
+    await session.flush()
+    rule = Bangumi(series_id=series.id, group_name="A")
+    session.add(rule)
+    await session.flush()
+    torrent = Torrent(bangumi_id=rule.id, name="[A] Show - 10", hash="a" * 40)
+    slots = [EpisodeSlot(series_id=series.id, season=1, episode_key=f"E{n:02d}", official_name=f"Show S01E{n:02d}")
+             for n in (10, 11)]
+    session.add_all([torrent, *slots])
+    await session.commit()
+    return torrent, slots
+
+
+async def run_steps(repo, op, at: dict) -> list[bool]:
+    """Verify each step where ``at`` says the cloud shows it (by placement)."""
+    results = []
+    for step in await repo.steps(op.id):
+        parent = step.to_parent_id or at[Placement(step.to_placement)]
+        results.append(await repo.verify_step(step, StepState.PENDING, parent_id=parent, name=step.to_name))
+    return results
+
+
+@pytest.mark.integration
+class TestUnboundInboxVideos:
+    async def test_a_replace_by_an_inbox_video_with_no_slot_runs_to_the_end(self, repo, world, session):
+        torrent, (slot, _) = world
+        attempt = await repo.create_attempt(torrent_id=torrent.id, info_hash=torrent.hash, account_key=ACCOUNT)
+        incoming = await record(repo, "new", attempt_id=attempt.id)
+        outgoing = await record(repo, "old", placement=Placement.OFFICIAL, slot_id=slot.id)
+        assert incoming.slot_id is None
+        plan = plan_replace(target(slot), as_ledger(incoming), as_ledger(outgoing), trigger=OpTrigger.OWNER,
+                            multi_version=False)
+        op = await repo.open_op(plan, account_key=ACCOUNT, positions={})
+        assert await repo.advance(op.id, OpState.PLANNED, OpState.RUNNING, prepared_folder_id="P",
+                                  recovery_folder_id="R")
+        assert await run_steps(repo, op, {Placement.PREPARED: "P", Placement.RECOVERY: "R"}) == [True] * 4
+        assert await repo.advance(op.id, OpState.RUNNING, OpState.COMMITTED)
+        refs, slot_id = [incoming.id, outgoing.id], slot.id
+        session.expire_all()
+        rows = {r.file_id: (r.placement, r.slot_id) for r in await repo.files(refs)}
+        assert rows == {"new": (Placement.OFFICIAL, slot_id), "old": (Placement.SHELF, slot_id)}
+
+    async def test_a_place_of_an_inbox_video_with_no_slot_binds_it(self, repo, world, session):
+        from module.domain.file_classify import Classification, EpisodeVerdict
+        from module.domain.ledger_plan import plan_place
+
+        torrent, (slot, _) = world
+        attempt = await repo.create_attempt(torrent_id=torrent.id, info_hash=torrent.hash, account_key=ACCOUNT)
+        video = await record(repo, "new", attempt_id=attempt.id)
+        plan = plan_place(attempt.id, Classification((EpisodeVerdict(video.id, FileKind.VIDEO, 10, slot.id),), None),
+                          [as_ledger(video)], {slot.id: target(slot)})
+        op = await repo.open_op(plan, account_key=ACCOUNT, positions={})
+        await repo.advance(op.id, OpState.PLANNED, OpState.RUNNING, prepared_folder_id="P")
+        assert await run_steps(repo, op, {Placement.PREPARED: "P"}) == [True, True]
+        ref, slot_id = video.id, slot.id
+        session.expire_all()
+        [row] = await repo.files([ref])
+        assert (row.placement, row.slot_id) == (Placement.OFFICIAL, slot_id)
+
+    async def test_a_step_seen_elsewhere_or_refused_by_the_database_writes_nothing(self, repo, world, session):
+        op, _, incoming, outgoing, slot = await replace_op(repo, world)
+        await repo.advance(op.id, OpState.PLANNED, OpState.RUNNING, prepared_folder_id="P", recovery_folder_id="R")
+        steps = await repo.steps(op.id)
+        assert not await repo.verify_step(steps[0], StepState.PENDING, parent_id="season", name=steps[0].to_name)
+        assert not await repo.verify_step(steps[0], StepState.PENDING, parent_id="P", name="other.mkv")
+        assert not await repo.verify_step(steps[2], StepState.PENDING, parent_id="season", name=steps[2].to_name)
+        op_id, refs = op.id, [incoming.id, outgoing.id]
+        session.expire_all()
+        assert {s.state for s in await repo.steps(op_id)} == {StepState.PENDING}
+        rows = {r.file_id: r.placement for r in await repo.files(refs)}
+        assert rows == {"new": Placement.INBOX, "old": Placement.OFFICIAL}
+
+
+@pytest.mark.integration
+class TestFrozenPlans:
+    async def test_a_running_op_keeps_every_steps_plan_and_never_goes_back_to_planned(self, repo, world, session):
+        op, _, incoming, outgoing, slot = await replace_op(repo, world)
+        stranger = await record(repo, "manual", kind=FileKind.SUBTITLE)
+        steps = await repo.steps(op.id)
+        await session.execute(text("UPDATE ledger_step SET to_name = 'planned edit' WHERE id = :id"),
+                              {"id": steps[3].id})
+        assert await repo.advance(op.id, OpState.PLANNED, OpState.RUNNING)
+        for column, value in (("file_ref", stranger.id), ("to_placement", "trash"), ("to_parent_id", "x"),
+                              ("to_name", "x"), ("action", "trash"), ("op_id", None), ("seq", 99),
+                              ("required", 0), ("target_slot_id", 999), ("from_parent_id", "x")):
+            with pytest.raises(IntegrityError, match="keeps its plan"):
+                async with session.begin_nested():
+                    params = {"v": value, "id": steps[1].id}
+                    if column == "op_id":
+                        other = LedgerOp(account_key=ACCOUNT, kind="reject", trigger="owner", state="planned")
+                        session.add(other)
+                        await session.flush()
+                        params["v"] = other.id
+                    await session.execute(text(f"UPDATE ledger_step SET {column} = :v WHERE id = :id"), params)
+        await session.execute(text("UPDATE ledger_step SET state = 'sent', detail = 'ok' WHERE id = :id"),
+                              {"id": steps[1].id})
+        with pytest.raises(IntegrityError, match="never goes back to planned"):
+            async with session.begin_nested():
+                await session.execute(text("UPDATE ledger_op SET state = 'planned' WHERE id = :id"), {"id": op.id})
+        fresh = LedgerOp(account_key=ACCOUNT, kind="reject", trigger="owner", state="planned")
+        session.add(fresh)
+        await session.flush()
+        with pytest.raises(IntegrityError, match="CHECK constraint failed"):
+            async with session.begin_nested():
+                await session.execute(text("INSERT INTO ledger_step(op_id, seq, file_ref, action, to_placement)"
+                                           " VALUES (:op, 1, :f, 'move', 'not-a-place')"),
+                                      {"op": fresh.id, "f": stranger.id})
+
+    async def test_an_op_commits_only_once_every_required_step_is_verified(self, repo, world, session):
+        op, _, incoming, outgoing, slot = await replace_op(repo, world)
+        await repo.advance(op.id, OpState.PLANNED, OpState.RUNNING, prepared_folder_id="P", recovery_folder_id="R")
+        steps = await repo.steps(op.id)
+        for step, parent in zip(steps[:3], ("P", "R", "season")):
+            assert await repo.verify_step(step, StepState.PENDING, parent_id=parent, name=step.to_name)
+        op_id, last_name = op.id, steps[3].to_name
+        assert not await repo.advance(op_id, OpState.RUNNING, OpState.COMMITTED)
+        session.expire_all()
+        assert (await repo.get_op(op_id)).state is OpState.RUNNING
+        assert await repo.advance(op_id, OpState.RUNNING, OpState.PLACED)
+        [last] = [s for s in await repo.steps(op_id) if s.seq == 4]
+        assert await repo.verify_step(last, StepState.PENDING, parent_id="versions", name=last_name)
+        assert await repo.advance(op_id, OpState.PLACED, OpState.COMMITTED)
+
+
+@pytest.mark.integration
+class TestNamesAndAccounts:
+    async def test_settling_a_name_never_reserved_keeps_the_current_one(self, repo, world, session):
+        _, (slot, _) = world
+        assert await repo.reserve_official_target(ACCOUNT, "season", "Show S01E10", slot.id)
+        assert await repo.settle_official_target(ACCOUNT, "season", "Show S01E10", slot.id)
+        assert not await repo.settle_official_target(ACCOUNT, "season", "never reserved", slot.id)
+        rows = (await session.execute(text("SELECT stem_key, state FROM official_target"))).all()
+        assert rows == [("Show S01E10", "current")]
+
+    async def test_an_op_never_names_a_file_of_another_account(self, repo, world):
+        torrent, (slot, _) = world
+        attempt = await repo.create_attempt(torrent_id=torrent.id, info_hash=torrent.hash, account_key=ACCOUNT)
+        incoming = await record(repo, "new", attempt_id=attempt.id)
+        foreign = await repo.record_file(account_key="other", file_id="old", origin=CloudOrigin.ATTEMPT,
+                                         kind=FileKind.VIDEO, placement=Placement.OFFICIAL, slot_id=slot.id,
+                                         name="old.mkv")
+        plan = plan_replace(target(slot), as_ledger(incoming), as_ledger(foreign), trigger=OpTrigger.OWNER,
+                            multi_version=False)
+        with pytest.raises(ValueError, match="another account"):
+            await repo.open_op(plan, account_key=ACCOUNT, positions={})
+
+    async def test_a_purge_claims_the_slots_of_what_it_trashes(self, repo, world, session):
+        from module.domain.ledger_plan import plan_purge
+
+        _, (slot, _) = world
+        official = await record(repo, "old", placement=Placement.OFFICIAL, slot_id=slot.id)
+        op = await repo.open_op(plan_purge([as_ledger(official)]), account_key=ACCOUNT, positions={})
+        assert await session.scalar(select(EpisodeSlot.op_id).where(EpisodeSlot.id == slot.id)) == op.id

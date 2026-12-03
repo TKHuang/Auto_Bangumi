@@ -5,7 +5,8 @@ Writes that race are conditional, as in ``episode_version.py``: a state moves
 only from the state the caller read (and only along ``ledger_states``), a
 claim takes only free rows, a reservation only a free name. A False or None
 return means someone else got there first. Nothing here commits: the caller
-writes inside its queue turn (``docs/agents/locks.md``) and commits.
+writes inside its queue turn (``docs/agents/locks.md``) and commits, or rolls
+back and leaves nothing (``_savepoint``).
 
 ``placement`` is written in two places only: when a file is first recorded,
 and when a step is verified (``verify_step``). Observations go through
@@ -14,11 +15,12 @@ and when a step is verified (``verify_step``). Observations go through
 
 from __future__ import annotations
 
-from collections.abc import Collection, Mapping
+from collections.abc import AsyncIterator, Collection, Mapping
+from contextlib import asynccontextmanager
 from datetime import datetime, timezone
 from typing import Optional
 
-from sqlalchemy import delete, func, select, update
+from sqlalchemy import delete, exists, func, select, update
 from sqlalchemy.dialects.sqlite import insert as sqlite_insert
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -75,21 +77,41 @@ class LedgerRepository:
     def __init__(self, session: AsyncSession):
         self.session = session
 
+    @asynccontextmanager
+    async def _savepoint(self) -> AsyncIterator[None]:
+        """A savepoint inside a real SQLite transaction. The driver begins
+        one only before an INSERT, UPDATE or DELETE: a SAVEPOINT sent first
+        begins its own, and releasing it commits, so the caller's rollback
+        would leave the rows behind. ``BEGIN IMMEDIATE`` takes the write lock
+        now; the caller holds its queue turn, and its commit or rollback ends
+        the transaction."""
+        connection = await self.session.connection()
+        raw = await connection.get_raw_connection()
+        if not raw.driver_connection.in_transaction:
+            await connection.exec_driver_sql("BEGIN IMMEDIATE")
+        async with self.session.begin_nested():
+            yield
+
     async def _insert(self, row) -> bool:
         """Add ``row`` in a savepoint: False (and nothing written) when a
         unique key or a constraint refuses it."""
         try:
-            async with self.session.begin_nested():
+            async with self._savepoint():
                 self.session.add(row)
                 await self.session.flush()
         except IntegrityError:
             return False
         return True
 
-    async def _cas(self, model, row_id: int, column, expected, new, **values) -> bool:
+    async def _cas(self, model, row_id: int, column, expected, new, *, unless=None, **values) -> bool:
+        """Set ``column`` from ``expected`` to ``new``; ``unless``: a
+        condition that, true at the write, refuses it."""
+        conditions = [model.id == row_id, column == expected]
+        if unless is not None:
+            conditions.append(~unless)
         result = await self.session.execute(
             update(model)
-            .where(model.id == row_id, column == expected)
+            .where(*conditions)
             .values({column.key: new, **values})
             .execution_options(synchronize_session=False)
         )
@@ -110,7 +132,7 @@ class LedgerRepository:
             total_size=manifest.total_size,
         )
         try:
-            async with self.session.begin_nested():
+            async with self._savepoint():
                 self.session.add(row)
                 await self.session.flush()
                 self.session.add_all(
@@ -276,15 +298,17 @@ class LedgerRepository:
         self, account_key: str, season_folder_id: str, stem_key: str, slot_id: int
     ) -> bool:
         """The slot's file now holds the name it reserved: that name becomes
-        its current one, and the name it held before is freed."""
+        its current one, and the name it held before is freed. False, with
+        nothing changed, when the slot holds no such name."""
         name = (
             (OfficialTarget.account_key == account_key)
             & (OfficialTarget.season_folder_id == season_folder_id)
             & (OfficialTarget.stem_key == stem_key)
         )
+        held = exists().where(name, OfficialTarget.slot_id == slot_id)
         await self.session.execute(
             delete(OfficialTarget)
-            .where(OfficialTarget.slot_id == slot_id, OfficialTarget.state == TargetState.CURRENT, ~name)
+            .where(OfficialTarget.slot_id == slot_id, OfficialTarget.state == TargetState.CURRENT, ~name, held)
             .execution_options(synchronize_session=False)
         )
         result = await self.session.execute(
@@ -320,12 +344,21 @@ class LedgerRepository:
         """Write a planned op with all its steps and claim its slots and
         files, all or nothing. ``positions`` is where each file is now
         (parent id, name); a step's ``from`` is where the step before it left
-        the file. None when a slot or file is claimed by another op."""
+        the file. None when a slot or file is claimed by another op. Raises
+        ``ValueError`` for a file of another account or not in the ledger."""
+        own = 0
+        for chunk in in_chunks(plan.file_refs):
+            own += await self.session.scalar(
+                select(func.count()).select_from(CloudFile)
+                .where(CloudFile.id.in_(chunk), CloudFile.account_key == account_key)
+            )
+        if own != len(plan.file_refs):
+            raise ValueError(f"an op of {account_key} names files of another account or none")
         op = LedgerOp(account_key=account_key, kind=plan.kind, trigger=plan.trigger,
                       attempt_id=plan.attempt_id, state=OpState.PLANNED, shown_slot_version=shown_slot_version)
         where = {ref: positions.get(ref, (None, None)) for ref in plan.file_refs}
         try:
-            async with self.session.begin_nested():
+            async with self._savepoint():
                 self.session.add(op)
                 await self.session.flush()
                 for seq, step in enumerate(plan.steps, start=1):
@@ -334,6 +367,7 @@ class LedgerRepository:
                         op_id=op.id, seq=seq, file_ref=step.file_ref, action=step.action,
                         from_parent_id=from_parent, from_name=from_name, to_parent_id=step.to_parent,
                         to_name=step.to_name, to_placement=step.to_placement, required=step.required,
+                        target_slot_id=step.target_slot_id,
                     ))
                     where[step.file_ref] = (step.to_parent, step.to_name)
                 await self.session.flush()
@@ -346,7 +380,7 @@ class LedgerRepository:
     async def claim(self, op_id: int, *, slots: Collection[int], files: Collection[int]) -> bool:
         """Claim free slots and files for an op, all or none."""
         try:
-            async with self.session.begin_nested():
+            async with self._savepoint():
                 if not await self._claim(op_id, slots, files):
                     raise _Lost
         except _Lost:
@@ -383,11 +417,17 @@ class LedgerRepository:
         return list(result.scalars())
 
     async def advance(self, op_id: int, expected: OpState, new: OpState, **values) -> bool:
-        """Move an op from ``expected`` to ``new``; a finished op frees its claims."""
+        """Move an op from ``expected`` to ``new``; a finished op frees its
+        claims. ``committed`` only once every required step is verified."""
         check_op_move(expected, new)
         if new in FINISHED_OP_STATES:
             values.setdefault("finished_at", _now())
-        moved = await self._cas(LedgerOp, op_id, LedgerOp.state, expected, new, **values)
+        unless = None
+        if new is OpState.COMMITTED:
+            unless = exists().where(
+                LedgerStep.op_id == op_id, LedgerStep.required.is_(True), LedgerStep.state != StepState.VERIFIED
+            )
+        moved = await self._cas(LedgerOp, op_id, LedgerOp.state, expected, new, unless=unless, **values)
         if moved and new in FINISHED_OP_STATES:
             await self.release_claims(op_id)
         return moved
@@ -404,20 +444,45 @@ class LedgerRepository:
         check_step_move(expected, new)
         return await self._cas(LedgerStep, step_id, LedgerStep.state, expected, new, detail=detail)
 
+    async def _step_parent(self, step: LedgerStep) -> Optional[str]:
+        """The folder a step puts its file in: its own, else its op's
+        ``prepared/`` or ``recovery/`` folder."""
+        if step.to_parent_id is not None:
+            return step.to_parent_id
+        column = {Placement.PREPARED: LedgerOp.prepared_folder_id,
+                  Placement.RECOVERY: LedgerOp.recovery_folder_id}.get(Placement(step.to_placement))
+        if column is None:
+            return None
+        return await self.session.scalar(select(column).where(LedgerOp.id == step.op_id))
+
     async def verify_step(self, step: LedgerStep, expected: StepState, *, parent_id: Optional[str],
                           name: Optional[str]) -> bool:
-        """The cloud showed the step's file where the step puts it: the step
-        is verified and the file's placement and sighting follow it."""
-        if not await self.advance_step(step.id, expected, StepState.VERIFIED):
+        """The cloud showed the step's file at ``(parent_id, name)``. When
+        that is where the step puts it (anywhere in the trash for a trash
+        step), the step is verified and, in one savepoint, the file's
+        placement, its slot (``target_slot_id``) and sighting follow it.
+        False, with nothing written, when the step was not ``expected``, the
+        file is somewhere else, or the database refuses the placement
+        (another official video holds the slot)."""
+        placement = Placement(step.to_placement)
+        if placement is not Placement.TRASH:
+            want = await self._step_parent(step)
+            if want is None or parent_id != want or (step.to_name is not None and name != step.to_name):
+                return False
+        values = dict(placement=placement, seen=Seen.TRASHED if placement is Placement.TRASH else Seen.LIVE,
+                      seen_parent_id=parent_id, seen_name=name, seen_at=_now())
+        if step.target_slot_id is not None:
+            values["slot_id"] = step.target_slot_id
+        try:
+            async with self._savepoint():
+                await self.session.execute(
+                    update(CloudFile).where(CloudFile.id == step.file_ref).values(**values)
+                    .execution_options(synchronize_session=False)
+                )
+                if not await self.advance_step(step.id, expected, StepState.VERIFIED):
+                    raise _Lost
+        except (_Lost, IntegrityError):
             return False
-        seen = Seen.TRASHED if step.to_placement is Placement.TRASH else Seen.LIVE
-        await self.session.execute(
-            update(CloudFile)
-            .where(CloudFile.id == step.file_ref)
-            .values(placement=step.to_placement, seen=seen, seen_parent_id=parent_id, seen_name=name,
-                    seen_at=_now())
-            .execution_options(synchronize_session=False)
-        )
         return True
 
     async def add_compensation(self, step: LedgerStep, *, to_placement: Placement) -> Optional[LedgerStep]:
