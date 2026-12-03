@@ -51,15 +51,16 @@ Parse = Callable[[str], Optional[tuple[int, Episode]]]
 _BATCH = re.compile(r"(?<![\w.])\d{1,4}\s*[-~～]\s*\d{1,4}(?![\w.])|合集|全集|batch", re.IGNORECASE)
 _SEASON_FOLDER = re.compile(r"^\s*(?:season\s*\d+|s\d+|第[一二三四五六七八九十\d]+季)\s*$", re.IGNORECASE)
 _SEASON = re.compile(
-    r"(?<![A-Za-z0-9])S(\d{1,2})(?=E\d|[^A-Za-z0-9]|$)"
-    r"|(?<![A-Za-z])Season[\s._-]*(\d{1,2})(?!\d)"
+    r"(?<![A-Za-z0-9])S(\d{1,3})(?=E\d|[^A-Za-z0-9]|$)"
+    r"|(?<![A-Za-z])Season[\s._-]*(\d{1,3})(?!\d)"
     r"|(?<!\d)(\d{1,2})(?:st|nd|rd|th)[\s._-]*Season(?![A-Za-z])"
     r"|第([一二三四五六七八九十\d]{1,3})季",
     re.IGNORECASE,
 )
 _CHINESE_DIGITS = {c: n for n, c in enumerate("一二三四五六七八九", start=1)}
 _DATE = re.compile(
-    r"(?<!\d)(?:19|20)\d{2}(?:([-./_])\d{1,2}\1\d{1,2}|年\d{1,2}月\d{1,2}日?)(?!\d)"
+    r"(?<!\d)(?:19|20)\d{2}"
+    r"(?:([-./_])\d{1,2}\1\d{1,2}|年\d{1,2}月(?:\d{1,2}日?)?|[-./_](?:0[1-9]|1[0-2]))(?!\d)"
 )
 _EPISODE_MARK = re.compile(
     r"(?<![A-Za-z0-9])S\d{1,3}E(\d{1,4}(?:\.\d+)?)(?![\d.]*\d)"
