@@ -202,3 +202,24 @@ async def test_a_redirect_is_followed_to_http_only(monkeypatch):
         await http_fetcher("https://mikan.invalid/Download/w.torrent", "a" * 40)
     _, info_hash = torrent_bytes("a.mkv", length=5)
     assert await fetch_manifest("https://mikan.invalid/Download/w.torrent", info_hash) is None
+
+
+@pytest.mark.parametrize("coding", ["gzip", "deflate", "identity, gzip"])
+async def test_a_compressed_answer_is_refused_before_it_is_decoded(monkeypatch, coding):
+    """Sol U3 round-2 P2: ``aiter_bytes`` decoded a chunk before its size was
+    checked, so a small gzip could grow far past the limit in memory."""
+    import gzip
+
+    bomb = gzip.compress(b"\0" * (MAX_TORRENT_BYTES + 1))
+    stream = _Chunks([bomb])
+    offline_http(monkeypatch, lambda request: httpx.Response(200, stream=stream,
+                                                             headers={"Content-Encoding": coding}))
+    with pytest.raises(TorrentRefused):
+        await http_fetcher(URL, "a" * 40)
+    assert stream.sent == 0
+
+
+async def test_an_identity_answer_is_read_as_sent(monkeypatch):
+    offline_http(monkeypatch, lambda request: httpx.Response(200, stream=_Chunks([b"d4:", b"infode"]),
+                                                             headers={"Content-Encoding": "identity"}))
+    assert await http_fetcher(URL, "a" * 40) == b"d4:infode"

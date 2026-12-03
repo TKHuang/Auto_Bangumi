@@ -5,11 +5,11 @@ it runs outside the change queue, with a timeout, and writes nothing. The
 bytes it gets are believed only through ``parse_manifest``, which refuses
 them unless ``sha1(info)`` is the tracked info-hash; a magnet, a network
 error, a timeout, a redirect away from http(s), a file too large (checked
-before each chunk is kept), a malformed torrent (an integer too long to read
-too) and a hash that differs all give None (and a log line), never a
-manifest. The caller saves
-one with ``save_manifest`` in its next queue turn; a manifest never
-changes, so saving it again is a no-op.
+before each chunk is kept), an answer sent compressed (decoding it could
+grow one chunk past the limit), a malformed torrent (an integer too long to
+read too) and a hash that differs all give None (and a log line), never a
+manifest. The caller saves one with ``save_manifest`` in its next queue
+turn; a manifest never changes, so saving it again is a no-op.
 
 Tests and the dev stack never reach Mikan (``AGENTS.md``): tests hand in a
 ``fetcher``, and ``AB_MANIFEST_FIXTURE_DIR`` makes the default one read
@@ -55,6 +55,11 @@ class TorrentRefused(ValueError):
     """A ``.torrent`` source the fetcher will not read from."""
 
 
+def _compressed(response: httpx.Response) -> bool:
+    return any(coding.strip().lower() not in ("", "identity")
+               for coding in response.headers.get("content-encoding", "").split(","))
+
+
 def fixture_fetcher(directory: str | os.PathLike[str]) -> Fetcher:
     """A fetcher that reads ``<directory>/<info_hash>.torrent`` and never
     the network; never through a symlink or out of ``directory``."""
@@ -85,6 +90,8 @@ async def http_fetcher(url: str, info_hash: str) -> bytes:
             if not is_torrent_url(str(response.url)):
                 raise TorrentRefused(f"redirected to {response.url.scheme}:, not http(s)")
             response.raise_for_status()
+            if _compressed(response):
+                raise TorrentRefused(f"sent with Content-Encoding {response.headers['content-encoding']!r}")
             data = bytearray()
             async for chunk in response.aiter_bytes():
                 if len(data) + len(chunk) > MAX_TORRENT_BYTES:
