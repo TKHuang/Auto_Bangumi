@@ -528,3 +528,93 @@ class TestNamesAndAccounts:
         official = await record(repo, "old", placement=Placement.OFFICIAL, slot_id=slot.id)
         op = await repo.open_op(plan_purge([as_ledger(official)]), account_key=ACCOUNT, positions={})
         assert await session.scalar(select(EpisodeSlot.op_id).where(EpisodeSlot.id == slot.id)) == op.id
+
+
+# Regressions of the second U1 review round (2026-12-03): only verify_step
+# verifies, a trash step needs the cloud to show the file trashed or gone, a
+# name settles whole, an op with no steps never commits, and an attempt
+# belongs to one account.
+
+
+@pytest.mark.integration
+class TestVerifiedOnlyByEvidence:
+    async def test_advance_step_never_verifies(self, repo, world, session):
+        op, *_ = await replace_op(repo, world)
+        await repo.advance(op.id, OpState.PLANNED, OpState.RUNNING, prepared_folder_id="P", recovery_folder_id="R")
+        steps = await repo.steps(op.id)
+        for expected in (StepState.PENDING, StepState.SENT):
+            with pytest.raises(ValueError, match="verify_step"):
+                await repo.advance_step(steps[1].id, expected, StepState.VERIFIED)
+        op_id = op.id
+        session.expire_all()
+        assert {s.state for s in await repo.steps(op_id)} == {StepState.PENDING}
+        assert not await repo.advance(op_id, OpState.RUNNING, OpState.COMMITTED)
+
+    async def test_a_trash_step_needs_the_file_seen_trashed_or_gone(self, repo, world, session):
+        from module.domain.ledger_plan import plan_purge
+
+        _, (slot, other) = world
+        official = await record(repo, "old", placement=Placement.OFFICIAL, slot_id=slot.id)
+        shelved = await record(repo, "tv", placement=Placement.SHELF, slot_id=other.id)
+        op = await repo.open_op(plan_purge([as_ledger(official), as_ledger(shelved)]), account_key=ACCOUNT,
+                                positions={})
+        await repo.advance(op.id, OpState.PLANNED, OpState.RUNNING)
+        first, second = await repo.steps(op.id)
+        assert not await repo.verify_step(first, StepState.PENDING, parent_id="season", name="old.mkv")
+        assert not await repo.verify_step(first, StepState.PENDING, parent_id="season", name="old.mkv",
+                                          seen=Seen.LIVE)
+        assert not await repo.verify_step(first, StepState.PENDING, parent_id=None, name=None,
+                                          seen=Seen.NOT_VISIBLE)
+        op_id, refs = op.id, (official.id, shelved.id)
+        session.expire_all()
+        assert {s.state for s in await repo.steps(op_id)} == {StepState.PENDING}
+        assert {r.placement for r in await repo.files(refs)} == {Placement.OFFICIAL, Placement.SHELF}
+        assert not await repo.advance(op_id, OpState.RUNNING, OpState.COMMITTED)
+        first, second = await repo.steps(op_id)
+        assert await repo.verify_step(first, StepState.PENDING, parent_id="trash", name="old.mkv", seen=Seen.TRASHED)
+        assert await repo.verify_step(second, StepState.PENDING, parent_id=None, name=None,
+                                      seen=Seen.CONFIRMED_GONE)
+        session.expire_all()
+        assert [(r.placement, r.seen) for r in await repo.files(refs)] == [
+            (Placement.TRASH, Seen.TRASHED), (Placement.TRASH, Seen.CONFIRMED_GONE)]
+        assert await repo.advance(op_id, OpState.RUNNING, OpState.COMMITTED)
+
+    async def test_a_move_step_seen_anything_but_live_writes_nothing(self, repo, world, session):
+        op, *_ = await replace_op(repo, world)
+        await repo.advance(op.id, OpState.PLANNED, OpState.RUNNING, prepared_folder_id="P", recovery_folder_id="R")
+        [first, *_] = await repo.steps(op.id)
+        assert not await repo.verify_step(first, StepState.PENDING, parent_id="P", name=first.to_name,
+                                          seen=Seen.TRASHED)
+        assert await repo.verify_step(first, StepState.PENDING, parent_id="P", name=first.to_name)
+
+
+@pytest.mark.integration
+class TestSettleAndAttemptAccounts:
+    async def test_a_settle_the_database_refuses_keeps_the_current_name(self, repo, world, session):
+        _, (slot, _) = world
+        assert await repo.reserve_official_target(ACCOUNT, "season", "Show S01E10", slot.id)
+        assert await repo.settle_official_target(ACCOUNT, "season", "Show S01E10", slot.id)
+        assert await repo.reserve_official_target(ACCOUNT, "season", "Show S01E10 (alt)", slot.id)
+        await session.execute(text(
+            "CREATE TEMP TRIGGER refuse_settle BEFORE UPDATE OF state ON official_target"
+            " WHEN NEW.stem_key = 'Show S01E10 (alt)' BEGIN SELECT RAISE(ABORT, 'injected'); END"))
+        assert not await repo.settle_official_target(ACCOUNT, "season", "Show S01E10 (alt)", slot.id)
+        rows = (await session.execute(text("SELECT stem_key, state FROM official_target ORDER BY stem_key"))).all()
+        assert rows == [("Show S01E10", "current"), ("Show S01E10 (alt)", "reserved")]
+
+    async def test_a_file_or_an_op_never_names_an_attempt_of_another_account(self, repo, world, session):
+        from module.domain.ledger_plan import OpPlan, StepPlan
+        from module.domain.ledger_states import OpKind
+
+        torrent, _ = world
+        foreign = await repo.create_attempt(torrent_id=torrent.id, info_hash=torrent.hash, account_key="other")
+        with pytest.raises(ValueError, match="not an attempt of"):
+            await record(repo, "new", attempt_id=foreign.id)
+        with pytest.raises(ValueError, match="not an attempt of"):
+            await record(repo, "new", attempt_id=999_999)
+        mine = await record(repo, "mine")
+        plan = OpPlan(OpKind.REJECT, OpTrigger.OWNER, foreign.id,
+                      (StepPlan(mine.id, StepAction.TRASH, None, None, Placement.TRASH),))
+        with pytest.raises(ValueError, match="not an attempt of"):
+            await repo.open_op(plan, account_key=ACCOUNT, positions={})
+        assert await session.scalar(select(text("count(*)")).select_from(LedgerOp)) == 0

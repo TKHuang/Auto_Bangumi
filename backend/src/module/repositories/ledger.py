@@ -9,8 +9,9 @@ writes inside its queue turn (``docs/agents/locks.md``) and commits, or rolls
 back and leaves nothing (``_savepoint``).
 
 ``placement`` is written in two places only: when a file is first recorded,
-and when a step is verified (``verify_step``). Observations go through
-``record_seen`` and never change it.
+and when a step is verified (``verify_step``, the only way a step becomes
+``verified``). Observations go through ``record_seen`` and never change it.
+A file or an op names an attempt of its own account only.
 """
 
 from __future__ import annotations
@@ -210,6 +211,13 @@ class LedgerRepository:
             .execution_options(synchronize_session=False)
         )
 
+    async def _check_attempt_account(self, attempt_id: Optional[int], account_key: str) -> None:
+        if attempt_id is None:
+            return
+        attempt = await self.session.get(DownloadAttempt, attempt_id)
+        if attempt is None or attempt.account_key != account_key:
+            raise ValueError(f"attempt {attempt_id} is not an attempt of {account_key}")
+
     # Cloud files
 
     async def record_file(
@@ -232,7 +240,9 @@ class LedgerRepository:
         name: Optional[str] = None,
     ) -> Optional[CloudFile]:
         """Put a file in the ledger as it was first seen; None when its id,
-        its path in the attempt or its manifest entry is already recorded."""
+        its path in the attempt or its manifest entry is already recorded.
+        Raises ``ValueError`` for an attempt that is not of ``account_key``."""
+        await self._check_attempt_account(attempt_id, account_key)
         row = CloudFile(
             account_key=account_key, file_id=file_id, origin=origin, kind=kind, placement=placement,
             attempt_id=attempt_id, manifest_index=manifest_index, source_rel_path=source_rel_path,
@@ -298,26 +308,34 @@ class LedgerRepository:
         self, account_key: str, season_folder_id: str, stem_key: str, slot_id: int
     ) -> bool:
         """The slot's file now holds the name it reserved: that name becomes
-        its current one, and the name it held before is freed. False, with
-        nothing changed, when the slot holds no such name."""
+        its current one, and the name it held before is freed, both or
+        neither. False, with nothing changed, when the slot holds no such
+        name or the database refuses the change."""
         name = (
             (OfficialTarget.account_key == account_key)
             & (OfficialTarget.season_folder_id == season_folder_id)
             & (OfficialTarget.stem_key == stem_key)
         )
         held = exists().where(name, OfficialTarget.slot_id == slot_id)
-        await self.session.execute(
-            delete(OfficialTarget)
-            .where(OfficialTarget.slot_id == slot_id, OfficialTarget.state == TargetState.CURRENT, ~name, held)
-            .execution_options(synchronize_session=False)
-        )
-        result = await self.session.execute(
-            update(OfficialTarget)
-            .where(name, OfficialTarget.slot_id == slot_id)
-            .values(state=TargetState.CURRENT)
-            .execution_options(synchronize_session=False)
-        )
-        return result.rowcount == 1
+        try:
+            async with self._savepoint():
+                await self.session.execute(
+                    delete(OfficialTarget)
+                    .where(OfficialTarget.slot_id == slot_id, OfficialTarget.state == TargetState.CURRENT, ~name,
+                           held)
+                    .execution_options(synchronize_session=False)
+                )
+                result = await self.session.execute(
+                    update(OfficialTarget)
+                    .where(name, OfficialTarget.slot_id == slot_id)
+                    .values(state=TargetState.CURRENT)
+                    .execution_options(synchronize_session=False)
+                )
+                if result.rowcount != 1:
+                    raise _Lost
+        except (_Lost, IntegrityError):
+            return False
+        return True
 
     async def release_official_target(
         self, account_key: str, season_folder_id: str, stem_key: str, slot_id: int
@@ -345,7 +363,9 @@ class LedgerRepository:
         files, all or nothing. ``positions`` is where each file is now
         (parent id, name); a step's ``from`` is where the step before it left
         the file. None when a slot or file is claimed by another op. Raises
-        ``ValueError`` for a file of another account or not in the ledger."""
+        ``ValueError`` for a file of another account or not in the ledger,
+        and for an attempt of another account."""
+        await self._check_attempt_account(plan.attempt_id, account_key)
         own = 0
         for chunk in in_chunks(plan.file_refs):
             own += await self.session.scalar(
@@ -441,6 +461,16 @@ class LedgerRepository:
     async def advance_step(
         self, step_id: int, expected: StepState, new: StepState, *, detail: Optional[str] = None
     ) -> bool:
+        """Move a step from ``expected`` to ``new``. Raises ``ValueError``
+        for ``verified``: only ``verify_step`` verifies a step, together with
+        what the cloud showed."""
+        if new is StepState.VERIFIED:
+            raise ValueError("a step is verified only by verify_step")
+        return await self._advance_step(step_id, expected, new, detail=detail)
+
+    async def _advance_step(
+        self, step_id: int, expected: StepState, new: StepState, *, detail: Optional[str] = None
+    ) -> bool:
         check_step_move(expected, new)
         return await self._cas(LedgerStep, step_id, LedgerStep.state, expected, new, detail=detail)
 
@@ -456,21 +486,26 @@ class LedgerRepository:
         return await self.session.scalar(select(column).where(LedgerOp.id == step.op_id))
 
     async def verify_step(self, step: LedgerStep, expected: StepState, *, parent_id: Optional[str],
-                          name: Optional[str]) -> bool:
-        """The cloud showed the step's file at ``(parent_id, name)``. When
-        that is where the step puts it (anywhere in the trash for a trash
-        step), the step is verified and, in one savepoint, the file's
-        placement, its slot (``target_slot_id``) and sighting follow it.
-        False, with nothing written, when the step was not ``expected``, the
-        file is somewhere else, or the database refuses the placement
-        (another official video holds the slot)."""
+                          name: Optional[str], seen: Seen = Seen.LIVE) -> bool:
+        """The cloud showed the step's file as ``seen`` at ``(parent_id,
+        name)``. When that is where the step puts it (``live`` there; for a
+        trash step, ``trashed`` or ``confirmed_gone``), the step is verified
+        and, in one savepoint, the file's placement, its slot
+        (``target_slot_id``) and sighting follow it. False, with nothing
+        written, when the step was not ``expected``, the file is somewhere
+        else or still live after a trash step, or the database refuses the
+        placement (another official video holds the slot)."""
+        seen = Seen(seen)
         placement = Placement(step.to_placement)
-        if placement is not Placement.TRASH:
-            want = await self._step_parent(step)
-            if want is None or parent_id != want or (step.to_name is not None and name != step.to_name):
+        if placement is Placement.TRASH:
+            if seen not in (Seen.TRASHED, Seen.CONFIRMED_GONE):
                 return False
-        values = dict(placement=placement, seen=Seen.TRASHED if placement is Placement.TRASH else Seen.LIVE,
-                      seen_parent_id=parent_id, seen_name=name, seen_at=_now())
+        else:
+            want = await self._step_parent(step)
+            if (seen is not Seen.LIVE or want is None or parent_id != want
+                    or (step.to_name is not None and name != step.to_name)):
+                return False
+        values = dict(placement=placement, seen=seen, seen_parent_id=parent_id, seen_name=name, seen_at=_now())
         if step.target_slot_id is not None:
             values["slot_id"] = step.target_slot_id
         try:
@@ -479,7 +514,7 @@ class LedgerRepository:
                     update(CloudFile).where(CloudFile.id == step.file_ref).values(**values)
                     .execution_options(synchronize_session=False)
                 )
-                if not await self.advance_step(step.id, expected, StepState.VERIFIED):
+                if not await self._advance_step(step.id, expected, StepState.VERIFIED):
                     raise _Lost
         except (_Lost, IntegrityError):
             return False
