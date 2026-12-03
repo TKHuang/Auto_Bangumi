@@ -23,6 +23,7 @@ from module.services.inbox import (
     SUBMIT_PATIENCE,
     InboxService,
     InventoryNote,
+    _forgettable,
 )
 from tests.fake_drive import Crash, FakeDrive
 from tests.inbox_helpers import LIBRARY, Inbox, ledger_session
@@ -227,13 +228,18 @@ class TestP1_03ATaskNotProvenTheAttemptsIsNeverKeptOrForgotten:
         await start(ib, torrent)
         assert calls(ib, "forget_task") == [] and owners.task_id in ib.drive.tasks
 
-    async def test_a_finished_unmatched_attempts_task_is_never_offered_for_forgetting(self, ib):
+    @pytest.mark.parametrize("proof", [None, "root_verified", "task_born_here"])
+    async def test_a_finished_attempts_task_is_forgotten_only_with_proof_whatever_its_problem(self, ib, proof):
+        """Round 3 (sol R3 P1-3): the problem never decides; only a proof
+        that the task is the attempt's does (``_forgettable``)."""
         torrent = await ib.torrent(EP11, length=700)
         attempt = await start(ib, torrent)
+        note = None if proof is None else InventoryNote(**{proof: True}).text()
         await ib.repo.advance_attempt(attempt.id, AttemptState.DOWNLOADING, AttemptState.FAILED,
-                                      problem=AttemptProblem.UNMATCHED_FILES)
+                                      problem=AttemptProblem.UNMATCHED_FILES, problem_detail=note)
         await ib.session.commit()
-        assert await ib.repo.finished_attempts_of_hash(ib.drive.account_key, attempt.info_hash, besides=0) == []
+        (row,) = await ib.repo.finished_attempts_of_hash(ib.drive.account_key, attempt.info_hash, besides=0)
+        assert _forgettable(row, attempt.info_hash) is (proof is not None)
 
 
 class TestP1_04OnlyTheDrivesAccountAndOnlyItsInbox:
@@ -339,14 +345,19 @@ class TestP1_05ARecordedFileCountsOnlyWithEvidenceOfThisRun:
         seen = {f.file_id: f.seen for f in await ib.files(attempt.id)}
         assert seen[eleven] is Seen.CONFIRMED_GONE
 
-    async def test_a_recorded_video_trashed_or_moved_out_never_completes(self, ib):
+    @pytest.mark.parametrize("how", ["trashed", "moved"])
+    async def test_a_recorded_video_trashed_or_moved_out_never_completes(self, ib, how):
+        """Round 3 (sol R3 P1-4): of a complete task, it ends the attempt
+        so the torrent may be sent again; it still never completes."""
         attempt, _, eleven = await self.half_recorded(ib)
-        await ib.drive.trash(eleven)
-        assert await ib.call("reinventory", attempt.id) is AttemptState.INVENTORYING
-        await ib.drive.untrash(eleven)
-        ib.drive.nodes[eleven].parent_id = ib.drive.put_folder("", "elsewhere")
-        assert await ib.call("reinventory", attempt.id) is AttemptState.INVENTORYING
-        assert (await ib.attempt(attempt.id)).problem is AttemptProblem.INCOMPLETE_LISTING
+        if how == "trashed":
+            await ib.drive.trash(eleven)
+        else:
+            ib.drive.nodes[eleven].parent_id = ib.drive.put_folder("", "elsewhere")
+        assert await ib.call("reinventory", attempt.id) is AttemptState.FAILED
+        row = await ib.attempt(attempt.id)
+        assert row.problem is (AttemptProblem.NO_FILES if how == "trashed" else AttemptProblem.UNMATCHED_FILES)
+        assert row.pikpak_task_id is not None
 
     async def test_a_recorded_video_not_visible_waits(self, ib):
         attempt, _, eleven = await self.half_recorded(ib)

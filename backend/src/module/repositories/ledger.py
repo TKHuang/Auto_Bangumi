@@ -8,10 +8,13 @@ return means someone else got there first. Nothing here commits: the caller
 writes inside its queue turn (``docs/agents/locks.md``) and commits, or rolls
 back and leaves nothing (``_savepoint``).
 
-``placement`` is written in two places only: when a file is first recorded,
-and when a step is verified (``verify_step``, the only way a step becomes
-``verified``). Observations go through ``record_seen`` and never change it.
-A file or an op names an attempt of its own account only.
+``placement`` is written in three places only: when a file is first
+recorded, when a step is verified (``verify_step``, the only way a step
+becomes ``verified``), and when a failed attempt's file is read out of its
+inbox folder (``release_inbox_file``: ``inbox`` to ``gone``, as
+``ledger_slot_release`` does for an official one). Observations go through
+``record_seen`` and never change it. A file or an op names an attempt of
+its own account only.
 """
 
 from __future__ import annotations
@@ -47,7 +50,7 @@ from module.domain.ledger_states import (
     check_op_move,
     check_step_move,
 )
-from module.domain.media_types import WEAK_MIME_TYPES
+from module.domain.media_types import WEAK_MIME_TYPES, weak_mime
 from module.domain.models.episode_version import EpisodeSlot
 from module.domain.models.ledger import (
     CloudFile,
@@ -216,10 +219,10 @@ class LedgerRepository:
                                         besides: int) -> list[DownloadAttempt]:
         """The finished attempts (``complete``, ``failed``, ``abandoned``;
         never ``legacy``) of this account and info-hash that hold a task,
-        other than attempt ``besides`` and other than one that failed
-        ``unmatched_files`` (its task may be someone else's): the only
-        attempts whose tasks a submit refused for its hash may forget, and
-        only those of them the caller finds proven its own."""
+        other than attempt ``besides``: the only attempts whose tasks a
+        submit refused for its hash may forget, and only those of them the
+        caller finds proven its own (an attempt that failed with a task it
+        never proved its own let go of the task, so it holds none)."""
         result = await self.session.execute(
             select(DownloadAttempt).where(
                 DownloadAttempt.account_key == account_key,
@@ -227,7 +230,6 @@ class LedgerRepository:
                 DownloadAttempt.id != besides,
                 DownloadAttempt.state.in_(_FINISHED_ATTEMPT_STATES),
                 DownloadAttempt.pikpak_task_id.is_not(None),
-                DownloadAttempt.problem.is_(None) | (DownloadAttempt.problem != AttemptProblem.UNMATCHED_FILES),
             ).order_by(DownloadAttempt.id).execution_options(populate_existing=True)
         )
         return list(result.scalars())
@@ -370,18 +372,42 @@ class LedgerRepository:
 
     async def settle_file_kind(self, file_ref: int, *, mime_type: str, kind: FileKind) -> bool:
         """A file first recorded with no MIME type or a bare
-        ``application/octet-stream`` (so ``unknown`` or ``other``) whose MIME
-        type the cloud now gives as a video or subtitle: that type and
-        ``kind`` replace the weak ones. One way only: a file already of
-        another kind, or with another MIME type, is never changed."""
+        ``application/octet-stream`` in any case (so ``unknown`` or
+        ``other``) whose MIME type the cloud now gives: that type and the
+        ``kind`` it gives (a video, a subtitle, or ``other`` such as
+        ``text/plain``) replace the weak ones. One way only: a weak type
+        never replaces anything, and a file already of another kind, or with
+        a type that is not weak, is never changed."""
         kind = FileKind(kind)
-        if kind not in (FileKind.VIDEO, FileKind.SUBTITLE) or not mime_type:
+        if kind is FileKind.UNKNOWN or weak_mime(mime_type):
             return False
         result = await self.session.execute(
             update(CloudFile)
             .where(CloudFile.id == file_ref, CloudFile.kind.in_([FileKind.UNKNOWN, FileKind.OTHER]),
                    CloudFile.mime_type.is_(None) | func.lower(CloudFile.mime_type).in_(sorted(WEAK_MIME_TYPES)))
             .values(mime_type=mime_type, kind=kind)
+            .execution_options(synchronize_session=False)
+        )
+        return result.rowcount == 1
+
+    async def release_inbox_file(
+        self,
+        file_ref: int,
+        seen: Seen,
+        *,
+        parent_id: Optional[str] = None,
+        name: Optional[str] = None,
+    ) -> bool:
+        """A file of a failed attempt that a fresh read shows out of its
+        inbox folder (moved out, trashed or gone): AutoBangumi no longer
+        holds it anywhere (``placement='gone'``), which says nothing of the
+        file itself; ``seen`` and its position say what the read showed.
+        Only an ``inbox`` file no op holds; False otherwise."""
+        seen = Seen(seen)
+        result = await self.session.execute(
+            update(CloudFile)
+            .where(CloudFile.id == file_ref, CloudFile.placement == Placement.INBOX, CloudFile.op_id.is_(None))
+            .values(placement=Placement.GONE, seen=seen, seen_parent_id=parent_id, seen_name=name, seen_at=_now())
             .execution_options(synchronize_session=False)
         )
         return result.rowcount == 1
