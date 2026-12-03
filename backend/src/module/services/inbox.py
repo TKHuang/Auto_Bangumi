@@ -85,8 +85,9 @@ read. The inventory reads the task first (``complete``, ``error``,
 complete a root trashed, gone or moved out; and once complete with the
 root live, a recorded required file trashed or moved out of the root, or
 gone ``ROOT_GONE_GRACE`` long (that same file, ``missing_files_since`` by
-cloud file ID) and absent from a full walk; a file named so that reads live
-under the root again just before the failure takes it back. A failure reads
+cloud file ID; only a full walk starts that clock) and absent from a full
+walk; a file named so that a fresh read, or the failure's own read of the
+files, shows live or not visible takes the failure back. A failure reads
 the attempt's recorded files again: one trashed or no longer in its folder
 in ``<inbox>/a`` leaves the inbox (``placement='gone'``, with what the read
 showed in ``seen``); one read gone leaves only when its folder or the
@@ -615,20 +616,22 @@ class InboxService:
 
     async def _fail(self, attempt: _Attempt, problem: AttemptProblem, message: str, *,
                     drop_task: bool = False, folder_in_inbox: bool = True, container_gone: bool = False,
-                    gone_files: frozenset[str] = frozenset()) -> Optional[_Attempt]:
+                    gone_files: frozenset[str] = frozenset(),
+                    sightings: Optional[list[tuple[int, str, FileStat, bool]]] = None) -> Optional[_Attempt]:
         """Fail the attempt from the state it was read in, and read again
         where its recorded files are (``_sightings``; ``folder_in_inbox``
         false: its folder left ``<inbox>/a``; ``container_gone``: the
         folder or the task's root was read trashed or gone; ``gone_files``:
         files that read gone ``ROOT_GONE_GRACE`` long and were absent from
-        a full walk)."""
-        sightings = await self._sightings(attempt, folder_in_inbox, container_gone, gone_files)
+        a full walk; ``sightings``: that read, when the caller made it)."""
+        if sightings is None:
+            sightings = await self._sightings(attempt, folder_in_inbox, container_gone, gone_files)
         async with self._turn():
             current = await self._attempt(attempt.id)
             if current is None:
                 return None
             if await self._fail_now(current, attempt.state, problem, message, drop_task=drop_task):
-                for ref, found, left in sightings:
+                for ref, _, found, left in sightings:
                     parent_id, name = found.position
                     if left:
                         await self.repo.release_inbox_file(ref, found.seen, parent_id=parent_id, name=name)
@@ -657,9 +660,10 @@ class InboxService:
                                                problem_detail=note.text(), next_check_at=None, **values)
 
     async def _sightings(self, attempt: _Attempt, folder_in_inbox: bool, container_gone: bool,
-                         gone_files: frozenset[str]) -> list[tuple[int, FileStat, bool]]:
-        """Each recorded file still ``inbox`` as a fresh ``stat`` shows it,
-        and whether it left the inbox: trashed, gone, or live but not under
+                         gone_files: frozenset[str]) -> list[tuple[int, str, FileStat, bool]]:
+        """Each recorded file still ``inbox`` (its row and cloud file ID) as
+        a fresh ``stat`` shows it, and whether it left the inbox: trashed,
+        gone, or live but not under
         the attempt's folder (or the folder itself left ``<inbox>/a``). A
         file not visible, or whose place is not known, has not left. One
         read gone has left only when its folder or the task's root was read
@@ -670,7 +674,7 @@ class InboxService:
             files = [(f.id, f.file_id) for f in await self.repo.files_of_attempt(attempt.id)
                      if Placement(f.placement) is Placement.INBOX]
         folder_id = attempt.inbox_folder_id
-        found: list[tuple[int, FileStat, bool]] = []
+        found: list[tuple[int, str, FileStat, bool]] = []
         for ref, file_id in files:
             read = await self.drive.stat(file_id)
             if read.seen is Seen.NOT_VISIBLE:
@@ -685,7 +689,7 @@ class InboxService:
                 left = True
             else:
                 left = read.entry.parent_id != folder_id and await self.drive.is_under(file_id, folder_id) is False
-            found.append((ref, read, left))
+            found.append((ref, file_id, read, left))
         return found
 
     async def _verified(self, attempt: _Attempt) -> _Attempt:
@@ -1440,35 +1444,63 @@ class InboxService:
                 lost={f.manifest_index: (seen, f.file_id) for f, seen, _ in lost if f.manifest_index is not None},
                 media=media, root_live=root.ok is True, walked=listing.exhaustive)
         if isinstance(outcome, _Ending):
-            back = await self._back_in_root(root, outcome.gone_files, folder_id)
-            if back:
-                return await self._withdraw(current, note, back)
-            logger.warning("[inbox] attempt %s: %s", attempt.id, outcome.message)
-            return _state(await self._fail(current, outcome.problem, outcome.message, gone_files=outcome.gone_files))
+            return await self._end(current, note, outcome)
         return outcome
 
-    async def _back_in_root(self, root: _Root, file_ids: frozenset[str], folder_id: str) -> list[str]:
-        """Which of the files an inventory found gone long enough to fail
-        the attempt read live and complete under the task's root again."""
-        back = []
+    async def _end(self, current: _Attempt, note: InventoryNote, ending: _Ending) -> Optional[AttemptState]:
+        """Fail the attempt as the inventory found. A failure for files read
+        gone ``ROOT_GONE_GRACE`` long (``ending.gone_files``) stands only
+        while each of them still reads gone: they are read again
+        (``_read_back``), then every recorded file (``_sightings``, the
+        read the failure writes on the files). One of them read live
+        (anywhere) or not visible in either read withdraws the failure
+        (``_withdraw``), so the attempt never fails on a file its last read
+        showed there."""
+        sightings = None
+        if ending.gone_files:
+            back = await self._read_back(ending.gone_files)
+            if not back:
+                sightings = await self._sightings(current, True, False, ending.gone_files)
+                back = {file_id: read for _, file_id, read, _ in sightings
+                        if file_id in ending.gone_files and read.seen in (Seen.LIVE, Seen.NOT_VISIBLE)}
+            if back:
+                return await self._withdraw(current, note, back)
+        logger.warning("[inbox] attempt %s: %s", current.id, ending.message)
+        return _state(await self._fail(current, ending.problem, ending.message, gone_files=ending.gone_files,
+                                       sightings=sightings))
+
+    async def _read_back(self, file_ids: frozenset[str]) -> dict[str, FileStat]:
+        """Of the files an inventory found gone long enough to fail the
+        attempt, what a fresh read shows of each that no longer reads gone
+        or trashed: live (under the root again, or moved, which the next
+        inventory tells) or not visible."""
+        back = {}
         for file_id in sorted(file_ids):
             found = await self.drive.stat(file_id)
-            if (found.seen is Seen.LIVE and found.entry is not None and found.entry.complete
-                    and await self._in_root(root, found.entry, folder_id) is True):
-                back.append(file_id)
+            if found.seen in (Seen.LIVE, Seen.NOT_VISIBLE):
+                back[file_id] = found
         return back
 
-    async def _withdraw(self, current: _Attempt, note: InventoryNote, back: list[str]) -> Optional[AttemptState]:
+    async def _withdraw(self, current: _Attempt, note: InventoryNote,
+                        back: dict[str, FileStat]) -> Optional[AttemptState]:
         """Take back a ``completed_task_required_file_gone`` failure whose
-        file reads live under the root again: its clock starts over and the
-        attempt keeps waiting."""
+        file a fresh read shows live or not visible: its row keeps what that
+        read showed (``seen``, never ``confirmed_gone`` then), its clock
+        starts over, the other files' clocks stay, and the attempt keeps
+        waiting."""
         async with self._turn():
             now = await self._attempt(current.id)
             if now is None or now.state is not AttemptState.INVENTORYING or now.problem_detail != current.problem_detail:
                 return None if now is None else now.state
-            for file_id in back:
+            refs = {f.file_id: f.id for f in await self.repo.files_of_attempt(current.id)
+                    if Placement(f.placement) is Placement.INBOX}
+            for file_id, read in sorted(back.items()):
                 note.missing_files_since.pop(file_id, None)
-            note.message = "read live again under the root, the failure withdrawn: " + ", ".join(back)
+                if file_id in refs:
+                    parent_id, name = read.position
+                    await self.repo.record_seen(refs[file_id], read.seen, parent_id=parent_id, name=name)
+            note.message = "read again, the failure withdrawn: " + ", ".join(
+                f"{file_id} ({read.seen.value})" for file_id, read in sorted(back.items()))
             logger.info("[inbox] attempt %s: %s", current.id, note.message)
             return await self._wait(now, AttemptProblem.INCOMPLETE_LISTING, note, self._now())
 
@@ -1558,6 +1590,9 @@ class InboxService:
         now; gone, once that same file has read gone ``ROOT_GONE_GRACE`` long
         (``missing_files_since``, by cloud file ID: a file that read
         otherwise since starts over) and this walk of the folder was full.
+        Only a full walk starts a file's clock: a walk that was not full
+        keeps the clocks a full one started (of files still read gone) and
+        starts none, so a file it left out is never counted gone from it.
         The task stays the attempt's (``root_verified``), so a retry
         forgets it. None: keep waiting."""
         def paths(seen: Seen) -> str:
@@ -1572,7 +1607,10 @@ class InboxService:
         clocks = {}
         for file_id in gone:
             since = _moment(note.missing_files_since.get(file_id))
-            clocks[file_id] = since or now
+            if since is not None:
+                clocks[file_id] = since
+            elif walked:
+                clocks[file_id] = now
         note.missing_files_since = {file_id: since.isoformat() for file_id, since in clocks.items()}
         due = sorted(file_id for file_id, since in clocks.items() if now - since >= ROOT_GONE_GRACE)
         if not due or not walked:
