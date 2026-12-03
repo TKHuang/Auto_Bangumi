@@ -30,11 +30,16 @@ What a submit's answer allows:
   fails with a task it never proved its own lets go of the task and root
   (``dropped_task``, ``dropped_root``), so a retry never forgets it by
   itself; ``proven_foreign`` marks one whose root was read outside the
-  folder (or trashed from outside it). The owner may forget a dropped
-  task that is not ``proven_foreign`` (``forget_unverified_task``: the
-  task reads ``error`` and its root gone or in the folder), and a
-  duplicate that fails a later attempt names such attempts in its message
-  (``unverified_dropped_task``);
+  folder (or trashed from outside it), the submit's answer too, and holds
+  for every attempt of the account (``_proven_foreign_task``). The owner
+  may forget a dropped task no attempt proved foreign
+  (``forget_unverified_task``: the task reads ``error`` and its root gone
+  or in the folder), and a duplicate that fails a later attempt names
+  such attempts in its message (``unverified_dropped_task``), each task
+  once; with none, it names the hash's ``submit_outcome_unknown``
+  attempts, whose task may have failed before naming a root, which no
+  attempt knows: the owner picks it from ``list_forgettable_error_tasks``
+  and forgets it (``forget_error_task_by_id``);
 * ``SubmitRefused('duplicate')``: forget the tasks of finished attempts of
   the hash that still hold a task they proved their own (``_forgettable``,
   whatever their problem; ``delete_files`` is always false) and, when the
@@ -201,6 +206,7 @@ DRIVE_ROOT_IDS = frozenset({"", None})
 SENDING = "sending"
 UNCERTAIN = "uncertain"
 NOT_SENT = "not_sent"
+SUBMIT_OUTCOME_UNKNOWN = "submit_outcome_unknown"
 
 IN_INBOX = "in_inbox"
 PLACE_UNKNOWN = "place_unknown"
@@ -828,15 +834,47 @@ class InboxService:
     async def _unverified_hint(self, attempt_id: int, info_hash: str) -> str:
         """Inside a queue turn: the failed attempts of this hash and account
         that let go of a task never proven theirs nor anyone else's, for
-        the owner to forget (``forget_unverified_task``); empty when none."""
-        held = [
-            (row.id, note.dropped_task)
-            for row in await self.repo.attempts_in([AttemptState.FAILED], account_key=self.drive.account_key)
-            if row.id != attempt_id and row.info_hash == info_hash
-            and (note := InventoryNote.read(row.problem_detail)).dropped_task and not note.proven_foreign
-        ]
-        return "".join(f"; unverified_dropped_task: task {task} of attempt {owner} (forget_unverified_task({owner}) "
-                       f"forgets it, never its files; then submit again)" for owner, task in held)
+        the owner to forget (``forget_unverified_task``): one attempt per
+        task, none whose task any attempt of the account proved someone
+        else's (``_proven_foreign_task``) or still holds. With none, an
+        attempt of the hash whose send's outcome stayed unknown
+        (``submit_outcome_unknown``) may have left a task that never named
+        a root, which no attempt knows: the owner may pick it from
+        ``list_forgettable_error_tasks`` and forget it
+        (``forget_error_task_by_id``). Empty when there is nothing to say."""
+        held: dict[str, int] = {}
+        unknown: list[int] = []
+        for row in await self.repo.attempts_in([AttemptState.FAILED], account_key=self.drive.account_key):
+            if row.id == attempt_id or row.info_hash != info_hash:
+                continue
+            note = InventoryNote.read(row.problem_detail)
+            task = note.dropped_task
+            if note.message.startswith(SUBMIT_OUTCOME_UNKNOWN):
+                unknown.append(row.id)
+            if (not task or note.proven_foreign or task in held or await self._proven_foreign_task(task)
+                    or await self.repo.attempt_by_task(self.drive.account_key, task) is not None):
+                continue
+            held[task] = row.id
+        hint = "".join(f"; unverified_dropped_task: task {task} of attempt {owner} (forget_unverified_task({owner}) "
+                       f"forgets it, never its files; then submit again)" for task, owner in held.items())
+        if not held and unknown:
+            hint = (f"; {SUBMIT_OUTCOME_UNKNOWN} of attempt " + ", ".join(map(str, unknown))
+                    + ": its send may have made a task that failed before naming a root, which no attempt holds "
+                    "(list_forgettable_error_tasks() shows the drive's failed tasks no attempt holds; "
+                    "forget_error_task_by_id(task_id) forgets the one the owner picks, never its files; "
+                    "then submit again)")
+        return hint
+
+    async def _proven_foreign_task(self, task_id: str) -> bool:
+        """Inside a queue turn: whether any attempt of this account let go of
+        ``task_id`` as someone else's (``dropped_task`` with
+        ``proven_foreign``). One proof holds for the whole account: no
+        other attempt's note, hint or owner action may forget the task."""
+        for row in await self.repo.attempts_noting(self.drive.account_key, task_id):
+            note = InventoryNote.read(row.problem_detail)
+            if note.proven_foreign and note.dropped_task == task_id:
+                return True
+        return False
 
     async def _mark_submit(self, attempt_id: int, outcome: str, message: str, *, due=_KEEP) -> None:
         async with self._turn():
@@ -873,42 +911,48 @@ class InboxService:
                 logger.warning("[inbox] attempt %s: could not forget task %s: %s", attempt_id, task_id, e)
         return forgot
 
-    async def _root_place(self, task: TaskState, folder_id: str) -> Optional[bool]:
+    async def _root_place(self, task: TaskState, folder_id: str) -> tuple[Optional[bool], bool]:
         """Whether the task's root file reads as one of the attempt's
         folder: True when live in it, False when live outside it or in the
-        recycle bin, None when that is not known (no root yet, not found)."""
+        recycle bin, None when that is not known (no root yet, not found);
+        and whether the read proves the task someone else's: live outside
+        the folder, or in the recycle bin with a parent other than it."""
         if not task.root_file_id:
-            return None
+            return None, False
         found = await self.drive.stat(task.root_file_id)
         if found.seen is Seen.TRASHED:
-            return False
+            return False, found.entry is not None and found.entry.parent_id != folder_id
         if found.seen is not Seen.LIVE or found.entry is None:
-            return None
+            return None, False
         if found.entry.parent_id == folder_id:
-            return True
-        return await self.drive.is_under(task.root_file_id, folder_id)
+            return True, False
+        under = await self.drive.is_under(task.root_file_id, folder_id)
+        return under, under is False
 
     async def _record_task(self, attempt_id: int, url: str, info_hash: str, folder_id: str, task: TaskState,
                            *, may_retry: bool, in_folder: bool = False) -> None:
         """Record the task the drive answered. ``in_folder``: it was found
         among the folder's tasks (its root is in the folder). ``may_retry``
         false: this attempt already sent twice, so a finished task of the
-        hash answered again fails it."""
+        hash answered again fails it. A task whose root reads outside the
+        folder fails the attempt and stays in its note only
+        (``dropped_task``), ``proven_foreign`` when the read proves it."""
         async with self._turn():
             owner = await self.repo.attempt_by_task(self.drive.account_key, task.task_id)
             owner_id = None if owner is None else owner.id
             reused = owner is not None and _forgettable(owner, info_hash)
         place: Optional[bool] = True if in_folder else None
+        foreign = False
         if owner_id is None and place is None:
-            place = await self._root_place(task, folder_id)
+            place, foreign = await self._root_place(task, folder_id)
         if owner_id is None and place is False:
+            note = InventoryNote(message=f"the drive answered task {task.task_id} whose root file "
+                                         f"{task.root_file_id} is outside the attempt's folder",
+                                 dropped_task=task.task_id, dropped_root=task.root_file_id, proven_foreign=foreign)
             async with self._turn():
                 await self.repo.advance_attempt(
                     attempt_id, AttemptState.SUBMITTING, AttemptState.FAILED, problem=AttemptProblem.UNMATCHED_FILES,
-                    problem_detail=InventoryNote(message=f"the drive answered task {task.task_id} whose root file "
-                                                         f"{task.root_file_id} is outside the attempt's "
-                                                         f"folder").text(),
-                    next_check_at=None,
+                    problem_detail=note.text(), next_check_at=None,
                 )
             logger.warning("[inbox] attempt %s: drive answered task %s from outside its folder", attempt_id,
                            task.task_id)
@@ -1051,7 +1095,7 @@ class InboxService:
                              + ", ".join(path for path, _ in listing.entries))
             return
         await self._fail(attempt, AttemptProblem.TASK_ERROR,
-                         f"submit_outcome_unknown: no task in the folder {SUBMIT_PATIENCE} after the send "
+                         f"{SUBMIT_OUTCOME_UNKNOWN}: no task in the folder {SUBMIT_PATIENCE} after the send "
                          f"({note.message or 'interrupted'}); start a new attempt")
         logger.warning("[inbox] attempt %s: submit outcome still unknown; failed, never sent again", attempt.id)
 
@@ -1719,6 +1763,15 @@ class InboxService:
             task_id = note.dropped_task
             if not task_id or note.proven_foreign:
                 return False
+            async with self._turn():
+                if await self._proven_foreign_task(task_id):
+                    current = await self._attempt(attempt_id)
+                    if current is not None and current.problem_detail == attempt.problem_detail:
+                        note.proven_foreign = True
+                        await self.repo.set_attempt_problem(attempt_id, current.problem, note.text(), None)
+                    logger.info("[inbox] attempt %s: task %s not forgotten, another attempt proved it someone "
+                                "else's", attempt_id, task_id)
+                    return False
             try:
                 task = await self.drive.task(task_id)
             except DriveError as e:
@@ -1746,7 +1799,7 @@ class InboxService:
                 current = await self._attempt(attempt_id)
                 if (current is None or current.state is not AttemptState.FAILED
                         or current.problem_detail != attempt.problem_detail
-                        or await self.repo.attempt_by_task(self.drive.account_key, task_id) is not None):
+                        or await self._task_claimed(task_id)):
                     return False
             try:
                 await self.drive.forget_task(task_id)
@@ -1760,6 +1813,116 @@ class InboxService:
                     await self.repo.set_attempt_problem(attempt_id, current.problem, note.text(), None)
         logger.info("[inbox] attempt %s: the owner forgot unverified task %s (files kept)", attempt_id, task_id)
         return True
+
+    async def _task_claimed(self, task_id: str) -> bool:
+        """Inside a queue turn: whether an attempt of this account holds the
+        task, or any proved it someone else's (``_proven_foreign_task``):
+        the owner's exits never forget it then."""
+        return (await self.repo.attempt_by_task(self.drive.account_key, task_id) is not None
+                or await self._proven_foreign_task(task_id))
+
+    async def list_forgettable_error_tasks(self) -> list[TaskState]:
+        """What the owner may pick from to forget (``forget_error_task_by_id``):
+        the tasks one read of the drive's task list shows in ``error`` that
+        no attempt of this account holds and none proved someone else's.
+        The way out of a send whose outcome stayed unknown
+        (``submit_outcome_unknown``) and whose task failed before naming a
+        root: no attempt knows that task, and every later send of the hash
+        is refused as a duplicate. Reads only (the list lags 1–2 minutes and
+        names no folder: it never says whose a task is); a list that cannot
+        be read raises ``DriveError``."""
+        tasks = await self.drive.list_tasks()
+        found: dict[str, TaskState] = {}
+        async with self._turn():
+            for task in tasks:
+                if (task.phase == "error" and task.task_id and task.task_id not in found
+                        and not await self._task_claimed(task.task_id)):
+                    found[task.task_id] = task
+        return list(found.values())
+
+    async def forget_error_task_by_id(self, task_id: str) -> bool:
+        """The owner's "forget this failed task, files kept" for a task they
+        picked from ``list_forgettable_error_tasks``. Refused (False, nothing
+        forgotten) unless: no attempt of the account holds the task or
+        proved it someone else's (read again in the queue just before the
+        drive is asked), a fresh read shows it in ``error`` (running,
+        complete, missing or unreadable: refused), and its root, when it
+        names one, reads gone, or trashed with no parent given or from a
+        folder in ``<inbox>/a``. A root live anywhere, not visible, or
+        trashed from elsewhere refuses; one live or trashed outside the
+        folder of a failed attempt that let go of the task marks that
+        attempt ``proven_foreign``. Then the drive forgets the task record
+        (never its files), and a failed attempt that let go of it keeps it
+        as ``forgotten_task``. A crash after the drive forgot it and before
+        that note leaves the task gone: a rerun reads it missing and
+        refuses, and the next ``submit`` is not refused for it."""
+        if not isinstance(task_id, str) or not task_id.strip():
+            return False
+        async with downloader_lane():
+            async with self._turn():
+                if await self._task_claimed(task_id):
+                    return False
+            try:
+                task = await self.drive.task(task_id)
+            except DriveError as e:
+                logger.info("[inbox] task %s not forgotten, the task list is unreadable: %s", task_id, e)
+                return False
+            if task is None or task.task_id != task_id or task.phase != "error":
+                return False
+            if task.root_file_id and not await self._error_root_released(task_id, task.root_file_id):
+                return False
+            async with self._turn():
+                if await self._task_claimed(task_id):
+                    return False
+            try:
+                await self.drive.forget_task(task_id)
+            except DriveError as e:
+                logger.warning("[inbox] could not forget task %s: %s", task_id, e)
+                return False
+            async with self._turn():
+                for row in await self.repo.attempts_noting(self.drive.account_key, task_id):
+                    held = _Attempt.of(row)
+                    note = InventoryNote.read(held.problem_detail)
+                    if held.state is AttemptState.FAILED and note.dropped_task == task_id:
+                        note.dropped_task, note.forgotten_task = None, task_id
+                        await self.repo.set_attempt_problem(held.id, held.problem, note.text(), held.next_check_at)
+        logger.info("[inbox] the owner forgot failed task %s (files kept)", task_id)
+        return True
+
+    async def _error_root_released(self, task_id: str, root: str) -> bool:
+        """Whether a failed task's root lets the owner forget the task by its
+        ID: gone, or trashed with no parent given or from a folder in
+        ``<inbox>/a``. A root live or trashed outside the folder of a failed
+        attempt that let go of the task marks it ``proven_foreign``."""
+        found = await self.drive.stat(root)
+        if found.seen is Seen.CONFIRMED_GONE:
+            return True
+        if found.seen is Seen.TRASHED and (found.entry is None or not found.entry.parent_id):
+            return True
+        if found.seen is Seen.TRASHED and await self._folder_place(found.entry.parent_id) == IN_INBOX:
+            return True
+        if found.seen in (Seen.LIVE, Seen.TRASHED):
+            await self._mark_proven_foreign(task_id, root)
+        return False
+
+    async def _mark_proven_foreign(self, task_id: str, root: str) -> None:
+        """Mark ``proven_foreign`` every failed attempt that let go of the
+        task and whose folder its root reads outside of."""
+        async with self._turn():
+            dropped = [_Attempt.of(row) for row in await self.repo.attempts_noting(self.drive.account_key, task_id)]
+        for held in dropped:
+            note = InventoryNote.read(held.problem_detail)
+            if (held.state is not AttemptState.FAILED or note.dropped_task != task_id or note.proven_foreign
+                    or held.inbox_folder_id is None):
+                continue
+            if await self._dropped_root_place(root, held.inbox_folder_id) is not False:
+                continue
+            note.proven_foreign = True
+            note.message = f"{note.message}; task {task_id}'s root {root} is outside the attempt's folder"
+            async with self._turn():
+                current = await self._attempt(held.id)
+                if current is not None and current.problem_detail == held.problem_detail:
+                    await self.repo.set_attempt_problem(held.id, current.problem, note.text(), None)
 
     async def _dropped_root_place(self, root: str, folder_id: str) -> Optional[bool]:
         """Where a dropped task's root reads: True when gone, trashed with

@@ -234,6 +234,17 @@ class LedgerRepository:
         )
         return list(result.scalars())
 
+    async def attempts_noting(self, account_key: str, text: str) -> list[DownloadAttempt]:
+        """The attempts of this account whose ``problem_detail`` holds
+        ``text`` (a task ID a note names); the caller reads the notes."""
+        result = await self.session.execute(
+            select(DownloadAttempt).where(
+                DownloadAttempt.account_key == account_key,
+                DownloadAttempt.problem_detail.contains(text, autoescape=True),
+            ).order_by(DownloadAttempt.id).execution_options(populate_existing=True)
+        )
+        return list(result.scalars())
+
     async def _set_once(self, attempt_id: int, column, value: str, states: Collection[AttemptState]) -> bool:
         """Set an attempt's cloud id once: True when it is now ``value``
         (also when it already was); False when it holds another, the
