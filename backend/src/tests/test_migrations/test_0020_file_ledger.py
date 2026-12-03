@@ -203,8 +203,9 @@ def test_0020_makes_what_create_all_makes(tmp_path):
     assert got["triggers"] == want["triggers"] == {sql.split()[2]: sql for sql in LEDGER_TRIGGERS}
     assert set(got["triggers"]) == {
         "ledger_step_frozen_add", "ledger_step_frozen_comp", "ledger_step_frozen_replace",
-        "ledger_step_frozen_delete", "ledger_step_frozen_edit", "ledger_op_never_replanned",
-        "ledger_op_frozen_delete", "ledger_slot_release"}
+        "ledger_step_frozen_update_replace", "ledger_step_frozen_delete", "ledger_step_frozen_edit",
+        "ledger_op_never_replanned", "ledger_op_frozen_delete", "ledger_op_frozen_replace",
+        "ledger_op_frozen_update_replace", "ledger_slot_release"}
     assert got["columns"] == want["columns"]
     assert got["nullability"] == want["nullability"]
     ledger_indexes = {name for kind, name in got["names"] if kind == "index"} & LEDGER_INDEXES
@@ -403,6 +404,53 @@ def test_0020_never_deletes_or_replaces_a_running_ops_steps(migrated, recursive)
                     " VALUES (?, 1, ?, 'move', 'recovery')", (planned, files[2]))
         con.execute("DELETE FROM ledger_op WHERE id = ?", (planned,))
         assert con.execute("SELECT count(*) FROM ledger_step WHERE op_id = ?", (planned,)).fetchone() == (0,)
+        con.commit()
+    _alembic(migrated[0], "downgrade", "0019_add_rename_error")
+    assert _schema(db)["triggers"] == {} and _health(db) == ([], [("ok",)])
+
+
+# Regressions of the third U1 review round (2026-12-03): with recursive
+# triggers off, REPLACE onto a running op's id, or onto one of its steps'
+# id or (op_id, seq), deletes nothing, and a running step keeps its id.
+
+
+@pytest.mark.integration
+@pytest.mark.parametrize("recursive", [0, 1])
+def test_0020_never_replaces_a_running_op_or_its_steps_by_their_keys(migrated, recursive):
+    _, db, ids, _ = migrated
+    with closing(_connect(db)) as con:
+        con.execute(f"PRAGMA recursive_triggers = {recursive}")
+        files = [r[0] for r in con.execute("SELECT id FROM cloud_file ORDER BY id")]
+        op, first, second = _running_op(con, files, ids["slot_one"])
+        con.execute("UPDATE episode_slot SET op_id = ? WHERE id = ?", (op, ids["slot_one"]))
+        planned = con.execute("INSERT INTO ledger_op(account_key, kind, trigger, state)"
+                              " VALUES ('legacy', 'switch', 'owner', 'planned')").lastrowid
+        draft = con.execute("INSERT INTO ledger_step(op_id, seq, file_ref, action, to_placement)"
+                            " VALUES (?, 1, ?, 'move', 'shelf')", (planned, files[2])).lastrowid
+        steps = "SELECT id, op_id, seq, file_ref, action, state FROM ledger_step WHERE op_id = ? ORDER BY seq"
+        kept = con.execute(steps, (op,)).fetchall()
+
+        _raises(con, "INSERT OR REPLACE INTO ledger_op(id, account_key, kind, trigger, state)"
+                " VALUES (?, 'legacy', 'switch', 'owner', 'planned')", (op,), "never replaced")
+        _raises(con, "UPDATE OR REPLACE ledger_op SET id = ? WHERE id = ?", (op, planned), "never replaced")
+        _raises(con, "UPDATE ledger_op SET id = 999999 WHERE id = ?", (op,), "never replaced")
+        _raises(con, "UPDATE OR REPLACE ledger_step SET id = ? WHERE id = ?", (first, draft), "never replaced")
+        _raises(con, "UPDATE OR REPLACE ledger_step SET op_id = ?, seq = 2 WHERE id = ?", (op, draft), "planned")
+        _raises(con, "UPDATE OR REPLACE ledger_step SET seq = 1 WHERE id = ?", (second,), "planned")
+        _raises(con, "UPDATE ledger_step SET id = 999999 WHERE id = ?", (first,), "keeps its plan")
+
+        assert con.execute("SELECT state FROM ledger_op WHERE id = ?", (op,)).fetchone() == ("running",)
+        assert con.execute(steps, (op,)).fetchall() == kept
+        assert con.execute("SELECT op_id FROM episode_slot WHERE id = ?", (ids["slot_one"],)).fetchone() == (op,)
+
+        con.execute("UPDATE ledger_step SET id = 999999 WHERE id = ?", (draft,))
+        con.execute("UPDATE OR REPLACE ledger_step SET seq = 2 WHERE id = 999999")
+        spare = con.execute("INSERT INTO ledger_op(account_key, kind, trigger, state)"
+                            " VALUES ('legacy', 'switch', 'owner', 'planned')").lastrowid
+        con.execute("INSERT OR REPLACE INTO ledger_op(id, account_key, kind, trigger, state)"
+                    " VALUES (?, 'legacy', 'purge', 'owner', 'planned')", (spare,))
+        con.execute("UPDATE ledger_op SET id = 888888 WHERE id = ?", (spare,))
+        assert con.execute("SELECT kind FROM ledger_op WHERE id = 888888").fetchone() == ("purge",)
         con.commit()
     _alembic(migrated[0], "downgrade", "0019_add_rename_error")
     assert _schema(db)["triggers"] == {} and _health(db) == ([], [("ok",)])

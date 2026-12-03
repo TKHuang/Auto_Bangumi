@@ -205,6 +205,14 @@ _TRIGGERS = (
     "BEGIN\n"
     "  SELECT RAISE(ABORT, 'a step of an op that left planned is never replaced');\n"
     "END",
+    "CREATE TRIGGER ledger_step_frozen_update_replace BEFORE UPDATE ON ledger_step\n"
+    "WHEN EXISTS (SELECT 1 FROM ledger_step AS prior\n"
+    "             WHERE prior.id <> OLD.id\n"
+    "               AND (prior.id = NEW.id OR (prior.op_id = NEW.op_id AND prior.seq = NEW.seq))\n"
+    "               AND (SELECT state FROM ledger_op WHERE id = prior.op_id) <> 'planned')\n"
+    "BEGIN\n"
+    "  SELECT RAISE(ABORT, 'a step of an op that left planned is never replaced');\n"
+    "END",
     "CREATE TRIGGER ledger_step_frozen_delete BEFORE DELETE ON ledger_step\n"
     "WHEN (SELECT state FROM ledger_op WHERE id = OLD.op_id) <> 'planned'\n"
     "BEGIN\n"
@@ -213,7 +221,8 @@ _TRIGGERS = (
     "CREATE TRIGGER ledger_step_frozen_edit BEFORE UPDATE ON ledger_step\n"
     "WHEN ((SELECT state FROM ledger_op WHERE id = OLD.op_id) <> 'planned'\n"
     "      OR (SELECT state FROM ledger_op WHERE id = NEW.op_id) <> 'planned')\n"
-    "  AND (NEW.op_id IS NOT OLD.op_id OR NEW.seq IS NOT OLD.seq OR NEW.file_ref IS NOT OLD.file_ref\n"
+    "  AND (NEW.id IS NOT OLD.id OR NEW.op_id IS NOT OLD.op_id OR NEW.seq IS NOT OLD.seq\n"
+    "       OR NEW.file_ref IS NOT OLD.file_ref\n"
     "       OR NEW.action IS NOT OLD.action OR NEW.from_parent_id IS NOT OLD.from_parent_id\n"
     "       OR NEW.from_name IS NOT OLD.from_name OR NEW.to_parent_id IS NOT OLD.to_parent_id\n"
     "       OR NEW.to_name IS NOT OLD.to_name OR NEW.to_placement IS NOT OLD.to_placement\n"
@@ -231,6 +240,18 @@ _TRIGGERS = (
     "WHEN OLD.state <> 'planned'\n"
     "BEGIN\n"
     "  SELECT RAISE(ABORT, 'an op that left planned is never deleted');\n"
+    "END",
+    "CREATE TRIGGER ledger_op_frozen_replace BEFORE INSERT ON ledger_op\n"
+    "WHEN EXISTS (SELECT 1 FROM ledger_op AS prior WHERE prior.id = NEW.id AND prior.state <> 'planned')\n"
+    "BEGIN\n"
+    "  SELECT RAISE(ABORT, 'an op that left planned is never replaced');\n"
+    "END",
+    "CREATE TRIGGER ledger_op_frozen_update_replace BEFORE UPDATE ON ledger_op\n"
+    "WHEN NEW.id IS NOT OLD.id\n"
+    "  AND (OLD.state <> 'planned'\n"
+    "       OR EXISTS (SELECT 1 FROM ledger_op AS prior WHERE prior.id = NEW.id AND prior.state <> 'planned'))\n"
+    "BEGIN\n"
+    "  SELECT RAISE(ABORT, 'an op that left planned is never replaced');\n"
     "END",
     "CREATE TRIGGER ledger_slot_release BEFORE DELETE ON episode_slot\n"
     "BEGIN\n"
@@ -305,10 +326,13 @@ def downgrade() -> None:
     _atomic()
     for statement in (
         "DROP TRIGGER IF EXISTS ledger_slot_release",
+        "DROP TRIGGER IF EXISTS ledger_op_frozen_update_replace",
+        "DROP TRIGGER IF EXISTS ledger_op_frozen_replace",
         "DROP TRIGGER IF EXISTS ledger_op_frozen_delete",
         "DROP TRIGGER IF EXISTS ledger_op_never_replanned",
         "DROP TRIGGER IF EXISTS ledger_step_frozen_edit",
         "DROP TRIGGER IF EXISTS ledger_step_frozen_delete",
+        "DROP TRIGGER IF EXISTS ledger_step_frozen_update_replace",
         "DROP TRIGGER IF EXISTS ledger_step_frozen_replace",
         "DROP TRIGGER IF EXISTS ledger_step_frozen_comp",
         "DROP TRIGGER IF EXISTS ledger_step_frozen_add",

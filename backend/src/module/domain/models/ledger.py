@@ -89,6 +89,18 @@ FROZEN_REPLACE_TRIGGER = (
 """With ``recursive_triggers`` off, ``INSERT OR REPLACE`` deletes the row it
 replaces without running ``ledger_step_frozen_delete``: the insert itself
 refuses to replace a step of an op that left planned."""
+FROZEN_UPDATE_REPLACE_TRIGGER = (
+    "CREATE TRIGGER ledger_step_frozen_update_replace BEFORE UPDATE ON ledger_step\n"
+    "WHEN EXISTS (SELECT 1 FROM ledger_step AS prior\n"
+    "             WHERE prior.id <> OLD.id\n"
+    "               AND (prior.id = NEW.id OR (prior.op_id = NEW.op_id AND prior.seq = NEW.seq))\n"
+    "               AND (SELECT state FROM ledger_op WHERE id = prior.op_id) <> 'planned')\n"
+    "BEGIN\n"
+    "  SELECT RAISE(ABORT, 'a step of an op that left planned is never replaced');\n"
+    "END"
+)
+"""``UPDATE OR REPLACE`` moving a step onto another step's id or
+``(op_id, seq)`` deletes that step the same way."""
 FROZEN_DELETE_TRIGGER = (
     "CREATE TRIGGER ledger_step_frozen_delete BEFORE DELETE ON ledger_step\n"
     "WHEN (SELECT state FROM ledger_op WHERE id = OLD.op_id) <> 'planned'\n"
@@ -106,11 +118,31 @@ OP_FROZEN_DELETE_TRIGGER = (
 """Deleting the op would delete its steps by ``ON DELETE CASCADE``, after the
 op row is gone and ``ledger_step_frozen_delete`` can no longer read its
 state."""
+OP_FROZEN_REPLACE_TRIGGER = (
+    "CREATE TRIGGER ledger_op_frozen_replace BEFORE INSERT ON ledger_op\n"
+    "WHEN EXISTS (SELECT 1 FROM ledger_op AS prior WHERE prior.id = NEW.id AND prior.state <> 'planned')\n"
+    "BEGIN\n"
+    "  SELECT RAISE(ABORT, 'an op that left planned is never replaced');\n"
+    "END"
+)
+OP_FROZEN_UPDATE_REPLACE_TRIGGER = (
+    "CREATE TRIGGER ledger_op_frozen_update_replace BEFORE UPDATE ON ledger_op\n"
+    "WHEN NEW.id IS NOT OLD.id\n"
+    "  AND (OLD.state <> 'planned'\n"
+    "       OR EXISTS (SELECT 1 FROM ledger_op AS prior WHERE prior.id = NEW.id AND prior.state <> 'planned'))\n"
+    "BEGIN\n"
+    "  SELECT RAISE(ABORT, 'an op that left planned is never replaced');\n"
+    "END"
+)
+"""With ``recursive_triggers`` off, ``INSERT OR REPLACE`` or ``UPDATE OR
+REPLACE`` onto an op's id deletes that op, and its steps by cascade,
+without running ``ledger_op_frozen_delete``."""
 FROZEN_EDIT_TRIGGER = (
     "CREATE TRIGGER ledger_step_frozen_edit BEFORE UPDATE ON ledger_step\n"
     "WHEN ((SELECT state FROM ledger_op WHERE id = OLD.op_id) <> 'planned'\n"
     "      OR (SELECT state FROM ledger_op WHERE id = NEW.op_id) <> 'planned')\n"
-    "  AND (NEW.op_id IS NOT OLD.op_id OR NEW.seq IS NOT OLD.seq OR NEW.file_ref IS NOT OLD.file_ref\n"
+    "  AND (NEW.id IS NOT OLD.id OR NEW.op_id IS NOT OLD.op_id OR NEW.seq IS NOT OLD.seq\n"
+    "       OR NEW.file_ref IS NOT OLD.file_ref\n"
     "       OR NEW.action IS NOT OLD.action OR NEW.from_parent_id IS NOT OLD.from_parent_id\n"
     "       OR NEW.from_name IS NOT OLD.from_name OR NEW.to_parent_id IS NOT OLD.to_parent_id\n"
     "       OR NEW.to_name IS NOT OLD.to_name OR NEW.to_placement IS NOT OLD.to_placement\n"
@@ -139,8 +171,9 @@ too, before ``cloud_file.slot_id``'s ``SET NULL``: without it that SET NULL
 would leave an official video with no slot, which the CHECK refuses."""
 
 LEDGER_TRIGGERS = (
-    FROZEN_ADD_TRIGGER, FROZEN_COMP_TRIGGER, FROZEN_REPLACE_TRIGGER, FROZEN_DELETE_TRIGGER, FROZEN_EDIT_TRIGGER,
-    NEVER_REPLANNED_TRIGGER, OP_FROZEN_DELETE_TRIGGER, SLOT_RELEASE_TRIGGER,
+    FROZEN_ADD_TRIGGER, FROZEN_COMP_TRIGGER, FROZEN_REPLACE_TRIGGER, FROZEN_UPDATE_REPLACE_TRIGGER,
+    FROZEN_DELETE_TRIGGER, FROZEN_EDIT_TRIGGER, NEVER_REPLANNED_TRIGGER, OP_FROZEN_DELETE_TRIGGER,
+    OP_FROZEN_REPLACE_TRIGGER, OP_FROZEN_UPDATE_REPLACE_TRIGGER, SLOT_RELEASE_TRIGGER,
 )
 
 
@@ -373,9 +406,10 @@ class LegacyBindCandidate(Base):
     audited_at: Mapped[datetime] = mapped_column(DateTime, nullable=False, server_default=_NOW)
 
 
-for _trigger in (FROZEN_ADD_TRIGGER, FROZEN_COMP_TRIGGER, FROZEN_REPLACE_TRIGGER, FROZEN_DELETE_TRIGGER,
-                 FROZEN_EDIT_TRIGGER):
+for _trigger in (FROZEN_ADD_TRIGGER, FROZEN_COMP_TRIGGER, FROZEN_REPLACE_TRIGGER, FROZEN_UPDATE_REPLACE_TRIGGER,
+                 FROZEN_DELETE_TRIGGER, FROZEN_EDIT_TRIGGER):
     event.listen(LedgerStep.__table__, "after_create", DDL(_trigger).execute_if(dialect="sqlite"))
-for _trigger in (NEVER_REPLANNED_TRIGGER, OP_FROZEN_DELETE_TRIGGER):
+for _trigger in (NEVER_REPLANNED_TRIGGER, OP_FROZEN_DELETE_TRIGGER, OP_FROZEN_REPLACE_TRIGGER,
+                 OP_FROZEN_UPDATE_REPLACE_TRIGGER):
     event.listen(LedgerOp.__table__, "after_create", DDL(_trigger).execute_if(dialect="sqlite"))
 event.listen(CloudFile.__table__, "after_create", DDL(SLOT_RELEASE_TRIGGER).execute_if(dialect="sqlite"))
