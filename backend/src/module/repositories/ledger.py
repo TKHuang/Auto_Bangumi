@@ -424,6 +424,20 @@ class LedgerRepository:
         )
         return result.rowcount == 1
 
+    async def note_waiting_slot(self, file_ref: int, slot_id: int) -> bool:
+        """An inbox file the tidy left for the owner because its episode
+        already holds an official video: which slot it is of. Only an
+        ``inbox`` file no op holds, and never one bound to another slot;
+        ``placement`` does not change. False otherwise."""
+        result = await self.session.execute(
+            update(CloudFile)
+            .where(CloudFile.id == file_ref, CloudFile.placement == Placement.INBOX, CloudFile.op_id.is_(None),
+                   (CloudFile.slot_id.is_(None)) | (CloudFile.slot_id == slot_id))
+            .values(slot_id=slot_id)
+            .execution_options(synchronize_session=False)
+        )
+        return result.rowcount == 1
+
     # Official names
 
     async def reserve_official_target(
@@ -566,7 +580,20 @@ class LedgerRepository:
             )
 
     async def get_op(self, op_id: int) -> Optional[LedgerOp]:
-        return await self.session.get(LedgerOp, op_id)
+        return await self.session.get(LedgerOp, op_id, populate_existing=True)
+
+    async def set_op_folder(self, op_id: int, placement: Placement, folder_id: str) -> bool:
+        """Record the op's own ``prepared/`` or ``recovery/`` folder once:
+        True when it is now ``folder_id`` (also when it already was)."""
+        column = {Placement.PREPARED: LedgerOp.prepared_folder_id,
+                  Placement.RECOVERY: LedgerOp.recovery_folder_id}[Placement(placement)]
+        result = await self.session.execute(
+            update(LedgerOp)
+            .where(LedgerOp.id == op_id, (column.is_(None)) | (column == folder_id))
+            .values({column.key: folder_id})
+            .execution_options(synchronize_session=False)
+        )
+        return result.rowcount == 1
 
     async def unfinished_ops(self) -> list[LedgerOp]:
         result = await self.session.execute(

@@ -1,0 +1,521 @@
+"""Runs a ledger op: writes it whole first, then moves its files by ID and
+believes only a read-back of each file.
+
+Phase 1 (``open_op``), one queue turn and no network: the op (``planned``)
+with every step, its claims on its slots and files, and the official names
+its videos take (``official_target``). From ``running`` on the database
+freezes the steps (``ledger_step_frozen_*``): nothing else may be touched.
+
+Phase 2 (``run``), in the downloader lane: each cloud call out of the
+queue, each state change in a short turn after it. A step is ``verified``
+only when ``stat`` of its own file reads it live at the step's folder and
+name (``LedgerRepository.verify_step``); what a write answered is never
+believed. PikPak moves in the background (1–2 s) and gives a move onto a
+taken name ``name(1).ext`` (``u2-pikpak-contract.md``), so:
+
+* a move into a shared folder (a Season folder or its ``.versions/``)
+  first lists that folder in full; another file under the step's name, or
+  for an official video another video of the same stem, stops the step
+  ``name_taken`` and the op ``needs_owner``: nothing is overwritten, and
+  the other file is never touched. A listing that is not full waits;
+* a file that still reads where it was after a move is read again after
+  each of ``SETTLE_DELAYS``, then left ``sent`` for the next pass, which
+  reads it first and sends the move again only when it is still there. A
+  file not visible is waited for the same way;
+* a file read in the shared folder under another name (``(1)``),
+  somewhere the step did not put it, trashed or gone, stops the op
+  ``needs_owner`` with what the read showed on the file's row;
+* a file is renamed only inside the op's own ``ops/<op>/prepared/`` (or
+  ``recovery/``): a step into a shared folder whose file has another name
+  takes it through ``prepared/`` first, since a move keeps the name.
+
+The step that puts a video official in a slot is where the slot switches
+to it: in the same turn the slot's member bound to the file (made with the
+op) becomes active and the official name the slot reserved becomes its
+current one; the op is ``placed``. The op is ``committed`` only once every
+required step is verified (the release's other videos on ``.versions/``
+too), and only then is the attempt's torrent marked renamed, and only when
+no video of the attempt is left in the inbox. Subtitles are never required
+and move after every video: one that cannot move ends ``failed``
+(``subtitle_failed: ...``) and stops nothing.
+
+``recover_running_ops`` runs every ``planned``, ``running`` and ``placed``
+op of the drive's account again from what the cloud shows: a step sent
+before a crash is read back first and verified where it landed, so a rerun
+never moves a file twice into a shared folder. An op ``needs_owner`` waits
+for the owner (U5).
+"""
+
+from __future__ import annotations
+
+import asyncio
+import logging
+import unicodedata
+from collections.abc import (
+    AsyncIterator,
+    Awaitable,
+    Callable,
+    Collection,
+    Mapping,
+    Sequence,
+)
+from contextlib import asynccontextmanager
+from dataclasses import dataclass
+from enum import Enum
+from typing import Optional
+
+from sqlalchemy import select
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from module.concurrency.mutation import downloader_lane, serialized
+from module.domain.inbox_paths import inbox_path
+from module.domain.ledger_plan import OpPlan
+from module.domain.ledger_states import (
+    FileKind,
+    MemberDisposition,
+    OpState,
+    Placement,
+    Seen,
+    StepAction,
+    StepState,
+)
+from module.domain.media_types import file_kind, known_extension
+from module.domain.models.episode_version import (
+    EpisodeSlot,
+    MemberFileState,
+    SlotMember,
+)
+from module.domain.models.ledger import DownloadAttempt, LedgerStep
+from module.domain.models.torrent import Torrent
+from module.repositories.episode_version import EpisodeVersionRepository
+from module.repositories.ledger import LedgerRepository, Position
+from module.repositories.torrent import TorrentRepository
+from module.services.downloader.cloud_drive import CloudDrive, DriveError, FileStat
+
+logger = logging.getLogger(__name__)
+
+SETTLE_DELAYS: tuple[float, ...] = (1.0, 2.0, 4.0)
+"""Seconds between the reads of a file after a move or rename was sent:
+PikPak's ``batchMove`` takes effect 1–2 s after it answers."""
+
+NAME_TAKEN = "name_taken"
+SUBTITLE_FAILED = "subtitle_failed"
+FILE_LOST = "file_lost"
+MOVED_ELSEWHERE = "moved_elsewhere"
+LEDGER_REFUSED = "ledger_refused"
+UNSUPPORTED = "unsupported_action"
+
+
+def stem_key(name: str) -> str:
+    """The key of an official name in a Season folder: without its media
+    extension, NFKC and case folded, so ``Show S01E01.mkv`` and
+    ``show s01e01.MP4`` hold one name."""
+    extension = known_extension(name)
+    stem = name[: -len(extension)] if extension else name
+    return unicodedata.normalize("NFKC", stem).casefold()
+
+
+@dataclass(frozen=True)
+class Reservation:
+    """An official name an op's video takes in a Season folder."""
+
+    season_folder_id: str
+    official_name: str
+    slot_id: int
+
+
+class OpRefused(Exception):
+    """``open_op_in_turn`` found a slot, a file or a name another's; the
+    caller rolls its turn back."""
+
+
+class _Outcome(str, Enum):
+    DONE = "done"
+    WAIT = "wait"
+    OWNER = "owner"
+
+
+@dataclass(frozen=True)
+class _Step:
+    """A step as one turn read it (no ORM object crosses a turn)."""
+
+    id: int
+    seq: int
+    file_ref: int
+    action: StepAction
+    from_parent_id: Optional[str]
+    to_parent_id: Optional[str]
+    to_name: Optional[str]
+    to_placement: Placement
+    target_slot_id: Optional[int]
+    required: bool
+    state: StepState
+
+    @classmethod
+    def of(cls, row: LedgerStep) -> "_Step":
+        return cls(row.id, row.seq, row.file_ref, StepAction(row.action), row.from_parent_id, row.to_parent_id,
+                   row.to_name, Placement(row.to_placement), row.target_slot_id, bool(row.required),
+                   StepState(row.state))
+
+
+@dataclass(frozen=True)
+class _File:
+    id: int
+    file_id: str
+    kind: FileKind
+
+
+@dataclass(frozen=True)
+class _Stop:
+    code: str
+    detail: str
+    found: Optional[FileStat] = None
+
+
+Prepare = Callable[[LedgerRepository, int], Awaitable[bool]]
+
+
+class LedgerExecutor:
+    """Opens and runs ledger ops of one drive's account."""
+
+    def __init__(
+        self,
+        session: AsyncSession,
+        drive: CloudDrive,
+        *,
+        library_path: str,
+        inbox: Optional[str] = None,
+        sleep: Callable[[float], Awaitable[None]] = asyncio.sleep,
+        settle_delays: Sequence[float] = SETTLE_DELAYS,
+    ):
+        self.session = session
+        self.drive = drive
+        self.repo = LedgerRepository(session)
+        self.inbox = inbox_path(library_path, inbox)
+        self.sleep = sleep
+        self.settle_delays = tuple(settle_delays)
+
+    @asynccontextmanager
+    async def _turn(self) -> AsyncIterator[None]:
+        """One queue turn that commits what it wrote, or leaves nothing."""
+        async with serialized(self.session):
+            try:
+                yield
+            except BaseException:
+                await self.session.rollback()
+                raise
+            await self.session.commit()
+
+    # Phase 1
+
+    async def open_op(
+        self,
+        plan: OpPlan,
+        *,
+        positions: Mapping[int, Position],
+        reservations: Collection[Reservation] = (),
+        prepare: Optional[Prepare] = None,
+    ) -> Optional[int]:
+        """Write the op, its steps, its claims and its official names in one
+        turn; its ID, or None with nothing written when a slot, a file or a
+        name is another's, or ``prepare`` (the caller's own writes in the
+        same turn, given the repository and the op's ID) says no."""
+        try:
+            async with self._turn():
+                return await self.open_op_in_turn(plan, positions=positions, reservations=reservations,
+                                                  prepare=prepare)
+        except OpRefused as refused:
+            logger.info("[ledger] op not opened: %s", refused)
+            return None
+
+    async def open_op_in_turn(
+        self,
+        plan: OpPlan,
+        *,
+        positions: Mapping[int, Position],
+        reservations: Collection[Reservation] = (),
+        prepare: Optional[Prepare] = None,
+    ) -> int:
+        """``open_op`` inside the caller's queue turn. Raises ``OpRefused``;
+        the caller then rolls the turn back."""
+        for r in reservations:
+            if not await self.repo.reserve_official_target(
+                self.drive.account_key, r.season_folder_id, stem_key(r.official_name), r.slot_id
+            ):
+                raise OpRefused(f"the official name {r.official_name!r} is another slot's")
+        op = await self.repo.open_op(plan, account_key=self.drive.account_key, positions=positions)
+        if op is None:
+            raise OpRefused("a slot or a file is another op's")
+        if prepare is not None and not await prepare(self.repo, op.id):
+            raise OpRefused("the caller refused the op")
+        return op.id
+
+    # Phase 2
+
+    async def recover_running_ops(self) -> None:
+        """Run again every unfinished op of this account the owner is not
+        asked about, oldest first."""
+        async with self._turn():
+            ops = [op.id for op in await self.repo.unfinished_ops()
+                   if op.account_key == self.drive.account_key
+                   and OpState(op.state) in (OpState.PLANNED, OpState.RUNNING, OpState.PLACED)]
+        for op_id in ops:
+            try:
+                await self.run(op_id)
+            except DriveError as e:
+                logger.warning("[ledger] op %s waits: %s", op_id, e)
+
+    async def run(self, op_id: int) -> Optional[OpState]:
+        """Carry the op as far as the cloud lets it now; its state after.
+        None for an op of another account or none."""
+        async with downloader_lane():
+            async with self._turn():
+                op = await self.repo.get_op(op_id)
+                if op is None or op.account_key != self.drive.account_key:
+                    return None
+                state = OpState(op.state)
+                steps = [_Step.of(s) for s in await self.repo.steps(op_id)]
+            if state is OpState.PLANNED:
+                state = await self._start(op_id, steps)
+            if state not in (OpState.RUNNING, OpState.PLACED):
+                return state
+            return await self._steps(op_id)
+
+    async def _start(self, op_id: int, steps: list[_Step]) -> OpState:
+        """Make the op's own folders (``prepared/`` for every op that moves
+        a file: a file is renamed only there), then leave ``planned``: from
+        here on its steps are frozen."""
+        for placement in (Placement.PREPARED, Placement.RECOVERY):
+            needed = any(s.to_placement is placement and s.to_parent_id is None for s in steps) or (
+                placement is Placement.PREPARED and any(s.action is StepAction.MOVE for s in steps))
+            if needed:
+                folder = await self.drive.ensure_folder(f"{self.inbox}/ops/{op_id}/{placement.value}")
+                async with self._turn():
+                    if not await self.repo.set_op_folder(op_id, placement, folder):
+                        raise DriveError(f"op {op_id} already names another {placement.value} folder")
+        async with self._turn():
+            await self.repo.advance(op_id, OpState.PLANNED, OpState.RUNNING)
+            return OpState((await self.repo.get_op(op_id)).state)
+
+    async def _steps(self, op_id: int) -> OpState:
+        while True:
+            async with self._turn():
+                op = await self.repo.get_op(op_id)
+                state = OpState(op.state)
+                steps = [_Step.of(s) for s in await self.repo.steps(op_id)]
+                files = {f.id: _File(f.id, f.file_id, FileKind(f.kind))
+                         for f in await self.repo.files({s.file_ref for s in steps})}
+                folders = (op.prepared_folder_id, op.recovery_folder_id)
+            if state not in (OpState.RUNNING, OpState.PLACED):
+                return state
+            step = next((s for s in steps if s.state in (StepState.PENDING, StepState.SENT)), None)
+            if step is None:
+                return await self._commit(op_id, state)
+            outcome = await self._step(op_id, step, steps, files[step.file_ref], folders)
+            if outcome is not _Outcome.DONE:
+                async with self._turn():
+                    return OpState((await self.repo.get_op(op_id)).state)
+
+    async def _commit(self, op_id: int, state: OpState) -> OpState:
+        async with self._turn():
+            op = await self.repo.get_op(op_id)
+            attempt_id = op.attempt_id
+            if not await self.repo.advance(op_id, state, OpState.COMMITTED):
+                return OpState((await self.repo.get_op(op_id)).state)
+            if attempt_id is not None:
+                await self._project_torrent(attempt_id)
+        logger.info("[ledger] op %s committed", op_id)
+        return OpState.COMMITTED
+
+    async def _project_torrent(self, attempt_id: int) -> None:
+        """Inside the commit's turn: the attempt's torrent is renamed once
+        no video of the attempt is left in the inbox."""
+        attempt = await self.session.get(DownloadAttempt, attempt_id, populate_existing=True)
+        if attempt is None or attempt.torrent_id is None:
+            return
+        files = await self.repo.files_of_attempt(attempt_id)
+        if any(FileKind(f.kind) in (FileKind.VIDEO, FileKind.UNKNOWN) and Placement(f.placement) is Placement.INBOX
+               for f in files):
+            return
+        if await self.session.get(Torrent, attempt.torrent_id, populate_existing=True) is None:
+            return
+        placed = sum(Placement(f.placement) in (Placement.OFFICIAL, Placement.SHELF) for f in files)
+        await TorrentRepository(self.session).mark_renamed(attempt.torrent_id, placed)
+
+    # One step
+
+    async def _step(self, op_id: int, step: _Step, steps: list[_Step], f: _File,
+                    folders: tuple[Optional[str], Optional[str]]) -> _Outcome:
+        """Move one file where the step puts it, as far as the cloud lets it now."""
+        if step.action is not StepAction.MOVE:
+            return await self._stop(op_id, step, _Stop(UNSUPPORTED, step.action.value))
+        target = self._parent(step.to_parent_id, step.to_placement, folders)
+        if target is None:
+            raise DriveError(f"op {op_id} has no {step.to_placement.value} folder")
+        prepared = folders[0]
+        source = self._source(step, steps, folders)
+        shared = step.to_parent_id is not None
+        if shared and prepared is None:
+            raise DriveError(f"op {op_id} has no prepared folder")
+        sent = step.state is StepState.SENT
+        last: Optional[str] = None
+        delays = iter(self.settle_delays)
+        while True:
+            found = await self.drive.stat(f.file_id)
+            if found.seen is Seen.NOT_VISIBLE:
+                delay = next(delays, None)
+                if delay is None:
+                    return _Outcome.WAIT
+                await self.sleep(delay)
+                continue
+            if found.seen is not Seen.LIVE or found.entry is None:
+                return await self._stop(op_id, step, _Stop(FILE_LOST, f"read {found.seen.value}", found))
+            parent, name = found.position
+            named = step.to_name is None or name == step.to_name
+            if parent == target and named:
+                return await self._verify(op_id, step, f, found)
+            if parent == target and shared:
+                return await self._stop(op_id, step, _Stop(
+                    NAME_TAKEN, f"read back as {name!r} in {target}, not {step.to_name!r}", found))
+            if parent == target:
+                needed, to = "rename", target
+            elif shared and parent == prepared:
+                needed, to = ("move", target) if named else ("rename", prepared)
+            elif parent == source:
+                needed, to = ("move", target) if named or not shared else ("hop", prepared)
+            else:
+                return await self._stop(op_id, step, _Stop(MOVED_ELSEWHERE, f"read back in {parent} as {name!r}",
+                                                           found))
+            if needed == last:
+                delay = next(delays, None)
+                if delay is None:
+                    return _Outcome.WAIT
+                await self.sleep(delay)
+                continue
+            if needed == "move" and shared:
+                checked = await self._check_name(op_id, step, f, target)
+                if checked is not None:
+                    return checked
+            if needed == "rename":
+                await self._send(step, sent, lambda: self.drive.rename(f.file_id, step.to_name))
+            else:
+                await self._send(step, sent, lambda: self.drive.move(f.file_id, to))
+            sent, last, delays = True, needed, iter(self.settle_delays)
+
+    @staticmethod
+    def _parent(to_parent: Optional[str], placement: Placement,
+                folders: tuple[Optional[str], Optional[str]]) -> Optional[str]:
+        if to_parent is not None:
+            return to_parent
+        if placement is Placement.PREPARED:
+            return folders[0]
+        if placement is Placement.RECOVERY:
+            return folders[1]
+        return None
+
+    def _source(self, step: _Step, steps: list[_Step], folders: tuple[Optional[str], Optional[str]]) -> Optional[str]:
+        """The folder the step finds its file in: where the file's step
+        before it put it, else where the op found it."""
+        before = [s for s in steps if s.file_ref == step.file_ref and s.seq < step.seq]
+        if before:
+            return self._parent(before[-1].to_parent_id, before[-1].to_placement, folders)
+        return step.from_parent_id
+
+    async def _send(self, step: _Step, sent: bool, call: Callable[[], Awaitable[None]]) -> None:
+        """Mark the step sent (committed before the call), then make the
+        call. A call that raises may still have happened: the next read
+        tells."""
+        if not sent:
+            async with self._turn():
+                row = await self.session.get(LedgerStep, step.id, populate_existing=True)
+                if StepState(row.state) is not StepState.SENT:
+                    await self.repo.advance_step(step.id, StepState(row.state), StepState.SENT)
+        try:
+            await call()
+        except DriveError as e:
+            logger.warning("[ledger] op %s step %s: the drive answered %s; reading it back", step.id, step.seq, e)
+
+    async def _check_name(self, op_id: int, step: _Step, f: _File, target: str) -> Optional[_Outcome]:
+        """None when the step's name is free in the shared folder ``target``
+        by a full listing. A name another file holds stops the step
+        ``name_taken``; a listing that is not full waits."""
+        listing = await self.drive.children(target)
+        if not listing.exhaustive:
+            logger.info("[ledger] op %s step %s: %s is not listed in full; waiting", op_id, step.seq, target)
+            return _Outcome.WAIT
+        official_video = step.to_placement is Placement.OFFICIAL and f.kind is FileKind.VIDEO
+        key = stem_key(step.to_name or "")
+        for _, entry in listing.entries:
+            if entry.file_id == f.file_id:
+                continue
+            clash = entry.name == step.to_name or (
+                official_video and not entry.is_folder and stem_key(entry.name) == key
+                and file_kind(entry.name, entry.mime_type) in (FileKind.VIDEO, FileKind.UNKNOWN)
+            )
+            if clash:
+                return await self._stop(op_id, step, _Stop(
+                    NAME_TAKEN, f"{entry.name!r} ({entry.file_id}) holds the name in {target}"))
+        return None
+
+    async def _stop(self, op_id: int, step: _Step, stop: _Stop) -> _Outcome:
+        """Fail the step with what the cloud showed. A required step stops
+        the op for the owner; a subtitle (not required) only fails itself."""
+        detail = f"{stop.code}: {stop.detail}"
+        if not step.required:
+            detail = f"{SUBTITLE_FAILED}: {detail}"
+        async with self._turn():
+            if stop.found is not None:
+                parent, name = stop.found.position
+                await self.repo.record_seen(step.file_ref, stop.found.seen, parent_id=parent, name=name)
+            row = await self.session.get(LedgerStep, step.id, populate_existing=True)
+            await self.repo.advance_step(step.id, StepState(row.state), StepState.FAILED, detail=detail)
+            if step.required:
+                op = await self.repo.get_op(op_id)
+                await self.repo.advance(op_id, OpState(op.state), OpState.NEEDS_OWNER,
+                                        error_code=stop.code, error_detail=f"step {step.seq}: {stop.detail}")
+        logger.warning("[ledger] op %s step %s %s", op_id, step.seq, detail)
+        return _Outcome.OWNER if step.required else _Outcome.DONE
+
+    async def _verify(self, op_id: int, step: _Step, f: _File, found: FileStat) -> _Outcome:
+        parent, name = found.position
+        try:
+            async with self._turn():
+                row = await self.session.get(LedgerStep, step.id, populate_existing=True)
+                if not await self.repo.verify_step(row, StepState(row.state), parent_id=parent, name=name):
+                    raise OpRefused("verify_step refused the placement")
+                if step.target_slot_id is not None and f.kind is FileKind.VIDEO:
+                    await self._bind_member(op_id, step, f)
+        except OpRefused as refused:
+            return await self._stop(op_id, step, _Stop(LEDGER_REFUSED, str(refused), found))
+        return _Outcome.DONE
+
+    async def _bind_member(self, op_id: int, step: _Step, f: _File) -> None:
+        """Inside the verify's turn: the slot's member of the file follows
+        it; an official video makes it the slot's active member and its
+        name the slot's current official name."""
+        member = (await self.session.execute(
+            select(SlotMember).where(SlotMember.file_ref == f.id, SlotMember.slot_id == step.target_slot_id)
+        )).scalar_one_or_none()
+        if member is None:
+            raise OpRefused(f"slot {step.target_slot_id} has no member bound to file {f.id}")
+        official = step.to_placement is Placement.OFFICIAL
+        member.file_state = MemberFileState.READY
+        member.disposition = MemberDisposition.KEPT
+        member.cloud_file_id = f.file_id if official else None
+        await self.session.flush()
+        if not official:
+            return
+        await EpisodeVersionRepository(self.session).set_active(step.target_slot_id, member.id)
+        slot = await self.session.get(EpisodeSlot, step.target_slot_id, populate_existing=True)
+        extension = known_extension(step.to_name or "")
+        stem = (step.to_name or "")[: -len(extension)] if extension else step.to_name
+        if slot is not None and stem and slot.official_name != stem:
+            slot.official_name = stem
+            await self.session.flush()
+        if not await self.repo.settle_official_target(self.drive.account_key, step.to_parent_id,
+                                                      stem_key(step.to_name or ""), step.target_slot_id):
+            logger.warning("[ledger] op %s: slot %s held no reservation of %r", op_id, step.target_slot_id,
+                           step.to_name)
+        op = await self.repo.get_op(op_id)
+        if OpState(op.state) is OpState.RUNNING:
+            await self.repo.advance(op_id, OpState.RUNNING, OpState.PLACED)

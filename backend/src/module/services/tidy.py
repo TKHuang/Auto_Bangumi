@@ -1,0 +1,423 @@
+"""The first tidy of a complete download attempt: its ledger files to their
+episodes' Season folders, by a PLACE op.
+
+It reads only the ledger, never a Season folder for its sources: the files
+of a ``complete`` attempt still ``inbox`` with no op and no slot yet, with
+the path, size, MIME type and kind the inventory recorded (an extensionless
+``video/*`` file gets its extension from the MIME type, 令和 EP11/12). A
+file is read under the path of its manifest entry
+(``InboxService.manifest_for_attempt``); an attempt whose manifest cannot
+be read, or a file whose entry it lacks, is not tidied. An attempt with no
+video left to place is done.
+
+1. ``classify_attempt`` gives each video and subtitle its episode only when
+   the file name, every folder above it (the manifest's root folder too)
+   and the torrent title agree, on the bangumi's season. Any disagreement,
+   a video no source places, an extension still unknown or no video leaves
+   the whole attempt in the inbox with its problem (``ambiguous_episode``,
+   ``no_extension``, ``no_media``) for the owner; nothing is guessed.
+2. Each episode gets its slot (the rule's offset applied). An episode that
+   already holds an official video (an active member, an official ledger
+   file, a legacy one with no file ID included) or whose official name is
+   another slot's is never overwritten here: its files stay in the inbox,
+   bound to the slot (``cloud_file.slot_id``), each video with a member
+   ``disposition='awaiting_owner'`` bound to its file, for the version
+   center (U5) to replace, switch or reject. An episode another op is
+   changing waits for the next pass.
+3. The other episodes get one PLACE (``ledger_plan.plan_place``): per
+   episode one video takes the official name (uncensored first), the
+   release's other videos go to ``.versions/<official> - <label><ext>``,
+   each with its own member; the official video's subtitles follow, never
+   required. The op, its members and its official names are written in
+   one turn (``LedgerExecutor.open_op``), then ``LedgerExecutor.run`` moves
+   the files.
+
+A Season folder outside the library (``downloader.path``) is never tidied
+into.
+"""
+
+from __future__ import annotations
+
+import logging
+import posixpath
+from collections.abc import AsyncIterator
+from contextlib import asynccontextmanager
+from dataclasses import dataclass, field
+from typing import Optional
+
+from sqlalchemy import select
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from module.concurrency.mutation import downloader_lane, serialized
+from module.domain.editions import EditionKind
+from module.domain.episode_naming import rename_path
+from module.domain.episode_versions import (
+    EpisodeKey,
+    ReleaseFacts,
+    episode_slot_key,
+    release_group_key,
+    release_shape,
+)
+from module.domain.file_classify import (
+    AttemptFile,
+    Classification,
+    EpisodeVerdict,
+    classify_attempt,
+)
+from module.domain.inbox_paths import clean_cloud_path
+from module.domain.ledger_plan import (
+    LedgerFile,
+    OpPlan,
+    Refused,
+    SlotTarget,
+    plan_place,
+)
+from module.domain.ledger_states import (
+    AttemptProblem,
+    AttemptState,
+    FileKind,
+    MemberBinding,
+    MemberDisposition,
+    Placement,
+)
+from module.domain.models.bangumi import Bangumi
+from module.domain.models.episode_version import (
+    EpisodeSlot,
+    MemberFileState,
+    SlotMember,
+)
+from module.domain.models.ledger import CloudFile, DownloadAttempt, OfficialTarget
+from module.domain.models.torrent import Torrent
+from module.domain.value_objects import EpisodeFile, folder_contains
+from module.repositories.bangumi import BangumiRepository
+from module.repositories.episode_version import EpisodeVersionRepository
+from module.repositories.ledger import LedgerRepository
+from module.services.downloader.cloud_drive import CloudDrive, DriveError
+from module.services.episode_slots import release_facts_of
+from module.services.inbox import InboxService, InventoryNote
+from module.services.ledger_executor import (
+    LedgerExecutor,
+    OpRefused,
+    Reservation,
+    stem_key,
+)
+
+logger = logging.getLogger(__name__)
+
+VERSIONS_FOLDER = ".versions"
+TIDY_PROBLEMS: frozenset[AttemptProblem] = frozenset(
+    {AttemptProblem.AMBIGUOUS_EPISODE, AttemptProblem.NO_EXTENSION, AttemptProblem.NO_MEDIA}
+)
+"""Problems the tidy writes on a complete attempt: it waits for the owner."""
+
+
+@dataclass(frozen=True)
+class _Context:
+    attempt_id: int
+    torrent_id: int
+    torrent_title: str
+    bangumi_id: int
+    title: str
+    season: int
+    offset: int
+    series_id: int
+    save_path: str
+    files: tuple[LedgerFile, ...]
+    rel_paths: dict[int, str]
+    manifest_indexes: dict[int, Optional[int]]
+    positions: dict[int, tuple[Optional[str], Optional[str]]]
+
+
+@dataclass
+class TidyResult:
+    """What one tidy of an attempt did: the op it opened, the slots whose
+    new files wait for the owner, or the problem it left the attempt with."""
+
+    op_id: Optional[int] = None
+    waiting_slots: list[int] = field(default_factory=list)
+    problem: Optional[AttemptProblem] = None
+
+
+def official_stem(title: str, season: int, episode: float) -> str:
+    """``<title> S01E06``: the name an episode's files take, as the renamer's
+    ``advance`` method names it."""
+    name = rename_path(
+        EpisodeFile(media_path="x.mkv", title=title, season=season, episode=episode, suffix=".mkv"),
+        title, "advance",
+    )
+    return name[: -len(".mkv")]
+
+
+class TidyService:
+    """Tidies the complete attempts of one drive's account."""
+
+    def __init__(
+        self,
+        session: AsyncSession,
+        drive: CloudDrive,
+        *,
+        library_path: str,
+        inbox: Optional[str] = None,
+        executor: Optional[LedgerExecutor] = None,
+    ):
+        self.session = session
+        self.drive = drive
+        self.repo = LedgerRepository(session)
+        self.library = clean_cloud_path(library_path)
+        self.inbox_service = InboxService(session, drive, library_path=library_path, inbox=inbox)
+        self.executor = executor or LedgerExecutor(session, drive, library_path=library_path, inbox=inbox)
+
+    @asynccontextmanager
+    async def _turn(self) -> AsyncIterator[None]:
+        async with serialized(self.session):
+            try:
+                yield
+            except BaseException:
+                await self.session.rollback()
+                raise
+            await self.session.commit()
+
+    async def run_once(self) -> None:
+        """Tidy every complete attempt of this account that still has files
+        to place and no problem waiting for the owner."""
+        async with self._turn():
+            attempts = [a.id for a in await self.repo.attempts_in([AttemptState.COMPLETE],
+                                                                   account_key=self.drive.account_key)
+                        if a.problem is None or AttemptProblem(a.problem) not in TIDY_PROBLEMS]
+        for attempt_id in attempts:
+            try:
+                await self.tidy(attempt_id)
+            except DriveError as e:
+                logger.warning("[tidy] attempt %s waits: %s", attempt_id, e)
+
+    async def tidy(self, attempt_id: int) -> Optional[TidyResult]:
+        """Tidy one complete attempt; None when it has nothing to tidy now."""
+        async with self._turn():
+            context = await self._read(attempt_id)
+        if context is None:
+            return None
+        if not folder_contains(self.library, clean_cloud_path(context.save_path)):
+            logger.warning("[tidy] attempt %s: %s is outside the library %s; left in the inbox",
+                           attempt_id, context.save_path, self.library)
+            return None
+        manifest = await self.inbox_service.manifest_for_attempt(attempt_id)
+        entries = {} if manifest is None else {e.index: e.rel_path for e in manifest.files}
+        paths = {ref: entries.get(index) for ref, index in context.manifest_indexes.items()}
+        if any(path is None for path in paths.values()):
+            logger.warning("[tidy] attempt %s: its manifest does not name every file; left in the inbox", attempt_id)
+            return None
+        files = [AttemptFile(f.id, paths[f.id], f.size, f.kind) for f in context.files]
+        episodes = classify_attempt(files, context.torrent_title, {}, season=context.season)
+        if episodes.problem is not None:
+            return await self._problem(context, episodes)
+        numbers = sorted({v.episode for v in episodes.verdicts if v.episode is not None}, key=float)
+        if any(n + context.offset <= 0 for n in numbers):
+            return await self._problem(context, episodes, AttemptProblem.AMBIGUOUS_EPISODE,
+                                       f"the rule's offset {context.offset} puts an episode at or below 0")
+        async with self._turn():
+            slots = await self._slots(context, numbers)
+        classification = classify_attempt(files, context.torrent_title, slots, season=context.season)
+        if classification.problem is not None:
+            return await self._problem(context, classification)
+        async with downloader_lane():
+            season_id = await self.drive.ensure_folder(clean_cloud_path(context.save_path))
+            versions_id, shelf_taken = await self._versions(context, classification, slots)
+            async with self._turn():
+                result = await self._open(context, classification, slots, season_id, versions_id, shelf_taken)
+            if result is not None and result.op_id is not None:
+                await self.executor.run(result.op_id)
+        return result
+
+    async def _read(self, attempt_id: int) -> Optional[_Context]:
+        attempt = await self.session.get(DownloadAttempt, attempt_id, populate_existing=True)
+        if (attempt is None or attempt.account_key != self.drive.account_key
+                or AttemptState(attempt.state) is not AttemptState.COMPLETE or attempt.torrent_id is None):
+            return None
+        rows = [f for f in await self.repo.files_of_attempt(attempt_id)
+                if Placement(f.placement) is Placement.INBOX and f.op_id is None and f.slot_id is None]
+        if not any(FileKind(f.kind) in (FileKind.VIDEO, FileKind.UNKNOWN) for f in rows):
+            return None
+        torrent = await self.session.get(Torrent, attempt.torrent_id, populate_existing=True)
+        if torrent is None or torrent.bangumi_id is None:
+            return None
+        bangumi = await BangumiRepository(self.session).get_by_id(torrent.bangumi_id, fresh=True)
+        if bangumi is None or bangumi.series_id is None:
+            return None
+        return _Context(
+            attempt_id=attempt_id, torrent_id=torrent.id, torrent_title=torrent.name or "",
+            bangumi_id=bangumi.id, title=bangumi.title, season=bangumi.season, offset=bangumi.offset or 0,
+            series_id=bangumi.series_id, save_path=bangumi.save_path,
+            files=tuple(LedgerFile(f.id, FileKind(f.kind), Placement(f.placement),
+                                   posixpath.basename(f.source_rel_path) or (f.seen_name or ""),
+                                   attempt_id=f.attempt_id, mime_type=f.mime_type, size=f.size) for f in rows),
+            rel_paths={f.id: f.source_rel_path or (f.seen_name or "") for f in rows},
+            manifest_indexes={f.id: f.manifest_index for f in rows},
+            positions={f.id: (f.seen_parent_id, f.seen_name) for f in rows},
+        )
+
+    async def _problem(self, context: _Context, classification: Classification,
+                       problem: Optional[AttemptProblem] = None, message: Optional[str] = None) -> TidyResult:
+        """Leave the attempt in the inbox with its problem, keeping its note
+        (the owner's confirmed manifest lives there)."""
+        problem = problem or classification.problem
+        if message is None:
+            conflicts = [f"file {v.file_ref}: {v.conflict}" for v in classification.verdicts if v.conflict]
+            message = "; ".join(conflicts) or problem.value
+        async with self._turn():
+            attempt = await self.session.get(DownloadAttempt, context.attempt_id, populate_existing=True)
+            if attempt is not None and AttemptState(attempt.state) is AttemptState.COMPLETE:
+                note = InventoryNote.read(attempt.problem_detail)
+                note.message = message
+                await self.repo.set_attempt_problem(context.attempt_id, problem, note.text(), None)
+        logger.info("[tidy] attempt %s waits for the owner: %s (%s)", context.attempt_id, problem.value, message)
+        return TidyResult(problem=problem)
+
+    async def _slots(self, context: _Context, numbers: list) -> dict:
+        """Each episode number of the attempt to its slot (made when
+        missing); offset applied."""
+        versions = EpisodeVersionRepository(self.session)
+        slots = {}
+        for number in numbers:
+            episode = number + context.offset
+            key = EpisodeKey(context.series_id, context.season, episode_slot_key(episode))
+            slot, _ = await versions.get_or_create_slot(key, official_stem(context.title, context.season, episode))
+            slots[number] = slot.id
+        return slots
+
+    async def _versions(self, context: _Context, classification: Classification,
+                        slots: dict) -> tuple[str, frozenset[str]]:
+        """The ``.versions/`` folder and the names in it, when an episode of
+        the attempt has more than one video; else no folder."""
+        if not any(len(classification.videos_of(slot_id)) > 1 for slot_id in slots.values()):
+            return "", frozenset()
+        folder = await self.drive.ensure_folder(f"{clean_cloud_path(context.save_path)}/{VERSIONS_FOLDER}")
+        listing = await self.drive.children(folder)
+        if not listing.exhaustive:
+            raise DriveError(f"{folder} is not listed in full")
+        return folder, frozenset(entry.name for _, entry in listing.entries)
+
+    async def _open(self, context: _Context, classification: Classification, slots: dict, season_id: str,
+                    versions_id: str, shelf_taken: frozenset[str]) -> Optional[TidyResult]:
+        """Inside one turn: what each episode is now, the waiting files'
+        members, then the PLACE op with its members and names."""
+        fresh = await self._read(context.attempt_id)
+        if fresh is None or {f.id for f in fresh.files} != {f.id for f in context.files}:
+            return None
+        by_slot: dict[int, list[EpisodeVerdict]] = {}
+        for v in classification.verdicts:
+            if v.slot_id is not None:
+                by_slot.setdefault(v.slot_id, []).append(v)
+        result = TidyResult()
+        targets: dict[int, SlotTarget] = {}
+        reservations: list[Reservation] = []
+        for slot_id in sorted(by_slot):
+            if not any(v.kind is FileKind.VIDEO for v in by_slot[slot_id]):
+                continue
+            slot = await self.session.get(EpisodeSlot, slot_id, populate_existing=True)
+            if slot is None:
+                return None
+            if slot.op_id is not None:
+                logger.info("[tidy] attempt %s: op %s is changing slot %s; next pass", context.attempt_id,
+                            slot.op_id, slot_id)
+                return None
+            name = slot.official_name
+            if await self._occupied(slot, season_id, name):
+                await self._wait_for_owner(context, slot_id, by_slot[slot_id])
+                result.waiting_slots.append(slot_id)
+                continue
+            targets[slot_id] = SlotTarget(slot_id, name, season_id, versions_id or "", shelf_taken)
+            reservations.append(Reservation(season_id, name, slot_id))
+        if not targets:
+            return result
+        handed = {v.file_ref for slot_id in targets for v in by_slot[slot_id]}
+        plan = plan_place(context.attempt_id, classification, [f for f in context.files if f.id in handed], targets)
+        if isinstance(plan, Refused):
+            logger.warning("[tidy] attempt %s: no PLACE (%s %s)", context.attempt_id, plan.reason, plan.detail)
+            return result
+        if any(s.to_parent == "" for s in plan.steps):
+            raise DriveError(f"attempt {context.attempt_id}: a step needs a .versions folder that was not made")
+
+        async def members(_repo: LedgerRepository, _op_id: int) -> bool:
+            await self._members(context, plan, classification)
+            return True
+
+        try:
+            result.op_id = await self.executor.open_op_in_turn(
+                plan, positions=context.positions, reservations=reservations, prepare=members)
+        except OpRefused as refused:
+            logger.info("[tidy] attempt %s: %s; next pass", context.attempt_id, refused)
+            raise _Retry from refused
+        logger.info("[tidy] attempt %s: op %s places %d files in %d episodes", context.attempt_id, result.op_id,
+                    len(plan.steps), len(targets))
+        return result
+
+    async def _occupied(self, slot: EpisodeSlot, season_id: str, name: str) -> bool:
+        """Whether the episode already holds an official video, or its name
+        in this Season folder is another slot's."""
+        if slot.active_member_id is not None:
+            return True
+        official = await self.session.scalar(
+            select(CloudFile.id).where(CloudFile.slot_id == slot.id, CloudFile.placement == Placement.OFFICIAL,
+                                       CloudFile.kind == FileKind.VIDEO)
+        )
+        if official is not None:
+            return True
+        held = await self.session.get(OfficialTarget, (self.drive.account_key, season_id, stem_key(name)))
+        return held is not None and held.slot_id != slot.id
+
+    async def _wait_for_owner(self, context: _Context, slot_id: int, verdicts: list[EpisodeVerdict]) -> None:
+        """The episode holds an official video: its new files stay in the
+        inbox bound to the slot, each video with an ``awaiting_owner``
+        member, for the owner to decide (U5)."""
+        for v in verdicts:
+            if not await self.repo.note_waiting_slot(v.file_ref, slot_id):
+                raise DriveError(f"file {v.file_ref} changed while it was tidied")
+            if v.kind is FileKind.VIDEO:
+                await self._member(context, slot_id, v, MemberDisposition.AWAITING_OWNER)
+        logger.info("[tidy] attempt %s: slot %s already holds an official video; %d new files wait for the owner",
+                    context.attempt_id, slot_id, len(verdicts))
+
+    async def _members(self, context: _Context, plan: OpPlan, classification: Classification) -> None:
+        verdicts = {v.file_ref: v for v in classification.verdicts}
+        for step in plan.steps:
+            v = verdicts.get(step.file_ref)
+            if v is not None and v.kind is FileKind.VIDEO and step.target_slot_id is not None:
+                await self._member(context, step.target_slot_id, v, MemberDisposition.KEPT)
+
+    async def _member(self, context: _Context, slot_id: int, v: EpisodeVerdict,
+                      disposition: MemberDisposition) -> None:
+        """The slot's member of one video of the attempt, bound to its
+        ledger file (made once; a rerun finds it)."""
+        existing = await self.session.scalar(select(SlotMember).where(SlotMember.file_ref == v.file_ref))
+        if existing is not None:
+            return
+        f = next(f for f in context.files if f.id == v.file_ref)
+        facts = await self._facts(context, f)
+        member, _ = await EpisodeVersionRepository(self.session).add_member(
+            slot_id, context.torrent_id, context.rel_paths[f.id], facts, MemberFileState.PENDING)
+        member.file_ref = f.id
+        member.binding = MemberBinding.VERIFIED
+        member.edition_kind = EditionKind(v.edition) if v.edition is not None else None
+        member.edition_label = v.label
+        member.disposition = disposition
+        await self.session.flush()
+
+    async def _facts(self, context: _Context, f: LedgerFile) -> ReleaseFacts:
+        """What the names say of the release: from the torrent title, or
+        the file name for a batch; else the rule alone."""
+        torrent = await self.session.get(Torrent, context.torrent_id)
+        bangumi = await self.session.get(Bangumi, context.bangumi_id)
+        for name in (torrent.name, f.name):
+            facts = release_facts_of(torrent, bangumi, f.name, f.size, torrent_name=name)
+            if facts is not None:
+                return facts
+        return ReleaseFacts(
+            member_id=0, group_key=release_group_key(torrent.mikan_subgroup_id, None, bangumi.group_name, bangumi.id),
+            title_key=context.title, episode_token=None, shape=release_shape(None, None), release_version=1,
+            version_marked=False, first_seen_at=torrent.created_at, file_size=f.size,
+        )
+
+
+class _Retry(DriveError):
+    """A slot, file or name was taken between the read and the op: the
+    next pass reads again."""

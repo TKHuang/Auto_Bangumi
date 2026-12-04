@@ -38,6 +38,9 @@ offline tasks a test finishes with ``finish_task``, and every write in
   ``on_call`` sees every call before it runs.
 * ``put_file`` / ``put_folder``: a file nobody's ledger knows (the owner's,
   another program's), for example under the name a step is about to take.
+* ``move_lag``: a move lands only at the ``move_lag``-th ``stat`` of the
+  file after it (PikPak's ``batchMove`` answers at once and moves 1–2 s
+  later); the name it gets is chosen when it lands.
 """
 
 from __future__ import annotations
@@ -137,6 +140,8 @@ class FakeDrive:
         self.ghost_after_trash: Optional[tuple[int, Seen]] = None
         self._write_failures: list[WriteFailure] = []
         self._crash_in: Optional[int] = None
+        self.move_lag = 0
+        self._lagging: dict[str, tuple[int, Callable[[], None]]] = {}
 
     @property
     def name_policy(self) -> Optional[NamePolicy]:
@@ -473,6 +478,14 @@ class FakeDrive:
         return listing
 
     def _stat(self, file_id: str) -> FileStat:
+        lagging = self._lagging.get(file_id)
+        if lagging is not None:
+            left, land = lagging
+            if left > 1:
+                self._lagging[file_id] = (left - 1, land)
+            else:
+                del self._lagging[file_id]
+                land()
         if self._blind.get(file_id):
             self._blind[file_id] -= 1
             return NOT_VISIBLE
@@ -543,7 +556,7 @@ class FakeDrive:
 
     @downloader_change
     async def move(self, file_id: str, to_parent_id: str) -> None:
-        def apply() -> None:
+        def land() -> None:
             node = self._movable(file_id)
             self._live_folder_or_raise(to_parent_id)
             folder = to_parent_id
@@ -555,6 +568,14 @@ class FakeDrive:
                 return
             node.name = self._free_name(to_parent_id, node.name, file_id, self.move_name_policy)
             node.parent_id = to_parent_id
+
+        def apply() -> None:
+            if self.move_lag:
+                self._movable(file_id)
+                self._live_folder_or_raise(to_parent_id)
+                self._lagging[file_id] = (self.move_lag, land)
+            else:
+                land()
 
         self._write("move", (file_id, to_parent_id), apply)
 
