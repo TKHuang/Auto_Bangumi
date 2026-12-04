@@ -39,6 +39,7 @@ from module.services.ledger_runtime import (
     ledger_enabled,
     tidy_service,
 )
+from module.services.legacy_binding import LegacyBinding
 from module.services.legacy_swaps import LegacySwaps, list_swaps
 
 logger = logging.getLogger(__name__)
@@ -70,6 +71,13 @@ class AssignEpisode(BaseModel):
     episode: float = Field(gt=0)
 
 
+class BindLegacy(BaseModel):
+    member_id: int
+    file_id: str = Field(min_length=1, description="One of legacy_binding.audit.candidates the owner chose")
+    fingerprint: str = Field(min_length=1, description="legacy_binding.audit.fingerprint the page showed")
+    shown_slot_version: int = Field(description="The episode's slot_version the page showed")
+
+
 class ConfirmFiles(BaseModel):
     fingerprint: str = Field(min_length=1, description="candidates.fingerprint of the files the page showed")
 
@@ -89,6 +97,7 @@ class _Ledger:
         self.attempts = AttemptActions(session, self.inbox, self.tidy)
         self.legacy = LegacySwaps(session, drive, library_path=settings.downloader.path,
                                   inbox=settings.downloader.inbox_path, executor=self.tidy.executor)
+        self.binding: LegacyBinding = self.tidy.legacy
 
 
 def _error(status: int, code: str, en: str, zh: str) -> JSONResponse:
@@ -170,6 +179,21 @@ _EPISODE_ACTIONS = {"replace": "replace", "switch": "switch", "reject": "reject"
 @router.post("/episodes/{slot_id}/retry-subtitles")
 async def retry_subtitles(slot_id: int, session: AsyncSession = Depends(get_db_session)):
     return await _act(session, lambda ledger: ledger.ops.retry_subtitles(slot_id))
+
+
+@router.post("/episodes/{slot_id}/legacy-audit")
+async def audit_legacy_video(slot_id: int, session: AsyncSession = Depends(get_db_session)):
+    """Read the Season folder of an episode whose official video is from
+    before the ledger, and keep what it shows. Writes nothing to the cloud."""
+    return await _act(session, lambda ledger: ledger.binding.audit(slot_id))
+
+
+@router.post("/episodes/{slot_id}/legacy-bind")
+async def bind_legacy_video(slot_id: int, body: BindLegacy, session: AsyncSession = Depends(get_db_session)):
+    """Bind the one file the owner chose from the audit the page showed,
+    after reading it again. Writes nothing to the cloud and starts no op."""
+    return await _act(session, lambda ledger: ledger.binding.confirm(
+        slot_id, body.member_id, body.file_id, body.fingerprint, body.shown_slot_version))
 
 
 @router.post("/episodes/{slot_id}/{action}")

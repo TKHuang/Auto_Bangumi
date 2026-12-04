@@ -120,7 +120,6 @@ from __future__ import annotations
 import asyncio
 import logging
 import re
-import unicodedata
 from collections.abc import (
     AsyncIterator,
     Awaitable,
@@ -150,7 +149,7 @@ from module.domain.ledger_states import (
     StepAction,
     StepState,
 )
-from module.domain.media_types import file_kind, known_extension
+from module.domain.media_types import file_kind, known_extension, stem_key
 from module.domain.models.episode_version import (
     EpisodeSlot,
     MemberFileState,
@@ -215,15 +214,6 @@ ROLLBACK_KINDS: frozenset[OpKind] = frozenset({OpKind.REPLACE, OpKind.SWITCH, Op
 _RUNNABLE: frozenset[OpState] = frozenset({OpState.RUNNING, OpState.PLACED, OpState.ROLLING_BACK})
 _IN_LIBRARY: frozenset[Placement] = frozenset({Placement.OFFICIAL, Placement.SHELF})
 _CHAIN_DEPTH = 32
-
-
-def stem_key(name: str) -> str:
-    """The key of an official name in a Season folder: without its media
-    extension, NFKC and case folded, so ``Show S01E01.mkv`` and
-    ``show s01e01.MP4`` hold one name."""
-    extension = known_extension(name)
-    stem = name[: -len(extension)] if extension else name
-    return unicodedata.normalize("NFKC", stem).casefold()
 
 
 @dataclass(frozen=True)

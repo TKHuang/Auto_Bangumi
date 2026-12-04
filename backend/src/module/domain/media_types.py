@@ -8,6 +8,7 @@ extension (令和 EP11/12). Such a file is still a video when the cloud calls it
 from __future__ import annotations
 
 import re
+import unicodedata
 from typing import Optional
 
 from module.domain.ledger_states import FileKind
@@ -89,6 +90,15 @@ def subtitle_suffix(name: str) -> str:
     if dot and head and _LANGUAGE_TAG.fullmatch(tag):
         return f".{tag}{extension}"
     return extension
+
+
+def stem_key(name: str) -> str:
+    """The key of an official name in a Season folder: without its media
+    extension, NFKC and case folded, so ``Show S01E01.mkv`` and
+    ``show s01e01.MP4`` hold one name."""
+    extension = known_extension(name)
+    stem = name[: -len(extension)] if extension else name
+    return unicodedata.normalize("NFKC", stem).casefold()
 
 
 def file_kind(name: str, mime_type: Optional[str] = None) -> FileKind:

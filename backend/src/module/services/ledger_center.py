@@ -10,12 +10,15 @@ owner kept the official video over (``set_aside``: still in the inbox, no
 longer new) and the rejected ones; ``slot_version`` is what a decision sends back
 (``shown_slot_version``). ``legacy_without_file_id`` marks an official
 video the ledger holds no confirmed file ID of: it is never replaced
-until the owner binds its file (U6).
+until the owner binds its file; ``legacy_binding`` then says what is on
+record and what the last audit of its Season folder showed
+(``services/legacy_binding.py``).
 
 ``attention`` gathers everything that waits for the owner: ops stopped
 ``needs_owner``, attempts with a problem (``ambiguous_episode``,
 ``manifest_missing``, ``no_media``, ``no_extension``, the listing ones, a
-failed attempt), subtitles a committed op could not move, and leftover
+failed attempt), episodes with a new release whose official video is still
+unbound (``legacy_bindings``), subtitles a committed op could not move, and leftover
 version swaps of before the ledger. Each item names the actions it takes.
 
 ``AttemptActions`` answers an attempt: confirm its files (no manifest,
@@ -65,6 +68,7 @@ from module.services.ledger_ops import (
     inbox_rejections,
     pending_subtitles,
 )
+from module.services.legacy_binding import binding_views
 from module.services.legacy_swaps import RESTORED, is_leftover, swap_json
 from module.services.version_center import episode_label, member_labels
 
@@ -118,7 +122,12 @@ class _View:
         torrents = await _rows(self.session, Torrent, Torrent.id, (m.torrent_id for m in members))
         takeable = await self._takeable([m.file_ref for m in members
                                          if MemberDisposition(m.disposition) is MemberDisposition.REJECTED])
-        return [self.slot_json(s, members_by_slot[s.id], files, torrents, takeable) for s in slots]
+        by_id = {m.id: m for m in members}
+        unbound = await binding_views(self.session, [
+            (s.id, active, files.get(active.file_ref) if active.file_ref else None)
+            for s in slots if (active := by_id.get(s.active_member_id)) is not None])
+        return [dict(self.slot_json(s, members_by_slot[s.id], files, torrents, takeable),
+                     legacy_binding=unbound.get(s.id)) for s in slots]
 
     async def _takeable(self, refs: Iterable[Optional[int]]) -> set[int]:
         """The rejected files ``take_back`` brings back: those last trashed by
@@ -301,6 +310,28 @@ async def _attempt_json(session: AsyncSession, attempt: DownloadAttempt,
     }
 
 
+async def _legacy_bindings(session: AsyncSession) -> list[dict[str, Any]]:
+    """The old episodes a new release waits for (not one the owner set
+    aside) while their official video is unbound: only those ask for the
+    owner, never the rest of the library from before the ledger."""
+    waiting = set((await session.execute(
+        select(SlotMember.slot_id).join(CloudFile, CloudFile.id == SlotMember.file_ref)
+        .where(SlotMember.disposition == MemberDisposition.AWAITING_OWNER, SlotMember.kept_current_at.is_(None),
+               CloudFile.placement == Placement.INBOX))).scalars())
+    if not waiting:
+        return []
+    slots = await _rows(session, EpisodeSlot, EpisodeSlot.id, waiting)
+    ruled = set()
+    for chunk in in_chunks({s.series_id for s in slots.values()}):
+        ruled.update((await session.execute(
+            select(Bangumi.series_id).where(Bangumi.series_id.in_(chunk), Bangumi.deleted.is_(False)))).scalars())
+    shown = [s for _, s in sorted(slots.items()) if s.op_id is None and s.series_id in ruled]
+    series = await _rows(session, Series, Series.id, (s.series_id for s in shown))
+    return [{"slot_id": e["slot_id"], "series_id": e["series_id"], "season": e["season"],
+             "title": series[e["series_id"]].canonical_title or "", "episode": e}
+            for e in await _View(session).slots_json(shown) if e["legacy_binding"] is not None]
+
+
 async def attention(session: AsyncSession, *, account_key: Optional[str] = None) -> dict[str, Any]:
     """What waits for the owner, by kind, each item with its actions."""
     op_query = select(LedgerOp).where(LedgerOp.state == OpState.NEEDS_OWNER).order_by(LedgerOp.id)
@@ -338,9 +369,11 @@ async def attention(session: AsyncSession, *, account_key: Optional[str] = None)
     slots = await _rows(session, EpisodeSlot, EpisodeSlot.id, (w.slot_id for w in swaps))
     leftovers = [swap_json(w, slots.get(w.slot_id)) for w in swaps
                  if is_leftover(w) and w.error_code != RESTORED]
+    bindings = await _legacy_bindings(session)
     return {
         "ops": ops, "attempts": attempt_items, "subtitles": subtitles, "legacy_swaps": leftovers,
-        "count": len(ops) + len(attempt_items) + len(subtitles) + len(leftovers),
+        "legacy_bindings": bindings,
+        "count": len(ops) + len(attempt_items) + len(subtitles) + len(leftovers) + len(bindings),
     }
 
 

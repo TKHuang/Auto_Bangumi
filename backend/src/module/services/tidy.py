@@ -26,7 +26,8 @@ video left to place is done.
    ``disposition='awaiting_owner'`` bound to its file, for the version
    center to replace, switch or reject. One exception (the owner's
    decision 2): a single video of an episode whose official video has a
-   ledger file and no version on the shelf, that the version rules call an
+   ledger file (never one the owner bound from before the ledger,
+   ``origin='owner_confirmed'``) and no version on the shelf, that the version rules call an
    upgrade of it (same group and line, a newer version mark: ``v2``,
    ``ledger_upgrade``), replaces it by itself right after, by the same safe
    REPLACE the owner's button runs (``LedgerOps.replace``, ``auto``); the
@@ -34,7 +35,9 @@ video left to place is done.
    changing (a release before it stopped for the owner, ``needs_owner``)
    waits for the next pass with its files in the inbox; the attempt's
    other episodes are placed meanwhile, and its torrent is not done while
-   a video of it waits.
+   a video of it waits. When such an episode's official video is from before
+   the ledger and unbound, its Season folder is then read once for the
+   owner (``LegacyBinding.audit_arrivals``, read-only).
 3. The other episodes get one PLACE (``ledger_plan.plan_place``): per
    episode one video takes the official name (uncensored first), the
    release's other videos go to ``.versions/<official> - <label><ext>``,
@@ -101,6 +104,7 @@ from module.domain.ledger_plan import (
 from module.domain.ledger_states import (
     AttemptProblem,
     AttemptState,
+    CloudOrigin,
     FileKind,
     MemberBinding,
     MemberDisposition,
@@ -137,6 +141,7 @@ from module.services.ledger_executor import (
     stem_key,
 )
 from module.services.ledger_ops import VERSIONS_FOLDER, Decision, LedgerOps, ledger_file
+from module.services.legacy_binding import LegacyBinding
 
 logger = logging.getLogger(__name__)
 TIDY_PROBLEMS: frozenset[AttemptProblem] = frozenset(
@@ -225,6 +230,7 @@ class TidyService:
         self.inbox_service = InboxService(session, drive, library_path=library_path, inbox=inbox)
         self.executor = executor or LedgerExecutor(session, drive, library_path=library_path, inbox=inbox)
         self.ops = LedgerOps(session, drive, library_path=library_path, inbox=inbox, executor=self.executor)
+        self.legacy = LegacyBinding(session, drive, library_path=library_path)
         self._policy = policy
 
     @property
@@ -305,6 +311,8 @@ class TidyService:
                 result.upgraded[slot_id] = decision
                 logger.info("[tidy] attempt %s: slot %s upgrades by itself: %s %s", attempt_id, slot_id,
                             decision.result.value, decision.code or "")
+        if result is not None and result.waiting_slots:
+            await self.legacy.audit_arrivals(result.waiting_slots)
         return result
 
     async def _read(self, attempt_id: int) -> Optional[_Context]:
@@ -506,6 +514,7 @@ class TidyService:
             return None
         official = await self.session.get(CloudFile, active.file_ref, populate_existing=True)
         if (official is None or official.account_key != self.drive.account_key
+                or CloudOrigin(official.origin) is CloudOrigin.OWNER_CONFIRMED
                 or Placement(official.placement) is not Placement.OFFICIAL
                 or official.slot_id != slot.id or official.op_id is not None):
             return None

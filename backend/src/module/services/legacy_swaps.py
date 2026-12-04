@@ -35,7 +35,6 @@ from typing import Any, Optional
 
 from sqlalchemy import select, update
 from sqlalchemy.ext.asyncio import AsyncSession
-from sqlalchemy.orm import selectinload
 
 from module.concurrency.mutation import downloader_lane, serialized
 from module.domain.inbox_paths import clean_cloud_path
@@ -49,7 +48,6 @@ from module.domain.ledger_states import (
     Seen,
 )
 from module.domain.media_types import file_kind, known_extension
-from module.domain.models.bangumi import Bangumi
 from module.domain.models.episode_version import (
     EpisodeSlot,
     SlotMember,
@@ -59,7 +57,6 @@ from module.domain.models.episode_version import (
 )
 from module.domain.models.ledger import CloudFile, LedgerOp
 from module.domain.models.torrent import Torrent
-from module.domain.value_objects import folder_below
 from module.repositories.ledger import LedgerRepository
 from module.services.downloader.cloud_drive import CloudDrive, DriveError
 from module.services.ledger_executor import (
@@ -71,6 +68,7 @@ from module.services.ledger_executor import (
     stem_key,
 )
 from module.services.ledger_ops import Decision, Result, ledger_file
+from module.services.legacy_binding import season_rule_paths
 
 logger = logging.getLogger(__name__)
 
@@ -192,12 +190,7 @@ class LegacySwaps:
         """The Season folder path of the episode's rules (``save_path``),
         when the rules of its series and season name exactly one inside the
         library."""
-        rules = (await self.session.execute(
-            select(Bangumi).options(selectinload(Bangumi.series))
-            .where(Bangumi.series_id == slot.series_id, Bangumi.deleted.is_(False)))).scalars()
-        paths = {clean_cloud_path(rule.save_path) for rule in rules
-                 if rule.series is not None and rule.season == slot.season}
-        paths = {path for path in paths if folder_below(self.library, path)}
+        paths = await season_rule_paths(self.session, slot.series_id, slot.season, self.library)
         return paths.pop() if len(paths) == 1 else None
 
     async def probe(self, swap_id: int) -> Probe:

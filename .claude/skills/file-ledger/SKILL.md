@@ -74,6 +74,8 @@ Fixed by the model:
 
 Sync commit: the U3 round-3 commit `docs(formal): ...` on `TKHuang/feat-file-ledger` (2026-12-03), a comment only; `git log -1 --format=%h -- .claude/skills/file-ledger/model` names it. The round-3 code changes (`_forgettable`, the lost required file exit, `settle_file_kind` to `other`, `release_inbox_file`) and the round-4 ones (no task-list snapshot before a send, so no `task_born_here`; `missing_files_since` by file ID; `_sightings` releasing a gone file only with proof; MIME essence; the one `confirmed` reader) and the round-5 ones (only a full walk starts a file's gone clock; the failure's own read of the files takes a gone failure back) and the cleanup of 2026-12-04 (no owner exit forgets a task: a duplicate of a task not proven ours only tells the owner to remove it in PikPak, `DUPLICATE_HINT`) are outside the model, listed below. None changes an action of the table: `Send`, `RecordReturned` and `Inventory` never read the task list as proof, and the model's `Leave` still keeps an attempt waiting.
 
+U6 (legacy binding, `services/legacy_binding.py`) is outside the three models: it writes nothing to the cloud and opens no op. Its changes to modelled files leave every action as it was: `services/tidy.py` audits after the PLACE ran and refuses an automatic upgrade over an `owner_confirmed` video, `api/v1/ledger.py` only adds routes, and `legacy_swaps.py` and `ledger_executor.py` only share two helpers. Its tests are `test_u6_legacy_binding*.py`.
+
 ## Does my change touch this?
 
 ```sh
