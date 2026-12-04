@@ -490,7 +490,8 @@ class TidyService:
         if active is None or active.file_ref is None:
             return None
         official = await self.session.get(CloudFile, active.file_ref, populate_existing=True)
-        if (official is None or Placement(official.placement) is not Placement.OFFICIAL
+        if (official is None or official.account_key != self.drive.account_key
+                or Placement(official.placement) is not Placement.OFFICIAL
                 or official.slot_id != slot.id or official.op_id is not None):
             return None
         kept = await self.repo.files(

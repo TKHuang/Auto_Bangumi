@@ -62,6 +62,13 @@ Only a release the user assigned to an episode (``manual_assign``) is not read a
 for its episode: the parser misread it, which is why the user chose. "Use
 this one" (``conflict_resolve``) is checked like any other swap.
 
+This is qBittorrent's executor only. With PikPak the file ledger owns every
+file (``ledger_runtime.ledger_enabled``): this service never runs, so no
+swap row of before the ledger, a failed one holding ``retired_file_id``
+(prod's ``version_swap.id=1``) included, is ever resumed at start or on a
+tick; ``services/legacy_swaps.py`` shows them read-only and puts a retired
+file back only when the owner asks.
+
 Each step reads, commits, calls the downloader with no write pending, then
 writes its move with ``advance_swap`` (from the step it read) and commits.
 The caller holds the rename lock; each step holds the locks of every bangumi
@@ -325,8 +332,15 @@ class VersionSwapService:
         self.sleep = sleep
         self.repo = EpisodeVersionRepository(session)
 
+    @staticmethod
+    def _ledger_owns_files() -> bool:
+        from module.services.ledger_runtime import ledger_enabled
+
+        return ledger_enabled(settings)
+
     async def reconcile_slots(self) -> list[int]:
         """Start a swap for each slot whose desired member is not active.
+        Never with PikPak (the file ledger owns its files).
 
         Skips a slot with a swap in flight, and one whose last swap to the
         same member failed or was cancelled: that waits for the user's retry,
@@ -337,6 +351,8 @@ class VersionSwapService:
         Season folder when the downloader cannot download it again
         (``can_stage``). One queue turn from the reads through the commit.
         """
+        if self._ledger_owns_files():
+            return []
         async with serialized(self.session):
             return await self._reconcile_slots()
 
@@ -385,7 +401,10 @@ class VersionSwapService:
 
     async def run_pending_swaps(self) -> list[int]:
         """Advance every unfinished swap as far as it goes now, then clean
-        what cancelled swaps staged. Returns the swaps that moved."""
+        what cancelled swaps staged. Returns the swaps that moved. Never with
+        PikPak: no swap row is resumed there."""
+        if self._ledger_owns_files():
+            return []
         swap_ids = [swap.id for swap in await self.repo.inflight_swaps()]
         await self.session.commit()
         moved: list[int] = []
@@ -396,7 +415,9 @@ class VersionSwapService:
         return moved
 
     async def drive(self, swap_id: int) -> bool:
-        """Advance one swap step by step until it waits or ends."""
+        """Advance one swap step by step until it waits or ends (never with PikPak)."""
+        if self._ledger_owns_files():
+            return False
         progressed = False
         for _ in range(MAX_STEPS_PER_RUN):
             if not await self.advance_swap_step(swap_id):
@@ -879,6 +900,8 @@ class VersionSwapService:
         file does; it renames, never removes. Two names side by side are a
         ``pre_existing`` swap for the owner to approve. Returns the new names.
         """
+        if self._ledger_owns_files():
+            return []
         rows = await self.repo.active_marked_slots()
         await self.session.commit()
         renamed: list[str] = []

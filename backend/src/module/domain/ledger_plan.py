@@ -641,3 +641,22 @@ def plan_subtitles(target: SlotTarget, official: LedgerFile, subtitles: Sequence
         names.add(name)
         b.into(target, s.id, target.season_folder_id, name, Placement.OFFICIAL, required=False)
     return b.plan(OpKind.PLACE, OpTrigger.OWNER, official.attempt_id)
+
+
+@_refusing
+def plan_legacy_restore(target: SlotTarget, retired: LedgerFile, name: str) -> PlanResult:
+    """The owner puts back the official video a version swap from before
+    the ledger retired to the trash and then failed (``name_taken``): it
+    comes back from the trash into the Season folder under the official
+    name ``name`` and is the slot's official video again. Only a trashed
+    video of this slot."""
+    authorized = _authorize([retired])
+    _require(retired.kind is FileKind.VIDEO and retired.placement is Placement.TRASH
+             and retired.slot_id == target.slot_id, "not_a_retired_video", str(retired.id))
+    _require(_video_stem(name) == _video_stem(target.official_name + (known_extension(name) or "")),
+             "not_the_official_name", name)
+    b = _Builder(authorized)
+    seq = b.step(retired.id, StepAction.UNTRASH, target.season_folder_id, name, Placement.OFFICIAL,
+                 slot_id=target.slot_id)
+    b.activate(target.slot_id, retired.id, seq)
+    return b.plan(OpKind.RESTORE, OpTrigger.OWNER, None)

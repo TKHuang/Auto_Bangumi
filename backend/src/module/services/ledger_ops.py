@@ -254,6 +254,9 @@ class LedgerOps:
             return _refused(action, "legacy_without_file_id",
                             "the official video has no file ID in the ledger; bind it first (U6)", **ids)
         row = await self.session.get(CloudFile, active.file_ref, populate_existing=True)
+        if row is not None and row.account_key != self.drive.account_key:
+            return _refused(action, "legacy_unconfirmed",
+                            "the official video's file ID is from before the ledger; confirm it first (U6)", **ids)
         if (row is None or Placement(row.placement) is not Placement.OFFICIAL or FileKind(row.kind) is not FileKind.VIDEO
                 or row.slot_id != slot.id or row.seen_parent_id is None):
             return _refused(action, "official_file_unknown",

@@ -843,14 +843,9 @@ class LedgerExecutor:
                 await self.sleep(delay)
                 continue
             if step.to_name is not None:
-                listing = await self.drive.children(target)
-                if not listing.exhaustive:
-                    return _Outcome.WAIT
-                holder = next((e for _, e in listing.entries if e.name == step.to_name and e.file_id != f.file_id),
-                              None)
-                if holder is not None:
-                    return await self._stop(op_id, step, _Stop(
-                        NAME_TAKEN, f"{holder.name!r} ({holder.file_id}) holds the name in {target}"))
+                checked = await self._check_name(op_id, step, f, target, found)
+                if checked is not None:
+                    return checked
             await self._send(step, sent, lambda: self.drive.untrash(f.file_id))
             sent = sent_now = True
             delays = iter(self.settle_delays)

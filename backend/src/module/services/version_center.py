@@ -100,6 +100,19 @@ def _stale() -> ResponseModel:
                   en="The episode changed meanwhile; reload it", zh="這一集剛被改過，請重新整理")
 
 
+def _ledger_owns_versions() -> Optional[ResponseModel]:
+    """With PikPak the file ledger owns every file: a version swap is never
+    started or retried there (``/api/v1/ledger/...`` decides instead)."""
+    from module.conf import settings
+    from module.services.ledger_runtime import ledger_enabled
+
+    if not ledger_enabled(settings):
+        return None
+    return _reply(409, error_type="ledger_owns_versions",
+                  en="With PikPak, versions are switched from the ledger's version center",
+                  zh="PikPak 的版本由檔案帳本的版本中心處理")
+
+
 def _in_flight() -> ResponseModel:
     return _reply(409, error_type="swap_in_flight",
                   en="A switch of this episode is still running", zh="這一集還在換版中")
@@ -451,6 +464,9 @@ async def switch(
     trigger: SwapTrigger = SwapTrigger.MANUAL_SWITCH,
 ) -> ResponseModel:
     """Pin ``member_id`` and, unless it is active, request a swap to it."""
+    refused = _ledger_owns_versions()
+    if refused is not None:
+        return refused
     repo = EpisodeVersionRepository(session)
     slot = await repo.get_slot(slot_id, fresh=True)
     if slot is None:
@@ -497,6 +513,9 @@ async def switch(
 @_one_change
 async def follow_latest(session: AsyncSession, slot_id: int, slot_version: int) -> ResponseModel:
     """Unpin, then request a swap when the newest of the line is not active."""
+    refused = _ledger_owns_versions()
+    if refused is not None:
+        return refused
     repo = EpisodeVersionRepository(session)
     slot = await repo.get_slot(slot_id, fresh=True)
     if slot is None:
@@ -538,6 +557,9 @@ async def follow_latest(session: AsyncSession, slot_id: int, slot_version: int) 
 
 @_one_change
 async def retry_swap(session: AsyncSession, swap_id: int) -> ResponseModel:
+    refused = _ledger_owns_versions()
+    if refused is not None:
+        return refused
     repo = EpisodeVersionRepository(session)
     swap = await repo.get_swap(swap_id, fresh=True)
     if swap is None:
@@ -626,6 +648,10 @@ async def _resolve_conflict(
                           en="Name the version to act on", zh="請指定要處理的版本")
         reason = reasons.pop()
         target = None
+    if choice in (ConflictAction.KEEP_CURRENT, ConflictAction.USE_THIS, ConflictAction.ASSIGN_EPISODE):
+        refused = _ledger_owns_versions()
+        if refused is not None:
+            return refused
     if choice not in allowed_actions_for_hold_reason(reason):
         return _reply(422, error_type="action_not_allowed",
                       en=f"{choice.value} is not offered for {reason.value}",
