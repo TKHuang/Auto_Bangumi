@@ -61,7 +61,7 @@ async def confirm(ib, attempt):
     assert await ib.call("advance", attempt.id) is AttemptState.INVENTORYING
     assert await ib.call("reinventory", attempt.id) is AttemptState.INVENTORYING
     assert note_of(await ib.attempt(attempt.id)).confirmable
-    assert await ib.call("confirm_seen_files", attempt.id)
+    assert await ib.confirm(attempt.id)
     return await ib.attempt(attempt.id)
 
 

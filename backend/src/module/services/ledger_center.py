@@ -5,8 +5,9 @@ attempt that stopped.
 Reads touch only the database (``overview``, ``episode``, ``attention``).
 An episode (slot) shows its official version (``active``), the versions
 kept in ``.versions/`` (``shelf``), the new releases waiting in the inbox
-for a decision (``awaiting``: "this episode has a new version") and the
-rejected ones; ``slot_version`` is what a decision sends back
+for a decision (``awaiting``: "this episode has a new version"), those the
+owner kept the official video over (``set_aside``: still in the inbox, no
+longer new) and the rejected ones; ``slot_version`` is what a decision sends back
 (``shown_slot_version``). ``legacy_without_file_id`` marks an official
 video the ledger holds no confirmed file ID of: it is never replaced
 until the owner binds its file (U6).
@@ -56,7 +57,7 @@ from module.domain.models.series import Series
 from module.domain.models.torrent import Torrent
 from module.repositories.batching import in_chunks
 from module.repositories.ledger import LedgerRepository
-from module.services.inbox import InboxService, InventoryNote
+from module.services.inbox import InboxService, InventoryNote, offered_files
 from module.services.ledger_executor import ROLLBACK_KINDS, writes_may_land
 from module.services.ledger_ops import (
     Decision,
@@ -142,6 +143,7 @@ class _View:
                 if hasattr(m.file_state, "value") else m.file_state,
                 "is_active": m.id == slot.active_member_id, "first_seen_at": _iso(m.first_seen_at),
                 "file_size": m.file_size, "file": file_json(files.get(m.file_ref)) if m.file_ref else None,
+                "kept_current_at": _iso(m.kept_current_at),
             }
 
         def where(m: SlotMember) -> Optional[Placement]:
@@ -149,9 +151,9 @@ class _View:
             return Placement(row.placement) if row is not None else None
 
         others = [m for m in members if m.id != slot.active_member_id]
-        awaiting = [member(m) for m in others
-                    if MemberDisposition(m.disposition) is MemberDisposition.AWAITING_OWNER
-                    and where(m) is Placement.INBOX]
+        waiting = [m for m in others if MemberDisposition(m.disposition) is MemberDisposition.AWAITING_OWNER
+                   and where(m) is Placement.INBOX]
+        awaiting = [member(m) for m in waiting if m.kept_current_at is None]
         legacy = active is not None and (active_file is None or Placement(active_file.placement)
                                          is not Placement.OFFICIAL or active_file.account_key == "legacy")
         return {
@@ -163,6 +165,7 @@ class _View:
             "legacy_without_file_id": legacy,
             "shelf": [member(m) for m in others if where(m) is Placement.SHELF],
             "awaiting": awaiting,
+            "set_aside": [member(m) for m in waiting if m.kept_current_at is not None],
             "rejected": [{**member(m), "can_take_back": self._can_take_back(m, files, takeable)} for m in others
                          if MemberDisposition(m.disposition) is MemberDisposition.REJECTED],
             "has_new_version": bool(awaiting),
@@ -276,7 +279,8 @@ async def _attempt_json(session: AsyncSession, attempt: DownloadAttempt,
     problem = AttemptProblem(attempt.problem) if attempt.problem else None
     state = AttemptState(attempt.state)
     actions = list(_ATTEMPT_ACTIONS.get(problem, []))
-    if problem is AttemptProblem.MANIFEST_MISSING and note.confirmable and note.confirmed is None:
+    offered = offered_files(note) if problem is AttemptProblem.MANIFEST_MISSING else None
+    if offered is not None and state is AttemptState.INVENTORYING:
         actions.insert(0, "confirm_files")
     if state is AttemptState.FAILED:
         actions = ["abandon"]
@@ -288,6 +292,10 @@ async def _attempt_json(session: AsyncSession, attempt: DownloadAttempt,
         "problem": problem.value if problem else None, "message": note.message,
         "missing": note.missing, "foreign": note.foreign, "downloading": note.downloading, "lost": note.lost,
         "confirmable": note.confirmable, "assigned_episode": note.assigned_episode,
+        "candidates": None if "confirm_files" not in actions else {
+            "fingerprint": note.fingerprint, "count": len(offered), "total_size": sum(size for _, size in offered),
+            "files": [{"path": path, "size": size} for path, size in offered],
+        },
         "next_check_at": _iso(attempt.next_check_at), "created_at": _iso(attempt.created_at),
         "files": [file_json(f) for f in files], "actions": actions,
     }
@@ -362,22 +370,73 @@ class AttemptActions:
             return None
         return attempt
 
-    async def confirm_files(self, attempt_id: int) -> Decision:
-        """No manifest: "these N files are all of it" (#5)."""
+    async def confirm_files(self, attempt_id: int, fingerprint: str) -> Decision:
+        """No manifest: "these N files are all of it" (#5), for the files
+        the page showed (``candidates.fingerprint``). Files that changed
+        since answer ``listing_changed`` (409) and nothing is confirmed;
+        the inventory reads them again so the page shows them as they are.
+        A confirm that went through answers what the tidy then did, never
+        ``done`` before the release is placed."""
         action = "confirm_files"
         async with self._turn():
             attempt = await self._attempt(attempt_id)
         if attempt is None:
             return Decision(action, Result.REFUSED, code="not_found")
-        if not await self.inbox.confirm_seen_files(attempt_id):
+        note = InventoryNote.read(attempt.problem_detail)
+        offered = offered_files(note) is not None and AttemptState(attempt.state) is AttemptState.INVENTORYING
+        if offered and fingerprint != note.fingerprint:
+            return Decision(action, Result.CONFLICT, code="listing_changed",
+                            detail="the files are not the ones the page showed; read them again")
+        if not offered:
             return Decision(action, Result.REFUSED, code="not_confirmable",
-                            detail="the files changed or the attempt no longer waits for this")
+                            detail="no listing read twice the same waits for a confirm")
+        if not await self.inbox.confirm_seen_files(attempt_id, fingerprint):
+            after = await self.inbox.reinventory(attempt_id)
+            async with self._turn():
+                attempt = await self._attempt(attempt_id)
+            now = InventoryNote.read(attempt.problem_detail if attempt else None)
+            where = after.value if after else ""
+            if now.fingerprint != fingerprint:
+                return Decision(action, Result.CONFLICT, code="listing_changed",
+                                detail=f"the files changed since the page read them; now {where}")
+            return Decision(action, Result.REFUSED, code="not_confirmable",
+                            detail=f"the files cannot be confirmed as they are; now {where}")
         async with self._turn():
             attempt = await self._attempt(attempt_id)
-            state = AttemptState(attempt.state).value
-        if state == AttemptState.COMPLETE.value:
-            await self.tidy.tidy(attempt_id)
-        return Decision(action, Result.DONE, detail=state)
+            state = AttemptState(attempt.state) if attempt is not None else None
+        return await self._settled(action, attempt_id, state)
+
+    async def _settled(self, action: str, attempt_id: int, state: Optional[AttemptState]) -> Decision:
+        """Where an attempt stands after the owner's confirm or check again:
+        once complete, what its tidy did; still inventorying, 202 ``waiting``
+        with the problem it waits on; failed, 202 ``needs_owner``."""
+        if state is AttemptState.COMPLETE:
+            return await self._tidied(action, await self.tidy.tidy(attempt_id))
+        async with self._turn():
+            attempt = await self._attempt(attempt_id)
+            problem = attempt.problem.value if attempt is not None and attempt.problem else ""
+        if state is AttemptState.FAILED:
+            return Decision(action, Result.NEEDS_OWNER, code="attempt_failed", detail=problem)
+        return Decision(action, Result.WAITING, code="still_inventorying",
+                        detail=problem or (state.value if state else ""))
+
+    async def _tidied(self, action: str, result) -> Decision:
+        """What one tidy of a complete attempt did: 200 ``done`` only once
+        its op committed (``LedgerOps.answer``)."""
+        if result is not None and result.problem is not None:
+            return Decision(action, Result.NEEDS_OWNER, code=result.problem.value, op_id=result.op_id)
+        if result is not None and result.op_id is not None:
+            return await self.tidy.ops.answer(action, result.op_id, result.op_state)
+        if result is not None and result.waiting_slots:
+            slot_id = result.waiting_slots[0]
+            upgraded = result.upgraded.get(slot_id)
+            if upgraded is not None and upgraded.op_id is not None:
+                state = OpState(upgraded.op_state) if upgraded.op_state else None
+                return await self.tidy.ops.answer(action, upgraded.op_id, state, slot_id=slot_id)
+            return Decision(action, Result.NEEDS_OWNER, slot_id=slot_id, code="awaiting_decision",
+                            detail="the episode has an official video; the new one waits in the version center")
+        return Decision(action, Result.WAITING, code="waiting_for_files",
+                        detail="no file of the attempt could be placed now; the tidy tries again")
 
     async def recheck(self, attempt_id: int) -> Decision:
         """Check again now: the inventory of one still inventorying, the
@@ -393,14 +452,9 @@ class AttemptActions:
                 await self.repo.set_attempt_problem(attempt_id, None, attempt.problem_detail, None)
         if state is AttemptState.INVENTORYING:
             after = await self.inbox.reinventory(attempt_id)
-            if after is AttemptState.COMPLETE:
-                await self.tidy.tidy(attempt_id)
-            return Decision(action, Result.DONE, detail=after.value if after else "")
+            return await self._settled(action, attempt_id, after)
         if state is AttemptState.COMPLETE:
-            result = await self.tidy.tidy(attempt_id)
-            problem = result.problem.value if result is not None and result.problem else None
-            return Decision(action, Result.NEEDS_OWNER if problem else Result.DONE, code=problem,
-                            op_id=result.op_id if result else None)
+            return await self._tidied(action, await self.tidy.tidy(attempt_id))
         return Decision(action, Result.REFUSED, code="nothing_to_check", detail=state.value)
 
     async def assign_episode(self, attempt_id: int, episode: float) -> Decision:
@@ -419,21 +473,7 @@ class AttemptActions:
             note = InventoryNote.read(attempt.problem_detail)
             note.assigned_episode = f"{episode:g}"
             await self.repo.set_attempt_problem(attempt_id, None, note.text(), None)
-        result = await self.tidy.tidy(attempt_id)
-        if result is not None and result.problem is not None:
-            return Decision(action, Result.NEEDS_OWNER, code=result.problem.value)
-        if result is not None and result.op_id is not None:
-            return await self.tidy.ops.answer(action, result.op_id, result.op_state)
-        if result is not None and result.waiting_slots:
-            slot_id = result.waiting_slots[0]
-            upgraded = result.upgraded.get(slot_id)
-            if upgraded is not None and upgraded.op_id is not None:
-                state = OpState(upgraded.op_state) if upgraded.op_state else None
-                return await self.tidy.ops.answer(action, upgraded.op_id, state, slot_id=slot_id)
-            return Decision(action, Result.NEEDS_OWNER, slot_id=slot_id, code="awaiting_decision",
-                            detail="the episode has an official video; the new one waits in the version center")
-        return Decision(action, Result.WAITING, code="waiting_for_files",
-                        detail="no file of the attempt could be placed now; the tidy tries again")
+        return await self._tidied(action, await self.tidy.tidy(attempt_id))
 
     async def abandon(self, attempt_id: int) -> Decision:
         """The owner gives up on an attempt: it is ``abandoned``; its files

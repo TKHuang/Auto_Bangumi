@@ -297,6 +297,10 @@ class InventoryNote:
     """Recorded files this run found gone, trashed or out of the root."""
     fingerprint: Optional[str] = None
     """With no manifest: the last exhaustive listing of the root."""
+    listed: str = ""
+    """With no manifest: the listing ``fingerprint`` hashes, as JSON rows
+    ``[path, file_id, size, complete]``; the files the owner is shown and
+    confirms (``offered_files``)."""
     confirmable: bool = False
     """With no manifest: two identical exhaustive listings whose size is the task's."""
     submit: str = ""
@@ -461,11 +465,40 @@ class EmptyInboxCheck:
     reason: str
 
 
-def _fingerprint(files: list[tuple[str, CloudEntry]], exhaustive: bool) -> Optional[str]:
+def _listing(files: list[tuple[str, CloudEntry]], exhaustive: bool) -> Optional[str]:
     if not exhaustive:
         return None
-    rows = sorted((path, e.file_id, e.size, e.complete) for path, e in files)
-    return hashlib.sha256(json.dumps(rows).encode()).hexdigest()
+    return json.dumps(sorted((path, e.file_id, e.size, e.complete) for path, e in files))
+
+
+def _hash(listing: Optional[str]) -> Optional[str]:
+    return None if listing is None else hashlib.sha256(listing.encode()).hexdigest()
+
+
+def _fingerprint(files: list[tuple[str, CloudEntry]], exhaustive: bool) -> Optional[str]:
+    return _hash(_listing(files, exhaustive))
+
+
+def offered_files(note: InventoryNote) -> Optional[list[tuple[str, int]]]:
+    """The files an attempt with no manifest offers the owner to confirm,
+    ``(path, size)`` each: only while the inventory found them twice the
+    same (``confirmable``) and the listing kept is the one ``fingerprint``
+    hashes. None otherwise: the owner can only check again."""
+    if not note.confirmable or note.confirmed is not None or not note.fingerprint:
+        return None
+    if _hash(note.listed) != note.fingerprint:
+        return None
+    try:
+        rows = json.loads(note.listed)
+    except ValueError:
+        return None
+    offered = []
+    for row in rows if isinstance(rows, list) else ():
+        if not (isinstance(row, list) and len(row) == 4 and isinstance(row[0], str)
+                and type(row[2]) is int and row[3] is True):
+            return None
+        offered.append((row[0], row[2]))
+    return offered or None
 
 
 def _no_video_problem(files: list[tuple[str, FileKind]]) -> AttemptProblem:
@@ -1560,16 +1593,18 @@ class InboxService:
             note.task_unseen_since = now.isoformat()
         if manifest is None:
             if note.confirmed is not None:
-                note.confirmable, note.fingerprint, note.missing = False, None, []
+                note.confirmable, note.fingerprint, note.listed, note.missing = False, None, "", []
                 note.message = "confirmed_manifest_malformed: the owner's confirmed manifest cannot be read"
                 return await self._wait(attempt, AttemptProblem.MANIFEST_MISSING, note, now)
-            fingerprint = _fingerprint(complete, exhaustive and not note.downloading)
+            listing = _listing(complete, exhaustive and not note.downloading)
+            fingerprint = _hash(listing)
             total = sum(e.size or 0 for _, e in complete)
             note.confirmable = bool(
                 fingerprint is not None and fingerprint == note.fingerprint and complete and not held_by_others
                 and task is not None and task.file_size == total
             )
             note.fingerprint = fingerprint
+            note.listed = listing or ""
             note.missing = []
             return await self._wait(attempt, AttemptProblem.MANIFEST_MISSING, note, now)
         missing = [m for m in manifest.files if m.kind in REQUIRED_KINDS and m.index not in covered]
@@ -1676,22 +1711,24 @@ class InboxService:
 
     # The owner
 
-    async def confirm_seen_files(self, attempt_id: int) -> bool:
+    async def confirm_seen_files(self, attempt_id: int, fingerprint: str) -> bool:
         """The owner's "these are all the files" for an attempt with no
-        manifest: when its folder is still in ``<inbox>/a``, a full listing
-        of the task's root shows exactly what the inventory offered
-        (``confirmable``), every file complete, under the root and of no
+        manifest, for the files the page showed (``fingerprint``, of
+        ``offered_files``): when those are still what the inventory offers,
+        its folder is still in ``<inbox>/a``, a full listing of the task's
+        root shows exactly them, every file complete, under the root and of no
         other attempt, and the task's size is still theirs, they become
         this attempt's own manifest (the note's ``confirmed``; never the
         hash's, so another attempt of the hash still fetches its
         ``.torrent``) and the inventory runs. False, with nothing written,
-        otherwise: also when the hash got a manifest meanwhile."""
+        otherwise: also when the hash got a manifest meanwhile, and for a
+        note that keeps no listing to show (one from before ``listed``)."""
         attempt = await self._read(attempt_id)
         if attempt is None or attempt.state is not AttemptState.INVENTORYING:
             return False
         note = InventoryNote.read(attempt.problem_detail)
-        if (attempt.problem is not AttemptProblem.MANIFEST_MISSING or not note.confirmable
-                or note.confirmed is not None):
+        if (attempt.problem is not AttemptProblem.MANIFEST_MISSING or offered_files(note) is None
+                or fingerprint != note.fingerprint):
             return False
         folder_id = attempt.inbox_folder_id
         place = await self._folder_place(folder_id)

@@ -22,7 +22,7 @@ from module.domain.models.ledger import CloudFile, DownloadAttempt
 from module.domain.models.series import Series
 from module.domain.models.torrent import Torrent
 from module.repositories.ledger import LedgerRepository
-from module.services.inbox import InboxService
+from module.services.inbox import InboxService, InventoryNote
 from tests.fake_drive import FakeDrive
 
 LIBRARY = "/Bangumi-dev"
@@ -126,6 +126,12 @@ class Inbox:
     async def call(self, method: str, *args, **kwargs):
         with checked_entry(f"inbox-test:{method}"):
             return await getattr(self.service, method)(*args, **kwargs)
+
+    async def confirm(self, attempt_id: int) -> bool:
+        """The owner's confirm of the files the page offered: the note's
+        fingerprint as the attempt holds it now."""
+        note = InventoryNote.read((await self.attempt(attempt_id)).problem_detail)
+        return await self.call("confirm_seen_files", attempt_id, note.fingerprint or "")
 
     async def attempt(self, attempt_id: int) -> DownloadAttempt:
         row = await self.session.get(DownloadAttempt, attempt_id, populate_existing=True)

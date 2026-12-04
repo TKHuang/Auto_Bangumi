@@ -1,5 +1,5 @@
 """Offline rehearsal of U4 on the real schema: a SQLite database Alembic
-upgraded to ``0020_file_ledger``, FakeDrive playing PikPak, and the default
+upgraded to the head revision, FakeDrive playing PikPak, and the default
 manifest fetcher reading ``.torrent`` files from ``AB_MANIFEST_FIXTURE_DIR``
 (no network, no PikPak, no Mikan). Each scenario runs the refresh's submit,
 PikPak finishing the task, then rename-job ticks (``ledger_tick``), and
@@ -45,7 +45,7 @@ def upgrade(db: Path) -> None:
     assert done.returncode == 0, done.stderr[-2000:]
     head = subprocess.run([sys.executable, "-m", "alembic", "-c", str(BACKEND_DIR / "alembic.ini"), "current"],
                           cwd=db.parent, env=env, capture_output=True, text=True)
-    assert "0020_file_ledger" in head.stdout
+    assert "(head)" in head.stdout
 
 
 class Rehearsal:

@@ -180,6 +180,11 @@ class SlotMember(Base, TimestampMixin, VersionMixin):
         default=MemberDisposition.KEPT,
         server_default=MemberDisposition.KEPT.value,
     )
+    kept_current_at: Mapped[Optional[datetime]] = mapped_column(DateTime, nullable=True)
+    """When the owner kept the official video over this release waiting in
+    the inbox (``keep``): it leaves the prompt and the waiting count and
+    stays in the inbox, to replace or reject later. Only an
+    ``awaiting_owner`` member's counts; a take back clears it."""
 
     @property
     def needs_staging(self) -> bool:

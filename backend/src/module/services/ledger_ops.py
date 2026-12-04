@@ -14,9 +14,13 @@ Every decision is one ledger op (``domain/ledger_plan.py`` plans it,
 * ``reject``: a waiting release goes to the trash, with its subtitles
   named after it; a version on the shelf too. Never the official video.
   Its torrent is never marked renamed for it (#14).
-* ``keep``: nothing changes; the release keeps waiting.
+* ``keep``: the official video stays; the waiting release the page showed
+  leaves the prompt and the waiting count (``kept_current_at``) and stays
+  in the inbox, where the owner can still replace or reject it. No file
+  moves. A release that arrives later waits on its own.
 * ``take_back``: a rejected release comes back from the trash to its inbox
-  folder, waiting for the owner again.
+  folder, waiting for the owner again (a keep before its reject is
+  forgotten).
 * ``retry`` / ``rollback`` of an op that stopped for the owner
   (``LedgerExecutor``); ``retry_subtitles`` of subtitles a committed op
   could not move.
@@ -43,6 +47,7 @@ import posixpath
 from collections.abc import AsyncIterator, Collection, Iterable, Sequence
 from contextlib import asynccontextmanager
 from dataclasses import dataclass
+from datetime import datetime, timezone
 from enum import Enum
 from typing import Any, Optional, Union
 
@@ -543,13 +548,28 @@ class LedgerOps:
         return _Planned(files={"plan": plan}, positions={r.id: (r.seen_parent_id, r.seen_name) for r in rows})
 
     async def keep(self, slot_id: int, member_id: int, shown_slot_version: Optional[int]) -> Decision:
-        """Keep the episode as it is: nothing is written, the release keeps
-        waiting in the inbox."""
+        """Keep the official video over one release waiting in the inbox,
+        as the page showed it: the member's ``kept_current_at`` is written
+        (once) and nothing else; no file moves."""
+        action = Action.KEEP.value
+        ids = dict(slot_id=slot_id, member_id=member_id)
         async with self._turn():
-            found = await self._slot(Action.KEEP.value, slot_id, member_id, shown_slot_version)
-        if isinstance(found, Decision):
-            return found
-        return Decision(Action.KEEP.value, Result.KEPT, slot_id, member_id)
+            found = await self._slot(action, slot_id, member_id, shown_slot_version)
+            if isinstance(found, Decision):
+                return found
+            slot, member = found
+            if (member.id == slot.active_member_id or member.file_ref is None
+                    or MemberDisposition(member.disposition) is not MemberDisposition.AWAITING_OWNER):
+                return _refused(action, "not_awaiting", "this version is not waiting for a decision", **ids)
+            row = await self.session.get(CloudFile, member.file_ref, populate_existing=True)
+            if row is None or Placement(row.placement) is not Placement.INBOX:
+                return _refused(action, "not_in_inbox", "the new version is no longer in the inbox", **ids)
+            if row.op_id is not None:
+                return _conflict(action, "op_in_flight", f"op {row.op_id} holds this version", **ids)
+            if member.kept_current_at is None:
+                member.kept_current_at = datetime.now(timezone.utc)
+                await self.session.flush()
+        return Decision(action, Result.KEPT, slot_id, member_id)
 
     async def take_back(self, slot_id: int, member_id: int, shown_slot_version: Optional[int]) -> Decision:
         """A rejected release back from the trash into its inbox folder."""
@@ -561,7 +581,18 @@ class LedgerOps:
                 return gathered
             return await self._run(action, gathered.files["plan"], gathered, slot_id=slot_id, member_id=member_id,
                                    shown=shown_slot_version, reserve=False,
-                                   check=lambda: self._take_back_inputs(slot_id, member_id, shown_slot_version))
+                                   check=lambda: self._take_back_open(slot_id, member_id, shown_slot_version))
+
+    async def _take_back_open(self, slot_id: int, member_id: int, shown: Optional[int]) -> Union[Decision, _Planned]:
+        """``_take_back_inputs`` in the turn that opens the op: the release
+        comes back as a new version, so an old keep of it is forgotten."""
+        found = await self._take_back_inputs(slot_id, member_id, shown)
+        if not isinstance(found, Decision):
+            member = await self.session.get(SlotMember, member_id, populate_existing=True)
+            if member is not None and member.kept_current_at is not None:
+                member.kept_current_at = None
+                await self.session.flush()
+        return found
 
     async def _take_back_inputs(self, slot_id: int, member_id: int,
                                 shown: Optional[int]) -> Union[Decision, _Planned]:

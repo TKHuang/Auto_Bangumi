@@ -134,7 +134,7 @@ def migrated(tmp_path):
     _alembic(tmp_path, "upgrade", "0019_add_rename_error")
     ids = _seed(db)
     before = _digest(db)
-    _alembic(tmp_path, "upgrade", "head")
+    _alembic(tmp_path, "upgrade", "0020_file_ledger")
     return tmp_path, db, ids, before
 
 
@@ -181,7 +181,7 @@ def test_0020_round_trip_keeps_every_row_and_slot_link(migrated):
     assert not LEDGER_TABLES & {name for _, name in after_down["names"]}
     assert not ADDED_COLUMNS & {*after_down["columns"]["slot_member"], *after_down["columns"]["episode_slot"]}
     assert after_down["triggers"] == {}
-    _alembic(cwd, "upgrade", "head")
+    _alembic(cwd, "upgrade", "0020_file_ledger")
     assert _digest(db) == before
     assert _health(db) == ([], [("ok",)])
     with closing(sqlite3.connect(db)) as con:
@@ -282,7 +282,7 @@ def test_0020_leaves_members_sharing_one_file_id_for_the_owner(tmp_path):
         con.execute("UPDATE slot_member SET cloud_file_id = 'cf-active' WHERE id = ?", (ids["spare_known"],))
         con.execute("UPDATE slot_member SET cloud_file_id = '' WHERE id = ?", (ids["held"],))
     before = _digest(db)
-    _alembic(tmp_path, "upgrade", "head")
+    _alembic(tmp_path, "upgrade", "0020_file_ledger")
     assert _digest(db) == before and _health(db) == ([], [("ok",)])
     with closing(sqlite3.connect(db)) as con:
         assert [r[0] for r in con.execute("SELECT file_id FROM cloud_file ORDER BY file_id")] == ["cf-trashed"]
@@ -305,13 +305,13 @@ def test_0020_failing_halfway_leaves_0019_and_runs_again(tmp_path):
     with closing(_connect(db)) as con, con:
         con.execute("CREATE TRIGGER block_backfill BEFORE UPDATE OF file_ref ON slot_member"
                     " BEGIN SELECT RAISE(ABORT, 'injected failure'); END")
-    assert "injected failure" in _alembic_fails(tmp_path, "upgrade", "head")
+    assert "injected failure" in _alembic_fails(tmp_path, "upgrade", "0020_file_ledger")
     assert _version(db) == "0019_add_rename_error"
     assert _schema(db)["names"] - {("trigger", "block_backfill")} == schema_before
     assert _digest(db) == before
     with closing(_connect(db)) as con, con:
         con.execute("DROP TRIGGER block_backfill")
-    _alembic(tmp_path, "upgrade", "head")
+    _alembic(tmp_path, "upgrade", "0020_file_ledger")
     assert _version(db) == "0020_file_ledger" and _digest(db) == before
     assert _health(db) == ([], [("ok",)])
 

@@ -65,21 +65,24 @@ class TestRc05TheOwnerConfirmsTheFiles:
         attempt_id = await no_manifest(ow)
         (item,) = (await attention(ow))["attempts"]
         assert (item["attempt_id"], item["problem"], item["actions"]) == (attempt_id, "manifest_missing", ["recheck"])
-        assert not item["confirmable"]
-        assert (await ow.run(actions, "confirm_files", attempt_id)).code == "not_confirmable"
-        assert (await ow.run(actions, "recheck", attempt_id)).result is Result.DONE
+        assert not item["confirmable"] and item["candidates"] is None
+        assert (await ow.run(actions, "confirm_files", attempt_id, "x")).code == "not_confirmable"
+        recheck = await ow.run(actions, "recheck", attempt_id)
+        assert (recheck.result, recheck.code, recheck.detail) == (Result.WAITING, "still_inventorying",
+                                                                  "manifest_missing")
         (item,) = (await attention(ow))["attempts"]
         assert item["confirmable"] and item["actions"][0] == "confirm_files"
+        assert item["candidates"]["files"] == [{"path": "[A] Show - 03 [1080p]/Show - 03.mkv", "size": 700}]
         assert ow.names(SEASON) == []
-        decision = await ow.run(actions, "confirm_files", attempt_id)
-        assert (decision.result, decision.detail) == (Result.DONE, "complete")
+        decision = await ow.run(actions, "confirm_files", attempt_id, item["candidates"]["fingerprint"])
+        assert (decision.result, decision.op_state) == (Result.DONE, "committed") and decision.op_id is not None
         assert ow.names(SEASON) == ["Show S01E03.mkv"]
         assert (await attention(ow))["attempts"] == []
 
     async def test_another_accounts_attempt_is_not_found(self, ow, actions):
         attempt_id = await no_manifest(ow)
         ow.drive.account_key = "someone-else"
-        assert (await ow.run(actions, "confirm_files", attempt_id)).code == "not_found"
+        assert (await ow.run(actions, "confirm_files", attempt_id, "x")).code == "not_found"
 
 
 class TestRc11TheOwnerSaysWhichEpisode:

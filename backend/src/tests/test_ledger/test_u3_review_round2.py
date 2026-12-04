@@ -344,7 +344,7 @@ class TestP1_06TheOwnersWordStaysWithItsAttemptAndItsInbox:
             ib.drive.vanish(target.inbox_folder_id)
         else:
             ib.drive.blind(target.inbox_folder_id, 1)
-        assert not await ib.call("confirm_seen_files", target.id)
+        assert not await ib.confirm(target.id)
         assert await ib.repo.manifest(magnet.hash) is None
         assert (await ib.attempt(target.id)).problem_detail == detail
 
@@ -365,7 +365,7 @@ class TestP1_06TheOwnersWordStaysWithItsAttemptAndItsInbox:
         real ``.torrent`` was never fetched again and the next download of
         it waited ``unmatched_files`` for good."""
         magnet, target = await self.offered(ib, name="Show - 11 Local.mkv")
-        assert await ib.call("confirm_seen_files", target.id)
+        assert await ib.confirm(target.id)
         target = await ib.attempt(target.id)
         assert target.state is AttemptState.COMPLETE
         (kept,) = await ib.files(target.id)

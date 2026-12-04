@@ -70,6 +70,10 @@ class AssignEpisode(BaseModel):
     episode: float = Field(gt=0)
 
 
+class ConfirmFiles(BaseModel):
+    fingerprint: str = Field(min_length=1, description="candidates.fingerprint of the files the page showed")
+
+
 def _drive() -> CloudDrive:
     """The PikPak drive of the configured account (tests swap it)."""
     return ledger_drive(settings)
@@ -193,8 +197,10 @@ async def answer_op(op_id: int, action: Literal["retry", "rollback", "restore"],
 
 
 @router.post("/attempts/{attempt_id}/confirm-files")
-async def confirm_files(attempt_id: int, session: AsyncSession = Depends(get_db_session)):
-    return await _act(session, lambda ledger: ledger.attempts.confirm_files(attempt_id))
+async def confirm_files(attempt_id: int, body: ConfirmFiles, session: AsyncSession = Depends(get_db_session)):
+    """Only for the files ``/ledger/attention`` listed (``candidates``):
+    409 ``listing_changed`` when they changed since."""
+    return await _act(session, lambda ledger: ledger.attempts.confirm_files(attempt_id, body.fingerprint))
 
 
 @router.post("/attempts/{attempt_id}/recheck")

@@ -305,7 +305,7 @@ class TestMimeTypesAreNormalized:
         second = ib.drive._child_named(root, BARE_EP12)
         assert await ib.call("advance", attempt.id) is AttemptState.INVENTORYING
         assert await ib.call("reinventory", attempt.id) is AttemptState.INVENTORYING
-        assert await ib.call("confirm_seen_files", attempt.id)
+        assert await ib.confirm(attempt.id)
         row = await ib.attempt(attempt.id)
         kinds = {path: kind for _, path, _, kind in json.loads(note_of(row).confirmed)["files"]}
         assert kinds[f"download/{BARE_EP12}"] == FileKind.UNKNOWN.value
@@ -451,4 +451,4 @@ class TestAConfirmedManifestIsReadOneWay:
         assert row.problem is AttemptProblem.MANIFEST_MISSING
         assert note_of(row).message.startswith("confirmed_manifest_malformed")
         assert note_of(row).confirmed == value and not note_of(row).confirmable
-        assert not await ib.call("confirm_seen_files", attempt.id)
+        assert not await ib.confirm(attempt.id)

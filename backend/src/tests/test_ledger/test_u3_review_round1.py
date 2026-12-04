@@ -258,7 +258,7 @@ class TestP1_04OnlyTheDrivesAccountAndOnlyItsInbox:
         await ib.call("run_once")
         assert await ib.call("advance", theirs.id) is None
         assert await ib.call("reinventory", theirs.id) is None
-        assert not await ib.call("confirm_seen_files", theirs.id)
+        assert not await ib.confirm(theirs.id)
         assert (await ib.call("check_empty_inbox_folder", theirs.id)).reason == "other_account"
         assert other.calls == []
 
@@ -499,7 +499,7 @@ class TestP1_08TheOwnersConfirmationIsOnlyOfThisAttempt:
         for _ in range(2):
             assert await ib.call("reinventory", target.id) is AttemptState.INVENTORYING
         assert not InventoryNote.read((await ib.attempt(target.id)).problem_detail).confirmable
-        assert not await ib.call("confirm_seen_files", target.id)
+        assert not await ib.confirm(target.id)
         assert await ib.repo.manifest(magnet.hash) is None
 
     async def test_a_manifest_that_arrived_meanwhile_is_never_overwritten(self, ib):
@@ -507,13 +507,13 @@ class TestP1_08TheOwnersConfirmationIsOnlyOfThisAttempt:
         real = Manifest(magnet.hash, "", (ManifestFile(0, "Show - 11.mkv", 1000, FileKind.VIDEO),))
         await ib.repo.save_manifest(real)
         await ib.session.commit()
-        assert not await ib.call("confirm_seen_files", target.id)
+        assert not await ib.confirm(target.id)
         assert (await ib.repo.manifest(magnet.hash))[0] is ManifestSource.TORRENT_FILE
 
     async def test_a_task_size_changed_since_the_offer_is_never_confirmed(self, ib):
         magnet, target = await self.offered(ib)
         ib.drive.tasks[target.pikpak_task_id].file_size = 4096
-        assert not await ib.call("confirm_seen_files", target.id)
+        assert not await ib.confirm(target.id)
         assert await ib.repo.manifest(magnet.hash) is None
 
     async def test_a_file_another_attempt_took_after_the_offer_is_never_confirmed(self, ib):
@@ -524,7 +524,7 @@ class TestP1_08TheOwnersConfirmationIsOnlyOfThisAttempt:
                                   origin="attempt", kind=FileKind.VIDEO, attempt_id=other_attempt.id,
                                   source_rel_path="x.mkv")
         await ib.session.commit()
-        assert not await ib.call("confirm_seen_files", target.id)
+        assert not await ib.confirm(target.id)
         assert await ib.repo.manifest(magnet.hash) is None
 
 

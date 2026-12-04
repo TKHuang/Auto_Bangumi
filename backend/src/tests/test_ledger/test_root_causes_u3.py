@@ -236,12 +236,12 @@ class TestRc05ListingsAreNeverTakenAsComplete:
         row = await ib.attempt(attempt.id)
         assert row.problem is AttemptProblem.MANIFEST_MISSING
         assert not InventoryNote.read(row.problem_detail).confirmable
-        assert not await ib.call("confirm_seen_files", attempt.id)
+        assert not await ib.confirm(attempt.id)
         assert await ib.call("reinventory", attempt.id) is AttemptState.INVENTORYING
         assert InventoryNote.read((await ib.attempt(attempt.id)).problem_detail).confirmable
         assert await ib.files(attempt.id) == []
         assert ib.fetches == []
-        assert await ib.call("confirm_seen_files", attempt.id)
+        assert await ib.confirm(attempt.id)
         assert (await ib.attempt(attempt.id)).state is AttemptState.COMPLETE
         assert await ib.repo.manifest(attempt.info_hash) is None
         confirmed = json.loads(InventoryNote.read((await ib.attempt(attempt.id)).problem_detail).confirmed)
@@ -257,7 +257,7 @@ class TestRc05ListingsAreNeverTakenAsComplete:
         await ib.call("reinventory", attempt.id)
         assert InventoryNote.read((await ib.attempt(attempt.id)).problem_detail).confirmable
         ib.drive.put_file(attempt.root_file_id, "late.mkv")
-        assert not await ib.call("confirm_seen_files", attempt.id)
+        assert not await ib.confirm(attempt.id)
         assert await ib.repo.manifest(attempt.info_hash) is None
         assert (await ib.attempt(attempt.id)).state is AttemptState.INVENTORYING
 
