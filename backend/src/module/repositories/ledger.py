@@ -645,6 +645,11 @@ class LedgerRepository:
             raise ValueError("a step is verified only by verify_step")
         return await self._advance_step(step_id, expected, new, detail=detail)
 
+    async def set_sent_step_detail(self, step_id: int, detail: Optional[str]) -> bool:
+        """Set a sent step's detail; False when the step is no longer sent."""
+        return await self._cas(LedgerStep, step_id, LedgerStep.state, StepState.SENT, StepState.SENT,
+                               detail=detail)
+
     async def _advance_step(
         self, step_id: int, expected: StepState, new: StepState, *, detail: Optional[str] = None
     ) -> bool:

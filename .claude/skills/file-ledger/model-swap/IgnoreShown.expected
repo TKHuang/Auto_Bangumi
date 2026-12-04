@@ -7,3 +7,4 @@ CommittedKeepsOld pass
 OneOfficial pass
 NoStaleAct fail
 RejectNeverDone pass
+NoRollbackWhileEarlierPlacePending pass

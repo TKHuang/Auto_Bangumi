@@ -18,17 +18,22 @@
 
    The cloud: a move is sent, then lands later; one that lands on a taken
    name gets "(1)". The drive may also refuse a call outright (HTTP 403):
-   nothing lands, and once the file still reads where it was and no write
-   of the pass went unanswered, the step gives up (write_refused): the
-   official move rolls the op back, any other step stops it for the owner.
-   It never stays running with nothing left to send. The owner may save another video under the official
+   nothing lands, and once the file still reads where it was and the drive
+   refused every write of the step so far (every_write_refused, kept in the
+   step's detail across passes, taken off before each write is sent and put
+   back only on a refusal), the step gives up (write_refused): the official
+   move rolls the op back, any other step stops it for the owner. A write
+   the drive accepted, never answered or a crash cut off may still land: no
+   later refusal makes the op compensate while it may. The op never stays
+   running with nothing left to send. The owner may save another video under the official
    name at any time, and may move the new video away before it lands. The
    executor may crash after any action: the call it was about to make is
    lost, the database (the step marked sent) and the cloud stay; a rerun
    reads each file by its ID (stat) and resends a move that never landed.
 
    services/ledger_executor.py: Send is _check_name / _guard_official then
-   _send, Refuse is _send's DriveError, GiveUp is _refused_for_good then
+   _send (taking every_write_refused off), Refuse is _send's DriveError
+   (putting it back when it was on), GiveUp is _refused_for_good then
    _stop, Read is the stat that opens each pass of _step, the place branch
    is verify_step with _bind_member (the slot follows), Back is _compensate
    after _roll_back_after, the tail's Read is _commit with _project_torrent. *)
@@ -38,16 +43,20 @@ CONSTANTS TRASH_OLD,       \* bug: the old official video goes to the trash (bef
           NO_COMPENSATE,   \* bug: a new video that cannot go in leaves the episode empty
           IGNORE_SHOWN,    \* bug: a decision from a stale page runs anyway
           DONE_ON_REJECT,  \* bug: a rejected release's torrent is marked renamed
-          REFUSED_WAITS    \* bug: a required step the drive refused waits, running, for ever
+          REFUSED_WAITS,   \* bug: a required step the drive refused waits, running, for ever
+          FORGETS_LANDING  \* bug: a later pass forgets an earlier write of the step may still land
 
 Files == {"Old", "New", "Stranger"}
 Ours == {"Old", "New"}
 Kinds == {"replace", "switch", "reject"}
 Terminal == {"committed", "rolled_back", "needs_owner", "conflict", "stranded"}
 
-VARIABLES kind, loc, nm, inflight, calling, pc, st, slot, done, version, stale, refused
+\* allRefused: the steps whose every write so far the drive refused
+\* (every_write_refused in the step's detail); clean: the file's call being
+\* made was sent with it on.
+VARIABLES kind, loc, nm, inflight, calling, pc, st, slot, done, version, stale, refused, allRefused, clean
 
-vars == <<kind, loc, nm, inflight, calling, pc, st, slot, done, version, stale, refused>>
+vars == <<kind, loc, nm, inflight, calling, pc, st, slot, done, version, stale, refused, allRefused, clean>>
 
 NewFrom == IF kind = "switch" THEN "shelf" ELSE "inbox"
 OldShelf == IF TRASH_OLD THEN "trash" ELSE "shelf"
@@ -86,6 +95,8 @@ Init ==
   /\ version = 0
   /\ stale = FALSE
   /\ refused = "none"
+  /\ allRefused = Steps
+  /\ clean = [f \in Files |-> FALSE]
 
 First == IF kind = "reject" THEN "trash" ELSE "prepare"
 
@@ -95,19 +106,21 @@ Decide ==
   /\ IF version = 0 \/ IGNORE_SHOWN
        THEN /\ pc' = First /\ st' = "todo" /\ stale' = (version # 0)
        ELSE /\ pc' = "conflict" /\ UNCHANGED <<st, stale>>
-  /\ UNCHANGED <<kind, loc, nm, inflight, calling, slot, done, version, refused>>
+  /\ UNCHANGED <<kind, loc, nm, inflight, calling, slot, done, version, refused, allRefused, clean>>
 
 \* Another change of the slot (a refresh, another tab) before the decision.
 Interfere ==
   /\ pc = "open" /\ version = 0
   /\ version' = 1
-  /\ UNCHANGED <<kind, loc, nm, inflight, calling, pc, st, slot, done, stale, refused>>
+  /\ UNCHANGED <<kind, loc, nm, inflight, calling, pc, st, slot, done, stale, refused, allRefused, clean>>
 
 Go(s) == pc' = s /\ st' = "todo"
 Stop == pc' = "needs_owner" /\ UNCHANGED st
-\* _roll_back_after: a new video that cannot go in, nothing in flight: the
-\* old video comes back from recovery/.
-CannotPlace == IF NO_COMPENSATE \/ inflight["New"] # "none" THEN Stop ELSE Go("back")
+\* _roll_back_after: a new video that cannot go in, by what the executor
+\* knows (never what is in flight): its official move never sent, every
+\* write of it refused, or the file lost; the old video comes back from
+\* recovery/. Any other stop of the official move waits for the owner.
+CannotPlace == IF NO_COMPENSATE THEN Stop ELSE Go("back")
 
 \* _check_name / _guard_official, then the step is marked sent (committed)
 \* and the move is called. A sent step whose file is still at its source is
@@ -115,10 +128,12 @@ CannotPlace == IF NO_COMPENSATE \/ inflight["New"] # "none" THEN Stop ELSE Go("b
 Send(s) ==
   /\ pc = s /\ loc[F(s)] = Src(s) /\ calling[F(s)] = "none"
   /\ IF s \in {"aside", "place", "back"} /\ StrangerHolds
-       THEN /\ IF s = "place" THEN CannotPlace ELSE Stop
-            /\ UNCHANGED <<calling>>
+       THEN /\ IF s = "place" /\ st = "todo" THEN CannotPlace ELSE Stop
+            /\ UNCHANGED <<calling, allRefused, clean>>
        ELSE /\ st' = "sent"
             /\ calling' = [calling EXCEPT ![F(s)] = s]
+            /\ allRefused' = allRefused \ {s}
+            /\ clean' = [clean EXCEPT ![F(s)] = s \in allRefused]
             /\ UNCHANGED pc
   /\ UNCHANGED <<kind, loc, nm, inflight, slot, done, version, stale, refused>>
 
@@ -126,25 +141,29 @@ Call(f) ==
   /\ calling[f] # "none"
   /\ inflight' = [inflight EXCEPT ![f] = calling[f]]
   /\ calling' = [calling EXCEPT ![f] = "none"]
-  /\ UNCHANGED <<kind, loc, nm, pc, st, slot, done, version, stale, refused>>
+  /\ UNCHANGED <<kind, loc, nm, pc, st, slot, done, version, stale, refused, allRefused, clean>>
 
-\* The drive refuses the call (HTTP 403): nothing is in flight, nothing lands.
+\* The drive refuses the call (HTTP 403): nothing is in flight, nothing lands;
+\* every_write_refused goes back on when it was on as the call was sent.
 Refuse(f) ==
   /\ calling[f] # "none"
   /\ refused' = calling[f]
   /\ calling' = [calling EXCEPT ![f] = "none"]
+  /\ allRefused' = IF clean[f] THEN allRefused \cup {calling[f]} ELSE allRefused
+  /\ clean' = [clean EXCEPT ![f] = FALSE]
   /\ UNCHANGED <<kind, loc, nm, inflight, pc, st, slot, done, version, stale>>
 
 \* _refused_for_good: after the settle delays the file still reads at its
-\* source, the call was refused and no write of the pass is unanswered:
-\* the official move rolls back as when it was never sent, any other step
-\* stops for the owner.
+\* source and the drive refused every write of the step (it knows nothing
+\* of what is in flight): the official move rolls back as when it was never
+\* sent, any other step stops for the owner.
 GiveUp(s) ==
   /\ pc = s /\ st = "sent" /\ refused = s
-  /\ calling[F(s)] = "none" /\ inflight[F(s)] = "none" /\ loc[F(s)] = Src(s)
+  /\ calling[F(s)] = "none" /\ loc[F(s)] = Src(s)
+  /\ FORGETS_LANDING \/ s \in allRefused
   /\ IF REFUSED_WAITS THEN pc' = "stranded" /\ UNCHANGED st
      ELSE IF s = "place" THEN CannotPlace ELSE Stop
-  /\ UNCHANGED <<kind, loc, nm, inflight, calling, slot, done, version, stale, refused>>
+  /\ UNCHANGED <<kind, loc, nm, inflight, calling, slot, done, version, stale, refused, allRefused, clean>>
 
 \* PikPak lands the move later, in order: a move of a file no longer where
 \* the call found it does nothing; a taken official name gives "(1)".
@@ -156,7 +175,7 @@ Land(f) ==
               /\ nm' = [nm EXCEPT ![f] = IF Dst(s) = "season" /\ NameHeld THEN "bad" ELSE "ok"]
          ELSE UNCHANGED <<loc, nm>>
   /\ inflight' = [inflight EXCEPT ![f] = "none"]
-  /\ UNCHANGED <<kind, calling, pc, st, slot, done, version, stale, refused>>
+  /\ UNCHANGED <<kind, calling, pc, st, slot, done, version, stale, refused, allRefused, clean>>
 
 \* stat of the step's own file: verified only at its target, under its name;
 \* a file gone elsewhere (the owner moved it) is lost.
@@ -172,25 +191,25 @@ Read(s) ==
               [] s = "trash" -> pc' = "committed" /\ done' = DONE_ON_REJECT /\ UNCHANGED <<st, slot>>
        ELSE /\ IF s = "place" /\ loc["New"] = "other" THEN CannotPlace ELSE Stop
             /\ UNCHANGED <<slot, done>>
-  /\ UNCHANGED <<kind, loc, nm, inflight, calling, version, stale, refused>>
+  /\ UNCHANGED <<kind, loc, nm, inflight, calling, version, stale, refused, allRefused, clean>>
 
 \* The owner saves another video under the official name.
 StrangerTakes ==
   /\ pc \notin Terminal /\ loc["Stranger"] = "elsewhere" /\ ~NameHeld
   /\ loc' = [loc EXCEPT !["Stranger"] = "season"]
-  /\ UNCHANGED <<kind, nm, inflight, calling, pc, st, slot, done, version, stale, refused>>
+  /\ UNCHANGED <<kind, nm, inflight, calling, pc, st, slot, done, version, stale, refused, allRefused, clean>>
 
 \* The owner moves the new video away before it is in the Season folder.
 StealNew ==
   /\ pc \notin Terminal /\ loc["New"] \in {"inbox", "shelf", "prepared"}
   /\ inflight["New"] = "none" /\ calling["New"] = "none"
   /\ loc' = [loc EXCEPT !["New"] = "other"]
-  /\ UNCHANGED <<kind, nm, inflight, calling, pc, st, slot, done, version, stale, refused>>
+  /\ UNCHANGED <<kind, nm, inflight, calling, pc, st, slot, done, version, stale, refused, allRefused, clean>>
 
 Crash ==
   /\ \E f \in Files : calling[f] # "none"
   /\ calling' = [f \in Files |-> "none"]
-  /\ UNCHANGED <<kind, loc, nm, inflight, pc, st, slot, done, version, stale, refused>>
+  /\ UNCHANGED <<kind, loc, nm, inflight, pc, st, slot, done, version, stale, refused, allRefused, clean>>
 
 Next ==
   \/ Decide \/ Interfere \/ StrangerTakes \/ StealNew \/ Crash
@@ -218,6 +237,9 @@ NoStrandedRefusal == pc # "stranded"
 CommittedKeepsOld == pc = "committed" /\ kind # "reject" => slot = "New" /\ loc["Old"] = "shelf"
 \* Never two videos under the official name.
 OneOfficial == Cardinality({f \in Files : loc[f] = "season" /\ nm[f] = "ok"}) <= 1
+\* No compensation while the new video's official move may still land: the
+\* old video would come back under the name the new one then takes.
+NoRollbackWhileEarlierPlacePending == pc = "back" => inflight["New"] # "place"
 \* stale-view: a decision from a page that showed another version never runs.
 NoStaleAct == ~stale
 \* #14: a rejected release's torrent is never marked renamed.

@@ -137,6 +137,7 @@ The owner replaces an episode's official video with a release waiting in the inb
 | `EndsPlaying` | A REPLACE or SWITCH that ends by itself (committed or rolled back) leaves the slot's video under the official name. | An empty episode with nothing for the owner to do. |
 | `NoSilentGap` | The episode is left with no video under the name only when the owner's file holds it or the drive refused a move, and then the old video waits in `recovery/` (or never moved). | The automatic compensation (#9) is missing. |
 | `NoStrandedRefusal` | A step the drive refused never leaves the op running with nothing to send: the official move rolls back, any other step stops `needs_owner`. | The old video sits in `recovery/` with the op `running`, and `/ledger/attention` never shows it (U5a review, Sol R1 #3). |
+| `NoRollbackWhileEarlierPlacePending` | The op never compensates while a write of the new video's official move may still land: only when the drive refused every write of that step (`every_write_refused` in the step's detail, across passes and crashes). | The old video comes back under the official name and the new one lands over it as `(1)` (U5a review round 2, Sol R2 #4). |
 | `CommittedKeepsOld` | A committed REPLACE or SWITCH plays the new video and keeps the old one on the shelf. | The old version cannot be switched back to. |
 | `OneOfficial` | Never two videos under the official name. | Jellyfin shows two copies of the episode (#10). |
 | `NoStaleAct` | A decision from a page that showed an older slot version never runs (`version_conflict`). | A stale tab replaces or rejects a version the owner never saw (stale-view). |
@@ -151,6 +152,7 @@ The owner replaces an episode's official video with a release waiting in the inb
 | `IgnoreShown.cfg` | a decision runs whatever version its page showed | `NoStaleAct` fails |
 | `DoneOnReject.cfg` | committing a REJECT marks the torrent renamed | `RejectNeverDone` fails |
 | `RefusedWaits.cfg` | a required step the drive refused waits `sent` (the executor before `_refused_for_good`) | `NoStrandedRefusal` fails |
+| `ForgetsLanding.cfg` | a later pass forgets an earlier write of the step may land, so a refusal of its resend gives up (the executor before `every_write_refused`) | `NoRollbackWhileEarlierPlacePending` fails |
 
 | Model action | Code |
 |---|---|
@@ -158,9 +160,9 @@ The owner replaces an episode's official video with a release waiting in the inb
 | `Interfere` | any other change of the slot first (a refresh, another tab, an auto upgrade) bumping `episode_slot.version` |
 | `Send` | `_step`: `_guard_official` before the first step and before the move into `recovery/` (another video of the official stem stops it `name_taken`, the old video unmoved), `_check_name` before the official move, then `_send` |
 | `Call`, `Land` | `drive.move` / `drive.trash`; a move of a file no longer where the call found it does nothing (PikPak runs one account's moves in order) |
-| `Refuse`, `GiveUp` | `_send` answered with a `DriveError` that is not `WriteOutcomeUnknown`; after the settle reads the file still at its source and no write of the pass unanswered, `_refused_for_good` then `_stop` `write_refused` (the official move: `_roll_back_after`) |
+| `Refuse`, `GiveUp` | `_send` answered with a `DriveError` that is not `WriteOutcomeUnknown` (it puts `every_write_refused` back when the write was sent with it); after the settle reads the file still at its source and the drive refused every write of the step, `_refused_for_good` then `_stop` `write_refused` (the official move: `_roll_back_after`). `Send` takes `every_write_refused` off before the call, so a crash or any other answer leaves the step as one whose write may land |
 | `Read` | the `stat` that opens each pass; the official move's verified branch is `verify_step` + `_bind_member` (the slot follows); the tail's is `_commit` + `_member_follows` + `_project_torrent` (REJECT never marks the torrent) |
-| `CannotPlace` | `_stop` -> `_roll_back_after`: the official step was never sent, was refused or its file is lost, `recovery/` verified, no step `sent`: `add_compensation` and `rolling_back`; else `needs_owner` |
+| `CannotPlace` | `_stop` -> `_roll_back_after`: the official step was never sent, every write of it was refused or its file is lost, `recovery/` verified, no other step `sent`: `add_compensation` and `rolling_back`; else `needs_owner`. It knows nothing of what is in flight |
 | `Back` (the `back` step) | `_compensate`: the old video from `recovery/` to its old name; a taken name stops it `needs_owner` with the old video in `recovery/` (`/ledger/ops/{id}/rollback` later) |
 | `StrangerTakes`, `StealNew` | the owner saving a video under the official name, moving the release out of the inbox or `prepared/` |
 | `Crash` | any await; `recover_running_ops` resumes `running`, `placed` and `rolling_back` ops |

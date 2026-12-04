@@ -156,6 +156,12 @@ NOT_ROLLED_BACK = "not_rolled_back"
 RESTORED_BY_OWNER = "restored_by_owner"
 """The ``error_code`` of a version swap from before the ledger whose
 retired file the owner's RESTORE op (``legacy_swap_id``) put back."""
+EVERY_WRITE_REFUSED = "every_write_refused"
+"""In a required step's detail while the drive refused every write of it so
+far: taken off before each write is sent, put back once the drive refused
+it. A write answered otherwise, left unanswered (``WriteOutcomeUnknown``) or
+cut off by a crash may still land, and no later refusal proves it never
+will. It stays through a stop and the owner's retry."""
 
 ROLLBACK_KINDS: frozenset[OpKind] = frozenset({OpKind.REPLACE, OpKind.SWITCH, OpKind.RESTORE})
 """Ops that move the official video to ``recovery/`` and may roll back."""
@@ -185,6 +191,17 @@ class Reservation:
 class OpRefused(Exception):
     """``open_op_in_turn`` found a slot, a file or a name another's; the
     caller rolls its turn back."""
+
+
+@dataclass(frozen=True)
+class _Sent:
+    """The drive's answer to one write: ``error`` when the call raised;
+    ``refused`` when it refused it (not ``WriteOutcomeUnknown``), and
+    ``every_write_refused`` when it refused every write of the step so far."""
+
+    error: Optional[DriveError] = None
+    refused: bool = False
+    every_write_refused: bool = False
 
 
 class _Outcome(str, Enum):
@@ -654,10 +671,8 @@ class LedgerExecutor:
         shared = step.to_parent_id is not None
         if shared and prepared is None:
             raise DriveError(f"op {op_id} has no prepared folder")
-        sent = step.state is StepState.SENT
         last: Optional[str] = None
-        refused: Optional[DriveError] = None
-        uncertain = False
+        answer = _Sent()
         delays = iter(self.settle_delays)
         while True:
             found = await self.drive.stat(f.file_id)
@@ -688,10 +703,10 @@ class LedgerExecutor:
             if needed == last:
                 delay = next(delays, None)
                 if delay is None:
-                    if self._refused_for_good(step, refused, uncertain):
+                    if self._refused_for_good(step, answer):
                         return await self._stop(op_id, step, _Stop(
-                            WRITE_REFUSED, f"the {needed} was refused ({refused}) and it still reads in {parent}",
-                            found))
+                            WRITE_REFUSED,
+                            f"the {needed} was refused ({answer.error}) and it still reads in {parent}", found))
                     return _Outcome.WAIT
                 await self.sleep(delay)
                 continue
@@ -704,22 +719,21 @@ class LedgerExecutor:
                 if checked is not None:
                     return checked
             if needed == "rename":
-                refused = await self._send(step, sent, lambda: self.drive.rename(f.file_id, step.to_name))
+                answer = await self._send(step, lambda: self.drive.rename(f.file_id, step.to_name))
             else:
-                refused = await self._send(step, sent, lambda: self.drive.move(f.file_id, to))
-            uncertain = uncertain or isinstance(refused, WriteOutcomeUnknown)
-            sent, last, delays = True, needed, iter(self.settle_delays)
+                answer = await self._send(step, lambda: self.drive.move(f.file_id, to))
+            last, delays = needed, iter(self.settle_delays)
 
     @staticmethod
-    def _refused_for_good(step: _Step, refused: Optional[DriveError], uncertain: bool) -> bool:
+    def _refused_for_good(step: _Step, answer: _Sent) -> bool:
         """After every settle delay the file still reads where it was: the
         drive's answer to the last write of this pass was a refusal. A
-        subtitle (not required) fails at once; a required step only when no
-        write of this pass went unanswered (``WriteOutcomeUnknown``), so no
-        write of it may still land."""
-        if refused is None or isinstance(refused, WriteOutcomeUnknown):
+        subtitle (not required) fails at once; a required step only when the
+        drive refused every write of it, of this pass and the earlier ones
+        (``EVERY_WRITE_REFUSED``), so no write of it may still land."""
+        if not answer.refused:
             return False
-        return not step.required or not uncertain
+        return not step.required or answer.every_write_refused
 
     @staticmethod
     def _parent(to_parent: Optional[str], placement: Placement,
@@ -790,26 +804,34 @@ class LedgerExecutor:
         logger.warning("[ledger] op %s step %s skipped: %s", op_id, step.seq, stop.detail)
         return _Outcome.DONE
 
-    async def _send(self, step: _Step, sent: bool, call: Callable[[], Awaitable[None]]) -> Optional[DriveError]:
+    async def _send(self, step: _Step, call: Callable[[], Awaitable[None]]) -> _Sent:
         """Mark the step sent (committed before the call), then make the
         call. A call that raises may still have happened: the next read
-        tells; the error is returned."""
-        if not sent:
-            async with self._turn():
-                row = await self.session.get(LedgerStep, step.id, populate_existing=True)
-                if StepState(row.state) is not StepState.SENT:
-                    await self.repo.advance_step(step.id, StepState(row.state), StepState.SENT)
+        tells. A required step's ``EVERY_WRITE_REFUSED`` is taken off before
+        the call and put back only when the drive refused this write and
+        every one before it."""
+        async with self._turn():
+            row = await self.session.get(LedgerStep, step.id, populate_existing=True)
+            state = StepState(row.state)
+            clean = state is StepState.PENDING or EVERY_WRITE_REFUSED in (row.detail or "")
+            if state is not StepState.SENT:
+                await self.repo.advance_step(step.id, state, StepState.SENT)
+            elif clean and step.required:
+                await self.repo.set_sent_step_detail(step.id, None)
         try:
             await call()
         except WriteOutcomeUnknown as e:
             logger.warning("[ledger] step %s (#%s): the drive did not answer the write (%s); reading it back",
                            step.id, step.seq, e)
-            return e
+            return _Sent(e)
         except DriveError as e:
             logger.warning("[ledger] step %s (#%s): the drive refused the write (%s); reading it back",
                            step.id, step.seq, e)
-            return e
-        return None
+            if clean and step.required:
+                async with self._turn():
+                    await self.repo.set_sent_step_detail(step.id, EVERY_WRITE_REFUSED)
+            return _Sent(e, refused=True, every_write_refused=clean)
+        return _Sent()
 
     async def _check_name(self, op_id: int, step: _Step, f: _File, target: str,
                           found: Optional[FileStat] = None) -> Optional[_Outcome]:
@@ -846,12 +868,10 @@ class LedgerExecutor:
         out of the root its place is under (the library for an official or
         shelved file, else the inbox), read up the folder chain before the
         trash is sent. A refusal fails a subtitle at once and a required
-        step once no write of the pass went unanswered."""
+        step once the drive refused every write of it (``EVERY_WRITE_REFUSED``)."""
         sources = self._sources(step, steps, folders)
-        sent = step.state is StepState.SENT
         sent_now = False
-        refused: Optional[DriveError] = None
-        uncertain = False
+        answer = _Sent()
         delays = iter(self.settle_delays)
         while True:
             found = await self.drive.stat(f.file_id)
@@ -860,9 +880,9 @@ class LedgerExecutor:
             if found.seen is Seen.NOT_VISIBLE or (sent_now and found.seen is Seen.LIVE):
                 delay = next(delays, None)
                 if delay is None:
-                    if sent_now and self._refused_for_good(step, refused, uncertain):
+                    if sent_now and self._refused_for_good(step, answer):
                         return await self._stop(op_id, step, _Stop(
-                            WRITE_REFUSED, f"the trash was refused ({refused}) and it still reads live", found))
+                            WRITE_REFUSED, f"the trash was refused ({answer.error}) and it still reads live", found))
                     return _Outcome.WAIT
                 await self.sleep(delay)
                 continue
@@ -882,9 +902,8 @@ class LedgerExecutor:
                 moved = await self._left_inbox(op_id, step, f, found, kind=kind)
                 if moved is not None:
                     return moved
-            refused = await self._send(step, sent, lambda: self.drive.trash(f.file_id))
-            uncertain = uncertain or isinstance(refused, WriteOutcomeUnknown)
-            sent = sent_now = True
+            answer = await self._send(step, lambda: self.drive.trash(f.file_id))
+            sent_now = True
             delays = iter(self.settle_delays)
 
     async def _untrash(self, op_id: int, step: _Step, f: _File) -> _Outcome:
@@ -895,7 +914,6 @@ class LedgerExecutor:
         target = step.to_parent_id
         if target is None:
             raise DriveError(f"op {op_id} step {step.seq} names no folder to untrash into")
-        sent = step.state is StepState.SENT
         sent_now = False
         delays = iter(self.settle_delays)
         while True:
@@ -918,8 +936,8 @@ class LedgerExecutor:
                 checked = await self._check_name(op_id, step, f, target, found)
                 if checked is not None:
                     return checked
-            await self._send(step, sent, lambda: self.drive.untrash(f.file_id))
-            sent = sent_now = True
+            await self._send(step, lambda: self.drive.untrash(f.file_id))
+            sent_now = True
             delays = iter(self.settle_delays)
 
     async def _stop(self, op_id: int, step: _Step, stop: _Stop) -> _Outcome:
@@ -941,6 +959,8 @@ class LedgerExecutor:
                 await self.repo.record_seen(step.file_ref, stop.found.seen, parent_id=parent, name=name)
             row = await self.session.get(LedgerStep, step.id, populate_existing=True)
             never_sent = StepState(row.state) is StepState.PENDING
+            if step.required and (never_sent or EVERY_WRITE_REFUSED in (row.detail or "")):
+                detail = f"{detail} ({EVERY_WRITE_REFUSED})"
             await self.repo.advance_step(step.id, StepState(row.state), StepState.FAILED, detail=detail)
             if step.required:
                 op = await self.repo.get_op(op_id)
