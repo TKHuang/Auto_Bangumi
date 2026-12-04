@@ -463,6 +463,20 @@ def _subtitle_owner(
                           season=verdict.season, edition=edition, video_ref=owner)
 
 
+def subtitle_tie(
+    subtitle: AttemptFile, videos: Sequence[tuple[AttemptFile, Optional[EditionKind], bool]]
+) -> tuple[Optional[int], Optional[EditionKind]]:
+    """What a subtitle of an episode is of among that episode's videos of
+    its attempt (``(video, edition, extra)``, by their paths in the
+    torrent), as ``classify_attempt`` ties it: ``(video_ref, edition)``,
+    both None for a subtitle of the whole episode."""
+    verdicts = [(f, EpisodeVerdict(f.file_ref, FileKind.VIDEO, None, None, extra=extra, edition=edition))
+                for f, edition, extra in videos]
+    own = EpisodeVerdict(subtitle.file_ref, FileKind.SUBTITLE, None, None)
+    tied = _subtitle_owner(subtitle, own, verdicts)
+    return tied.video_ref, tied.edition
+
+
 def classify_attempt(
     files: Sequence[AttemptFile],
     torrent_title: str,

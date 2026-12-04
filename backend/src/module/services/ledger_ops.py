@@ -51,7 +51,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from module.concurrency.mutation import downloader_lane, serialized
 from module.domain.editions import EditionKind
-from module.domain.file_classify import Classification
+from module.domain.file_classify import AttemptFile, Classification, subtitle_tie
 from module.domain.ledger_plan import (
     LedgerFile,
     OpPlan,
@@ -416,7 +416,9 @@ class LedgerOps:
                 return Decision(action, Result.WAITING, slot_id, member_id, code="listing_incomplete")
             taken = taken - {f["wanted"].name}
             target = SlotTarget(slot_id, gathered.official_name, gathered.season_id, gathered.versions_parent, taken)
-            plan = plan_switch(target, f["wanted"], f["current"], current_label=f["current_label"])
+            plan = plan_switch(target, f["wanted"], f["current"], current_label=f["current_label"],
+                               outgoing_subtitles=f["outgoing_subtitles"],
+                               incoming_subtitles=f["incoming_subtitles"], kept_names=f["kept_names"])
             if isinstance(plan, Refused):
                 return _refused(action, plan.reason, plan.detail, slot_id=slot_id, member_id=member_id)
             return await self._run(action, plan, gathered, slot_id=slot_id, member_id=member_id,
@@ -445,13 +447,51 @@ class LedgerOps:
             return official
         active, current = official
         label = active.edition_label or (current.edition_label if current.edition_label else None)
+        official_subtitles = await self._rows(
+            CloudFile.slot_id == slot.id, CloudFile.placement == Placement.OFFICIAL,
+            CloudFile.kind == FileKind.SUBTITLE, CloudFile.op_id.is_(None))
+        outgoing = [s for s in official_subtitles if await self._subtitle_of(s, slot.id, current)]
+        wanted_stem = video_stem(ledger_file(wanted).name)
+        incoming = [s for s in await self._rows(
+            CloudFile.slot_id == slot.id, CloudFile.placement == Placement.SHELF,
+            CloudFile.kind == FileKind.SUBTITLE, CloudFile.op_id.is_(None))
+            if subtitle_stem(ledger_file(s).name) == wanted_stem]
+        if wanted.attempt_id is not None:
+            incoming += [s for s in await self._rows(
+                CloudFile.attempt_id == wanted.attempt_id, CloudFile.placement == Placement.INBOX,
+                CloudFile.kind == FileKind.SUBTITLE, CloudFile.op_id.is_(None))
+                if s.slot_id in (None, slot.id) and await self._subtitle_of(s, slot.id, wanted)]
+        leaving = {s.id for s in outgoing}
+        kept = [s for s in official_subtitles if s.id not in leaving]
+        rows = [wanted, current, *outgoing, *incoming]
         return _Planned(
             files={"wanted": ledger_file(wanted, member), "current": ledger_file(current, active),
-                   "current_label": label},
-            positions={r.id: (r.seen_parent_id, r.seen_name) for r in (wanted, current)},
+                   "current_label": label,
+                   "outgoing_subtitles": [ledger_file(s) for s in outgoing],
+                   "incoming_subtitles": [ledger_file(s) for s in incoming],
+                   "kept_names": frozenset(ledger_file(s).name for s in kept)},
+            positions={r.id: (r.seen_parent_id, r.seen_name) for r in rows},
             season_id=current.seen_parent_id, versions_parent=wanted.seen_parent_id,
             official_name=slot.official_name,
         )
+
+    async def _subtitle_of(self, subtitle: CloudFile, slot_id: int, video: CloudFile) -> bool:
+        """Whether a subtitle is ``video``'s own, as the attempt they came in
+        tied it by their paths in the torrent: of that video, or of its
+        edition alone. A subtitle of the whole episode, of another attempt or
+        put in the Season folder by the owner is no video's own."""
+        if subtitle.attempt_id is None or subtitle.attempt_id != video.attempt_id or not subtitle.source_rel_path:
+            return False
+        videos = await self._rows(CloudFile.attempt_id == video.attempt_id, CloudFile.slot_id == slot_id,
+                                  CloudFile.kind == FileKind.VIDEO)
+        members = await self._members_by_file(r.id for r in videos)
+        editions = {r.id: ledger_file(r, members.get(r.id)).edition_kind for r in videos}
+        video_ref, edition = subtitle_tie(
+            AttemptFile(subtitle.id, subtitle.source_rel_path, subtitle.size, FileKind.SUBTITLE),
+            [(AttemptFile(r.id, r.source_rel_path, r.size, FileKind.VIDEO), editions[r.id], False) for r in videos])
+        if video_ref is not None:
+            return video_ref == video.id
+        return edition is not None and edition is editions.get(video.id)
 
     # Reject, keep, take back
 

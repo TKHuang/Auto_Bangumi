@@ -516,15 +516,42 @@ def plan_switch(
     current: LedgerFile,
     *,
     current_label: Optional[str] = None,
+    outgoing_subtitles: Sequence[LedgerFile] = (),
+    incoming_subtitles: Sequence[LedgerFile] = (),
+    kept_names: Iterable[str] = (),
 ) -> PlanResult:
     """The owner makes a shelved edition official (TV <-> uncensored); the
-    current official video goes to the shelf."""
-    authorized = _authorize([wanted, current])
+    current official video goes to the shelf. Its own official subtitles
+    (``outgoing_subtitles``: of its edition, never the episode's shared
+    ones or the owner's) go to the shelf beside it, then the wanted video's
+    own subtitles (``incoming_subtitles``, shelved beside it or still in
+    the inbox) take the official names, never required; a name a subtitle
+    that stays official holds (``kept_names``) is left to it."""
+    authorized = _authorize([wanted, current, *outgoing_subtitles, *incoming_subtitles])
     _require(wanted.kind is FileKind.VIDEO and wanted.placement is Placement.SHELF
              and wanted.slot_id == target.slot_id, "not_a_shelved_video", str(wanted.id))
     _check_official(current, target)
+    for s in outgoing_subtitles:
+        _require(s.kind is FileKind.SUBTITLE and s.placement is Placement.OFFICIAL
+                 and s.slot_id == target.slot_id, "not_an_official_subtitle", str(s.id))
+    for s in incoming_subtitles:
+        _require(s.kind is FileKind.SUBTITLE and s.placement in (Placement.SHELF, Placement.INBOX)
+                 and s.slot_id in (None, target.slot_id), "not_its_subtitle", str(s.id))
     b = _Builder(authorized)
-    _swap_in(b, target, wanted, current, current_label)
+    shelved, _ = _swap_in(b, target, wanted, current, current_label,
+                          outgoing_suffixes=[subtitle_suffix(s.name) for s in outgoing_subtitles])
+    names: set[str] = set()
+    for s in outgoing_subtitles:
+        name = f"{shelved}{subtitle_suffix(s.name)}"
+        if name not in names:
+            names.add(name)
+            b.into(target, s.id, target.versions_folder_id, name, Placement.SHELF, required=False)
+    names = set(kept_names)
+    for s in sorted(incoming_subtitles, key=lambda f: (f.placement is not Placement.SHELF, f.id)):
+        name = target.official_name + subtitle_suffix(s.name)
+        if name not in names:
+            names.add(name)
+            b.into(target, s.id, target.season_folder_id, name, Placement.OFFICIAL, required=False)
     return b.plan(OpKind.SWITCH, OpTrigger.OWNER, None)
 
 
