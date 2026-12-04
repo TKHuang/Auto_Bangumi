@@ -7,6 +7,11 @@ check) and never writes.
 ``mark_submitted`` is the WRITE phase: callers run it after an accepted
 submit, inside their own transaction, so no write lock is held while the
 downloader answers and nothing is recorded for a rejected batch.
+With PikPak (``ledger_runtime.ledger_enabled``) ``submit`` sends nothing:
+the torrents wait, rows not downloaded, for the next refresh to send each to
+its own inbox folder (``InboxService.submit``). It answers ok with nothing
+submitted, so nothing is marked and nothing is rolled back.
+
 ``undo_submitted`` removes an accepted batch and its files again when that
 WRITE fails. It removes only ``SubmitResult.added``: hashes the downloader
 did not hold before this submit. A hash it already held (the user's own
@@ -28,10 +33,12 @@ from module.concurrency.mutation import (
     outside_queue,
     serialized,
 )
+from module.conf import settings
 from module.domain.models.torrent import Torrent
 from module.domain.value_objects import OwnedTorrents, TrackedTorrent
 from module.repositories.torrent import TorrentRepository
 from module.services.downloader.interface import DownloaderProtocol
+from module.services.ledger_runtime import ledger_enabled
 
 logger = logging.getLogger(__name__)
 
@@ -52,6 +59,9 @@ async def submit(
     *,
     rollback: bool = False,
 ) -> SubmitResult:
+    if ledger_enabled(settings):
+        logger.info(f"[Submit] {len(torrents)} torrents wait for the next refresh to go to the inbox")
+        return SubmitResult(ok=True, save_path=save_path, submitted=[], added=[])
     torrent_repo = TorrentRepository(session)
     hashes = [t.hash for t in torrents if t.hash]
     urls = [t.url for t in torrents]

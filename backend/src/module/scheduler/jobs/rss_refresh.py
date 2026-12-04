@@ -32,6 +32,7 @@ from ...domain.filters import (
     excludes_by_filter,
     matching_global_filters,
 )
+from ...domain.inbox_paths import InboxPathError
 from ...domain.models.torrent import Torrent
 from ...domain.parser.title_parser import TitleParser
 from ...domain.value_objects import BangumiParsingError, folder_key
@@ -40,11 +41,13 @@ from ...mikan.parser import extract_mikan_ids_from_rss
 from ...mikan.resolver import MikanResolver
 from ...network.proxy import proxy_url
 from ...repositories.bangumi import BangumiRepository
+from ...repositories.ledger import LedgerRepository
 from ...repositories.mikan_ref import MikanEpisodeRefRepository
 from ...repositories.rss import RSSRepository
 from ...repositories.torrent import TorrentRepository
 from ...services.download_submit import SubmitResult, submit
 from ...services.downloader import create_downloader
+from ...services.ledger_runtime import inbox_service, ledger_enabled
 from ...services.pipeline.rss_pipeline import FeedItem, RssPipeline
 from ...services.rss_engine import RSSEngine
 
@@ -145,9 +148,49 @@ async def _trigger_downloads(
         return
 
     owners = [(t.id, t.bangumi_id) for t in downloadable]
+    if ledger_enabled(settings):
+        await _submit_to_inbox(session, owners)
+        return
     for torrent_id, bangumi_id in owners:
         async with downloader_lane(), serialized(session):
             await _submit_one(session, downloader, torrent_id, bangumi_id)
+
+
+async def _submit_to_inbox(session: AsyncSession, owners: list[tuple[int, int]]) -> None:
+    """PikPak: each torrent to its own inbox folder (``InboxService.submit``,
+    which takes the lane and its own queue turns), then the row marked
+    downloaded in a queue turn, as ``_submit_one`` does. A torrent that
+    already has a live attempt (a crash after its submit) is only marked.
+    An inbox that is not beside the library submits nothing."""
+    try:
+        inbox = inbox_service(session, settings)
+    except InboxPathError as exc:
+        logger.error("[rss_refresh] no download is submitted: %s", exc)
+        return
+    for torrent_id, bangumi_id in owners:
+        async with serialized(session):
+            rows = await TorrentRepository(session).downloadable_with_owner(torrent_id)
+            if rows is None or rows[1].id != bangumi_id:
+                continue
+            torrent, bangumi = rows
+            if excludes_by_filter(torrent.name, bangumi.filter):
+                continue
+            row = _Submitted(torrent_id, torrent.hash, bangumi.id)
+            name, save_path = torrent.name, bangumi.save_path
+        try:
+            attempt_id = await inbox.submit(torrent_id)
+        except Exception as exc:
+            await session.rollback()
+            logger.error("[rss_refresh] submit to the inbox failed for torrent %s: %s", name, exc)
+            continue
+        async with serialized(session):
+            if attempt_id is None and await LedgerRepository(session).live_attempt(torrent_id) is None:
+                logger.warning("[rss_refresh] torrent %s has no info-hash the inbox can take", name)
+                continue
+            await _record_submitted(
+                session, row, name,
+                SubmitResult(ok=True, save_path=save_path, submitted=[row.torrent_hash], added=[]),
+            )
 
 
 async def _submit_one(

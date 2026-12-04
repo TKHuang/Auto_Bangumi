@@ -7,6 +7,11 @@ swaps it started. Uses the shared rename lock to prevent concurrent runs.
 
 ``wake_version_swaps`` lets an API call that started a swap (manual switch,
 follow latest, retry) run it right away instead of at the next tick.
+
+With PikPak the tick is the file ledger's instead (``ledger_tick``): the
+inbox, the ops a crash left, then the first tidy of complete downloads. The
+renamer and version swaps never touch PikPak files (U5 brings replace,
+switch and restore to the ledger).
 """
 
 from __future__ import annotations
@@ -18,6 +23,7 @@ from module.concurrency.rename_lock import try_acquire_rename_lock
 from module.conf import settings
 from module.database.engine import AsyncSessionLocal
 from module.services.downloader import create_downloader
+from module.services.ledger_runtime import ledger_enabled, ledger_tick
 from module.services.renamer import RenamerService
 from module.services.version_swap import VersionSwapService, version_policy
 
@@ -73,6 +79,10 @@ async def rename_job() -> None:
     try:
         # Use proper async context manager for session lifecycle.
         async with AsyncSessionLocal() as session:
+            if ledger_enabled(settings):
+                await ledger_tick(session, settings)
+                logger.info("Ledger tick completed")
+                return
             rename_method = settings.bangumi_manage.rename_method
             downloader = create_downloader(settings)
             policy = version_policy(settings.bangumi_manage)
@@ -100,6 +110,8 @@ def wake_version_swaps() -> None:
     otherwise a background task takes the lock and runs them.
     """
     global _wake_pending
+    if ledger_enabled(settings):
+        return
     _wake_pending = True
     try:
         loop = asyncio.get_running_loop()

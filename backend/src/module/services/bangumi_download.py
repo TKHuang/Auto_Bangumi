@@ -15,6 +15,7 @@ from module.repositories.bangumi import BangumiRepository
 from module.repositories.torrent import TorrentRepository
 from module.services.download_submit import submit
 from module.services.downloader.factory import create_downloader
+from module.services.ledger_runtime import ledger_enabled
 from module.services.rss_engine import RSSEngine
 
 logger = logging.getLogger(__name__)
@@ -98,6 +99,8 @@ async def _redownload_owners(
 async def _redownload_locked(
     session: AsyncSession, torrent: Torrent, bangumi: Bangumi
 ) -> ResponseModel:
+    if ledger_enabled(settings):
+        return await _queue_for_inbox(session, torrent, bangumi)
     torrent_repo = TorrentRepository(session)
     downloader = create_downloader(settings)
     torrent_id, torrent_hash, torrent_name = torrent.id, torrent.hash, torrent.name
@@ -154,6 +157,23 @@ async def _redownload_locked(
             f"Failed to add {torrent_name} to downloader. It might already exist.",
             f"添加 {torrent_name} 失败，可能已存在。",
         )
+
+
+async def _queue_for_inbox(session: AsyncSession, torrent: Torrent, bangumi: Bangumi) -> ResponseModel:
+    """PikPak: the torrent waits for the next refresh, which sends it to a
+    new inbox folder (a new attempt). Nothing is deleted: its earlier files
+    stay where the ledger has them, and a new release of a placed episode
+    waits for the owner."""
+    torrent.bangumi_id = bangumi.id
+    torrent.downloaded = False
+    torrent.renamed_at = None
+    torrent.renamed_file_count = None
+    await session.commit()
+    return _response(
+        200,
+        f"{torrent.name} downloads again at the next refresh.",
+        f"{torrent.name} 将在下次刷新时重新下载。",
+    )
 
 
 async def activate_pending(
