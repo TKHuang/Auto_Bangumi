@@ -264,13 +264,17 @@ async def test_a_file_caught_astray_makes_its_later_landing_read_no_proof(ow, ap
     assert (await official_of(ow, slot_id))[0].file_id == old
 
 
-async def test_a_file_gone_for_good_closes_an_unproven_write(ow, api, job, monkeypatch):
+async def test_a_file_gone_for_good_closes_an_unproven_write_and_the_tick_goes_on(ow, api, job, monkeypatch):
     slot_id, old, new, op_id, moves = await _hop_stopped(ow, api, job, monkeypatch)
+    await job()
+    assert (await ow.ops())[-1].error_code == WRITE_UNCONFIRMED
     ow.drive.vanish(new)
-    retry = await owner_action(api, op_id, "retry")
-    assert retry.status_code in (200, 202) and retry.json().get("code") != WRITE_UNCONFIRMED
+    await job()
+    (item,) = await attention(api)
+    assert (item["op_id"], item["error_code"]) == (op_id, "file_lost")
     assert ow.drive.path_of(old) == f"{SEASON}/{NAME}"
     assert (await official_of(ow, slot_id))[0].file_id == old
+    assert len(moves.sent) == 1
 
 
 # A ledger from before: any number of writes may be queued

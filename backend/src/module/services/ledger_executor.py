@@ -39,8 +39,9 @@ taken name ``name(1).ext`` (``u2-pikpak-contract.md``), so:
   the next pass reads it again. After ``PASSES_FOR_OWNER`` passes in a row
   without the landing the op stops for the owner (``write_unconfirmed``)
   with the step still ``sent``: retry only reads it again, nothing rolls
-  it back and nothing goes on by itself. A file not visible is waited
-  for the same way;
+  it back, and the tick takes that retry itself only once the write is
+  spent (``resume_spent``), which after the stop means the file gone for
+  good. A file not visible is waited for the same way;
 * a file read in the shared folder under another name (``(1)``),
   somewhere the step did not put it, trashed or gone, stops the op
   ``needs_owner`` with what the read showed on the file's row;
@@ -110,7 +111,8 @@ again on the next pass.
 shows: a step sent before a crash is read back first and verified where it
 landed, and its write stays open until a read shows it landed, so a rerun
 never sends a file's write twice. An op ``needs_owner`` waits for the
-owner.
+owner, but one stopped ``write_unconfirmed`` goes on once its write is
+spent.
 """
 
 from __future__ import annotations
@@ -590,16 +592,51 @@ class LedgerExecutor:
 
     async def recover_running_ops(self) -> None:
         """Run again every unfinished op of this account the owner is not
-        asked about, oldest first."""
+        asked about, oldest first; an op stopped only for a write that may
+        still land (``WRITE_UNCONFIRMED``) goes on once that write is spent
+        (``resume_spent``)."""
         async with self._turn():
-            ops = [op.id for op in await self.repo.unfinished_ops()
-                   if op.account_key == self.drive.account_key
-                   and OpState(op.state) in (OpState.PLANNED, *_RUNNABLE)]
+            mine = [op for op in await self.repo.unfinished_ops() if op.account_key == self.drive.account_key]
+            ops = [op.id for op in mine if OpState(op.state) in (OpState.PLANNED, *_RUNNABLE)]
+            unconfirmed = [op.id for op in mine
+                           if OpState(op.state) is OpState.NEEDS_OWNER and op.error_code == WRITE_UNCONFIRMED]
         for op_id in ops:
             try:
                 await self.run(op_id)
             except DriveError as e:
                 logger.warning("[ledger] op %s waits: %s", op_id, e)
+        for op_id in unconfirmed:
+            try:
+                await self.resume_spent(op_id)
+            except DriveError as e:
+                logger.warning("[ledger] op %s waits: %s", op_id, e)
+
+    async def resume_spent(self, op_id: int) -> Optional[OpState]:
+        """An op stopped ``WRITE_UNCONFIRMED`` goes on by itself, as the
+        owner's ``retry`` would, once a read of each file with a write open
+        proves that write spent by the rule a pass uses (``_spent``). The
+        stop left the write unproven, so that is the file gone for good,
+        never a read of it where the write goes; else it keeps waiting for
+        the owner, nothing sent."""
+        async with downloader_lane():
+            async with self._turn():
+                op = await self.repo.get_op(op_id)
+                if (op is None or op.account_key != self.drive.account_key
+                        or OpState(op.state) is not OpState.NEEDS_OWNER or op.error_code != WRITE_UNCONFIRMED):
+                    return None if op is None else OpState(op.state)
+                rows = await self.repo.steps(op_id)
+                opened = [(_Step.of(r), _Writes.read(StepState.SENT, r.detail)) for r in rows
+                          if StepState(r.state) is StepState.SENT]
+                files = {f.id: f.file_id for f in await self.repo.files({s.file_ref for s, _ in opened})}
+            for step, writes in opened:
+                if writes.open is not None and not _spent(writes, await self.drive.stat(files[step.file_ref]), step):
+                    return OpState.NEEDS_OWNER
+        logger.info("[ledger] op %s: its open write can land no more; it goes on", op_id)
+        try:
+            return await self.retry(op_id)
+        except OwnerRefused:
+            async with self._turn():
+                return OpState((await self.repo.get_op(op_id)).state)
 
     async def run(self, op_id: int) -> Optional[OpState]:
         """Carry the op as far as the cloud lets it now; its state after.
