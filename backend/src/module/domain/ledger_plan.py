@@ -325,8 +325,10 @@ def plan_place(
     those the classification ties to it (``video_ref``) first, then those
     of the episode tied to no video, unless their name writes another
     edition than the official video's. A subtitle of another video of the
-    episode (its TV cut) never takes the official names; it stays in the
-    inbox.
+    episode (its TV cut, or in its folder: ``TV/Subs/``), of another
+    edition, or one the classification could tie to neither a video nor
+    the episode (``conflict``) never takes the official names; it stays in
+    the inbox.
     Refused unless every video and every file of unknown kind it is handed
     gets a step. ``trigger`` is an ``OpTrigger`` or its value; any other
     value raises ``ValueError``."""
@@ -359,7 +361,7 @@ def plan_place(
             if v.file_ref not in authorized:
                 continue
             own = v.video_ref == official_ref
-            episode_wide = v.video_ref is None and (
+            episode_wide = v.video_ref is None and not v.conflict and (
                 v.edition is None or official_edition is None or v.edition is official_edition)
             if own or episode_wide:
                 subtitles.append((target, own, v))

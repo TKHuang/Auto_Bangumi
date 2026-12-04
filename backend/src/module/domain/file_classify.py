@@ -29,11 +29,16 @@ special, so ``Show SP 01`` and ``Show - 01`` take different slots.
 A subtitle of an episode follows the video it is of (``video_ref``): the
 video of its own stem (``Show - 03 [TV].tc.ass`` is of ``Show - 03
 [TV].mkv``), else the one video of the edition its name writes
-(``[TV]``, ``[Uncensored]``), else the one video in its own folder when the
-episode's videos sit in different folders. A subtitle none of these ties
-to a video is the episode's (``video_ref`` None); ``edition`` is the
-edition its own file name writes, if any (a folder above it, the torrent's
-root folder too, may name every edition of the release).
+(``[TV]``, ``[Uncensored]``). When the episode's videos sit in different
+folders, a subtitle inside the folder of some of them and not all (in it,
+or deeper: ``TV/Subs/``) is of the one full video nearest above it; of
+several, it is of their one edition, and with none it is a ``conflict``
+(never the episode's). Else a folder of its own path below the videos'
+common folder that writes an edition (``Subs/TV/``) gives it that edition.
+A subtitle none of these ties to a video or an edition is the episode's
+(``video_ref`` None, ``edition`` None): only one in a folder every video
+shares (the torrent's root) or in none of theirs, and whose own name and
+folders below the common one write no edition.
 """
 
 from __future__ import annotations
@@ -387,25 +392,69 @@ def _video_stem(name: str) -> str:
     return unicodedata.normalize("NFKC", _without_extension(name)).casefold()
 
 
+def _folder_parts(folder: str) -> tuple[str, ...]:
+    return tuple(part for part in folder.split("/") if part)
+
+
+def _common_parts(paths: Iterable[tuple[str, ...]]) -> tuple[str, ...]:
+    paths = list(paths)
+    common = paths[0] if paths else ()
+    for parts in paths[1:]:
+        size = next((i for i, (a, b) in enumerate(zip(common, parts)) if a != b), min(len(common), len(parts)))
+        common = common[:size]
+    return common
+
+
+def _folder_tie(
+    folder: tuple[str, ...], videos: Sequence[tuple[AttemptFile, EpisodeVerdict]]
+) -> tuple[Optional[int], Optional[EditionKind], Optional[str]]:
+    """What the subtitle's folder ``folder`` ties it to when the episode's
+    videos sit in different folders: ``(video_ref, edition, conflict)``."""
+    dirs = {v.file_ref: _folder_parts(posixpath.dirname(v.rel_path)) for v, _ in videos}
+    if len(set(dirs.values())) < 2:
+        return None, None, None
+    above = [(v, d) for v, d in videos if folder[: len(dirs[v.file_ref])] == dirs[v.file_ref]]
+    if above and len(above) < len(videos):
+        depth = max(len(dirs[v.file_ref]) for v, _ in above)
+        nearest = [(v, d) for v, d in above if len(dirs[v.file_ref]) == depth]
+        full = [(v, d) for v, d in nearest if not d.extra] or nearest
+        if len(full) == 1:
+            return full[0][0].file_ref, None, None
+        kinds = {d.edition for _, d in full}
+        if len(kinds) == 1 and None not in kinds and EditionKind.OTHER not in kinds:
+            return None, kinds.pop(), None
+        return None, None, f"in the folder of {len(full)} videos of the episode and not of the others"
+    common = _common_parts(dirs.values())
+    shared = len(_common_parts([common, folder]))
+    marks = {own_kind(part) for part in folder[shared:]} - {EditionKind.OTHER}
+    if len(marks) > 1:
+        return None, None, "its folders write more than one edition"
+    return None, next(iter(marks), None), None
+
+
 def _subtitle_owner(
     f: AttemptFile, verdict: EpisodeVerdict, videos: Sequence[tuple[AttemptFile, EpisodeVerdict]]
 ) -> EpisodeVerdict:
     """The subtitle's verdict with the video of its episode it is of
-    (``video_ref``) and the edition its name writes (``edition``)."""
+    (``video_ref``), the edition its name or its own folders write
+    (``edition``), or why it is neither of one video nor the episode's
+    (``conflict``)."""
     folder, name = posixpath.split(f.rel_path)
     stem = _subtitle_stem(name)
     written = own_kind(stem)
     edition = None if written is EditionKind.OTHER else written
+    conflict = verdict.conflict
 
     def one(found: list[tuple[AttemptFile, EpisodeVerdict]]) -> Optional[int]:
         return found[0][1].file_ref if len(found) == 1 else None
 
     owner = one([(v, d) for v, d in videos if _video_stem(posixpath.basename(v.rel_path)) == stem])
+    if owner is None and edition is None:
+        owner, edition, tied = _folder_tie(_folder_parts(folder), videos)
+        conflict = conflict or tied
     if owner is None and edition is not None:
         owner = one([(v, d) for v, d in videos if d.edition is edition])
-    if owner is None and len({posixpath.dirname(v.rel_path) for v, _ in videos}) > 1:
-        owner = one([(v, d) for v, d in videos if posixpath.dirname(v.rel_path) == folder])
-    return EpisodeVerdict(verdict.file_ref, verdict.kind, verdict.episode, verdict.slot_id, verdict.conflict,
+    return EpisodeVerdict(verdict.file_ref, verdict.kind, verdict.episode, verdict.slot_id, conflict,
                           season=verdict.season, edition=edition, video_ref=owner)
 
 
