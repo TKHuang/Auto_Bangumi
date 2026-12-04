@@ -22,25 +22,32 @@
    nothing here assumes PikPak lands one account's writes in order, merges a
    write sent twice, or drops one whose file left the folder it was sent
    from. A write onto a taken official name gets "(1)". The drive may refuse
-   a call outright (HTTP 403): nothing lands. A call may also never leave
-   (WriteNotSent): nothing lands. A crash may cut a call off after the step
-   was marked sent: it may never reach the drive. The owner may save
-   another video under the official name at any time and may move the new
-   video away while no write of it is in flight. inflight counts, per file
-   and step, the writes the drive accepted that have not landed.
+   a call outright (HTTP 403): nothing lands. A call goes on the wire once;
+   it may never leave (WriteNotSent) or be answered 401 (WriteUnauthorized):
+   nothing lands. A crash may cut a call off after the step was marked
+   sent: it may never reach the drive. The owner may save another video
+   under the official name at any time, may move the new video away while
+   no write of it is in flight, and, once the op stopped for them with a
+   write of the new video open, may put it where that write goes
+   (OwnerMimicsLanding). inflight counts, per file and step, the writes the
+   drive accepted that have not landed.
 
    The executor keeps one write per file open (open: _Writes.open), recorded
    before the call and closed only by a refusal, a write that never left,
-   or a read that shows it landed; while it is open nothing of the file is
-   sent, judged or compensated. A write that does not land stops the op for
-   the owner (Unconfirmed, write_unconfirmed), who may retry (read again)
-   but never roll it back. Only the owner's own move of the file where the
-   write was going (outside this model) closes a write that never lands.
+   or a read that shows it landed while that read is proof (proof: the
+   write is not unproven); while it is open nothing of the file is sent,
+   judged or compensated. A write that does not land stops the op for the
+   owner (Unconfirmed, write_unconfirmed), who may retry (read again) but
+   never roll it back, and takes the read's proof away: from then on a read
+   where the write goes may be the owner's own move. Not modelled: a read
+   that catches the file astray (_strays) and a step from before writes went
+   out once take the proof away too; the file gone for good closes any.
 
    services/ledger_executor.py: Send is _check_name / _guard_official then
    _send (open set, every_write_refused taken off), Call the drive taking
-   it, Refuse and Unsent _send's DriveError and WriteNotSent (_close), Read
-   the stat that opens each pass of _step with _open_write (_lands), GiveUp
+   it, Refuse and Unsent _send's DriveError and WriteNotSent or
+   WriteUnauthorized (_close), Read the stat that opens each pass of _step
+   with _open_write (_spent), GiveUp
    _stop after a refusal, Unconfirmed _unlanded after PASSES_FOR_OWNER,
    OwnerRetry LedgerExecutor.retry, OwnerRollback LedgerExecutor.rollback
    (writes_may_land), the place branch verify_step with _bind_member, unplace
@@ -55,7 +62,9 @@ CONSTANTS TRASH_OLD,          \* bug: the old official video goes to the trash (
           REFUSED_WAITS,      \* bug: a required step the drive refused waits, running, for ever
           RESENDS_WHILE_OPEN, \* bug: a write is sent again while an earlier one may still land
           UNLANDED_WAITS,     \* bug: a write that never lands leaves the op running for ever
-          BLIND_ROLLBACK      \* bug: the owner rolls back while the official move may still land
+          BLIND_ROLLBACK,     \* bug: the owner rolls back while the official move may still land
+          PROVES_AFTER_STOP,  \* bug: a read where the write goes closes it after the op stopped for the owner
+          TRANSPORT_RESENDS   \* bug: the transport sends an answered write again, a failed resend closing it
 
 Files == {"Old", "New", "Stranger"}
 Ours == {"Old", "New"}
@@ -66,10 +75,10 @@ Terminal == {"committed", "rolled_back", "needs_owner", "conflict", "stranded"}
 MaxInFlight == 2
 
 VARIABLES kind, loc, nm, inflight, calling, open, pc, st, slot, done, version, stale, refused, allRefused,
-          clean, mayLand, stoppedAt
+          clean, mayLand, stoppedAt, proof
 
 vars == <<kind, loc, nm, inflight, calling, open, pc, st, slot, done, version, stale, refused, allRefused,
-          clean, mayLand, stoppedAt>>
+          clean, mayLand, stoppedAt, proof>>
 
 NewFrom == IF kind = "switch" THEN "shelf" ELSE "inbox"
 OldShelf == IF TRASH_OLD THEN "trash" ELSE "shelf"
@@ -97,9 +106,9 @@ Dst(s) == CASE s = "prepare" -> "prepared"
 NameHeld == \E f \in Files : loc[f] = "season" /\ nm[f] = "ok"
 StrangerHolds == loc["Stranger"] = "season"
 InFlight(f) == {s \in Steps : inflight[f][s] > 0}
-\* The read shows the file's open write spent (_lands): it is where the
-\* write takes it.
-Landed(f) == open[f] # "none" /\ loc[f] = Dst(open[f])
+\* The read proves the file's open write spent (_spent): it is where the
+\* write takes it, and that read is proof.
+Landed(f) == open[f] # "none" /\ proof[f] /\ loc[f] = Dst(open[f])
 
 Init ==
   /\ kind \in Kinds
@@ -121,6 +130,7 @@ Init ==
   /\ clean = [f \in Files |-> FALSE]
   /\ mayLand = FALSE
   /\ stoppedAt = "none"
+  /\ proof = [f \in Files |-> TRUE]
 
 First == IF kind = "reject" THEN "trash" ELSE "prepare"
 
@@ -278,6 +288,29 @@ StealNew ==
   /\ UNCHANGED <<kind, nm, inflight, calling, open, pc, st, slot, done, version, stale, refused, allRefused,
                  clean, mayLand>>
 
+\* The owner puts the new video where its open write goes, by hand, once
+\* the op stopped for them with that write open (the fix4 docs told them to).
+OwnerMimicsLanding ==
+  /\ pc = "needs_owner" /\ open["New"] # "none" /\ calling["New"] = "none"
+  /\ loc["New"] \notin {Dst(open["New"]), "trash"}
+  /\ loc' = [loc EXCEPT !["New"] = Dst(open["New"])]
+  /\ nm' = [nm EXCEPT !["New"] = IF Dst(open["New"]) = "season" /\ NameHeld THEN "bad" ELSE "ok"]
+  /\ UNCHANGED <<kind, inflight, calling, open, pc, st, slot, done, version, stale, refused, allRefused, clean,
+                 mayLand>>
+
+\* Bug (PikPakDrive._write before round 5): the drive took the call and
+\* answered 5xx "unauthenticated"; the transport logged in again, sent it
+\* again, and that attempt never connected, so the write was closed as
+\* never sent (WriteNotSent) with the first one in flight.
+AnsweredThenUnsent(f) ==
+  /\ TRANSPORT_RESENDS /\ calling[f] # "none" /\ inflight[f][calling[f]] = 0
+  /\ inflight' = [inflight EXCEPT ![f][calling[f]] = @ + 1]
+  /\ calling' = [calling EXCEPT ![f] = "none"]
+  /\ open' = [open EXCEPT ![f] = "none"]
+  /\ allRefused' = IF clean[f] THEN allRefused \cup {calling[f]} ELSE allRefused
+  /\ clean' = [clean EXCEPT ![f] = FALSE]
+  /\ UNCHANGED <<kind, loc, nm, pc, st, slot, done, version, stale, refused, mayLand>>
+
 \* The process dies with a call under way: it never reaches the drive; the
 \* step stays sent with its write open.
 Crash ==
@@ -287,12 +320,21 @@ Crash ==
                  mayLand>>
 
 Act ==
-  \/ Decide \/ Interfere \/ StrangerTakes \/ StealNew \/ Crash \/ OwnerRetry \/ OwnerRollback
+  \/ Decide \/ Interfere \/ StrangerTakes \/ StealNew \/ OwnerMimicsLanding \/ Crash \/ OwnerRetry
+  \/ OwnerRollback
   \/ \E s \in Steps : Send(s) \/ Read(s) \/ GiveUp(s) \/ Unconfirmed(s)
-  \/ \E f \in Ours : Call(f) \/ Refuse(f) \/ Unsent(f) \/ \E s \in Steps : Land(f, s)
+  \/ \E f \in Ours : Call(f) \/ Refuse(f) \/ Unsent(f) \/ AnsweredThenUnsent(f) \/ \E s \in Steps : Land(f, s)
 
-\* The step an op stopped at, for the owner's answer.
-Next == Act /\ stoppedAt' = IF pc' = "needs_owner" /\ pc # "needs_owner" THEN pc ELSE stoppedAt
+\* The step an op stopped at, for the owner's answer. A write sent is
+\* proven (_Writes: open with @, no ?); the op stopping for the owner with
+\* a write open takes the proof away for good (_unlanded).
+Next == /\ Act
+        /\ stoppedAt' = IF pc' = "needs_owner" /\ pc # "needs_owner" THEN pc ELSE stoppedAt
+        /\ proof' = [f \in Files |->
+                       IF calling'[f] # "none" /\ calling[f] = "none" THEN TRUE
+                       ELSE IF pc' = "needs_owner" /\ pc # "needs_owner" /\ open'[f] # "none"
+                               /\ ~PROVES_AFTER_STOP THEN FALSE
+                       ELSE proof[f]]
 
 Spec == Init /\ [][Next]_vars
 
