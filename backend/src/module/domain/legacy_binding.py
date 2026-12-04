@@ -5,6 +5,13 @@ A video can be bound only when it sits directly in the Season folder under
 the episode's official name. Everything else the folder holds for that
 episode is shown to the owner and can never be bound. Nothing is picked for
 them: several videos under the name are ``ambiguous``, none is ``no_file``.
+
+A confirm binds a video within one season's scope (``SeasonScope``): the
+account, the Season folder by its ID, and the path the audit read it at,
+which the rules of the season name. ``out_of_scope`` judges a read of the
+folder a bound video is in, up its parent chain by IDs, against that scope
+and the rules now; the confirm and every op that would touch the video
+after it judge the same way.
 """
 
 from __future__ import annotations
@@ -16,6 +23,7 @@ from dataclasses import asdict, dataclass
 from enum import Enum
 from typing import Any, Optional
 
+from module.domain.editions import VERSIONS_DIR
 from module.domain.episode_naming import split_slot_key
 from module.domain.ledger_states import AuditState, FileKind
 from module.domain.media_types import file_kind, stem_key, subtitle_suffix
@@ -29,6 +37,7 @@ class AuditReason(str, Enum):
     SEASON_FOLDER_UNKNOWN = "season_folder_unknown"
     SEASON_FOLDERS_DISAGREE = "season_folders_disagree"
     SEASON_FOLDER_MISSING = "season_folder_missing"
+    SEASON_FOLDER_MOVED = "season_folder_moved"
     SEASON_FOLDER_OUTSIDE_LIBRARY = "season_folder_outside_library"
     SEASON_FOLDER_NOT_VISIBLE = "season_folder_not_visible"
     LISTING_INCOMPLETE = "listing_incomplete"
@@ -205,3 +214,82 @@ def judge(
     reason = (AuditReason.NO_FILE if not candidates
               else AuditReason.AMBIGUOUS if len(candidates) > 1 else AuditReason.CANDIDATE)
     return Audit(account_key, reason, season_path, season_folder_id, tuple(candidates), tuple(related))
+
+
+@dataclass(frozen=True)
+class FolderChain:
+    """A folder read up its parent chain by IDs to the drive's root:
+    ``links`` are each folder's ID and name, the root's child first and the
+    folder itself last. ``broken``: a link read trashed, gone or not a
+    folder, so the folder has no path in the drive."""
+
+    links: tuple[tuple[str, str], ...] = ()
+    broken: bool = False
+
+    @property
+    def path(self) -> str:
+        return "/" + "/".join(name for _, name in self.links)
+
+    def is_at(self, path: str) -> bool:
+        """Whether the folder reads at ``path``, part by part as
+        ``folder_key`` compares paths."""
+        return not self.broken and tuple(name.strip() for _, name in self.links) == _parts(path)
+
+
+@dataclass(frozen=True)
+class SeasonScope:
+    """Where the owner's confirm bound an old video: the account, the
+    Season folder by its ID, and the path the audit read that folder at."""
+
+    account_key: str
+    season_path: str
+    season_folder_id: str
+
+
+class OutOfScope(str, Enum):
+    """Why a bound old video may not be touched now."""
+
+    SCOPE_UNKNOWN = "scope_unknown"
+    ACCOUNT_CHANGED = "account_changed"
+    RULES_CHANGED = "season_rules_changed"
+    LEFT_SEASON = "left_season_folder"
+    SEASON_MOVED = "season_folder_moved"
+    NOT_VISIBLE = "season_folder_not_visible"
+
+
+def _parts(path: str) -> tuple[str, ...]:
+    return tuple(part.strip() for part in path.split("/") if part.strip())
+
+
+def out_of_scope(
+    scope: Optional[SeasonScope],
+    *,
+    account_key: str,
+    rule_paths: Collection[str],
+    chain: Optional[FolderChain],
+    shelf: bool = False,
+) -> Optional[OutOfScope]:
+    """None when the folder a bound video is in, read as ``chain``, is the
+    scope's Season folder (its ``.versions/`` for a ``shelf`` video), by ID,
+    at the path the audit read, and the season's rules (``rule_paths``) name
+    that path alone. ``NOT_VISIBLE`` when the chain could not be read: wait,
+    never guess."""
+    if scope is None or not scope.season_folder_id or not scope.season_path:
+        return OutOfScope.SCOPE_UNKNOWN
+    if scope.account_key != account_key:
+        return OutOfScope.ACCOUNT_CHANGED
+    season = _parts(scope.season_path)
+    if {_parts(p) for p in rule_paths} != {season}:
+        return OutOfScope.RULES_CHANGED
+    if chain is None:
+        return OutOfScope.NOT_VISIBLE
+    links = chain.links
+    if shelf:
+        if chain.broken or len(links) < 2 or links[-1][1] != VERSIONS_DIR:
+            return OutOfScope.LEFT_SEASON
+        links = links[:-1]
+    if chain.broken or not links or links[-1][0] != scope.season_folder_id:
+        return OutOfScope.LEFT_SEASON
+    if not FolderChain(links).is_at(scope.season_path):
+        return OutOfScope.SEASON_MOVED
+    return None

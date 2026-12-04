@@ -68,7 +68,7 @@ from module.services.ledger_executor import (
     stem_key,
 )
 from module.services.ledger_ops import Decision, Result, ledger_file
-from module.services.legacy_binding import season_rule_paths
+from module.services.legacy_scope import season_rule_paths
 
 logger = logging.getLogger(__name__)
 

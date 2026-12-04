@@ -34,6 +34,12 @@ A decision a page sent names the slot's version the page showed
 queue turns; each cloud call runs out of the queue, in the downloader lane
 (``docs/agents/locks.md``).
 
+A replace, switch or reject that would touch an old video the owner bound
+(U6) first checks its season scope (``services/legacy_scope.py``), before
+any cloud write of the decision (``.versions/`` included): out of it the
+decision is refused ``left_confirmed_season``; a scope that cannot be read
+waits. The executor checks it again before the op's first write.
+
 ``auto_upgrade`` is the tidy's: a later release of a single-version episode
 that the version rules call an upgrade of the official one (same line, a
 newer version mark: ``ledger_upgrade``) replaces it by itself, the same
@@ -80,6 +86,7 @@ from module.domain.ledger_plan import (
     video_stem,
 )
 from module.domain.ledger_states import (
+    CloudOrigin,
     FileKind,
     MemberDisposition,
     OpKind,
@@ -89,6 +96,7 @@ from module.domain.ledger_states import (
     StepAction,
     StepState,
 )
+from module.domain.legacy_binding import OutOfScope, out_of_scope
 from module.domain.media_types import known_extension, subtitle_suffix
 from module.domain.models.episode_version import EpisodeSlot, SlotMember
 from module.domain.models.ledger import CloudFile, DownloadAttempt, LedgerOp, LedgerStep
@@ -99,12 +107,14 @@ from module.repositories.ledger import LedgerRepository
 from module.services.downloader.cloud_drive import CloudDrive, DriveError
 from module.services.inbox import InventoryNote
 from module.services.ledger_executor import (
+    LEFT_SCOPE,
     SUBTITLE_FAILED,
     LedgerExecutor,
     OpRefused,
     OwnerRefused,
     Reservation,
 )
+from module.services.legacy_scope import approved_scope, chain_of_file
 
 logger = logging.getLogger(__name__)
 
@@ -176,6 +186,15 @@ class _Planned:
     versions_parent: Optional[str] = None
     """A Season folder whose ``.versions/`` the op needs (made by ID)."""
     official_name: str = ""
+    bound_old: tuple[tuple[int, str, bool], ...] = ()
+    """The old videos the owner bound that the op would take from the
+    library: ledger file, cloud file ID, and whether on the shelf."""
+
+
+def bound_old(*rows: CloudFile) -> tuple[tuple[int, str, bool], ...]:
+    return tuple((r.id, r.file_id, Placement(r.placement) is Placement.SHELF) for r in rows
+                 if CloudOrigin(r.origin) is CloudOrigin.OWNER_CONFIRMED
+                 and Placement(r.placement) in (Placement.OFFICIAL, Placement.SHELF))
 
 
 def ledger_file(row: CloudFile, member: Optional[SlotMember] = None) -> LedgerFile:
@@ -294,6 +313,24 @@ class LedgerOps:
             return None
         return frozenset(entry.name for _, entry in listing.entries)
 
+    async def _out_of_scope(self, action: str, gathered: _Planned, **ids) -> Optional[Decision]:
+        """Out of the queue, before any cloud write of the decision: each
+        old video the owner bound that it would touch, read where it is now,
+        is still within the season scope its confirm approved."""
+        for file_ref, file_id, shelf in gathered.bound_old:
+            chain = await chain_of_file(self.drive, file_id)
+            async with self._turn():
+                scope, rules = await approved_scope(self.session, file_ref, self.executor.library)
+            reason = out_of_scope(scope, account_key=self.drive.account_key, rule_paths=rules, chain=chain,
+                                  shelf=shelf)
+            if reason is OutOfScope.NOT_VISIBLE:
+                return Decision(action, Result.WAITING, code="season_folder_not_visible",
+                                detail=f"where {file_id} is cannot be read now", **ids)
+            if reason is not None:
+                return _refused(action, LEFT_SCOPE, f"{reason.value}: the old video the owner bound is not "
+                                                    "where its confirm bound it; nothing was moved", **ids)
+        return None
+
     async def _run(self, action: str, plan: OpPlan, gathered: _Planned, *, slot_id: Optional[int],
                    member_id: Optional[int], shown: Optional[int], reserve: bool,
                    check: Any) -> Decision:
@@ -348,6 +385,9 @@ class LedgerOps:
                 gathered = await self._replace_inputs(slot_id, member_id, shown_slot_version)
             if isinstance(gathered, Decision):
                 return gathered
+            refused = await self._out_of_scope(action, gathered, slot_id=slot_id, member_id=member_id)
+            if refused is not None:
+                return refused
             versions_id = await self.drive.create_child_folder(gathered.versions_parent, VERSIONS_FOLDER)
             taken = await self._shelf_taken(versions_id)
             if taken is None:
@@ -415,7 +455,7 @@ class LedgerOps:
             },
             positions={r.id: (r.seen_parent_id, r.seen_name) for r in rows},
             season_id=outgoing.seen_parent_id, versions_parent=outgoing.seen_parent_id,
-            official_name=slot.official_name,
+            official_name=slot.official_name, bound_old=bound_old(outgoing),
         )
 
     # Switch
@@ -427,6 +467,9 @@ class LedgerOps:
                 gathered = await self._switch_inputs(slot_id, member_id, shown_slot_version)
             if isinstance(gathered, Decision):
                 return gathered
+            refused = await self._out_of_scope(action, gathered, slot_id=slot_id, member_id=member_id)
+            if refused is not None:
+                return refused
             f = gathered.files
             taken = await self._shelf_taken(gathered.versions_parent)
             if taken is None:
@@ -489,7 +532,7 @@ class LedgerOps:
                    "kept_names": frozenset(ledger_file(s).name for s in kept)},
             positions={r.id: (r.seen_parent_id, r.seen_name) for r in rows},
             season_id=current.seen_parent_id, versions_parent=wanted.seen_parent_id,
-            official_name=slot.official_name,
+            official_name=slot.official_name, bound_old=bound_old(current, wanted),
         )
 
     # Reject, keep, take back
@@ -501,6 +544,9 @@ class LedgerOps:
                 gathered = await self._reject_inputs(slot_id, member_id, shown_slot_version)
             if isinstance(gathered, Decision):
                 return gathered
+            refused = await self._out_of_scope(action, gathered, slot_id=slot_id, member_id=member_id)
+            if refused is not None:
+                return refused
             plan = gathered.files["plan"]
             return await self._run(action, plan, gathered, slot_id=slot_id, member_id=member_id,
                                    shown=shown_slot_version, reserve=False,
@@ -545,7 +591,8 @@ class LedgerOps:
         if isinstance(plan, Refused):
             return _refused(action, plan.reason, plan.detail, **ids)
         rows = [row, *subtitles]
-        return _Planned(files={"plan": plan}, positions={r.id: (r.seen_parent_id, r.seen_name) for r in rows})
+        return _Planned(files={"plan": plan}, positions={r.id: (r.seen_parent_id, r.seen_name) for r in rows},
+                        bound_old=bound_old(row))
 
     async def keep(self, slot_id: int, member_id: int, shown_slot_version: Optional[int]) -> Decision:
         """Keep the official video over one release waiting in the inbox,

@@ -82,6 +82,16 @@ back) is verified only when the file reads live at the step's folder and
 name; a name another file holds there stops it ``name_taken`` before it is
 sent.
 
+An old video the owner bound (``origin='owner_confirmed'``, U6) is touched
+only within the season scope its confirm approved
+(``services/legacy_scope.py``): before the op's first write, and again
+before the write that takes it from the library, the folder it is in is
+read up its parent chain by IDs and must still be the confirmed Season
+folder (or its ``.versions/``) at the confirmed path, with the season's
+rules naming that path alone. Otherwise a PURGE skips it, left to the owner,
+and any other op stops ``left_confirmed_season`` with nothing of it sent; a
+chain that cannot be read waits.
+
 A REPLACE, SWITCH or RESTORE (an op that moves the official video to its
 ``recovery/`` folder) first lists the Season folder: a video of the
 official name's stem that is neither the op's outgoing nor its incoming
@@ -140,6 +150,7 @@ from module.concurrency.mutation import downloader_lane, serialized
 from module.domain.inbox_paths import clean_cloud_path, inbox_path
 from module.domain.ledger_plan import OpPlan
 from module.domain.ledger_states import (
+    CloudOrigin,
     FileKind,
     MemberDisposition,
     OpKind,
@@ -149,6 +160,7 @@ from module.domain.ledger_states import (
     StepAction,
     StepState,
 )
+from module.domain.legacy_binding import OutOfScope, out_of_scope
 from module.domain.media_types import file_kind, known_extension, stem_key
 from module.domain.models.episode_version import (
     EpisodeSlot,
@@ -169,7 +181,8 @@ from module.services.downloader.cloud_drive import (
     WriteOutcomeUnknown,
     WriteUnauthorized,
 )
-from module.services.inbox import DRIVE_ROOT_IDS, IN_INBOX, PLACE_UNKNOWN, folder_place
+from module.services.inbox import IN_INBOX, PLACE_UNKNOWN, folder_place
+from module.services.legacy_scope import approved_scope, chain_of_file, folder_chain
 
 logger = logging.getLogger(__name__)
 
@@ -203,6 +216,10 @@ WRITE_UNCONFIRMED = "write_unconfirmed"
 write (``_Writes.open``) had not landed: the step stays ``sent``, so the op
 is only retried (read again), never rolled back; its write is ``unproven``
 from then on."""
+LEFT_SCOPE = "left_confirmed_season"
+"""A step's stop code: the old video the owner bound is no longer in the
+Season folder its confirm approved, at that path, or the season's rules
+changed; nothing of it was sent."""
 PASSES_FOR_OWNER = 4
 """Passes in a row (a tick, an owner's action) that end with a step's open
 write not landed after every settle read, after which the op stops for the
@@ -213,7 +230,6 @@ ROLLBACK_KINDS: frozenset[OpKind] = frozenset({OpKind.REPLACE, OpKind.SWITCH, Op
 """Ops that move the official video to ``recovery/`` and may roll back."""
 _RUNNABLE: frozenset[OpState] = frozenset({OpState.RUNNING, OpState.PLACED, OpState.ROLLING_BACK})
 _IN_LIBRARY: frozenset[Placement] = frozenset({Placement.OFFICIAL, Placement.SHELF})
-_CHAIN_DEPTH = 32
 
 
 @dataclass(frozen=True)
@@ -435,6 +451,8 @@ class _File:
     whose move failed after its rename) is still AutoBangumi's."""
     placement: Optional[Placement] = None
     """Where the ledger had the file when the turn read it."""
+    confirmed: bool = False
+    """An old video the owner bound (U6): touched only within its season scope."""
 
 
 @dataclass(frozen=True)
@@ -482,20 +500,13 @@ async def folder_under_root(drive: CloudDrive, folder_id: Optional[str], root: s
     its parent chain to the drive's root; None when a link of it is not
     visible or the chain is deeper than the limit. A link that is
     trashed, gone or not a folder is not under it."""
-    names: list[str] = []
-    current = folder_id
-    for _ in range(_CHAIN_DEPTH):
-        if current in DRIVE_ROOT_IDS:
-            path = "/" + "/".join(reversed(names))
-            return path == root or path.startswith(root.rstrip("/") + "/")
-        found = await drive.stat(current)
-        if found.seen is Seen.NOT_VISIBLE:
-            return None
-        if found.seen is not Seen.LIVE or found.entry is None or not found.entry.is_folder:
-            return False
-        names.append(found.entry.name)
-        current = found.entry.parent_id
-    return None
+    chain = await folder_chain(drive, folder_id)
+    if chain is None:
+        return None
+    if chain.broken:
+        return False
+    path = chain.path
+    return path == root or path.startswith(root.rstrip("/") + "/")
 
 
 class LedgerExecutor:
@@ -754,7 +765,8 @@ class LedgerExecutor:
                 kind = OpKind(op.kind)
                 steps = [_Step.of(s) for s in await self.repo.steps(op_id)]
                 files = {f.id: _File(f.id, f.file_id, FileKind(f.kind), await self._inbox_of(f),
-                                     await self._op_folders(f), Placement(f.placement))
+                                     await self._op_folders(f), Placement(f.placement),
+                                     CloudOrigin(f.origin) is CloudOrigin.OWNER_CONFIRMED)
                          for f in await self.repo.files({s.file_ref for s in steps})}
                 folders = (op.prepared_folder_id, op.recovery_folder_id)
             if state not in _RUNNABLE:
@@ -766,6 +778,13 @@ class LedgerExecutor:
                 if rolling:
                     return await self._rolled_back(op_id)
                 return await self._commit(op_id, state)
+            if not rolling and step.state is StepState.PENDING and step is next(s for s in steps if s.original):
+                guarded = await self._guard_scope(op_id, kind, steps, files)
+                if guarded is not None:
+                    if guarded is _Outcome.DONE:
+                        continue
+                    async with self._turn():
+                        return OpState((await self.repo.get_op(op_id)).state)
             if not rolling and step.state is StepState.PENDING and kind in ROLLBACK_KINDS and (
                     step is next(s for s in steps if s.original) or step.to_placement is Placement.RECOVERY):
                 guarded = await self._guard_official(op_id, steps, files)
@@ -878,6 +897,46 @@ class LedgerExecutor:
                                     f"{act.to_parent_id}; nothing of the Season folder was moved"))
         return None
 
+    async def _guard_scope(self, op_id: int, kind: OpKind, steps: list[_Step],
+                           files: Mapping[int, _File]) -> Optional[_Outcome]:
+        """Before the op's first write: each old video the owner bound that
+        the op takes from the library is still in its season scope, read
+        from the folder it is in now. A PURGE skips one that is not
+        (``DONE``: read the op again); any other op stops on it. None when
+        every one is."""
+        for step in steps:
+            f = files[step.file_ref]
+            first = next(s for s in steps if s.original and s.file_ref == step.file_ref)
+            if (step is not first or step.state is not StepState.PENDING or not f.confirmed
+                    or f.placement not in _IN_LIBRARY):
+                continue
+            outcome = await self._left_scope(op_id, kind, step, f, None)
+            if outcome is not None:
+                return outcome
+        return None
+
+    async def _left_scope(self, op_id: int, kind: Optional[OpKind], step: _Step, f: _File,
+                          found: Optional[FileStat]) -> Optional[_Outcome]:
+        """Out of the queue: None while the bound old video ``f``, where
+        ``found`` (else a read now) shows it, is within the season scope its
+        confirm approved; a read that cannot tell waits; else the step is
+        left to the owner (a PURGE skips it, any other op stops
+        ``left_confirmed_season``)."""
+        chain = await chain_of_file(self.drive, f.file_id, found)
+        async with self._turn():
+            scope, rules = await approved_scope(self.session, f.id, self.library)
+        reason = out_of_scope(scope, account_key=self.drive.account_key, rule_paths=rules, chain=chain,
+                              shelf=f.placement is Placement.SHELF)
+        if reason is None:
+            return None
+        if reason is OutOfScope.NOT_VISIBLE:
+            return _Outcome.WAIT
+        logger.warning("[ledger] op %s step %s: bound old video %s is out of its season scope (%s)",
+                       op_id, step.seq, f.file_id, reason.value)
+        return await self._elsewhere(op_id, kind, step, _Stop(
+            LEFT_SCOPE, f"{reason.value}: the old video {f.file_id} is not where its confirm bound it; "
+                        "nothing of it was sent", found))
+
     # One step
 
     async def _step(self, op_id: int, step: _Step, steps: list[_Step], f: _File,
@@ -942,6 +1001,10 @@ class LedgerExecutor:
                 moved = await self._left_inbox(op_id, step, f, found)
                 if moved is not None:
                     return moved
+            if parent in sources and f.confirmed and f.placement in _IN_LIBRARY:
+                left = await self._left_scope(op_id, kind, step, f, found)
+                if left is not None:
+                    return left
             if needed == "move" and shared:
                 checked = await self._check_name(op_id, step, f, target, found)
                 if checked is not None:
@@ -1224,6 +1287,10 @@ class LedgerExecutor:
                 moved = await self._left_inbox(op_id, step, f, found, kind=kind)
                 if moved is not None:
                     return moved
+            if f.confirmed and f.placement in _IN_LIBRARY:
+                left = await self._left_scope(op_id, kind, step, f, found)
+                if left is not None:
+                    return left
             answer = await self._send(step, "trash", parent, lambda: self.drive.trash(f.file_id))
             sent_now = True
             delays = iter(self.settle_delays)

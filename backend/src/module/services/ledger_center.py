@@ -29,8 +29,10 @@ then the tidy runs), or abandon it (its files stay where they are).
 
 from __future__ import annotations
 
+import ast
 import logging
 import posixpath
+import re
 from collections import defaultdict
 from collections.abc import AsyncIterator, Collection, Iterable
 from contextlib import asynccontextmanager
@@ -45,6 +47,7 @@ from module.domain.episode_versions import group_label
 from module.domain.ledger_states import (
     AttemptProblem,
     AttemptState,
+    CloudOrigin,
     FileKind,
     MemberDisposition,
     OpKind,
@@ -68,11 +71,13 @@ from module.services.ledger_ops import (
     inbox_rejections,
     pending_subtitles,
 )
-from module.services.legacy_binding import binding_views
+from module.services.legacy_binding import binding_views, old_subtitle_views
 from module.services.legacy_swaps import RESTORED, is_leftover, swap_json
 from module.services.version_center import episode_label, member_labels
 
 logger = logging.getLogger(__name__)
+
+_HOLDS_THE_NAME = re.compile(r"name_taken: ('(?:[^'\\]|\\.)*'|\"(?:[^\"\\]|\\.)*\") \(([^()\s]+)\) holds the name")
 
 ATTENTION_STATES = (AttemptState.INVENTORYING, AttemptState.COMPLETE, AttemptState.FAILED)
 
@@ -126,8 +131,12 @@ class _View:
         unbound = await binding_views(self.session, [
             (s.id, active, files.get(active.file_ref) if active.file_ref else None)
             for s in slots if (active := by_id.get(s.active_member_id)) is not None])
+        old_subtitles = await old_subtitle_views(self.session, [
+            (s.id, m, m.id == s.active_member_id) for s in slots for m in members_by_slot[s.id]
+            if m.file_ref is not None and (row := files.get(m.file_ref)) is not None
+            and CloudOrigin(row.origin) is CloudOrigin.OWNER_CONFIRMED])
         return [dict(self.slot_json(s, members_by_slot[s.id], files, torrents, takeable),
-                     legacy_binding=unbound.get(s.id)) for s in slots]
+                     legacy_binding=unbound.get(s.id), legacy_subtitles=old_subtitles.get(s.id)) for s in slots]
 
     async def _takeable(self, refs: Iterable[Optional[int]]) -> set[int]:
         """The rejected files ``take_back`` brings back: those last trashed by
@@ -310,6 +319,21 @@ async def _attempt_json(session: AsyncSession, attempt: DownloadAttempt,
     }
 
 
+async def _blocked_by(session: AsyncSession, account_key: str, detail: Optional[str]) -> Optional[dict[str, Any]]:
+    """The file a subtitle's failed step read under its name (``name_taken``),
+    and whether the ledger knows it: one it does not (an old subtitle from
+    before the ledger) is never moved, and stays beside the new video."""
+    found = _HOLDS_THE_NAME.search(detail or "")
+    if found is None:
+        return None
+    try:
+        name = ast.literal_eval(found.group(1))
+    except (ValueError, SyntaxError):
+        return None
+    known = await LedgerRepository(session).file_by_cloud_id(account_key, found.group(2))
+    return {"name": name, "file_id": found.group(2), "in_ledger": known is not None}
+
+
 async def _legacy_bindings(session: AsyncSession) -> list[dict[str, Any]]:
     """The old episodes a new release waits for (not one the owner set
     aside) while their official video is unbound: only those ask for the
@@ -362,7 +386,8 @@ async def attention(session: AsyncSession, *, account_key: Optional[str] = None)
         subtitles.append({
             "slot_id": slot_id, "episode_key": slot.episode_key if slot else None,
             "official_name": slot.official_name if slot else None,
-            "files": [dict(file_json(r), detail=details.get(r.id)) for r in rows],
+            "files": [dict(file_json(r), detail=details.get(r.id),
+                           blocked_by=await _blocked_by(session, r.account_key, details.get(r.id))) for r in rows],
             "actions": ["retry_subtitles"],
         })
     swaps = list((await session.execute(select(VersionSwap).order_by(VersionSwap.id))).scalars())

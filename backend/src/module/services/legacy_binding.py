@@ -12,6 +12,14 @@ Neither the audit nor ``confirm`` writes to the cloud: they call only
 ``find_folder``, ``children`` and ``stat``. ``confirm`` binds the one file
 the owner chose from the audit the page showed, after reading the folder and
 that file again; it moves nothing and starts no op.
+
+The Season folder is the one path the season's rules name, found by that
+path and read back up its parent chain by IDs: a folder whose chain is not
+that path (renamed, or moved whole with its ID) is ``season_folder_moved``.
+``confirm`` binds only within the scope the page showed (``SeasonScope``):
+the same account, folder ID and path, the rules naming that path alone, and
+the chain read again after the file itself. Every op that would touch the
+video later checks the same scope first (``services/legacy_scope.py``).
 """
 
 from __future__ import annotations
@@ -25,7 +33,6 @@ from typing import Any, Optional
 
 from sqlalchemy import select, update
 from sqlalchemy.ext.asyncio import AsyncSession
-from sqlalchemy.orm import selectinload
 
 from module.concurrency.mutation import downloader_lane, serialized
 from module.domain.inbox_paths import clean_cloud_path
@@ -44,10 +51,13 @@ from module.domain.legacy_binding import (
     AuditReason,
     Expected,
     ListedFile,
+    OutOfScope,
+    SeasonScope,
+    Why,
     judge,
+    out_of_scope,
 )
 from module.domain.media_types import stem_key
-from module.domain.models.bangumi import Bangumi
 from module.domain.models.episode_version import (
     EpisodeSlot,
     MemberFileState,
@@ -56,12 +66,12 @@ from module.domain.models.episode_version import (
     VersionSwap,
 )
 from module.domain.models.ledger import CloudFile, LegacyBindCandidate
-from module.domain.value_objects import folder_below
 from module.repositories.batching import in_chunks
 from module.repositories.ledger import LedgerRepository
 from module.services.downloader.cloud_drive import CloudDrive, DriveError
-from module.services.ledger_executor import RESTORED_BY_OWNER, folder_under_root
+from module.services.ledger_executor import RESTORED_BY_OWNER
 from module.services.ledger_ops import Decision, Result
+from module.services.legacy_scope import folder_chain, season_rule_paths
 
 logger = logging.getLogger(__name__)
 
@@ -80,17 +90,6 @@ def unbound_kind(member: Optional[SlotMember], file: Optional[CloudFile]) -> Opt
     if member.file_ref is None or file is None:
         return "no_file_id"
     return "legacy_account" if file.account_key == LEGACY_ACCOUNT else None
-
-
-async def season_rule_paths(session: AsyncSession, series_id: int, season: int, library: str) -> set[str]:
-    """The Season folder paths (``save_path``) inside the library of the
-    rules of a series and season."""
-    rules = (await session.execute(
-        select(Bangumi).options(selectinload(Bangumi.series))
-        .where(Bangumi.series_id == series_id, Bangumi.deleted.is_(False)))).scalars()
-    paths = {clean_cloud_path(rule.save_path) for rule in rules
-             if rule.series is not None and rule.season == season}
-    return {path for path in paths if folder_below(library, path)}
 
 
 @dataclass(frozen=True)
@@ -202,11 +201,13 @@ class LegacyBinding:
                 return _Season(path, failed=AuditReason.SEASON_FOLDER_MISSING)
             if target.ledger_parents - {folder}:
                 return _Season(path, folder, failed=AuditReason.SEASON_FOLDERS_DISAGREE)
-            inside = await folder_under_root(self.drive, folder, self.library)
-            if inside is None:
+            chain = await folder_chain(self.drive, folder)
+            if chain is None:
                 return _Season(path, folder, failed=AuditReason.SEASON_FOLDER_NOT_VISIBLE)
-            if not inside:
+            if chain.broken:
                 return _Season(path, folder, failed=AuditReason.SEASON_FOLDER_OUTSIDE_LIBRARY)
+            if not chain.is_at(path):
+                return _Season(path, folder, failed=AuditReason.SEASON_FOLDER_MOVED)
             listing = await self.drive.children(folder)
         except DriveError as e:
             logger.info("[legacy-binding] %s cannot be read: %s", path, e)
@@ -306,12 +307,14 @@ class LegacyBinding:
                     if fresh.reason in UNREAD_REASONS:
                         return Decision(BIND, Result.WAITING, code=fresh.reason.value, **ids)
                     stale = fresh.reason not in BINDABLE_REASONS or fresh.fingerprint != shown.fingerprint
+                    stale = stale or fresh.season_path != shown.season_path
                     if stale:
                         await self._record(target, fresh)
                 if stale:
                     return Decision(BIND, Result.CONFLICT, code="listing_changed",
                                     detail="the Season folder is not what the page showed; read it again", **ids)
                 await self._same_file(target, fresh, file_id)
+                await self._in_scope(target, fresh)
                 async with self._turn():
                     again = await self._unchanged(BIND, target, season)
                     if again.fingerprint != fresh.fingerprint:
@@ -371,6 +374,26 @@ class LegacyBinding:
                 or not entry.complete or entry.parent_id != audit.season_folder_id or entry.name != listed.name
                 or entry.size != listed.size):
             raise refuse(Result.CONFLICT, "file_changed", f"the file reads {found.seen.value} or has changed")
+
+    async def _in_scope(self, target: _Target, audit: Audit) -> None:
+        """Out of the queue, after the file's own read: the Season folder,
+        read up its parent chain by IDs again, is still the scope the audit
+        read and the rules name, so a folder renamed or moved whole binds
+        nothing."""
+        scope = SeasonScope(audit.account_key, audit.season_path or "", audit.season_folder_id or "")
+        chain = await folder_chain(self.drive, audit.season_folder_id)
+        reason = out_of_scope(scope, account_key=self.drive.account_key, rule_paths=target.season_paths,
+                              chain=chain)
+        if reason is None:
+            return
+        if reason is OutOfScope.NOT_VISIBLE:
+            result, code = Result.WAITING, "season_folder_not_visible"
+        elif reason is OutOfScope.ACCOUNT_CHANGED:
+            result, code = Result.REFUSED, "account_changed"
+        else:
+            result, code = Result.CONFLICT, "season_folder_moved"
+        raise _Refuse(Decision(BIND, result, target.slot_id, code=code,
+                               detail=f"{reason.value}: the Season folder is not where the audit read it"))
 
     async def _bind(self, target: _Target, audit: Audit, file_id: str) -> None:
         """Inside a turn: the official name, the ledger file, the member and
@@ -452,4 +475,35 @@ async def binding_views(
             "recorded_size": member.file_size,
             "audit": None if audit is None else {**audit.json(), "audited_at": row.audited_at.isoformat()},
         }
+    return views
+
+
+async def old_subtitle_views(
+    session: AsyncSession,
+    bound: Iterable[tuple[int, SlotMember, bool]],
+) -> dict[int, dict[str, Any]]:
+    """For each ``(slot_id, member bound to an old video the owner
+    confirmed, whether it is the official one)``: the subtitles under the
+    episode's official name that the confirmed audit read in the Season
+    folder and the ledger never took. Only what that read showed, from the
+    database: the folder may hold others now, or none. They are never
+    claimed, moved or deleted: a swap leaves them beside the new video,
+    where a player may pick one, and one of the new release's name stops
+    ``name_taken``."""
+    bound = list(bound)
+    rows: dict[int, LegacyBindCandidate] = {
+        row.slot_member_id: row
+        for row in await LedgerRepository(session).candidates([member.id for _, member, _ in bound])
+        if AuditState(row.audit_state) is AuditState.CONFIRMED
+    }
+    views: dict[int, dict[str, Any]] = {}
+    for slot_id, member, official in bound:
+        row = rows.get(member.id)
+        audit = None if row is None else Audit.read(row.evidence_note)
+        subtitles = [] if audit is None else [r for r in audit.related if r.why == Why.SUBTITLE.value]
+        if subtitles:
+            views[slot_id] = {
+                "official": official, "season_path": audit.season_path, "audited_at": row.audited_at.isoformat(),
+                "files": [{"file_id": r.file_id, "name": r.name, "size": r.size} for r in subtitles],
+            }
     return views
