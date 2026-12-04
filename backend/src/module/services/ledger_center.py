@@ -57,7 +57,7 @@ from module.domain.models.torrent import Torrent
 from module.repositories.batching import in_chunks
 from module.repositories.ledger import LedgerRepository
 from module.services.inbox import InboxService, InventoryNote
-from module.services.ledger_executor import ROLLBACK_KINDS
+from module.services.ledger_executor import ROLLBACK_KINDS, writes_may_land
 from module.services.ledger_ops import (
     Decision,
     Result,
@@ -244,7 +244,7 @@ async def _waiting_op(session: AsyncSession, op: LedgerOp) -> dict[str, Any]:
                  and FileKind(files[s.file_ref].kind) is FileKind.VIDEO for s in steps)
     recovery = any(s.compensates is None and Placement(s.to_placement) is Placement.RECOVERY for s in steps)
     actions = ["retry"]
-    if not rolling and not placed and recovery and OpKind(op.kind) in ROLLBACK_KINDS:
+    if not rolling and not placed and recovery and OpKind(op.kind) in ROLLBACK_KINDS and not writes_may_land(steps):
         actions += ["rollback", "restore"]
     item = op_json(op)
     item.update(

@@ -13,3 +13,5 @@ NeverRejected fail
 NeverRolledBack fail
 NeverNeedsOwner fail
 NeverConflict fail
+NeverWaitsForLanding fail
+NeverOwnerRollsBack fail
