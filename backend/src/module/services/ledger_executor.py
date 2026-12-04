@@ -30,8 +30,9 @@ taken name ``name(1).ext`` (``u2-pikpak-contract.md``), so:
   again, whatever an earlier read showed, however long it takes. After
   ``PASSES_FOR_OWNER`` passes in a row without the landing the op stops
   for the owner (``write_unconfirmed``) with the step still ``sent``: retry
-  reads it again, nothing rolls it back. A file not visible is waited for
-  the same way;
+  reads it again, nothing rolls it back, and the tick goes on by itself
+  once a read shows the write landed (``resume_landed``). A file not
+  visible is waited for the same way;
 * a file read in the shared folder under another name (``(1)``),
   somewhere the step did not put it, trashed or gone, stops the op
   ``needs_owner`` with what the read showed on the file's row;
@@ -99,8 +100,9 @@ alone. A write that never left is sent again on the next pass.
 ``rolling_back`` op of the drive's account again from what the cloud
 shows: a step sent before a crash is read back first and verified where it
 landed, and its write stays open until a read shows it landed, so a rerun
-never sends a file's write twice. An op
-``needs_owner`` waits for the owner.
+never sends a file's write twice. An op ``needs_owner`` waits for the
+owner, but one stopped ``write_unconfirmed`` goes on once its write is read
+landed.
 """
 
 from __future__ import annotations
@@ -533,16 +535,53 @@ class LedgerExecutor:
 
     async def recover_running_ops(self) -> None:
         """Run again every unfinished op of this account the owner is not
-        asked about, oldest first."""
+        asked about, oldest first; an op stopped only for a write that had
+        not landed (``WRITE_UNCONFIRMED``) goes on once a read shows it
+        landed (``resume_landed``)."""
         async with self._turn():
-            ops = [op.id for op in await self.repo.unfinished_ops()
-                   if op.account_key == self.drive.account_key
-                   and OpState(op.state) in (OpState.PLANNED, *_RUNNABLE)]
+            mine = [op for op in await self.repo.unfinished_ops() if op.account_key == self.drive.account_key]
+            ops = [op.id for op in mine if OpState(op.state) in (OpState.PLANNED, *_RUNNABLE)]
+            unconfirmed = [op.id for op in mine
+                           if OpState(op.state) is OpState.NEEDS_OWNER and op.error_code == WRITE_UNCONFIRMED]
         for op_id in ops:
             try:
                 await self.run(op_id)
             except DriveError as e:
                 logger.warning("[ledger] op %s waits: %s", op_id, e)
+        for op_id in unconfirmed:
+            try:
+                await self.resume_landed(op_id)
+            except DriveError as e:
+                logger.warning("[ledger] op %s waits: %s", op_id, e)
+
+    async def resume_landed(self, op_id: int) -> Optional[OpState]:
+        """An op stopped ``WRITE_UNCONFIRMED`` goes on by itself, as the
+        owner's ``retry`` would, once a read of each file with a write open
+        shows that write landed (``_lands``); else it keeps waiting for the
+        owner, nothing sent."""
+        async with downloader_lane():
+            async with self._turn():
+                op = await self.repo.get_op(op_id)
+                if (op is None or op.account_key != self.drive.account_key
+                        or OpState(op.state) is not OpState.NEEDS_OWNER or op.error_code != WRITE_UNCONFIRMED):
+                    return None if op is None else OpState(op.state)
+                folders = (op.prepared_folder_id, op.recovery_folder_id)
+                rows = await self.repo.steps(op_id)
+                opened = [(_Step.of(r), _Writes.read(StepState.SENT, r.detail).open) for r in rows
+                          if StepState(r.state) is StepState.SENT]
+                files = {f.id: f.file_id for f in await self.repo.files({s.file_ref for s, _ in opened})}
+            for step, segment in opened:
+                if segment is None:
+                    continue
+                found = await self.drive.stat(files[step.file_ref])
+                if not _lands(segment, found, step, self._parent(step.to_parent_id, step.to_placement, folders)):
+                    return OpState.NEEDS_OWNER
+        logger.info("[ledger] op %s: its write landed; it goes on", op_id)
+        try:
+            return await self.retry(op_id)
+        except OwnerRefused:
+            async with self._turn():
+                return OpState((await self.repo.get_op(op_id)).state)
 
     async def run(self, op_id: int) -> Optional[OpState]:
         """Carry the op as far as the cloud lets it now; its state after.

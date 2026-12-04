@@ -16,7 +16,8 @@ A write stays open (``_Writes.open``) until the drive refused it, it never
 left (``WriteNotSent``), a read shows it landed or the file is gone: an
 accepted write, a lost answer and a crash at the send all wait, sending
 nothing, and after ``PASSES_FOR_OWNER`` passes the op stops for the owner
-(``write_unconfirmed``), who may only retry, which reads it again."""
+(``write_unconfirmed``), who may only retry, which reads it again; the
+tick goes on by itself once a read shows the write landed."""
 
 from __future__ import annotations
 
@@ -193,9 +194,9 @@ async def test_a_hop_into_prepared_in_flight_is_sent_once_and_the_commit_stays(o
         assert (item["error_code"], item["actions"]) == (WRITE_UNCONFIRMED, ["retry"])
         await moves.land(source_checked=replay == "late_source_check")
         await job()
-        assert (await ow.ops())[-1].state.value == "needs_owner", "a stopped op waits for the owner"
+        assert (await ow.ops())[-1].state.value == "committed", "the tick goes on once the write is read landed"
         retry = await owner_action(api, op_id, "retry")
-        assert (retry.status_code, retry.json()["op_state"]) == (200, "committed")
+        assert (retry.status_code, retry.json()["code"]) == (422, "op_not_waiting")
     await job()
     assert (await ow.ops())[-1].state.value == "committed"
     assert moves.pending == [] and len(moves.sent) == 1
@@ -365,7 +366,7 @@ async def test_a_move_that_never_left_is_sent_again_and_rolls_nothing_back(ow, a
     assert ow.drive.path_of(old).startswith(f"{SEASON}/.versions/")
 
 
-async def test_a_write_accepted_and_never_done_waits_for_the_owner_via_the_scheduler(ow, api, job, monkeypatch):
+async def test_a_write_not_landed_stops_for_the_owner_and_goes_on_once_it_lands(ow, api, job, monkeypatch):
     slot_id, old, new, season = await scenario(ow)
     moves = Moves(ow, monkeypatch, lambda f, to: (f, to) == (new, season))
     answer = await replace(api)
@@ -378,11 +379,12 @@ async def test_a_write_accepted_and_never_done_waits_for_the_owner_via_the_sched
     for _ in range(2):
         await job()
     assert len(moves.sent) == 1 and "/recovery/" in ow.drive.path_of(old)
+    retry = await owner_action(api, op_id, "retry")
+    assert (retry.status_code, retry.json()["code"]) == (202, WRITE_UNCONFIRMED)
+    assert len(moves.sent) == 1, "the owner's retry reads, it never sends again"
     await moves.land(source_checked=False)
     await job()
-    assert (await ow.ops())[-1].state.value == "needs_owner"
-    retry = await owner_action(api, op_id, "retry")
-    assert (retry.status_code, retry.json()["op_state"]) == (200, "committed")
+    assert (await ow.ops())[-1].state.value == "committed", "the tick goes on once the write is read landed"
     assert await attention(api) == [] and len(moves.sent) == 1
     assert (await official_of(ow, slot_id))[0].file_id == new
     assert ow.drive.path_of(new) == f"{SEASON}/{NAME}"

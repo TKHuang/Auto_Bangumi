@@ -172,7 +172,7 @@ The owner replaces an episode's official video with a release waiting in the inb
 | `Unconfirmed` | `_unlanded`: `PASSES_FOR_OWNER` passes in a row ended with the open write not landed; the op `needs_owner` (`write_unconfirmed`) with the step still `sent` |
 | `CannotPlace` | `_stop` -> `_roll_back_after`: the official step was never sent, every write of it was refused or its file is lost, nothing open, `recovery/` verified, no other step `sent`: `add_compensation` and `rolling_back`; else `needs_owner` |
 | `unplace`, `back` | `_compensate`: the new video back where the op found it first, then the old video from `recovery/` to its old name; a taken name stops it `needs_owner` with the old video in `recovery/` |
-| `OwnerRetry` | `LedgerExecutor.retry`: a failed required step goes back to `sent`, an op stopped `write_unconfirmed` simply runs again; each reads its file first |
+| `OwnerRetry` | `LedgerExecutor.retry`: a failed required step goes back to `sent`, an op stopped `write_unconfirmed` simply runs again; each reads its file first. The tick's `resume_landed` is the same retry, taken only once a read shows the open write landed |
 | `OwnerRollback` | `LedgerExecutor.rollback` of an op stopped at its official move (`stoppedAt`), the old video in `recovery/`: refused `write_in_flight` while a step is `sent` (`mayLand`, `open`) |
 | `StrangerTakes`, `StealNew` | the owner saving a video under the official name, moving the release out of the inbox or `prepared/` while no write of it is in flight |
 | `Crash` | any await: the call under way may never reach the drive; the step stays `sent` with its write open; `recover_running_ops` resumes `running`, `placed` and `rolling_back` ops |
