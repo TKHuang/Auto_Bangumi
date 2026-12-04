@@ -304,9 +304,21 @@ class LedgerOps:
                 await self.session.rollback()
                 return _conflict(action, "op_in_flight", str(refused), **ids)
         state = await self.executor.run(op_id)
-        result = _RESULT_OF_STATE.get(state, Result.WAITING)
         logger.info("[ledger-ops] %s of slot %s: op %s %s", action, slot_id, op_id, state.value if state else None)
-        return Decision(action, result, op_id=op_id, op_state=state.value if state else None, **ids)
+        return await self.answer(action, op_id, state, **ids)
+
+    async def answer(self, action: str, op_id: int, state: Optional[OpState], **ids) -> Decision:
+        """What an op that ran says: an op stopped for the owner brings its
+        ``error_code`` and ``error_detail`` (read in a turn of its own)."""
+        result = _RESULT_OF_STATE.get(state, Result.WAITING)
+        code, detail = None, ""
+        if state is OpState.NEEDS_OWNER:
+            async with self._turn():
+                op = await self.session.get(LedgerOp, op_id, populate_existing=True)
+                if op is not None:
+                    code, detail = op.error_code, op.error_detail or ""
+        return Decision(action, result, op_id=op_id, op_state=state.value if state else None, code=code,
+                        detail=detail, **ids)
 
     # Replace
 
@@ -562,8 +574,7 @@ class LedgerOps:
             state = await call(op_id)
         except OwnerRefused as refused:
             return Decision(action, Result.REFUSED, op_id=op_id, code=refused.code, detail=refused.detail)
-        result = _RESULT_OF_STATE.get(state, Result.WAITING)
-        return Decision(action, result, op_id=op_id, op_state=state.value if state else None)
+        return await self.answer(action, op_id, state)
 
     async def retry_subtitles(self, slot_id: int) -> Decision:
         """The subtitles of the episode whose move failed (``subtitle_failed``)
@@ -631,8 +642,7 @@ class LedgerOps:
                     await self.session.rollback()
                     return _conflict(action, "op_in_flight", str(refused))
             state = await self.executor.run(op_id)
-        result = _RESULT_OF_STATE.get(state, Result.WAITING)
-        return Decision(action, result, op_id=op_id, op_state=state.value if state else None)
+        return await self.answer(action, op_id, state)
 
 
 async def purgeable_files(session: AsyncSession, account_key: str, torrent_ids: Collection[int]) -> list[CloudFile]:

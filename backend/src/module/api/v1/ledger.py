@@ -1,0 +1,236 @@
+"""The file ledger's version center and the owner's decisions (PikPak).
+
+Reads (``GET``) touch only the database and answer with or without PikPak.
+Every action needs the ledger (``downloader.type`` is PikPak), else 409
+``ledger_disabled``; an inbox configured inside the library is 409
+``inbox_path_invalid``.
+
+An action answers ``{"status", "action", "result", "slot_id", "member_id",
+"op_id", "op_state", "code", "detail"}`` with the status of its result:
+``done``, ``kept`` and ``rolled_back`` 200; ``waiting`` and ``needs_owner``
+202 (the op runs on, or stopped for the owner: see ``/ledger/attention``);
+``conflict`` 409 (``version_conflict``: the page showed an older version of
+the episode, reload it; ``op_in_flight``; ``changed``); ``refused`` 422,
+or 404 when its code is ``not_found``. The batch answers 200 with one such
+item per decision, in the order sent. Never 401 but for the login.
+"""
+
+from __future__ import annotations
+
+import logging
+from typing import Annotated, Literal, Optional
+
+from fastapi import APIRouter, Depends, Query
+from fastapi.responses import JSONResponse
+from pydantic import BaseModel, Field
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from module.api.middleware.auth import get_current_user
+from module.conf import settings
+from module.database.engine import get_db_session
+from module.domain.inbox_paths import InboxPathError, inbox_path
+from module.services import ledger_center
+from module.services.downloader.cloud_drive import CloudDrive
+from module.services.ledger_center import AttemptActions
+from module.services.ledger_ops import Action, Decision, DecisionItem, LedgerOps, Result
+from module.services.ledger_runtime import (
+    inbox_service,
+    ledger_drive,
+    ledger_enabled,
+    tidy_service,
+)
+from module.services.legacy_swaps import LegacySwaps, list_swaps
+
+logger = logging.getLogger(__name__)
+
+router = APIRouter(prefix="/ledger", tags=["ledger"], dependencies=[Depends(get_current_user)])
+
+_STATUS = {
+    Result.DONE: 200, Result.KEPT: 200, Result.ROLLED_BACK: 200,
+    Result.WAITING: 202, Result.NEEDS_OWNER: 202,
+    Result.CONFLICT: 409, Result.REFUSED: 422,
+}
+
+
+class Decide(BaseModel):
+    member_id: int
+    shown_slot_version: int = Field(description="The episode's slot_version the page showed")
+
+
+class BatchItem(Decide):
+    slot_id: int
+    action: Literal["replace", "reject", "keep", "switch", "take_back"]
+
+
+class Batch(BaseModel):
+    items: Annotated[list[BatchItem], Field(min_length=1, max_length=500)]
+
+
+class AssignEpisode(BaseModel):
+    episode: float = Field(gt=0)
+
+
+def _drive() -> CloudDrive:
+    """The PikPak drive of the configured account (tests swap it)."""
+    return ledger_drive(settings)
+
+
+class _Ledger:
+    """The ledger's services of one request, on one drive."""
+
+    def __init__(self, session: AsyncSession, drive: CloudDrive):
+        self.tidy = tidy_service(session, settings, drive)
+        self.inbox = inbox_service(session, settings, drive)
+        self.ops: LedgerOps = self.tidy.ops
+        self.attempts = AttemptActions(session, self.inbox, self.tidy)
+        self.legacy = LegacySwaps(session, drive, library_path=settings.downloader.path,
+                                  inbox=settings.downloader.inbox_path, executor=self.tidy.executor)
+
+
+def _error(status: int, code: str, en: str, zh: str) -> JSONResponse:
+    return JSONResponse(status_code=status, content={"status": False, "code": code, "msg_en": en, "msg_zh": zh})
+
+
+def _ledger(session: AsyncSession) -> _Ledger | JSONResponse:
+    if not ledger_enabled(settings):
+        return _error(409, "ledger_disabled", "The file ledger runs only with PikPak", "檔案帳本只在 PikPak 下運作")
+    try:
+        return _Ledger(session, _drive())
+    except InboxPathError as e:
+        return _error(409, "inbox_path_invalid", str(e), f"收件匣路徑不可用：{e}")
+
+
+def _status(decision: Decision) -> int:
+    return 404 if decision.result is Result.REFUSED and decision.code == "not_found" else _STATUS[decision.result]
+
+
+def _decision(decision: Decision, extra: Optional[dict] = None) -> JSONResponse:
+    status = _status(decision)
+    body = {"status": status < 400, **decision.json(), **(extra or {})}
+    return JSONResponse(status_code=status, content=body)
+
+
+async def _act(session: AsyncSession, call) -> JSONResponse:
+    ledger = _ledger(session)
+    if isinstance(ledger, JSONResponse):
+        return ledger
+    return _decision(await call(ledger))
+
+
+def _inbox_path() -> Optional[str]:
+    try:
+        return inbox_path(settings.downloader.path, settings.downloader.inbox_path)
+    except InboxPathError:
+        return None
+
+
+@router.get("/versions")
+async def versions(
+    bangumi_id: Optional[int] = None,
+    waiting_only: bool = Query(False, description="Only episodes with a new release waiting for the owner"),
+    session: AsyncSession = Depends(get_db_session),
+):
+    found = await ledger_center.overview(session, inbox_path=_inbox_path(), bangumi_id=bangumi_id,
+                                         waiting_only=waiting_only)
+    found["ledger_enabled"] = ledger_enabled(settings)
+    return JSONResponse(content=found)
+
+
+@router.get("/versions/{slot_id}")
+async def version_detail(slot_id: int, session: AsyncSession = Depends(get_db_session)):
+    found = await ledger_center.episode(session, slot_id)
+    if found is None:
+        return _error(404, "not_found", "No such episode", "找不到這一集")
+    return JSONResponse(content=found)
+
+
+@router.post("/decisions")
+async def decide_many(body: Batch, session: AsyncSession = Depends(get_db_session)):
+    ledger = _ledger(session)
+    if isinstance(ledger, JSONResponse):
+        return ledger
+    items = [DecisionItem(i.slot_id, i.member_id, Action(i.action), i.shown_slot_version) for i in body.items]
+    decisions = await ledger.ops.decide_many(items)
+    results = []
+    for d in decisions:
+        status = _status(d)
+        results.append({"status": status < 400, "http_status": status, **d.json()})
+    summary = {r.value: sum(d.result is r for d in decisions) for r in Result}
+    return JSONResponse(content={"results": results, "summary": summary})
+
+
+_EPISODE_ACTIONS = {"replace": "replace", "switch": "switch", "reject": "reject", "take-back": "take_back",
+                    "keep": "keep"}
+
+
+@router.post("/episodes/{slot_id}/retry-subtitles")
+async def retry_subtitles(slot_id: int, session: AsyncSession = Depends(get_db_session)):
+    return await _act(session, lambda ledger: ledger.ops.retry_subtitles(slot_id))
+
+
+@router.post("/episodes/{slot_id}/{action}")
+async def decide_one(slot_id: int, action: Literal["replace", "switch", "reject", "take-back", "keep"],
+                     body: Decide, session: AsyncSession = Depends(get_db_session)):
+    method = _EPISODE_ACTIONS[action]
+    return await _act(session, lambda ledger: getattr(ledger.ops, method)(
+        slot_id, body.member_id, body.shown_slot_version))
+
+
+@router.get("/attention")
+async def attention(session: AsyncSession = Depends(get_db_session)):
+    found = await ledger_center.attention(session)
+    found["ledger_enabled"] = ledger_enabled(settings)
+    return JSONResponse(content=found)
+
+
+@router.post("/ops/{op_id}/{action}")
+async def answer_op(op_id: int, action: Literal["retry", "rollback", "restore"],
+                    session: AsyncSession = Depends(get_db_session)):
+    """``restore`` puts the old official video back from ``recovery/``: the
+    same as ``rollback``."""
+    method = "retry" if action == "retry" else "rollback"
+    return await _act(session, lambda ledger: getattr(ledger.ops, method)(op_id))
+
+
+@router.post("/attempts/{attempt_id}/confirm-files")
+async def confirm_files(attempt_id: int, session: AsyncSession = Depends(get_db_session)):
+    return await _act(session, lambda ledger: ledger.attempts.confirm_files(attempt_id))
+
+
+@router.post("/attempts/{attempt_id}/recheck")
+async def recheck(attempt_id: int, session: AsyncSession = Depends(get_db_session)):
+    return await _act(session, lambda ledger: ledger.attempts.recheck(attempt_id))
+
+
+@router.post("/attempts/{attempt_id}/assign-episode")
+async def assign_episode(attempt_id: int, body: AssignEpisode, session: AsyncSession = Depends(get_db_session)):
+    return await _act(session, lambda ledger: ledger.attempts.assign_episode(attempt_id, body.episode))
+
+
+@router.post("/attempts/{attempt_id}/abandon")
+async def abandon(attempt_id: int, session: AsyncSession = Depends(get_db_session)):
+    return await _act(session, lambda ledger: ledger.attempts.abandon(attempt_id))
+
+
+@router.get("/legacy-swaps")
+async def legacy_swaps(session: AsyncSession = Depends(get_db_session)):
+    return JSONResponse(content={"swaps": await list_swaps(session)})
+
+
+@router.post("/legacy-swaps/{swap_id}/probe")
+async def probe_legacy_swap(swap_id: int, session: AsyncSession = Depends(get_db_session)):
+    ledger = _ledger(session)
+    if isinstance(ledger, JSONResponse):
+        return ledger
+    probe = await ledger.legacy.probe(swap_id)
+    status = 404 if probe.reason == "not_found" else 200
+    return JSONResponse(status_code=status, content={"status": status < 400, "probe": probe.json()})
+
+
+@router.post("/legacy-swaps/{swap_id}/restore")
+async def restore_legacy_swap(swap_id: int, session: AsyncSession = Depends(get_db_session)):
+    ledger = _ledger(session)
+    if isinstance(ledger, JSONResponse):
+        return ledger
+    decision, probe = await ledger.legacy.restore(swap_id)
+    return _decision(decision, {"probe": probe.json()})

@@ -161,6 +161,7 @@ class _Context:
     positions: dict[int, tuple[Optional[str], Optional[str]]]
     file_ids: dict[int, str]
     inbox_folder_id: Optional[str]
+    assigned_episode: Optional[float] = None
 
 
 @dataclass
@@ -185,6 +186,27 @@ def official_stem(title: str, season: int, episode: float, episode_type: Optiona
         title, "advance",
     )
     return name[: -len(".mkv")]
+
+
+def _assigned(note_text: Optional[str]) -> Optional[float]:
+    text = InventoryNote.read(note_text).assigned_episode
+    try:
+        value = float(text) if text is not None else None
+    except ValueError:
+        return None
+    return value if value is not None and value > 0 else None
+
+
+def _classifier(files: list[AttemptFile], context: "_Context"):
+    """``classify_attempt`` of the attempt for a slot map. With the owner's
+    assigned episode every file is read by its own name only (no folder, no
+    title), as that episode, on no season the names might disagree on."""
+    if context.assigned_episode is None:
+        return lambda slots: classify_attempt(files, context.torrent_title, slots, season=context.season)
+    episode = context.assigned_episode
+    episode = int(episode) if float(episode).is_integer() else episode
+    named = [AttemptFile(f.file_ref, posixpath.basename(f.rel_path), f.size, f.kind) for f in files]
+    return lambda slots: classify_attempt(named, "", slots, lambda _text: (context.season, episode))
 
 
 def _order(episode: Episode) -> tuple:
@@ -267,7 +289,8 @@ class TidyService:
             logger.warning("[tidy] attempt %s: its manifest does not name every file; left in the inbox", attempt_id)
             return None
         files = [AttemptFile(f.id, paths[f.id], f.size, f.kind) for f in context.files]
-        episodes = classify_attempt(files, context.torrent_title, {}, season=context.season)
+        classify = _classifier(files, context)
+        episodes = classify({})
         if episodes.problem is not None:
             return await self._problem(context, episodes)
         numbers = sorted({v.episode for v in episodes.verdicts if v.episode is not None}, key=_order)
@@ -276,7 +299,7 @@ class TidyService:
                                        f"the rule's offset {context.offset} puts an episode at or below 0")
         async with self._turn():
             slots = await self._slots(context, numbers)
-        classification = classify_attempt(files, context.torrent_title, slots, season=context.season)
+        classification = classify(slots)
         if classification.problem is not None:
             return await self._problem(context, classification)
         async with downloader_lane():
@@ -320,6 +343,7 @@ class TidyService:
             positions={f.id: (f.seen_parent_id, f.seen_name) for f in rows},
             file_ids={f.id: f.file_id for f in rows},
             inbox_folder_id=attempt.inbox_folder_id,
+            assigned_episode=_assigned(attempt.problem_detail),
         )
 
     async def _still_in_inbox(self, context: _Context) -> Optional[_Context]:

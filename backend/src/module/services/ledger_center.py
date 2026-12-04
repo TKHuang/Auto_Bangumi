@@ -1,0 +1,423 @@
+"""The ledger's version center: what the WebUI reads about episodes, their
+versions and what waits for the owner, and the owner's answers to an
+attempt that stopped.
+
+Reads touch only the database (``overview``, ``episode``, ``attention``).
+An episode (slot) shows its official version (``active``), the versions
+kept in ``.versions/`` (``shelf``), the new releases waiting in the inbox
+for a decision (``awaiting``: "this episode has a new version") and the
+rejected ones; ``slot_version`` is what a decision sends back
+(``shown_slot_version``). ``legacy_without_file_id`` marks an official
+video the ledger holds no confirmed file ID of: it is never replaced
+until the owner binds its file (U6).
+
+``attention`` gathers everything that waits for the owner: ops stopped
+``needs_owner``, attempts with a problem (``ambiguous_episode``,
+``manifest_missing``, ``no_media``, ``no_extension``, the listing ones, a
+failed attempt), subtitles a committed op could not move, and leftover
+version swaps of before the ledger. Each item names the actions it takes.
+
+``AttemptActions`` answers an attempt: confirm its files (no manifest,
+``InboxService.confirm_seen_files``, #5), check again, assign the episode
+of an ``ambiguous_episode`` attempt (``InventoryNote.assigned_episode``,
+then the tidy runs), or abandon it (its files stay where they are).
+"""
+
+from __future__ import annotations
+
+import logging
+import posixpath
+from collections import defaultdict
+from collections.abc import AsyncIterator, Iterable
+from contextlib import asynccontextmanager
+from datetime import datetime
+from typing import Any, Optional
+
+from sqlalchemy import select
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from module.concurrency.mutation import serialized
+from module.domain.episode_versions import group_label
+from module.domain.ledger_states import (
+    AttemptProblem,
+    AttemptState,
+    FileKind,
+    MemberDisposition,
+    OpKind,
+    OpState,
+    Placement,
+    StepState,
+)
+from module.domain.models.bangumi import Bangumi
+from module.domain.models.episode_version import EpisodeSlot, SlotMember, VersionSwap
+from module.domain.models.ledger import CloudFile, DownloadAttempt, LedgerOp, LedgerStep
+from module.domain.models.series import Series
+from module.domain.models.torrent import Torrent
+from module.repositories.batching import in_chunks
+from module.repositories.ledger import LedgerRepository
+from module.services.inbox import InboxService, InventoryNote
+from module.services.ledger_executor import ROLLBACK_KINDS
+from module.services.ledger_ops import Decision, Result, failed_subtitles
+from module.services.legacy_swaps import RESTORED, is_leftover, swap_json
+from module.services.version_center import episode_label, member_labels
+
+logger = logging.getLogger(__name__)
+
+ATTENTION_STATES = (AttemptState.INVENTORYING, AttemptState.COMPLETE, AttemptState.FAILED)
+
+
+def _iso(value: Optional[datetime]) -> Optional[str]:
+    return value.isoformat() if value else None
+
+
+async def _rows(session: AsyncSession, model, column, ids: Iterable[int]) -> dict[int, Any]:
+    found: dict[int, Any] = {}
+    for chunk in in_chunks(set(i for i in ids if i is not None)):
+        result = await session.execute(select(model).where(column.in_(chunk)))
+        for row in result.scalars():
+            found[row.id] = row
+    return found
+
+
+def file_json(row: Optional[CloudFile]) -> Optional[dict[str, Any]]:
+    if row is None:
+        return None
+    return {
+        "file_ref": row.id, "file_id": row.file_id, "account_key": row.account_key,
+        "name": row.seen_name or posixpath.basename(row.source_rel_path or ""),
+        "source_rel_path": row.source_rel_path, "size": row.size, "mime_type": row.mime_type,
+        "kind": FileKind(row.kind).value, "placement": Placement(row.placement).value, "seen": row.seen.value
+        if hasattr(row.seen, "value") else row.seen, "seen_parent_id": row.seen_parent_id,
+        "attempt_id": row.attempt_id, "op_id": row.op_id,
+    }
+
+
+class _View:
+    """One read of the version center: rows fetched in batches."""
+
+    def __init__(self, session: AsyncSession):
+        self.session = session
+
+    async def slots_json(self, slots: list[EpisodeSlot]) -> list[dict[str, Any]]:
+        members_by_slot: dict[int, list[SlotMember]] = defaultdict(list)
+        for chunk in in_chunks([s.id for s in slots]):
+            result = await self.session.execute(
+                select(SlotMember).where(SlotMember.slot_id.in_(chunk)).order_by(SlotMember.first_seen_at,
+                                                                                   SlotMember.id))
+            for m in result.scalars():
+                members_by_slot[m.slot_id].append(m)
+        members = [m for ms in members_by_slot.values() for m in ms]
+        files = await _rows(self.session, CloudFile, CloudFile.id, (m.file_ref for m in members))
+        torrents = await _rows(self.session, Torrent, Torrent.id, (m.torrent_id for m in members))
+        return [self.slot_json(s, members_by_slot[s.id], files, torrents) for s in slots]
+
+    def slot_json(self, slot: EpisodeSlot, members: list[SlotMember], files: dict[int, CloudFile],
+                  torrents: dict[int, Torrent]) -> dict[str, Any]:
+        labels = member_labels(members)
+        active = next((m for m in members if m.id == slot.active_member_id), None)
+        active_file = files.get(active.file_ref) if active is not None and active.file_ref else None
+
+        def member(m: SlotMember) -> dict[str, Any]:
+            torrent = torrents.get(m.torrent_id)
+            return {
+                "member_id": m.id, "torrent_id": m.torrent_id, "torrent_name": torrent.name if torrent else "",
+                "bangumi_id": torrent.bangumi_id if torrent else None,
+                "group_name": group_label(m.group_key), "label": labels.get(m.id, ""),
+                "release_version": m.release_version, "version_marked": m.version_marked,
+                "edition_kind": m.edition_kind.value if m.edition_kind else None, "edition_label": m.edition_label,
+                "disposition": MemberDisposition(m.disposition).value, "file_state": m.file_state.value
+                if hasattr(m.file_state, "value") else m.file_state,
+                "is_active": m.id == slot.active_member_id, "first_seen_at": _iso(m.first_seen_at),
+                "file_size": m.file_size, "file": file_json(files.get(m.file_ref)) if m.file_ref else None,
+            }
+
+        def where(m: SlotMember) -> Optional[Placement]:
+            row = files.get(m.file_ref) if m.file_ref else None
+            return Placement(row.placement) if row is not None else None
+
+        others = [m for m in members if m.id != slot.active_member_id]
+        awaiting = [member(m) for m in others
+                    if MemberDisposition(m.disposition) is MemberDisposition.AWAITING_OWNER
+                    and where(m) is Placement.INBOX]
+        legacy = active is not None and (active_file is None or Placement(active_file.placement)
+                                         is not Placement.OFFICIAL or active_file.account_key == "legacy")
+        return {
+            "slot_id": slot.id, "series_id": slot.series_id, "season": slot.season,
+            "episode_key": slot.episode_key, "label": episode_label(slot.episode_key),
+            "official_name": slot.official_name, "slot_version": slot.version, "op_id": slot.op_id,
+            "busy": slot.op_id is not None,
+            "active": member(active) if active is not None else None,
+            "legacy_without_file_id": legacy,
+            "shelf": [member(m) for m in others if where(m) is Placement.SHELF],
+            "awaiting": awaiting,
+            "rejected": [member(m) for m in others
+                         if MemberDisposition(m.disposition) is MemberDisposition.REJECTED],
+            "has_new_version": bool(awaiting),
+        }
+
+
+async def overview(session: AsyncSession, *, inbox_path: Optional[str], bangumi_id: Optional[int] = None,
+                   waiting_only: bool = False) -> dict[str, Any]:
+    """Every rule's episodes, grouped by series and season (rules sharing a
+    folder share its episodes); ``waiting_only``: only episodes with a new
+    release waiting for the owner."""
+    query = select(Bangumi).where(Bangumi.deleted.is_(False)).order_by(Bangumi.id)
+    if bangumi_id is not None:
+        query = select(Bangumi).where(Bangumi.id == bangumi_id)
+    rules = list((await session.execute(query)).scalars())
+    series_rows = await _rows(session, Series, Series.id, (r.series_id for r in rules))
+    groups: dict[tuple[int, int], list[Bangumi]] = defaultdict(list)
+    for rule in rules:
+        series = series_rows.get(rule.series_id)
+        if series is not None:
+            groups[(series.id, series.season if series.season is not None else 1)].append(rule)
+    view = _View(session)
+    shows = []
+    for (series_id, season), owners in groups.items():
+        slots = list((await session.execute(
+            select(EpisodeSlot).where(EpisodeSlot.series_id == series_id, EpisodeSlot.season == season)
+            .order_by(EpisodeSlot.episode_key))).scalars())
+        episodes = await view.slots_json(slots)
+        if waiting_only:
+            episodes = [e for e in episodes if e["has_new_version"]]
+            if not episodes:
+                continue
+        shows.append({
+            "series_id": series_id, "season": season, "title": series_rows[series_id].canonical_title or "",
+            "bangumi_ids": [r.id for r in owners], "waiting_count": sum(e["has_new_version"] for e in episodes),
+            "episodes": episodes,
+        })
+    return {"inbox_path": inbox_path, "shows": shows,
+            "waiting_count": sum(s["waiting_count"] for s in shows)}
+
+
+async def episode(session: AsyncSession, slot_id: int) -> Optional[dict[str, Any]]:
+    """One episode with its versions and the ledger ops that changed it."""
+    slot = await session.get(EpisodeSlot, slot_id, populate_existing=True)
+    if slot is None:
+        return None
+    (detail,) = await _View(session).slots_json([slot])
+    op_ids = set((await session.execute(
+        select(LedgerStep.op_id).where(LedgerStep.target_slot_id == slot_id).distinct())).scalars())
+    ops = await _rows(session, LedgerOp, LedgerOp.id, op_ids)
+    detail["ops"] = [op_json(op) for op in sorted(ops.values(), key=lambda o: o.id, reverse=True)[:20]]
+    return detail
+
+
+def op_json(op: LedgerOp) -> dict[str, Any]:
+    return {
+        "op_id": op.id, "kind": OpKind(op.kind).value, "trigger": op.trigger.value
+        if hasattr(op.trigger, "value") else op.trigger, "state": OpState(op.state).value,
+        "attempt_id": op.attempt_id, "shown_slot_version": op.shown_slot_version,
+        "error_code": op.error_code, "error_detail": op.error_detail, "legacy_swap_id": op.legacy_swap_id,
+        "created_at": _iso(op.created_at), "finished_at": _iso(op.finished_at),
+    }
+
+
+async def _waiting_op(session: AsyncSession, op: LedgerOp) -> dict[str, Any]:
+    steps = list((await session.execute(
+        select(LedgerStep).where(LedgerStep.op_id == op.id).order_by(LedgerStep.seq))).scalars())
+    files = await _rows(session, CloudFile, CloudFile.id, (s.file_ref for s in steps))
+    rolling = any(s.compensates is not None for s in steps)
+    placed = any(s.compensates is None and s.target_slot_id is not None
+                 and Placement(s.to_placement) is Placement.OFFICIAL and StepState(s.state) is StepState.VERIFIED
+                 and FileKind(files[s.file_ref].kind) is FileKind.VIDEO for s in steps)
+    recovery = any(s.compensates is None and Placement(s.to_placement) is Placement.RECOVERY for s in steps)
+    actions = ["retry"]
+    if not rolling and not placed and recovery and OpKind(op.kind) in ROLLBACK_KINDS:
+        actions += ["rollback", "restore"]
+    item = op_json(op)
+    item.update(
+        slots=sorted({s.target_slot_id for s in steps if s.target_slot_id is not None}),
+        rolling_back=rolling, placed=placed,
+        in_recovery=[f.id for f in files.values() if Placement(f.placement) is Placement.RECOVERY],
+        steps=[{"seq": s.seq, "action": s.action.value if hasattr(s.action, "value") else s.action,
+                "state": StepState(s.state).value, "required": bool(s.required), "detail": s.detail,
+                "to_placement": Placement(s.to_placement).value, "compensates": s.compensates,
+                "file": file_json(files.get(s.file_ref))} for s in steps],
+        actions=actions,
+    )
+    return item
+
+
+_ATTEMPT_ACTIONS: dict[AttemptProblem, list[str]] = {
+    AttemptProblem.AMBIGUOUS_EPISODE: ["assign_episode", "abandon"],
+    AttemptProblem.MANIFEST_MISSING: ["recheck"],
+    AttemptProblem.WAITING_LISTING: ["recheck"],
+    AttemptProblem.INCOMPLETE_LISTING: ["recheck"],
+    AttemptProblem.NO_MEDIA: ["recheck", "abandon"],
+    AttemptProblem.NO_EXTENSION: ["recheck", "abandon"],
+}
+
+
+async def _attempt_json(session: AsyncSession, attempt: DownloadAttempt,
+                        torrents: dict[int, Torrent]) -> dict[str, Any]:
+    note = InventoryNote.read(attempt.problem_detail)
+    problem = AttemptProblem(attempt.problem) if attempt.problem else None
+    state = AttemptState(attempt.state)
+    actions = list(_ATTEMPT_ACTIONS.get(problem, []))
+    if problem is AttemptProblem.MANIFEST_MISSING and note.confirmable and note.confirmed is None:
+        actions.insert(0, "confirm_files")
+    if state is AttemptState.FAILED:
+        actions = ["abandon"]
+    files = await LedgerRepository(session).files_of_attempt(attempt.id)
+    torrent = torrents.get(attempt.torrent_id)
+    return {
+        "attempt_id": attempt.id, "torrent_id": attempt.torrent_id, "torrent_name": torrent.name if torrent else "",
+        "bangumi_id": torrent.bangumi_id if torrent else None, "state": state.value,
+        "problem": problem.value if problem else None, "message": note.message,
+        "missing": note.missing, "foreign": note.foreign, "downloading": note.downloading, "lost": note.lost,
+        "confirmable": note.confirmable, "assigned_episode": note.assigned_episode,
+        "next_check_at": _iso(attempt.next_check_at), "created_at": _iso(attempt.created_at),
+        "files": [file_json(f) for f in files], "actions": actions,
+    }
+
+
+async def attention(session: AsyncSession, *, account_key: Optional[str] = None) -> dict[str, Any]:
+    """What waits for the owner, by kind, each item with its actions."""
+    op_query = select(LedgerOp).where(LedgerOp.state == OpState.NEEDS_OWNER).order_by(LedgerOp.id)
+    if account_key is not None:
+        op_query = op_query.where(LedgerOp.account_key == account_key)
+    ops = [await _waiting_op(session, op) for op in (await session.execute(op_query)).scalars()]
+    attempt_query = select(DownloadAttempt).where(DownloadAttempt.state.in_(ATTENTION_STATES),
+                                                  DownloadAttempt.problem.is_not(None)).order_by(DownloadAttempt.id)
+    if account_key is not None:
+        attempt_query = attempt_query.where(DownloadAttempt.account_key == account_key)
+    attempts = list((await session.execute(attempt_query)).scalars())
+    torrents = await _rows(session, Torrent, Torrent.id, (a.torrent_id for a in attempts))
+    attempt_items = [await _attempt_json(session, a, torrents) for a in attempts]
+    subtitle_slots = sorted(set((await session.execute(
+        select(LedgerStep.target_slot_id).join(LedgerOp, LedgerOp.id == LedgerStep.op_id)
+        .where(LedgerStep.state == StepState.FAILED, LedgerStep.required.is_(False),
+               LedgerStep.target_slot_id.is_not(None), LedgerOp.state == OpState.COMMITTED))).scalars()))
+    subtitles = []
+    for slot_id in subtitle_slots:
+        refs = await failed_subtitles(session, slot_id)
+        if not refs:
+            continue
+        slot = await session.get(EpisodeSlot, slot_id)
+        rows = await LedgerRepository(session).files(refs)
+        details = dict((await session.execute(
+            select(LedgerStep.file_ref, LedgerStep.detail).where(LedgerStep.file_ref.in_(refs),
+                                                                 LedgerStep.state == StepState.FAILED))).all())
+        subtitles.append({
+            "slot_id": slot_id, "episode_key": slot.episode_key if slot else None,
+            "official_name": slot.official_name if slot else None,
+            "files": [dict(file_json(r), detail=details.get(r.id)) for r in rows],
+            "actions": ["retry_subtitles"],
+        })
+    swaps = list((await session.execute(select(VersionSwap).order_by(VersionSwap.id))).scalars())
+    slots = await _rows(session, EpisodeSlot, EpisodeSlot.id, (w.slot_id for w in swaps))
+    leftovers = [swap_json(w, slots.get(w.slot_id)) for w in swaps
+                 if is_leftover(w) and w.error_code != RESTORED]
+    return {
+        "ops": ops, "attempts": attempt_items, "subtitles": subtitles, "legacy_swaps": leftovers,
+        "count": len(ops) + len(attempt_items) + len(subtitles) + len(leftovers),
+    }
+
+
+class AttemptActions:
+    """The owner's answers to an attempt that waits; ``inbox`` and ``tidy``
+    of the drive's account."""
+
+    def __init__(self, session: AsyncSession, inbox: InboxService, tidy):
+        self.session = session
+        self.inbox = inbox
+        self.tidy = tidy
+        self.repo = LedgerRepository(session)
+
+    @asynccontextmanager
+    async def _turn(self) -> AsyncIterator[None]:
+        async with serialized(self.session):
+            try:
+                yield
+            except BaseException:
+                await self.session.rollback()
+                raise
+            await self.session.commit()
+
+    async def _attempt(self, attempt_id: int) -> Optional[DownloadAttempt]:
+        attempt = await self.session.get(DownloadAttempt, attempt_id, populate_existing=True)
+        if attempt is None or attempt.account_key != self.inbox.drive.account_key:
+            return None
+        return attempt
+
+    async def confirm_files(self, attempt_id: int) -> Decision:
+        """No manifest: "these N files are all of it" (#5)."""
+        action = "confirm_files"
+        async with self._turn():
+            attempt = await self._attempt(attempt_id)
+        if attempt is None:
+            return Decision(action, Result.REFUSED, code="not_found")
+        if not await self.inbox.confirm_seen_files(attempt_id):
+            return Decision(action, Result.REFUSED, code="not_confirmable",
+                            detail="the files changed or the attempt no longer waits for this")
+        async with self._turn():
+            attempt = await self._attempt(attempt_id)
+            state = AttemptState(attempt.state).value
+        if state == AttemptState.COMPLETE.value:
+            await self.tidy.tidy(attempt_id)
+        return Decision(action, Result.DONE, detail=state)
+
+    async def recheck(self, attempt_id: int) -> Decision:
+        """Check again now: the inventory of one still inventorying, the
+        tidy of a complete one whose problem the tidy wrote."""
+        action = "recheck"
+        async with self._turn():
+            attempt = await self._attempt(attempt_id)
+            if attempt is None:
+                return Decision(action, Result.REFUSED, code="not_found")
+            state = AttemptState(attempt.state)
+            problem = AttemptProblem(attempt.problem) if attempt.problem else None
+            if state is AttemptState.COMPLETE and problem is not None:
+                await self.repo.set_attempt_problem(attempt_id, None, attempt.problem_detail, None)
+        if state is AttemptState.INVENTORYING:
+            after = await self.inbox.reinventory(attempt_id)
+            if after is AttemptState.COMPLETE:
+                await self.tidy.tidy(attempt_id)
+            return Decision(action, Result.DONE, detail=after.value if after else "")
+        if state is AttemptState.COMPLETE:
+            result = await self.tidy.tidy(attempt_id)
+            problem = result.problem.value if result is not None and result.problem else None
+            return Decision(action, Result.NEEDS_OWNER if problem else Result.DONE, code=problem,
+                            op_id=result.op_id if result else None)
+        return Decision(action, Result.REFUSED, code="nothing_to_check", detail=state.value)
+
+    async def assign_episode(self, attempt_id: int, episode: float) -> Decision:
+        """The owner says every video of an ``ambiguous_episode`` attempt is
+        ``episode``; the tidy places it so."""
+        action = "assign_episode"
+        if episode <= 0:
+            return Decision(action, Result.REFUSED, code="invalid_episode")
+        async with self._turn():
+            attempt = await self._attempt(attempt_id)
+            if attempt is None:
+                return Decision(action, Result.REFUSED, code="not_found")
+            if AttemptState(attempt.state) is not AttemptState.COMPLETE or (
+                    attempt.problem and AttemptProblem(attempt.problem) is not AttemptProblem.AMBIGUOUS_EPISODE):
+                return Decision(action, Result.REFUSED, code="not_ambiguous")
+            note = InventoryNote.read(attempt.problem_detail)
+            note.assigned_episode = f"{episode:g}"
+            await self.repo.set_attempt_problem(attempt_id, None, note.text(), None)
+        result = await self.tidy.tidy(attempt_id)
+        if result is not None and result.problem is not None:
+            return Decision(action, Result.NEEDS_OWNER, code=result.problem.value)
+        return Decision(action, Result.DONE, op_id=result.op_id if result else None)
+
+    async def abandon(self, attempt_id: int) -> Decision:
+        """The owner gives up on an attempt: it is ``abandoned``; its files
+        stay where they are, the ledger places none of them."""
+        action = "abandon"
+        async with self._turn():
+            attempt = await self._attempt(attempt_id)
+            if attempt is None:
+                return Decision(action, Result.REFUSED, code="not_found")
+            state = AttemptState(attempt.state)
+            if state not in (AttemptState.COMPLETE, AttemptState.FAILED, AttemptState.INVENTORYING):
+                return Decision(action, Result.REFUSED, code="cannot_abandon", detail=state.value)
+            held = [f.id for f in await self.repo.files_of_attempt(attempt_id) if f.op_id is not None]
+            if held:
+                return Decision(action, Result.CONFLICT, code="op_in_flight")
+            if not await self.repo.advance_attempt(attempt_id, state, AttemptState.ABANDONED):
+                return Decision(action, Result.CONFLICT, code="changed")
+        return Decision(action, Result.DONE)

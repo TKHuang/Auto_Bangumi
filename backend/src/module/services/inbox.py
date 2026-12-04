@@ -326,6 +326,10 @@ class InventoryNote:
     malformed value stays malformed (``_owner_manifest``) and is never
     taken for no value."""
     message: str = ""
+    assigned_episode: Optional[str] = None
+    """The episode the owner said every video of a complete attempt is
+    (``ambiguous_episode``), as text (``"3"``, ``"12.5"``): the tidy reads
+    each file as that episode, whatever its names say."""
 
     @classmethod
     def read(cls, text: Optional[str]) -> "InventoryNote":
