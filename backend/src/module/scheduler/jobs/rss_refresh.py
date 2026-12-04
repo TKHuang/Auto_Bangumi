@@ -582,8 +582,9 @@ async def run_refresh_once(rss_id: int | None = None) -> RefreshRunResult:
                     )
                     await session.commit()
 
-                    await _trigger_downloads(session, downloader)
-                    await session.commit()
+                    if not ledger_enabled(settings):
+                        await _trigger_downloads(session, downloader)
+                        await session.commit()
 
                 if ledger_enabled(settings):
                     await _trigger_downloads(session, downloader)
