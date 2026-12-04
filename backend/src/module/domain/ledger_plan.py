@@ -571,14 +571,17 @@ _PURGEABLE = (Placement.INBOX, Placement.PREPARED, Placement.RECOVERY, Placement
 def plan_purge(files: Sequence[LedgerFile]) -> PlanResult:
     """The owner deletes a card with its files: every ledger file of it that
     is not already gone goes to the trash, videos first. The op claims the
-    slots of the files it trashes, so no other op changes them meanwhile."""
+    slots of the files it trashes, so no other op changes them meanwhile.
+    Every step is required, a subtitle too: the card goes only once each
+    file is trashed or left to the owner (skipped), never with one the
+    drive refused to trash."""
     authorized = _authorize(files)
     b = _Builder(authorized)
     order = sorted(authorized.values(), key=lambda f: (f.kind is not FileKind.VIDEO, f.id))
     slots: set[int] = set()
     for f in order:
         if f.placement in _PURGEABLE:
-            b.step(f.id, StepAction.TRASH, None, None, Placement.TRASH, required=f.kind is FileKind.VIDEO)
+            b.step(f.id, StepAction.TRASH, None, None, Placement.TRASH, required=True)
             if f.slot_id is not None:
                 slots.add(f.slot_id)
     return b.plan(OpKind.PURGE, OpTrigger.OWNER, None, frozenset(slots))

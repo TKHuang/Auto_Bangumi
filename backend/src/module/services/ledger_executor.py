@@ -106,7 +106,7 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from module.concurrency.mutation import downloader_lane, serialized
-from module.domain.inbox_paths import inbox_path
+from module.domain.inbox_paths import clean_cloud_path, inbox_path
 from module.domain.ledger_plan import OpPlan
 from module.domain.ledger_states import (
     FileKind,
@@ -135,7 +135,7 @@ from module.services.downloader.cloud_drive import (
     FileStat,
     WriteOutcomeUnknown,
 )
-from module.services.inbox import IN_INBOX, PLACE_UNKNOWN, folder_place
+from module.services.inbox import DRIVE_ROOT_IDS, IN_INBOX, PLACE_UNKNOWN, folder_place
 
 logger = logging.getLogger(__name__)
 
@@ -147,6 +147,7 @@ NAME_TAKEN = "name_taken"
 SUBTITLE_FAILED = "subtitle_failed"
 FILE_LOST = "file_lost"
 MOVED_ELSEWHERE = "moved_elsewhere"
+LEFT_LIBRARY = "left_library"
 LEDGER_REFUSED = "ledger_refused"
 UNSUPPORTED = "unsupported_action"
 WRITE_REFUSED = "write_refused"
@@ -155,6 +156,8 @@ NOT_ROLLED_BACK = "not_rolled_back"
 ROLLBACK_KINDS: frozenset[OpKind] = frozenset({OpKind.REPLACE, OpKind.SWITCH, OpKind.RESTORE})
 """Ops that move the official video to ``recovery/`` and may roll back."""
 _RUNNABLE: frozenset[OpState] = frozenset({OpState.RUNNING, OpState.PLACED, OpState.ROLLING_BACK})
+_IN_LIBRARY: frozenset[Placement] = frozenset({Placement.OFFICIAL, Placement.SHELF})
+_CHAIN_DEPTH = 32
 
 
 def stem_key(name: str) -> str:
@@ -231,6 +234,8 @@ class _File:
     """The ``prepared/`` and ``recovery/`` folders of the ops that had a
     step of this file: an ``inbox`` file a step left there (a subtitle
     whose move failed after its rename) is still AutoBangumi's."""
+    placement: Optional[Placement] = None
+    """Where the ledger had the file when the turn read it."""
 
 
 @dataclass(frozen=True)
@@ -280,6 +285,7 @@ class LedgerExecutor:
         self.session = session
         self.drive = drive
         self.repo = LedgerRepository(session)
+        self.library = clean_cloud_path(library_path)
         self.inbox = inbox_path(library_path, inbox)
         self.sleep = sleep
         self.settle_delays = tuple(settle_delays)
@@ -480,7 +486,7 @@ class LedgerExecutor:
                 kind = OpKind(op.kind)
                 steps = [_Step.of(s) for s in await self.repo.steps(op_id)]
                 files = {f.id: _File(f.id, f.file_id, FileKind(f.kind), await self._inbox_of(f),
-                                     await self._op_folders(f))
+                                     await self._op_folders(f), Placement(f.placement))
                          for f in await self.repo.files({s.file_ref for s in steps})}
                 folders = (op.prepared_folder_id, op.recovery_folder_id)
             if state not in _RUNNABLE:
@@ -610,6 +616,7 @@ class LedgerExecutor:
         sent = step.state is StepState.SENT
         last: Optional[str] = None
         refused: Optional[DriveError] = None
+        uncertain = False
         delays = iter(self.settle_delays)
         while True:
             found = await self.drive.stat(f.file_id)
@@ -640,7 +647,7 @@ class LedgerExecutor:
             if needed == last:
                 delay = next(delays, None)
                 if delay is None:
-                    if refused is not None and not isinstance(refused, WriteOutcomeUnknown) and not step.required:
+                    if self._refused_for_good(step, refused, uncertain):
                         return await self._stop(op_id, step, _Stop(
                             WRITE_REFUSED, f"the {needed} was refused ({refused}) and it still reads in {parent}",
                             found))
@@ -659,7 +666,39 @@ class LedgerExecutor:
                 refused = await self._send(step, sent, lambda: self.drive.rename(f.file_id, step.to_name))
             else:
                 refused = await self._send(step, sent, lambda: self.drive.move(f.file_id, to))
+            uncertain = uncertain or isinstance(refused, WriteOutcomeUnknown)
             sent, last, delays = True, needed, iter(self.settle_delays)
+
+    @staticmethod
+    def _refused_for_good(step: _Step, refused: Optional[DriveError], uncertain: bool) -> bool:
+        """After every settle delay the file still reads where it was: the
+        drive's answer to the last write of this pass was a refusal. A
+        subtitle (not required) fails at once; a required step only when no
+        write of this pass went unanswered (``WriteOutcomeUnknown``), so no
+        write of it may still land."""
+        if refused is None or isinstance(refused, WriteOutcomeUnknown):
+            return False
+        return not step.required or not uncertain
+
+    async def _under_root(self, folder_id: Optional[str], root: str) -> Optional[bool]:
+        """Whether the folder ``folder_id`` is ``root`` or below it, read up
+        its parent chain to the drive's root; None when a link of it is not
+        visible or the chain is deeper than the limit. A link that is
+        trashed, gone or not a folder is not under it."""
+        names: list[str] = []
+        current = folder_id
+        for _ in range(_CHAIN_DEPTH):
+            if current in DRIVE_ROOT_IDS:
+                path = "/" + "/".join(reversed(names))
+                return path == root or path.startswith(root.rstrip("/") + "/")
+            found = await self.drive.stat(current)
+            if found.seen is Seen.NOT_VISIBLE:
+                return None
+            if found.seen is not Seen.LIVE or found.entry is None or not found.entry.is_folder:
+                return False
+            names.append(found.entry.name)
+            current = found.entry.parent_id
+        return None
 
     @staticmethod
     def _parent(to_parent: Optional[str], placement: Placement,
@@ -713,7 +752,9 @@ class LedgerExecutor:
     async def _elsewhere(self, op_id: int, kind: Optional[OpKind], step: _Step, stop: _Stop) -> _Outcome:
         """A file the owner moved away from where the op found it: a PURGE's
         trash step skips it (it is the owner's now, never trashed); any
-        other step stops ``moved_elsewhere``."""
+        other step stops ``moved_elsewhere``. A skip keeps the ledger's last
+        place of the file: a place outside the library never becomes a
+        place an op may take the file from."""
         if kind is not OpKind.PURGE or step.action is not StepAction.TRASH:
             return await self._stop(op_id, step, stop)
         async with self._turn():
@@ -721,9 +762,6 @@ class LedgerExecutor:
             if StepState(row.state) not in (StepState.PENDING, StepState.FAILED):
                 skipped = False
             else:
-                if stop.found is not None:
-                    parent, name = stop.found.position
-                    await self.repo.record_seen(step.file_ref, stop.found.seen, parent_id=parent, name=name)
                 skipped = await self.repo.advance_step(step.id, StepState(row.state), StepState.SKIPPED,
                                                        detail=f"{stop.code}: {stop.detail}; left to the owner")
         if not skipped:
@@ -783,11 +821,16 @@ class LedgerExecutor:
         after each settle delay, then wait for the next pass. A file the
         owner moved away from where the op found it is never trashed: a
         PURGE skips it (the owner took it out of the library), any other op
-        stops ``moved_elsewhere``."""
+        stops ``moved_elsewhere``. So is a file whose folder the owner moved
+        out of the root its place is under (the library for an official or
+        shelved file, else the inbox), read up the folder chain before the
+        trash is sent. A refusal fails a subtitle at once and a required
+        step once no write of the pass went unanswered."""
         sources = self._sources(step, steps, folders)
         sent = step.state is StepState.SENT
         sent_now = False
         refused: Optional[DriveError] = None
+        uncertain = False
         delays = iter(self.settle_delays)
         while True:
             found = await self.drive.stat(f.file_id)
@@ -796,8 +839,7 @@ class LedgerExecutor:
             if found.seen is Seen.NOT_VISIBLE or (sent_now and found.seen is Seen.LIVE):
                 delay = next(delays, None)
                 if delay is None:
-                    if sent_now and refused is not None and not isinstance(refused, WriteOutcomeUnknown) \
-                            and not step.required:
+                    if sent_now and self._refused_for_good(step, refused, uncertain):
                         return await self._stop(op_id, step, _Stop(
                             WRITE_REFUSED, f"the trash was refused ({refused}) and it still reads live", found))
                     return _Outcome.WAIT
@@ -807,11 +849,20 @@ class LedgerExecutor:
             if parent not in sources:
                 return await self._elsewhere(op_id, kind, step, _Stop(
                     MOVED_ELSEWHERE, f"read back in {parent} as {name!r}, not where the op found it", found))
+            if f.inbox_folder_id is None:
+                root = self.library if f.placement in _IN_LIBRARY else self.inbox
+                inside = await self._under_root(parent, root)
+                if inside is None:
+                    return _Outcome.WAIT
+                if not inside:
+                    return await self._elsewhere(op_id, kind, step, _Stop(
+                        LEFT_LIBRARY, f"its folder {parent} is no longer under {root}", found))
             if f.inbox_folder_id is not None:
                 moved = await self._left_inbox(op_id, step, f, found, kind=kind)
                 if moved is not None:
                     return moved
             refused = await self._send(step, sent, lambda: self.drive.trash(f.file_id))
+            uncertain = uncertain or isinstance(refused, WriteOutcomeUnknown)
             sent = sent_now = True
             delays = iter(self.settle_delays)
 
@@ -855,9 +906,10 @@ class LedgerExecutor:
         the op for the owner; a subtitle (not required) only fails itself.
         The step that puts the new video official in an op that already
         took the old one to ``recovery/`` rolls the op back instead, when
-        its move was never sent or the new video reads trashed or gone: the
-        new video is surely not in the Season folder and no move of it is
-        in flight."""
+        its move was never sent, the drive refused it for good
+        (``write_refused``) or the new video reads trashed or gone: the new
+        video is surely not in the Season folder and no move of it is in
+        flight."""
         detail = f"{stop.code}: {stop.detail}"
         if not step.required:
             detail = f"{SUBTITLE_FAILED}: {detail}"
@@ -874,7 +926,7 @@ class LedgerExecutor:
                 state, kind = OpState(op.state), OpKind(op.kind)
                 error = dict(error_code=stop.code, error_detail=f"step {step.seq}: {stop.detail}")
                 if state is OpState.RUNNING and kind in ROLLBACK_KINDS and step.original and (
-                        never_sent or stop.code == FILE_LOST):
+                        never_sent or stop.code in (FILE_LOST, WRITE_REFUSED)):
                     rolled = await self._roll_back_after(op_id, kind, step, error)
                 if not rolled:
                     await self.repo.advance(op_id, state, OpState.NEEDS_OWNER, **error)

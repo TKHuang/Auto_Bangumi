@@ -2,6 +2,7 @@ OldNeverTrashed fail
 SlotPlaysVerified pass
 EndsPlaying pass
 NoSilentGap pass
+NoStrandedRefusal pass
 CommittedKeepsOld fail
 OneOfficial pass
 NoStaleAct pass

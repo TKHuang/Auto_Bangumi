@@ -128,14 +128,15 @@ Outside the model, covered by `test_rc01_rc13_u4.py`: the hop through `ops/<op>/
 
 # One owner decision (LedgerSwap, `model-swap/`)
 
-The owner replaces an episode's official video with a release waiting in the inbox (REPLACE), switches to a version on the shelf (SWITCH), or trashes a release (REJECT), from a page that showed the slot at some version. REPLACE and SWITCH prepare the new video into `ops/<op>/prepared/`, set the old one aside into `ops/<op>/recovery/`, place the new one under the official name, and shelve the old one into `.versions/`. The cloud lands moves later and in order, `(1)` on a taken name; the owner may save another video under the official name at any time and move the new video away before it lands; the executor may crash after any action.
+The owner replaces an episode's official video with a release waiting in the inbox (REPLACE), switches to a version on the shelf (SWITCH), or trashes a release (REJECT), from a page that showed the slot at some version. REPLACE and SWITCH prepare the new video into `ops/<op>/prepared/`, set the old one aside into `ops/<op>/recovery/`, place the new one under the official name, and shelve the old one into `.versions/`. The cloud lands moves later and in order, `(1)` on a taken name, or refuses a call outright (HTTP 403); the owner may save another video under the official name at any time and move the new video away before it lands; the executor may crash after any action.
 
 | Rule | Plain sentence | Harm when broken |
 |---|---|---|
 | `OldNeverTrashed` | The old official video is never in the trash: it waits in `recovery/` and ends on the shelf. | The episode's only good copy is lost when the new one cannot go in (#9, decision 1). |
 | `SlotPlaysVerified` | The slot plays the new video only once `stat` read it in the Season folder under the official name. | The episode points at a file that is not there. |
 | `EndsPlaying` | A REPLACE or SWITCH that ends by itself (committed or rolled back) leaves the slot's video under the official name. | An empty episode with nothing for the owner to do. |
-| `NoSilentGap` | The episode is left with no video under the name only when the owner's file holds it, and then the old video waits in `recovery/` (or never moved). | The automatic compensation (#9) is missing. |
+| `NoSilentGap` | The episode is left with no video under the name only when the owner's file holds it or the drive refused a move, and then the old video waits in `recovery/` (or never moved). | The automatic compensation (#9) is missing. |
+| `NoStrandedRefusal` | A step the drive refused never leaves the op running with nothing to send: the official move rolls back, any other step stops `needs_owner`. | The old video sits in `recovery/` with the op `running`, and `/ledger/attention` never shows it (U5a review, Sol R1 #3). |
 | `CommittedKeepsOld` | A committed REPLACE or SWITCH plays the new video and keeps the old one on the shelf. | The old version cannot be switched back to. |
 | `OneOfficial` | Never two videos under the official name. | Jellyfin shows two copies of the episode (#10). |
 | `NoStaleAct` | A decision from a page that showed an older slot version never runs (`version_conflict`). | A stale tab replaces or rejects a version the owner never saw (stale-view). |
@@ -149,6 +150,7 @@ The owner replaces an episode's official video with a release waiting in the inb
 | `NoCompensate.cfg` | a new video that cannot go in stops the op with the old one in `recovery/` | `NoSilentGap` fails |
 | `IgnoreShown.cfg` | a decision runs whatever version its page showed | `NoStaleAct` fails |
 | `DoneOnReject.cfg` | committing a REJECT marks the torrent renamed | `RejectNeverDone` fails |
+| `RefusedWaits.cfg` | a required step the drive refused waits `sent` (the executor before `_refused_for_good`) | `NoStrandedRefusal` fails |
 
 | Model action | Code |
 |---|---|
@@ -156,10 +158,11 @@ The owner replaces an episode's official video with a release waiting in the inb
 | `Interfere` | any other change of the slot first (a refresh, another tab, an auto upgrade) bumping `episode_slot.version` |
 | `Send` | `_step`: `_guard_official` before the first step and before the move into `recovery/` (another video of the official stem stops it `name_taken`, the old video unmoved), `_check_name` before the official move, then `_send` |
 | `Call`, `Land` | `drive.move` / `drive.trash`; a move of a file no longer where the call found it does nothing (PikPak runs one account's moves in order) |
+| `Refuse`, `GiveUp` | `_send` answered with a `DriveError` that is not `WriteOutcomeUnknown`; after the settle reads the file still at its source and no write of the pass unanswered, `_refused_for_good` then `_stop` `write_refused` (the official move: `_roll_back_after`) |
 | `Read` | the `stat` that opens each pass; the official move's verified branch is `verify_step` + `_bind_member` (the slot follows); the tail's is `_commit` + `_member_follows` + `_project_torrent` (REJECT never marks the torrent) |
-| `CannotPlace` | `_stop` -> `_roll_back_after`: the official step was never sent or its file is lost, `recovery/` verified, no step `sent`: `add_compensation` and `rolling_back`; else `needs_owner` |
+| `CannotPlace` | `_stop` -> `_roll_back_after`: the official step was never sent, was refused or its file is lost, `recovery/` verified, no step `sent`: `add_compensation` and `rolling_back`; else `needs_owner` |
 | `Back` (the `back` step) | `_compensate`: the old video from `recovery/` to its old name; a taken name stops it `needs_owner` with the old video in `recovery/` (`/ledger/ops/{id}/rollback` later) |
 | `StrangerTakes`, `StealNew` | the owner saving a video under the official name, moving the release out of the inbox or `prepared/` |
 | `Crash` | any await; `recover_running_ops` resumes `running`, `placed` and `rolling_back` ops |
 
-Outside the model, covered by `test_rc01_rc14_u5a.py` (a REPLACE crashed after each of its 29 cloud calls, crash points 1 to 40, each rerun to one official video and one `.versions/` copy; SWITCH, REJECT, PURGE, take back and the compensations by scenario), `test_u5a_legacy_swaps.py` and `test_u5a_api.py`: subtitles and the plan B shelf copy (`required=0`), PURGE, take back from the trash, the owner's `retry` and `rollback`, a `legacy` or ID-less official video (refused), the probe and restore of a swap from before the ledger, and the API's answers.
+Outside the model, covered by `test_rc01_rc14_u5a.py` (a REPLACE crashed after each of its 29 cloud calls, crash points 1 to 40, each rerun to one official video and one `.versions/` copy; SWITCH, REJECT, PURGE, take back and the compensations by scenario), `test_u5a_legacy_swaps.py` and `test_u5a_api.py`: subtitles and the plan B shelf copy (`required=0`), PURGE, take back from the trash, the owner's `retry` and `rollback`, a `legacy` or ID-less official video (refused), the probe and restore of a swap from before the ledger, and the API's answers. `test_u5a_fix1.py` covers the first U5a review round: a PURGE that skips a video moved out of the library (alone or with its Season folder) and never takes its new place for a source, a PURGE that waits on a refused subtitle, a refused official move that rolls back, a SWITCH that moves each cut's own subtitles, a legacy restore from a season only migration 0020 carried over and its guards, and the restore noted by whichever run commits it.

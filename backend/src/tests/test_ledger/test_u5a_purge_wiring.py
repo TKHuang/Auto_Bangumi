@@ -64,6 +64,7 @@ async def test_deleting_a_card_with_its_files_purges_only_its_ledger_files(ow):
 async def test_a_purge_skips_a_file_the_owner_moved_out_of_the_library(ow):
     torrent, attempt = await ow.placed()
     (row,) = await ow.ledger(attempt)
+    season = row.seen_parent_id
     personal = await ow.drive.ensure_folder("/Personal")
     with checked_entry("owner"):
         async with downloader_lane():
@@ -76,7 +77,7 @@ async def test_a_purge_skips_a_file_the_owner_moved_out_of_the_library(ow):
     (step,) = await ow.steps(op.id)
     assert step.state is StepState.SKIPPED and step.detail.startswith("moved_elsewhere")
     (row,) = await ow.rows(CloudFile, CloudFile.id == row.id)
-    assert row.placement is Placement.OFFICIAL and row.seen_parent_id == personal
+    assert row.placement is Placement.OFFICIAL and row.seen_parent_id == season != personal
 
 
 async def test_a_purge_the_drive_cannot_finish_keeps_the_card(ow, monkeypatch):
