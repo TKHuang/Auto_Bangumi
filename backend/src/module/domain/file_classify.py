@@ -463,18 +463,37 @@ def _subtitle_owner(
                           season=verdict.season, edition=edition, video_ref=owner)
 
 
-def subtitle_tie(
-    subtitle: AttemptFile, videos: Sequence[tuple[AttemptFile, Optional[EditionKind], bool]]
-) -> tuple[Optional[int], Optional[EditionKind]]:
-    """What a subtitle of an episode is of among that episode's videos of
-    its attempt (``(video, edition, extra)``, by their paths in the
-    torrent), as ``classify_attempt`` ties it: ``(video_ref, edition)``,
-    both None for a subtitle of the whole episode."""
-    verdicts = [(f, EpisodeVerdict(f.file_ref, FileKind.VIDEO, None, None, extra=extra, edition=edition))
-                for f, edition, extra in videos]
-    own = EpisodeVerdict(subtitle.file_ref, FileKind.SUBTITLE, None, None)
-    tied = _subtitle_owner(subtitle, own, verdicts)
-    return tied.video_ref, tied.edition
+def attempt_classifier(
+    files: Sequence[AttemptFile],
+    torrent_title: str,
+    *,
+    season: Optional[int] = None,
+    assigned_episode: Optional[float] = None,
+) -> Callable[[Mapping[Episode, int]], Classification]:
+    """``classify_attempt`` of an attempt for a slot map, as tidy reads it.
+    With the owner's assigned episode every file is read by its own name
+    only (no folder, no title), as that episode, on no season the names
+    might disagree on."""
+    if assigned_episode is None:
+        return lambda slots: classify_attempt(files, torrent_title, slots, season=season)
+    episode = int(assigned_episode) if float(assigned_episode).is_integer() else assigned_episode
+    named = [AttemptFile(f.file_ref, posixpath.basename(f.rel_path), f.size, f.kind) for f in files]
+    return lambda slots: classify_attempt(named, "", slots, lambda _text: (season, episode))
+
+
+def subtitle_verdict(
+    classify: Callable[[Mapping[Episode, int]], Classification], subtitle_ref: int, video_slots: Mapping[int, int]
+) -> Optional[EpisodeVerdict]:
+    """The subtitle's verdict as the attempt's first tidy gave it: its
+    episode's slot (``slot_id``, from the slots its videos took,
+    ``video_slots``), the video of that episode it is of (``video_ref``) and
+    the edition it writes. A subtitle of another episode never ties to this
+    one's videos."""
+    slots: dict[Episode, int] = {}
+    for v in classify({}).verdicts:
+        if v.kind is FileKind.VIDEO and v.episode is not None and v.file_ref in video_slots:
+            slots.setdefault(v.episode, video_slots[v.file_ref])
+    return next((v for v in classify(slots).verdicts if v.file_ref == subtitle_ref), None)
 
 
 def classify_attempt(

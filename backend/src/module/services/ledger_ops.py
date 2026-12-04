@@ -51,7 +51,13 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from module.concurrency.mutation import downloader_lane, serialized
 from module.domain.editions import EditionKind
-from module.domain.file_classify import AttemptFile, Classification, subtitle_tie
+from module.domain.file_classify import (
+    AttemptFile,
+    Classification,
+    EpisodeVerdict,
+    attempt_classifier,
+    subtitle_verdict,
+)
 from module.domain.ledger_plan import (
     LedgerFile,
     OpPlan,
@@ -80,8 +86,11 @@ from module.domain.ledger_states import (
 )
 from module.domain.models.episode_version import EpisodeSlot, SlotMember
 from module.domain.models.ledger import CloudFile, DownloadAttempt, LedgerOp, LedgerStep
+from module.domain.models.torrent import Torrent
+from module.repositories.bangumi import BangumiRepository
 from module.repositories.ledger import LedgerRepository
 from module.services.downloader.cloud_drive import CloudDrive, DriveError
+from module.services.inbox import InventoryNote
 from module.services.ledger_executor import (
     SUBTITLE_FAILED,
     LedgerExecutor,
@@ -482,22 +491,42 @@ class LedgerOps:
         )
 
     async def _subtitle_of(self, subtitle: CloudFile, slot_id: int, video: CloudFile) -> bool:
-        """Whether a subtitle is ``video``'s own, as the attempt they came in
-        tied it by their paths in the torrent: of that video, or of its
-        edition alone. A subtitle of the whole episode, of another attempt or
-        put in the Season folder by the owner is no video's own."""
+        """Whether a subtitle is ``video``'s own, as the attempt's first tidy
+        tied it by its path in the torrent: of this slot's episode, then of
+        that video, or of its edition alone. A subtitle of another episode,
+        of the whole episode, of another attempt or put in the Season folder
+        by the owner is no video's own."""
         if subtitle.attempt_id is None or subtitle.attempt_id != video.attempt_id or not subtitle.source_rel_path:
             return False
-        videos = await self._rows(CloudFile.attempt_id == video.attempt_id, CloudFile.slot_id == slot_id,
-                                  CloudFile.kind == FileKind.VIDEO)
-        members = await self._members_by_file(r.id for r in videos)
-        editions = {r.id: ledger_file(r, members.get(r.id)).edition_kind for r in videos}
-        video_ref, edition = subtitle_tie(
-            AttemptFile(subtitle.id, subtitle.source_rel_path, subtitle.size, FileKind.SUBTITLE),
-            [(AttemptFile(r.id, r.source_rel_path, r.size, FileKind.VIDEO), editions[r.id], False) for r in videos])
-        if video_ref is not None:
-            return video_ref == video.id
-        return edition is not None and edition is editions.get(video.id)
+        tied = await self._first_tie(subtitle)
+        if tied is None or tied.slot_id != slot_id:
+            return False
+        if tied.video_ref is not None:
+            return tied.video_ref == video.id
+        if tied.edition is None:
+            return False
+        member = (await self._members_by_file([video.id])).get(video.id)
+        return tied.edition is ledger_file(video, member).edition_kind
+
+    async def _first_tie(self, subtitle: CloudFile) -> Optional[EpisodeVerdict]:
+        """The subtitle's verdict among every video of its attempt, read as
+        tidy read the attempt (its torrent's title, its rule's season, the
+        owner's assigned episode)."""
+        attempt = await self.session.get(DownloadAttempt, subtitle.attempt_id)
+        if attempt is None:
+            return None
+        torrent = None if attempt.torrent_id is None else await self.session.get(Torrent, attempt.torrent_id)
+        bangumi = None if torrent is None or torrent.bangumi_id is None else await BangumiRepository(
+            self.session).get_by_id(torrent.bangumi_id)
+        videos = await self._rows(CloudFile.attempt_id == attempt.id, CloudFile.kind == FileKind.VIDEO)
+        files = [AttemptFile(r.id, r.source_rel_path or (r.seen_name or ""), r.size, FileKind.VIDEO)
+                 for r in videos]
+        files.append(AttemptFile(subtitle.id, subtitle.source_rel_path, subtitle.size, FileKind.SUBTITLE))
+        classify = attempt_classifier(
+            files, (torrent.name or "") if torrent is not None else "",
+            season=None if bangumi is None else bangumi.season,
+            assigned_episode=InventoryNote.read(attempt.problem_detail).assigned())
+        return subtitle_verdict(classify, subtitle.id, {r.id: r.slot_id for r in videos if r.slot_id is not None})
 
     # Reject, keep, take back
 

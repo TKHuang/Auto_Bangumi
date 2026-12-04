@@ -87,7 +87,7 @@ from module.domain.file_classify import (
     Episode,
     EpisodeVerdict,
     Special,
-    classify_attempt,
+    attempt_classifier,
 )
 from module.domain.inbox_paths import clean_cloud_path
 from module.domain.ledger_plan import (
@@ -192,25 +192,9 @@ def official_stem(title: str, season: int, episode: float, episode_type: Optiona
     return name[: -len(".mkv")]
 
 
-def _assigned(note_text: Optional[str]) -> Optional[float]:
-    text = InventoryNote.read(note_text).assigned_episode
-    try:
-        value = float(text) if text is not None else None
-    except ValueError:
-        return None
-    return value if value is not None and value > 0 else None
-
-
 def _classifier(files: list[AttemptFile], context: "_Context"):
-    """``classify_attempt`` of the attempt for a slot map. With the owner's
-    assigned episode every file is read by its own name only (no folder, no
-    title), as that episode, on no season the names might disagree on."""
-    if context.assigned_episode is None:
-        return lambda slots: classify_attempt(files, context.torrent_title, slots, season=context.season)
-    episode = context.assigned_episode
-    episode = int(episode) if float(episode).is_integer() else episode
-    named = [AttemptFile(f.file_ref, posixpath.basename(f.rel_path), f.size, f.kind) for f in files]
-    return lambda slots: classify_attempt(named, "", slots, lambda _text: (context.season, episode))
+    return attempt_classifier(files, context.torrent_title, season=context.season,
+                              assigned_episode=context.assigned_episode)
 
 
 def _order(episode: Episode) -> tuple:
@@ -347,7 +331,7 @@ class TidyService:
             positions={f.id: (f.seen_parent_id, f.seen_name) for f in rows},
             file_ids={f.id: f.file_id for f in rows},
             inbox_folder_id=attempt.inbox_folder_id,
-            assigned_episode=_assigned(attempt.problem_detail),
+            assigned_episode=InventoryNote.read(attempt.problem_detail).assigned(),
         )
 
     async def _still_in_inbox(self, context: _Context) -> Optional[_Context]:

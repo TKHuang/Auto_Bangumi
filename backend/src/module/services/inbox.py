@@ -331,6 +331,14 @@ class InventoryNote:
     (``ambiguous_episode``), as text (``"3"``, ``"12.5"``): the tidy reads
     each file as that episode, whatever its names say."""
 
+    def assigned(self) -> Optional[float]:
+        """``assigned_episode`` as a number above 0; None when unset or not one."""
+        try:
+            value = float(self.assigned_episode) if self.assigned_episode is not None else None
+        except ValueError:
+            return None
+        return value if value is not None and value > 0 else None
+
     @classmethod
     def read(cls, text: Optional[str]) -> "InventoryNote":
         """The note in ``text``; a field of the wrong type keeps its default
