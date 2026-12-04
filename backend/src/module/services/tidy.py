@@ -136,7 +136,7 @@ from module.services.ledger_executor import (
     Reservation,
     stem_key,
 )
-from module.services.ledger_ops import VERSIONS_FOLDER, LedgerOps, ledger_file
+from module.services.ledger_ops import VERSIONS_FOLDER, Decision, LedgerOps, ledger_file
 
 logger = logging.getLogger(__name__)
 TIDY_PROBLEMS: frozenset[AttemptProblem] = frozenset(
@@ -179,6 +179,8 @@ class TidyResult:
     op_state: Optional[OpState] = None
     """Where the op stood once this tidy ran it (``committed``, or
     ``needs_owner`` when it stopped for the owner)."""
+    upgraded: dict[int, "Decision"] = field(default_factory=dict)
+    """What each automatic upgrade of ``upgrades`` did, by slot."""
 
 
 def official_stem(title: str, season: int, episode: float, episode_type: Optional[EpisodeType] = None) -> str:
@@ -300,6 +302,7 @@ class TidyService:
             for slot_id, member_id in (result.upgrades if result is not None else []):
                 decision = await self.ops.replace(slot_id, member_id, None, trigger=OpTrigger.AUTO,
                                                   classification=classification)
+                result.upgraded[slot_id] = decision
                 logger.info("[tidy] attempt %s: slot %s upgrades by itself: %s %s", attempt_id, slot_id,
                             decision.result.value, decision.code or "")
         return result

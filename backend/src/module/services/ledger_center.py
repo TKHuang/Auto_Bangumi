@@ -424,7 +424,16 @@ class AttemptActions:
             return Decision(action, Result.NEEDS_OWNER, code=result.problem.value)
         if result is not None and result.op_id is not None:
             return await self.tidy.ops.answer(action, result.op_id, result.op_state)
-        return Decision(action, Result.DONE)
+        if result is not None and result.waiting_slots:
+            slot_id = result.waiting_slots[0]
+            upgraded = result.upgraded.get(slot_id)
+            if upgraded is not None and upgraded.op_id is not None:
+                state = OpState(upgraded.op_state) if upgraded.op_state else None
+                return await self.tidy.ops.answer(action, upgraded.op_id, state, slot_id=slot_id)
+            return Decision(action, Result.NEEDS_OWNER, slot_id=slot_id, code="awaiting_decision",
+                            detail="the episode has an official video; the new one waits in the version center")
+        return Decision(action, Result.WAITING, code="waiting_for_files",
+                        detail="no file of the attempt could be placed now; the tidy tries again")
 
     async def abandon(self, attempt_id: int) -> Decision:
         """The owner gives up on an attempt: it is ``abandoned``; its files
