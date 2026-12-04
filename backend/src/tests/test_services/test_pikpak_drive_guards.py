@@ -156,6 +156,33 @@ async def drive(cloud):
         yield PikPakDrive(Session(client), "pikpak:offline")
 
 
+class TestFindFolderNeverMakesOne:
+    """``find_folder`` (the leftover swap's Season folder of a season only
+    migration 0020 carried over) reads as ``ensure_folder`` and writes nothing."""
+
+    async def test_the_one_folder_of_each_level_is_found_by_id(self, cloud, drive):
+        cloud.folder("D_LIB", "", "Bangumi")
+        cloud.folder("D_SHOW", "D_LIB", "Show")
+        cloud.folder("D_S1", "D_SHOW", "Season 1")
+        assert await drive.find_folder("/Bangumi/Show/Season 1") == "D_S1"
+        assert all(method == "GET" for method, _ in cloud.paths())
+
+    async def test_a_missing_level_is_none_and_nothing_is_made(self, cloud, drive):
+        cloud.folder("D_LIB", "", "Bangumi")
+        assert await drive.find_folder("/Bangumi/Show/Season 1") is None
+        assert ("POST", "files") not in cloud.paths()
+
+    async def test_two_folders_or_a_file_of_the_name_raise(self, cloud, drive):
+        cloud.folder("D1", "", "Bangumi")
+        cloud.folder("D2", "", "Bangumi")
+        with pytest.raises(DriveError, match="not one folder"):
+            await drive.find_folder("/Bangumi/Show")
+        cloud.file("F1", "", "Library")
+        with pytest.raises(DriveError):
+            await drive.find_folder("/Library")
+        assert ("POST", "files") not in cloud.paths()
+
+
 class TestEnsureFolderReadsEveryLevelAfresh:
     async def test_an_inbox_moved_into_the_library_and_made_again_is_found_anew(self, cloud, drive):
         cloud.folder("D_LIBRARY", "", "Bangumi")

@@ -364,6 +364,25 @@ class FakeDrive:
             raise DriveError(f"no folder made for {path!r}")
         return made[0]
 
+    @downloader_read
+    async def find_folder(self, path: str) -> Optional[str]:
+        """As ``PikPakDrive``: ``ensure_folder``'s reads, nothing made."""
+        parts = [check_name(p) for p in path.split("/") if p]
+        if not parts:
+            raise DriveError(f"no folder for {path!r}")
+        self._read("find_folder", (path,))
+        folder = ROOT
+        for part in parts:
+            named = [n for n in self._kids(folder) if n.name == part]
+            if len(named) > 1 or (named and not named[0].is_folder):
+                raise DriveError(f"{len(named)} entries named {part!r} in {folder or '/'}, not one folder")
+            if not named:
+                self._after()
+                return None
+            folder = named[0].file_id
+        self._after()
+        return folder
+
     @downloader_change
     async def create_child_folder(self, parent_id: str, name: str) -> str:
         check_name(name)

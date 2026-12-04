@@ -102,7 +102,7 @@ from dataclasses import dataclass
 from enum import Enum
 from typing import Optional
 
-from sqlalchemy import select
+from sqlalchemy import select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from module.concurrency.mutation import downloader_lane, serialized
@@ -123,6 +123,7 @@ from module.domain.models.episode_version import (
     EpisodeSlot,
     MemberFileState,
     SlotMember,
+    VersionSwap,
 )
 from module.domain.models.ledger import DownloadAttempt, LedgerOp, LedgerStep
 from module.domain.models.torrent import Torrent
@@ -152,6 +153,9 @@ LEDGER_REFUSED = "ledger_refused"
 UNSUPPORTED = "unsupported_action"
 WRITE_REFUSED = "write_refused"
 NOT_ROLLED_BACK = "not_rolled_back"
+RESTORED_BY_OWNER = "restored_by_owner"
+"""The ``error_code`` of a version swap from before the ledger whose
+retired file the owner's RESTORE op (``legacy_swap_id``) put back."""
 
 ROLLBACK_KINDS: frozenset[OpKind] = frozenset({OpKind.REPLACE, OpKind.SWITCH, OpKind.RESTORE})
 """Ops that move the official video to ``recovery/`` and may roll back."""
@@ -526,16 +530,32 @@ class LedgerExecutor:
         return None if attempt is None else attempt.inbox_folder_id
 
     async def _commit(self, op_id: int, state: OpState) -> OpState:
+        """The op is ``committed``; in the same turn a PLACE or REPLACE
+        renames its attempt's torrent, and a RESTORE of a swap from before
+        the ledger notes the restore on that swap, whichever run finishes
+        it."""
         async with self._turn():
             op = await self.repo.get_op(op_id)
-            attempt_id = op.attempt_id
-            project = OpKind(op.kind) in (OpKind.PLACE, OpKind.REPLACE)
+            attempt_id, legacy_swap_id = op.attempt_id, op.legacy_swap_id
+            kind = OpKind(op.kind)
             if not await self.repo.advance(op_id, state, OpState.COMMITTED):
                 return OpState((await self.repo.get_op(op_id)).state)
-            if project and attempt_id is not None:
+            if kind in (OpKind.PLACE, OpKind.REPLACE) and attempt_id is not None:
                 await self._project_torrent(attempt_id)
+            if kind is OpKind.RESTORE and legacy_swap_id is not None:
+                await self._restored_by_owner(op_id, legacy_swap_id)
         logger.info("[ledger] op %s committed", op_id)
         return OpState.COMMITTED
+
+    async def _restored_by_owner(self, op_id: int, swap_id: int) -> None:
+        steps = [_Step.of(s) for s in await self.repo.steps(op_id)]
+        files = {f.id: f.file_id for f in await self.repo.files({s.file_ref for s in steps})}
+        put_back = ", ".join(sorted({files[s.file_ref] for s in steps if s.file_ref in files}))
+        await self.session.execute(
+            update(VersionSwap).where(VersionSwap.id == swap_id)
+            .values(error_code=RESTORED_BY_OWNER,
+                    error_detail=f"the owner put file {put_back} back (ledger op {op_id})")
+            .execution_options(synchronize_session=False))
 
     async def _rolled_back(self, op_id: int) -> OpState:
         """Every compensation verified: the op is ``rolled_back`` and the

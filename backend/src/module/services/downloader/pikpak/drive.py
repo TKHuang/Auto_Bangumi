@@ -370,6 +370,25 @@ class PikPakDrive:
         check_name(name)
         return await self._make_folder(parent_id, name)
 
+    @downloader_read
+    async def find_folder(self, path: str) -> Optional[str]:
+        """As ``ensure_folder`` reads, never making a folder: None at the
+        first level, read in full, that holds nothing of its name. Before it
+        answers, every level above the last is read again by ID."""
+        parts = [check_name(part) for part in path.split("/") if part]
+        if not parts:
+            raise DriveError(f"PikPak has no folder to find for {path!r}")
+        folder = ""
+        chain: list[tuple[str, str, str]] = []
+        for part in parts:
+            found = await self._only_folder_named(folder, part)
+            if found is None:
+                return None
+            chain.append((found, folder, part))
+            folder = found
+        await self._check_chain(chain[:-1])
+        return folder
+
     async def _only_folder_named(self, parent_id: str, name: str) -> Optional[str]:
         """The one live folder ``name`` in ``parent_id`` (``""``: the root),
         read back by ID; None when the level, read in full, holds nothing

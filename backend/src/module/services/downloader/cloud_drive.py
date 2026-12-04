@@ -133,9 +133,16 @@ class CloudDrive(Protocol):
 
     async def ensure_folder(self, path: str) -> str:
         """The ID of the folder at ``path``, made with its parents when
-        missing. The only call that takes a path. Every level is read
-        afresh; two entries of one name, a file of the name, or a level not
-        read in full raises ``DriveError``."""
+        missing. With ``find_folder``, the only calls that take a path.
+        Every level is read afresh; two entries of one name, a file of the
+        name, or a level not read in full raises ``DriveError``."""
+        ...
+
+    async def find_folder(self, path: str) -> Optional[str]:
+        """The ID of the folder at ``path``, read as ``ensure_folder`` reads
+        it but never made: None when a level read in full holds nothing of
+        its name. Two entries of one name, a file of the name, or a level
+        not read in full raises ``DriveError``."""
         ...
 
     async def create_child_folder(self, parent_id: str, name: str) -> str:
