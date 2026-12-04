@@ -588,6 +588,9 @@ async def retry_swap(session: AsyncSession, swap_id: int) -> ResponseModel:
 
 @_one_change
 async def cancel_swap(session: AsyncSession, swap_id: int) -> ResponseModel:
+    refused = _ledger_owns_versions()
+    if refused is not None:
+        return refused
     repo = EpisodeVersionRepository(session)
     swap = await repo.get_swap(swap_id, fresh=True)
     if swap is None:

@@ -28,7 +28,7 @@ from __future__ import annotations
 import logging
 import posixpath
 from collections import defaultdict
-from collections.abc import AsyncIterator, Iterable
+from collections.abc import AsyncIterator, Collection, Iterable
 from contextlib import asynccontextmanager
 from datetime import datetime
 from typing import Any, Optional
@@ -46,6 +46,7 @@ from module.domain.ledger_states import (
     OpKind,
     OpState,
     Placement,
+    StepAction,
     StepState,
 )
 from module.domain.models.bangumi import Bangumi
@@ -109,10 +110,25 @@ class _View:
         members = [m for ms in members_by_slot.values() for m in ms]
         files = await _rows(self.session, CloudFile, CloudFile.id, (m.file_ref for m in members))
         torrents = await _rows(self.session, Torrent, Torrent.id, (m.torrent_id for m in members))
-        return [self.slot_json(s, members_by_slot[s.id], files, torrents) for s in slots]
+        takeable = await self._takeable([m.file_ref for m in members
+                                         if MemberDisposition(m.disposition) is MemberDisposition.REJECTED])
+        return [self.slot_json(s, members_by_slot[s.id], files, torrents, takeable) for s in slots]
+
+    async def _takeable(self, refs: Iterable[Optional[int]]) -> set[int]:
+        """The rejected files ``take_back`` brings back: those a REJECT of a
+        release in the inbox trashed (never one rejected from the shelf)."""
+        found: set[int] = set()
+        for chunk in in_chunks([r for r in refs if r is not None]):
+            result = await self.session.execute(
+                select(LedgerStep.file_ref).join(LedgerOp, LedgerOp.id == LedgerStep.op_id)
+                .where(LedgerStep.file_ref.in_(chunk), LedgerStep.action == StepAction.TRASH,
+                       LedgerStep.state == StepState.VERIFIED, LedgerOp.kind == OpKind.REJECT,
+                       LedgerOp.attempt_id.is_not(None)))
+            found.update(result.scalars())
+        return found
 
     def slot_json(self, slot: EpisodeSlot, members: list[SlotMember], files: dict[int, CloudFile],
-                  torrents: dict[int, Torrent]) -> dict[str, Any]:
+                  torrents: dict[int, Torrent], takeable: Collection[int] = frozenset()) -> dict[str, Any]:
         labels = member_labels(members)
         active = next((m for m in members if m.id == slot.active_member_id), None)
         active_file = files.get(active.file_ref) if active is not None and active.file_ref else None
@@ -150,10 +166,17 @@ class _View:
             "legacy_without_file_id": legacy,
             "shelf": [member(m) for m in others if where(m) is Placement.SHELF],
             "awaiting": awaiting,
-            "rejected": [member(m) for m in others
+            "rejected": [{**member(m), "can_take_back": self._can_take_back(m, files, takeable)} for m in others
                          if MemberDisposition(m.disposition) is MemberDisposition.REJECTED],
             "has_new_version": bool(awaiting),
         }
+
+
+    @staticmethod
+    def _can_take_back(m: SlotMember, files: dict[int, CloudFile], takeable: Collection[int]) -> bool:
+        row = files.get(m.file_ref) if m.file_ref else None
+        return (row is not None and m.file_ref in takeable and Placement(row.placement) is Placement.TRASH
+                and row.op_id is None)
 
 
 async def overview(session: AsyncSession, *, inbox_path: Optional[str], bangumi_id: Optional[int] = None,
@@ -402,7 +425,9 @@ class AttemptActions:
         result = await self.tidy.tidy(attempt_id)
         if result is not None and result.problem is not None:
             return Decision(action, Result.NEEDS_OWNER, code=result.problem.value)
-        return Decision(action, Result.DONE, op_id=result.op_id if result else None)
+        if result is not None and result.op_id is not None:
+            return await self.tidy.ops.answer(action, result.op_id, result.op_state)
+        return Decision(action, Result.DONE)
 
     async def abandon(self, attempt_id: int) -> Decision:
         """The owner gives up on an attempt: it is ``abandoned``; its files

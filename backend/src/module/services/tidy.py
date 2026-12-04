@@ -104,6 +104,7 @@ from module.domain.ledger_states import (
     FileKind,
     MemberBinding,
     MemberDisposition,
+    OpState,
     OpTrigger,
     Placement,
     Seen,
@@ -175,6 +176,9 @@ class TidyResult:
     upgrades: list[tuple[int, int]] = field(default_factory=list)
     """``(slot_id, member_id)`` of each waiting release that replaces the
     official video by itself (decision 2)."""
+    op_state: Optional[OpState] = None
+    """Where the op stood once this tidy ran it (``committed``, or
+    ``needs_owner`` when it stopped for the owner)."""
 
 
 def official_stem(title: str, season: int, episode: float, episode_type: Optional[EpisodeType] = None) -> str:
@@ -308,7 +312,7 @@ class TidyService:
             async with self._turn():
                 result = await self._open(context, classification, slots, season_id, versions_id, shelf_taken)
             if result is not None and result.op_id is not None:
-                await self.executor.run(result.op_id)
+                result.op_state = await self.executor.run(result.op_id)
             for slot_id, member_id in (result.upgrades if result is not None else []):
                 decision = await self.ops.replace(slot_id, member_id, None, trigger=OpTrigger.AUTO,
                                                   classification=classification)

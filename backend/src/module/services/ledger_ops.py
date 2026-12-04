@@ -295,6 +295,12 @@ class LedgerOps:
                 return again
             if again.positions != gathered.positions:
                 return _conflict(action, "changed", "the files moved while the op was planned", **ids)
+            found = await self._rows(CloudFile.id.in_(plan.file_refs))
+            foreign = sorted(r.id for r in found if r.account_key != self.drive.account_key)
+            if foreign or len(found) != len(plan.file_refs):
+                return _refused(action, "legacy_unconfirmed",
+                                f"files {foreign} are from before the ledger or of another account; "
+                                "confirm them first (U6)", **ids)
             reservations = ([Reservation(gathered.season_id, gathered.official_name, slot_id)]
                             if reserve and gathered.season_id and slot_id else [])
             try:
