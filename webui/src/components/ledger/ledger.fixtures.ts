@@ -101,6 +101,7 @@ export function makeEpisode(
     set_aside: [],
     rejected: [],
     has_new_version: true,
+    legacy_binding: null,
     ...overrides,
   };
 }
@@ -135,6 +136,7 @@ export function makeAttention(
     attempts: [],
     subtitles: [],
     legacy_swaps: [],
+    legacy_bindings: [],
     ...overrides,
   };
   return {
@@ -142,7 +144,8 @@ export function makeAttention(
       attention.ops.length +
       attention.attempts.length +
       attention.subtitles.length +
-      attention.legacy_swaps.length,
+      attention.legacy_swaps.length +
+      attention.legacy_bindings.length,
     ...attention,
   };
 }

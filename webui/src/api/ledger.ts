@@ -106,6 +106,24 @@ export const apiLedger = {
     });
   },
 
+  /** Read the episode's Season folder; nothing in the cloud changes. */
+  auditLegacy(slotId: number) {
+    return decision(`api/v1/ledger/episodes/${slotId}/legacy-audit`);
+  },
+
+  /** Bind the one file the page showed (`audit.fingerprint`). */
+  bindLegacy(
+    slotId: number,
+    body: {
+      member_id: number;
+      file_id: string;
+      fingerprint: string;
+      shown_slot_version: number;
+    }
+  ) {
+    return decision(`api/v1/ledger/episodes/${slotId}/legacy-bind`, body);
+  },
+
   async probeSwap(swapId: number) {
     try {
       const { data } = await axios.post<{ probe: LegacyProbe }>(

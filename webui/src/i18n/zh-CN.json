@@ -946,7 +946,8 @@
       "new": "新版本",
       "attention": "需要处理",
       "shelf": "版本架",
-      "history": "历史换版"
+      "history": "历史换版",
+      "legacy": "旧文件"
     },
     "season": "第 {season} 季",
     "op_number": "操作编号 #{id}",
@@ -990,7 +991,7 @@
     },
     "official_note": {
       "none": "账本里这一集还没有正式视频，暂时不能换版。",
-      "legacy": "现用视频是账本启用前下载的，账本还没有确认它的文件 ID，暂时不能换版或切换。",
+      "legacy": "现用视频是账本之前下载的，还没有绑定文件，所以不能换版。请在下面盘点并确认是哪个文件。",
       "old_swap": "这一集有一笔账本启用前没完成的换版，旧正式视频可能还在回收站。请到「历史换版」检查。",
       "not_in_place": "账本里现用视频目前不在正式位置，暂时不能换版或切换。请看「需要处理」。"
     },
@@ -1018,7 +1019,8 @@
       "attention": "目前没有需要处理的项目。",
       "history": "没有账本启用前的换版记录。",
       "search": "没有符合筛选的番剧。",
-      "card": "这个规则还没有集数记录。"
+      "card": "这个规则还没有集数记录。",
+      "legacy": "没有任何一集的现用视频是账本之前的未绑定文件。"
     },
     "dropped": "有 {count} 集的内容在你选择之后变了，那些选择已清除，没有送出。请重新确认。",
     "batch": {
@@ -1153,7 +1155,8 @@
       "attempts": "下载问题",
       "subtitles": "字幕未放好",
       "leftovers": "启用账本前没完成的换版",
-      "old": "升级前的版本异常（只读）"
+      "old": "升级前的版本异常（只读）",
+      "legacy": "有新版本在等，但现用视频还没绑定"
     },
     "op_kind": {
       "place": "首次放置",
@@ -1307,6 +1310,74 @@
       }
     },
     "set_aside": "先不换",
-    "set_aside_note": "你选了保留现用。这个版本仍在收件匣（没有搬文件），不再显示为新版本。"
+    "set_aside_note": "你选了保留现用。这个版本仍在收件匣（没有搬文件），不再显示为新版本。",
+    "legacy": {
+      "title": "账本之前的视频",
+      "kind": {
+        "no_file_id": "没有记录文件 ID",
+        "legacy_account": "记录的 ID 还没在本账号确认"
+      },
+      "on_record": "记录：大小 {size}，ID {id}",
+      "no_id": "无",
+      "unknown_size": "未知",
+      "never": "还没有查看过它的季文件夹。",
+      "look": "盘点季文件夹（只读）",
+      "again": "重新盘点（只读）",
+      "read_at": "读取于 {time} · {path}",
+      "reason": {
+        "candidate": "正式文件名下有一个视频，请核对后再确认。",
+        "ambiguous": "这一集的名字下有 {count} 个视频，系统不替你选。确认其中一个后，其他文件仍留在文件夹里，只要还占着名字，之后换版就会停下。",
+        "no_file": "这个季文件夹里没有正式文件名的视频，无法绑定。",
+        "season_folder_unknown": "无法确定这一集唯一的季文件夹（没有启用的规则把它存进媒体库），无法绑定。",
+        "season_folders_disagree": "规则和账本指向不同的季文件夹，系统不猜。",
+        "season_folder_missing": "PikPak 里找不到这个季文件夹，无法绑定。",
+        "season_folder_outside_library": "季文件夹不在媒体库里，无法绑定。",
+        "season_folder_not_visible": "无法确认季文件夹属于媒体库，请稍后重新盘点。",
+        "listing_incomplete": "PikPak 没有把季文件夹列完整，所以不提供任何文件。请稍后重新盘点。",
+        "read_failed": "PikPak 没有回应，所以不提供任何文件。请稍后重新盘点。"
+      },
+      "size_same": "大小一致",
+      "size_differs": "大小不同",
+      "id_same": "ID 一致",
+      "id_differs": "ID 不同",
+      "blocked": {
+        "incomplete": "PikPak 还没有写完这个文件。",
+        "not_recorded_file": "这一集记录的是另一个 ID，只能绑定那一个文件。",
+        "already_in_ledger": "账本里已经有这个文件。",
+        "old_swap_unfinished": "账本之前有一次换版没有完成，请先在历史记录里处理。"
+      },
+      "related": "文件夹里的相关文件（只供查看，不会绑定）",
+      "why": {
+        "other_name": "同一集，但不是正式文件名",
+        "subtitle": "字幕，不会认领"
+      },
+      "pick": "就是这个文件",
+      "ask": "把 {file} 绑定为 {episode} 的现用视频？",
+      "ask_after": "确认不会移动、删除或替换任何文件，只认领这一个。之后如果你换版，它会移到 .versions/；删除卡片并删文件时，它会进回收站。它不会被自动升级替换。",
+      "confirm": "确认这个文件",
+      "bound": "已绑定，没有移动或替换任何文件。",
+      "waiting": "等待中的版本：{names}",
+      "go_new": "到“新版本”决定",
+      "list_note": "这些视频是账本之前下载的。只有你主动查看，或这一集来了新版本时，才会只读这一个季文件夹。",
+      "episodes": "{count} 集",
+      "code": {
+        "account_changed": "上次盘点用的是另一个 PikPak 账号，请重新盘点。",
+        "changed": "读取期间这一集有变化，没有绑定。请核对后再试。",
+        "episode_has_another_official": "账本里这一集已经有另一个现用视频。",
+        "file_already_bound": "账本里已经有这个文件。",
+        "file_changed": "文件在画面显示后被移动或改动，没有绑定。请重新盘点。",
+        "file_not_visible": "暂时读不到这个文件，没有绑定。",
+        "listing_changed": "季文件夹在画面显示后有变化，没有绑定。请查看新的结果。",
+        "listing_incomplete": "PikPak 没有把文件夹列完整，没有绑定。",
+        "not_audited": "目前没有可确认的盘点结果，请重新盘点。",
+        "not_bindable": "这个文件不能绑定。",
+        "not_legacy": "这一集已经不需要绑定。",
+        "official_name_taken": "账本把这个正式文件名给了另一集。",
+        "op_in_flight": "这一集有另一个操作还没完成，没有执行。",
+        "read_failed": "PikPak 没有回应，没有绑定。",
+        "season_folder_not_visible": "无法确认季文件夹属于媒体库，没有绑定。",
+        "version_conflict": "画面显示的版本已过期，没有绑定。请重新查看。"
+      }
+    }
   }
 }

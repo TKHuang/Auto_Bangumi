@@ -1,6 +1,11 @@
 <script lang="ts" setup>
 import type { ItemReply } from '@/store/ledger';
-import { KNOWN_CODES, KNOWN_PROBLEMS, resultTone } from '@/utils/ledger';
+import {
+  KNOWN_CODES,
+  KNOWN_PROBLEMS,
+  LEGACY_CODES,
+  resultTone,
+} from '@/utils/ledger';
 
 const props = defineProps<{ reply?: ItemReply }>();
 
@@ -53,7 +58,12 @@ const view = computed(() => {
     return { tone, label, text: t('ledger.reply.confirmed') };
   }
   let text = '';
-  if (reply.code) {
+  if (
+    reply.action.startsWith('legacy_') &&
+    LEGACY_CODES.has(reply.code ?? '')
+  ) {
+    text = t(`ledger.legacy.code.${reply.code}`);
+  } else if (reply.code) {
     if (KNOWN_CODES.has(reply.code)) text = t(`ledger.code.${reply.code}`);
     else if (KNOWN_PROBLEMS.has(reply.code)) text = problemText(reply.code);
     else text = t('ledger.code.unknown', { code: reply.code });

@@ -19,6 +19,11 @@ export type ItemReply =
   | { phase: 'answered'; reply: LedgerDecision }
   | { phase: 'failed'; error: LedgerError };
 
+/** An old episode to bind is already counted as a new release waiting. */
+function attentionBadge(attention: LedgerAttention) {
+  return attention.count - attention.legacy_bindings.length;
+}
+
 export const useLedgerStore = defineStore('ledger', () => {
   /** Which version center this install has; null until the server said. */
   const mode = ref<'ledger' | 'swap' | null>(null);
@@ -63,14 +68,14 @@ export const useLedgerStore = defineStore('ledger', () => {
     const next = holdAnswering(read);
     attention.value = next;
     mode.value = next.ledger_enabled ? 'ledger' : 'swap';
-    badgeAttention.value = next.count;
+    badgeAttention.value = attentionBadge(next);
     const listed = new Set([
       ...next.ops.map((op) => `op:${op.op_id}`),
       ...next.attempts.map((a) => `attempt:${a.attempt_id}`),
       ...next.subtitles.map((s) => `subtitles:${s.slot_id}`),
     ]);
     for (const [key, run] of Object.entries(replies.value)) {
-      if (key.startsWith('swap:') || run.phase === 'running') continue;
+      if (/^(swap|legacy):/.test(key) || run.phase === 'running') continue;
       if (!listed.has(key)) delete replies.value[key];
     }
   }
@@ -105,7 +110,7 @@ export const useLedgerStore = defineStore('ledger', () => {
     try {
       const next = await apiLedger.attention();
       mode.value = next.ledger_enabled ? 'ledger' : 'swap';
-      badgeAttention.value = next.count;
+      badgeAttention.value = attentionBadge(next);
       if (next.ledger_enabled) {
         const waiting = await apiLedger.overview({ waitingOnly: true });
         badgeWaiting.value = waiting.waiting_count;

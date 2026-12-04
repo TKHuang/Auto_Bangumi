@@ -534,6 +534,26 @@ export const KNOWN_CODES: ReadonlySet<string> = new Set([
   'write_unconfirmed',
 ]);
 
+/** Why a look at, or a confirm of, a video from before the ledger stopped. */
+export const LEGACY_CODES: ReadonlySet<string> = new Set([
+  'account_changed',
+  'changed',
+  'episode_has_another_official',
+  'file_already_bound',
+  'file_changed',
+  'file_not_visible',
+  'listing_changed',
+  'listing_incomplete',
+  'not_audited',
+  'not_bindable',
+  'not_legacy',
+  'official_name_taken',
+  'op_in_flight',
+  'read_failed',
+  'season_folder_not_visible',
+  'version_conflict',
+]);
+
 export const KNOWN_PROBLEMS: ReadonlySet<string> = new Set([
   'ambiguous_episode',
   'incomplete_listing',

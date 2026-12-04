@@ -1,6 +1,7 @@
 <script lang="ts" setup>
 import type { LedgerMember } from '#/ledger';
 import LedgerFile from './ledger-file.vue';
+import LedgerLegacy from './ledger-legacy.vue';
 import {
   type EpisodeEntry,
   type EpisodePick,
@@ -34,6 +35,8 @@ const emit = defineEmits<{
   (e: 'choose', memberId: number, action: MemberAction): void;
   (e: 'keep'): void;
   (e: 'attention'): void;
+  /** The episode's legacy video was looked at or bound. */
+  (e: 'changed'): void;
 }>();
 
 const { t } = useMyI18n();
@@ -165,6 +168,13 @@ const outcome = computed(() => {
         </button>
       </div>
     </div>
+
+    <LedgerLegacy
+      v-if="!stopped"
+      :episode="episode"
+      :locked="locked"
+      @changed="emit('changed')"
+    />
 
     <div
       v-for="member in awaiting"

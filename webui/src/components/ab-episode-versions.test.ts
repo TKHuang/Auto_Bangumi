@@ -38,6 +38,7 @@ vi.mock('@/api/ledger', () => ({
       attempts: [],
       subtitles: [],
       legacy_swaps: [],
+      legacy_bindings: [],
     })),
   },
 }));

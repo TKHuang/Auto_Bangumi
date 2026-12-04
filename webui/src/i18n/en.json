@@ -946,7 +946,8 @@
       "new": "New",
       "attention": "Needs you",
       "shelf": "Shelf",
-      "history": "History"
+      "history": "History",
+      "legacy": "Old videos"
     },
     "season": "Season {season}",
     "op_number": "Operation #{id}",
@@ -990,7 +991,7 @@
     },
     "official_note": {
       "none": "The ledger has no official video for this episode, so it cannot be replaced yet.",
-      "legacy": "The video in use was downloaded before the ledger and its file ID is not confirmed, so it cannot be replaced or switched yet.",
+      "legacy": "The video in use was downloaded before the ledger and its file is not bound, so it cannot be replaced or switched yet. Look at it below and confirm the file.",
       "old_swap": "A swap from before the ledger did not finish here; the old video may still be in the trash. Check it under History.",
       "not_in_place": "The ledger does not have the video in use under its official name now, so it cannot be replaced or switched. See Needs you."
     },
@@ -1018,7 +1019,8 @@
       "attention": "Nothing needs you.",
       "history": "No swaps from before the ledger.",
       "search": "No show matches the filter.",
-      "card": "This rule has no episodes yet."
+      "card": "This rule has no episodes yet.",
+      "legacy": "No episode has an unbound video from before the ledger."
     },
     "dropped": "{count} episodes changed after you picked, so those picks were cleared and not sent. Check them again.",
     "batch": {
@@ -1153,7 +1155,8 @@
       "attempts": "Download problems",
       "subtitles": "Subtitles left behind",
       "leftovers": "Unfinished swaps from before the ledger",
-      "old": "Version conflicts from before the upgrade (read only)"
+      "old": "Version conflicts from before the upgrade (read only)",
+      "legacy": "A new release waits, but the video in use is not bound"
     },
     "op_kind": {
       "place": "First placement",
@@ -1307,6 +1310,74 @@
       }
     },
     "set_aside": "Set aside",
-    "set_aside_note": "You kept the current video over this release. It stays in the inbox (no file moved) and is no longer shown as new."
+    "set_aside_note": "You kept the current video over this release. It stays in the inbox (no file moved) and is no longer shown as new.",
+    "legacy": {
+      "title": "Video from before the ledger",
+      "kind": {
+        "no_file_id": "No file ID on record",
+        "legacy_account": "Recorded ID not yet confirmed on this account"
+      },
+      "on_record": "On record: size {size}, ID {id}",
+      "no_id": "none",
+      "unknown_size": "unknown",
+      "never": "Its Season folder has not been looked at yet.",
+      "look": "Look in the Season folder (read only)",
+      "again": "Look again (read only)",
+      "read_at": "Read {time} · {path}",
+      "reason": {
+        "candidate": "One video is under the official name. Check it before you confirm.",
+        "ambiguous": "{count} videos are under this episode's name. None is chosen for you. If you confirm one, the others stay in the folder and a later replacement stops while they hold the name.",
+        "no_file": "No video is under the official name in this Season folder. Nothing can be bound.",
+        "season_folder_unknown": "No single Season folder is known for this episode (no active rule saves it inside the library). Nothing can be bound.",
+        "season_folders_disagree": "The rules and the ledger name different Season folders. Nothing is guessed.",
+        "season_folder_missing": "The Season folder is not there in PikPak. Nothing can be bound.",
+        "season_folder_outside_library": "The Season folder is outside the media library. Nothing can be bound.",
+        "season_folder_not_visible": "The Season folder could not be traced to the media library. Look again later.",
+        "listing_incomplete": "PikPak did not list the Season folder in full, so nothing is offered. Look again later.",
+        "read_failed": "PikPak did not answer, so nothing is offered. Look again later."
+      },
+      "size_same": "Size matches",
+      "size_differs": "Size differs",
+      "id_same": "ID matches",
+      "id_differs": "ID differs",
+      "blocked": {
+        "incomplete": "PikPak has not finished writing this file.",
+        "not_recorded_file": "Another ID is on record for this episode, so only that file can be bound.",
+        "already_in_ledger": "The ledger already holds this file.",
+        "old_swap_unfinished": "A swap from before the ledger did not finish here. Settle it under History first."
+      },
+      "related": "Also in the folder (shown only, never bound)",
+      "why": {
+        "other_name": "same episode, not the official name",
+        "subtitle": "subtitle, stays unbound"
+      },
+      "pick": "This is the file",
+      "ask": "Bind {file} as the video in use of {episode}?",
+      "ask_after": "Confirming moves, deletes and replaces nothing, and binds this one file only. From then on, if you replace the episode it moves to .versions/, and deleting the card with its files trashes it. It is never upgraded automatically.",
+      "confirm": "Confirm this file",
+      "bound": "Bound. Nothing was moved or replaced.",
+      "waiting": "Waiting: {names}",
+      "go_new": "Decide under New",
+      "list_note": "These videos were downloaded before the ledger. Looking reads one episode's Season folder only, when you ask or when a new release of it arrives.",
+      "episodes": "{count} episodes",
+      "code": {
+        "account_changed": "The last look was on another PikPak account. Look again.",
+        "changed": "The episode changed while its folder was read, so nothing was bound. Check it and try again.",
+        "episode_has_another_official": "The ledger already has another video in use for this episode.",
+        "file_already_bound": "The ledger already holds this file.",
+        "file_changed": "The file moved or changed after the page showed it, so nothing was bound. Look again.",
+        "file_not_visible": "The file could not be read right now, so nothing was bound.",
+        "listing_changed": "The Season folder changed after the page showed it, so nothing was bound. Check the new result.",
+        "listing_incomplete": "PikPak did not list the folder in full; nothing was bound.",
+        "not_audited": "There is no current result offering a file. Look again.",
+        "not_bindable": "This file cannot be bound.",
+        "not_legacy": "This episode no longer needs binding.",
+        "official_name_taken": "The ledger gives this official name to another episode.",
+        "op_in_flight": "Another operation on this episode has not finished, so this did not run.",
+        "read_failed": "PikPak did not answer; nothing was bound.",
+        "season_folder_not_visible": "The Season folder could not be traced to the media library; nothing was bound.",
+        "version_conflict": "The page showed an older version, so nothing was bound. Check it again."
+      }
+    }
   }
 }

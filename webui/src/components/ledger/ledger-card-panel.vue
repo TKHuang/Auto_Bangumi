@@ -99,6 +99,7 @@ const episodeCount = computed(() => entries.value.size);
           @choose="(id, action) => batch.choose(episode, id, action)"
           @keep="batch.keep(episode)"
           @attention="emit('attention')"
+          @changed="load"
         />
       </section>
     </div>

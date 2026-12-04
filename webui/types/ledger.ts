@@ -102,6 +102,48 @@ export interface LedgerEpisode {
   set_aside: LedgerMember[];
   rejected: RejectedMember[];
   has_new_version: boolean;
+  legacy_binding: LegacyBinding | null;
+}
+
+export interface LegacyCandidate {
+  file_id: string;
+  name: string;
+  size: number | null;
+  mime_type: string | null;
+  /** Null when there is nothing on record to compare with. */
+  size_match: boolean | null;
+  id_match: boolean | null;
+  /** Why this file cannot be bound; null when it can. */
+  blocked: string | null;
+}
+
+export interface LegacyRelated {
+  file_id: string;
+  name: string;
+  size: number | null;
+  why: 'other_name' | 'subtitle';
+}
+
+/** One read-only look at the episode's Season folder. */
+export interface LegacyAudit {
+  account_key: string;
+  reason: string;
+  season_path: string | null;
+  season_folder_id: string | null;
+  /** Sent back with the confirm: a folder that changed since is refused. */
+  fingerprint: string;
+  candidates: LegacyCandidate[];
+  related: LegacyRelated[];
+  audited_at: string;
+}
+
+/** An official video from before the ledger, waiting for the owner to bind it. */
+export interface LegacyBinding {
+  member_id: number;
+  kind: 'no_file_id' | 'legacy_account';
+  recorded_file_id: string | null;
+  recorded_size: number | null;
+  audit: LegacyAudit | null;
 }
 
 export interface LedgerShow {
@@ -224,6 +266,16 @@ export interface LedgerAttention {
   attempts: WaitingAttempt[];
   subtitles: WaitingSubtitles[];
   legacy_swaps: LegacySwap[];
+  /** Only the old episodes a new release waits for. */
+  legacy_bindings: WaitingBinding[];
+}
+
+export interface WaitingBinding {
+  slot_id: number;
+  series_id: number;
+  season: number;
+  title: string;
+  episode: LedgerEpisode;
 }
 
 export interface LegacyProbe {

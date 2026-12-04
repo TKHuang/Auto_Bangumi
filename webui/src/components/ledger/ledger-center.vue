@@ -4,6 +4,7 @@ import type { RenameConflict, VersionConflict } from '#/episode-version';
 import LedgerAttemptCard from './ledger-attempt-card.vue';
 import LedgerBatchBar from './ledger-batch-bar.vue';
 import LedgerEpisodeCard from './ledger-episode.vue';
+import LedgerLegacy from './ledger-legacy.vue';
 import LedgerOpCard from './ledger-op-card.vue';
 import LedgerReply from './ledger-reply.vue';
 import LedgerResults from './ledger-results.vue';
@@ -12,7 +13,7 @@ import { apiLedger } from '@/api/ledger';
 import { useLedgerBatch } from '@/hooks/useLedgerBatch';
 import type { EpisodeEntry } from '@/utils/ledger';
 
-type Tab = 'new' | 'attention' | 'shelf' | 'history';
+type Tab = 'new' | 'attention' | 'shelf' | 'legacy' | 'history';
 type ShelfFilter = 'all' | 'cuts' | 'other';
 
 /** How often an episode with an op in flight is read again. */
@@ -48,7 +49,9 @@ const tab = ref<Tab>('new');
 const shelfFilter = ref<ShelfFilter>('all');
 const search = ref('');
 /** Only the episode lists can be filtered by show. */
-const searchable = computed(() => tab.value === 'new' || tab.value === 'shelf');
+const searchable = computed(() =>
+  ['new', 'shelf', 'legacy'].includes(tab.value)
+);
 const scroller = ref<HTMLElement | null>(null);
 
 function open(next: Tab) {
@@ -100,8 +103,30 @@ const shelfShows = computed(() =>
   })
 );
 const newEpisodes = computed(() => newShows.value.flatMap((s) => s.episodes));
+/**
+ * Every episode whose video in use is from before the ledger and unbound, so
+ * the owner can look at one when they choose. Nothing looks at them all.
+ */
+const legacyShows = computed(() =>
+  showsWith(({ episode }) => episode.legacy_binding !== null)
+);
+const legacyCount = computed(
+  () =>
+    [...entries.value.values()].filter((e) => e.episode.legacy_binding !== null)
+      .length
+);
+const opened = ref(new Set<string>());
+function showKey(show: { series_id: number; season: number }) {
+  return `${show.series_id}-${show.season}`;
+}
+function toggleShow(key: string) {
+  const next = new Set(opened.value);
+  if (!next.delete(key)) next.add(key);
+  opened.value = next;
+}
 
 const ops = computed(() => attention.value?.ops ?? []);
+const bindings = computed(() => attention.value?.legacy_bindings ?? []);
 const attempts = computed(() => attention.value?.attempts ?? []);
 const subtitles = computed(() => attention.value?.subtitles ?? []);
 const leftovers = computed(() => attention.value?.legacy_swaps ?? []);
@@ -133,6 +158,9 @@ const tabs = computed(() => [
   { id: 'new' as const, count: overview.value?.waiting_count ?? 0 },
   { id: 'attention' as const, count: attentionCount.value },
   { id: 'shelf' as const, count: shelfCount.value },
+  ...(legacyCount.value > 0 || tab.value === 'legacy'
+    ? [{ id: 'legacy' as const, count: legacyCount.value }]
+    : []),
   { id: 'history' as const, count: swaps.value?.length ?? 0 },
 ]);
 
@@ -436,6 +464,47 @@ function renameLine(conflict: RenameConflict) {
             @answer="(action) => answerOp(op, action)"
           />
         </section>
+        <section
+          v-if="bindings.length > 0"
+          class="lg-show"
+          data-testid="legacy-todo"
+        >
+          <h2 class="lg-show__title">{{ $t('ledger.section.legacy') }}</h2>
+          <article
+            v-for="item in bindings"
+            :key="item.slot_id"
+            class="lg-card"
+            :data-testid="`legacy-todo-${item.slot_id}`"
+          >
+            <header class="lg-card__head">
+              <h3 class="lg-card__title">
+                {{ item.title }} {{ item.episode.label }}
+                <span class="lg-card__sub">{{
+                  item.episode.official_name
+                }}</span>
+              </h3>
+              <span class="vs-chip vs-chip--unfinished">
+                {{ $t('ledger.state.waiting_you') }}
+              </span>
+            </header>
+            <div class="lg-note">
+              {{
+                $t('ledger.legacy.waiting', {
+                  names: item.episode.awaiting
+                    .map((m) => m.torrent_name)
+                    .join($t('ledger.batch.separator')),
+                })
+              }}
+              <button type="button" class="lg-link" @click="open('new')">
+                {{ $t('ledger.legacy.go_new') }}
+              </button>
+            </div>
+            <LedgerLegacy
+              :episode="entryOf(item.slot_id)?.episode ?? item.episode"
+              :locked="sending > 0"
+            />
+          </article>
+        </section>
         <section v-if="attempts.length > 0" class="lg-show">
           <h2 class="lg-show__title">{{ $t('ledger.section.attempts') }}</h2>
           <LedgerAttemptCard
@@ -508,6 +577,53 @@ function renameLine(conflict: RenameConflict) {
             @restore="restore(swap.swap_id)"
             @attention="open('attention')"
           />
+        </section>
+      </template>
+
+      <template v-else-if="tab === 'legacy'">
+        <div class="lg-note">{{ $t('ledger.legacy.list_note') }}</div>
+        <div v-if="overview && legacyShows.length === 0" class="lg-empty">
+          {{ $t(search ? 'ledger.empty.search' : 'ledger.empty.legacy') }}
+        </div>
+        <section
+          v-for="group in legacyShows"
+          :key="showKey(group.show)"
+          class="lg-show"
+        >
+          <button
+            type="button"
+            class="lg-legacy__show"
+            :aria-expanded="opened.has(showKey(group.show))"
+            :data-testid="`legacy-show-${showKey(group.show)}`"
+            @click="toggleShow(showKey(group.show))"
+          >
+            <span class="lg-file__name">
+              {{ group.show.title }}
+              {{ $t('ledger.season', { season: group.show.season }) }}
+            </span>
+            <span class="lg-file__meta">
+              {{
+                $t('ledger.legacy.episodes', { count: group.episodes.length })
+              }}
+              {{ opened.has(showKey(group.show)) ? '▾' : '▸' }}
+            </span>
+          </button>
+          <template v-if="opened.has(showKey(group.show))">
+            <article
+              v-for="episode in group.episodes"
+              :key="episode.slot_id"
+              class="lg-card"
+              :data-testid="`legacy-episode-${episode.slot_id}`"
+            >
+              <header class="lg-card__head">
+                <h3 class="lg-card__title">
+                  {{ episode.label }}
+                  <span class="lg-card__sub">{{ episode.official_name }}</span>
+                </h3>
+              </header>
+              <LedgerLegacy :episode="episode" :locked="sending > 0" />
+            </article>
+          </template>
         </section>
       </template>
 

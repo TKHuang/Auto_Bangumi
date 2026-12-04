@@ -17,6 +17,7 @@ declare global {
   const KNOWN_PROBLEMS: typeof import('../../src/utils/ledger').KNOWN_PROBLEMS
   const LEDGER_TTL: typeof import('../../src/store/ledger').LEDGER_TTL
   const LEDGER_WRITE_TIMEOUT: typeof import('../../src/api/ledger').LEDGER_WRITE_TIMEOUT
+  const LEGACY_CODES: typeof import('../../src/utils/ledger').LEGACY_CODES
   const MIKAN_SETTINGS_ROUTE: typeof import('../../src/utils/mikan').MIKAN_SETTINGS_ROUTE
   const MIKAN_STATUS_TTL: typeof import('../../src/store/mikanAccount').MIKAN_STATUS_TTL
   const STALE_ERRORS: typeof import('../../src/utils/episode-versions').STALE_ERRORS
