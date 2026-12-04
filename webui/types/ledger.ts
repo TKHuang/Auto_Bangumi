@@ -1,0 +1,248 @@
+/**
+ * The file ledger's version center, as `backend/src/module/api/v1/ledger.py`
+ * and `services/ledger_center.py` send it. Every time is a UTC ISO string
+ * without a zone.
+ */
+import type { MemberFileState, SwapStep, SwapTrigger } from './episode-version';
+
+export type LedgerAction =
+  'replace' | 'switch' | 'reject' | 'keep' | 'take_back';
+
+export type LedgerResult =
+  | 'done'
+  | 'kept'
+  | 'waiting'
+  | 'needs_owner'
+  | 'rolled_back'
+  | 'conflict'
+  | 'refused';
+
+export type Placement =
+  'inbox' | 'prepared' | 'recovery' | 'official' | 'shelf' | 'trash' | 'gone';
+
+export type Seen = 'live' | 'not_visible' | 'trashed' | 'confirmed_gone';
+
+export type FileKind = 'video' | 'subtitle' | 'other' | 'unknown';
+
+export type StepState = 'pending' | 'sent' | 'verified' | 'failed' | 'skipped';
+
+export type OpKind =
+  'place' | 'replace' | 'reject' | 'switch' | 'purge' | 'restore';
+
+export type OpState =
+  | 'planned'
+  | 'running'
+  | 'placed'
+  | 'committed'
+  | 'rolling_back'
+  | 'rolled_back'
+  | 'needs_owner';
+
+export type EditionKind = 'uncensored' | 'tv' | 'other';
+
+export interface LedgerFile {
+  file_ref: number;
+  file_id: string;
+  account_key: string;
+  name: string;
+  source_rel_path: string | null;
+  size: number | null;
+  mime_type: string | null;
+  kind: FileKind;
+  placement: Placement;
+  seen: Seen;
+  seen_parent_id: string | null;
+  attempt_id: number | null;
+  op_id: number | null;
+}
+
+export interface LedgerMember {
+  member_id: number;
+  torrent_id: number | null;
+  torrent_name: string;
+  bangumi_id: number | null;
+  group_name: string;
+  label: string;
+  release_version: number;
+  version_marked: boolean;
+  edition_kind: EditionKind | null;
+  edition_label: string | null;
+  disposition: 'kept' | 'awaiting_owner' | 'rejected' | 'retired';
+  file_state: MemberFileState;
+  is_active: boolean;
+  first_seen_at: string | null;
+  file_size: number | null;
+  file: LedgerFile | null;
+}
+
+export interface RejectedMember extends LedgerMember {
+  can_take_back: boolean;
+}
+
+export interface LedgerEpisode {
+  slot_id: number;
+  series_id: number;
+  season: number;
+  episode_key: string;
+  label: string;
+  official_name: string;
+  slot_version: number;
+  op_id: number | null;
+  busy: boolean;
+  active: LedgerMember | null;
+  legacy_without_file_id: boolean;
+  shelf: LedgerMember[];
+  awaiting: LedgerMember[];
+  rejected: RejectedMember[];
+  has_new_version: boolean;
+}
+
+export interface LedgerShow {
+  series_id: number;
+  season: number;
+  title: string;
+  bangumi_ids: number[];
+  waiting_count: number;
+  episodes: LedgerEpisode[];
+}
+
+export interface LedgerOverview {
+  inbox_path: string | null;
+  ledger_enabled: boolean;
+  waiting_count: number;
+  shows: LedgerShow[];
+}
+
+export interface LedgerOpSummary {
+  op_id: number;
+  kind: OpKind;
+  trigger: 'auto' | 'owner';
+  state: OpState;
+  attempt_id: number | null;
+  shown_slot_version: number | null;
+  error_code: string | null;
+  error_detail: string | null;
+  legacy_swap_id: number | null;
+  created_at: string | null;
+  finished_at: string | null;
+}
+
+export interface LedgerStep {
+  seq: number;
+  action: 'move' | 'rename' | 'trash' | 'untrash';
+  state: StepState;
+  required: boolean;
+  detail: string | null;
+  to_placement: Placement;
+  compensates: number | null;
+  file: LedgerFile;
+}
+
+export type OpAction = 'retry' | 'rollback' | 'restore';
+
+export interface WaitingOp extends LedgerOpSummary {
+  slots: number[];
+  rolling_back: boolean;
+  placed: boolean;
+  in_recovery: number[];
+  steps: LedgerStep[];
+  actions: OpAction[];
+}
+
+export type AttemptAction =
+  'confirm_files' | 'recheck' | 'assign_episode' | 'abandon';
+
+export interface WaitingAttempt {
+  attempt_id: number;
+  torrent_id: number | null;
+  torrent_name: string;
+  bangumi_id: number | null;
+  state: string;
+  problem: string | null;
+  message: string;
+  missing: string[];
+  foreign: string[];
+  downloading: string[];
+  lost: string[];
+  confirmable: boolean;
+  assigned_episode: string | null;
+  next_check_at: string | null;
+  created_at: string | null;
+  files: LedgerFile[];
+  actions: AttemptAction[];
+}
+
+export interface WaitingSubtitles {
+  slot_id: number;
+  episode_key: string | null;
+  official_name: string | null;
+  files: (LedgerFile & { detail: string | null })[];
+  actions: 'retry_subtitles'[];
+}
+
+export interface LegacySwap {
+  swap_id: number;
+  slot_id: number;
+  episode_key: string | null;
+  official_name: string | null;
+  from_member_id: number | null;
+  to_member_id: number | null;
+  trigger: SwapTrigger;
+  step: SwapStep;
+  error_code: string | null;
+  error_detail: string | null;
+  retired_file_id: string | null;
+  retired_action: 'trash' | 'delete' | null;
+  leftover: boolean;
+  created_at: string | null;
+  finished_at: string | null;
+  actions: ('probe' | 'restore')[];
+}
+
+export interface LedgerAttention {
+  ledger_enabled: boolean;
+  count: number;
+  ops: WaitingOp[];
+  attempts: WaitingAttempt[];
+  subtitles: WaitingSubtitles[];
+  legacy_swaps: LegacySwap[];
+}
+
+export interface LegacyProbe {
+  swap_id: number;
+  safe: boolean;
+  reason: string;
+  retired_file_id: string | null;
+  retired_seen: string | null;
+  retired_parent_id: string | null;
+  retired_name: string | null;
+  season_folder_id: string | null;
+  official_name: string | null;
+  restore_name: string | null;
+  holders: { file_id: string; name: string }[];
+}
+
+export interface LedgerDecision {
+  status: boolean;
+  action: string;
+  result: LedgerResult;
+  slot_id: number | null;
+  member_id: number | null;
+  op_id: number | null;
+  op_state: OpState | null;
+  code: string | null;
+  detail: string;
+  probe?: LegacyProbe;
+}
+
+export interface BatchItem {
+  slot_id: number;
+  member_id: number;
+  action: LedgerAction;
+  shown_slot_version: number;
+}
+
+export interface BatchReply {
+  results: (LedgerDecision & { http_status: number })[];
+  summary: Record<LedgerResult, number>;
+}

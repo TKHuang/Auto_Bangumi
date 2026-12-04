@@ -2,6 +2,7 @@
 import { Down, Right } from '@icon-park/vue-next';
 import type { EpisodeSlot } from '#/episode-version';
 import { initConfig } from '#/config';
+import LedgerCardPanel from '@/components/ledger/ledger-card-panel.vue';
 import { isSlotSwapping } from '@/utils/episode-versions';
 
 const props = withDefaults(
@@ -28,6 +29,9 @@ const show = defineModel<boolean>('show', { default: false });
 const { t } = useMyI18n();
 const configStore = useConfigStore();
 const { config } = storeToRefs(configStore);
+const ledger = useLedgerStore();
+const router = useRouter();
+const isLedger = computed(() => ledger.mode === 'ledger');
 
 const slots = ref<EpisodeSlot[]>([]);
 const loading = ref(false);
@@ -58,6 +62,9 @@ async function load() {
 }
 
 async function open() {
+  // With PikPak the file ledger owns the versions: its panel reads for itself.
+  if (ledger.mode === null) await ledger.refreshBadge();
+  if (isLedger.value) return;
   expanded.value =
     props.focusSlotId === null ? new Set() : new Set([props.focusSlotId]);
   if (toRaw(config.value) === initConfig) {
@@ -132,15 +139,25 @@ function historyText(slot: EpisodeSlot) {
 function autoSwitchFor(slotId: number) {
   return slotId === props.focusSlotId ? props.switchToMemberId : null;
 }
+
+function openAttention() {
+  show.value = false;
+  router.push({ path: '/version-center', query: { tab: 'attention' } });
+}
 </script>
 
 <template>
   <ab-popup
     v-model:show="show"
     :title="$t('versions.panel_title', { title })"
-    css="w-960 max-w-94vw"
+    :css="isLedger ? 'lg-popup w-960 max-w-94vw' : 'w-960 max-w-94vw'"
   >
-    <div class="vs-panel" data-testid="episode-versions">
+    <LedgerCardPanel
+      v-if="isLedger"
+      :bangumi-id="bangumiId"
+      @attention="openAttention"
+    />
+    <div v-else class="vs-panel" data-testid="episode-versions">
       <div class="vs-panel__head">
         <div class="vs-panel__title">{{ title }}</div>
         <div class="vs-panel__chips">

@@ -930,5 +930,373 @@
       "local_changed": "Mikan did the change, but the card or the Mikan login changed while it answered, so nothing here was changed. Reload and check it.",
       "remote_unknown": "Mikan did not confirm the change, so it may or may not have happened on Mikan. Nothing here was changed; check the show on Mikan, then retry."
     }
+  },
+  "ledger": {
+    "loading": "Loading…",
+    "mode_failed": "Could not read the state of the version center. Try again.",
+    "load_failed": "Some of this could not be read and may be out of date. Press Refresh.",
+    "refresh": "Refresh",
+    "cancel": "Cancel",
+    "search": "Filter by show",
+    "diagnostics": "Diagnostics",
+    "go_attention": "See what needs you",
+    "tabs_label": "Version center sections",
+    "tab": {
+      "new": "New",
+      "attention": "Needs you",
+      "shelf": "Shelf",
+      "history": "History"
+    },
+    "season": "Season {season}",
+    "op_number": "Operation #{id}",
+    "current": "In use",
+    "last_current": "Before this op",
+    "new_release": "New",
+    "shelved": "On shelf",
+    "rejected": "Rejected",
+    "no_video": "no official video recorded",
+    "no_take_back": "Cannot be taken back here",
+    "edition": {
+      "tv": "TV cut",
+      "uncensored": "Uncensored"
+    },
+    "action": {
+      "keep": "Keep current",
+      "replace": "Replace with this",
+      "switch": "Switch to this",
+      "reject": "Reject",
+      "take_back": "Take back"
+    },
+    "will": {
+      "keep": "Keep {current}. No file moves; the new release keeps waiting.",
+      "replace": "Use {target}. {current} moves to .versions/ and is kept.",
+      "switch": "Switch to {target}. {current} moves to .versions/ and is kept.",
+      "reject": "Trash {target}. It can be taken back from the shelf's Rejected rows.",
+      "reject_shelf": "Trash {target}. A version rejected from the shelf cannot be taken back here.",
+      "take_back": "Take {target} back from the trash; it waits for you again."
+    },
+    "state": {
+      "busy": "In progress",
+      "stopped": "Stopped",
+      "unconfirmed": "Outcome unconfirmed",
+      "failed": "Download failed",
+      "waiting_you": "Waiting for you",
+      "subtitle": "Subtitle left"
+    },
+    "episode": {
+      "busy": "An operation on this episode is waiting for PikPak. It has not finished, so nothing else can be chosen yet.",
+      "stopped": "The operation on this episode stopped and needs you."
+    },
+    "official_note": {
+      "none": "The ledger has no official video for this episode, so it cannot be replaced yet.",
+      "legacy": "The video in use was downloaded before the ledger and its file ID is not confirmed, so it cannot be replaced or switched yet.",
+      "old_swap": "A swap from before the ledger did not finish here; the old video may still be in the trash. Check it under History.",
+      "not_in_place": "The ledger does not have the video in use under its official name now, so it cannot be replaced or switched. See Needs you."
+    },
+    "blocked": {
+      "busy": "An operation is running on this episode",
+      "no_official": "This episode has no official video",
+      "legacy_official": "The file ID of the video in use is not confirmed",
+      "official_not_in_place": "The video in use is not under its official name",
+      "no_file": "The ledger has no file for this version",
+      "legacy_file": "This version's file ID is from before the ledger and not confirmed"
+    },
+    "bulk": {
+      "replace": "Replace all",
+      "keep": "Keep all current",
+      "hint": "Episodes with several releases, or that cannot be replaced now, are picked one by one."
+    },
+    "filter": {
+      "all": "All",
+      "cuts": "TV / uncensored",
+      "other": "Other versions"
+    },
+    "empty": {
+      "new": "No new release is waiting for you.",
+      "shelf": "Nothing on the shelf to switch to or take back.",
+      "attention": "Nothing needs you.",
+      "history": "No swaps from before the ledger.",
+      "search": "No show matches the filter.",
+      "card": "This rule has no episodes yet."
+    },
+    "dropped": "{count} episodes changed after you picked, so those picks were cleared and not sent. Check them again.",
+    "batch": {
+      "picked": "{count} picked",
+      "separator": ", ",
+      "count": {
+        "keep": "keep {n}",
+        "replace": "replace {n}",
+        "switch": "switch {n}",
+        "reject": "reject {n}",
+        "take_back": "take back {n}"
+      },
+      "too_many": "At most {limit} at once. Pick fewer.",
+      "clear": "Clear",
+      "apply": "Send {count} together",
+      "sending": "Sending {count}. A slow cloud can take tens of seconds…",
+      "confirm_title": "Confirm {count} decisions",
+      "confirm": "Send {count}",
+      "swap_risk": "A replacement first moves the video in use to a holding folder. If the cloud stays silent for long, the system stops, the episode may have no playable video for a while, and only a re-check is possible."
+    },
+    "results": {
+      "title": "Sent {total}: {finished} finished or kept, {open} to read below",
+      "all_finished": "Sent {total}: all finished or kept",
+      "failed_title": "No answer to this request",
+      "not_run": "Nothing ran: {reason}",
+      "unknown_request": "It is not known whether this ran. Read the reloaded state before sending again.",
+      "dismiss": "Dismiss",
+      "subtitle_left": "The video is done, but a subtitle was not placed. Retry it under Needs you.",
+      "result": {
+        "done": "Done",
+        "kept": "Kept",
+        "waiting": "Waiting",
+        "needs_owner": "Stopped",
+        "rolled_back": "Old one put back",
+        "conflict": "Not run",
+        "refused": "Refused"
+      },
+      "explain": {
+        "done": "Finished.",
+        "kept": "No file moved; the new release keeps waiting for you.",
+        "waiting": "Accepted but not finished: waiting for PikPak.",
+        "needs_owner": "The operation stopped before it finished.",
+        "rolled_back": "The new version did not go in; the old one is back under the official name.",
+        "conflict": "The page was out of date, so this did not run. Pick again.",
+        "refused": "This did not run."
+      }
+    },
+    "reply": {
+      "running": "Working",
+      "failed": "No answer",
+      "done": "Finished.",
+      "rechecked": "Checked again.",
+      "still_unconfirmed": "Read again and still unconfirmed. This only read; no file moved."
+    },
+    "code": {
+      "unknown": "Unrecognised state: {code}",
+      "already_official": "This version is already the official one.",
+      "already_placed": "The new version is already in place, so the old one is not put back. Switch to it from the shelf instead.",
+      "already_rolling_back": "It is already putting the old video back. Use Retry.",
+      "awaiting_decision": "Episode set. It already has an official video, so the new one waits under New.",
+      "cannot_abandon": "This download cannot be abandoned now.",
+      "cannot_reject_official": "The official video is never rejected.",
+      "cannot_roll_back": "This operation moved no official video away, so there is no old video to put back.",
+      "cannot_take_back": "This version was rejected from the shelf and cannot be taken back here.",
+      "changed": "The files changed while this was planned, so it did not run. Pick again.",
+      "drive_error": "PikPak did not answer; this has not finished.",
+      "episode_gone": "The record of this episode is gone.",
+      "episode_has_another_version": "The episode has another official version now.",
+      "extension_unknown": "The old file's video format is unknown, so it cannot be restored safely.",
+      "file_lost": "PikPak confirms a file this operation needs no longer exists.",
+      "inbox_path_invalid": "The inbox path setting is invalid; every action is paused.",
+      "invalid_episode": "The episode must be a number above 0.",
+      "ledger_disabled": "The file ledger runs only with PikPak.",
+      "ledger_disagrees": "The ledger and this old swap disagree, so nothing ran.",
+      "ledger_refused": "The ledger refused this step.",
+      "left_library": "The file's folder is no longer in the library, so it was left alone.",
+      "legacy_unconfirmed": "This touches a file record from before the ledger whose ID is not confirmed.",
+      "legacy_without_file_id": "The video in use has no confirmed file ID, so it cannot be replaced.",
+      "listing_incomplete": "PikPak did not list the folder in full; this has not finished.",
+      "moved_elsewhere": "A file is no longer where the operation found it, so it did not go on.",
+      "name_taken": "Another file holds the official name. Nothing was overwritten.",
+      "no_official_video": "The episode has no official video.",
+      "not_a_video": "The old swap's file is not a video and cannot become the official one.",
+      "not_ambiguous": "This download does not need an episode now.",
+      "not_awaiting": "This version is no longer waiting for a decision.",
+      "not_confirmable": "The file list changed, or this download no longer waits for that.",
+      "not_found": "Not found. It may have been handled already.",
+      "not_in_inbox": "The new version is no longer in the inbox.",
+      "not_on_the_shelf": "This version is no longer on the shelf.",
+      "not_rejectable": "This version has no file that can be rejected now.",
+      "not_rejected": "This version was never rejected.",
+      "not_rolled_back": "The old video is not back yet.",
+      "nothing_to_check": "This download has nothing to check now.",
+      "nothing_to_restore": "This old swap has no file to restore.",
+      "nothing_to_retry": "No subtitle needs a retry.",
+      "official_file_unknown": "The ledger does not know where the video in use is.",
+      "official_name_taken": "Another file holds the official name, so it is not safe to restore.",
+      "op_in_flight": "Another operation on this episode has not finished, so this did not run.",
+      "op_not_found": "No such operation.",
+      "op_not_waiting": "This operation is no longer waiting; the page was out of date.",
+      "replaced_version_gone": "The record of the replaced version is gone.",
+      "retired_file_already_back": "The old file is already in the Season folder and can safely be recorded again.",
+      "retired_file_gone": "PikPak confirms the old file no longer exists; it cannot be restored.",
+      "retired_file_in_trash": "The old file is in the trash and its original folder checks out.",
+      "retired_file_live_elsewhere": "The old file is in another folder now; it is left alone.",
+      "retired_file_not_visible": "The old file could not be read this time (that does not mean it is gone).",
+      "retired_file_parent_unknown": "The folder it was trashed from cannot be read, so it is not safe to restore.",
+      "retired_file_trashed_elsewhere": "It was trashed from another folder and would return there, so nothing runs.",
+      "season_folder_not_listed_in_full": "The Season folder was not listed in full. Check again later.",
+      "season_folder_not_visible": "The Season folder could not be read. Check again later.",
+      "season_folder_outside_library": "The Season folder is no longer in the library; nothing is restored.",
+      "season_folder_unknown": "No single Season folder could be found, so it is not safe to restore.",
+      "season_folders_disagree": "This season's videos sit in different folders, so the target is unknown.",
+      "subtitle_failed": "A subtitle is still not placed. The video is unaffected.",
+      "unsupported_action": "This step is not supported.",
+      "version_conflict": "The page showed an older version, so this did not run. Pick again.",
+      "waiting_for_files": "No file could be placed yet; the system tidies again later.",
+      "write_in_flight": "The old video cannot be put back: a move sent earlier may still run, and could then leave the Season folder with two videos or none. Use Check again.",
+      "write_refused": "PikPak refused this move.",
+      "write_unconfirmed": "The outcome of the cloud operation is still unconfirmed."
+    },
+    "section": {
+      "processing": "In progress",
+      "ops": "Stopped operations",
+      "attempts": "Download problems",
+      "subtitles": "Subtitles left behind",
+      "leftovers": "Unfinished swaps from before the ledger",
+      "old": "Version conflicts from before the upgrade (read only)"
+    },
+    "op_kind": {
+      "place": "First placement",
+      "replace": "Replacement",
+      "reject": "Rejection",
+      "switch": "Switch",
+      "purge": "Card file deletion",
+      "restore": "Historical restore"
+    },
+    "effect": {
+      "place": "Put a new download under the official name in the Season folder.",
+      "replace": "Make the new version official: the video in use moves to a holding folder, the new one goes in, and the old one ends in .versions/.",
+      "reject": "Move the unwanted version to the trash.",
+      "switch": "Make a shelved version official and keep the video in use in .versions/.",
+      "purge": "Move the files this card downloaded to the trash.",
+      "restore": "Take back from the trash the official video an old swap removed."
+    },
+    "facts": {
+      "effect": "What this does",
+      "playable": "Can the episode play (ledger record)",
+      "outcome": "Operation",
+      "unconfirmed": "Unconfirmed; not finished.",
+      "open": "Not finished.",
+      "recorded": "Last verified",
+      "observed": "Last read",
+      "step": "This step"
+    },
+    "playable": {
+      "new_verified": "The ledger verified the new version under the official name.",
+      "old_in_place": "Ledger record: the video in use is still in place; this did not move it.",
+      "old_restored": "The ledger verified the old video back under the official name.",
+      "old_unconfirmed": "Unknown: the video in use may still be in the Season folder, or may already (or later) be moved to the holding folder.",
+      "new_unconfirmed": "Unknown: the old video is verified in the holding folder; the new one cannot yet be counted as in the Season folder. See where each file was last read.",
+      "vacant": "Ledger record: the Season folder has no verified video of this episode now. The old one is in the holding folder, not deleted.",
+      "vacant_restore": "Ledger record: this episode has no verified video now; the one to restore is not back yet.",
+      "restore_unconfirmed": "Unknown: the file may still be in the trash or may already show in the Season folder. Showing there does not mean the restore finished.",
+      "not_placed": "Ledger record: the new download is not under the official name yet.",
+      "unaffected": "This operation does not touch the official video.",
+      "unknown": "The ledger cannot tell."
+    },
+    "place": {
+      "inbox": "inbox",
+      "prepared": "new-version holding folder",
+      "recovery": "old-video holding folder",
+      "official": "official place in the Season folder",
+      "shelf": ".versions/",
+      "trash": "trash",
+      "gone": "no longer where the ledger had it"
+    },
+    "observed": {
+      "trash": "still in the trash",
+      "gone": "PikPak confirms it no longer exists",
+      "unreadable": "could not be read (that does not mean it is gone)",
+      "elsewhere": "readable, but the record cannot tell which folder it is in",
+      "source": "still in the folder the move was sent from ({place})",
+      "target": "showing where this move goes ({place}), but the operation is unconfirmed",
+      "recorded": "where the ledger last verified it ({place})",
+      "season": "in the folder of this season's other videos"
+    },
+    "step": {
+      "move": "Move",
+      "rename": "Rename",
+      "trash": "Trash",
+      "untrash": "Restore from trash"
+    },
+    "step_state": {
+      "pending": "not sent",
+      "sent": "sent, unconfirmed",
+      "verified": "verified",
+      "failed": "not done",
+      "skipped": "skipped"
+    },
+    "kind": {
+      "video": "video",
+      "subtitle": "subtitle",
+      "other": "other",
+      "unknown": "unknown type"
+    },
+    "unconfirmed": {
+      "title": "The outcome of this cloud operation is unconfirmed",
+      "body": "PikPak may still run this move and the system cannot prove it ended, so this episode is held.",
+      "restore_title": "This restore may still be running",
+      "restore_body": "The file may still be in the trash or may already show in the Season folder; showing there does not finish the restore. The old swap record stays.",
+      "inherited": "This record is from an earlier build: more than one move may be queued.",
+      "keep_in_place": "Leave these files where they are. Moving or deleting them in PikPak cannot recover this operation.",
+      "no_put_back": "There is no safe way to roll back or send again: a queued move would still run on the file.",
+      "no_put_back_restore": "There is no safe way to finish or undo it, and a second restore cannot be started."
+    },
+    "op": {
+      "retry": "Retry",
+      "reread": "Check again",
+      "reread_hint": "Reads only; moves no file.",
+      "put_back": "Put the old video back",
+      "rolling_back": "It stopped while putting the old video back.",
+      "in_recovery": "The old video is safe in the holding folder; it was not deleted."
+    },
+    "problem": {
+      "ambiguous_episode": "The episode of these videos cannot be told. Set it.",
+      "incomplete_listing": "PikPak did not list the downloaded files in full.",
+      "manifest_missing": "There is no file list from the torrent, so completeness cannot be checked by itself.",
+      "no_extension": "A file has no extension, so it cannot be told whether it is a video.",
+      "no_files": "The download shows no file yet.",
+      "no_media": "The download holds no video.",
+      "task_error": "The download task failed.",
+      "unmatched_files": "The downloaded files do not match the list.",
+      "waiting_listing": "Waiting for PikPak to list the downloaded files.",
+      "unknown": "Unrecognised download problem: {code}"
+    },
+    "attempt": {
+      "duplicate": "PikPak calls this a duplicate task and the system cannot prove that task its own, so it will not clear it. Remove the failed or duplicate entry from PikPak's offline task list (the task only, keeping files), then download again.",
+      "next_check": "Next automatic check: {time}",
+      "no_action": "There is nothing to press; the system checks again by itself.",
+      "assign_label": "Which episode are these videos",
+      "assign": "Set episode",
+      "confirm_files": "These {count} files are all of it",
+      "confirm_files_unlisted": "The files read are all of it",
+      "ask_confirm_files_unlisted": "The same files it read twice will be treated as the complete download and tidied. This page cannot list them yet; if unsure, look at the download in PikPak (look only), or wait for the next check.",
+      "recheck": "Check again",
+      "abandon": "Abandon this download",
+      "really": "Confirm",
+      "ask_confirm_files": "The {count} files listed will be treated as the complete download and tidied.",
+      "ask_abandon": "The ledger will place none of these files; they stay where they are. This cannot be undone."
+    },
+    "subtitle": {
+      "body": "The video is in place; these subtitles are not. A retry leaves the video alone.",
+      "retry": "Retry subtitles"
+    },
+    "history_note": "Swaps from before the ledger. The system never resumes them by itself.",
+    "old_note": "These come from before the ledger. With PikPak they are read only; the server refuses the old actions.",
+    "swap": {
+      "number": "Swap #{id}",
+      "leftover": "This old swap failed after the old official video had been moved out of place.",
+      "probe": "Check if it can be restored (read only)",
+      "restore": "Restore the old video",
+      "restored": "Restored",
+      "safe": "Checked: it is safe to restore now",
+      "unsafe": "Checked: it cannot be restored now",
+      "restore_as": "Restored name: {name}",
+      "restore_stopped": "This restore stopped with its outcome unconfirmed; another cannot be started.",
+      "busy": "An operation is running on this episode, so it cannot be checked or restored now.",
+      "error": {
+        "downloader_error": "The downloader did not answer then.",
+        "name_taken": "Another file had taken the official name.",
+        "restored_by_owner": "You restored the old video.",
+        "retire_refused": "The old file could not be removed safely then.",
+        "rule_disabled": "The rule was disabled then.",
+        "source_dead": "The torrent was dead then.",
+        "timeout": "The download timed out then.",
+        "unsupported": "The downloader did not support the swap then.",
+        "verify_mismatch": "The downloaded file did not look like this episode."
+      }
+    }
   }
 }

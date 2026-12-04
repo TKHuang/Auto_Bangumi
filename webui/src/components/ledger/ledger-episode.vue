@@ -1,0 +1,273 @@
+<script lang="ts" setup>
+import type { LedgerMember } from '#/ledger';
+import LedgerFile from './ledger-file.vue';
+import {
+  type EpisodeEntry,
+  type EpisodePick,
+  type MemberAction,
+  blockReason,
+  memberFileName,
+  officialNote,
+} from '@/utils/ledger';
+
+const props = withDefaults(
+  defineProps<{
+    entry: EpisodeEntry;
+    /** `new` shows releases waiting for a decision, `shelf` the kept ones. */
+    view: 'new' | 'shelf' | 'all';
+    pick?: EpisodePick | null;
+    locked?: boolean;
+    oldSwapSlots?: ReadonlySet<number>;
+    /** The episode's op stopped and is listed under what needs the owner. */
+    stopped?: boolean;
+  }>(),
+  {
+    pick: null,
+    locked: false,
+    oldSwapSlots: () => new Set<number>(),
+    stopped: false,
+  }
+);
+
+const emit = defineEmits<{
+  (e: 'choose', memberId: number, action: MemberAction): void;
+  (e: 'keep'): void;
+  (e: 'attention'): void;
+}>();
+
+const { t } = useMyI18n();
+
+const episode = computed(() => props.entry.episode);
+const note = computed(() => officialNote(episode.value, props.oldSwapSlots));
+const awaiting = computed(() =>
+  props.view === 'shelf' ? [] : episode.value.awaiting
+);
+const shelf = computed(() => (props.view === 'new' ? [] : episode.value.shelf));
+const rejected = computed(() =>
+  props.view === 'new' ? [] : episode.value.rejected
+);
+const picked = computed(
+  () =>
+    props.pick !== null &&
+    (props.pick.keep || Object.keys(props.pick.members).length > 0)
+);
+
+function chosen(member: LedgerMember, action: MemberAction) {
+  return props.pick?.members[member.member_id] === action;
+}
+
+function blocked(member: LedgerMember, action: MemberAction) {
+  return blockReason(episode.value, member, action);
+}
+
+function disabled(member: LedgerMember, action: MemberAction) {
+  return props.locked || blocked(member, action) !== null;
+}
+
+function why(member: LedgerMember, action: MemberAction) {
+  const reason = blocked(member, action);
+  return reason ? t(`ledger.blocked.${reason}`) : undefined;
+}
+
+/** A reason that is not already said by the episode's own notice. */
+function ownBlock(member: LedgerMember) {
+  const reason = blocked(member, 'reject');
+  return reason === 'legacy_file' || reason === 'no_file' ? reason : null;
+}
+
+const outcome = computed(() => {
+  const pick = props.pick;
+  if (!pick) return [];
+  const current = memberFileName(episode.value.active) ?? t('ledger.no_video');
+  const lines: string[] = [];
+  if (pick.keep) lines.push(t('ledger.will.keep', { current }));
+  const all = [
+    ...episode.value.awaiting,
+    ...episode.value.shelf,
+    ...episode.value.rejected,
+  ];
+  for (const [id, action] of Object.entries(pick.members)) {
+    const member = all.find((m) => m.member_id === Number(id));
+    if (!member) continue;
+    const target = memberFileName(member) ?? '';
+    const shelved = episode.value.shelf.includes(member);
+    const key =
+      action === 'reject' ? (shelved ? 'reject_shelf' : 'reject') : action;
+    lines.push(t(`ledger.will.${key}`, { current, target }));
+  }
+  return lines;
+});
+</script>
+
+<template>
+  <article
+    class="lg-card"
+    :class="{ 'lg-card--picked': picked }"
+    :data-testid="`episode-${episode.slot_id}`"
+  >
+    <header class="lg-card__head">
+      <h3 class="lg-card__title">
+        {{ episode.label }}
+        <span class="lg-card__sub">{{ episode.official_name }}</span>
+      </h3>
+      <span v-if="stopped" class="vs-chip vs-chip--warn">
+        {{ $t('ledger.state.stopped') }}
+      </span>
+      <span v-else-if="episode.busy" class="vs-chip vs-chip--swapping">
+        {{ $t('ledger.state.busy') }}
+      </span>
+    </header>
+
+    <div v-if="stopped" class="lg-note lg-note--warn">
+      {{ $t('ledger.episode.stopped') }}
+      <button type="button" class="lg-link" @click="emit('attention')">
+        {{ $t('ledger.go_attention') }}
+      </button>
+    </div>
+    <div v-else-if="episode.busy" class="lg-note">
+      {{ $t('ledger.episode.busy') }}
+    </div>
+    <div
+      v-else-if="note"
+      class="lg-note lg-note--warn"
+      data-testid="official-note"
+    >
+      {{ $t(`ledger.official_note.${note}`) }}
+    </div>
+
+    <div class="lg-row lg-row--current">
+      <div class="lg-row__label">
+        {{ $t(episode.busy ? 'ledger.last_current' : 'ledger.current') }}
+      </div>
+      <LedgerFile v-if="episode.active" :member="episode.active" />
+      <div v-else class="lg-file lg-file__meta">
+        {{ $t('ledger.no_video') }}
+      </div>
+      <div v-if="awaiting.length > 0" class="lg-row__actions">
+        <button
+          type="button"
+          class="lg-choice"
+          :class="{ 'lg-choice--on': pick?.keep }"
+          :aria-pressed="pick?.keep === true"
+          :disabled="locked || episode.busy"
+          data-testid="keep-current"
+          @click="emit('keep')"
+        >
+          {{ $t('ledger.action.keep') }}
+        </button>
+      </div>
+    </div>
+
+    <div
+      v-for="member in awaiting"
+      :key="member.member_id"
+      class="lg-row"
+      :data-testid="`awaiting-${member.member_id}`"
+    >
+      <div class="lg-row__label lg-row__label--new">
+        {{ $t('ledger.new_release') }}
+      </div>
+      <LedgerFile :member="member" />
+      <div class="lg-row__actions">
+        <button
+          type="button"
+          class="lg-choice"
+          :class="{ 'lg-choice--on': chosen(member, 'replace') }"
+          :aria-pressed="chosen(member, 'replace')"
+          :disabled="disabled(member, 'replace')"
+          :title="why(member, 'replace')"
+          data-testid="pick-replace"
+          @click="emit('choose', member.member_id, 'replace')"
+        >
+          {{ $t('ledger.action.replace') }}
+        </button>
+        <button
+          type="button"
+          class="lg-choice lg-choice--danger"
+          :class="{ 'lg-choice--on': chosen(member, 'reject') }"
+          :aria-pressed="chosen(member, 'reject')"
+          :disabled="disabled(member, 'reject')"
+          :title="why(member, 'reject')"
+          data-testid="pick-reject"
+          @click="emit('choose', member.member_id, 'reject')"
+        >
+          {{ $t('ledger.action.reject') }}
+        </button>
+      </div>
+      <div v-if="ownBlock(member)" class="lg-row__why">
+        {{ $t(`ledger.blocked.${ownBlock(member)}`) }}
+      </div>
+    </div>
+
+    <div
+      v-for="member in shelf"
+      :key="member.member_id"
+      class="lg-row"
+      :data-testid="`shelf-${member.member_id}`"
+    >
+      <div class="lg-row__label">{{ $t('ledger.shelved') }}</div>
+      <LedgerFile :member="member" />
+      <div class="lg-row__actions">
+        <button
+          type="button"
+          class="lg-choice"
+          :class="{ 'lg-choice--on': chosen(member, 'switch') }"
+          :aria-pressed="chosen(member, 'switch')"
+          :disabled="disabled(member, 'switch')"
+          :title="why(member, 'switch')"
+          data-testid="pick-switch"
+          @click="emit('choose', member.member_id, 'switch')"
+        >
+          {{ $t('ledger.action.switch') }}
+        </button>
+        <button
+          type="button"
+          class="lg-choice lg-choice--danger"
+          :class="{ 'lg-choice--on': chosen(member, 'reject') }"
+          :aria-pressed="chosen(member, 'reject')"
+          :disabled="disabled(member, 'reject')"
+          :title="why(member, 'reject')"
+          data-testid="pick-reject"
+          @click="emit('choose', member.member_id, 'reject')"
+        >
+          {{ $t('ledger.action.reject') }}
+        </button>
+      </div>
+      <div v-if="ownBlock(member)" class="lg-row__why">
+        {{ $t(`ledger.blocked.${ownBlock(member)}`) }}
+      </div>
+    </div>
+
+    <div
+      v-for="member in rejected"
+      :key="member.member_id"
+      class="lg-row lg-row--rejected"
+      :data-testid="`rejected-${member.member_id}`"
+    >
+      <div class="lg-row__label">{{ $t('ledger.rejected') }}</div>
+      <LedgerFile :member="member" />
+      <div class="lg-row__actions">
+        <button
+          v-if="member.can_take_back"
+          type="button"
+          class="lg-choice"
+          :class="{ 'lg-choice--on': chosen(member, 'take_back') }"
+          :aria-pressed="chosen(member, 'take_back')"
+          :disabled="disabled(member, 'take_back')"
+          :title="why(member, 'take_back')"
+          data-testid="pick-take-back"
+          @click="emit('choose', member.member_id, 'take_back')"
+        >
+          {{ $t('ledger.action.take_back') }}
+        </button>
+        <span v-else class="lg-file__meta">
+          {{ $t('ledger.no_take_back') }}
+        </span>
+      </div>
+    </div>
+
+    <ul v-if="outcome.length > 0" class="lg-will" data-testid="pick-summary">
+      <li v-for="line in outcome" :key="line">{{ line }}</li>
+    </ul>
+  </article>
+</template>

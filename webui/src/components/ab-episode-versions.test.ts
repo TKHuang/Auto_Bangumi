@@ -29,6 +29,18 @@ vi.mock('@/api/episode-versions', () => ({
     cancelSwap: vi.fn(),
   },
 }));
+vi.mock('@/api/ledger', () => ({
+  apiLedger: {
+    attention: vi.fn(async () => ({
+      ledger_enabled: false,
+      count: 0,
+      ops: [],
+      attempts: [],
+      subtitles: [],
+      legacy_swaps: [],
+    })),
+  },
+}));
 vi.mock('@/api/config', () => ({
   apiConfig: { getConfig: vi.fn(() => new Promise(() => undefined)) },
 }));

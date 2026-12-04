@@ -1,0 +1,167 @@
+<script lang="ts" setup>
+import type { AttemptAction, WaitingAttempt } from '#/ledger';
+import LedgerReply from './ledger-reply.vue';
+import type { ItemReply } from '@/store/ledger';
+import { KNOWN_PROBLEMS } from '@/utils/ledger';
+import { formatFileSize, formatLocalTime } from '@/utils/episode-versions';
+
+const props = defineProps<{ attempt: WaitingAttempt; reply?: ItemReply }>();
+
+const emit = defineEmits<{
+  (e: 'answer', action: Exclude<AttemptAction, 'assign_episode'>): void;
+  (e: 'assign', episode: number): void;
+}>();
+
+const { t } = useMyI18n();
+
+const failed = computed(() => props.attempt.state === 'failed');
+const problem = computed(() => {
+  const key = props.attempt.problem;
+  if (!key) return t('ledger.problem.unknown', { code: '—' });
+  return KNOWN_PROBLEMS.has(key)
+    ? t(`ledger.problem.${key}`)
+    : t('ledger.problem.unknown', { code: key });
+});
+const duplicate = computed(() =>
+  props.attempt.message.includes('duplicate_unverified')
+);
+const running = computed(() => props.reply?.phase === 'running');
+
+const episode = ref('');
+const episodeNumber = computed(() => {
+  const value = Number(episode.value);
+  return episode.value.trim() !== '' && Number.isFinite(value) && value > 0
+    ? value
+    : null;
+});
+
+/** `confirm_files` and `abandon` cannot be taken back: ask once more. */
+const asking = ref<'confirm_files' | 'abandon' | null>(null);
+
+function press(action: Exclude<AttemptAction, 'assign_episode'>) {
+  if (action !== 'recheck' && asking.value !== action) {
+    asking.value = action;
+    return;
+  }
+  asking.value = null;
+  emit('answer', action);
+}
+
+/** The API sends no file list for a download with no manifest yet. */
+const unlisted = computed(() => props.attempt.files.length === 0);
+
+function labelKey(action: string) {
+  return action === 'confirm_files' && unlisted.value
+    ? 'confirm_files_unlisted'
+    : action;
+}
+
+const buttons = computed(() =>
+  props.attempt.actions.filter(
+    (a): a is Exclude<AttemptAction, 'assign_episode'> => a !== 'assign_episode'
+  )
+);
+</script>
+
+<template>
+  <article class="lg-card" :data-testid="`attempt-${attempt.attempt_id}`">
+    <header class="lg-card__head">
+      <h3 class="lg-card__title lg-file__name">{{ attempt.torrent_name }}</h3>
+      <span
+        class="vs-chip"
+        :class="failed ? 'vs-chip--warn' : 'vs-chip--unfinished'"
+      >
+        {{ $t(failed ? 'ledger.state.failed' : 'ledger.state.waiting_you') }}
+      </span>
+    </header>
+    <div class="lg-note lg-note--warn">{{ problem }}</div>
+    <div v-if="duplicate" class="lg-note" data-testid="duplicate-hint">
+      {{ $t('ledger.attempt.duplicate') }}
+    </div>
+    <ul v-if="attempt.files.length > 0" class="lg-list">
+      <li v-for="file in attempt.files" :key="file.file_ref">
+        <span class="lg-file__name">{{ file.name }}</span>
+        <span v-if="file.size !== null" class="lg-file__meta">
+          {{ formatFileSize(file.size) }}
+        </span>
+      </li>
+    </ul>
+    <div v-if="attempt.next_check_at" class="lg-file__meta">
+      {{
+        $t('ledger.attempt.next_check', {
+          time: formatLocalTime(attempt.next_check_at),
+        })
+      }}
+    </div>
+    <div v-if="buttons.length === 0 && !attempt.actions.length" class="lg-note">
+      {{ $t('ledger.attempt.no_action') }}
+    </div>
+
+    <form
+      v-if="attempt.actions.includes('assign_episode')"
+      class="lg-assign"
+      @submit.prevent="episodeNumber && emit('assign', episodeNumber)"
+    >
+      <label :for="`assign-${attempt.attempt_id}`">
+        {{ $t('ledger.attempt.assign_label') }}
+      </label>
+      <input
+        :id="`assign-${attempt.attempt_id}`"
+        v-model="episode"
+        class="lg-input lg-input--episode"
+        inputmode="decimal"
+        autocomplete="off"
+        data-testid="assign-input"
+      />
+      <button
+        type="submit"
+        class="vs-btn vs-btn--primary"
+        :disabled="running || episodeNumber === null"
+        data-testid="assign-submit"
+      >
+        {{ $t('ledger.attempt.assign') }}
+      </button>
+    </form>
+
+    <div v-if="asking" class="lg-note lg-note--warn" data-testid="asking">
+      {{
+        $t(`ledger.attempt.ask_${labelKey(asking)}`, {
+          count: attempt.files.length,
+        })
+      }}
+    </div>
+    <div class="lg-card__actions">
+      <button
+        v-for="action in buttons"
+        :key="action"
+        type="button"
+        class="vs-btn"
+        :class="action === 'abandon' ? 'vs-btn--ghost' : 'vs-btn--primary'"
+        :disabled="running"
+        :data-testid="`attempt-${action}`"
+        @click="press(action)"
+      >
+        {{
+          asking === action
+            ? $t('ledger.attempt.really')
+            : $t(`ledger.attempt.${labelKey(action)}`, {
+                count: attempt.files.length,
+              })
+        }}
+      </button>
+      <button
+        v-if="asking"
+        type="button"
+        class="vs-btn vs-btn--ghost"
+        @click="asking = null"
+      >
+        {{ $t('ledger.cancel') }}
+      </button>
+    </div>
+    <LedgerReply :reply="reply" />
+    <details v-if="attempt.message" class="lg-details">
+      <summary>{{ $t('ledger.diagnostics') }}</summary>
+      <code>{{ attempt.message }}</code>
+    </details>
+  </article>
+</template>

@@ -94,6 +94,8 @@ The WebUI reads and answers slots through `services/version_center.py` (routes a
 - `keep_current` is the one choice that calls the downloader itself (`retire_member_file`, by id, in the downloader lane).
 - `GET /bangumi/rename-conflicts` lists only conflicts with no slot member, and failed renames (`rename_status=error`, the reason in `rename_error`: `no_media`, `unparsed`, `downloader`, `subtitle`). A failed rename is retried every tick; a conflict waits for the retry. Held versions are in `GET /bangumi/version-conflicts`.
 
+The page has two forms, picked by `ledger_enabled` of `GET /ledger/attention` (`webui/src/store/ledger.ts`). qBittorrent keeps the version-swap page above. PikPak shows the file ledger (`webui/src/components/ledger/`, the same panel in a card's episode versions): picks are sent as one `POST /ledger/decisions` with the `slot_version` the page showed, and an op stopped `write_unconfirmed` offers only a re-read. The WebUI never tells the owner to move or delete a file to unstick an op. Where a stopped op's file was last read comes from its steps, and for a dead read from the English `error_detail` (`webui/src/utils/ledger.ts` `observedPlace`), so keep that wording in step with it.
+
 ## Episode counts on a bangumi card
 
 A bangumi card shows episodes, not torrents: `completed_count/episode_count`.

@@ -6,6 +6,7 @@ import type {
   VersionSwapRecord,
 } from '#/episode-version';
 import { initConfig } from '#/config';
+import LedgerCenter from '@/components/ledger/ledger-center.vue';
 import {
   type ConflictDecision,
   DECISION_ORDER,
@@ -38,6 +39,9 @@ const {
 } = storeToRefs(store);
 const configStore = useConfigStore();
 const { config } = storeToRefs(configStore);
+// PikPak keeps versions in the file ledger; qBittorrent in version swaps.
+const ledger = useLedgerStore();
+const { mode, loading: ledgerLoading } = storeToRefs(ledger);
 
 const replacedAction = computed(
   () => config.value.bangumi_manage.replaced_file_action ?? 'trash'
@@ -63,16 +67,28 @@ const panel = reactive<{
   switchToMemberId: null,
 });
 
+const checkingMode = ref(false);
+
 // Coming back to the page reuses a recent read; the Refresh button and
 // closing the episode panel (which may have changed a slot) read again.
-function load(force = false) {
+async function load(force = false) {
+  if (mode.value === null) {
+    checkingMode.value = true;
+    await ledger.refreshBadge();
+    checkingMode.value = false;
+  }
+  if (mode.value !== 'swap') return;
   if (toRaw(config.value) === initConfig) {
     configStore.getConfig().catch(() => undefined);
   }
   store.refresh({ force });
 }
 
-onActivated(() => load());
+onActivated(() => {
+  // The downloader may have been changed on the config page since.
+  if (mode.value !== null) ledger.refreshBadge();
+  load();
+});
 
 watch(
   () => panel.show,
@@ -243,7 +259,28 @@ function stepTone(swap: VersionSwapRecord) {
 </script>
 
 <template>
-  <div class="vc-page" data-testid="version-center">
+  <LedgerCenter v-if="mode === 'ledger'" />
+  <div v-else-if="mode === null" class="vc-page" data-testid="version-center">
+    <div class="vc-section">
+      <div class="vc-empty">
+        <template v-if="checkingMode || ledgerLoading">
+          {{ $t('ledger.loading') }}
+        </template>
+        <template v-else>
+          <p>{{ $t('ledger.mode_failed') }}</p>
+          <button
+            type="button"
+            class="vs-btn vs-btn--ghost"
+            data-testid="mode-retry"
+            @click="load(true)"
+          >
+            {{ $t('ledger.refresh') }}
+          </button>
+        </template>
+      </div>
+    </div>
+  </div>
+  <div v-else class="vc-page" data-testid="version-center">
     <div class="vc-scroll" data-testid="version-center-scroll">
       <div class="vc-stats">
         <div class="vc-stat">

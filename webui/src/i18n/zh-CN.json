@@ -930,5 +930,373 @@
       "local_changed": "Mikan 已处理，但等待期间卡片或 Mikan 登录变了，本机没有做任何改动。请重新加载后确认。",
       "remote_unknown": "Mikan 没有确认这次变更，Mikan 那边可能已处理也可能没有。本机没有做任何改动；请在 Mikan 上确认后重试。"
     }
+  },
+  "ledger": {
+    "loading": "读取中…",
+    "mode_failed": "读不到版本中心的状态，请稍后再试。",
+    "load_failed": "有一部分资料没读到，画面上可能是旧的。请按「重新整理」。",
+    "refresh": "重新整理",
+    "cancel": "取消",
+    "search": "按番剧名称筛选",
+    "diagnostics": "诊断明细",
+    "go_attention": "查看需要处理",
+    "tabs_label": "版本中心分页",
+    "tab": {
+      "new": "新版本",
+      "attention": "需要处理",
+      "shelf": "版本架",
+      "history": "历史换版"
+    },
+    "season": "第 {season} 季",
+    "op_number": "操作编号 #{id}",
+    "current": "现在使用",
+    "last_current": "操作前的版本",
+    "new_release": "新版本",
+    "shelved": "版本架",
+    "rejected": "已丢掉",
+    "no_video": "目前没有正式视频记录",
+    "no_take_back": "无法从这里拿回",
+    "edition": {
+      "tv": "TV 版",
+      "uncensored": "无修版"
+    },
+    "action": {
+      "keep": "保留现用",
+      "replace": "换成这版",
+      "switch": "切换成这版",
+      "reject": "不要这版",
+      "take_back": "拿回来"
+    },
+    "will": {
+      "keep": "保留现用：{current}。不搬任何文件，新版本继续等你决定。",
+      "replace": "换成：{target}。现用的 {current} 移到 .versions/ 保留。",
+      "switch": "切换成：{target}。现用的 {current} 移到 .versions/ 保留。",
+      "reject": "丢进回收站：{target}。之后可在版本架的「已丢掉」拿回来。",
+      "reject_shelf": "丢进回收站：{target}。从版本架丢掉的版本，目前无法从这里拿回来。",
+      "take_back": "从回收站拿回：{target}，重新等你决定。"
+    },
+    "state": {
+      "busy": "处理中",
+      "stopped": "停下等你",
+      "unconfirmed": "结果无法确认",
+      "failed": "下载失败",
+      "waiting_you": "等你确认",
+      "subtitle": "字幕未放好"
+    },
+    "episode": {
+      "busy": "这一集有操作正在进行，等待 PikPak 完成。还没有结束，暂时不能做别的选择。",
+      "stopped": "这一集的操作停下来了，需要你查看。"
+    },
+    "official_note": {
+      "none": "账本里这一集还没有正式视频，暂时不能换版。",
+      "legacy": "现用视频是账本启用前下载的，账本还没有确认它的文件 ID，暂时不能换版或切换。",
+      "old_swap": "这一集有一笔账本启用前没完成的换版，旧正式视频可能还在回收站。请到「历史换版」检查。",
+      "not_in_place": "账本里现用视频目前不在正式位置，暂时不能换版或切换。请看「需要处理」。"
+    },
+    "blocked": {
+      "busy": "这一集有操作正在进行",
+      "no_official": "这一集还没有正式视频",
+      "legacy_official": "现用视频的文件 ID 还没有确认",
+      "official_not_in_place": "现用视频不在正式位置",
+      "no_file": "账本里没有这个版本的文件",
+      "legacy_file": "这个版本的文件 ID 是账本启用前的记录，还没有确认"
+    },
+    "bulk": {
+      "replace": "全部换成新版",
+      "keep": "全部保留现用",
+      "hint": "有多个新版本或暂时不能换的集数要逐一选。"
+    },
+    "filter": {
+      "all": "全部",
+      "cuts": "TV／无修",
+      "other": "其他版本"
+    },
+    "empty": {
+      "new": "没有等你决定的新版本。",
+      "shelf": "版本架上没有可切换或可拿回的版本。",
+      "attention": "目前没有需要处理的项目。",
+      "history": "没有账本启用前的换版记录。",
+      "search": "没有符合筛选的番剧。",
+      "card": "这个规则还没有集数记录。"
+    },
+    "dropped": "有 {count} 集的内容在你选择之后变了，那些选择已清除，没有送出。请重新确认。",
+    "batch": {
+      "picked": "已选 {count} 项",
+      "separator": "、",
+      "count": {
+        "keep": "保留 {n}",
+        "replace": "换版 {n}",
+        "switch": "切换 {n}",
+        "reject": "不要 {n}",
+        "take_back": "拿回 {n}"
+      },
+      "too_many": "一次最多 {limit} 项，请减少选择。",
+      "clear": "清除选择",
+      "apply": "一次送出 {count} 项",
+      "sending": "正在送出 {count} 项，云端较慢时可能要几十秒…",
+      "confirm_title": "确认 {count} 项决定",
+      "confirm": "确认送出 {count} 项",
+      "swap_risk": "换版时现用视频会先移到暂存区。如果云端很久没有回应，系统会停下来，这一集可能暂时没有正式视频，而且只能重新检查。"
+    },
+    "results": {
+      "title": "送出 {total} 项：完成或保留 {finished} 项，其余 {open} 项请看说明",
+      "all_finished": "送出 {total} 项，全部完成或保留",
+      "failed_title": "这次送出没有拿到结果",
+      "not_run": "没有执行：{reason}",
+      "unknown_request": "无法确定有没有执行。请看重新读到的状态，不要马上重送。",
+      "dismiss": "知道了",
+      "subtitle_left": "视频已完成，但有字幕没放好，请到「需要处理」重试。",
+      "result": {
+        "done": "完成",
+        "kept": "已保留",
+        "waiting": "等待中",
+        "needs_owner": "停下等你",
+        "rolled_back": "已放回旧版",
+        "conflict": "没有执行",
+        "refused": "不能执行"
+      },
+      "explain": {
+        "done": "已完成。",
+        "kept": "没有搬任何文件，新版本继续留着等你决定。",
+        "waiting": "已受理，但还没有完成，要等 PikPak。",
+        "needs_owner": "操作停下来了，还没有完成。",
+        "rolled_back": "新版本没有换成功，原来的版本已放回正式位置。",
+        "conflict": "画面上的内容已经过期，这一项没有执行。请重新选择。",
+        "refused": "这一项没有执行。"
+      }
+    },
+    "reply": {
+      "running": "处理中",
+      "failed": "没有拿到结果",
+      "done": "已完成。",
+      "rechecked": "已重新检查。",
+      "still_unconfirmed": "重新读过了，仍然无法确认。这次只读取，没有搬任何文件。"
+    },
+    "code": {
+      "unknown": "未识别的状态：{code}",
+      "already_official": "这个版本已经是正式视频。",
+      "already_placed": "新版本已经在正式位置，不能放回旧片。需要的话可以从版本架切换回去。",
+      "already_rolling_back": "正在放回旧片的过程中，请改按「重试」。",
+      "awaiting_decision": "已指定集数。这一集已有正式视频，新下载的版本放在「新版本」等你决定。",
+      "cannot_abandon": "这个下载目前不能放弃。",
+      "cannot_reject_official": "正式视频不能直接丢掉。",
+      "cannot_roll_back": "这笔操作没有搬走任何正式视频，所以没有可以放回的旧片。",
+      "cannot_take_back": "这个版本是从版本架丢掉的，目前无法从这里拿回来。",
+      "changed": "规划期间文件有变化，没有执行。请重新选择。",
+      "drive_error": "PikPak 暂时没有回应，这一项还没有完成。",
+      "episode_gone": "这一集的记录已经不在了。",
+      "episode_has_another_version": "这一集现在已经有另一个正式视频版本。",
+      "extension_unknown": "认不出旧文件的视频格式，不能安全还原。",
+      "file_lost": "PikPak 确认这次操作需要的某个文件已经不存在。",
+      "inbox_path_invalid": "收件匣路径设置有问题，所有操作暂停。",
+      "invalid_episode": "集数必须是大于 0 的数字。",
+      "ledger_disabled": "文件账本只在 PikPak 下运作。",
+      "ledger_disagrees": "账本记录和这笔旧换版对不上，没有执行。",
+      "ledger_refused": "账本拒绝了这个步骤。",
+      "left_library": "文件所在的文件夹已不在媒体库里，没有动它。",
+      "legacy_unconfirmed": "涉及账本启用前的文件记录，文件 ID 还没有确认，不能操作。",
+      "legacy_without_file_id": "现用视频还没有确认文件 ID，不能换版。",
+      "listing_incomplete": "PikPak 这次没有把文件夹列完整，还没有执行完成。",
+      "moved_elsewhere": "有文件已经不在操作原本看到的位置，系统没有继续。",
+      "name_taken": "正式文件名被另一个文件占用。系统没有覆盖它。",
+      "no_official_video": "这一集没有正式视频。",
+      "not_a_video": "旧换版记录的文件不是视频，不能还原成正式视频。",
+      "not_ambiguous": "这个下载目前不需要指定集数。",
+      "not_awaiting": "这个版本现在不是等待决定的状态。",
+      "not_confirmable": "文件列表变了，或这个下载不再等待确认。",
+      "not_found": "找不到这个项目，可能已经被处理。",
+      "not_in_inbox": "新版本已经不在收件匣。",
+      "not_on_the_shelf": "这个版本现在不在版本架上。",
+      "not_rejectable": "这个版本现在没有可以丢掉的文件。",
+      "not_rejected": "这个版本没有被丢掉过。",
+      "not_rolled_back": "旧片还没有放回去。",
+      "nothing_to_check": "这个下载目前没有需要检查的内容。",
+      "nothing_to_restore": "这笔旧换版没有可还原的文件。",
+      "nothing_to_retry": "没有需要重试的字幕。",
+      "official_file_unknown": "账本不知道现用视频的位置，不能操作。",
+      "official_name_taken": "正式文件名目前被别的文件占用，不能安全还原。",
+      "op_in_flight": "这一集已经有另一笔操作还没结束，这次没有执行。",
+      "op_not_found": "找不到这笔操作。",
+      "op_not_waiting": "这笔操作已经不在等待状态，画面已过期。",
+      "replaced_version_gone": "当时被换掉的版本记录已经不在了。",
+      "retired_file_already_back": "旧文件已经在季文件夹里，可以安全地重新记为正式视频。",
+      "retired_file_gone": "PikPak 确认旧文件已经不存在，无法还原。",
+      "retired_file_in_trash": "旧文件在回收站，原本的文件夹也确认无误。",
+      "retired_file_live_elsewhere": "旧文件目前在别的文件夹，系统不会去动它。",
+      "retired_file_not_visible": "这次读不到旧文件（不代表它不见了），暂时不能还原。",
+      "retired_file_parent_unknown": "读不出旧文件是从哪个文件夹丢掉的，不能安全还原。",
+      "retired_file_trashed_elsewhere": "旧文件是从别的文件夹丢掉的，还原会回到那里，所以不执行。",
+      "season_folder_not_listed_in_full": "季文件夹这次没有列完整，请稍后再检查。",
+      "season_folder_not_visible": "这次读不到季文件夹，请稍后再检查。",
+      "season_folder_outside_library": "季文件夹已经不在媒体库里，不执行还原。",
+      "season_folder_unknown": "找不到唯一的季文件夹，不能安全还原。",
+      "season_folders_disagree": "这一季的正式视频分在不同文件夹，不能判断要还原到哪里。",
+      "subtitle_failed": "还有字幕没放好。视频本身不受影响。",
+      "unsupported_action": "目前不支持这个步骤。",
+      "version_conflict": "画面上的版本已经过期，这一项没有执行。请重新选择。",
+      "waiting_for_files": "目前还没有文件可以放置，系统之后会自动再整理。",
+      "write_in_flight": "不能放回旧片：先前送出的搬移可能还会执行，现在放回可能让季文件夹出现两支视频，或一支都没有。请用「重新检查」。",
+      "write_refused": "PikPak 明确拒绝了这次搬移。",
+      "write_unconfirmed": "云端操作结果仍无法确认。"
+    },
+    "section": {
+      "processing": "处理中",
+      "ops": "停下来的操作",
+      "attempts": "下载问题",
+      "subtitles": "字幕未放好",
+      "leftovers": "启用账本前没完成的换版",
+      "old": "升级前的版本异常（只读）"
+    },
+    "op_kind": {
+      "place": "首次放置",
+      "replace": "换版",
+      "reject": "丢掉版本",
+      "switch": "切换版本",
+      "purge": "删除卡片文件",
+      "restore": "历史还原"
+    },
+    "effect": {
+      "place": "把新下载的视频放到季文件夹的正式位置。",
+      "replace": "让新版本成为正式视频：现用视频先移到暂存区，新版本进正式位置，旧片最后收进 .versions/。",
+      "reject": "把不要的版本丢进回收站。",
+      "switch": "让版本架上的版本成为正式视频，现用视频收进 .versions/。",
+      "purge": "把这张卡片下载的文件移到回收站。",
+      "restore": "把旧换版移到回收站的正式视频从回收站还原。"
+    },
+    "facts": {
+      "effect": "这次要做什么",
+      "playable": "这一集能不能播（账本记录）",
+      "outcome": "操作结果",
+      "unconfirmed": "无法确认，不算完成。",
+      "open": "还没有完成。",
+      "recorded": "账本最后核实",
+      "observed": "最后一次读到",
+      "step": "这一步"
+    },
+    "playable": {
+      "new_verified": "账本已核实新版本在正式位置。",
+      "old_in_place": "账本记录：现用视频仍在正式位置，这次没有移动它。",
+      "old_restored": "账本已核实旧片放回了正式位置。",
+      "old_unconfirmed": "无法确认：现用视频可能还在季文件夹，也可能已经（或稍后才会）被移到暂存区。",
+      "new_unconfirmed": "无法确认：旧片已核实移到暂存区，新版本是否进了季文件夹还不能认定。请看下面最后一次读到的位置。",
+      "vacant": "账本记录：季文件夹目前没有核实过的这一集正式视频。旧片在暂存区，没有被删除。",
+      "vacant_restore": "账本记录：这一集目前没有核实过的正式视频，要还原的旧片还没有放回。",
+      "restore_unconfirmed": "无法确认：文件可能还在回收站，也可能已经出现在季文件夹。就算出现了，也不代表还原完成。",
+      "not_placed": "账本记录：新下载的视频还没有放到正式位置。",
+      "unaffected": "这次操作不碰正式视频。",
+      "unknown": "账本无法判断。"
+    },
+    "place": {
+      "inbox": "收件匣",
+      "prepared": "新版暂存区",
+      "recovery": "旧片暂存区",
+      "official": "季文件夹正式位置",
+      "shelf": "版本架 .versions/",
+      "trash": "回收站",
+      "gone": "已不在账本记录的位置"
+    },
+    "observed": {
+      "trash": "还在回收站",
+      "gone": "PikPak 确认已不存在",
+      "unreadable": "这次读不到（不代表文件不见了）",
+      "elsewhere": "文件读得到，但这份记录无法判断它在哪个文件夹",
+      "source": "仍在送出搬移时的文件夹（{place}）",
+      "target": "已出现在这次搬移的目的地（{place}），但操作仍未确认",
+      "recorded": "和账本最后核实的位置相同（{place}）",
+      "season": "在本季其他正式视频所在的文件夹（季文件夹）"
+    },
+    "step": {
+      "move": "搬移",
+      "rename": "改名",
+      "trash": "移到回收站",
+      "untrash": "从回收站还原"
+    },
+    "step_state": {
+      "pending": "尚未送出",
+      "sent": "已送出，结果未确认",
+      "verified": "已核实",
+      "failed": "没有完成",
+      "skipped": "已略过"
+    },
+    "kind": {
+      "video": "视频",
+      "subtitle": "字幕",
+      "other": "其他",
+      "unknown": "类型未知"
+    },
+    "unconfirmed": {
+      "title": "这笔云端操作的结果无法确认",
+      "body": "PikPak 可能还会执行这次搬移，系统无法证明它已经结束，所以这一集先停住。",
+      "restore_title": "这笔还原可能还在进行",
+      "restore_body": "文件可能还在回收站，也可能已经出现在季文件夹；出现了也不代表还原完成。旧的换版记录会继续保留。",
+      "inherited": "这是旧版程序留下的记录，可能不只一笔搬移在排队。",
+      "keep_in_place": "请让这些文件保持原位。在 PikPak 里搬动或删除它们都不能让这笔操作恢复。",
+      "no_put_back": "目前没有安全的回滚或重新送出方式：排队中的搬移会按文件再执行一次。",
+      "no_put_back_restore": "目前没有安全的收尾或退回方式，也不能再开第二次还原。"
+    },
+    "op": {
+      "retry": "重试",
+      "reread": "重新检查",
+      "reread_hint": "只读取状态，不搬任何文件。",
+      "put_back": "放回旧片",
+      "rolling_back": "这是放回旧片的过程中停下来的。",
+      "in_recovery": "旧片安全地留在暂存区，没有被删除。"
+    },
+    "problem": {
+      "ambiguous_episode": "认不出这些视频是哪一集，请你指定。",
+      "incomplete_listing": "PikPak 这次没有把下载的文件列完整。",
+      "manifest_missing": "没有种子的文件清单，无法自动确认下载是否完整。",
+      "no_extension": "有文件缺少扩展名，认不出是不是视频。",
+      "no_files": "下载里还看不到任何文件。",
+      "no_media": "下载里没有视频。",
+      "task_error": "下载任务失败。",
+      "unmatched_files": "下载到的文件和清单对不上。",
+      "waiting_listing": "还在等 PikPak 列出下载的文件。",
+      "unknown": "未识别的下载问题：{code}"
+    },
+    "attempt": {
+      "duplicate": "PikPak 说这是重复任务，而系统无法证明那个任务是自己建立的，所以不会替你清除。请在 PikPak 的离线任务列表移除失败或重复的任务记录（只移除任务，保留文件），再重新下载。",
+      "next_check": "系统下次自动检查：{time}",
+      "no_action": "目前没有可以按的动作，系统会自动再检查。",
+      "assign_label": "这些视频是第几集",
+      "assign": "指定集数",
+      "confirm_files": "这 {count} 个文件就是全部",
+      "confirm_files_unlisted": "读到的文件就是全部",
+      "ask_confirm_files_unlisted": "确认后，系统会把它两次读到的同一批文件当成完整下载并开始整理。这个画面目前列不出文件名单；不确定时请先在 PikPak 查看这个下载（只查看），或等系统再检查。",
+      "recheck": "重新检查",
+      "abandon": "放弃这个下载",
+      "really": "确定",
+      "ask_confirm_files": "确认后，系统会把目前看到的 {count} 个文件当成完整下载并开始整理。",
+      "ask_abandon": "放弃后账本不再放置这些文件，文件留在原处。这个动作不能撤回。"
+    },
+    "subtitle": {
+      "body": "视频已经就位，下面的字幕还没放好。重试不会影响视频。",
+      "retry": "重试放字幕"
+    },
+    "history_note": "这些是账本启用前的换版记录，系统不会自动继续执行它们。",
+    "old_note": "这些异常来自账本启用前，PikPak 账本下目前只能查看，旧的处理动作会被服务器拒绝。",
+    "swap": {
+      "number": "换版记录 #{id}",
+      "leftover": "这笔旧换版停在失败，当时的旧正式视频已经被移出原位。",
+      "probe": "检查能否还原（只读）",
+      "restore": "还原旧片",
+      "restored": "已还原",
+      "safe": "检查结果：现在可以安全还原",
+      "unsafe": "检查结果：现在不能还原",
+      "restore_as": "还原后的文件名：{name}",
+      "restore_stopped": "这笔还原停下来了，结果无法确认，不能再开一次。",
+      "busy": "这一集有操作正在进行，暂时不能检查或还原。",
+      "error": {
+        "downloader_error": "当时下载器没有回应。",
+        "name_taken": "当时正式文件名被别的文件占走了。",
+        "restored_by_owner": "已由你还原旧片。",
+        "retire_refused": "当时旧文件无法安全移除。",
+        "rule_disabled": "当时规则已停用。",
+        "source_dead": "当时种子已失效。",
+        "timeout": "当时下载超时。",
+        "unsupported": "当时的下载器不支持这种换版。",
+        "verify_mismatch": "当时下载到的文件不像这一集。"
+      }
+    }
   }
 }

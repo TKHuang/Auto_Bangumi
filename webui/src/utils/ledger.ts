@@ -1,0 +1,522 @@
+import type {
+  BatchItem,
+  LedgerAction,
+  LedgerEpisode,
+  LedgerMember,
+  LedgerResult,
+  LedgerShow,
+  LedgerStep,
+  Placement,
+  RejectedMember,
+  WaitingOp,
+} from '#/ledger';
+
+export type MemberAction = Exclude<LedgerAction, 'keep'>;
+
+export type BlockReason =
+  | 'busy'
+  | 'no_official'
+  | 'legacy_official'
+  | 'official_not_in_place'
+  | 'no_file'
+  | 'legacy_file';
+
+export type OfficialNote =
+  'none' | 'legacy' | 'old_swap' | 'not_in_place' | null;
+
+/**
+ * Why the current video of an idle episode cannot simply be swapped. The
+ * API's `legacy_without_file_id` covers both a video from before the ledger
+ * and one that is not under its official name now, so the two are told apart
+ * by the file it sends.
+ */
+export function officialNote(
+  episode: LedgerEpisode,
+  oldSwapSlots: ReadonlySet<number> = new Set()
+): OfficialNote {
+  if (episode.busy) return null;
+  if (oldSwapSlots.has(episode.slot_id)) return 'old_swap';
+  if (!episode.active) return 'none';
+  if (!episode.legacy_without_file_id) return null;
+  const file = episode.active.file;
+  return !file || file.account_key === 'legacy' ? 'legacy' : 'not_in_place';
+}
+
+export function blockReason(
+  episode: LedgerEpisode,
+  member: LedgerMember,
+  action: MemberAction
+): BlockReason | null {
+  if (episode.busy) return 'busy';
+  if (action === 'replace' || action === 'switch') {
+    const note = officialNote(episode);
+    if (note === 'none') return 'no_official';
+    if (note === 'legacy') return 'legacy_official';
+    if (note === 'not_in_place') return 'official_not_in_place';
+  }
+  if (action !== 'take_back') {
+    if (!member.file) return 'no_file';
+    if (member.file.account_key === 'legacy') return 'legacy_file';
+  }
+  return null;
+}
+
+/** What the owner picked for one episode, and the version they saw. */
+export interface EpisodePick {
+  shown: number;
+  keep: boolean;
+  members: Record<number, MemberAction>;
+}
+
+export type Selection = Record<number, EpisodePick>;
+
+/** An action that puts another video under the official name. */
+function takesOfficial(action: MemberAction) {
+  return action === 'replace' || action === 'switch';
+}
+
+function tidy(selection: Selection, slotId: number, pick: EpisodePick) {
+  const next = { ...selection };
+  if (!pick.keep && Object.keys(pick.members).length === 0) delete next[slotId];
+  else next[slotId] = pick;
+  return next;
+}
+
+function pickOf(selection: Selection, episode: LedgerEpisode): EpisodePick {
+  const pick = selection[episode.slot_id];
+  return pick
+    ? { ...pick, members: { ...pick.members } }
+    : { shown: episode.slot_version, keep: false, members: {} };
+}
+
+/**
+ * Pick `action` for a version, or unpick it. An episode takes one new
+ * official video at most, and none when the owner keeps the current one.
+ */
+export function toggleMember(
+  selection: Selection,
+  episode: LedgerEpisode,
+  memberId: number,
+  action: MemberAction
+): Selection {
+  const pick = pickOf(selection, episode);
+  if (pick.members[memberId] === action) {
+    delete pick.members[memberId];
+  } else {
+    if (takesOfficial(action)) {
+      pick.keep = false;
+      for (const [id, other] of Object.entries(pick.members)) {
+        if (takesOfficial(other)) delete pick.members[Number(id)];
+      }
+    }
+    pick.members[memberId] = action;
+  }
+  return tidy(selection, episode.slot_id, pick);
+}
+
+export function toggleKeep(
+  selection: Selection,
+  episode: LedgerEpisode
+): Selection {
+  const pick = pickOf(selection, episode);
+  pick.keep = !pick.keep;
+  if (pick.keep) {
+    for (const [id, action] of Object.entries(pick.members)) {
+      if (takesOfficial(action)) delete pick.members[Number(id)];
+    }
+  }
+  return tidy(selection, episode.slot_id, pick);
+}
+
+export function bucketOf(
+  episode: LedgerEpisode,
+  memberId: number
+): 'awaiting' | 'shelf' | 'rejected' | null {
+  for (const bucket of ['awaiting', 'shelf', 'rejected'] as const) {
+    if (episode[bucket].some((m) => m.member_id === memberId)) return bucket;
+  }
+  return null;
+}
+
+const BUCKET_OF: Record<MemberAction, readonly string[]> = {
+  replace: ['awaiting'],
+  switch: ['shelf'],
+  reject: ['awaiting', 'shelf'],
+  take_back: ['rejected'],
+};
+
+function stillOffered(episode: LedgerEpisode, pick: EpisodePick) {
+  if (episode.slot_version !== pick.shown) return false;
+  if (pick.keep && (episode.busy || episode.awaiting.length === 0)) {
+    return false;
+  }
+  return Object.entries(pick.members).every(([id, action]) => {
+    const memberId = Number(id);
+    const bucket = bucketOf(episode, memberId);
+    if (!bucket || !BUCKET_OF[action].includes(bucket)) return false;
+    const member = episode[bucket].find((m) => m.member_id === memberId)!;
+    if (action === 'take_back' && !(member as RejectedMember).can_take_back) {
+      return false;
+    }
+    return blockReason(episode, member, action) === null;
+  });
+}
+
+/**
+ * Drop the picks of episodes that changed since the owner picked them, so a
+ * choice is never sent for versions they did not see.
+ */
+export function pruneSelection(
+  selection: Selection,
+  episodes: ReadonlyMap<number, LedgerEpisode>
+): { selection: Selection; dropped: number } {
+  const next: Selection = {};
+  let dropped = 0;
+  for (const [id, pick] of Object.entries(selection)) {
+    const episode = episodes.get(Number(id));
+    if (episode && stillOffered(episode, pick)) next[Number(id)] = pick;
+    else dropped += 1;
+  }
+  return { selection: next, dropped };
+}
+
+export interface EpisodeEntry {
+  show: LedgerShow;
+  episode: LedgerEpisode;
+}
+
+export function indexEpisodes(shows: readonly LedgerShow[]) {
+  const entries = new Map<number, EpisodeEntry>();
+  for (const show of shows) {
+    for (const episode of show.episodes) {
+      entries.set(episode.slot_id, { show, episode });
+    }
+  }
+  return entries;
+}
+
+export interface ChoiceLine {
+  key: string;
+  item: BatchItem;
+  title: string;
+  episode: string;
+  /** The video that is official now, as the page showed it. */
+  current: string | null;
+  /** The version the choice is about; null for keeping the current one. */
+  target: string | null;
+  group: string | null;
+  fromShelf: boolean;
+}
+
+export function memberFileName(member: LedgerMember | null): string | null {
+  if (!member) return null;
+  return member.file?.name || member.torrent_name || null;
+}
+
+/** Every pick as the line the owner confirms and the item that is sent. */
+export function choiceLines(
+  selection: Selection,
+  entries: ReadonlyMap<number, EpisodeEntry>
+): ChoiceLine[] {
+  const lines: ChoiceLine[] = [];
+  for (const [id, pick] of Object.entries(selection)) {
+    const entry = entries.get(Number(id));
+    if (!entry) continue;
+    const { show, episode } = entry;
+    const line = (
+      member: LedgerMember,
+      action: LedgerAction,
+      about: boolean
+    ): ChoiceLine => ({
+      key: `${episode.slot_id}:${action === 'keep' ? 'keep' : member.member_id}`,
+      item: {
+        slot_id: episode.slot_id,
+        member_id: member.member_id,
+        action,
+        shown_slot_version: pick.shown,
+      },
+      title: show.title,
+      episode: episode.label,
+      current: memberFileName(episode.active),
+      target: about ? memberFileName(member) : null,
+      group: about ? member.group_name : null,
+      fromShelf: bucketOf(episode, member.member_id) === 'shelf',
+    });
+    if (pick.keep && episode.awaiting[0]) {
+      lines.push(line(episode.awaiting[0], 'keep', false));
+    }
+    for (const [memberId, action] of Object.entries(pick.members)) {
+      const bucket = bucketOf(episode, Number(memberId));
+      if (!bucket) continue;
+      const member = episode[bucket].find(
+        (m) => m.member_id === Number(memberId)
+      )!;
+      lines.push(line(member, action, true));
+    }
+  }
+  return lines;
+}
+
+export type ResultTone = 'ok' | 'info' | 'pending' | 'warn' | 'error';
+
+/** A 202 is accepted, not finished; a rolled back swap changed nothing. */
+export function resultTone(result: LedgerResult): ResultTone {
+  switch (result) {
+    case 'done':
+      return 'ok';
+    case 'kept':
+      return 'info';
+    case 'waiting':
+      return 'pending';
+    case 'needs_owner':
+    case 'rolled_back':
+      return 'warn';
+    case 'conflict':
+    case 'refused':
+      return 'error';
+    default: {
+      const _exhaustive: never = result;
+      return _exhaustive;
+    }
+  }
+}
+
+export interface OpenWrite {
+  segment: string;
+  target: string | null;
+  source: string | null;
+}
+
+/** The write of a `sent` step that may still land, from its stored detail. */
+export function openWrite(detail: string | null): OpenWrite | null {
+  const found = /open=\??([^\s;()@]*)(?:@([^\s;()]*))?/.exec(detail ?? '');
+  if (!found || !found[1] || found[1] === 'none') return null;
+  const [segment, target] = found[1].split(':');
+  return { segment, target: target || null, source: found[2] || null };
+}
+
+export type Observed =
+  | { where: 'trash' | 'gone' | 'unreadable' | 'elsewhere' }
+  | {
+      where: 'source' | 'target' | 'season' | 'recorded';
+      placement: Placement;
+    };
+
+/**
+ * A stopped write's last read that found no live file. The API leaves the
+ * file's `seen` as it was before such a read (a restore's file still says
+ * `live` while it reads trashed); only the op's `error_detail` has it.
+ */
+function lastDeadRead(op: WaitingOp, fileRef: number): Observed | null {
+  const found =
+    /^step (\d+):[\s\S]*it reads (trashed|not_visible|confirmed_gone)\b/.exec(
+      op.error_detail ?? ''
+    );
+  if (!found) return null;
+  const step = op.steps.find((s) => s.seq === Number(found[1]));
+  if (step?.file.file_ref !== fileRef) return null;
+  if (found[2] === 'trashed') return { where: 'trash' };
+  return { where: found[2] === 'not_visible' ? 'unreadable' : 'gone' };
+}
+
+/**
+ * Where the ledger's last read found a file of a stopped op, as far as the
+ * answer tells: the trash, the folder its open write goes to, the folder it
+ * was sent from, the folder the season's official videos sit in, or, for a
+ * file with no step in flight or failed, the place the ledger verified.
+ */
+export function observedPlace(
+  op: WaitingOp,
+  step: LedgerStep,
+  seasonFolders: ReadonlySet<string> = new Set()
+): Observed {
+  const file = step.file;
+  const dead = lastDeadRead(op, file.file_ref);
+  if (dead) return dead;
+  if (file.seen === 'trashed') return { where: 'trash' };
+  if (file.seen === 'confirmed_gone') return { where: 'gone' };
+  if (file.seen === 'not_visible' || !file.seen_parent_id) {
+    return { where: 'unreadable' };
+  }
+  const sent = op.steps.find(
+    (s) => s.state === 'sent' && s.file.file_ref === file.file_ref
+  );
+  const write = sent ? openWrite(sent.detail) : null;
+  if (sent && write) {
+    if (write.target === file.seen_parent_id) {
+      if (write.segment === 'hop') {
+        return { where: 'target', placement: 'prepared' };
+      }
+      if (write.segment === 'move') {
+        return { where: 'target', placement: sent.to_placement };
+      }
+    }
+    if (write.source === file.seen_parent_id) {
+      return { where: 'source', placement: file.placement };
+    }
+  }
+  if (seasonFolders.has(file.seen_parent_id)) {
+    return { where: 'season', placement: 'official' };
+  }
+  const unsettled = op.steps.some(
+    (s) =>
+      s.file.file_ref === file.file_ref &&
+      (s.state === 'sent' || s.state === 'failed')
+  );
+  if (!unsettled && file.placement !== 'gone') {
+    return { where: 'recorded', placement: file.placement };
+  }
+  return { where: 'elsewhere' };
+}
+
+/** The folders a season's other official videos were last read in. */
+export function seasonFoldersOf(show: LedgerShow | undefined): Set<string> {
+  const folders = new Set<string>();
+  for (const episode of show?.episodes ?? []) {
+    const file = episode.active?.file;
+    if (!episode.busy && file?.placement === 'official') {
+      if (file.seen_parent_id) folders.add(file.seen_parent_id);
+    }
+  }
+  return folders;
+}
+
+export type Playable =
+  | 'new_verified'
+  | 'old_in_place'
+  | 'old_restored'
+  | 'old_unconfirmed'
+  | 'new_unconfirmed'
+  | 'vacant'
+  | 'restore_unconfirmed'
+  | 'not_placed'
+  | 'unaffected'
+  | 'unknown';
+
+/**
+ * What the ledger can say about a playable official video while an op is
+ * unfinished. It is the ledger's record, not a live listing: whether the op
+ * finished is a separate question.
+ */
+export function playableState(op: WaitingOp): Playable {
+  if (op.kind === 'reject') return 'unaffected';
+  if (op.kind === 'purge') return 'unknown';
+  const videos = op.steps.filter((s) => s.file.kind === 'video');
+  if (op.kind === 'restore') {
+    const restore = videos.find((s) => s.compensates === null);
+    if (restore?.state === 'verified') return 'new_verified';
+    return restore?.state === 'sent' ? 'restore_unconfirmed' : 'vacant';
+  }
+  const back = videos.find(
+    (s) => s.compensates !== null && s.to_placement === 'official'
+  );
+  if (back) {
+    if (back.state === 'verified') return 'old_restored';
+    return back.state === 'sent' ? 'old_unconfirmed' : 'vacant';
+  }
+  if (op.placed) return 'new_verified';
+  const forward = videos.filter((s) => s.compensates === null);
+  const retire = forward.find((s) => s.to_placement === 'recovery');
+  const place = forward.find((s) => s.to_placement === 'official');
+  if (!retire) {
+    if (op.kind !== 'place') return 'unknown';
+    if (place?.state === 'verified') return 'new_verified';
+    return place?.state === 'sent' ? 'new_unconfirmed' : 'not_placed';
+  }
+  if (retire.state === 'sent') return 'old_unconfirmed';
+  if (retire.state !== 'verified') return 'old_in_place';
+  if (place?.state === 'sent') return 'new_unconfirmed';
+  return place?.state === 'verified' ? 'new_verified' : 'vacant';
+}
+
+/** A write PikPak may still run: only a read is safe. */
+export function isUnconfirmed(op: { error_code: string | null }) {
+  return op.error_code === 'write_unconfirmed';
+}
+
+/** `rollback` and `restore` are one action: the old video back from recovery. */
+export function canPutBack(op: WaitingOp) {
+  return (
+    !isUnconfirmed(op) &&
+    (op.actions.includes('rollback') || op.actions.includes('restore'))
+  );
+}
+
+export const KNOWN_CODES: ReadonlySet<string> = new Set([
+  'already_official',
+  'already_placed',
+  'already_rolling_back',
+  'awaiting_decision',
+  'cannot_abandon',
+  'cannot_reject_official',
+  'cannot_roll_back',
+  'cannot_take_back',
+  'changed',
+  'drive_error',
+  'episode_gone',
+  'episode_has_another_version',
+  'extension_unknown',
+  'file_lost',
+  'inbox_path_invalid',
+  'invalid_episode',
+  'ledger_disabled',
+  'ledger_disagrees',
+  'ledger_refused',
+  'left_library',
+  'legacy_unconfirmed',
+  'legacy_without_file_id',
+  'listing_incomplete',
+  'moved_elsewhere',
+  'name_taken',
+  'no_official_video',
+  'not_a_video',
+  'not_ambiguous',
+  'not_awaiting',
+  'not_confirmable',
+  'not_found',
+  'not_in_inbox',
+  'not_on_the_shelf',
+  'not_rejectable',
+  'not_rejected',
+  'not_rolled_back',
+  'nothing_to_check',
+  'nothing_to_restore',
+  'nothing_to_retry',
+  'official_file_unknown',
+  'official_name_taken',
+  'op_in_flight',
+  'op_not_found',
+  'op_not_waiting',
+  'replaced_version_gone',
+  'retired_file_already_back',
+  'retired_file_gone',
+  'retired_file_in_trash',
+  'retired_file_live_elsewhere',
+  'retired_file_not_visible',
+  'retired_file_parent_unknown',
+  'retired_file_trashed_elsewhere',
+  'season_folder_not_listed_in_full',
+  'season_folder_not_visible',
+  'season_folder_outside_library',
+  'season_folder_unknown',
+  'season_folders_disagree',
+  'subtitle_failed',
+  'unsupported_action',
+  'version_conflict',
+  'waiting_for_files',
+  'write_in_flight',
+  'write_refused',
+  'write_unconfirmed',
+]);
+
+export const KNOWN_PROBLEMS: ReadonlySet<string> = new Set([
+  'ambiguous_episode',
+  'incomplete_listing',
+  'manifest_missing',
+  'no_extension',
+  'no_files',
+  'no_media',
+  'task_error',
+  'unmatched_files',
+  'waiting_listing',
+]);

@@ -1,0 +1,395 @@
+// @vitest-environment jsdom
+import { defineComponent, h } from 'vue';
+import { createPinia, setActivePinia } from 'pinia';
+import { flushPromises, mount } from '@vue/test-utils';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import LedgerCenter from './ledger-center.vue';
+import {
+  makeAttention,
+  makeDecision,
+  makeEpisode,
+  makeFile,
+  makeLegacySwap,
+  makeOverview,
+  makeStoppedRestore,
+  makeUnconfirmedOp,
+} from './ledger.fixtures';
+import { apiLedger } from '@/api/ledger';
+import { useMyI18n } from '@/hooks/useMyI18n';
+import type {
+  LedgerAttention,
+  LedgerDecision,
+  LedgerEpisode,
+  LegacySwap,
+} from '#/ledger';
+
+localStorage.setItem('lang', 'zh-CN');
+await useMyI18n().ready;
+
+vi.mock('@/api/ledger', () => ({
+  apiLedger: {
+    overview: vi.fn(),
+    attention: vi.fn(),
+    legacySwaps: vi.fn(),
+    decide: vi.fn(),
+    answerOp: vi.fn(),
+    retrySubtitles: vi.fn(),
+    answerAttempt: vi.fn(),
+    assignEpisode: vi.fn(),
+    probeSwap: vi.fn(),
+    restoreSwap: vi.fn(),
+  },
+}));
+vi.mock('@/api/episode-versions', () => ({
+  apiEpisodeVersions: {
+    listConflicts: vi.fn(async () => []),
+    listRenameConflicts: vi.fn(async () => []),
+    listSwaps: vi.fn(async () => []),
+  },
+}));
+vi.mock('@/hooks/useMessage', () => {
+  const message = { success: vi.fn(), error: vi.fn(), warning: vi.fn() };
+  return { useMessage: () => message };
+});
+
+const PopupStub = defineComponent({
+  props: { show: Boolean },
+  setup(props, { slots }) {
+    return () => (props.show ? h('section', slots.default?.()) : null);
+  },
+});
+
+const api = vi.mocked(apiLedger);
+
+function serve(
+  episodes: LedgerEpisode[],
+  attention: Partial<LedgerAttention> = {},
+  swaps: LegacySwap[] = []
+) {
+  api.overview.mockResolvedValue(makeOverview(episodes));
+  api.attention.mockResolvedValue(makeAttention(attention));
+  api.legacySwaps.mockResolvedValue(swaps);
+}
+
+async function open() {
+  const wrapper = mount(LedgerCenter, {
+    attachTo: document.body,
+    global: {
+      plugins: [useMyI18n().i18n],
+      stubs: { AbPopup: PopupStub },
+    },
+  });
+  await flushPromises();
+  return wrapper;
+}
+
+type Page = Awaited<ReturnType<typeof open>>;
+
+async function go(wrapper: Page, tab: 'attention' | 'history') {
+  await wrapper.get(`[data-testid="tab-${tab}"]`).trigger('click');
+}
+
+async function click(wrapper: Page, testid: string) {
+  await wrapper.get(`[data-testid="${testid}"]`).trigger('click');
+  await flushPromises();
+}
+
+beforeEach(() => {
+  setActivePinia(createPinia());
+  vi.clearAllMocks();
+});
+
+afterEach(() => {
+  document.body.innerHTML = '';
+});
+
+describe('ledger version center', () => {
+  it('sends several episodes at once and reports each answer', async () => {
+    serve([makeEpisode(1), makeEpisode(2), makeEpisode(3)]);
+    api.decide.mockResolvedValue({
+      results: [
+        { ...makeDecision({ slot_id: 1 }), http_status: 200 },
+        {
+          ...makeDecision({ slot_id: 2, result: 'waiting' }),
+          http_status: 202,
+        },
+        {
+          ...makeDecision({
+            slot_id: 3,
+            status: false,
+            result: 'conflict',
+            code: 'version_conflict',
+          }),
+          http_status: 409,
+        },
+      ],
+      summary: {
+        done: 1,
+        waiting: 1,
+        conflict: 1,
+        kept: 0,
+        needs_owner: 0,
+        rolled_back: 0,
+        refused: 0,
+      },
+    });
+    const wrapper = await open();
+
+    await click(wrapper, 'bulk-replace');
+    expect(wrapper.get('[data-testid="ledger-batch-bar"]').text()).toContain(
+      '已选 3 项'
+    );
+    await click(wrapper, 'ledger-batch-apply');
+    expect(api.decide).not.toHaveBeenCalled();
+    expect(wrapper.find('[data-testid="swap-risk"]').exists()).toBe(true);
+    await click(wrapper, 'ledger-confirm-send');
+
+    expect(api.decide).toHaveBeenCalledTimes(1);
+    expect(api.decide.mock.calls[0][0]).toEqual(
+      [1, 2, 3].map((slot) => ({
+        slot_id: slot,
+        member_id: 200 + slot,
+        action: 'replace',
+        shown_slot_version: 2,
+      }))
+    );
+    const results = wrapper.get('[data-testid="ledger-results"]').text();
+    expect(results).toContain('送出 3 项：完成或保留 1 项，其余 2 项');
+    expect(wrapper.get('[data-testid="result-2:202"]').text()).toContain(
+      '等待中'
+    );
+    expect(wrapper.get('[data-testid="result-3:203"]').text()).toContain(
+      '没有执行'
+    );
+    expect(wrapper.find('[data-testid="ledger-batch-bar"]').exists()).toBe(
+      false
+    );
+  });
+
+  it('sends keeping the current videos without a second look', async () => {
+    serve([makeEpisode(1), makeEpisode(2)]);
+    api.decide.mockResolvedValue({
+      results: [1, 2].map((slot) => ({
+        ...makeDecision({ slot_id: slot, action: 'keep', result: 'kept' }),
+        http_status: 200,
+      })),
+      summary: {
+        done: 0,
+        waiting: 0,
+        conflict: 0,
+        kept: 2,
+        needs_owner: 0,
+        rolled_back: 0,
+        refused: 0,
+      },
+    });
+    const wrapper = await open();
+
+    await click(wrapper, 'bulk-keep');
+    await click(wrapper, 'ledger-batch-apply');
+
+    expect(api.decide.mock.calls[0][0].map((item) => item.action)).toEqual([
+      'keep',
+      'keep',
+    ]);
+    expect(wrapper.get('[data-testid="ledger-results"]').text()).toContain(
+      '全部完成或保留'
+    );
+  });
+
+  it('drops a pick when the episode changed under it', async () => {
+    serve([makeEpisode(1)]);
+    const wrapper = await open();
+    await click(wrapper, 'bulk-replace');
+
+    serve([makeEpisode(1, { slot_version: 3 })]);
+    await click(wrapper, 'ledger-refresh');
+
+    expect(wrapper.find('[data-testid="ledger-batch-bar"]').exists()).toBe(
+      false
+    );
+    expect(wrapper.find('[data-testid="dropped"]').exists()).toBe(true);
+  });
+
+  it('offers nothing but a re-read for an unconfirmed write', async () => {
+    const op = makeUnconfirmedOp(4);
+    serve([makeEpisode(4, { busy: true, op_id: 23 })], { ops: [op] });
+    api.answerOp.mockResolvedValue(
+      makeDecision({
+        status: true,
+        action: 'retry',
+        result: 'needs_owner',
+        code: 'write_unconfirmed',
+      })
+    );
+    const wrapper = await open();
+    await go(wrapper, 'attention');
+
+    const card = wrapper.get('[data-testid="op-23"]');
+    expect(card.find('[data-testid="op-put-back"]').exists()).toBe(false);
+    expect(card.get('[data-testid="unconfirmed-advice"]').text()).toContain(
+      '保持原位'
+    );
+    expect(card.get('[data-testid="op-playable"]').text()).toContain(
+      '无法确认'
+    );
+    expect(card.text()).not.toMatch(/请(你)?手动|可以删除|已丢失/);
+
+    await click(wrapper, 'op-retry');
+
+    expect(api.answerOp).toHaveBeenCalledWith(23, 'retry');
+    expect(wrapper.get('[data-testid="item-reply"]').text()).toContain(
+      '仍然无法确认'
+    );
+  });
+
+  it('keeps the card while its re-read is still being answered', async () => {
+    serve([makeEpisode(4, { busy: true, op_id: 23 })], {
+      ops: [makeUnconfirmedOp(4)],
+    });
+    let answer: (reply: LedgerDecision) => void = () => undefined;
+    api.answerOp.mockReturnValue(
+      new Promise((resolve) => {
+        answer = resolve;
+      })
+    );
+    const wrapper = await open();
+    await go(wrapper, 'attention');
+    await click(wrapper, 'op-retry');
+
+    serve([makeEpisode(4, { busy: true, op_id: 23 })]);
+    await click(wrapper, 'ledger-refresh');
+
+    expect(wrapper.get('[data-testid="op-23"]').text()).toContain('处理中');
+    expect(wrapper.find('[data-testid="processing"]').exists()).toBe(false);
+    expect(wrapper.get('[data-testid="tab-attention"]').text()).toContain('1');
+
+    answer(makeDecision({ action: 'retry', result: 'done' }));
+    await flushPromises();
+
+    expect(wrapper.find('[data-testid="op-23"]').exists()).toBe(false);
+  });
+
+  it.each([
+    ['write_in_flight', '不能执行'],
+    ['cannot_roll_back', '不能执行'],
+  ])('explains a rollback answered 422 %s', async (code, label) => {
+    const op = {
+      ...makeUnconfirmedOp(4),
+      error_code: 'name_taken',
+      actions: ['retry' as const, 'rollback' as const],
+    };
+    serve([makeEpisode(4, { busy: true, op_id: 23 })], { ops: [op] });
+    api.answerOp.mockResolvedValue(
+      makeDecision({
+        status: false,
+        action: 'rollback',
+        result: 'refused',
+        code,
+      })
+    );
+    const wrapper = await open();
+    await go(wrapper, 'attention');
+    await click(wrapper, 'op-put-back');
+
+    const reply = wrapper.get('[data-testid="item-reply"]').text();
+    expect(reply).toContain(label);
+    expect(reply).not.toContain('未识别');
+  });
+
+  it('does not offer a second restore while one is stopped', async () => {
+    const op = makeStoppedRestore(27, 2);
+    const swap = makeLegacySwap(2, 27);
+    serve(
+      [makeEpisode(27, { busy: true, op_id: 31, awaiting: [] })],
+      { ops: [op], legacy_swaps: [swap] },
+      [swap]
+    );
+    const wrapper = await open();
+    await go(wrapper, 'history');
+
+    const card = wrapper.get('[data-testid="legacy-swap-2"]');
+    expect(card.find('[data-testid="swap-probe"]').exists()).toBe(false);
+    expect(card.find('[data-testid="swap-restore"]').exists()).toBe(false);
+    expect(card.get('[data-testid="restore-pending"]').text()).toContain(
+      '不能再开一次'
+    );
+  });
+
+  it('says why a restore was answered 409 op_in_flight', async () => {
+    const swap = makeLegacySwap(1, 25);
+    serve([makeEpisode(25, { awaiting: [] })], { legacy_swaps: [swap] }, [
+      swap,
+    ]);
+    api.probeSwap.mockResolvedValue({
+      swap_id: 1,
+      safe: true,
+      reason: '',
+      retired_file_id: 'F000241',
+      retired_seen: 'trashed',
+      retired_parent_id: null,
+      retired_name: null,
+      season_folder_id: 'SEASON',
+      official_name: 'Re 从零开始 S01E03',
+      restore_name: 'Re 从零开始 S01E03.mkv',
+      holders: [],
+    });
+    api.restoreSwap.mockResolvedValue(
+      makeDecision({
+        status: false,
+        action: 'restore_legacy_swap',
+        result: 'conflict',
+        code: 'op_in_flight',
+      })
+    );
+    const wrapper = await open();
+    await go(wrapper, 'history');
+    await click(wrapper, 'swap-probe');
+    await click(wrapper, 'swap-restore');
+
+    const reply = wrapper.get('[data-testid="item-reply"]').text();
+    expect(reply).toContain('没有执行');
+    expect(reply).not.toContain('未识别');
+  });
+
+  it('points at the subtitle left behind by a finished video', async () => {
+    serve([makeEpisode(1)], {
+      subtitles: [
+        {
+          slot_id: 1,
+          episode_key: 'E01',
+          official_name: '迷宫饭 S01E01',
+          files: [
+            {
+              ...makeFile({ file_ref: 49, kind: 'subtitle' }),
+              detail: 'subtitle_failed: write_refused',
+            },
+          ],
+          actions: ['retry_subtitles'],
+        },
+      ],
+    });
+    api.decide.mockResolvedValue({
+      results: [{ ...makeDecision({ slot_id: 1 }), http_status: 200 }],
+      summary: {
+        done: 1,
+        waiting: 0,
+        conflict: 0,
+        kept: 0,
+        needs_owner: 0,
+        rolled_back: 0,
+        refused: 0,
+      },
+    });
+    const wrapper = await open();
+    await click(wrapper, 'bulk-replace');
+    await click(wrapper, 'ledger-batch-apply');
+    await click(wrapper, 'ledger-confirm-send');
+
+    expect(wrapper.get('[data-testid="result-1:201"]').text()).toContain(
+      '有字幕没放好'
+    );
+    await click(wrapper, 'results-attention');
+    expect(wrapper.find('[data-testid="retry-subtitles"]').exists()).toBe(true);
+  });
+});

@@ -8,10 +8,15 @@
 // biome-ignore lint: disable
 export {}
 declare global {
+  const BATCH_LIMIT: typeof import('../../src/hooks/useLedgerBatch').BATCH_LIMIT
   const CONFLICTS_TTL: typeof import('../../src/store/versionCenter').CONFLICTS_TTL
   const DAY_ORDER: typeof import('../../src/utils/mikan').DAY_ORDER
   const DECISION_ORDER: typeof import('../../src/utils/conflict-batch').DECISION_ORDER
   const EffectScope: typeof import('vue').EffectScope
+  const KNOWN_CODES: typeof import('../../src/utils/ledger').KNOWN_CODES
+  const KNOWN_PROBLEMS: typeof import('../../src/utils/ledger').KNOWN_PROBLEMS
+  const LEDGER_TTL: typeof import('../../src/store/ledger').LEDGER_TTL
+  const LEDGER_WRITE_TIMEOUT: typeof import('../../src/api/ledger').LEDGER_WRITE_TIMEOUT
   const MIKAN_SETTINGS_ROUTE: typeof import('../../src/utils/mikan').MIKAN_SETTINGS_ROUTE
   const MIKAN_STATUS_TTL: typeof import('../../src/store/mikanAccount').MIKAN_STATUS_TTL
   const STALE_ERRORS: typeof import('../../src/utils/episode-versions').STALE_ERRORS
@@ -29,6 +34,7 @@ declare global {
   const apiDownload: typeof import('../../src/api/download').apiDownload
   const apiEpisodeVersions: typeof import('../../src/api/episode-versions').apiEpisodeVersions
   const apiHealth: typeof import('../../src/api/health').apiHealth
+  const apiLedger: typeof import('../../src/api/ledger').apiLedger
   const apiLog: typeof import('../../src/api/log').apiLog
   const apiMerge: typeof import('../../src/api/merge').apiMerge
   const apiMikan: typeof import('../../src/api/mikan').apiMikan
@@ -41,10 +47,14 @@ declare global {
   const axios: typeof import('../../src/utils/axios').axios
   const beforeAll: typeof import('vitest').beforeAll
   const beforeEach: typeof import('vitest').beforeEach
+  const blockReason: typeof import('../../src/utils/ledger').blockReason
+  const bucketOf: typeof import('../../src/utils/ledger').bucketOf
+  const canPutBack: typeof import('../../src/utils/ledger').canPutBack
   const canWriteMikan: typeof import('../../src/utils/mikan').canWriteMikan
   const cardState: typeof import('../../src/utils/mikan').cardState
   const cardsShown: typeof import('../../src/utils/stale-view').cardsShown
   const chai: typeof import('vitest').chai
+  const choiceLines: typeof import('../../src/utils/ledger').choiceLines
   const computed: typeof import('vue').computed
   const conflictKey: typeof import('../../src/utils/conflict-batch').conflictKey
   const copyText: typeof import('../../src/utils/mikan').copyText
@@ -70,6 +80,7 @@ declare global {
   const getCurrentScope: typeof import('vue').getCurrentScope
   const getCurrentWatcher: typeof import('vue').getCurrentWatcher
   const h: typeof import('vue').h
+  const indexEpisodes: typeof import('../../src/utils/ledger').indexEpisodes
   const inject: typeof import('vue').inject
   const isCancellableStep: typeof import('../../src/utils/episode-versions').isCancellableStep
   const isFollowed: typeof import('../../src/utils/mikan').isFollowed
@@ -82,6 +93,7 @@ declare global {
   const isSlotSwapping: typeof import('../../src/utils/episode-versions').isSlotSwapping
   const isStaleView: typeof import('../../src/utils/stale-view').isStaleView
   const isSwapFinished: typeof import('../../src/utils/episode-versions').isSwapFinished
+  const isUnconfirmed: typeof import('../../src/utils/ledger').isUnconfirmed
   const it: typeof import('vitest').it
   const languageKey: typeof import('../../src/utils/mikan').languageKey
   const mapActions: typeof import('pinia').mapActions
@@ -90,12 +102,15 @@ declare global {
   const mapStores: typeof import('pinia').mapStores
   const mapWritableState: typeof import('pinia').mapWritableState
   const markRaw: typeof import('vue').markRaw
+  const memberFileName: typeof import('../../src/utils/ledger').memberFileName
   const mikanDate: typeof import('../../src/utils/mikan').mikanDate
   const needsBangumiRuleReview: typeof import('../../src/utils/review-status').needsBangumiRuleReview
   const needsRelogin: typeof import('../../src/utils/mikan').needsRelogin
   const nextTick: typeof import('vue').nextTick
   const normalizeEpisodeKey: typeof import('../../src/utils/episode-versions').normalizeEpisodeKey
   const noteWrite: typeof import('../../src/utils/fresh-read').noteWrite
+  const observedPlace: typeof import('../../src/utils/ledger').observedPlace
+  const officialNote: typeof import('../../src/utils/ledger').officialNote
   const omit: typeof import('../../src/utils/omit').omit
   const onActivated: typeof import('vue').onActivated
   const onBeforeMount: typeof import('vue').onBeforeMount
@@ -115,20 +130,25 @@ declare global {
   const onUpdated: typeof import('vue').onUpdated
   const onWatcherCleanup: typeof import('vue').onWatcherCleanup
   const openEscapeLayers: typeof import('../../src/hooks/useEscapeLayer').openEscapeLayers
+  const openWrite: typeof import('../../src/utils/ledger').openWrite
   const orderedActions: typeof import('../../src/utils/episode-versions').orderedActions
   const parseApiMessage: typeof import('../../src/utils/rename-conflicts').parseApiMessage
   const parseRenameConflicts: typeof import('../../src/utils/rename-conflicts').parseRenameConflicts
   const parseUtcIso: typeof import('../../src/utils/episode-versions').parseUtcIso
+  const playableState: typeof import('../../src/utils/ledger').playableState
   const posterThumbUrl: typeof import('../../src/utils/poster').posterThumbUrl
   const provide: typeof import('vue').provide
+  const pruneSelection: typeof import('../../src/utils/ledger').pruneSelection
   const reactive: typeof import('vue').reactive
   const readonly: typeof import('vue').readonly
   const ref: typeof import('vue').ref
   const remedyOf: typeof import('../../src/utils/mikan').remedyOf
   const requestsFor: typeof import('../../src/utils/conflict-batch').requestsFor
   const resolveComponent: typeof import('vue').resolveComponent
+  const resultTone: typeof import('../../src/utils/ledger').resultTone
   const runBySlot: typeof import('../../src/utils/conflict-batch').runBySlot
   const sameDecision: typeof import('../../src/utils/conflict-batch').sameDecision
+  const seasonFoldersOf: typeof import('../../src/utils/ledger').seasonFoldersOf
   const setActivePinia: typeof import('pinia').setActivePinia
   const setMapStoreSuffix: typeof import('pinia').setMapStoreSuffix
   const shallowReactive: typeof import('vue').shallowReactive
@@ -140,12 +160,16 @@ declare global {
   const suite: typeof import('vitest').suite
   const swapStage: typeof import('../../src/utils/episode-versions').swapStage
   const test: typeof import('vitest').test
+  const toDecision: typeof import('../../src/utils/ledger-errors').toDecision
+  const toLedgerError: typeof import('../../src/utils/ledger-errors').toLedgerError
   const toMikanError: typeof import('../../src/api/mikan').toMikanError
   const toRaw: typeof import('vue').toRaw
   const toRef: typeof import('vue').toRef
   const toRefs: typeof import('vue').toRefs
   const toValue: typeof import('vue').toValue
   const toVersionApiError: typeof import('../../src/utils/episode-versions').toVersionApiError
+  const toggleKeep: typeof import('../../src/utils/ledger').toggleKeep
+  const toggleMember: typeof import('../../src/utils/ledger').toggleMember
   const triggerRef: typeof import('vue').triggerRef
   const unref: typeof import('vue').unref
   const useApi: typeof import('../../src/hooks/useApi').useApi
@@ -161,6 +185,8 @@ declare global {
   const useHealthStore: typeof import('../../src/store/health').useHealthStore
   const useI18n: typeof import('vue-i18n').useI18n
   const useId: typeof import('vue').useId
+  const useLedgerBatch: typeof import('../../src/hooks/useLedgerBatch').useLedgerBatch
+  const useLedgerStore: typeof import('../../src/store/ledger').useLedgerStore
   const useLogStore: typeof import('../../src/store/log').useLogStore
   const useMergeHistoryStore: typeof import('../../src/store/mergeHistory').useMergeHistoryStore
   const useMessage: typeof import('../../src/hooks/useMessage').useMessage
@@ -209,8 +235,14 @@ declare global {
   export type { SeriesItem, SeriesList, SeriesPatch } from '../../src/api/series'
   import('../../src/api/series')
   // @ts-ignore
+  export type { ItemReply } from '../../src/store/ledger'
+  import('../../src/store/ledger')
+  // @ts-ignore
   export type { BatchOutcome, PickedConflict, RenameRetryRun, RetryOutcome } from '../../src/store/versionCenter'
   import('../../src/store/versionCenter')
+  // @ts-ignore
+  export type { LedgerOutcome, LedgerBatch } from '../../src/hooks/useLedgerBatch'
+  import('../../src/hooks/useLedgerBatch')
   // @ts-ignore
   export type { ConflictDecision, ConflictDecisionKind, ConflictRun } from '../../src/utils/conflict-batch'
   import('../../src/utils/conflict-batch')
@@ -220,6 +252,12 @@ declare global {
   // @ts-ignore
   export type { FreshRead } from '../../src/utils/fresh-read'
   import('../../src/utils/fresh-read')
+  // @ts-ignore
+  export type { LedgerError } from '../../src/utils/ledger-errors'
+  import('../../src/utils/ledger-errors')
+  // @ts-ignore
+  export type { MemberAction, BlockReason, OfficialNote, EpisodePick, Selection, EpisodeEntry, ChoiceLine, ResultTone, OpenWrite, Observed, Playable } from '../../src/utils/ledger'
+  import('../../src/utils/ledger')
   // @ts-ignore
   export type { AbState, CardState, CatalogFilter, ErrorRemedy } from '../../src/utils/mikan'
   import('../../src/utils/mikan')

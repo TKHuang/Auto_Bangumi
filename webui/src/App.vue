@@ -44,4 +44,5 @@ if (isLoggedIn.value) {
 @use './style/var';
 @use './style/global';
 @use './style/version-buttons';
+@use './style/ledger';
 </style>

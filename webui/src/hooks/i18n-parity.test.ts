@@ -16,7 +16,7 @@ function keys(node: unknown, prefix = ''): string[] {
 }
 
 describe('i18n', () => {
-  it.each(['versions', 'config.manage_set', 'sidebar', 'mikan'])(
+  it.each(['versions', 'ledger', 'config.manage_set', 'sidebar', 'mikan'])(
     '%s has the same keys in English and Chinese',
     (path) => {
       const pick = (root: unknown) =>

@@ -1,0 +1,165 @@
+import { describe, expect, it } from 'vitest';
+import {
+  makeEpisode,
+  makeFile,
+  makeLedgerMember,
+  makeRejected,
+  makeShow,
+  makeStoppedRestore,
+  makeUnconfirmedOp,
+} from '@/components/ledger/ledger.fixtures';
+import {
+  blockReason,
+  canPutBack,
+  choiceLines,
+  indexEpisodes,
+  observedPlace,
+  officialNote,
+  playableState,
+  pruneSelection,
+  resultTone,
+  toggleKeep,
+  toggleMember,
+} from '@/utils/ledger';
+
+const twoReleases = () =>
+  makeEpisode(1, {
+    awaiting: [makeLedgerMember(201), makeLedgerMember(202)],
+  });
+
+describe('picking decisions', () => {
+  it('takes one new official video per episode', () => {
+    const episode = twoReleases();
+    let picks = toggleMember({}, episode, 201, 'replace');
+    picks = toggleMember(picks, episode, 202, 'replace');
+
+    expect(picks[1].members).toEqual({ 202: 'replace' });
+  });
+
+  it('lets one release be taken while another is rejected', () => {
+    const episode = twoReleases();
+    let picks = toggleMember({}, episode, 201, 'replace');
+    picks = toggleMember(picks, episode, 202, 'reject');
+
+    expect(picks[1].members).toEqual({ 201: 'replace', 202: 'reject' });
+  });
+
+  it('never keeps the current video and replaces it at once', () => {
+    const episode = twoReleases();
+    let picks = toggleMember({}, episode, 201, 'replace');
+    picks = toggleKeep(picks, episode);
+    expect(picks[1]).toMatchObject({ keep: true, members: {} });
+
+    picks = toggleMember(picks, episode, 201, 'replace');
+    expect(picks[1].keep).toBe(false);
+  });
+
+  it('forgets an episode once its last pick is undone', () => {
+    const episode = twoReleases();
+    const picks = toggleMember({}, episode, 201, 'reject');
+
+    expect(toggleMember(picks, episode, 201, 'reject')).toEqual({});
+  });
+
+  it('drops the picks of an episode that changed since', () => {
+    const episode = makeEpisode(1);
+    const other = makeEpisode(2);
+    let picks = toggleMember({}, episode, 201, 'replace');
+    picks = toggleMember(picks, other, 202, 'replace');
+
+    const next = pruneSelection(
+      picks,
+      new Map([
+        [1, { ...episode, slot_version: 3 }],
+        [2, other],
+      ])
+    );
+
+    expect(Object.keys(next.selection)).toEqual(['2']);
+    expect(next.dropped).toBe(1);
+  });
+
+  it('sends the version the owner saw with every line', () => {
+    const episode = makeEpisode(1, { rejected: [makeRejected(301)] });
+    let picks = toggleKeep({}, episode);
+    picks = toggleMember(picks, episode, 301, 'take_back');
+
+    const lines = choiceLines(picks, indexEpisodes([makeShow([episode])]));
+
+    expect(lines.map((line) => line.item)).toEqual([
+      { slot_id: 1, member_id: 201, action: 'keep', shown_slot_version: 2 },
+      {
+        slot_id: 1,
+        member_id: 301,
+        action: 'take_back',
+        shown_slot_version: 2,
+      },
+    ]);
+  });
+});
+
+describe('what may be picked', () => {
+  it('tells an old video without a file ID from one out of place', () => {
+    const legacy = makeEpisode(1, {
+      legacy_without_file_id: true,
+      active: makeLedgerMember(101, { file: null }),
+    });
+    const moved = makeEpisode(2, { legacy_without_file_id: true });
+
+    expect(officialNote(legacy)).toBe('legacy');
+    expect(officialNote(moved)).toBe('not_in_place');
+    expect(blockReason(legacy, legacy.awaiting[0], 'replace')).toBe(
+      'legacy_official'
+    );
+    expect(blockReason(legacy, legacy.awaiting[0], 'reject')).toBeNull();
+  });
+
+  it('blocks every action while an operation is open', () => {
+    const episode = makeEpisode(1, { busy: true });
+
+    expect(blockReason(episode, episode.awaiting[0], 'reject')).toBe('busy');
+    expect(officialNote(episode)).toBeNull();
+  });
+});
+
+describe('reading a stopped operation', () => {
+  it('offers only a re-read for an unconfirmed write', () => {
+    const op = makeUnconfirmedOp(4);
+
+    expect(canPutBack({ ...op, actions: ['retry', 'rollback'] })).toBe(false);
+    expect(playableState(op)).toBe('old_unconfirmed');
+  });
+
+  it('reports the trash for a restore whose file still reads live', () => {
+    const op = makeStoppedRestore(27, 2);
+
+    expect(observedPlace(op, op.steps[0], new Set(['SEASON']))).toEqual({
+      where: 'trash',
+    });
+    expect(playableState(op)).toBe('restore_unconfirmed');
+  });
+
+  it('places a file by the folder its open write was sent from', () => {
+    const op = makeUnconfirmedOp(4);
+
+    expect(observedPlace(op, op.steps[1])).toEqual({
+      where: 'source',
+      placement: 'official',
+    });
+  });
+
+  it('calls the season vacant only once the old video verifiably left', () => {
+    const op = makeUnconfirmedOp(4);
+    op.steps[1].state = 'verified';
+    op.steps[1].file = makeFile({ file_ref: 39, placement: 'recovery' });
+
+    expect(playableState(op)).toBe('vacant');
+  });
+
+  it('never counts an accepted request as finished', () => {
+    expect(resultTone('waiting')).toBe('pending');
+    expect(resultTone('needs_owner')).toBe('warn');
+    expect(resultTone('rolled_back')).toBe('warn');
+    expect(resultTone('done')).toBe('ok');
+  });
+});

@@ -1,0 +1,231 @@
+<script lang="ts" setup>
+import type { LedgerStep, OpAction, WaitingOp } from '#/ledger';
+import LedgerReply from './ledger-reply.vue';
+import type { ItemReply } from '@/store/ledger';
+import {
+  type EpisodeEntry,
+  KNOWN_CODES,
+  canPutBack,
+  isUnconfirmed,
+  observedPlace,
+  playableState,
+  seasonFoldersOf,
+} from '@/utils/ledger';
+import { formatFileSize, formatLocalTime } from '@/utils/episode-versions';
+
+const props = defineProps<{
+  op: WaitingOp;
+  entry?: EpisodeEntry;
+  reply?: ItemReply;
+}>();
+
+const emit = defineEmits<{ (e: 'answer', action: OpAction): void }>();
+
+const { t } = useMyI18n();
+
+const unconfirmed = computed(() => isUnconfirmed(props.op));
+const historical = computed(() => props.op.kind === 'restore');
+const playable = computed(() => playableState(props.op));
+const running = computed(() => props.reply?.phase === 'running');
+
+const title = computed(() => {
+  if (props.entry) {
+    return `${props.entry.show.title} ${props.entry.episode.label}`;
+  }
+  return props.op.steps[0]?.file.name ?? `#${props.op.op_id}`;
+});
+
+const playableText = computed(() => {
+  if (historical.value && playable.value === 'vacant') {
+    return t('ledger.playable.vacant_restore');
+  }
+  return t(`ledger.playable.${playable.value}`);
+});
+
+const reason = computed(() => {
+  const code = props.op.error_code;
+  if (!code) return t('ledger.code.unknown', { code: '—' });
+  return KNOWN_CODES.has(code)
+    ? t(`ledger.code.${code}`)
+    : t('ledger.code.unknown', { code });
+});
+
+/** Whether the stopped write was already unprovable when it stopped. */
+const inherited = computed(() =>
+  (props.op.error_detail ?? '').includes('before each write went out once')
+);
+
+const files = computed(() => {
+  const seasons = seasonFoldersOf(props.entry?.show);
+  const byFile = new Map<number, LedgerStep[]>();
+  for (const step of props.op.steps) {
+    const steps = byFile.get(step.file.file_ref) ?? [];
+    steps.push(step);
+    byFile.set(step.file.file_ref, steps);
+  }
+  return [...byFile.values()].map((steps) => {
+    // The step the file is on: the one in flight, else the first not done.
+    const current =
+      steps.find((s) => s.state === 'sent') ??
+      steps.find((s) => s.state === 'failed') ??
+      steps.find((s) => s.state === 'pending') ??
+      steps.at(-1)!;
+    const seen = observedPlace(props.op, current, seasons);
+    const observed =
+      'placement' in seen
+        ? t(`ledger.observed.${seen.where}`, {
+            place: t(`ledger.place.${seen.placement}`),
+          })
+        : t(`ledger.observed.${seen.where}`);
+    return { file: current.file, step: current, observed };
+  });
+});
+</script>
+
+<template>
+  <article
+    class="lg-card"
+    :class="{ 'lg-card--alert': unconfirmed }"
+    :data-testid="`op-${op.op_id}`"
+  >
+    <header class="lg-card__head">
+      <h3 class="lg-card__title">
+        {{ title }}
+        <span class="lg-card__sub">
+          {{ $t(`ledger.op_kind.${op.kind}`) }} ·
+          {{ formatLocalTime(op.created_at ?? '') }}
+        </span>
+      </h3>
+      <span class="vs-chip vs-chip--warn">
+        {{
+          $t(unconfirmed ? 'ledger.state.unconfirmed' : 'ledger.state.stopped')
+        }}
+      </span>
+    </header>
+
+    <template v-if="unconfirmed">
+      <div class="lg-note lg-note--warn" data-testid="unconfirmed-headline">
+        <strong>{{
+          $t(
+            historical
+              ? 'ledger.unconfirmed.restore_title'
+              : 'ledger.unconfirmed.title'
+          )
+        }}</strong>
+        <div>
+          {{
+            $t(
+              historical
+                ? 'ledger.unconfirmed.restore_body'
+                : 'ledger.unconfirmed.body'
+            )
+          }}
+        </div>
+        <div v-if="inherited">{{ $t('ledger.unconfirmed.inherited') }}</div>
+      </div>
+    </template>
+    <div v-else class="lg-note lg-note--warn" data-testid="op-reason">
+      {{ reason }}
+    </div>
+
+    <dl class="lg-facts">
+      <div>
+        <dt>{{ $t('ledger.facts.effect') }}</dt>
+        <dd>{{ $t(`ledger.effect.${op.kind}`) }}</dd>
+      </div>
+      <div data-testid="op-playable">
+        <dt>{{ $t('ledger.facts.playable') }}</dt>
+        <dd>{{ playableText }}</dd>
+      </div>
+      <div data-testid="op-outcome">
+        <dt>{{ $t('ledger.facts.outcome') }}</dt>
+        <dd>
+          {{
+            $t(unconfirmed ? 'ledger.facts.unconfirmed' : 'ledger.facts.open')
+          }}
+        </dd>
+      </div>
+    </dl>
+    <div v-if="op.rolling_back" class="lg-note">
+      {{ $t('ledger.op.rolling_back') }}
+    </div>
+    <div v-if="!unconfirmed && op.in_recovery.length > 0" class="lg-note">
+      {{ $t('ledger.op.in_recovery') }}
+    </div>
+
+    <ul class="lg-places" data-testid="op-files">
+      <li v-for="row in files" :key="row.file.file_ref" class="lg-place">
+        <div class="lg-file__name">
+          {{ row.file.name }}
+          <span class="lg-file__meta">
+            {{ $t(`ledger.kind.${row.file.kind}`) }}
+            <template v-if="row.file.size !== null">
+              · {{ formatFileSize(row.file.size) }}
+            </template>
+          </span>
+        </div>
+        <div class="lg-file__meta lg-file__name">
+          {{ row.file.source_rel_path }}
+        </div>
+        <div class="lg-place__grid">
+          <span>{{ $t('ledger.facts.recorded') }}</span>
+          <span>{{ $t(`ledger.place.${row.file.placement}`) }}</span>
+          <span>{{ $t('ledger.facts.observed') }}</span>
+          <span>{{ row.observed }}</span>
+          <span>{{ $t('ledger.facts.step') }}</span>
+          <span>
+            {{ $t(`ledger.step.${row.step.action}`) }} →
+            {{ $t(`ledger.place.${row.step.to_placement}`) }}
+            · {{ $t(`ledger.step_state.${row.step.state}`) }}
+          </span>
+        </div>
+      </li>
+    </ul>
+
+    <div v-if="unconfirmed" class="lg-note" data-testid="unconfirmed-advice">
+      <div>{{ $t('ledger.unconfirmed.keep_in_place') }}</div>
+      <div>
+        {{
+          $t(
+            historical
+              ? 'ledger.unconfirmed.no_put_back_restore'
+              : 'ledger.unconfirmed.no_put_back'
+          )
+        }}
+      </div>
+    </div>
+
+    <div class="lg-card__actions">
+      <button
+        v-if="op.actions.includes('retry')"
+        type="button"
+        class="vs-btn vs-btn--primary"
+        :disabled="running"
+        data-testid="op-retry"
+        @click="emit('answer', 'retry')"
+      >
+        {{ $t(unconfirmed ? 'ledger.op.reread' : 'ledger.op.retry') }}
+      </button>
+      <button
+        v-if="canPutBack(op)"
+        type="button"
+        class="vs-btn vs-btn--ghost"
+        :disabled="running"
+        data-testid="op-put-back"
+        @click="emit('answer', 'rollback')"
+      >
+        {{ $t('ledger.op.put_back') }}
+      </button>
+      <span v-if="unconfirmed" class="lg-file__meta">
+        {{ $t('ledger.op.reread_hint') }}
+      </span>
+    </div>
+    <LedgerReply :reply="reply" />
+
+    <details class="lg-details">
+      <summary>{{ $t('ledger.diagnostics') }}</summary>
+      <code>#{{ op.op_id }} · {{ op.error_code }}</code>
+      <code v-if="op.error_detail">{{ op.error_detail }}</code>
+    </details>
+  </article>
+</template>

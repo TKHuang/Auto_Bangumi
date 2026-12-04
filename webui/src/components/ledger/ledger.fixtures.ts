@@ -1,0 +1,296 @@
+import type {
+  LedgerAttention,
+  LedgerDecision,
+  LedgerEpisode,
+  LedgerFile,
+  LedgerMember,
+  LedgerOverview,
+  LedgerShow,
+  LedgerStep,
+  LegacySwap,
+  RejectedMember,
+  WaitingOp,
+} from '#/ledger';
+
+export function makeFile(overrides: Partial<LedgerFile> = {}): LedgerFile {
+  return {
+    file_ref: 1,
+    file_id: 'F000005',
+    account_key: 'fake:0000000000000000',
+    name: '迷宫饭 S01E01.mkv',
+    source_rel_path: '[喵萌奶茶屋] 迷宫饭 - 01.mkv',
+    size: 734003201,
+    mime_type: 'video/x-matroska',
+    kind: 'video',
+    placement: 'official',
+    seen: 'live',
+    seen_parent_id: 'SEASON',
+    attempt_id: 1,
+    op_id: null,
+    ...overrides,
+  };
+}
+
+export function makeLedgerMember(
+  memberId: number,
+  overrides: Partial<LedgerMember> = {}
+): LedgerMember {
+  return {
+    member_id: memberId,
+    torrent_id: memberId,
+    torrent_name: `[字幕组${memberId}] 迷宫饭 - 01.mkv`,
+    bangumi_id: 1,
+    group_name: `字幕组${memberId}`,
+    label: '初版 #1',
+    release_version: 1,
+    version_marked: false,
+    edition_kind: null,
+    edition_label: null,
+    disposition: 'awaiting_owner',
+    file_state: 'pending',
+    is_active: false,
+    first_seen_at: '2026-12-04T20:15:39',
+    file_size: 912261121,
+    file: makeFile({
+      file_ref: memberId,
+      file_id: `F${memberId}`,
+      name: `[字幕组${memberId}] 迷宫饭 - 01.mkv`,
+      placement: 'inbox',
+      seen_parent_id: 'INBOX',
+    }),
+    ...overrides,
+  };
+}
+
+export function makeRejected(
+  memberId: number,
+  canTakeBack = true
+): RejectedMember {
+  return {
+    ...makeLedgerMember(memberId, { disposition: 'rejected' }),
+    can_take_back: canTakeBack,
+  };
+}
+
+/** An episode with a current video (member 100 + slot) and one new release. */
+export function makeEpisode(
+  slotId: number,
+  overrides: Partial<LedgerEpisode> = {}
+): LedgerEpisode {
+  const episode = String(slotId).padStart(2, '0');
+  return {
+    slot_id: slotId,
+    series_id: 1,
+    season: 1,
+    episode_key: `E${episode}`,
+    label: `第 ${slotId} 集`,
+    official_name: `迷宫饭 S01E${episode}`,
+    slot_version: 2,
+    op_id: null,
+    busy: false,
+    active: makeLedgerMember(100 + slotId, {
+      disposition: 'kept',
+      file_state: 'ready',
+      is_active: true,
+      file: makeFile({ file_ref: 100 + slotId, file_id: `A${slotId}` }),
+    }),
+    legacy_without_file_id: false,
+    shelf: [],
+    awaiting: [makeLedgerMember(200 + slotId)],
+    rejected: [],
+    has_new_version: true,
+    ...overrides,
+  };
+}
+
+export function makeShow(episodes: LedgerEpisode[]): LedgerShow {
+  return {
+    series_id: 1,
+    season: 1,
+    title: '迷宫饭',
+    bangumi_ids: [1],
+    waiting_count: episodes.reduce((sum, e) => sum + e.awaiting.length, 0),
+    episodes,
+  };
+}
+
+export function makeOverview(episodes: LedgerEpisode[]): LedgerOverview {
+  const show = makeShow(episodes);
+  return {
+    inbox_path: '/Bangumi-dev-inbox',
+    ledger_enabled: true,
+    waiting_count: show.waiting_count,
+    shows: [show],
+  };
+}
+
+export function makeAttention(
+  overrides: Partial<LedgerAttention> = {}
+): LedgerAttention {
+  const attention = {
+    ledger_enabled: true,
+    ops: [],
+    attempts: [],
+    subtitles: [],
+    legacy_swaps: [],
+    ...overrides,
+  };
+  return {
+    count:
+      attention.ops.length +
+      attention.attempts.length +
+      attention.subtitles.length +
+      attention.legacy_swaps.length,
+    ...attention,
+  };
+}
+
+function makeStep(
+  seq: number,
+  overrides: Partial<LedgerStep> & Pick<LedgerStep, 'file'>
+): LedgerStep {
+  return {
+    seq,
+    action: 'move',
+    state: 'pending',
+    required: true,
+    detail: null,
+    to_placement: 'official',
+    compensates: null,
+    ...overrides,
+  };
+}
+
+/** A swap whose move of the old video out of the season may still land. */
+export function makeUnconfirmedOp(slotId: number): WaitingOp {
+  const incoming = makeFile({
+    file_ref: 40,
+    file_id: 'F000167',
+    name: '迷宫饭 S01E04.mkv',
+    placement: 'prepared',
+    seen_parent_id: 'PREPARED',
+    op_id: 23,
+  });
+  const old = makeFile({
+    file_ref: 39,
+    file_id: 'F000162',
+    name: '迷宫饭 S01E04.mkv',
+    seen_parent_id: 'SEASON',
+    op_id: 23,
+  });
+  return {
+    op_id: 23,
+    kind: 'replace',
+    trigger: 'owner',
+    state: 'needs_owner',
+    attempt_id: 38,
+    shown_slot_version: 2,
+    error_code: 'write_unconfirmed',
+    error_detail: 'step 2: its move:RECOVERY may still land',
+    legacy_swap_id: null,
+    created_at: '2026-12-04T20:15:40',
+    finished_at: null,
+    slots: [slotId],
+    rolling_back: false,
+    placed: false,
+    in_recovery: [],
+    steps: [
+      makeStep(1, {
+        state: 'verified',
+        to_placement: 'prepared',
+        file: incoming,
+      }),
+      makeStep(2, {
+        state: 'sent',
+        detail: 'may_land=move:RECOVERY; open=?move:RECOVERY@SEASON; waits=4',
+        to_placement: 'recovery',
+        file: old,
+      }),
+      makeStep(3, { file: incoming }),
+    ],
+    actions: ['retry'],
+  };
+}
+
+/** A restore of an old swap whose untrash may still land. */
+export function makeStoppedRestore(slotId: number, swapId: number): WaitingOp {
+  return {
+    op_id: 31,
+    kind: 'restore',
+    trigger: 'owner',
+    state: 'needs_owner',
+    attempt_id: null,
+    shown_slot_version: null,
+    error_code: 'write_unconfirmed',
+    error_detail:
+      'step 1: its untrash may still land and was not read landed in 4 passes; it reads trashed. Do not move the file yourself',
+    legacy_swap_id: swapId,
+    created_at: '2026-12-04T20:15:40',
+    finished_at: null,
+    slots: [slotId],
+    rolling_back: false,
+    placed: false,
+    in_recovery: [],
+    steps: [
+      makeStep(1, {
+        action: 'untrash',
+        state: 'sent',
+        detail: 'may_land=untrash; open=?untrash@; waits=4',
+        file: makeFile({
+          file_ref: 54,
+          file_id: 'F000249',
+          name: '进击的巨人 S01E03.mkv',
+          source_rel_path: '',
+          size: null,
+          placement: 'trash',
+          seen_parent_id: 'SEASON',
+          op_id: 31,
+        }),
+      }),
+    ],
+    actions: ['retry'],
+  };
+}
+
+export function makeLegacySwap(
+  swapId: number,
+  slotId: number,
+  overrides: Partial<LegacySwap> = {}
+): LegacySwap {
+  return {
+    swap_id: swapId,
+    slot_id: slotId,
+    episode_key: 'E03',
+    official_name: 'Re 从零开始 S01E03',
+    from_member_id: 50,
+    to_member_id: 51,
+    trigger: 'auto_upgrade',
+    step: 'failed',
+    error_code: 'name_taken',
+    error_detail: null,
+    retired_file_id: 'F000241',
+    retired_action: 'trash',
+    leftover: true,
+    created_at: '2026-12-04T20:15:40',
+    finished_at: null,
+    actions: ['probe', 'restore'],
+    ...overrides,
+  };
+}
+
+export function makeDecision(
+  overrides: Partial<LedgerDecision> = {}
+): LedgerDecision {
+  return {
+    status: true,
+    action: 'replace',
+    result: 'done',
+    slot_id: 1,
+    member_id: 201,
+    op_id: 60,
+    op_state: 'committed',
+    code: null,
+    detail: '',
+    ...overrides,
+  };
+}

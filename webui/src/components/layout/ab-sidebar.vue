@@ -17,6 +17,7 @@ import {
 } from '@icon-park/vue-next';
 import rssSvg from '@/assets/rss.svg?raw';
 import { CONFLICTS_TTL } from '@/store/versionCenter';
+import { LEDGER_TTL } from '@/store/ledger';
 import { MIKAN_STATUS_TTL } from '@/store/mikanAccount';
 import { moreSignal, splitMobileNav } from './mobile-nav';
 
@@ -34,12 +35,20 @@ const { logout } = useAuth();
 const route = useRoute();
 const versionCenter = useVersionCenterStore();
 const { conflictCount } = storeToRefs(versionCenter);
+const ledger = useLedgerStore();
+const versionBadge = computed(() =>
+  ledger.mode === 'ledger' ? ledger.badgeCount : conflictCount.value
+);
 
-// The badge reads the conflicts once, then every CONFLICTS_TTL while the
-// tab is visible; changing pages reuses the store's read.
+// The badge reads once, then every CONFLICTS_TTL while the tab is visible;
+// changing pages reuses the stores' reads. The file ledger (PikPak) counts
+// what waits for the owner there; otherwise the version conflicts do.
 const conflictsPoll = useVisibleInterval(
-  () => versionCenter.refreshConflicts(),
-  CONFLICTS_TTL
+  async () => {
+    await ledger.refreshBadge();
+    if (ledger.mode !== 'ledger') await versionCenter.refreshConflicts();
+  },
+  Math.min(CONFLICTS_TTL, LEDGER_TTL)
 );
 conflictsPoll.resume();
 
@@ -128,7 +137,7 @@ const items = [
     icon: Protect,
     label: () => t('sidebar.version_center'),
     path: '/version-center',
-    badge: () => conflictCount.value,
+    badge: () => versionBadge.value,
   },
 ];
 
