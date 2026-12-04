@@ -1,11 +1,11 @@
 ---
 name: file-ledger
-description: Model-check (TLA+) one download attempt of the file ledger from its submit to a complete inventory (LedgerInventory), with a crash after any step, a send whose outcome is unknown, a drive that leaves files out of a listing it calls complete, a task list that lags, a manifest that may never be fetched, recorded files that leave the folder, the owner dropping files (named like the torrent's) and downloads into the attempt's inbox folder, a task that runs, completes or fails and that one read of the task list may not show, an optional subtitle that arrives last, and a finished task's root or folder lost while inventorying. Use before and after changing services/inbox.py (submit, _send, _submit, _record_task, _forget_finished_tasks, recover_submitting, _recover_unsent, _recover_sent, _check_download, _fail, _root, _task_phase, _inventory, _settle, confirm_seen_files), CloudDrive.submit / SubmitRefused, PikPakDrive.submit, services/torrent_manifest.py, domain/file_classify.py match_manifest, domain/ledger_states.py ATTEMPT_NEXT, or repositories/ledger.py set_attempt_folder / finished_attempts_of_hash / record_file / settle_file_kind.
+description: Model-check (TLA+) one download attempt of the file ledger from its submit to a complete inventory (LedgerInventory), with a crash after any step, a send whose outcome is unknown, a drive that leaves files out of a listing it calls complete, a task list that lags, a manifest that may never be fetched, recorded files that leave the folder, the owner dropping files (named like the torrent's) and downloads into the attempt's inbox folder, a task that runs, completes or fails and that one read of the task list may not show, an optional subtitle that arrives last, and a finished task's root or folder lost while inventorying. Use before and after changing services/inbox.py (submit, _send, _submit, _record_task, _forget_finished_tasks, recover_submitting, _recover_unsent, _recover_sent, _check_download, _fail, _root, _task_phase, _inventory, _settle, confirm_seen_files), CloudDrive.submit / SubmitRefused, PikPakDrive.submit, services/torrent_manifest.py, domain/file_classify.py match_manifest, domain/ledger_states.py ATTEMPT_NEXT, or repositories/ledger.py set_attempt_folder / finished_attempts_of_hash / record_file / settle_file_kind. Also model-checks one PLACE op (LedgerPlace: moves that land late, a name taken after the check, the owner moving a file away, a crash after any call); use it before and after changing services/ledger_executor.py (run, _step, _check_name, _send, _stop, _verify, _bind_member, _commit, _project_torrent, recover_running_ops), services/tidy.py, or repositories/ledger.py verify_step / advance / open_op / reserve_official_target / settle_official_target.
 ---
 
 # File ledger: one attempt's inventory (TLA+)
 
-An attempt downloads into its own inbox folder `a/<attempt id>`, and the ledger records only the files its hash-checked `.torrent` manifest names. The model checks every order of submit steps, crashes, late task listings, partial listings, owner files and owner downloads against the rules below. U4 and U5 add `LedgerSwap` and `LedgerReject` beside it.
+An attempt downloads into its own inbox folder `a/<attempt id>`, and the ledger records only the files its hash-checked `.torrent` manifest names. The model checks every order of submit steps, crashes, late task listings, partial listings, owner files and owner downloads against the rules below. `model-place/` (`LedgerPlace`, U4) checks one PLACE op of the executor; U5 adds `LedgerSwap` and `LedgerReject` beside them.
 
 ## Rules
 
@@ -26,7 +26,7 @@ An attempt downloads into its own inbox folder `a/<attempt id>`, and the ledger 
 scripts/formal/check.sh file-ledger
 ```
 
-About two minutes. Configs in `model/`:
+About two minutes; it runs `model/` and `model-place/`. Configs in `model/`:
 
 | Config | What it is | Expected |
 |---|---|---|
@@ -92,3 +92,34 @@ If it lists files, reread the functions in the table and check each action still
 ## Not covered
 
 One attempt and one manifest; files that U4 moves out on purpose; the owner's "these are all" (`confirm_seen_files`), which keeps the confirmed listing in this attempt's note, never the hash's manifest, and refuses a folder out of `<inbox>/a` (`test_u3_review_round2.py::TestP1_06*`); the empty-folder check (`check_empty_inbox_folder`, read-only, also refuses a folder out of `<inbox>/a`); which task a retry may forget (`_forgettable`: only a `complete` attempt's, or one whose root was read in its folder, `root_verified`, whatever the problem; the task list, which lags and names no folder, never proves a task ours; `TestP1_02*`, round 3 `TestProvenTasksAreForgotten`, `TestOwnTasksThatFailEarly`, round 4 `TestTheTaskListNeverProvesATaskOurs`); a duplicate of a task not proven ours, a dropped one or one a send of unknown outcome may have made, never forgotten and answered with `DUPLICATE_HINT`, a submit after the owner removed it in PikPak downloading (round 4 `TestOnlyAProvenOwnTaskIsEverForgotten`); each recorded required file's own gone clock and the failure taken back when it reads live again (round 4 `TestTheGoneGraceIsPerFile`); only a full walk starting that clock, and the failure taken back when its own read of the files shows the file live or not visible, written on the file's row (round 5 `TestOnlyAFullWalkStartsTheGrace`, `TestTheLastReadDecidesTheGoneFailure`); a failure keeping a file that read gone once (round 4 `TestAFailureKeepsALiveSibling`); a manifest video recorded `unknown` until a `video/*` type (round 4 `TestAManifestVideoWaitsForAVideoType`); a malformed `confirmed` (round 4 `TestAConfirmedManifestIsReadOneWay`); a task in `error` whose root reads `not_visible` (it waits); a recorded required file lost from a complete task's live root (round 3 `TestLostRequiredFiles`: the model's `Leave` keeps such an attempt waiting, the code fails it so the torrent can be sent again, neither completes); files that left the inbox on a failure (`placement='gone'`); `PikPakDrive` sending a submit twice itself (it never does: `test_pikpak_drive_guards.py::TestASubmitSaysWhetherItMadeATask`); a required file whose MIME type is weak (`TestP1_04*`); a folder moved out while downloading, task errors while downloading, a root outside the folder (`TestP1_03*`, `TestP1_04*`, `TestP1_09*` of round 1, `TestP1_05*` of round 2); the task's size while it runs (`TestP1_07*`); the window between the walk and the commit of one inventory (the model's `Inventory` is one atomic step).
+
+# One PLACE op (LedgerPlace, `model-place/`)
+
+`LedgerExecutor.run` moves the official video V, another version S (to `.versions/`) and a subtitle T, each by file ID into a shared folder, and believes only `stat` of each file. The cloud lands a move later, and a move onto a taken name lands as `(1)`; the owner may drop a file under a step's name at any time before the step's file lands (between the check and the move too) and move a file away before it is sent; the executor may crash after any action.
+
+| Rule | Plain sentence | Harm when broken |
+|---|---|---|
+| `VerifiedIsThere` | A verified step's file is in the target folder under the step's name. | A `(1)` copy or a foreign file under the name counts as placed (#3). |
+| `CommittedHasEveryVideo` | The op is committed only once every required video, the one for `.versions/` too, is verified. | The release is done with a version still in the inbox (#12). |
+| `DoneOnlyCommitted` | The torrent is marked renamed only from a committed op. | Same, from the torrent's side (#12). |
+| `SlotPlaysVerified` | The slot's active member is a verified official video. | The episode points at a file that is not there. |
+| `OnlyVideosStopTheOp` | Only a video's step stops the op for the owner; a subtitle only fails itself. | A subtitle stops the episode (#13). |
+| `NeverCommitted`, `NeverNeedsOwner`, `NeverCommittedWithoutSubtitle`, `NeverSuffixed` | Witnesses: a commit, an op for the owner, a commit with a failed subtitle and a `(1)` landing are reachable. | A rule that passes only because nothing happens. |
+
+| Config | What it is | Expected |
+|---|---|---|
+| `Place.cfg` | `LedgerExecutor` as written | every rule passes, witnesses fail |
+| `TrustName.cfg` | a file read in the target folder is verified whatever its name | `VerifiedIsThere` fails |
+| `DoneAtPlaced.cfg` | the torrent is done once the episode plays | `DoneOnlyCommitted` fails |
+| `SubtitleRequired.cfg` | a subtitle is a required step | `OnlyVideosStopTheOp` fails |
+
+| Model action | Code (`backend/src/module/services/ledger_executor.py`) |
+|---|---|
+| `Send` | `_step` with the file where the step found it: `_check_name` (full `children` listing; the name or, for an official video, a video of the same `stem_key` taken stops it `name_taken`), then `_send` (step `sent` committed before the call) |
+| `Call`, `Land` | `drive.move`; PikPak's `batchMove` lands 1–2 s later, `(1)` on a taken name (FakeDrive `move_lag`, `move_name_policy="auto_suffix"`) |
+| `Read` | the `stat` that opens each pass of `_step`: at the target under the step's name, `_verify` (`verify_step` + `_bind_member`, the op `placed` at the official video); elsewhere or under another name, `_stop` |
+| `Stop` | `_stop`: a required step fails and the op goes `needs_owner`; a subtitle fails `subtitle_failed` |
+| `Commit` | `_commit` + `_project_torrent` |
+| `Crash` | any await: the call `_send` was about to make is lost; the next pass reads the file first |
+
+Outside the model, covered by `test_rc01_rc13_u4.py`: the hop through `ops/<op>/prepared/` for a file that needs another name, the settle delays and the next pass's second move, a listing that is not full (waits), a file read trashed or gone, the tidy's choice of episodes and slots, and the database's own guards (`uq_one_official_video`, `official_target`).

@@ -1,0 +1,9 @@
+VerifiedIsThere pass
+CommittedHasEveryVideo pass
+DoneOnlyCommitted pass
+SlotPlaysVerified pass
+OnlyVideosStopTheOp pass
+NeverCommitted fail
+NeverNeedsOwner fail
+NeverCommittedWithoutSubtitle fail
+NeverSuffixed fail

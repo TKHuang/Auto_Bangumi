@@ -7,6 +7,8 @@ description: Model-check (TLA+) a torrent's rename_status / renamed_at and its f
 
 A torrent marked renamed (`rename_status=DONE`, `renamed_at` set) is never renamed again. So a DONE row must name its file for the rule as it is now. This model checks that through every order of the rename job and the user's edits.
 
+The model is the qBittorrent path. With PikPak the rename job runs the file ledger instead (`ledger_tick`, `docs/agents/episode-versions.md`): the renamer never runs and the adapter's `torrents_rename_file` refuses, and a torrent is marked DONE only in the turn that commits its attempt's PLACE op, once no video of the attempt is left in the inbox. The `file-ledger` skill's `LedgerPlace` model checks that rule (`DoneOnlyCommitted`).
+
 ## Rules
 
 | Rule | Plain sentence | Harm when broken |

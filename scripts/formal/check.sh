@@ -2,7 +2,7 @@
 # Model-check the TLA+ models under .claude/skills/*/model/.
 #
 #   scripts/formal/check.sh                       every model
-#   scripts/formal/check.sh bangumi-lifecycle     one skill's model
+#   scripts/formal/check.sh bangumi-lifecycle     one skill's models (model/, model-*/)
 #   scripts/formal/check.sh path/to/model [Rule]  one model dir, optionally one rule
 #
 # Each model dir holds one <Name>.tla and one or more configs <Cfg>.cfg
@@ -79,7 +79,8 @@ ensure_tlc
 
 if [ $# -eq 0 ]; then
   overall=0
-  for dir in "$ROOT"/.claude/skills/*/model; do
+  for dir in "$ROOT"/.claude/skills/*/model "$ROOT"/.claude/skills/*/model-*; do
+    [ -d "$dir" ] || continue
     check_model "$dir" || overall=1
   done
   exit $overall
@@ -87,6 +88,11 @@ fi
 
 target=$1
 if [ -d "$ROOT/.claude/skills/$target/model" ]; then
-  target="$ROOT/.claude/skills/$target/model"
+  overall=0
+  for dir in "$ROOT/.claude/skills/$target"/model "$ROOT/.claude/skills/$target"/model-*; do
+    [ -d "$dir" ] || continue
+    check_model "$dir" "${2:-}" || overall=1
+  done
+  exit $overall
 fi
 check_model "$target" "${2:-}"
