@@ -652,16 +652,23 @@ def plan_untrash(files: Sequence[LedgerFile], places: Mapping[int, tuple[str, st
 
 
 @_refusing
-def plan_subtitles(target: SlotTarget, official: LedgerFile, subtitles: Sequence[LedgerFile]) -> PlanResult:
-    """The owner retries subtitles a tidy or a replace could not move: the
-    official video's subtitles still in the inbox take the official names
-    beside it, never required. Each subtitle must be of this episode and of
-    the official video's attempt."""
+def plan_subtitles(target: SlotTarget, official: LedgerFile, subtitles: Sequence[LedgerFile],
+                   shelving: Sequence[tuple[LedgerFile, str, str]] = ()) -> PlanResult:
+    """The owner retries subtitles a tidy, a replace or a switch could not
+    move: first each official subtitle whose move to the shelf failed
+    (``shelving``: ``(subtitle, folder, name)`` as its failed step put it)
+    goes there, then the official video's subtitles still in the inbox
+    take the official names beside it, never required. Each inbox subtitle
+    must be of this episode and of the official video's attempt."""
     _check_official(official, target)
-    authorized = _authorize(subtitles)
+    authorized = _authorize([*subtitles, *(s for s, _, _ in shelving)])
     b = _Builder(authorized)
+    for s, folder, name in shelving:
+        _require(s.kind is FileKind.SUBTITLE and s.placement is Placement.OFFICIAL and s.slot_id == target.slot_id,
+                 "not_an_official_subtitle", str(s.id))
+        b.into(target, s.id, folder, name, Placement.SHELF, required=False)
     names: set[str] = set()
-    for s in sorted(authorized.values(), key=lambda f: f.id):
+    for s in sorted(subtitles, key=lambda f: f.id):
         _require(s.kind is FileKind.SUBTITLE and s.placement is Placement.INBOX
                  and s.slot_id in (None, target.slot_id) and s.attempt_id == official.attempt_id,
                  "not_an_inbox_subtitle", str(s.id))

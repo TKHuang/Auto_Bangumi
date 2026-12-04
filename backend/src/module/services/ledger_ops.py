@@ -46,7 +46,7 @@ from dataclasses import dataclass
 from enum import Enum
 from typing import Any, Optional, Union
 
-from sqlalchemy import select
+from sqlalchemy import Select, func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from module.concurrency.mutation import downloader_lane, serialized
@@ -646,8 +646,10 @@ class LedgerOps:
         return await self.answer(action, op_id, state)
 
     async def retry_subtitles(self, slot_id: int) -> Decision:
-        """The subtitles of the episode whose move failed (``subtitle_failed``)
-        and that are still in the inbox take the official names again."""
+        """The official subtitles of a shelved cut go to the shelf beside it,
+        then the subtitles of the episode whose move failed
+        (``subtitle_failed``) and that are still in the inbox take the
+        official names again."""
         action = "retry_subtitles"
         async with downloader_lane():
             async with self._turn():
@@ -668,16 +670,20 @@ class LedgerOps:
         if isinstance(official, Decision):
             return official
         _, video = official
-        refs = await failed_subtitles(self.session, slot_id)
-        rows = [r for r in await self.repo.files(refs) if Placement(r.placement) is Placement.INBOX
-                and r.op_id is None and r.attempt_id == video.attempt_id]
-        if not rows:
+        failed = (await self.session.execute(failed_subtitle_steps(slot_id))).all()
+        rows = list({f.id: f for _, f in failed if Placement(f.placement) is Placement.INBOX
+                     and f.op_id is None and f.attempt_id == video.attempt_id}.values())
+        leaving = list({f.id: (f, step) for step, f in failed if Placement(f.placement) is Placement.OFFICIAL
+                        and f.op_id is None and step.to_parent_id and step.to_name}.values())
+        if not rows and not leaving:
             return _refused(action, "nothing_to_retry", slot_id=slot_id)
         target = SlotTarget(slot.id, slot.official_name, video.seen_parent_id, "")
-        plan = plan_subtitles(target, ledger_file(video), [ledger_file(r) for r in rows])
+        shelving = [(ledger_file(f), step.to_parent_id, step.to_name) for f, step in leaving]
+        plan = plan_subtitles(target, ledger_file(video), [ledger_file(r) for r in rows], shelving)
         if isinstance(plan, Refused):
             return _refused(action, plan.reason, plan.detail, slot_id=slot_id)
-        return _Planned(files={"plan": plan}, positions={r.id: (r.seen_parent_id, r.seen_name) for r in rows})
+        moved = [*rows, *(f for f, _ in leaving)]
+        return _Planned(files={"plan": plan}, positions={r.id: (r.seen_parent_id, r.seen_name) for r in moved})
 
     # Purge
 
@@ -748,13 +754,27 @@ async def inbox_rejections(session: AsyncSession, refs: Iterable[Optional[int]])
             if OpKind(op.kind) is OpKind.REJECT and op.attempt_id is not None}
 
 
-async def failed_subtitles(session: AsyncSession, slot_id: int) -> list[int]:
-    """Subtitles of the slot whose move a committed op failed, still in the inbox."""
-    result = await session.execute(
-        select(LedgerStep.file_ref).join(LedgerOp, LedgerOp.id == LedgerStep.op_id)
+def failed_subtitle_steps(slot_id: int) -> Select:
+    """Each failed step of a committed op that left a subtitle of the slot
+    out of place, with the subtitle: still in the inbox, or still official
+    when its last step failed to shelve it (the old cut's own of a switch,
+    the old release's of a replace)."""
+    last = (select(func.max(LedgerStep.id)).where(LedgerStep.file_ref == CloudFile.id)
+            .correlate(CloudFile).scalar_subquery())
+    return (
+        select(LedgerStep, CloudFile).join(LedgerOp, LedgerOp.id == LedgerStep.op_id)
         .join(CloudFile, CloudFile.id == LedgerStep.file_ref)
         .where(LedgerStep.target_slot_id == slot_id, LedgerStep.state == StepState.FAILED,
                LedgerStep.required.is_(False), LedgerStep.detail.like(f"{SUBTITLE_FAILED}%"),
-               LedgerOp.state == OpState.COMMITTED, CloudFile.placement == Placement.INBOX)
+               LedgerOp.state == OpState.COMMITTED,
+               (CloudFile.placement == Placement.INBOX)
+               | ((CloudFile.placement == Placement.OFFICIAL) & (LedgerStep.to_placement == Placement.SHELF)
+                  & (LedgerStep.id == last)))
+        .order_by(LedgerStep.id).execution_options(populate_existing=True)
     )
-    return sorted(set(result.scalars()))
+
+
+async def failed_subtitles(session: AsyncSession, slot_id: int) -> list[int]:
+    """The subtitles ``failed_subtitle_steps`` finds."""
+    result = await session.execute(failed_subtitle_steps(slot_id))
+    return sorted({step.file_ref for step, _ in result.all()})
