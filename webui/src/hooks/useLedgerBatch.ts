@@ -23,7 +23,8 @@ export interface LedgerOutcome {
 
 /**
  * The owner's picks on a set of episodes and the one request that sends them.
- * `reload` reads the episodes again after every send, whatever it answered.
+ * `reload` reads the episodes again after every send, whatever it answered;
+ * it says whether the read came back (anything but `false`).
  */
 export function useLedgerBatch(
   entries: () => ReadonlyMap<number, EpisodeEntry>,
@@ -32,6 +33,11 @@ export function useLedgerBatch(
   const selection = ref<Selection>({});
   const dropped = ref(0);
   const sending = ref(0);
+  /**
+   * The picks were made on a read that may be stale (the owner left the page
+   * and came back): nothing is sent until a new read checked them.
+   */
+  const verifying = ref(false);
   const outcomes = ref<LedgerOutcome[]>([]);
   const failure = ref<LedgerError | null>(null);
 
@@ -96,8 +102,28 @@ export function useLedgerBatch(
     dropped.value += next.dropped;
   }
 
+  /** A read of the episodes came back: check the picks, then let them go. */
+  function checked() {
+    prune();
+    verifying.value = false;
+  }
+
+  /** Read again, then check the picks against it before any can be sent. */
+  async function revalidate() {
+    verifying.value = true;
+    const fresh = (await reload().catch(() => false)) !== false;
+    if (fresh) checked();
+    else prune();
+    return fresh;
+  }
+
   async function submit(batch: readonly ChoiceLine[] = lines.value) {
-    if (locked() || batch.length === 0 || batch.length > BATCH_LIMIT) {
+    if (
+      locked() ||
+      verifying.value ||
+      batch.length === 0 ||
+      batch.length > BATCH_LIMIT
+    ) {
       return false;
     }
     sending.value = batch.length;
@@ -137,6 +163,7 @@ export function useLedgerBatch(
     lines,
     dropped,
     sending,
+    verifying,
     outcomes,
     failure,
     choose,
@@ -145,6 +172,8 @@ export function useLedgerBatch(
     keepAll,
     clear,
     prune,
+    checked,
+    revalidate,
     submit,
     dismissOutcomes,
   };

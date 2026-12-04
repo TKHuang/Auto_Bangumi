@@ -163,3 +163,57 @@ describe('reading a stopped operation', () => {
     expect(resultTone('done')).toBe('ok');
   });
 });
+
+describe('keeping the current video', () => {
+  const lines = (episode: ReturnType<typeof twoReleases>, pick: object) =>
+    choiceLines(pick as never, indexEpisodes([makeShow([episode])]));
+
+  it('keeps only the releases the page showed when it was picked', () => {
+    const shown = twoReleases();
+    const picked = toggleKeep({}, shown);
+    expect(picked[1].keepOver).toEqual([201, 202]);
+    const later = makeEpisode(1, {
+      awaiting: [...shown.awaiting, makeLedgerMember(203)],
+    });
+    expect(lines(later, picked).map((l) => l.item)).toEqual([
+      { slot_id: 1, member_id: 201, action: 'keep', shown_slot_version: 2 },
+      { slot_id: 1, member_id: 202, action: 'keep', shown_slot_version: 2 },
+    ]);
+  });
+
+  it('never keeps a release also picked to trash', () => {
+    const episode = twoReleases();
+    const picked = toggleMember(
+      toggleKeep({}, episode),
+      episode,
+      202,
+      'reject'
+    );
+    expect(
+      lines(episode, picked).map((l) => [l.item.member_id, l.item.action])
+    ).toEqual([
+      [201, 'keep'],
+      [202, 'reject'],
+    ]);
+  });
+
+  it('drops a keep once a release it saw is no longer waiting', () => {
+    const episode = twoReleases();
+    const picked = toggleKeep({}, episode);
+    const moved = makeEpisode(1, {
+      awaiting: [makeLedgerMember(202)],
+      set_aside: [makeLedgerMember(201)],
+    });
+    const pruned = pruneSelection(picked, new Map([[1, moved]]));
+    expect(pruned).toEqual({ selection: {}, dropped: 1 });
+  });
+
+  it('lets a set-aside release be used or trashed, not switched', () => {
+    const aside = makeLedgerMember(203);
+    const episode = makeEpisode(1, { awaiting: [], set_aside: [aside] });
+    const picked = toggleMember({}, episode, 203, 'replace');
+    expect(pruneSelection(picked, new Map([[1, episode]])).dropped).toBe(0);
+    const wrong = toggleMember({}, episode, 203, 'switch');
+    expect(pruneSelection(wrong, new Map([[1, episode]])).dropped).toBe(1);
+  });
+});

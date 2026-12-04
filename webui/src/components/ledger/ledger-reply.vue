@@ -1,10 +1,16 @@
 <script lang="ts" setup>
 import type { ItemReply } from '@/store/ledger';
-import { KNOWN_CODES, resultTone } from '@/utils/ledger';
+import { KNOWN_CODES, KNOWN_PROBLEMS, resultTone } from '@/utils/ledger';
 
 const props = defineProps<{ reply?: ItemReply }>();
 
 const { t, returnUserLangText } = useMyI18n();
+
+function problemText(code: string) {
+  return KNOWN_PROBLEMS.has(code)
+    ? t(`ledger.problem.${code}`)
+    : t('ledger.problem.unknown', { code: code || '—' });
+}
 
 const view = computed(() => {
   const run = props.reply;
@@ -32,14 +38,25 @@ const view = computed(() => {
   if (reply.action === 'retry' && reply.code === 'write_unconfirmed') {
     return { tone, label, text: t('ledger.reply.still_unconfirmed') };
   }
-  if (reply.action === 'recheck' && reply.result === 'done') {
+  if (reply.code === 'still_inventorying' || reply.code === 'attempt_failed') {
+    const key = `ledger.reply.${reply.code}_${reply.action === 'recheck' ? 'recheck' : 'confirm'}`;
+    return {
+      tone,
+      label,
+      text: t(key, { problem: problemText(reply.detail) }),
+    };
+  }
+  if (reply.result === 'done' && reply.action === 'recheck') {
     return { tone, label, text: t('ledger.reply.rechecked') };
+  }
+  if (reply.result === 'done' && reply.action === 'confirm_files') {
+    return { tone, label, text: t('ledger.reply.confirmed') };
   }
   let text = '';
   if (reply.code) {
-    text = KNOWN_CODES.has(reply.code)
-      ? t(`ledger.code.${reply.code}`)
-      : t('ledger.code.unknown', { code: reply.code });
+    if (KNOWN_CODES.has(reply.code)) text = t(`ledger.code.${reply.code}`);
+    else if (KNOWN_PROBLEMS.has(reply.code)) text = problemText(reply.code);
+    else text = t('ledger.code.unknown', { code: reply.code });
   } else {
     text = t(`ledger.results.explain.${reply.result}`);
   }

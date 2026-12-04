@@ -61,10 +61,15 @@ export function blockReason(
   return null;
 }
 
-/** What the owner picked for one episode, and the version they saw. */
+/**
+ * What the owner picked for one episode, and the version they saw. `keepOver`
+ * names the waiting releases the page showed when they chose to keep the
+ * current video: only those are set aside; one that arrives later stays new.
+ */
 export interface EpisodePick {
   shown: number;
   keep: boolean;
+  keepOver: number[];
   members: Record<number, MemberAction>;
 }
 
@@ -85,8 +90,8 @@ function tidy(selection: Selection, slotId: number, pick: EpisodePick) {
 function pickOf(selection: Selection, episode: LedgerEpisode): EpisodePick {
   const pick = selection[episode.slot_id];
   return pick
-    ? { ...pick, members: { ...pick.members } }
-    : { shown: episode.slot_version, keep: false, members: {} };
+    ? { ...pick, keepOver: [...pick.keepOver], members: { ...pick.members } }
+    : { shown: episode.slot_version, keep: false, keepOver: [], members: {} };
 }
 
 /**
@@ -105,6 +110,7 @@ export function toggleMember(
   } else {
     if (takesOfficial(action)) {
       pick.keep = false;
+      pick.keepOver = [];
       for (const [id, other] of Object.entries(pick.members)) {
         if (takesOfficial(other)) delete pick.members[Number(id)];
       }
@@ -120,6 +126,7 @@ export function toggleKeep(
 ): Selection {
   const pick = pickOf(selection, episode);
   pick.keep = !pick.keep;
+  pick.keepOver = pick.keep ? episode.awaiting.map((m) => m.member_id) : [];
   if (pick.keep) {
     for (const [id, action] of Object.entries(pick.members)) {
       if (takesOfficial(action)) delete pick.members[Number(id)];
@@ -128,27 +135,48 @@ export function toggleKeep(
   return tidy(selection, episode.slot_id, pick);
 }
 
+/** The waiting releases a keep pick sets aside: those it saw and nothing else picked. */
+export function keptOver(
+  episode: LedgerEpisode,
+  pick: EpisodePick
+): LedgerMember[] {
+  if (!pick.keep) return [];
+  return episode.awaiting.filter(
+    (m) => pick.keepOver.includes(m.member_id) && !(m.member_id in pick.members)
+  );
+}
+
+type Bucket = 'awaiting' | 'set_aside' | 'shelf' | 'rejected';
+
 export function bucketOf(
   episode: LedgerEpisode,
   memberId: number
-): 'awaiting' | 'shelf' | 'rejected' | null {
-  for (const bucket of ['awaiting', 'shelf', 'rejected'] as const) {
+): Bucket | null {
+  for (const bucket of [
+    'awaiting',
+    'set_aside',
+    'shelf',
+    'rejected',
+  ] as const) {
     if (episode[bucket].some((m) => m.member_id === memberId)) return bucket;
   }
   return null;
 }
 
-const BUCKET_OF: Record<MemberAction, readonly string[]> = {
-  replace: ['awaiting'],
+const BUCKET_OF: Record<MemberAction, readonly Bucket[]> = {
+  replace: ['awaiting', 'set_aside'],
   switch: ['shelf'],
-  reject: ['awaiting', 'shelf'],
+  reject: ['awaiting', 'set_aside', 'shelf'],
   take_back: ['rejected'],
 };
 
 function stillOffered(episode: LedgerEpisode, pick: EpisodePick) {
   if (episode.slot_version !== pick.shown) return false;
-  if (pick.keep && (episode.busy || episode.awaiting.length === 0)) {
-    return false;
+  if (pick.keep) {
+    const waiting = new Set(episode.awaiting.map((m) => m.member_id));
+    if (episode.busy || !pick.keepOver.every((id) => waiting.has(id))) {
+      return false;
+    }
   }
   return Object.entries(pick.members).every(([id, action]) => {
     const memberId = Number(id);
@@ -202,7 +230,7 @@ export interface ChoiceLine {
   episode: string;
   /** The video that is official now, as the page showed it. */
   current: string | null;
-  /** The version the choice is about; null for keeping the current one. */
+  /** The version the choice is about (for a keep, the one set aside). */
   target: string | null;
   group: string | null;
   fromShelf: boolean;
@@ -223,12 +251,8 @@ export function choiceLines(
     const entry = entries.get(Number(id));
     if (!entry) continue;
     const { show, episode } = entry;
-    const line = (
-      member: LedgerMember,
-      action: LedgerAction,
-      about: boolean
-    ): ChoiceLine => ({
-      key: `${episode.slot_id}:${action === 'keep' ? 'keep' : member.member_id}`,
+    const line = (member: LedgerMember, action: LedgerAction): ChoiceLine => ({
+      key: `${episode.slot_id}:${action === 'keep' ? 'keep:' : ''}${member.member_id}`,
       item: {
         slot_id: episode.slot_id,
         member_id: member.member_id,
@@ -238,12 +262,12 @@ export function choiceLines(
       title: show.title,
       episode: episode.label,
       current: memberFileName(episode.active),
-      target: about ? memberFileName(member) : null,
-      group: about ? member.group_name : null,
+      target: memberFileName(member),
+      group: member.group_name,
       fromShelf: bucketOf(episode, member.member_id) === 'shelf',
     });
-    if (pick.keep && episode.awaiting[0]) {
-      lines.push(line(episode.awaiting[0], 'keep', false));
+    for (const member of keptOver(episode, pick)) {
+      lines.push(line(member, 'keep'));
     }
     for (const [memberId, action] of Object.entries(pick.members)) {
       const bucket = bucketOf(episode, Number(memberId));
@@ -251,7 +275,7 @@ export function choiceLines(
       const member = episode[bucket].find(
         (m) => m.member_id === Number(memberId)
       )!;
-      lines.push(line(member, action, true));
+      lines.push(line(member, action));
     }
   }
   return lines;
@@ -465,6 +489,7 @@ export const KNOWN_CODES: ReadonlySet<string> = new Set([
   'left_library',
   'legacy_unconfirmed',
   'legacy_without_file_id',
+  'listing_changed',
   'listing_incomplete',
   'moved_elsewhere',
   'name_taken',

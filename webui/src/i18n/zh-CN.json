@@ -360,7 +360,8 @@
     "title": "菜单",
     "version_center": "版本中心",
     "mikan": "Mikan",
-    "more": "更多"
+    "more": "更多",
+    "with_count": "{label}，{count} 项待处理"
   },
   "topbar": {
     "add": {
@@ -968,12 +969,12 @@
       "take_back": "拿回来"
     },
     "will": {
-      "keep": "保留现用：{current}。不搬任何文件，新版本继续等你决定。",
       "replace": "换成：{target}。现用的 {current} 移到 .versions/ 保留。",
       "switch": "切换成：{target}。现用的 {current} 移到 .versions/ 保留。",
       "reject": "丢进回收站：{target}。之后可在版本架的「已丢掉」拿回来。",
       "reject_shelf": "丢进回收站：{target}。从版本架丢掉的版本，目前无法从这里拿回来。",
-      "take_back": "从回收站拿回：{target}，重新等你决定。"
+      "take_back": "从回收站拿回：{target}，重新等你决定。",
+      "keep_over": "保留现用：{current}。{target} 先不换：仍留在收件匣，不搬任何文件，也不再显示为新版本；之后仍可在版本架换上或丢掉。"
     },
     "state": {
       "busy": "处理中",
@@ -1036,7 +1037,8 @@
       "sending": "正在送出 {count} 项，云端较慢时可能要几十秒…",
       "confirm_title": "确认 {count} 项决定",
       "confirm": "确认送出 {count} 项",
-      "swap_risk": "换版时现用视频会先移到暂存区。如果云端很久没有回应，系统会停下来，这一集可能暂时没有正式视频，而且只能重新检查。"
+      "swap_risk": "换版时现用视频会先移到暂存区。如果云端很久没有回应，系统会停下来，这一集可能暂时没有正式视频，而且只能重新检查。",
+      "verifying": "正在用最新资料核对你的选择…"
     },
     "results": {
       "title": "送出 {total} 项：完成或保留 {finished} 项，其余 {open} 项请看说明",
@@ -1057,7 +1059,7 @@
       },
       "explain": {
         "done": "已完成。",
-        "kept": "没有搬任何文件，新版本继续留着等你决定。",
+        "kept": "已保留现用。这个新版本已放到版本架的「先不换」（仍在收件匣，没有搬文件），不再算作新版本。",
         "waiting": "已受理，但还没有完成，要等 PikPak。",
         "needs_owner": "操作停下来了，还没有完成。",
         "rolled_back": "新版本没有换成功，原来的版本已放回正式位置。",
@@ -1069,8 +1071,13 @@
       "running": "处理中",
       "failed": "没有拿到结果",
       "done": "已完成。",
-      "rechecked": "已重新检查。",
-      "still_unconfirmed": "重新读过了，仍然无法确认。这次只读取，没有搬任何文件。"
+      "rechecked": "已重新检查，并已整理完成。",
+      "still_unconfirmed": "重新读过了，仍然无法确认。这次只读取，没有搬任何文件。",
+      "confirmed": "文件已确认，并已整理完成。",
+      "still_inventorying_recheck": "已重新检查，还没完成：仍在清点这个下载。{problem}",
+      "still_inventorying_confirm": "文件已确认，还没完成：仍在清点这个下载。{problem}",
+      "attempt_failed_recheck": "已重新检查：这个下载失败了。{problem}",
+      "attempt_failed_confirm": "文件已确认，但这个下载随后失败了。{problem}"
     },
     "code": {
       "unknown": "未识别的状态：{code}",
@@ -1137,7 +1144,8 @@
       "waiting_for_files": "目前还没有文件可以放置，系统之后会自动再整理。",
       "write_in_flight": "不能放回旧片：先前送出的搬移可能还会执行，现在放回可能让季文件夹出现两支视频，或一支都没有。请用「重新检查」。",
       "write_refused": "PikPak 明确拒绝了这次搬移。",
-      "write_unconfirmed": "云端操作结果仍无法确认。"
+      "write_unconfirmed": "云端操作结果仍无法确认。",
+      "listing_changed": "文件在这个画面读取之后变了，所以没有确认任何文件。请看更新后的清单，再重新检查。"
     },
     "section": {
       "processing": "处理中",
@@ -1261,13 +1269,13 @@
       "assign_label": "这些视频是第几集",
       "assign": "指定集数",
       "confirm_files": "这 {count} 个文件就是全部",
-      "confirm_files_unlisted": "读到的文件就是全部",
-      "ask_confirm_files_unlisted": "确认后，系统会把它两次读到的同一批文件当成完整下载并开始整理。这个画面目前列不出文件名单；不确定时请先在 PikPak 查看这个下载（只查看），或等系统再检查。",
       "recheck": "重新检查",
       "abandon": "放弃这个下载",
       "really": "确定",
-      "ask_confirm_files": "确认后，系统会把目前看到的 {count} 个文件当成完整下载并开始整理。",
-      "ask_abandon": "放弃后账本不再放置这些文件，文件留在原处。这个动作不能撤回。"
+      "ask_confirm_files": "确认后，系统会把上面列出的 {count} 个文件（共 {size}）当成完整下载并开始整理。如果文件在这个画面读取之后变了，系统不会确认任何文件。",
+      "ask_abandon": "放弃后账本不再放置这些文件，文件留在原处。这个动作不能撤回。",
+      "candidates": "两次读到相同的 {count} 个文件，共 {size}。",
+      "no_candidates": "还没有两次读到相同的文件清单，暂时没有可以确认的内容。请重新检查。"
     },
     "subtitle": {
       "body": "视频已经就位，下面的字幕还没放好。重试不会影响视频。",
@@ -1297,6 +1305,8 @@
         "unsupported": "当时的下载器不支持这种换版。",
         "verify_mismatch": "当时下载到的文件不像这一集。"
       }
-    }
+    },
+    "set_aside": "先不换",
+    "set_aside_note": "你选了保留现用。这个版本仍在收件匣（没有搬文件），不再显示为新版本。"
   }
 }

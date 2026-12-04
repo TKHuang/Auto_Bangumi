@@ -42,11 +42,13 @@ const batch = useLedgerBatch(
 );
 const { selection, dropped, sending, outcomes, failure } = batch;
 
-watch(overview, () => batch.prune());
+watch(overview, () => batch.checked());
 
 const tab = ref<Tab>('new');
 const shelfFilter = ref<ShelfFilter>('all');
 const search = ref('');
+/** Only the episode lists can be filtered by show. */
+const searchable = computed(() => tab.value === 'new' || tab.value === 'shelf');
 const scroller = ref<HTMLElement | null>(null);
 
 function open(next: Tab) {
@@ -88,7 +90,7 @@ const newShows = computed(() =>
 );
 const shelfShows = computed(() =>
   showsWith(({ episode }) => {
-    const kept = [...episode.shelf, ...episode.rejected];
+    const kept = [...episode.shelf, ...episode.set_aside, ...episode.rejected];
     if (kept.length === 0) return false;
     if (shelfFilter.value === 'all') return true;
     const cuts = [episode.active, ...kept].some(
@@ -119,7 +121,11 @@ const attentionCount = computed(() => attention.value?.count ?? 0);
 const shelfCount = computed(
   () =>
     [...entries.value.values()].filter(
-      (e) => e.episode.shelf.length + e.episode.rejected.length > 0
+      (e) =>
+        e.episode.shelf.length +
+          e.episode.set_aside.length +
+          e.episode.rejected.length >
+        0
     ).length
 );
 
@@ -139,7 +145,7 @@ function restoreOpOf(swapId: number): WaitingOp | undefined {
 }
 
 function refresh() {
-  store.refresh();
+  batch.revalidate();
   conflictStore.refreshConflicts({ force: true });
 }
 
@@ -159,14 +165,22 @@ watch(
 );
 
 onMounted(load);
-// The page is kept alive: read again on every return, and stop polling away.
-let returned = false;
+// The page is kept alive: read everything again on every return before a
+// pick from the last visit can be sent, and stop polling while away. This
+// component mounts after the page (once the mode is known), so its first
+// activation is a return, not the mount.
+let away = false;
 onActivated(() => {
   active.value = true;
-  if (returned) load();
-  returned = true;
+  if (!away) return;
+  away = false;
+  batch.revalidate();
+  conflictStore.refreshConflicts();
 });
-onDeactivated(() => (active.value = false));
+onDeactivated(() => {
+  active.value = false;
+  away = true;
+});
 
 async function answerOp(op: WaitingOp, action: OpAction) {
   const reply = await store.act(`op:${op.op_id}`, () =>
@@ -177,18 +191,30 @@ async function answerOp(op: WaitingOp, action: OpAction) {
 
 async function answerAttempt(
   attempt: WaitingAttempt,
-  action: 'confirm_files' | 'recheck' | 'abandon'
+  action: 'recheck' | 'abandon'
 ) {
   const reply = await store.act(`attempt:${attempt.attempt_id}`, () =>
     apiLedger.answerAttempt(attempt.attempt_id, action)
   );
-  announce(reply);
+  settled(reply);
+}
+
+async function confirmFiles(attempt: WaitingAttempt, fingerprint: string) {
+  const reply = await store.act(`attempt:${attempt.attempt_id}`, () =>
+    apiLedger.confirmFiles(attempt.attempt_id, fingerprint)
+  );
+  settled(reply);
 }
 
 async function assign(attempt: WaitingAttempt, episode: number) {
   const reply = await store.act(`attempt:${attempt.attempt_id}`, () =>
     apiLedger.assignEpisode(attempt.attempt_id, episode)
   );
+  settled(reply);
+}
+
+/** A placed release waiting beside an official video is decided under New. */
+function settled(reply: { result: string; code: string | null } | null) {
   if (reply?.code === 'awaiting_decision') {
     message.warning(t('ledger.code.awaiting_decision'));
     open('new');
@@ -248,6 +274,7 @@ function renameLine(conflict: RenameConflict) {
       </nav>
       <div class="lg-tools">
         <input
+          v-if="searchable"
           v-model="search"
           type="search"
           class="lg-input lg-search"
@@ -417,6 +444,7 @@ function renameLine(conflict: RenameConflict) {
             :attempt="attempt"
             :reply="replies[`attempt:${attempt.attempt_id}`]"
             @answer="(action) => answerAttempt(attempt, action)"
+            @confirm="(fingerprint) => confirmFiles(attempt, fingerprint)"
             @assign="(episode) => assign(attempt, episode)"
           />
         </section>

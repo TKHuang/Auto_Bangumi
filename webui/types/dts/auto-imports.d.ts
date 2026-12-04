@@ -95,6 +95,7 @@ declare global {
   const isSwapFinished: typeof import('../../src/utils/episode-versions').isSwapFinished
   const isUnconfirmed: typeof import('../../src/utils/ledger').isUnconfirmed
   const it: typeof import('vitest').it
+  const keptOver: typeof import('../../src/utils/ledger').keptOver
   const languageKey: typeof import('../../src/utils/mikan').languageKey
   const mapActions: typeof import('pinia').mapActions
   const mapGetters: typeof import('pinia').mapGetters

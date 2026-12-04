@@ -7,8 +7,11 @@ import { formatFileSize, formatLocalTime } from '@/utils/episode-versions';
 
 const props = defineProps<{ attempt: WaitingAttempt; reply?: ItemReply }>();
 
+type PlainAction = 'recheck' | 'abandon';
+
 const emit = defineEmits<{
-  (e: 'answer', action: Exclude<AttemptAction, 'assign_episode'>): void;
+  (e: 'answer', action: PlainAction): void;
+  (e: 'confirm', fingerprint: string): void;
   (e: 'assign', episode: number): void;
 }>();
 
@@ -38,29 +41,41 @@ const episodeNumber = computed(() => {
 /** `confirm_files` and `abandon` cannot be taken back: ask once more. */
 const asking = ref<'confirm_files' | 'abandon' | null>(null);
 
+/** The files a confirm is about; with none listed there is nothing to confirm. */
+const candidates = computed(() => props.attempt.candidates);
+
 function press(action: Exclude<AttemptAction, 'assign_episode'>) {
   if (action !== 'recheck' && asking.value !== action) {
     asking.value = action;
     return;
   }
   asking.value = null;
-  emit('answer', action);
+  if (action !== 'confirm_files') {
+    emit('answer', action);
+  } else if (candidates.value) {
+    emit('confirm', candidates.value.fingerprint);
+  }
 }
 
-/** The API sends no file list for a download with no manifest yet. */
-const unlisted = computed(() => props.attempt.files.length === 0);
-
-function labelKey(action: string) {
-  return action === 'confirm_files' && unlisted.value
-    ? 'confirm_files_unlisted'
-    : action;
-}
+/** A new list (or none) means the owner has not seen what a confirm would send. */
+watch(
+  () => candidates.value?.fingerprint,
+  () => {
+    if (asking.value === 'confirm_files') asking.value = null;
+  }
+);
 
 const buttons = computed(() =>
   props.attempt.actions.filter(
-    (a): a is Exclude<AttemptAction, 'assign_episode'> => a !== 'assign_episode'
+    (a): a is Exclude<AttemptAction, 'assign_episode'> =>
+      a !== 'assign_episode' && (a !== 'confirm_files' || !!candidates.value)
   )
 );
+
+const counts = computed(() => ({
+  count: candidates.value?.count ?? 0,
+  size: formatFileSize(candidates.value?.total_size ?? 0),
+}));
 </script>
 
 <template>
@@ -86,6 +101,28 @@ const buttons = computed(() =>
         </span>
       </li>
     </ul>
+    <section
+      v-if="candidates"
+      class="lg-candidates"
+      data-testid="attempt-candidates"
+    >
+      <div class="lg-file__meta">
+        {{ $t('ledger.attempt.candidates', counts) }}
+      </div>
+      <ul class="lg-list">
+        <li v-for="file in candidates.files" :key="file.path">
+          <span class="lg-file__name">{{ file.path }}</span>
+          <span class="lg-file__meta">{{ formatFileSize(file.size) }}</span>
+        </li>
+      </ul>
+    </section>
+    <div
+      v-else-if="attempt.problem === 'manifest_missing'"
+      class="lg-note"
+      data-testid="no-candidates"
+    >
+      {{ $t('ledger.attempt.no_candidates') }}
+    </div>
     <div v-if="attempt.next_check_at" class="lg-file__meta">
       {{
         $t('ledger.attempt.next_check', {
@@ -124,11 +161,7 @@ const buttons = computed(() =>
     </form>
 
     <div v-if="asking" class="lg-note lg-note--warn" data-testid="asking">
-      {{
-        $t(`ledger.attempt.ask_${labelKey(asking)}`, {
-          count: attempt.files.length,
-        })
-      }}
+      {{ $t(`ledger.attempt.ask_${asking}`, counts) }}
     </div>
     <div class="lg-card__actions">
       <button
@@ -144,9 +177,7 @@ const buttons = computed(() =>
         {{
           asking === action
             ? $t('ledger.attempt.really')
-            : $t(`ledger.attempt.${labelKey(action)}`, {
-                count: attempt.files.length,
-              })
+            : $t(`ledger.attempt.${action}`, counts)
         }}
       </button>
       <button

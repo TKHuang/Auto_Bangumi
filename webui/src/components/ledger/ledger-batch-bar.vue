@@ -17,6 +17,7 @@ const ORDER: readonly LedgerAction[] = [
 
 const lines = computed(() => props.batch.lines.value);
 const sending = computed(() => props.batch.sending.value);
+const verifying = computed(() => props.batch.verifying.value);
 const summary = computed(() =>
   ORDER.flatMap((action) => {
     const count = lines.value.filter((l) => l.item.action === action).length;
@@ -36,7 +37,13 @@ const swaps = computed(() =>
 function text(line: ChoiceLine) {
   const action = line.item.action;
   const key =
-    action === 'reject' ? (line.fromShelf ? 'reject_shelf' : 'reject') : action;
+    action === 'reject'
+      ? line.fromShelf
+        ? 'reject_shelf'
+        : 'reject'
+      : action === 'keep'
+        ? 'keep_over'
+        : action;
   return t(`ledger.will.${key}`, {
     current: line.current ?? t('ledger.no_video'),
     target: line.target ?? '',
@@ -44,7 +51,14 @@ function text(line: ChoiceLine) {
 }
 
 function request() {
-  if (lines.value.length === 0 || sending.value || tooMany.value) return;
+  if (
+    lines.value.length === 0 ||
+    sending.value ||
+    verifying.value ||
+    tooMany.value
+  ) {
+    return;
+  }
   // Keeping the current version writes nothing, so it needs no second look.
   if (lines.value.every((l) => l.item.action === 'keep')) {
     props.batch.submit([...lines.value]);
@@ -58,6 +72,11 @@ function send() {
   confirming.value = false;
   props.batch.submit(confirmed.value);
 }
+
+/** A read that changed what was confirmed takes the confirmation away. */
+watch(verifying, (now) => {
+  if (now) confirming.value = false;
+});
 </script>
 
 <template>
@@ -79,6 +98,13 @@ function send() {
         <span v-if="tooMany" class="lg-batch__limit">
           {{ $t('ledger.batch.too_many', { limit: BATCH_LIMIT }) }}
         </span>
+        <span
+          v-if="verifying"
+          class="lg-batch__limit"
+          data-testid="ledger-batch-verifying"
+        >
+          {{ $t('ledger.batch.verifying') }}
+        </span>
       </template>
     </div>
     <div class="lg-batch__actions">
@@ -94,7 +120,7 @@ function send() {
       <button
         type="button"
         class="vs-btn vs-btn--primary"
-        :disabled="sending > 0 || lines.length === 0 || tooMany"
+        :disabled="sending > 0 || lines.length === 0 || tooMany || verifying"
         data-testid="ledger-batch-apply"
         @click="request"
       >

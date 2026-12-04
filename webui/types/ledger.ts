@@ -73,6 +73,8 @@ export interface LedgerMember {
   first_seen_at: string | null;
   file_size: number | null;
   file: LedgerFile | null;
+  /** When the owner kept the official video over this waiting release. */
+  kept_current_at: string | null;
 }
 
 export interface RejectedMember extends LedgerMember {
@@ -93,6 +95,11 @@ export interface LedgerEpisode {
   legacy_without_file_id: boolean;
   shelf: LedgerMember[];
   awaiting: LedgerMember[];
+  /**
+   * Waiting releases the owner kept the official video over: still in the
+   * inbox, no longer counted as new, still replaceable and rejectable.
+   */
+  set_aside: LedgerMember[];
   rejected: RejectedMember[];
   has_new_version: boolean;
 }
@@ -152,6 +159,15 @@ export interface WaitingOp extends LedgerOpSummary {
 export type AttemptAction =
   'confirm_files' | 'recheck' | 'assign_episode' | 'abandon';
 
+/** The files a download with no manifest offers to confirm, read twice the same. */
+export interface AttemptCandidates {
+  /** Sent back with the confirm: files that changed since are refused. */
+  fingerprint: string;
+  count: number;
+  total_size: number;
+  files: { path: string; size: number }[];
+}
+
 export interface WaitingAttempt {
   attempt_id: number;
   torrent_id: number | null;
@@ -166,6 +182,8 @@ export interface WaitingAttempt {
   lost: string[];
   confirmable: boolean;
   assigned_episode: string | null;
+  /** Only while `confirm_files` is offered; null otherwise. */
+  candidates: AttemptCandidates | null;
   next_check_at: string | null;
   created_at: string | null;
   files: LedgerFile[];

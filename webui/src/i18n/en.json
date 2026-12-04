@@ -360,7 +360,8 @@
     "title": "Menu",
     "version_center": "Versions",
     "mikan": "Mikan",
-    "more": "More"
+    "more": "More",
+    "with_count": "{label}, {count} waiting"
   },
   "topbar": {
     "add": {
@@ -968,12 +969,12 @@
       "take_back": "Take back"
     },
     "will": {
-      "keep": "Keep {current}. No file moves; the new release keeps waiting.",
       "replace": "Use {target}. {current} moves to .versions/ and is kept.",
       "switch": "Switch to {target}. {current} moves to .versions/ and is kept.",
       "reject": "Trash {target}. It can be taken back from the shelf's Rejected rows.",
       "reject_shelf": "Trash {target}. A version rejected from the shelf cannot be taken back here.",
-      "take_back": "Take {target} back from the trash; it waits for you again."
+      "take_back": "Take {target} back from the trash; it waits for you again.",
+      "keep_over": "Keep {current}. {target} is set aside: it stays in the inbox, no file moves, and it is no longer shown as new. You can still use or trash it from the shelf."
     },
     "state": {
       "busy": "In progress",
@@ -1036,7 +1037,8 @@
       "sending": "Sending {count}. A slow cloud can take tens of seconds…",
       "confirm_title": "Confirm {count} decisions",
       "confirm": "Send {count}",
-      "swap_risk": "A replacement first moves the video in use to a holding folder. If the cloud stays silent for long, the system stops, the episode may have no playable video for a while, and only a re-check is possible."
+      "swap_risk": "A replacement first moves the video in use to a holding folder. If the cloud stays silent for long, the system stops, the episode may have no playable video for a while, and only a re-check is possible.",
+      "verifying": "Checking your picks against a fresh read…"
     },
     "results": {
       "title": "Sent {total}: {finished} finished or kept, {open} to read below",
@@ -1057,7 +1059,7 @@
       },
       "explain": {
         "done": "Finished.",
-        "kept": "No file moved; the new release keeps waiting for you.",
+        "kept": "Kept the current video. This release is set aside on the shelf (still in the inbox, no file moved) and no longer counted as new.",
         "waiting": "Accepted but not finished: waiting for PikPak.",
         "needs_owner": "The operation stopped before it finished.",
         "rolled_back": "The new version did not go in; the old one is back under the official name.",
@@ -1069,8 +1071,13 @@
       "running": "Working",
       "failed": "No answer",
       "done": "Finished.",
-      "rechecked": "Checked again.",
-      "still_unconfirmed": "Read again and still unconfirmed. This only read; no file moved."
+      "rechecked": "Checked again and tidied.",
+      "still_unconfirmed": "Read again and still unconfirmed. This only read; no file moved.",
+      "confirmed": "Files confirmed and tidied.",
+      "still_inventorying_recheck": "Checked again. Not finished: the download is still being checked. {problem}",
+      "still_inventorying_confirm": "Files confirmed. Not finished: the download is still being checked. {problem}",
+      "attempt_failed_recheck": "Checked again: the download failed. {problem}",
+      "attempt_failed_confirm": "Files confirmed, but the download then failed. {problem}"
     },
     "code": {
       "unknown": "Unrecognised state: {code}",
@@ -1137,7 +1144,8 @@
       "waiting_for_files": "No file could be placed yet; the system tidies again later.",
       "write_in_flight": "The old video cannot be put back: a move sent earlier may still run, and could then leave the Season folder with two videos or none. Use Check again.",
       "write_refused": "PikPak refused this move.",
-      "write_unconfirmed": "The outcome of the cloud operation is still unconfirmed."
+      "write_unconfirmed": "The outcome of the cloud operation is still unconfirmed.",
+      "listing_changed": "The files changed after this page read them, so nothing was confirmed. Look at the new list and check again."
     },
     "section": {
       "processing": "In progress",
@@ -1261,13 +1269,13 @@
       "assign_label": "Which episode are these videos",
       "assign": "Set episode",
       "confirm_files": "These {count} files are all of it",
-      "confirm_files_unlisted": "The files read are all of it",
-      "ask_confirm_files_unlisted": "The same files it read twice will be treated as the complete download and tidied. This page cannot list them yet; if unsure, look at the download in PikPak (look only), or wait for the next check.",
       "recheck": "Check again",
       "abandon": "Abandon this download",
       "really": "Confirm",
-      "ask_confirm_files": "The {count} files listed will be treated as the complete download and tidied.",
-      "ask_abandon": "The ledger will place none of these files; they stay where they are. This cannot be undone."
+      "ask_confirm_files": "The {count} files listed above ({size}) will be treated as the complete download and tidied. If they changed since this page read them, nothing is confirmed.",
+      "ask_abandon": "The ledger will place none of these files; they stay where they are. This cannot be undone.",
+      "candidates": "Read twice the same: {count} files, {size} in total.",
+      "no_candidates": "No file list has been read twice the same yet, so there is nothing to confirm. Check again."
     },
     "subtitle": {
       "body": "The video is in place; these subtitles are not. A retry leaves the video alone.",
@@ -1297,6 +1305,8 @@
         "unsupported": "The downloader did not support the swap then.",
         "verify_mismatch": "The downloaded file did not look like this episode."
       }
-    }
+    },
+    "set_aside": "Set aside",
+    "set_aside_note": "You kept the current video over this release. It stays in the inbox (no file moved) and is no longer shown as new."
   }
 }

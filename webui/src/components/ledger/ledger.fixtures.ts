@@ -58,6 +58,7 @@ export function makeLedgerMember(
       placement: 'inbox',
       seen_parent_id: 'INBOX',
     }),
+    kept_current_at: null,
     ...overrides,
   };
 }
@@ -97,6 +98,7 @@ export function makeEpisode(
     legacy_without_file_id: false,
     shelf: [],
     awaiting: [makeLedgerMember(200 + slotId)],
+    set_aside: [],
     rejected: [],
     has_new_version: true,
     ...overrides,

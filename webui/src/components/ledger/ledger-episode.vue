@@ -6,6 +6,7 @@ import {
   type EpisodePick,
   type MemberAction,
   blockReason,
+  keptOver,
   memberFileName,
   officialNote,
 } from '@/utils/ledger';
@@ -43,6 +44,9 @@ const awaiting = computed(() =>
   props.view === 'shelf' ? [] : episode.value.awaiting
 );
 const shelf = computed(() => (props.view === 'new' ? [] : episode.value.shelf));
+const setAside = computed(() =>
+  props.view === 'new' ? [] : episode.value.set_aside
+);
 const rejected = computed(() =>
   props.view === 'new' ? [] : episode.value.rejected
 );
@@ -80,9 +84,13 @@ const outcome = computed(() => {
   if (!pick) return [];
   const current = memberFileName(episode.value.active) ?? t('ledger.no_video');
   const lines: string[] = [];
-  if (pick.keep) lines.push(t('ledger.will.keep', { current }));
+  for (const member of keptOver(episode.value, pick)) {
+    const target = memberFileName(member) ?? '';
+    lines.push(t('ledger.will.keep_over', { current, target }));
+  }
   const all = [
     ...episode.value.awaiting,
+    ...episode.value.set_aside,
     ...episode.value.shelf,
     ...episode.value.rejected,
   ];
@@ -197,6 +205,43 @@ const outcome = computed(() => {
       <div v-if="ownBlock(member)" class="lg-row__why">
         {{ $t(`ledger.blocked.${ownBlock(member)}`) }}
       </div>
+    </div>
+
+    <div
+      v-for="member in setAside"
+      :key="member.member_id"
+      class="lg-row"
+      :data-testid="`set-aside-${member.member_id}`"
+    >
+      <div class="lg-row__label">{{ $t('ledger.set_aside') }}</div>
+      <LedgerFile :member="member" />
+      <div class="lg-row__actions">
+        <button
+          type="button"
+          class="lg-choice"
+          :class="{ 'lg-choice--on': chosen(member, 'replace') }"
+          :aria-pressed="chosen(member, 'replace')"
+          :disabled="disabled(member, 'replace')"
+          :title="why(member, 'replace')"
+          data-testid="pick-replace"
+          @click="emit('choose', member.member_id, 'replace')"
+        >
+          {{ $t('ledger.action.replace') }}
+        </button>
+        <button
+          type="button"
+          class="lg-choice lg-choice--danger"
+          :class="{ 'lg-choice--on': chosen(member, 'reject') }"
+          :aria-pressed="chosen(member, 'reject')"
+          :disabled="disabled(member, 'reject')"
+          :title="why(member, 'reject')"
+          data-testid="pick-reject"
+          @click="emit('choose', member.member_id, 'reject')"
+        >
+          {{ $t('ledger.action.reject') }}
+        </button>
+      </div>
+      <div class="lg-row__why">{{ $t('ledger.set_aside_note') }}</div>
     </div>
 
     <div

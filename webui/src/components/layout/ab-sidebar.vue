@@ -226,6 +226,11 @@ onUnmounted(() =>
           class="side__row"
           :class="route.path === i.path && 'side__row--active'"
           :title="i.label()"
+          :aria-label="
+            i.badge && i.badge() > 0
+              ? $t('sidebar.with_count', { label: i.label(), count: i.badge() })
+              : i.label()
+          "
           :aria-current="route.path === i.path ? 'page' : undefined"
         >
           <span class="sidebar-icon">

@@ -89,12 +89,15 @@ export const apiLedger = {
     return decision(`api/v1/ledger/episodes/${slotId}/retry-subtitles`);
   },
 
-  answerAttempt(
-    attemptId: number,
-    action: 'confirm_files' | 'recheck' | 'abandon'
-  ) {
-    const path = action === 'confirm_files' ? 'confirm-files' : action;
-    return decision(`api/v1/ledger/attempts/${attemptId}/${path}`);
+  answerAttempt(attemptId: number, action: 'recheck' | 'abandon') {
+    return decision(`api/v1/ledger/attempts/${attemptId}/${action}`);
+  },
+
+  /** Confirm exactly the files the page listed (`candidates.fingerprint`). */
+  confirmFiles(attemptId: number, fingerprint: string) {
+    return decision(`api/v1/ledger/attempts/${attemptId}/confirm-files`, {
+      fingerprint,
+    });
   },
 
   assignEpisode(attemptId: number, episode: number) {
