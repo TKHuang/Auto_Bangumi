@@ -77,6 +77,7 @@ from ..cloud_drive import (
     Walk,
     WriteNotSent,
     WriteOutcomeUnknown,
+    WriteUnauthorized,
     account_key_for,
     check_name,
     is_plain_name,
@@ -291,27 +292,10 @@ class PikPakDrive:
         await self._session.ensure_valid_token()
         recovered = False
         while True:
-            client = self._client
-            response = await client.httpx_client.request(
-                method,
-                f"https://{client.PIKPAK_API_HOST}/drive/v1/{path}",
-                params=params,
-                json=body,
-                headers=client.get_headers(),
-            )
-            try:
-                answer = response.json()
-            except ValueError:
-                answer = None
-            plain = isinstance(answer, dict)
-            blank = answer is None and not (getattr(response, "content", b"") or b"").strip()
-            if answer is None:
-                answer = {}
-            elif not plain:
-                answer = {"error": "malformed_answer"}
+            status, answer, plain, blank = await self._once(method, path, params=params, body=body)
             if not recovered and _error(answer):
-                described = RuntimeError(_describe(response.status_code, answer))
-                if is_revoked_session(described) and (resend or (response.status_code == 401 and plain)):
+                described = RuntimeError(_describe(status, answer))
+                if is_revoked_session(described) and (resend or (status == 401 and plain)):
                     recovered = True
                     try:
                         await self._session.recover_revoked_session(described)
@@ -319,27 +303,67 @@ class PikPakDrive:
                         if resend:
                             raise
                         logger.warning(f"[PikPak] {method} {path}: no new login, not sent again: {e}")
-                        return response.status_code, answer, plain, blank
+                        return status, answer, plain, blank
                     continue
-            return response.status_code, answer, plain, blank
+            return status, answer, plain, blank
+
+    async def _once(self, method: str, path: str, *, params: Optional[dict],
+                    body: Optional[dict]) -> tuple[int, dict, bool, bool]:
+        """One HTTP request, never repeated: its status, JSON object (empty
+        when none, ``malformed_answer`` when not an object), whether it was
+        one and whether the body was blank."""
+        client = self._client
+        headers = client.get_headers()
+        response = await client.httpx_client.request(
+            method,
+            f"https://{client.PIKPAK_API_HOST}/drive/v1/{path}",
+            params=params,
+            json=body,
+            headers=headers,
+        )
+        try:
+            answer = response.json()
+        except ValueError:
+            answer = None
+        plain = isinstance(answer, dict)
+        blank = answer is None and not (getattr(response, "content", b"") or b"").strip()
+        if answer is None:
+            answer = {}
+        elif not plain:
+            answer = {"error": "malformed_answer"}
+        return response.status_code, answer, plain, blank
 
     async def _write(self, method: str, path: str, *, params: Optional[dict] = None,
                      body: Optional[dict] = None) -> dict:
-        """A file write. A session that cannot be made ready or a connection
-        never made (``NEVER_SENT``) raises ``WriteNotSent``: PikPak never
-        received it. Any other network error, a timeout, HTTP 408, 429 or
-        5xx raises ``WriteOutcomeUnknown`` (PikPak may have done it); any
-        other error answer is a refusal (``DriveError``)."""
+        """A file write, put on the wire once (``_once``): never sent again
+        after a new login, whatever the answer, so one call is at most one
+        write PikPak may run. A session that cannot be made ready, or the
+        one attempt's connection never made (``NEVER_SENT``), raises
+        ``WriteNotSent``: PikPak never received it. HTTP 401 raises
+        ``WriteUnauthorized`` (applied nothing) after the session is
+        repaired apart from it, as a read's would be (a revoked session
+        logs in again); the write waits for a later pass. Any other network
+        error, a timeout, HTTP 408, 429 or 5xx raises
+        ``WriteOutcomeUnknown`` (PikPak may have done it), whatever its
+        body says; any other error answer is a refusal (``DriveError``)."""
         try:
             await self._session.ensure_valid_token()
         except Exception as e:
             raise WriteNotSent(f"PikPak {method} {path}: no session to send it with: {e}") from e
         try:
-            status, answer = await self._request(method, path, params=params, body=body)
+            status, answer, _, _ = await self._once(method, path, params=params, body=body)
         except NEVER_SENT as e:
             raise WriteNotSent(f"PikPak {method} {path}: no connection: {e!r}") from e
         except Exception as e:
             raise WriteOutcomeUnknown(f"PikPak {method} {path}: {e}") from e
+        if status == 401:
+            described = RuntimeError(_describe(status, answer))
+            if is_revoked_session(described):
+                try:
+                    await self._session.recover_revoked_session(described)
+                except Exception as e:
+                    logger.warning(f"[PikPak] {method} {path}: no new login yet: {e}")
+            raise WriteUnauthorized(f"PikPak {method} {path}: {described}; not sent again")
         if status in (408, 429) or status >= 500:
             raise WriteOutcomeUnknown(f"PikPak {method} {path}: {_describe(status, answer)}")
         if status != 200 or _error(answer):

@@ -94,7 +94,8 @@ land (``writes_may_land``).
 A refused write fails its step at once: no other write of the file is open
 when one is sent, so none may land. A required step stops the op for the
 owner, in ``running``, ``placed`` or ``rolling_back``; a subtitle fails
-alone. A write that never left is sent again on the next pass.
+alone. A write that never left, or that the drive answered 401, is sent
+again on the next pass.
 
 ``recover_running_ops`` runs every ``planned``, ``running``, ``placed`` and
 ``rolling_back`` op of the drive's account again from what the cloud
@@ -158,6 +159,7 @@ from module.services.downloader.cloud_drive import (
     FileStat,
     WriteNotSent,
     WriteOutcomeUnknown,
+    WriteUnauthorized,
 )
 from module.services.inbox import DRIVE_ROOT_IDS, IN_INBOX, PLACE_UNKNOWN, folder_place
 
@@ -327,8 +329,10 @@ def _lands(segment: str, found: FileStat, step: "_Step", target: Optional[str]) 
 class _Sent:
     """The drive's answer to one write: ``error`` when the call raised;
     ``refused`` when it refused it (a ``DriveError`` that is neither
-    ``WriteOutcomeUnknown`` nor ``WriteNotSent``); ``unsent`` when it never
-    left (``WriteNotSent``). Either way nothing of it lands."""
+    ``WriteOutcomeUnknown``, ``WriteNotSent`` nor ``WriteUnauthorized``);
+    ``unsent`` when it never left or the drive applied nothing of it for
+    want of a login (``WriteNotSent``, ``WriteUnauthorized``): it may be
+    sent again. Either way nothing of it lands."""
 
     error: Optional[DriveError] = None
     refused: bool = False
@@ -996,8 +1000,8 @@ class LedgerExecutor:
             logger.warning("[ledger] step %s (#%s): the drive did not answer the write (%s); it stays open",
                            step.id, step.seq, e)
             return _Sent(e)
-        except WriteNotSent as e:
-            logger.warning("[ledger] step %s (#%s): the write never left (%s)", step.id, step.seq, e)
+        except (WriteNotSent, WriteUnauthorized) as e:
+            logger.warning("[ledger] step %s (#%s): nothing of the write was applied (%s)", step.id, step.seq, e)
             await self._close(step, before.may_land)
             return _Sent(e, unsent=True)
         except DriveError as e:
@@ -1007,8 +1011,8 @@ class LedgerExecutor:
         return _Sent()
 
     async def _close(self, step: _Step, may_land: frozenset[str]) -> None:
-        """The step's open write can land no more: a refusal, or a write that
-        never left (``may_land`` as before it was sent)."""
+        """The step's open write can land no more: a refusal, a write that
+        never left or a 401 (``may_land`` as before it was sent)."""
         async with self._turn():
             await self.repo.set_sent_step_detail(step.id, _Writes(may_land).text())
 

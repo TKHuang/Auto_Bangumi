@@ -37,6 +37,7 @@ from module.services.downloader.cloud_drive import (
     DriveError,
     WriteNotSent,
     WriteOutcomeUnknown,
+    WriteUnauthorized,
 )
 from module.services.downloader.pikpak.drive import PikPakDrive
 from module.services.ledger_executor import (
@@ -48,6 +49,7 @@ from module.services.ledger_executor import (
 )
 from tests.inbox_helpers import ledger_session
 from tests.test_ledger.test_u4_fix1 import _scheduled_refresh
+from tests.test_services.test_pikpak_drive import Session, Wire
 from tests.tidy_helpers import SEASON, Tidier
 
 EP1 = "[A] Show - 01 [1080p].mkv"
@@ -246,12 +248,7 @@ async def test_a_subtitle_move_the_drive_refused_still_fails_alone(td):
     assert td.names(SEASON) == ["Show S01E03.mkv"]
 
 
-class _ReadySession:
-    async def ensure_valid_token(self):
-        return None
-
-
-class _NoSession:
+class _NoSession(Session):
     async def ensure_valid_token(self):
         raise RuntimeError("login cooldown")
 
@@ -264,6 +261,7 @@ class _NoSession:
         ((404, {"error": "file_not_found"}), DriveError),
         ((409, {"error": "file_name_duplicated"}), DriveError),
         ((200, {"error": "permission_denied"}), DriveError),
+        ((401, {"error": "unauthenticated"}), WriteUnauthorized),
         ((408, {"error": "request_timeout"}), WriteOutcomeUnknown),
         ((429, {"error": "too_many_requests"}), WriteOutcomeUnknown),
         ((500, {"error": "internal"}), WriteOutcomeUnknown),
@@ -278,18 +276,15 @@ class _NoSession:
     ],
 )
 async def test_pikpak_tells_a_refused_write_from_one_with_no_answer(answer, kind):
-    drive = PikPakDrive(_NoSession() if answer == "no session" else _ReadySession(), account_key="pikpak:offline")
-
-    async def request(_method, _path, *, params=None, body=None):
-        if isinstance(answer, Exception):
-            raise answer
-        return answer
-
-    drive._request = request
+    wire = Wire()
+    drive = PikPakDrive((_NoSession if answer == "no session" else Session)(wire), account_key="pikpak:offline")
+    if answer != "no session":
+        wire.on("POST", "files:batchMove", answer)
     with checked_entry("fix2: one move"), pytest.raises(DriveError) as raised:
         async with downloader_lane():
             await drive.move("F1", "D1")
     assert type(raised.value) is kind
+    assert len(wire.writes()) == (0 if answer == "no session" else 1)
 
 
 # The scheduled refresh sends a PikPak download once

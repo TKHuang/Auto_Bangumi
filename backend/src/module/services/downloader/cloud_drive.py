@@ -12,11 +12,13 @@ The contract:
   have done nothing: the caller believes only a later ``stat`` of the file
   it moved. There is no lookup by name or path that a write could act on,
   no lookup of a file by torrent hash, and no permanent delete.
-* A ``move``, ``rename``, ``trash`` or ``untrash`` the drive never answered
-  (a network error, a timeout, a lost answer, HTTP 408, 429 or 5xx) raises
-  ``WriteOutcomeUnknown``: it may land later. Any other ``DriveError`` from
-  one of them is the drive's answer that it refused it (HTTP 400, 403, 404,
-  409, ...); a ``stat`` still tells.
+* A ``move``, ``rename``, ``trash`` or ``untrash`` goes on the wire at most
+  once per call: no new login, no resend. One the drive never answered (a
+  network error, a timeout, a lost answer, HTTP 408, 429 or 5xx) raises
+  ``WriteOutcomeUnknown``: it may land later. ``WriteNotSent``: this call
+  never left. ``WriteUnauthorized``: the drive answered HTTP 401 and applied
+  nothing. Any other ``DriveError`` from one of them is the drive's answer
+  that it refused it (HTTP 400, 403, 404, 409, ...); a ``stat`` still tells.
 * ``stat`` says ``live`` only for the file asked for, read back with that
   ID; ``confirmed_gone`` only when the drive says, for that one file, that
   it does not exist. A timeout, a throttle, a bare 404, a failed login or an
@@ -55,9 +57,16 @@ class WriteOutcomeUnknown(DriveError):
 
 class WriteNotSent(DriveError):
     """A file write that never left: the session could not be made ready
-    or no connection to the drive was made, so the drive cannot have
-    received it. Nothing of it can land, and it is no refusal either: it
-    may be sent again."""
+    or no connection to the drive was made for its one attempt, so the
+    drive cannot have received it. Nothing of it can land, and it is no
+    refusal either: it may be sent again."""
+
+
+class WriteUnauthorized(DriveError):
+    """A file write the drive answered HTTP 401: by HTTP's own rule (RFC
+    9110, 15.5.2) it applied nothing, for want of a valid login. Nothing of
+    it can land and it is no refusal of the write: the session is repaired
+    apart from it and the write may be sent again on a later pass."""
 
 
 class SubmitRefused(DriveError):
