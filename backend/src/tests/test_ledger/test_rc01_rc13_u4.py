@@ -348,6 +348,21 @@ class TestRc08EachVersionKeepsItsOwnIdentity:
         assert sorted(m.file_ref for m in members) == sorted(r.id for r in rows)
         assert {m.file_path for m in members} == {r.source_rel_path for r in rows}
 
+    async def test_a_second_download_of_the_same_torrent_never_takes_the_first_ones_member(self, td):
+        torrent, first = await single(td)
+        await td.tidy_attempt(first)
+        (placed,) = await td.ledger(first)
+        (member,) = await td.members()
+        second = await td.complete(torrent, {EP3: (700, "video/x-matroska")})
+        result = await td.tidy_attempt(second)
+        assert result.waiting_slots == [member.slot_id]
+        (again,) = await td.ledger(second)
+        members = {m.file_ref: m for m in await td.members()}
+        assert members[placed.id].id == member.id and members[placed.id].disposition is MemberDisposition.KEPT
+        assert members[again.id].disposition is MemberDisposition.AWAITING_OWNER
+        assert members[again.id].file_path == f"{EP3} #{second}"
+        assert (await td.slots())["E03"].active_member_id == member.id
+
 
 class TestRc10OneOfficialNamePerEpisode:
     async def test_two_rules_sharing_a_season_folder_never_both_take_a_name(self, td):

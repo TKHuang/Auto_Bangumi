@@ -387,14 +387,24 @@ class TidyService:
     async def _member(self, context: _Context, slot_id: int, v: EpisodeVerdict,
                       disposition: MemberDisposition) -> None:
         """The slot's member of one video of the attempt, bound to its
-        ledger file (made once; a rerun finds it)."""
+        ledger file (made once; a rerun finds it). A member of the same
+        torrent and path bound to another file, or to none (made before the
+        ledger), is never rebound: this file gets its own member, its path
+        marked with the attempt (``<path> #<attempt id>``)."""
         existing = await self.session.scalar(select(SlotMember).where(SlotMember.file_ref == v.file_ref))
         if existing is not None:
             return
         f = next(f for f in context.files if f.id == v.file_ref)
         facts = await self._facts(context, f)
-        member, _ = await EpisodeVersionRepository(self.session).add_member(
-            slot_id, context.torrent_id, context.rel_paths[f.id], facts, MemberFileState.PENDING)
+        path = context.rel_paths[f.id]
+        taken = await self.session.scalar(select(SlotMember.id).where(
+            SlotMember.slot_id == slot_id, SlotMember.torrent_id == context.torrent_id, SlotMember.file_path == path))
+        if taken is not None:
+            path = f"{path} #{context.attempt_id}"
+        member, created = await EpisodeVersionRepository(self.session).add_member(
+            slot_id, context.torrent_id, path, facts, MemberFileState.PENDING)
+        if not created:
+            raise DriveError(f"slot {slot_id} already has a member {path!r} of torrent {context.torrent_id}")
         member.file_ref = f.id
         member.binding = MemberBinding.VERIFIED
         member.edition_kind = EditionKind(v.edition) if v.edition is not None else None
