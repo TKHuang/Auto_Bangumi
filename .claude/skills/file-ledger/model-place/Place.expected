@@ -3,7 +3,9 @@ CommittedHasEveryVideo pass
 DoneOnlyCommitted pass
 SlotPlaysVerified pass
 OnlyVideosStopTheOp pass
+OneWriteInFlight pass
 NeverCommitted fail
 NeverNeedsOwner fail
 NeverCommittedWithoutSubtitle fail
 NeverSuffixed fail
+NeverWaitsForLanding fail

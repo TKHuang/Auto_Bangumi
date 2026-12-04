@@ -4,17 +4,26 @@
    shared folder and verified only from a read-back of that file.
 
    The cloud: a move is sent, then lands later (PikPak's batchMove answers
-   at once and moves 1-2 s after); a move that lands on a taken name gets
-   another name, "(1)" (auto_suffix). The owner may drop a file under a
-   step's name at any time before the step's file lands, even between the
-   executor's check of the folder and its move, and may move a file away
-   before it is sent. The executor may crash after any action: the call it
-   was about to make is lost, the database and the cloud stay.
+   at once and moves 1-2 s after), by file ID wherever the file is then, in
+   no promised order; a move that lands on a taken name gets another name,
+   "(1)" (auto_suffix). The owner may drop a file under a step's name at any
+   time before the step's file lands, even between the executor's check of
+   the folder and its move, and may move a file away while no move of it is
+   in flight. The executor may crash after any action: the call it was
+   about to make is lost, the database and the cloud stay.
+
+   The executor keeps one write per file open (_Writes.open) from before
+   the call until a read shows it landed: while it is open it sends nothing
+   of the file and judges nothing; a write that does not land stops the op
+   for the owner (Unconfirmed, write_unconfirmed). One target per file
+   cannot show what a late write breaks (LedgerSwap's prepare and place
+   can); this model checks that the rule leaves PLACE safe and live.
 
    services/ledger_executor.py: Send is _check_name then _send (the step
-   is marked sent and committed before the call), Read is the stat that
-   opens every pass of _step, its verified branch is verify_step with
-   _bind_member, Stop is _stop, Commit is _commit with _project_torrent. *)
+   is marked sent with its write open, committed before the call), Read is
+   the stat that opens every pass of _step with _open_write, its verified
+   branch is verify_step with _bind_member, Stop is _stop, Unconfirmed is
+   _unlanded, Commit is _commit with _project_torrent. *)
 EXTENDS Naturals
 
 CONSTANTS TRUST_ANY_NAME,   \* bug: verify a file read in the folder whatever its name
@@ -25,15 +34,16 @@ Files == {"V", "S", "T"}
 Pos == [f \in Files |-> IF f = "S" THEN 1 ELSE IF f = "V" THEN 2 ELSE 3]
 Req == IF SUB_REQUIRED THEN Files ELSE {"V", "S"}
 
-VARIABLES loc, nm, inflight, calling, occupied, step, op, slot, done
+VARIABLES loc, nm, inflight, calling, open, occupied, step, op, slot, done
 
-vars == <<loc, nm, inflight, calling, occupied, step, op, slot, done>>
+vars == <<loc, nm, inflight, calling, open, occupied, step, op, slot, done>>
 
 Init ==
   /\ loc = [f \in Files |-> "src"]
   /\ nm = [f \in Files |-> "ok"]
-  /\ inflight = [f \in Files |-> FALSE]
+  /\ inflight = [f \in Files |-> 0]
   /\ calling = [f \in Files |-> FALSE]
+  /\ open = [f \in Files |-> FALSE]
   /\ occupied = [f \in Files |-> FALSE]
   /\ step = [f \in Files |-> "pending"]
   /\ op = "running"
@@ -51,33 +61,40 @@ Stop(f) ==
   /\ UNCHANGED <<slot, done>>
 
 \* _check_name lists the folder in full; a taken name stops the step.
-\* Otherwise the step is marked sent (committed), then the move is called.
-\* A pass that finds the file still where it was sends it again.
+\* Otherwise the step is marked sent with its write open (committed), then
+\* the move is called; never while a write of the file is open.
 Send(f) ==
-  /\ Live /\ Cur(f) /\ loc[f] = "src" /\ ~calling[f]
+  /\ Live /\ Cur(f) /\ loc[f] = "src" /\ ~calling[f] /\ ~open[f]
   /\ IF occupied[f]
-       THEN /\ Stop(f) /\ UNCHANGED <<loc, nm, inflight, calling, occupied>>
+       THEN /\ Stop(f) /\ UNCHANGED <<loc, nm, inflight, calling, open, occupied>>
        ELSE /\ step' = [step EXCEPT ![f] = "sent"]
             /\ calling' = [calling EXCEPT ![f] = TRUE]
+            /\ open' = [open EXCEPT ![f] = TRUE]
             /\ UNCHANGED <<loc, nm, inflight, occupied, op, slot, done>>
 
 Call(f) ==
   /\ calling[f]
-  /\ inflight' = [inflight EXCEPT ![f] = TRUE]
+  /\ inflight' = [inflight EXCEPT ![f] = @ + 1]
   /\ calling' = [calling EXCEPT ![f] = FALSE]
-  /\ UNCHANGED <<loc, nm, occupied, step, op, slot, done>>
+  /\ UNCHANGED <<loc, nm, open, occupied, step, op, slot, done>>
 
-\* PikPak lands the move later; a taken name gives "(1)".
+\* PikPak lands the move later, by file ID wherever the file is; a taken
+\* name gives "(1)".
 Land(f) ==
-  /\ inflight[f] /\ loc[f] = "src"
-  /\ loc' = [loc EXCEPT ![f] = "dst"]
-  /\ nm' = [nm EXCEPT ![f] = IF occupied[f] THEN "bad" ELSE "ok"]
-  /\ inflight' = [inflight EXCEPT ![f] = FALSE]
-  /\ UNCHANGED <<calling, occupied, step, op, slot, done>>
+  /\ inflight[f] > 0
+  /\ IF loc[f] = "dst"
+       THEN UNCHANGED <<loc, nm>>
+       ELSE /\ loc' = [loc EXCEPT ![f] = "dst"]
+            /\ nm' = [nm EXCEPT ![f] = IF occupied[f] THEN "bad" ELSE "ok"]
+  /\ inflight' = [inflight EXCEPT ![f] = @ - 1]
+  /\ UNCHANGED <<calling, open, occupied, step, op, slot, done>>
 
-\* stat of the step's own file: verified only at the target under its name.
+\* stat of the step's own file: verified only at the target under its name;
+\* while its write is open, only a read of it landed is judged.
 Read(f) ==
   /\ Live /\ Cur(f) /\ ~calling[f] /\ loc[f] \in {"dst", "other"}
+  /\ ~open[f] \/ loc[f] = "dst"
+  /\ open' = [open EXCEPT ![f] = FALSE]
   /\ IF loc[f] = "dst" /\ (nm[f] = "ok" \/ TRUST_ANY_NAME)
        THEN /\ step' = [step EXCEPT ![f] = "verified"]
             /\ slot' = (slot \/ f = "V")
@@ -86,30 +103,37 @@ Read(f) ==
        ELSE Stop(f)
   /\ UNCHANGED <<loc, nm, inflight, calling, occupied>>
 
+\* _unlanded: the step's open write has not landed after the passes the
+\* code allows (any bound); the op stops for the owner, the step sent.
+Unconfirmed(f) ==
+  /\ Live /\ Cur(f) /\ ~calling[f] /\ open[f] /\ loc[f] # "dst"
+  /\ op' = "needs_owner"
+  /\ UNCHANGED <<loc, nm, inflight, calling, open, occupied, step, slot, done>>
+
 Commit ==
   /\ Live
   /\ \A f \in Files : ~Open(f)
   /\ \A f \in Req : step[f] = "verified"
   /\ op' = "committed" /\ done' = TRUE
-  /\ UNCHANGED <<loc, nm, inflight, calling, occupied, step, slot>>
+  /\ UNCHANGED <<loc, nm, inflight, calling, open, occupied, step, slot>>
 
 Drop(f) ==
   /\ ~occupied[f] /\ loc[f] # "dst"
   /\ occupied' = [occupied EXCEPT ![f] = TRUE]
-  /\ UNCHANGED <<loc, nm, inflight, calling, step, op, slot, done>>
+  /\ UNCHANGED <<loc, nm, inflight, calling, open, step, op, slot, done>>
 
 Steal(f) ==
-  /\ loc[f] = "src" /\ ~inflight[f] /\ ~calling[f]
+  /\ loc[f] = "src" /\ inflight[f] = 0 /\ ~calling[f]
   /\ loc' = [loc EXCEPT ![f] = "other"]
-  /\ UNCHANGED <<nm, inflight, calling, occupied, step, op, slot, done>>
+  /\ UNCHANGED <<nm, inflight, calling, open, occupied, step, op, slot, done>>
 
 Crash ==
   /\ \E f \in Files : calling[f]
   /\ calling' = [f \in Files |-> FALSE]
-  /\ UNCHANGED <<loc, nm, inflight, occupied, step, op, slot, done>>
+  /\ UNCHANGED <<loc, nm, inflight, open, occupied, step, op, slot, done>>
 
 Next ==
-  \/ \E f \in Files : Send(f) \/ Call(f) \/ Land(f) \/ Read(f) \/ Drop(f) \/ Steal(f)
+  \/ \E f \in Files : Send(f) \/ Call(f) \/ Land(f) \/ Read(f) \/ Unconfirmed(f) \/ Drop(f) \/ Steal(f)
   \/ Commit
   \/ Crash
 
@@ -123,11 +147,16 @@ CommittedHasEveryVideo == op = "committed" => \A f \in {"V", "S"} : step[f] = "v
 DoneOnlyCommitted == done => op = "committed"
 \* The slot plays only a verified official video.
 SlotPlaysVerified == slot => step["V"] = "verified"
-\* #13: only a video's step stops the op for the owner.
-OnlyVideosStopTheOp == op = "needs_owner" => \E f \in {"V", "S"} : step[f] = "failed"
+\* #13: only a video's step stops the op for the owner, or a write of any
+\* file that may still land (its step still sent).
+OnlyVideosStopTheOp == op = "needs_owner" => \/ \E f \in {"V", "S"} : step[f] = "failed"
+                                            \/ \E f \in Files : open[f] /\ step[f] = "sent"
+\* At most one write of a file is in flight or under way.
+OneWriteInFlight == \A f \in Files : inflight[f] + (IF calling[f] THEN 1 ELSE 0) <= 1
 
 NeverCommitted == op # "committed"
 NeverNeedsOwner == op # "needs_owner"
 NeverCommittedWithoutSubtitle == ~(op = "committed" /\ step["T"] = "failed")
 NeverSuffixed == \A f \in Files : nm[f] = "ok"
+NeverWaitsForLanding == ~(op = "needs_owner" /\ \E f \in Files : open[f] /\ step[f] = "sent")
 =============================================================================

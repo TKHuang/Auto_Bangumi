@@ -18,10 +18,20 @@ taken name ``name(1).ext`` (``u2-pikpak-contract.md``), so:
   for an official video another video of the same stem, stops the step
   ``name_taken`` and the op ``needs_owner``: nothing is overwritten, and
   the other file is never touched. A listing that is not full waits;
-* a file that still reads where it was after a move is read again after
-  each of ``SETTLE_DELAYS``, then left ``sent`` for the next pass, which
-  reads it first and sends the move again only when it is still there. A
-  file not visible is waited for the same way;
+* one write per file at a time: PikPak promises no order among
+  accepted writes and moves by file ID, so a write sent again while
+  an earlier one may land could land after a later step and take the file
+  out of where the ledger put it. Each file has at most one write open
+  (``_Writes.open``), recorded before the call; it closes only when the
+  drive refused it, it never left (``WriteNotSent``), a read shows it
+  landed (``_lands``) or the file is gone for good. While it is open
+  nothing of the file is sent and its step is never verified: the file is
+  read again after each of ``SETTLE_DELAYS``, then the next pass reads it
+  again, whatever an earlier read showed, however long it takes. After
+  ``PASSES_FOR_OWNER`` passes in a row without the landing the op stops
+  for the owner (``write_unconfirmed``) with the step still ``sent``: retry
+  reads it again, nothing rolls it back. A file not visible is waited for
+  the same way;
 * a file read in the shared folder under another name (``(1)``),
   somewhere the step did not put it, trashed or gone, stops the op
   ``needs_owner`` with what the read showed on the file's row;
@@ -47,11 +57,12 @@ too), and only then is the attempt's torrent marked renamed, and only when
 no video of the attempt is left in the inbox (a PLACE only). Subtitles are
 never required and move after every video: one that cannot move ends
 ``failed`` (``subtitle_failed: ...``) and stops nothing. A subtitle whose
-write the drive answered with a refusal and that still reads where it was
-after every settle read fails ``subtitle_failed: write_refused``; a write
+write the drive refused fails ``subtitle_failed: write_refused``; a write
 the drive accepted that lands late (``move_lag``), or one it never answered
 (``WriteOutcomeUnknown``: a timeout, a lost answer) that may land late, is
-only waited for, ``sent``, and read again on the next pass.
+open as a video's is: waited for, ``sent``, and read again on the next
+pass, and it stops the op as a video's does, so the file is never another
+op's while it is open.
 
 A trash step (REJECT, PURGE) is verified only when ``stat`` of its file
 reads it ``trashed`` or ``confirmed_gone``; it trashes only a file still
@@ -79,15 +90,16 @@ with the old video safe in ``recovery/``. The owner may then ``retry``
 has not put its new video official yet and no write of which may still
 land (``writes_may_land``).
 
-A refused write (``_settled``) fails a required step at once when no write
-of its segment (a hop, a rename, the move: ``_Writes``) may land, else
-after ``REFUSALS_FOR_OWNER`` refusals in a row; either way the op stops
-for the owner, in ``running``, ``placed`` or ``rolling_back``.
+A refused write fails its step at once: no other write of the file is open
+when one is sent, so none may land. A required step stops the op for the
+owner, in ``running``, ``placed`` or ``rolling_back``; a subtitle fails
+alone. A write that never left is sent again on the next pass.
 
 ``recover_running_ops`` runs every ``planned``, ``running``, ``placed`` and
 ``rolling_back`` op of the drive's account again from what the cloud
 shows: a step sent before a crash is read back first and verified where it
-landed, so a rerun never moves a file twice into a shared folder. An op
+landed, and its write stays open until a read shows it landed, so a rerun
+never sends a file's write twice. An op
 ``needs_owner`` waits for the owner.
 """
 
@@ -142,6 +154,7 @@ from module.services.downloader.cloud_drive import (
     CloudDrive,
     DriveError,
     FileStat,
+    WriteNotSent,
     WriteOutcomeUnknown,
 )
 from module.services.inbox import DRIVE_ROOT_IDS, IN_INBOX, PLACE_UNKNOWN, folder_place
@@ -165,22 +178,23 @@ RESTORED_BY_OWNER = "restored_by_owner"
 """The ``error_code`` of a version swap from before the ledger whose
 retired file the owner's RESTORE op (``legacy_swap_id``) put back."""
 EVERY_WRITE_REFUSED = "every_write_refused"
-"""In a required step's detail while the drive refused every write of it so
-far (``_Writes``). A write answered otherwise, left unanswered
-(``WriteOutcomeUnknown``) or cut off by a crash may still land, and no later
-refusal proves it never will. It stays through a stop and the owner's
-retry; only then may the step's official move compensate."""
+"""In a step's detail while the drive refused every write of it so far
+(``_Writes``). It stays through a stop and the owner's retry; only then may
+the step's official move compensate."""
 WRITES_MAY_LAND = "writes_may_land"
-"""In a failed step's detail when it stopped while a move, trash or untrash
-of it the drive did not refuse may still land elsewhere than the file reads
-(``_Writes.may_land_beyond``): after ``REFUSALS_FOR_OWNER`` refusals in a
-row, or ``name_taken`` on a resend. The owner may retry the op, never roll
-it back."""
-REFUSALS_FOR_OWNER = 4
-"""Refusals in a row (one per pass: a tick, an owner's action) after which a
-step whose earlier write of the refused segment may still land stops for the
-owner instead of waiting on: never compensated, never rolled back by the
-owner (``WRITES_MAY_LAND``), only retried."""
+"""In a failed step's detail when it stopped with a write of it open
+(``_Writes.open``): a step of an op from before writes were kept open. The
+owner may retry the op, never roll it back."""
+WRITE_UNCONFIRMED = "write_unconfirmed"
+"""The ``error_code`` of an op stopped for the owner after
+``PASSES_FOR_OWNER`` passes in a row read the file of a step whose open
+write (``_Writes.open``) had not landed: the step stays ``sent``, so the op
+is only retried (read again), never rolled back."""
+PASSES_FOR_OWNER = 4
+"""Passes in a row (a tick, an owner's action) that end with a step's open
+write not landed after every settle read, after which the op stops for the
+owner (``WRITE_UNCONFIRMED``). Never taken for proof that the write will not
+land: it only shows the op to the owner."""
 
 ROLLBACK_KINDS: frozenset[OpKind] = frozenset({OpKind.REPLACE, OpKind.SWITCH, OpKind.RESTORE})
 """Ops that move the official video to ``recovery/`` and may roll back."""
@@ -213,26 +227,45 @@ class OpRefused(Exception):
 
 
 _MAY_LAND = re.compile(r"may_land=([^\s;()]*)")
-_REFUSALS = re.compile(r"refusals=(\d+)")
+_OPEN = re.compile(r"open=([^\s;()]*)")
+_WAITS = re.compile(r"waits=(\d+)")
+_NONE = "none"
+_ANY = "*"
 
 
 @dataclass(frozen=True)
 class _Writes:
-    """What a required step's detail says of its writes so far, kept across
-    passes, crashes, a stop and the owner's retry. A step sends up to three
+    """What a step's detail says of its writes so far, kept across passes,
+    crashes, a stop and the owner's retry. A step sends up to three
     segments of writes, each read back before the next is sent: a hop into
     ``prepared/``, a rename there, the move to its folder (``hop:<folder>``,
     ``rename:<folder>``, ``move:<folder>``; ``trash``, ``untrash``).
-    ``may_land``: the segments with a write the drive did not refuse (it may
-    still land; ``*``: unknown, a step sent before segments were recorded).
-    ``refusals``: refusals in a row, the last write's included."""
+
+    ``open``: the one write of the file that may still land. It is recorded
+    before the call, and closed only by proof that it cannot land any more:
+    the drive refused it, it never left (``WriteNotSent``), a read shows
+    what it does (``_lands``: then it is spent, a write lands once) or the
+    file is gone for good. A write the drive accepted, one it never answered
+    (``WriteOutcomeUnknown``) and one a crash cut off stay open, whatever a
+    read before it lands shows and however long it takes. No write of the
+    file is sent while one is open (``_open_write``): PikPak moves by file ID
+    in the background with no promise of order, so a second write could
+    land after a later step and move the file out of where the ledger put
+    it. ``*``: a step sent before writes were kept open; it closes only
+    once the file reads where the step puts it.
+
+    ``may_land``: the segments with a write the drive did not refuse (it
+    may have landed or may still land); empty while the drive refused every
+    write (``EVERY_WRITE_REFUSED``). ``waits``: passes in a row that ended
+    with ``open`` not landed."""
 
     may_land: frozenset[str] = frozenset()
-    refusals: int = 0
+    open: Optional[str] = None
+    waits: int = 0
 
     @classmethod
     def read(cls, state: StepState, detail: Optional[str]) -> "_Writes":
-        if state is StepState.PENDING:
+        if state in (StepState.PENDING, StepState.VERIFIED, StepState.SKIPPED):
             return cls()
         text = detail or ""
         found = _MAY_LAND.search(text)
@@ -241,45 +274,63 @@ class _Writes:
         elif EVERY_WRITE_REFUSED in text:
             may_land = frozenset()
         else:
-            may_land = frozenset({"*"})
-        count = _REFUSALS.search(text)
-        return cls(may_land, int(count.group(1)) if count else 0)
+            may_land = frozenset({_ANY})
+        opened = _OPEN.search(text)
+        if opened is not None:
+            open_write = None if opened.group(1) in ("", _NONE) else opened.group(1)
+        else:
+            open_write = _ANY if state is StepState.SENT and may_land else None
+        count = _WAITS.search(text)
+        return cls(may_land, open_write, int(count.group(1)) if count else 0)
 
     @property
     def every_write_refused(self) -> bool:
         return not self.may_land
 
-    def proven(self, segment: str) -> bool:
-        """No write of ``segment`` may still land: the drive refused each."""
-        return segment not in self.may_land and "*" not in self.may_land
-
-    def may_land_beyond(self, folder: Optional[str]) -> bool:
-        """Whether a write may still take the file out of ``folder`` (where
-        it reads now; None: unknown): a move, hop, trash or untrash the
-        drive did not refuse and that did not put it there. A rename never
-        takes a file out of its folder."""
-        for segment in self.may_land:
-            action, _, to = segment.partition(":")
-            if action != "rename" and (segment == "*" or folder is None or to != folder):
-                return True
-        return False
-
     def text(self) -> str:
         head = EVERY_WRITE_REFUSED if self.every_write_refused else "may_land=" + ",".join(sorted(self.may_land))
-        return f"{head}; refusals={self.refusals}" if self.refusals else head
+        text = f"{head}; open={self.open or _NONE}"
+        return f"{text}; waits={self.waits}" if self.waits else text
+
+
+def _lands(segment: str, found: FileStat, step: "_Step", target: Optional[str]) -> bool:
+    """Whether ``found`` shows the write ``segment`` of ``step`` spent: what
+    it does is done (a move or hop: the file reads in its folder, under any
+    name, ``(1)`` included; a rename: under the step's name; a trash:
+    trashed; an untrash: live), or the file is gone for good and nothing of
+    it can land. ``*`` (unknown): the file reads where the step puts it."""
+    if found.seen is Seen.CONFIRMED_GONE:
+        return True
+    action, _, to = segment.partition(":")
+    if segment == _ANY:
+        action, to = {StepAction.TRASH: ("trash", ""), StepAction.UNTRASH: ("untrash", "")}.get(
+            step.action, ("move", target or ""))
+        if action == "untrash":
+            to = step.to_parent_id or ""
+    if action == "trash":
+        return found.seen is Seen.TRASHED
+    if found.seen is not Seen.LIVE or found.entry is None:
+        return False
+    parent, name = found.position
+    if action == "untrash":
+        return not to or parent == to
+    if action == "rename":
+        return name == step.to_name
+    if segment == _ANY and step.to_name is not None and name != step.to_name:
+        return False
+    return parent == to
 
 
 @dataclass(frozen=True)
 class _Sent:
     """The drive's answer to one write: ``error`` when the call raised;
-    ``refused`` when it refused it (not ``WriteOutcomeUnknown``); ``proven``
-    when it refused every write of this segment so far, so none of it may
-    land; ``refusals``: refusals in a row, this one included."""
+    ``refused`` when it refused it (a ``DriveError`` that is neither
+    ``WriteOutcomeUnknown`` nor ``WriteNotSent``); ``unsent`` when it never
+    left (``WriteNotSent``). Either way nothing of it lands."""
 
     error: Optional[DriveError] = None
     refused: bool = False
-    proven: bool = False
-    refusals: int = 0
+    unsent: bool = False
 
 
 class _Outcome(str, Enum):
@@ -770,6 +821,13 @@ class LedgerExecutor:
                     return _Outcome.WAIT
                 await self.sleep(delay)
                 continue
+            pending = await self._open_write(step, found, target)
+            if pending is not None:
+                delay = next(delays, None)
+                if delay is None:
+                    return await self._unlanded(op_id, pending, found)
+                await self.sleep(delay)
+                continue
             if found.seen is not Seen.LIVE or found.entry is None:
                 return await self._stop(op_id, step, _Stop(FILE_LOST, f"read {found.seen.value}", found))
             parent, name = found.position
@@ -789,13 +847,10 @@ class LedgerExecutor:
                 return await self._stop(op_id, step, _Stop(MOVED_ELSEWHERE, f"read back in {parent} as {name!r}",
                                                            found))
             if needed == last:
-                delay = next(delays, None)
-                if delay is None:
-                    return await self._settled(op_id, step, answer, _Stop(
-                        WRITE_REFUSED, f"the {needed} was refused ({answer.error}) and it still reads in {parent}",
-                        found))
-                await self.sleep(delay)
-                continue
+                if answer.unsent:
+                    return _Outcome.WAIT
+                return await self._stop(op_id, step, _Stop(
+                    WRITE_REFUSED, f"the {needed} was refused ({answer.error}) and it still reads in {parent}", found))
             if parent in sources and f.inbox_folder_id is not None:
                 moved = await self._left_inbox(op_id, step, f, found)
                 if moved is not None:
@@ -809,25 +864,6 @@ class LedgerExecutor:
             else:
                 answer = await self._send(step, f"{needed}:{to}", lambda: self.drive.move(f.file_id, to))
             last, delays = needed, iter(self.settle_delays)
-
-    async def _settled(self, op_id: int, step: _Step, answer: _Sent, stop: _Stop) -> _Outcome:
-        """After every settle read the file still reads where the pass's last
-        write found it. A write the drive did not refuse may land late:
-        wait. A refused one fails a subtitle (not required) at once, and a
-        required step once no write of the refused segment may land (an
-        earlier segment of the step was read back before it was sent). One
-        whose earlier write of that segment may still land waits, then
-        after ``REFUSALS_FOR_OWNER`` refusals in a row stops for the owner
-        (``WRITES_MAY_LAND``): never compensated."""
-        if not answer.refused:
-            return _Outcome.WAIT
-        if not step.required or answer.proven:
-            return await self._stop(op_id, step, stop)
-        if answer.refusals >= REFUSALS_FOR_OWNER:
-            return await self._stop(op_id, step, replace(
-                stop, detail=f"{stop.detail}; refused {answer.refusals} times in a row while an earlier write "
-                             "may still land"))
-        return _Outcome.WAIT
 
     @staticmethod
     def _parent(to_parent: Optional[str], placement: Placement,
@@ -899,38 +935,101 @@ class LedgerExecutor:
         return _Outcome.DONE
 
     async def _send(self, step: _Step, segment: str, call: Callable[[], Awaitable[None]]) -> _Sent:
-        """Mark the step sent (committed before the call), then make the
-        call. A call that raises may still have happened: the next read
-        tells. A required step's detail (``_Writes``) names ``segment`` as
-        one that may land before the call, and again not only when the drive
-        refused this write and every earlier one of the segment; a refusal
-        counts one more in a row, any other answer or a crash none."""
+        """Mark the step sent with ``segment`` its open write (``_Writes``),
+        committed before the call, then make the call. Only a refusal or a
+        write that never left closes it again; any other answer, an error
+        that may hide a landing and a crash leave it open for the next read
+        (``_open_write``). Never called while a write of the file is open."""
         async with self._turn():
             row = await self.session.get(LedgerStep, step.id, populate_existing=True)
             state = StepState(row.state)
             before = _Writes.read(state, row.detail)
-            sending = _Writes(before.may_land | {segment})
-            detail = sending.text() if step.required else None
+            if before.open is not None:
+                raise DriveError(f"step {step.id} still has the write {before.open} open")
+            detail = _Writes(before.may_land | {segment}, segment).text()
             if state is not StepState.SENT:
                 await self.repo.advance_step(step.id, state, StepState.SENT, detail=detail)
-            elif step.required:
+            else:
                 await self.repo.set_sent_step_detail(step.id, detail)
         try:
             await call()
         except WriteOutcomeUnknown as e:
-            logger.warning("[ledger] step %s (#%s): the drive did not answer the write (%s); reading it back",
+            logger.warning("[ledger] step %s (#%s): the drive did not answer the write (%s); it stays open",
                            step.id, step.seq, e)
             return _Sent(e)
+        except WriteNotSent as e:
+            logger.warning("[ledger] step %s (#%s): the write never left (%s)", step.id, step.seq, e)
+            await self._close(step, before.may_land)
+            return _Sent(e, unsent=True)
         except DriveError as e:
-            logger.warning("[ledger] step %s (#%s): the drive refused the write (%s); reading it back",
-                           step.id, step.seq, e)
-            proven = before.proven(segment)
-            after = _Writes(before.may_land if proven else sending.may_land, before.refusals + 1)
-            if step.required:
-                async with self._turn():
-                    await self.repo.set_sent_step_detail(step.id, after.text())
-            return _Sent(e, refused=True, proven=proven, refusals=after.refusals)
+            logger.warning("[ledger] step %s (#%s): the drive refused the write (%s)", step.id, step.seq, e)
+            await self._close(step, before.may_land)
+            return _Sent(e, refused=True)
         return _Sent()
+
+    async def _close(self, step: _Step, may_land: frozenset[str]) -> None:
+        """The step's open write can land no more: a refusal, or a write that
+        never left (``may_land`` as before it was sent)."""
+        async with self._turn():
+            await self.repo.set_sent_step_detail(step.id, _Writes(may_land).text())
+
+    async def _open_write(self, step: _Step, found: FileStat,
+                          target: Optional[str]) -> Optional[tuple[_Step, str]]:
+        """The write of the file that may still land, as of the read
+        ``found``, and the step that sent it (any step of the file still
+        ``sent``, this one or another): None when there is none. One the
+        read shows spent (``_lands``) is closed here, for good: a later read
+        elsewhere never opens it again."""
+        landed: list[tuple[_Step, str]] = []
+        pending: Optional[tuple[_Step, str]] = None
+        async with self._turn():
+            rows = (await self.session.execute(
+                select(LedgerStep).where(LedgerStep.file_ref == step.file_ref, LedgerStep.state == StepState.SENT)
+                .order_by(LedgerStep.id).execution_options(populate_existing=True))).scalars().all()
+            for row in rows:
+                writes = _Writes.read(StepState.SENT, row.detail)
+                if writes.open is None:
+                    continue
+                sender = _Step.of(row)
+                if _lands(writes.open, found, sender, target if row.id == step.id else None):
+                    await self.repo.set_sent_step_detail(row.id, replace(writes, open=None, waits=0).text())
+                    landed.append((sender, writes.open))
+                elif pending is None:
+                    pending = (sender, writes.open)
+        for sender, segment in landed:
+            logger.info("[ledger] step %s (#%s): its write %s landed", sender.id, sender.seq, segment)
+        return pending
+
+    async def _unlanded(self, op_id: int, pending: tuple[_Step, str], found: FileStat) -> _Outcome:
+        """A pass ends with the file's open write (``pending``: the step that
+        sent it and its segment) not landed after every settle read: wait
+        for it, sending nothing, and after ``PASSES_FOR_OWNER`` such passes
+        in a row stop the op for the owner (``WRITE_UNCONFIRMED``) with that
+        step still ``sent``: the owner may retry, which reads it again;
+        nothing rolls it back."""
+        step, segment = pending
+        position = found.position if found.seen is Seen.LIVE and found.entry is not None else None
+        where = f"it reads in {position[0]} as {position[1]!r}" if position else f"it reads {found.seen.value}"
+        async with self._turn():
+            row = await self.session.get(LedgerStep, step.id, populate_existing=True)
+            writes = _Writes.read(StepState(row.state), row.detail)
+            waits = writes.waits + 1
+            await self.repo.set_sent_step_detail(step.id, replace(writes, waits=waits).text())
+            if waits < PASSES_FOR_OWNER:
+                return _Outcome.WAIT
+            if position is not None:
+                await self.repo.record_seen(step.file_ref, found.seen, parent_id=position[0], name=position[1])
+            op = await self.repo.get_op(op_id)
+            state = OpState(op.state)
+            if state not in _RUNNABLE:
+                return _Outcome.WAIT
+            await self.repo.advance(op_id, state, OpState.NEEDS_OWNER, error_code=WRITE_UNCONFIRMED,
+                                    error_detail=f"step {step.seq}: its {segment} may still land and was not "
+                                                 f"read landed in {waits} passes; {where}. Nothing is sent "
+                                                 "again until it lands: retry reads it again")
+        logger.warning("[ledger] op %s step %s: its %s has not landed in %s passes; waiting for the owner",
+                       op_id, step.seq, segment, waits)
+        return _Outcome.OWNER
 
     async def _check_name(self, op_id: int, step: _Step, f: _File, target: str,
                           found: Optional[FileStat] = None) -> Optional[_Outcome]:
@@ -966,24 +1065,35 @@ class LedgerExecutor:
         stops ``moved_elsewhere``. So is a file whose folder the owner moved
         out of the root its place is under (the library for an official or
         shelved file, else the inbox), read up the folder chain before the
-        trash is sent. A refusal is ``_settled``'s to judge."""
+        trash is sent. A refusal stops the step at once; a trash sent and
+        not read landed stays open (``_open_write``) and is never sent
+        again while it is."""
         sources = self._sources(step, steps, folders)
         sent_now = False
         answer = _Sent()
         delays = iter(self.settle_delays)
         while True:
             found = await self.drive.stat(f.file_id)
-            if found.seen in (Seen.TRASHED, Seen.CONFIRMED_GONE):
-                return await self._verify(op_id, step, f, found)
-            if found.seen is Seen.NOT_VISIBLE or (sent_now and found.seen is Seen.LIVE):
+            if found.seen is Seen.NOT_VISIBLE:
                 delay = next(delays, None)
                 if delay is None:
-                    if not sent_now:
-                        return _Outcome.WAIT
-                    return await self._settled(op_id, step, answer, _Stop(
-                        WRITE_REFUSED, f"the trash was refused ({answer.error}) and it still reads live", found))
+                    return _Outcome.WAIT
                 await self.sleep(delay)
                 continue
+            pending = await self._open_write(step, found, None)
+            if pending is not None:
+                delay = next(delays, None)
+                if delay is None:
+                    return await self._unlanded(op_id, pending, found)
+                await self.sleep(delay)
+                continue
+            if found.seen in (Seen.TRASHED, Seen.CONFIRMED_GONE):
+                return await self._verify(op_id, step, f, found)
+            if sent_now:
+                if answer.unsent:
+                    return _Outcome.WAIT
+                return await self._stop(op_id, step, _Stop(
+                    WRITE_REFUSED, f"the trash was refused ({answer.error}) and it still reads live", found))
             parent, name = found.position
             if parent not in sources:
                 return await self._elsewhere(op_id, kind, step, _Stop(
@@ -1008,8 +1118,9 @@ class LedgerExecutor:
         """Take one file back from the trash to the folder and name it left
         (PikPak restores a file where it was); verified once ``stat`` reads
         it live there. A name another file took there meanwhile stops the
-        step ``name_taken`` before it is sent. A refusal is ``_settled``'s
-        to judge."""
+        step ``name_taken`` before it is sent. A refusal stops the step at
+        once; an untrash not read landed stays open and is never sent again
+        while it is."""
         target = step.to_parent_id
         if target is None:
             raise DriveError(f"op {op_id} step {step.seq} names no folder to untrash into")
@@ -1018,6 +1129,19 @@ class LedgerExecutor:
         delays = iter(self.settle_delays)
         while True:
             found = await self.drive.stat(f.file_id)
+            if found.seen is Seen.NOT_VISIBLE:
+                delay = next(delays, None)
+                if delay is None:
+                    return _Outcome.WAIT
+                await self.sleep(delay)
+                continue
+            pending = await self._open_write(step, found, target)
+            if pending is not None:
+                delay = next(delays, None)
+                if delay is None:
+                    return await self._unlanded(op_id, pending, found)
+                await self.sleep(delay)
+                continue
             if found.seen is Seen.LIVE and found.entry is not None:
                 parent, name = found.position
                 if parent == target and (step.to_name is None or name == step.to_name):
@@ -1026,15 +1150,11 @@ class LedgerExecutor:
                 return await self._stop(op_id, step, _Stop(code, f"read back in {parent} as {name!r}", found))
             if found.seen is Seen.CONFIRMED_GONE:
                 return await self._stop(op_id, step, _Stop(FILE_LOST, "read confirmed_gone", found))
-            if found.seen is Seen.NOT_VISIBLE or sent_now:
-                delay = next(delays, None)
-                if delay is None:
-                    if not sent_now or found.seen is not Seen.TRASHED:
-                        return _Outcome.WAIT
-                    return await self._settled(op_id, step, answer, _Stop(
-                        WRITE_REFUSED, f"the untrash was refused ({answer.error}) and it still reads trashed", found))
-                await self.sleep(delay)
-                continue
+            if sent_now:
+                if answer.unsent:
+                    return _Outcome.WAIT
+                return await self._stop(op_id, step, _Stop(
+                    WRITE_REFUSED, f"the untrash was refused ({answer.error}) and it still reads trashed", found))
             if step.to_name is not None:
                 checked = await self._check_name(op_id, step, f, target, found)
                 if checked is not None:
@@ -1064,16 +1184,15 @@ class LedgerExecutor:
             row = await self.session.get(LedgerStep, step.id, populate_existing=True)
             never_sent = StepState(row.state) is StepState.PENDING
             writes = _Writes.read(StepState(row.state), row.detail)
+            landing = writes.open is not None
             if step.required:
-                live = stop.found is not None and stop.found.seen is Seen.LIVE and stop.found.entry is not None
-                landing = writes.may_land_beyond(stop.found.position[0] if live else None)
                 detail = f"{detail} ({writes.text()}{'; ' + WRITES_MAY_LAND if landing else ''})"
             await self.repo.advance_step(step.id, StepState(row.state), StepState.FAILED, detail=detail)
             if step.required:
                 op = await self.repo.get_op(op_id)
                 state, kind = OpState(op.state), OpKind(op.kind)
                 error = dict(error_code=stop.code, error_detail=f"step {step.seq}: {stop.detail}")
-                if state is OpState.RUNNING and kind in ROLLBACK_KINDS and step.original and (
+                if state is OpState.RUNNING and kind in ROLLBACK_KINDS and step.original and not landing and (
                         never_sent or stop.code == FILE_LOST
                         or (stop.code == WRITE_REFUSED and writes.every_write_refused)):
                     rolled = await self._roll_back_after(op_id, kind, step, error)

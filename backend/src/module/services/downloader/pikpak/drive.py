@@ -59,6 +59,8 @@ import logging
 from dataclasses import replace
 from typing import Any, Optional
 
+import httpx
+
 from module.concurrency.mutation import downloader_change, downloader_read
 from module.domain.ledger_states import Seen
 
@@ -73,6 +75,7 @@ from ..cloud_drive import (
     TaskPhase,
     TaskState,
     Walk,
+    WriteNotSent,
     WriteOutcomeUnknown,
     account_key_for,
     check_name,
@@ -98,6 +101,9 @@ DUPLICATE_NAME_MARKERS = ("cannot be repeated", "file_name_duplicated", "file_du
 THROTTLED_MARKERS = ("too_many", "rate_limit", "frequen", "daily_create_limit")
 DUPLICATE_TASK_MARKERS = ("task_duplicat", "duplicate_task", "task_already_exist", "task_exist")
 TASK_GONE_ERRORS = frozenset({"task_not_found"})
+NEVER_SENT = (httpx.ConnectError, httpx.ConnectTimeout, httpx.PoolTimeout)
+"""httpx errors raised before a request was written to a connection: no
+connection was made (or none was free), so PikPak never received it."""
 """PikPak's errors that say, for a task delete, that no such task exists."""
 
 PHASES: dict[str, TaskPhase] = {
@@ -319,11 +325,19 @@ class PikPakDrive:
 
     async def _write(self, method: str, path: str, *, params: Optional[dict] = None,
                      body: Optional[dict] = None) -> dict:
-        """A file write. A network error, a timeout, HTTP 408, 429 or 5xx
-        raises ``WriteOutcomeUnknown`` (PikPak may have done it); any other
-        error answer is a refusal (``DriveError``)."""
+        """A file write. A session that cannot be made ready or a connection
+        never made (``NEVER_SENT``) raises ``WriteNotSent``: PikPak never
+        received it. Any other network error, a timeout, HTTP 408, 429 or
+        5xx raises ``WriteOutcomeUnknown`` (PikPak may have done it); any
+        other error answer is a refusal (``DriveError``)."""
+        try:
+            await self._session.ensure_valid_token()
+        except Exception as e:
+            raise WriteNotSent(f"PikPak {method} {path}: no session to send it with: {e}") from e
         try:
             status, answer = await self._request(method, path, params=params, body=body)
+        except NEVER_SENT as e:
+            raise WriteNotSent(f"PikPak {method} {path}: no connection: {e!r}") from e
         except Exception as e:
             raise WriteOutcomeUnknown(f"PikPak {method} {path}: {e}") from e
         if status in (408, 429) or status >= 500:

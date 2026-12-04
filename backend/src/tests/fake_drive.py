@@ -28,9 +28,11 @@ offline tasks a test finishes with ``finish_task``, and every write in
   a timeout, a throttle). ``vanish(file_id)``: the file is deleted for good,
   ``confirmed_gone``.
 * ``fail_next_write(mode)``: the next write is ``phantom`` (it happens, the
-  call raises ``WriteOutcomeUnknown`` as a timeout), ``noop`` (the call
-  returns, nothing happens) or ``refuse`` (it raises ``DriveError``, a
-  refusal the drive answered, and nothing happens). A submit may also be
+  call raises ``WriteOutcomeUnknown`` as a timeout), ``lost`` (it raises
+  ``WriteOutcomeUnknown`` and never happens), ``noop`` (the call returns,
+  nothing happens: accepted and never done), ``unsent`` (it raises
+  ``WriteNotSent``, nothing happens) or ``refuse`` (it raises
+  ``DriveError``, a refusal the drive answered, and nothing happens). A submit may also be
   refused as PikPak answers it: ``duplicate``, ``rejected`` or ``throttled`` raise
   ``SubmitRefused`` and nothing happens; ``refuse`` there is a plain
   ``DriveError``, an outcome the caller cannot tell from ``phantom``.
@@ -41,7 +43,11 @@ offline tasks a test finishes with ``finish_task``, and every write in
   another program's), for example under the name a step is about to take.
 * ``move_lag``: a move lands only at the ``move_lag``-th ``stat`` of the
   file after it (PikPak's ``batchMove`` answers at once and moves 1–2 s
-  later); the name it gets is chosen when it lands.
+  later); the name it gets is chosen when it lands. Every move sent keeps
+  its own landing, by file ID wherever the file is then (no source check,
+  no merging): ``late_moves`` counts those still to land, ``land_now``
+  lands them, and ``overlapping_writes`` lists each write of a file sent
+  while a move of it was still to land.
 """
 
 from __future__ import annotations
@@ -64,12 +70,13 @@ from module.services.downloader.cloud_drive import (
     TaskPhase,
     TaskState,
     Walk,
+    WriteNotSent,
     WriteOutcomeUnknown,
     check_name,
 )
 
 NamePolicy = Literal["auto_suffix", "reject", "allow_duplicate"]
-WriteFailure = Literal["phantom", "noop", "refuse", "duplicate", "rejected", "throttled"]
+WriteFailure = Literal["phantom", "lost", "noop", "unsent", "refuse", "duplicate", "rejected", "throttled"]
 SUBMIT_REFUSALS = ("duplicate", "rejected", "throttled")
 ROOT = ""
 
@@ -143,7 +150,8 @@ class FakeDrive:
         self._write_failures: list[WriteFailure] = []
         self._crash_in: Optional[int] = None
         self.move_lag = 0
-        self._lagging: dict[str, tuple[int, Callable[[], None]]] = {}
+        self._lagging: dict[str, list[tuple[int, Callable[[], None]]]] = {}
+        self.overlapping_writes: list[tuple[str, tuple]] = []
 
     @property
     def name_policy(self) -> Optional[NamePolicy]:
@@ -194,6 +202,15 @@ class FakeDrive:
 
     def fail_next_write(self, mode: WriteFailure) -> None:
         self._write_failures.append(mode)
+
+    def late_moves(self, file_id: str) -> int:
+        """The moves of the file sent and still to land."""
+        return len(self._lagging.get(file_id, ()))
+
+    def land_now(self, file_id: str) -> None:
+        """Land every move of the file still to land, oldest first."""
+        for _, land in self._lagging.pop(file_id, []):
+            land()
 
     def crash_after(self, calls: int) -> None:
         """The ``calls``-th drive call from now raises ``Crash`` once it
@@ -323,6 +340,8 @@ class FakeDrive:
 
     def _write(self, name: str, args: tuple, apply: Callable[[], None]) -> None:
         self._record(name, args, write=True)
+        if name in ("move", "rename", "trash", "untrash") and self._lagging.get(args[0]):
+            self.overlapping_writes.append((name, args))
         mode = self._write_failures.pop(0) if self._write_failures else None
         if mode in SUBMIT_REFUSALS:
             if name == "submit":
@@ -330,6 +349,10 @@ class FakeDrive:
             mode = "refuse"
         if mode == "refuse":
             raise DriveError(f"{name} refused")
+        if mode == "unsent":
+            raise WriteNotSent(f"{name} never left")
+        if mode == "lost":
+            raise WriteOutcomeUnknown(f"{name} timed out and never happened")
         if mode != "noop":
             apply()
         self._after()
@@ -499,14 +522,14 @@ class FakeDrive:
         return listing
 
     def _stat(self, file_id: str) -> FileStat:
-        lagging = self._lagging.get(file_id)
-        if lagging is not None:
-            left, land = lagging
-            if left > 1:
-                self._lagging[file_id] = (left - 1, land)
-            else:
-                del self._lagging[file_id]
-                land()
+        lagging = self._lagging.pop(file_id, None)
+        if lagging:
+            later = [(left - 1, land) for left, land in lagging if left > 1]
+            if later:
+                self._lagging[file_id] = later
+            for left, land in lagging:
+                if left <= 1:
+                    land()
         if self._blind.get(file_id):
             self._blind[file_id] -= 1
             return NOT_VISIBLE
@@ -594,7 +617,7 @@ class FakeDrive:
             if self.move_lag:
                 self._movable(file_id)
                 self._live_folder_or_raise(to_parent_id)
-                self._lagging[file_id] = (self.move_lag, land)
+                self._lagging.setdefault(file_id, []).append((self.move_lag, land))
             else:
                 land()
 

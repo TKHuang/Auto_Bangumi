@@ -354,6 +354,7 @@ class TestP5LegacyRestore:
                 await api.post(f"/api/v1/ledger/legacy-swaps/{swap}/restore")
         else:
             assert (await api.post(f"/api/v1/ledger/legacy-swaps/{swap}/restore")).status_code == 202
+            await original(old)
         monkeypatch.setattr(ow.drive, "untrash", original)
         await ow.tidy_pass()
         assert (await ow.ops())[-1].state is OpState.COMMITTED

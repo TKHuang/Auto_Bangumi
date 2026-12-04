@@ -8,10 +8,8 @@ official cut's own, it finishes the official cut's subtitle a switch left in
 an earlier op's ``prepared/``, and it answers ``done`` only once nothing is
 left pending. P1-E a refusal of one segment of a step (a hop, a rename, a
 move) whose earlier segments were read back stops the op for the owner at
-once, in ``placed`` and ``rolling_back`` too; a step whose earlier write of
-the refused segment may still land never compensates, stops for the owner
-after ``REFUSALS_FOR_OWNER`` refusals in a row, and is never rolled back by
-the owner while that write may land."""
+once, in ``placed`` and ``rolling_back`` too. (A write that may still land
+is never sent again at all since round 4: ``test_u5a_fix4``.)"""
 
 from __future__ import annotations
 
@@ -20,7 +18,6 @@ from sqlalchemy.ext.asyncio import async_sessionmaker
 
 from module.domain.ledger_states import FileKind, Placement, StepState
 from module.services.downloader.cloud_drive import DriveError
-from module.services.ledger_executor import REFUSALS_FOR_OWNER, WRITES_MAY_LAND
 from tests.fake_drive import Crash
 from tests.ledger_ops_helpers import Owner
 from tests.test_ledger import test_u5a_api
@@ -197,95 +194,6 @@ async def test_a_compensation_refused_after_its_rename_stops_for_the_owner(ow, a
     assert (retry.status_code, retry.json()["op_state"]) == (200, "rolled_back")
     assert ow.drive.path_of(old) == f"{SEASON}/Show S01E03.mkv"
     assert ow.drive.nodes[new].parent_id == inbox
-
-
-async def test_a_crashed_official_move_refused_in_a_row_stops_for_a_retry_only(ow, api, monkeypatch):
-    _, _, attempt, slot, _ = await waiting_release(ow)
-    old = (await official_of(ow, slot.id))[0].file_id
-    new = next(r.file_id for r in await ow.ledger(attempt) if r.kind is FileKind.VIDEO)
-    original, season = ow.drive.move, ow.folder(SEASON)
-    answers = []
-
-    async def move(file_id, parent):
-        if (file_id, parent) != (new, season):
-            return await original(file_id, parent)
-        if not answers:
-            answers.append("crash")
-            ow.drive.move_lag = 500
-            ow.drive.crash_after(1)
-            try:
-                await original(file_id, parent)
-            finally:
-                ow.drive.move_lag = 0
-        answers.append("403")
-        raise DriveError("HTTP 403 refusing the move after the restart")
-
-    monkeypatch.setattr(ow.drive, "move", move)
-    view = (await episodes(api))["E03"]
-    old_session = ow.session
-    with pytest.raises(Crash):
-        await act(api, view, "replace", view["awaiting"][0])
-    await old_session.rollback()
-    async with async_sessionmaker(old_session.bind, expire_on_commit=False)() as session:
-        restarted = Owner(session, drive=ow.drive)
-        ow.session = session
-        try:
-            op_id = (await restarted.ops())[-1].id
-            for _ in range(REFUSALS_FOR_OWNER - 1):
-                await restarted.tidy_pass()
-                assert (await restarted.ops())[-1].state.value == "running"
-            await restarted.tidy_pass()
-            assert (await restarted.ops())[-1].state.value == "needs_owner"
-            assert answers == ["crash"] + ["403"] * REFUSALS_FOR_OWNER
-            steps = await restarted.steps(op_id)
-            assert all(s.compensates is None for s in steps)
-            (failed,) = [s for s in steps if s.state is StepState.FAILED]
-            assert WRITES_MAY_LAND in failed.detail
-            assert "/recovery/" in ow.drive.path_of(old)
-            (item,) = await attention(api, "ops")
-            assert (item["op_id"], item["actions"]) == (op_id, ["retry"])
-            rollback = await api.post(f"/api/v1/ledger/ops/{op_id}/rollback")
-            assert (rollback.status_code, rollback.json()["code"]) == (422, "write_in_flight")
-            assert "/recovery/" in ow.drive.path_of(old)
-            ow.drive._lagging[new] = (0, ow.drive._lagging[new][1])
-            retry = await api.post(f"/api/v1/ledger/ops/{op_id}/retry")
-            assert (retry.status_code, retry.json()["op_state"]) == (200, "committed")
-            assert ow.drive.path_of(new) == f"{SEASON}/Show S01E03.mkv"
-            assert ow.drive.path_of(old).startswith(f"{SEASON}/.versions/")
-        finally:
-            ow.session = old_session
-
-
-async def test_a_name_taken_on_a_resend_of_the_official_move_is_never_rolled_back(ow, api, monkeypatch):
-    _, _, attempt, slot, _ = await waiting_release(ow)
-    old = (await official_of(ow, slot.id))[0].file_id
-    new = next(r.file_id for r in await ow.ledger(attempt) if r.kind is FileKind.VIDEO)
-    original, season = ow.drive.move, ow.folder(SEASON)
-
-    async def move(file_id, parent):
-        if (file_id, parent) == (new, season):
-            ow.drive.move_lag = 500
-            try:
-                await original(file_id, parent)
-            finally:
-                ow.drive.move_lag = 0
-            return
-        await original(file_id, parent)
-
-    monkeypatch.setattr(ow.drive, "move", move)
-    view = (await episodes(api))["E03"]
-    answer = await act(api, view, "replace", view["awaiting"][0])
-    op_id = answer.json()["op_id"]
-    assert (answer.status_code, answer.json()["result"]) == (202, "waiting")
-    ow.drive.put_file(season, "Show S01E03.mp4", size=5)
-    await ow.tidy_pass()
-    op = (await ow.ops())[-1]
-    assert (op.state.value, op.error_code) == ("needs_owner", "name_taken")
-    (item,) = await attention(api, "ops")
-    assert item["actions"] == ["retry"]
-    rollback = await api.post(f"/api/v1/ledger/ops/{op_id}/rollback")
-    assert (rollback.status_code, rollback.json()["code"]) == (422, "write_in_flight")
-    assert "/recovery/" in ow.drive.path_of(old)
 
 
 async def test_a_first_refusal_of_the_official_move_still_rolls_back_and_offers_rollback_after(ow, api, monkeypatch):

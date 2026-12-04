@@ -53,6 +53,13 @@ class WriteOutcomeUnknown(DriveError):
     land later."""
 
 
+class WriteNotSent(DriveError):
+    """A file write that never left: the session could not be made ready
+    or no connection to the drive was made, so the drive cannot have
+    received it. Nothing of it can land, and it is no refusal either: it
+    may be sent again."""
+
+
 class SubmitRefused(DriveError):
     """The drive answered a submit and made no task. ``reason``:
     ``duplicate`` (it already has a task of this torrent), ``rejected`` (it

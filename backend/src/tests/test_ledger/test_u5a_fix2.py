@@ -22,7 +22,11 @@ from module.services.downloader.cloud_drive import (
     FileStat,
     WriteOutcomeUnknown,
 )
-from module.services.ledger_executor import EVERY_WRITE_REFUSED
+from module.services.ledger_executor import (
+    EVERY_WRITE_REFUSED,
+    PASSES_FOR_OWNER,
+    WRITE_UNCONFIRMED,
+)
 from tests.ledger_ops_helpers import MKV
 from tests.test_ledger import test_u5a_api
 from tests.test_ledger.test_rc01_rc14_u5a import (
@@ -195,7 +199,7 @@ async def test_assign_to_an_episode_with_an_official_video_needs_the_owner(ow, a
 # P1-E
 
 
-async def test_a_later_refusal_waits_for_an_earlier_unanswered_official_move(ow, monkeypatch):
+async def test_an_unanswered_official_move_is_never_sent_again_until_it_lands(ow, monkeypatch):
     _, _, attempt, slot, member = await waiting_release(ow)
     old = (await official_of(ow, slot.id))[0].file_id
     new = next(r.file_id for r in await ow.ledger(attempt) if r.kind is FileKind.VIDEO)
@@ -220,9 +224,10 @@ async def test_a_later_refusal_waits_for_an_earlier_unanswered_official_move(ow,
     assert first.op_state == "running"
     await ow.tidy_pass()
     op = (await ow.ops())[-1]
-    assert (calls, op.state.value) == (2, "running")
+    assert (calls, op.state.value) == (1, "running")
+    assert ow.drive.late_moves(new) == 1 and ow.drive.overlapping_writes == []
     assert "/recovery/" in ow.drive.path_of(old)
-    ow.drive._lagging[new] = (0, ow.drive._lagging[new][1])
+    ow.drive.land_now(new)
     await ow.tidy_pass()
     await ow.tidy_pass()
     op = (await ow.ops())[-1]
@@ -250,7 +255,7 @@ async def test_an_official_move_refused_from_its_first_write_still_rolls_back(ow
     assert [s.file_ref for s in failed] and all(EVERY_WRITE_REFUSED in s.detail for s in failed)
 
 
-async def test_a_sent_step_without_proof_of_refusals_waits_on_a_refusal(ow, monkeypatch):
+async def test_a_sent_step_without_a_record_of_its_writes_is_never_sent_again(ow, monkeypatch):
     _, _, attempt, slot, member = await waiting_release(ow)
     new = next(r.file_id for r in await ow.ledger(attempt) if r.kind is FileKind.VIDEO)
     original, season = ow.drive.move, ow.folder(SEASON)
@@ -273,10 +278,13 @@ async def test_a_sent_step_without_proof_of_refusals_waits_on_a_refusal(ow, monk
     assert EVERY_WRITE_REFUSED not in (official.detail or "")
     await ow.session.execute(update(LedgerStep).where(LedgerStep.id == official.id).values(detail=None))
     await ow.session.commit()
-    for _ in range(3):
+    for _ in range(PASSES_FOR_OWNER - 1):
         await ow.tidy_pass()
     op = (await ow.ops())[-1]
-    assert (op.state.value, calls) == ("running", 4)
+    assert (op.state.value, calls) == ("running", 1)
+    await ow.tidy_pass()
+    op = (await ow.ops())[-1]
+    assert (op.state.value, op.error_code, calls) == ("needs_owner", WRITE_UNCONFIRMED, 1)
 
 
 # P1-F

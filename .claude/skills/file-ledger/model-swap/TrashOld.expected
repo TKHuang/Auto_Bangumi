@@ -1,10 +1,13 @@
 OldNeverTrashed fail
 SlotPlaysVerified pass
 EndsPlaying pass
+EndsWithOneVideo pass
+NothingLandsAfterTheEnd pass
+OneWriteInFlight pass
 NoSilentGap pass
 NoStrandedRefusal pass
 CommittedKeepsOld fail
 OneOfficial pass
+NoRollbackWhileEarlierPlacePending pass
 NoStaleAct pass
 RejectNeverDone pass
-NoRollbackWhileEarlierPlacePending pass

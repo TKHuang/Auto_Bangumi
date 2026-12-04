@@ -7,90 +7,99 @@
    old official video aside into ops/<op>/recovery/ (never the trash), place
    the new one under the official name, then shelve the old one into
    .versions/ (decision 1: kept, never trashed). When the new video cannot
-   go in (the name is taken, or the owner moved it away) and nothing is in
-   flight, the op compensates: the old video goes back from recovery/
-   (rolled_back); if that is blocked too, it stays in recovery/ for the
-   owner (needs_owner). REJECT trashes the release; its torrent is never
-   marked renamed (#14).
+   go in (the name is taken, the drive refused its move, or the owner moved
+   it away) and no write of it may land, the op compensates: the new video
+   goes back where the op found it (unplace), then the old one from
+   recovery/ (back): rolled_back; if that is blocked too, the old video
+   stays in recovery/ for the owner (needs_owner). REJECT trashes the
+   release; its torrent is never marked renamed (#14).
 
    The page sent the slot version it showed; a slot changed since is a
    conflict and nothing runs (stale-view).
 
-   The cloud: a move is sent, then lands later; one that lands on a taken
-   name gets "(1)". The drive may also refuse a call outright (HTTP 403):
-   nothing lands, and once the file still reads where it was and the drive
-   refused every write of the step so far (every_write_refused, kept in the
-   step's detail across passes, taken off before each write is sent and put
-   back only on a refusal), the step gives up (write_refused): the official
-   move rolls the op back, any other step stops it for the owner. A write
-   the drive accepted, never answered or a crash cut off may still land: no
-   later refusal makes the op compensate while it may. After MaxRefusals
-   refusals in a row such a step stops for the owner instead (Exit,
-   writes_may_land), who may retry it but never roll it back (OwnerRollback)
-   while a write of the official move may land. The op never stays running
-   with nothing left to send. The owner may save another video under the official
-   name at any time, and may move the new video away before it lands. The
-   executor may crash after any action: the call it was about to make is
-   lost, the database (the step marked sent) and the cloud stay; a rerun
-   reads each file by its ID (stat) and resends a move that never landed.
+   The cloud (u2-pikpak-contract.md): a write the drive accepts lands later,
+   by file ID, wherever the file is then, in any order with any other write:
+   nothing here assumes PikPak lands one account's writes in order, merges a
+   write sent twice, or drops one whose file left the folder it was sent
+   from. A write onto a taken official name gets "(1)". The drive may refuse
+   a call outright (HTTP 403): nothing lands. A call may also never leave
+   (WriteNotSent): nothing lands. A crash may cut a call off after the step
+   was marked sent: it may never reach the drive. The owner may save
+   another video under the official name at any time and may move the new
+   video away while no write of it is in flight. inflight counts, per file
+   and step, the writes the drive accepted that have not landed.
+
+   The executor keeps one write per file open (open: _Writes.open), recorded
+   before the call and closed only by a refusal, a write that never left,
+   or a read that shows it landed; while it is open nothing of the file is
+   sent, judged or compensated. A write that does not land stops the op for
+   the owner (Unconfirmed, write_unconfirmed), who may retry (read again)
+   but never roll it back. Only the owner's own move of the file where the
+   write was going (outside this model) closes a write that never lands.
 
    services/ledger_executor.py: Send is _check_name / _guard_official then
-   _send (taking every_write_refused off), Refuse is _send's DriveError
-   (putting it back when it was on), GiveUp is _settled then _stop, Exit is
-   _settled after REFUSALS_FOR_OWNER refusals, OwnerRollback is
-   LedgerExecutor.rollback (writes_may_land), Read is the stat that opens each pass of _step, the place branch
-   is verify_step with _bind_member (the slot follows), Back is _compensate
-   after _roll_back_after, the tail's Read is _commit with _project_torrent. *)
+   _send (open set, every_write_refused taken off), Call the drive taking
+   it, Refuse and Unsent _send's DriveError and WriteNotSent (_close), Read
+   the stat that opens each pass of _step with _open_write (_lands), GiveUp
+   _stop after a refusal, Unconfirmed _unlanded after PASSES_FOR_OWNER,
+   OwnerRetry LedgerExecutor.retry, OwnerRollback LedgerExecutor.rollback
+   (writes_may_land), the place branch verify_step with _bind_member, unplace
+   and back _compensate after _roll_back_after, the tail's Read _commit with
+   _project_torrent. *)
 EXTENDS Naturals, FiniteSets
 
-CONSTANTS TRASH_OLD,       \* bug: the old official video goes to the trash (before the ledger, #9)
-          NO_COMPENSATE,   \* bug: a new video that cannot go in leaves the episode empty
-          IGNORE_SHOWN,    \* bug: a decision from a stale page runs anyway
-          DONE_ON_REJECT,  \* bug: a rejected release's torrent is marked renamed
-          REFUSED_WAITS,   \* bug: a required step the drive refused waits, running, for ever
-          FORGETS_LANDING, \* bug: a later pass forgets an earlier write of the step may still land
-          UNPROVEN_WAITS,  \* bug: a step whose earlier write may land waits on refusals for ever
-          BLIND_ROLLBACK   \* bug: the owner rolls back while the official move may still land
+CONSTANTS TRASH_OLD,          \* bug: the old official video goes to the trash (before the ledger, #9)
+          NO_COMPENSATE,      \* bug: a new video that cannot go in leaves the episode empty
+          IGNORE_SHOWN,       \* bug: a decision from a stale page runs anyway
+          DONE_ON_REJECT,     \* bug: a rejected release's torrent is marked renamed
+          REFUSED_WAITS,      \* bug: a required step the drive refused waits, running, for ever
+          RESENDS_WHILE_OPEN, \* bug: a write is sent again while an earlier one may still land
+          UNLANDED_WAITS,     \* bug: a write that never lands leaves the op running for ever
+          BLIND_ROLLBACK      \* bug: the owner rolls back while the official move may still land
 
 Files == {"Old", "New", "Stranger"}
 Ours == {"Old", "New"}
 Kinds == {"replace", "switch", "reject"}
 Terminal == {"committed", "rolled_back", "needs_owner", "conflict", "stranded"}
-\* REFUSALS_FOR_OWNER in the code (4); any bound shows the exit.
-MaxRefusals == 2
+\* Accepted writes of one file and step at most in flight; only a resend
+\* while one is open (RESENDS_WHILE_OPEN) reaches 2.
+MaxInFlight == 2
 
-\* allRefused: the steps whose every write so far the drive refused
-\* (every_write_refused in the step's detail); clean: the file's call being
-\* made was sent with it on. refusals: refusals in a row of the current
-\* step; mayLand: the op stopped for the owner while a write of the step
-\* that stopped may still land (writes_may_land); stoppedAt: that step.
-VARIABLES kind, loc, nm, inflight, calling, pc, st, slot, done, version, stale, refused, allRefused, clean,
-          refusals, mayLand, stoppedAt
+VARIABLES kind, loc, nm, inflight, calling, open, pc, st, slot, done, version, stale, refused, allRefused,
+          clean, mayLand, stoppedAt
 
-vars == <<kind, loc, nm, inflight, calling, pc, st, slot, done, version, stale, refused, allRefused, clean,
-          refusals, mayLand, stoppedAt>>
+vars == <<kind, loc, nm, inflight, calling, open, pc, st, slot, done, version, stale, refused, allRefused,
+          clean, mayLand, stoppedAt>>
 
 NewFrom == IF kind = "switch" THEN "shelf" ELSE "inbox"
 OldShelf == IF TRASH_OLD THEN "trash" ELSE "shelf"
 
-F(s) == IF s \in {"prepare", "place", "trash"} THEN "New" ELSE "Old"
-Src(s) == CASE s = "prepare" -> NewFrom
-            [] s = "aside" -> "season"
-            [] s = "place" -> "prepared"
-            [] s = "tail" -> "recovery"
-            [] s = "back" -> "recovery"
-            [] s = "trash" -> "inbox"
+Steps == {"prepare", "aside", "place", "tail", "unplace", "back", "trash"}
+F(s) == IF s \in {"prepare", "place", "unplace", "trash"} THEN "New" ELSE "Old"
+\* Where the step may find its file (a compensation: wherever the op's
+\* steps of it may have left it).
+Srcs(s) == CASE s = "prepare" -> {NewFrom}
+             [] s = "aside" -> {"season"}
+             [] s = "place" -> {"prepared"}
+             [] s = "tail" -> {"recovery"}
+             [] s = "unplace" -> {"prepared", "season"}
+             [] s = "back" -> {"recovery"}
+             [] s = "trash" -> {"inbox"}
 Dst(s) == CASE s = "prepare" -> "prepared"
             [] s = "aside" -> "recovery"
             [] s = "place" -> "season"
             [] s = "tail" -> OldShelf
+            [] s = "unplace" -> NewFrom
             [] s = "back" -> "season"
             [] s = "trash" -> "trash"
-Steps == {"prepare", "aside", "place", "tail", "back", "trash"}
 
 \* Some file holds the official name in the Season folder.
 NameHeld == \E f \in Files : loc[f] = "season" /\ nm[f] = "ok"
 StrangerHolds == loc["Stranger"] = "season"
+InFlight(f) == {s \in Steps : inflight[f][s] > 0}
+\* The read shows the file's open write spent (_lands): it is where the
+\* write takes it.
+Landed(f) == open[f] # "none" /\ loc[f] = Dst(open[f])
 
 Init ==
   /\ kind \in Kinds
@@ -98,8 +107,9 @@ Init ==
                               [] f = "New" -> IF kind = "switch" THEN "shelf" ELSE "inbox"
                               [] OTHER -> "elsewhere"]
   /\ nm = [f \in Files |-> "ok"]
-  /\ inflight = [f \in Files |-> "none"]
+  /\ inflight = [f \in Files |-> [s \in Steps |-> 0]]
   /\ calling = [f \in Files |-> "none"]
+  /\ open = [f \in Files |-> "none"]
   /\ pc = "open"
   /\ st = "todo"
   /\ slot = "Old"
@@ -109,7 +119,6 @@ Init ==
   /\ refused = "none"
   /\ allRefused = Steps
   /\ clean = [f \in Files |-> FALSE]
-  /\ refusals = 0
   /\ mayLand = FALSE
   /\ stoppedAt = "none"
 
@@ -121,150 +130,166 @@ Decide ==
   /\ IF version = 0 \/ IGNORE_SHOWN
        THEN /\ pc' = First /\ st' = "todo" /\ stale' = (version # 0)
        ELSE /\ pc' = "conflict" /\ UNCHANGED <<st, stale>>
-  /\ UNCHANGED <<kind, loc, nm, inflight, calling, slot, done, version, refused, allRefused, clean, refusals,
+  /\ UNCHANGED <<kind, loc, nm, inflight, calling, open, slot, done, version, refused, allRefused, clean,
                  mayLand>>
 
 \* Another change of the slot (a refresh, another tab) before the decision.
 Interfere ==
   /\ pc = "open" /\ version = 0
   /\ version' = 1
-  /\ UNCHANGED <<kind, loc, nm, inflight, calling, pc, st, slot, done, stale, refused, allRefused, clean,
-                 refusals, mayLand>>
+  /\ UNCHANGED <<kind, loc, nm, inflight, calling, open, pc, st, slot, done, stale, refused, allRefused, clean,
+                 mayLand>>
 
 Go(s) == pc' = s /\ st' = "todo"
-\* _stop: writes_may_land when a write of the step the drive did not refuse
-\* has not put its file where it was going (Writes.may_land_beyond).
-Stop == pc' = "needs_owner" /\ UNCHANGED st
-        /\ mayLand' = (st = "sent" /\ pc \notin allRefused /\ loc[F(pc)] # Dst(pc))
-\* _roll_back_after: a new video that cannot go in, by what the executor
-\* knows (never what is in flight): its official move never sent, every
-\* write of it refused, or the file lost; the old video comes back from
-\* recovery/. Any other stop of the official move waits for the owner.
-CannotPlace == IF NO_COMPENSATE THEN Stop ELSE Go("back") /\ UNCHANGED mayLand
+Stop == pc' = "needs_owner" /\ UNCHANGED <<st, mayLand>>
+\* _roll_back_after: the new video cannot go in and no write of it may land
+\* (its official move never sent, every write of it refused, or the file
+\* lost); the new video goes back first (unplace) unless it is lost.
+Compensate == IF loc["New"] \in Srcs("unplace") THEN Go("unplace") ELSE Go("back")
+CannotPlace == IF NO_COMPENSATE THEN Stop ELSE Compensate /\ UNCHANGED mayLand
 
-\* _check_name / _guard_official, then the step is marked sent (committed)
-\* and the move is called. A sent step whose file is still at its source is
-\* sent again by a later pass.
+\* _check_name / _guard_official, then the step is marked sent with its
+\* write open (committed) and the call made; never while a write of the
+\* file is open.
 Send(s) ==
-  /\ pc = s /\ loc[F(s)] = Src(s) /\ calling[F(s)] = "none" /\ refusals < MaxRefusals
+  /\ pc = s /\ loc[F(s)] \in Srcs(s) /\ calling[F(s)] = "none"
+  /\ open[F(s)] = "none" \/ (RESENDS_WHILE_OPEN /\ inflight[F(s)][s] < MaxInFlight)
   /\ IF s \in {"aside", "place", "back"} /\ StrangerHolds
        THEN /\ IF s = "place" /\ st = "todo" THEN CannotPlace ELSE Stop
-            /\ UNCHANGED <<calling, allRefused, clean>>
+            /\ UNCHANGED <<calling, open, allRefused, clean>>
        ELSE /\ st' = "sent"
             /\ calling' = [calling EXCEPT ![F(s)] = s]
+            /\ open' = [open EXCEPT ![F(s)] = s]
             /\ allRefused' = allRefused \ {s}
             /\ clean' = [clean EXCEPT ![F(s)] = s \in allRefused]
             /\ UNCHANGED <<pc, mayLand>>
-  /\ UNCHANGED <<kind, loc, nm, inflight, slot, done, version, stale, refused, refusals>>
+  /\ UNCHANGED <<kind, loc, nm, inflight, slot, done, version, stale, refused>>
 
+\* The drive takes the call (it answers, or the answer is lost): the write
+\* is in flight and stays open.
 Call(f) ==
   /\ calling[f] # "none"
-  /\ inflight' = [inflight EXCEPT ![f] = calling[f]]
+  /\ inflight' = [inflight EXCEPT ![f][calling[f]] = @ + 1]
   /\ calling' = [calling EXCEPT ![f] = "none"]
-  /\ refusals' = 0
-  /\ UNCHANGED <<kind, loc, nm, pc, st, slot, done, version, stale, refused, allRefused, clean, mayLand>>
+  /\ UNCHANGED <<kind, loc, nm, open, pc, st, slot, done, version, stale, refused, allRefused, clean, mayLand>>
 
-\* The drive refuses the call (HTTP 403): nothing is in flight, nothing lands;
+\* The drive refuses the call (HTTP 403), or it never left (WriteNotSent):
+\* nothing is in flight, nothing lands, the write is closed;
 \* every_write_refused goes back on when it was on as the call was sent.
-Refuse(f) ==
+NotDone(f, isRefusal) ==
   /\ calling[f] # "none"
-  /\ refused' = calling[f]
+  /\ refused' = IF isRefusal THEN calling[f] ELSE refused
   /\ calling' = [calling EXCEPT ![f] = "none"]
+  /\ open' = [open EXCEPT ![f] = "none"]
   /\ allRefused' = IF clean[f] THEN allRefused \cup {calling[f]} ELSE allRefused
   /\ clean' = [clean EXCEPT ![f] = FALSE]
-  /\ refusals' = IF refusals < MaxRefusals THEN refusals + 1 ELSE refusals
   /\ UNCHANGED <<kind, loc, nm, inflight, pc, st, slot, done, version, stale, mayLand>>
+Refuse(f) == NotDone(f, TRUE)
+Unsent(f) == NotDone(f, FALSE)
 
-\* _refused_for_good: after the settle delays the file still reads at its
-\* source and the drive refused every write of the step (it knows nothing
-\* of what is in flight): the official move rolls back as when it was never
-\* sent, any other step stops for the owner.
+\* _stop after a refusal: the file still reads where the step found it and
+\* no write of it is open (none was when it was sent). The official move
+\* rolls back when the drive refused every write of it; any other step
+\* stops for the owner.
 GiveUp(s) ==
   /\ pc = s /\ st = "sent" /\ refused = s
-  /\ calling[F(s)] = "none" /\ loc[F(s)] = Src(s)
-  /\ FORGETS_LANDING \/ s \in allRefused
+  /\ calling[F(s)] = "none" /\ open[F(s)] = "none" /\ loc[F(s)] \in Srcs(s)
   /\ IF REFUSED_WAITS THEN pc' = "stranded" /\ UNCHANGED <<st, mayLand>>
-     ELSE IF s = "place" THEN CannotPlace ELSE Stop
-  /\ refusals' = 0
-  /\ UNCHANGED <<kind, loc, nm, inflight, calling, slot, done, version, stale, refused, allRefused, clean>>
+     ELSE IF s = "place" /\ s \in allRefused THEN CannotPlace ELSE Stop
+  /\ UNCHANGED <<kind, loc, nm, inflight, calling, open, slot, done, version, stale, refused, allRefused, clean>>
 
-\* _settled after REFUSALS_FOR_OWNER refusals in a row of a step whose
-\* earlier write may still land: it stops for the owner, never compensated.
-Exit(s) ==
-  /\ pc = s /\ st = "sent" /\ refused = s /\ refusals = MaxRefusals
-  /\ calling[F(s)] = "none" /\ loc[F(s)] = Src(s)
-  /\ s \notin allRefused
-  /\ IF UNPROVEN_WAITS THEN pc' = "stranded" /\ UNCHANGED <<st, mayLand>> ELSE Stop
-  /\ refusals' = 0
-  /\ UNCHANGED <<kind, loc, nm, inflight, calling, slot, done, version, stale, refused, allRefused, clean>>
+\* _unlanded after PASSES_FOR_OWNER passes (any bound shows it): the
+\* step's open write has not landed; the op stops for the owner with the
+\* step still sent (writes_may_land).
+Unconfirmed(s) ==
+  /\ pc = s /\ calling[F(s)] = "none" /\ open[F(s)] # "none" /\ ~Landed(F(s))
+  /\ IF UNLANDED_WAITS THEN pc' = "stranded" /\ UNCHANGED mayLand
+     ELSE pc' = "needs_owner" /\ mayLand' = TRUE
+  /\ UNCHANGED <<kind, loc, nm, inflight, calling, open, st, slot, done, version, stale, refused, allRefused,
+                 clean>>
+
+\* LedgerExecutor.retry: the op goes on from the step it stopped at, which
+\* reads its file first.
+OwnerRetry ==
+  /\ pc = "needs_owner" /\ stoppedAt \in Steps
+  /\ \A f \in Files : calling[f] = "none"
+  /\ pc' = stoppedAt /\ st' = "sent" /\ mayLand' = FALSE /\ refused' = "none"
+  /\ UNCHANGED <<kind, loc, nm, inflight, calling, open, slot, done, version, stale, allRefused, clean>>
 
 \* LedgerExecutor.rollback of an op that stopped at its official move: the
-\* old video comes back from recovery/; refused while a write of the
-\* official move may still land (writes_may_land, a step sent).
+\* new video goes back, then the old one from recovery/; refused while a
+\* write may still land (writes_may_land: a step sent).
 OwnerRollback ==
   /\ pc = "needs_owner" /\ stoppedAt = "place" /\ kind # "reject"
   /\ slot = "Old" /\ loc["Old"] = "recovery"
   /\ \A f \in Files : calling[f] = "none"
-  /\ BLIND_ROLLBACK \/ ~mayLand
-  /\ Go("back") /\ refusals' = 0
-  /\ UNCHANGED <<kind, loc, nm, inflight, calling, slot, done, version, stale, refused, allRefused, clean, mayLand>>
-
-\* PikPak lands the move later, in order: a move of a file no longer where
-\* the call found it does nothing; a taken official name gives "(1)".
-Land(f) ==
-  /\ inflight[f] # "none"
-  /\ LET s == inflight[f] IN
-       IF loc[f] = Src(s)
-         THEN /\ loc' = [loc EXCEPT ![f] = Dst(s)]
-              /\ nm' = [nm EXCEPT ![f] = IF Dst(s) = "season" /\ NameHeld THEN "bad" ELSE "ok"]
-         ELSE UNCHANGED <<loc, nm>>
-  /\ inflight' = [inflight EXCEPT ![f] = "none"]
-  /\ UNCHANGED <<kind, calling, pc, st, slot, done, version, stale, refused, allRefused, clean, refusals,
+  /\ BLIND_ROLLBACK \/ (~mayLand /\ \A f \in Ours : open[f] = "none")
+  /\ Compensate
+  /\ UNCHANGED <<kind, loc, nm, inflight, calling, open, slot, done, version, stale, refused, allRefused, clean,
                  mayLand>>
 
-\* stat of the step's own file: verified only at its target, under its name;
-\* a file gone elsewhere (the owner moved it) is lost.
+\* PikPak lands one accepted write, by file ID, wherever the file is: any
+\* write in flight, in any order. A file already in the folder stays; a
+\* taken official name gives "(1)".
+Land(f, s) ==
+  /\ inflight[f][s] > 0 /\ loc[f] # "trash"
+  /\ IF loc[f] = Dst(s)
+       THEN UNCHANGED <<loc, nm>>
+       ELSE /\ loc' = [loc EXCEPT ![f] = Dst(s)]
+            /\ nm' = [nm EXCEPT ![f] = IF Dst(s) = "season" /\ NameHeld THEN "bad" ELSE "ok"]
+  /\ inflight' = [inflight EXCEPT ![f][s] = @ - 1]
+  /\ UNCHANGED <<kind, calling, open, pc, st, slot, done, version, stale, refused, allRefused, clean, mayLand>>
+
+\* stat of the step's own file (_open_write first): an open write that the
+\* read shows landed is closed; while one is open and not landed nothing
+\* is judged. Verified only at its target, under its name; a file gone
+\* elsewhere (the owner moved it) is lost.
 Read(s) ==
-  /\ pc = s /\ calling[F(s)] = "none" /\ loc[F(s)] # Src(s)
+  /\ pc = s /\ calling[F(s)] = "none" /\ loc[F(s)] \notin Srcs(s)
+  /\ open[F(s)] = "none" \/ Landed(F(s))
   /\ st = "sent" \/ loc[F(s)] = "other"
+  /\ open' = [open EXCEPT ![F(s)] = "none"]
   /\ IF loc[F(s)] = Dst(s) /\ nm[F(s)] = "ok"
        THEN /\ CASE s = "prepare" -> Go("aside") /\ UNCHANGED <<slot, done>>
                    [] s = "aside" -> Go("place") /\ UNCHANGED <<slot, done>>
                    [] s = "place" -> Go("tail") /\ slot' = "New" /\ UNCHANGED done
                    [] s = "tail" -> pc' = "committed" /\ done' = TRUE /\ UNCHANGED <<st, slot>>
+                   [] s = "unplace" -> Go("back") /\ UNCHANGED <<slot, done>>
                    [] s = "back" -> pc' = "rolled_back" /\ UNCHANGED <<st, slot, done>>
                    [] s = "trash" -> pc' = "committed" /\ done' = DONE_ON_REJECT /\ UNCHANGED <<st, slot>>
             /\ UNCHANGED mayLand
        ELSE /\ IF s = "place" /\ loc["New"] = "other" THEN CannotPlace ELSE Stop
             /\ UNCHANGED <<slot, done>>
-  /\ refusals' = 0
   /\ UNCHANGED <<kind, loc, nm, inflight, calling, version, stale, refused, allRefused, clean>>
 
 \* The owner saves another video under the official name.
 StrangerTakes ==
   /\ pc \notin Terminal /\ loc["Stranger"] = "elsewhere" /\ ~NameHeld
   /\ loc' = [loc EXCEPT !["Stranger"] = "season"]
-  /\ UNCHANGED <<kind, nm, inflight, calling, pc, st, slot, done, version, stale, refused, allRefused, clean,
-                 refusals, mayLand>>
+  /\ UNCHANGED <<kind, nm, inflight, calling, open, pc, st, slot, done, version, stale, refused, allRefused,
+                 clean, mayLand>>
 
-\* The owner moves the new video away before it is in the Season folder.
+\* The owner moves the new video away before it is in the Season folder,
+\* while no write of it is in flight.
 StealNew ==
   /\ pc \notin Terminal /\ loc["New"] \in {"inbox", "shelf", "prepared"}
-  /\ inflight["New"] = "none" /\ calling["New"] = "none"
+  /\ InFlight("New") = {} /\ calling["New"] = "none"
   /\ loc' = [loc EXCEPT !["New"] = "other"]
-  /\ UNCHANGED <<kind, nm, inflight, calling, pc, st, slot, done, version, stale, refused, allRefused, clean,
-                 refusals, mayLand>>
+  /\ UNCHANGED <<kind, nm, inflight, calling, open, pc, st, slot, done, version, stale, refused, allRefused,
+                 clean, mayLand>>
 
+\* The process dies with a call under way: it never reaches the drive; the
+\* step stays sent with its write open.
 Crash ==
   /\ \E f \in Files : calling[f] # "none"
   /\ calling' = [f \in Files |-> "none"]
-  /\ refusals' = 0
-  /\ UNCHANGED <<kind, loc, nm, inflight, pc, st, slot, done, version, stale, refused, allRefused, clean, mayLand>>
+  /\ UNCHANGED <<kind, loc, nm, inflight, open, pc, st, slot, done, version, stale, refused, allRefused, clean,
+                 mayLand>>
 
 Act ==
-  \/ Decide \/ Interfere \/ StrangerTakes \/ StealNew \/ Crash \/ OwnerRollback
-  \/ \E s \in Steps : Send(s) \/ Read(s) \/ GiveUp(s) \/ Exit(s)
-  \/ \E f \in Ours : Call(f) \/ Land(f) \/ Refuse(f)
+  \/ Decide \/ Interfere \/ StrangerTakes \/ StealNew \/ Crash \/ OwnerRetry \/ OwnerRollback
+  \/ \E s \in Steps : Send(s) \/ Read(s) \/ GiveUp(s) \/ Unconfirmed(s)
+  \/ \E f \in Ours : Call(f) \/ Refuse(f) \/ Unsent(f) \/ \E s \in Steps : Land(f, s)
 
 \* The step an op stopped at, for the owner's answer.
 Next == Act /\ stoppedAt' = IF pc' = "needs_owner" /\ pc # "needs_owner" THEN pc ELSE stoppedAt
@@ -273,29 +298,42 @@ Spec == Init /\ [][Next]_vars
 
 \* Decision 1 and #9: the old official video is never in the trash.
 OldNeverTrashed == loc["Old"] # "trash"
-\* The slot plays its file: the new one only once it is verified in place.
+\* The slot plays its file: the new one only while it is in place, ever after.
 SlotPlaysVerified == slot = "New" => loc["New"] = "season" /\ nm["New"] = "ok"
-\* An op that ended by itself leaves the slot's video under the official name.
+\* An op that ended by itself leaves the slot's video under the official
+\* name, and nothing that lands later moves it.
 EndsPlaying == pc \in {"committed", "rolled_back"} /\ kind # "reject"
                  => loc[slot] = "season" /\ nm[slot] = "ok"
+\* An op that ended by itself leaves one of the two videos in the Season
+\* folder, for good: no write of it lands a second one there later.
+EndsWithOneVideo == pc \in {"committed", "rolled_back"}
+                      => Cardinality({f \in Ours : loc[f] = "season"}) = 1
+\* No write of an op that ended may still land.
+NothingLandsAfterTheEnd == pc \in {"committed", "rolled_back"}
+                             => \A f \in Ours : InFlight(f) = {} /\ calling[f] = "none"
+\* At most one write of a file is in flight or under way.
+OneWriteInFlight == \A f \in Ours :
+                      /\ \A s \in Steps : inflight[f][s] <= 1
+                      /\ Cardinality(InFlight(f)) + (IF calling[f] = "none" THEN 0 ELSE 1) <= 1
 \* The episode is left without its video only when another file holds the
-\* name (the owner's) or the drive refused a move, and then the old one
-\* waits in recovery/ for the owner.
+\* name, the drive refused a move, a write has not landed or the owner took
+\* the new video away while it went back, and then the old one waits in
+\* recovery/ for the owner.
 NoSilentGap == pc = "needs_owner" /\ ~(\E f \in Ours : loc[f] = "season" /\ nm[f] = "ok")
-                 => (StrangerHolds \/ refused # "none") /\ loc["Old"] \in {"recovery", "season"}
-\* A step the drive refused never leaves the op running with nothing to send:
-\* it rolls back or stops for the owner (/ledger/attention).
+                 => (StrangerHolds \/ refused # "none" \/ mayLand
+                     \/ (loc["New"] = "other" /\ stoppedAt = "unplace"))
+                    /\ loc["Old"] \in {"recovery", "season"}
+\* The op never stays running with nothing it may do: a refusal or a write
+\* that does not land stops it for the owner (/ledger/attention).
 NoStrandedRefusal == pc # "stranded"
 \* Committed REPLACE or SWITCH: the new video plays, the old one is on the shelf.
 CommittedKeepsOld == pc = "committed" /\ kind # "reject" => slot = "New" /\ loc["Old"] = "shelf"
 \* Never two videos under the official name.
 OneOfficial == Cardinality({f \in Files : loc[f] = "season" /\ nm[f] = "ok"}) <= 1
-\* No compensation while the new video's official move may still land: the
-\* old video would come back under the name the new one then takes. A move
-\* sent again after the new video already landed does nothing (Land: one
-\* account's moves land in order), so only one that still finds it in
-\* prepared/ counts.
-NoRollbackWhileEarlierPlacePending == pc = "back" => ~(inflight["New"] = "place" /\ loc["New"] = Src("place"))
+\* No compensation while a write of the new video's official move may still
+\* land, whatever the file reads now.
+NoRollbackWhileEarlierPlacePending == pc \in {"unplace", "back"}
+                                        => inflight["New"]["place"] = 0 /\ calling["New"] # "place"
 \* stale-view: a decision from a page that showed another version never runs.
 NoStaleAct == ~stale
 \* #14: a rejected release's torrent is never marked renamed.
@@ -307,5 +345,6 @@ NeverRolledBack == pc # "rolled_back"
 NeverNeedsOwner == pc # "needs_owner"
 NeverConflict == pc # "conflict"
 NeverWaitsForLanding == ~(pc = "needs_owner" /\ mayLand)
-NeverOwnerRollsBack == ~(pc = "back" /\ stoppedAt = "place")
+NeverOwnerRollsBack == ~(pc \in {"unplace", "back"} /\ stoppedAt = "place")
+NeverCommitsAfterAStop == ~(pc = "committed" /\ stoppedAt # "none")
 =============================================================================
