@@ -25,7 +25,10 @@ video left to place is done.
    bound to the slot (``cloud_file.slot_id``), each video with a member
    ``disposition='awaiting_owner'`` bound to its file, for the version
    center (U5) to replace, switch or reject. An episode another op is
-   changing waits for the next pass.
+   changing (a release before it stopped for the owner, ``needs_owner``)
+   waits for the next pass with its files in the inbox; the attempt's
+   other episodes are placed meanwhile, and its torrent is not done while
+   a video of it waits.
 3. The other episodes get one PLACE (``ledger_plan.plan_place``): per
    episode one video takes the official name (uncensored first), the
    release's other videos go to ``.versions/<official> - <label><ext>``,
@@ -33,6 +36,13 @@ video left to place is done.
    required. The op, its members and its official names are written in
    one turn (``LedgerExecutor.open_op``), then ``LedgerExecutor.run`` moves
    the files.
+
+A file is tidied only while it is still under its attempt's inbox folder:
+the owner may move the download's folder, with its files, out of the inbox
+(their own parent IDs do not change). Each file is read up its parent chain
+(``CloudDrive.is_under``) before the op is opened, out of the queue; one
+that left is let go of (``placement='gone'``, ``moved_elsewhere``) and never
+moved, one whose place a read cannot tell waits for the next pass.
 
 A Season folder outside the library (``downloader.path``) is never tidied
 into.
@@ -83,6 +93,7 @@ from module.domain.ledger_states import (
     MemberBinding,
     MemberDisposition,
     Placement,
+    Seen,
 )
 from module.domain.models.bangumi import Bangumi
 from module.domain.models.episode_version import (
@@ -130,6 +141,8 @@ class _Context:
     rel_paths: dict[int, str]
     manifest_indexes: dict[int, Optional[int]]
     positions: dict[int, tuple[Optional[str], Optional[str]]]
+    file_ids: dict[int, str]
+    inbox_folder_id: Optional[str]
 
 
 @dataclass
@@ -211,6 +224,9 @@ class TidyService:
             logger.warning("[tidy] attempt %s: %s is outside the library %s; left in the inbox",
                            attempt_id, context.save_path, self.library)
             return None
+        context = await self._still_in_inbox(context)
+        if context is None:
+            return None
         manifest = await self.inbox_service.manifest_for_attempt(attempt_id)
         entries = {} if manifest is None else {e.index: e.rel_path for e in manifest.files}
         paths = {ref: entries.get(index) for ref, index in context.manifest_indexes.items()}
@@ -264,7 +280,40 @@ class TidyService:
             rel_paths={f.id: f.source_rel_path or (f.seen_name or "") for f in rows},
             manifest_indexes={f.id: f.manifest_index for f in rows},
             positions={f.id: (f.seen_parent_id, f.seen_name) for f in rows},
+            file_ids={f.id: f.file_id for f in rows},
+            inbox_folder_id=attempt.inbox_folder_id,
         )
+
+    async def _still_in_inbox(self, context: _Context) -> Optional[_Context]:
+        """Out of the queue: each file read up its parent chain to the
+        attempt's inbox folder. Files that left it are let go of
+        (``placement='gone'``), then the attempt is read again; None when a
+        read cannot tell, or nothing is left to tidy."""
+        if context.inbox_folder_id is None:
+            return None
+        left: list[tuple[int, Seen, Optional[str], Optional[str]]] = []
+        for ref, file_id in context.file_ids.items():
+            found = await self.drive.stat(file_id)
+            if found.seen is Seen.NOT_VISIBLE:
+                return None
+            if found.seen is not Seen.LIVE or found.entry is None:
+                continue
+            if found.entry.parent_id == context.inbox_folder_id:
+                continue
+            under = await self.drive.is_under(file_id, context.inbox_folder_id)
+            if under is None:
+                return None
+            if under is False:
+                parent, name = found.position
+                left.append((ref, found.seen, parent, name))
+        if not left:
+            return context
+        async with self._turn():
+            for ref, seen, parent, name in left:
+                if await self.repo.release_inbox_file(ref, seen, parent_id=parent, name=name):
+                    logger.warning("[tidy] attempt %s: file %s moved_elsewhere: it left the inbox folder (now in "
+                                   "%s as %r); never tidied", context.attempt_id, ref, parent, name)
+            return await self._read(context.attempt_id)
 
     async def _problem(self, context: _Context, classification: Classification,
                        problem: Optional[AttemptProblem] = None, message: Optional[str] = None) -> TidyResult:
@@ -332,9 +381,9 @@ class TidyService:
             if slot is None:
                 return None
             if slot.op_id is not None:
-                logger.info("[tidy] attempt %s: op %s is changing slot %s; next pass", context.attempt_id,
-                            slot.op_id, slot_id)
-                return None
+                logger.info("[tidy] attempt %s: op %s is changing slot %s; its files wait for the next pass",
+                            context.attempt_id, slot.op_id, slot_id)
+                continue
             name = slot.official_name
             if await self._occupied(slot, season_id, name):
                 await self._wait_for_owner(context, slot_id, by_slot[slot_id])

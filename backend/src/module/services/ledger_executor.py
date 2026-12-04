@@ -25,6 +25,11 @@ taken name ``name(1).ext`` (``u2-pikpak-contract.md``), so:
 * a file read in the shared folder under another name (``(1)``),
   somewhere the step did not put it, trashed or gone, stops the op
   ``needs_owner`` with what the read showed on the file's row;
+* a file the op takes from the inbox moves only while it is still under
+  its attempt's inbox folder: before the first call that takes it from
+  there, a file whose folder the owner moved out of the inbox (its own
+  parent ID unchanged) is read up its parent chain (``is_under``) and
+  stops ``moved_elsewhere``; never moved out of the owner's folder;
 * a file is renamed only inside the op's own ``ops/<op>/prepared/`` (or
   ``recovery/``): a step into a shared folder whose file has another name
   takes it through ``prepared/`` first, since a move keeps the name.
@@ -35,9 +40,12 @@ op) becomes active and the official name the slot reserved becomes its
 current one; the op is ``placed``. The op is ``committed`` only once every
 required step is verified (the release's other videos on ``.versions/``
 too), and only then is the attempt's torrent marked renamed, and only when
-no video of the attempt is left in the inbox. Subtitles are never required
-and move after every video: one that cannot move ends ``failed``
-(``subtitle_failed: ...``) and stops nothing.
+no video of the attempt is left in the inbox (a PLACE only). Subtitles are
+never required and move after every video: one that cannot move ends
+``failed`` (``subtitle_failed: ...``) and stops nothing. A subtitle whose
+write the drive refused and that still reads where it was after every
+settle read fails ``subtitle_failed: write_refused``; a write the drive
+accepted that lands late (``move_lag``) is only waited for.
 
 ``recover_running_ops`` runs every ``planned``, ``running`` and ``placed``
 op of the drive's account again from what the cloud shows: a step sent
@@ -73,6 +81,7 @@ from module.domain.ledger_plan import OpPlan
 from module.domain.ledger_states import (
     FileKind,
     MemberDisposition,
+    OpKind,
     OpState,
     Placement,
     Seen,
@@ -104,6 +113,7 @@ FILE_LOST = "file_lost"
 MOVED_ELSEWHERE = "moved_elsewhere"
 LEDGER_REFUSED = "ledger_refused"
 UNSUPPORTED = "unsupported_action"
+WRITE_REFUSED = "write_refused"
 
 
 def stem_key(name: str) -> str:
@@ -163,6 +173,8 @@ class _File:
     id: int
     file_id: str
     kind: FileKind
+    inbox_folder_id: Optional[str] = None
+    """The attempt's inbox folder, while the file is ``inbox``."""
 
 
 @dataclass(frozen=True)
@@ -303,7 +315,7 @@ class LedgerExecutor:
                 op = await self.repo.get_op(op_id)
                 state = OpState(op.state)
                 steps = [_Step.of(s) for s in await self.repo.steps(op_id)]
-                files = {f.id: _File(f.id, f.file_id, FileKind(f.kind))
+                files = {f.id: _File(f.id, f.file_id, FileKind(f.kind), await self._inbox_of(f))
                          for f in await self.repo.files({s.file_ref for s in steps})}
                 folders = (op.prepared_folder_id, op.recovery_folder_id)
             if state not in (OpState.RUNNING, OpState.PLACED):
@@ -316,13 +328,20 @@ class LedgerExecutor:
                 async with self._turn():
                     return OpState((await self.repo.get_op(op_id)).state)
 
+    async def _inbox_of(self, f) -> Optional[str]:
+        if Placement(f.placement) is not Placement.INBOX or f.attempt_id is None:
+            return None
+        attempt = await self.session.get(DownloadAttempt, f.attempt_id)
+        return None if attempt is None else attempt.inbox_folder_id
+
     async def _commit(self, op_id: int, state: OpState) -> OpState:
         async with self._turn():
             op = await self.repo.get_op(op_id)
             attempt_id = op.attempt_id
+            place = OpKind(op.kind) is OpKind.PLACE
             if not await self.repo.advance(op_id, state, OpState.COMMITTED):
                 return OpState((await self.repo.get_op(op_id)).state)
-            if attempt_id is not None:
+            if place and attempt_id is not None:
                 await self._project_torrent(attempt_id)
         logger.info("[ledger] op %s committed", op_id)
         return OpState.COMMITTED
@@ -359,6 +378,7 @@ class LedgerExecutor:
             raise DriveError(f"op {op_id} has no prepared folder")
         sent = step.state is StepState.SENT
         last: Optional[str] = None
+        refused: Optional[DriveError] = None
         delays = iter(self.settle_delays)
         while True:
             found = await self.drive.stat(f.file_id)
@@ -389,17 +409,25 @@ class LedgerExecutor:
             if needed == last:
                 delay = next(delays, None)
                 if delay is None:
+                    if refused is not None and not step.required:
+                        return await self._stop(op_id, step, _Stop(
+                            WRITE_REFUSED, f"the {needed} was refused ({refused}) and it still reads in {parent}",
+                            found))
                     return _Outcome.WAIT
                 await self.sleep(delay)
                 continue
+            if parent == source and f.inbox_folder_id is not None and parent != f.inbox_folder_id:
+                moved = await self._left_inbox(op_id, step, f, found)
+                if moved is not None:
+                    return moved
             if needed == "move" and shared:
                 checked = await self._check_name(op_id, step, f, target)
                 if checked is not None:
                     return checked
             if needed == "rename":
-                await self._send(step, sent, lambda: self.drive.rename(f.file_id, step.to_name))
+                refused = await self._send(step, sent, lambda: self.drive.rename(f.file_id, step.to_name))
             else:
-                await self._send(step, sent, lambda: self.drive.move(f.file_id, to))
+                refused = await self._send(step, sent, lambda: self.drive.move(f.file_id, to))
             sent, last, delays = True, needed, iter(self.settle_delays)
 
     @staticmethod
@@ -421,10 +449,22 @@ class LedgerExecutor:
             return self._parent(before[-1].to_parent_id, before[-1].to_placement, folders)
         return step.from_parent_id
 
-    async def _send(self, step: _Step, sent: bool, call: Callable[[], Awaitable[None]]) -> None:
+    async def _left_inbox(self, op_id: int, step: _Step, f: _File, found: FileStat) -> Optional[_Outcome]:
+        """Out of the queue: None while the file is still under its
+        attempt's inbox folder; a file the owner's folder move took out of
+        it stops ``moved_elsewhere``; a chain a read cannot tell waits."""
+        under = await self.drive.is_under(f.file_id, f.inbox_folder_id)
+        if under is True:
+            return None
+        if under is None:
+            return _Outcome.WAIT
+        return await self._stop(op_id, step, _Stop(
+            MOVED_ELSEWHERE, f"its folder left the inbox folder {f.inbox_folder_id}", found))
+
+    async def _send(self, step: _Step, sent: bool, call: Callable[[], Awaitable[None]]) -> Optional[DriveError]:
         """Mark the step sent (committed before the call), then make the
         call. A call that raises may still have happened: the next read
-        tells."""
+        tells; the error is returned."""
         if not sent:
             async with self._turn():
                 row = await self.session.get(LedgerStep, step.id, populate_existing=True)
@@ -434,6 +474,8 @@ class LedgerExecutor:
             await call()
         except DriveError as e:
             logger.warning("[ledger] op %s step %s: the drive answered %s; reading it back", step.id, step.seq, e)
+            return e
+        return None
 
     async def _check_name(self, op_id: int, step: _Step, f: _File, target: str) -> Optional[_Outcome]:
         """None when the step's name is free in the shared folder ``target``
