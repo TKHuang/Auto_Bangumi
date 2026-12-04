@@ -315,7 +315,9 @@ class TestDownloaderThatCannotStage:
 
         assert resp.status_code == 422 and len(swaps()) == 1
 
-    def test_pikpak_can_switch_to_a_replaced_version(self, authed_client, wake, monkeypatch):
+    def test_pikpak_cannot_switch_until_the_ledger_replaces_files(self, authed_client, wake, monkeypatch):
+        """PikPak files are placed by the file ledger now; its replace,
+        switch and restore come with U5, and no swap runs on PikPak."""
         from module.conf import settings
 
         monkeypatch.setattr(settings.downloader, "type", "pikpak")
@@ -325,7 +327,7 @@ class TestDownloaderThatCannotStage:
 
         detail = client.get(f"/api/v1/bangumi/episodes/{ids['slot']}").json()
 
-        assert {m["member_id"]: m["can_switch"] for m in detail["members"]}[ids["m_v2"]] is True
+        assert {m["member_id"]: m["can_switch"] for m in detail["members"]}[ids["m_v2"]] is False
 
 
 @pytest.mark.e2e

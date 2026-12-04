@@ -1416,10 +1416,9 @@ class TestPikPakDownloaderTorrents:
         season_path = "downloads/Bangumi/Season 1"
         tracked = owned(["a" * 40], season_path, owns_folder=False)
 
-        with patch.object(pikpak_downloader._fs, "find_file_id_by_path", AsyncMock(return_value="season_id")):
-            assert await pikpak_downloader._cleanup_entire_save_path_if_safe(
-                "a" * 40, tracked.torrents[0], tracked
-            ) is False
+        assert await pikpak_downloader._cleanup_entire_save_path_if_safe(
+            "a" * 40, tracked.torrents[0], tracked
+        ) is False
         pikpak_downloader._client.delete_to_trash.assert_not_awaited()
 
     @pytest.mark.asyncio
@@ -1900,225 +1899,17 @@ class TestPikPakDownloaderHashExtraction:
 
 class TestPikPakRenameFile:
     @pytest.mark.asyncio
-    async def test_a_file_in_a_subfolder_never_renames_the_task_root(
-        self, pikpak_downloader, mock_pikpak_api
-    ):
-        """A collection task's file is its root folder; renaming it to an
-        episode name would rename the whole collection."""
+    async def test_a_rename_by_path_is_refused_and_touches_nothing(self, pikpak_downloader, mock_pikpak_api):
+        """The file ledger places PikPak files by ID; finding a file by its
+        path or by its hash's task picked the wrong file (#1, #2, #4)."""
         _, mock_instance = mock_pikpak_api
-        h = "c" * 40
-        mock_instance.offline_list = AsyncMock(return_value={"tasks": [{
-            "id": "task", "file_id": "batch_folder", "phase": "PHASE_TYPE_COMPLETE",
-            "file_url": f"magnet:?xt=urn:btih:{h}",
-        }]})
+        torrent = completed("a" * 40, "/downloads/Show/Season 1")
 
-        with patch.object(pikpak_downloader._fs, "resolve_file_id", AsyncMock(return_value=None)):
-            result = await pikpak_downloader.torrents_rename_file(
-                completed(h), "Batch/SP/sp01.mkv", "Show S00E01.mkv"
-            )
+        outcome = await pikpak_downloader.torrents_rename_file(torrent, "ep01.mkv", "Show S01E01.mkv")
 
-        assert result == RenameOutcome.ERROR
-        mock_instance.file_rename.assert_not_awaited()
-        mock_instance.file_batch_move.assert_not_awaited()
-
-    @pytest.mark.asyncio
-    async def test_a_throttled_file_check_retries_the_re_rename(
-        self, pikpak_downloader, mock_pikpak_api
-    ):
-        _, mock_instance = mock_pikpak_api
-        h = "d" * 40
-        mock_instance.offline_list = AsyncMock(return_value={"tasks": [{
-            "id": "task", "file_id": "episode_file", "phase": "PHASE_TYPE_COMPLETE",
-            "file_url": f"magnet:?xt=urn:btih:{h}",
-        }]})
-        throttled = PikpakException("Aborted - Your operation is too frequent")
-
-        with patch.object(pikpak_downloader._fs, "resolve_file_id", AsyncMock(return_value=None)), \
-                patch.object(pikpak_downloader._fs, "is_file", AsyncMock(side_effect=[throttled, True])), \
-                patch("module.services.downloader.pikpak.session.asyncio.sleep", AsyncMock()):
-            result = await pikpak_downloader.torrents_rename_file(
-                completed(h), "Raw 01.mkv", "Show S01E01.mkv"
-            )
-
-        assert result == RenameOutcome.OK
-        mock_instance.file_rename.assert_awaited_once_with(
-            id="episode_file", new_file_name="Show S01E01.mkv"
-        )
-
-    @pytest.mark.asyncio
-    async def test_rename_conflict_leaves_source_name_and_location_unchanged(
-        self, pikpak_downloader, mock_pikpak_api
-    ):
-        """A destination collision is detected before any cloud mutation."""
-        _, mock_instance = mock_pikpak_api
-        old_path = "EP05 bundle/source.mp4"
-        new_path = "令和的斑小姐 S01E05 - TV Ver.mp4"
-        cloud_state = {"parent": "EP05 bundle", "name": "source.mp4"}
-
-        async def path_to_id_side_effect(path, create=False):
-            parts = [
-                {"id": "downloads_id", "name": "downloads"},
-                {"id": "bangumi_id", "name": "Bangumi"},
-            ]
-            if path == "/downloads/Bangumi":
-                return parts
-            if path == f"/downloads/Bangumi/{old_path}":
-                return parts + [
-                    {"id": "source_parent_id", "name": "EP05 bundle"},
-                    {"id": "source_file_id", "name": "source.mp4"},
-                ]
-            if path == f"/downloads/Bangumi/{new_path}":
-                return parts + [{"id": "target_file_id", "name": new_path}]
-            if path == "/downloads/Bangumi/EP05 bundle":
-                return parts + [
-                    {"id": "source_parent_id", "name": "EP05 bundle"},
-                ]
-            return None
-
-        async def move_side_effect(ids, to_parent_id):
-            cloud_state["parent"] = "Bangumi"
-            return {"ids": ids, "to_parent_id": to_parent_id}
-
-        mock_instance.path_to_id = AsyncMock(side_effect=path_to_id_side_effect)
-        mock_instance.file_list = AsyncMock(return_value={"files": []})
-        mock_instance.file_batch_move = AsyncMock(side_effect=move_side_effect)
-        mock_instance.file_rename = AsyncMock(
-            side_effect=Exception("File name cannot be repeated")
-        )
-
-        result = await pikpak_downloader.torrents_rename_file(
-            completed("abc123def456abc123def456abc123def456abc1"),
-            old_path,
-            new_path,
-        )
-
-        assert result is RenameOutcome.CONFLICT
-        assert cloud_state == {"parent": "EP05 bundle", "name": "source.mp4"}
-
-    @pytest.mark.asyncio
-    async def test_rename_file_falls_back_to_parent_exact_name_lookup(
-        self, pikpak_downloader, mock_pikpak_api
-    ):
-        _, mock_instance = mock_pikpak_api
-
-        old_name = "[Studio GreenTea] Kirei ni Shite Moraemasu ka [01].mp4"
-        new_name = "能帮我弄干净吗？ S01E01.mp4"
-
-        async def path_to_id_side_effect(path, create=False):
-            if path == "/downloads/Bangumi":
-                return [{"id": "downloads_id", "name": "downloads"}, {"id": "folder_id", "name": "Bangumi"}]
-            if path in {
-                f"/downloads/Bangumi/{old_name}",
-                f"/downloads/Bangumi/{new_name}",
-            }:
-                return [{"id": "downloads_id", "name": "downloads"}, {"id": "folder_id", "name": "Bangumi"}]
-            return None
-
-        mock_instance.path_to_id = AsyncMock(side_effect=path_to_id_side_effect)
-        mock_instance.file_list = AsyncMock(
-            return_value={
-                "files": [
-                    {
-                        "id": "file_id",
-                        "name": old_name,
-                        "kind": "drive#file",
-                    }
-                ]
-            }
-        )
-        mock_instance.file_rename = AsyncMock(return_value={"id": "file_id"})
-
-        result = await pikpak_downloader.torrents_rename_file(
-            completed("abc123def456abc123def456abc123def456abc1"),
-            old_name,
-            new_name,
-        )
-
-        assert result is RenameOutcome.OK
-        mock_instance.file_rename.assert_awaited_once_with(
-            id="file_id",
-            new_file_name=new_name,
-        )
-
-    @pytest.mark.asyncio
-    async def test_rename_file_never_renames_a_folder_found_by_name(
-        self, pikpak_downloader, mock_pikpak_api
-    ):
-        """A name match that is a folder is not the file to rename."""
-        _, mock_instance = mock_pikpak_api
-
-        old_name = "[Group] Title - 01 [1080p]"
-        new_name = "Title S01E01.mkv"
-
-        async def path_to_id_side_effect(path, create=False):
-            if path.startswith("/downloads/Bangumi"):
-                return [{"id": "downloads_id", "name": "downloads"}, {"id": "folder_id", "name": "Bangumi"}]
-            return None
-
-        mock_instance.path_to_id = AsyncMock(side_effect=path_to_id_side_effect)
-        mock_instance.file_list = AsyncMock(
-            return_value={
-                "files": [
-                    {"id": "folder_named_like_file", "name": old_name, "kind": "drive#folder"}
-                ]
-            }
-        )
-        mock_instance.offline_list = AsyncMock(return_value={"tasks": []})
-        mock_instance.file_rename = AsyncMock()
-
-        result = await pikpak_downloader.torrents_rename_file(
-            completed("abc123def456abc123def456abc123def456abc1"),
-            old_name,
-            new_name,
-        )
-
-        assert result is RenameOutcome.ERROR
-        mock_instance.file_rename.assert_not_awaited()
-
-    @pytest.mark.asyncio
-    async def test_rename_file_skips_partial_resolution_warning_when_target_exists(
-        self, pikpak_downloader, mock_pikpak_api, caplog
-    ):
-        _, mock_instance = mock_pikpak_api
-
-        old_name = "[LoliHouse] Isekai Nonbiri Nouka 2 - 02 [WebRip 1080p HEVC-10bit AAC SRTx2].mkv"
-        new_name = "异世界悠闲农家 第二季 S02E02.mkv"
-
-        async def path_to_id_side_effect(path, create=False):
-            if path == "/downloads/Bangumi":
-                return [{"id": "downloads_id", "name": "downloads"}, {"id": "folder_id", "name": "Bangumi"}]
-            if path in {
-                f"/downloads/Bangumi/{old_name}",
-                f"/downloads/Bangumi/{new_name}",
-            }:
-                return [{"id": "downloads_id", "name": "downloads"}, {"id": "folder_id", "name": "Bangumi"}]
-            return None
-
-        mock_instance.path_to_id = AsyncMock(side_effect=path_to_id_side_effect)
-        mock_instance.file_list = AsyncMock(
-            return_value={
-                "files": [
-                    {
-                        "id": "target_file_id",
-                        "name": new_name,
-                        "kind": "drive#file",
-                    }
-                ]
-            }
-        )
-        mock_instance.file_rename = AsyncMock()
-
-        with caplog.at_level(logging.WARNING):
-            result = await pikpak_downloader.torrents_rename_file(
-                completed("abc123def456abc123def456abc123def456abc1"),
-                old_name,
-                new_name,
-            )
-
-        assert result is RenameOutcome.OK
-        assert "Partial path resolution in _find_file_id_by_path" not in caplog.text
-        assert "File not found for rename" not in caplog.text
-        mock_instance.file_rename.assert_not_awaited()
+        assert outcome is RenameOutcome.ERROR
+        mock_instance.file_rename.assert_not_called()
+        mock_instance.file_batch_move.assert_not_called()
 
 
 class TestPikPakDownloaderTokenRefresh:

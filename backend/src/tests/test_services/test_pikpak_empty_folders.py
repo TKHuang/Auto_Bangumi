@@ -687,38 +687,6 @@ async def test_move_asks_every_mover_of_one_folder_however_its_path_is_spelled()
     assert drive.exists("Bangumi-dev/Old/Season 1")
 
 
-async def test_moving_a_file_out_of_a_batch_folder_trashes_only_the_batch_folder():
-    drive = Drive({"Bangumi-dev": {"Show": {"Season 1": {"Batch": {"ep01.mkv": None}}}}})
-    downloader = pikpak_on(drive, "Bangumi-dev/Show/Season 1")
-    torrent = TorrentInfo(
-        hash=HASH, name="Batch", state="completed", progress=1.0,
-        save_path="Bangumi-dev/Show/Season 1", size=1, files=[],
-    )
-
-    await downloader.torrents_rename_file(torrent, "Batch/ep01.mkv", "Show S01E01.mkv")
-
-    assert drive.exists("Bangumi-dev/Show/Season 1/Show S01E01.mkv")
-    assert not drive.exists("Bangumi-dev/Show/Season 1/Batch")
-
-
-async def test_moving_a_file_to_another_series_trashes_the_emptied_old_series():
-    drive = Drive({"Bangumi-dev": {"Old": {"Season 1": {"ep01.mkv": None}}, "New": {}}})
-    downloader = pikpak_on(drive, "Bangumi-dev")
-    torrent = TorrentInfo(
-        hash=HASH, name="ep01.mkv", state="completed", progress=1.0,
-        save_path="Bangumi-dev", size=1, files=[],
-    )
-
-    await downloader.torrents_rename_file(torrent, "Old/Season 1/ep01.mkv", "New/Season 1/ep01.mkv")
-
-    assert drive.exists("Bangumi-dev/New/Season 1/ep01.mkv")
-    assert not drive.exists("Bangumi-dev/Old")
-    assert drive.exists("Bangumi-dev")
-
-
-# ---- the helper ----
-
-
 async def test_a_missing_folder_keeps_its_empty_parent():
     drive = Drive({"Bangumi-dev": {"Show": {}}})
 

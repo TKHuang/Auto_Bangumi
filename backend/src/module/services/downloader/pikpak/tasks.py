@@ -137,15 +137,6 @@ class OfflineTasks:
         self._task_cache = None
         self._task_cache_time = 0
 
-    async def file_id_for(self, torrent_hash: str) -> str | None:
-        """Get the PikPak file_id from the offline task matching this torrent hash."""
-        tasks = await self.get_all()
-        for task in tasks:
-            found = task_hash(task)
-            if found and found == torrent_hash.lower():
-                return task.get("file_id")
-        return None
-
     async def delete(
         self, task_ids: list[str], delete_files: bool = False
     ) -> None:

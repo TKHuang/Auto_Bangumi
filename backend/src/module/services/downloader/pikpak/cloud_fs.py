@@ -22,11 +22,6 @@ MAX_FOLDER_DEPTH = 20
 # offline task still writes is left out of it, so emptiness reads this.
 EVERY_PHASE_FILTER = json.dumps({"trashed": {"eq": False}})
 
-FILE_KIND = "drive#file"
-FILE_LIVE = "live"
-FILE_TRASHED = "trashed"
-FILE_GONE = "gone"
-
 
 async def _now(call):
     return await call()
@@ -136,18 +131,6 @@ class CloudFs:
             raise RuntimeError(f"PikPak says folder {name!r} exists but does not list it")
         return existing
 
-    async def is_file(self, file_id: str) -> bool:
-        """True when ``file_id`` is a file (not a folder), not trashed.
-        Raises when PikPak cannot answer."""
-        info = await self._client._request_get(
-            f"https://{self._client.PIKPAK_API_HOST}/drive/v1/files/{file_id}"
-        )
-        return (
-            isinstance(info, dict)
-            and info.get("kind") == "drive#file"
-            and not info.get("trashed")
-        )
-
     async def live_parent_id(self, file_id: str) -> str | None:
         """Folder that holds ``file_id`` now, or None when the file is gone
         or trashed. Raises when PikPak cannot answer."""
@@ -163,37 +146,6 @@ class CloudFs:
         if not isinstance(info, dict) or info.get("trashed"):
             return None
         return info.get("parent_id")
-
-    async def file_status(self, file_id: str) -> tuple[str, dict]:
-        """Whether ``file_id`` is ``live``, ``trashed`` or ``gone``, with
-        what PikPak says about it (empty unless live).
-
-        PikPak answers a file in the recycle bin with HTTP 400
-        ``file_in_recycle_bin`` and a deleted one with 404 ``file_not_found``;
-        pikpakapi keeps only the description of an error, so this reads the
-        response itself. Raises on any other answer.
-        """
-        client = self._client
-        response = await client.httpx_client.request(
-            "GET",
-            f"https://{client.PIKPAK_API_HOST}/drive/v1/files/{file_id}",
-            headers=client.get_headers(),
-        )
-        try:
-            body = response.json() or {}
-        except ValueError:
-            body = {}
-        error = body.get("error", "") if isinstance(body, dict) else ""
-        if response.status_code == 200 and not error:
-            return (FILE_TRASHED if body.get("trashed") else FILE_LIVE), body
-        if error == "file_in_recycle_bin":
-            return FILE_TRASHED, {}
-        if response.status_code == 404 or error == "file_not_found":
-            return FILE_GONE, {}
-        raise RuntimeError(
-            f"PikPak answered {response.status_code} for file {file_id}: "
-            f"{error} {body.get('error_description', '') if isinstance(body, dict) else ''}"
-        )
 
     async def direct_entries(self, folder_path: str) -> list[dict] | None:
         """Every entry directly in the folder at ``folder_path``, in any
@@ -245,34 +197,6 @@ class CloudFs:
                 )
             seen.add(token)
 
-    async def find_file_id_by_path(self, cloud_path: str) -> str | None:
-        """ID of the file at ``cloud_path``, or None.
-
-        Asks pikpakapi's cache-backed ``path_to_id``, so a rename cycle over
-        one folder lists it once. It strips every part and stops at the
-        nearest existing parent, so every name must be its part exactly and
-        the last one not a folder; otherwise this would return a parent
-        folder, a sibling whose name differs only by spaces, or a folder.
-        ``resolve_file_id`` falls back to ``find_file_or_folder_id_by_name``.
-        """
-        parts = _parts(cloud_path)
-        if not parts:
-            return None
-        try:
-            resolved = await self._client.path_to_id("/" + "/".join(parts), create=False)
-        except Exception as e:
-            logger.debug(f"path_to_id failed for {cloud_path}: {e}")
-            return None
-        if (
-            not resolved
-            or len(resolved) != len(parts)
-            or resolved[-1].get("file_type") == "folder"
-            or any(record.get("name") != part for record, part in zip(resolved, parts))
-        ):
-            logger.debug(f"No file at {cloud_path}")
-            return None
-        return resolved[-1].get("id")
-
     async def find_file_or_folder_id_by_name(
         self, parent_folder_path: str, name: str
     ) -> tuple[str | None, str]:
@@ -295,20 +219,6 @@ class CloudFs:
             return None, ""
         logger.debug(f"File/folder not found: '{name}' in {parent_folder_path}")
         return None, ""
-
-    async def resolve_file_id(self, path: str) -> str | None:
-        """Find the file at ``path`` by full path, then by name in its folder.
-
-        Returns None when nothing is found or the name match is a folder.
-        """
-        file_id = await self.find_file_id_by_path(path)
-        if file_id:
-            return file_id
-        file_id, kind = await self.find_file_or_folder_id_by_name(
-            os.path.dirname(path),
-            os.path.basename(path),
-        )
-        return file_id if kind == "drive#file" else None
 
     async def _walk_files(
         self, folder_id: str, label: str, visited: set[str], depth: int

@@ -53,7 +53,6 @@ from module.services.version_swap import (
     version_policy,
 )
 from tests.fake_cloud import FakeCloud
-from tests.test_services.test_pikpak_single_files import Drive, Tasks, pikpak_on
 
 BASE = "Bangumi"
 SEASON = "Bangumi/Show/Season 1"
@@ -623,61 +622,6 @@ async def test_keep_current_retires_the_release_own_download(world):
     assert world.cloud.retired == [(world.cloud.retired[0][0], f"{V2_NAME}.mp4")]
 
 
-def pikpak_world(world: World, tree: dict, tasks: list[dict]):
-    drive = Drive(tree)
-    for task in tasks:
-        task["file_id"] = drive.id_of(task.pop("path"))
-    return drive, VersionSwapService(
-        world.session, pikpak_on(drive, Tasks(tasks)), POLICY, now=lambda: world.clock, sleep=world.sleep
-    )
-
-
-def pikpak_task(torrent_hash: str, path: str) -> dict:
-    name = posixpath.basename(path)
-    return dict(
-        id=f"task-{torrent_hash[:4]}", file_url=f"magnet:?xt=urn:btih:{torrent_hash}", file_name=name,
-        name=name, path=path, file_size=1000, progress=100, phase="PHASE_TYPE_COMPLETE",
-    )
-
-
-async def test_pikpak_keeps_a_file_under_the_official_name_that_is_no_task_of_the_old_release(world):
-    """Review (PikPak adapter): v1's task file was saved under another name."""
-    drive, service = pikpak_world(
-        world,
-        {"Bangumi": {"Show": {"Season 1": {
-            f"{OFFICIAL}.mp4": 123, "owner saved v1.mp4": 1000, f"{V2_NAME}.mp4": 1000}}}},
-        [pikpak_task(V1_HASH, f"{SEASON}/owner saved v1.mp4"), pikpak_task(V2_HASH, f"{SEASON}/{V2_NAME}.mp4")],
-    )
-    stranger = drive.id_of(f"{SEASON}/{OFFICIAL}.mp4")
-    swap_id = await world.start("v2")
-
-    await service.drive(swap_id)
-
-    swap = await world.swap(swap_id)
-    assert swap.step == SwapStep.FAILED and swap.error_code == SwapError.RETIRE_REFUSED
-    assert drive.trash_calls == [] and drive.id_of(f"{SEASON}/{OFFICIAL}.mp4") == stranger
-
-
-async def test_pikpak_never_switches_to_a_same_named_file_of_no_task(world):
-    """Review (PikPak adapter): v2's task file is in another folder; a 17-byte file has its name."""
-    basename = f"{V2_NAME}.mp4"
-    drive, service = pikpak_world(
-        world,
-        {"Bangumi": {"Show": {"Season 1": {f"{OFFICIAL}.mp4": 1000, basename: 17}, "Other": {basename: 1000}}}},
-        [pikpak_task(V1_HASH, f"{SEASON}/{OFFICIAL}.mp4"), pikpak_task(V2_HASH, f"Bangumi/Show/Other/{basename}")],
-    )
-    imposter = drive.id_of(f"{SEASON}/{basename}")
-    official = drive.id_of(f"{SEASON}/{OFFICIAL}.mp4")
-    swap_id = await world.start("v2")
-
-    await service.advance_swap_step(swap_id)
-
-    swap = await world.swap(swap_id)
-    assert swap.step == SwapStep.FETCHING and drive.trash_calls == []
-    assert drive.id_of(f"{SEASON}/{OFFICIAL}.mp4") == official
-    assert drive.items[imposter]["name"] == basename
-
-
 async def test_qbittorrent_keeps_the_old_file_while_the_new_one_downloads_again(world):
     """Review: a rechecked v2 at 0% still reported its full size, and v1 was deleted."""
     from tests.test_services.test_qbittorrent_single_files import stateful_qb
@@ -822,45 +766,6 @@ async def test_a_resumed_retire_keeps_the_action_it_recorded(world):
     done = await world.swap(swap_id)
     assert done.step == SwapStep.DONE and done.retired_action == "trash"
     assert world.cloud.files[done.retired_file_id].state == "trashed"
-
-
-async def test_pikpak_switches_back_after_the_staged_task_was_cleaned(world):
-    """Review: v2 placed from staging lost its owner when its staging task was removed; v1 could not come back."""
-    official = f"{OFFICIAL}.mp4"
-    staged = staging_folder(world.slot_id)
-    drive = Drive({"Bangumi": {"Show": {"Season 1": {official: 1000}}}})
-
-    def task(task_id, torrent_hash, path):
-        return {"id": task_id, "phase": "PHASE_TYPE_COMPLETE",
-                "file_url": f"magnet:?xt=urn:btih:{torrent_hash}", "file_id": drive.id_of(path)}
-
-    tasks = Tasks([task("old", V1_HASH, f"{SEASON}/{official}")])
-    service = VersionSwapService(world.session, pikpak_on(drive, tasks), POLICY, now=lambda: world.clock)
-    world.cloud = None
-
-    async def switch_to(label, torrent_hash, name):
-        swap_id = await world.start(label)
-        await service.advance_swap_step(swap_id)
-        pending = await world.swap(swap_id)
-        assert pending.step == SwapStep.FETCHING
-        drive._add(drive.id_of(staged), {f"{name}.mp4": 1000})
-        tasks.tasks.append(task(pending.staging_task_id, torrent_hash, f"{staged}/{name}.mp4"))
-        await service.drive(swap_id)
-        return await world.swap(swap_id)
-
-    v2 = world.members["v2"]
-    await world.repo.set_file_state(v2, MemberFileState.TRASHED)
-    await world.session.commit()
-    first = await switch_to("v2", V2_HASH, V2_NAME)
-    placed = drive.id_of(f"{SEASON}/{official}")
-    assert first.step == SwapStep.DONE
-    assert (await world.repo.get_member(v2, fresh=True)).cloud_file_id == placed
-
-    second = await switch_to("v1", V1_HASH, V1_NAME)
-
-    assert (second.step, second.error_code) == (SwapStep.DONE, None)
-    assert drive.items[placed]["state"] != "live"
-    assert (await world.repo.get_member(v2, fresh=True)).cloud_file_id is None
 
 
 async def test_a_stranger_under_the_official_name_is_never_retired_even_with_a_recorded_id(world):
@@ -1109,118 +1014,6 @@ async def test_with_no_retired_file_recorded_a_holder_fails_at_once(world, monke
     swap = await world.swap(swap_id)
     assert swap.step == SwapStep.FAILED and swap.error_code == SwapError.NAME_TAKEN
     assert world.sleeps == []
-
-
-async def test_pikpak_waits_out_the_retired_file_still_in_the_listing(world):
-    """Production 2026-12-01 on the PikPak adapter: Swap 1 of slot 191 failed name_taken on its own old file."""
-    drive, service = pikpak_world(
-        world,
-        {"Bangumi": {"Show": {"Season 1": {f"{OFFICIAL}.mp4": 1000, f"{V2_NAME}.mp4": 1000}}}},
-        [pikpak_task(V1_HASH, f"{SEASON}/{OFFICIAL}.mp4"), pikpak_task(V2_HASH, f"{SEASON}/{V2_NAME}.mp4")],
-    )
-    old, new = drive.id_of(f"{SEASON}/{OFFICIAL}.mp4"), drive.id_of(f"{SEASON}/{V2_NAME}.mp4")
-    drive.linger = 2
-    world.cloud = None
-    swap_id = await world.start("v2")
-
-    await service.drive(swap_id)
-
-    swap = await world.swap(swap_id)
-    assert (swap.step, swap.error_code) == (SwapStep.DONE, None)
-    assert drive.trash_calls == [[old]] and drive.id_of(f"{SEASON}/{OFFICIAL}.mp4") == new
-    assert world.sleeps == list(RETIRED_SETTLE_DELAYS[:2])
-
-
-def season_reads_after_trash(drive: Drive, entry: dict, reads: Optional[set[int]] = None) -> None:
-    """Add ``entry`` to the Season folder's listings once something was
-    trashed: to every one, or to the n-th ones (from 1) in ``reads``."""
-    season = drive.id_of(SEASON)
-    request_get = drive._request_get
-    count = [0]
-
-    async def _request_get(url, params=None):
-        page = await request_get(url, params)
-        if drive.trash_calls and (params or {}).get("parent_id") == season:
-            count[0] += 1
-            if reads is None or count[0] in reads:
-                page["files"] = [*page["files"], dict(entry)]
-        return page
-
-    drive._request_get = _request_get
-
-
-def pikpak_in_season(world: World):
-    return pikpak_world(
-        world,
-        {"Bangumi": {"Show": {"Season 1": {f"{OFFICIAL}.mp4": 1000, f"{V2_NAME}.mp4": 1000}}}},
-        [pikpak_task(V1_HASH, f"{SEASON}/{OFFICIAL}.mp4"), pikpak_task(V2_HASH, f"{SEASON}/{V2_NAME}.mp4")],
-    )
-
-
-@pytest.mark.parametrize(
-    "entry",
-    [
-        {"id": "", "name": f"{OFFICIAL}.mp4", "kind": "drive#file", "size": "500"},
-        {"name": f"{OFFICIAL}.mp4", "kind": "drive#file", "size": "500"},
-        {"id": "a-folder", "name": f"{OFFICIAL}.mp4", "kind": "drive#folder", "size": "0"},
-    ],
-    ids=["empty-id", "no-id", "folder"],
-)
-async def test_pikpak_a_name_taken_by_an_entry_the_listing_leaves_out_fails_at_once(world, entry):
-    """Review (grok): a same-named folder or an entry with no id made place_file CONFLICT, and the swap waited 10 minutes."""
-    drive, service = pikpak_in_season(world)
-    old = drive.id_of(f"{SEASON}/{OFFICIAL}.mp4")
-    v2 = drive.id_of(f"{SEASON}/{V2_NAME}.mp4")
-    season_reads_after_trash(drive, entry)
-    world.cloud = None
-    swap_id = await world.start("v2")
-
-    await service.drive(swap_id)
-
-    swap = await world.swap(swap_id)
-    assert swap.step == SwapStep.FAILED and swap.error_code == SwapError.NAME_TAKEN
-    assert "another file took the official name" in swap.error_detail
-    assert swap.retired_file_id == old and world.sleeps == []
-    assert drive.items[v2]["name"] == f"{V2_NAME}.mp4" and drive.moves == []
-
-
-async def test_pikpak_a_conflict_from_the_retired_file_still_listed_waits_then_places(world):
-    drive, service = pikpak_in_season(world)
-    old, new = drive.id_of(f"{SEASON}/{OFFICIAL}.mp4"), drive.id_of(f"{SEASON}/{V2_NAME}.mp4")
-    ghost = {"id": old, "name": f"{OFFICIAL}.mp4", "kind": "drive#file", "size": "1000"}
-    season_reads_after_trash(drive, ghost, reads={2, 3})
-    world.cloud = None
-    swap_id = await world.start("v2")
-
-    await service.drive(swap_id)
-
-    swap = await world.swap(swap_id)
-    assert (swap.step, swap.error_code) == (SwapStep.DONE, None)
-    assert drive.id_of(f"{SEASON}/{OFFICIAL}.mp4") == new
-    assert world.sleeps == [RETIRED_SETTLE_DELAYS[0]]
-
-
-async def test_a_release_gone_while_the_retired_file_is_still_listed_keeps_its_id(world, monkeypatch):
-    """Review (thermo): killed after the retire; on the rerun v2 was gone and the listing still showed v1."""
-    swap_id = await world.start("v2")
-    world.cloud.crash_on(1)
-    await world.service().drive(swap_id)
-    swap = await world.swap(swap_id)
-    assert swap.step == SwapStep.STAGED and world.cloud.retired
-    world.cloud.files[swap.staging_file_id].state = "gone"
-    ghost = FileIdentity(SEASON, f"{OFFICIAL}.mp4", swap.retired_file_id, 1000, V1_HASH)
-    list_folder = world.cloud.list_folder
-
-    async def listing(folder):
-        return [*await list_folder(folder), ghost]
-
-    monkeypatch.setattr(world.cloud, "list_folder", listing)
-    await world.service().drive(swap_id)
-
-    swap = await world.swap(swap_id)
-    assert swap.step == SwapStep.FAILED and swap.error_code == SwapError.SOURCE_DEAD
-    assert swap.retired_file_id == world.cloud.retired[0][0]
-    assert (await world.slot()).active_member_id == world.members["v1"]
 
 
 class NoStaging(FakeCloud):

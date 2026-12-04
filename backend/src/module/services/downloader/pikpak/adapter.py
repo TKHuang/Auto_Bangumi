@@ -26,12 +26,14 @@ from ....domain.value_objects import (
 from ....network.proxy import proxy_url
 from ..interface import (
     DownloaderCapabilities,
+    DownloaderUnsupported,
     FileIdentity,
     RenameOutcome,
     RetireAction,
     RetireOutcome,
     StagedStatus,
     StagedTask,
+    StagingState,
     TorrentInfo,
 )
 from .cloud_fs import CloudFs
@@ -42,7 +44,6 @@ from .session import (
     pikpak_retry_async,
     retry_briefly,
 )
-from .single_files import SingleFiles
 from .tasks import (
     PHASE_STATE_MAP,
     OfflineTasks,
@@ -76,14 +77,14 @@ class PikPakDownloader:
     """
 
     supports_torrent_files: bool = False
-    capabilities = DownloaderCapabilities(can_stage=True, retire_actions=frozenset({"trash", "delete"}))
+    capabilities = DownloaderCapabilities(can_stage=False, retire_actions=frozenset())
+    """No version swap: the file ledger replaces PikPak files (U5)."""
 
     def __init__(self, username: str, password: str):
         self._session = PikPakSession(username, password)
         self._client = self._session.client
         self._fs = CloudFs(self._client)
         self._tasks = OfflineTasks(self._session)
-        self._single = SingleFiles(self._session, self._fs, self._tasks)
 
     @pikpak_retry_async(max_retries=3, initial_delay=10.0)
     async def auth(self) -> bool:
@@ -397,123 +398,17 @@ class PikPakDownloader:
         return torrents
 
     @downloader_change
-    @pikpak_retry_async(max_retries=3, initial_delay=5.0)
     async def torrents_rename_file(
         self, torrent: TorrentInfo, old_path: str, new_path: str
     ) -> RenameOutcome:
-        """Rename (and optionally move) a file in PikPak cloud storage.
-
-        If old_path and new_path have different parent directories, the file
-        will be moved to the target folder before renaming.
-
-        Returns:
-            ``RenameOutcome.OK``       — rename succeeded (or file is already
-                                          named ``new_path`` — idempotent).
-            ``RenameOutcome.CONFLICT`` — PikPak rejected the rename because
-                                          another file at ``new_path`` already
-                                          exists. The source file is unchanged
-                                          and remains at ``old_path``; the
-                                          renamer will record the conflict so
-                                          the user can resolve it manually
-                                          instead of silently mis-marking the
-                                          torrent as renamed.
-            ``RenameOutcome.ERROR``    — transient/unknown failure (network,
-                                          token, file not found, ...). The
-                                          renamer will retry on the next
-                                          rename tick.
-        """
-        # Ensure token is valid before making API calls
-        await self._session.ensure_valid_token()
-
-        hash = torrent.hash
-        base_path = torrent.save_path
-
-        # Build full cloud paths
-        full_old_path = f"{base_path}/{old_path}".replace("//", "/")
-        full_new_path = f"{base_path}/{new_path}".replace("//", "/")
-
-        logger.info(f"Renaming file in PikPak: {full_old_path} -> {full_new_path}")
-
-        file_id = await self._fs.resolve_file_id(full_old_path)
-        if not file_id:
-            if await self._fs.resolve_file_id(full_new_path):
-                logger.debug(f"File already has target name: {full_new_path}")
-                return RenameOutcome.OK
-            # Re-rename: file was previously renamed, use PikPak task's file_id.
-            # A collection task's file is its root folder, never the episode.
-            file_id = await self._tasks.file_id_for(hash)
-            if file_id and await self._is_file(file_id):
-                logger.info(f"Re-rename via task file_id for hash {hash[:16]}...")
-            else:
-                logger.warning(f"File not found for rename: {full_old_path}")
-                return RenameOutcome.ERROR
-
-        # A move followed by a failed rename leaves the source file stranded in
-        # the destination folder under its old name. Probe the final path before
-        # moving so a collision is a true no-op.
-        target_file_id = await self._fs.resolve_file_id(full_new_path)
-        if target_file_id:
-            if target_file_id == file_id:
-                logger.debug(f"File already has target name: {full_new_path}")
-                return RenameOutcome.OK
-            logger.warning(
-                "File name conflict - '%s' already exists in folder. "
-                "Source remains unchanged: %s",
-                os.path.basename(full_new_path),
-                os.path.basename(full_old_path),
-            )
-            return RenameOutcome.CONFLICT
-
-        old_parent = os.path.dirname(full_old_path)
-        new_parent = os.path.dirname(full_new_path)
-        new_filename = os.path.basename(new_path)
-
-        # If parents differ, we need to move the file first
-        if old_parent != new_parent:
-            logger.debug(f"File needs to be moved from {old_parent} to {new_parent}")
-            target_folder_id = await self._fs.get_or_create_folder(new_parent)
-            if not target_folder_id:
-                logger.error(f"Failed to get/create target folder: {new_parent}")
-                return RenameOutcome.ERROR
-
-            try:
-                # Move the file to the target folder
-                result = await self._client.file_batch_move(
-                    ids=[file_id], to_parent_id=target_folder_id
-                )
-                logger.debug(f"Move result: {result}")
-                logger.info(f"Moved file to: {new_parent}")
-
-                await self._remove_moved_out_folder(old_parent)
-            except Exception as e:
-                logger.error(f"Failed to move file in PikPak: {e}")
-                return RenameOutcome.ERROR
-
-        # Now rename the file (it's now in the correct folder)
-        try:
-            result = await self._client.file_rename(
-                id=file_id, new_file_name=new_filename
-            )
-            logger.debug(f"Rename result: {result}")
-            logger.info(f"Successfully renamed file to: {new_filename}")
-            return RenameOutcome.OK
-        except Exception as e:
-            error_msg = str(e).lower()
-            if "not changed" in error_msg:
-                logger.info(f"File already has correct name: {new_filename}")
-                return RenameOutcome.OK
-            # "File name cannot be repeated" means a file with target name already exists.
-            # Surface this as CONFLICT so the renamer can record it rather than
-            # marking the torrent renamed (the file actually stays at its raw
-            # name; lying to the upper layer caused silent data loss).
-            if "cannot be repeated" in error_msg or "name already exists" in error_msg:
-                logger.warning(
-                    f"File name conflict - '{new_filename}' already exists in folder. "
-                    f"Recording conflict for: {os.path.basename(full_old_path)}"
-                )
-                return RenameOutcome.CONFLICT
-            logger.error(f"Failed to rename file in PikPak: {e}")
-            return RenameOutcome.ERROR
+        """Never: the file ledger places PikPak files by their IDs
+        (``services/tidy.py``, ``services/ledger_executor.py``). The old
+        lookup by path and by the hash's task picked the wrong file (#1,
+        #2, #4); the renamer does not run for PikPak."""
+        logger.warning(
+            "[PikPak] refused to rename %s by path: the file ledger places PikPak files", old_path
+        )
+        return RenameOutcome.ERROR
 
     async def _cleanup_lingering_task_files(
         self,
@@ -560,17 +455,6 @@ class PikPakDownloader:
                 logger.debug(f"Error deleting lingering cloud entry '{name}': {e}")
 
         return deleted_any
-
-    async def _is_file(self, file_id: str) -> bool:
-        """A throttled or revoked-session read raises, so the decorated
-        rename retries it."""
-        try:
-            return await self._fs.is_file(file_id)
-        except Exception as e:
-            if is_transient(e) or is_revoked_session(e):
-                raise
-            logger.warning(f"Cannot read what {file_id} is: {e}")
-            return False
 
     async def _cleanup_entire_save_path_if_safe(
         self, normalized_hash: str, torrent: TrackedTorrent | None, tracked: OwnedTorrents
@@ -1020,45 +904,34 @@ class PikPakDownloader:
         return {h for h in (task_hash(task) for task in tasks) if h in wanted}
 
     @downloader_read
-    @pikpak_retry_async(max_retries=3, initial_delay=5.0)
     async def list_folder(self, folder: str) -> list[FileIdentity]:
-        await self._session.ensure_valid_token()
-        return await self._single.list_folder(folder)
+        """Never: a Season folder is no source of files (#1). The file ledger
+        and ``PikPakDrive`` read files by ID."""
+        raise DownloaderUnsupported("PikPak files are read by ID through the file ledger")
 
     @downloader_change
-    @pikpak_retry_async(max_retries=3, initial_delay=5.0)
     async def retire_file(
         self, torrent: TrackedTorrent, target: FileIdentity, action: RetireAction
     ) -> tuple[RetireOutcome, str | None]:
-        """Only through ``CloudFs`` and the file's own id: never
-        ``torrents_delete``, never a folder. A retry reads the folder again,
-        so it converges wherever the last attempt stopped."""
-        await self._session.ensure_valid_token()
-        return await self._single.retire_file(target, action)
+        """Never: a PikPak file leaves the official name only through a
+        ledger op (U5); nothing is removed by name."""
+        return RetireOutcome.UNSUPPORTED, None
 
     @downloader_change
     async def stage_torrent(self, url: str, staging_folder: str) -> StagedTask:
-        """A new offline task in ``staging_folder``; unlike ``add_torrents``
-        it deletes no task the account holds for the hash. Not retried: a
-        retry after PikPak took the request would stage it twice, so the
-        caller looks for it with ``inspect_staged`` before staging again."""
-        return await self._single.stage_torrent(url, staging_folder)
+        raise DownloaderUnsupported("PikPak downloads go to the inbox through the file ledger")
 
     @downloader_read
-    @pikpak_retry_async(max_retries=3, initial_delay=5.0)
     async def inspect_staged(
         self, staging_folder: str, torrent_hash: str, task_id: str | None = None
     ) -> StagedStatus:
-        await self._session.ensure_valid_token()
-        return await self._single.inspect_staged(staging_folder, torrent_hash, task_id)
+        return StagedStatus(StagingState.MISSING, detail="PikPak stages nothing")
 
     @downloader_change
-    @pikpak_retry_async(max_retries=3, initial_delay=5.0)
     async def place_file(
         self, source: FileIdentity, dest_folder: str, dest_name: str
     ) -> RenameOutcome:
-        await self._session.ensure_valid_token()
-        return await self._single.place_file(source, dest_folder, dest_name)
+        return RenameOutcome.ERROR
 
     @downloader_change
     async def cleanup_staging(
@@ -1067,7 +940,7 @@ class PikPakDownloader:
         task_id: str | None = None,
         file_id: str | None = None,
     ) -> None:
-        await self._single.cleanup_staging(staging_folder, task_id, file_id)
+        return None
 
     @downloader_read
     async def get_hash_status_map(

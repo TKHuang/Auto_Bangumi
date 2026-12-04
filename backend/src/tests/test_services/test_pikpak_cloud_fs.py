@@ -163,26 +163,6 @@ async def test_deleting_a_missing_empty_folder_keeps_its_empty_parent():
     assert drive.trashed == []
 
 
-@pytest.mark.asyncio
-async def test_resolves_a_file_on_a_later_page_of_a_folder_named_with_a_leading_space():
-    drive = FakeDrive({"downloads": {"Frieren": {"Season 1": season(
-        "e1.mkv", "e2.mkv", "e3.mkv", "e4.mkv", "e5.mkv",
-    )}}})
-
-    file_id = await CloudFs(drive).resolve_file_id("/downloads/ Frieren/Season 1/e5.mkv")
-
-    assert file_id == drive.id_of("downloads", "Frieren", "Season 1", "e5.mkv")
-
-
-@pytest.mark.asyncio
-async def test_resolves_the_file_named_exactly_not_its_stripped_twin():
-    drive = FakeDrive({"downloads": {"Show": {"Season 1": season("e1.mkv", " e1.mkv")}}})
-
-    file_id = await CloudFs(drive).resolve_file_id("/downloads/Show/Season 1/ e1.mkv")
-
-    assert file_id == drive.id_of("downloads", "Show", "Season 1", " e1.mkv")
-
-
 def crowded(**last):
     """A folder whose wanted entries come after a full page of others."""
     return {"A": {}, "B": {}, **last}
@@ -222,18 +202,6 @@ async def test_creates_only_the_missing_folders():
 
 
 @pytest.mark.asyncio
-async def test_resolves_a_file_in_a_subfolder_whose_name_ends_with_a_space():
-    drive = FakeDrive({"downloads": {"Show": {"Season 1": {
-        "Batch": {"[Group] SP ": season("sp01.mkv"), "ep01.mkv": None},
-    }}}})
-    fs = CloudFs(drive)
-
-    file_id = await fs.resolve_file_id("/downloads/Show/Season 1/Batch/[Group] SP /sp01.mkv")
-
-    assert file_id == drive.id_of("downloads", "Show", "Season 1", "Batch", "[Group] SP ", "sp01.mkv")
-
-
-@pytest.mark.asyncio
 async def test_a_failed_listing_is_not_an_empty_folder():
     drive = FakeDrive({"downloads": {"Show": {"Season 1": {
         "e1.mkv": None, "SP": season("sp1.mkv"),
@@ -249,28 +217,6 @@ async def test_a_failed_listing_is_not_an_empty_folder():
     drive.file_list = file_list
 
     assert await CloudFs(drive).list_all_file_ids_in_folder("/downloads/Show/Season 1") is None
-
-
-@pytest.mark.asyncio
-async def test_a_folder_named_with_a_trailing_space_is_not_its_stripped_sibling():
-    drive = FakeDrive({"downloads": {"Show": {"Season 1": {
-        "Batch": season("ep01.mkv"),
-        "Batch ": season("sp01.mkv"),
-    }}}})
-    fs = CloudFs(drive)
-    spaced = drive.id_of("downloads", "Show", "Season 1", "Batch ")
-
-    assert await fs.folder_id("/downloads/Show/Season 1/Batch ") == spaced
-    assert await fs.resolve_file_id("/downloads/Show/Season 1/Batch /sp01.mkv") == (
-        drive.id_of("downloads", "Show", "Season 1", "Batch ", "sp01.mkv")
-    )
-
-
-@pytest.mark.asyncio
-async def test_a_folder_is_never_resolved_as_a_file():
-    drive = FakeDrive({"downloads": {"Show": {"Season 1": {"ep01.mkv": season("x.mkv")}}}})
-
-    assert await CloudFs(drive).resolve_file_id("/downloads/Show/Season 1/ep01.mkv") is None
 
 
 @pytest.mark.asyncio
