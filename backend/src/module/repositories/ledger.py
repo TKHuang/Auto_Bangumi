@@ -410,11 +410,14 @@ class LedgerRepository:
         parent_id: Optional[str] = None,
         name: Optional[str] = None,
     ) -> bool:
-        """A file of a failed attempt that a fresh read shows out of its
-        inbox folder (moved out, trashed or gone): AutoBangumi no longer
-        holds it anywhere (``placement='gone'``), which says nothing of the
-        file itself; ``seen`` and its position say what the read showed.
-        Only an ``inbox`` file no op holds; False otherwise."""
+        """A file of a failed attempt, or of a complete one the tidy has
+        not placed yet, that a fresh read shows out of its inbox folder
+        (moved out, trashed or gone; or its attempt's folder
+        ``<inbox>/a/<id>`` moved out of ``<inbox>/a`` with it):
+        AutoBangumi no longer holds it anywhere (``placement='gone'``),
+        which says nothing of the file itself; ``seen`` and its position
+        say what the read showed. Only an ``inbox`` file no op holds; False
+        otherwise."""
         seen = Seen(seen)
         result = await self.session.execute(
             update(CloudFile)
