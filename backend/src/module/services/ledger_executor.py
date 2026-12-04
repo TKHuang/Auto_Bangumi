@@ -498,8 +498,13 @@ class LedgerExecutor:
                     await self.repo.advance_step(step.id, StepState(row.state), StepState.SENT)
         try:
             await call()
+        except WriteOutcomeUnknown as e:
+            logger.warning("[ledger] step %s (#%s): the drive did not answer the write (%s); reading it back",
+                           step.id, step.seq, e)
+            return e
         except DriveError as e:
-            logger.warning("[ledger] op %s step %s: the drive answered %s; reading it back", step.id, step.seq, e)
+            logger.warning("[ledger] step %s (#%s): the drive refused the write (%s); reading it back",
+                           step.id, step.seq, e)
             return e
         return None
 

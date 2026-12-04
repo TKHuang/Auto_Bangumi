@@ -409,11 +409,17 @@ def _folder_tie(
     folder: tuple[str, ...], videos: Sequence[tuple[AttemptFile, EpisodeVerdict]]
 ) -> tuple[Optional[int], Optional[EditionKind], Optional[str]]:
     """What the subtitle's folder ``folder`` ties it to when the episode's
-    videos sit in different folders: ``(video_ref, edition, conflict)``."""
+    videos sit in different folders: ``(video_ref, edition, conflict)``.
+    The folder every video sits in or below (their common ancestor, the
+    torrent's root when one video is there) is shared: a video in it has no
+    folder of its own, so only a video in a folder below it ties a subtitle
+    by folder."""
     dirs = {v.file_ref: _folder_parts(posixpath.dirname(v.rel_path)) for v, _ in videos}
     if len(set(dirs.values())) < 2:
         return None, None, None
-    above = [(v, d) for v, d in videos if folder[: len(dirs[v.file_ref])] == dirs[v.file_ref]]
+    common = _common_parts(dirs.values())
+    above = [(v, d) for v, d in videos
+             if len(dirs[v.file_ref]) > len(common) and folder[: len(dirs[v.file_ref])] == dirs[v.file_ref]]
     if above and len(above) < len(videos):
         depth = max(len(dirs[v.file_ref]) for v, _ in above)
         nearest = [(v, d) for v, d in above if len(dirs[v.file_ref]) == depth]
@@ -424,7 +430,6 @@ def _folder_tie(
         if len(kinds) == 1 and None not in kinds and EditionKind.OTHER not in kinds:
             return None, kinds.pop(), None
         return None, None, f"in the folder of {len(full)} videos of the episode and not of the others"
-    common = _common_parts(dirs.values())
     shared = len(_common_parts([common, folder]))
     marks = {own_kind(part) for part in folder[shared:]} - {EditionKind.OTHER}
     if len(marks) > 1:
