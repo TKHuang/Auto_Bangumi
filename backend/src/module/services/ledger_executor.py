@@ -273,6 +273,27 @@ class OwnerRefused(Exception):
         self.detail = detail
 
 
+async def folder_under_root(drive: CloudDrive, folder_id: Optional[str], root: str) -> Optional[bool]:
+    """Whether the folder ``folder_id`` is ``root`` or below it, read up
+    its parent chain to the drive's root; None when a link of it is not
+    visible or the chain is deeper than the limit. A link that is
+    trashed, gone or not a folder is not under it."""
+    names: list[str] = []
+    current = folder_id
+    for _ in range(_CHAIN_DEPTH):
+        if current in DRIVE_ROOT_IDS:
+            path = "/" + "/".join(reversed(names))
+            return path == root or path.startswith(root.rstrip("/") + "/")
+        found = await drive.stat(current)
+        if found.seen is Seen.NOT_VISIBLE:
+            return None
+        if found.seen is not Seen.LIVE or found.entry is None or not found.entry.is_folder:
+            return False
+        names.append(found.entry.name)
+        current = found.entry.parent_id
+    return None
+
+
 class LedgerExecutor:
     """Opens and runs ledger ops of one drive's account."""
 
@@ -700,26 +721,6 @@ class LedgerExecutor:
             return False
         return not step.required or not uncertain
 
-    async def _under_root(self, folder_id: Optional[str], root: str) -> Optional[bool]:
-        """Whether the folder ``folder_id`` is ``root`` or below it, read up
-        its parent chain to the drive's root; None when a link of it is not
-        visible or the chain is deeper than the limit. A link that is
-        trashed, gone or not a folder is not under it."""
-        names: list[str] = []
-        current = folder_id
-        for _ in range(_CHAIN_DEPTH):
-            if current in DRIVE_ROOT_IDS:
-                path = "/" + "/".join(reversed(names))
-                return path == root or path.startswith(root.rstrip("/") + "/")
-            found = await self.drive.stat(current)
-            if found.seen is Seen.NOT_VISIBLE:
-                return None
-            if found.seen is not Seen.LIVE or found.entry is None or not found.entry.is_folder:
-                return False
-            names.append(found.entry.name)
-            current = found.entry.parent_id
-        return None
-
     @staticmethod
     def _parent(to_parent: Optional[str], placement: Placement,
                 folders: tuple[Optional[str], Optional[str]]) -> Optional[str]:
@@ -871,7 +872,7 @@ class LedgerExecutor:
                     MOVED_ELSEWHERE, f"read back in {parent} as {name!r}, not where the op found it", found))
             if f.inbox_folder_id is None:
                 root = self.library if f.placement in _IN_LIBRARY else self.inbox
-                inside = await self._under_root(parent, root)
+                inside = await folder_under_root(self.drive, parent, root)
                 if inside is None:
                     return _Outcome.WAIT
                 if not inside:

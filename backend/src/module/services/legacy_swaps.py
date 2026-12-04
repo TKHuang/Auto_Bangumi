@@ -67,6 +67,7 @@ from module.services.ledger_executor import (
     LedgerExecutor,
     OpRefused,
     Reservation,
+    folder_under_root,
     stem_key,
 )
 from module.services.ledger_ops import Decision, Result, ledger_file
@@ -219,9 +220,19 @@ class LegacySwaps:
             probe.reason = "season_folder_unknown"
             return probe
         probe.season_folder_id = season
+        inside = await folder_under_root(self.drive, season, self.library)
+        if inside is None:
+            probe.reason = "season_folder_not_visible"
+            return probe
+        if not inside:
+            probe.reason = "season_folder_outside_library"
+            return probe
         extension = known_extension(found.entry.name) if found.entry is not None else swap.extension
         if not extension:
             probe.reason = "extension_unknown"
+            return probe
+        if file_kind(extension) is not FileKind.VIDEO:
+            probe.reason = "not_a_video"
             return probe
         probe.restore_name = f"{swap.official_name}{extension}"
         listing = await self.drive.children(season)
