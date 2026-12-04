@@ -11,6 +11,9 @@ Flow per RSS feed:
        - Mikan enrichment (resolve → create bangumi + torrent)
        - pending queue for unresolvable items
   5. After all feeds, trigger downloader for any un-downloaded torrents.
+     With PikPak (the inbox) this runs once more after the feeds, whether
+     any feed was read or not: a re-download the owner queued is sent even
+     while the only feed is disabled or cannot be read.
 """
 
 from __future__ import annotations
@@ -159,9 +162,13 @@ async def _trigger_downloads(
 async def _submit_to_inbox(session: AsyncSession, owners: list[tuple[int, int]]) -> None:
     """PikPak: each torrent to its own inbox folder (``InboxService.submit``,
     which takes the lane and its own queue turns), then the row marked
-    downloaded in a queue turn, as ``_submit_one`` does. A torrent that
-    already has a live attempt (a crash after its submit) is only marked.
-    An inbox that is not beside the library submits nothing."""
+    downloaded in a queue turn, as ``_submit_one`` does, only while a live
+    attempt holds it (a ``throttled`` send waits ``submitting`` for
+    ``recover_submitting``). A torrent that already has a live attempt (a
+    crash after its submit) is only marked. A send the cloud refused
+    (``duplicate``, ``rejected``) failed its attempt: the row stays waiting
+    and the next refresh sends it again. An inbox that is not beside the
+    library submits nothing."""
     try:
         inbox = inbox_service(session, settings)
     except InboxPathError as exc:
@@ -184,8 +191,14 @@ async def _submit_to_inbox(session: AsyncSession, owners: list[tuple[int, int]])
             logger.error("[rss_refresh] submit to the inbox failed for torrent %s: %s", name, exc)
             continue
         async with serialized(session):
-            if attempt_id is None and await LedgerRepository(session).live_attempt(torrent_id) is None:
-                logger.warning("[rss_refresh] torrent %s has no info-hash the inbox can take", name)
+            live = await LedgerRepository(session).live_attempt(torrent_id) is not None
+            await session.commit()
+            if not live:
+                if attempt_id is None:
+                    logger.warning("[rss_refresh] torrent %s has no info-hash the inbox can take", name)
+                else:
+                    logger.warning("[rss_refresh] attempt %s of torrent %s was refused; the next refresh "
+                                   "sends it again", attempt_id, name)
                 continue
             await _record_submitted(
                 session, row, name,
@@ -569,6 +582,10 @@ async def run_refresh_once(rss_id: int | None = None) -> RefreshRunResult:
                     )
                     await session.commit()
 
+                    await _trigger_downloads(session, downloader)
+                    await session.commit()
+
+                if ledger_enabled(settings):
                     await _trigger_downloads(session, downloader)
                     await session.commit()
 

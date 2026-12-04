@@ -7,6 +7,12 @@ in the inbox, ``placement='inbox'``, until a ledger op (U4) places them.
 Nothing is wired to the scheduler yet. Every entry point works on attempts
 of its drive's account only.
 
+An attempt that turns ``complete`` marks its torrent row downloaded in the
+same turn (``TorrentRepository.mark_downloaded_by_attempt``, a row still
+waiting only): a crash between a refresh's submit and its own record never
+sends the torrent again, and a re-download the owner asks for later starts
+a new attempt.
+
 Order of a submit (``submit``), each step committed before the next:
 
 1. the attempt row (``submitting``), so its ID names the folder;
@@ -172,6 +178,7 @@ from module.domain.torrent_manifest import (
     normalize_info_hash,
 )
 from module.repositories.ledger import LedgerRepository
+from module.repositories.torrent import TorrentRepository
 from module.services.downloader.cloud_drive import (
     NOT_VISIBLE,
     CloudDrive,
@@ -1588,8 +1595,11 @@ class InboxService:
             return await self._wait(attempt, problem, note, now)
         kept = InventoryNote(foreign=note.foreign, confirmed=note.confirmed)
         detail = kept.text() if note.foreign or note.confirmed is not None else None
-        await self.repo.advance_attempt(attempt.id, AttemptState.INVENTORYING, AttemptState.COMPLETE,
-                                        problem=None, problem_detail=detail, next_check_at=None)
+        completed = await self.repo.advance_attempt(attempt.id, AttemptState.INVENTORYING, AttemptState.COMPLETE,
+                                                    problem=None, problem_detail=detail, next_check_at=None)
+        if completed and attempt.torrent_id is not None and await TorrentRepository(
+                self.session).mark_downloaded_by_attempt(attempt.torrent_id):
+            logger.info("[inbox] attempt %s: torrent %s marked downloaded", attempt.id, attempt.torrent_id)
         logger.info("[inbox] attempt %s: complete, %d files", attempt.id, len(files))
         return AttemptState.COMPLETE
 

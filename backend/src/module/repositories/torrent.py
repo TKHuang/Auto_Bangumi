@@ -619,6 +619,22 @@ class TorrentRepository:
         result = await self.session.execute(stmt)
         return result.rowcount == 1
 
+    async def mark_downloaded_by_attempt(self, torrent_id: int) -> bool:
+        """An inbox attempt of the torrent finished downloading: the row is
+        downloaded, so a refresh never sends it again, also when a crash
+        lost the refresh's own record of the submit. Only a row still
+        waiting for the downloader is written; a re-download the owner asks
+        for later starts a new attempt. Returns whether the row was
+        written."""
+        stmt = (
+            update(Torrent)
+            .where(Torrent.id == torrent_id, self._waits_for_downloader())
+            .values(downloaded=True)
+            .execution_options(synchronize_session="fetch")
+        )
+        result = await self.session.execute(stmt)
+        return result.rowcount == 1
+
     async def clear_location_if_downloadable(
         self, torrent_id: int, torrent_hash: str | None, bangumi_id: int
     ) -> bool:
