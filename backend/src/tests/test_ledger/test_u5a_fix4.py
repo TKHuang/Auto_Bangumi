@@ -16,8 +16,10 @@ A write stays open (``_Writes.open``) until the drive refused it, it never
 left (``WriteNotSent``), a read shows it landed or the file is gone: an
 accepted write, a lost answer and a crash at the send all wait, sending
 nothing, and after ``PASSES_FOR_OWNER`` passes the op stops for the owner
-(``write_unconfirmed``), who may only retry, which reads it again; the
-tick goes on by itself once a read shows the write landed."""
+(``write_unconfirmed``), who may only retry, which reads it again. Since
+the fifth round (``test_u5a_fix5.py``) a landing read after that stop is
+no proof (the owner may have moved the file there): the op stays stopped,
+nothing sent, and the late landing moves nothing the ledger relies on."""
 
 from __future__ import annotations
 
@@ -154,8 +156,18 @@ async def test_an_official_move_in_flight_is_sent_once_and_its_rollback_leaves_n
             denied = await owner_action(api, op_id, verb)
             assert (denied.status_code, denied.json()["code"]) == (422, "write_in_flight")
         await moves.land(source_checked=replay == "late_source_check")
+        before = len(ow.drive.write_calls)
         retry = await owner_action(api, op_id, "retry")
-        assert (retry.status_code, retry.json()["code"]) == (202, "name_taken")
+        assert (retry.status_code, retry.json()["code"]) == (202, WRITE_UNCONFIRMED)
+        await job()
+        (item,) = await attention(api)
+        assert (item["error_code"], item["actions"]) == (WRITE_UNCONFIRMED, ["retry"])
+        assert ow.drive.write_calls[before:] == [] and moves.pending == [] and len(moves.sent) == 1
+        assert ow.drive.path_of(new) == f"{SEASON}/{SUFFIXED}"
+        assert "/recovery/" in ow.drive.path_of(old)
+        denied = await owner_action(api, op_id, "rollback")
+        assert (denied.status_code, denied.json()["code"]) == (422, "write_in_flight")
+        return
     await job()
     (item,) = await attention(api)
     assert item["error_code"] == "name_taken" and "rollback" in item["actions"]
@@ -194,9 +206,13 @@ async def test_a_hop_into_prepared_in_flight_is_sent_once_and_the_commit_stays(o
         assert (item["error_code"], item["actions"]) == (WRITE_UNCONFIRMED, ["retry"])
         await moves.land(source_checked=replay == "late_source_check")
         await job()
-        assert (await ow.ops())[-1].state.value == "committed", "the tick goes on once the write is read landed"
         retry = await owner_action(api, op_id, "retry")
-        assert (retry.status_code, retry.json()["code"]) == (422, "op_not_waiting")
+        assert (retry.status_code, retry.json()["code"]) == (202, WRITE_UNCONFIRMED)
+        assert moves.pending == [] and len(moves.sent) == 1
+        assert ow.drive.path_of(old) == f"{SEASON}/{NAME}", "the old video plays while the op waits"
+        assert "/prepared/" in ow.drive.path_of(new)
+        assert (await official_of(ow, slot_id))[0].file_id == old
+        return
     await job()
     assert (await ow.ops())[-1].state.value == "committed"
     assert moves.pending == [] and len(moves.sent) == 1
@@ -292,7 +308,8 @@ async def test_a_crash_after_a_write_was_sent_reads_it_back_and_never_sends_it_a
             ow.session = old_session
 
 
-async def test_a_crash_at_the_send_boundary_stops_for_a_retry_and_never_resends(ow, api, monkeypatch):
+async def test_a_crash_at_the_send_boundary_stops_for_a_retry_and_the_owners_own_move_is_no_proof(
+        ow, api, monkeypatch):
     slot_id, old, new, season = await scenario(ow)
     original = ow.drive.move
     sends = []
@@ -321,7 +338,7 @@ async def test_a_crash_at_the_send_boundary_stops_for_a_retry_and_never_resends(
             op = (await restarted.ops())[-1]
             assert (op.state.value, op.error_code) == ("needs_owner", WRITE_UNCONFIRMED)
             (official,) = [s for s in await restarted.steps(op_id) if s.state is StepState.SENT]
-            assert f"open=move:{season}" in official.detail
+            assert f"open=?move:{season}@" in official.detail, "a stop takes the landing read's proof away"
             assert all(s.compensates is None for s in await restarted.steps(op_id))
             (item,) = await attention(api)
             assert (item["op_id"], item["actions"]) == (op_id, ["retry"])
@@ -337,11 +354,11 @@ async def test_a_crash_at_the_send_boundary_stops_for_a_retry_and_never_resends(
                 async with downloader_lane():
                     await original(new, season)
                     await ow.drive.rename(new, NAME)
+            before = len(ow.drive.write_calls)
             retry = await owner_action(api, op_id, "retry")
-            assert (retry.status_code, retry.json()["op_state"]) == (200, "committed")
-            assert sends == [season]
-            assert (await official_of(restarted, slot_id))[0].file_id == new
-            assert ow.drive.path_of(old).startswith(f"{SEASON}/.versions/")
+            assert (retry.status_code, retry.json()["code"]) == (202, WRITE_UNCONFIRMED)
+            assert ow.drive.write_calls[before:] == [] and sends == [season]
+            assert "/recovery/" in ow.drive.path_of(old)
         finally:
             ow.session = old_session
 
@@ -366,7 +383,8 @@ async def test_a_move_that_never_left_is_sent_again_and_rolls_nothing_back(ow, a
     assert ow.drive.path_of(old).startswith(f"{SEASON}/.versions/")
 
 
-async def test_a_write_not_landed_stops_for_the_owner_and_goes_on_once_it_lands(ow, api, job, monkeypatch):
+async def test_a_write_not_landed_stops_for_the_owner_and_a_landing_after_the_stop_is_no_proof(
+        ow, api, job, monkeypatch):
     slot_id, old, new, season = await scenario(ow)
     moves = Moves(ow, monkeypatch, lambda f, to: (f, to) == (new, season))
     answer = await replace(api)
@@ -384,7 +402,8 @@ async def test_a_write_not_landed_stops_for_the_owner_and_goes_on_once_it_lands(
     assert len(moves.sent) == 1, "the owner's retry reads, it never sends again"
     await moves.land(source_checked=False)
     await job()
-    assert (await ow.ops())[-1].state.value == "committed", "the tick goes on once the write is read landed"
-    assert await attention(api) == [] and len(moves.sent) == 1
-    assert (await official_of(ow, slot_id))[0].file_id == new
+    (item,) = await attention(api)
+    assert (item["error_code"], item["actions"]) == (WRITE_UNCONFIRMED, ["retry"])
+    assert len(moves.sent) == 1 and moves.pending == []
+    assert "/recovery/" in ow.drive.path_of(old)
     assert ow.drive.path_of(new) == f"{SEASON}/{NAME}"
