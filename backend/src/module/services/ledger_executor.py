@@ -26,10 +26,14 @@ taken name ``name(1).ext`` (``u2-pikpak-contract.md``), so:
   somewhere the step did not put it, trashed or gone, stops the op
   ``needs_owner`` with what the read showed on the file's row;
 * a file the op takes from the inbox moves only while it is still under
-  its attempt's inbox folder: before the first call that takes it from
-  there, a file whose folder the owner moved out of the inbox (its own
-  parent ID unchanged) is read up its parent chain (``is_under``) and
-  stops ``moved_elsewhere``; never moved out of the owner's folder;
+  its attempt's inbox folder and that folder is still in ``<inbox>/a``:
+  before the first call that takes it from there, the attempt's folder is
+  read up to ``<inbox>/a`` (``inbox.folder_place``, once per ``run``) and
+  the file up its parent chain to it (``is_under``). A file the owner's
+  folder move took out of the inbox (its own parent ID unchanged), the
+  numbered folder ``<inbox>/a/<id>`` itself moved out included, stops
+  ``moved_elsewhere``, and a place a read cannot tell waits; never moved
+  out of the owner's folder;
 * a file is renamed only inside the op's own ``ops/<op>/prepared/`` (or
   ``recovery/``): a step into a shared folder whose file has another name
   takes it through ``prepared/`` first, since a move keeps the name.
@@ -43,9 +47,11 @@ too), and only then is the attempt's torrent marked renamed, and only when
 no video of the attempt is left in the inbox (a PLACE only). Subtitles are
 never required and move after every video: one that cannot move ends
 ``failed`` (``subtitle_failed: ...``) and stops nothing. A subtitle whose
-write the drive refused and that still reads where it was after every
-settle read fails ``subtitle_failed: write_refused``; a write the drive
-accepted that lands late (``move_lag``) is only waited for.
+write the drive answered with a refusal and that still reads where it was
+after every settle read fails ``subtitle_failed: write_refused``; a write
+the drive accepted that lands late (``move_lag``), or one it never answered
+(``WriteOutcomeUnknown``: a timeout, a lost answer) that may land late, is
+only waited for, ``sent``, and read again on the next pass.
 
 ``recover_running_ops`` runs every ``planned``, ``running`` and ``placed``
 op of the drive's account again from what the cloud shows: a step sent
@@ -99,7 +105,13 @@ from module.domain.models.torrent import Torrent
 from module.repositories.episode_version import EpisodeVersionRepository
 from module.repositories.ledger import LedgerRepository, Position
 from module.repositories.torrent import TorrentRepository
-from module.services.downloader.cloud_drive import CloudDrive, DriveError, FileStat
+from module.services.downloader.cloud_drive import (
+    CloudDrive,
+    DriveError,
+    FileStat,
+    WriteOutcomeUnknown,
+)
+from module.services.inbox import IN_INBOX, PLACE_UNKNOWN, folder_place
 
 logger = logging.getLogger(__name__)
 
@@ -206,6 +218,7 @@ class LedgerExecutor:
         self.inbox = inbox_path(library_path, inbox)
         self.sleep = sleep
         self.settle_delays = tuple(settle_delays)
+        self._places: dict[str, str] = {}
 
     @asynccontextmanager
     async def _turn(self) -> AsyncIterator[None]:
@@ -280,6 +293,7 @@ class LedgerExecutor:
     async def run(self, op_id: int) -> Optional[OpState]:
         """Carry the op as far as the cloud lets it now; its state after.
         None for an op of another account or none."""
+        self._places = {}
         async with downloader_lane():
             async with self._turn():
                 op = await self.repo.get_op(op_id)
@@ -409,14 +423,14 @@ class LedgerExecutor:
             if needed == last:
                 delay = next(delays, None)
                 if delay is None:
-                    if refused is not None and not step.required:
+                    if refused is not None and not isinstance(refused, WriteOutcomeUnknown) and not step.required:
                         return await self._stop(op_id, step, _Stop(
                             WRITE_REFUSED, f"the {needed} was refused ({refused}) and it still reads in {parent}",
                             found))
                     return _Outcome.WAIT
                 await self.sleep(delay)
                 continue
-            if parent == source and f.inbox_folder_id is not None and parent != f.inbox_folder_id:
+            if parent == source and f.inbox_folder_id is not None:
                 moved = await self._left_inbox(op_id, step, f, found)
                 if moved is not None:
                     return moved
@@ -451,8 +465,20 @@ class LedgerExecutor:
 
     async def _left_inbox(self, op_id: int, step: _Step, f: _File, found: FileStat) -> Optional[_Outcome]:
         """Out of the queue: None while the file is still under its
-        attempt's inbox folder; a file the owner's folder move took out of
-        it stops ``moved_elsewhere``; a chain a read cannot tell waits."""
+        attempt's inbox folder and that folder in ``<inbox>/a``; a file the
+        owner's folder move took out of either stops ``moved_elsewhere``; a
+        place a read cannot tell waits."""
+        place = self._places.get(f.inbox_folder_id)
+        if place is None:
+            place = await folder_place(self.drive, self.inbox, f.inbox_folder_id)
+            if place == PLACE_UNKNOWN:
+                return _Outcome.WAIT
+            self._places[f.inbox_folder_id] = place
+        if place != IN_INBOX:
+            return await self._stop(op_id, step, _Stop(
+                MOVED_ELSEWHERE, f"its attempt's folder {f.inbox_folder_id} left {self.inbox}/a ({place})", found))
+        if found.position[0] == f.inbox_folder_id:
+            return None
         under = await self.drive.is_under(f.file_id, f.inbox_folder_id)
         if under is True:
             return None

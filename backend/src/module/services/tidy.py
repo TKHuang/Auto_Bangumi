@@ -39,10 +39,13 @@ video left to place is done.
 
 A file is tidied only while it is still under its attempt's inbox folder:
 the owner may move the download's folder, with its files, out of the inbox
-(their own parent IDs do not change). Each file is read up its parent chain
-(``CloudDrive.is_under``) before the op is opened, out of the queue; one
-that left is let go of (``placement='gone'``, ``moved_elsewhere``) and never
-moved, one whose place a read cannot tell waits for the next pass.
+(their own parent IDs do not change), or the attempt's numbered folder
+``<inbox>/a/<id>`` itself. Before the op is opened, out of the queue, the
+attempt's folder is read up to ``<inbox>/a`` (``inbox.folder_place``) and
+each file up its parent chain (``CloudDrive.is_under``); a file that left,
+every file when the folder left ``<inbox>/a``, is let go of
+(``placement='gone'``, ``moved_elsewhere``) and never moved, and a place a
+read cannot tell waits for the next pass.
 
 A Season folder outside the library (``downloader.path``) is never tidied
 into.
@@ -109,7 +112,13 @@ from module.repositories.episode_version import EpisodeVersionRepository
 from module.repositories.ledger import LedgerRepository
 from module.services.downloader.cloud_drive import CloudDrive, DriveError
 from module.services.episode_slots import release_facts_of
-from module.services.inbox import InboxService, InventoryNote
+from module.services.inbox import (
+    IN_INBOX,
+    PLACE_UNKNOWN,
+    InboxService,
+    InventoryNote,
+    folder_place,
+)
 from module.services.ledger_executor import (
     LedgerExecutor,
     OpRefused,
@@ -285,11 +294,16 @@ class TidyService:
         )
 
     async def _still_in_inbox(self, context: _Context) -> Optional[_Context]:
-        """Out of the queue: each file read up its parent chain to the
-        attempt's inbox folder. Files that left it are let go of
-        (``placement='gone'``), then the attempt is read again; None when a
-        read cannot tell, or nothing is left to tidy."""
+        """Out of the queue: the attempt's inbox folder read up to
+        ``<inbox>/a``, then each file up its parent chain to that folder.
+        Files that left it, every file when the owner moved the folder
+        itself out of ``<inbox>/a``, are let go of (``placement='gone'``),
+        then the attempt is read again; None when a read cannot tell, or
+        nothing is left to tidy."""
         if context.inbox_folder_id is None:
+            return None
+        place = await folder_place(self.drive, self.inbox_service.inbox, context.inbox_folder_id)
+        if place == PLACE_UNKNOWN:
             return None
         left: list[tuple[int, Seen, Optional[str], Optional[str]]] = []
         for ref, file_id in context.file_ids.items():
@@ -298,9 +312,9 @@ class TidyService:
                 return None
             if found.seen is not Seen.LIVE or found.entry is None:
                 continue
-            if found.entry.parent_id == context.inbox_folder_id:
+            if place == IN_INBOX and found.entry.parent_id == context.inbox_folder_id:
                 continue
-            under = await self.drive.is_under(file_id, context.inbox_folder_id)
+            under = False if place != IN_INBOX else await self.drive.is_under(file_id, context.inbox_folder_id)
             if under is None:
                 return None
             if under is False:

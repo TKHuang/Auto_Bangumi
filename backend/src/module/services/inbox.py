@@ -243,6 +243,31 @@ def _now() -> datetime:
     return datetime.now(timezone.utc)
 
 
+async def folder_place(drive: CloudDrive, inbox: str, folder_id: str) -> str:
+    """Where an attempt's folder is, out of the queue: ``in_inbox`` when it
+    and every folder above it read live and the chain is ``<inbox>/a``;
+    ``place_unknown`` when a read said nothing; else ``inbox_folder_gone``
+    or ``inbox_folder_relocated`` (the owner moved it out of the inbox)."""
+    found = await drive.stat(folder_id)
+    if found.seen is Seen.NOT_VISIBLE:
+        return PLACE_UNKNOWN
+    if found.seen is not Seen.LIVE or found.entry is None or not found.entry.is_folder:
+        return FOLDER_GONE
+    parent = found.entry.parent_id
+    for name in reversed([part for part in f"{inbox}/a".split("/") if part]):
+        if parent in DRIVE_ROOT_IDS:
+            return FOLDER_RELOCATED
+        above = await drive.stat(parent)
+        if above.seen is Seen.NOT_VISIBLE:
+            return PLACE_UNKNOWN
+        if above.seen is not Seen.LIVE or above.entry is None or not above.entry.is_folder:
+            return FOLDER_RELOCATED
+        if above.entry.name != name:
+            return FOLDER_RELOCATED
+        parent = above.entry.parent_id
+    return IN_INBOX if parent in DRIVE_ROOT_IDS else FOLDER_RELOCATED
+
+
 def _moment(text: Optional[str]) -> Optional[datetime]:
     if not isinstance(text, str) or not text:
         return None
@@ -711,27 +736,7 @@ class InboxService:
             return await self._attempt(attempt.id) or attempt
 
     async def _folder_place(self, folder_id: str) -> str:
-        """Where the attempt's folder is: ``in_inbox`` when it and every
-        folder above it read live and the chain is ``<inbox>/a``;
-        ``place_unknown`` when a read said nothing; else gone or relocated."""
-        found = await self.drive.stat(folder_id)
-        if found.seen is Seen.NOT_VISIBLE:
-            return PLACE_UNKNOWN
-        if found.seen is not Seen.LIVE or found.entry is None or not found.entry.is_folder:
-            return FOLDER_GONE
-        parent = found.entry.parent_id
-        for name in reversed([part for part in f"{self.inbox}/a".split("/") if part]):
-            if parent in DRIVE_ROOT_IDS:
-                return FOLDER_RELOCATED
-            above = await self.drive.stat(parent)
-            if above.seen is Seen.NOT_VISIBLE:
-                return PLACE_UNKNOWN
-            if above.seen is not Seen.LIVE or above.entry is None or not above.entry.is_folder:
-                return FOLDER_RELOCATED
-            if above.entry.name != name:
-                return FOLDER_RELOCATED
-            parent = above.entry.parent_id
-        return IN_INBOX if parent in DRIVE_ROOT_IDS else FOLDER_RELOCATED
+        return await folder_place(self.drive, self.inbox, folder_id)
 
     # Submit
 
