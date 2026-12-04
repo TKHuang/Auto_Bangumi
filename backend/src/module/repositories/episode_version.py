@@ -351,6 +351,14 @@ class EpisodeVersionRepository:
             values["lineage_member_id"] = member_id
         await self._update_slot(slot_id, slot.version, **values)
 
+    async def clear_active(self, slot_id: int) -> None:
+        """The slot's official file left the library (a card deleted with
+        its files): no member is active until a new file is placed."""
+        slot = await self.get_slot(slot_id, fresh=True)
+        if slot is None:
+            return
+        await self._update_slot(slot_id, slot.version, active_member_id=None)
+
     async def set_file_state(
         self,
         member_id: int,

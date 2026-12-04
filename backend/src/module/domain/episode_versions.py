@@ -311,6 +311,21 @@ def _is_newer(new: ReleaseFacts, old: ReleaseFacts) -> bool:
     return explicit or silent
 
 
+def ledger_upgrade(new: ReleaseFacts, old: ReleaseFacts, policy: VersionPolicy) -> bool:
+    """Whether a later release replaces the official one by itself in the
+    file ledger: the policy allows release upgrades, it is of the same line
+    (group, shape, episode token and title), its names agree on the
+    episode, and its version mark is newer (``v2`` over ``v1`` or none). A
+    silent repost never replaces a file by itself here; the owner decides."""
+    return (
+        policy.auto_upgrade_release
+        and _line_mismatch(new, old) is None
+        and not _names_disagree(new)
+        and new.version_marked
+        and new.release_version > old.release_version
+    )
+
+
 def _upgrade_rule(
     new: ReleaseFacts, old: ReleaseFacts, policy: VersionPolicy
 ) -> Optional[UpgradeRule]:

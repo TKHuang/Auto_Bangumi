@@ -24,7 +24,13 @@ video left to place is done.
    another slot's is never overwritten here: its files stay in the inbox,
    bound to the slot (``cloud_file.slot_id``), each video with a member
    ``disposition='awaiting_owner'`` bound to its file, for the version
-   center (U5) to replace, switch or reject. An episode another op is
+   center to replace, switch or reject. One exception (the owner's
+   decision 2): a single video of an episode whose official video has a
+   ledger file and no version on the shelf, that the version rules call an
+   upgrade of it (same group and line, a newer version mark: ``v2``,
+   ``ledger_upgrade``), replaces it by itself right after, by the same safe
+   REPLACE the owner's button runs (``LedgerOps.replace``, ``auto``); the
+   old video goes to ``.versions/``. An episode another op is
    changing (a release before it stopped for the owner, ``needs_owner``)
    waits for the next pass with its files in the inbox; the attempt's
    other episodes are placed meanwhile, and its torrent is not done while
@@ -69,7 +75,9 @@ from module.domain.episode_naming import rename_path
 from module.domain.episode_versions import (
     EpisodeKey,
     ReleaseFacts,
+    VersionPolicy,
     episode_slot_key,
+    ledger_upgrade,
     release_group_key,
     release_shape,
 )
@@ -87,6 +95,7 @@ from module.domain.ledger_plan import (
     OpPlan,
     Refused,
     SlotTarget,
+    is_multi_version,
     plan_place,
 )
 from module.domain.ledger_states import (
@@ -95,6 +104,7 @@ from module.domain.ledger_states import (
     FileKind,
     MemberBinding,
     MemberDisposition,
+    OpTrigger,
     Placement,
     Seen,
 )
@@ -108,7 +118,7 @@ from module.domain.models.ledger import CloudFile, DownloadAttempt, OfficialTarg
 from module.domain.models.torrent import Torrent
 from module.domain.value_objects import EpisodeFile, EpisodeType, folder_contains
 from module.repositories.bangumi import BangumiRepository
-from module.repositories.episode_version import EpisodeVersionRepository
+from module.repositories.episode_version import EpisodeVersionRepository, release_facts
 from module.repositories.ledger import LedgerRepository
 from module.services.downloader.cloud_drive import CloudDrive, DriveError
 from module.services.episode_slots import release_facts_of
@@ -125,10 +135,9 @@ from module.services.ledger_executor import (
     Reservation,
     stem_key,
 )
+from module.services.ledger_ops import VERSIONS_FOLDER, LedgerOps, ledger_file
 
 logger = logging.getLogger(__name__)
-
-VERSIONS_FOLDER = ".versions"
 TIDY_PROBLEMS: frozenset[AttemptProblem] = frozenset(
     {AttemptProblem.AMBIGUOUS_EPISODE, AttemptProblem.NO_EXTENSION, AttemptProblem.NO_MEDIA}
 )
@@ -162,6 +171,9 @@ class TidyResult:
     op_id: Optional[int] = None
     waiting_slots: list[int] = field(default_factory=list)
     problem: Optional[AttemptProblem] = None
+    upgrades: list[tuple[int, int]] = field(default_factory=list)
+    """``(slot_id, member_id)`` of each waiting release that replaces the
+    official video by itself (decision 2)."""
 
 
 def official_stem(title: str, season: int, episode: float, episode_type: Optional[EpisodeType] = None) -> str:
@@ -192,6 +204,7 @@ class TidyService:
         library_path: str,
         inbox: Optional[str] = None,
         executor: Optional[LedgerExecutor] = None,
+        policy: Optional[VersionPolicy] = None,
     ):
         self.session = session
         self.drive = drive
@@ -199,6 +212,17 @@ class TidyService:
         self.library = clean_cloud_path(library_path)
         self.inbox_service = InboxService(session, drive, library_path=library_path, inbox=inbox)
         self.executor = executor or LedgerExecutor(session, drive, library_path=library_path, inbox=inbox)
+        self.ops = LedgerOps(session, drive, library_path=library_path, inbox=inbox, executor=self.executor)
+        self._policy = policy
+
+    @property
+    def policy(self) -> VersionPolicy:
+        if self._policy is None:
+            from module.conf import settings
+            from module.services.version_swap import version_policy
+
+            return version_policy(settings.bangumi_manage)
+        return self._policy
 
     @asynccontextmanager
     async def _turn(self) -> AsyncIterator[None]:
@@ -262,6 +286,11 @@ class TidyService:
                 result = await self._open(context, classification, slots, season_id, versions_id, shelf_taken)
             if result is not None and result.op_id is not None:
                 await self.executor.run(result.op_id)
+            for slot_id, member_id in (result.upgrades if result is not None else []):
+                decision = await self.ops.replace(slot_id, member_id, None, trigger=OpTrigger.AUTO,
+                                                  classification=classification)
+                logger.info("[tidy] attempt %s: slot %s upgrades by itself: %s %s", attempt_id, slot_id,
+                            decision.result.value, decision.code or "")
         return result
 
     async def _read(self, attempt_id: int) -> Optional[_Context]:
@@ -402,6 +431,9 @@ class TidyService:
             if await self._occupied(slot, season_id, name):
                 await self._wait_for_owner(context, slot_id, by_slot[slot_id])
                 result.waiting_slots.append(slot_id)
+                upgrade = await self._upgrade_of(context, slot, classification)
+                if upgrade is not None:
+                    result.upgrades.append((slot_id, upgrade))
                 continue
             targets[slot_id] = SlotTarget(slot_id, name, season_id, versions_id or "", shelf_taken)
             reservations.append(Reservation(season_id, name, slot_id))
@@ -442,6 +474,35 @@ class TidyService:
             return True
         held = await self.session.get(OfficialTarget, (self.drive.account_key, season_id, stem_key(name)))
         return held is not None and held.slot_id != slot.id
+
+    async def _upgrade_of(self, context: _Context, slot: EpisodeSlot,
+                          classification: Classification) -> Optional[int]:
+        """Inside the turn, the release's files just left waiting: the member
+        that replaces the official video by itself, when the release brings
+        one video of the episode (no other cut, no extra), the episode keeps
+        no version on the shelf, its official video is a ledger file no op
+        holds, and the version rules call the release an upgrade of it
+        (``ledger_upgrade``). None otherwise: the owner decides."""
+        videos = classification.videos_of(slot.id)
+        if len(videos) != 1 or videos[0].extra or videos[0].conflict or slot.active_member_id is None:
+            return None
+        active = await self.session.get(SlotMember, slot.active_member_id, populate_existing=True)
+        if active is None or active.file_ref is None:
+            return None
+        official = await self.session.get(CloudFile, active.file_ref, populate_existing=True)
+        if (official is None or Placement(official.placement) is not Placement.OFFICIAL
+                or official.slot_id != slot.id or official.op_id is not None):
+            return None
+        kept = await self.repo.files(
+            (await self.session.execute(select(CloudFile.id).where(
+                CloudFile.slot_id == slot.id, CloudFile.kind == FileKind.VIDEO,
+                CloudFile.placement.in_([Placement.OFFICIAL, Placement.SHELF])))).scalars().all())
+        if is_multi_version([ledger_file(f) for f in kept]):
+            return None
+        member = await self.session.scalar(select(SlotMember).where(SlotMember.file_ref == videos[0].file_ref))
+        if member is None or not ledger_upgrade(release_facts(member), release_facts(active), self.policy):
+            return None
+        return member.id
 
     async def _wait_for_owner(self, context: _Context, slot_id: int, verdicts: list[EpisodeVerdict]) -> None:
         """The episode holds an official video: its new files stay in the

@@ -387,6 +387,16 @@ def _video_stem(name: str) -> str:
     return unicodedata.normalize("NFKC", _stem(name, known_extension(name) or "")).casefold()
 
 
+def subtitle_stem(name: str) -> str:
+    """The stem a subtitle is named after (``Show - 11`` of ``Show - 11.sc.ass``), normalized."""
+    return _subtitle_stem(name)
+
+
+def video_stem(name: str) -> str:
+    """A video's name without its extension, normalized as ``subtitle_stem``."""
+    return _video_stem(name)
+
+
 def _check_siblings(target: SlotTarget, incoming: LedgerFile, sibling_videos: Sequence[LedgerFile],
                     classification: Optional[Classification], trigger: OpTrigger) -> None:
     """Each sibling is of this attempt and this episode: bound to the slot,
@@ -572,3 +582,62 @@ def plan_purge(files: Sequence[LedgerFile]) -> PlanResult:
             if f.slot_id is not None:
                 slots.add(f.slot_id)
     return b.plan(OpKind.PURGE, OpTrigger.OWNER, None, frozenset(slots))
+
+
+@_refusing
+def plan_reject_shelved(target: SlotTarget, video: LedgerFile, subtitles: Sequence[LedgerFile] = ()) -> PlanResult:
+    """The owner does not want a version kept on the shelf (``.versions/``):
+    it goes to the trash with its shelved subtitles (those named after it).
+    Never the official video, never a file of another episode."""
+    authorized = _authorize([video, *subtitles])
+    _require(video.kind is FileKind.VIDEO and video.placement is Placement.SHELF
+             and video.slot_id == target.slot_id, "not_a_shelved_video", str(video.id))
+    stem = _video_stem(video.name)
+    for s in subtitles:
+        _require(s.kind is FileKind.SUBTITLE and s.placement is Placement.SHELF and s.slot_id == target.slot_id
+                 and _subtitle_stem(s.name) == stem, "not_its_shelved_subtitle", str(s.id))
+    b = _Builder(authorized)
+    b.step(video.id, StepAction.TRASH, None, None, Placement.TRASH, required=True)
+    for s in subtitles:
+        b.step(s.id, StepAction.TRASH, None, None, Placement.TRASH, required=False)
+    return b.plan(OpKind.REJECT, OpTrigger.OWNER, None, frozenset({target.slot_id}))
+
+
+@_refusing
+def plan_untrash(files: Sequence[LedgerFile], places: Mapping[int, tuple[str, str]]) -> PlanResult:
+    """The owner takes back a release they rejected: its ledger files come
+    back from the trash to the inbox folder and name each left
+    (``places``), still the owner's to decide. Only trashed files of one
+    attempt."""
+    authorized = _authorize(files)
+    attempts = {f.attempt_id for f in authorized.values()}
+    _require(len(attempts) == 1 and None not in attempts, "one_attempt_only")
+    b = _Builder(authorized)
+    for f in sorted(authorized.values(), key=lambda f: (f.kind is not FileKind.VIDEO, f.id)):
+        _require(f.placement is Placement.TRASH, "not_in_trash", f"{f.id} is {f.placement.value}")
+        _require(f.id in places, "no_place_to_return", str(f.id))
+        parent, name = places[f.id]
+        b.step(f.id, StepAction.UNTRASH, parent, name, Placement.INBOX, required=f.kind is FileKind.VIDEO)
+    return b.plan(OpKind.RESTORE, OpTrigger.OWNER, attempts.pop())
+
+
+@_refusing
+def plan_subtitles(target: SlotTarget, official: LedgerFile, subtitles: Sequence[LedgerFile]) -> PlanResult:
+    """The owner retries subtitles a tidy or a replace could not move: the
+    official video's subtitles still in the inbox take the official names
+    beside it, never required. Each subtitle must be of this episode and of
+    the official video's attempt."""
+    _check_official(official, target)
+    authorized = _authorize(subtitles)
+    b = _Builder(authorized)
+    names: set[str] = set()
+    for s in sorted(authorized.values(), key=lambda f: f.id):
+        _require(s.kind is FileKind.SUBTITLE and s.placement is Placement.INBOX
+                 and s.slot_id in (None, target.slot_id) and s.attempt_id == official.attempt_id,
+                 "not_an_inbox_subtitle", str(s.id))
+        name = target.official_name + subtitle_suffix(s.name)
+        if name in names:
+            continue
+        names.add(name)
+        b.into(target, s.id, target.season_folder_id, name, Placement.OFFICIAL, required=False)
+    return b.plan(OpKind.PLACE, OpTrigger.OWNER, official.attempt_id)
