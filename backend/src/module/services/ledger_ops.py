@@ -88,6 +88,7 @@ from module.domain.models.episode_version import EpisodeSlot, SlotMember
 from module.domain.models.ledger import CloudFile, DownloadAttempt, LedgerOp, LedgerStep
 from module.domain.models.torrent import Torrent
 from module.repositories.bangumi import BangumiRepository
+from module.repositories.batching import in_chunks
 from module.repositories.ledger import LedgerRepository
 from module.services.downloader.cloud_drive import CloudDrive, DriveError
 from module.services.inbox import InventoryNote
@@ -614,17 +615,10 @@ class LedgerOps:
         _, member = found
         if MemberDisposition(member.disposition) is not MemberDisposition.REJECTED or member.file_ref is None:
             return _refused(action, "not_rejected", "this version was not rejected", **ids)
-        trashed = (await self.session.execute(
-            select(LedgerStep, LedgerOp).join(LedgerOp, LedgerOp.id == LedgerStep.op_id)
-            .where(LedgerStep.file_ref == member.file_ref, LedgerStep.action == StepAction.TRASH,
-                   LedgerStep.state == StepState.VERIFIED, LedgerOp.kind == OpKind.REJECT,
-                   LedgerOp.attempt_id.is_not(None))
-            .order_by(LedgerStep.id.desc())
-        )).first()
-        if trashed is None:
+        op = (await inbox_rejections(self.session, [member.file_ref])).get(member.file_ref)
+        if op is None:
             return _refused(action, "cannot_take_back",
                             "only a release rejected from the inbox comes back; restore it in PikPak", **ids)
-        _, op = trashed
         steps = (await self.session.execute(
             select(LedgerStep).where(LedgerStep.op_id == op.id, LedgerStep.action == StepAction.TRASH,
                                      LedgerStep.state == StepState.VERIFIED))).scalars().all()
@@ -735,6 +729,23 @@ async def purgeable_files(session: AsyncSession, account_key: str, torrent_ids: 
             CloudFile.placement.not_in([Placement.TRASH, Placement.GONE]),
         ).order_by(CloudFile.id).execution_options(populate_existing=True))
     return list(result.scalars())
+
+
+async def inbox_rejections(session: AsyncSession, refs: Iterable[Optional[int]]) -> dict[int, LedgerOp]:
+    """The REJECT op of a release in the inbox that trashed each file, when
+    it is the last op that trashed it; a file the owner later took back and
+    then rejected from the shelf has none."""
+    latest: dict[int, LedgerOp] = {}
+    for chunk in in_chunks({r for r in refs if r is not None}):
+        result = await session.execute(
+            select(LedgerStep.file_ref, LedgerOp).join(LedgerOp, LedgerOp.id == LedgerStep.op_id)
+            .where(LedgerStep.file_ref.in_(chunk), LedgerStep.action == StepAction.TRASH,
+                   LedgerStep.state == StepState.VERIFIED)
+            .order_by(LedgerStep.id))
+        for ref, op in result.all():
+            latest[ref] = op
+    return {ref: op for ref, op in latest.items()
+            if OpKind(op.kind) is OpKind.REJECT and op.attempt_id is not None}
 
 
 async def failed_subtitles(session: AsyncSession, slot_id: int) -> list[int]:

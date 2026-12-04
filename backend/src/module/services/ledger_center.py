@@ -58,7 +58,12 @@ from module.repositories.batching import in_chunks
 from module.repositories.ledger import LedgerRepository
 from module.services.inbox import InboxService, InventoryNote
 from module.services.ledger_executor import ROLLBACK_KINDS
-from module.services.ledger_ops import Decision, Result, failed_subtitles
+from module.services.ledger_ops import (
+    Decision,
+    Result,
+    failed_subtitles,
+    inbox_rejections,
+)
 from module.services.legacy_swaps import RESTORED, is_leftover, swap_json
 from module.services.version_center import episode_label, member_labels
 
@@ -115,17 +120,9 @@ class _View:
         return [self.slot_json(s, members_by_slot[s.id], files, torrents, takeable) for s in slots]
 
     async def _takeable(self, refs: Iterable[Optional[int]]) -> set[int]:
-        """The rejected files ``take_back`` brings back: those a REJECT of a
-        release in the inbox trashed (never one rejected from the shelf)."""
-        found: set[int] = set()
-        for chunk in in_chunks([r for r in refs if r is not None]):
-            result = await self.session.execute(
-                select(LedgerStep.file_ref).join(LedgerOp, LedgerOp.id == LedgerStep.op_id)
-                .where(LedgerStep.file_ref.in_(chunk), LedgerStep.action == StepAction.TRASH,
-                       LedgerStep.state == StepState.VERIFIED, LedgerOp.kind == OpKind.REJECT,
-                       LedgerOp.attempt_id.is_not(None)))
-            found.update(result.scalars())
-        return found
+        """The rejected files ``take_back`` brings back: those last trashed by
+        a REJECT of a release in the inbox (never one rejected from the shelf)."""
+        return set(await inbox_rejections(self.session, refs))
 
     def slot_json(self, slot: EpisodeSlot, members: list[SlotMember], files: dict[int, CloudFile],
                   torrents: dict[int, Torrent], takeable: Collection[int] = frozenset()) -> dict[str, Any]:
