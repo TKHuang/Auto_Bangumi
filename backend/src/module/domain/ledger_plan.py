@@ -30,7 +30,6 @@ Rules every plan keeps:
 from __future__ import annotations
 
 import functools
-import re
 import unicodedata
 from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
@@ -52,13 +51,10 @@ from module.domain.ledger_states import (
     Placement,
     StepAction,
 )
-from module.domain.media_types import known_extension, media_extension
+from module.domain.media_types import known_extension, media_extension, subtitle_suffix
 
 PREVIOUS_LABEL = "Previous"
 EXTRA_LABEL = "Extra"
-_LANGUAGE_TAG = re.compile(
-    r"(?:[a-z]{2,3}(?:[-_][a-z]{2,4})?|big5|jpsc|jptc|[简簡繁][体體中日]{0,2}(?:中文)?|中文|日文)", re.IGNORECASE
-)
 
 
 @dataclass(frozen=True)
@@ -179,17 +175,6 @@ def route_later_release(*, upgrade: bool, multi_version: bool) -> LaterRelease:
     version rules call it an upgrade (same group, newer version) and the
     episode has one version; otherwise the version center asks the owner."""
     return LaterRelease.AUTO_REPLACE if upgrade and not multi_version else LaterRelease.AWAITING_OWNER
-
-
-def subtitle_suffix(name: str) -> str:
-    """``.sc.ass`` of ``Show - 10.sc.ass``: the extension and a language tag
-    before it, if any."""
-    extension = known_extension(name)
-    stem = name[: -len(extension)] if extension else name
-    head, dot, tag = stem.rpartition(".")
-    if dot and head and _LANGUAGE_TAG.fullmatch(tag):
-        return f".{tag}{extension}"
-    return extension
 
 
 class _Builder:
@@ -336,7 +321,12 @@ def plan_place(
     """First placement of an attempt's videos in the slots of ``targets``
     (slots with no official video yet). One video of each episode takes the
     official name (uncensored first); its other editions and extras go to
-    ``.versions/``; subtitles of the official video follow, not required.
+    ``.versions/``; subtitles of the official video follow, not required:
+    those the classification ties to it (``video_ref``) first, then those
+    of the episode tied to no video, unless their name writes another
+    edition than the official video's. A subtitle of another video of the
+    episode (its TV cut) never takes the official names; it stays in the
+    inbox.
     Refused unless every video and every file of unknown kind it is handed
     gets a step. ``trigger`` is an ``OpTrigger`` or its value; any other
     value raises ``ValueError``."""
@@ -348,7 +338,7 @@ def plan_place(
         _require(f.placement is Placement.INBOX, "not_in_inbox", f"{f.id} is {f.placement.value}")
         _require(f.attempt_id == attempt_id, "other_attempt", str(f.id))
     b = _Builder(authorized)
-    subtitles: list[tuple[SlotTarget, EpisodeVerdict]] = []
+    subtitles: list[tuple[SlotTarget, bool, EpisodeVerdict]] = []
     for slot_id in sorted(targets):
         target = targets[slot_id]
         videos = [v for v in classification.videos_of(slot_id) if v.file_ref in authorized]
@@ -358,19 +348,27 @@ def plan_place(
         official_ref = full[0].file_ref if len(full) == 1 else pick_official(
             [(v.file_ref, v.edition or EditionKind.OTHER, authorized[v.file_ref].size) for v in full]
         )
+        official_edition = next(v.edition for v in full if v.file_ref == official_ref)
         _swap_in(b, target, authorized[official_ref], None, None)
         shelf = _Shelf(target)
         for v in videos:
             if v.file_ref != official_ref:
                 f = authorized[v.file_ref]
                 _shelve(b, shelf, f, v.label or (EXTRA_LABEL if v.extra else _label(f, EXTRA_LABEL)))
-        subtitles.extend((target, v) for v in classification.subtitles_of(slot_id) if v.file_ref in authorized)
+        for v in classification.subtitles_of(slot_id):
+            if v.file_ref not in authorized:
+                continue
+            own = v.video_ref == official_ref
+            episode_wide = v.video_ref is None and (
+                v.edition is None or official_edition is None or v.edition is official_edition)
+            if own or episode_wide:
+                subtitles.append((target, own, v))
     planned = {step.file_ref for step in b.steps}
     left = sorted(f.id for f in authorized.values()
                   if f.kind in (FileKind.VIDEO, FileKind.UNKNOWN) and f.id not in planned)
     _require(not left, "unplanned_video", ", ".join(map(str, left)))
     taken: set[tuple[int, str]] = set()
-    for target, v in subtitles:
+    for target, _, v in sorted(subtitles, key=lambda item: (item[0].slot_id, not item[1], item[2].file_ref)):
         name = target.official_name + subtitle_suffix(authorized[v.file_ref].name)
         if (target.slot_id, name) in taken:
             continue

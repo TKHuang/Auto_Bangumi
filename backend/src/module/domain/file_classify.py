@@ -21,6 +21,19 @@ show's name or year. Any disagreement, a video no source gives an episode,
 videos of one episode that write different seasons, or several videos of one
 episode whose sizes are not all known leaves those videos without a slot and
 the attempt ``ambiguous_episode``.
+
+A special (``SP01``, ``OVA 02``, ``OAD01``) is never the regular episode of
+its number: its episode is a ``Special``, which agrees only with the same
+special, so ``Show SP 01`` and ``Show - 01`` take different slots.
+
+A subtitle of an episode follows the video it is of (``video_ref``): the
+video of its own stem (``Show - 03 [TV].tc.ass`` is of ``Show - 03
+[TV].mkv``), else the one video of the edition its name writes
+(``[TV]``, ``[Uncensored]``), else the one video in its own folder when the
+episode's videos sit in different folders. A subtitle none of these ties
+to a video is the episode's (``video_ref`` None); ``edition`` is the
+edition its own file name writes, if any (a folder above it, the torrent's
+root folder too, may name every edition of the release).
 """
 
 from __future__ import annotations
@@ -39,13 +52,27 @@ from module.domain.editions import (
     classify,
     is_preview,
     labels_for,
+    own_kind,
 )
 from module.domain.ledger_states import REQUIRED_KINDS, AttemptProblem, FileKind
-from module.domain.media_types import known_extension
+from module.domain.media_types import known_extension, subtitle_suffix
 from module.domain.torrent_manifest import Manifest, ManifestFile
 from module.domain.value_objects import sanitize_path_component
 
-Episode = Union[int, float]
+
+@dataclass(frozen=True)
+class Special:
+    """A special episode: ``kind`` is ``SP``, ``OVA`` or ``OAD``."""
+
+    kind: str
+    number: Union[int, float]
+
+    def __str__(self) -> str:
+        number = int(self.number) if float(self.number).is_integer() else self.number
+        return f"{self.kind}{number}"
+
+
+Episode = Union[int, float, Special]
 Parse = Callable[[str], Optional[tuple[int, Episode]]]
 
 _BATCH = re.compile(r"(?<![\w.])\d{1,4}\s*[-~～]\s*\d{1,4}(?![\w.])|合集|全集|batch", re.IGNORECASE)
@@ -184,6 +211,7 @@ class EpisodeVerdict:
     edition: Optional[EditionKind] = None
     label: Optional[str] = None
     season: Optional[int] = None
+    video_ref: Optional[int] = None
 
     def __post_init__(self) -> None:
         object.__setattr__(self, "kind", FileKind(self.kind))
@@ -209,10 +237,24 @@ class Classification:
 
 def _default_parse(name: str) -> Optional[tuple[int, Episode]]:
     """The episode parser reads only a video file name, so a title, a folder
-    or a subtitle is read as the video of the same stem."""
+    or a subtitle is read as the video of the same stem. A name the title
+    parser reads as a special (``SP 01``) names that ``Special``."""
     from module.domain.parser.episode import episode_key_for_name
+    from module.domain.parser.title_parser import TitleParser
 
-    return episode_key_for_name(_without_extension(name) + ".mp4")
+    video = _without_extension(name) + ".mp4"
+    found = episode_key_for_name(video)
+    if found is None:
+        return None
+    parsed = TitleParser.torrent_parser(video, torrent_name=video)
+    if (parsed is not None and parsed.episode_type is not None and parsed.episode is not None
+            and float(parsed.episode) == float(found[1])):
+        return found[0], Special(parsed.episode_type.value, found[1])
+    return found
+
+
+def episode_number(episode: Episode) -> Union[int, float]:
+    return episode.number if isinstance(episode, Special) else episode
 
 
 def _episode(parse: Parse, text: str) -> Optional[Episode]:
@@ -232,7 +274,7 @@ def _folder_episode(parse: Parse, folder: str) -> Optional[Episode]:
     if not marked:
         return None
     found = parse(folder)
-    if found is not None and float(found[1]) in marked:
+    if found is not None and float(episode_number(found[1])) in marked:
         return found[1]
     if len(marked) == 1:
         value = marked.pop()
@@ -337,6 +379,36 @@ def _editions(videos: list[tuple[AttemptFile, EpisodeVerdict]], title: str) -> l
     ]
 
 
+def _subtitle_stem(name: str) -> str:
+    return unicodedata.normalize("NFKC", name[: len(name) - len(subtitle_suffix(name))]).casefold()
+
+
+def _video_stem(name: str) -> str:
+    return unicodedata.normalize("NFKC", _without_extension(name)).casefold()
+
+
+def _subtitle_owner(
+    f: AttemptFile, verdict: EpisodeVerdict, videos: Sequence[tuple[AttemptFile, EpisodeVerdict]]
+) -> EpisodeVerdict:
+    """The subtitle's verdict with the video of its episode it is of
+    (``video_ref``) and the edition its name writes (``edition``)."""
+    folder, name = posixpath.split(f.rel_path)
+    stem = _subtitle_stem(name)
+    written = own_kind(stem)
+    edition = None if written is EditionKind.OTHER else written
+
+    def one(found: list[tuple[AttemptFile, EpisodeVerdict]]) -> Optional[int]:
+        return found[0][1].file_ref if len(found) == 1 else None
+
+    owner = one([(v, d) for v, d in videos if _video_stem(posixpath.basename(v.rel_path)) == stem])
+    if owner is None and edition is not None:
+        owner = one([(v, d) for v, d in videos if d.edition is edition])
+    if owner is None and len({posixpath.dirname(v.rel_path) for v, _ in videos}) > 1:
+        owner = one([(v, d) for v, d in videos if posixpath.dirname(v.rel_path) == folder])
+    return EpisodeVerdict(verdict.file_ref, verdict.kind, verdict.episode, verdict.slot_id, verdict.conflict,
+                          season=verdict.season, edition=edition, video_ref=owner)
+
+
 def classify_attempt(
     files: Sequence[AttemptFile],
     torrent_title: str,
@@ -352,14 +424,18 @@ def classify_attempt(
     unknown kind; ``no_media`` when it holds no video."""
     by_episode: dict[Episode, list[tuple[AttemptFile, EpisodeVerdict]]] = defaultdict(list)
     verdicts: list[EpisodeVerdict] = []
+    subtitles: list[tuple[AttemptFile, EpisodeVerdict]] = []
     for f in files:
         if f.kind not in (FileKind.VIDEO, FileKind.SUBTITLE):
             continue
         verdict = _verdict(f, torrent_title, parse, slots, season)
         if f.kind is FileKind.VIDEO and verdict.episode is not None:
             by_episode[verdict.episode].append((f, verdict))
+        elif f.kind is FileKind.SUBTITLE and verdict.episode is not None:
+            subtitles.append((f, verdict))
         else:
             verdicts.append(verdict)
+    videos_by_ref = {f.file_ref: f for videos in by_episode.values() for f, _ in videos}
     for episode, videos in by_episode.items():
         seasons = sorted({v.season for _, v in videos if v.season is not None})
         if len(seasons) > 1:
@@ -367,6 +443,11 @@ def classify_attempt(
             verdicts.extend(_unsure(videos, f"videos of episode {episode} write seasons {said}"))
             continue
         verdicts.extend(_editions(videos, torrent_title))
+    placed = defaultdict(list)
+    for v in verdicts:
+        if v.kind is FileKind.VIDEO and v.episode is not None and not v.conflict:
+            placed[v.episode].append((videos_by_ref[v.file_ref], v))
+    verdicts.extend(_subtitle_owner(f, v, placed.get(v.episode, ())) for f, v in subtitles)
     verdicts.sort(key=lambda v: v.file_ref)
     problem: Optional[AttemptProblem] = None
     if any(v.kind is FileKind.VIDEO and v.conflict for v in verdicts):

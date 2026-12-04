@@ -16,6 +16,8 @@ video left to place is done.
    a video no source places, an extension still unknown or no video leaves
    the whole attempt in the inbox with its problem (``ambiguous_episode``,
    ``no_extension``, ``no_media``) for the owner; nothing is guessed.
+   A special (``SP01``) gets its own slot and name (``Show SP 01``), never a
+   regular episode's; the rule's offset moves regular episodes only.
 2. Each episode gets its slot (the rule's offset applied). An episode that
    already holds an official video (an active member, an official ledger
    file, a legacy one with no file ID included) or whose official name is
@@ -61,7 +63,9 @@ from module.domain.episode_versions import (
 from module.domain.file_classify import (
     AttemptFile,
     Classification,
+    Episode,
     EpisodeVerdict,
+    Special,
     classify_attempt,
 )
 from module.domain.inbox_paths import clean_cloud_path
@@ -88,7 +92,7 @@ from module.domain.models.episode_version import (
 )
 from module.domain.models.ledger import CloudFile, DownloadAttempt, OfficialTarget
 from module.domain.models.torrent import Torrent
-from module.domain.value_objects import EpisodeFile, folder_contains
+from module.domain.value_objects import EpisodeFile, EpisodeType, folder_contains
 from module.repositories.bangumi import BangumiRepository
 from module.repositories.episode_version import EpisodeVersionRepository
 from module.repositories.ledger import LedgerRepository
@@ -138,14 +142,21 @@ class TidyResult:
     problem: Optional[AttemptProblem] = None
 
 
-def official_stem(title: str, season: int, episode: float) -> str:
+def official_stem(title: str, season: int, episode: float, episode_type: Optional[EpisodeType] = None) -> str:
     """``<title> S01E06``: the name an episode's files take, as the renamer's
-    ``advance`` method names it."""
+    ``advance`` method names it (``<title> SP 01`` for a special)."""
     name = rename_path(
-        EpisodeFile(media_path="x.mkv", title=title, season=season, episode=episode, suffix=".mkv"),
+        EpisodeFile(media_path="x.mkv", title=title, season=season, episode=episode, suffix=".mkv",
+                    episode_type=episode_type),
         title, "advance",
     )
     return name[: -len(".mkv")]
+
+
+def _order(episode: Episode) -> tuple:
+    if isinstance(episode, Special):
+        return (1, episode.kind, float(episode.number))
+    return (0, "", float(episode))
 
 
 class TidyService:
@@ -210,8 +221,8 @@ class TidyService:
         episodes = classify_attempt(files, context.torrent_title, {}, season=context.season)
         if episodes.problem is not None:
             return await self._problem(context, episodes)
-        numbers = sorted({v.episode for v in episodes.verdicts if v.episode is not None}, key=float)
-        if any(n + context.offset <= 0 for n in numbers):
+        numbers = sorted({v.episode for v in episodes.verdicts if v.episode is not None}, key=_order)
+        if any(not isinstance(n, Special) and n + context.offset <= 0 for n in numbers):
             return await self._problem(context, episodes, AttemptProblem.AMBIGUOUS_EPISODE,
                                        f"the rule's offset {context.offset} puts an episode at or below 0")
         async with self._turn():
@@ -272,15 +283,19 @@ class TidyService:
         logger.info("[tidy] attempt %s waits for the owner: %s (%s)", context.attempt_id, problem.value, message)
         return TidyResult(problem=problem)
 
-    async def _slots(self, context: _Context, numbers: list) -> dict:
+    async def _slots(self, context: _Context, numbers: list[Episode]) -> dict:
         """Each episode number of the attempt to its slot (made when
-        missing); offset applied."""
+        missing); offset applied to regular episodes."""
         versions = EpisodeVersionRepository(self.session)
         slots = {}
         for number in numbers:
-            episode = number + context.offset
-            key = EpisodeKey(context.series_id, context.season, episode_slot_key(episode))
-            slot, _ = await versions.get_or_create_slot(key, official_stem(context.title, context.season, episode))
+            if isinstance(number, Special):
+                episode, kind = number.number, EpisodeType(number.kind)
+            else:
+                episode, kind = number + context.offset, None
+            key = EpisodeKey(context.series_id, context.season, episode_slot_key(episode, kind))
+            slot, _ = await versions.get_or_create_slot(
+                key, official_stem(context.title, context.season, episode, kind))
             slots[number] = slot.id
         return slots
 

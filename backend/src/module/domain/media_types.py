@@ -75,6 +75,22 @@ def known_extension(name: str) -> str:
     return next((name[-len(e):] for e in _KNOWN_EXTENSIONS if lowered.endswith(e)), "")
 
 
+_LANGUAGE_TAG = re.compile(
+    r"(?:[a-z]{2,3}(?:[-_][a-z]{2,4})?|big5|jpsc|jptc|[简簡繁][体體中日]{0,2}(?:中文)?|中文|日文)", re.IGNORECASE
+)
+
+
+def subtitle_suffix(name: str) -> str:
+    """``.sc.ass`` of ``Show - 10.sc.ass``: the extension and a language tag
+    before it, if any."""
+    extension = known_extension(name)
+    stem = name[: -len(extension)] if extension else name
+    head, dot, tag = stem.rpartition(".")
+    if dot and head and _LANGUAGE_TAG.fullmatch(tag):
+        return f".{tag}{extension}"
+    return extension
+
+
 def file_kind(name: str, mime_type: Optional[str] = None) -> FileKind:
     """A file's kind: its extension decides; with no known extension a
     ``video/*`` MIME type makes it a video, another MIME type something else,
