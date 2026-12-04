@@ -37,6 +37,7 @@ from module.conf import settings
 from module.domain.models.torrent import Torrent
 from module.domain.value_objects import OwnedTorrents, TrackedTorrent
 from module.repositories.torrent import TorrentRepository
+from module.services.download_removal import remove_downloads
 from module.services.downloader.interface import DownloaderProtocol
 from module.services.ledger_runtime import ledger_enabled
 
@@ -191,8 +192,7 @@ async def undo_submitted(
         )
         tracked = await tracked_for_rollback(torrent_repo, owned)
         try:
-            async with outside_queue(session):
-                removed = await downloader.torrents_delete(list(owned), tracked, delete_files=True)
+            removed = await remove_downloads(session, downloader, list(owned), tracked, delete_files=True)
             if not removed:
                 logger.error("[Submit] The downloader refused to remove the rolled-back torrents")
         except Exception as cleanup_error:

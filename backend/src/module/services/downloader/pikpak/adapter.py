@@ -8,9 +8,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
-import os
 from collections.abc import Sequence
-from dataclasses import dataclass, field
 
 import httpx
 
@@ -20,8 +18,6 @@ from ....conf import settings
 from ....domain.value_objects import (
     OwnedTorrents,
     TrackedTorrent,
-    folder_below,
-    folder_key,
 )
 from ....network.proxy import proxy_url
 from ..interface import (
@@ -39,10 +35,7 @@ from ..interface import (
 from .cloud_fs import CloudFs
 from .session import (
     PikPakSession,
-    is_revoked_session,
-    is_transient,
     pikpak_retry_async,
-    retry_briefly,
 )
 from .tasks import (
     PHASE_STATE_MAP,
@@ -55,18 +48,6 @@ from .tasks import (
 )
 
 logger = logging.getLogger(__name__)
-
-
-@dataclass
-class _DeletePlan:
-    """What ``torrents_delete`` read before it changed anything."""
-
-    hashes: list[str]
-    tracked_by_hash: dict[str, TrackedTorrent]
-    task_ids: dict[str, list[str]] = field(default_factory=dict)
-    task_names: dict[str, list[str]] = field(default_factory=dict)
-    task_file_ids: dict[str, list[str]] = field(default_factory=dict)
-    unsure: set[str] = field(default_factory=set)
 
 
 class PikPakDownloader:
@@ -410,164 +391,6 @@ class PikPakDownloader:
         )
         return RenameOutcome.ERROR
 
-    async def _cleanup_lingering_task_files(
-        self,
-        normalized_hash: str,
-        current_path: str | None,
-        task_names: list[str],
-        task_file_ids: list[str] | None = None,
-    ) -> bool:
-        """Best-effort cleanup for files left behind after task deletion.
-
-        PikPak may acknowledge task deletion with delete_files=true while leaving
-        the actual file/folder in cloud storage. In that case, look in the
-        torrent's save_path and remove direct entries whose names still match the
-        deleted task payload.
-        """
-        deleted_any = False
-
-        for file_id in {fid for fid in (task_file_ids or []) if fid}:
-            try:
-                await self._briefly(lambda: self._client.delete_to_trash(ids=[file_id]))
-                deleted_any = True
-                logger.info(
-                    f"Deleted lingering cloud entry by file_id for torrent {normalized_hash}: {file_id}"
-                )
-            except Exception as e:
-                logger.debug(f"Error deleting lingering file_id '{file_id}': {e}")
-
-        if not current_path:
-            return deleted_any
-
-        for name in {n for n in task_names if n}:
-            file_id, _kind = await self._fs.find_file_or_folder_id_by_name(
-                current_path, name
-            )
-            if not file_id:
-                continue
-            try:
-                await self._briefly(lambda: self._client.delete_to_trash(ids=[file_id]))
-                deleted_any = True
-                logger.info(
-                    f"Deleted lingering cloud entry for torrent {normalized_hash}: {name}"
-                )
-            except Exception as e:
-                logger.debug(f"Error deleting lingering cloud entry '{name}': {e}")
-
-        return deleted_any
-
-    async def _cleanup_entire_save_path_if_safe(
-        self, normalized_hash: str, torrent: TrackedTorrent | None, tracked: OwnedTorrents
-    ) -> bool:
-        """Trash the whole save_path, with what is in it, when the torrent
-        owns that folder and it is strictly below the base path. For a
-        torrent none of whose files was found to trash one by one (its task
-        expired, or PikPak removed them with the task): only this bangumi's
-        torrents can have files in a folder it owns.
-        A throttled or revoked-session call is retried briefly; then, or on
-        any other error, the folder is kept."""
-        if not torrent:
-            return False
-        current_path = torrent.save_path
-        if not folder_below(settings.downloader.path, current_path):
-            logger.warning(
-                f"Keeping save_path '{current_path}' of {normalized_hash}: "
-                "it is not below the base path"
-            )
-            return False
-        if not await tracked.owns_folder(torrent):
-            logger.debug(
-                f"Skipping full save_path cleanup for {normalized_hash}: "
-                "path shared by other torrent(s)"
-            )
-            return False
-
-        try:
-            folder_id = await self._briefly(lambda: self._fs.folder_id(current_path))
-            if not folder_id:
-                return False
-            await self._briefly(lambda: self._client.delete_to_trash(ids=[folder_id]))
-            self._fs.invalidate_path_cache()
-        except Exception as e:
-            logger.warning(f"Could not trash save_path '{current_path}': {e}")
-            return False
-        logger.info(
-            f"Deleted entire save_path for torrent {normalized_hash}: {current_path}"
-        )
-        return True
-
-    async def _briefly(self, call):
-        return await retry_briefly(self._session, call)
-
-    async def _remove_emptied_folder(self, folder: str) -> None:
-        """Trash ``folder`` and its parents a delete left empty, below the
-        base path. Each throttled or revoked-session call is retried briefly
-        where it failed; then, or on any other error, the folder is kept."""
-        try:
-            await self._fs.remove_empty_folders(
-                folder, settings.downloader.path, step=self._briefly
-            )
-        except Exception as e:
-            logger.warning(f"[PikPak] Keeping folder '{folder}': {e}")
-
-    async def _remove_moved_out_folder(self, folder: str) -> None:
-        """Trash ``folder`` and its parents a move left empty, below the base
-        path. The files are already moved and the caller must record that,
-        so after the brief retries any error only keeps the folder."""
-        try:
-            await self._fs.remove_empty_folders(
-                folder, settings.downloader.path, retries=3, step=self._briefly
-            )
-        except Exception as e:
-            logger.warning(f"[PikPak] Keeping moved-out folder '{folder}': {e}")
-
-    async def _remove_owned_moved_out_folder(
-        self, folder: str, movers: list[TrackedTorrent], tracked: OwnedTorrents
-    ) -> None:
-        """``_remove_moved_out_folder`` for a folder ``move_torrent`` moved
-        the files of ``movers`` out of, only when each of them owns it. Asked
-        after the move, so a torrent saved there meanwhile keeps it."""
-        try:
-            for torrent in movers:
-                if not await tracked.owns_folder(torrent):
-                    logger.debug(f"[PikPak] Keeping shared moved-out folder '{folder}'")
-                    return
-        except Exception as e:
-            logger.warning(f"[PikPak] Keeping moved-out folder '{folder}': {e}")
-            return
-        await self._remove_moved_out_folder(folder)
-
-    async def _task_location(
-        self,
-        task: dict,
-        tracked_torrent,
-        folder_ids: dict[str, str | None],
-    ) -> str:
-        """Where the task's file is, against the folder the caller tracks for
-        its hash: "here", "elsewhere" or "unknown". The account may hold
-        another task for the same torrent (the user's, or another
-        AutoBangumi's), and a delete must leave it and its file alone.
-        "here" also covers a task without a file, or whose file is gone.
-        A throttled or revoked-session read raises, so the decorated delete
-        retries before it deleted anything."""
-        file_id = task.get("file_id")
-        if not file_id or not tracked_torrent or not tracked_torrent.save_path:
-            return "here"
-        path = folder_key(tracked_torrent.save_path)
-        try:
-            parent = await self._fs.live_parent_id(file_id)
-            if parent is None:
-                return "here"
-            if path not in folder_ids:
-                folder_ids[path] = await self._fs.folder_id(path)
-        except Exception as e:
-            if is_transient(e) or is_revoked_session(e):
-                raise
-            logger.warning(
-                f"Keeping task {task.get('id')}: cannot read where its file is: {e}"
-            )
-            return "unknown"
-        return "here" if parent == folder_ids[path] else "elsewhere"
 
     @downloader_change
     async def torrents_delete(
@@ -576,325 +399,26 @@ class PikPakDownloader:
         tracked: OwnedTorrents,
         delete_files: bool = True,
     ) -> bool:
-        """Delete torrents and optionally their files from PikPak.
-
-        Batch-deletes offline tasks in a single API call, then batch-trashes
-        remaining files for hashes without tasks.
-
-        Only the reads before the first delete are retried as a whole
-        (``_plan_delete``). Once a task is deleted, a rerun would find it
-        gone and take its folder for an expired task's, so every later step
-        retries its own calls briefly and otherwise keeps what it could not
-        clean.
-
-        Args:
-            hashes: List of torrent hashes to delete.
-            tracked: Cloud folder of each tracked torrent, used to clean up
-                files PikPak leaves behind. A folder is trashed whole only if
-                none of its files was found to trash one by one and
-                ``tracked.owns_folder`` says so right before.
-            delete_files: If True, also delete the downloaded files.
-
-        Returns:
-            True on success; False when the batch task delete failed (PikPak
-            may or may not have deleted them): the caller keeps its rows, and
-            the files this call could clean are cleaned all the same.
-        """
-        if not hashes:
-            return True
-        plan = await self._plan_delete(hashes, tracked)
-        return await self._carry_out_delete(plan, tracked, delete_files)
-
-    @pikpak_retry_async(max_retries=3, initial_delay=5.0)
-    async def _plan_delete(self, hashes: list[str], tracked: OwnedTorrents) -> _DeletePlan:
-        """Read the tasks of ``hashes`` and where their files are. Changes
-        nothing, so a throttled or revoked-session read retries it whole."""
-        await self._session.ensure_valid_token()
-        self._fs.invalidate_path_cache()
-
-        plan = _DeletePlan(
-            hashes=[h.lower() for h in hashes],
-            tracked_by_hash=self._by_hash(tracked.torrents),
-        )
-        tasks = await self._tasks.get_all()
-        folder_ids: dict[str, str | None] = {}
-        for task in tasks:
-            normalized = task_hash(task)
-            if normalized and normalized in plan.hashes:
-                location = await self._task_location(
-                    task, plan.tracked_by_hash.get(normalized), folder_ids
-                )
-                if location == "elsewhere":
-                    logger.info(
-                        f"Keeping task {task.get('id')} of {normalized}: "
-                        "its file is outside the tracked folder"
-                    )
-                    continue
-                if location == "unknown":
-                    plan.unsure.add(normalized)
-                    continue
-                task_id = task.get("id")
-                if task_id:
-                    plan.task_ids.setdefault(normalized, []).append(task_id)
-                task_name = task.get("file_name") or task.get("name", "")
-                if task_name:
-                    plan.task_names.setdefault(normalized, []).append(task_name)
-                task_file_id = task.get("file_id")
-                if task_file_id:
-                    plan.task_file_ids.setdefault(normalized, []).append(task_file_id)
-        return plan
-
-    async def _carry_out_delete(
-        self, plan: _DeletePlan, tracked: OwnedTorrents, delete_files: bool
-    ) -> bool:
-        """Delete the planned tasks, then clean up their files and folders.
-        Never raises a PikPak error into a rerun of the delete. False when
-        the task delete itself failed."""
-        tracked_by_hash = plan.tracked_by_hash
-        unsure = plan.unsure
-        tasks_deleted = True
-        if plan.task_ids:
-            task_ids = [
-                task_id
-                for ids in plan.task_ids.values()
-                for task_id in ids
-            ]
-            logger.info(
-                f"Batch deleting {len(task_ids)} offline tasks (delete_files={delete_files})"
-            )
-            try:
-                await self._tasks.delete(task_ids, delete_files=delete_files)
-            except Exception as e:
-                tasks_deleted = False
-                logger.error(f"Batch task deletion failed: {e}")
-
-        hashes_without_task = [
-            h for h in plan.hashes if h not in plan.task_ids
-        ]
-        if delete_files:
-            kept_folders = {
-                folder_key(tracked_by_hash[h].save_path)
-                for h in unsure
-                if h in tracked_by_hash
-            }
-            cleaned: set[str] = set()
-            tried: set[str] = set()
-
-            def holds_kept_folder(folder: str) -> bool:
-                return any(
-                    kept == folder or kept.startswith(f"{folder}/")
-                    for kept in kept_folders
-                )
-
-            async def clean_folder(h: str) -> None:
-                h_tracked = tracked_by_hash.get(h)
-                folder = folder_key(h_tracked.save_path) if h_tracked else h
-                if h in tried or folder in cleaned or holds_kept_folder(folder):
-                    return
-                tried.add(h)
-                if await self._cleanup_entire_save_path_if_safe(h, h_tracked, tracked):
-                    cleaned.add(folder)
-                    await self._remove_emptied_folder(
-                        os.path.dirname(h_tracked.save_path.rstrip("/"))
-                    )
-
-            async def remove_if_emptied(h: str) -> None:
-                h_tracked = tracked_by_hash.get(h)
-                if not h_tracked:
-                    return
-                folder = folder_key(h_tracked.save_path)
-                if folder in cleaned or holds_kept_folder(folder):
-                    return
-                if await tracked.owns_folder(h_tracked):
-                    await self._remove_emptied_folder(h_tracked.save_path)
-
-            for h in plan.hashes:
-                if h in unsure:
-                    continue
-                h_tracked = tracked_by_hash.get(h)
-                deleted_any = await self._cleanup_lingering_task_files(
-                    h,
-                    h_tracked.save_path if h_tracked else None,
-                    plan.task_names.get(h, []),
-                    plan.task_file_ids.get(h, []),
-                )
-                if deleted_any:
-                    logger.debug(f"Removed lingering cloud files for torrent: {h}")
-                    await remove_if_emptied(h)
-                else:
-                    await clean_folder(h)
-
-            for h in hashes_without_task:
-                if h not in unsure:
-                    await clean_folder(h)
-
-        self._tasks.invalidate()
-        return tasks_deleted
+        """PikPak downloads are the file ledger's: nothing is asked of the
+        cloud here. Their files go to the trash by a ledger PURGE op, by file
+        ID (``services/download_removal.py``), and their tasks are forgotten
+        only by the inbox, for a task proven its own. A file or folder is
+        never looked up by name, path or hash to delete it (#2, #4, #7)."""
+        return True
 
     @downloader_change
-    @pikpak_retry_async(max_retries=3, initial_delay=5.0)
     async def move_torrent(
         self,
         hashes: list[str],
         tracked: OwnedTorrents,
         new_location: str,
     ) -> list[str] | None:
-        """Move torrent files to a new location in PikPak cloud.
+        """Moves nothing: a PikPak file is never found by its torrent's name
+        or folder to move it (#2). The ledger keeps every file it placed by
+        its ID wherever it is; a rule's new folder takes the downloads from
+        now on. Returns [] (no tracked save path changed)."""
+        return []
 
-        Moves ALL files for each torrent (including multi-file torrents with
-        subfolders) to the destination folder. After successful move, deletes
-        empty source folders.
-
-        Args:
-            hashes: List of torrent hashes to move.
-            tracked: Cloud folder of each tracked torrent. Untracked hashes
-                are skipped. A folder is moved whole only if
-                ``tracked.owns_folder`` says so right before.
-            new_location: Destination folder path.
-
-        Returns:
-            The hashes whose files are now in ``new_location``, or None if
-            the move failed.
-        """
-        # Ensure token is valid before making API calls
-        await self._session.ensure_valid_token()
-
-        logger.debug(
-            f"[DEBUG] PikPak move_torrent called: hashes={hashes}, new_location={new_location}"
-        )
-        # Use new_location directly (already includes settings.downloader.path)
-        full_path = new_location
-
-        # Ensure destination folder exists
-        dest_folder_id = await self._fs.get_or_create_folder(full_path)
-        if not dest_folder_id:
-            logger.error(f"Failed to create destination folder: {full_path}")
-            return None
-
-        # Collect file IDs to move (use set to avoid duplicates)
-        file_ids: set[str] = set()
-        hashes_to_update: list[str] = []
-        # PikPak strips folder names, so "<base>/ X" is the folder "<base>/X".
-        already_there: list[str] = []
-        # Each source folder (by folder_key) this call moves files out of, with its torrents.
-        moved_out_of: dict[str, list[TrackedTorrent]] = {}
-        # Track which source folders we've already collected files from
-        folders_collected: set[str] = set()
-        tracked_by_hash = self._by_hash(tracked.torrents)
-
-        for torrent_hash in hashes:
-            normalized_hash = torrent_hash.lower()
-
-            h_tracked = tracked_by_hash.get(normalized_hash)
-            if not h_tracked:
-                logger.warning(
-                    f"Cannot move: path not found for hash {normalized_hash}"
-                )
-                continue
-            current_path = h_tracked.save_path
-            source_key = folder_key(current_path)
-            logger.debug(
-                f"[DEBUG] move_torrent: hash={normalized_hash[:8]}..., current_path={current_path}"
-            )
-            if source_key == folder_key(full_path):
-                already_there.append(normalized_hash)
-                continue
-
-            # Find the torrent info to get the name
-            torrents = await self.torrents_info(tracked.torrents)
-            torrent_name = None
-            for t in torrents:
-                if t.hash == normalized_hash:
-                    torrent_name = t.name
-                    break
-
-            if not torrent_name:
-                logger.warning(
-                    f"Cannot find torrent info for hash {normalized_hash}"
-                )
-                continue
-
-            # Use list-then-match approach for reliable file lookup
-            # (path_to_id can return wrong results for similar Chinese filenames)
-            logger.debug(
-                f"[DEBUG] move_torrent: looking for '{torrent_name}' in '{current_path}'"
-            )
-
-            source_id, kind = await self._fs.find_file_or_folder_id_by_name(
-                current_path, torrent_name
-            )
-            logger.debug(f"[DEBUG] move_torrent: source_id={source_id}, kind={kind}")
-
-            if source_id:
-                # Found file or folder by exact name match - move it directly
-                file_ids.add(source_id)
-                hashes_to_update.append(normalized_hash)
-                moved_out_of.setdefault(source_key, []).append(h_tracked)
-            else:
-                # File not found by name (likely renamed). Collect ALL files from
-                # source folder. Skip path_to_id fallback as it's unreliable for
-                # Chinese filenames and can return folder IDs instead of file IDs.
-                if not await tracked.owns_folder(h_tracked):
-                    # Folder holds other torrents (e.g. another subtitle group
-                    # of the same series). Moving all of it would move theirs.
-                    logger.warning(
-                        f"Cannot move {torrent_name}: file not found by name and "
-                        f"'{current_path}' is shared with other torrents"
-                    )
-                    continue
-                if source_key not in folders_collected:
-                    logger.debug(
-                        f"[DEBUG] move_torrent: file not found by name, collecting all files from '{current_path}'"
-                    )
-                    sub_ids = await self._fs.list_all_file_ids_in_folder(current_path)
-                    logger.debug(f"[DEBUG] move_torrent: sub_ids from folder={sub_ids}")
-                    if sub_ids is None:
-                        logger.error(
-                            f"Cannot move {torrent_name}: '{current_path}' could not be listed"
-                        )
-                        return None
-                    if sub_ids:
-                        file_ids.update(sub_ids)
-                        folders_collected.add(source_key)
-                        moved_out_of.setdefault(source_key, []).append(h_tracked)
-                    else:
-                        logger.warning(f"No files found for torrent: {torrent_name}")
-                else:
-                    logger.debug(
-                        f"[DEBUG] move_torrent: already collected files from '{current_path}'"
-                    )
-                    moved_out_of[source_key].append(h_tracked)
-                hashes_to_update.append(normalized_hash)
-
-        # Convert to list for API call
-        file_ids_list = list(file_ids)
-        logger.debug(
-            f"[DEBUG] move_torrent: collected {len(file_ids_list)} unique file_ids, hashes_to_update={hashes_to_update}"
-        )
-
-        if not file_ids_list:
-            if not already_there:
-                logger.warning("No files found to move")
-            return already_there  # No files to move is not an error
-
-        # Move all files in one batch operation
-        logger.info(f"Moving {len(file_ids_list)} files to: {full_path}")
-        try:
-            result = await self._client.file_batch_move(
-                ids=file_ids_list, to_parent_id=dest_folder_id
-            )
-            logger.debug(f"Move result: {result}")
-
-            logger.info(f"Successfully moved files to: {full_path}")
-        except Exception as e:
-            logger.error(f"Failed to move files in PikPak: {e}")
-            return None
-
-        for source_folder, movers in moved_out_of.items():
-            await self._remove_owned_moved_out_folder(source_folder, movers, tracked)
-        return [*already_there, *hashes_to_update]
-
-    @downloader_read
     async def held_hashes(self, hashes: Sequence[str]) -> set[str]:
         """Which of ``hashes`` have an offline task, from the task list."""
         if not hashes:

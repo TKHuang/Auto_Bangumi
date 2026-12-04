@@ -607,7 +607,8 @@ class LedgerRepository:
     async def advance(self, op_id: int, expected: OpState, new: OpState, **values) -> bool:
         """Move an op from ``expected`` to ``new``; a finished op frees its
         claims. ``committed`` only once the op has steps and every required
-        one is verified. ``expected`` and ``new`` are ``OpState`` or their
+        one is verified or skipped (a PURGE skips a file the owner moved
+        out of the library; no other op skips a step). ``expected`` and ``new`` are ``OpState`` or their
         values (``"committed"`` is ``OpState.COMMITTED`` and is checked as
         it); any other value raises ``ValueError``."""
         expected, new = OpState(expected), OpState(new)
@@ -618,7 +619,8 @@ class LedgerRepository:
         unless = None
         if new is OpState.COMMITTED:
             unless = ~exists().where(LedgerStep.op_id == op_id) | exists().where(
-                LedgerStep.op_id == op_id, LedgerStep.required.is_(True), LedgerStep.state != StepState.VERIFIED
+                LedgerStep.op_id == op_id, LedgerStep.required.is_(True),
+                LedgerStep.state.not_in([StepState.VERIFIED, StepState.SKIPPED]),
             )
         moved = await self._cas(LedgerOp, op_id, LedgerOp.state, expected, new, unless=unless, **values)
         if moved and new in FINISHED_OP_STATES:

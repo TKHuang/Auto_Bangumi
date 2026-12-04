@@ -54,3 +54,14 @@ class TestGenSavePath:
 def test_a_title_with_outer_spaces_names_the_folder_pikpak_makes():
     """PikPak strips every folder name it creates; the path says the same."""
     assert gen_save_path("Bangumi", "  Show ", 1) == "Bangumi/Show/Season 1"
+
+
+@pytest.mark.parametrize(
+    "path, key",
+    [(" /Bangumi-dev", "Bangumi-dev"), (" / ", ""), ("a/ /b", "a/b"), ("/a/ B /", "a/B")],
+)
+def test_folder_key_drops_parts_that_are_only_spaces(path, key):
+    from module.domain.value_objects import folder_key
+
+    assert folder_key(path) == key
+    assert folder_key(key) == key

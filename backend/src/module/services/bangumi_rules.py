@@ -11,10 +11,8 @@ from module.concurrency.mutation import (
     changing,
     downloader_lane,
     lane_held,
-    lane_if,
     mutation_held,
     outside_queue,
-    serialized,
 )
 from module.concurrency.rename_lock import rename_lock_guard
 from module.conf import settings
@@ -24,6 +22,7 @@ from module.models.bangumi import BangumiRead, BangumiUpdate
 from module.repositories.bangumi import BangumiPatch, BangumiRepository, SeriesPatch
 from module.repositories.torrent import TorrentRepository
 from module.services import shown as shown_check
+from module.services.download_removal import remove_downloads
 from module.services.downloader.factory import create_downloader
 from module.services.downloader.interface import DownloaderRefused
 from module.services.renamer import RenamerService
@@ -162,8 +161,7 @@ async def delete_owned_tasks(
     if not hash_list:
         return False
     tracked = await torrent_repo.tracked_with_ownership(hash_list)
-    async with outside_queue(torrent_repo.session):
-        deleted = await downloader.torrents_delete(hash_list, tracked, delete_files=True)
+    deleted = await remove_downloads(torrent_repo.session, downloader, hash_list, tracked, delete_files=True)
     if not deleted:
         raise DownloaderRefused(f"The downloader refused to delete {len(hash_list)} torrent(s)")
     return True

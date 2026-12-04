@@ -21,6 +21,7 @@ from module.repositories.rss import RSSRepository
 from module.repositories.torrent import TorrentRepository
 from module.services import shown as shown_check
 from module.services.bangumi_rules import revive_for_subscribe
+from module.services.download_removal import remove_downloads
 from module.services.download_submit import (
     mark_submitted,
     submit,
@@ -190,12 +191,11 @@ async def _delete_old_tasks(
     torrent_repo = TorrentRepository(session)
     for hashes, title, tracked, series_id in old.tasks:
         try:
-            async with outside_queue(session):
-                done = await downloader.torrents_delete(
-                    hashes,
-                    torrent_repo.deleted_with_ownership(hashes, tracked, series_id),
-                    delete_files=delete_files,
-                )
+            done = await remove_downloads(
+                session, downloader, hashes,
+                torrent_repo.deleted_with_ownership(hashes, tracked, series_id),
+                delete_files=delete_files,
+            )
         except (TimeoutError, DownloaderRefused) as e:
             logger.warning(f"[Collector] Removing the old downloads of {title} failed: {e!r}")
             done = False

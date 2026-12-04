@@ -373,9 +373,13 @@ def test_keep_files_stop_while_refresh_submits_removes_no_task(
 
 
 @pytest.mark.parametrize("action", ["disable", "delete"])
-def test_delete_files_stop_while_refresh_submits_removes_the_new_task_too(
+def test_delete_files_stop_while_refresh_submits_never_deletes_pikpak_tasks_by_hash(
     authed_client, action
 ):
+    """A stop that deletes files waits for the submit in flight, then asks
+    the PikPak adapter nothing: a PikPak file is the file ledger's, trashed
+    by a PURGE op by its file ID (``services/download_removal.py``), and a
+    task is never found by its hash to delete it with its files (#4, #7)."""
     client, dl, _ = authed_client
     urls = list(seed(client))
     wire, in_flight, offline = pikpak_with_mocked_cloud(dl, urls)
@@ -387,10 +391,9 @@ def test_delete_files_stop_while_refresh_submits_removes_the_new_task_too(
         assert job.result(10).ok
 
     assert resp.status_code == 200
-    params = deleted_task_params(wire)
-    assert {i for p in params for i in p["task_ids"].split(",")} == {"job-0", "job-1"}
-    assert all(p["delete_files"] == "true" for p in params)
-    assert offline == []
+    assert deleted_task_params(wire) == []
+    assert wire.delete_to_trash.await_count == 0
+    assert {t["id"] for t in offline} == {"job-0", "job-1"}
     assert dl.add_torrents.await_count == 2
 
 

@@ -2,14 +2,11 @@
 
 from __future__ import annotations
 
-import asyncio
 import json
 import logging
-import os
 
 from pikpakapi import PikPakApi
 
-from ....domain.value_objects import folder_below
 from ..interface import TorrentFile
 
 logger = logging.getLogger(__name__)
@@ -131,30 +128,6 @@ class CloudFs:
             raise RuntimeError(f"PikPak says folder {name!r} exists but does not list it")
         return existing
 
-    async def live_parent_id(self, file_id: str) -> str | None:
-        """Folder that holds ``file_id`` now, or None when the file is gone
-        or trashed. Raises when PikPak cannot answer."""
-        try:
-            info = await self._client._request_get(
-                f"https://{self._client.PIKPAK_API_HOST}/drive/v1/files/{file_id}"
-            )
-        except Exception as e:
-            text = str(e).lower()
-            if "not found" in text or "not_found" in text or "不存在" in text:
-                return None
-            raise
-        if not isinstance(info, dict) or info.get("trashed"):
-            return None
-        return info.get("parent_id")
-
-    async def direct_entries(self, folder_path: str) -> list[dict] | None:
-        """Every entry directly in the folder at ``folder_path``, in any
-        phase, read from all pages; None when the folder does not exist.
-        Raises when PikPak cannot answer."""
-        folder_id = await self.folder_id(folder_path)
-        if folder_id is None:
-            return None
-        return await self._children(folder_id, every_phase=True)
 
     async def get_or_create_folder(self, path: str) -> str | None:
         """ID of the folder at ``path``, creating the missing folders.
@@ -197,28 +170,6 @@ class CloudFs:
                 )
             seen.add(token)
 
-    async def find_file_or_folder_id_by_name(
-        self, parent_folder_path: str, name: str
-    ) -> tuple[str | None, str]:
-        """ID and kind (``drive#file`` or ``drive#folder``) of the entry named
-        exactly ``name`` in the folder ``parent_folder_path``, or (None, "").
-
-        Reads the whole listing, so it finds names ``path_to_id`` cannot (a
-        name with surrounding spaces, similar Chinese names).
-        """
-        try:
-            folder_id = await self.folder_id(parent_folder_path)
-            if not folder_id:
-                logger.debug(f"Parent folder not found: {parent_folder_path}")
-                return None, ""
-            for entry in await self._children(folder_id):
-                if entry.get("name") == name:
-                    return entry.get("id"), entry.get("kind", "")
-        except Exception as e:
-            logger.debug(f"Error finding '{name}' in {parent_folder_path}: {e}")
-            return None, ""
-        logger.debug(f"File/folder not found: '{name}' in {parent_folder_path}")
-        return None, ""
 
     async def _walk_files(
         self, folder_id: str, label: str, visited: set[str], depth: int
@@ -290,55 +241,3 @@ class CloudFs:
             for entry in entries
             if entry.get("kind") == "drive#file"
         ]
-
-    async def list_all_file_ids_in_folder(self, folder_path: str) -> list[str] | None:
-        """IDs of every file under ``folder_path``, recursively, for a move.
-        Empty when the folder is missing; None when it cannot be read in full,
-        so the caller does not take part of it for all of it."""
-        tree = await self._tree(folder_path)
-        if tree is None:
-            return None
-        return [entry["id"] for _, entry in tree if entry.get("id")]
-
-    async def remove_empty_folders(
-        self,
-        folder_path: str,
-        base_path: str,
-        retries: int = 1,
-        delay: float = 1.0,
-        step=_now,
-    ) -> None:
-        """Trash the folder at ``folder_path`` if it is empty, then each
-        parent that is empty once its child is gone, up to but not including
-        ``base_path``. Only folders strictly below ``base_path`` (by
-        ``folder_key``) are trashed, and nothing at all when ``base_path`` is
-        the root.
-
-        Each folder is listed right before it is trashed, entries still
-        downloading included. A missing folder stops the walk, so its parent
-        stays. PikPak finishes a batch move later, so the first folder is
-        listed up to ``retries`` times, ``delay`` apart, before it counts as
-        not empty. Each PikPak call runs through ``step`` (``step(call)``
-        awaits ``call()``), so a caller can retry one call where it failed.
-        Raises when PikPak cannot answer.
-        """
-        parts = _parts(folder_path)
-        while parts:
-            path = "/" + "/".join(parts)
-            if not folder_below(base_path, path):
-                return
-            folder_id = await step(lambda: self.folder_id(path))
-            if folder_id is None:
-                return
-            for attempt in range(retries):
-                if not await step(lambda: self._children(folder_id, every_phase=True)):
-                    break
-                if attempt < retries - 1:
-                    await asyncio.sleep(delay)
-            else:
-                logger.debug(f"[PikPak] Keeping folder that is not empty: {path}")
-                return
-            await step(lambda: self._client.delete_to_trash(ids=[folder_id]))
-            self.invalidate_path_cache()
-            logger.info(f"[PikPak] Trashed empty folder: {path}")
-            parts, retries = parts[:-1], 1

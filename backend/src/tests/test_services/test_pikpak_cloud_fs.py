@@ -127,40 +127,10 @@ async def test_lists_every_page_of_direct_files():
     assert len(files) == 5
 
 
-@pytest.mark.asyncio
-async def test_collects_every_file_id_across_pages():
-    drive = FakeDrive({"downloads": {"Show": {"Season 1": {
-        **season("e1.mkv", "e2.mkv", "e3.mkv"),
-        "SP": season("sp1.mkv", "sp2.mkv", "sp3.mkv"),
-    }}}})
-
-    ids = await CloudFs(drive).list_all_file_ids_in_folder("/downloads/ Show/Season 1")
-
-    assert len(ids) == 6
 
 
-@pytest.mark.asyncio
-async def test_a_missing_folder_never_reads_as_its_parent():
-    drive = FakeDrive({"downloads": {"Show": {
-        "Season 1": season("e1.mkv"),
-        "poster.jpg": None,
-    }}})
-    fs = CloudFs(drive)
-    missing = "/downloads/Show/Season 2"
-
-    assert await fs.list_files_in_folder(missing) == []
-    assert await fs.list_direct_files_in_folder(missing) == []
-    assert await fs.list_all_file_ids_in_folder(missing) == []
-    assert await fs.find_file_or_folder_id_by_name(missing, "Season 1") == (None, "")
-    assert await fs.find_file_or_folder_id_by_name(missing, "poster.jpg") == (None, "")
 
 
-@pytest.mark.asyncio
-async def test_deleting_a_missing_empty_folder_keeps_its_empty_parent():
-    drive = FakeDrive({"downloads": {"Show": {}}})
-
-    await CloudFs(drive).remove_empty_folders("/downloads/Show/Season 1", "/downloads")
-    assert drive.trashed == []
 
 
 def crowded(**last):
@@ -201,22 +171,6 @@ async def test_creates_only_the_missing_folders():
     assert folder_id == drive.id_of("downloads", "Show", "Season 2")
 
 
-@pytest.mark.asyncio
-async def test_a_failed_listing_is_not_an_empty_folder():
-    drive = FakeDrive({"downloads": {"Show": {"Season 1": {
-        "e1.mkv": None, "SP": season("sp1.mkv"),
-    }}}})
-    sp = drive.id_of("downloads", "Show", "Season 1", "SP")
-    real = drive.file_list
-
-    async def file_list(size=100, parent_id=None, next_page_token=None, **kw):
-        if parent_id == sp:
-            raise Exception("Aborted - Your operation is too frequent")
-        return await real(size, parent_id, next_page_token, **kw)
-
-    drive.file_list = file_list
-
-    assert await CloudFs(drive).list_all_file_ids_in_folder("/downloads/Show/Season 1") is None
 
 
 @pytest.mark.asyncio
@@ -248,14 +202,3 @@ async def test_a_folder_found_past_a_later_page_is_remembered():
         "downloads", "Show", "Season 1"
     )
     assert drive.listed == []
-
-
-@pytest.mark.asyncio
-async def test_a_trashed_empty_folder_is_not_found_again():
-    drive = FakeDrive({"downloads": {"Show": {"Batch": {}}}})
-    fs = CloudFs(drive)
-    assert await fs.folder_id("/downloads/Show/Batch")
-
-    await fs.remove_empty_folders("/downloads/Show/Batch", "/downloads/Show")
-
-    assert await fs.folder_id("/downloads/Show/Batch") is None

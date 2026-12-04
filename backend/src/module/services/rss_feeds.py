@@ -7,7 +7,7 @@ from typing import Optional
 
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from module.concurrency.mutation import lane_if, outside_queue, serialized
+from module.concurrency.mutation import lane_if, serialized
 from module.conf import settings
 from module.domain.filters import excludes_by_filter
 from module.domain.value_objects import ResponseModel
@@ -20,6 +20,7 @@ from module.repositories.series import SeriesRepository
 from module.repositories.torrent import TorrentRepository
 from module.services import shown as shown_check
 from module.services.bangumi_rules import revive_for_subscribe
+from module.services.download_removal import remove_downloads
 from module.services.downloader.factory import create_downloader
 from module.services.downloader.interface import DownloaderRefused
 from module.services.identity_resolver import (
@@ -227,8 +228,7 @@ async def _cascade_delete_files(
     await session.commit()
     downloader = create_downloader(settings)
     try:
-        async with outside_queue(session):
-            done = await downloader.torrents_delete(hashes, tracked, delete_files=True)
+        done = await remove_downloads(session, downloader, hashes, tracked, delete_files=True)
     except TimeoutError as e:
         raise DownloaderRefused(f"The downloader did not answer the delete of {len(hashes)} torrent(s)") from e
     if not done:

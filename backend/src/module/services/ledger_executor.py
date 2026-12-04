@@ -500,7 +500,7 @@ class LedgerExecutor:
                         continue
                     async with self._turn():
                         return OpState((await self.repo.get_op(op_id)).state)
-            outcome = await self._step(op_id, step, steps, files[step.file_ref], folders)
+            outcome = await self._step(op_id, step, steps, files[step.file_ref], folders, kind)
             if outcome is not _Outcome.DONE:
                 async with self._turn():
                     return OpState((await self.repo.get_op(op_id)).state)
@@ -591,10 +591,10 @@ class LedgerExecutor:
     # One step
 
     async def _step(self, op_id: int, step: _Step, steps: list[_Step], f: _File,
-                    folders: tuple[Optional[str], Optional[str]]) -> _Outcome:
+                    folders: tuple[Optional[str], Optional[str]], kind: Optional[OpKind] = None) -> _Outcome:
         """Move one file where the step puts it, as far as the cloud lets it now."""
         if step.action is StepAction.TRASH:
-            return await self._trash(op_id, step, steps, f, folders)
+            return await self._trash(op_id, step, steps, f, folders, kind)
         if step.action is StepAction.UNTRASH:
             return await self._untrash(op_id, step, f)
         if step.action is not StepAction.MOVE:
@@ -685,7 +685,8 @@ class LedgerExecutor:
             return {self._parent(before[-1].to_parent_id, before[-1].to_placement, folders)}
         return {step.from_parent_id}
 
-    async def _left_inbox(self, op_id: int, step: _Step, f: _File, found: FileStat) -> Optional[_Outcome]:
+    async def _left_inbox(self, op_id: int, step: _Step, f: _File, found: FileStat, *,
+                          kind: Optional[OpKind] = None) -> Optional[_Outcome]:
         """Out of the queue: None while the file is still under its
         attempt's inbox folder and that folder in ``<inbox>/a``; a file the
         owner's folder move took out of either stops ``moved_elsewhere``; a
@@ -697,7 +698,7 @@ class LedgerExecutor:
                 return _Outcome.WAIT
             self._places[f.inbox_folder_id] = place
         if place != IN_INBOX:
-            return await self._stop(op_id, step, _Stop(
+            return await self._elsewhere(op_id, kind, step, _Stop(
                 MOVED_ELSEWHERE, f"its attempt's folder {f.inbox_folder_id} left {self.inbox}/a ({place})", found))
         if found.position[0] == f.inbox_folder_id or found.position[0] in f.op_folders:
             return None
@@ -706,8 +707,29 @@ class LedgerExecutor:
             return None
         if under is None:
             return _Outcome.WAIT
-        return await self._stop(op_id, step, _Stop(
+        return await self._elsewhere(op_id, kind, step, _Stop(
             MOVED_ELSEWHERE, f"its folder left the inbox folder {f.inbox_folder_id}", found))
+
+    async def _elsewhere(self, op_id: int, kind: Optional[OpKind], step: _Step, stop: _Stop) -> _Outcome:
+        """A file the owner moved away from where the op found it: a PURGE's
+        trash step skips it (it is the owner's now, never trashed); any
+        other step stops ``moved_elsewhere``."""
+        if kind is not OpKind.PURGE or step.action is not StepAction.TRASH:
+            return await self._stop(op_id, step, stop)
+        async with self._turn():
+            row = await self.session.get(LedgerStep, step.id, populate_existing=True)
+            if StepState(row.state) not in (StepState.PENDING, StepState.FAILED):
+                skipped = False
+            else:
+                if stop.found is not None:
+                    parent, name = stop.found.position
+                    await self.repo.record_seen(step.file_ref, stop.found.seen, parent_id=parent, name=name)
+                skipped = await self.repo.advance_step(step.id, StepState(row.state), StepState.SKIPPED,
+                                                       detail=f"{stop.code}: {stop.detail}; left to the owner")
+        if not skipped:
+            return await self._stop(op_id, step, stop)
+        logger.warning("[ledger] op %s step %s skipped: %s", op_id, step.seq, stop.detail)
+        return _Outcome.DONE
 
     async def _send(self, step: _Step, sent: bool, call: Callable[[], Awaitable[None]]) -> Optional[DriveError]:
         """Mark the step sent (committed before the call), then make the
@@ -754,11 +776,14 @@ class LedgerExecutor:
         return None
 
     async def _trash(self, op_id: int, step: _Step, steps: list[_Step], f: _File,
-                     folders: tuple[Optional[str], Optional[str]]) -> _Outcome:
+                     folders: tuple[Optional[str], Optional[str]], kind: Optional[OpKind] = None) -> _Outcome:
         """Trash one file still where the op found it; verified once ``stat``
         reads it trashed or gone. A live read after the trash was sent is
         PikPak still showing it (its trash lands 1–2 s later): read again
-        after each settle delay, then wait for the next pass."""
+        after each settle delay, then wait for the next pass. A file the
+        owner moved away from where the op found it is never trashed: a
+        PURGE skips it (the owner took it out of the library), any other op
+        stops ``moved_elsewhere``."""
         sources = self._sources(step, steps, folders)
         sent = step.state is StepState.SENT
         sent_now = False
@@ -780,10 +805,10 @@ class LedgerExecutor:
                 continue
             parent, name = found.position
             if parent not in sources:
-                return await self._stop(op_id, step, _Stop(
+                return await self._elsewhere(op_id, kind, step, _Stop(
                     MOVED_ELSEWHERE, f"read back in {parent} as {name!r}, not where the op found it", found))
             if f.inbox_folder_id is not None:
-                moved = await self._left_inbox(op_id, step, f, found)
+                moved = await self._left_inbox(op_id, step, f, found, kind=kind)
                 if moved is not None:
                     return moved
             refused = await self._send(step, sent, lambda: self.drive.trash(f.file_id))
