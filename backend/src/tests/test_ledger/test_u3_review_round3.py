@@ -18,7 +18,12 @@ from module.domain.ledger_states import (
     Seen,
 )
 from module.services.downloader.cloud_drive import SubmitRefused
-from module.services.inbox import LISTING_PATIENCE, ROOT_GONE_GRACE, InventoryNote
+from module.services.inbox import (
+    DUPLICATE_HINT,
+    LISTING_PATIENCE,
+    ROOT_GONE_GRACE,
+    InventoryNote,
+)
 from tests.inbox_helpers import LIBRARY, Inbox, ledger_session
 
 EP = "[A] Show - 11 [1080p].mkv"
@@ -296,9 +301,9 @@ class TestOwnTasksThatFailEarly:
     a poll whose ``stat`` was ``not_visible``, let go of its task ID, so a
     duplicate retry could never forget it. Round 4: nothing proves such a
     task ours (the task list lags and names no folder), so a retry never
-    forgets it by itself; the owner does (``forget_unverified_task``)."""
+    forgets it; the owner removes it in PikPak."""
 
-    async def test_a_task_that_fails_before_its_root_is_dropped_and_the_owner_forgets_it(self, ib):
+    async def test_a_task_that_fails_before_its_root_is_dropped_and_never_forgotten(self, ib):
         torrent = await ib.torrent(EP, length=700)
         attempt = await start(ib, torrent)
         task_id = attempt.pikpak_task_id
@@ -307,16 +312,15 @@ class TestOwnTasksThatFailEarly:
         assert await ib.call("advance", attempt.id) is AttemptState.FAILED
         failed = await ib.attempt(attempt.id)
         assert failed.pikpak_task_id is None and note_of(failed).dropped_task == task_id
-        assert not note_of(failed).proven_foreign
         ib.drive.fail_next_write(None)
         ib.drive.fail_next_write(None)
         ib.drive.fail_next_write("duplicate")
         retry = await start(ib, torrent)
         assert forgets(ib) == [] and retry.state is AttemptState.FAILED
-        assert f"unverified_dropped_task: task {task_id} of attempt {attempt.id}" in note_of(retry).message
-        assert await ib.call("forget_unverified_task", attempt.id)
-        assert forgets(ib) == [task_id] and task_id not in ib.drive.tasks
+        assert DUPLICATE_HINT in note_of(retry).message and task_id in note_of(retry).message
+        del ib.drive.tasks[task_id]
         assert (await start(ib, torrent)).state is AttemptState.DOWNLOADING
+        assert forgets(ib) == []
 
     async def test_a_not_visible_root_on_the_error_poll_waits_for_a_clear_read(self, ib):
         torrent = await ib.torrent(EP, length=700)
@@ -337,7 +341,7 @@ class TestOwnTasksThatFailEarly:
         assert (await start(ib, torrent)).state is AttemptState.DOWNLOADING
         assert forgets(ib) == [task_id]
 
-    async def test_a_reused_task_whose_root_is_outside_is_proven_foreign(self, ib):
+    async def test_a_reused_task_whose_root_is_outside_is_dropped(self, ib):
         torrent = await ib.torrent(EP, length=700)
         my_pack = ib.drive.put_folder("", "My Pack")
         foreign = await ib.drive.submit(torrent.url, my_pack)
@@ -353,18 +357,18 @@ class TestOwnTasksThatFailEarly:
         ib.drive.fail_task(foreign.task_id)
         assert await ib.call("advance", attempt.id) is AttemptState.FAILED
         failed = await ib.attempt(attempt.id)
-        assert failed.pikpak_task_id is None and note_of(failed).proven_foreign
-        assert not await ib.call("forget_unverified_task", attempt.id)
+        assert failed.pikpak_task_id is None and note_of(failed).dropped_task == foreign.task_id
         assert forgets(ib) == []
 
-    async def test_a_task_whose_root_shows_up_outside_is_foreign(self, ib):
+    async def test_a_task_whose_root_shows_up_outside_is_dropped(self, ib):
         torrent = await ib.torrent(EP, length=700)
         attempt = await start(ib, torrent)
+        task_id = attempt.pikpak_task_id
         elsewhere = ib.drive.put_folder("", "My Pack")
         ib.drive._add(elsewhere, EP, file_id=attempt.root_file_id, is_folder=False, size=700)
         assert await ib.call("advance", attempt.id) is AttemptState.FAILED
         failed = await ib.attempt(attempt.id)
-        assert failed.pikpak_task_id is None and note_of(failed).proven_foreign
+        assert failed.pikpak_task_id is None and note_of(failed).dropped_task == task_id
         assert failed.problem is AttemptProblem.UNMATCHED_FILES
 
     async def test_a_send_never_reads_the_task_list(self, ib):

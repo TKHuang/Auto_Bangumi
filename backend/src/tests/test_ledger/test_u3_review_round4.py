@@ -21,8 +21,7 @@ from module.domain.ledger_states import (
 from module.domain.media_types import file_kind, weak_mime
 from module.services import inbox as inbox_module
 from module.services.downloader.cloud_drive import DriveError, SubmitRefused
-from module.services.inbox import InboxService, InventoryNote
-from tests.fake_drive import FakeDrive
+from module.services.inbox import DUPLICATE_HINT, InboxService, InventoryNote
 from tests.inbox_helpers import Inbox, ledger_session
 
 EP = "[A] Show - 11 [1080p].mkv"
@@ -125,120 +124,64 @@ class TestTheTaskListNeverProvesATaskOurs:
         await start(ib, torrent)
         assert "list_tasks" not in [op for op, _ in ib.drive.calls]
 
-    async def test_a_duplicate_names_the_failed_attempt_the_owner_may_forget(self, ib, monkeypatch):
+
+async def lost_reply(ib, monkeypatch):
+    """A send PikPak took while its answer was lost; the task failed before
+    it named a root, so no attempt finds it, and every later send of the
+    hash is refused as a duplicate."""
+    torrent = await ib.torrent(EP, length=700)
+    real = ib.drive.submit
+
+    async def reply_lost(url, folder_id):
+        ib.drive.submit = real
+        await real(url, folder_id)
+        raise DriveError("PikPak POST files: the reply timed out")
+
+    ib.drive.submit = reply_lost
+    first = await start(ib, torrent)
+    assert first.state is AttemptState.SUBMITTING and note_of(first).submit == "uncertain"
+    (task_id,) = ib.drive.tasks
+    ib.drive.tasks[task_id].root_file_id = None
+    ib.drive.fail_task(task_id, "torrent has no seeds")
+    ib.clock.tick(minutes=31)
+    await ib.call("run_once")
+    first = await ib.attempt(first.id)
+    assert first.state is AttemptState.FAILED and note_of(first).message.startswith("submit_outcome_unknown")
+    duplicate_while(ib, monkeypatch, task_id)
+    return torrent, first, task_id
+
+
+class TestOnlyAProvenOwnTaskIsEverForgotten:
+    """The owner's rule (2026-12-04): ``forget_task`` only for a task proven
+    this system's own. A duplicate whose task is not proven ours, or that a
+    send of unknown outcome may have made, is never forgotten; the failure
+    says to remove it in PikPak, and a submit after that downloads."""
+
+    async def test_a_duplicate_of_an_unverified_task_says_to_remove_it_in_pikpak(self, ib, monkeypatch):
         torrent, failed, task_id = await own_early_failure(ib)
-        assert not note_of(failed).proven_foreign
         duplicate_while(ib, monkeypatch, task_id)
         retry = await start(ib, torrent)
         assert (retry.state, retry.problem) == (AttemptState.FAILED, AttemptProblem.TASK_ERROR)
-        assert f"unverified_dropped_task: task {task_id} of attempt {failed.id}" in note_of(retry).message
-        assert forgets(ib) == []
-
-
-class TestTheOwnerForgetsAnUnverifiedTask:
-    """The owner's exit (``forget_unverified_task``) for a task that failed
-    before anything proved whose it is: forgotten only after a fresh read
-    shows it in ``error`` with its root gone or in the folder."""
-
-    async def test_an_own_early_failure_is_forgotten_and_the_retry_downloads(self, ib, monkeypatch):
-        torrent, failed, task_id = await own_early_failure(ib)
-        duplicate_while(ib, monkeypatch, task_id)
-        assert await ib.call("forget_unverified_task", failed.id)
-        assert forgets(ib) == [task_id] and task_id not in ib.drive.tasks
-        note = note_of(await ib.attempt(failed.id))
-        assert (note.dropped_task, note.forgotten_task) == (None, task_id)
-        assert not await ib.call("forget_unverified_task", failed.id)
+        message = note_of(retry).message
+        assert DUPLICATE_HINT in message and f"unverified task {task_id}" in message
+        assert forgets(ib) == [] and task_id in ib.drive.tasks
+        del ib.drive.tasks[task_id]
         assert (await start(ib, torrent)).state is AttemptState.DOWNLOADING
-        assert forgets(ib) == [task_id]
+        assert forgets(ib) == []
 
-    async def test_a_snapshot_that_failed_no_longer_strands_the_task(self, ib, monkeypatch):
-        async def unreadable():
-            raise DriveError("PikPak could not list tasks: HTTP 503")
-
-        monkeypatch.setattr(ib.drive, "list_tasks", unreadable)
-        torrent, failed, task_id = await own_early_failure(ib)
-        assert await ib.call("forget_unverified_task", failed.id)
+    async def test_a_duplicate_after_a_send_of_unknown_outcome_says_to_remove_it_in_pikpak(self, ib, monkeypatch):
+        torrent, first, task_id = await lost_reply(ib, monkeypatch)
+        retry = await start(ib, torrent)
+        assert (retry.state, retry.problem) == (AttemptState.FAILED, AttemptProblem.TASK_ERROR)
+        message = note_of(retry).message
+        assert DUPLICATE_HINT in message and f"submit_outcome_unknown of attempt {first.id}" in message
+        assert forgets(ib) == [] and task_id in ib.drive.tasks
+        del ib.drive.tasks[task_id]
         assert (await start(ib, torrent)).state is AttemptState.DOWNLOADING
-
-    @pytest.mark.parametrize("phase", ["running", "complete", "missing", "unreadable"])
-    async def test_a_task_not_in_error_is_never_forgotten(self, ib, monkeypatch, phase):
-        _, failed, task_id = await own_early_failure(ib)
-        if phase == "running":
-            ib.drive.start_task(task_id)
-        elif phase == "complete":
-            ib.drive.tasks[task_id].phase = "complete"
-        elif phase == "missing":
-            del ib.drive.tasks[task_id]
-        else:
-            async def unreadable(_task_id):
-                raise DriveError("task list timed out")
-
-            monkeypatch.setattr(ib.drive, "task", unreadable)
-        assert not await ib.call("forget_unverified_task", failed.id)
-        assert forgets(ib) == []
-        assert note_of(await ib.attempt(failed.id)).dropped_task == task_id
-
-    async def test_a_root_live_outside_the_folder_proves_it_foreign(self, ib):
-        _, failed, task_id = await own_early_failure(ib)
-        my_pack = ib.drive.put_folder("", "My Pack")
-        ib.drive._add(my_pack, EP, file_id=note_of(failed).dropped_root, is_folder=False, size=700)
-        assert not await ib.call("forget_unverified_task", failed.id)
-        note = note_of(await ib.attempt(failed.id))
-        assert note.proven_foreign and note.dropped_task == task_id
-        assert not await ib.call("forget_unverified_task", failed.id)
         assert forgets(ib) == []
 
-    async def test_a_root_trashed_from_outside_proves_it_foreign(self, ib):
-        _, failed, _ = await own_early_failure(ib)
-        my_pack = ib.drive.put_folder("", "My Pack")
-        root = ib.drive._add(my_pack, EP, file_id=note_of(failed).dropped_root, is_folder=False, size=700)
-        await ib.drive.trash(root)
-        assert not await ib.call("forget_unverified_task", failed.id)
-        assert note_of(await ib.attempt(failed.id)).proven_foreign and forgets(ib) == []
-
-    async def test_a_root_not_visible_refuses(self, ib):
-        _, failed, _ = await own_early_failure(ib)
-        ib.drive.blind(note_of(failed).dropped_root)
-        assert not await ib.call("forget_unverified_task", failed.id)
-        assert not note_of(await ib.attempt(failed.id)).proven_foreign and forgets(ib) == []
-
-    @pytest.mark.parametrize("where", ["live", "trashed"])
-    async def test_a_root_in_the_folder_is_forgotten(self, ib, where):
-        _, failed, task_id = await own_early_failure(ib)
-        root = ib.drive._add(failed.inbox_folder_id, EP, file_id=note_of(failed).dropped_root, is_folder=False,
-                             size=700, complete=False)
-        if where == "trashed":
-            await ib.drive.trash(root)
-        assert await ib.call("forget_unverified_task", failed.id)
-        assert forgets(ib) == [task_id]
-
-    async def test_a_proven_foreign_attempt_is_refused_before_any_read(self, ib):
-        _, failed, _ = await own_early_failure(ib)
-        note = note_of(failed)
-        note.proven_foreign = True
-        await ib.repo.set_attempt_problem(failed.id, failed.problem, note.text(), None)
-        await ib.session.commit()
-        reads = len(ib.drive.calls)
-        assert not await ib.call("forget_unverified_task", failed.id)
-        assert len(ib.drive.calls) == reads
-
-    async def test_a_task_another_attempt_holds_is_never_forgotten(self, ib):
-        torrent, failed, task_id = await own_early_failure(ib)
-        hand_back(ib, task_id)
-        holder = await start(ib, torrent)
-        assert holder.pikpak_task_id == task_id
-        assert not await ib.call("forget_unverified_task", failed.id)
-        assert forgets(ib) == []
-
-    async def test_an_attempt_of_another_account_or_still_live_is_refused(self, ib):
-        torrent = await ib.torrent(EP, length=700)
-        live = await start(ib, torrent)
-        assert not await ib.call("forget_unverified_task", live.id)
-        _, failed, _ = await own_early_failure(ib)
-        other = Inbox(ib.session, drive=FakeDrive("fake:1111111111111111"))
-        other.service = InboxService(ib.session, other.drive, library_path="/Bangumi-dev", now_fn=ib.clock)
-        assert not await other.call("forget_unverified_task", failed.id)
-        assert other.drive.calls == [] and forgets(ib) == []
+    async def test_the_service_offers_no_way_to_forget_an_unproven_task(self):
+        assert not [name for name in dir(InboxService) if "forget" in name and not name.startswith("_")]
 
 
 async def waiting_pack(ib):

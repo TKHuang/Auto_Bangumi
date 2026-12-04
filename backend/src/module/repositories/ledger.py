@@ -19,13 +19,12 @@ its own account only.
 
 from __future__ import annotations
 
-import json
 from collections.abc import AsyncIterator, Collection, Mapping
 from contextlib import asynccontextmanager
 from datetime import datetime, timezone
 from typing import Optional
 
-from sqlalchemy import delete, exists, func, or_, select, update
+from sqlalchemy import delete, exists, func, select, update
 from sqlalchemy.dialects.sqlite import insert as sqlite_insert
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -231,30 +230,6 @@ class LedgerRepository:
                 DownloadAttempt.id != besides,
                 DownloadAttempt.state.in_(_FINISHED_ATTEMPT_STATES),
                 DownloadAttempt.pikpak_task_id.is_not(None),
-            ).order_by(DownloadAttempt.id).execution_options(populate_existing=True)
-        )
-        return list(result.scalars())
-
-    async def attempts_noting(self, account_key: str, text: str) -> list[DownloadAttempt]:
-        """The attempts of this account whose ``problem_detail`` (a JSON
-        note) holds ``text`` as a whole JSON string (a task ID a note names),
-        escaped as ``json.dumps`` writes it with or without ``ensure_ascii``;
-        the caller reads the notes."""
-        literals = dict.fromkeys(json.dumps(text, ensure_ascii=escaped) for escaped in (False, True))
-        result = await self.session.execute(
-            select(DownloadAttempt).where(
-                DownloadAttempt.account_key == account_key,
-                or_(*(DownloadAttempt.problem_detail.contains(literal, autoescape=True) for literal in literals)),
-            ).order_by(DownloadAttempt.id).execution_options(populate_existing=True)
-        )
-        return list(result.scalars())
-
-    async def attempts_in_folder(self, account_key: str, folder_id: str) -> list[DownloadAttempt]:
-        """The attempts of this account whose inbox folder is ``folder_id``."""
-        result = await self.session.execute(
-            select(DownloadAttempt).where(
-                DownloadAttempt.account_key == account_key,
-                DownloadAttempt.inbox_folder_id == folder_id,
             ).order_by(DownloadAttempt.id).execution_options(populate_existing=True)
         )
         return list(result.scalars())
