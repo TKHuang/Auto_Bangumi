@@ -8,6 +8,7 @@ import {
   makeAttention,
   makeDecision,
   makeEpisode,
+  makeFile,
   makeOverview,
 } from './ledger.fixtures';
 import { apiLedger } from '@/api/ledger';
@@ -239,5 +240,86 @@ describe('videos from before the ledger', () => {
     expect(wrapper.find('[data-testid="legacy-todo-1"]').exists()).toBe(true);
     expect(wrapper.find('[data-testid="legacy-todo-2"]').exists()).toBe(false);
     expect(useLedgerStore().badgeCount).toBe(1);
+  });
+
+  it('says a folder renamed during the confirm bound nothing', async () => {
+    serve([legacyEpisode(1, audit())]);
+    api.bindLegacy.mockResolvedValue(
+      makeDecision({
+        action: 'legacy_bind',
+        status: false,
+        result: 'conflict',
+        code: 'season_folder_moved',
+        op_id: null,
+        op_state: null,
+      })
+    );
+    const wrapper = await open();
+
+    await click(wrapper, 'legacy-pick');
+    await click(wrapper, 'legacy-confirm');
+
+    const reply = wrapper.get('[data-testid="item-reply"]').text();
+    expect(reply).toContain('改名或移走');
+    expect(reply).not.toContain('未识别');
+  });
+
+  it('shows an old subtitle beside a bound video, read only', async () => {
+    serve([
+      makeEpisode(1, {
+        legacy_subtitles: {
+          official: true,
+          season_path: '/Bangumi-dev/迷宫饭/Season 1',
+          audited_at: '2026-12-05T01:00:00',
+          files: [{ file_id: 'S9', name: '迷宫饭 S01E01.zh.ass', size: 7 }],
+        },
+      }),
+    ]);
+    const wrapper = await open();
+
+    const note = wrapper.get('[data-testid="legacy-subtitles"]').text();
+    expect(note).toContain('迷宫饭 S01E01.zh.ass');
+    expect(note).toContain('S9');
+    expect(note).toContain('留在新视频旁边');
+    expect(note).toContain('不代表文件夹现在的完整内容');
+    expect(
+      wrapper.find('[data-testid="legacy-subtitles"] button').exists()
+    ).toBe(false);
+  });
+
+  it('names the old subtitle that holds a new subtitle out', async () => {
+    api.overview.mockResolvedValue(makeOverview([makeEpisode(1)]));
+    api.attention.mockResolvedValue(
+      makeAttention({
+        subtitles: [
+          {
+            slot_id: 1,
+            episode_key: 'E01',
+            official_name: '迷宫饭 S01E01',
+            files: [
+              {
+                ...makeFile({ file_ref: 49, kind: 'subtitle' }),
+                detail:
+                  "subtitle_failed: name_taken: '迷宫饭 S01E01.zh.ass' (S9) holds the name in SEASON",
+                blocked_by: {
+                  name: '迷宫饭 S01E01.zh.ass',
+                  file_id: 'S9',
+                  in_ledger: false,
+                },
+              },
+            ],
+            actions: ['retry_subtitles'],
+          },
+        ],
+      })
+    );
+    const wrapper = await open();
+
+    await click(wrapper, 'tab-attention');
+
+    const note = wrapper.get('[data-testid="subtitle-blocked-by-old"]').text();
+    expect(note).toContain('迷宫饭 S01E01.zh.ass');
+    expect(note).toContain('S9');
+    expect(note).toContain('不会认领、移动或删除');
   });
 });

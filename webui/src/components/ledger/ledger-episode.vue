@@ -11,6 +11,7 @@ import {
   memberFileName,
   officialNote,
 } from '@/utils/ledger';
+import { formatLocalTime } from '@/utils/episode-versions';
 
 const props = withDefaults(
   defineProps<{
@@ -175,6 +176,36 @@ const outcome = computed(() => {
       :locked="locked"
       @changed="emit('changed')"
     />
+
+    <div
+      v-if="episode.legacy_subtitles"
+      class="lg-note lg-note--warn"
+      data-testid="legacy-subtitles"
+    >
+      <div>
+        {{
+          $t(
+            episode.legacy_subtitles.official
+              ? 'ledger.legacy.old_subtitles.before'
+              : 'ledger.legacy.old_subtitles.after'
+          )
+        }}
+      </div>
+      <ul class="lg-list">
+        <li v-for="file in episode.legacy_subtitles.files" :key="file.file_id">
+          <span class="lg-file__name">{{ file.name }}</span>
+          <span class="lg-file__meta">ID {{ file.file_id }}</span>
+        </li>
+      </ul>
+      <div class="lg-file__meta">
+        {{
+          $t('ledger.legacy.old_subtitles.seen', {
+            time: formatLocalTime(episode.legacy_subtitles.audited_at),
+            path: episode.legacy_subtitles.season_path ?? '—',
+          })
+        }}
+      </div>
+    </div>
 
     <div
       v-for="member in awaiting"

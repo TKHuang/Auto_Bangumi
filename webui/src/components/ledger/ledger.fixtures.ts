@@ -102,6 +102,7 @@ export function makeEpisode(
     rejected: [],
     has_new_version: true,
     legacy_binding: null,
+    legacy_subtitles: null,
     ...overrides,
   };
 }

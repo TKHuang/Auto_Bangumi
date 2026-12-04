@@ -1140,14 +1140,15 @@
       "season_folder_outside_library": "The Season folder is no longer in the library; nothing is restored.",
       "season_folder_unknown": "No single Season folder could be found, so it is not safe to restore.",
       "season_folders_disagree": "This season's videos sit in different folders, so the target is unknown.",
-      "subtitle_failed": "A subtitle is still not placed. The video is unaffected.",
+      "subtitle_failed": "A subtitle is still not placed. The video is in place, but an old subtitle of the same name may still be in the Season folder; see Needs you.",
       "unsupported_action": "This step is not supported.",
       "version_conflict": "The page showed an older version, so this did not run. Pick again.",
       "waiting_for_files": "No file could be placed yet; the system tidies again later.",
       "write_in_flight": "The old video cannot be put back: a move sent earlier may still run, and could then leave the Season folder with two videos or none. Use Check again.",
       "write_refused": "PikPak refused this move.",
       "write_unconfirmed": "The outcome of the cloud operation is still unconfirmed.",
-      "listing_changed": "The files changed after this page read them, so nothing was confirmed. Look at the new list and check again."
+      "listing_changed": "The files changed after this page read them, so nothing was confirmed. Look at the new list and check again.",
+      "left_confirmed_season": "This old video is no longer in the Season folder you confirmed it in (the file or the whole Season folder was renamed or moved, or the rule changed), so it was left alone. Put it back or restore the rule, then try again."
     },
     "section": {
       "processing": "In progress",
@@ -1282,7 +1283,8 @@
     },
     "subtitle": {
       "body": "The video is in place; these subtitles are not. A retry leaves the video alone.",
-      "retry": "Retry subtitles"
+      "retry": "Retry subtitles",
+      "old_blocks": "The name is held by an old subtitle the ledger has no record of: \"{name}\" (ID {id}). It stays beside the new video, and a player may pick it for the new video. The system never claims, moves or deletes it, and a retry does not either. To place the new subtitle, move it away yourself, then retry."
     },
     "history_note": "Swaps from before the ledger. The system never resumes them by itself.",
     "old_note": "These come from before the ledger. With PikPak they are read only; the server refuses the old actions.",
@@ -1334,7 +1336,8 @@
         "season_folder_outside_library": "The Season folder is outside the media library. Nothing can be bound.",
         "season_folder_not_visible": "The Season folder could not be traced to the media library. Look again later.",
         "listing_incomplete": "PikPak did not list the Season folder in full, so nothing is offered. Look again later.",
-        "read_failed": "PikPak did not answer, so nothing is offered. Look again later."
+        "read_failed": "PikPak did not answer, so nothing is offered. Look again later.",
+        "season_folder_moved": "The Season folder reads back at another path than the rule names (renamed or moved whole). The system does not guess; nothing can be bound."
       },
       "size_same": "Size matches",
       "size_differs": "Size differs",
@@ -1376,7 +1379,13 @@
         "op_in_flight": "Another operation on this episode has not finished, so this did not run.",
         "read_failed": "PikPak did not answer; nothing was bound.",
         "season_folder_not_visible": "The Season folder could not be traced to the media library; nothing was bound.",
-        "version_conflict": "The page showed an older version, so nothing was bound. Check it again."
+        "version_conflict": "The page showed an older version, so nothing was bound. Check it again.",
+        "season_folder_moved": "The Season folder was renamed or moved while it was read, so nothing was bound. Look at it again."
+      },
+      "old_subtitles": {
+        "before": "When the Season folder was looked at, it also held subtitles of this name the ledger has no record of. After a swap they stay beside the new video: a player may pick them for the new video, and they block the new release's subtitles of the same name. The system never claims, moves or deletes them; to avoid this, move them away yourself before you swap.",
+        "after": "Before this episode was swapped, its Season folder held subtitles of this name the ledger has no record of. They may still be beside the new video, where a player may pick them. The system leaves them alone.",
+        "seen": "Seen when {path} was looked at on {time}; the folder may hold other files now."
       }
     }
   }

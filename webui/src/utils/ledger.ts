@@ -486,6 +486,7 @@ export const KNOWN_CODES: ReadonlySet<string> = new Set([
   'ledger_disabled',
   'ledger_disagrees',
   'ledger_refused',
+  'left_confirmed_season',
   'left_library',
   'legacy_unconfirmed',
   'legacy_without_file_id',
@@ -550,6 +551,7 @@ export const LEGACY_CODES: ReadonlySet<string> = new Set([
   'official_name_taken',
   'op_in_flight',
   'read_failed',
+  'season_folder_moved',
   'season_folder_not_visible',
   'version_conflict',
 ]);

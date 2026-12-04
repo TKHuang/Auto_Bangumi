@@ -363,6 +363,7 @@ describe('ledger version center', () => {
             {
               ...makeFile({ file_ref: 49, kind: 'subtitle' }),
               detail: 'subtitle_failed: write_refused',
+              blocked_by: null,
             },
           ],
           actions: ['retry_subtitles'],

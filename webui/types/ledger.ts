@@ -103,6 +103,26 @@ export interface LedgerEpisode {
   rejected: RejectedMember[];
   has_new_version: boolean;
   legacy_binding: LegacyBinding | null;
+  /**
+   * Subtitles under the official name the confirmed audit of a bound old
+   * video read and the ledger never took: shown only, never moved.
+   */
+  legacy_subtitles: LegacySubtitles | null;
+}
+
+export interface LegacySubtitles {
+  /** The bound old video is still the official one. */
+  official: boolean;
+  season_path: string | null;
+  audited_at: string;
+  files: { file_id: string; name: string; size: number | null }[];
+}
+
+/** The file a subtitle's failed step found under its name. */
+export interface SubtitleBlocker {
+  name: string;
+  file_id: string;
+  in_ledger: boolean;
 }
 
 export interface LegacyCandidate {
@@ -236,7 +256,10 @@ export interface WaitingSubtitles {
   slot_id: number;
   episode_key: string | null;
   official_name: string | null;
-  files: (LedgerFile & { detail: string | null })[];
+  files: (LedgerFile & {
+    detail: string | null;
+    blocked_by: SubtitleBlocker | null;
+  })[];
   actions: 'retry_subtitles'[];
 }
 

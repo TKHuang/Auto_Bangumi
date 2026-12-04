@@ -541,6 +541,18 @@ function renameLine(conflict: RenameConflict) {
                 <span class="lg-file__meta">
                   {{ $t(`ledger.place.${file.placement}`) }}
                 </span>
+                <div
+                  v-if="file.blocked_by && !file.blocked_by.in_ledger"
+                  class="lg-note lg-note--warn"
+                  data-testid="subtitle-blocked-by-old"
+                >
+                  {{
+                    $t('ledger.subtitle.old_blocks', {
+                      name: file.blocked_by.name,
+                      id: file.blocked_by.file_id,
+                    })
+                  }}
+                </div>
                 <details v-if="file.detail" class="lg-details">
                   <summary>{{ $t('ledger.diagnostics') }}</summary>
                   <code>{{ file.detail }}</code>
