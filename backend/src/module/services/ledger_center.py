@@ -61,8 +61,8 @@ from module.services.ledger_executor import ROLLBACK_KINDS, writes_may_land
 from module.services.ledger_ops import (
     Decision,
     Result,
-    failed_subtitles,
     inbox_rejections,
+    pending_subtitles,
 )
 from module.services.legacy_swaps import RESTORED, is_leftover, swap_json
 from module.services.version_center import episode_label, member_labels
@@ -312,7 +312,7 @@ async def attention(session: AsyncSession, *, account_key: Optional[str] = None)
                LedgerStep.target_slot_id.is_not(None), LedgerOp.state == OpState.COMMITTED))).scalars()))
     subtitles = []
     for slot_id in subtitle_slots:
-        refs = await failed_subtitles(session, slot_id)
+        refs = await pending_subtitles(session, slot_id)
         if not refs:
             continue
         slot = await session.get(EpisodeSlot, slot_id)

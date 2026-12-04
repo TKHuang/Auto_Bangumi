@@ -655,11 +655,12 @@ def plan_untrash(files: Sequence[LedgerFile], places: Mapping[int, tuple[str, st
 def plan_subtitles(target: SlotTarget, official: LedgerFile, subtitles: Sequence[LedgerFile],
                    shelving: Sequence[tuple[LedgerFile, str, str]] = ()) -> PlanResult:
     """The owner retries subtitles a tidy, a replace or a switch could not
-    move: first each official subtitle whose move to the shelf failed
-    (``shelving``: ``(subtitle, folder, name)`` as its failed step put it)
-    goes there, then the official video's subtitles still in the inbox
-    take the official names beside it, never required. Each inbox subtitle
-    must be of this episode and of the official video's attempt."""
+    move: first each official subtitle of another cut or release
+    (``shelving``: ``(subtitle, folder, name)`` beside its video) goes to
+    the shelf, then the official video's own subtitles (in the inbox, on
+    the shelf or left in an op's folder) take the official names beside it,
+    never required. Each must be of this episode and of the official
+    video's attempt."""
     _check_official(official, target)
     authorized = _authorize([*subtitles, *(s for s, _, _ in shelving)])
     b = _Builder(authorized)
@@ -669,9 +670,10 @@ def plan_subtitles(target: SlotTarget, official: LedgerFile, subtitles: Sequence
         b.into(target, s.id, folder, name, Placement.SHELF, required=False)
     names: set[str] = set()
     for s in sorted(subtitles, key=lambda f: f.id):
-        _require(s.kind is FileKind.SUBTITLE and s.placement is Placement.INBOX
+        _require(s.kind is FileKind.SUBTITLE
+                 and s.placement in (Placement.INBOX, Placement.SHELF, Placement.OFFICIAL)
                  and s.slot_id in (None, target.slot_id) and s.attempt_id == official.attempt_id,
-                 "not_an_inbox_subtitle", str(s.id))
+                 "not_its_subtitle", str(s.id))
         name = target.official_name + subtitle_suffix(s.name)
         if name in names:
             continue

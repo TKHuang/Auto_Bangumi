@@ -46,7 +46,7 @@ from dataclasses import dataclass
 from enum import Enum
 from typing import Any, Optional, Union
 
-from sqlalchemy import Select, func, select
+from sqlalchemy import Select, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from module.concurrency.mutation import downloader_lane, serialized
@@ -84,6 +84,7 @@ from module.domain.ledger_states import (
     StepAction,
     StepState,
 )
+from module.domain.media_types import known_extension, subtitle_suffix
 from module.domain.models.episode_version import EpisodeSlot, SlotMember
 from module.domain.models.ledger import CloudFile, DownloadAttempt, LedgerOp, LedgerStep
 from module.domain.models.torrent import Torrent
@@ -202,6 +203,7 @@ class LedgerOps:
         self.session = session
         self.drive = drive
         self.repo = LedgerRepository(session)
+        self.ties = SubtitleTies(session)
         self.executor = executor or LedgerExecutor(session, drive, library_path=library_path, inbox=inbox)
 
     @asynccontextmanager
@@ -276,16 +278,10 @@ class LedgerOps:
         return active, row
 
     async def _rows(self, *where) -> list[CloudFile]:
-        result = await self.session.execute(
-            select(CloudFile).where(*where).order_by(CloudFile.id).execution_options(populate_existing=True))
-        return list(result.scalars())
+        return await _rows(self.session, *where)
 
     async def _members_by_file(self, refs: Iterable[int]) -> dict[int, SlotMember]:
-        refs = list(refs)
-        if not refs:
-            return {}
-        result = await self.session.execute(select(SlotMember).where(SlotMember.file_ref.in_(refs)))
-        return {m.file_ref: m for m in result.scalars()}
+        return await _members_by_file(self.session, refs)
 
     async def _shelf_taken(self, versions_id: str) -> Optional[frozenset[str]]:
         listing = await self.drive.children(versions_id)
@@ -466,7 +462,7 @@ class LedgerOps:
         official_subtitles = await self._rows(
             CloudFile.slot_id == slot.id, CloudFile.placement == Placement.OFFICIAL,
             CloudFile.kind == FileKind.SUBTITLE, CloudFile.op_id.is_(None))
-        outgoing = [s for s in official_subtitles if await self._subtitle_of(s, slot.id, current)]
+        outgoing = [s for s in official_subtitles if await self.ties.of(s, slot.id, current)]
         wanted_stem = video_stem(ledger_file(wanted).name)
         incoming = [s for s in await self._rows(
             CloudFile.slot_id == slot.id, CloudFile.placement == Placement.SHELF,
@@ -476,7 +472,7 @@ class LedgerOps:
             incoming += [s for s in await self._rows(
                 CloudFile.attempt_id == wanted.attempt_id, CloudFile.placement == Placement.INBOX,
                 CloudFile.kind == FileKind.SUBTITLE, CloudFile.op_id.is_(None))
-                if s.slot_id in (None, slot.id) and await self._subtitle_of(s, slot.id, wanted)]
+                if s.slot_id in (None, slot.id) and await self.ties.of(s, slot.id, wanted)]
         leaving = {s.id for s in outgoing}
         kept = [s for s in official_subtitles if s.id not in leaving]
         rows = [wanted, current, *outgoing, *incoming]
@@ -490,44 +486,6 @@ class LedgerOps:
             season_id=current.seen_parent_id, versions_parent=wanted.seen_parent_id,
             official_name=slot.official_name,
         )
-
-    async def _subtitle_of(self, subtitle: CloudFile, slot_id: int, video: CloudFile) -> bool:
-        """Whether a subtitle is ``video``'s own, as the attempt's first tidy
-        tied it by its path in the torrent: of this slot's episode, then of
-        that video, or of its edition alone. A subtitle of another episode,
-        of the whole episode, of another attempt or put in the Season folder
-        by the owner is no video's own."""
-        if subtitle.attempt_id is None or subtitle.attempt_id != video.attempt_id or not subtitle.source_rel_path:
-            return False
-        tied = await self._first_tie(subtitle)
-        if tied is None or tied.slot_id != slot_id:
-            return False
-        if tied.video_ref is not None:
-            return tied.video_ref == video.id
-        if tied.edition is None:
-            return False
-        member = (await self._members_by_file([video.id])).get(video.id)
-        return tied.edition is ledger_file(video, member).edition_kind
-
-    async def _first_tie(self, subtitle: CloudFile) -> Optional[EpisodeVerdict]:
-        """The subtitle's verdict among every video of its attempt, read as
-        tidy read the attempt (its torrent's title, its rule's season, the
-        owner's assigned episode)."""
-        attempt = await self.session.get(DownloadAttempt, subtitle.attempt_id)
-        if attempt is None:
-            return None
-        torrent = None if attempt.torrent_id is None else await self.session.get(Torrent, attempt.torrent_id)
-        bangumi = None if torrent is None or torrent.bangumi_id is None else await BangumiRepository(
-            self.session).get_by_id(torrent.bangumi_id)
-        videos = await self._rows(CloudFile.attempt_id == attempt.id, CloudFile.kind == FileKind.VIDEO)
-        files = [AttemptFile(r.id, r.source_rel_path or (r.seen_name or ""), r.size, FileKind.VIDEO)
-                 for r in videos]
-        files.append(AttemptFile(subtitle.id, subtitle.source_rel_path, subtitle.size, FileKind.SUBTITLE))
-        classify = attempt_classifier(
-            files, (torrent.name or "") if torrent is not None else "",
-            season=None if bangumi is None else bangumi.season,
-            assigned_episode=InventoryNote.read(attempt.problem_detail).assigned())
-        return subtitle_verdict(classify, subtitle.id, {r.id: r.slot_id for r in videos if r.slot_id is not None})
 
     # Reject, keep, take back
 
@@ -646,18 +604,32 @@ class LedgerOps:
         return await self.answer(action, op_id, state)
 
     async def retry_subtitles(self, slot_id: int) -> Decision:
-        """The official subtitles of a shelved cut go to the shelf beside it,
-        then the subtitles of the episode whose move failed
-        (``subtitle_failed``) and that are still in the inbox take the
-        official names again."""
+        """The subtitles ``pending_subtitles`` finds for the slot's official
+        video now: another cut's or release's still holding an official name
+        go to the shelf beside their video, then the official video's own
+        take the official names. ``done`` only when none is left pending;
+        an op that committed with one still out of place answers
+        ``needs_owner`` (``subtitle_failed``), and it stays listed."""
         action = "retry_subtitles"
         async with downloader_lane():
             async with self._turn():
                 gathered = await self._subtitle_inputs(slot_id)
             if isinstance(gathered, Decision):
                 return gathered
-            return await self._run(action, gathered.files["plan"], gathered, slot_id=slot_id, member_id=None,
-                                   shown=None, reserve=False, check=lambda: self._subtitle_inputs(slot_id))
+            decision = await self._run(action, gathered.files["plan"], gathered, slot_id=slot_id, member_id=None,
+                                       shown=None, reserve=False, check=lambda: self._subtitle_inputs(slot_id))
+        if decision.result is not Result.DONE:
+            return decision
+        async with self._turn():
+            left = await pending_subtitles(self.session, slot_id)
+            failed = [] if not left else (await self.session.execute(
+                select(LedgerStep.detail).where(LedgerStep.op_id == decision.op_id, LedgerStep.state == StepState.FAILED,
+                                                LedgerStep.file_ref.in_(left)))).scalars().all()
+        if not left:
+            return decision
+        return Decision(action, Result.NEEDS_OWNER, slot_id=slot_id, op_id=decision.op_id,
+                        op_state=decision.op_state, code=SUBTITLE_FAILED,
+                        detail="; ".join(d for d in failed if d) or f"files {left} are still out of place")
 
     async def _subtitle_inputs(self, slot_id: int) -> Union[Decision, _Planned]:
         action = "retry_subtitles"
@@ -670,20 +642,16 @@ class LedgerOps:
         if isinstance(official, Decision):
             return official
         _, video = official
-        failed = (await self.session.execute(failed_subtitle_steps(slot_id))).all()
-        rows = list({f.id: f for _, f in failed if Placement(f.placement) is Placement.INBOX
-                     and f.op_id is None and f.attempt_id == video.attempt_id}.values())
-        leaving = list({f.id: (f, step) for step, f in failed if Placement(f.placement) is Placement.OFFICIAL
-                        and f.op_id is None and step.to_parent_id and step.to_name}.values())
-        if not rows and not leaving:
+        pending = await self.ties.pending(slot, video)
+        if not pending.files:
             return _refused(action, "nothing_to_retry", slot_id=slot_id)
         target = SlotTarget(slot.id, slot.official_name, video.seen_parent_id, "")
-        shelving = [(ledger_file(f), step.to_parent_id, step.to_name) for f, step in leaving]
-        plan = plan_subtitles(target, ledger_file(video), [ledger_file(r) for r in rows], shelving)
+        shelving = [(ledger_file(f), folder, name) for f, folder, name in pending.leaving]
+        plan = plan_subtitles(target, ledger_file(video), [ledger_file(r) for r in pending.incoming], shelving)
         if isinstance(plan, Refused):
             return _refused(action, plan.reason, plan.detail, slot_id=slot_id)
-        moved = [*rows, *(f for f, _ in leaving)]
-        return _Planned(files={"plan": plan}, positions={r.id: (r.seen_parent_id, r.seen_name) for r in moved})
+        return _Planned(files={"plan": plan},
+                        positions={r.id: (r.seen_parent_id, r.seen_name) for r in pending.files})
 
     # Purge
 
@@ -755,26 +723,192 @@ async def inbox_rejections(session: AsyncSession, refs: Iterable[Optional[int]])
 
 
 def failed_subtitle_steps(slot_id: int) -> Select:
-    """Each failed step of a committed op that left a subtitle of the slot
-    out of place, with the subtitle: still in the inbox, or still official
-    when its last step failed to shelve it (the old cut's own of a switch,
-    the old release's of a replace)."""
-    last = (select(func.max(LedgerStep.id)).where(LedgerStep.file_ref == CloudFile.id)
-            .correlate(CloudFile).scalar_subquery())
+    """Each failed step of a committed op that moved a subtitle of the slot,
+    with the subtitle, oldest first: the subtitles ``SubtitleTies.pending``
+    judges by the slot's official video now."""
     return (
         select(LedgerStep, CloudFile).join(LedgerOp, LedgerOp.id == LedgerStep.op_id)
         .join(CloudFile, CloudFile.id == LedgerStep.file_ref)
         .where(LedgerStep.target_slot_id == slot_id, LedgerStep.state == StepState.FAILED,
                LedgerStep.required.is_(False), LedgerStep.detail.like(f"{SUBTITLE_FAILED}%"),
-               LedgerOp.state == OpState.COMMITTED,
-               (CloudFile.placement == Placement.INBOX)
-               | ((CloudFile.placement == Placement.OFFICIAL) & (LedgerStep.to_placement == Placement.SHELF)
-                  & (LedgerStep.id == last)))
+               LedgerOp.state == OpState.COMMITTED, CloudFile.kind == FileKind.SUBTITLE,
+               CloudFile.placement.not_in([Placement.TRASH, Placement.GONE]))
         .order_by(LedgerStep.id).execution_options(populate_existing=True)
     )
 
 
-async def failed_subtitles(session: AsyncSession, slot_id: int) -> list[int]:
-    """The subtitles ``failed_subtitle_steps`` finds."""
-    result = await session.execute(failed_subtitle_steps(slot_id))
-    return sorted({step.file_ref for step, _ in result.all()})
+async def pending_subtitles(session: AsyncSession, slot_id: int) -> list[int]:
+    """The subtitles ``retry_subtitles`` would move for the slot now (none
+    while the slot has no official video the ledger shows in its Season
+    folder)."""
+    slot = await session.get(EpisodeSlot, slot_id, populate_existing=True)
+    official = None if slot is None else await official_video(session, slot)
+    if official is None:
+        return []
+    return sorted(f.id for f in (await SubtitleTies(session).pending(slot, official)).files)
+
+
+async def official_video(session: AsyncSession, slot: EpisodeSlot) -> Optional[CloudFile]:
+    """The slot's official video by its ledger file, when the ledger shows it
+    official in its Season folder."""
+    if slot.active_member_id is None:
+        return None
+    active = await session.get(SlotMember, slot.active_member_id, populate_existing=True)
+    row = None if active is None or active.file_ref is None else await session.get(
+        CloudFile, active.file_ref, populate_existing=True)
+    if (row is None or Placement(row.placement) is not Placement.OFFICIAL or FileKind(row.kind) is not FileKind.VIDEO
+            or row.slot_id != slot.id or row.seen_parent_id is None):
+        return None
+    return row
+
+
+async def _rows(session: AsyncSession, *where) -> list[CloudFile]:
+    result = await session.execute(
+        select(CloudFile).where(*where).order_by(CloudFile.id).execution_options(populate_existing=True))
+    return list(result.scalars())
+
+
+async def _members_by_file(session: AsyncSession, refs: Iterable[int]) -> dict[int, SlotMember]:
+    refs = list(refs)
+    if not refs:
+        return {}
+    result = await session.execute(select(SlotMember).where(SlotMember.file_ref.in_(refs)))
+    return {m.file_ref: m for m in result.scalars()}
+
+
+def _name_stem(name: str) -> str:
+    extension = known_extension(name)
+    return name[: len(name) - len(extension)] if extension else name
+
+
+@dataclass(frozen=True)
+class PendingSubtitles:
+    """The subtitles a committed op left out of place that the slot's
+    official video now wants moved: ``incoming``, its own (in the inbox,
+    on the shelf, or in an op's ``prepared/``) to their official names;
+    ``leaving``, another cut's or release's still under an official name,
+    each with the folder and name it goes to on the shelf."""
+
+    incoming: tuple[CloudFile, ...] = ()
+    leaving: tuple[tuple[CloudFile, str, str], ...] = ()
+
+    @property
+    def files(self) -> list[CloudFile]:
+        return [*(f for f, _, _ in self.leaving), *self.incoming]
+
+
+class SubtitleTies:
+    """Which video a subtitle is of, as its attempt's first tidy tied it by
+    its path in the torrent, read by file ID from the ledger."""
+
+    def __init__(self, session: AsyncSession):
+        self.session = session
+
+    async def of(self, subtitle: CloudFile, slot_id: int, video: CloudFile) -> bool:
+        """Whether a subtitle is ``video``'s own: of this slot's episode, then
+        of that video, or of its edition alone. A subtitle of another
+        episode, of the whole episode, of another attempt or put in the
+        Season folder by the owner is no video's own."""
+        if subtitle.attempt_id is None or subtitle.attempt_id != video.attempt_id or not subtitle.source_rel_path:
+            return False
+        return await self._ties(await self.first_tie(subtitle), slot_id, video)
+
+    async def _ties(self, tied: Optional[EpisodeVerdict], slot_id: int, video: CloudFile) -> bool:
+        if tied is None or tied.slot_id != slot_id:
+            return False
+        if tied.video_ref is not None:
+            return tied.video_ref == video.id
+        if tied.edition is None:
+            return False
+        member = (await _members_by_file(self.session, [video.id])).get(video.id)
+        return tied.edition is ledger_file(video, member).edition_kind
+
+    async def first_tie(self, subtitle: CloudFile) -> Optional[EpisodeVerdict]:
+        """The subtitle's verdict among every video of its attempt, read as
+        tidy read the attempt (its torrent's title, its rule's season, the
+        owner's assigned episode)."""
+        if subtitle.attempt_id is None or not subtitle.source_rel_path:
+            return None
+        attempt = await self.session.get(DownloadAttempt, subtitle.attempt_id)
+        if attempt is None:
+            return None
+        torrent = None if attempt.torrent_id is None else await self.session.get(Torrent, attempt.torrent_id)
+        bangumi = None if torrent is None or torrent.bangumi_id is None else await BangumiRepository(
+            self.session).get_by_id(torrent.bangumi_id)
+        videos = await _rows(self.session, CloudFile.attempt_id == attempt.id, CloudFile.kind == FileKind.VIDEO)
+        files = [AttemptFile(r.id, r.source_rel_path or (r.seen_name or ""), r.size, FileKind.VIDEO)
+                 for r in videos]
+        files.append(AttemptFile(subtitle.id, subtitle.source_rel_path, subtitle.size, FileKind.SUBTITLE))
+        classify = attempt_classifier(
+            files, (torrent.name or "") if torrent is not None else "",
+            season=None if bangumi is None else bangumi.season,
+            assigned_episode=InventoryNote.read(attempt.problem_detail).assigned())
+        return subtitle_verdict(classify, subtitle.id, {r.id: r.slot_id for r in videos if r.slot_id is not None})
+
+    async def _official_own(self, subtitle: CloudFile, slot_id: int, official: CloudFile) -> bool:
+        """Whether the official video wants ``subtitle`` under an official
+        name: one of its own, or of the whole episode of its release. One
+        whose tie cannot be read counts only while it is in the inbox, as
+        the official video's attempt's."""
+        if subtitle.attempt_id is None or subtitle.attempt_id != official.attempt_id:
+            return False
+        tied = await self.first_tie(subtitle)
+        if tied is None:
+            return Placement(subtitle.placement) is Placement.INBOX
+        if tied.slot_id != slot_id:
+            return False
+        if tied.video_ref is None and tied.edition is None:
+            return True
+        return await self._ties(tied, slot_id, official)
+
+    async def _beside_its_video(self, subtitle: CloudFile, slot_id: int) -> Optional[tuple[str, str]]:
+        """The folder and name beside the one shelved video of the slot the
+        subtitle is of: that video's name with the subtitle's suffix."""
+        tied = await self.first_tie(subtitle)
+        if tied is None or tied.slot_id != slot_id or (tied.video_ref is None and tied.edition is None):
+            return None
+        shelved = await _rows(self.session, CloudFile.attempt_id == subtitle.attempt_id,
+                              CloudFile.slot_id == slot_id, CloudFile.kind == FileKind.VIDEO,
+                              CloudFile.placement == Placement.SHELF, CloudFile.op_id.is_(None))
+        owners = [v for v in shelved if v.seen_parent_id and await self._ties(tied, slot_id, v)]
+        if len(owners) != 1:
+            return None
+        (video,) = owners
+        return video.seen_parent_id, _name_stem(ledger_file(video).name) + subtitle_suffix(ledger_file(subtitle).name)
+
+    async def pending(self, slot: EpisodeSlot, official: CloudFile) -> PendingSubtitles:
+        """Each subtitle a committed op of the slot failed to move, judged by
+        the official video now and the ledger's file IDs, never by which op
+        failed: one the official video wants and that is not under its
+        official name comes in; another's still under an official name goes
+        beside its video on the shelf (else where its failed shelving step
+        put it); any other is left where it is and not pending (the next
+        switch to its cut takes it). A shared, manual or other episode's
+        subtitle is never one."""
+        last: dict[int, tuple[CloudFile, LedgerStep]] = {}
+        for step, f in (await self.session.execute(failed_subtitle_steps(slot.id))).all():
+            last[f.id] = (f, step)
+        season = official.seen_parent_id
+        incoming: list[CloudFile] = []
+        leaving: list[tuple[CloudFile, str, str]] = []
+        for f, step in last.values():
+            if f.op_id is not None:
+                continue
+            placement = Placement(f.placement)
+            if await self._official_own(f, slot.id, official):
+                name = slot.official_name + subtitle_suffix(ledger_file(f).name)
+                if not (placement is Placement.OFFICIAL and f.seen_parent_id == season and f.seen_name == name):
+                    incoming.append(f)
+            elif placement is Placement.OFFICIAL:
+                beside = await self._beside_its_video(f, slot.id)
+                if beside is None and Placement(step.to_placement) is Placement.SHELF and step.to_parent_id \
+                        and step.to_name:
+                    beside = (step.to_parent_id, step.to_name)
+                if beside is not None:
+                    leaving.append((f, *beside))
+        moving = {f.id for f in incoming} | {f.id for f, _, _ in leaving}
+        held = {r.seen_name for r in await _rows(
+            self.session, CloudFile.slot_id == slot.id, CloudFile.placement == Placement.OFFICIAL,
+            CloudFile.kind == FileKind.SUBTITLE, CloudFile.seen_parent_id == season) if r.id not in moving}
+        incoming = [f for f in incoming if slot.official_name + subtitle_suffix(ledger_file(f).name) not in held]
+        return PendingSubtitles(tuple(incoming), tuple(leaving))
