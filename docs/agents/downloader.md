@@ -28,7 +28,7 @@ Downloaders never read or write the database. Callers pass each torrent's save p
 
 - `TorrentRepository.tracked(rows)`: from rows the caller already holds (renamer, torrent-status endpoints).
 - `tracked_by_hashes(hashes)`: when the caller only has hashes. It reads the row `get_by_hash` picks.
-- `tracked_with_ownership(hashes)`: for `torrents_delete` and `move_torrent`. It returns `OwnedTorrents(torrents, owns_folder)`. `await owns_folder(torrent)` is True only when the torrent belongs to a bangumi and no torrent outside `hashes` can have files in its folder, so PikPak may trash or move the whole folder. It queries when awaited, and PikPak awaits it right before it acts on a folder, so a torrent that another subscription saves into the same Season folder meanwhile keeps the folder. Do not compute ownership before the downloader call.
+- `tracked_with_ownership(hashes)`: for `torrents_delete` and `move_torrent`. It returns `OwnedTorrents(torrents, owns_folder)`. `await owns_folder(torrent)` is True only when the torrent belongs to a bangumi and no torrent outside `hashes` can have files in its folder, It queries when awaited. No downloader acts on a whole folder any more (PikPak's folder delete and cleanup are gone, see Delete); callers still pass it, and a downloader that ever needs it must await it right before it acts, never before the downloader call.
 - `deleted_with_ownership(hashes, tracked, series_id)`: when the rows are already deleted (the recreate in `collector.subscribe`). Take `TorrentRepository.tracked(rows)` and the bangumi's `series_id` before the delete. Without them PikPak cannot trash the files of a task that expired. The recreate deletes the old cards' tasks in the downloader lane before it deletes their rows, and keeps both when the downloader does not confirm (`RecreateRefused`, 502).
 
 qBittorrent ignores `tracked`, because it knows its own paths.
@@ -41,22 +41,15 @@ A rollback (`undo_submitted`, `tracked_for_rollback`) removes only those hashes,
 
 ## Move
 
-`move_torrent` returns the hashes it moved, or None on failure. The caller records the new folder with `TorrentRepository.record_moved`. On None the bangumi update writes nothing and returns 502, so saving the same new folder again retries the move.
-
-`move_torrent` cleans only a source folder it moved files out of, and only when `owns_folder` allows it for each torrent moved from it, asked after the move. A move only logs cleanup errors, because its files already moved and the caller must record that.
+`move_torrent` returns the hashes it moved, or None on failure. The caller records the new folder with `TorrentRepository.record_moved`. On None the bangumi update writes nothing and returns 502, so saving the same new folder again retries the move. With PikPak it moves nothing and returns `[]`: files are the ledger's and are never found by a folder or a name (a rule's new folder applies to the next placement; moving files already placed is left to U6).
 
 ## Delete
 
-PikPak `torrents_delete` matches tasks by hash across the whole account. So it skips a task whose file still exists outside the tracked folder of that hash (`_task_location`): the user, or another AutoBangumi on the same account, may hold the same torrent. A task it cannot locate is kept with its folder.
-
-- `_plan_delete` is the only part that is retried. A throttled or revoked-session lookup raises, so the whole delete retries before anything is deleted.
-- After that, `_carry_out_delete` never raises a PikPak error into a rerun: a rerun would find the tasks gone and take their folders for expired ones. Each later call is retried a few times where it failed (`retry_briefly`). Then the folder is kept and logged.
-- When the batch task delete itself fails (PikPak may or may not have deleted the tasks), the rest of the cleanup still runs and `torrents_delete` answers False. The caller then keeps its rows (`DownloaderRefused`, `docs/agents/locks.md`), so the owner sees what is left.
-- When none of a torrent's files is found to trash one by one (its task expired, or PikPak removed the files with the task), its whole save path is trashed with its contents. This happens only when `owns_folder` allows it and the path is below the base path: the user asked to delete this bangumi's files, and only its torrents can have files in a folder it owns.
+qBittorrent's `torrents_delete` removes its tasks by hash. Every caller that deletes torrents with their files goes through `services/download_removal.py` `remove_downloads` (in the downloader lane and the change queue, nothing pending to write). With PikPak (the file ledger) it never asks the drive for a task's or a folder's files: the ledger files of those torrents go to the trash by one PURGE op (`LedgerOps.purge`, by file ID, its steps frozen; `PURGE_TIMEOUT`), a file the owner moved away is skipped, and a file the ledger does not hold (the owner's, a legacy one with no ID) stays. The adapter's `torrents_delete` answers True and touches nothing; the inbox forgets the tasks. A purge that is still running when the request gives up is finished by the next rename tick.
 
 ## Empty folders
 
-After a delete with files (only for a folder that `owns_folder` allows), and after a move or a file move out of a folder, PikPak trashes the folder it emptied and then each parent left empty, through `CloudFs.remove_empty_folders`. It lists each folder right before it trashes it, and stops below `settings.downloader.path` (by `folder_key`). So the base path, the root and everything outside the base path stay.
+Nothing trashes a folder by itself any more: PikPak's old folder cleanup (`remove_empty_folders`, `owns_folder`) is gone with the delete by hash.
 
 ## Other calls
 

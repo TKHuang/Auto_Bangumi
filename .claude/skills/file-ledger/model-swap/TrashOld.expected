@@ -1,0 +1,8 @@
+OldNeverTrashed fail
+SlotPlaysVerified pass
+EndsPlaying pass
+NoSilentGap pass
+CommittedKeepsOld fail
+OneOfficial pass
+NoStaleAct pass
+RejectNeverDone pass

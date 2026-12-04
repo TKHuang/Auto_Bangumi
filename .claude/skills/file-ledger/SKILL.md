@@ -1,11 +1,11 @@
 ---
 name: file-ledger
-description: Model-check (TLA+) one download attempt of the file ledger from its submit to a complete inventory (LedgerInventory), with a crash after any step, a send whose outcome is unknown, a drive that leaves files out of a listing it calls complete, a task list that lags, a manifest that may never be fetched, recorded files that leave the folder, the owner dropping files (named like the torrent's) and downloads into the attempt's inbox folder, a task that runs, completes or fails and that one read of the task list may not show, an optional subtitle that arrives last, and a finished task's root or folder lost while inventorying. Use before and after changing services/inbox.py (submit, _send, _submit, _record_task, _forget_finished_tasks, recover_submitting, _recover_unsent, _recover_sent, _check_download, _fail, _root, _task_phase, _inventory, _settle, confirm_seen_files), CloudDrive.submit / SubmitRefused, PikPakDrive.submit, services/torrent_manifest.py, domain/file_classify.py match_manifest, domain/ledger_states.py ATTEMPT_NEXT, or repositories/ledger.py set_attempt_folder / finished_attempts_of_hash / record_file / settle_file_kind. Also model-checks one PLACE op (LedgerPlace: moves that land late, a name taken after the check, the owner moving a file away, a crash after any call); use it before and after changing services/ledger_executor.py (run, _step, _check_name, _send, _stop, _verify, _bind_member, _commit, _project_torrent, recover_running_ops), services/tidy.py, or repositories/ledger.py verify_step / advance / open_op / reserve_official_target / settle_official_target.
+description: Model-check (TLA+) one download attempt of the file ledger from its submit to a complete inventory (LedgerInventory), with a crash after any step, a send whose outcome is unknown, a drive that leaves files out of a listing it calls complete, a task list that lags, a manifest that may never be fetched, recorded files that leave the folder, the owner dropping files (named like the torrent's) and downloads into the attempt's inbox folder, a task that runs, completes or fails and that one read of the task list may not show, an optional subtitle that arrives last, and a finished task's root or folder lost while inventorying. Use before and after changing services/inbox.py (submit, _send, _submit, _record_task, _forget_finished_tasks, recover_submitting, _recover_unsent, _recover_sent, _check_download, _fail, _root, _task_phase, _inventory, _settle, confirm_seen_files), CloudDrive.submit / SubmitRefused, PikPakDrive.submit, services/torrent_manifest.py, domain/file_classify.py match_manifest, domain/ledger_states.py ATTEMPT_NEXT, or repositories/ledger.py set_attempt_folder / finished_attempts_of_hash / record_file / settle_file_kind. Also model-checks one PLACE op (LedgerPlace: moves that land late, a name taken after the check, the owner moving a file away, a crash after any call); use it before and after changing services/ledger_executor.py (run, _step, _check_name, _send, _stop, _verify, _bind_member, _commit, _project_torrent, recover_running_ops), services/tidy.py, or repositories/ledger.py verify_step / advance / open_op / reserve_official_target / settle_official_target. Also model-checks one owner decision (LedgerSwap: REPLACE and SWITCH through prepared/ and recovery/ with the automatic compensation, REJECT, the slot version the page showed, a crash after any call); use it before and after changing services/ledger_ops.py, services/legacy_swaps.py, api/v1/ledger.py, or the executor's _guard_official, _roll_back_after, _compensate, rollback, retry, _member_follows.
 ---
 
 # File ledger: one attempt's inventory (TLA+)
 
-An attempt downloads into its own inbox folder `a/<attempt id>`, and the ledger records only the files its hash-checked `.torrent` manifest names. The model checks every order of submit steps, crashes, late task listings, partial listings, owner files and owner downloads against the rules below. `model-place/` (`LedgerPlace`, U4) checks one PLACE op of the executor; U5 adds `LedgerSwap` and `LedgerReject` beside them.
+An attempt downloads into its own inbox folder `a/<attempt id>`, and the ledger records only the files its hash-checked `.torrent` manifest names. The model checks every order of submit steps, crashes, late task listings, partial listings, owner files and owner downloads against the rules below. `model-place/` (`LedgerPlace`, U4) checks one PLACE op of the executor; `model-swap/` (`LedgerSwap`, U5a) checks one owner decision: REPLACE, SWITCH or REJECT.
 
 ## Rules
 
@@ -26,7 +26,7 @@ An attempt downloads into its own inbox folder `a/<attempt id>`, and the ledger 
 scripts/formal/check.sh file-ledger
 ```
 
-About two minutes; it runs `model/` and `model-place/`. Configs in `model/`:
+About two minutes; it runs `model/`, `model-place/` and `model-swap/`. Configs in `model/`:
 
 | Config | What it is | Expected |
 |---|---|---|
@@ -125,3 +125,41 @@ One attempt and one manifest; files that U4 moves out on purpose; the owner's "t
 Outside the model, covered by `test_rc01_rc13_u4.py`: the hop through `ops/<op>/prepared/` for a file that needs another name, the settle delays and the next pass's second move, a listing that is not full (waits), a file read trashed or gone, the tidy's choice of episodes and slots, and the database's own guards (`uq_one_official_video`, `official_target`).
 
 `LedgerPlace` is a safety subset. It orders the steps shelf, official, subtitle, while the code places the official video before the other version; its cloud lands every call late but never refuses one; one run never ends a pass early. It proves no `(1)` or foreign file is taken as placed and that only videos stop the op, not that every op ends. Outside it, covered by `test_u4_fix1.py`: a refused subtitle write fails `subtitle_failed: write_refused` and the op commits (a late landing only waits); a file whose folder the owner moved out of the inbox stops `moved_elsewhere` (`is_under` before the first move from the inbox); only a `PLACE` commit marks the torrent; an attempt that turns `complete` marks its torrent downloaded; a refused submit leaves the torrent for the next refresh; plan B subtitles follow their own cut; `SP 01` takes its own slot; an episode another op holds waits while the release's other episodes are placed. Covered by `test_u4_fix2.py`: only a write the drive answered with a refusal fails a subtitle `write_refused`, one with no answer (`WriteOutcomeUnknown`: a timeout, HTTP 408, 429 or 5xx) waits `sent` and is verified where it lands; the attempt's numbered folder moved out of `<inbox>/a` (`inbox.folder_place`, read before the first move from the inbox) lets go of its files before the op and stops the op `moved_elsewhere` after it; a plan B subtitle in one cut's folder (`TV/Subs/`) is that cut's, never the episode's.
+
+# One owner decision (LedgerSwap, `model-swap/`)
+
+The owner replaces an episode's official video with a release waiting in the inbox (REPLACE), switches to a version on the shelf (SWITCH), or trashes a release (REJECT), from a page that showed the slot at some version. REPLACE and SWITCH prepare the new video into `ops/<op>/prepared/`, set the old one aside into `ops/<op>/recovery/`, place the new one under the official name, and shelve the old one into `.versions/`. The cloud lands moves later and in order, `(1)` on a taken name; the owner may save another video under the official name at any time and move the new video away before it lands; the executor may crash after any action.
+
+| Rule | Plain sentence | Harm when broken |
+|---|---|---|
+| `OldNeverTrashed` | The old official video is never in the trash: it waits in `recovery/` and ends on the shelf. | The episode's only good copy is lost when the new one cannot go in (#9, decision 1). |
+| `SlotPlaysVerified` | The slot plays the new video only once `stat` read it in the Season folder under the official name. | The episode points at a file that is not there. |
+| `EndsPlaying` | A REPLACE or SWITCH that ends by itself (committed or rolled back) leaves the slot's video under the official name. | An empty episode with nothing for the owner to do. |
+| `NoSilentGap` | The episode is left with no video under the name only when the owner's file holds it, and then the old video waits in `recovery/` (or never moved). | The automatic compensation (#9) is missing. |
+| `CommittedKeepsOld` | A committed REPLACE or SWITCH plays the new video and keeps the old one on the shelf. | The old version cannot be switched back to. |
+| `OneOfficial` | Never two videos under the official name. | Jellyfin shows two copies of the episode (#10). |
+| `NoStaleAct` | A decision from a page that showed an older slot version never runs (`version_conflict`). | A stale tab replaces or rejects a version the owner never saw (stale-view). |
+| `RejectNeverDone` | A rejected release's torrent is never marked renamed. | The renamer counts a trashed release as the episode (#14). |
+| `NeverCommitted`, `NeverRejected`, `NeverRolledBack`, `NeverNeedsOwner`, `NeverConflict` | Witnesses: each end is reachable. | A rule that passes only because nothing happens. |
+
+| Config | What it is | Expected |
+|---|---|---|
+| `Swap.cfg` | `LedgerOps` and `LedgerExecutor` as written | every rule passes, witnesses fail |
+| `TrashOld.cfg` | the old official video goes to the trash once the new one is placed (`version_swap.py` before the ledger) | `OldNeverTrashed`, `CommittedKeepsOld` fail |
+| `NoCompensate.cfg` | a new video that cannot go in stops the op with the old one in `recovery/` | `NoSilentGap` fails |
+| `IgnoreShown.cfg` | a decision runs whatever version its page showed | `NoStaleAct` fails |
+| `DoneOnReject.cfg` | committing a REJECT marks the torrent renamed | `RejectNeverDone` fails |
+
+| Model action | Code |
+|---|---|
+| `Decide` | `LedgerOps.replace` / `switch` / `reject` (`_slot`: `shown_slot_version` against `slot.version`, `version_conflict`), then `open_op_in_turn` |
+| `Interfere` | any other change of the slot first (a refresh, another tab, an auto upgrade) bumping `episode_slot.version` |
+| `Send` | `_step`: `_guard_official` before the first step and before the move into `recovery/` (another video of the official stem stops it `name_taken`, the old video unmoved), `_check_name` before the official move, then `_send` |
+| `Call`, `Land` | `drive.move` / `drive.trash`; a move of a file no longer where the call found it does nothing (PikPak runs one account's moves in order) |
+| `Read` | the `stat` that opens each pass; the official move's verified branch is `verify_step` + `_bind_member` (the slot follows); the tail's is `_commit` + `_member_follows` + `_project_torrent` (REJECT never marks the torrent) |
+| `CannotPlace` | `_stop` -> `_roll_back_after`: the official step was never sent or its file is lost, `recovery/` verified, no step `sent`: `add_compensation` and `rolling_back`; else `needs_owner` |
+| `Back` (the `back` step) | `_compensate`: the old video from `recovery/` to its old name; a taken name stops it `needs_owner` with the old video in `recovery/` (`/ledger/ops/{id}/rollback` later) |
+| `StrangerTakes`, `StealNew` | the owner saving a video under the official name, moving the release out of the inbox or `prepared/` |
+| `Crash` | any await; `recover_running_ops` resumes `running`, `placed` and `rolling_back` ops |
+
+Outside the model, covered by `test_rc01_rc14_u5a.py` (a REPLACE crashed after each of its 29 cloud calls, crash points 1 to 40, each rerun to one official video and one `.versions/` copy; SWITCH, REJECT, PURGE, take back and the compensations by scenario), `test_u5a_legacy_swaps.py` and `test_u5a_api.py`: subtitles and the plan B shelf copy (`required=0`), PURGE, take back from the trash, the owner's `retry` and `rollback`, a `legacy` or ID-less official video (refused), the probe and restore of a swap from before the ledger, and the API's answers.

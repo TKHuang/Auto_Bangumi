@@ -1,0 +1,202 @@
+----------------------------- MODULE LedgerSwap -----------------------------
+(* One owner decision on an episode slot (U5a): REPLACE (a new release from
+   the inbox), SWITCH (a version from .versions/) or REJECT (a release to the
+   trash), as services/ledger_ops.py opens it and LedgerExecutor runs it.
+
+   REPLACE and SWITCH: prepare the new video into ops/<op>/prepared/, set the
+   old official video aside into ops/<op>/recovery/ (never the trash), place
+   the new one under the official name, then shelve the old one into
+   .versions/ (decision 1: kept, never trashed). When the new video cannot
+   go in (the name is taken, or the owner moved it away) and nothing is in
+   flight, the op compensates: the old video goes back from recovery/
+   (rolled_back); if that is blocked too, it stays in recovery/ for the
+   owner (needs_owner). REJECT trashes the release; its torrent is never
+   marked renamed (#14).
+
+   The page sent the slot version it showed; a slot changed since is a
+   conflict and nothing runs (stale-view).
+
+   The cloud: a move is sent, then lands later; one that lands on a taken
+   name gets "(1)". The owner may save another video under the official
+   name at any time, and may move the new video away before it lands. The
+   executor may crash after any action: the call it was about to make is
+   lost, the database (the step marked sent) and the cloud stay; a rerun
+   reads each file by its ID (stat) and resends a move that never landed.
+
+   services/ledger_executor.py: Send is _check_name / _guard_official then
+   _send, Read is the stat that opens each pass of _step, the place branch
+   is verify_step with _bind_member (the slot follows), Back is _compensate
+   after _roll_back_after, the tail's Read is _commit with _project_torrent. *)
+EXTENDS Naturals, FiniteSets
+
+CONSTANTS TRASH_OLD,       \* bug: the old official video goes to the trash (before the ledger, #9)
+          NO_COMPENSATE,   \* bug: a new video that cannot go in leaves the episode empty
+          IGNORE_SHOWN,    \* bug: a decision from a stale page runs anyway
+          DONE_ON_REJECT   \* bug: a rejected release's torrent is marked renamed
+
+Files == {"Old", "New", "Stranger"}
+Ours == {"Old", "New"}
+Kinds == {"replace", "switch", "reject"}
+Terminal == {"committed", "rolled_back", "needs_owner", "conflict"}
+
+VARIABLES kind, loc, nm, inflight, calling, pc, st, slot, done, version, stale
+
+vars == <<kind, loc, nm, inflight, calling, pc, st, slot, done, version, stale>>
+
+NewFrom == IF kind = "switch" THEN "shelf" ELSE "inbox"
+OldShelf == IF TRASH_OLD THEN "trash" ELSE "shelf"
+
+F(s) == IF s \in {"prepare", "place", "trash"} THEN "New" ELSE "Old"
+Src(s) == CASE s = "prepare" -> NewFrom
+            [] s = "aside" -> "season"
+            [] s = "place" -> "prepared"
+            [] s = "tail" -> "recovery"
+            [] s = "back" -> "recovery"
+            [] s = "trash" -> "inbox"
+Dst(s) == CASE s = "prepare" -> "prepared"
+            [] s = "aside" -> "recovery"
+            [] s = "place" -> "season"
+            [] s = "tail" -> OldShelf
+            [] s = "back" -> "season"
+            [] s = "trash" -> "trash"
+Steps == {"prepare", "aside", "place", "tail", "back", "trash"}
+
+\* Some file holds the official name in the Season folder.
+NameHeld == \E f \in Files : loc[f] = "season" /\ nm[f] = "ok"
+StrangerHolds == loc["Stranger"] = "season"
+
+Init ==
+  /\ kind \in Kinds
+  /\ loc = [f \in Files |-> CASE f = "Old" -> "season"
+                              [] f = "New" -> IF kind = "switch" THEN "shelf" ELSE "inbox"
+                              [] OTHER -> "elsewhere"]
+  /\ nm = [f \in Files |-> "ok"]
+  /\ inflight = [f \in Files |-> "none"]
+  /\ calling = [f \in Files |-> "none"]
+  /\ pc = "open"
+  /\ st = "todo"
+  /\ slot = "Old"
+  /\ done = FALSE
+  /\ version = 0
+  /\ stale = FALSE
+
+First == IF kind = "reject" THEN "trash" ELSE "prepare"
+
+\* ledger_ops: the decision names the version its page showed (0).
+Decide ==
+  /\ pc = "open"
+  /\ IF version = 0 \/ IGNORE_SHOWN
+       THEN /\ pc' = First /\ st' = "todo" /\ stale' = (version # 0)
+       ELSE /\ pc' = "conflict" /\ UNCHANGED <<st, stale>>
+  /\ UNCHANGED <<kind, loc, nm, inflight, calling, slot, done, version>>
+
+\* Another change of the slot (a refresh, another tab) before the decision.
+Interfere ==
+  /\ pc = "open" /\ version = 0
+  /\ version' = 1
+  /\ UNCHANGED <<kind, loc, nm, inflight, calling, pc, st, slot, done, stale>>
+
+Go(s) == pc' = s /\ st' = "todo"
+Stop == pc' = "needs_owner" /\ UNCHANGED st
+\* _roll_back_after: a new video that cannot go in, nothing in flight: the
+\* old video comes back from recovery/.
+CannotPlace == IF NO_COMPENSATE \/ inflight["New"] # "none" THEN Stop ELSE Go("back")
+
+\* _check_name / _guard_official, then the step is marked sent (committed)
+\* and the move is called. A sent step whose file is still at its source is
+\* sent again by a later pass.
+Send(s) ==
+  /\ pc = s /\ loc[F(s)] = Src(s) /\ calling[F(s)] = "none"
+  /\ IF s \in {"aside", "place", "back"} /\ StrangerHolds
+       THEN /\ IF s = "place" THEN CannotPlace ELSE Stop
+            /\ UNCHANGED <<calling>>
+       ELSE /\ st' = "sent"
+            /\ calling' = [calling EXCEPT ![F(s)] = s]
+            /\ UNCHANGED pc
+  /\ UNCHANGED <<kind, loc, nm, inflight, slot, done, version, stale>>
+
+Call(f) ==
+  /\ calling[f] # "none"
+  /\ inflight' = [inflight EXCEPT ![f] = calling[f]]
+  /\ calling' = [calling EXCEPT ![f] = "none"]
+  /\ UNCHANGED <<kind, loc, nm, pc, st, slot, done, version, stale>>
+
+\* PikPak lands the move later, in order: a move of a file no longer where
+\* the call found it does nothing; a taken official name gives "(1)".
+Land(f) ==
+  /\ inflight[f] # "none"
+  /\ LET s == inflight[f] IN
+       IF loc[f] = Src(s)
+         THEN /\ loc' = [loc EXCEPT ![f] = Dst(s)]
+              /\ nm' = [nm EXCEPT ![f] = IF Dst(s) = "season" /\ NameHeld THEN "bad" ELSE "ok"]
+         ELSE UNCHANGED <<loc, nm>>
+  /\ inflight' = [inflight EXCEPT ![f] = "none"]
+  /\ UNCHANGED <<kind, calling, pc, st, slot, done, version, stale>>
+
+\* stat of the step's own file: verified only at its target, under its name;
+\* a file gone elsewhere (the owner moved it) is lost.
+Read(s) ==
+  /\ pc = s /\ calling[F(s)] = "none" /\ loc[F(s)] # Src(s)
+  /\ st = "sent" \/ loc[F(s)] = "other"
+  /\ IF loc[F(s)] = Dst(s) /\ nm[F(s)] = "ok"
+       THEN CASE s = "prepare" -> Go("aside") /\ UNCHANGED <<slot, done>>
+              [] s = "aside" -> Go("place") /\ UNCHANGED <<slot, done>>
+              [] s = "place" -> Go("tail") /\ slot' = "New" /\ UNCHANGED done
+              [] s = "tail" -> pc' = "committed" /\ done' = TRUE /\ UNCHANGED <<st, slot>>
+              [] s = "back" -> pc' = "rolled_back" /\ UNCHANGED <<st, slot, done>>
+              [] s = "trash" -> pc' = "committed" /\ done' = DONE_ON_REJECT /\ UNCHANGED <<st, slot>>
+       ELSE /\ IF s = "place" /\ loc["New"] = "other" THEN CannotPlace ELSE Stop
+            /\ UNCHANGED <<slot, done>>
+  /\ UNCHANGED <<kind, loc, nm, inflight, calling, version, stale>>
+
+\* The owner saves another video under the official name.
+StrangerTakes ==
+  /\ pc \notin Terminal /\ loc["Stranger"] = "elsewhere" /\ ~NameHeld
+  /\ loc' = [loc EXCEPT !["Stranger"] = "season"]
+  /\ UNCHANGED <<kind, nm, inflight, calling, pc, st, slot, done, version, stale>>
+
+\* The owner moves the new video away before it is in the Season folder.
+StealNew ==
+  /\ pc \notin Terminal /\ loc["New"] \in {"inbox", "shelf", "prepared"}
+  /\ inflight["New"] = "none" /\ calling["New"] = "none"
+  /\ loc' = [loc EXCEPT !["New"] = "other"]
+  /\ UNCHANGED <<kind, nm, inflight, calling, pc, st, slot, done, version, stale>>
+
+Crash ==
+  /\ \E f \in Files : calling[f] # "none"
+  /\ calling' = [f \in Files |-> "none"]
+  /\ UNCHANGED <<kind, loc, nm, inflight, pc, st, slot, done, version, stale>>
+
+Next ==
+  \/ Decide \/ Interfere \/ StrangerTakes \/ StealNew \/ Crash
+  \/ \E s \in Steps : Send(s) \/ Read(s)
+  \/ \E f \in Ours : Call(f) \/ Land(f)
+
+Spec == Init /\ [][Next]_vars
+
+\* Decision 1 and #9: the old official video is never in the trash.
+OldNeverTrashed == loc["Old"] # "trash"
+\* The slot plays its file: the new one only once it is verified in place.
+SlotPlaysVerified == slot = "New" => loc["New"] = "season" /\ nm["New"] = "ok"
+\* An op that ended by itself leaves the slot's video under the official name.
+EndsPlaying == pc \in {"committed", "rolled_back"} /\ kind # "reject"
+                 => loc[slot] = "season" /\ nm[slot] = "ok"
+\* The episode is left without its video only when another file holds the
+\* name (the owner's), and then the old one waits in recovery/.
+NoSilentGap == pc = "needs_owner" /\ ~(\E f \in Ours : loc[f] = "season" /\ nm[f] = "ok")
+                 => StrangerHolds /\ loc["Old"] \in {"recovery", "season"}
+\* Committed REPLACE or SWITCH: the new video plays, the old one is on the shelf.
+CommittedKeepsOld == pc = "committed" /\ kind # "reject" => slot = "New" /\ loc["Old"] = "shelf"
+\* Never two videos under the official name.
+OneOfficial == Cardinality({f \in Files : loc[f] = "season" /\ nm[f] = "ok"}) <= 1
+\* stale-view: a decision from a page that showed another version never runs.
+NoStaleAct == ~stale
+\* #14: a rejected release's torrent is never marked renamed.
+RejectNeverDone == kind = "reject" => ~done
+
+NeverCommitted == ~(pc = "committed" /\ kind # "reject")
+NeverRejected == ~(pc = "committed" /\ kind = "reject")
+NeverRolledBack == pc # "rolled_back"
+NeverNeedsOwner == pc # "needs_owner"
+NeverConflict == pc # "conflict"
+=============================================================================
