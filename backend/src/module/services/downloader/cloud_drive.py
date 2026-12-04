@@ -12,6 +12,11 @@ The contract:
   have done nothing: the caller believes only a later ``stat`` of the file
   it moved. There is no lookup by name or path that a write could act on,
   no lookup of a file by torrent hash, and no permanent delete.
+* A ``move``, ``rename``, ``trash`` or ``untrash`` the drive never answered
+  (a network error, a timeout, a lost answer, HTTP 408, 429 or 5xx) raises
+  ``WriteOutcomeUnknown``: it may land later. Any other ``DriveError`` from
+  one of them is the drive's answer that it refused it (HTTP 400, 403, 404,
+  409, ...); a ``stat`` still tells.
 * ``stat`` says ``live`` only for the file asked for, read back with that
   ID; ``confirmed_gone`` only when the drive says, for that one file, that
   it does not exist. A timeout, a throttle, a bare 404, a failed login or an
@@ -40,6 +45,12 @@ SubmitRefusal = Literal["duplicate", "rejected", "throttled"]
 class DriveError(RuntimeError):
     """The drive refused a call or did not answer it. For a write, the
     change may or may not have happened; ``stat`` tells."""
+
+
+class WriteOutcomeUnknown(DriveError):
+    """The drive did not answer a file write it may have received (a
+    network error, a timeout, HTTP 408, 429 or 5xx): the change may still
+    land later."""
 
 
 class SubmitRefused(DriveError):

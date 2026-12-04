@@ -28,9 +28,10 @@ offline tasks a test finishes with ``finish_task``, and every write in
   a timeout, a throttle). ``vanish(file_id)``: the file is deleted for good,
   ``confirmed_gone``.
 * ``fail_next_write(mode)``: the next write is ``phantom`` (it happens, the
-  call raises as a timeout), ``noop`` (the call returns, nothing happens) or
-  ``refuse`` (it raises, nothing happens). A submit may also be refused as
-  PikPak answers it: ``duplicate``, ``rejected`` or ``throttled`` raise
+  call raises ``WriteOutcomeUnknown`` as a timeout), ``noop`` (the call
+  returns, nothing happens) or ``refuse`` (it raises ``DriveError``, a
+  refusal the drive answered, and nothing happens). A submit may also be
+  refused as PikPak answers it: ``duplicate``, ``rejected`` or ``throttled`` raise
   ``SubmitRefused`` and nothing happens; ``refuse`` there is a plain
   ``DriveError``, an outcome the caller cannot tell from ``phantom``.
 * ``crash_after(n)``: the n-th call from now raises ``Crash`` after it took
@@ -63,6 +64,7 @@ from module.services.downloader.cloud_drive import (
     TaskPhase,
     TaskState,
     Walk,
+    WriteOutcomeUnknown,
     check_name,
 )
 
@@ -332,7 +334,7 @@ class FakeDrive:
             apply()
         self._after()
         if mode == "phantom":
-            raise DriveError(f"{name} timed out")
+            raise WriteOutcomeUnknown(f"{name} timed out")
 
     def _read(self, name: str, args: tuple) -> None:
         self._record(name, args, write=False)

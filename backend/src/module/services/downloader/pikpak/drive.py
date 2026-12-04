@@ -73,6 +73,7 @@ from ..cloud_drive import (
     TaskPhase,
     TaskState,
     Walk,
+    WriteOutcomeUnknown,
     account_key_for,
     check_name,
     is_plain_name,
@@ -318,10 +319,15 @@ class PikPakDrive:
 
     async def _write(self, method: str, path: str, *, params: Optional[dict] = None,
                      body: Optional[dict] = None) -> dict:
+        """A file write. A network error, a timeout, HTTP 408, 429 or 5xx
+        raises ``WriteOutcomeUnknown`` (PikPak may have done it); any other
+        error answer is a refusal (``DriveError``)."""
         try:
             status, answer = await self._request(method, path, params=params, body=body)
         except Exception as e:
-            raise DriveError(f"PikPak {method} {path}: {e}") from e
+            raise WriteOutcomeUnknown(f"PikPak {method} {path}: {e}") from e
+        if status in (408, 429) or status >= 500:
+            raise WriteOutcomeUnknown(f"PikPak {method} {path}: {_describe(status, answer)}")
         if status != 200 or _error(answer):
             raise DriveError(f"PikPak {method} {path}: {_describe(status, answer)}")
         return answer
