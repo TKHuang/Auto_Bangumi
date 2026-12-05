@@ -57,6 +57,7 @@ from module.domain.editions import (
     classify,
     is_preview,
     labels_for,
+    names_both_editions,
     own_kind,
 )
 from module.domain.ledger_states import REQUIRED_KINDS, AttemptProblem, FileKind
@@ -354,7 +355,7 @@ def _editions(videos: list[tuple[AttemptFile, EpisodeVerdict]], title: str) -> l
     """Mark previews as extras and give each video of a multi-video episode
     its edition; full videos no edition tells apart are a conflict, and so
     are several videos when a size is unknown (a full video of unknown size
-    must not lose to a preview)."""
+    must not lose to a preview) or when one's own name writes both editions."""
     if len(videos) > 1 and any(f.size is None for f, _ in videos):
         return _unsure(videos, f"{len(videos)} videos of episode {videos[0][1].episode} and a size unknown")
     largest = max((f.size or 0 for f, _ in videos), default=0)
@@ -366,6 +367,8 @@ def _editions(videos: list[tuple[AttemptFile, EpisodeVerdict]], title: str) -> l
     ]
     if len(full) == 1:
         return out + [full[0][1]]
+    if any(names_both_editions(posixpath.basename(f.rel_path)) for f, _ in full):
+        return out + _unsure(full, f"{len(full)} videos of episode {full[0][1].episode} and one names both editions")
     entries = [
         EditionFile(f.file_ref, posixpath.basename(f.rel_path), f.size, posixpath.dirname(f.rel_path))
         for f, _ in full

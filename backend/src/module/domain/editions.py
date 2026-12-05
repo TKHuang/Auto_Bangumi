@@ -85,6 +85,13 @@ def own_kind(text: str) -> EditionKind:
     return EditionKind.OTHER
 
 
+def names_both_editions(name: str) -> bool:
+    """A video whose own name writes both the TV and the uncensored tag
+    contradicts itself: it is no edition, not one its name forgot."""
+    stem = _stem(name)
+    return has_uncensored_keyword(stem) and has_tv_tag(stem)
+
+
 def _file_kind(f: EditionFile) -> EditionKind:
     """A folder that names both editions (``[TV版&无修版] Show - 11/``) holds
     both, so it says nothing of one video in it: the video's own name decides."""

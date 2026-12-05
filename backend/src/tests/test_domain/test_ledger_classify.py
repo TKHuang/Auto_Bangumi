@@ -145,6 +145,18 @@ def test_a_folder_naming_one_edition_still_decides_and_a_name_that_disagrees_wit
     assert clash.problem is AttemptProblem.AMBIGUOUS_EPISODE
 
 
+@pytest.mark.parametrize("root,conflicting", [
+    ("[Sub] Show - 10 [TV版&无修版]", "Show - 10 [TV][无修].mkv"),
+    ("[Sub] Show - 10 [TV版&无修版]", "Show - 10 TV Uncensored.mkv"),
+    ("[Sub] Show - 10", "Show - 10 [TV][无修].mkv"),
+], ids=["dual-tag-name", "dual-tag-words", "plain-root"])
+def test_a_video_whose_own_name_writes_both_editions_waits_for_the_owner_beside_a_tv_cut(root, conflicting):
+    files = [video(1, f"{root}/Show - 10 [TV].mkv", 700), video(2, f"{root}/{conflicting}", 900)]
+    result = classify_attempt(files, root, SLOTS)
+    assert result.problem is AttemptProblem.AMBIGUOUS_EPISODE
+    assert {(v.slot_id, v.edition) for v in result.verdicts} == {(None, None)}
+
+
 def test_an_attempt_with_no_video_says_why():
     unknown = classify_attempt([AttemptFile(1, "Reiwa - 11", 5, FileKind.UNKNOWN)], "Reiwa - 11", SLOTS)
     assert unknown.problem is AttemptProblem.NO_EXTENSION
