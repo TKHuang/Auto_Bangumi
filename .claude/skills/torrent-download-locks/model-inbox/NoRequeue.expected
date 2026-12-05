@@ -7,3 +7,4 @@ NeverSent fail
 NeverResent fail
 NeverRetriedAfterRefusal fail
 NeverWithdrawn fail
+NeverRecoverySent fail

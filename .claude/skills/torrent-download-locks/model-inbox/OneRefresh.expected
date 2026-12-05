@@ -1,9 +1,10 @@
 TypeOK pass
 SendsOnlyWhatIsWanted fail
 WithdrawsOnlyWhatTheOwnerTurnedOff pass
-NeverResendsARefusal pass
+NeverResendsARefusal fail
 UnsentRowWaits fail
 NeverSent fail
 NeverResent fail
 NeverRetriedAfterRefusal fail
 NeverWithdrawn pass
+NeverRecoverySent fail

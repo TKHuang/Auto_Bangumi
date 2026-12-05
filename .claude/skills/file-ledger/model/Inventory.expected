@@ -12,3 +12,4 @@ OptionalNeverLost pass
 InventoryEnds pass
 NeverCompleteUnread fail
 NeverFailedInInventory fail
+NeverFailedUnsent fail
