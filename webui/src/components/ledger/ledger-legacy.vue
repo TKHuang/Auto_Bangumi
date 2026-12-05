@@ -3,7 +3,7 @@ import type { LedgerEpisode } from '#/ledger';
 import LedgerReply from './ledger-reply.vue';
 import { apiLedger } from '@/api/ledger';
 import { formatFileSize, formatLocalTime } from '@/utils/episode-versions';
-import { fillOffered } from '@/utils/ledger';
+import { fillOffered, fillSubtitles } from '@/utils/ledger';
 
 /**
  * An official video from before the ledger: what the last read-only look at
@@ -26,6 +26,7 @@ const fillable = computed(
     fillOffered(props.episode) &&
     props.episode.awaiting.length + props.episode.set_aside.length > 0
 );
+const oldSubtitles = computed(() => fillSubtitles(props.episode));
 const key = computed(() => `legacy:${props.episode.slot_id}`);
 const run = computed(() => store.replies[key.value]);
 const disabled = computed(
@@ -110,7 +111,15 @@ function size(value: number | null) {
             count: audit.candidates.length,
           })
         }}
-        <div v-if="fillable" data-testid="fill-hint">
+        <div
+          v-if="fillable && oldSubtitles.length > 0"
+          data-testid="fill-subtitle-block"
+        >
+          {{
+            $t('ledger.fill.old_subtitle', { names: oldSubtitles.join(', ') })
+          }}
+        </div>
+        <div v-else-if="fillable" data-testid="fill-hint">
           {{ $t('ledger.fill.hint') }}
         </div>
       </div>

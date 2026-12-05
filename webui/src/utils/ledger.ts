@@ -61,7 +61,8 @@ export function blockReason(
   return null;
 }
 
-export type FillBlock = 'busy' | 'other_video' | 'no_file' | 'legacy_file';
+export type FillBlock =
+  'busy' | 'other_video' | 'old_subtitle' | 'no_file' | 'legacy_file';
 
 /**
  * Whether a waiting release may be put under the official name instead of an
@@ -73,6 +74,17 @@ export function fillOffered(episode: LedgerEpisode): boolean {
   return binding?.kind === 'no_file_id' && binding.audit?.reason === 'no_file';
 }
 
+/**
+ * The subtitles of the official name the last look found in the Season
+ * folder. A player would show them with the new video though they belong to
+ * another version, so they block a fill; the system never moves them.
+ */
+export function fillSubtitles(episode: LedgerEpisode): string[] {
+  return (episode.legacy_binding?.audit?.related ?? [])
+    .filter((file) => file.why === 'subtitle')
+    .map((file) => file.name);
+}
+
 /** Why this release cannot fill the official place now; null when it can. */
 export function fillBlock(
   episode: LedgerEpisode,
@@ -81,6 +93,7 @@ export function fillBlock(
   if (episode.busy) return 'busy';
   const related = episode.legacy_binding?.audit?.related ?? [];
   if (related.some((file) => file.why === 'other_name')) return 'other_video';
+  if (fillSubtitles(episode).length > 0) return 'old_subtitle';
   if (!member.file) return 'no_file';
   if (member.file.account_key === 'legacy') return 'legacy_file';
   return null;
@@ -522,6 +535,7 @@ export const KNOWN_CODES: ReadonlySet<string> = new Set([
   'episode_has_another_version',
   'extension_unknown',
   'file_lost',
+  'fill_season_changed',
   'inbox_path_invalid',
   'invalid_episode',
   'ledger_disabled',
@@ -551,6 +565,7 @@ export const KNOWN_CODES: ReadonlySet<string> = new Set([
   'nothing_to_retry',
   'official_file_unknown',
   'official_name_taken',
+  'old_subtitle_present',
   'op_in_flight',
   'op_not_found',
   'op_not_waiting',
@@ -610,6 +625,7 @@ export const FILL_CODES: ReadonlySet<string> = new Set([
   'not_in_inbox',
   'not_legacy',
   'official_name_taken',
+  'old_subtitle_present',
   'old_swap_unfinished',
   'op_in_flight',
   'other_video_of_episode',

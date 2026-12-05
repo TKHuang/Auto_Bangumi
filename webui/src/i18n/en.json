@@ -1151,6 +1151,8 @@
       "write_unconfirmed": "The outcome of the cloud operation is still unconfirmed.",
       "listing_changed": "The files changed after this page read them, so nothing was confirmed. Look at the new list and check again.",
       "left_confirmed_season": "This old video is no longer in the Season folder you confirmed it in (the file or the whole Season folder was renamed or moved, or the rule changed), so it was left alone. Put it back or restore the rule, then try again.",
+      "fill_season_changed": "Filling the empty official place is paused: the Season folder it was approved for was renamed, moved, or the rule changed, so the picked video was not put there and no new move was sent. The video waits in the inbox or this operation's holding folder. Put the Season folder or the rule back as it was, then press Retry. Do not move the video yourself.",
+      "old_subtitle_present": "The Season folder holds a subtitle of the official name that is not this video's (see Diagnostics). A player would show it with the new video, so nothing more was moved. The system never moves or deletes it: remove or rename it in PikPak yourself, then press Retry.",
       "left_confirmed_season_held": "This replacement is paused: the Season folder is no longer as you confirmed it (renamed, moved, or the rule changed), so no new move was sent. Restore the Season folder or the rule to what you confirmed, then press Retry. Do not move or delete the files in the holding folder yourself.",
       "season_unreadable": "The Season folder you confirmed cannot be read right now, so nothing was moved. Try again later."
     },
@@ -1401,6 +1403,7 @@
       "done": "Filled. Only the video you picked was put under the official name.",
       "hint": "You can pick one of the new releases below with “Fill with this”.",
       "other_video": "The Season folder holds another video of this episode. Deal with it first.",
+      "old_subtitle": "The Season folder holds subtitles of this name that belong to another version: {names}. A player would show them with the new video, so filling is blocked. The system never moves or deletes them: remove or rename them in PikPak yourself, then look again.",
       "code": {
         "account_changed": "The last look was on another PikPak account. Look again.",
         "changed": "The episode changed while its folder was read, so nothing moved. Check it and try again.",
@@ -1415,6 +1418,7 @@
         "old_swap_unfinished": "A swap from before the ledger did not finish here. Settle it under History first.",
         "op_in_flight": "Another operation on this episode has not finished, so nothing moved.",
         "other_video_of_episode": "The Season folder holds another video of this episode, so nothing moved. Deal with it first.",
+        "old_subtitle_present": "The Season folder holds a subtitle of the official name that belongs to another version, so nothing moved: a player would show it with the new video. The system never moves or deletes it: remove or rename it in PikPak yourself, then look again.",
         "read_failed": "PikPak did not answer, so nothing moved. Try again later.",
         "season_folder_missing": "The Season folder is not there in PikPak, so nothing moved.",
         "season_folder_moved": "The Season folder reads back at another path than the rule names, so nothing moved.",

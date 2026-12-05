@@ -11,6 +11,7 @@ import {
   blockReason,
   fillBlock,
   fillOffered,
+  fillSubtitles,
   keptOver,
   memberFileName,
   officialNote,
@@ -112,6 +113,11 @@ function fillDisabled(member: LedgerMember) {
 function fillWhy(member: LedgerMember) {
   const reason = fillBlock(episode.value, member);
   if (!reason) return undefined;
+  if (reason === 'old_subtitle') {
+    return t('ledger.fill.old_subtitle', {
+      names: fillSubtitles(episode.value).join(', '),
+    });
+  }
   return t(
     reason === 'other_video'
       ? 'ledger.fill.other_video'

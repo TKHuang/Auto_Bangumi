@@ -157,3 +157,68 @@ it('offers no fill while the Season folder holds another video of the episode', 
     wrapper.unmount();
   }
 });
+
+it.each(['center', 'card'])(
+  'blocks the fill and names an old subtitle of the official name on the %s',
+  async (surface) => {
+    const related = [
+      {
+        file_id: 'F7',
+        name: 'Show S01E01.eng.srt',
+        size: 40,
+        why: 'subtitle',
+      },
+    ];
+    const { wrapper, api, slot } = await mountOn(surface, related);
+    try {
+      const episode = wrapper.get(`[data-testid="episode-${slot.slot_id}"]`);
+      expect(episode.find('[data-testid="fill-hint"]').exists()).toBe(false);
+      const block = episode.get('[data-testid="fill-subtitle-block"]');
+      expect(block.text()).toContain('Show S01E01.eng.srt');
+      expect(block.text()).toContain('不会移动或删除');
+      for (const candidate of slot.awaiting) {
+        const fill = episode
+          .get(`[data-testid="awaiting-${candidate.member_id}"]`)
+          .get('[data-testid="pick-fill"]');
+        expect(fill.attributes('disabled')).toBeDefined();
+        expect(fill.attributes('title')).toContain('Show S01E01.eng.srt');
+      }
+      expect(api.fillLegacy).not.toHaveBeenCalled();
+    } finally {
+      wrapper.unmount();
+    }
+  }
+);
+
+it.each([
+  ['fill_season_changed', '季文件夹被改名、移走，或规则改了'],
+  ['old_subtitle_present', '不属于这支视频'],
+])('says why a fill op stopped with %s', async (code, text) => {
+  const { wrapper, api, slot } = await mountOn('center');
+  try {
+    const episode = wrapper.get(`[data-testid="episode-${slot.slot_id}"]`);
+    const [tv] = slot.awaiting;
+    const row = episode.get(`[data-testid="awaiting-${tv.member_id}"]`);
+    await row.get('[data-testid="pick-fill"]').trigger('click');
+    api.fillLegacy.mockResolvedValue({
+      status: true,
+      action: 'legacy_fill',
+      result: 'needs_owner',
+      slot_id: slot.slot_id,
+      member_id: tv.member_id,
+      op_id: 1,
+      op_state: 'needs_owner',
+      code,
+      detail: 'step 1: details',
+    });
+    await row
+      .get('[data-testid="fill-asking"]')
+      .get('[data-testid="fill-confirm"]')
+      .trigger('click');
+    await flushPromises();
+    expect(episode.get('[data-testid="item-reply"]').text()).toContain(text);
+    expect(wrapper.text()).not.toContain('已补上');
+  } finally {
+    wrapper.unmount();
+  }
+});

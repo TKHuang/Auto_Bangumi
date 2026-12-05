@@ -63,7 +63,11 @@ const view = computed(() => {
     return { tone, label, text: t('ledger.reply.confirmed') };
   }
   let text = '';
-  if (reply.action === 'legacy_fill' && FILL_CODES.has(reply.code ?? '')) {
+  if (
+    reply.action === 'legacy_fill' &&
+    reply.result !== 'needs_owner' &&
+    FILL_CODES.has(reply.code ?? '')
+  ) {
     text = t(`ledger.fill.code.${reply.code}`);
   } else if (reply.action === 'legacy_fill' && reply.result === 'done') {
     text = t('ledger.fill.done');
