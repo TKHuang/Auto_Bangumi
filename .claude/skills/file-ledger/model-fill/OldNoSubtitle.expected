@@ -1,3 +1,4 @@
 InApprovedScope pass
 NoKnownConflictAtLanding fail
+EveryWriteChecked fail
 OnlyThePickedVideoMoves pass

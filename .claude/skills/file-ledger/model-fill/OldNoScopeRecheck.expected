@@ -1,3 +1,4 @@
 InApprovedScope fail
+EveryWriteChecked fail
 OnlyThePickedVideoMoves pass
 SlotPlaysThePlacedVideo pass

@@ -1,0 +1,5 @@
+InApprovedScope pass
+NoKnownConflictAtLanding pass
+EveryWriteChecked pass
+SlotPlaysThePlacedVideo pass
+NeverStopsForNoScope fail

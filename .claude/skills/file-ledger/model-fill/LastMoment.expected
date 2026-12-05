@@ -1,4 +1,5 @@
 InApprovedScope fail
 NoKnownConflictAtLanding fail
+EveryWriteChecked pass
 OnlyThePickedVideoMoves pass
 SlotPlaysThePlacedVideo pass

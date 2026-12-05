@@ -2,6 +2,8 @@ InApprovedScope pass
 NoKnownConflictAtLanding pass
 OnlyThePickedVideoMoves pass
 SlotPlaysThePlacedVideo pass
+EveryWriteChecked pass
 NeverRetriedToCommit fail
 NeverStopsForScope fail
 NeverStopsForConflict fail
+NeverStopsBeforeTheFolder fail
