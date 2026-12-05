@@ -148,7 +148,7 @@ from __future__ import annotations
 import hashlib
 import json
 import logging
-from collections.abc import AsyncIterator, Callable
+from collections.abc import AsyncIterator, Awaitable, Callable
 from contextlib import asynccontextmanager
 from dataclasses import asdict, dataclass, field, fields
 from datetime import datetime, timedelta, timezone
@@ -785,11 +785,17 @@ class InboxService:
 
     # Submit
 
-    async def submit(self, torrent_id: int) -> Optional[int]:
+    async def submit(self, torrent_id: int,
+                     still_wanted: Optional[Callable[[], Awaitable[object]]] = None) -> Optional[int]:
         """Start a new attempt of the torrent; its ID, or None when the
-        torrent has no hash, is gone, or already has a live attempt."""
+        torrent has no hash, is gone, already has a live attempt, or
+        ``still_wanted`` answers falsy. ``still_wanted`` runs in the lane, in
+        the queue turn that creates the attempt, so a row the caller read
+        before it waited for the lane is decided on as it is now."""
         async with downloader_lane():
             async with self._turn():
+                if still_wanted is not None and not await still_wanted():
+                    return None
                 torrent = await self.session.get(Torrent, torrent_id, populate_existing=True)
                 if torrent is None or not torrent.hash:
                     return None
