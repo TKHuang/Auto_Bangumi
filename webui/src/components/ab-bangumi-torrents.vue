@@ -16,9 +16,9 @@ const { t, returnUserLangText } = useMyI18n();
 const message = useMessage();
 
 const totalCount = computed(() => torrents.value.length);
-const errorStatuses = new Set(['missing', 'error']);
+const absentStatuses = new Set(['missing', 'error', 'queued']);
 const existCount = computed(
-  () => torrents.value.filter((row) => !errorStatuses.has(row.status)).length
+  () => torrents.value.filter((row) => !absentStatuses.has(row.status)).length
 );
 const dialogTitle = computed(() =>
   totalCount.value > 0
@@ -53,7 +53,7 @@ const columns = computed<any[]>(() => [
           type:
             row.status === 'missing' || row.status === 'error'
               ? 'error'
-              : row.status === 'downloading'
+              : row.status === 'downloading' || row.status === 'queued'
                 ? 'info'
                 : row.status === 'archived'
                   ? 'warning'
@@ -71,7 +71,7 @@ const columns = computed<any[]>(() => [
     width: 80,
     fixed: 'right',
     render: (row: any) => {
-      return row.status !== 'missing' && row.status !== 'error'
+      return !absentStatuses.has(row.status)
         ? `${(row.progress * 100).toFixed(1)}%`
         : '-';
     },
@@ -87,6 +87,7 @@ const columns = computed<any[]>(() => [
         row.status === 'missing' ||
         row.status === 'error' ||
         row.status === 'archived';
+      const queued = row.status === 'queued';
       return h(
         NButton,
         {
@@ -98,7 +99,9 @@ const columns = computed<any[]>(() => [
         },
         {
           default: () =>
-            canRedownload ? t('bangumi.download') : t('bangumi.downloaded'),
+            canRedownload
+              ? t('bangumi.download')
+              : t(queued ? 'bangumi.queued' : 'bangumi.downloaded'),
         }
       );
     },
@@ -150,8 +153,12 @@ async function handleDownload(torrentId: number) {
   if (redownloading.value.has(torrentId)) return;
   redownloading.value = new Set(redownloading.value).add(torrentId);
   try {
-    await apiBangumi.downloadTorrent(torrentId);
-    message.success(t('notify.update_success'));
+    const res = await apiBangumi.downloadTorrent(torrentId);
+    message.success(
+      res?.msg_en || res?.msg_zh
+        ? returnUserLangText({ en: res.msg_en, 'zh-CN': res.msg_zh })
+        : t('notify.update_success')
+    );
     getTorrents();
   } catch (e: any) {
     // The request layer already showed the server's words for these.
@@ -176,19 +183,36 @@ async function handleBatchDownload() {
     return;
   }
 
-  let successCount = 0;
-  for (const torrentId of checkedRowKeys.value) {
+  const requested = [...checkedRowKeys.value];
+  let accepted = 0;
+  const failures: string[] = [];
+  for (const torrentId of requested) {
     try {
       await apiBangumi.downloadTorrent(torrentId);
-      successCount++;
-    } catch (e) {
-      console.error(`Failed to download torrent ${torrentId}`, e);
+      accepted++;
+    } catch (e: any) {
+      failures.push(
+        e?.msg_en || e?.msg_zh
+          ? returnUserLangText({ en: e.msg_en || '', 'zh-CN': e.msg_zh || '' })
+          : t('notify.update_failed')
+      );
     }
   }
 
-  message.success(
-    `Downloaded ${successCount}/${checkedRowKeys.value.length} torrents`
-  );
+  if (failures.length === 0) {
+    message.success(
+      t('bangumi.batch_download_done', { accepted, total: requested.length })
+    );
+  } else {
+    message.warning(
+      t('bangumi.batch_download_failed', {
+        accepted,
+        failed: failures.length,
+        total: requested.length,
+        reason: failures[0],
+      })
+    );
+  }
   checkedRowKeys.value = [];
   getTorrents();
 }
