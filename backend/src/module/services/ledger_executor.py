@@ -119,6 +119,20 @@ check is not seen: it is never overwritten or deleted, but a video of the
 stem under another extension may then sit beside the new one (a known
 limit).
 
+The same read comes before the fill's first write of all: the op's own
+``prepared/`` folder is made only once it passes (``_start``), so a fill
+still ``planned`` (its folder refused, or a restart before it) that is
+stopped or waits has written nothing; a fill stopped there goes
+``needs_owner`` with no folder, and the owner's retry makes it after the
+read passes. A fill is told by its op, not only by ``season_scope``: a
+PLACE the owner started that moves a video (``_fill_of``; the only other
+owner PLACE, ``plan_subtitles``, moves subtitles alone, and a tidy's PLACE
+is ``auto``). A fill whose scope is missing (an op of 9c184671, opened
+before migration 0022) or cannot be read has no approved folder to read
+again: before each new write it stops ``fill_scope_missing``, nothing sent,
+every time; the scope is never guessed from the folder as it is now. A
+write already sent is still read back and may land and commit.
+
 A REPLACE, SWITCH or RESTORE (an op that moves the official video to its
 ``recovery/`` folder) first lists the Season folder: a video of the
 official name's stem that is neither the op's outgoing nor its incoming
@@ -168,7 +182,7 @@ from collections.abc import (
 from contextlib import asynccontextmanager
 from dataclasses import dataclass, replace
 from enum import Enum
-from typing import Optional
+from typing import Optional, Union
 
 from sqlalchemy import select, update
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -182,6 +196,7 @@ from module.domain.ledger_states import (
     MemberDisposition,
     OpKind,
     OpState,
+    OpTrigger,
     Placement,
     Seen,
     StepAction,
@@ -266,6 +281,11 @@ fill approved (``ledger_op.season_scope``), read by its ID up its chain, is
 no longer at the approved path, or the account or the season's rules
 changed; no new write was sent and the video stays where the op last put it
 (the inbox or its ``prepared/``)."""
+FILL_SCOPE_MISSING = "fill_scope_missing"
+"""A step's stop code in an owner's ``legacy-fill`` that keeps no readable
+approved Season folder (``ledger_op.season_scope`` empty or unreadable: an
+op of the unreleased 9c184671): no new write is ever sent for it, a retry
+stops the same way, and nothing guesses the scope from the folder now."""
 SEASON_UNREADABLE = "season_unreadable"
 """The owner's ``rollback`` refused: the Season folder an old video the
 owner bound was confirmed in cannot be read now; nothing was sent, the op
@@ -280,6 +300,29 @@ ROLLBACK_KINDS: frozenset[OpKind] = frozenset({OpKind.REPLACE, OpKind.SWITCH, Op
 """Ops that move the official video to ``recovery/`` and may roll back."""
 _RUNNABLE: frozenset[OpState] = frozenset({OpState.RUNNING, OpState.PLACED, OpState.ROLLING_BACK})
 _IN_LIBRARY: frozenset[Placement] = frozenset({Placement.OFFICIAL, Placement.SHELF})
+
+
+class _NoScope:
+    """An owner's ``legacy-fill`` with no readable approved Season folder."""
+
+
+NO_SCOPE = _NoScope()
+_Fill = Union[FillScope, _NoScope]
+
+
+def _fill_of(op: LedgerOp, steps: Collection["_Step"], kinds: Mapping[int, FileKind]) -> Optional[_Fill]:
+    """What an owner's ``legacy-fill`` must read before each new write: the
+    ``FillScope`` it kept, ``NO_SCOPE`` when that is missing or unreadable;
+    None for any other op. A fill is a PLACE the owner started that moves a
+    video (``plan_fill``): the only other owner PLACE (``plan_subtitles``)
+    moves subtitles alone and a tidy's PLACE is ``auto``, before 9c184671 as
+    now, so a fill of 9c184671 without ``season_scope`` is still told."""
+    if op.season_scope is not None:
+        return FillScope.read(op.season_scope) or NO_SCOPE
+    if OpKind(op.kind) is OpKind.PLACE and OpTrigger(op.trigger) is OpTrigger.OWNER and any(
+            s.original and kinds.get(s.file_ref) is FileKind.VIDEO for s in steps):
+        return NO_SCOPE
+    return None
 
 
 @dataclass(frozen=True)
@@ -700,8 +743,12 @@ class LedgerExecutor:
                     return None
                 state = OpState(op.state)
                 steps = [_Step.of(s) for s in await self.repo.steps(op_id)]
-            if state is OpState.PLANNED:
-                state = await self._start(op_id, steps)
+                found = await self.repo.files({s.file_ref for s in steps})
+                fill = _fill_of(op, steps, {f.id: FileKind(f.kind) for f in found})
+                video = next((f.file_id for f in found if FileKind(f.kind) is FileKind.VIDEO), None)
+                made = {Placement.PREPARED: op.prepared_folder_id, Placement.RECOVERY: op.recovery_folder_id}
+            if state is OpState.PLANNED or (state is OpState.RUNNING and fill is not None):
+                state = await self._start(op_id, steps, state, fill=fill, video=video, made=made)
             if state not in _RUNNABLE:
                 return state
             return await self._steps(op_id)
@@ -813,18 +860,41 @@ class LedgerExecutor:
             if await self.repo.add_compensation(rows[first.id], to_placement=_was(kind, first)) is None:
                 raise DriveError(f"op {op_id}: the ledger refused a compensation of file {ref}")
 
-    async def _start(self, op_id: int, steps: list[_Step]) -> OpState:
+    async def _start(self, op_id: int, steps: list[_Step], state: OpState, *, fill: Optional[_Fill],
+                     video: Optional[str], made: Mapping[Placement, Optional[str]]) -> OpState:
         """Make the op's own folders (``prepared/`` for every op that moves
         a file: a file is renamed only there), then leave ``planned``: from
-        here on its steps are frozen."""
-        for placement in (Placement.PREPARED, Placement.RECOVERY):
-            needed = any(s.to_placement is placement and s.to_parent_id is None for s in steps) or (
-                placement is Placement.PREPARED and any(s.action is StepAction.MOVE for s in steps))
-            if needed:
-                folder = await self.drive.ensure_folder(f"{self.inbox}/ops/{op_id}/{placement.value}")
+        here on its steps are frozen. An owner's ``legacy-fill`` (``fill``)
+        first reads its approved Season folder as before any of its writes
+        (``_fill_check``): a read that cannot tell leaves the op as it is,
+        a stop takes it ``needs_owner`` with no folder made, and a ``running``
+        fill the owner retried makes the folders it still lacks only once
+        the read passes."""
+        needed = [placement for placement in (Placement.PREPARED, Placement.RECOVERY)
+                  if (any(s.to_placement is placement and s.to_parent_id is None for s in steps)
+                      or (placement is Placement.PREPARED and any(s.action is StepAction.MOVE for s in steps)))
+                  and (state is OpState.PLANNED or made[placement] is None)]
+        if fill is not None and needed:
+            step = next((s for s in steps if s.original and s.state in (StepState.PENDING, StepState.SENT)), None)
+            if step is None:
+                return state
+            verdict = await self._fill_check(op_id, step, video, fill)
+            if verdict is _Outcome.WAIT:
+                return state
+            if isinstance(verdict, _Stop):
+                if state is OpState.PLANNED:
+                    async with self._turn():
+                        await self.repo.advance(op_id, OpState.PLANNED, OpState.RUNNING)
+                await self._stop(op_id, step, verdict)
                 async with self._turn():
-                    if not await self.repo.set_op_folder(op_id, placement, folder):
-                        raise DriveError(f"op {op_id} already names another {placement.value} folder")
+                    return OpState((await self.repo.get_op(op_id)).state)
+        for placement in needed:
+            folder = await self.drive.ensure_folder(f"{self.inbox}/ops/{op_id}/{placement.value}")
+            async with self._turn():
+                if not await self.repo.set_op_folder(op_id, placement, folder):
+                    raise DriveError(f"op {op_id} already names another {placement.value} folder")
+        if state is not OpState.PLANNED:
+            return state
         async with self._turn():
             await self.repo.advance(op_id, OpState.PLANNED, OpState.RUNNING)
             return OpState((await self.repo.get_op(op_id)).state)
@@ -841,7 +911,7 @@ class LedgerExecutor:
                                      CloudOrigin(f.origin) is CloudOrigin.OWNER_CONFIRMED)
                          for f in await self.repo.files({s.file_ref for s in steps})}
                 folders = (op.prepared_folder_id, op.recovery_folder_id)
-                fill = FillScope.read(op.season_scope)
+                fill = _fill_of(op, steps, {ref: f.kind for ref, f in files.items()})
             if state not in _RUNNABLE:
                 return state
             rolling = state is OpState.ROLLING_BACK
@@ -1020,23 +1090,42 @@ class LedgerExecutor:
                 return outcome
         return None
 
-    async def _fill_held(self, op_id: int, step: _Step, f: _File, scope: FillScope,
+    async def _fill_held(self, op_id: int, step: _Step, f: _File, fill: _Fill,
                          found: FileStat) -> Optional[_Outcome]:
         """Out of the queue, right before each write of an owner's
         ``legacy-fill``, a retry and a run after a restart alike: None while
-        the Season folder the fill approved, listed in full, holds nothing
-        against the official name (``fill_blocks``: the name or a video of
-        its stem, another video of the episode, a subtitle of the official
-        stem), and then, read by its ID up its chain, is still at the
-        approved path with the account and the season's rules agreeing. A
-        read that cannot tell waits; otherwise the step stops
-        (``fill_season_changed`` or the block's code), nothing sent. The
-        files it finds are only named, never touched. The check and the
-        write are two cloud calls, so a file dropped between them is not
+        ``_fill_check`` passes; the step waits or stops as it says."""
+        verdict = await self._fill_check(op_id, step, f.file_id, fill)
+        if isinstance(verdict, _Stop):
+            return await self._stop(op_id, step, replace(verdict, found=found))
+        return verdict
+
+    async def _fill_check(self, op_id: int, step: _Step, own_file_id: Optional[str],
+                          fill: _Fill) -> Union[None, _Outcome, _Stop]:
+        """Out of the queue, before a new write of an owner's
+        ``legacy-fill`` (the op's own folders included): a fill with no
+        readable scope (``NO_SCOPE``) stops ``fill_scope_missing``, nothing
+        read. Otherwise None while the Season folder the fill approved,
+        listed in full, holds nothing against the official name
+        (``fill_blocks``: the name or a video of its stem, another video of
+        the episode, a subtitle of the official stem), and then, read by its
+        ID up its chain, is still at the approved path with the account and
+        the season's rules agreeing. A read that cannot tell is ``WAIT``;
+        otherwise the stop to make (``fill_season_changed`` or the block's
+        code), nothing sent. The files it finds are only named, never
+        touched. The check and the write are two cloud calls, so a file
+        dropped between them is not
         seen here: nothing overwrites or deletes it (PikPak suffixes a moved
         file onto a taken name, and the read-back stops on that name), but a
         video of the same stem under another extension then stays beside the
         new one. That window is a known limit, not closed here."""
+        if isinstance(fill, _NoScope):
+            logger.warning("[ledger] op %s step %s: the fill keeps no approved Season folder; nothing is sent",
+                           op_id, step.seq)
+            return _Stop(FILL_SCOPE_MISSING, "this fill keeps no Season folder it approved (an op opened before "
+                                             "migration 0022, or a scope that cannot be read); no new write is "
+                                             "sent for it")
+        scope = fill
         async with self._turn():
             slot = await self.session.get(EpisodeSlot, scope.slot_id, populate_existing=True)
             rules = (frozenset() if slot is None
@@ -1055,7 +1144,7 @@ class LedgerExecutor:
         if expected is not None and listing is not None:
             files = [ListedFile(e.file_id, e.name, e.size, e.mime_type, e.complete)
                      for _, e in listing.entries if not e.is_folder]
-            blocked = fill_blocks(expected, files, name=scope.official_name, own_file_id=f.file_id)
+            blocked = fill_blocks(expected, files, name=scope.official_name, own_file_id=own_file_id)
             if blocked is not None:
                 block, held = blocked
                 names = ", ".join(f"{h.name!r} ({h.file_id})" for h in held)
@@ -1063,9 +1152,8 @@ class LedgerExecutor:
                         FillBlock.OTHER_VIDEO: "is another video of this episode",
                         FillBlock.OLD_SUBTITLE: ("is a subtitle of the official name the ledger does not "
                                                  "move; a player would show it with the new video")}[block]
-                return await self._stop(op_id, step, _Stop(
-                    block.value, f"{names} in the Season folder {scope.season_folder_id} {what}; "
-                                 "nothing was sent and it was left alone", found))
+                return _Stop(block.value, f"{names} in the Season folder {scope.season_folder_id} {what}; "
+                                          "nothing was sent and it was left alone")
         chain = await folder_chain(self.drive, scope.season_folder_id)
         reason = (OutOfScope.SCOPE_UNKNOWN if slot is None
                   else out_of_scope(scope.season, account_key=self.drive.account_key, rule_paths=rules,
@@ -1077,9 +1165,9 @@ class LedgerExecutor:
         where = chain.path if chain is not None and not chain.broken else "no path"
         logger.warning("[ledger] op %s step %s: the fill's Season folder left its scope (%s)", op_id, step.seq,
                        reason.value)
-        return await self._stop(op_id, step, _Stop(
-            FILL_LEFT_SEASON, f"{reason.value}: the fill approved the Season folder {scope.season_folder_id} at "
-                              f"{scope.season_path!r}; it reads at {where}; no new write was sent", found))
+        return _Stop(FILL_LEFT_SEASON, f"{reason.value}: the fill approved the Season folder "
+                                       f"{scope.season_folder_id} at {scope.season_path!r}; it reads at {where}; "
+                                       "no new write was sent")
 
     async def _season_reason(self, file_ref: int) -> Optional[OutOfScope]:
         """Out of the queue: why the Season folder the confirm of the bound
@@ -1107,7 +1195,7 @@ class LedgerExecutor:
 
     async def _step(self, op_id: int, step: _Step, steps: list[_Step], f: _File,
                     folders: tuple[Optional[str], Optional[str]], kind: Optional[OpKind] = None,
-                    bound: Collection[_File] = (), fill: Optional[FillScope] = None) -> _Outcome:
+                    bound: Collection[_File] = (), fill: Optional[_Fill] = None) -> _Outcome:
         """Move one file where the step puts it, as far as the cloud lets it
         now; each write, forward or compensating, only once the season scope
         of every bound old video of the op (``bound``) still holds, read

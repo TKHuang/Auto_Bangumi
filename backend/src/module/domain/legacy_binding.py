@@ -317,14 +317,19 @@ class FillScope:
 
     @staticmethod
     def read(text: Optional[str]) -> Optional["FillScope"]:
+        """The scope ``text`` keeps; None when it is missing, unreadable or
+        names no account, folder, path or official name."""
         if not text:
             return None
         try:
             raw = json.loads(text)
-            return FillScope(str(raw["account_key"]), str(raw["season_path"]), str(raw["season_folder_id"]),
-                             int(raw["slot_id"]), str(raw["official_name"]))
+            scope = FillScope(str(raw["account_key"]), str(raw["season_path"]), str(raw["season_folder_id"]),
+                              int(raw["slot_id"]), str(raw["official_name"]))
         except (ValueError, KeyError, TypeError):
             return None
+        if not (scope.account_key and scope.season_path and scope.season_folder_id and scope.official_name):
+            return None
+        return scope
 
 
 class FillBlock(str, Enum):

@@ -13,7 +13,8 @@ from sqlalchemy import update
 from module.domain.ledger_states import MemberDisposition, Placement
 from module.domain.models.bangumi import Bangumi
 from module.domain.models.episode_version import SlotMember
-from module.domain.models.ledger import CloudFile, LegacyBindCandidate
+from module.domain.models.ledger import CloudFile, LedgerOp, LegacyBindCandidate
+from module.services.downloader.cloud_drive import DriveError
 from tests.fake_drive import Crash
 from tests.inbox_helpers import INBOX, LIBRARY
 from tests.ledger_ops_helpers import MKV
@@ -473,3 +474,176 @@ async def test_a_video_dropped_after_the_last_check_is_neither_overwritten_nor_d
     assert lib.drive.path_of(chosen["file"]["file_id"]) == f"{SEASON}/Show S01E01.mkv"
     assert files_in(lib, SEASON) == ["Show S01E01.mkv", "Show S01E01.mp4"]
     assert not any(name == "trash" for name, _ in lib.drive.write_calls)
+
+
+FILL_SCOPE_MISSING = "fill_scope_missing"
+
+
+async def planned(lib, api, picked: str = "tv"):
+    """A fill whose op opened but whose first folder the drive refused to
+    make: the op stays ``planned`` with no ``prepared/`` and the video in
+    the inbox."""
+    old = await emptied(lib)
+    shown = await audited(lib, api, old)
+    chosen, sibling = cut(shown, picked), cut(shown, "uncensored" if picked == "tv" else "tv")
+    refused: list[tuple] = []
+
+    def refuse_folder(name: str, args: tuple) -> None:
+        if name == "ensure_folder" and not refused:
+            refused.append(args)
+            lib.drive.fail_next_write("refuse")
+
+    lib.drive.on_call = refuse_folder
+    with pytest.raises(DriveError, match="ensure_folder refused"):
+        await fill(api, old, fill_body(shown, chosen["member_id"]))
+    lib.drive.on_call = None
+    await lib.session.rollback()
+    (op,) = await lib.ops()
+    assert refused and (op.state.value, op.prepared_folder_id) == ("planned", None)
+    assert op.season_scope is not None
+    assert lib.drive.path_of(chosen["file"]["file_id"]).startswith(f"{INBOX}/a/")
+    lib.drive.write_calls.clear()
+    lib.drive.calls.clear()
+    return old, shown, chosen, sibling, op.id
+
+
+async def recover(lib) -> None:
+    await lib.run(lib.executor, "recover_running_ops")
+
+
+def no_op_folder(lib, op_id: int) -> None:
+    assert lib.folder(f"{INBOX}/ops/{op_id}") is None
+    assert not any(name == "ensure_folder" for name, _ in lib.drive.calls)
+
+
+def subtitle_dropped(lib) -> str:
+    return lib.drive.put_file(lib.folder(SEASON), "Show S01E01.eng.srt", mime_type="application/x-subrip")
+
+
+@pytest.mark.parametrize("change,code", [
+    ("renamed", FILL_LEFT_SEASON), ("moved_whole", FILL_LEFT_SEASON), ("rule_moved", FILL_LEFT_SEASON),
+    ("subtitle", "old_subtitle_present"), ("twin", "name_taken"),
+])
+async def test_a_planned_fill_reads_its_season_before_it_makes_any_folder(lib, api, change, code):
+    old, shown, chosen, sibling, op_id = await planned(lib, api)
+    if change == "rule_moved":
+        await rule_moved(lib)
+    elif change == "subtitle":
+        subtitle_dropped(lib)
+    elif change == "twin":
+        lib.drive.put_file(lib.folder(SEASON), "Show S01E01.mp4", mime_type="video/mp4")
+    else:
+        {"renamed": renamed, "moved_whole": moved_whole}[change](lib)
+
+    await recover(lib)
+
+    assert lib.drive.write_calls == []
+    no_op_folder(lib, op_id)
+    (op,) = await lib.ops()
+    assert (op.state.value, op.error_code, op.prepared_folder_id) == ("needs_owner", code, None)
+    assert lib.drive.path_of(chosen["file"]["file_id"]).startswith(f"{INBOX}/a/")
+    assert (await lib.slot("E01")).active_member_id == old.member_id
+    assert lib.drive.path_of(sibling["file"]["file_id"]).startswith(f"{INBOX}/a/")
+
+
+async def test_a_planned_fill_stopped_before_its_folder_completes_once_the_owner_fixed_it(lib, api):
+    old, shown, chosen, sibling, op_id = await planned(lib, api)
+    subtitle = subtitle_dropped(lib)
+    await recover(lib)
+    assert lib.drive.write_calls == []
+    lib.drive.vanish(subtitle)
+
+    reply = await retry(api, op_id)
+
+    assert (reply.status_code, reply.json()["result"]) == (200, "done")
+    assert [args for name, args in lib.drive.write_calls if name == "ensure_folder"] == [
+        (f"{INBOX}/ops/{op_id}/prepared",)]
+    assert lib.drive.path_of(chosen["file"]["file_id"]) == f"{SEASON}/Show S01E01.mkv"
+    assert moved(lib) == {chosen["file"]["file_id"]}
+    assert (await lib.slot("E01")).active_member_id == chosen["member_id"]
+    assert lib.drive.path_of(sibling["file"]["file_id"]).startswith(f"{INBOX}/a/")
+
+
+async def test_a_planned_fill_that_cannot_read_its_season_waits_without_a_folder(lib, api):
+    old, shown, chosen, sibling, op_id = await planned(lib, api)
+    lib.drive.break_listing(lib.folder(SEASON))
+
+    await recover(lib)
+
+    assert lib.drive.write_calls == []
+    no_op_folder(lib, op_id)
+    (op,) = await lib.ops()
+    assert (op.state.value, op.error_code) == ("planned", None)
+    lib.drive.mend_listing(lib.folder(SEASON))
+    await recover(lib)
+    (op,) = await lib.ops()
+    assert op.state.value == "committed"
+    assert lib.drive.path_of(chosen["file"]["file_id"]) == f"{SEASON}/Show S01E01.mkv"
+
+
+async def unscoped(lib, op_id: int, scope) -> None:
+    """The op as 9c184671 left it (no ``season_scope``), or a scope that
+    cannot be read."""
+    await lib.session.execute(update(LedgerOp).where(LedgerOp.id == op_id).values(season_scope=scope))
+    await lib.session.commit()
+
+
+@pytest.mark.parametrize("scope", [None, "{}", "not json"])
+async def test_a_fill_without_a_reliable_scope_stops_before_a_retry_writes(lib, api, scope):
+    """Item 20 independent review: a fill opened by 9c184671 kept no scope,
+    and a retry after the Season folder was renamed put the video into it."""
+    old, shown, chosen, sibling, op_id = await refused_once(lib, api)
+    await unscoped(lib, op_id, scope)
+    renamed(lib)
+
+    reply = await retry(api, op_id)
+
+    body = reply.json()
+    assert (reply.status_code, body["result"], body["code"]) == (202, "needs_owner", FILL_SCOPE_MISSING)
+    await held(lib, old, shown, chosen, sibling, FILL_SCOPE_MISSING)
+    assert files_in(lib, f"{LIBRARY}/Show/Season 2") == []
+    reply = await retry(api, op_id)
+    assert (reply.status_code, reply.json()["code"]) == (202, FILL_SCOPE_MISSING)
+    assert lib.drive.write_calls == []
+
+
+async def test_a_planned_fill_without_a_reliable_scope_makes_no_folder(lib, api):
+    old, shown, chosen, sibling, op_id = await planned(lib, api)
+    await unscoped(lib, op_id, None)
+
+    await recover(lib)
+
+    assert lib.drive.write_calls == []
+    no_op_folder(lib, op_id)
+    (op,) = await lib.ops()
+    assert (op.state.value, op.error_code) == ("needs_owner", FILL_SCOPE_MISSING)
+    assert lib.drive.path_of(chosen["file"]["file_id"]).startswith(f"{INBOX}/a/")
+
+
+async def test_a_sent_move_of_an_unscoped_fill_is_only_read_back(lib, api):
+    """A write already in flight is read back, never checked or sent again:
+    a fill whose last move landed commits even without its scope."""
+    old = await emptied(lib)
+    shown = await audited(lib, api, old)
+    chosen = cut(shown, "tv")
+    season = lib.folder(SEASON)
+
+    def crash_on_the_season_move(name: str, args: tuple) -> None:
+        if name == "move" and args[1] == season:
+            lib.drive.crash_after(1)
+
+    lib.drive.on_call = crash_on_the_season_move
+    with pytest.raises(Crash):
+        await fill(api, old, fill_body(shown, chosen["member_id"]))
+    lib.drive.on_call = None
+    await lib.session.rollback()
+    (op,) = await lib.ops()
+    await unscoped(lib, op.id, None)
+    lib.drive.write_calls.clear()
+
+    await recover(lib)
+
+    (op,) = await lib.ops()
+    assert op.state.value == "committed"
+    assert lib.drive.write_calls == []
+    assert lib.drive.path_of(chosen["file"]["file_id"]) == f"{SEASON}/Show S01E01.mkv"
