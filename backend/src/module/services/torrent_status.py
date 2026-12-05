@@ -9,6 +9,7 @@ from module.conf import settings
 from module.repositories.bangumi import BangumiRepository
 from module.repositories.torrent import TorrentRepository
 from module.services.downloader.factory import create_downloader
+from module.services.ledger_runtime import ledger_enabled
 
 logger = logging.getLogger(__name__)
 
@@ -127,10 +128,17 @@ async def bangumi_torrent_status(
     )
 
     online_by_hash = _by_hash(online_torrents)
+    queued = await _queued(torrent_repo)
     status_list = []
     for db_t in db_torrents:
         matched_online = online_by_hash.get(db_t.hash.lower()) if db_t.hash else None
-        if matched_online:
+        if db_t.id in queued:
+            status_list.append({
+                "id": db_t.id, "name": db_t.name, "url": db_t.url,
+                "downloaded": db_t.downloaded, "status": "queued",
+                "progress": 0, "hash": db_t.hash,
+            })
+        elif matched_online:
             status_list.append({
                 "id": db_t.id, "name": db_t.name, "url": db_t.url,
                 "downloaded": db_t.downloaded, "status": matched_online.state,
@@ -147,6 +155,14 @@ async def bangumi_torrent_status(
                 "hash": db_t.hash,
             })
     return status_list
+
+
+async def _queued(torrent_repo: TorrentRepository) -> set[int]:
+    """With PikPak, the rows the next dispatch sends: they read ``queued``,
+    whatever an older task of their hash says."""
+    if not ledger_enabled(settings):
+        return set()
+    return {t.id for t in await torrent_repo.get_downloadable()}
 
 
 async def rss_torrent_status(session: AsyncSession, rss_id: int) -> list[dict]:
