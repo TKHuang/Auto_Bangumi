@@ -105,6 +105,20 @@ the op left as it was. A write already sent is only read back first, as for
 any op. The check and the write are separate cloud calls: it narrows the
 window, it does not close it.
 
+An owner's ``legacy-fill`` (an op with ``season_scope``) holds no bound old
+video, yet each of its writes (a run, a retry or a recovery after a restart
+alike) first lists the Season folder the fill approved in full and reads it
+by its ID up its chain (``_fill_held``). The folder must hold nothing
+``fill_blocks`` names: the official name, a video or unknown file of its
+stem, another video of the episode, or a subtitle of the official name. It
+must still be at the approved path, with the account and the season's rules
+agreeing. Otherwise the step stops with that code or
+``fill_season_changed``, nothing sent, and the video stays in the inbox or
+``prepared/``. A read that cannot tell waits. A file dropped after that
+check is not seen: it is never overwritten or deleted, but a video of the
+stem under another extension may then sit beside the new one (a known
+limit).
+
 A REPLACE, SWITCH or RESTORE (an op that moves the official video to its
 ``recovery/`` folder) first lists the Season folder: a video of the
 official name's stem that is neither the op's outgoing nor its incoming
@@ -173,7 +187,15 @@ from module.domain.ledger_states import (
     StepAction,
     StepState,
 )
-from module.domain.legacy_binding import OutOfScope, out_of_scope
+from module.domain.legacy_binding import (
+    Expected,
+    FillBlock,
+    FillScope,
+    ListedFile,
+    OutOfScope,
+    fill_blocks,
+    out_of_scope,
+)
 from module.domain.media_types import file_kind, known_extension, stem_key
 from module.domain.models.episode_version import (
     EpisodeSlot,
@@ -195,7 +217,12 @@ from module.services.downloader.cloud_drive import (
     WriteUnauthorized,
 )
 from module.services.inbox import IN_INBOX, PLACE_UNKNOWN, folder_place
-from module.services.legacy_scope import approved_scope, chain_of_file, folder_chain
+from module.services.legacy_scope import (
+    approved_scope,
+    chain_of_file,
+    folder_chain,
+    season_rule_paths,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -233,6 +260,12 @@ LEFT_SCOPE = "left_confirmed_season"
 """A step's stop code: the old video the owner bound is no longer in the
 Season folder its confirm approved, at that path, or the season's rules
 changed; no new write was sent."""
+FILL_LEFT_SEASON = "fill_season_changed"
+"""A step's stop code in an owner's ``legacy-fill``: the Season folder the
+fill approved (``ledger_op.season_scope``), read by its ID up its chain, is
+no longer at the approved path, or the account or the season's rules
+changed; no new write was sent and the video stays where the op last put it
+(the inbox or its ``prepared/``)."""
 SEASON_UNREADABLE = "season_unreadable"
 """The owner's ``rollback`` refused: the Season folder an old video the
 owner bound was confirmed in cannot be read now; nothing was sent, the op
@@ -808,6 +841,7 @@ class LedgerExecutor:
                                      CloudOrigin(f.origin) is CloudOrigin.OWNER_CONFIRMED)
                          for f in await self.repo.files({s.file_ref for s in steps})}
                 folders = (op.prepared_folder_id, op.recovery_folder_id)
+                fill = FillScope.read(op.season_scope)
             if state not in _RUNNABLE:
                 return state
             rolling = state is OpState.ROLLING_BACK
@@ -833,7 +867,8 @@ class LedgerExecutor:
                     async with self._turn():
                         return OpState((await self.repo.get_op(op_id)).state)
             bound = tuple(f for f in files.values() if f.confirmed)
-            outcome = await self._step(op_id, step, steps, files[step.file_ref], folders, kind, bound)
+            outcome = await self._step(op_id, step, steps, files[step.file_ref], folders, kind, bound,
+                                       fill if step.original else None)
             if outcome is not _Outcome.DONE:
                 async with self._turn():
                     return OpState((await self.repo.get_op(op_id)).state)
@@ -985,6 +1020,67 @@ class LedgerExecutor:
                 return outcome
         return None
 
+    async def _fill_held(self, op_id: int, step: _Step, f: _File, scope: FillScope,
+                         found: FileStat) -> Optional[_Outcome]:
+        """Out of the queue, right before each write of an owner's
+        ``legacy-fill``, a retry and a run after a restart alike: None while
+        the Season folder the fill approved, listed in full, holds nothing
+        against the official name (``fill_blocks``: the name or a video of
+        its stem, another video of the episode, a subtitle of the official
+        stem), and then, read by its ID up its chain, is still at the
+        approved path with the account and the season's rules agreeing. A
+        read that cannot tell waits; otherwise the step stops
+        (``fill_season_changed`` or the block's code), nothing sent. The
+        files it finds are only named, never touched. The check and the
+        write are two cloud calls, so a file dropped between them is not
+        seen here: nothing overwrites or deletes it (PikPak suffixes a moved
+        file onto a taken name, and the read-back stops on that name), but a
+        video of the same stem under another extension then stays beside the
+        new one. That window is a known limit, not closed here."""
+        async with self._turn():
+            slot = await self.session.get(EpisodeSlot, scope.slot_id, populate_existing=True)
+            rules = (frozenset() if slot is None
+                     else await season_rule_paths(self.session, slot.series_id, slot.season, self.library))
+            expected = None if slot is None else Expected(slot.official_name, slot.season, slot.episode_key)
+        try:
+            listing = await self.drive.children(scope.season_folder_id)
+        except DriveError as e:
+            logger.info("[ledger] op %s step %s: the fill's Season folder %s cannot be listed: %s", op_id,
+                        step.seq, scope.season_folder_id, e)
+            listing = None
+        if listing is not None and not listing.exhaustive:
+            logger.info("[ledger] op %s step %s: the fill's Season folder %s is not listed in full; waiting",
+                        op_id, step.seq, scope.season_folder_id)
+            return _Outcome.WAIT
+        if expected is not None and listing is not None:
+            files = [ListedFile(e.file_id, e.name, e.size, e.mime_type, e.complete)
+                     for _, e in listing.entries if not e.is_folder]
+            blocked = fill_blocks(expected, files, name=scope.official_name, own_file_id=f.file_id)
+            if blocked is not None:
+                block, held = blocked
+                names = ", ".join(f"{h.name!r} ({h.file_id})" for h in held)
+                what = {FillBlock.NAME_TAKEN: "holds the official name",
+                        FillBlock.OTHER_VIDEO: "is another video of this episode",
+                        FillBlock.OLD_SUBTITLE: ("is a subtitle of the official name the ledger does not "
+                                                 "move; a player would show it with the new video")}[block]
+                return await self._stop(op_id, step, _Stop(
+                    block.value, f"{names} in the Season folder {scope.season_folder_id} {what}; "
+                                 "nothing was sent and it was left alone", found))
+        chain = await folder_chain(self.drive, scope.season_folder_id)
+        reason = (OutOfScope.SCOPE_UNKNOWN if slot is None
+                  else out_of_scope(scope.season, account_key=self.drive.account_key, rule_paths=rules,
+                                    chain=chain))
+        if reason is None:
+            return _Outcome.WAIT if listing is None else None
+        if reason is OutOfScope.NOT_VISIBLE:
+            return _Outcome.WAIT
+        where = chain.path if chain is not None and not chain.broken else "no path"
+        logger.warning("[ledger] op %s step %s: the fill's Season folder left its scope (%s)", op_id, step.seq,
+                       reason.value)
+        return await self._stop(op_id, step, _Stop(
+            FILL_LEFT_SEASON, f"{reason.value}: the fill approved the Season folder {scope.season_folder_id} at "
+                              f"{scope.season_path!r}; it reads at {where}; no new write was sent", found))
+
     async def _season_reason(self, file_ref: int) -> Optional[OutOfScope]:
         """Out of the queue: why the Season folder the confirm of the bound
         old video ``file_ref`` approved, read now by its ID up its chain, no
@@ -1011,11 +1107,13 @@ class LedgerExecutor:
 
     async def _step(self, op_id: int, step: _Step, steps: list[_Step], f: _File,
                     folders: tuple[Optional[str], Optional[str]], kind: Optional[OpKind] = None,
-                    bound: Collection[_File] = ()) -> _Outcome:
+                    bound: Collection[_File] = (), fill: Optional[FillScope] = None) -> _Outcome:
         """Move one file where the step puts it, as far as the cloud lets it
         now; each write, forward or compensating, only once the season scope
         of every bound old video of the op (``bound``) still holds, read
-        after the step's other reads and right before the write is sent."""
+        after the step's other reads and right before the write is sent. In
+        an owner's ``legacy-fill`` (``fill``) each write also waits for the
+        Season folder the fill approved to read as approved (``_fill_held``)."""
         if step.action is StepAction.TRASH:
             return await self._trash(op_id, step, steps, f, folders, kind)
         if step.action is StepAction.UNTRASH:
@@ -1087,6 +1185,10 @@ class LedgerExecutor:
                 unchecked = [b for b in bound if b.id != f.id]
             if unchecked:
                 held = await self._season_held(op_id, kind, step, unchecked, found)
+                if held is not None:
+                    return held
+            if fill is not None:
+                held = await self._fill_held(op_id, step, f, fill, found)
                 if held is not None:
                     return held
             if needed == "rename":

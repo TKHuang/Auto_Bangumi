@@ -277,6 +277,9 @@ class LedgerOp(Base):
     error_code: Mapped[Optional[str]] = mapped_column(String)
     error_detail: Mapped[Optional[str]] = mapped_column(String)
     legacy_swap_id: Mapped[Optional[int]] = mapped_column(Integer)
+    season_scope: Mapped[Optional[str]] = mapped_column(String)
+    """A ``legacy-fill``'s approved Season folder (``FillScope`` JSON):
+    every write of the op first reads it again; None for any other op."""
     created_at: Mapped[datetime] = _created_at()
     finished_at: Mapped[Optional[datetime]] = mapped_column(DateTime)
 

@@ -5,13 +5,17 @@ and FakeDrive."""
 
 from __future__ import annotations
 
+import json
+
 import pytest
+from sqlalchemy import update
 
 from module.domain.ledger_states import MemberDisposition, Placement
+from module.domain.models.bangumi import Bangumi
 from module.domain.models.episode_version import SlotMember
 from module.domain.models.ledger import CloudFile, LegacyBindCandidate
 from tests.fake_drive import Crash
-from tests.inbox_helpers import INBOX
+from tests.inbox_helpers import INBOX, LIBRARY
 from tests.ledger_ops_helpers import MKV
 from tests.test_ledger import test_u6_legacy_binding_api as binding_api
 from tests.test_ledger.test_u6_legacy_binding_api import confirmation
@@ -188,7 +192,10 @@ async def test_a_name_taken_after_the_read_stops_for_the_owner_and_overwrites_no
     assert "Show S01E01.mkv" not in lib.names(SEASON)
     assert (await lib.slot("E01")).active_member_id == old.member_id
     after = await lib.view(old.slot_id)
-    assert {m["edition_kind"] for m in after["awaiting"]} == {"uncensored"}
+    other = cut(shown, "uncensored")
+    assert other["member_id"] in {m["member_id"] for m in after["awaiting"]}
+    assert lib.drive.path_of(other["file"]["file_id"]).startswith(f"{INBOX}/a/")
+    assert moved(lib) == {cut(shown, "tv")["file"]["file_id"]}
 
 
 async def test_a_crash_mid_op_resumes_and_moves_only_the_picked_cut(lib, api):
@@ -239,3 +246,230 @@ async def test_an_old_video_still_in_place_is_bound_and_replaced_as_before(lib, 
     assert final["active"]["edition_kind"] == "uncensored"
     assert lib.drive.path_of(old.file_id).startswith(f"{SEASON}/.versions/")
     assert {m["edition_kind"] for m in final["shelf"]} >= {"tv"}
+
+
+# Item 20 review: the Season scope a fill approved holds for every write it
+# sends, a retry and a run after a restart included; known conflicts read
+# fresh stop it; a subtitle of the official name already there blocks it.
+
+FILL_LEFT_SEASON = "fill_season_changed"
+
+
+def refuse_the_season_move(lib) -> list[str]:
+    """The drive refuses the first move into the Season folder, once."""
+    season = lib.folder(SEASON)
+    refused: list[str] = []
+
+    def refuse(name: str, args: tuple) -> None:
+        if name == "move" and args[1] == season and not refused:
+            refused.append(args[0])
+            lib.drive.fail_next_write("refuse")
+
+    lib.drive.on_call = refuse
+    return refused
+
+
+async def refused_once(lib, api, picked: str = "tv"):
+    """A fill whose move into the Season folder the drive refused: the video
+    waits in the op's ``prepared/``, the op for the owner."""
+    old = await emptied(lib)
+    shown = await audited(lib, api, old)
+    chosen, sibling = cut(shown, picked), cut(shown, "uncensored" if picked == "tv" else "tv")
+    refused = refuse_the_season_move(lib)
+    reply = await fill(api, old, fill_body(shown, chosen["member_id"]))
+    lib.drive.on_call = None
+    body = reply.json()
+    assert refused == [chosen["file"]["file_id"]]
+    assert (reply.status_code, body["result"], body["code"]) == (202, "needs_owner", "write_refused")
+    assert "/ops/" in lib.drive.path_of(chosen["file"]["file_id"])
+    lib.drive.write_calls.clear()
+    return old, shown, chosen, sibling, body["op_id"]
+
+
+def files_in(lib, path: str) -> list[str]:
+    folder = lib.folder(path)
+    return sorted(n.name for n in lib.drive.nodes.values()
+                  if n.parent_id == folder and not n.is_folder and not n.gone and not n.trashed)
+
+
+async def retry(api, op_id: int):
+    return await api.post(f"/api/v1/ledger/ops/{op_id}/retry")
+
+
+async def held(lib, old, shown: dict, chosen: dict, sibling: dict, code: str) -> None:
+    """Nothing new was written, the op waits for the owner with ``code``,
+    and the old version, its audit and the other cut are as they were."""
+    assert lib.drive.write_calls == []
+    (op,) = await lib.ops()
+    assert (op.state.value, op.error_code) == ("needs_owner", code), (op.state, op.error_code, op.error_detail)
+    assert "/ops/" in lib.drive.path_of(chosen["file"]["file_id"])
+    assert (await lib.slot("E01")).active_member_id == old.member_id
+    kept = (await lib.rows(SlotMember, SlotMember.id == old.member_id))[0]
+    assert kept.file_ref is None and kept.disposition is not MemberDisposition.REJECTED
+    assert await lib.rows(LegacyBindCandidate, LegacyBindCandidate.slot_member_id == old.member_id)
+    assert lib.drive.path_of(sibling["file"]["file_id"]).startswith(f"{INBOX}/a/")
+    after = await lib.view(old.slot_id)
+    assert sibling["member_id"] in {m["member_id"] for m in after["awaiting"]}
+
+
+def renamed(lib) -> None:
+    """The owner renames the Season folder; another folder takes its old path."""
+    season = lib.folder(SEASON)
+    lib.drive.nodes[season].name = "Season 2"
+    lib.make(SEASON)
+
+
+def moved_whole(lib) -> None:
+    season = lib.folder(SEASON)
+    lib.drive.nodes[season].parent_id = lib.make(f"{LIBRARY}/Archived Show")
+    lib.make(SEASON)
+
+
+async def rule_moved(lib) -> None:
+    await lib.session.execute(
+        update(Bangumi).where(Bangumi.series_id == lib._series).values(path_override=f"{LIBRARY}/Show/Season 2"))
+    await lib.session.commit()
+
+
+@pytest.mark.parametrize("change", ["renamed", "moved_whole", "rule_moved"])
+async def test_a_retry_after_the_season_scope_changed_writes_nothing(lib, api, change):
+    old, shown, chosen, sibling, op_id = await refused_once(lib, api)
+    season = lib.folder(SEASON)
+    if change == "rule_moved":
+        await rule_moved(lib)
+    else:
+        {"renamed": renamed, "moved_whole": moved_whole}[change](lib)
+
+    reply = await retry(api, op_id)
+
+    body = reply.json()
+    assert (reply.status_code, body["result"], body["code"]) == (202, "needs_owner", FILL_LEFT_SEASON)
+    await held(lib, old, shown, chosen, sibling, FILL_LEFT_SEASON)
+    assert lib.drive.names_in(season) in ([], [".versions"])
+    assert files_in(lib, SEASON) == []
+
+
+async def test_a_retry_in_the_same_season_completes(lib, api):
+    old, shown, chosen, sibling, op_id = await refused_once(lib, api)
+
+    reply = await retry(api, op_id)
+
+    assert (reply.status_code, reply.json()["result"]) == (200, "done")
+    assert lib.drive.path_of(chosen["file"]["file_id"]) == f"{SEASON}/Show S01E01.mkv"
+    assert moved(lib) == {chosen["file"]["file_id"]}
+    assert (await lib.slot("E01")).active_member_id == chosen["member_id"]
+    assert lib.drive.path_of(sibling["file"]["file_id"]).startswith(f"{INBOX}/a/")
+    kept = (await lib.rows(SlotMember, SlotMember.id == old.member_id))[0]
+    assert kept.file_ref is None
+    assert await lib.rows(LegacyBindCandidate, LegacyBindCandidate.slot_member_id == old.member_id)
+
+
+async def test_a_retry_while_the_season_folder_cannot_be_traced_waits_then_completes(lib, api):
+    old, shown, chosen, sibling, op_id = await refused_once(lib, api)
+    lib.drive.blind(lib.folder(SEASON), times=1)
+
+    reply = await retry(api, op_id)
+
+    assert (reply.status_code, reply.json()["result"]) == (202, "waiting")
+    assert lib.drive.write_calls == []
+    (op,) = await lib.ops()
+    assert op.state.value == "running"
+    await lib.settle()
+    (op,) = await lib.ops()
+    assert op.state.value == "committed"
+    assert lib.drive.path_of(chosen["file"]["file_id"]) == f"{SEASON}/Show S01E01.mkv"
+    assert moved(lib) == {chosen["file"]["file_id"]}
+
+
+@pytest.mark.parametrize("name,mime,code", [
+    ("Show S01E01.mp4", "video/mp4", "name_taken"),
+    ("Show S01E01", None, "name_taken"),
+    ("Show S01E01 [TV].mkv", MKV, "other_video_of_episode"),
+    ("Show S01E01.eng.srt", "application/x-subrip", "old_subtitle_present"),
+])
+async def test_a_retry_stops_on_a_conflict_already_visible(lib, api, name, mime, code):
+    old, shown, chosen, sibling, op_id = await refused_once(lib, api)
+    there = lib.drive.put_file(lib.folder(SEASON), name, mime_type=mime)
+
+    reply = await retry(api, op_id)
+
+    assert (reply.status_code, reply.json()["code"]) == (202, code)
+    await held(lib, old, shown, chosen, sibling, code)
+    assert lib.drive.path_of(there) == f"{SEASON}/{name}"
+    assert files_in(lib, SEASON) == [name]
+
+
+async def test_an_old_subtitle_of_the_official_name_blocks_the_fill_and_stays(lib, api):
+    old = await emptied(lib)
+    subtitle = lib.drive.put_file(lib.folder(SEASON), "Show S01E01.eng.srt", size=40,
+                                  mime_type="application/x-subrip")
+    shown = await audited(lib, api, old)
+    assert [(r["name"], r["why"]) for r in shown["legacy_binding"]["audit"]["related"]] == [
+        ("Show S01E01.eng.srt", "subtitle")]
+
+    reply = await fill(api, old, fill_body(shown, cut(shown, "uncensored")["member_id"]))
+
+    body = reply.json()
+    assert (reply.status_code, body["result"], body["code"]) == (422, "refused", "old_subtitle_present")
+    assert "Show S01E01.eng.srt" in body["detail"]
+    await nothing_moved(lib, old, shown)
+    assert lib.drive.path_of(subtitle) == f"{SEASON}/Show S01E01.eng.srt"
+    assert not await lib.rows(CloudFile, CloudFile.file_id == subtitle)
+
+
+async def test_a_subtitle_dropped_after_the_read_stops_the_op_before_the_season_move(lib, api):
+    old = await emptied(lib)
+    shown = await audited(lib, api, old)
+    chosen = cut(shown, "tv")
+    season = lib.folder(SEASON)
+    dropped: list[str] = []
+
+    def owner_drops(name: str, args: tuple) -> None:
+        if name in ("move", "rename") and not dropped:
+            dropped.append(lib.drive.put_file(season, "Show S01E01.srt", mime_type="application/x-subrip"))
+
+    lib.drive.on_call = owner_drops
+    reply = await fill(api, old, fill_body(shown, chosen["member_id"]))
+    lib.drive.on_call = None
+
+    assert (reply.status_code, reply.json()["code"]) == (202, "old_subtitle_present")
+    assert lib.drive.path_of(dropped[0]) == f"{SEASON}/Show S01E01.srt"
+    assert "Show S01E01.mkv" not in lib.names(SEASON)
+    assert all(args[1] != season for name, args in lib.drive.write_calls if name == "move")
+    assert (await lib.slot("E01")).active_member_id == old.member_id
+
+
+async def test_the_op_keeps_the_scope_the_fill_approved(lib, api):
+    old = await emptied(lib)
+    shown = await audited(lib, api, old)
+    assert (await fill(api, old, fill_body(shown, cut(shown, "tv")["member_id"]))).status_code == 200
+    (op,) = await lib.ops()
+    assert json.loads(op.season_scope) == {
+        "account_key": lib.drive.account_key, "season_path": SEASON, "season_folder_id": lib.folder(SEASON),
+        "slot_id": old.slot_id, "official_name": "Show S01E01.mkv"}
+
+
+async def test_a_video_dropped_after_the_last_check_is_neither_overwritten_nor_deleted(lib, api):
+    """The known limit: a file that appears between the last read and the
+    move is not seen. Nothing overwrites or deletes it, but a video of the
+    same stem under another extension stays beside the new one. Not fixed:
+    closing it needs an atomic move PikPak does not offer."""
+    old = await emptied(lib)
+    shown = await audited(lib, api, old)
+    chosen = cut(shown, "tv")
+    season = lib.folder(SEASON)
+    dropped: list[str] = []
+
+    def owner_drops(name: str, args: tuple) -> None:
+        if name == "move" and args[1] == season and not dropped:
+            dropped.append(lib.drive.put_file(season, "Show S01E01.mp4", mime_type="video/mp4"))
+
+    lib.drive.on_call = owner_drops
+    reply = await fill(api, old, fill_body(shown, chosen["member_id"]))
+    lib.drive.on_call = None
+
+    assert reply.status_code == 200
+    assert lib.drive.path_of(dropped[0]) == f"{SEASON}/Show S01E01.mp4"
+    assert lib.drive.path_of(chosen["file"]["file_id"]) == f"{SEASON}/Show S01E01.mkv"
+    assert files_in(lib, SEASON) == ["Show S01E01.mkv", "Show S01E01.mp4"]
+    assert not any(name == "trash" for name, _ in lib.drive.write_calls)

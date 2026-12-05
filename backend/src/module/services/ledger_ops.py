@@ -112,6 +112,7 @@ from module.services.ledger_executor import (
     LedgerExecutor,
     OpRefused,
     OwnerRefused,
+    Prepare,
     Reservation,
 )
 from module.services.legacy_scope import approved_scope, chain_of_file
@@ -333,9 +334,10 @@ class LedgerOps:
 
     async def run_planned(self, action: str, plan: OpPlan, gathered: Planned, *, slot_id: Optional[int],
                    member_id: Optional[int], shown: Optional[int], reserve: bool,
-                   check: Any) -> Decision:
+                   check: Any, prepare: Optional[Prepare] = None) -> Decision:
         """In one turn: read everything again (``check`` returns the same
-        ``Planned`` or a refusal), open the op; then run it."""
+        ``Planned`` or a refusal), open the op (``prepare``: the caller's own
+        writes in that turn, ``open_op``'s); then run it."""
         ids = dict(slot_id=slot_id, member_id=member_id)
         async with self._turn():
             again = await check()
@@ -353,7 +355,8 @@ class LedgerOps:
                             if reserve and gathered.season_id and slot_id else [])
             try:
                 op_id = await self.executor.open_op_in_turn(plan, positions=gathered.positions,
-                                                            reservations=reservations, shown_slot_version=shown)
+                                                            reservations=reservations, prepare=prepare,
+                                                            shown_slot_version=shown)
             except OpRefused as refused:
                 await self.session.rollback()
                 return _conflict(action, "op_in_flight", str(refused), **ids)

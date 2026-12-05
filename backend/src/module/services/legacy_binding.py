@@ -18,7 +18,12 @@ under the official name: the owner picks one new release waiting in the
 inbox, and one PLACE op (``ledger_plan.plan_fill``) puts that video alone
 under the official name. The Season folder is read again first, the same
 way, and must still show no video or unknown file of the official name's
-stem; a stored audit only says the page may offer it. The old version and
+stem, no other video of the episode and no subtitle of the official name
+(``fill_blocks``: such a subtitle is another version's, and a player would
+show it with the new video; it is named, never claimed, moved or deleted);
+a stored audit only says the page may offer it. The op keeps the Season
+folder it approved (``ledger_op.season_scope``), which the executor reads
+again before each write of the op, a retry's included. The old version and
 its audit stay on record, never written to the cloud; the release's other
 cuts stay waiting.
 
@@ -61,14 +66,17 @@ from module.domain.legacy_binding import (
     Audit,
     AuditReason,
     Expected,
+    FillBlock,
+    FillScope,
     ListedFile,
     OutOfScope,
     SeasonScope,
     Why,
+    fill_blocks,
     judge,
     out_of_scope,
 )
-from module.domain.media_types import file_kind, stem_key
+from module.domain.media_types import stem_key
 from module.domain.models.episode_version import (
     EpisodeSlot,
     MemberFileState,
@@ -76,7 +84,12 @@ from module.domain.models.episode_version import (
     SwapStep,
     VersionSwap,
 )
-from module.domain.models.ledger import CloudFile, LegacyBindCandidate, OfficialTarget
+from module.domain.models.ledger import (
+    CloudFile,
+    LedgerOp,
+    LegacyBindCandidate,
+    OfficialTarget,
+)
 from module.repositories.batching import in_chunks
 from module.repositories.ledger import LedgerRepository
 from module.services.downloader.cloud_drive import CloudDrive, DriveError
@@ -484,10 +497,11 @@ class LegacyBinding:
                 async with self._turn():
                     fresh = await self._unchanged(FILL, target, season)
                     await self._record(target, fresh)
-                plan, gathered = self._planned(target, fresh, fingerprint, season, gathered)
+                plan, gathered, scope = self._planned(target, fresh, fingerprint, season, gathered)
                 decision = await self.ops.run_planned(
                     FILL, plan, gathered, shown=shown_slot_version, reserve=True,
-                    check=lambda: self._fill_check(target, member_id, gathered.season_id), **ids)
+                    check=lambda: self._fill_check(target, member_id, gathered.season_id),
+                    prepare=lambda _repo, op_id: self._keep_scope(op_id, scope), **ids)
         except _Refuse as refused:
             decision = refused.decision
             decision.member_id = member_id
@@ -569,10 +583,22 @@ class LegacyBinding:
                                    detail="the ledger gives this name to another episode"))
         return await self._fill_inputs(target, member_id, season_id)
 
+    async def _keep_scope(self, op_id: int, scope: FillScope) -> bool:
+        """In the turn that opens the op: the Season folder this fill
+        approved, which the executor reads again before each of its writes."""
+        kept = await self.session.execute(
+            update(LedgerOp).where(LedgerOp.id == op_id, LedgerOp.season_scope.is_(None))
+            .values(season_scope=scope.text()).execution_options(synchronize_session=False))
+        return kept.rowcount == 1
+
     def _planned(self, target: _Target, fresh: Audit, fingerprint: str, season: _Season,
-                 gathered: Planned) -> tuple[OpPlan, Planned]:
+                 gathered: Planned) -> tuple[OpPlan, Planned, FillScope]:
         """The fresh read judged, then the plan: the official name free of any
-        video or unknown file of its stem, and of the very name."""
+        video or unknown file of its stem and of the very name, no other
+        video of the episode beside it, and no subtitle of the official
+        stem, which a player would show with the new video though it is
+        another version's (only named; never claimed, moved or deleted).
+        Also the scope the op keeps: the folder by its ID at its path."""
 
         def stop(result: Result, code: str, detail: str) -> _Refuse:
             return _Refuse(Decision(FILL, result, target.slot_id, code=code, detail=detail))
@@ -584,23 +610,28 @@ class LegacyBinding:
         if fresh.reason is not AuditReason.NO_FILE or fresh.fingerprint != fingerprint:
             raise stop(Result.CONFLICT, "listing_changed",
                        "the Season folder is not what the page showed; read it again")
-        others = [r.name for r in fresh.related if r.why == Why.OTHER_NAME.value]
-        if others:
-            raise stop(Result.REFUSED, "other_video_of_episode",
-                       f"the Season folder holds {others!r} of this episode; the owner decides first")
         slot_target = SlotTarget(target.slot_id, target.expected.official_name, fresh.season_folder_id, "")
         plan = plan_fill(slot_target, gathered.files["video"])
         if isinstance(plan, Refused):
             raise stop(Result.REFUSED, plan.reason, plan.detail)
         name = next(s.to_name for s in plan.steps if s.to_placement is Placement.OFFICIAL)
-        key = stem_key(name)
-        for f in season.files:
-            if f.name == name or (stem_key(f.name) == key
-                                  and file_kind(f.name, f.mime_type) in (FileKind.VIDEO, FileKind.UNKNOWN)):
-                raise stop(Result.CONFLICT, "name_taken", f"{f.name!r} ({f.file_id}) holds the official name")
+        blocked = fill_blocks(target.expected, season.files, name=name)
+        if blocked is not None:
+            block, held = blocked
+            names = [f.name for f in held]
+            if block is FillBlock.NAME_TAKEN:
+                raise stop(Result.CONFLICT, block.value, f"{names!r} hold the official name")
+            if block is FillBlock.OTHER_VIDEO:
+                raise stop(Result.REFUSED, block.value,
+                           f"the Season folder holds {names!r} of this episode; the owner decides first")
+            raise stop(Result.REFUSED, block.value,
+                       f"the Season folder holds the subtitles {names!r} of the official name, which a player "
+                       "would show with the new video; they were left alone: remove or rename them in PikPak, "
+                       "then look again")
+        scope = FillScope(self.drive.account_key, fresh.season_path or "", fresh.season_folder_id or "",
+                          target.slot_id, name)
         return plan, Planned(files=gathered.files, positions=gathered.positions,
-                             season_id=fresh.season_folder_id, official_name=gathered.official_name)
-
+                             season_id=fresh.season_folder_id, official_name=gathered.official_name), scope
 
 async def binding_views(
     session: AsyncSession,

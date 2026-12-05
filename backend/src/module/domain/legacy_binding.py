@@ -293,3 +293,75 @@ def out_of_scope(
     if not FolderChain(links).is_at(scope.season_path):
         return OutOfScope.SEASON_MOVED
     return None
+
+
+@dataclass(frozen=True)
+class FillScope:
+    """The Season folder an owner's ``legacy-fill`` approved for one
+    episode (``ledger_op.season_scope``): the account, the folder by its ID
+    and the path its fresh read found it at, and the slot and official name
+    the op puts its one video under."""
+
+    account_key: str
+    season_path: str
+    season_folder_id: str
+    slot_id: int
+    official_name: str
+
+    @property
+    def season(self) -> SeasonScope:
+        return SeasonScope(self.account_key, self.season_path, self.season_folder_id)
+
+    def text(self) -> str:
+        return json.dumps(asdict(self), ensure_ascii=False)
+
+    @staticmethod
+    def read(text: Optional[str]) -> Optional["FillScope"]:
+        if not text:
+            return None
+        try:
+            raw = json.loads(text)
+            return FillScope(str(raw["account_key"]), str(raw["season_path"]), str(raw["season_folder_id"]),
+                             int(raw["slot_id"]), str(raw["official_name"]))
+        except (ValueError, KeyError, TypeError):
+            return None
+
+
+class FillBlock(str, Enum):
+    """Why a fill may not put its video under the official name now."""
+
+    NAME_TAKEN = "name_taken"
+    OTHER_VIDEO = "other_video_of_episode"
+    OLD_SUBTITLE = "old_subtitle_present"
+
+
+def fill_blocks(expected: Expected, files: Iterable[ListedFile], *, name: str,
+                own_file_id: Optional[str] = None) -> Optional[tuple[FillBlock, tuple[ListedFile, ...]]]:
+    """What one full listing of the Season folder shows against putting a
+    video there as ``name`` (the official name with its extension), the
+    fill's own file (``own_file_id``) aside; None when nothing does. In
+    order: a file of that very name, or a video or unknown file of its
+    stem; another video of the episode under another name; a subtitle of
+    the official stem, which a player would show beside the new video
+    although it belongs to another version. The subtitle is only reported:
+    never claimed, moved or deleted."""
+    official = stem_key(expected.official_name)
+    key = stem_key(name)
+    taken: list[ListedFile] = []
+    others: list[ListedFile] = []
+    subtitles: list[ListedFile] = []
+    for f in sorted(files, key=lambda item: (item.name, item.file_id)):
+        if f.file_id == own_file_id:
+            continue
+        kind = file_kind(f.name, f.mime_type)
+        if f.name == name or (stem_key(f.name) in (key, official) and kind in (FileKind.VIDEO, FileKind.UNKNOWN)):
+            taken.append(f)
+        elif kind is FileKind.VIDEO and _same_episode(expected, f.name):
+            others.append(f)
+        elif kind is FileKind.SUBTITLE and stem_key(f.name[: -len(subtitle_suffix(f.name))]) in (key, official):
+            subtitles.append(f)
+    for block, found in ((FillBlock.NAME_TAKEN, taken), (FillBlock.OTHER_VIDEO, others),
+                         (FillBlock.OLD_SUBTITLE, subtitles)):
+        if found:
+            return block, tuple(found)
+    return None
