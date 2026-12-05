@@ -81,6 +81,33 @@ describe('ab-bangumi-torrents', () => {
     wrapper.unmount();
   });
 
+  it('shows a send PikPak refused as refused, with its reason, and offers Download again', async () => {
+    vi.mocked(apiBangumi.getTorrentStatus).mockResolvedValue([
+      {
+        id: 5,
+        name: 'Ep 05',
+        status: 'refused',
+        refusal: 'submit refused (rejected): no',
+        progress: 0,
+        downloaded: false,
+      },
+    ] as never);
+    const wrapper = await opened();
+
+    const row = rowOf(wrapper, 'Ep 05');
+    expect(row.text()).toContain('refused');
+    expect(row.text()).not.toContain('bangumi.queued');
+    expect(row.text()).not.toContain('bangumi.downloaded');
+    expect(row.text()).not.toContain('%');
+    expect(row.find('[title="submit refused (rejected): no"]').exists()).toBe(
+      true
+    );
+    const button = row.find('button');
+    expect(button.text()).toBe('bangumi.download');
+    expect(button.attributes('disabled')).toBeUndefined();
+    wrapper.unmount();
+  });
+
   it('says what the server said for one download', async () => {
     vi.mocked(apiBangumi.getTorrentStatus).mockResolvedValue([
       rows[0],

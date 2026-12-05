@@ -16,7 +16,7 @@ const { t, returnUserLangText } = useMyI18n();
 const message = useMessage();
 
 const totalCount = computed(() => torrents.value.length);
-const absentStatuses = new Set(['missing', 'error', 'queued']);
+const absentStatuses = new Set(['missing', 'error', 'queued', 'refused']);
 const existCount = computed(
   () => torrents.value.filter((row) => !absentStatuses.has(row.status)).length
 );
@@ -51,7 +51,9 @@ const columns = computed<any[]>(() => [
         NTag,
         {
           type:
-            row.status === 'missing' || row.status === 'error'
+            row.status === 'missing' ||
+            row.status === 'error' ||
+            row.status === 'refused'
               ? 'error'
               : row.status === 'downloading' || row.status === 'queued'
                 ? 'info'
@@ -60,6 +62,7 @@ const columns = computed<any[]>(() => [
                   : 'success',
           size: 'small',
           round: true,
+          title: row.status === 'refused' ? row.refusal : undefined,
         },
         { default: () => row.status }
       );
@@ -82,11 +85,13 @@ const columns = computed<any[]>(() => [
     width: 120,
     fixed: 'right',
     render: (row: any) => {
-      // Allow redownload for missing files or error states (e.g., file deleted on PikPak)
+      // Allow redownload for missing files or error states (e.g., file deleted on PikPak),
+      // and for a send PikPak refused
       const canRedownload =
         row.status === 'missing' ||
         row.status === 'error' ||
-        row.status === 'archived';
+        row.status === 'archived' ||
+        row.status === 'refused';
       const queued = row.status === 'queued';
       return h(
         NButton,
