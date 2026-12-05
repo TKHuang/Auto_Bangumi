@@ -18,6 +18,9 @@ Every decision is one ledger op (``domain/ledger_plan.py`` plans it,
   leaves the prompt and the waiting count (``kept_current_at``) and stays
   in the inbox, where the owner can still replace or reject it. No file
   moves. A release that arrives later waits on its own.
+* ``shelve``: the official video stays; the waiting release goes to
+  ``.versions/`` beside it (``plan_shelve``), as Plan B shelves a
+  release's other cuts: the extra cut of an episode that already plays.
 * ``take_back``: a rejected release comes back from the trash to its inbox
   folder, waiting for the owner again (a keep before its reject is
   forgotten).
@@ -52,12 +55,12 @@ import logging
 import posixpath
 from collections.abc import AsyncIterator, Collection, Iterable, Sequence
 from contextlib import asynccontextmanager
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from enum import Enum
 from typing import Any, Optional, Union
 
-from sqlalchemy import Select, select
+from sqlalchemy import Select, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from module.concurrency.mutation import downloader_lane, serialized
@@ -79,6 +82,7 @@ from module.domain.ledger_plan import (
     plan_reject,
     plan_reject_shelved,
     plan_replace,
+    plan_shelve,
     plan_subtitles,
     plan_switch,
     plan_untrash,
@@ -114,6 +118,7 @@ from module.services.ledger_executor import (
     OwnerRefused,
     Prepare,
     Reservation,
+    folder_under_root,
 )
 from module.services.legacy_scope import approved_scope, chain_of_file
 
@@ -128,6 +133,7 @@ class Action(str, Enum):
     KEEP = "keep"
     SWITCH = "switch"
     TAKE_BACK = "take_back"
+    SHELVE = "shelve"
 
 
 class Result(str, Enum):
@@ -152,13 +158,19 @@ class Decision:
     op_state: Optional[str] = None
     code: Optional[str] = None
     detail: str = ""
+    followups: list[dict[str, Any]] = field(default_factory=list)
+    """What the same request did next, one decision each (a fill shelves
+    the release's other cuts): shown only when there is one."""
 
     def json(self) -> dict[str, Any]:
-        return {
+        found = {
             "action": self.action, "result": self.result.value, "slot_id": self.slot_id,
             "member_id": self.member_id, "op_id": self.op_id, "op_state": self.op_state,
             "code": self.code, "detail": self.detail,
         }
+        if self.followups:
+            found["followups"] = self.followups
+        return found
 
 
 _RESULT_OF_STATE = {
@@ -245,9 +257,10 @@ class LedgerOps:
 
     async def decide_many(self, items: Sequence[DecisionItem]) -> list[Decision]:
         """Each item on its own, rejects first (a cut the owner does not want
-        is then no sibling of a replace), then keeps, switches, replaces;
+        is then no sibling of a replace), then keeps, shelves, switches, replaces;
         answered in the order sent."""
-        order = {Action.REJECT: 0, Action.KEEP: 1, Action.TAKE_BACK: 2, Action.SWITCH: 3, Action.REPLACE: 4}
+        order = {Action.REJECT: 0, Action.KEEP: 1, Action.TAKE_BACK: 2, Action.SHELVE: 3, Action.SWITCH: 4,
+                 Action.REPLACE: 5}
         answers: dict[int, Decision] = {}
         for index in sorted(range(len(items)), key=lambda i: (order[items[i].action], i)):
             item = items[index]
@@ -261,7 +274,7 @@ class LedgerOps:
     async def decide(self, item: DecisionItem) -> Decision:
         handler = {
             Action.REPLACE: self.replace, Action.REJECT: self.reject, Action.KEEP: self.keep,
-            Action.SWITCH: self.switch, Action.TAKE_BACK: self.take_back,
+            Action.SWITCH: self.switch, Action.TAKE_BACK: self.take_back, Action.SHELVE: self.shelve,
         }[Action(item.action)]
         return await handler(item.slot_id, item.member_id, item.shown_slot_version)
 
@@ -459,6 +472,85 @@ class LedgerOps:
             positions={r.id: (r.seen_parent_id, r.seen_name) for r in rows},
             season_id=outgoing.seen_parent_id, versions_parent=outgoing.seen_parent_id,
             official_name=slot.official_name, bound_old=bound_old(outgoing),
+        )
+
+    # Shelve
+
+    async def shelve(self, slot_id: int, member_id: int, shown_slot_version: Optional[int]) -> Decision:
+        """Keep one release waiting in the inbox beside the official video:
+        it goes to the Season folder's ``.versions/`` (``plan_shelve``) and
+        the official video stays. The episode's official video must be the
+        ledger's, in a Season folder still under the library."""
+        action = Action.SHELVE.value
+        ids = dict(slot_id=slot_id, member_id=member_id)
+        async with downloader_lane():
+            async with self._turn():
+                gathered = await self._shelve_inputs(slot_id, member_id, shown_slot_version)
+            if isinstance(gathered, Decision):
+                return gathered
+            refused = await self._out_of_scope(action, gathered, **ids)
+            if refused is not None:
+                return refused
+            inside = await folder_under_root(self.drive, gathered.versions_parent, self.executor.library)
+            if inside is None:
+                return Decision(action, Result.WAITING, slot_id, member_id, code="season_folder_not_visible",
+                                detail=f"where {gathered.versions_parent} is cannot be read now")
+            if not inside:
+                return _refused(action, "season_folder_outside_library",
+                                "the official video's folder is no longer in the library; nothing was moved", **ids)
+            versions_id = await self.drive.create_child_folder(gathered.versions_parent, VERSIONS_FOLDER)
+            taken = await self._shelf_taken(versions_id)
+            if taken is None:
+                return Decision(action, Result.WAITING, slot_id, member_id, code="listing_incomplete",
+                                detail=f"{versions_id} is not listed in full")
+            target = SlotTarget(slot_id, gathered.official_name, gathered.season_id, versions_id, taken)
+            plan = plan_shelve(target, gathered.files["video"])
+            if isinstance(plan, Refused):
+                return _refused(action, plan.reason, plan.detail, **ids)
+            return await self.run_planned(action, plan, gathered, slot_id=slot_id, member_id=member_id,
+                                          shown=shown_slot_version, reserve=False,
+                                          check=lambda: self._shelve_inputs(slot_id, member_id, shown_slot_version),
+                                          prepare=lambda _repo, _op_id: self._moved_version(slot_id))
+
+    async def _moved_version(self, slot_id: int) -> bool:
+        """In the turn that opens a shelve: the episode's version moves, so a
+        page that still shows the release waiting in the inbox cannot send a
+        decision about it (a reject would trash it from the shelf)."""
+        moved = await self.session.execute(
+            update(EpisodeSlot).where(EpisodeSlot.id == slot_id).values(version=EpisodeSlot.version + 1)
+            .execution_options(synchronize_session=False))
+        return moved.rowcount == 1
+
+    async def _shelve_inputs(self, slot_id: int, member_id: int,
+                             shown: Optional[int]) -> Union[Decision, Planned]:
+        action = Action.SHELVE.value
+        ids = dict(slot_id=slot_id, member_id=member_id)
+        found = await self._slot(action, slot_id, member_id, shown)
+        if isinstance(found, Decision):
+            return found
+        slot, member = found
+        if slot.op_id is not None:
+            return _conflict(action, "op_in_flight", f"op {slot.op_id} is changing this episode", **ids)
+        if (member.id == slot.active_member_id or member.file_ref is None
+                or MemberDisposition(member.disposition) is not MemberDisposition.AWAITING_OWNER):
+            return _refused(action, "not_awaiting", "this version is not waiting for a decision", **ids)
+        video = await self.session.get(CloudFile, member.file_ref, populate_existing=True)
+        if (video is None or Placement(video.placement) is not Placement.INBOX
+                or FileKind(video.kind) is not FileKind.VIDEO or video.slot_id != slot.id):
+            return _refused(action, "not_in_inbox", "the new version is no longer in the inbox", **ids)
+        if video.account_key != self.drive.account_key:
+            return _refused(action, "legacy_unconfirmed", "the new version is of another account", **ids)
+        if video.op_id is not None:
+            return _conflict(action, "op_in_flight", f"op {video.op_id} holds this version", **ids)
+        official = await self._official(action, slot, **ids)
+        if isinstance(official, Decision):
+            return official
+        _, current = official
+        return Planned(
+            files={"video": ledger_file(video, member)},
+            positions={r.id: (r.seen_parent_id, r.seen_name) for r in (video, current)},
+            season_id=current.seen_parent_id, versions_parent=current.seen_parent_id,
+            official_name=slot.official_name, bound_old=bound_old(current),
         )
 
     # Switch

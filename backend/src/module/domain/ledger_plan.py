@@ -293,6 +293,23 @@ def _shelve(b: _Builder, shelf: _Shelf, f: LedgerFile, label: str) -> None:
     b.into(shelf.target, f.id, shelf.target.versions_folder_id, shelf.name(label, extension), Placement.SHELF)
 
 
+@_refusing
+def plan_shelve(target: SlotTarget, video: LedgerFile) -> PlanResult:
+    """The owner keeps a release waiting in the inbox beside the official
+    video: the one ``video`` (of this episode, in the inbox, of its attempt)
+    goes to ``.versions/<official> - <label><ext>`` under a name free there,
+    as Plan B shelves a release's other cuts. The official video and every
+    other file stay where they are; the slot keeps its official video."""
+    _require(video.kind is FileKind.VIDEO, "not_a_video", str(video.id))
+    _require(video.placement is Placement.INBOX, "not_in_inbox", f"{video.id} is {video.placement.value}")
+    _require(video.attempt_id is not None, "other_attempt", str(video.id))
+    _require(video.slot_id == target.slot_id, "video_of_another_episode", str(video.id))
+    _require(bool(target.versions_folder_id), "no_versions_folder", str(target.slot_id))
+    b = _Builder(_authorize([video]))
+    _shelve(b, _Shelf(target), video, _label(video, EXTRA_LABEL))
+    return b.plan(OpKind.PLACE, OpTrigger.OWNER, video.attempt_id)
+
+
 def _stem(name: str, suffix: str) -> str:
     return name[: len(name) - len(suffix)] if suffix else name
 
@@ -384,7 +401,8 @@ def plan_fill(target: SlotTarget, video: LedgerFile) -> PlanResult:
     """The owner's pick fills an official place that holds no video: the one
     ``video`` (in the inbox, of its attempt) to ``prepared/`` under the
     official name, then into the Season folder, where the slot switches to
-    it. Nothing else of its release moves: its other cuts stay waiting."""
+    it. Nothing else of its release moves in this op: once it committed, the
+    caller shelves its other cuts, each by its own ``plan_shelve`` op."""
     _require(video.kind is FileKind.VIDEO, "not_a_video", str(video.id))
     _require(video.placement is Placement.INBOX, "not_in_inbox", f"{video.id} is {video.placement.value}")
     _require(video.attempt_id is not None, "other_attempt", str(video.id))

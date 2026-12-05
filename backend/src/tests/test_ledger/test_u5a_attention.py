@@ -64,7 +64,7 @@ class TestRc05TheOwnerConfirmsTheFiles:
     async def test_no_manifest_waits_then_the_owner_confirms_and_it_is_placed(self, ow, actions):
         attempt_id = await no_manifest(ow)
         (item,) = (await attention(ow))["attempts"]
-        assert (item["attempt_id"], item["problem"], item["actions"]) == (attempt_id, "manifest_missing", ["recheck"])
+        assert (item["attempt_id"], item["problem"], item["actions"]) == (attempt_id, "manifest_missing", ["recheck", "abandon"])
         assert not item["confirmable"] and item["candidates"] is None
         assert (await ow.run(actions, "confirm_files", attempt_id, "x")).code == "not_confirmable"
         recheck = await ow.run(actions, "recheck", attempt_id)

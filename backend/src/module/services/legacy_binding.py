@@ -24,8 +24,12 @@ show it with the new video; it is named, never claimed, moved or deleted);
 a stored audit only says the page may offer it. The op keeps the Season
 folder it approved (``ledger_op.season_scope``), which the executor reads
 again before each write of the op, a retry's included. The old version and
-its audit stay on record, never written to the cloud; the release's other
-cuts stay waiting.
+its audit stay on record, never written to the cloud. Once the fill op
+committed, the same request shelves the release's other cuts of the
+episode still waiting in the inbox, one ``LedgerOps.shelve`` op each (as
+Plan B shelves them): a separate op after the fill, so a fill that stops
+leaves them waiting, and a cut that cannot be shelved stays waiting with
+its reason in the answer's ``followups``.
 
 The Season folder is the one path the season's rules name, found by that
 path and read back up its parent chain by IDs: a folder whose chain is not
@@ -93,9 +97,9 @@ from module.domain.models.ledger import (
 from module.repositories.batching import in_chunks
 from module.repositories.ledger import LedgerRepository
 from module.services.downloader.cloud_drive import CloudDrive, DriveError
-from module.services.ledger_executor import RESTORED_BY_OWNER
 from module.services.ledger_ops import Decision, LedgerOps, Planned, Result, ledger_file
 from module.services.legacy_scope import folder_chain, season_rule_paths
+from module.services.legacy_swaps import unsettled_swap_clauses
 
 logger = logging.getLogger(__name__)
 
@@ -206,7 +210,7 @@ class LegacyBinding:
             select(VersionSwap.id).where(
                 VersionSwap.slot_id == slot.id, VersionSwap.step != SwapStep.DONE,
                 VersionSwap.retired_file_id.is_not(None),
-                VersionSwap.error_code.is_distinct_from(RESTORED_BY_OWNER)).limit(1))
+                *unsettled_swap_clauses()).limit(1))
         return _Target(
             slot.id, slot.version, member.id, slot.series_id, slot.season, member.file_ref,
             Expected(slot.official_name, slot.season, slot.episode_key, member.file_size,
@@ -508,7 +512,38 @@ class LegacyBinding:
             return decision
         logger.info("[legacy-binding] slot %s: the owner fills the official place with member %s: %s %s", slot_id,
                     member_id, decision.result.value, decision.code or "")
+        if decision.result is Result.DONE:
+            decision.followups = await self._shelve_siblings(slot_id, member_id)
         return decision
+
+    async def _shelve_siblings(self, slot_id: int, member_id: int) -> list[dict[str, Any]]:
+        """After a fill committed: the picked release's other videos of the
+        episode still waiting in the inbox (its other cuts) go to
+        ``.versions/``, one shelve op each. Each answer is kept; one that
+        did not shelve leaves its cut waiting in the inbox."""
+        async with self._turn():
+            picked = await self.session.get(SlotMember, member_id, populate_existing=True)
+            placed = None if picked is None or picked.file_ref is None else await self.session.get(
+                CloudFile, picked.file_ref, populate_existing=True)
+            if placed is None or placed.attempt_id is None:
+                return []
+            siblings = list((await self.session.execute(
+                select(SlotMember.id).join(CloudFile, CloudFile.id == SlotMember.file_ref)
+                .where(SlotMember.slot_id == slot_id, SlotMember.id != member_id,
+                       SlotMember.disposition == MemberDisposition.AWAITING_OWNER,
+                       CloudFile.attempt_id == placed.attempt_id, CloudFile.slot_id == slot_id,
+                       CloudFile.placement == Placement.INBOX, CloudFile.kind == FileKind.VIDEO)
+                .order_by(SlotMember.id))).scalars())
+        answers = []
+        for sibling in siblings:
+            try:
+                shelved = await self.ops.shelve(slot_id, sibling, None)
+            except DriveError as e:
+                shelved = Decision("shelve", Result.WAITING, slot_id, sibling, code="drive_error", detail=str(e))
+            logger.info("[legacy-binding] slot %s: the fill shelves member %s: %s %s", slot_id, sibling,
+                        shelved.result.value, shelved.code or "")
+            answers.append(shelved.json())
+        return answers
 
     def _fillable(self, target: _Target, shown_active_member_id: int, shown_slot_version: int) -> None:
         def refuse(result: Result, code: str, detail: str) -> _Refuse:

@@ -59,7 +59,7 @@ class TestP1TheOwnerConfirmsTheFilesTheyWereShown:
     async def test_the_candidates_are_listed_with_their_count_and_size(self, ow):  # noqa: F811
         attempt_id = await no_manifest(ow)
         first = (await waiting_attempts(ow))[attempt_id]
-        assert (first["actions"], first["candidates"]) == (["recheck"], None)
+        assert (first["actions"], first["candidates"]) == (["recheck", "abandon"], None)
         _, item = await offered_again(ow, attempt_id)
         candidates = item["candidates"]
         assert candidates["files"] == [{"path": "[A] Show - 03 [1080p]/Show - 03.mkv", "size": 700}]
@@ -80,7 +80,7 @@ class TestP1TheOwnerConfirmsTheFilesTheyWereShown:
         assert await ow.repo.manifest(row.info_hash) is None
         assert ow.names(SEASON) == []
         again = (await waiting_attempts(ow))[attempt_id]
-        assert (again["actions"], again["candidates"]) == (["recheck"], None)
+        assert (again["actions"], again["candidates"]) == (["recheck", "abandon"], None)
         stale = await ow.run(attempt_actions(ow), "confirm_files", attempt_id, shown)
         assert stale.result in (Result.CONFLICT, Result.REFUSED) and ow.names(SEASON) == []
 
@@ -129,7 +129,7 @@ class TestP1TheOwnerConfirmsTheFilesTheyWereShown:
         row.problem_detail = json.dumps(raw)
         await ow.session.commit()
         again = (await waiting_attempts(ow))[attempt_id]
-        assert again["confirmable"] and (again["actions"], again["candidates"]) == (["recheck"], None)
+        assert again["confirmable"] and (again["actions"], again["candidates"]) == (["recheck", "abandon"], None)
         decision = await ow.run(attempt_actions(ow), "confirm_files", attempt_id, item["candidates"]["fingerprint"])
         assert (decision.result, decision.code) == (Result.REFUSED, "not_confirmable")
         assert ow.names(SEASON) == []

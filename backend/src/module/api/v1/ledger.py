@@ -60,7 +60,7 @@ class Decide(BaseModel):
 
 class BatchItem(Decide):
     slot_id: int
-    action: Literal["replace", "reject", "keep", "switch", "take_back"]
+    action: Literal["replace", "reject", "keep", "switch", "take_back", "shelve"]
 
 
 class Batch(BaseModel):
@@ -180,7 +180,7 @@ async def decide_many(body: Batch, session: AsyncSession = Depends(get_db_sessio
 
 
 _EPISODE_ACTIONS = {"replace": "replace", "switch": "switch", "reject": "reject", "take-back": "take_back",
-                    "keep": "keep"}
+                    "keep": "keep", "shelve": "shelve"}
 
 
 @router.post("/episodes/{slot_id}/retry-subtitles")
@@ -207,14 +207,16 @@ async def bind_legacy_video(slot_id: int, body: BindLegacy, session: AsyncSessio
 async def fill_legacy_place(slot_id: int, body: FillLegacy, session: AsyncSession = Depends(get_db_session)):
     """The old version has no file ID and its audit found no video under the
     official name: put the one picked release there, after reading the
-    Season folder again. The old version stays on record and the release's
-    other cuts stay waiting."""
+    Season folder again. The old version stays on record; once the fill
+    committed, the release's other cuts of the episode go to ``.versions/``
+    (``followups``: one shelve answer each; one that did not shelve stays
+    waiting)."""
     return await _act(session, lambda ledger: ledger.binding.fill(
         slot_id, body.member_id, body.shown_active_member_id, body.fingerprint, body.shown_slot_version))
 
 
 @router.post("/episodes/{slot_id}/{action}")
-async def decide_one(slot_id: int, action: Literal["replace", "switch", "reject", "take-back", "keep"],
+async def decide_one(slot_id: int, action: Literal["replace", "switch", "reject", "take-back", "keep", "shelve"],
                      body: Decide, session: AsyncSession = Depends(get_db_session)):
     method = _EPISODE_ACTIONS[action]
     return await _act(session, lambda ledger: getattr(ledger.ops, method)(
@@ -281,3 +283,10 @@ async def restore_legacy_swap(swap_id: int, session: AsyncSession = Depends(get_
         return ledger
     decision, probe = await ledger.legacy.restore(swap_id)
     return _decision(decision, {"probe": probe.json()})
+
+
+@router.post("/legacy-swaps/{swap_id}/dismiss")
+async def dismiss_legacy_swap(swap_id: int, session: AsyncSession = Depends(get_db_session)):
+    """The owner leaves a leftover swap as it is: only the swap row is noted;
+    nothing in the cloud is read or written."""
+    return await _act(session, lambda ledger: ledger.legacy.dismiss(swap_id))

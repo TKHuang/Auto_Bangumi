@@ -75,7 +75,7 @@ async def nothing_moved(lib, old, shown: dict) -> None:
 
 
 @pytest.mark.parametrize("picked,other", [("tv", "uncensored"), ("uncensored", "tv")])
-async def test_the_picked_cut_alone_fills_the_empty_official_place(lib, api, picked, other):
+async def test_the_picked_cut_fills_the_official_place_and_its_other_cut_goes_to_the_shelf(lib, api, picked, other):
     old = await emptied(lib)
     shown = await audited(lib, api, old)
     chosen, sibling = cut(shown, picked), cut(shown, other)
@@ -85,36 +85,98 @@ async def test_the_picked_cut_alone_fills_the_empty_official_place(lib, api, pic
     body = reply.json()
     assert (reply.status_code, body["result"], body["action"], body["member_id"]) == (
         200, "done", "legacy_fill", chosen["member_id"])
+    (followup,) = body["followups"]
+    assert (followup["action"], followup["result"], followup["member_id"]) == ("shelve", "done", sibling["member_id"])
     after = await lib.view(old.slot_id)
     assert after["active"]["member_id"] == chosen["member_id"]
     assert after["active"]["file"]["placement"] == "official"
     assert after["legacy_binding"] is None and not after["legacy_without_file_id"]
     assert lib.drive.path_of(chosen["file"]["file_id"]) == f"{SEASON}/Show S01E01.mkv"
-    assert [m["member_id"] for m in after["awaiting"]] == [sibling["member_id"]]
-    assert after["awaiting"][0]["file"]["placement"] == "inbox"
-    assert lib.drive.path_of(sibling["file"]["file_id"]).startswith(f"{INBOX}/a/")
-    assert moved(lib) == {chosen["file"]["file_id"]}
-    (op,) = await lib.ops()
-    assert (op.kind.value, op.trigger.value, op.state.value) == ("place", "owner", "committed")
-    assert all(step.state.value == "verified" for step in await lib.steps(op.id))
+    assert after["awaiting"] == [] and not after["has_new_version"]
+    assert [m["member_id"] for m in after["shelf"]] == [sibling["member_id"]]
+    assert lib.drive.path_of(sibling["file"]["file_id"]).startswith(f"{SEASON}/.versions/Show S01E01 - ")
+    assert "Show S01E01.mkv" in lib.names(SEASON)
+    assert moved(lib) == {chosen["file"]["file_id"], sibling["file"]["file_id"]}
+    fill_op, shelve_op = await lib.ops()
+    assert (fill_op.kind.value, fill_op.trigger.value, fill_op.state.value) == ("place", "owner", "committed")
+    assert fill_op.season_scope is not None and shelve_op.season_scope is None
+    assert {s.file_ref for s in await lib.steps(fill_op.id)} == {chosen["file"]["file_ref"]}
+    assert (shelve_op.kind.value, shelve_op.trigger.value, shelve_op.state.value) == ("place", "owner", "committed")
+    assert {s.file_ref for s in await lib.steps(shelve_op.id)} == {sibling["file"]["file_ref"]}
+    for op in (fill_op, shelve_op):
+        assert all(step.state.value == "verified" for step in await lib.steps(op.id))
     kept = await lib.rows(SlotMember, SlotMember.id == old.member_id)
     assert kept and kept[0].file_ref is None and kept[0].disposition is not MemberDisposition.REJECTED
     assert await lib.rows(LegacyBindCandidate, LegacyBindCandidate.slot_member_id == old.member_id)
     assert (await lib.slot("E01")).active_member_id == chosen["member_id"]
 
 
-async def test_after_a_fill_the_other_cut_takes_the_usual_replace(lib, api):
+async def test_after_a_fill_the_shelved_cut_takes_the_usual_switch(lib, api):
     old = await emptied(lib)
     shown = await audited(lib, api, old)
     assert (await fill(api, old, fill_body(shown, cut(shown, "tv")["member_id"]))).status_code == 200
     after = await lib.view(old.slot_id)
-    url = f"/api/v1/ledger/episodes/{old.slot_id}/replace"
+    url = f"/api/v1/ledger/episodes/{old.slot_id}/switch"
     reply = await api.post(url, json={"member_id": cut(shown, "uncensored")["member_id"],
                                       "shown_slot_version": after["slot_version"]})
     assert (reply.status_code, reply.json()["result"]) == (200, "done")
     final = await lib.view(old.slot_id)
     assert final["active"]["edition_kind"] == "uncensored"
     assert [m["edition_kind"] for m in final["shelf"]] == ["tv"]
+
+
+async def test_an_other_cut_that_cannot_be_shelved_stays_waiting_with_its_reason(lib, api):
+    old = await emptied(lib)
+    shown = await audited(lib, api, old)
+    chosen, sibling = cut(shown, "uncensored"), cut(shown, "tv")
+    versions = lib.make(f"{SEASON}/.versions")
+    lib.drive.break_listing(versions)
+
+    reply = await fill(api, old, fill_body(shown, chosen["member_id"]))
+
+    body = reply.json()
+    assert (reply.status_code, body["result"]) == (200, "done")
+    (followup,) = body["followups"]
+    assert (followup["result"], followup["code"], followup["member_id"]) == (
+        "waiting", "listing_incomplete", sibling["member_id"])
+    after = await lib.view(old.slot_id)
+    assert after["active"]["member_id"] == chosen["member_id"]
+    (waiting,) = after["awaiting"]
+    assert waiting["member_id"] == sibling["member_id"] and waiting["extra_cut"] is True
+    assert lib.drive.path_of(sibling["file"]["file_id"]).startswith(f"{INBOX}/a/")
+    assert len(await lib.ops()) == 1
+
+
+async def test_an_other_cut_left_waiting_after_a_fill_leaves_the_inbox_in_one_shelve(lib, api):
+    """Prod's 令和 E01: the fill committed through the owner's retry, so its
+    TV cut still waited as a new version beside the uncensored one."""
+    old, shown, chosen, sibling, op_id = await refused_once(lib, api, picked="uncensored")
+    assert (await retry(api, op_id)).json()["result"] == "done"
+    after = await lib.view(old.slot_id)
+    (waiting,) = after["awaiting"]
+    assert waiting["member_id"] == sibling["member_id"] and waiting["extra_cut"] is True
+    assert after["active"]["member_id"] == chosen["member_id"] and after["active"]["extra_cut"] is False
+    lib.drive.write_calls.clear()
+
+    reply = await api.post(f"/api/v1/ledger/episodes/{old.slot_id}/shelve",
+                           json={"member_id": sibling["member_id"], "shown_slot_version": after["slot_version"]})
+
+    assert (reply.status_code, reply.json()["result"], reply.json()["action"]) == (200, "done", "shelve")
+    final = await lib.view(old.slot_id)
+    assert final["awaiting"] == [] and not final["has_new_version"]
+    assert final["active"]["member_id"] == chosen["member_id"]
+    assert [m["member_id"] for m in final["shelf"]] == [sibling["member_id"]]
+    assert lib.drive.path_of(chosen["file"]["file_id"]) == f"{SEASON}/Show S01E01.mkv"
+    assert lib.drive.path_of(sibling["file"]["file_id"]).startswith(f"{SEASON}/.versions/Show S01E01 - ")
+    assert moved(lib) == {sibling["file"]["file_id"]}
+    attention = (await api.get("/api/v1/ledger/attention")).json()
+    assert attention["legacy_bindings"] == [] and attention["ops"] == []
+    lib.drive.write_calls.clear()
+    stale = await api.post(f"/api/v1/ledger/episodes/{old.slot_id}/reject",
+                           json={"member_id": sibling["member_id"], "shown_slot_version": after["slot_version"]})
+    assert (stale.status_code, stale.json()["code"]) == (409, "version_conflict")
+    assert lib.drive.write_calls == []
+    assert lib.drive.path_of(sibling["file"]["file_id"]).startswith(f"{SEASON}/.versions/")
 
 
 @pytest.mark.parametrize("name,mime,status,code", [
@@ -444,7 +506,8 @@ async def test_the_op_keeps_the_scope_the_fill_approved(lib, api):
     old = await emptied(lib)
     shown = await audited(lib, api, old)
     assert (await fill(api, old, fill_body(shown, cut(shown, "tv")["member_id"]))).status_code == 200
-    (op,) = await lib.ops()
+    op, shelved = await lib.ops()
+    assert shelved.season_scope is None
     assert json.loads(op.season_scope) == {
         "account_key": lib.drive.account_key, "season_path": SEASON, "season_folder_id": lib.folder(SEASON),
         "slot_id": old.slot_id, "official_name": "Show S01E01.mkv"}

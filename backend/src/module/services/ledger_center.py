@@ -72,7 +72,7 @@ from module.services.ledger_ops import (
     pending_subtitles,
 )
 from module.services.legacy_binding import binding_views, old_subtitle_views
-from module.services.legacy_swaps import RESTORED, is_leftover, swap_json
+from module.services.legacy_swaps import open_leftover, swap_json
 from module.services.version_center import episode_label, member_labels
 
 logger = logging.getLogger(__name__)
@@ -148,6 +148,15 @@ class _View:
         labels = member_labels(members)
         active = next((m for m in members if m.id == slot.active_member_id), None)
         active_file = files.get(active.file_ref) if active is not None and active.file_ref else None
+        playing = (active_file if active_file is not None and Placement(active_file.placement) is Placement.OFFICIAL
+                   and active_file.attempt_id is not None else None)
+
+        def extra_cut(m: SlotMember) -> bool:
+            """A waiting video of the very download whose other cut already
+            plays as the official video: only another cut of it."""
+            row = files.get(m.file_ref) if m.file_ref else None
+            return (playing is not None and m.id != slot.active_member_id and row is not None
+                    and Placement(row.placement) is Placement.INBOX and row.attempt_id == playing.attempt_id)
 
         def member(m: SlotMember) -> dict[str, Any]:
             torrent = torrents.get(m.torrent_id)
@@ -162,6 +171,7 @@ class _View:
                 "is_active": m.id == slot.active_member_id, "first_seen_at": _iso(m.first_seen_at),
                 "file_size": m.file_size, "file": file_json(files.get(m.file_ref)) if m.file_ref else None,
                 "kept_current_at": _iso(m.kept_current_at),
+                "extra_cut": extra_cut(m),
             }
 
         def where(m: SlotMember) -> Optional[Placement]:
@@ -284,12 +294,10 @@ async def _waiting_op(session: AsyncSession, op: LedgerOp) -> dict[str, Any]:
 
 _ATTEMPT_ACTIONS: dict[AttemptProblem, list[str]] = {
     AttemptProblem.AMBIGUOUS_EPISODE: ["assign_episode", "abandon"],
-    AttemptProblem.MANIFEST_MISSING: ["recheck"],
-    AttemptProblem.WAITING_LISTING: ["recheck"],
-    AttemptProblem.INCOMPLETE_LISTING: ["recheck"],
-    AttemptProblem.NO_MEDIA: ["recheck", "abandon"],
-    AttemptProblem.NO_EXTENSION: ["recheck", "abandon"],
 }
+_ANY_PROBLEM = ["recheck", "abandon"]
+"""Every other problem: check again, or give the attempt up (its files stay
+where they are). No attempt that waits for the owner is offered nothing."""
 
 
 async def _attempt_json(session: AsyncSession, attempt: DownloadAttempt,
@@ -297,7 +305,7 @@ async def _attempt_json(session: AsyncSession, attempt: DownloadAttempt,
     note = InventoryNote.read(attempt.problem_detail)
     problem = AttemptProblem(attempt.problem) if attempt.problem else None
     state = AttemptState(attempt.state)
-    actions = list(_ATTEMPT_ACTIONS.get(problem, []))
+    actions = list(_ATTEMPT_ACTIONS.get(problem, _ANY_PROBLEM))
     offered = offered_files(note) if problem is AttemptProblem.MANIFEST_MISSING else None
     if offered is not None and state is AttemptState.INVENTORYING:
         actions.insert(0, "confirm_files")
@@ -393,8 +401,8 @@ async def attention(session: AsyncSession, *, account_key: Optional[str] = None)
         })
     swaps = list((await session.execute(select(VersionSwap).order_by(VersionSwap.id))).scalars())
     slots = await _rows(session, EpisodeSlot, EpisodeSlot.id, (w.slot_id for w in swaps))
-    leftovers = [swap_json(w, slots.get(w.slot_id)) for w in swaps
-                 if is_leftover(w) and w.error_code != RESTORED]
+    leftovers = [swap_json(w, slots.get(w.slot_id), swaps) for w in swaps
+                 if open_leftover(w, swaps, slots.get(w.slot_id))]
     bindings = await _legacy_bindings(session)
     return {
         "ops": ops, "attempts": attempt_items, "subtitles": subtitles, "legacy_swaps": leftovers,

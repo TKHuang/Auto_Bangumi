@@ -81,7 +81,7 @@ class TestLegacySwaps:
         swap_id, slot_id, _, old = await leftover_swap(ow)
         listed = await list_swaps(ow.session)
         await ow.session.commit()
-        assert [(s["swap_id"], s["leftover"], s["actions"]) for s in listed] == [(swap_id, True, ["probe", "restore"])]
+        assert [(s["swap_id"], s["leftover"], s["actions"]) for s in listed] == [(swap_id, True, ["probe", "restore", "dismiss"])]
         (item,) = (await attention(ow))["legacy_swaps"]
         assert (item["swap_id"], item["retired_file_id"], item["slot_id"]) == (swap_id, old, slot_id)
 

@@ -23,18 +23,29 @@ read-only; for such a leftover:
   it is the slot's official video again, and the commit of that op notes
   the restore on the swap row in the same turn, whichever run finishes it
   (this request or a later tick). Nothing here runs by itself.
+* ``dismiss`` is the owner's other click: "leave it". It writes
+  ``error_code='dismissed_by_owner'`` on the swap row and nothing else; the
+  retired file stays wherever PikPak keeps it, and no restore is offered
+  any more.
+
+A failed swap is settled, and listed in History only, once a later swap of
+the same episode finished (``done``) or the episode's official version is
+already the one it switched to (prod's ``version_swap.id=1``, failed
+``name_taken`` and followed three minutes later by ``id=4`` to the same
+release): its retired file is an old version the episode no longer needs.
 """
 
 from __future__ import annotations
 
 import logging
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Iterable
 from contextlib import asynccontextmanager
 from dataclasses import asdict, dataclass, field
 from typing import Any, Optional
 
-from sqlalchemy import select, update
+from sqlalchemy import exists, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy.orm import aliased
 
 from module.concurrency.mutation import downloader_lane, serialized
 from module.domain.inbox_paths import clean_cloud_path
@@ -73,6 +84,8 @@ from module.services.legacy_scope import season_rule_paths
 logger = logging.getLogger(__name__)
 
 RESTORED = RESTORED_BY_OWNER
+DISMISSED = "dismissed_by_owner"
+SETTLED_BY_OWNER = (RESTORED, DISMISSED)
 
 
 def is_leftover(swap: VersionSwap) -> bool:
@@ -80,11 +93,48 @@ def is_leftover(swap: VersionSwap) -> bool:
     return SwapStep(swap.step) is SwapStep.FAILED and bool(swap.retired_file_id)
 
 
+def superseded_by(swap: VersionSwap, swaps: Iterable[VersionSwap], slot: Optional[EpisodeSlot]) -> Optional[str]:
+    """Why a failed swap no longer needs the owner: ``later_swap_done:<id>``
+    when a later swap of its episode finished, ``target_in_place`` when the
+    episode's official version is the one it switched to; else None."""
+    if SwapStep(swap.step) is not SwapStep.FAILED:
+        return None
+    for later in swaps:
+        if later.slot_id == swap.slot_id and later.id > swap.id and SwapStep(later.step) is SwapStep.DONE:
+            return f"later_swap_done:{later.id}"
+    if slot is not None and swap.to_member_id is not None and slot.active_member_id == swap.to_member_id:
+        return "target_in_place"
+    return None
+
+
+def unsettled_swap_clauses() -> tuple:
+    """``superseded_by`` and the owner's restore or dismiss as SQL over
+    ``VersionSwap``: a swap row none of them settled."""
+    later = aliased(VersionSwap)
+    return (
+        VersionSwap.error_code.is_distinct_from(RESTORED),
+        VersionSwap.error_code.is_distinct_from(DISMISSED),
+        ~exists().where(later.slot_id == VersionSwap.slot_id, later.id > VersionSwap.id,
+                        later.step == SwapStep.DONE),
+        ~exists().where(EpisodeSlot.id == VersionSwap.slot_id, VersionSwap.to_member_id.is_not(None),
+                        EpisodeSlot.active_member_id == VersionSwap.to_member_id),
+    )
+
+
+def open_leftover(swap: VersionSwap, swaps: Iterable[VersionSwap], slot: Optional[EpisodeSlot]) -> bool:
+    """A leftover the owner still has to settle: not restored or dismissed,
+    and not superseded."""
+    return (is_leftover(swap) and swap.error_code not in SETTLED_BY_OWNER
+            and superseded_by(swap, swaps, slot) is None)
+
+
 def _iso(value) -> Optional[str]:
     return value.isoformat() if value else None
 
 
-def swap_json(swap: VersionSwap, slot: Optional[EpisodeSlot]) -> dict[str, Any]:
+def swap_json(swap: VersionSwap, slot: Optional[EpisodeSlot], swaps: Iterable[VersionSwap] = ()) -> dict[str, Any]:
+    swaps = list(swaps)
+    leftover = open_leftover(swap, swaps, slot)
     return {
         "swap_id": swap.id, "slot_id": swap.slot_id,
         "episode_key": slot.episode_key if slot else None,
@@ -93,9 +143,10 @@ def swap_json(swap: VersionSwap, slot: Optional[EpisodeSlot]) -> dict[str, Any]:
         "trigger": SwapTrigger(swap.trigger).value, "step": SwapStep(swap.step).value,
         "error_code": swap.error_code, "error_detail": swap.error_detail,
         "retired_file_id": swap.retired_file_id, "retired_action": swap.retired_action,
-        "leftover": is_leftover(swap) and swap.error_code != RESTORED,
+        "leftover": leftover,
+        "superseded_by": superseded_by(swap, swaps, slot) if is_leftover(swap) else None,
         "created_at": _iso(swap.created_at), "finished_at": _iso(swap.finished_at),
-        "actions": ["probe", "restore"] if is_leftover(swap) and swap.error_code != RESTORED else [],
+        "actions": ["probe", "restore", "dismiss"] if leftover else [],
     }
 
 
@@ -104,7 +155,7 @@ async def list_swaps(session: AsyncSession) -> list[dict[str, Any]]:
     swaps = list((await session.execute(select(VersionSwap).order_by(VersionSwap.id.desc()))).scalars())
     slots = {s.id: s for s in (await session.execute(
         select(EpisodeSlot).where(EpisodeSlot.id.in_({w.slot_id for w in swaps})))).scalars()} if swaps else {}
-    return [swap_json(w, slots.get(w.slot_id)) for w in swaps]
+    return [swap_json(w, slots.get(w.slot_id), swaps) for w in swaps]
 
 
 @dataclass
@@ -165,11 +216,15 @@ class LegacySwaps:
         swap = await self.session.get(VersionSwap, swap_id, populate_existing=True)
         if swap is None:
             return None, [], "not_found"
-        if not is_leftover(swap) or swap.error_code == RESTORED:
+        if not is_leftover(swap) or swap.error_code in SETTLED_BY_OWNER:
             return None, [], "nothing_to_restore"
         slot = await self.session.get(EpisodeSlot, swap.slot_id, populate_existing=True)
         if slot is None:
             return None, [], "episode_gone"
+        others = list((await self.session.execute(
+            select(VersionSwap).where(VersionSwap.slot_id == swap.slot_id))).scalars())
+        if superseded_by(swap, others, slot) is not None:
+            return None, [], "superseded"
         extension = None
         if swap.from_member_id is not None:
             member = await self.session.get(SlotMember, swap.from_member_id, populate_existing=True)
@@ -268,6 +323,34 @@ class LegacySwaps:
         except DriveError as e:
             logger.info("[legacy-swap] swap %s: %s cannot be read: %s", swap.id, swap.season_path, e)
             return None
+
+    async def dismiss(self, swap_id: int) -> Decision:
+        """The owner leaves a leftover as it is: only the swap row is noted
+        (``dismissed_by_owner``), in one queue turn. Nothing in the cloud is
+        read or written; a restore op of the swap still open refuses it."""
+        action = "dismiss_legacy_swap"
+        async with self._turn():
+            swap = await self.session.get(VersionSwap, swap_id, populate_existing=True)
+            if swap is None:
+                return Decision(action, Result.REFUSED, code="not_found")
+            if not is_leftover(swap) or swap.error_code in SETTLED_BY_OWNER:
+                return Decision(action, Result.REFUSED, swap.slot_id, code="nothing_to_dismiss")
+            open_op = await self.session.scalar(
+                select(LedgerOp.id).where(LedgerOp.legacy_swap_id == swap_id,
+                                          LedgerOp.state.not_in([OpState.COMMITTED, OpState.ROLLED_BACK])).limit(1))
+            if open_op is not None:
+                return Decision(action, Result.CONFLICT, swap.slot_id, op_id=open_op, code="op_in_flight",
+                                detail=f"op {open_op} is restoring this swap's file")
+            noted = await self.session.execute(
+                update(VersionSwap).where(VersionSwap.id == swap_id, VersionSwap.step == SwapStep.FAILED,
+                                          VersionSwap.error_code.is_distinct_from(RESTORED),
+                                          VersionSwap.error_code.is_distinct_from(DISMISSED))
+                .values(error_code=DISMISSED).execution_options(synchronize_session=False))
+            if noted.rowcount != 1:
+                return Decision(action, Result.CONFLICT, swap.slot_id, code="changed")
+            slot_id, member_id = swap.slot_id, swap.from_member_id
+        logger.info("[legacy-swap] swap %s dismissed by the owner", swap_id)
+        return Decision(action, Result.DONE, slot_id, member_id)
 
     async def restore(self, swap_id: int) -> tuple[Decision, Probe]:
         """The owner's one click: a fresh probe, then, only when it is safe,

@@ -125,9 +125,10 @@ still ``planned`` (its folder refused, or a restart before it) that is
 stopped or waits has written nothing; a fill stopped there goes
 ``needs_owner`` with no folder, and the owner's retry makes it after the
 read passes. A fill is told by its op, not only by ``season_scope``: a
-PLACE the owner started that moves a video (``_fill_of``; the only other
-owner PLACE, ``plan_subtitles``, moves subtitles alone, and a tidy's PLACE
-is ``auto``). A fill whose scope is missing (an op of 9c184671, opened
+PLACE the owner started that moves a video under the official name
+(``_fill_of``; the other owner PLACEs, ``plan_subtitles`` and
+``plan_shelve``, move subtitles alone or a video to ``.versions/`` only,
+and a tidy's PLACE is ``auto``). A fill whose scope is missing (an op of 9c184671, opened
 before migration 0022) or cannot be read has no approved folder to read
 again: before each new write it stops ``fill_scope_missing``, nothing sent,
 every time; the scope is never guessed from the folder as it is now. A
@@ -314,13 +315,15 @@ def _fill_of(op: LedgerOp, steps: Collection["_Step"], kinds: Mapping[int, FileK
     """What an owner's ``legacy-fill`` must read before each new write: the
     ``FillScope`` it kept, ``NO_SCOPE`` when that is missing or unreadable;
     None for any other op. A fill is a PLACE the owner started that moves a
-    video (``plan_fill``): the only other owner PLACE (``plan_subtitles``)
-    moves subtitles alone and a tidy's PLACE is ``auto``, before 9c184671 as
-    now, so a fill of 9c184671 without ``season_scope`` is still told."""
+    video under the official name (``plan_fill``): the other owner PLACEs
+    move subtitles alone (``plan_subtitles``) or a video to ``.versions/``
+    only (``plan_shelve``), and a tidy's PLACE is ``auto``, before 9c184671
+    as now, so a fill of 9c184671 without ``season_scope`` is still told."""
     if op.season_scope is not None:
         return FillScope.read(op.season_scope) or NO_SCOPE
     if OpKind(op.kind) is OpKind.PLACE and OpTrigger(op.trigger) is OpTrigger.OWNER and any(
-            s.original and kinds.get(s.file_ref) is FileKind.VIDEO for s in steps):
+            s.original and kinds.get(s.file_ref) is FileKind.VIDEO and s.to_placement is Placement.OFFICIAL
+            for s in steps):
         return NO_SCOPE
     return None
 
