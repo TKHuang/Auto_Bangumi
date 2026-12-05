@@ -103,6 +103,48 @@ def test_two_full_videos_no_edition_tells_apart_are_ambiguous():
     assert {v.slot_id for v in result.verdicts} == {None}
 
 
+REIWA = "令和的斑小姐"
+
+
+def reiwa_release(ep):
+    return f"[TV版&无修版] {REIWA} - EP{ep} [简／繁] (1080p H.264 AAC SRTx2)"
+
+
+@pytest.mark.parametrize("ep,tv_size,uncut_size", [(11, 752_730_106, 1_446_775_045), (12, 752_786_470, 1_448_703_267)])
+def test_a_file_named_tv_in_a_folder_naming_both_editions_is_the_tv_cut(ep, tv_size, uncut_size):
+    root = reiwa_release(ep)
+    files = [video(1, f"{root}/【7月】{REIWA} {ep}【TV Ver.】.mp4", tv_size),
+             video(2, f"{root}/【7月】{REIWA} {ep}【在令和时代这样没问题吗！？Ver.】.mp4", uncut_size)]
+    result = classify_attempt(files, root, {ep: 100 + ep})
+    assert result.problem is None
+    got = {v.file_ref: (v.slot_id, v.edition, v.label) for v in result.verdicts}
+    assert got == {1: (100 + ep, EditionKind.TV, "TV Ver"),
+                   2: (100 + ep, EditionKind.UNCENSORED, "在令和时代这样没问题吗！？Ver")}
+
+
+@pytest.mark.parametrize("names", [
+    ("Show - 10 [A].mkv", "Show - 10 [B].mkv"),
+    ("Show - 10 [TV][无修].mkv", "Show - 10 [B].mkv"),
+    ("Show - 10 [TV].mkv", "Show - 10 [TV 2].mkv"),
+], ids=["no-tag", "both-tags", "two-tv"])
+def test_videos_whose_own_names_tell_no_editions_apart_in_a_folder_naming_both_stay_ambiguous(names):
+    root = "[Sub] Show - 10 [TV版&无修版]"
+    files = [video(i, f"{root}/{name}") for i, name in enumerate(names, start=1)]
+    result = classify_attempt(files, root, SLOTS)
+    assert result.problem is AttemptProblem.AMBIGUOUS_EPISODE
+    assert {(v.slot_id, v.edition) for v in result.verdicts} == {(None, None)}
+
+
+def test_a_folder_naming_one_edition_still_decides_and_a_name_that_disagrees_with_it_is_ambiguous():
+    root = "[Sub] Show - 10"
+    by_folder = classify_attempt([video(1, f"{root}/TV/Show - 10.mkv"), video(2, f"{root}/无修/Show - 10.mkv")],
+                                 root, SLOTS)
+    assert {v.file_ref: v.edition for v in by_folder.verdicts} == {1: EditionKind.TV, 2: EditionKind.UNCENSORED}
+    clash = classify_attempt([video(1, f"{root}/无修/Show - 10 [TV].mkv"), video(2, f"{root}/x/Show - 10.mkv")],
+                             root, SLOTS)
+    assert clash.problem is AttemptProblem.AMBIGUOUS_EPISODE
+
+
 def test_an_attempt_with_no_video_says_why():
     unknown = classify_attempt([AttemptFile(1, "Reiwa - 11", 5, FileKind.UNKNOWN)], "Reiwa - 11", SLOTS)
     assert unknown.problem is AttemptProblem.NO_EXTENSION

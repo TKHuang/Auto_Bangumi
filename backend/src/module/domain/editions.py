@@ -85,6 +85,14 @@ def own_kind(text: str) -> EditionKind:
     return EditionKind.OTHER
 
 
+def _file_kind(f: EditionFile) -> EditionKind:
+    """A folder that names both editions (``[TV版&无修版] Show - 11/``) holds
+    both, so it says nothing of one video in it: the video's own name decides."""
+    if has_uncensored_keyword(f.folder) and has_tv_tag(f.folder):
+        return own_kind(_stem(f.name))
+    return own_kind(f"{f.folder} {_stem(f.name)}")
+
+
 def kind_label(kind: EditionKind) -> Optional[str]:
     return {EditionKind.UNCENSORED: UNCENSORED_LABEL, EditionKind.TV: TV_LABEL}.get(EditionKind(kind))
 
@@ -106,8 +114,8 @@ def classify(files: Sequence[EditionFile], context: str) -> dict[Hashable, Editi
 
     A video's own name and folder decide first. When only the torrent names
     the uncensored cut, the videos that are not the TV cut are it. Sizes
-    never decide a kind."""
-    kinds = {f.key: own_kind(f"{f.folder} {_stem(f.name)}") for f in files}
+    never decide a kind. A folder that names both editions decides nothing."""
+    kinds = {f.key: _file_kind(f) for f in files}
     if has_uncensored_keyword(context) and any(k is EditionKind.TV for k in kinds.values()):
         return {
             key: EditionKind.UNCENSORED if kind is EditionKind.OTHER else kind
