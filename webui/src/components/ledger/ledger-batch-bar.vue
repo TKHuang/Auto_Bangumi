@@ -10,6 +10,7 @@ const { t } = useMyI18n();
 const ORDER: readonly LedgerAction[] = [
   'replace',
   'switch',
+  'shelve',
   'take_back',
   'reject',
   'keep',

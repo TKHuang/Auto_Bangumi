@@ -67,12 +67,31 @@ export function useLedgerBatch(
     for (const episode of episodes) {
       const [member, ...others] = episode.awaiting;
       if (!member || others.length > 0) continue;
+      // Another cut of the very download that plays is shelved, not swapped in.
+      if (member.extra_cut) continue;
       if (blockReason(episode, member, 'replace')) continue;
       if (
         selection.value[episode.slot_id]?.members[member.member_id] !==
         'replace'
       ) {
         choose(episode, member.member_id, 'replace');
+      }
+    }
+  }
+
+  /** Pick shelve for every waiting extra cut of an episode that already plays. */
+  function shelveExtras(episodes: readonly LedgerEpisode[]) {
+    if (locked()) return;
+    for (const episode of episodes) {
+      for (const member of episode.awaiting) {
+        if (!member.extra_cut) continue;
+        if (blockReason(episode, member, 'shelve')) continue;
+        if (
+          selection.value[episode.slot_id]?.members[member.member_id] !==
+          'shelve'
+        ) {
+          choose(episode, member.member_id, 'shelve');
+        }
       }
     }
   }
@@ -169,6 +188,7 @@ export function useLedgerBatch(
     choose,
     keep,
     replaceAll,
+    shelveExtras,
     keepAll,
     clear,
     prune,

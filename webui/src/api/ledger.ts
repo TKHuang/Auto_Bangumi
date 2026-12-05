@@ -157,4 +157,9 @@ export const apiLedger = {
   restoreSwap(swapId: number) {
     return decision(`api/v1/ledger/legacy-swaps/${swapId}/restore`);
   },
+
+  /** Leave a leftover swap as it is: only its row is noted, nothing moves. */
+  dismissSwap(swapId: number) {
+    return decision(`api/v1/ledger/legacy-swaps/${swapId}/dismiss`);
+  },
 };

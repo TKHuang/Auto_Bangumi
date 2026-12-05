@@ -6,7 +6,7 @@
 import type { MemberFileState, SwapStep, SwapTrigger } from './episode-version';
 
 export type LedgerAction =
-  'replace' | 'switch' | 'reject' | 'keep' | 'take_back';
+  'replace' | 'switch' | 'reject' | 'keep' | 'take_back' | 'shelve';
 
 export type LedgerResult =
   | 'done'
@@ -75,6 +75,11 @@ export interface LedgerMember {
   file: LedgerFile | null;
   /** When the owner kept the official video over this waiting release. */
   kept_current_at: string | null;
+  /**
+   * A waiting video of the very download whose other cut already plays as
+   * the official video: an extra cut, not a new version of the episode.
+   */
+  extra_cut?: boolean;
 }
 
 export interface RejectedMember extends LedgerMember {
@@ -280,9 +285,11 @@ export interface LegacySwap {
   retired_file_id: string | null;
   retired_action: 'trash' | 'delete' | null;
   leftover: boolean;
+  /** Why a failed swap no longer needs the owner (a later swap finished). */
+  superseded_by?: string | null;
   created_at: string | null;
   finished_at: string | null;
-  actions: ('probe' | 'restore')[];
+  actions: ('probe' | 'restore' | 'dismiss')[];
 }
 
 export interface LedgerAttention {
@@ -329,6 +336,8 @@ export interface LedgerDecision {
   code: string | null;
   detail: string;
   probe?: LegacyProbe;
+  /** What the same request did next: a fill shelves the release's other cuts. */
+  followups?: LedgerDecision[];
 }
 
 export interface BatchItem {

@@ -28,12 +28,15 @@ const props = withDefaults(
     oldSwapSlots?: ReadonlySet<number>;
     /** The episode's op stopped and is listed under what needs the owner. */
     stopped?: boolean;
+    /** Name the show in the title (the card stands outside its show's list). */
+    withShow?: boolean;
   }>(),
   {
     pick: null,
     locked: false,
     oldSwapSlots: () => new Set<number>(),
     stopped: false,
+    withShow: false,
   }
 );
 
@@ -83,6 +86,23 @@ function why(member: LedgerMember, action: MemberAction) {
   const reason = blocked(member, action);
   return reason ? t(`ledger.blocked.${reason}`) : undefined;
 }
+
+/** Shelving is offered where it can run: the official video is the ledger's. */
+function shelvable(member: LedgerMember) {
+  return member.extra_cut === true || blocked(member, 'shelve') === null;
+}
+
+/**
+ * What the owner can do about an old episode a new release waits for, in
+ * plain words: fill its empty place, or answer the release itself.
+ */
+const whatNow = computed(() => {
+  if (props.view === 'shelf' || props.stopped || episode.value.busy) {
+    return null;
+  }
+  if (!episode.value.legacy_binding || awaiting.value.length === 0) return null;
+  return fillOffered(episode.value) ? 'fill' : 'decide';
+});
 
 /** A reason that is not already said by the episode's own notice. */
 function ownBlock(member: LedgerMember) {
@@ -138,7 +158,14 @@ async function fill(member: LedgerMember) {
   const answer = await store.act(fillKey.value, () =>
     apiLedger.fillLegacy(episode.value.slot_id, body)
   );
-  if (answer?.result === 'done') message.success(t('ledger.fill.done'));
+  if (answer?.result === 'done') {
+    const others = answer.followups ?? [];
+    const left = others.filter((f) => f.result !== 'done').length;
+    if (left > 0)
+      message.warning(t('ledger.fill.left_waiting', { count: left }));
+    else if (others.length > 0) message.success(t('ledger.fill.done_shelved'));
+    else message.success(t('ledger.fill.done'));
+  }
   emit('changed');
 }
 
@@ -178,6 +205,7 @@ const outcome = computed(() => {
   >
     <header class="lg-card__head">
       <h3 class="lg-card__title">
+        <template v-if="withShow">{{ entry.show.title }}</template>
         {{ episode.label }}
         <span class="lg-card__sub">{{ episode.official_name }}</span>
       </h3>
@@ -199,11 +227,18 @@ const outcome = computed(() => {
       {{ $t('ledger.episode.busy') }}
     </div>
     <div
-      v-else-if="note"
+      v-else-if="note && !whatNow"
       class="lg-note lg-note--warn"
       data-testid="official-note"
     >
       {{ $t(`ledger.official_note.${note}`) }}
+    </div>
+    <div
+      v-if="whatNow"
+      class="lg-note lg-note--guide"
+      :data-testid="`what-now-${whatNow}`"
+    >
+      {{ $t(`ledger.legacy.what_now.${whatNow}`) }}
     </div>
 
     <div class="lg-row lg-row--current">
@@ -272,11 +307,31 @@ const outcome = computed(() => {
       class="lg-row"
       :data-testid="`awaiting-${member.member_id}`"
     >
-      <div class="lg-row__label lg-row__label--new">
-        {{ $t('ledger.new_release') }}
+      <div
+        class="lg-row__label"
+        :class="
+          member.extra_cut ? 'lg-row__label--extra' : 'lg-row__label--new'
+        "
+      >
+        {{
+          $t(member.extra_cut ? 'ledger.extra_cut.label' : 'ledger.new_release')
+        }}
       </div>
       <LedgerFile :member="member" />
       <div class="lg-row__actions">
+        <button
+          v-if="shelvable(member)"
+          type="button"
+          class="lg-choice"
+          :class="{ 'lg-choice--on': chosen(member, 'shelve') }"
+          :aria-pressed="chosen(member, 'shelve')"
+          :disabled="disabled(member, 'shelve')"
+          :title="why(member, 'shelve')"
+          data-testid="pick-shelve"
+          @click="emit('choose', member.member_id, 'shelve')"
+        >
+          {{ $t('ledger.action.shelve') }}
+        </button>
         <button
           type="button"
           class="lg-choice"
@@ -346,6 +401,17 @@ const outcome = computed(() => {
           </button>
         </div>
       </div>
+      <div
+        v-if="member.extra_cut"
+        class="lg-row__why lg-row__why--extra"
+        data-testid="extra-cut-note"
+      >
+        {{
+          $t('ledger.extra_cut.note', {
+            current: memberFileName(episode.active) ?? $t('ledger.no_video'),
+          })
+        }}
+      </div>
       <div v-if="ownBlock(member)" class="lg-row__why">
         {{ $t(`ledger.blocked.${ownBlock(member)}`) }}
       </div>
@@ -360,6 +426,19 @@ const outcome = computed(() => {
       <div class="lg-row__label">{{ $t('ledger.set_aside') }}</div>
       <LedgerFile :member="member" />
       <div class="lg-row__actions">
+        <button
+          v-if="shelvable(member)"
+          type="button"
+          class="lg-choice"
+          :class="{ 'lg-choice--on': chosen(member, 'shelve') }"
+          :aria-pressed="chosen(member, 'shelve')"
+          :disabled="disabled(member, 'shelve')"
+          :title="why(member, 'shelve')"
+          data-testid="pick-shelve"
+          @click="emit('choose', member.member_id, 'shelve')"
+        >
+          {{ $t('ledger.action.shelve') }}
+        </button>
         <button
           type="button"
           class="lg-choice"

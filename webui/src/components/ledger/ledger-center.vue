@@ -1,5 +1,10 @@
 <script lang="ts" setup>
-import type { OpAction, WaitingAttempt, WaitingOp } from '#/ledger';
+import type {
+  WaitingBinding,
+  OpAction,
+  WaitingAttempt,
+  WaitingOp,
+} from '#/ledger';
 import type { RenameConflict, VersionConflict } from '#/episode-version';
 import LedgerAttemptCard from './ledger-attempt-card.vue';
 import LedgerBatchBar from './ledger-batch-bar.vue';
@@ -103,6 +108,12 @@ const shelfShows = computed(() =>
   })
 );
 const newEpisodes = computed(() => newShows.value.flatMap((s) => s.episodes));
+/** Waiting cuts of a download whose other cut already plays. */
+const extraCuts = computed(
+  () =>
+    newEpisodes.value.flatMap((e) => e.awaiting.filter((m) => m.extra_cut))
+      .length
+);
 /**
  * Every episode whose video in use is from before the ledger and unbound, so
  * the owner can look at one when they choose. Nothing looks at them all.
@@ -166,6 +177,23 @@ const tabs = computed(() => [
 
 function entryOf(slotId: number | undefined) {
   return slotId === undefined ? undefined : entries.value.get(slotId);
+}
+
+/** An old episode under Needs you, as the episode list shows it when it can. */
+function bindingEntry(item: WaitingBinding): EpisodeEntry {
+  return (
+    entryOf(item.slot_id) ?? {
+      show: {
+        series_id: item.series_id,
+        season: item.season,
+        title: item.title,
+        bangumi_ids: [],
+        waiting_count: 0,
+        episodes: [item.episode],
+      },
+      episode: item.episode,
+    }
+  );
 }
 
 function restoreOpOf(swapId: number): WaitingOp | undefined {
@@ -262,6 +290,10 @@ async function restore(swapId: number) {
   announce(await store.restore(swapId));
 }
 
+async function dismiss(swapId: number) {
+  announce(await store.dismiss(swapId));
+}
+
 /** A finished item leaves the list, so say it finished. */
 function announce(reply: { result: string } | null) {
   if (reply?.result === 'done') message.success(t('ledger.reply.done'));
@@ -321,6 +353,16 @@ function renameLine(conflict: RenameConflict) {
         </button>
       </div>
       <div v-if="tab === 'new' && newEpisodes.length > 0" class="lg-bulk">
+        <button
+          v-if="extraCuts > 0"
+          type="button"
+          class="vs-btn vs-btn--ghost vs-btn--small"
+          :disabled="sending > 0"
+          data-testid="bulk-shelve"
+          @click="batch.shelveExtras(newEpisodes)"
+        >
+          {{ $t('ledger.bulk.shelve', { count: extraCuts }) }}
+        </button>
         <button
           type="button"
           class="vs-btn vs-btn--ghost vs-btn--small"
@@ -470,40 +512,27 @@ function renameLine(conflict: RenameConflict) {
           data-testid="legacy-todo"
         >
           <h2 class="lg-show__title">{{ $t('ledger.section.legacy') }}</h2>
-          <article
+          <div
             v-for="item in bindings"
             :key="item.slot_id"
-            class="lg-card"
             :data-testid="`legacy-todo-${item.slot_id}`"
           >
-            <header class="lg-card__head">
-              <h3 class="lg-card__title">
-                {{ item.title }} {{ item.episode.label }}
-                <span class="lg-card__sub">{{
-                  item.episode.official_name
-                }}</span>
-              </h3>
-              <span class="vs-chip vs-chip--unfinished">
-                {{ $t('ledger.state.waiting_you') }}
-              </span>
-            </header>
-            <div class="lg-note">
-              {{
-                $t('ledger.legacy.waiting', {
-                  names: item.episode.awaiting
-                    .map((m) => m.torrent_name)
-                    .join($t('ledger.batch.separator')),
-                })
-              }}
-              <button type="button" class="lg-link" @click="open('new')">
-                {{ $t('ledger.legacy.go_new') }}
-              </button>
-            </div>
-            <LedgerLegacy
-              :episode="entryOf(item.slot_id)?.episode ?? item.episode"
+            <LedgerEpisodeCard
+              :entry="bindingEntry(item)"
+              view="new"
+              with-show
+              :pick="selection[item.slot_id]"
               :locked="sending > 0"
+              :old-swap-slots="oldSwapSlots"
+              :stopped="stoppedSlots.has(item.slot_id)"
+              @choose="
+                (id, action) =>
+                  batch.choose(bindingEntry(item).episode, id, action)
+              "
+              @keep="batch.keep(bindingEntry(item).episode)"
+              @attention="open('attention')"
             />
-          </article>
+          </div>
         </section>
         <section v-if="attempts.length > 0" class="lg-show">
           <h2 class="lg-show__title">{{ $t('ledger.section.attempts') }}</h2>
@@ -587,6 +616,7 @@ function renameLine(conflict: RenameConflict) {
             :reply="replies[`swap:${swap.swap_id}`]"
             @probe="store.probe(swap.swap_id)"
             @restore="restore(swap.swap_id)"
+            @dismiss="dismiss(swap.swap_id)"
             @attention="open('attention')"
           />
         </section>
@@ -654,6 +684,7 @@ function renameLine(conflict: RenameConflict) {
           :reply="replies[`swap:${swap.swap_id}`]"
           @probe="store.probe(swap.swap_id)"
           @restore="restore(swap.swap_id)"
+          @dismiss="dismiss(swap.swap_id)"
           @attention="open('attention')"
         />
         <section

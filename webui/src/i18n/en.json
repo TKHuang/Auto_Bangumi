@@ -971,7 +971,8 @@
       "switch": "Switch to this",
       "reject": "Reject",
       "take_back": "Take back",
-      "fill": "Fill with this"
+      "fill": "Fill with this",
+      "shelve": "Keep on .versions/"
     },
     "will": {
       "replace": "Use {target}. {current} moves to .versions/ and is kept.",
@@ -979,7 +980,8 @@
       "reject": "Trash {target}. It can be taken back from the shelf's Rejected rows.",
       "reject_shelf": "Trash {target}. A version rejected from the shelf cannot be taken back here.",
       "take_back": "Take {target} back from the trash; it waits for you again.",
-      "keep_over": "Keep {current}. {target} is set aside: it stays in the inbox, no file moves, and it is no longer shown as new. You can still use or trash it from the shelf."
+      "keep_over": "Keep {current}. {target} is set aside: it stays in the inbox, no file moves, and it is no longer shown as new. You can still use or trash it from the shelf.",
+      "shelve": "Keep {target} on .versions/. {current} stays in use."
     },
     "state": {
       "busy": "In progress",
@@ -1010,7 +1012,8 @@
     "bulk": {
       "replace": "Replace all",
       "keep": "Keep all current",
-      "hint": "Episodes with several releases, or that cannot be replaced now, are picked one by one."
+      "hint": "Episodes with several releases, or that cannot be replaced now, are picked one by one.",
+      "shelve": "Shelve {count} extra cuts"
     },
     "filter": {
       "all": "All",
@@ -1035,7 +1038,8 @@
         "replace": "replace {n}",
         "switch": "switch {n}",
         "reject": "reject {n}",
-        "take_back": "take back {n}"
+        "take_back": "take back {n}",
+        "shelve": "shelve {n}"
       },
       "too_many": "At most {limit} at once. Pick fewer.",
       "clear": "Clear",
@@ -1158,7 +1162,11 @@
       "fill_season_changed": "Filling the empty official place is paused: the Season folder it was approved for was renamed, moved, or the rule changed, so the picked video was not put there and no new move was sent. The video waits in the inbox or this operation's holding folder. Put the Season folder or the rule back as it was, then press Retry. Do not move the video yourself.",
       "old_subtitle_present": "The Season folder holds a subtitle of the official name that is not this video's (see Diagnostics). A player would show it with the new video, so nothing more was moved. The system never moves or deletes it: remove or rename it in PikPak yourself, then press Retry.",
       "left_confirmed_season_held": "This replacement is paused: the Season folder is no longer as you confirmed it (renamed, moved, or the rule changed), so no new move was sent. Restore the Season folder or the rule to what you confirmed, then press Retry. Do not move or delete the files in the holding folder yourself.",
-      "season_unreadable": "The Season folder you confirmed cannot be read right now, so nothing was moved. Try again later."
+      "season_unreadable": "The Season folder you confirmed cannot be read right now, so nothing was moved. Try again later.",
+      "superseded": "A later switch of this episode already finished; there is nothing to restore.",
+      "nothing_to_dismiss": "This item is already settled.",
+      "no_versions_folder": "The .versions/ folder could not be made, so nothing moved. Try again later.",
+      "video_of_another_episode": "This video belongs to another episode, so nothing moved."
     },
     "section": {
       "processing": "In progress",
@@ -1320,8 +1328,16 @@
         "source_dead": "The torrent was dead then.",
         "timeout": "The download timed out then.",
         "unsupported": "The downloader did not support the swap then.",
-        "verify_mismatch": "The downloaded file did not look like this episode."
-      }
+        "verify_mismatch": "The downloaded file did not look like this episode.",
+        "dismissed_by_owner": "You left it as it is."
+      },
+      "choices": "“Check if it can be restored” only reads whether the old video can come back; nothing changes. If you do not need it, “Leave it” closes this item; the file stays wherever PikPak keeps it.",
+      "dismiss": "Leave it",
+      "ask_dismiss": "Stop asking about this old video? Nothing in PikPak is moved or deleted, and the video in use stays. It will no longer be offered for restore.",
+      "dismiss_confirm": "Yes, leave it",
+      "dismissed": "Left as it is",
+      "settled": "Settled",
+      "superseded": "A later switch of this episode finished, so this failed one needs nothing from you."
     },
     "set_aside": "Set aside",
     "set_aside_note": "You kept the current video over this release. It stays in the inbox (no file moved) and is no longer shown as new.",
@@ -1398,11 +1414,15 @@
         "before": "When the Season folder was looked at, it also held subtitles of this name the ledger has no record of. After a swap they stay beside the new video: a player may pick them for the new video, and they block the new release's subtitles of the same name. The system never claims, moves or deletes them; to avoid this, move them away yourself before you swap.",
         "after": "Before this episode was swapped, its Season folder held subtitles of this name the ledger has no record of. They may still be beside the new video, where a player may pick them. The system leaves them alone.",
         "seen": "Seen when {path} was looked at on {time}; the folder may hold other files now."
+      },
+      "what_now": {
+        "fill": "The old video is gone from PikPak, so this episode has nothing to play. Pick one new release below and press “Fill with this”: it goes under the official name, and the other cuts of the same download go to .versions/. Press “Reject” for a release you do not want, or “Keep current” to leave this for later. “Look again” only reads the folder again; it changes nothing.",
+        "decide": "The video in use was downloaded before the ledger. You can answer the new release right here: “Reject” trashes it, “Keep current” sets it aside; either way it leaves Needs you. To replace the old video instead, look at its Season folder below and confirm its file first."
       }
     },
     "fill": {
       "ask": "Put {file} under the official name {episode}?",
-      "only": "Only this video moves. The other new releases stay here, and the old version stays on record. The Season folder is read again first: if a file holds that name by then, nothing is overwritten and it stops.",
+      "only": "Only this video goes under the official name. Right after, the other cuts of the same download go to .versions/ (they never replace it); the old version stays on record. The Season folder is read again first: if a file holds that name by then, nothing is overwritten and it stops.",
       "confirm": "Fill with this video",
       "done": "Filled. Only the video you picked was put under the official name.",
       "hint": "You can pick one of the new releases below with “Fill with this”.",
@@ -1431,7 +1451,13 @@
         "season_folder_unknown": "No single Season folder is known for this episode, so nothing moved.",
         "season_folders_disagree": "The rules and the ledger name different Season folders, so nothing moved.",
         "version_conflict": "The page showed an older version, so nothing moved. Check it again."
-      }
+      },
+      "done_shelved": "Filled. The other cuts of the same download went to .versions/.",
+      "left_waiting": "Filled, but {count} other cut(s) could not go to .versions/ now. They still wait under New, where “Keep on .versions/” tries again."
+    },
+    "extra_cut": {
+      "label": "Other cut",
+      "note": "This episode already plays {current}. This is another cut from the same download, not a newer version, and it does not replace the one in use. “Keep on .versions/” keeps it as a spare you can switch to from the Shelf; “Reject” trashes it."
     }
   }
 }

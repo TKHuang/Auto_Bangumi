@@ -70,7 +70,14 @@ const view = computed(() => {
   ) {
     text = t(`ledger.fill.code.${reply.code}`);
   } else if (reply.action === 'legacy_fill' && reply.result === 'done') {
-    text = t('ledger.fill.done');
+    const others = reply.followups ?? [];
+    const left = others.filter((f) => f.result !== 'done').length;
+    text =
+      left > 0
+        ? t('ledger.fill.left_waiting', { count: left })
+        : others.length > 0
+          ? t('ledger.fill.done_shelved')
+          : t('ledger.fill.done');
   } else if (
     reply.action.startsWith('legacy_') &&
     LEGACY_CODES.has(reply.code ?? '')

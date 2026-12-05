@@ -157,6 +157,11 @@ export const useLedgerStore = defineStore('ledger', () => {
     return act(`swap:${swapId}`, () => apiLedger.restoreSwap(swapId));
   }
 
+  /** Leave a leftover swap as it is: only its row is noted, nothing moves. */
+  function dismiss(swapId: number) {
+    return act(`swap:${swapId}`, () => apiLedger.dismissSwap(swapId));
+  }
+
   return {
     mode,
     overview,
@@ -176,5 +181,6 @@ export const useLedgerStore = defineStore('ledger', () => {
     act,
     probe,
     restore,
+    dismiss,
   };
 });

@@ -105,7 +105,7 @@ it.each(['center', 'card'])(
       const asking = row.get('[data-testid="fill-asking"]');
       expect(asking.text()).toContain(uncensored.file!.name);
       expect(asking.text()).toContain(slot.official_name);
-      expect(asking.text()).toContain('只会移动这一支');
+      expect(asking.text()).toContain('只有这一支会放到正式文件名');
       expect(episode.findAll('[data-testid="fill-asking"]')).toHaveLength(1);
 
       api.fillLegacy.mockResolvedValue({

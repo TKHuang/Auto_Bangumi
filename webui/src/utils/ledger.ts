@@ -48,7 +48,7 @@ export function blockReason(
   action: MemberAction
 ): BlockReason | null {
   if (episode.busy) return 'busy';
-  if (action === 'replace' || action === 'switch') {
+  if (action === 'replace' || action === 'switch' || action === 'shelve') {
     const note = officialNote(episode);
     if (note === 'none') return 'no_official';
     if (note === 'legacy') return 'legacy_official';
@@ -203,6 +203,7 @@ export function bucketOf(
 
 const BUCKET_OF: Record<MemberAction, readonly Bucket[]> = {
   replace: ['awaiting', 'set_aside'],
+  shelve: ['awaiting', 'set_aside'],
   switch: ['shelf'],
   reject: ['awaiting', 'set_aside', 'shelf'],
   take_back: ['rejected'],
@@ -551,6 +552,7 @@ export const KNOWN_CODES: ReadonlySet<string> = new Set([
   'moved_elsewhere',
   'name_taken',
   'no_official_video',
+  'no_versions_folder',
   'not_a_video',
   'not_ambiguous',
   'not_awaiting',
@@ -562,6 +564,7 @@ export const KNOWN_CODES: ReadonlySet<string> = new Set([
   'not_rejected',
   'not_rolled_back',
   'nothing_to_check',
+  'nothing_to_dismiss',
   'nothing_to_restore',
   'nothing_to_retry',
   'official_file_unknown',
@@ -585,8 +588,10 @@ export const KNOWN_CODES: ReadonlySet<string> = new Set([
   'season_folders_disagree',
   'season_unreadable',
   'subtitle_failed',
+  'superseded',
   'unsupported_action',
   'version_conflict',
+  'video_of_another_episode',
   'waiting_for_files',
   'write_in_flight',
   'write_refused',
