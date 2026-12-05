@@ -1,0 +1,9 @@
+TypeOK pass
+SendsOnlyWhatIsWanted pass
+WithdrawsOnlyWhatTheOwnerTurnedOff fail
+NeverResendsARefusal pass
+UnsentRowWaits pass
+NeverSent fail
+NeverResent fail
+NeverRetriedAfterRefusal fail
+NeverWithdrawn fail
