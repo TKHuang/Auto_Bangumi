@@ -1,0 +1,152 @@
+// @vitest-environment jsdom
+import { createPinia, setActivePinia } from 'pinia';
+import { mount } from '@vue/test-utils';
+import { beforeEach, describe, expect, it } from 'vitest';
+import LedgerOpCard from './ledger-op-card.vue';
+import { makeDecision, makeFile } from './ledger.fixtures';
+import { useMyI18n } from '@/hooks/useMyI18n';
+import type { WaitingOp } from '#/ledger';
+
+localStorage.setItem('lang', 'zh-CN');
+await useMyI18n().ready;
+
+const old = makeFile({
+  file_ref: 2,
+  file_id: 'F000004',
+  name: 'Show S01E03.mkv',
+  placement: 'recovery',
+});
+const incoming = makeFile({
+  file_ref: 3,
+  file_id: 'F000009',
+  name: 'Show S01E03.mkv',
+  placement: 'inbox',
+});
+
+function seasonStop(overrides: Partial<WaitingOp> = {}): WaitingOp {
+  return {
+    op_id: 1,
+    kind: 'replace',
+    trigger: 'owner',
+    state: 'needs_owner',
+    attempt_id: 7,
+    shown_slot_version: 2,
+    error_code: 'left_confirmed_season',
+    error_detail:
+      'step 3: season_folder_moved: the Season folder the confirm of the old video F000004 approved is not where it was; no new write was sent',
+    legacy_swap_id: null,
+    created_at: '2026-12-05T10:00:00',
+    finished_at: null,
+    slots: [5],
+    rolling_back: false,
+    placed: false,
+    in_recovery: [2],
+    steps: [
+      {
+        seq: 1,
+        action: 'move',
+        state: 'verified',
+        required: true,
+        detail: null,
+        to_placement: 'prepared',
+        compensates: null,
+        file: incoming,
+      },
+      {
+        seq: 2,
+        action: 'move',
+        state: 'verified',
+        required: true,
+        detail: null,
+        to_placement: 'recovery',
+        compensates: null,
+        file: old,
+      },
+      {
+        seq: 3,
+        action: 'move',
+        state: 'failed',
+        required: true,
+        detail: null,
+        to_placement: 'official',
+        compensates: null,
+        file: incoming,
+      },
+    ],
+    actions: ['retry', 'rollback', 'restore'],
+    ...overrides,
+  };
+}
+
+describe('a season-scope stop on the op card', () => {
+  beforeEach(() => setActivePinia(createPinia()));
+
+  it('says the op is paused, not that the old video was left alone, once it is in recovery', () => {
+    const card = mount(LedgerOpCard, {
+      global: { plugins: [useMyI18n().i18n] },
+      props: { op: seasonStop() },
+    });
+    const reason = card.get('[data-testid="op-reason"]').text();
+    expect(reason).toContain('这笔换版已暂停');
+    expect(reason).toContain('没有再送出新的搬移');
+    expect(reason).toContain('再按「重试」');
+    expect(reason).not.toContain('没有动它');
+    expect(reason).not.toContain('放回原处');
+    expect(card.text()).toContain('旧片安全地留在暂存区');
+    expect(card.find('[data-testid="op-placed-before"]').exists()).toBe(false);
+  });
+
+  it('says a new video already in the Season folder was only read back', () => {
+    const card = mount(LedgerOpCard, {
+      global: { plugins: [useMyI18n().i18n] },
+      props: { op: seasonStop({ placed: true, actions: ['retry'] }) },
+    });
+    expect(card.get('[data-testid="op-placed-before"]').text()).toContain(
+      '只读回确认'
+    );
+    expect(card.find('[data-testid="op-put-back"]').exists()).toBe(false);
+  });
+
+  it('keeps the left-alone text while the old video is still in the library', () => {
+    const card = mount(LedgerOpCard, {
+      global: { plugins: [useMyI18n().i18n] },
+      props: { op: seasonStop({ in_recovery: [], actions: ['retry'] }) },
+    });
+    expect(card.get('[data-testid="op-reason"]').text()).toContain(
+      '系统没有动它'
+    );
+  });
+
+  it('answers a refused put-back with the paused text and an unreadable one with a wait', () => {
+    const refused = makeDecision({
+      action: 'rollback',
+      result: 'refused',
+      op_id: 1,
+      code: 'left_confirmed_season',
+    });
+    const card = mount(LedgerOpCard, {
+      global: { plugins: [useMyI18n().i18n] },
+      props: {
+        op: seasonStop(),
+        reply: { phase: 'answered', reply: refused },
+      },
+    });
+    const reply = card.get('[data-testid="item-reply"]').text();
+    expect(reply).toContain('这笔换版已暂停');
+    expect(reply).not.toContain('没有动它');
+
+    const unreadable = mount(LedgerOpCard, {
+      global: { plugins: [useMyI18n().i18n] },
+      props: {
+        op: seasonStop(),
+        reply: {
+          phase: 'answered',
+          reply: { ...refused, code: 'season_unreadable' },
+        },
+      },
+    });
+    expect(unreadable.get('[data-testid="item-reply"]').text()).toContain(
+      '暂时读不到你确认时的季文件夹'
+    );
+  });
+});

@@ -7,7 +7,11 @@ import {
   resultTone,
 } from '@/utils/ledger';
 
-const props = defineProps<{ reply?: ItemReply }>();
+const props = defineProps<{
+  reply?: ItemReply;
+  /** The op stopped for its season scope with the old video in recovery/. */
+  heldInRecovery?: boolean;
+}>();
 
 const { t, returnUserLangText } = useMyI18n();
 
@@ -63,6 +67,8 @@ const view = computed(() => {
     LEGACY_CODES.has(reply.code ?? '')
   ) {
     text = t(`ledger.legacy.code.${reply.code}`);
+  } else if (reply.code === 'left_confirmed_season' && props.heldInRecovery) {
+    text = t('ledger.code.left_confirmed_season_held');
   } else if (reply.code) {
     if (KNOWN_CODES.has(reply.code)) text = t(`ledger.code.${reply.code}`);
     else if (KNOWN_PROBLEMS.has(reply.code)) text = problemText(reply.code);

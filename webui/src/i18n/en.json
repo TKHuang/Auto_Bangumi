@@ -1148,7 +1148,9 @@
       "write_refused": "PikPak refused this move.",
       "write_unconfirmed": "The outcome of the cloud operation is still unconfirmed.",
       "listing_changed": "The files changed after this page read them, so nothing was confirmed. Look at the new list and check again.",
-      "left_confirmed_season": "This old video is no longer in the Season folder you confirmed it in (the file or the whole Season folder was renamed or moved, or the rule changed), so it was left alone. Put it back or restore the rule, then try again."
+      "left_confirmed_season": "This old video is no longer in the Season folder you confirmed it in (the file or the whole Season folder was renamed or moved, or the rule changed), so it was left alone. Put it back or restore the rule, then try again.",
+      "left_confirmed_season_held": "This replacement is paused: the Season folder is no longer as you confirmed it (renamed, moved, or the rule changed), so no new move was sent. Restore the Season folder or the rule to what you confirmed, then press Retry. Do not move or delete the files in the holding folder yourself.",
+      "season_unreadable": "The Season folder you confirmed cannot be read right now, so nothing was moved. Try again later."
     },
     "section": {
       "processing": "In progress",
@@ -1252,7 +1254,8 @@
       "reread_hint": "Reads only; moves no file.",
       "put_back": "Put the old video back",
       "rolling_back": "It stopped while putting the old video back.",
-      "in_recovery": "The old video is safe in the holding folder; it was not deleted."
+      "in_recovery": "The old video is safe in the holding folder; it was not deleted.",
+      "placed_before_pause": "The new video had already reached the Season folder before the pause; it was only read back, not moved again."
     },
     "problem": {
       "ambiguous_episode": "The episode of these videos cannot be told. Set it.",

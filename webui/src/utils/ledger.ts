@@ -526,6 +526,7 @@ export const KNOWN_CODES: ReadonlySet<string> = new Set([
   'season_folder_outside_library',
   'season_folder_unknown',
   'season_folders_disagree',
+  'season_unreadable',
   'subtitle_failed',
   'unsupported_action',
   'version_conflict',

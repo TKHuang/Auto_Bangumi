@@ -27,6 +27,12 @@ const unconfirmed = computed(() => isUnconfirmed(props.op));
 const historical = computed(() => props.op.kind === 'restore');
 const playable = computed(() => playableState(props.op));
 const running = computed(() => props.reply?.phase === 'running');
+/** A season-scope stop of an op whose old video the ledger has in recovery/. */
+const heldInRecovery = computed(
+  () =>
+    props.op.error_code === 'left_confirmed_season' &&
+    props.op.in_recovery.length > 0
+);
 
 const title = computed(() => {
   if (props.entry) {
@@ -45,6 +51,7 @@ const playableText = computed(() => {
 const reason = computed(() => {
   const code = props.op.error_code;
   if (!code) return t('ledger.code.unknown', { code: '—' });
+  if (heldInRecovery.value) return t('ledger.code.left_confirmed_season_held');
   return KNOWN_CODES.has(code)
     ? t(`ledger.code.${code}`)
     : t('ledger.code.unknown', { code });
@@ -125,7 +132,10 @@ const files = computed(() => {
       </div>
     </template>
     <div v-else class="lg-note lg-note--warn" data-testid="op-reason">
-      {{ reason }}
+      <div>{{ reason }}</div>
+      <div v-if="heldInRecovery && op.placed" data-testid="op-placed-before">
+        {{ $t('ledger.op.placed_before_pause') }}
+      </div>
     </div>
 
     <dl class="lg-facts">
@@ -220,7 +230,7 @@ const files = computed(() => {
         {{ $t('ledger.op.reread_hint') }}
       </span>
     </div>
-    <LedgerReply :reply="reply" />
+    <LedgerReply :reply="reply" :held-in-recovery="heldInRecovery" />
 
     <details class="lg-details">
       <summary>{{ $t('ledger.diagnostics') }}</summary>
