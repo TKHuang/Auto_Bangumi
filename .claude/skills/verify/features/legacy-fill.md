@@ -4,7 +4,7 @@ The owner's `legacy-fill` (`docs/agents/episode-versions.md`) moves files in Pik
 
 Files in [`../offline/legacy-fill/`](../offline/legacy-fill/):
 
-- `serve.py`: the fixture server. E01–E09 each have an old version with no file ID and a TV and an uncensored cut waiting, each with an `.eng.srt`. E03 also has an old `Show S01E03.eng.srt` in the Season folder. E06's old video is still in place (the bound case). It fakes both downloader entry points: the ledger's drive and the general `create_downloader` that `/bangumi/completion-status` calls. The real PikPak downloader and session constructors raise. `/__verify/<action>/<n>` controls the fake drive: `refuse-move`, `swap-seasons` (the Season folder renamed, another folder at its path), `occupy`, `subtitle`, `unreadable`, `late-occupy`.
+- `serve.py`: the fixture server. E01–E11 each have an old version with no file ID and a TV and an uncensored cut waiting, each with an `.eng.srt`. E03 also has an old `Show S01E03.eng.srt` in the Season folder. E06's old video is still in place (the bound case). It fakes both downloader entry points: the ledger's drive and the general `create_downloader` that `/bangumi/completion-status` calls. The real PikPak downloader and session constructors raise. `/__verify/<action>/<n>` controls the fake drive: `refuse-move`, `swap-seasons` (the Season folder renamed, another folder at its path), `occupy`, `subtitle`, `unreadable`, `late-occupy`, `refuse-folder` (the next `ensure_folder` refused: the op stays `planned`), `recover` (one scheduled ledger pass, `ledger_tick`) and `drop-scope/<op>` (the op's `season_scope` cleared, as the unreleased 9c184671 left a fill).
 - `probe_api.py PORT OUT [--qb PORT]`: the HTTP cases. Each case checks the answer, the drive's write calls and the SQLite rows.
 - `probe_ui.sh`: the WebUI cases at desktop (1440×950) and mobile (390×844) sizes, with `agent-browser`.
 
@@ -54,6 +54,8 @@ BROWSER=<confined agent-browser> ENDPOINT=http://127.0.0.1:31521 OUT=<dir> sh pr
 | E05, refused, then a `.mp4` already there | The retry answers 202 `name_taken` with no write, and the `.mp4` is untouched. |
 | E07, unreadable | 202 `waiting` `listing_incomplete` with no write |
 | E09, refused, then retried in the same season | 200 `done`. Only the picked video moves. |
+| E10, planned, then unreadable, then renamed | The fill's first `ensure_folder` is refused (500, the op stays `planned` with no folder). While the Season folder cannot be listed in full, a recovery pass leaves it `planned` with no call to `ensure_folder` and no write. After `swap-seasons`, the pass stops it `needs_owner` `fill_season_changed` with no folder made, nothing written and the video in the inbox. Once the folder is put back, the retry makes `ops/<op>/prepared` once and answers 200 `done`. The WebUI says why it paused. |
+| E11, refused, scope dropped, renamed | 202 `fill_scope_missing` on every retry, with no write: the video stays in `ops/<op>/prepared/` and nothing goes into the renamed folder. The WebUI says it stopped for good. |
 | E06, a bound old video | The fill answers 422 `not_audited`. Bind, then Replace, as before: the old video goes to `.versions/` and the new one takes the official name. |
 | E08 (known limit, not fixed) | A `.mp4` dropped just before the final move is neither overwritten nor deleted. Both files stay, and the op commits. |
 | qBittorrent | 409 `ledger_disabled`, no write, no op |

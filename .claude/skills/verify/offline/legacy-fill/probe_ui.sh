@@ -49,7 +49,7 @@ b scrollintoview "$(episode 4)" > /dev/null
 control refuse-move 4
 fill 4 0
 confirm
-b wait "$(episode 4) [data-testid=item-reply]" > /dev/null
+b wait --fn "document.querySelector('$(episode 4) [data-testid=item-reply]')?.innerText.includes('Stopped')" > /dev/null
 must "$(text "$(episode 4) [data-testid=item-reply]")" 'Stopped' 'E04 stops for the owner after the refused move'
 control swap-seasons 4
 b reload > /dev/null
@@ -83,4 +83,62 @@ b find nth 0 '[data-testid=op-retry]' click > /dev/null
 b wait --fn "!document.querySelector('[data-testid=op-retry]')" > /dev/null
 shot desktop-05-same-season-retry-done
 echo 'PASS E04 same-season retry after the folder was put back'
+
+needs_owner_op() {
+    curl -fsS --noproxy '*' "$ENDPOINT/__verify/state" |
+        python3 -c 'import json, sys; print([o["id"] for o in json.load(sys.stdin)["ops"] if o["state"] == "needs_owner"][-1])'
+}
+
+control refuse-folder 10
+b reload > /dev/null
+b wait '[data-testid=tab-new]' > /dev/null
+b click '[data-testid=tab-new]' > /dev/null
+b wait "$(episode 10) [data-testid=pick-fill]" > /dev/null
+b scrollintoview "$(episode 10)" > /dev/null
+fill 10 0
+confirm
+sleep 2
+control swap-seasons 0
+control recover 0
+b reload > /dev/null
+b wait '[data-testid=tab-attention]' > /dev/null
+b click '[data-testid=tab-attention]' > /dev/null
+b wait '[data-testid=op-reason]' > /dev/null
+b scrollintoview '[data-testid=op-reason]' > /dev/null
+must "$(text '[data-testid=op-reason]')" 'Filling the empty official place is paused' 'E10 a planned fill paused before it made any folder'
+shot desktop-06-planned-fill-paused-before-folder
+control swap-seasons 0
+b find nth 0 '[data-testid=op-retry]' click > /dev/null
+b wait --fn "!document.querySelector('[data-testid=op-retry]')" > /dev/null
+echo 'PASS E10 retried in the same season once the folder was put back'
+
+control refuse-move 11
+b reload > /dev/null
+b wait '[data-testid=tab-new]' > /dev/null
+b click '[data-testid=tab-new]' > /dev/null
+b wait "$(episode 11) [data-testid=pick-fill]" > /dev/null
+b scrollintoview "$(episode 11)" > /dev/null
+fill 11 0
+confirm
+b wait --fn "document.querySelector('$(episode 11) [data-testid=item-reply]')?.innerText.includes('Stopped')" > /dev/null
+control drop-scope "$(needs_owner_op)"
+control swap-seasons 0
+b reload > /dev/null
+b wait '[data-testid=tab-attention]' > /dev/null
+b click '[data-testid=tab-attention]' > /dev/null
+b wait '[data-testid=op-retry]' > /dev/null
+b find nth 0 '[data-testid=op-retry]' click > /dev/null
+b wait --text 'stopped for good' > /dev/null
+b scrollintoview '[data-testid=op-reason]' > /dev/null
+must "$(text '[data-testid=op-reason]')" 'did not keep the Season folder' 'E11 a fill with no approved scope says it stopped for good'
+shot desktop-07-fill-scope-missing
+b set viewport 390 844 > /dev/null
+b reload > /dev/null
+b wait '[data-testid=tab-attention]' > /dev/null
+b click '[data-testid=tab-attention]' > /dev/null
+b wait '[data-testid=op-reason]' > /dev/null
+b scrollintoview '[data-testid=op-reason]' > /dev/null
+must "$(text '[data-testid=op-reason]')" 'stopped for good' 'mobile shows the fill with no approved scope'
+shot mobile-03-fill-scope-missing
+control swap-seasons 0
 echo 'ALL UI CHECKS PASSED'

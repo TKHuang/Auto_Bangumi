@@ -22,7 +22,15 @@ out = open(args.out, "w", buffering=1)
 
 class Server:
     def __init__(self, port: int):
+        self.port = port
         self.http = httpx.Client(base_url=f"http://127.0.0.1:{port}", trust_env=False, timeout=60)
+
+    def reconnect(self):
+        """A fresh connection with the same login, after the server dropped one."""
+        cookies = self.http.cookies
+        self.http.close()
+        self.http = httpx.Client(base_url=f"http://127.0.0.1:{self.port}", trust_env=False, timeout=60,
+                                 cookies=cookies)
 
     def request(self, method, path, *, status=200, **kwargs):
         reply = self.http.request(method, path, **kwargs)
@@ -211,6 +219,80 @@ assert moved(now) == {chosen["file"]["file_id"]}
 in_inbox(now, cut(episode, "tv")["file"]["file_id"])
 kept_old(now, 9)
 passed("E09: an explicit refusal, then the owner's retry in the same season, completes", now)
+
+
+def op_of(now, op_id):
+    (op,) = [o for o in now["ops"] if o["id"] == op_id]
+    return op
+
+
+def no_op_folder(now, op_id):
+    assert not any(name == "ensure_folder" for name, _ in now["calls"]), now["calls"]
+    assert not any(f"/ops/{op_id}" in path for path in now["paths"].values())
+
+
+episode = audited(10)
+chosen = cut(episode, "tv")
+app.control("refuse-folder", 10)
+app.control("clear")
+try:
+    raw = app.http.post(f"{LEDGER}/episodes/{slots[10]}/legacy-fill", json=body(episode, chosen))
+    answered = {"status": raw.status_code, "text": raw.text[:200]}
+except httpx.HTTPError as error:
+    answered = {"error": repr(error)}
+out.write(json.dumps({"method": "POST", "path": "legacy-fill E10, its folder refused", **answered}) + "\n")
+app.reconnect()
+now = app.state()
+(op_id,) = [o["id"] for o in now["ops"] if o["slot"] == slots[10]]
+assert (op_of(now, op_id)["state"], op_of(now, op_id)["prepared"]) == ("planned", None), op_of(now, op_id)
+assert op_of(now, op_id)["scope"] is not None
+in_inbox(now, chosen["file"]["file_id"])
+app.control("unreadable", 10)
+app.control("clear")
+app.control("recover")
+now = app.state()
+assert now["writes"] == [] and op_of(now, op_id)["state"] == "planned", (now["writes"], op_of(now, op_id))
+no_op_folder(now, op_id)
+app.control("readable", 10)
+passed("E10: a planned fill whose Season folder cannot be listed in full waits; no folder made, nothing written",
+       now)
+app.control("swap-seasons")
+app.control("clear")
+app.control("recover")
+now = app.state()
+op = op_of(now, op_id)
+assert (op["state"], op["code"], op["prepared"]) == ("needs_owner", "fill_season_changed", None), op
+assert now["writes"] == [], now["writes"]
+no_op_folder(now, op_id)
+in_inbox(now, chosen["file"]["file_id"])
+kept_old(now, 10)
+passed("E10: a planned fill reads its Season folder before its first write; renamed, it stops with no folder", now)
+app.control("swap-seasons")
+reply = retry(op_id, 200)
+assert reply["result"] == "done", reply
+now = app.state()
+assert [call for name, call in now["writes"] if name == "ensure_folder"] == [
+    [f"/Bangumi-dev-inbox/ops/{op_id}/prepared"]], now["writes"]
+assert now["paths"][chosen["file"]["file_id"]] == f"{SEASON}/Show S01E10.mkv"
+assert moved(now) == {chosen["file"]["file_id"]}
+in_inbox(now, cut(episode, "uncensored")["file"]["file_id"])
+passed("E10: with the folder put back, the retry makes the folder once and completes", now)
+
+episode, chosen, op_id = refused_then(11)
+app.control("drop-scope", op_id)
+app.control("swap-seasons")
+for attempt in (1, 2):
+    reply = retry(op_id, 202)
+    assert (reply["result"], reply["code"]) == ("needs_owner", "fill_scope_missing"), reply
+    now = app.state()
+    assert now["writes"] == [], now["writes"]
+    assert "/ops/" in now["paths"][chosen["file"]["file_id"]]
+    assert op_of(now, op_id)["scope"] is None
+kept_old(now, 11)
+in_inbox(now, cut(episode, "uncensored")["file"]["file_id"])
+app.control("swap-seasons")
+passed("E11: a fill with no approved scope (as 9c184671 left it) stops fill_scope_missing on every retry; "
+       "nothing written into the renamed folder", now)
 
 url = f"{LEDGER}/episodes/{slots[6]}"
 assert app.request("POST", f"{url}/legacy-audit")["code"] == "candidate"

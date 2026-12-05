@@ -19,7 +19,7 @@ from pathlib import Path
 
 import uvicorn
 from fastapi import HTTPException
-from sqlalchemy import select
+from sqlalchemy import select, update
 
 parser = argparse.ArgumentParser()
 parser.add_argument("port", type=int)
@@ -77,6 +77,7 @@ adapter.PikPakDownloader.__init__ = refuse_real
 pikpak_session.PikPakSession.__init__ = refuse_real
 
 from main import app  # noqa: E402
+from module.concurrency.mutation import serialized  # noqa: E402
 from module.api import static  # noqa: E402
 from module.api.v1 import ledger  # noqa: E402
 from module.database.engine import AsyncSessionLocal  # noqa: E402
@@ -86,6 +87,7 @@ from module.domain.models.ledger import CloudFile, LedgerOp, LedgerStep, LegacyB
 from module.repositories.user import UserRepository  # noqa: E402
 from module.security.password import hash_password  # noqa: E402
 from module.services import torrent_status  # noqa: E402
+from module.services.ledger_runtime import ledger_tick  # noqa: E402
 
 for loaded in tuple(sys.modules.values()):
     if loaded is not None and getattr(loaded, "__name__", "").startswith("module."):
@@ -105,7 +107,7 @@ async def fixture_lifespan(_app):
         await UserRepository(session).create({"username": "admin", "password": hash_password("adminadmin")})
         await session.commit()
         lib = Librarian(session, drive=drive)
-        for number in range(1, 10):
+        for number in range(1, 12):
             old = await lib.old_episode(number=number)
             if number != BOUND:
                 drive.vanish(old.file_id)
@@ -148,6 +150,7 @@ async def state():
             "writes": drive.write_calls, "calls": drive.calls, "overlaps": drive.overlapping_writes,
             "factory": factory_events, "tripwires": tripwires, "ledger_files": files,
             "ops": [{"id": o.id, "kind": o.kind, "trigger": o.trigger, "state": o.state, "code": o.error_code,
+                     "prepared": o.prepared_folder_id,
                      "scope": json.loads(o.season_scope) if o.season_scope else None,
                      "slot": next((s.target_slot_id for s in steps if s.op_id == o.id and s.target_slot_id), None)}
                     for o in ops],
@@ -182,6 +185,19 @@ async def control(action: str, number: int):
                 drive.on_call = None
                 drive.fail_next_write("refuse")
         drive.on_call = refuse_once
+    elif action == "refuse-folder":
+        def refuse_folder_once(name, call):
+            if name == "ensure_folder":
+                drive.on_call = None
+                drive.fail_next_write("refuse")
+        drive.on_call = refuse_folder_once
+    elif action == "recover":
+        async with AsyncSessionLocal() as session:
+            await ledger_tick(session, settings, drive)
+    elif action == "drop-scope":
+        async with AsyncSessionLocal() as session, serialized(session):
+            await session.execute(update(LedgerOp).where(LedgerOp.id == number).values(season_scope=None))
+            await session.commit()
     elif action == "late-occupy":
         def occupy_before_the_move(name, call):
             if name == "move" and call[1] == season:
