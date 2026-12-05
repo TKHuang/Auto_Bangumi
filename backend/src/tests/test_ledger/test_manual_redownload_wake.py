@@ -26,11 +26,13 @@ from module.conf import settings
 from module.database.engine import set_sqlite_pragma
 from module.domain.ledger_states import AttemptState
 from module.domain.models.bangumi import Bangumi
+from module.domain.models.rss import RSSItem
 from module.domain.models.torrent import Torrent, TorrentState
+from module.scheduler.engine import AsyncScheduler
 from module.scheduler.jobs import rss_refresh
 from module.services import torrent_status
 from module.services.bangumi_rules import disable_rule
-from module.services.inbox import InboxService, InventoryNote
+from module.services.inbox import WITHDRAWN, InboxService, InventoryNote
 from tests.inbox_helpers import LIBRARY, ledger_session
 from tests.test_ledger.test_u4_fix1 import refuse_next_submit
 from tests.tidy_helpers import SEASON, Tidier
@@ -72,6 +74,8 @@ async def world(tmp_path, monkeypatch):
         monkeypatch.setattr(rss_refresh, "AsyncSessionLocal", factory)
         monkeypatch.setattr(rss_refresh, "inbox_service", inbox_for)
         monkeypatch.setattr(rss_refresh, "create_downloader", lambda _: MagicMock())
+        no_tasks = MagicMock(torrents_info=AsyncMock(return_value=[]))
+        monkeypatch.setattr(torrent_status, "create_downloader", lambda _: no_tasks)
         mikan = MagicMock()
         mikan.return_value.__aenter__ = AsyncMock(return_value=AsyncMock())
         mikan.return_value.__aexit__ = AsyncMock(return_value=False)
@@ -383,3 +387,298 @@ class TestTheSendGuardsHold:
         assert len(sends(td)) == 1
         assert len(td.drive.tasks) == 1
         assert [a.id for a in await td.attempts()] == [attempt.id]
+
+
+def stale_vendor_listing(monkeypatch, *torrents) -> None:
+    """The task list still shows an old ``error`` task of each hash."""
+    old = [SimpleNamespace(hash=t.hash, state="error", progress=0.0) for t in torrents]
+    downloader = MagicMock(torrents_info=AsyncMock(return_value=old))
+    monkeypatch.setattr(torrent_status, "create_downloader", lambda _: downloader)
+
+
+async def listed_row(client, torrent) -> dict:
+    response = await client.get(f"/api/v1/bangumi/torrent/{torrent.bangumi_id}")
+    assert response.status_code == 200
+    (row,) = [row for row in response.json() if row["id"] == torrent.id]
+    return row
+
+
+async def set_filter(client, torrent, pattern: str) -> None:
+    response = await client.patch(f"/api/v1/bangumi/update/{torrent.bangumi_id}", json={"filter": pattern})
+    assert response.status_code == 200, response.text
+
+
+class TestARowTheDispatchSkipsIsNeverQueued:
+    async def test_a_row_its_own_bangumis_filter_excludes_is_refused_and_never_reads_queued(self, world,
+                                                                                         monkeypatch):
+        td, client = world
+        torrent = await td.torrent(EP, length=700)
+        stale_vendor_listing(monkeypatch, torrent)
+        await set_filter(client, torrent, "Show - 01")
+
+        response = await redownload(client, torrent.id)
+        await settled()
+
+        assert response.status_code == 400
+        assert "filter" in response.json()["msg_en"]
+        assert (await listed_row(client, torrent))["status"] == "error"
+        await scheduled_refresh()
+        assert (await listed_row(client, torrent))["status"] == "error"
+        assert sends(td) == [] and await td.attempts() == []
+        assert not (await td.torrent_row(torrent.id)).downloaded
+
+    async def test_a_mixed_batch_queues_and_sends_only_the_rows_the_dispatch_sends(self, world, monkeypatch):
+        td, client = world
+        wanted = await td.torrent(EP, length=700)
+        filtered = await td.torrent("[Fixture] Show - 02.mkv", length=700)
+        disabled = await td.torrent("[Fixture] Show - 03.mkv", length=700)
+        stale_vendor_listing(monkeypatch, wanted, filtered, disabled)
+        await set_filter(client, filtered, "Show - 02")
+        async with serialized(td.session):
+            (await td.session.get(Bangumi, disabled.bangumi_id)).deleted = True
+            await td.session.commit()
+
+        answers = [(await redownload(client, t.id)).status_code for t in (wanted, filtered, disabled)]
+        await settled()
+
+        assert answers == [200, 400, 400]
+        assert [a.torrent_id for a in await td.attempts()] == [wanted.id]
+        assert len(sends(td)) == 1
+        assert [(await listed_row(client, t))["status"] for t in (wanted, filtered, disabled)] == [
+            "error", "error", "error"]
+        assert (await listed_row(client, wanted))["downloaded"] is True
+
+
+def slow_folder(td, monkeypatch) -> tuple[asyncio.Event, asyncio.Event]:
+    """Hold the attempt's folder: the attempt exists, nothing is sent yet."""
+    making, release = asyncio.Event(), asyncio.Event()
+    ensure = td.drive.ensure_folder
+
+    async def held(path):
+        making.set()
+        await release.wait()
+        return await ensure(path)
+
+    monkeypatch.setattr(td.drive, "ensure_folder", held)
+    return making, release
+
+
+async def owner_change(client, torrent, change: str) -> None:
+    if change == "disable":
+        response = await client.delete(f"/api/v1/bangumi/disable/{torrent.bangumi_id}", params={"file": "false"})
+        assert response.status_code == 200, response.text
+    else:
+        await set_filter(client, torrent, "Show - 01")
+
+
+class TestAChangeBeforeTheSendBeganWithdrawsIt:
+    @pytest.mark.parametrize("change", ["disable", "filter"])
+    async def test_a_change_saved_while_the_folder_is_made_sends_nothing(self, world, monkeypatch, change):
+        td, client = world
+        torrent = await td.torrent(EP, length=700)
+        making, release = slow_folder(td, monkeypatch)
+
+        await queue(client, torrent.id)
+        await asyncio.wait_for(making.wait(), timeout=5)
+        (attempt,) = await td.attempts()
+        assert attempt.state is AttemptState.SUBMITTING
+        try:
+            await asyncio.wait_for(owner_change(client, torrent, change), timeout=5)
+        finally:
+            release.set()
+        await settled()
+
+        assert sends(td) == []
+        (attempt,) = await td.attempts()
+        assert attempt.state is AttemptState.FAILED
+        assert InventoryNote.read(attempt.problem_detail).message.startswith(WITHDRAWN)
+        assert not (await td.torrent_row(torrent.id)).downloaded
+        await td.call("recover_submitting")
+        await scheduled_refresh()
+        assert sends(td) == []
+
+    async def test_the_row_made_sendable_again_goes_at_the_next_refresh(self, world, monkeypatch):
+        td, client = world
+        torrent = await td.torrent(EP, length=700)
+        making, release = slow_folder(td, monkeypatch)
+        await queue(client, torrent.id)
+        await asyncio.wait_for(making.wait(), timeout=5)
+        await set_filter(client, torrent, "Show - 01")
+        release.set()
+        await settled()
+        assert (await listed_row(client, torrent))["status"] != "queued"
+
+        await set_filter(client, torrent, "")
+        assert (await listed_row(client, torrent))["status"] == "queued"
+        await scheduled_refresh()
+
+        assert len(sends(td)) == 1
+        assert [a.state for a in await td.attempts()] == [AttemptState.FAILED, AttemptState.DOWNLOADING]
+
+    async def test_a_change_after_the_send_began_lets_it_finish(self, world, monkeypatch):
+        td, client = world
+        torrent = await td.torrent(EP, length=700)
+        at_cloud, release = asyncio.Event(), asyncio.Event()
+        real_submit = td.drive.submit
+
+        async def held(url, folder_id):
+            at_cloud.set()
+            await release.wait()
+            return await real_submit(url, folder_id)
+
+        monkeypatch.setattr(td.drive, "submit", held)
+        await queue(client, torrent.id)
+        await asyncio.wait_for(at_cloud.wait(), timeout=5)
+        try:
+            await asyncio.wait_for(owner_change(client, torrent, "disable"), timeout=5)
+        finally:
+            release.set()
+        await settled()
+
+        assert len(sends(td)) == 1
+        (attempt,) = await td.attempts()
+        assert attempt.state is AttemptState.DOWNLOADING
+
+
+class TestAnOverlappingPassNeverResendsARefusal:
+    async def _overlap(self, td, client, monkeypatch, answer: str, with_feed: bool) -> list:
+        """One POST; its wake holds at the cloud while a scheduled refresh
+        tick lists the same row and waits for the lane; then the cloud
+        answers ``answer``."""
+        wanted = await td.torrent(EP, length=700)
+        at_cloud, release, refresh_waits = asyncio.Event(), asyncio.Event(), asyncio.Event()
+        real_drive_submit, real_inbox_submit = td.drive.submit, InboxService.submit
+        requests = []
+        if with_feed:
+            td.session.add(RSSItem(name="Synthetic RSS", url="http://feed.invalid/offline.xml"))
+            await td.session.commit()
+            monkeypatch.setattr(rss_refresh.RSSEngine, "parse_rss_feed", AsyncMock(return_value=[]))
+
+        async def cloud(url, folder):
+            requests.append(asyncio.current_task().get_name())
+            if not at_cloud.is_set():
+                at_cloud.set()
+                await release.wait()
+                if answer != "accepted":
+                    td.drive.fail_next_write(answer)
+            return await real_drive_submit(url, folder)
+
+        async def observed(self, *args, **kwargs):
+            if asyncio.current_task().get_name() == "schedule:rss_refresh":
+                refresh_waits.set()
+            return await real_inbox_submit(self, *args, **kwargs)
+
+        monkeypatch.setattr(td.drive, "submit", cloud)
+        monkeypatch.setattr(InboxService, "submit", observed)
+        async with AsyncScheduler() as scheduler:
+            await queue(client, wanted.id)
+            await asyncio.wait_for(at_cloud.wait(), 5)
+            schedule = await scheduler.add_schedule(rss_refresh.rss_refresh_job, id="rss_refresh", seconds=900)
+            try:
+                await asyncio.wait_for(refresh_waits.wait(), 5)
+            finally:
+                release.set()
+            await scheduler.remove_schedule("rss_refresh")
+            await asyncio.wait_for(schedule.task, 5)
+        await settled()
+        return requests
+
+    @pytest.mark.parametrize("with_feed", [False, True], ids=["no-feed", "feed"])
+    async def test_a_refusal_the_wake_got_is_not_sent_again_by_the_overlapping_tick(self, world, monkeypatch,
+                                                                                   with_feed):
+        td, client = world
+        requests = await self._overlap(td, client, monkeypatch, "rejected", with_feed)
+        (torrent_id,) = {a.torrent_id for a in await td.attempts()}
+        torrent = await td.torrent_row(torrent_id)
+        stale_vendor_listing(monkeypatch, torrent)
+
+        assert requests == ["inbox wake"]
+        (attempt,) = await td.attempts()
+        assert attempt.state is AttemptState.FAILED
+        row = await listed_row(client, torrent)
+        assert (row["status"], row["downloaded"]) == ("refused", False)
+        assert "rejected" in row["refusal"]
+
+        await scheduled_refresh()
+        assert len(sends(td)) == 2
+        assert [a.state for a in await td.attempts()] == [AttemptState.FAILED, AttemptState.DOWNLOADING]
+
+    @pytest.mark.parametrize("answer", ["accepted", "phantom", "throttled"])
+    async def test_other_answers_keep_one_send(self, world, monkeypatch, answer):
+        td, client = world
+        requests = await self._overlap(td, client, monkeypatch, answer, False)
+
+        assert requests == ["inbox wake"]
+        assert len(td.drive.tasks) == (0 if answer == "throttled" else 1)
+        assert len(await td.attempts()) == 1
+
+    async def test_download_after_a_refusal_sends_it_again(self, world, monkeypatch):
+        td, client = world
+        torrent = await td.torrent(EP, length=700)
+        stale_vendor_listing(monkeypatch, torrent)
+        refuse_next_submit(td, "rejected")
+        await queue(client, torrent.id)
+        await settled()
+        assert (await listed_row(client, torrent))["status"] == "refused"
+
+        await queue(client, torrent.id)
+        await settled()
+
+        assert len(sends(td)) == 2
+        assert [a.state for a in await td.attempts()] == [AttemptState.FAILED, AttemptState.DOWNLOADING]
+
+
+class TestAnotherDispatchsRecordNeverStrandsTheRow:
+    """The refresh's send is refused and, while it still fetches the
+    manifest (out of the lane), the owner's Download starts the next attempt;
+    the refresh then records the row downloaded because that attempt is
+    live. The new attempt's send boundary asks only whether the owner turned
+    the row off, and an attempt of it that ends before any task puts the
+    row back to wait."""
+
+    async def _refused_refresh_then_download(self, td, client, monkeypatch, second: str):
+        torrent = await td.torrent(EP, length=700)
+        stale_vendor_listing(monkeypatch, torrent)
+        refuse_next_submit(td, "rejected")
+        fetching, fetched = asyncio.Event(), asyncio.Event()
+        real_manifest = InboxService._ensure_manifest
+
+        async def held_manifest(self, *args, **kwargs):
+            if not fetching.is_set():
+                fetching.set()
+                await fetched.wait()
+            return await real_manifest(self, *args, **kwargs)
+
+        monkeypatch.setattr(InboxService, "_ensure_manifest", held_manifest)
+        refresh = asyncio.create_task(scheduled_refresh())
+        await asyncio.wait_for(fetching.wait(), timeout=5)
+        making, release = slow_folder(td, monkeypatch)
+        if second == "rejected":
+            refuse_next_submit(td, "rejected")
+        await queue(client, torrent.id)
+        await asyncio.wait_for(making.wait(), timeout=5)
+        fetched.set()
+        await asyncio.wait_for(refresh, timeout=5)
+        assert (await td.torrent_row(torrent.id)).downloaded
+        release.set()
+        await settled()
+        return torrent
+
+    async def test_the_next_attempt_is_still_sent(self, world, monkeypatch):
+        td, client = world
+        torrent = await self._refused_refresh_then_download(td, client, monkeypatch, "accepted")
+
+        assert len(sends(td)) == 2
+        assert [a.state for a in await td.attempts()] == [AttemptState.FAILED, AttemptState.DOWNLOADING]
+        assert (await td.torrent_row(torrent.id)).downloaded
+
+    async def test_a_refusal_of_the_next_attempt_leaves_the_row_waiting(self, world, monkeypatch):
+        td, client = world
+        torrent = await self._refused_refresh_then_download(td, client, monkeypatch, "rejected")
+
+        assert len(sends(td)) == 2
+        assert [a.state for a in await td.attempts()] == [AttemptState.FAILED, AttemptState.FAILED]
+        assert not (await td.torrent_row(torrent.id)).downloaded
+        assert (await listed_row(client, torrent))["status"] == "refused"
+        await scheduled_refresh()
+        assert len(sends(td)) == 3

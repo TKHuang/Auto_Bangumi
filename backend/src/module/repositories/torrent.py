@@ -7,6 +7,7 @@ from sqlalchemy.dialects.sqlite import insert as sqlite_insert
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import aliased
 
+from module.domain.filters import excludes_by_filter
 from module.domain.models.episode_version import EpisodeSlot, SlotMember
 from module.domain.models.torrent import (
     RenameStatus,
@@ -576,6 +577,9 @@ class TorrentRepository:
         since ``get_downloadable`` is seen, and the bangumi's save path and
         filter are the current ones.
         """
+        return await self._with_owner(torrent_id, self._waits_for_downloader())
+
+    async def _with_owner(self, torrent_id: int, waits):
         from sqlalchemy.orm import joinedload
 
         from module.domain.models.bangumi import Bangumi
@@ -585,13 +589,53 @@ class TorrentRepository:
             .options(joinedload(Bangumi.series, innerjoin=True))
             .where(
                 Torrent.id == torrent_id,
-                self._waits_for_downloader(),
+                waits,
                 self._subscribable(Bangumi),
             )
             .execution_options(populate_existing=True)
         )
         row = (await self.session.execute(stmt)).first()
         return None if row is None else (row[0], row[1])
+
+    async def sendable_with_owner(self, torrent_id: int):
+        """``downloadable_with_owner`` while the bangumi's filter also lets
+        the torrent through, else None: what the PikPak inbox dispatch sends,
+        and what a re-download may queue and the Torrents list calls queued."""
+        rows = await self.downloadable_with_owner(torrent_id)
+        if rows is None or excludes_by_filter(rows[0].name, rows[1].filter):
+            return None
+        return rows
+
+    async def wanted_with_owner(self, torrent_id: int):
+        """``sendable_with_owner`` whether or not the row is marked
+        downloaded: the owner still wants it sent (card enabled and not
+        waiting for review, row not excluded, with a link, through the
+        filter). A dispatch that saw another one's attempt live may already
+        have marked the row downloaded for that attempt."""
+        rows = await self._with_owner(torrent_id, self._has_owner_and_link())
+        if rows is None or excludes_by_filter(rows[0].name, rows[1].filter):
+            return None
+        return rows
+
+    async def requeue_unsent(self, torrent_id: int) -> None:
+        """The row waits for the downloader again: the attempt it was marked
+        downloaded for ended before any task (refused or withdrawn)."""
+        await self.session.execute(
+            update(Torrent).where(Torrent.id == torrent_id, Torrent.downloaded == True)  # noqa: E712
+            .values(downloaded=False).execution_options(synchronize_session="fetch")
+        )
+
+    async def get_sendable(self) -> list[Torrent]:
+        """``get_downloadable`` less the torrents their bangumi's filter
+        excludes: every row ``sendable_with_owner`` takes."""
+        from module.domain.models.bangumi import Bangumi
+        stmt = (
+            select(Torrent, Bangumi.filter)
+            .join(Bangumi, Bangumi.id == Torrent.bangumi_id)
+            .where(self._waits_for_downloader(), self._subscribable(Bangumi))
+        )
+        rows = (await self.session.execute(stmt)).all()
+        return [torrent for torrent, filter_ in rows if not excludes_by_filter(torrent.name, filter_)]
 
     async def mark_downloaded_if_downloadable(
         self,
@@ -664,6 +708,12 @@ class TorrentRepository:
     def _waits_for_downloader():
         return and_(
             Torrent.downloaded == False,  # noqa: E712
+            TorrentRepository._has_owner_and_link(),
+        )
+
+    @staticmethod
+    def _has_owner_and_link():
+        return and_(
             Torrent.state != TorrentState.EXCLUDED,
             Torrent.bangumi_id.is_not(None),
             Torrent.url.is_not(None),

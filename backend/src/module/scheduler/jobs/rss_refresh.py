@@ -60,6 +60,7 @@ from ...repositories.rss import RSSRepository
 from ...repositories.torrent import TorrentRepository
 from ...services.download_submit import SubmitResult, submit
 from ...services.downloader import create_downloader
+from ...services.inbox import Listed
 from ...services.ledger_runtime import inbox_service, ledger_enabled
 from ...services.pipeline.rss_pipeline import FeedItem, RssPipeline
 from ...services.rss_engine import RSSEngine
@@ -156,32 +157,43 @@ async def _trigger_downloads(
       which stays undownloaded for the next refresh, like a rejected submit.
     """
     torrent_repo = TorrentRepository(session)
+    if ledger_enabled(settings):
+        await _submit_to_inbox(session)
+        return
     downloadable = await torrent_repo.get_downloadable()
     if not downloadable:
         return
 
     owners = [(t.id, t.bangumi_id) for t in downloadable]
-    if ledger_enabled(settings):
-        await _submit_to_inbox(session, owners)
-        return
     for torrent_id, bangumi_id in owners:
         async with downloader_lane(), serialized(session):
             await _submit_one(session, downloader, torrent_id, bangumi_id)
 
 
-async def _submit_to_inbox(session: AsyncSession, owners: list[tuple[int, int]]) -> None:
-    """PikPak: each torrent to its own inbox folder (``InboxService.submit``,
+async def _submit_to_inbox(session: AsyncSession, wanted: Optional[set[int]] = None) -> None:
+    """PikPak: every torrent ``get_downloadable`` lists (``wanted``: of
+    those, only these) to its own inbox folder (``InboxService.submit``,
     which takes the lane and its own queue turns, and reads the row again in
-    the turn that creates the attempt), then the row marked downloaded in a
-    queue turn, as ``_submit_one`` does, only while a live attempt holds it
-    (a ``throttled`` send waits ``submitting`` for ``recover_submitting``).
-    The refresh and a re-download's wake both send through here, so a row
-    one of them sent, or the owner disabled, excluded or filtered out
-    meanwhile, is never sent by the other. A torrent that already has a live
-    attempt (a crash after its submit) is only marked. A send the cloud
+    the turn that creates the attempt and in the one that begins the send),
+    then the row marked downloaded in a queue turn, as ``_submit_one`` does,
+    only while a live attempt holds it (a ``throttled`` send waits
+    ``submitting`` for ``recover_submitting``). The refresh and a
+    re-download's wake both send through here, so a row one of them sent, or
+    the owner disabled, excluded or filtered out before its send began, is
+    never sent by the other; and a row whose newest attempt changed since
+    this pass listed it (the other dispatch sent it, and the cloud may have
+    refused it) is left to the next refresh. A torrent that already has a
+    live attempt (a crash after its submit) is only marked. A send the cloud
     refused (``duplicate``, ``rejected``) failed its attempt: the row stays
     waiting and the next refresh sends it again. An inbox that is not beside
     the library submits nothing."""
+    downloadable = await TorrentRepository(session).get_downloadable()
+    owners = [(t.id, t.bangumi_id) for t in downloadable if wanted is None or t.id in wanted]
+    newest = await LedgerRepository(session).newest_attempts([torrent_id for torrent_id, _ in owners])
+    listed = {torrent_id: Listed.of(newest.get(torrent_id)) for torrent_id, _ in owners}
+    await session.commit()
+    if not owners:
+        return
     try:
         inbox = inbox_service(session, settings)
     except InboxPathError as exc:
@@ -196,7 +208,8 @@ async def _submit_to_inbox(session: AsyncSession, owners: list[tuple[int, int]])
             row = _Submitted(torrent_id, torrent.hash, bangumi.id)
             name, save_path = torrent.name, bangumi.save_path
         try:
-            attempt_id = await inbox.submit(torrent_id, partial(_still_downloadable, session, torrent_id, bangumi_id))
+            attempt_id = await inbox.submit(torrent_id, partial(_still_downloadable, session, torrent_id, bangumi_id),
+                                            listed[torrent_id], partial(_owner_wants, session, torrent_id, bangumi_id))
         except Exception as exc:
             await session.rollback()
             logger.error("[rss_refresh] submit to the inbox failed for torrent %s: %s", name, exc)
@@ -206,11 +219,11 @@ async def _submit_to_inbox(session: AsyncSession, owners: list[tuple[int, int]])
             await session.commit()
             if not live:
                 if attempt_id is None:
-                    logger.warning("[rss_refresh] torrent %s was not sent: it changed before its send, or it "
-                                   "has no info-hash the inbox can take", name)
+                    logger.warning("[rss_refresh] torrent %s was not sent: it changed or was sent since it was "
+                                   "listed, or it has no info-hash the inbox can take", name)
                 else:
-                    logger.warning("[rss_refresh] attempt %s of torrent %s was refused; the next refresh "
-                                   "sends it again", attempt_id, name)
+                    logger.warning("[rss_refresh] attempt %s of torrent %s ended without a task (refused, or "
+                                   "withdrawn before its send); see its note", attempt_id, name)
                 continue
             await _record_submitted(
                 session, row, name,
@@ -221,8 +234,18 @@ async def _submit_to_inbox(session: AsyncSession, owners: list[tuple[int, int]])
 async def _still_downloadable(session: AsyncSession, torrent_id: int, bangumi_id: int):
     """``(torrent, bangumi)`` while the torrent still waits for the
     downloader under that bangumi and passes its filter, else None."""
-    rows = await TorrentRepository(session).downloadable_with_owner(torrent_id)
-    if rows is None or rows[1].id != bangumi_id or excludes_by_filter(rows[0].name, rows[1].filter):
+    rows = await TorrentRepository(session).sendable_with_owner(torrent_id)
+    if rows is None or rows[1].id != bangumi_id:
+        return None
+    return rows
+
+
+async def _owner_wants(session: AsyncSession, torrent_id: int, bangumi_id: int):
+    """``_still_downloadable`` whether or not the row is marked downloaded,
+    which a dispatch that saw this attempt live may already have done: the
+    question at the send boundary is only whether the owner turned it off."""
+    rows = await TorrentRepository(session).wanted_with_owner(torrent_id)
+    if rows is None or rows[1].id != bangumi_id:
         return None
     return rows
 
@@ -257,10 +280,7 @@ async def _send_woken() -> None:
             try:
                 with checked_entry("inbox wake"):
                     async with AsyncSessionLocal() as session:
-                        owners = [(t.id, t.bangumi_id) for t in await TorrentRepository(session).get_downloadable()
-                                  if t.id in wanted]
-                        await session.commit()
-                        await _submit_to_inbox(session, owners)
+                        await _submit_to_inbox(session, wanted)
             except Exception as exc:
                 logger.exception("[rss_refresh] sending re-downloads failed; the next refresh sends them: %s", exc)
     finally:

@@ -164,19 +164,39 @@ async def _queue_for_inbox(session: AsyncSession, torrent: Torrent, bangumi: Ban
     attempt) right after the commit, by the refresh's own dispatch
     (``wake_inbox_dispatch``); the next refresh sends it if that wake is
     lost. Nothing is deleted: its earlier files stay where the ledger has
-    them, and a new release of a placed episode waits for the owner."""
+    them, and a new release of a placed episode waits for the owner. Only a
+    row that dispatch would send (``TorrentRepository.sendable_with_owner``)
+    is queued: one its bangumi's filter excludes, or that otherwise would
+    never be sent, is refused and nothing changes."""
     from module.scheduler.jobs.rss_refresh import wake_inbox_dispatch
 
+    torrent_id, name, title = torrent.id, torrent.name, bangumi.title
+    if excludes_by_filter(name, bangumi.filter):
+        return _response(
+            400,
+            f"{title}'s filter excludes {name}, so it would never be sent. "
+            "Edit the filter first, then download it again.",
+            f"{title} 的过滤规则排除了 {name}，所以不会送出下载。请先修改过滤规则，再重新下载。",
+        )
     torrent.bangumi_id = bangumi.id
     torrent.downloaded = False
     torrent.renamed_at = None
     torrent.renamed_file_count = None
+    await session.flush()
+    if await TorrentRepository(session).sendable_with_owner(torrent_id) is None:
+        await session.rollback()
+        return _response(
+            400,
+            f"{name} would never be sent ({title} is inactive or waits for review, or the torrent has no "
+            "link), so it was not queued.",
+            f"{name} 不会被送出（{title} 未启用或等待审核，或种子没有链接），所以没有排入下载。",
+        )
     await session.commit()
-    wake_inbox_dispatch([torrent.id])
+    wake_inbox_dispatch([torrent_id])
     return _response(
         200,
-        f"Queued {torrent.name}; sending it to PikPak now.",
-        f"已将 {torrent.name} 排入下载，正在送往 PikPak。",
+        f"Queued {name}; sending it to PikPak now.",
+        f"已将 {name} 排入下载，正在送往 PikPak。",
     )
 
 

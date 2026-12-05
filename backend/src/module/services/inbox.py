@@ -211,6 +211,7 @@ SENDING = "sending"
 UNCERTAIN = "uncertain"
 NOT_SENT = "not_sent"
 SUBMIT_OUTCOME_UNKNOWN = "submit_outcome_unknown"
+WITHDRAWN = "withdrawn_before_send"
 DUPLICATE_UNVERIFIED = "duplicate_unverified"
 DUPLICATE_HINT = (
     f"{DUPLICATE_UNVERIFIED}: PikPak reports the task as a duplicate and this system cannot prove the task its "
@@ -413,6 +414,19 @@ class _Attempt:
             problem_detail=row.problem_detail, next_check_at=_utc(row.next_check_at),
             created_at=_utc(row.created_at),
         )
+
+
+@dataclass(frozen=True)
+class Listed:
+    """A torrent's newest attempt (its ID and state, or none) as a dispatch
+    read it when it listed the torrent to send (``InboxService.submit``)."""
+
+    attempt_id: Optional[int] = None
+    state: Optional[AttemptState] = None
+
+    @classmethod
+    def of(cls, row: Optional[DownloadAttempt]) -> "Listed":
+        return cls() if row is None else cls(row.id, AttemptState(row.state))
 
 
 @dataclass(frozen=True)
@@ -786,14 +800,29 @@ class InboxService:
     # Submit
 
     async def submit(self, torrent_id: int,
-                     still_wanted: Optional[Callable[[], Awaitable[object]]] = None) -> Optional[int]:
+                     still_wanted: Optional[Callable[[], Awaitable[object]]] = None,
+                     listed: Optional[Listed] = None,
+                     owner_wants: Optional[Callable[[], Awaitable[object]]] = None) -> Optional[int]:
         """Start a new attempt of the torrent; its ID, or None when the
-        torrent has no hash, is gone, already has a live attempt, or
-        ``still_wanted`` answers falsy. ``still_wanted`` runs in the lane, in
+        torrent has no hash, is gone, already has a live attempt,
+        ``still_wanted`` answers falsy, or its newest attempt is no longer
+        ``listed`` (another dispatch started or ended one since the caller
+        listed the torrent: that send stands, a refusal included, and the
+        next refresh lists it again). ``still_wanted`` runs in the lane, in
         the queue turn that creates the attempt, so a row the caller read
-        before it waited for the lane is decided on as it is now."""
+        before it waited for the lane is decided on as it is now.
+        ``owner_wants`` runs in the queue turn that begins the send
+        (``_send``), so a row the owner turned off while the folder was made
+        is never sent. A dispatch's attempt (``owner_wants`` given) that
+        ends before any task puts its row back to wait
+        (``requeue_unsent``)."""
         async with downloader_lane():
             async with self._turn():
+                if listed is not None and listed != Listed.of(
+                        (await self.repo.newest_attempts([torrent_id])).get(torrent_id)):
+                    logger.info("[inbox] torrent %s: another dispatch sent it since it was listed; "
+                                "not sent again now", torrent_id)
+                    return None
                 if still_wanted is not None and not await still_wanted():
                     return None
                 torrent = await self.session.get(Torrent, torrent_id, populate_existing=True)
@@ -814,7 +843,7 @@ class InboxService:
             logger.info("[inbox] attempt %s of torrent %s: submitting", attempt_id, torrent_id)
             folder_id = await self._make_folder(attempt_id)
             if folder_id is not None and await self._folder_is_empty(folder_id):
-                await self._send(attempt_id, url, info_hash, folder_id)
+                await self._send(attempt_id, url, info_hash, folder_id, owner_wants)
         await self._ensure_manifest(info_hash, url)
         return attempt_id
 
@@ -840,21 +869,43 @@ class InboxService:
             return False
         return listing.exhaustive and not listing.entries
 
-    async def _send(self, attempt_id: int, url: str, info_hash: str, folder_id: str) -> None:
+    async def _send(self, attempt_id: int, url: str, info_hash: str, folder_id: str,
+                    owner_wants: Optional[Callable[[], Awaitable[object]]] = None) -> None:
         """Submit into the attempt's folder and record the task. Before the
         call, ``next_check_at`` and the note ``sending`` are committed: from
         then on a task may exist, and only the drive's word that it made
-        none lets this folder be sent into again."""
+        none lets this folder be sent into again. ``owner_wants`` is read
+        in that same queue turn: when it answers falsy the attempt fails
+        there (``withdrawn_before_send``), its row waits again, and nothing
+        is sent. A change committed after that turn finds the request in
+        flight and lets it finish."""
         now = self._now()
         began = InventoryNote(submit=SENDING, sent_at=now.isoformat())
-        if not await self._note(attempt_id, AttemptState.SUBMITTING, None, began, now + RESUBMIT_COOLDOWN):
+        async with self._turn():
+            current = await self._attempt(attempt_id)
+            if current is None or current.state is not AttemptState.SUBMITTING:
+                return
+            withdrawn = owner_wants is not None and not await owner_wants()
+            if withdrawn:
+                await self.repo.advance_attempt(
+                    attempt_id, AttemptState.SUBMITTING, AttemptState.FAILED, problem=AttemptProblem.TASK_ERROR,
+                    problem_detail=InventoryNote(message=f"{WITHDRAWN}: the torrent no longer waited for "
+                                                         "download (disabled, excluded or filtered out)").text(),
+                    next_check_at=None,
+                )
+                await self._requeue(current)
+            else:
+                await self.repo.set_attempt_problem(attempt_id, None, began.text(), now + RESUBMIT_COOLDOWN)
+        if withdrawn:
+            logger.info("[inbox] attempt %s: the torrent no longer waits for download; never sent", attempt_id)
             return
-        task, resent = await self._submit(attempt_id, url, info_hash, folder_id, may_forget=True)
+        task, resent = await self._submit(attempt_id, url, info_hash, folder_id, may_forget=True,
+                                          requeue=owner_wants is not None)
         if task is not None:
             await self._record_task(attempt_id, url, info_hash, folder_id, task, may_retry=not resent)
 
     async def _submit(self, attempt_id: int, url: str, info_hash: str, folder_id: str, *,
-                      may_forget: bool) -> tuple[Optional[TaskState], bool]:
+                      may_forget: bool, requeue: bool = False) -> tuple[Optional[TaskState], bool]:
         """The task the drive made, or None with the reason on the attempt;
         and whether it was sent a second time (after a duplicate).
         ``may_forget`` false: this is the attempt's second send, so a
@@ -871,7 +922,7 @@ class InboxService:
             return None, False
         logger.warning("[inbox] attempt %s: submit refused (%s): %s", attempt_id, refused.reason, refused)
         if refused.reason == "duplicate" and may_forget and await self._forget_finished_tasks(attempt_id, info_hash):
-            again, _ = await self._submit(attempt_id, url, info_hash, folder_id, may_forget=False)
+            again, _ = await self._submit(attempt_id, url, info_hash, folder_id, may_forget=False, requeue=requeue)
             return again, True
         message = f"submit refused ({refused.reason}): {refused}"
         if refused.reason == "throttled" and may_forget:
@@ -882,12 +933,22 @@ class InboxService:
         async with self._turn():
             if refused.reason == "duplicate":
                 message += await self._duplicate_hint(attempt_id, info_hash)
-            await self.repo.advance_attempt(
+            moved = await self.repo.advance_attempt(
                 attempt_id, AttemptState.SUBMITTING, AttemptState.FAILED, problem=AttemptProblem.TASK_ERROR,
                 problem_detail=InventoryNote(submit=NOT_SENT, message=message).text(),
                 next_check_at=None,
             )
+            if moved and requeue:
+                await self._requeue(await self._attempt(attempt_id))
         return None, False
+
+    async def _requeue(self, attempt: Optional[_Attempt]) -> None:
+        """Inside a queue turn: a dispatch's attempt ended before any task.
+        Another dispatch that saw it live may have marked its row
+        downloaded; the row waits again (no other attempt of it can be
+        live, ``uq_attempt_live``)."""
+        if attempt is not None and attempt.torrent_id is not None:
+            await TorrentRepository(self.session).requeue_unsent(attempt.torrent_id)
 
     async def _duplicate_hint(self, attempt_id: int, info_hash: str) -> str:
         """Inside a queue turn: ``DUPLICATE_HINT``, with what the ledger
