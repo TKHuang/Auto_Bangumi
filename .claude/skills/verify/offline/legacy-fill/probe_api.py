@@ -1,0 +1,258 @@
+"""The legacy-fill cases over HTTP against ``serve.py`` (``features/
+legacy-fill.md``), each checked in FakeDrive and SQLite. Writes one JSON line
+per request and check to OUT; prints PASS per case and exits non-zero on the
+first failure.
+
+    probe_api.py PORT OUT [--qb PORT]"""
+
+import argparse
+import json
+
+import httpx
+
+parser = argparse.ArgumentParser()
+parser.add_argument("port", type=int)
+parser.add_argument("out")
+parser.add_argument("--qb", type=int)
+args = parser.parse_args()
+LEDGER = "/api/v1/ledger"
+SEASON = "/Bangumi-dev/Show/Season 1"
+out = open(args.out, "w", buffering=1)
+
+
+class Server:
+    def __init__(self, port: int):
+        self.http = httpx.Client(base_url=f"http://127.0.0.1:{port}", trust_env=False, timeout=60)
+
+    def request(self, method, path, *, status=200, **kwargs):
+        reply = self.http.request(method, path, **kwargs)
+        body = reply.json()
+        logged = {"method": method, "path": path, "status": reply.status_code, "sent": kwargs.get("json")}
+        if not path.endswith("/login"):
+            logged["body"] = body
+        out.write(json.dumps(logged, ensure_ascii=False) + "\n")
+        assert reply.status_code == status, logged
+        return body
+
+    def state(self):
+        now = self.request("GET", "/__verify/state")
+        assert now["tripwires"] == [] and now["overlaps"] == [], now["tripwires"]
+        return now
+
+    def control(self, action, number=0):
+        return self.request("POST", f"/__verify/{action}/{number}")
+
+    def login(self):
+        self.request("GET", "/api/v1/health")
+        self.request("POST", "/api/v1/auth/login", data={"username": "admin", "password": "adminadmin"})
+        self.request("GET", "/api/v1/bangumi/completion-status")
+        events = [e["event"] for e in self.state()["factory"]]
+        assert events[-2:] == ["create_downloader", "get_hash_status_map"], events
+
+
+def passed(label, snapshot=None):
+    out.write(json.dumps({"check": label, "snapshot": snapshot}, ensure_ascii=False) + "\n")
+    print(f"PASS {label}", flush=True)
+
+
+app = Server(args.port)
+app.login()
+passed("completion-status used the fake general downloader")
+initial = app.state()
+slots = {int(n): e["slot"] for n, e in initial["episodes"].items()}
+
+
+def view(number):
+    for show in app.request("GET", f"{LEDGER}/versions")["shows"]:
+        for episode in show["episodes"]:
+            if episode["slot_id"] == slots[number]:
+                return episode
+    raise AssertionError(f"E{number:02d} is not listed")
+
+
+def audited(number):
+    reply = app.request("POST", f"{LEDGER}/episodes/{slots[number]}/legacy-audit")
+    assert reply["code"] == "no_file", reply
+    return view(number)
+
+
+def cut(episode, edition):
+    return next(m for m in episode["awaiting"] if m["edition_kind"] == edition)
+
+
+def body(episode, member):
+    binding = episode["legacy_binding"]
+    return {"member_id": member["member_id"], "shown_active_member_id": binding["member_id"],
+            "fingerprint": binding["audit"]["fingerprint"], "shown_slot_version": episode["slot_version"]}
+
+
+def fill(number, episode, member, status):
+    app.control("clear")
+    return app.request("POST", f"{LEDGER}/episodes/{slots[number]}/legacy-fill", json=body(episode, member),
+                       status=status)
+
+
+def retry(op_id, status):
+    app.control("clear")
+    return app.request("POST", f"{LEDGER}/ops/{op_id}/retry", status=status)
+
+
+def moved(now):
+    return {call[0] for name, call in now["writes"] if name in ("move", "rename", "trash", "untrash")}
+
+
+def kept_old(now, number):
+    old = initial["episodes"][str(number)]["old_member"]
+    member = next(m for m in now["members"] if m[0] == old)
+    assert member[2] is None and member[3] != "rejected", member
+    assert str(old) in now["audits"], "the old version's audit row is gone"
+
+
+def in_inbox(now, file_id):
+    assert now["paths"][file_id].startswith("/Bangumi-dev-inbox/a/"), now["paths"][file_id]
+
+
+def filled(number, picked, other):
+    episode = audited(number)
+    chosen, sibling = cut(episode, picked), cut(episode, other)
+    reply = fill(number, episode, chosen, 200)
+    assert (reply["result"], reply["action"]) == ("done", "legacy_fill"), reply
+    now = app.state()
+    video = chosen["file"]["file_id"]
+    assert now["paths"][video] == f"{SEASON}/Show S01E{number:02d}.mkv"
+    assert moved(now) == {video}
+    last_move = max(i for i, (name, call) in enumerate(now["calls"]) if name == "move")
+    assert any(name == "stat" and call[0] == video for name, call in now["calls"][last_move + 1:])
+    in_inbox(now, sibling["file"]["file_id"])
+    for path in now["paths"].values():
+        assert not path.startswith(f"{SEASON}/Show S01E{number:02d}.") or path.endswith(".mkv"), path
+    kept_old(now, number)
+    (op,) = [o for o in now["ops"] if o["id"] == reply["op_id"]]
+    assert (op["kind"], op["trigger"], op["state"]) == ("place", "owner", "committed"), op
+    assert op["scope"] == {"account_key": op["scope"]["account_key"], "season_path": SEASON,
+                           "season_folder_id": now["season"], "slot_id": slots[number],
+                           "official_name": f"Show S01E{number:02d}.mkv"}, op["scope"]
+    after = view(number)
+    assert after["active"]["member_id"] == chosen["member_id"]
+    assert sibling["member_id"] in {m["member_id"] for m in after["awaiting"]}
+    again = app.request("POST", f"{LEDGER}/episodes/{slots[number]}/legacy-fill", json=body(episode, sibling),
+                        status=422)
+    assert again["code"] == "not_legacy", again
+    passed(f"E{number:02d} {picked}: only the picked video filled; sibling, release subtitles and old record kept",
+           now)
+
+
+def refused_then(number, picked="tv"):
+    """A fill whose move into the Season folder the drive refused."""
+    episode = audited(number)
+    chosen = cut(episode, picked)
+    app.control("refuse-move", number)
+    reply = fill(number, episode, chosen, 202)
+    assert (reply["result"], reply["code"]) == ("needs_owner", "write_refused"), reply
+    now = app.state()
+    assert "/ops/" in now["paths"][chosen["file"]["file_id"]]
+    return episode, chosen, reply["op_id"]
+
+
+filled(1, "tv", "uncensored")
+filled(2, "uncensored", "tv")
+
+episode = audited(3)
+subtitle = initial["episodes"]["3"]["old_subtitle"]
+assert [(r["name"], r["why"]) for r in episode["legacy_binding"]["audit"]["related"]] == [
+    ("Show S01E03.eng.srt", "subtitle")]
+reply = fill(3, episode, cut(episode, "tv"), 422)
+assert reply["code"] == "old_subtitle_present" and "Show S01E03.eng.srt" in reply["detail"], reply
+now = app.state()
+assert now["writes"] == [] and now["paths"][subtitle] == f"{SEASON}/Show S01E03.eng.srt"
+assert subtitle not in now["ledger_files"]
+passed("E03: an old subtitle of the official name blocks the fill, named, untouched and untracked", now)
+
+episode, chosen, op_id = refused_then(4)
+app.control("swap-seasons")
+reply = retry(op_id, 202)
+assert (reply["result"], reply["code"]) == ("needs_owner", "fill_season_changed"), reply
+now = app.state()
+assert now["writes"] == [] and "/ops/" in now["paths"][chosen["file"]["file_id"]]
+kept_old(now, 4)
+in_inbox(now, cut(episode, "uncensored")["file"]["file_id"])
+passed("E04: a retry after the Season folder was renamed (another folder took its path) sends nothing", now)
+app.control("swap-seasons")
+reply = retry(op_id, 200)
+assert reply["result"] == "done", reply
+now = app.state()
+assert now["paths"][chosen["file"]["file_id"]] == f"{SEASON}/Show S01E04.mkv"
+assert moved(now) == {chosen["file"]["file_id"]}
+passed("E04: with the folder put back, the same-season retry completes", now)
+
+episode, chosen, op_id = refused_then(5)
+dropped = app.control("occupy", 5)["id"]
+reply = retry(op_id, 202)
+assert (reply["result"], reply["code"]) == ("needs_owner", "name_taken"), reply
+now = app.state()
+assert now["writes"] == [] and now["paths"][dropped] == f"{SEASON}/Show S01E05.mp4"
+passed("E05: a retry with a same-stem video already visible stops, nothing written or touched", now)
+
+episode = audited(7)
+app.control("unreadable", 7)
+reply = fill(7, episode, cut(episode, "tv"), 202)
+assert (reply["result"], reply["code"]) == ("waiting", "listing_incomplete"), reply
+assert app.state()["writes"] == []
+app.control("readable", 7)
+filled(7, "tv", "uncensored")
+passed("E07: an unreadable Season folder waits with no write; read again, the fill completes")
+
+episode, chosen, op_id = refused_then(9, "uncensored")
+reply = retry(op_id, 200)
+assert reply["result"] == "done", reply
+now = app.state()
+assert now["paths"][chosen["file"]["file_id"]] == f"{SEASON}/Show S01E09.mkv"
+assert moved(now) == {chosen["file"]["file_id"]}
+in_inbox(now, cut(episode, "tv")["file"]["file_id"])
+kept_old(now, 9)
+passed("E09: an explicit refusal, then the owner's retry in the same season, completes", now)
+
+url = f"{LEDGER}/episodes/{slots[6]}"
+assert app.request("POST", f"{url}/legacy-audit")["code"] == "candidate"
+shown = view(6)
+reply = fill(6, shown, cut(shown, "tv"), 422)
+assert reply["code"] == "not_audited", reply
+binding = shown["legacy_binding"]
+old_file = initial["episodes"]["6"]["old_file"]
+app.request("POST", f"{url}/legacy-bind", json={"member_id": binding["member_id"], "file_id": old_file,
+                                                "fingerprint": binding["audit"]["fingerprint"],
+                                                "shown_slot_version": shown["slot_version"]})
+bound = view(6)
+app.control("clear")
+reply = app.request("POST", f"{url}/replace", json={"member_id": cut(bound, "uncensored")["member_id"],
+                                                    "shown_slot_version": bound["slot_version"]})
+assert reply["result"] == "done", reply
+now = app.state()
+assert now["paths"][old_file].startswith(f"{SEASON}/.versions/")
+assert now["paths"][cut(bound, "uncensored")["file"]["file_id"]] == f"{SEASON}/Show S01E06.mkv"
+passed("E06: a bound old video is replaced as before (fill refused, bind, Replace)", now)
+
+episode = audited(8)
+chosen = cut(episode, "tv")
+app.control("late-occupy", 8)
+reply = fill(8, episode, chosen, 200)
+now = app.state()
+names = sorted(p.rsplit("/", 1)[1] for p in now["paths"].values()
+               if p.startswith(f"{SEASON}/Show S01E08"))
+assert names == ["Show S01E08.mkv", "Show S01E08.mp4"], names
+assert not any(name == "trash" for name, _ in now["writes"])
+passed("E08 (known limit, not fixed): a video dropped between the last check and the move is neither "
+       "overwritten nor deleted; both stay", now)
+
+if args.qb:
+    qb = Server(args.qb)
+    qb.login()
+    reply = qb.request("POST", f"{LEDGER}/episodes/{slots[1]}/legacy-fill",
+                       json={"member_id": 1, "shown_active_member_id": 1, "fingerprint": "x",
+                             "shown_slot_version": 1}, status=409)
+    assert reply["code"] == "ledger_disabled", reply
+    now = qb.state()
+    assert now["writes"] == [] and now["ops"] == []
+    passed("qBittorrent: legacy-fill answers ledger_disabled and writes nothing", now)
+
+print("ALL API CHECKS PASSED", flush=True)

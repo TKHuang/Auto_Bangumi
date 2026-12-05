@@ -1,0 +1,200 @@
+"""An offline AutoBangumi for the owner's legacy-fill: the real FastAPI app,
+routes, login, middleware, Alembic and SQLite, on FakeDrive. Both downloader
+entry points are faked: the ledger's drive (``ledger._drive``) and the
+general ``create_downloader`` that ``/bangumi/completion-status`` calls; the
+real PikPak downloader and session constructors raise. Run it only inside
+the network sandbox (``features/legacy-fill.md``), from a fresh empty
+working directory, with ``PYTHONPATH=<checkout>/backend/src``.
+
+    serve.py PORT [--ui DIST] [--qb]
+
+``--ui`` serves a built WebUI (``webui/dist``); ``--qb`` sets the downloader
+to qBittorrent, where the ledger is off. Prints ``fixture ready``."""
+
+import argparse
+import json
+import sys
+from contextlib import asynccontextmanager
+from pathlib import Path
+
+import uvicorn
+from fastapi import HTTPException
+from sqlalchemy import select
+
+parser = argparse.ArgumentParser()
+parser.add_argument("port", type=int)
+parser.add_argument("--ui")
+parser.add_argument("--qb", action="store_true")
+args = parser.parse_args()
+assert not any(Path.cwd().iterdir()) or (Path.cwd() / "config").is_dir(), "start in a fresh directory"
+
+from module.conf import settings  # noqa: E402
+from module.services import downloader  # noqa: E402
+from module.services.downloader import factory  # noqa: E402
+from module.services.downloader.pikpak import adapter  # noqa: E402
+from module.services.downloader.pikpak import session as pikpak_session  # noqa: E402
+from tests.fake_drive import FakeDrive  # noqa: E402
+from tests.inbox_helpers import INBOX, LIBRARY  # noqa: E402
+from tests.ledger_ops_helpers import MKV  # noqa: E402
+from tests.legacy_binding_helpers import Librarian  # noqa: E402
+from tests.tidy_helpers import SEASON  # noqa: E402
+
+SRT = "application/x-subrip"
+drive = FakeDrive()
+factory_events: list[dict] = []
+tripwires: list[str] = []
+episodes: dict[int, dict] = {}
+settings.downloader.type = "qbittorrent" if args.qb else "pikpak"
+settings.downloader.path = LIBRARY
+settings.downloader.inbox_path = INBOX
+settings.downloader.host_ = "127.0.0.1:1"
+settings.downloader.username_ = ""
+settings.downloader.password_ = ""
+
+
+class FakeDownloader:
+    async def get_hash_status_map(self, torrents):
+        factory_events.append({"event": "get_hash_status_map", "count": len(torrents)})
+        return {}
+
+    def __getattr__(self, name):
+        raise AssertionError(f"unexpected use of the general downloader: {name}")
+
+
+def make_general(_settings):
+    factory_events.append({"event": "create_downloader"})
+    return FakeDownloader()
+
+
+def refuse_real(*_args, **_kwargs):
+    tripwires.append("a real downloader or PikPak session was constructed")
+    raise AssertionError(tripwires[-1])
+
+
+original = factory.create_downloader
+factory.create_downloader = downloader.create_downloader = make_general
+adapter.PikPakDownloader.__init__ = refuse_real
+pikpak_session.PikPakSession.__init__ = refuse_real
+
+from main import app  # noqa: E402
+from module.api import static  # noqa: E402
+from module.api.v1 import ledger  # noqa: E402
+from module.database.engine import AsyncSessionLocal  # noqa: E402
+from module.database.migrate import run_migrations  # noqa: E402
+from module.domain.models.episode_version import SlotMember  # noqa: E402
+from module.domain.models.ledger import CloudFile, LedgerOp, LedgerStep, LegacyBindCandidate  # noqa: E402
+from module.repositories.user import UserRepository  # noqa: E402
+from module.security.password import hash_password  # noqa: E402
+from module.services import torrent_status  # noqa: E402
+
+for loaded in tuple(sys.modules.values()):
+    if loaded is not None and getattr(loaded, "__name__", "").startswith("module."):
+        if vars(loaded).get("create_downloader") is original:
+            loaded.create_downloader = make_general
+assert torrent_status.create_downloader is make_general
+ledger._drive = lambda: drive
+
+BOUND = 6
+OLD_SUBTITLE = 3
+
+
+@asynccontextmanager
+async def fixture_lifespan(_app):
+    await run_migrations()
+    async with AsyncSessionLocal() as session:
+        await UserRepository(session).create({"username": "admin", "password": hash_password("adminadmin")})
+        await session.commit()
+        lib = Librarian(session, drive=drive)
+        for number in range(1, 10):
+            old = await lib.old_episode(number=number)
+            if number != BOUND:
+                drive.vanish(old.file_id)
+            files = {f"[A] Show - {number:02d} [{label}].mkv": (size, MKV)
+                     for label, size in (("TV", 900), ("Uncensored", 1000))}
+            files.update({f"[A] Show - {number:02d} [{label}].eng.srt": (size, SRT)
+                          for label, size in (("TV", 31), ("Uncensored", 42))})
+            old_subtitle = None
+            if number == OLD_SUBTITLE:
+                old_subtitle = drive.put_file(lib.folder(SEASON), f"Show S01E{number:02d}.eng.srt", size=12,
+                                              mime_type=SRT)
+            _, attempt = await lib.single(f"[A] Show - {number:02d}", files=files, salt=f"cuts{number}")
+            tidied = await lib.tidy_attempt(attempt)
+            assert tidied.waiting_slots == [old.slot_id]
+            episodes[number] = {"slot": old.slot_id, "old_member": old.member_id, "old_file": old.file_id,
+                                "old_subtitle": old_subtitle}
+        app.state.season_id = lib.folder(SEASON)
+        app.state.other_id = lib.make(f"{LIBRARY}/Show/Season 2")
+    drive.calls.clear()
+    drive.write_calls.clear()
+    print("fixture ready", flush=True)
+    yield
+    assert not tripwires, tripwires
+
+
+app.router.lifespan_context = fixture_lifespan
+
+
+@app.get("/__verify/state")
+async def state():
+    async with AsyncSessionLocal() as session:
+        ops = (await session.scalars(select(LedgerOp).order_by(LedgerOp.id))).all()
+        steps = (await session.scalars(select(LedgerStep).order_by(LedgerStep.id))).all()
+        audits = (await session.scalars(select(LegacyBindCandidate))).all()
+        members = (await session.scalars(select(SlotMember))).all()
+        files = (await session.scalars(select(CloudFile.file_id))).all()
+        return {
+            "episodes": episodes, "season": app.state.season_id, "other_season": app.state.other_id,
+            "paths": {key: drive.path_of(key) for key, node in drive.nodes.items() if not node.gone},
+            "writes": drive.write_calls, "calls": drive.calls, "overlaps": drive.overlapping_writes,
+            "factory": factory_events, "tripwires": tripwires, "ledger_files": files,
+            "ops": [{"id": o.id, "kind": o.kind, "trigger": o.trigger, "state": o.state, "code": o.error_code,
+                     "scope": json.loads(o.season_scope) if o.season_scope else None,
+                     "slot": next((s.target_slot_id for s in steps if s.op_id == o.id and s.target_slot_id), None)}
+                    for o in ops],
+            "steps": [[s.op_id, s.file_ref, s.state] for s in steps],
+            "audits": {a.slot_member_id: json.loads(a.evidence_note) for a in audits},
+            "members": [[m.id, m.slot_id, m.file_ref, m.disposition] for m in members],
+        }
+
+
+@app.post("/__verify/{action}/{number}")
+async def control(action: str, number: int):
+    """The owner's hand in PikPak and the drive's answers; the sandbox keeps
+    this fixture route on 127.0.0.1."""
+    season = app.state.season_id
+    if action == "clear":
+        drive.calls.clear()
+        drive.write_calls.clear()
+    elif action == "occupy":
+        return {"id": drive.put_file(season, f"Show S01E{number:02d}.mp4", size=321, mime_type="video/mp4")}
+    elif action == "subtitle":
+        return {"id": drive.put_file(season, f"Show S01E{number:02d}.eng.srt", size=12, mime_type=SRT)}
+    elif action == "unreadable":
+        drive.break_listing(season)
+    elif action == "readable":
+        drive.mend_listing(season)
+    elif action == "swap-seasons":
+        here, there = drive.nodes[season], drive.nodes[app.state.other_id]
+        here.name, there.name = there.name, here.name
+    elif action == "refuse-move":
+        def refuse_once(name, call):
+            if name == "move" and call[1] == season:
+                drive.on_call = None
+                drive.fail_next_write("refuse")
+        drive.on_call = refuse_once
+    elif action == "late-occupy":
+        def occupy_before_the_move(name, call):
+            if name == "move" and call[1] == season:
+                drive.on_call = None
+                drive.put_file(season, f"Show S01E{number:02d}.mp4", mime_type="video/mp4")
+        drive.on_call = occupy_before_the_move
+    else:
+        raise HTTPException(404)
+    return {}
+
+
+if args.ui:
+    app.router.routes[:] = [r for r in app.router.routes if getattr(r, "name", None) != "index"]
+    static.mount_webui(app, args.ui)
+
+uvicorn.run(app, host="127.0.0.1", port=args.port, log_level="info")

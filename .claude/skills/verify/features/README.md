@@ -12,6 +12,7 @@ This directory is the maintained source for verifying user-facing behavior of Au
 | Manage RSS feeds | [rss-manage.md](rss-manage.md) | 2026-11-26, WebUI refresh, disable/enable, edit name |
 | Pending review, activate, backfill, re-download | [pending-review.md](pending-review.md) | 2026-11-27 (run `20261127-100030-pending-remove`): WebUI remove a pending bangumi; 2026-11-26, WebUI activate (aggregate feed, keep one); backfill (nothing new); re-download of a disabled bangumi (API, 400) |
 | Merge history and undo | [merge-history.md](merge-history.md) | not yet driven |
+| Fill an empty official place with one waiting release (offline, FakeDrive) | [legacy-fill.md](legacy-fill.md) | 2026-12-05, offline API (E01–E09, qBittorrent) and WebUI desktop and mobile: retry after a renamed Season folder pauses, same-season retry completes, an old subtitle blocks |
 
 Not mapped (unchanged since 2026-11-14, no user-visible churn): Pending Resolution, Config, Log, Auth, program control, health checks, player/downloader/calendar pages.
 
