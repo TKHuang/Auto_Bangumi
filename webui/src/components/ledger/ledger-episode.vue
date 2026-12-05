@@ -2,11 +2,15 @@
 import type { LedgerMember } from '#/ledger';
 import LedgerFile from './ledger-file.vue';
 import LedgerLegacy from './ledger-legacy.vue';
+import LedgerReply from './ledger-reply.vue';
+import { apiLedger } from '@/api/ledger';
 import {
   type EpisodeEntry,
   type EpisodePick,
   type MemberAction,
   blockReason,
+  fillBlock,
+  fillOffered,
   keptOver,
   memberFileName,
   officialNote,
@@ -41,6 +45,8 @@ const emit = defineEmits<{
 }>();
 
 const { t } = useMyI18n();
+const message = useMessage();
+const store = useLedgerStore();
 
 const episode = computed(() => props.entry.episode);
 const note = computed(() => officialNote(episode.value, props.oldSwapSlots));
@@ -81,6 +87,53 @@ function why(member: LedgerMember, action: MemberAction) {
 function ownBlock(member: LedgerMember) {
   const reason = blocked(member, 'reject');
   return reason === 'legacy_file' || reason === 'no_file' ? reason : null;
+}
+
+/** The waiting release the owner is asked about before it fills the official place. */
+const filling = ref<number | null>(null);
+const fillKey = computed(() => `legacy:fill:${episode.value.slot_id}`);
+const fillRun = computed(() => store.replies[fillKey.value]);
+const canFill = computed(() => fillOffered(episode.value));
+watch(
+  () =>
+    `${episode.value.slot_version}:${episode.value.legacy_binding?.audit?.fingerprint}`,
+  () => (filling.value = null)
+);
+onDeactivated(() => (filling.value = null));
+
+function fillDisabled(member: LedgerMember) {
+  return (
+    props.locked ||
+    fillRun.value?.phase === 'running' ||
+    fillBlock(episode.value, member) !== null
+  );
+}
+
+function fillWhy(member: LedgerMember) {
+  const reason = fillBlock(episode.value, member);
+  if (!reason) return undefined;
+  return t(
+    reason === 'other_video'
+      ? 'ledger.fill.other_video'
+      : `ledger.blocked.${reason}`
+  );
+}
+
+async function fill(member: LedgerMember) {
+  const binding = episode.value.legacy_binding;
+  if (!binding?.audit) return;
+  const body = {
+    member_id: member.member_id,
+    shown_active_member_id: binding.member_id,
+    fingerprint: binding.audit.fingerprint,
+    shown_slot_version: episode.value.slot_version,
+  };
+  filling.value = null;
+  const answer = await store.act(fillKey.value, () =>
+    apiLedger.fillLegacy(episode.value.slot_id, body)
+  );
+  if (answer?.result === 'done') message.success(t('ledger.fill.done'));
+  emit('changed');
 }
 
 const outcome = computed(() => {
@@ -231,6 +284,17 @@ const outcome = computed(() => {
           {{ $t('ledger.action.replace') }}
         </button>
         <button
+          v-if="canFill"
+          type="button"
+          class="lg-choice"
+          :disabled="fillDisabled(member)"
+          :title="fillWhy(member)"
+          data-testid="pick-fill"
+          @click="filling = member.member_id"
+        >
+          {{ $t('ledger.action.fill') }}
+        </button>
+        <button
           type="button"
           class="lg-choice lg-choice--danger"
           :class="{ 'lg-choice--on': chosen(member, 'reject') }"
@@ -242,6 +306,39 @@ const outcome = computed(() => {
         >
           {{ $t('ledger.action.reject') }}
         </button>
+      </div>
+      <div
+        v-if="filling === member.member_id"
+        class="lg-note lg-note--warn lg-row__ask"
+        data-testid="fill-asking"
+      >
+        <div>
+          {{
+            $t('ledger.fill.ask', {
+              file: memberFileName(member),
+              episode: episode.official_name,
+            })
+          }}
+        </div>
+        <div>{{ $t('ledger.fill.only') }}</div>
+        <div class="lg-card__actions">
+          <button
+            type="button"
+            class="vs-btn vs-btn--primary"
+            :disabled="fillDisabled(member)"
+            data-testid="fill-confirm"
+            @click="fill(member)"
+          >
+            {{ $t('ledger.fill.confirm') }}
+          </button>
+          <button
+            type="button"
+            class="vs-btn vs-btn--ghost"
+            @click="filling = null"
+          >
+            {{ $t('ledger.cancel') }}
+          </button>
+        </div>
       </div>
       <div v-if="ownBlock(member)" class="lg-row__why">
         {{ $t(`ledger.blocked.${ownBlock(member)}`) }}
@@ -270,6 +367,17 @@ const outcome = computed(() => {
           {{ $t('ledger.action.replace') }}
         </button>
         <button
+          v-if="canFill"
+          type="button"
+          class="lg-choice"
+          :disabled="fillDisabled(member)"
+          :title="fillWhy(member)"
+          data-testid="pick-fill"
+          @click="filling = member.member_id"
+        >
+          {{ $t('ledger.action.fill') }}
+        </button>
+        <button
           type="button"
           class="lg-choice lg-choice--danger"
           :class="{ 'lg-choice--on': chosen(member, 'reject') }"
@@ -281,6 +389,39 @@ const outcome = computed(() => {
         >
           {{ $t('ledger.action.reject') }}
         </button>
+      </div>
+      <div
+        v-if="filling === member.member_id"
+        class="lg-note lg-note--warn lg-row__ask"
+        data-testid="fill-asking"
+      >
+        <div>
+          {{
+            $t('ledger.fill.ask', {
+              file: memberFileName(member),
+              episode: episode.official_name,
+            })
+          }}
+        </div>
+        <div>{{ $t('ledger.fill.only') }}</div>
+        <div class="lg-card__actions">
+          <button
+            type="button"
+            class="vs-btn vs-btn--primary"
+            :disabled="fillDisabled(member)"
+            data-testid="fill-confirm"
+            @click="fill(member)"
+          >
+            {{ $t('ledger.fill.confirm') }}
+          </button>
+          <button
+            type="button"
+            class="vs-btn vs-btn--ghost"
+            @click="filling = null"
+          >
+            {{ $t('ledger.cancel') }}
+          </button>
+        </div>
       </div>
       <div class="lg-row__why">{{ $t('ledger.set_aside_note') }}</div>
     </div>
@@ -351,6 +492,8 @@ const outcome = computed(() => {
         </span>
       </div>
     </div>
+
+    <LedgerReply :reply="fillRun" />
 
     <ul v-if="outcome.length > 0" class="lg-will" data-testid="pick-summary">
       <li v-for="line in outcome" :key="line">{{ line }}</li>

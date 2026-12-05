@@ -124,6 +124,23 @@ export const apiLedger = {
     return decision(`api/v1/ledger/episodes/${slotId}/legacy-bind`, body);
   },
 
+  /**
+   * Put the one waiting release the owner picked under the official name of
+   * an episode whose old version has no file ID and whose audit found no
+   * video there. The server reads the Season folder again first.
+   */
+  fillLegacy(
+    slotId: number,
+    body: {
+      member_id: number;
+      shown_active_member_id: number;
+      fingerprint: string;
+      shown_slot_version: number;
+    }
+  ) {
+    return decision(`api/v1/ledger/episodes/${slotId}/legacy-fill`, body);
+  },
+
   async probeSwap(swapId: number) {
     try {
       const { data } = await axios.post<{ probe: LegacyProbe }>(

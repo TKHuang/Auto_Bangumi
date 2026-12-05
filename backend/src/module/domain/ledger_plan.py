@@ -379,6 +379,20 @@ def plan_place(
     return b.plan(OpKind.PLACE, trigger, attempt_id)
 
 
+@_refusing
+def plan_fill(target: SlotTarget, video: LedgerFile) -> PlanResult:
+    """The owner's pick fills an official place that holds no video: the one
+    ``video`` (in the inbox, of its attempt) to ``prepared/`` under the
+    official name, then into the Season folder, where the slot switches to
+    it. Nothing else of its release moves: its other cuts stay waiting."""
+    _require(video.kind is FileKind.VIDEO, "not_a_video", str(video.id))
+    _require(video.placement is Placement.INBOX, "not_in_inbox", f"{video.id} is {video.placement.value}")
+    _require(video.attempt_id is not None, "other_attempt", str(video.id))
+    b = _Builder(_authorize([video]))
+    _swap_in(b, target, video, None, None)
+    return b.plan(OpKind.PLACE, OpTrigger.OWNER, video.attempt_id)
+
+
 def _subtitle_stem(name: str) -> str:
     return unicodedata.normalize("NFKC", _stem(name, subtitle_suffix(name))).casefold()
 

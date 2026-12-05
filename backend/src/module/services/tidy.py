@@ -230,7 +230,7 @@ class TidyService:
         self.inbox_service = InboxService(session, drive, library_path=library_path, inbox=inbox)
         self.executor = executor or LedgerExecutor(session, drive, library_path=library_path, inbox=inbox)
         self.ops = LedgerOps(session, drive, library_path=library_path, inbox=inbox, executor=self.executor)
-        self.legacy = LegacyBinding(session, drive, library_path=library_path)
+        self.legacy = LegacyBinding(session, drive, library_path=library_path, ops=self.ops)
         self._policy = policy
 
     @property

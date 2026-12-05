@@ -82,6 +82,13 @@ class ConfirmFiles(BaseModel):
     fingerprint: str = Field(min_length=1, description="candidates.fingerprint of the files the page showed")
 
 
+class FillLegacy(BaseModel):
+    member_id: int = Field(description="The waiting release the owner picked")
+    shown_active_member_id: int = Field(description="legacy_binding.member_id: the old version the page showed")
+    fingerprint: str = Field(min_length=1, description="legacy_binding.audit.fingerprint of the no_file audit the page showed")
+    shown_slot_version: int = Field(description="The episode's slot_version the page showed")
+
+
 def _drive() -> CloudDrive:
     """The PikPak drive of the configured account (tests swap it)."""
     return ledger_drive(settings)
@@ -194,6 +201,16 @@ async def bind_legacy_video(slot_id: int, body: BindLegacy, session: AsyncSessio
     after reading it again. Writes nothing to the cloud and starts no op."""
     return await _act(session, lambda ledger: ledger.binding.confirm(
         slot_id, body.member_id, body.file_id, body.fingerprint, body.shown_slot_version))
+
+
+@router.post("/episodes/{slot_id}/legacy-fill")
+async def fill_legacy_place(slot_id: int, body: FillLegacy, session: AsyncSession = Depends(get_db_session)):
+    """The old version has no file ID and its audit found no video under the
+    official name: put the one picked release there, after reading the
+    Season folder again. The old version stays on record and the release's
+    other cuts stay waiting."""
+    return await _act(session, lambda ledger: ledger.binding.fill(
+        slot_id, body.member_id, body.shown_active_member_id, body.fingerprint, body.shown_slot_version))
 
 
 @router.post("/episodes/{slot_id}/{action}")

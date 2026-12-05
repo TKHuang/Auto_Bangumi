@@ -13,6 +13,15 @@ Neither the audit nor ``confirm`` writes to the cloud: they call only
 the owner chose from the audit the page showed, after reading the folder and
 that file again; it moves nothing and starts no op.
 
+``fill`` is for an old version with no file ID whose audit found no video
+under the official name: the owner picks one new release waiting in the
+inbox, and one PLACE op (``ledger_plan.plan_fill``) puts that video alone
+under the official name. The Season folder is read again first, the same
+way, and must still show no video or unknown file of the official name's
+stem; a stored audit only says the page may offer it. The old version and
+its audit stay on record, never written to the cloud; the release's other
+cuts stay waiting.
+
 The Season folder is the one path the season's rules name, found by that
 path and read back up its parent chain by IDs: a folder whose chain is not
 that path (renamed, or moved whole with its ID) is ``season_folder_moved``.
@@ -36,11 +45,13 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from module.concurrency.mutation import downloader_lane, serialized
 from module.domain.inbox_paths import clean_cloud_path
+from module.domain.ledger_plan import OpPlan, Refused, SlotTarget, plan_fill
 from module.domain.ledger_states import (
     AuditState,
     CloudOrigin,
     FileKind,
     MemberBinding,
+    MemberDisposition,
     Placement,
     Seen,
 )
@@ -57,7 +68,7 @@ from module.domain.legacy_binding import (
     judge,
     out_of_scope,
 )
-from module.domain.media_types import stem_key
+from module.domain.media_types import file_kind, stem_key
 from module.domain.models.episode_version import (
     EpisodeSlot,
     MemberFileState,
@@ -65,12 +76,12 @@ from module.domain.models.episode_version import (
     SwapStep,
     VersionSwap,
 )
-from module.domain.models.ledger import CloudFile, LegacyBindCandidate
+from module.domain.models.ledger import CloudFile, LegacyBindCandidate, OfficialTarget
 from module.repositories.batching import in_chunks
 from module.repositories.ledger import LedgerRepository
 from module.services.downloader.cloud_drive import CloudDrive, DriveError
 from module.services.ledger_executor import RESTORED_BY_OWNER
-from module.services.ledger_ops import Decision, Result
+from module.services.ledger_ops import Decision, LedgerOps, Planned, Result, ledger_file
 from module.services.legacy_scope import folder_chain, season_rule_paths
 
 logger = logging.getLogger(__name__)
@@ -80,6 +91,7 @@ LEGACY_ACCOUNT = "legacy"
 
 AUDIT = "legacy_audit"
 BIND = "legacy_bind"
+FILL = "legacy_fill"
 
 
 def unbound_kind(member: Optional[SlotMember], file: Optional[CloudFile]) -> Optional[str]:
@@ -129,11 +141,13 @@ class _Refuse(Exception):
 class LegacyBinding:
     """Audits and binds the old official videos of one drive's account."""
 
-    def __init__(self, session: AsyncSession, drive: CloudDrive, *, library_path: str):
+    def __init__(self, session: AsyncSession, drive: CloudDrive, *, library_path: str,
+                 ops: Optional[LedgerOps] = None):
         self.session = session
         self.drive = drive
         self.repo = LedgerRepository(session)
         self.library = clean_cloud_path(library_path)
+        self.ops = ops
 
     @asynccontextmanager
     async def _turn(self) -> AsyncIterator[None]:
@@ -450,6 +464,142 @@ class LegacyBinding:
         if moved.rowcount != 1:
             raise refuse(Result.CONFLICT, "version_conflict", "the episode changed meanwhile")
         await self._record(target, audit, AuditState.CONFIRMED)
+
+    # Fill
+
+    async def fill(self, slot_id: int, member_id: int, shown_active_member_id: int, fingerprint: str,
+                   shown_slot_version: int) -> Decision:
+        """The owner puts the waiting release ``member_id`` under the official
+        name of an episode whose old version (``shown_active_member_id``) has
+        no file ID and whose audit with ``fingerprint`` found no video there."""
+        ids = dict(slot_id=slot_id, member_id=member_id)
+        try:
+            async with downloader_lane():
+                async with self._turn():
+                    target = await self._target(FILL, slot_id)
+                    self._fillable(target, shown_active_member_id, shown_slot_version)
+                    await self._shown_empty(target, fingerprint)
+                    gathered = await self._fill_inputs(target, member_id, "")
+                season = await self._read_season(target)
+                async with self._turn():
+                    fresh = await self._unchanged(FILL, target, season)
+                    await self._record(target, fresh)
+                plan, gathered = self._planned(target, fresh, fingerprint, season, gathered)
+                decision = await self.ops.run_planned(
+                    FILL, plan, gathered, shown=shown_slot_version, reserve=True,
+                    check=lambda: self._fill_check(target, member_id, gathered.season_id), **ids)
+        except _Refuse as refused:
+            decision = refused.decision
+            decision.member_id = member_id
+            return decision
+        logger.info("[legacy-binding] slot %s: the owner fills the official place with member %s: %s %s", slot_id,
+                    member_id, decision.result.value, decision.code or "")
+        return decision
+
+    def _fillable(self, target: _Target, shown_active_member_id: int, shown_slot_version: int) -> None:
+        def refuse(result: Result, code: str, detail: str) -> _Refuse:
+            return _Refuse(Decision(FILL, result, target.slot_id, code=code, detail=detail))
+
+        if self.ops is None:
+            raise refuse(Result.REFUSED, "unsupported_action", "no ledger op runs here")
+        if target.slot_version != shown_slot_version:
+            raise refuse(Result.CONFLICT, "version_conflict",
+                         f"the episode is at version {target.slot_version}, the page showed {shown_slot_version}")
+        if target.member_id != shown_active_member_id:
+            raise refuse(Result.CONFLICT, "changed", "the episode has another official version")
+        if target.file_ref is not None:
+            raise refuse(Result.REFUSED, "not_fillable", "the old version has a file ID on record; bind it")
+        if target.expected.old_swap_unfinished:
+            raise refuse(Result.REFUSED, "old_swap_unfinished",
+                         "a swap from before the ledger never finished for this episode")
+
+    async def _shown_empty(self, target: _Target, fingerprint: str) -> None:
+        """Inside a turn: the stored audit is this account's, found no video
+        under the official name, and is the one the page showed."""
+        (row,) = await self.repo.candidates([target.member_id]) or [None]
+        audit = None if row is None else Audit.read(row.evidence_note)
+        if audit is None or audit.reason is not AuditReason.NO_FILE:
+            raise _Refuse(Decision(FILL, Result.REFUSED, target.slot_id, code="not_audited",
+                                   detail="no audit of this episode found its official place empty"))
+        if audit.account_key != self.drive.account_key:
+            raise _Refuse(Decision(FILL, Result.REFUSED, target.slot_id, code="account_changed",
+                                   detail="the audit read another account; audit again"))
+        if audit.fingerprint != fingerprint:
+            raise _Refuse(Decision(FILL, Result.CONFLICT, target.slot_id, code="listing_changed",
+                                   detail="a later audit replaced the one the page showed"))
+
+    async def _fill_inputs(self, target: _Target, member_id: int, season_id: str) -> Planned:
+        """Inside a turn: the picked release is a video of this episode
+        waiting in the inbox, of this account, that no op holds."""
+
+        def refuse(code: str, detail: str) -> _Refuse:
+            return _Refuse(Decision(FILL, Result.REFUSED, target.slot_id, code=code, detail=detail))
+
+        member = await self.session.get(SlotMember, member_id, populate_existing=True)
+        if member is None or member.slot_id != target.slot_id:
+            raise _Refuse(Decision(FILL, Result.REFUSED, target.slot_id, code="not_found",
+                                   detail="no such version of this episode"))
+        if MemberDisposition(member.disposition) is not MemberDisposition.AWAITING_OWNER or member.file_ref is None:
+            raise refuse("not_awaiting", "this version is not waiting for a decision")
+        video = await self.session.get(CloudFile, member.file_ref, populate_existing=True)
+        if (video is None or Placement(video.placement) is not Placement.INBOX or FileKind(video.kind) is not FileKind.VIDEO
+                or video.slot_id != target.slot_id or video.attempt_id is None):
+            raise refuse("not_in_inbox", "the new version is no longer in the inbox")
+        if video.account_key != self.drive.account_key:
+            raise refuse("legacy_unconfirmed", "the new version is of another account")
+        if video.op_id is not None:
+            raise _Refuse(Decision(FILL, Result.CONFLICT, target.slot_id, code="op_in_flight",
+                                   detail=f"op {video.op_id} holds the new version"))
+        return Planned(files={"video": ledger_file(video, member)},
+                       positions={video.id: (video.seen_parent_id, video.seen_name)},
+                       season_id=season_id, official_name=target.expected.official_name)
+
+    async def _fill_check(self, target: _Target, member_id: int, season_id: str) -> Planned:
+        """In the turn that opens the op: the episode, the old version and
+        the picked release are still what was read, and the official name in
+        that Season folder is no other episode's."""
+        now = await self._target(FILL, target.slot_id)
+        if now != target:
+            raise _Refuse(Decision(FILL, Result.CONFLICT, target.slot_id, code="changed",
+                                   detail="the episode changed while its folder was read"))
+        held = await self.session.get(OfficialTarget, (self.drive.account_key, season_id,
+                                                       stem_key(target.expected.official_name)))
+        if held is not None and held.slot_id != target.slot_id:
+            raise _Refuse(Decision(FILL, Result.REFUSED, target.slot_id, code="official_name_taken",
+                                   detail="the ledger gives this name to another episode"))
+        return await self._fill_inputs(target, member_id, season_id)
+
+    def _planned(self, target: _Target, fresh: Audit, fingerprint: str, season: _Season,
+                 gathered: Planned) -> tuple[OpPlan, Planned]:
+        """The fresh read judged, then the plan: the official name free of any
+        video or unknown file of its stem, and of the very name."""
+
+        def stop(result: Result, code: str, detail: str) -> _Refuse:
+            return _Refuse(Decision(FILL, result, target.slot_id, code=code, detail=detail))
+
+        if fresh.reason in UNREAD_REASONS:
+            raise stop(Result.WAITING, fresh.reason.value, "the Season folder cannot be read in full now")
+        if fresh.reason is not AuditReason.NO_FILE and fresh.reason not in BINDABLE_REASONS:
+            raise stop(Result.REFUSED, fresh.reason.value, "the Season folder is not where the rules put it")
+        if fresh.reason is not AuditReason.NO_FILE or fresh.fingerprint != fingerprint:
+            raise stop(Result.CONFLICT, "listing_changed",
+                       "the Season folder is not what the page showed; read it again")
+        others = [r.name for r in fresh.related if r.why == Why.OTHER_NAME.value]
+        if others:
+            raise stop(Result.REFUSED, "other_video_of_episode",
+                       f"the Season folder holds {others!r} of this episode; the owner decides first")
+        slot_target = SlotTarget(target.slot_id, target.expected.official_name, fresh.season_folder_id, "")
+        plan = plan_fill(slot_target, gathered.files["video"])
+        if isinstance(plan, Refused):
+            raise stop(Result.REFUSED, plan.reason, plan.detail)
+        name = next(s.to_name for s in plan.steps if s.to_placement is Placement.OFFICIAL)
+        key = stem_key(name)
+        for f in season.files:
+            if f.name == name or (stem_key(f.name) == key
+                                  and file_kind(f.name, f.mime_type) in (FileKind.VIDEO, FileKind.UNKNOWN)):
+                raise stop(Result.CONFLICT, "name_taken", f"{f.name!r} ({f.file_id}) holds the official name")
+        return plan, Planned(files=gathered.files, positions=gathered.positions,
+                             season_id=fresh.season_folder_id, official_name=gathered.official_name)
 
 
 async def binding_views(

@@ -176,7 +176,7 @@ class DecisionItem:
 
 
 @dataclass(frozen=True)
-class _Planned:
+class Planned:
     """What a decision read in one turn: the plan's inputs, and the folder
     the op needs made or listed out of the queue."""
 
@@ -313,7 +313,7 @@ class LedgerOps:
             return None
         return frozenset(entry.name for _, entry in listing.entries)
 
-    async def _out_of_scope(self, action: str, gathered: _Planned, **ids) -> Optional[Decision]:
+    async def _out_of_scope(self, action: str, gathered: Planned, **ids) -> Optional[Decision]:
         """Out of the queue, before any cloud write of the decision: each
         old video the owner bound that it would touch, read where it is now,
         is still within the season scope its confirm approved."""
@@ -331,11 +331,11 @@ class LedgerOps:
                                                     "where its confirm bound it; nothing was moved", **ids)
         return None
 
-    async def _run(self, action: str, plan: OpPlan, gathered: _Planned, *, slot_id: Optional[int],
+    async def run_planned(self, action: str, plan: OpPlan, gathered: Planned, *, slot_id: Optional[int],
                    member_id: Optional[int], shown: Optional[int], reserve: bool,
                    check: Any) -> Decision:
         """In one turn: read everything again (``check`` returns the same
-        ``_Planned`` or a refusal), open the op; then run it."""
+        ``Planned`` or a refusal), open the op; then run it."""
         ids = dict(slot_id=slot_id, member_id=member_id)
         async with self._turn():
             again = await check()
@@ -402,12 +402,12 @@ class LedgerOps:
             )
             if isinstance(plan, Refused):
                 return _refused(action, plan.reason, plan.detail, slot_id=slot_id, member_id=member_id)
-            return await self._run(action, plan, gathered, slot_id=slot_id, member_id=member_id,
+            return await self.run_planned(action, plan, gathered, slot_id=slot_id, member_id=member_id,
                                    shown=shown_slot_version, reserve=True,
                                    check=lambda: self._replace_inputs(slot_id, member_id, shown_slot_version))
 
     async def _replace_inputs(self, slot_id: int, member_id: int,
-                              shown: Optional[int]) -> Union[Decision, _Planned]:
+                              shown: Optional[int]) -> Union[Decision, Planned]:
         action = Action.REPLACE.value
         ids = dict(slot_id=slot_id, member_id=member_id)
         found = await self._slot(action, slot_id, member_id, shown)
@@ -442,7 +442,7 @@ class LedgerOps:
                                        CloudFile.placement.in_([Placement.OFFICIAL, Placement.SHELF]))
         members = await self._members_by_file([incoming.id, outgoing.id, *(r.id for r in siblings)])
         rows = [incoming, outgoing, *siblings, *incoming_subtitles, *outgoing_subtitles]
-        return _Planned(
+        return Planned(
             files={
                 "incoming": ledger_file(incoming, members.get(incoming.id)),
                 "outgoing": ledger_file(outgoing, members.get(outgoing.id)),
@@ -481,12 +481,12 @@ class LedgerOps:
                                incoming_subtitles=f["incoming_subtitles"], kept_names=f["kept_names"])
             if isinstance(plan, Refused):
                 return _refused(action, plan.reason, plan.detail, slot_id=slot_id, member_id=member_id)
-            return await self._run(action, plan, gathered, slot_id=slot_id, member_id=member_id,
+            return await self.run_planned(action, plan, gathered, slot_id=slot_id, member_id=member_id,
                                    shown=shown_slot_version, reserve=True,
                                    check=lambda: self._switch_inputs(slot_id, member_id, shown_slot_version))
 
     async def _switch_inputs(self, slot_id: int, member_id: int,
-                             shown: Optional[int]) -> Union[Decision, _Planned]:
+                             shown: Optional[int]) -> Union[Decision, Planned]:
         action = Action.SWITCH.value
         ids = dict(slot_id=slot_id, member_id=member_id)
         found = await self._slot(action, slot_id, member_id, shown)
@@ -524,7 +524,7 @@ class LedgerOps:
         leaving = {s.id for s in outgoing}
         kept = [s for s in official_subtitles if s.id not in leaving]
         rows = [wanted, current, *outgoing, *incoming]
-        return _Planned(
+        return Planned(
             files={"wanted": ledger_file(wanted, member), "current": ledger_file(current, active),
                    "current_label": label,
                    "outgoing_subtitles": [ledger_file(s) for s in outgoing],
@@ -548,12 +548,12 @@ class LedgerOps:
             if refused is not None:
                 return refused
             plan = gathered.files["plan"]
-            return await self._run(action, plan, gathered, slot_id=slot_id, member_id=member_id,
+            return await self.run_planned(action, plan, gathered, slot_id=slot_id, member_id=member_id,
                                    shown=shown_slot_version, reserve=False,
                                    check=lambda: self._reject_inputs(slot_id, member_id, shown_slot_version))
 
     async def _reject_inputs(self, slot_id: int, member_id: int,
-                             shown: Optional[int]) -> Union[Decision, _Planned]:
+                             shown: Optional[int]) -> Union[Decision, Planned]:
         action = Action.REJECT.value
         ids = dict(slot_id=slot_id, member_id=member_id)
         found = await self._slot(action, slot_id, member_id, shown)
@@ -591,7 +591,7 @@ class LedgerOps:
         if isinstance(plan, Refused):
             return _refused(action, plan.reason, plan.detail, **ids)
         rows = [row, *subtitles]
-        return _Planned(files={"plan": plan}, positions={r.id: (r.seen_parent_id, r.seen_name) for r in rows},
+        return Planned(files={"plan": plan}, positions={r.id: (r.seen_parent_id, r.seen_name) for r in rows},
                         bound_old=bound_old(row))
 
     async def keep(self, slot_id: int, member_id: int, shown_slot_version: Optional[int]) -> Decision:
@@ -626,11 +626,11 @@ class LedgerOps:
                 gathered = await self._take_back_inputs(slot_id, member_id, shown_slot_version)
             if isinstance(gathered, Decision):
                 return gathered
-            return await self._run(action, gathered.files["plan"], gathered, slot_id=slot_id, member_id=member_id,
+            return await self.run_planned(action, gathered.files["plan"], gathered, slot_id=slot_id, member_id=member_id,
                                    shown=shown_slot_version, reserve=False,
                                    check=lambda: self._take_back_open(slot_id, member_id, shown_slot_version))
 
-    async def _take_back_open(self, slot_id: int, member_id: int, shown: Optional[int]) -> Union[Decision, _Planned]:
+    async def _take_back_open(self, slot_id: int, member_id: int, shown: Optional[int]) -> Union[Decision, Planned]:
         """``_take_back_inputs`` in the turn that opens the op: the release
         comes back as a new version, so an old keep of it is forgotten."""
         found = await self._take_back_inputs(slot_id, member_id, shown)
@@ -642,7 +642,7 @@ class LedgerOps:
         return found
 
     async def _take_back_inputs(self, slot_id: int, member_id: int,
-                                shown: Optional[int]) -> Union[Decision, _Planned]:
+                                shown: Optional[int]) -> Union[Decision, Planned]:
         action = Action.TAKE_BACK.value
         ids = dict(slot_id=slot_id, member_id=member_id)
         found = await self._slot(action, slot_id, member_id, shown)
@@ -664,7 +664,7 @@ class LedgerOps:
         plan = plan_untrash([ledger_file(r) for r in rows], places)
         if isinstance(plan, Refused):
             return _refused(action, plan.reason, plan.detail, **ids)
-        return _Planned(files={"plan": plan}, positions={r.id: (r.seen_parent_id, r.seen_name) for r in rows})
+        return Planned(files={"plan": plan}, positions={r.id: (r.seen_parent_id, r.seen_name) for r in rows})
 
     # Ops that stopped
 
@@ -694,7 +694,7 @@ class LedgerOps:
                 gathered = await self._subtitle_inputs(slot_id)
             if isinstance(gathered, Decision):
                 return gathered
-            decision = await self._run(action, gathered.files["plan"], gathered, slot_id=slot_id, member_id=None,
+            decision = await self.run_planned(action, gathered.files["plan"], gathered, slot_id=slot_id, member_id=None,
                                        shown=None, reserve=False, check=lambda: self._subtitle_inputs(slot_id))
         if decision.result is not Result.DONE:
             return decision
@@ -709,7 +709,7 @@ class LedgerOps:
                         op_state=decision.op_state, code=SUBTITLE_FAILED,
                         detail="; ".join(d for d in failed if d) or f"files {left} are still out of place")
 
-    async def _subtitle_inputs(self, slot_id: int) -> Union[Decision, _Planned]:
+    async def _subtitle_inputs(self, slot_id: int) -> Union[Decision, Planned]:
         action = "retry_subtitles"
         slot = await self.session.get(EpisodeSlot, slot_id, populate_existing=True)
         if slot is None:
@@ -728,7 +728,7 @@ class LedgerOps:
         plan = plan_subtitles(target, ledger_file(video), [ledger_file(r) for r in pending.incoming], shelving)
         if isinstance(plan, Refused):
             return _refused(action, plan.reason, plan.detail, slot_id=slot_id)
-        return _Planned(files={"plan": plan},
+        return Planned(files={"plan": plan},
                         positions={r.id: (r.seen_parent_id, r.seen_name) for r in pending.files})
 
     # Purge

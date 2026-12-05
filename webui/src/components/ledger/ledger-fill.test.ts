@@ -1,0 +1,159 @@
+// @vitest-environment jsdom
+import { defineComponent, h } from 'vue';
+import { createPinia, setActivePinia } from 'pinia';
+import { flushPromises, mount } from '@vue/test-utils';
+import { expect, it, vi } from 'vitest';
+import LedgerCenter from './ledger-center.vue';
+import LedgerCardPanel from './ledger-card-panel.vue';
+import rawFixture from './missing-current-fixture.json?raw';
+import { apiLedger } from '@/api/ledger';
+import { useMyI18n } from '@/hooks/useMyI18n';
+import type { LedgerAttention, LedgerOverview } from '#/ledger';
+
+localStorage.setItem('lang', 'zh-CN');
+await useMyI18n().ready;
+
+vi.mock('@/api/ledger', () => ({
+  apiLedger: {
+    overview: vi.fn(),
+    attention: vi.fn(),
+    legacySwaps: vi.fn(async () => []),
+    decide: vi.fn(),
+    auditLegacy: vi.fn(),
+    bindLegacy: vi.fn(),
+    fillLegacy: vi.fn(),
+  },
+}));
+vi.mock('@/api/episode-versions', () => ({
+  apiEpisodeVersions: {
+    listConflicts: vi.fn(async () => []),
+    listRenameConflicts: vi.fn(async () => []),
+    listSwaps: vi.fn(async () => []),
+  },
+}));
+vi.mock('@/hooks/useMessage', () => ({
+  useMessage: () => ({ success: vi.fn(), error: vi.fn(), warning: vi.fn() }),
+}));
+
+const PopupStub = defineComponent({
+  props: { show: Boolean },
+  setup(props, { slots }) {
+    return () => (props.show ? h('section', slots.default?.()) : null);
+  },
+});
+
+/**
+ * EP01 as the real API answered it: the old version has no file ID, the look
+ * found no video under the official name, and a TV and an uncensored cut wait.
+ */
+function fixture(related: unknown[] = []) {
+  const read: { overview: LedgerOverview; attention: LedgerAttention } =
+    JSON.parse(rawFixture);
+  read.overview.shows[0].episodes[0].legacy_binding!.audit!.related =
+    related as never;
+  return read;
+}
+
+async function mountOn(surface: string, related: unknown[] = []) {
+  vi.clearAllMocks();
+  setActivePinia(createPinia());
+  const read = fixture(related);
+  const api = vi.mocked(apiLedger);
+  api.overview.mockResolvedValue(read.overview);
+  api.attention.mockResolvedValue(read.attention);
+  const global = {
+    plugins: [useMyI18n().i18n],
+    stubs: { AbPopup: PopupStub },
+  };
+  const wrapper =
+    surface === 'center'
+      ? mount(LedgerCenter, { attachTo: document.body, global })
+      : mount(LedgerCardPanel, {
+          attachTo: document.body,
+          global,
+          props: { bangumiId: 1 },
+        });
+  await flushPromises();
+  return { wrapper, api, slot: read.overview.shows[0].episodes[0] };
+}
+
+it.each(['center', 'card'])(
+  'fills the official place with the one cut the owner picked on the %s',
+  async (surface) => {
+    const { wrapper, api, slot } = await mountOn(surface);
+    try {
+      const episode = wrapper.get(`[data-testid="episode-${slot.slot_id}"]`);
+      expect(episode.get('[data-testid="fill-hint"]').text()).toContain(
+        '用这支补上'
+      );
+      for (const candidate of slot.awaiting) {
+        const row = episode.get(
+          `[data-testid="awaiting-${candidate.member_id}"]`
+        );
+        expect(
+          row.get('[data-testid="pick-replace"]').attributes('disabled')
+        ).toBeDefined();
+        expect(
+          row.get('[data-testid="pick-fill"]').attributes('disabled')
+        ).toBeUndefined();
+      }
+      const [, uncensored] = slot.awaiting;
+      const row = episode.get(
+        `[data-testid="awaiting-${uncensored.member_id}"]`
+      );
+      await row.get('[data-testid="pick-fill"]').trigger('click');
+      const asking = row.get('[data-testid="fill-asking"]');
+      expect(asking.text()).toContain(uncensored.file!.name);
+      expect(asking.text()).toContain(slot.official_name);
+      expect(asking.text()).toContain('只会移动这一支');
+      expect(episode.findAll('[data-testid="fill-asking"]')).toHaveLength(1);
+
+      api.fillLegacy.mockResolvedValue({
+        status: true,
+        action: 'legacy_fill',
+        result: 'done',
+        slot_id: slot.slot_id,
+        member_id: uncensored.member_id,
+        op_id: 1,
+        op_state: 'committed',
+        code: null,
+        detail: '',
+      });
+      await asking.get('[data-testid="fill-confirm"]').trigger('click');
+      await flushPromises();
+      expect(api.fillLegacy).toHaveBeenCalledOnce();
+      expect(api.fillLegacy).toHaveBeenCalledWith(slot.slot_id, {
+        member_id: uncensored.member_id,
+        shown_active_member_id: slot.legacy_binding!.member_id,
+        fingerprint: slot.legacy_binding!.audit!.fingerprint,
+        shown_slot_version: slot.slot_version,
+      });
+      expect(api.decide).not.toHaveBeenCalled();
+      expect(wrapper.text()).toContain('已补上');
+    } finally {
+      wrapper.unmount();
+    }
+  }
+);
+
+it('offers no fill while the Season folder holds another video of the episode', async () => {
+  const related = [
+    { file_id: 'F9', name: 'Show S01E01 [TV].mkv', size: 1, why: 'other_name' },
+  ];
+  const { wrapper, api, slot } = await mountOn('center', related);
+  try {
+    const episode = wrapper.get(`[data-testid="episode-${slot.slot_id}"]`);
+    for (const candidate of slot.awaiting) {
+      const fill = episode
+        .get(`[data-testid="awaiting-${candidate.member_id}"]`)
+        .get('[data-testid="pick-fill"]');
+      expect(fill.attributes('disabled')).toBeDefined();
+      expect(fill.attributes('title')).toBe(
+        '季文件夹里有这一集的其他视频，请先处理'
+      );
+    }
+    expect(api.fillLegacy).not.toHaveBeenCalled();
+  } finally {
+    wrapper.unmount();
+  }
+});

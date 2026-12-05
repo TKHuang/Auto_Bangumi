@@ -398,6 +398,13 @@
   font-size: 12px;
 }
 
+.lg-row__ask {
+  display: flex;
+  grid-column: 1 / -1;
+  flex-direction: column;
+  gap: 6px;
+}
+
 .lg-legacy {
   display: flex;
   flex-direction: column;

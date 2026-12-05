@@ -3,6 +3,7 @@ import type { LedgerEpisode } from '#/ledger';
 import LedgerReply from './ledger-reply.vue';
 import { apiLedger } from '@/api/ledger';
 import { formatFileSize, formatLocalTime } from '@/utils/episode-versions';
+import { fillOffered } from '@/utils/ledger';
 
 /**
  * An official video from before the ledger: what the last read-only look at
@@ -20,6 +21,11 @@ const store = useLedgerStore();
 
 const binding = computed(() => props.episode.legacy_binding);
 const audit = computed(() => binding.value?.audit ?? null);
+const fillable = computed(
+  () =>
+    fillOffered(props.episode) &&
+    props.episode.awaiting.length + props.episode.set_aside.length > 0
+);
 const key = computed(() => `legacy:${props.episode.slot_id}`);
 const run = computed(() => store.replies[key.value]);
 const disabled = computed(
@@ -104,6 +110,9 @@ function size(value: number | null) {
             count: audit.candidates.length,
           })
         }}
+        <div v-if="fillable" data-testid="fill-hint">
+          {{ $t('ledger.fill.hint') }}
+        </div>
       </div>
       <div class="lg-file__meta">
         {{

@@ -13,6 +13,7 @@ declare global {
   const DAY_ORDER: typeof import('../../src/utils/mikan').DAY_ORDER
   const DECISION_ORDER: typeof import('../../src/utils/conflict-batch').DECISION_ORDER
   const EffectScope: typeof import('vue').EffectScope
+  const FILL_CODES: typeof import('../../src/utils/ledger').FILL_CODES
   const KNOWN_CODES: typeof import('../../src/utils/ledger').KNOWN_CODES
   const KNOWN_PROBLEMS: typeof import('../../src/utils/ledger').KNOWN_PROBLEMS
   const LEDGER_TTL: typeof import('../../src/store/ledger').LEDGER_TTL
@@ -72,6 +73,8 @@ declare global {
   const effectScope: typeof import('vue').effectScope
   const errorKey: typeof import('../../src/utils/mikan').errorKey
   const expect: typeof import('vitest').expect
+  const fillBlock: typeof import('../../src/utils/ledger').fillBlock
+  const fillOffered: typeof import('../../src/utils/ledger').fillOffered
   const filterGroups: typeof import('../../src/utils/mikan').filterGroups
   const formatFileSize: typeof import('../../src/utils/episode-versions').formatFileSize
   const formatLocalTime: typeof import('../../src/utils/episode-versions').formatLocalTime
@@ -258,7 +261,7 @@ declare global {
   export type { LedgerError } from '../../src/utils/ledger-errors'
   import('../../src/utils/ledger-errors')
   // @ts-ignore
-  export type { MemberAction, BlockReason, OfficialNote, EpisodePick, Selection, EpisodeEntry, ChoiceLine, ResultTone, OpenWrite, Observed, Playable } from '../../src/utils/ledger'
+  export type { MemberAction, BlockReason, OfficialNote, FillBlock, EpisodePick, Selection, EpisodeEntry, ChoiceLine, ResultTone, OpenWrite, Observed, Playable } from '../../src/utils/ledger'
   import('../../src/utils/ledger')
   // @ts-ignore
   export type { AbState, CardState, CatalogFilter, ErrorRemedy } from '../../src/utils/mikan'

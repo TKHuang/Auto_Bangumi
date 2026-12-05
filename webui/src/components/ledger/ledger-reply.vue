@@ -1,6 +1,7 @@
 <script lang="ts" setup>
 import type { ItemReply } from '@/store/ledger';
 import {
+  FILL_CODES,
   KNOWN_CODES,
   KNOWN_PROBLEMS,
   LEGACY_CODES,
@@ -62,7 +63,11 @@ const view = computed(() => {
     return { tone, label, text: t('ledger.reply.confirmed') };
   }
   let text = '';
-  if (
+  if (reply.action === 'legacy_fill' && FILL_CODES.has(reply.code ?? '')) {
+    text = t(`ledger.fill.code.${reply.code}`);
+  } else if (reply.action === 'legacy_fill' && reply.result === 'done') {
+    text = t('ledger.fill.done');
+  } else if (
     reply.action.startsWith('legacy_') &&
     LEGACY_CODES.has(reply.code ?? '')
   ) {

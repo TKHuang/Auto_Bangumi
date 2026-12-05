@@ -19,6 +19,7 @@ from module.domain.ledger_plan import (
     Refused,
     SlotTarget,
     is_multi_version,
+    plan_fill,
     plan_place,
     plan_purge,
     plan_reject,
@@ -161,6 +162,22 @@ def test_place_names_an_extensionless_video_by_its_mime_type():
                         attempt_id=ATTEMPT, mime_type="video/mp4")]
     plan = plan_place(ATTEMPT, Classification((EpisodeVerdict(1, FileKind.VIDEO, 11, 1),), None), files, {1: target(1)})
     assert plan.steps[1].to_name == "Show S01E01.mp4"
+
+
+def test_fill_moves_the_one_picked_video_under_the_official_name():
+    plan = plan_fill(target(1), video(2, slot_id=1, name="Show - 01 [TV].mkv"))
+    assert (plan.kind, plan.trigger, plan.attempt_id) == (OpKind.PLACE, OpTrigger.OWNER, ATTEMPT)
+    assert [(s.file_ref, s.to_parent, s.to_name, s.to_placement) for s in plan.steps] == [
+        (2, None, "Show S01E01.mkv", Placement.PREPARED),
+        (2, "season-1", "Show S01E01.mkv", Placement.OFFICIAL),
+    ]
+    assert [(a.slot_id, a.file_ref, a.after_seq) for a in plan.activations] == [(1, 2, 2)]
+
+
+@pytest.mark.parametrize("placement", [p for p in Placement if p is not Placement.INBOX])
+def test_fill_takes_only_a_video_still_in_the_inbox(placement):
+    assert plan_fill(target(1), video(2, placement=placement)).reason == "not_in_inbox"
+    assert plan_fill(target(1), subtitle(3)).reason == "not_a_video"
 
 
 def swap_world(rng: random.Random):

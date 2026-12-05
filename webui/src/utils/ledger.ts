@@ -61,6 +61,31 @@ export function blockReason(
   return null;
 }
 
+export type FillBlock = 'busy' | 'other_video' | 'no_file' | 'legacy_file';
+
+/**
+ * Whether a waiting release may be put under the official name instead of an
+ * old version that has no file ID: the last look at the Season folder found
+ * no video under the official name. The server reads the folder again.
+ */
+export function fillOffered(episode: LedgerEpisode): boolean {
+  const binding = episode.legacy_binding;
+  return binding?.kind === 'no_file_id' && binding.audit?.reason === 'no_file';
+}
+
+/** Why this release cannot fill the official place now; null when it can. */
+export function fillBlock(
+  episode: LedgerEpisode,
+  member: LedgerMember
+): FillBlock | null {
+  if (episode.busy) return 'busy';
+  const related = episode.legacy_binding?.audit?.related ?? [];
+  if (related.some((file) => file.why === 'other_name')) return 'other_video';
+  if (!member.file) return 'no_file';
+  if (member.file.account_key === 'legacy') return 'legacy_file';
+  return null;
+}
+
 /**
  * What the owner picked for one episode, and the version they saw. `keepOver`
  * names the waiting releases the page showed when they chose to keep the
@@ -570,6 +595,31 @@ export const LEGACY_CODES: ReadonlySet<string> = new Set([
   'read_failed',
   'season_folder_moved',
   'season_folder_not_visible',
+  'version_conflict',
+]);
+
+/** Why filling an empty official place with a new release stopped before any file moved. */
+export const FILL_CODES: ReadonlySet<string> = new Set([
+  'account_changed',
+  'changed',
+  'listing_changed',
+  'listing_incomplete',
+  'not_audited',
+  'not_awaiting',
+  'not_fillable',
+  'not_in_inbox',
+  'not_legacy',
+  'official_name_taken',
+  'old_swap_unfinished',
+  'op_in_flight',
+  'other_video_of_episode',
+  'read_failed',
+  'season_folder_missing',
+  'season_folder_moved',
+  'season_folder_not_visible',
+  'season_folder_outside_library',
+  'season_folder_unknown',
+  'season_folders_disagree',
   'version_conflict',
 ]);
 

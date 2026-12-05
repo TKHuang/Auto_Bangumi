@@ -1,0 +1,241 @@
+"""The owner fills the official place of an episode whose old version has no
+file ID and whose Season folder holds no video under the official name (令和
+EP01): ``POST /ledger/episodes/{id}/legacy-fill`` against a real SQLite ledger
+and FakeDrive."""
+
+from __future__ import annotations
+
+import pytest
+
+from module.domain.ledger_states import MemberDisposition, Placement
+from module.domain.models.episode_version import SlotMember
+from module.domain.models.ledger import CloudFile, LegacyBindCandidate
+from tests.fake_drive import Crash
+from tests.inbox_helpers import INBOX
+from tests.ledger_ops_helpers import MKV
+from tests.test_ledger import test_u6_legacy_binding_api as binding_api
+from tests.test_ledger.test_u6_legacy_binding_api import confirmation
+from tests.tidy_helpers import SEASON
+
+lib = binding_api.lib
+api = binding_api.api
+
+CUTS = {"[A] Show - 01 [TV].mkv": (900, MKV), "[A] Show - 01 [Uncensored].mkv": (1000, MKV)}
+
+
+async def emptied(lib):
+    """EP01's old version has no file ID, the owner removed its video, and a
+    release with two cuts waits in the inbox; the audit found no file."""
+    old = await lib.old_episode(number=1)
+    lib.drive.vanish(old.file_id)
+    _, attempt = await lib.single("[A] Show - 01", files=CUTS, salt="two-cuts")
+    tidy = await lib.tidy_attempt(attempt)
+    assert tidy.op_id is None and tidy.waiting_slots == [old.slot_id]
+    return old
+
+
+async def audited(lib, api, old) -> dict:
+    audit = await api.post(f"/api/v1/ledger/episodes/{old.slot_id}/legacy-audit")
+    assert (audit.status_code, audit.json()["code"]) == (200, "no_file")
+    lib.drive.write_calls.clear()
+    return await lib.view(old.slot_id)
+
+
+def fill_body(shown: dict, member_id: int) -> dict:
+    binding = shown["legacy_binding"]
+    return {"member_id": member_id, "shown_active_member_id": binding["member_id"],
+            "fingerprint": binding["audit"]["fingerprint"], "shown_slot_version": shown["slot_version"]}
+
+
+def moved(lib) -> set[str]:
+    """The files the drive was asked to move, rename or trash."""
+    return {args[0] for name, args in lib.drive.write_calls if name in ("move", "rename", "trash", "untrash")}
+
+
+def cut(shown: dict, edition: str) -> dict:
+    return next(m for m in shown["awaiting"] if m["edition_kind"] == edition)
+
+
+async def fill(api, old, body: dict):
+    return await api.post(f"/api/v1/ledger/episodes/{old.slot_id}/legacy-fill", json=body)
+
+
+async def nothing_moved(lib, old, shown: dict) -> None:
+    after = await lib.view(old.slot_id)
+    assert after["active"]["member_id"] == old.member_id
+    assert {m["member_id"] for m in after["awaiting"]} == {m["member_id"] for m in shown["awaiting"]}
+    assert all(m["file"]["placement"] == "inbox" for m in after["awaiting"])
+    assert lib.drive.write_calls == []
+    assert not await lib.ops()
+
+
+@pytest.mark.parametrize("picked,other", [("tv", "uncensored"), ("uncensored", "tv")])
+async def test_the_picked_cut_alone_fills_the_empty_official_place(lib, api, picked, other):
+    old = await emptied(lib)
+    shown = await audited(lib, api, old)
+    chosen, sibling = cut(shown, picked), cut(shown, other)
+
+    reply = await fill(api, old, fill_body(shown, chosen["member_id"]))
+
+    body = reply.json()
+    assert (reply.status_code, body["result"], body["action"], body["member_id"]) == (
+        200, "done", "legacy_fill", chosen["member_id"])
+    after = await lib.view(old.slot_id)
+    assert after["active"]["member_id"] == chosen["member_id"]
+    assert after["active"]["file"]["placement"] == "official"
+    assert after["legacy_binding"] is None and not after["legacy_without_file_id"]
+    assert lib.drive.path_of(chosen["file"]["file_id"]) == f"{SEASON}/Show S01E01.mkv"
+    assert [m["member_id"] for m in after["awaiting"]] == [sibling["member_id"]]
+    assert after["awaiting"][0]["file"]["placement"] == "inbox"
+    assert lib.drive.path_of(sibling["file"]["file_id"]).startswith(f"{INBOX}/a/")
+    assert moved(lib) == {chosen["file"]["file_id"]}
+    (op,) = await lib.ops()
+    assert (op.kind.value, op.trigger.value, op.state.value) == ("place", "owner", "committed")
+    assert all(step.state.value == "verified" for step in await lib.steps(op.id))
+    kept = await lib.rows(SlotMember, SlotMember.id == old.member_id)
+    assert kept and kept[0].file_ref is None and kept[0].disposition is not MemberDisposition.REJECTED
+    assert await lib.rows(LegacyBindCandidate, LegacyBindCandidate.slot_member_id == old.member_id)
+    assert (await lib.slot("E01")).active_member_id == chosen["member_id"]
+
+
+async def test_after_a_fill_the_other_cut_takes_the_usual_replace(lib, api):
+    old = await emptied(lib)
+    shown = await audited(lib, api, old)
+    assert (await fill(api, old, fill_body(shown, cut(shown, "tv")["member_id"]))).status_code == 200
+    after = await lib.view(old.slot_id)
+    url = f"/api/v1/ledger/episodes/{old.slot_id}/replace"
+    reply = await api.post(url, json={"member_id": cut(shown, "uncensored")["member_id"],
+                                      "shown_slot_version": after["slot_version"]})
+    assert (reply.status_code, reply.json()["result"]) == (200, "done")
+    final = await lib.view(old.slot_id)
+    assert final["active"]["edition_kind"] == "uncensored"
+    assert [m["edition_kind"] for m in final["shelf"]] == ["tv"]
+
+
+@pytest.mark.parametrize("name,mime,status,code", [
+    ("Show S01E01.mp4", "video/mp4", 409, "listing_changed"),
+    ("Show S01E01", None, 409, "name_taken"),
+    ("show s01e01.MKV", MKV, 409, "listing_changed"),
+    ("Show S01E01 [TV].mkv", MKV, 422, "other_video_of_episode"),
+])
+async def test_a_file_that_appeared_in_the_season_folder_stops_the_fill(lib, api, name, mime, status, code):
+    old = await emptied(lib)
+    shown = await audited(lib, api, old)
+    lib.drive.put_file(lib.folder(SEASON), name, mime_type=mime)
+
+    reply = await fill(api, old, fill_body(shown, cut(shown, "uncensored")["member_id"]))
+
+    assert (reply.status_code, reply.json()["code"]) == (status, code)
+    await nothing_moved(lib, old, shown)
+
+
+async def test_a_season_folder_not_listed_in_full_waits(lib, api):
+    old = await emptied(lib)
+    shown = await audited(lib, api, old)
+    lib.drive.break_listing(lib.folder(SEASON))
+    reply = await fill(api, old, fill_body(shown, cut(shown, "tv")["member_id"]))
+    assert (reply.status_code, reply.json()["result"], reply.json()["code"]) == (202, "waiting", "listing_incomplete")
+    await nothing_moved(lib, old, shown)
+
+
+@pytest.mark.parametrize("change,status,code", [
+    ({"shown_slot_version": -1}, 409, "version_conflict"),
+    ({"fingerprint": "0" * 64}, 409, "listing_changed"),
+    ({"shown_active_member_id": 999}, 409, "changed"),
+    ({"member_id": 999}, 404, "not_found"),
+])
+async def test_a_stale_or_foreign_page_writes_nothing(lib, api, change, status, code):
+    old = await emptied(lib)
+    shown = await audited(lib, api, old)
+    reply = await fill(api, old, {**fill_body(shown, cut(shown, "tv")["member_id"]), **change})
+    assert (reply.status_code, reply.json()["code"]) == (status, code)
+    await nothing_moved(lib, old, shown)
+
+
+async def test_a_rejected_cut_cannot_fill(lib, api):
+    old = await emptied(lib)
+    shown = await audited(lib, api, old)
+    tv = cut(shown, "tv")
+    url = f"/api/v1/ledger/episodes/{old.slot_id}"
+    rejected = await api.post(f"{url}/reject", json={"member_id": tv["member_id"],
+                                                     "shown_slot_version": shown["slot_version"]})
+    assert rejected.status_code == 200
+    lib.drive.write_calls.clear()
+    now = await lib.view(old.slot_id)
+    reply = await fill(api, old, fill_body(now, tv["member_id"]))
+    assert (reply.status_code, reply.json()["code"]) == (422, "not_awaiting")
+    assert lib.drive.write_calls == []
+    assert (await lib.slot("E01")).active_member_id == old.member_id
+
+
+async def test_a_name_taken_after_the_read_stops_for_the_owner_and_overwrites_nothing(lib, api):
+    old = await emptied(lib)
+    shown = await audited(lib, api, old)
+    season = lib.folder(SEASON)
+    dropped: list[str] = []
+
+    def owner_drops(name: str, args: tuple) -> None:
+        if name in ("move", "rename") and not dropped:
+            dropped.append(lib.drive.put_file(season, "Show S01E01", mime_type=None))
+
+    lib.drive.on_call = owner_drops
+    reply = await fill(api, old, fill_body(shown, cut(shown, "tv")["member_id"]))
+    lib.drive.on_call = None
+
+    body = reply.json()
+    assert (reply.status_code, body["result"], body["code"]) == (202, "needs_owner", "name_taken")
+    assert lib.drive.path_of(dropped[0]) == f"{SEASON}/Show S01E01"
+    assert "Show S01E01.mkv" not in lib.names(SEASON)
+    assert (await lib.slot("E01")).active_member_id == old.member_id
+    after = await lib.view(old.slot_id)
+    assert {m["edition_kind"] for m in after["awaiting"]} == {"uncensored"}
+
+
+async def test_a_crash_mid_op_resumes_and_moves_only_the_picked_cut(lib, api):
+    old = await emptied(lib)
+    shown = await audited(lib, api, old)
+    chosen, sibling = cut(shown, "uncensored"), cut(shown, "tv")
+    armed: list[str] = []
+
+    def crash_after_first_file_write(name: str, args: tuple) -> None:
+        if name in ("move", "rename") and not armed:
+            armed.append(name)
+            lib.drive.crash_after(1)
+
+    lib.drive.on_call = crash_after_first_file_write
+    with pytest.raises(Crash):
+        await fill(api, old, fill_body(shown, chosen["member_id"]))
+    lib.drive.on_call = None
+    await lib.session.rollback()
+    await lib.settle()
+
+    (op,) = await lib.ops()
+    assert op.state.value == "committed"
+    assert lib.drive.path_of(chosen["file"]["file_id"]) == f"{SEASON}/Show S01E01.mkv"
+    assert moved(lib) == {chosen["file"]["file_id"]}
+    row = (await lib.rows(CloudFile, CloudFile.id == sibling["file"]["file_ref"]))[0]
+    assert Placement(row.placement) is Placement.INBOX and row.op_id is None
+    assert (await lib.slot("E01")).active_member_id == chosen["member_id"]
+
+
+async def test_an_old_video_still_in_place_is_bound_and_replaced_as_before(lib, api):
+    old = await lib.old_episode(number=1)
+    _, attempt = await lib.single("[A] Show - 01", files=CUTS, salt="two-cuts")
+    await lib.tidy_attempt(attempt)
+    url = f"/api/v1/ledger/episodes/{old.slot_id}"
+    audit = await api.post(f"{url}/legacy-audit")
+    assert audit.json()["code"] == "candidate"
+    shown = await lib.view(old.slot_id)
+    refused = await fill(api, old, fill_body(shown, cut(shown, "tv")["member_id"]))
+    assert (refused.status_code, refused.json()["code"]) == (422, "not_audited")
+    assert (await api.post(f"{url}/legacy-bind", json=confirmation(shown, old.file_id))).status_code == 200
+    bound = await lib.view(old.slot_id)
+    again = await fill(api, old, fill_body(shown, cut(shown, "tv")["member_id"]))
+    assert (again.status_code, again.json()["code"]) == (422, "not_legacy")
+    replaced = await api.post(f"{url}/replace", json={"member_id": cut(bound, "uncensored")["member_id"],
+                                                      "shown_slot_version": bound["slot_version"]})
+    assert (replaced.status_code, replaced.json()["result"]) == (200, "done")
+    final = await lib.view(old.slot_id)
+    assert final["active"]["edition_kind"] == "uncensored"
+    assert lib.drive.path_of(old.file_id).startswith(f"{SEASON}/.versions/")
+    assert {m["edition_kind"] for m in final["shelf"]} >= {"tv"}
