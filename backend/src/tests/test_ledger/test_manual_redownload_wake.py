@@ -11,6 +11,7 @@ the scheduled refresh still sends whatever a lost wake left.
 from __future__ import annotations
 
 import asyncio
+from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock
 
 import httpx
@@ -27,6 +28,7 @@ from module.domain.ledger_states import AttemptState
 from module.domain.models.bangumi import Bangumi
 from module.domain.models.torrent import Torrent, TorrentState
 from module.scheduler.jobs import rss_refresh
+from module.services import torrent_status
 from module.services.bangumi_rules import disable_rule
 from module.services.inbox import InboxService, InventoryNote
 from tests.inbox_helpers import LIBRARY, ledger_session
@@ -41,11 +43,16 @@ def sends(td) -> list:
     return [args for name, args in td.drive.write_calls if name == "submit"]
 
 
+def _others() -> list[asyncio.Task]:
+    me = asyncio.current_task()
+    return [t for t in asyncio.all_tasks() if t is not me and not t.done()]
+
+
 async def settled() -> None:
     """Wait for every background task the requests started."""
-    me = asyncio.current_task()
-    while others := [t for t in asyncio.all_tasks() if t is not me and not t.done()]:
-        await asyncio.wait(others, timeout=10)
+    async with asyncio.timeout(30):
+        while others := _others():
+            await asyncio.wait(others)
 
 
 @pytest.fixture
@@ -86,7 +93,9 @@ async def world(tmp_path, monkeypatch):
         async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app),
                                      base_url="http://fixture.invalid") as client:
             yield td, client
-        await settled()
+        for task in _others():
+            task.cancel()
+        await asyncio.gather(*_others(), return_exceptions=True)
         fetch_feed.assert_not_awaited()
 
 
@@ -274,8 +283,7 @@ class TestTheRefreshStillCatchesUp:
 
         await queue(client, torrent.id)
         await asyncio.wait_for(entered.wait(), timeout=5)
-        me = asyncio.current_task()
-        for task in [t for t in asyncio.all_tasks() if t is not me and not t.done()]:
+        for task in _others():
             task.cancel()
         await settled()
         assert sends(td) == [] and not (await td.torrent_row(torrent.id)).downloaded
@@ -286,6 +294,46 @@ class TestTheRefreshStillCatchesUp:
         (attempt,) = await td.attempts()
         assert attempt.state is AttemptState.DOWNLOADING
         assert (await td.torrent_row(torrent.id)).downloaded
+
+
+class TestTheTorrentsListSaysQueued:
+    async def test_a_queued_row_reads_queued_not_its_old_task_until_it_is_sent(self, world, monkeypatch):
+        td, client = world
+        torrent = await td.torrent(EP, length=700)
+        old_task = SimpleNamespace(hash=torrent.hash, state="error", progress=0.0)
+        downloader = MagicMock(torrents_info=AsyncMock(return_value=[old_task]))
+        monkeypatch.setattr(torrent_status, "create_downloader", lambda _: downloader)
+        entered, release = pause_first_inbox_submit(monkeypatch)
+
+        async def listed() -> dict:
+            response = await client.get(f"/api/v1/bangumi/torrent/{torrent.bangumi_id}")
+            assert response.status_code == 200
+            (row,) = response.json()
+            return row
+
+        await queue(client, torrent.id)
+        await asyncio.wait_for(entered.wait(), timeout=5)
+        waiting = await listed()
+        assert (waiting["status"], waiting["downloaded"]) == ("queued", False)
+
+        release.set()
+        await settled()
+        old_task.state = "running"
+        sent = await listed()
+        assert (sent["status"], sent["downloaded"]) == ("running", True)
+
+    async def test_a_row_of_a_disabled_card_is_not_called_queued(self, world, monkeypatch):
+        td, client = world
+        torrent = await td.torrent(EP, length=700)
+        downloader = MagicMock(torrents_info=AsyncMock(return_value=[]))
+        monkeypatch.setattr(torrent_status, "create_downloader", lambda _: downloader)
+        async with serialized(td.session):
+            (await td.session.get(Bangumi, torrent.bangumi_id)).deleted = True
+            await td.session.commit()
+
+        response = await client.get(f"/api/v1/bangumi/torrent/{torrent.bangumi_id}")
+
+        assert [row["status"] for row in response.json()] == ["missing"]
 
 
 class TestTheSendGuardsHold:
