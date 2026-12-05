@@ -19,6 +19,11 @@
    cannot show what a late write breaks (LedgerSwap's prepare and place
    can); this model checks that the rule leaves PLACE safe and live.
 
+   SHELVE_ONLY is the owner's shelve (Item 25, plan_shelve, and the shelves
+   a legacy-fill runs after it committed): a PLACE of one other version S
+   into .versions/, with no official video and no subtitle; the slot never
+   changes.
+
    services/ledger_executor.py: Send is _check_name then _send (the step
    is marked sent with its write open, committed before the call), Read is
    the stat that opens every pass of _step with _open_write, its verified
@@ -28,11 +33,13 @@ EXTENDS Naturals
 
 CONSTANTS TRUST_ANY_NAME,   \* bug: verify a file read in the folder whatever its name
           DONE_AT_PLACED,   \* bug: mark the torrent done once the episode plays
-          SUB_REQUIRED      \* bug: the subtitle is a required step
+          SUB_REQUIRED,     \* bug: the subtitle is a required step
+          SHELVE_ONLY       \* the op holds S alone (the owner's shelve)
 
-Files == {"V", "S", "T"}
+Files == IF SHELVE_ONLY THEN {"S"} ELSE {"V", "S", "T"}
+Videos == {"V", "S"} \cap Files
 Pos == [f \in Files |-> IF f = "S" THEN 1 ELSE IF f = "V" THEN 2 ELSE 3]
-Req == IF SUB_REQUIRED THEN Files ELSE {"V", "S"}
+Req == IF SUB_REQUIRED THEN Files ELSE Videos
 
 VARIABLES loc, nm, inflight, calling, open, occupied, step, op, slot, done
 
@@ -142,21 +149,23 @@ Spec == Init /\ [][Next]_vars
 \* A verified step's file is in the target folder under the step's name (#3).
 VerifiedIsThere == \A f \in Files : step[f] = "verified" => loc[f] = "dst" /\ nm[f] = "ok"
 \* #12: the op is committed only once every required video is verified.
-CommittedHasEveryVideo == op = "committed" => \A f \in {"V", "S"} : step[f] = "verified"
+CommittedHasEveryVideo == op = "committed" => \A f \in Videos : step[f] = "verified"
 \* #12: the torrent is done only from a committed op.
 DoneOnlyCommitted == done => op = "committed"
 \* The slot plays only a verified official video.
-SlotPlaysVerified == slot => step["V"] = "verified"
+SlotPlaysVerified == slot => "V" \in Files /\ step["V"] = "verified"
+\* The owner's shelve never changes what the episode plays.
+ShelveKeepsTheSlot == SHELVE_ONLY => ~slot
 \* #13: only a video's step stops the op for the owner, or a write of any
 \* file that may still land (its step still sent).
-OnlyVideosStopTheOp == op = "needs_owner" => \/ \E f \in {"V", "S"} : step[f] = "failed"
+OnlyVideosStopTheOp == op = "needs_owner" => \/ \E f \in Videos : step[f] = "failed"
                                             \/ \E f \in Files : open[f] /\ step[f] = "sent"
 \* At most one write of a file is in flight or under way.
 OneWriteInFlight == \A f \in Files : inflight[f] + (IF calling[f] THEN 1 ELSE 0) <= 1
 
 NeverCommitted == op # "committed"
 NeverNeedsOwner == op # "needs_owner"
-NeverCommittedWithoutSubtitle == ~(op = "committed" /\ step["T"] = "failed")
+NeverCommittedWithoutSubtitle == ~(op = "committed" /\ "T" \in Files /\ step["T"] = "failed")
 NeverSuffixed == \A f \in Files : nm[f] = "ok"
 NeverWaitsForLanding == ~(op = "needs_owner" /\ \E f \in Files : open[f] /\ step[f] = "sent")
 =============================================================================

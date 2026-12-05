@@ -1,0 +1,12 @@
+VerifiedIsThere pass
+CommittedHasEveryVideo pass
+DoneOnlyCommitted pass
+SlotPlaysVerified pass
+ShelveKeepsTheSlot pass
+OnlyVideosStopTheOp pass
+OneWriteInFlight pass
+NeverCommitted fail
+NeverNeedsOwner fail
+NeverCommittedWithoutSubtitle pass
+NeverSuffixed fail
+NeverWaitsForLanding fail

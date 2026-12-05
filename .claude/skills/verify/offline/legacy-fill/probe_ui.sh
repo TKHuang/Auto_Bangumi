@@ -33,9 +33,9 @@ b wait "$(episode 1) [data-testid=pick-fill]" > /dev/null
 
 fill 1 0
 shot desktop-01-confirm-e01-tv
-must "$(text "$(episode 1) [data-testid=fill-asking]")" 'Only this video moves' 'E01 asks before it moves only the picked video'
+must "$(text "$(episode 1) [data-testid=fill-asking]")" 'Only this video goes under the official name' 'E01 asks before it puts only the picked video in place'
 confirm
-b wait --text 'Filled. Only the video you picked was put under the official name.' > /dev/null
+b wait --text 'Filled. The other cuts of the same download went to .versions/.' > /dev/null
 shot desktop-02-filled-e01
 echo 'PASS E01 filled'
 

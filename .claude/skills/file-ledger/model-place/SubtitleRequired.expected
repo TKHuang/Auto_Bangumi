@@ -2,5 +2,6 @@ VerifiedIsThere pass
 CommittedHasEveryVideo pass
 DoneOnlyCommitted pass
 SlotPlaysVerified pass
+ShelveKeepsTheSlot pass
 OnlyVideosStopTheOp fail
 OneWriteInFlight pass

@@ -121,17 +121,22 @@ def in_inbox(now, file_id):
 
 
 def filled(number, picked, other):
+    """Item 25: the fill op moves the picked video alone; once it committed,
+    the same request shelves the other cut by its own op (``followups``)."""
     episode = audited(number)
     chosen, sibling = cut(episode, picked), cut(episode, other)
     reply = fill(number, episode, chosen, 200)
     assert (reply["result"], reply["action"]) == ("done", "legacy_fill"), reply
+    (followup,) = reply["followups"]
+    assert (followup["action"], followup["result"], followup["member_id"]) == (
+        "shelve", "done", sibling["member_id"]), followup
     now = app.state()
-    video = chosen["file"]["file_id"]
+    video, other_video = chosen["file"]["file_id"], sibling["file"]["file_id"]
     assert now["paths"][video] == f"{SEASON}/Show S01E{number:02d}.mkv"
-    assert moved(now) == {video}
-    last_move = max(i for i, (name, call) in enumerate(now["calls"]) if name == "move")
+    assert now["paths"][other_video].startswith(f"{SEASON}/.versions/Show S01E{number:02d} - "), now["paths"]
+    assert moved(now) == {video, other_video}
+    last_move = max(i for i, (name, call) in enumerate(now["calls"]) if name == "move" and call[0] == video)
     assert any(name == "stat" and call[0] == video for name, call in now["calls"][last_move + 1:])
-    in_inbox(now, sibling["file"]["file_id"])
     for path in now["paths"].values():
         assert not path.startswith(f"{SEASON}/Show S01E{number:02d}.") or path.endswith(".mkv"), path
     kept_old(now, number)
@@ -140,13 +145,16 @@ def filled(number, picked, other):
     assert op["scope"] == {"account_key": op["scope"]["account_key"], "season_path": SEASON,
                            "season_folder_id": now["season"], "slot_id": slots[number],
                            "official_name": f"Show S01E{number:02d}.mkv"}, op["scope"]
+    (shelved,) = [o for o in now["ops"] if o["id"] == followup["op_id"]]
+    assert (shelved["kind"], shelved["trigger"], shelved["state"], shelved["scope"]) == (
+        "place", "owner", "committed", None), shelved
     after = view(number)
     assert after["active"]["member_id"] == chosen["member_id"]
-    assert sibling["member_id"] in {m["member_id"] for m in after["awaiting"]}
+    assert after["awaiting"] == [] and [m["member_id"] for m in after["shelf"]] == [sibling["member_id"]]
     again = app.request("POST", f"{LEDGER}/episodes/{slots[number]}/legacy-fill", json=body(episode, sibling),
                         status=422)
     assert again["code"] == "not_legacy", again
-    passed(f"E{number:02d} {picked}: only the picked video filled; sibling, release subtitles and old record kept",
+    passed(f"E{number:02d} {picked}: the picked video filled, its other cut shelved by a second op; old record kept",
            now)
 
 

@@ -6,10 +6,14 @@ real PikPak downloader and session constructors raise. Run it only inside
 the network sandbox (``features/legacy-fill.md``), from a fresh empty
 working directory, with ``PYTHONPATH=<checkout>/backend/src``.
 
-    serve.py PORT [--ui DIST] [--qb]
+    serve.py PORT [--ui DIST] [--qb] [--item25]
 
 ``--ui`` serves a built WebUI (``webui/dist``); ``--qb`` sets the downloader
-to qBittorrent, where the ledger is off. Prints ``fixture ready``."""
+to qBittorrent, where the ledger is off. ``--item25`` adds E12 (another old
+episode whose video is gone, for Needs you) and two swaps from before the
+ledger on E06: ``#1`` failed ``name_taken`` and superseded by ``#2`` (done),
+and ``#3`` failed holding a retired file in the trash. Prints ``fixture
+ready``."""
 
 import argparse
 import json
@@ -25,6 +29,7 @@ parser = argparse.ArgumentParser()
 parser.add_argument("port", type=int)
 parser.add_argument("--ui")
 parser.add_argument("--qb", action="store_true")
+parser.add_argument("--item25", action="store_true")
 args = parser.parse_args()
 assert not any(Path.cwd().iterdir()) or (Path.cwd() / "config").is_dir(), "start in a fresh directory"
 
@@ -82,7 +87,13 @@ from module.api import static  # noqa: E402
 from module.api.v1 import ledger  # noqa: E402
 from module.database.engine import AsyncSessionLocal  # noqa: E402
 from module.database.migrate import run_migrations  # noqa: E402
-from module.domain.models.episode_version import SlotMember  # noqa: E402
+from module.domain.models.episode_version import (  # noqa: E402
+    EpisodeSlot,
+    SlotMember,
+    SwapStep,
+    SwapTrigger,
+    VersionSwap,
+)
 from module.domain.models.ledger import CloudFile, LedgerOp, LedgerStep, LegacyBindCandidate  # noqa: E402
 from module.repositories.user import UserRepository  # noqa: E402
 from module.security.password import hash_password  # noqa: E402
@@ -107,7 +118,7 @@ async def fixture_lifespan(_app):
         await UserRepository(session).create({"username": "admin", "password": hash_password("adminadmin")})
         await session.commit()
         lib = Librarian(session, drive=drive)
-        for number in range(1, 12):
+        for number in range(1, 13 if args.item25 else 12):
             old = await lib.old_episode(number=number)
             if number != BOUND:
                 drive.vanish(old.file_id)
@@ -126,11 +137,37 @@ async def fixture_lifespan(_app):
                                 "old_subtitle": old_subtitle}
         app.state.season_id = lib.folder(SEASON)
         app.state.other_id = lib.make(f"{LIBRARY}/Show/Season 2")
+        if args.item25:
+            await old_swaps(session, lib)
     drive.calls.clear()
     drive.write_calls.clear()
     print("fixture ready", flush=True)
     yield
     assert not tripwires, tripwires
+
+
+async def old_swaps(session, lib):
+    """Item 25: prod's swap #1 failed name_taken and #4 then finished the
+    same switch; here #1 and #2 on E06. #3 failed after it trashed a video."""
+    slot = await session.get(EpisodeSlot, episodes[BOUND]["slot"])
+    waiting = (await session.scalars(select(SlotMember).where(SlotMember.slot_id == slot.id,
+                                                               SlotMember.id != slot.active_member_id))).all()
+    retired = drive.put_file(lib.folder(SEASON), "Show S01E06 [old v1].mkv", size=650, mime_type=MKV)
+    drive.nodes[retired].trashed = True
+    target = waiting[0].id
+    session.add_all([
+        VersionSwap(slot_id=slot.id, from_member_id=slot.active_member_id, to_member_id=target,
+                    trigger=SwapTrigger.CONFLICT_RESOLVE, step=SwapStep.FAILED, error_code="name_taken",
+                    retired_file_id="F-superseded", retired_action="trash"),
+        VersionSwap(slot_id=slot.id, from_member_id=slot.active_member_id, to_member_id=target,
+                    trigger=SwapTrigger.CONFLICT_RESOLVE, step=SwapStep.DONE),
+    ])
+    await session.flush()
+    session.add(VersionSwap(slot_id=slot.id, from_member_id=slot.active_member_id, to_member_id=waiting[-1].id,
+                            trigger=SwapTrigger.AUTO_UPGRADE, step=SwapStep.FAILED, error_code="name_taken",
+                            retired_file_id=retired, retired_action="trash"))
+    await session.commit()
+    episodes[BOUND]["retired"] = retired
 
 
 app.router.lifespan_context = fixture_lifespan

@@ -7,6 +7,7 @@ Files in [`../offline/legacy-fill/`](../offline/legacy-fill/):
 - `serve.py`: the fixture server. E01–E11 each have an old version with no file ID and a TV and an uncensored cut waiting, each with an `.eng.srt`. E03 also has an old `Show S01E03.eng.srt` in the Season folder. E06's old video is still in place (the bound case). It fakes both downloader entry points: the ledger's drive and the general `create_downloader` that `/bangumi/completion-status` calls. The real PikPak downloader and session constructors raise. `/__verify/<action>/<n>` controls the fake drive: `refuse-move`, `swap-seasons` (the Season folder renamed, another folder at its path), `occupy`, `subtitle`, `unreadable`, `late-occupy`, `refuse-folder` (the next `ensure_folder` refused: the op stays `planned`), `recover` (one scheduled ledger pass, `ledger_tick`) and `drop-scope/<op>` (the op's `season_scope` cleared, as the unreleased 9c184671 left a fill).
 - `probe_api.py PORT OUT [--qb PORT]`: the HTTP cases. Each case checks the answer, the drive's write calls and the SQLite rows.
 - `probe_ui.sh`: the WebUI cases at desktop (1440×950) and mobile (390×844) sizes, with `agent-browser`.
+- Item 25 (`serve.py --item25` adds E12 and two swaps from before the ledger on E06: `#1` failed and superseded by `#2`, `#3` failed holding a trashed file): `probe_item25.py PORT OUT` (the HTTP cases), `item25_state.py PORT` (puts the server in prod's state: E09 and E10 filled through a refused move and the owner's retry, each TV cut still waiting; E01 and E12 looked at) and `probe_item25_ui.sh` (New, Needs you and History in English and Chinese, desktop and mobile).
 
 ## Isolation first
 
@@ -41,14 +42,21 @@ PYTHONPATH=<copy>/backend/src python serve.py 31522 --qb         # qBittorrent: 
 python probe_api.py 31520 api.jsonl --qb 31522                   # ALL API CHECKS PASSED
 PYTHONPATH=<copy>/backend/src python serve.py 31521 --ui <copy>/webui/dist
 BROWSER=<confined agent-browser> ENDPOINT=http://127.0.0.1:31521 OUT=<dir> sh probe_ui.sh   # ALL UI CHECKS PASSED
+PYTHONPATH=<copy>/backend/src python serve.py 31523 --item25
+python probe_item25.py 31523 item25.jsonl                        # ALL ITEM 25 API CHECKS PASSED
+PYTHONPATH=<copy>/backend/src python serve.py 31525 --item25 --ui <copy>/webui/dist
+python item25_state.py 31525                                    # item25 state ready
+BROWSER=<confined agent-browser> ENDPOINT=http://127.0.0.1:31525 OUT=<dir> sh probe_item25_ui.sh   # ALL ITEM 25 UI CHECKS PASSED
 ```
+
+The confined browser needs local unix sockets (Brave binds its `SingletonSocket` under `/var/folders/.../T`): add `(allow network* (local unix-socket)) (allow network* (remote unix-socket))` and deny `/private/var/run/mDNSResponder`, pass `--args '--no-sandbox,--disable-background-networking'`, and restart the session's daemon (`<socket dir>/<session>.pid`) after a profile change, since it launches the browser. On mobile the tab bar scrolls sideways: scroll a tab into view before clicking it.
 
 ## Cases
 
 | Case | Expected |
 |---|---|
 | `completion-status` | 200 through the fake general downloader (`create_downloader`, `get_hash_status_map`) |
-| E01 TV, E02 uncensored, E07 after a wait | 200 `done`. Only the picked file ID is moved, and a `stat` of it follows the last move. It ends at `Season 1/Show S01E0n.mkv`, and the op keeps `season_scope`. The other cut and both release subtitles stay in the inbox. The old member and its audit row stay. Filling again answers 422 `not_legacy`. |
+| E01 TV, E02 uncensored, E07 after a wait | 200 `done`. The fill op moves the picked file ID alone, and a `stat` of it follows its last move. It ends at `Season 1/Show S01E0n.mkv`, and the op keeps `season_scope`. Then a second op (`followups`: one `shelve`, no scope) puts the other cut in `Season 1/.versions/Show S01E0n - <label>.mkv`; both release subtitles stay in the inbox. The episode leaves New. The old member and its audit row stay. Filling again answers 422 `not_legacy`. |
 | E03, an old subtitle of the official name | 422 `old_subtitle_present` naming the file, with no write. The subtitle stays at its path and is not in the ledger. The WebUI names it, says it is never moved or deleted, and disables "Fill with this". |
 | E04, refused, renamed, then retried | 202 `write_refused`. After `swap-seasons`, the retry answers 202 `fill_season_changed` with no write: the video stays in `ops/<op>/prepared/`, the old record and the other cut stay, and the op card says why it paused. Once the folder is put back, the same-season retry answers 200 `done`. |
 | E05, refused, then a `.mp4` already there | The retry answers 202 `name_taken` with no write, and the `.mp4` is untouched. |
@@ -59,5 +67,9 @@ BROWSER=<confined agent-browser> ENDPOINT=http://127.0.0.1:31521 OUT=<dir> sh pr
 | E06, a bound old video | The fill answers 422 `not_audited`. Bind, then Replace, as before: the old video goes to `.versions/` and the new one takes the official name. |
 | E08 (known limit, not fixed) | A `.mp4` dropped just before the final move is neither overwritten nor deleted. Both files stay, and the op commits. |
 | qBittorrent | 409 `ledger_disabled`, no write, no op |
+| Item 25: Needs you, swaps | Needs you lists the waiting old episodes and swap `#3` only; `#1` is in History with `superseded_by` and no action, and its probe and restore answer `superseded` with no drive call. `dismiss` of `#3` writes only its row (no drive call; the retired file stays) and it leaves Needs you; a second dismiss answers 422 `nothing_to_dismiss`. |
+| Item 25: E09 after a retried fill (prod's 令和 E01) | The TV cut waits with `extra_cut`; one `shelve` moves only it into `.versions/`, the official video stays, and the episode leaves New. The same shelve from the stale page answers 409 `version_conflict` with no write. |
+| Item 25: E12 and E02 under Needs you | Keep current over both cuts: `kept` twice, no write, the episode leaves Needs you. Reject both: `done` twice, it leaves Needs you. |
+| Item 25: WebUI | New marks each extra cut "Other cut" with a plain note and "Keep on .versions/"; "Shelve 2 extra cuts" sends both in one batch. Needs you shows each old episode's card with a plain note of what Fill, Reject and Keep current do, Fill done there shelves the other cut ("Filled. The other cuts of the same download went to .versions/."), and "Leave it" on swap `#3` asks once, then the card leaves. History shows `#1` "Settled". |
 
 Not covered offline: PikPak's real landing delay, a real `(1)` name, and Jellyfin's scan or a player's subtitle choice. A player that loads external subtitles by name would show an old `Show S01E0n.*.srt` beside the new video, which is why it blocks the fill.
