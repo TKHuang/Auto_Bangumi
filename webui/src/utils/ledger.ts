@@ -535,6 +535,7 @@ export const KNOWN_CODES: ReadonlySet<string> = new Set([
   'episode_has_another_version',
   'extension_unknown',
   'file_lost',
+  'fill_scope_missing',
   'fill_season_changed',
   'inbox_path_invalid',
   'invalid_episode',

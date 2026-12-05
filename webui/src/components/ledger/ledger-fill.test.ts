@@ -192,6 +192,7 @@ it.each(['center', 'card'])(
 
 it.each([
   ['fill_season_changed', '季文件夹被改名、移走，或规则改了'],
+  ['fill_scope_missing', '没有记下核准时的季文件夹'],
   ['old_subtitle_present', '不属于这支视频'],
 ])('says why a fill op stopped with %s', async (code, text) => {
   const { wrapper, api, slot } = await mountOn('center');
