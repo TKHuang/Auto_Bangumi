@@ -47,8 +47,11 @@ What a submit's answer allows:
   duplicate offline task in PikPak, then submits again;
 * ``SubmitRefused('throttled')`` of a first call: no task was made
   (``submit=not_sent``); recovery begins a new send after
-  ``RESUBMIT_COOLDOWN``;
-* ``SubmitRefused('rejected')``: the attempt fails ``task_error``;
+  ``RESUBMIT_COOLDOWN``, from the same attempt into the same folder, only
+  if the owner still wants the torrent then (below);
+* ``SubmitRefused('rejected')``: the attempt fails ``task_error``
+  (``submit=not_sent``) and, for a send that asked the owner, its row waits
+  for the downloader again (``requeue_unsent``);
 * any other ``DriveError``: the outcome is unknown (``submit=uncertain``).
   Nothing is forgotten and nothing is sent again into that folder.
 
@@ -60,12 +63,24 @@ unknown outcome may have made, is never forgotten, by itself or by the
 owner through this service: the owner removes it in PikPak.
 
 ``recover_submitting`` finishes an attempt a crash or an unknown outcome
-left ``submitting``. No folder recorded: no task was sent, so it makes the
+left ``submitting`` (a crash, a folder or listing the drive could not make
+or read, a throttled send). Every send it begins is one known not to have
+gone out: it asks the owner in the queue turn that begins it, as the
+dispatch does (``_owner_wants``: the card that owns the row now is enabled
+and not waiting for review, the row is not excluded, has a link and passes
+the filter). A torrent the owner no longer wants fails the attempt
+``withdrawn_before_send`` and nothing is sent; a refusal of any kind that
+fails the attempt puts its row back to wait (``requeue_unsent``), so the
+Torrents list shows the refusal and the next refresh, or Download, sends it
+in a new attempt. A send whose outcome is unknown is never authorized
+again: it is only read and reconciled, whatever the owner changed since.
+No folder recorded: no task was sent, so it makes the
 folder and sends. A folder recorded: it must still be a live folder at
 ``<inbox>/a`` (else the attempt fails ``unmatched_files``). With no send
 begun (``next_check_at`` unset) or the drive's word that it made no task,
 a task or file in the folder is the owner's (``unmatched_files``) and an
-empty folder listed in full is sent into, after the cooldown. With a send
+empty folder listed in full is sent into, after the cooldown (a throttled
+send keeps its cooldown, attempt and folder). With a send
 begun and its outcome unknown, the folder is never sent into again: one
 task whose root is in it is taken, two fail the attempt, and with none
 after ``SUBMIT_PATIENCE`` (a new task's root file appears late, the task
@@ -152,6 +167,7 @@ from collections.abc import AsyncIterator, Awaitable, Callable
 from contextlib import asynccontextmanager
 from dataclasses import asdict, dataclass, field, fields
 from datetime import datetime, timedelta, timezone
+from functools import partial
 from typing import Optional
 
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -815,7 +831,9 @@ class InboxService:
         (``_send``), so a row the owner turned off while the folder was made
         is never sent. A dispatch's attempt (``owner_wants`` given) that
         ends before any task puts its row back to wait
-        (``requeue_unsent``)."""
+        (``requeue_unsent``). An attempt left ``submitting`` (the folder or
+        its listing failed, or a throttled send) is sent later by
+        ``recover_submitting``, which asks the owner the same way."""
         async with downloader_lane():
             async with self._turn():
                 if listed is not None and listed != Listed.of(
@@ -887,13 +905,13 @@ class InboxService:
                 return
             withdrawn = owner_wants is not None and not await owner_wants()
             if withdrawn:
-                await self.repo.advance_attempt(
+                if await self.repo.advance_attempt(
                     attempt_id, AttemptState.SUBMITTING, AttemptState.FAILED, problem=AttemptProblem.TASK_ERROR,
                     problem_detail=InventoryNote(message=f"{WITHDRAWN}: the torrent no longer waited for "
                                                          "download (disabled, excluded or filtered out)").text(),
                     next_check_at=None,
-                )
-                await self._requeue(current)
+                ):
+                    await self._requeue(current)
             else:
                 await self.repo.set_attempt_problem(attempt_id, None, began.text(), now + RESUBMIT_COOLDOWN)
         if withdrawn:
@@ -1117,7 +1135,8 @@ class InboxService:
             if current.inbox_folder_id is None:
                 folder_id = await self._make_folder(current.id)
                 if folder_id is not None and url and await self._folder_is_empty(folder_id):
-                    await self._send(current.id, url, current.info_hash, folder_id)
+                    await self._send(current.id, url, current.info_hash, folder_id,
+                                     partial(self._owner_wants, current.torrent_id))
                 return
             place = await self._folder_place(current.inbox_folder_id)
             if place == PLACE_UNKNOWN:
@@ -1136,7 +1155,9 @@ class InboxService:
 
     async def _recover_unsent(self, attempt: _Attempt, url: Optional[str], note: InventoryNote) -> None:
         """No task of this attempt exists: it never began a send, or the
-        drive said it made none. Anything in the folder is someone else's."""
+        drive said it made none. Anything in the folder is someone else's.
+        An empty folder is sent into once its cooldown passed, and only if
+        the owner still wants the torrent in the turn that begins the send."""
         folder_id = attempt.inbox_folder_id
         why = "before any submit" if attempt.next_check_at is None else "after the drive made none"
         tasks = await self.drive.tasks_in(folder_id)
@@ -1157,7 +1178,18 @@ class InboxService:
         if attempt.next_check_at is not None and self._now() < attempt.next_check_at:
             return
         if url:
-            await self._send(attempt.id, url, attempt.info_hash, folder_id)
+            await self._send(attempt.id, url, attempt.info_hash, folder_id,
+                             partial(self._owner_wants, attempt.torrent_id))
+
+    async def _owner_wants(self, torrent_id: Optional[int]) -> bool:
+        """Inside the queue turn that begins a recovery's send: the owner
+        still wants the torrent sent (``wanted_with_owner``: card enabled
+        and not waiting for review, row not excluded, with a link, through
+        the filter), whether or not it is marked downloaded. Recovery has no
+        listing of its own to compare: it asks of the card that owns the row
+        now."""
+        return torrent_id is not None and await TorrentRepository(self.session).wanted_with_owner(
+            torrent_id) is not None
 
     async def _recover_sent(self, attempt: _Attempt, url: Optional[str], note: InventoryNote) -> None:
         """A send began and its outcome is unknown: a task may exist, so this

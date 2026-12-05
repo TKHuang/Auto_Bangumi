@@ -176,8 +176,10 @@ async def _submit_to_inbox(session: AsyncSession, wanted: Optional[set[int]] = N
     which takes the lane and its own queue turns, and reads the row again in
     the turn that creates the attempt and in the one that begins the send),
     then the row marked downloaded in a queue turn, as ``_submit_one`` does,
-    only while a live attempt holds it (a ``throttled`` send waits
-    ``submitting`` for ``recover_submitting``). The refresh and a
+    only while a live attempt holds it (a ``throttled`` send, or a folder or
+    listing that failed, waits ``submitting`` for ``recover_submitting``,
+    which asks the owner again where its send begins and puts the row back
+    to wait when the cloud refuses it). The refresh and a
     re-download's wake both send through here, so a row one of them sent, or
     the owner disabled, excluded or filtered out before its send began, is
     never sent by the other; and a row whose newest attempt changed since
