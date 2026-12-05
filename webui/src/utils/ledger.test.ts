@@ -5,6 +5,7 @@ import {
   makeLedgerMember,
   makeRejected,
   makeShow,
+  makeStep,
   makeStoppedRestore,
   makeUnconfirmedOp,
 } from '@/components/ledger/ledger.fixtures';
@@ -145,6 +146,69 @@ describe('reading a stopped operation', () => {
     expect(observedPlace(op, op.steps[1])).toEqual({
       where: 'source',
       placement: 'official',
+    });
+  });
+
+  describe('a refused move of the old video onto the shelf', () => {
+    const refusedShelf = (seenIn: string) => {
+      const op = makeUnconfirmedOp(4);
+      const old = makeFile({
+        file_ref: 39,
+        placement: 'recovery',
+        seen_parent_id: seenIn,
+      });
+      op.error_code = 'write_refused';
+      op.prepared_folder_id = 'D000029';
+      op.recovery_folder_id = 'D000030';
+      op.steps = [
+        makeStep(2, { state: 'verified', to_placement: 'recovery', file: old }),
+        makeStep(4, {
+          state: 'failed',
+          to_placement: 'shelf',
+          detail:
+            'write_refused: the move was refused (may_land=hop:D000029,rename:D000029; open=none)',
+          file: old,
+        }),
+      ];
+      return op;
+    };
+
+    it("reads the old video in the op's prepared folder, not where it last settled", () => {
+      const op = refusedShelf('D000029');
+      expect(observedPlace(op, op.steps[1])).toEqual({
+        where: 'op_folder',
+        placement: 'prepared',
+      });
+      expect(op.steps[1].file.placement).toBe('recovery');
+    });
+
+    it("reads it in the op's recovery folder while its step is unsettled", () => {
+      const op = refusedShelf('D000030');
+      expect(observedPlace(op, op.steps[1])).toEqual({
+        where: 'op_folder',
+        placement: 'recovery',
+      });
+    });
+
+    it('still cannot tell a folder the op does not own', () => {
+      const op = refusedShelf('D999999');
+      expect(observedPlace(op, op.steps[1])).toEqual({ where: 'elsewhere' });
+    });
+
+    it('still cannot tell a folder when the op named none', () => {
+      const op = refusedShelf('D000029');
+      op.prepared_folder_id = null;
+      op.recovery_folder_id = null;
+      expect(observedPlace(op, op.steps[1])).toEqual({ where: 'elsewhere' });
+    });
+
+    it('keeps a settled file read in its own recorded folder as recorded', () => {
+      const op = refusedShelf('D000030');
+      op.steps = [op.steps[0]];
+      expect(observedPlace(op, op.steps[0])).toEqual({
+        where: 'recorded',
+        placement: 'recovery',
+      });
     });
   });
 

@@ -214,6 +214,9 @@ export interface WaitingOp extends LedgerOpSummary {
   rolling_back: boolean;
   placed: boolean;
   in_recovery: number[];
+  /** This op's own `ops/<op>/prepared/` and `recovery/` folders, once made. */
+  prepared_folder_id: string | null;
+  recovery_folder_id: string | null;
   steps: LedgerStep[];
   actions: OpAction[];
 }

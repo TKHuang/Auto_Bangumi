@@ -41,6 +41,8 @@ function seasonStop(overrides: Partial<WaitingOp> = {}): WaitingOp {
     rolling_back: false,
     placed: false,
     in_recovery: [2],
+    prepared_folder_id: null,
+    recovery_folder_id: null,
     steps: [
       {
         seq: 1,
@@ -148,5 +150,65 @@ describe('a season-scope stop on the op card', () => {
     expect(unreadable.get('[data-testid="item-reply"]').text()).toContain(
       '暂时读不到你确认时的季文件夹'
     );
+  });
+});
+
+describe('a refused move of the old video onto the shelf', () => {
+  const shelved = makeFile({
+    file_ref: 2,
+    file_id: 'F000005',
+    name: 'Show S01E03 - Previous.mkv',
+    placement: 'recovery',
+    seen_parent_id: 'D000029',
+  });
+  const refusedShelf = (overrides: Partial<WaitingOp> = {}) =>
+    seasonStop({
+      op_id: 3,
+      error_code: 'write_refused',
+      error_detail:
+        'step 4: the move was refused (HTTP 403 refusing this move) and it still reads in D000029',
+      placed: true,
+      in_recovery: [2],
+      prepared_folder_id: 'D000029',
+      recovery_folder_id: 'D000030',
+      actions: ['retry'],
+      steps: [
+        {
+          seq: 4,
+          action: 'move',
+          state: 'failed',
+          required: true,
+          detail:
+            'write_refused: the move was refused (may_land=hop:D000029,rename:D000029; open=none)',
+          to_placement: 'shelf',
+          compensates: null,
+          file: shelved,
+        },
+      ],
+      ...overrides,
+    });
+  const oldRow = (op: WaitingOp) =>
+    mount(LedgerOpCard, {
+      global: { plugins: [useMyI18n().i18n] },
+      props: { op },
+    })
+      .get('[data-testid="op-files"] li')
+      .text();
+
+  it("shows the op's prepared folder as the last read, apart from the last verified place", () => {
+    const row = oldRow(refusedShelf());
+    expect(row).toContain('账本最后核实旧片暂存区');
+    expect(row).toContain(
+      '最后一次读到在这次操作自己的新版暂存区（收件匣的 ops/3/prepared/）'
+    );
+    expect(row).not.toContain('无法判断它在哪个文件夹');
+  });
+
+  it('still says it cannot tell a folder the op does not own', () => {
+    const row = oldRow(
+      refusedShelf({ prepared_folder_id: 'D000077', recovery_folder_id: null })
+    );
+    expect(row).toContain('文件读得到，但这份记录无法判断它在哪个文件夹');
+    expect(row).not.toContain('ops/3/');
   });
 });

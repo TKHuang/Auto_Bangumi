@@ -142,6 +142,9 @@ describe('ledger version center', () => {
     await click(wrapper, 'ledger-batch-apply');
     expect(api.decide).not.toHaveBeenCalled();
     expect(wrapper.find('[data-testid="swap-risk"]').exists()).toBe(true);
+    expect(wrapper.get('[data-testid="swap-subtitles"]').text()).toBe(
+      '账本没有记录的旧外挂字幕会原地留在季文件夹，不会被搬走或删除。播放器可能仍会选用它们。旧字幕和新字幕同名时，新字幕放不进去，会列在「需要处理」。'
+    );
     await click(wrapper, 'ledger-confirm-send');
 
     expect(api.decide).toHaveBeenCalledTimes(1);
@@ -392,5 +395,47 @@ describe('ledger version center', () => {
     );
     await click(wrapper, 'results-attention');
     expect(wrapper.find('[data-testid="retry-subtitles"]').exists()).toBe(true);
+  });
+});
+
+describe('what the swap confirmation says about old subtitles', () => {
+  async function confirmOne(
+    wrapper: Page,
+    member: number,
+    pick: 'replace' | 'reject'
+  ) {
+    await wrapper
+      .get(`[data-testid="awaiting-${member}"] [data-testid="pick-${pick}"]`)
+      .trigger('click');
+    await click(wrapper, 'ledger-batch-apply');
+    return wrapper.get('[data-testid="ledger-confirm"]');
+  }
+
+  it('says it for one episode swapped from its card', async () => {
+    serve([makeEpisode(1)]);
+    const { default: LedgerCardPanel } =
+      await import('./ledger-card-panel.vue');
+    const wrapper = mount(LedgerCardPanel, {
+      attachTo: document.body,
+      props: { bangumiId: 1 },
+      global: {
+        plugins: [useMyI18n().i18n],
+        stubs: { AbPopup: PopupStub },
+      },
+    });
+    await flushPromises();
+    const confirm = await confirmOne(wrapper, 201, 'replace');
+    expect(confirm.get('[data-testid="swap-subtitles"]').text()).toContain(
+      '账本没有记录的旧外挂字幕会原地留在季文件夹'
+    );
+    expect(api.decide).not.toHaveBeenCalled();
+  });
+
+  it('leaves it out when no pick swaps a video', async () => {
+    serve([makeEpisode(1)]);
+    const wrapper = await open();
+    const confirm = await confirmOne(wrapper, 201, 'reject');
+    expect(confirm.find('[data-testid="swap-risk"]').exists()).toBe(false);
+    expect(confirm.find('[data-testid="swap-subtitles"]').exists()).toBe(false);
   });
 });

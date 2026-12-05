@@ -82,6 +82,8 @@ const files = computed(() => {
       'placement' in seen
         ? t(`ledger.observed.${seen.where}`, {
             place: t(`ledger.place.${seen.placement}`),
+            op: props.op.op_id,
+            folder: seen.placement,
           })
         : t(`ledger.observed.${seen.where}`);
     return { file: current.file, step: current, observed };

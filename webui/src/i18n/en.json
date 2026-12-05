@@ -1040,6 +1040,7 @@
       "confirm_title": "Confirm {count} decisions",
       "confirm": "Send {count}",
       "swap_risk": "A replacement first moves the video in use to a holding folder. If the cloud stays silent for long, the system stops, the episode may have no playable video for a while, and only a re-check is possible.",
+      "swap_subtitles": "Old external subtitles the ledger has no record of stay where they are in the season folder; they are not moved or deleted. A player may still pick them up. When one has the new subtitle's name, the new subtitle cannot go in and waits under Needs you.",
       "verifying": "Checking your picks against a fresh read…"
     },
     "results": {
@@ -1217,7 +1218,8 @@
       "source": "still in the folder the move was sent from ({place})",
       "target": "showing where this move goes ({place}), but the operation is unconfirmed",
       "recorded": "where the ledger last verified it ({place})",
-      "season": "in the folder of this season's other videos"
+      "season": "in the folder of this season's other videos",
+      "op_folder": "in this operation's own {place} (ops/{op}/{folder}/ in the inbox)"
     },
     "step": {
       "move": "Move",

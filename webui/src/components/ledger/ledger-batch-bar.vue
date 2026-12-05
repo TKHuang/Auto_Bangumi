@@ -148,6 +148,9 @@ watch(verifying, (now) => {
       <p v-if="swaps" class="lg-note lg-note--warn" data-testid="swap-risk">
         {{ $t('ledger.batch.swap_risk') }}
       </p>
+      <p v-if="swaps" class="lg-note" data-testid="swap-subtitles">
+        {{ $t('ledger.batch.swap_subtitles') }}
+      </p>
       <div class="lg-confirm__actions">
         <button
           type="button"

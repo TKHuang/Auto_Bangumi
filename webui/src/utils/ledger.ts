@@ -324,7 +324,18 @@ export type Observed =
   | {
       where: 'source' | 'target' | 'season' | 'recorded';
       placement: Placement;
-    };
+    }
+  | { where: 'op_folder'; placement: 'prepared' | 'recovery' };
+
+/** Which of the op's own folders, if any, has this ID. */
+function opFolderOf(
+  op: WaitingOp,
+  folderId: string
+): 'prepared' | 'recovery' | null {
+  if (op.prepared_folder_id === folderId) return 'prepared';
+  if (op.recovery_folder_id === folderId) return 'recovery';
+  return null;
+}
 
 /**
  * A stopped write's last read that found no live file. The API leaves the
@@ -346,8 +357,9 @@ function lastDeadRead(op: WaitingOp, fileRef: number): Observed | null {
 /**
  * Where the ledger's last read found a file of a stopped op, as far as the
  * answer tells: the trash, the folder its open write goes to, the folder it
- * was sent from, the folder the season's official videos sit in, or, for a
- * file with no step in flight or failed, the place the ledger verified.
+ * was sent from, the folder the season's official videos sit in, one of the
+ * op's own `prepared/` or `recovery/` folders, or, for a file with no step in
+ * flight or failed, the place the ledger verified.
  */
 export function observedPlace(
   op: WaitingOp,
@@ -387,6 +399,10 @@ export function observedPlace(
       s.file.file_ref === file.file_ref &&
       (s.state === 'sent' || s.state === 'failed')
   );
+  const folder = opFolderOf(op, file.seen_parent_id);
+  if (folder && (unsettled || folder !== file.placement)) {
+    return { where: 'op_folder', placement: folder };
+  }
   if (!unsettled && file.placement !== 'gone') {
     return { where: 'recorded', placement: file.placement };
   }

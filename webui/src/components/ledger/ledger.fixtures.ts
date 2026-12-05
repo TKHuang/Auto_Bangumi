@@ -151,7 +151,7 @@ export function makeAttention(
   };
 }
 
-function makeStep(
+export function makeStep(
   seq: number,
   overrides: Partial<LedgerStep> & Pick<LedgerStep, 'file'>
 ): LedgerStep {
@@ -200,6 +200,8 @@ export function makeUnconfirmedOp(slotId: number): WaitingOp {
     rolling_back: false,
     placed: false,
     in_recovery: [],
+    prepared_folder_id: null,
+    recovery_folder_id: null,
     steps: [
       makeStep(1, {
         state: 'verified',
@@ -237,6 +239,8 @@ export function makeStoppedRestore(slotId: number, swapId: number): WaitingOp {
     rolling_back: false,
     placed: false,
     in_recovery: [],
+    prepared_folder_id: null,
+    recovery_folder_id: null,
     steps: [
       makeStep(1, {
         action: 'untrash',

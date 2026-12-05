@@ -272,6 +272,7 @@ async def _waiting_op(session: AsyncSession, op: LedgerOp) -> dict[str, Any]:
         slots=sorted({s.target_slot_id for s in steps if s.target_slot_id is not None}),
         rolling_back=rolling, placed=placed,
         in_recovery=[f.id for f in files.values() if Placement(f.placement) is Placement.RECOVERY],
+        prepared_folder_id=op.prepared_folder_id, recovery_folder_id=op.recovery_folder_id,
         steps=[{"seq": s.seq, "action": s.action.value if hasattr(s.action, "value") else s.action,
                 "state": StepState(s.state).value, "required": bool(s.required), "detail": s.detail,
                 "to_placement": Placement(s.to_placement).value, "compensates": s.compensates,
