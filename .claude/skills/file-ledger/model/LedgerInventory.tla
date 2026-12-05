@@ -19,6 +19,11 @@
      SendUncertain   _send: the call raised with the outcome unknown (a
                      DriveError, not SubmitRefused): the task may exist
      SendRefused     _send: SubmitRefused('throttled'): the drive made none
+     SendEndsUnsent  _send, the dispatch's or recover_submitting's: the
+                     owner turned the torrent off (owner_wants), so the
+                     attempt fails withdrawn_before_send with no call; or
+                     the drive refused it (rejected, a duplicate with
+                     nothing to forget): it fails not_sent. No task either way
      RecordReturned  _record_task with the task the submit returned
      Crash           the process dies: what submit returned is lost
      Recover         recover_submitting: with no send begun or the drive's
@@ -187,6 +192,16 @@ SendRefused ==
     /\ UNCHANGED <<state, folder, mine, visible, stranger, returned, recorded, problem,
                    arrived, gone, dropped, manifest, ledger, completedOn, recovered, phase, rootLost, lastRead>>
 
+SendEndsUnsent ==
+    /\ CanSend
+    /\ state' = "failed"
+    /\ \E called \in BOOLEAN :
+        /\ tried' = (tried \/ called)
+        /\ notSent' = (notSent \/ called)
+    /\ cooled' = FALSE
+    /\ UNCHANGED <<folder, mine, visible, stranger, returned, recorded, problem, arrived, gone, dropped,
+                   manifest, ledger, completedOn, recovered, phase, rootLost, lastRead>>
+
 RecordReturned ==
     /\ state = "submitting" /\ returned # None
     /\ recorded' = returned
@@ -333,7 +348,8 @@ LoseRoot ==
                    dropped, manifest, ledger, completedOn, recovered, tried, notSent, phase, lastRead>>
 
 Next ==
-    \/ MakeFolder \/ Send \/ SendUncertain \/ SendRefused \/ RecordReturned \/ Crash \/ Recover
+    \/ MakeFolder \/ Send \/ SendUncertain \/ SendRefused \/ SendEndsUnsent \/ RecordReturned \/ Crash
+    \/ Recover
     \/ StartInventory \/ Inventory
     \/ Arrive \/ Leave \/ Drop \/ Stranger \/ Visible \/ Cooled \/ Fetch
     \/ TaskComplete \/ TaskError \/ LoseRoot
@@ -388,4 +404,5 @@ NeverOwnerProblem == ~problem
 NeverFailed == state # "failed"
 NeverCompleteUnread == ~(state = "complete" /\ lastRead = "unavailable")
 NeverFailedInInventory == ~(state = "failed" /\ lastRead \in {"error", "lost"})
+NeverFailedUnsent == ~(state = "failed" /\ Unsent)
 =============================================================================

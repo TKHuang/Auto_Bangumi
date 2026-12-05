@@ -202,6 +202,22 @@ class LedgerRepository:
         )
         return result.scalar_one_or_none()
 
+    async def newest_attempts(self, torrent_ids: Collection[int]) -> dict[int, DownloadAttempt]:
+        """Each torrent's newest attempt (highest ID), of those that have one,
+        read again from the database."""
+        newest: dict[int, DownloadAttempt] = {}
+        for chunk in in_chunks(torrent_ids):
+            ids = (select(func.max(DownloadAttempt.id))
+                   .where(DownloadAttempt.torrent_id.in_(chunk))
+                   .group_by(DownloadAttempt.torrent_id))
+            rows = await self.session.execute(
+                select(DownloadAttempt).where(DownloadAttempt.id.in_(ids))
+                .execution_options(populate_existing=True)
+            )
+            for row in rows.scalars():
+                newest[row.torrent_id] = row
+        return newest
+
     async def attempts_in(self, states: Collection[AttemptState], *,
                           account_key: Optional[str] = None) -> list[DownloadAttempt]:
         """Attempts in ``states``; ``account_key``: of that account only."""

@@ -1,0 +1,335 @@
+---------------------------- MODULE InboxDispatch ----------------------------
+(* One torrent row with PikPak (the file ledger's inbox). The scheduled
+   refresh and a re-download's wake both send it through
+   scheduler/jobs/rss_refresh.py _submit_to_inbox, while the owner queues it
+   again, disables or enables its card, or excludes it or filters it out,
+   and the ledger finishes the attempt or the cloud refuses the send.
+
+   A dispatch d (the refresh, or wake_inbox_dispatch's _send_woken):
+     List(d)     _submit_to_inbox lists the row (get_downloadable, and the
+                 row's newest attempt: Listed, kept as mark[d]) and reads it
+                 again with _still_downloadable (sendable_with_owner: the
+                 owner card and its filter) in its own queue turn, before
+                 the lane; a row that fails it is skipped
+     Create(d)   InboxService.submit: takes the lane; the queue turn that
+                 creates the attempt. With ListedMark it first compares the
+                 newest attempt with mark[d] (another dispatch started or
+                 ended one since: skip); with ReadInAttemptTurn it asks
+                 still_wanted. uq_attempt_live: no new attempt while one is
+                 live.
+     Prepare(d)  _make_folder and _folder_is_empty: slow cloud calls, out
+                 of the queue; the owner's edits land meanwhile
+     PrepareFails(d)  the folder or its listing failed: submit returns with
+                 the attempt still submitting and nothing sent ("stuck",
+                 live), the lane free; recover_submitting sends it later
+     Send(d)     _send: the queue turn that writes the note "sending". With
+                 ReadAtSend = "owner" it asks owner_wants there
+                 (wanted_with_owner: card, exclusion, filter; not the
+                 downloaded flag) and, when the owner turned the row off,
+                 fails the attempt (withdrawn_before_send) and sends
+                 nothing; else drive.submit is in flight. "row" asks the
+                 creation turn's still_wanted again, downloaded flag
+                 included (a rejected design); "none" asks nothing.
+     Answer(d)   the cloud's answer: a task (accepted; a throttled or
+                 unknown send also stays live, which file-ledger models), or
+                 a refusal (rejected, a duplicate it cannot forget): the
+                 attempt fails and the row keeps waiting. Then the lane is
+                 free. With RequeueUnsent an attempt that fails before any
+                 task (refused or withdrawn) puts its row back to wait
+                 (requeue_unsent): another dispatch that saw it live may
+                 have recorded the row downloaded for it. A throttled send
+                 made no task: the attempt stays submitting, not_sent
+                 ("stuck"), for recover_submitting after the cooldown.
+     Record(d)   live_attempt -> _record_submitted
+                 (mark_downloaded_if_downloadable)
+   Recovery (recover_submitting, from the rename job's ledger tick), on a
+   stuck attempt; it holds the lane from its first read to the answer:
+     RecoverPrepare   _recover: the folder made, or the empty folder listed
+                 in full (and the throttle's cooldown passed); slow cloud
+                 calls, out of the queue; the owner's edits land meanwhile
+     RecoverSend _send, the queue turn that writes "sending". With
+                 RecoveryReadsOwner it asks _owner_wants there
+                 (wanted_with_owner) and withdraws as Send(d) does; without
+                 it (before this fix) it sends whatever the owner saved
+     RecoverAnswer    a task, a refusal (the attempt fails; with
+                 RecoveryRequeues the row waits again, requeue_unsent), or a
+                 throttle (stuck again). A send of unknown outcome is only
+                 read and reconciled afterwards (file-ledger's Recover): it
+                 never sends again, so it is a task here
+   The owner:
+     Queue       bangumi_download._queue_for_inbox: downloaded=False, only
+                 for a row the dispatch sends (sendable_with_owner: card
+                 enabled, row not excluded, not filtered out); the route
+                 refuses any other
+     Disable / Enable   bangumi_rules disable keeping files / enable
+     Drop / Keep        the row excluded or filtered out, or back in
+   The ledger:
+     Complete    the attempt completes; the inventory marks the row
+                 downloaded in the same transaction
+   gen counts every change of the row's newest attempt (a new one, or a
+   new state), which is what Listed compares. A finished dispatch may run
+   again (the next refresh, another wake). *)
+EXTENDS Naturals
+
+CONSTANTS
+    Dispatchers,
+    ReadInAttemptTurn,   \* submit asks still_wanted where it creates the attempt
+    ReadAtSend,          \* "owner", "row" or "none": what _send reads where the send begins
+    ListedMark,          \* submit skips a row whose newest attempt changed since it was listed
+    RequeueUnsent,       \* a dispatch's attempt that ends before any task puts its row back to wait
+    RecoveryReadsOwner,  \* recover_submitting's send asks _owner_wants where it begins
+    RecoveryRequeues,    \* a refusal of recover_submitting's send puts the row back to wait
+    OwnerEdits,          \* FALSE: no disable, enable, exclude or filter edit
+    MaxSends, MaxGen     \* state bounds
+
+VARIABLES downloaded, enabled, kept, attempt, gen, lane, pc, mark, stale, rpc,
+          sends, unwantedSends, duplicates, refusalResends, withdrawals, wrongWithdrawals,
+          refusedWaits, retried, recoverySends
+vars == <<downloaded, enabled, kept, attempt, gen, lane, pc, mark, stale, rpc,
+          sends, unwantedSends, duplicates, refusalResends, withdrawals, wrongWithdrawals,
+          refusedWaits, retried, recoverySends>>
+
+Live == {"preparing", "stuck", "sending", "live"}
+OwnerWants == enabled /\ kept
+Eligible == ~downloaded /\ OwnerWants
+SendRead == IF ReadAtSend = "owner" THEN OwnerWants
+            ELSE IF ReadAtSend = "row" THEN Eligible ELSE TRUE
+
+TypeOK ==
+    /\ downloaded \in BOOLEAN /\ enabled \in BOOLEAN /\ kept \in BOOLEAN
+    /\ attempt \in {"none", "preparing", "stuck", "sending", "live", "complete", "failed"}
+    /\ gen \in Nat
+    /\ lane \in Dispatchers \cup {"free", "recovery"}
+    /\ pc \in [Dispatchers -> {"idle", "listed", "creating", "prepared", "inflight", "answered"}]
+    /\ mark \in [Dispatchers -> Nat]
+    /\ stale \in [Dispatchers -> BOOLEAN]
+    /\ rpc \in {"idle", "prepared", "inflight"}
+    /\ sends \in Nat /\ unwantedSends \in Nat /\ duplicates \in Nat /\ refusalResends \in Nat
+    /\ withdrawals \in Nat /\ wrongWithdrawals \in Nat
+    /\ refusedWaits \in BOOLEAN /\ retried \in BOOLEAN
+    /\ recoverySends \in Nat
+
+Init ==
+    /\ downloaded = FALSE
+    /\ enabled = TRUE
+    /\ kept = TRUE
+    /\ attempt \in {"none", "complete", "failed"}
+    /\ gen = 0
+    /\ lane = "free"
+    /\ pc = [d \in Dispatchers |-> "idle"]
+    /\ mark = [d \in Dispatchers |-> 0]
+    /\ stale = [d \in Dispatchers |-> FALSE]
+    /\ rpc = "idle"
+    /\ sends = 0 /\ unwantedSends = 0 /\ duplicates = 0 /\ refusalResends = 0
+    /\ withdrawals = 0 /\ wrongWithdrawals = 0
+    /\ refusedWaits = FALSE /\ retried = FALSE
+    /\ recoverySends = 0
+
+Owner == <<downloaded, enabled, kept>>
+Counters == <<sends, unwantedSends, duplicates, refusalResends, withdrawals, wrongWithdrawals,
+              refusedWaits, retried, recoverySends>>
+Requeued == IF RequeueUnsent THEN FALSE ELSE downloaded
+RecoveryRequeued == IF RecoveryRequeues THEN FALSE ELSE downloaded
+\* Every dispatch that listed the row before a refusal and has not created
+\* its attempt yet overlaps that intent.
+StaleAfterRefusal(by) == [e \in Dispatchers |-> stale[e] \/ (e # by /\ pc[e] = "listed")]
+
+List(d) ==
+    /\ pc[d] = "idle"
+    /\ Eligible
+    /\ pc' = [pc EXCEPT ![d] = "listed"]
+    /\ mark' = [mark EXCEPT ![d] = gen]
+    /\ stale' = [stale EXCEPT ![d] = FALSE]
+    /\ UNCHANGED <<downloaded, enabled, kept, attempt, gen, lane, rpc>>
+    /\ UNCHANGED Counters
+
+Create(d) ==
+    /\ pc[d] = "listed" /\ lane = "free"
+    /\ IF (ListedMark /\ mark[d] # gen) \/ (ReadInAttemptTurn /\ ~Eligible) \/ attempt \in Live
+       THEN /\ pc' = [pc EXCEPT ![d] = "answered"]
+            /\ UNCHANGED <<attempt, gen, lane>>
+       ELSE /\ pc' = [pc EXCEPT ![d] = "creating"]
+            /\ attempt' = "preparing"
+            /\ gen' = gen + 1
+            /\ lane' = d
+    /\ duplicates' = IF pc'[d] = "creating" /\ downloaded THEN duplicates + 1 ELSE duplicates
+    /\ UNCHANGED <<downloaded, enabled, kept, mark, stale, rpc>>
+    /\ UNCHANGED <<sends, unwantedSends, refusalResends, withdrawals, wrongWithdrawals, refusedWaits, retried,
+                   recoverySends>>
+
+Prepare(d) ==
+    /\ pc[d] = "creating"
+    /\ pc' = [pc EXCEPT ![d] = "prepared"]
+    /\ UNCHANGED <<downloaded, enabled, kept, attempt, gen, lane, mark, stale, rpc>>
+    /\ UNCHANGED Counters
+
+PrepareFails(d) ==
+    /\ pc[d] = "creating"
+    /\ pc' = [pc EXCEPT ![d] = "answered"]
+    /\ attempt' = "stuck"
+    /\ lane' = "free"
+    /\ UNCHANGED <<downloaded, enabled, kept, gen, mark, stale, rpc>>
+    /\ UNCHANGED Counters
+
+Send(d) ==
+    /\ pc[d] = "prepared"
+    /\ IF ~SendRead
+       THEN /\ pc' = [pc EXCEPT ![d] = "answered"]
+            /\ attempt' = "failed"
+            /\ gen' = gen + 1
+            /\ lane' = "free"
+            /\ downloaded' = Requeued
+            /\ withdrawals' = withdrawals + 1
+            /\ wrongWithdrawals' = IF OwnerWants THEN wrongWithdrawals + 1 ELSE wrongWithdrawals
+            /\ UNCHANGED <<sends, unwantedSends, refusalResends, refusedWaits, retried>>
+       ELSE /\ pc' = [pc EXCEPT ![d] = "inflight"]
+            /\ attempt' = "sending"
+            /\ sends' = sends + 1
+            /\ unwantedSends' = IF OwnerWants THEN unwantedSends ELSE unwantedSends + 1
+            /\ refusalResends' = IF stale[d] THEN refusalResends + 1 ELSE refusalResends
+            /\ retried' = (retried \/ refusedWaits)
+            /\ refusedWaits' = FALSE
+            /\ UNCHANGED <<downloaded, gen, lane, withdrawals, wrongWithdrawals>>
+    /\ UNCHANGED <<enabled, kept, mark, stale, duplicates, rpc, recoverySends>>
+
+Answer(d) ==
+    /\ pc[d] = "inflight"
+    /\ pc' = [pc EXCEPT ![d] = "answered"]
+    /\ lane' = "free"
+    /\ \/ /\ attempt' = "live"
+          /\ gen' = gen + 1
+          /\ UNCHANGED <<downloaded, stale, refusedWaits>>
+       \/ /\ attempt' = "failed"
+          /\ gen' = gen + 1
+          /\ downloaded' = Requeued
+          /\ refusedWaits' = TRUE
+          /\ stale' = StaleAfterRefusal(d)
+       \/ /\ attempt' = "stuck"
+          /\ UNCHANGED <<gen, downloaded, stale, refusedWaits>>
+    /\ UNCHANGED <<enabled, kept, mark, rpc>>
+    /\ UNCHANGED <<sends, unwantedSends, duplicates, refusalResends, withdrawals, wrongWithdrawals, retried,
+                   recoverySends>>
+
+Record(d) ==
+    /\ pc[d] = "answered"
+    /\ pc' = [pc EXCEPT ![d] = "idle"]
+    /\ downloaded' = (downloaded \/ attempt \in Live)
+    /\ UNCHANGED <<enabled, kept, attempt, gen, lane, mark, stale, rpc>>
+    /\ UNCHANGED Counters
+
+RecoverPrepare ==
+    /\ rpc = "idle" /\ attempt = "stuck" /\ lane = "free"
+    /\ rpc' = "prepared"
+    /\ lane' = "recovery"
+    /\ UNCHANGED <<downloaded, enabled, kept, attempt, gen, pc, mark, stale>>
+    /\ UNCHANGED Counters
+
+RecoverSend ==
+    /\ rpc = "prepared"
+    /\ IF RecoveryReadsOwner /\ ~OwnerWants
+       THEN /\ rpc' = "idle"
+            /\ attempt' = "failed"
+            /\ gen' = gen + 1
+            /\ lane' = "free"
+            /\ downloaded' = RecoveryRequeued
+            /\ withdrawals' = withdrawals + 1
+            /\ UNCHANGED <<sends, unwantedSends, refusedWaits, retried, recoverySends>>
+       ELSE /\ rpc' = "inflight"
+            /\ attempt' = "sending"
+            /\ sends' = sends + 1
+            /\ recoverySends' = recoverySends + 1
+            /\ unwantedSends' = IF OwnerWants THEN unwantedSends ELSE unwantedSends + 1
+            /\ retried' = (retried \/ refusedWaits)
+            /\ refusedWaits' = FALSE
+            /\ UNCHANGED <<downloaded, gen, lane, withdrawals>>
+    /\ UNCHANGED <<enabled, kept, pc, mark, stale, duplicates, refusalResends, wrongWithdrawals>>
+
+RecoverAnswer ==
+    /\ rpc = "inflight"
+    /\ rpc' = "idle"
+    /\ lane' = "free"
+    /\ \/ /\ attempt' = "live"
+          /\ gen' = gen + 1
+          /\ UNCHANGED <<downloaded, stale, refusedWaits>>
+       \/ /\ attempt' = "failed"
+          /\ gen' = gen + 1
+          /\ downloaded' = RecoveryRequeued
+          /\ refusedWaits' = TRUE
+          /\ stale' = StaleAfterRefusal("none")
+       \/ /\ attempt' = "stuck"
+          /\ UNCHANGED <<gen, downloaded, stale, refusedWaits>>
+    /\ UNCHANGED <<enabled, kept, pc, mark>>
+    /\ UNCHANGED <<sends, unwantedSends, duplicates, refusalResends, withdrawals, wrongWithdrawals, retried,
+                   recoverySends>>
+
+Queue ==
+    /\ enabled /\ kept /\ downloaded
+    /\ downloaded' = FALSE
+    /\ UNCHANGED <<enabled, kept, attempt, gen, lane, pc, mark, stale, rpc>>
+    /\ UNCHANGED Counters
+
+Disable ==
+    /\ OwnerEdits /\ enabled /\ enabled' = FALSE
+    /\ UNCHANGED <<downloaded, kept, attempt, gen, lane, pc, mark, stale, rpc>>
+    /\ UNCHANGED Counters
+
+Enable ==
+    /\ OwnerEdits /\ ~enabled /\ enabled' = TRUE
+    /\ UNCHANGED <<downloaded, kept, attempt, gen, lane, pc, mark, stale, rpc>>
+    /\ UNCHANGED Counters
+
+Drop ==
+    /\ OwnerEdits /\ kept /\ kept' = FALSE
+    /\ UNCHANGED <<downloaded, enabled, attempt, gen, lane, pc, mark, stale, rpc>>
+    /\ UNCHANGED Counters
+
+Keep ==
+    /\ OwnerEdits /\ ~kept /\ kept' = TRUE
+    /\ UNCHANGED <<downloaded, enabled, attempt, gen, lane, pc, mark, stale, rpc>>
+    /\ UNCHANGED Counters
+
+Complete ==
+    /\ attempt = "live"
+    /\ attempt' = "complete"
+    /\ gen' = gen + 1
+    /\ downloaded' = TRUE
+    /\ UNCHANGED <<enabled, kept, lane, pc, mark, stale, rpc>>
+    /\ UNCHANGED Counters
+
+Next ==
+    \/ \E d \in Dispatchers : List(d) \/ Create(d) \/ Prepare(d) \/ PrepareFails(d) \/ Send(d) \/ Answer(d)
+                              \/ Record(d)
+    \/ RecoverPrepare \/ RecoverSend \/ RecoverAnswer
+    \/ Queue \/ Disable \/ Enable \/ Drop \/ Keep \/ Complete
+
+Bound == sends <= MaxSends /\ gen <= MaxGen
+
+\* Every attempt starts while the row still waits for the downloader (never
+\* one the other dispatch had just sent and the ledger completed), and every
+\* send goes out while its card is enabled and the row is neither excluded
+\* nor filtered out: never one the owner turned off after a dispatch read it
+\* or while its folder was made.
+SendsOnlyWhatIsWanted == unwantedSends = 0 /\ duplicates = 0
+
+\* A send is withdrawn only when the owner turned the row off.
+WithdrawsOnlyWhatTheOwnerTurnedOff == wrongWithdrawals = 0
+
+\* A row whose newest attempt failed before any task (refused, withdrawn)
+\* waits for the next dispatch: never marked downloaded with no task.
+UnsentRowWaits == attempt = "failed" => ~downloaded
+
+\* No dispatch that listed the row before the cloud refused another
+\* dispatch's send of it sends it again: that refusal stands until a later
+\* listing (the next refresh, or the owner's Download) picks the row anew.
+NeverResendsARefusal == refusalResends = 0
+
+\* Witnesses: a send happens; the row is sent again (after a refusal, or
+\* completed and queued again); a refused row is sent again by a later
+\* listing; a send is withdrawn before it began.
+NeverSent == sends = 0
+NeverResent == sends <= 1
+NeverRetriedAfterRefusal == ~retried
+NeverWithdrawn == withdrawals = 0
+\* Witness: recover_submitting sends a stuck attempt.
+NeverRecoverySent == recoverySends = 0
+=============================================================================

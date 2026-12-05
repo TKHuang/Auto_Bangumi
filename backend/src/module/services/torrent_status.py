@@ -6,9 +6,13 @@ from typing import Any
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from module.conf import settings
+from module.domain.ledger_states import AttemptState
 from module.repositories.bangumi import BangumiRepository
+from module.repositories.ledger import LedgerRepository
 from module.repositories.torrent import TorrentRepository
 from module.services.downloader.factory import create_downloader
+from module.services.inbox import NOT_SENT, InventoryNote
+from module.services.ledger_runtime import ledger_enabled
 
 logger = logging.getLogger(__name__)
 
@@ -127,10 +131,17 @@ async def bangumi_torrent_status(
     )
 
     online_by_hash = _by_hash(online_torrents)
+    waiting = await _waiting(session, {t.id for t in db_torrents})
     status_list = []
     for db_t in db_torrents:
         matched_online = online_by_hash.get(db_t.hash.lower()) if db_t.hash else None
-        if matched_online:
+        if db_t.id in waiting:
+            status_list.append({
+                "id": db_t.id, "name": db_t.name, "url": db_t.url,
+                "downloaded": db_t.downloaded, "progress": 0, "hash": db_t.hash,
+                **waiting[db_t.id],
+            })
+        elif matched_online:
             status_list.append({
                 "id": db_t.id, "name": db_t.name, "url": db_t.url,
                 "downloaded": db_t.downloaded, "status": matched_online.state,
@@ -147,6 +158,27 @@ async def bangumi_torrent_status(
                 "hash": db_t.hash,
             })
     return status_list
+
+
+async def _waiting(session: AsyncSession, torrent_ids: set[int]) -> dict[int, dict[str, Any]]:
+    """With PikPak, of ``torrent_ids`` the rows the next dispatch sends
+    (``get_sendable``): they read ``queued``, whatever an older task of their
+    hash says; or ``refused``, with the cloud's words, once the cloud refused
+    the send of their newest attempt (no task was made; the next refresh,
+    or Download, sends it again)."""
+    if not ledger_enabled(settings):
+        return {}
+    sendable = [t.id for t in await TorrentRepository(session).get_sendable() if t.id in torrent_ids]
+    newest = await LedgerRepository(session).newest_attempts(sendable)
+    waiting: dict[int, dict[str, Any]] = {}
+    for torrent_id in sendable:
+        attempt = newest.get(torrent_id)
+        note = InventoryNote.read(attempt.problem_detail) if attempt is not None else None
+        if attempt is not None and AttemptState(attempt.state) is AttemptState.FAILED and note.submit == NOT_SENT:
+            waiting[torrent_id] = {"status": "refused", "refusal": note.message}
+        else:
+            waiting[torrent_id] = {"status": "queued"}
+    return waiting
 
 
 async def rss_torrent_status(session: AsyncSession, rss_id: int) -> list[dict]:
