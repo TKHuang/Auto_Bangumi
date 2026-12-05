@@ -1,0 +1,7 @@
+InApprovedScope pass
+NoKnownConflictAtLanding pass
+OnlyThePickedVideoMoves pass
+SlotPlaysThePlacedVideo pass
+NeverRetriedToCommit fail
+NeverStopsForScope fail
+NeverStopsForConflict fail

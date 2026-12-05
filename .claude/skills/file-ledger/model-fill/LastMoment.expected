@@ -1,0 +1,4 @@
+InApprovedScope fail
+NoKnownConflictAtLanding fail
+OnlyThePickedVideoMoves pass
+SlotPlaysThePlacedVideo pass
