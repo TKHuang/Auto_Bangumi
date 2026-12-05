@@ -76,6 +76,8 @@ Sync commit: the U3 round-3 commit `docs(formal): ...` on `TKHuang/feat-file-led
 
 U6 (legacy binding, `services/legacy_binding.py`) is outside the three models: it writes nothing to the cloud and opens no op. Its changes to modelled files leave every action as it was: `services/tidy.py` audits after the PLACE ran and refuses an automatic upgrade over an `owner_confirmed` video, `api/v1/ledger.py` only adds routes, and `legacy_swaps.py` and `ledger_executor.py` only share two helpers. The season-scope guard (`services/legacy_scope.py`; `ledger_ops._out_of_scope`, the executor's `_guard_scope`, `_left_scope` and `_season_held`) only reads and then stops or skips before a write, and only in an op that holds an `owner_confirmed` file, which no model has; a `left_confirmed_season` stop never rolls the op back by itself, and the same check holds the op's compensating writes and the owner's `rollback` (refused before it starts): the PLACE, REPLACE, SWITCH and REJECT the models check run as before. Its tests are `test_u6_legacy_binding*.py`, `test_u6_fix1_season_scope.py`, `test_u6_fix2_resume_scope.py` and `test_u6_fix3_rollback_scope.py`.
 
+Item 22 (2026-12-05) gave `submit` an optional `still_wanted`, which the dispatch (`rss_refresh._submit_to_inbox`) uses to read its row again in the queue turn that creates the attempt. It runs before the attempt exists and only returns None, as a row with no hash does: `MakeFolder` and every later action are unchanged. Which rows reach `submit`, from the refresh and from a re-download's wake, is `torrent-download-locks`'s `model-inbox/`.
+
 ## Does my change touch this?
 
 ```sh

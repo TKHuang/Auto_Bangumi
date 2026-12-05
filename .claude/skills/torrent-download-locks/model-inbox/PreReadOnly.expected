@@ -1,0 +1,4 @@
+TypeOK pass
+SendsOnlyWhatIsWanted fail
+NeverSent fail
+NeverResent fail
