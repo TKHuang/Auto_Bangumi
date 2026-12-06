@@ -30,9 +30,7 @@ vi.mock('@/api/ledger', () => ({
     attention: vi.fn(),
     legacySwaps: vi.fn(),
     decide: vi.fn(),
-    answerOp: vi.fn(),
-    retrySubtitles: vi.fn(),
-    answerAttempt: vi.fn(),
+    answer: vi.fn(),
     confirmFiles: vi.fn(),
     assignEpisode: vi.fn(),
     probeSwap: vi.fn(),
@@ -140,7 +138,7 @@ describe('confirming the files of a download with no manifest', () => {
     await wrapper.get('[data-testid="attempt-confirm_files"]').trigger('click');
     await flushPromises();
     expect(api.confirmFiles).toHaveBeenCalledWith(47, 'fp-47');
-    expect(api.answerAttempt).not.toHaveBeenCalled();
+    expect(api.answer).not.toHaveBeenCalled();
   });
 
   it('offers only a check again while no list was read twice the same', async () => {
@@ -206,7 +204,10 @@ describe('a confirm or check again is not called finished before it is', () => {
         detail,
         op_id: null,
       });
-      api.answerAttempt.mockResolvedValue(reply);
+      api.answer.mockResolvedValue({
+        results: [{ ...reply, http_status: 202 }],
+        summary: {} as never,
+      });
       api.confirmFiles.mockResolvedValue(reply);
       const wrapper = await open();
       await wrapper.get('[data-testid="tab-attention"]').trigger('click');
@@ -214,11 +215,29 @@ describe('a confirm or check again is not called finished before it is', () => {
       await wrapper.get(`[data-testid="${testid}"]`).trigger('click');
       if (action === 'confirm_files') {
         await wrapper.get(`[data-testid="${testid}"]`).trigger('click');
+      } else {
+        await wrapper
+          .get('[data-testid="ledger-batch-apply"]')
+          .trigger('click');
+        await wrapper
+          .get('[data-testid="ledger-confirm-send"]')
+          .trigger('click');
       }
       await flushPromises();
-      const text = wrapper.get('[data-testid="item-reply"]').text();
+      const text = wrapper
+        .get(
+          action === 'confirm_files'
+            ? '[data-testid="item-reply"]'
+            : '[data-testid="ledger-results"]'
+        )
+        .text();
       expect(text).toContain(says);
       expect(text).toContain(problem);
+      expect(api.answer.mock.calls).toEqual(
+        action === 'confirm_files'
+          ? []
+          : [[[{ kind: 'attempt', id: 47, action: 'recheck' }]]]
+      );
       expect(text).not.toContain('已完成');
       expect(wrapper.find('.lg-reply .lg-tone--ok').exists()).toBe(false);
       expect(vi.mocked(useMessage()).success).not.toHaveBeenCalled();

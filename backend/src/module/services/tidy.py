@@ -231,6 +231,8 @@ class TidyService:
         self.executor = executor or LedgerExecutor(session, drive, library_path=library_path, inbox=inbox)
         self.ops = LedgerOps(session, drive, library_path=library_path, inbox=inbox, executor=self.executor)
         self.legacy = LegacyBinding(session, drive, library_path=library_path, ops=self.ops)
+        self.ops.legacy = self.legacy
+        self.ops.retidy = self.tidy
         self._policy = policy
 
     @property

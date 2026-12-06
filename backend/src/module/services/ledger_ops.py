@@ -27,6 +27,19 @@ Every decision is one ledger op (``domain/ledger_plan.py`` plans it,
 * ``retry`` / ``rollback`` of an op that stopped for the owner
   (``LedgerExecutor``); ``retry_subtitles`` of subtitles a committed op
   could not move.
+* ``discard`` of a PLACE of one episode (the tidy's, a fill's or a shelve's) that
+  stopped before its video was official, most often ``name_taken``: a file
+  the ledger does not know already holds the official name. The owner keeps
+  that file: the op rolls back (its files back to the inbox, bound to the
+  episode and waiting, ``LedgerExecutor.rollback(discard=True)``), then one
+  REJECT trashes them, as a reject of a waiting release does. The file
+  under the official name is never read for it or touched.
+* ``place``: a release waiting for an episode that has no official video
+  at all (its official video's release was deleted, or trashed with a card)
+  goes back to the tidy, which places it the safe way: a PLACE that stops
+  ``name_taken`` when a file the ledger does not know holds the name.
+* ``fill``: ``LegacyBinding.fill`` in a batch, with the old version and the
+  audit the page showed.
 * ``purge``: the ledger files of torrents a card's delete takes with it go
   to the trash (``plan_purge``); a file the ledger does not know, the
   owner's own subtitle included, is never touched (#7).
@@ -53,7 +66,14 @@ from __future__ import annotations
 
 import logging
 import posixpath
-from collections.abc import AsyncIterator, Collection, Iterable, Sequence
+from collections.abc import (
+    AsyncIterator,
+    Awaitable,
+    Callable,
+    Collection,
+    Iterable,
+    Sequence,
+)
 from contextlib import asynccontextmanager
 from dataclasses import dataclass, field, replace
 from datetime import datetime, timezone
@@ -107,6 +127,7 @@ from module.domain.models.ledger import CloudFile, DownloadAttempt, LedgerOp, Le
 from module.domain.models.torrent import Torrent
 from module.repositories.bangumi import BangumiRepository
 from module.repositories.batching import in_chunks
+from module.repositories.episode_version import EpisodeVersionRepository
 from module.repositories.ledger import LedgerRepository
 from module.services.downloader.cloud_drive import CloudDrive, DriveError
 from module.services.inbox import InventoryNote
@@ -134,6 +155,8 @@ class Action(str, Enum):
     SWITCH = "switch"
     TAKE_BACK = "take_back"
     SHELVE = "shelve"
+    FILL = "fill"
+    PLACE = "place"
 
 
 class Result(str, Enum):
@@ -186,6 +209,10 @@ class DecisionItem:
     member_id: int
     action: Action
     shown_slot_version: Optional[int]
+    shown_active_member_id: Optional[int] = None
+    """A fill's old version, as the page showed it."""
+    fingerprint: Optional[str] = None
+    """A fill's audit of the Season folder, as the page showed it."""
 
 
 @dataclass(frozen=True)
@@ -270,7 +297,8 @@ class _BatchVersions:
             on_track = sent.shown_slot_version is not None and sent.shown_slot_version == now
             self.moved_to[sent.slot_id] = sent.shown_slot_version + 1 if on_track else None
             self.shelved.add(sent.member_id)
-        elif action in (Action.SHELVE, Action.REPLACE, Action.SWITCH) and (opened or unknown):
+        elif action in (Action.SHELVE, Action.REPLACE, Action.SWITCH, Action.FILL, Action.PLACE) and (
+                opened or unknown):
             self.moved_to[sent.slot_id] = None
 
 
@@ -284,6 +312,10 @@ class LedgerOps:
         self.repo = LedgerRepository(session)
         self.ties = SubtitleTies(session)
         self.executor = executor or LedgerExecutor(session, drive, library_path=library_path, inbox=inbox)
+        self.legacy: Any = None
+        """``LegacyBinding`` for a batch's ``fill``; set by ``TidyService``."""
+        self.retidy: Optional[Callable[[int], Awaitable[Any]]] = None
+        """``TidyService.tidy`` for ``place``; set by ``TidyService``."""
 
     @asynccontextmanager
     async def _turn(self) -> AsyncIterator[None]:
@@ -299,11 +331,12 @@ class LedgerOps:
 
     async def decide_many(self, items: Sequence[DecisionItem]) -> list[Decision]:
         """Each item on its own, rejects first (a cut the owner does not want
-        is then no sibling of a replace), then keeps, shelves, switches, replaces;
+        is then no sibling of a replace), then keeps, shelves, switches, then
+        what puts a new video official (replace, fill, place);
         answered in the order sent. A shelve's move of the episode's version
         carries to the batch's later decisions on it (``_BatchVersions``)."""
         order = {Action.REJECT: 0, Action.KEEP: 1, Action.TAKE_BACK: 2, Action.SHELVE: 3, Action.SWITCH: 4,
-                 Action.REPLACE: 5}
+                 Action.REPLACE: 5, Action.FILL: 5, Action.PLACE: 5}
         versions = _BatchVersions()
         answers: dict[int, Decision] = {}
         for index in sorted(range(len(items)), key=lambda i: (order[items[i].action], i)):
@@ -317,11 +350,25 @@ class LedgerOps:
         return [answers[i] for i in range(len(items))]
 
     async def decide(self, item: DecisionItem) -> Decision:
+        if Action(item.action) is Action.FILL:
+            return await self._fill(item)
         handler = {
             Action.REPLACE: self.replace, Action.REJECT: self.reject, Action.KEEP: self.keep,
             Action.SWITCH: self.switch, Action.TAKE_BACK: self.take_back, Action.SHELVE: self.shelve,
+            Action.PLACE: self.place,
         }[Action(item.action)]
         return await handler(item.slot_id, item.member_id, item.shown_slot_version)
+
+    async def _fill(self, item: DecisionItem) -> Decision:
+        ids = dict(slot_id=item.slot_id, member_id=item.member_id)
+        if self.legacy is None:
+            return _refused(Action.FILL.value, "unsupported_action", "no legacy binding here", **ids)
+        if item.shown_active_member_id is None or not item.fingerprint or item.shown_slot_version is None:
+            return _refused(Action.FILL.value, "not_audited", "the page sent no audit for this fill", **ids)
+        decision = await self.legacy.fill(item.slot_id, item.member_id, item.shown_active_member_id,
+                                          item.fingerprint, item.shown_slot_version)
+        decision.action = Action.FILL.value
+        return decision
 
     # Shared reads
 
@@ -813,6 +860,131 @@ class LedgerOps:
 
     async def rollback(self, op_id: int) -> Decision:
         return await self._owner_answer("rollback", op_id, self.executor.rollback)
+
+    async def discard(self, op_id: int) -> Decision:
+        """The owner keeps the file that holds the official name and gives up
+        a stopped PLACE of one episode (``discardable``): the op rolls back,
+        its files back in the inbox and waiting for the owner, then one
+        REJECT trashes them (a reject the owner may take back). ``done``
+        only once both finished; a rollback that stopped answers as it
+        stopped, and its files stay waiting in New, never placed again."""
+        action = "discard"
+        async with downloader_lane():
+            try:
+                state = await self.executor.rollback(op_id, discard=True)
+            except OwnerRefused as refused:
+                return Decision(action, Result.REFUSED, op_id=op_id, code=refused.code, detail=refused.detail)
+            if state is not OpState.ROLLED_BACK:
+                return await self.answer(action, op_id, state)
+            async with self._turn():
+                gathered = await self._discard_inputs(op_id)
+            if isinstance(gathered, Decision):
+                return gathered
+            plan, positions, slot_id = gathered
+            async with self._turn():
+                again = await self._discard_inputs(op_id)
+                if isinstance(again, Decision):
+                    return again
+                if again[1] != positions:
+                    return _conflict(action, "changed", "the files moved while the reject was planned",
+                                     slot_id=slot_id, op_id=op_id)
+                try:
+                    reject_id = await self.executor.open_op_in_turn(plan, positions=positions)
+                except OpRefused as refused:
+                    await self.session.rollback()
+                    return _conflict(action, "op_in_flight", str(refused), slot_id=slot_id)
+            state = await self.executor.run(reject_id)
+        logger.info("[ledger-ops] discard of op %s: reject op %s %s", op_id, reject_id, state.value if state else None)
+        return await self.answer(action, reject_id, state, slot_id=slot_id)
+
+    async def _discard_inputs(self, op_id: int) -> Union[Decision, tuple[OpPlan, dict, int]]:
+        """Inside a turn: the REJECT of the files a discarded op left in the
+        inbox, waiting for the owner and held by no op."""
+        action = "discard"
+        steps = await self.repo.steps(op_id)
+        slot_id = next((s.target_slot_id for s in steps if s.target_slot_id is not None), None)
+        rows = [r for r in await self.repo.files({s.file_ref for s in steps})
+                if Placement(r.placement) is Placement.INBOX and r.op_id is None and r.slot_id == slot_id]
+        if not rows:
+            return Decision(action, Result.DONE, slot_id=slot_id, op_id=op_id,
+                            detail="nothing of the download is left in the inbox")
+        plan = plan_reject([ledger_file(r) for r in rows])
+        if isinstance(plan, Refused):
+            return _refused(action, plan.reason, plan.detail, slot_id=slot_id, op_id=op_id)
+        return plan, {r.id: (r.seen_parent_id, r.seen_name) for r in rows}, slot_id
+
+    # An episode with no official video
+
+    async def place(self, slot_id: int, member_id: int, shown_slot_version: Optional[int]) -> Decision:
+        """Put a waiting release of an episode that has no official video
+        under its official name: the release's files of the episode go back
+        to the tidy (no longer bound to it, their waiting members gone) and
+        the tidy runs now, as for a download that just completed. Its PLACE
+        moves nothing over a file that holds the name (``name_taken``)."""
+        action = Action.PLACE.value
+        ids = dict(slot_id=slot_id, member_id=member_id)
+        if self.retidy is None:
+            return _refused(action, "unsupported_action", "no tidy runs here", **ids)
+        async with downloader_lane():
+            async with self._turn():
+                found = await self._place_inputs(slot_id, member_id, shown_slot_version)
+                if isinstance(found, Decision):
+                    return found
+                attempt_id, refs = found
+                waiting = await self._members_by_file(refs)
+                await EpisodeVersionRepository(self.session).delete_members([m.id for m in waiting.values()])
+                await self.session.execute(
+                    update(CloudFile).where(CloudFile.id.in_(refs), CloudFile.op_id.is_(None),
+                                            CloudFile.placement == Placement.INBOX)
+                    .values(slot_id=None).execution_options(synchronize_session=False))
+            result = await self.retidy(attempt_id)
+        return await self._placed(action, slot_id, member_id, result)
+
+    async def _place_inputs(self, slot_id: int, member_id: int,
+                            shown: Optional[int]) -> Union[Decision, tuple[int, list[int]]]:
+        action = Action.PLACE.value
+        ids = dict(slot_id=slot_id, member_id=member_id)
+        found = await self._slot(action, slot_id, member_id, shown)
+        if isinstance(found, Decision):
+            return found
+        slot, member = found
+        if slot.op_id is not None:
+            return _conflict(action, "op_in_flight", f"op {slot.op_id} is changing this episode", **ids)
+        official = await self._rows(CloudFile.slot_id == slot.id, CloudFile.placement == Placement.OFFICIAL,
+                                    CloudFile.kind == FileKind.VIDEO)
+        if slot.active_member_id is not None or official:
+            return _refused(action, "episode_has_official", "the episode has an official video; replace it", **ids)
+        if MemberDisposition(member.disposition) is not MemberDisposition.AWAITING_OWNER or member.file_ref is None:
+            return _refused(action, "not_awaiting", "this version is not waiting for a decision", **ids)
+        video = await self.session.get(CloudFile, member.file_ref, populate_existing=True)
+        if (video is None or Placement(video.placement) is not Placement.INBOX or FileKind(video.kind) is not FileKind.VIDEO
+                or video.slot_id != slot.id or video.attempt_id is None):
+            return _refused(action, "not_in_inbox", "the new version is no longer in the inbox", **ids)
+        if video.account_key != self.drive.account_key:
+            return _refused(action, "legacy_unconfirmed", "the new version is of another account", **ids)
+        if video.op_id is not None:
+            return _conflict(action, "op_in_flight", f"op {video.op_id} holds this version", **ids)
+        attempt = await self.session.get(DownloadAttempt, video.attempt_id, populate_existing=True)
+        torrent = None if attempt is None or attempt.torrent_id is None else await self.session.get(
+            Torrent, attempt.torrent_id, populate_existing=True)
+        if torrent is None or torrent.bangumi_id is None:
+            return _refused(action, "torrent_gone", "the release's torrent is no longer in a card", **ids)
+        rows = await self._rows(CloudFile.attempt_id == video.attempt_id, CloudFile.slot_id == slot.id,
+                                CloudFile.placement == Placement.INBOX, CloudFile.op_id.is_(None))
+        return video.attempt_id, [r.id for r in rows]
+
+    async def _placed(self, action: str, slot_id: int, member_id: int, result: Any) -> Decision:
+        """What the tidy did with the release ``place`` gave back to it."""
+        ids = dict(slot_id=slot_id, member_id=member_id)
+        if result is not None and result.problem is not None:
+            return Decision(action, Result.NEEDS_OWNER, code=result.problem.value, op_id=result.op_id, **ids)
+        if result is not None and result.op_id is not None:
+            return await self.answer(action, result.op_id, result.op_state, **ids)
+        if result is not None and slot_id in result.waiting_slots:
+            return Decision(action, Result.NEEDS_OWNER, code="awaiting_decision",
+                            detail="the episode is taken again; the release waits in the version center", **ids)
+        return Decision(action, Result.WAITING, code="waiting_for_files",
+                        detail="the tidy places the release on its next pass", **ids)
 
     async def _owner_answer(self, action: str, op_id: int, call) -> Decision:
         try:

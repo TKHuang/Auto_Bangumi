@@ -5,7 +5,16 @@ import type { ItemReply } from '@/store/ledger';
 import { KNOWN_PROBLEMS } from '@/utils/ledger';
 import { formatFileSize, formatLocalTime } from '@/utils/episode-versions';
 
-const props = defineProps<{ attempt: WaitingAttempt; reply?: ItemReply }>();
+const props = withDefaults(
+  defineProps<{
+    attempt: WaitingAttempt;
+    reply?: ItemReply;
+    /** The answer picked for this download in the batch, if any. */
+    picked?: PlainAction | null;
+    locked?: boolean;
+  }>(),
+  { reply: undefined, picked: null, locked: false }
+);
 
 type PlainAction = 'recheck' | 'abandon';
 
@@ -28,7 +37,9 @@ const problem = computed(() => {
 const duplicate = computed(() =>
   props.attempt.message.includes('duplicate_unverified')
 );
-const running = computed(() => props.reply?.phase === 'running');
+const running = computed(
+  () => props.locked || props.reply?.phase === 'running'
+);
 
 const episode = ref('');
 const episodeNumber = computed(() => {
@@ -38,23 +49,26 @@ const episodeNumber = computed(() => {
     : null;
 });
 
-/** `confirm_files` and `abandon` cannot be taken back: ask once more. */
-const asking = ref<'confirm_files' | 'abandon' | null>(null);
+/**
+ * `confirm_files` sends the listed files' fingerprint and cannot be taken
+ * back: ask once more. `recheck` and `abandon` are picks the batch confirms.
+ */
+const asking = ref<'confirm_files' | null>(null);
 
 /** The files a confirm is about; with none listed there is nothing to confirm. */
 const candidates = computed(() => props.attempt.candidates);
 
 function press(action: Exclude<AttemptAction, 'assign_episode'>) {
-  if (action !== 'recheck' && asking.value !== action) {
+  if (action !== 'confirm_files') {
+    emit('answer', action);
+    return;
+  }
+  if (asking.value !== action) {
     asking.value = action;
     return;
   }
   asking.value = null;
-  if (action !== 'confirm_files') {
-    emit('answer', action);
-  } else if (candidates.value) {
-    emit('confirm', candidates.value.fingerprint);
-  }
+  if (candidates.value) emit('confirm', candidates.value.fingerprint);
 }
 
 /** A new list (or none) means the owner has not seen what a confirm would send. */
@@ -168,8 +182,20 @@ const counts = computed(() => ({
         v-for="action in buttons"
         :key="action"
         type="button"
-        class="vs-btn"
-        :class="action === 'abandon' ? 'vs-btn--ghost' : 'vs-btn--primary'"
+        :class="
+          action === 'confirm_files'
+            ? 'vs-btn vs-btn--primary'
+            : [
+                'lg-choice',
+                {
+                  'lg-choice--danger': action === 'abandon',
+                  'lg-choice--on': picked === action,
+                },
+              ]
+        "
+        :aria-pressed="
+          action === 'confirm_files' ? undefined : picked === action
+        "
         :disabled="running"
         :data-testid="`attempt-${action}`"
         @click="press(action)"

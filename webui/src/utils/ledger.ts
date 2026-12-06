@@ -1,5 +1,10 @@
 import type {
+  AnswerAction,
+  LedgerDecision,
+  AnswerItem,
+  AnswerKind,
   BatchItem,
+  LedgerAttention,
   LedgerAction,
   LedgerEpisode,
   LedgerMember,
@@ -16,8 +21,12 @@ export type MemberAction = Exclude<LedgerAction, 'keep'>;
 export type BlockReason =
   | 'busy'
   | 'no_official'
+  | 'has_official'
   | 'legacy_official'
   | 'official_not_in_place'
+  | 'not_fillable'
+  | 'other_video'
+  | 'old_subtitle'
   | 'no_file'
   | 'legacy_file';
 
@@ -48,6 +57,11 @@ export function blockReason(
   action: MemberAction
 ): BlockReason | null {
   if (episode.busy) return 'busy';
+  if (action === 'fill') {
+    if (!fillOffered(episode)) return 'not_fillable';
+    return fillBlock(episode, member);
+  }
+  if (action === 'place' && episode.active) return 'has_official';
   if (action === 'replace' || action === 'switch' || action === 'shelve') {
     const note = officialNote(episode);
     if (note === 'none') return 'no_official';
@@ -115,7 +129,24 @@ export type Selection = Record<number, EpisodePick>;
 
 /** An action that puts another video under the official name. */
 function takesOfficial(action: MemberAction) {
-  return action === 'replace' || action === 'switch';
+  return (
+    action === 'replace' ||
+    action === 'switch' ||
+    action === 'fill' ||
+    action === 'place'
+  );
+}
+
+/**
+ * The pick that puts a waiting release under the official name, by what the
+ * episode holds now: `replace` an official video, `fill` the empty place of
+ * an old version with no file, `place` an episode with no official video.
+ */
+export function useAction(
+  episode: LedgerEpisode
+): 'replace' | 'fill' | 'place' {
+  if (fillOffered(episode)) return 'fill';
+  return episode.active ? 'replace' : 'place';
 }
 
 function tidy(selection: Selection, slotId: number, pick: EpisodePick) {
@@ -207,6 +238,8 @@ const BUCKET_OF: Record<MemberAction, readonly Bucket[]> = {
   switch: ['shelf'],
   reject: ['awaiting', 'set_aside', 'shelf'],
   take_back: ['rejected'],
+  fill: ['awaiting', 'set_aside'],
+  place: ['awaiting', 'set_aside'],
 };
 
 function stillOffered(episode: LedgerEpisode, pick: EpisodePick) {
@@ -262,11 +295,12 @@ export function indexEpisodes(shows: readonly LedgerShow[]) {
   return entries;
 }
 
-export interface ChoiceLine {
+interface LineText {
   key: string;
-  item: BatchItem;
   title: string;
   episode: string;
+  /** The episode's official name, for a pick that puts a video there. */
+  official: string | null;
   /** The video that is official now, as the page showed it. */
   current: string | null;
   /** The version the choice is about (for a keep, the one set aside). */
@@ -274,6 +308,21 @@ export interface ChoiceLine {
   group: string | null;
   fromShelf: boolean;
 }
+
+/** A pick on an episode, sent with `POST /ledger/decisions`. */
+export interface ChoiceLine extends LineText {
+  kind: 'decision';
+  item: BatchItem;
+}
+
+/** An answer to what waits under Needs you, sent with `POST /ledger/answers`. */
+export interface AnswerLine extends LineText {
+  kind: 'answer';
+  item: AnswerItem;
+}
+
+/** Every line the one batch bar confirms and sends, whichever tab it is on. */
+export type BatchLine = ChoiceLine | AnswerLine;
 
 export function memberFileName(member: LedgerMember | null): string | null {
   if (!member) return null;
@@ -290,16 +339,25 @@ export function choiceLines(
     const entry = entries.get(Number(id));
     if (!entry) continue;
     const { show, episode } = entry;
+    const binding = episode.legacy_binding;
     const line = (member: LedgerMember, action: LedgerAction): ChoiceLine => ({
+      kind: 'decision',
       key: `${episode.slot_id}:${action === 'keep' ? 'keep:' : ''}${member.member_id}`,
       item: {
         slot_id: episode.slot_id,
         member_id: member.member_id,
         action,
         shown_slot_version: pick.shown,
+        ...(action === 'fill' && binding?.audit
+          ? {
+              shown_active_member_id: binding.member_id,
+              fingerprint: binding.audit.fingerprint,
+            }
+          : {}),
       },
       title: show.title,
       episode: episode.label,
+      official: episode.official_name,
       current: memberFileName(episode.active),
       target: memberFileName(member),
       group: member.group_name,
@@ -318,6 +376,119 @@ export function choiceLines(
     }
   }
   return lines;
+}
+
+/** One answer picked for an item under Needs you. */
+export type Answers = Record<string, AnswerItem>;
+
+export function answerKey(kind: AnswerKind, id: number) {
+  return `${kind}:${id}`;
+}
+
+/** Pick `action` for an item under Needs you, or unpick it. One per item. */
+export function toggleAnswer(
+  answers: Answers,
+  kind: AnswerKind,
+  id: number,
+  action: AnswerAction
+): Answers {
+  const key = answerKey(kind, id);
+  const next = { ...answers };
+  if (next[key]?.action === action) delete next[key];
+  else next[key] = { kind, id, action };
+  return next;
+}
+
+/** The answers an item under Needs you offers now; none once it left the list. */
+export function offeredAnswers(
+  attention: LedgerAttention | null,
+  kind: AnswerKind,
+  id: number
+): readonly AnswerAction[] {
+  if (!attention) return [];
+  if (kind === 'op') {
+    const op = attention.ops.find((o) => o.op_id === id);
+    if (!op) return [];
+    return isUnconfirmed(op)
+      ? op.actions.filter((a) => a === 'retry')
+      : op.actions;
+  }
+  if (kind === 'attempt') {
+    const attempt = attention.attempts.find((a) => a.attempt_id === id);
+    return (attempt?.actions ?? []).filter(
+      (a): a is 'recheck' | 'abandon' => a === 'recheck' || a === 'abandon'
+    );
+  }
+  const subtitles = attention.subtitles.find((s) => s.slot_id === id);
+  return subtitles?.actions ?? [];
+}
+
+/** Drop the answers to items that left Needs you or no longer offer them. */
+export function pruneAnswers(
+  answers: Answers,
+  attention: LedgerAttention | null
+): { answers: Answers; dropped: number } {
+  const next: Answers = {};
+  let dropped = 0;
+  for (const [key, item] of Object.entries(answers)) {
+    if (offeredAnswers(attention, item.kind, item.id).includes(item.action)) {
+      next[key] = item;
+    } else {
+      dropped += 1;
+    }
+  }
+  return { answers: next, dropped };
+}
+
+/** Every answer picked under Needs you as the line the owner confirms. */
+export function answerLines(
+  answers: Answers,
+  attention: LedgerAttention | null,
+  entries: ReadonlyMap<number, EpisodeEntry>
+): AnswerLine[] {
+  return Object.entries(answers).map(([key, item]) => {
+    const named = (slotId: number | undefined) => {
+      const entry = slotId === undefined ? undefined : entries.get(slotId);
+      return entry
+        ? { title: entry.show.title, episode: entry.episode.label }
+        : null;
+    };
+    let title = `#${item.id}`;
+    let episode = '';
+    let target: string | null = null;
+    if (item.kind === 'op') {
+      const op = attention?.ops.find((o) => o.op_id === item.id);
+      const file =
+        op?.steps.find((s) => s.file.kind === 'video')?.file ??
+        op?.steps[0]?.file;
+      target = file?.source_rel_path?.split('/').pop() || file?.name || null;
+      const where = named(op?.slots[0]);
+      title = where?.title ?? target ?? title;
+      episode = where?.episode ?? '';
+    } else if (item.kind === 'attempt') {
+      const attempt = attention?.attempts.find((a) => a.attempt_id === item.id);
+      title = attempt?.torrent_name || title;
+      target = attempt?.torrent_name ?? null;
+    } else {
+      const where = named(item.id);
+      const subtitles = attention?.subtitles.find((s) => s.slot_id === item.id);
+      title = where?.title ?? subtitles?.official_name ?? title;
+      episode = where?.episode ?? subtitles?.episode_key ?? '';
+      target = subtitles?.files.map((f) => f.name).join(', ') ?? null;
+    }
+    return {
+      kind: 'answer' as const,
+      key: `answer:${key}`,
+      item,
+      title,
+      episode,
+      official: null,
+      current: null,
+      target,
+      group: null,
+      fromShelf: false,
+    };
+  });
 }
 
 export type ResultTone = 'ok' | 'info' | 'pending' | 'warn' | 'error';
@@ -527,12 +698,14 @@ export const KNOWN_CODES: ReadonlySet<string> = new Set([
   'already_rolling_back',
   'awaiting_decision',
   'cannot_abandon',
+  'cannot_discard',
   'cannot_reject_official',
   'cannot_roll_back',
   'cannot_take_back',
   'changed',
   'drive_error',
   'episode_gone',
+  'episode_has_official',
   'episode_has_another_version',
   'extension_unknown',
   'file_lost',
@@ -589,6 +762,7 @@ export const KNOWN_CODES: ReadonlySet<string> = new Set([
   'season_unreadable',
   'subtitle_failed',
   'superseded',
+  'torrent_gone',
   'unsupported_action',
   'version_conflict',
   'video_of_another_episode',
@@ -656,3 +830,68 @@ export const KNOWN_PROBLEMS: ReadonlySet<string> = new Set([
   'unmatched_files',
   'waiting_listing',
 ]);
+
+type Translate = (key: string, values?: Record<string, unknown>) => string;
+
+function problemText(t: Translate, code: string) {
+  return KNOWN_PROBLEMS.has(code)
+    ? t(`ledger.problem.${code}`)
+    : t('ledger.problem.unknown', { code: code || '—' });
+}
+
+/**
+ * What one decision answered, in plain words: the same text whether it came
+ * back to a card's own button or in the batch's results.
+ */
+export function explainDecision(
+  reply: LedgerDecision,
+  t: Translate,
+  { heldInRecovery = false }: { heldInRecovery?: boolean } = {}
+): string {
+  const fill = reply.action === 'legacy_fill' || reply.action === 'fill';
+  if (reply.action === 'retry' && reply.code === 'write_unconfirmed') {
+    return t('ledger.reply.still_unconfirmed');
+  }
+  if (reply.code === 'still_inventorying' || reply.code === 'attempt_failed') {
+    const how = reply.action === 'recheck' ? 'recheck' : 'confirm';
+    return t(`ledger.reply.${reply.code}_${how}`, {
+      problem: problemText(t, reply.detail),
+    });
+  }
+  if (reply.result === 'done' && reply.action === 'recheck') {
+    return t('ledger.reply.rechecked');
+  }
+  if (reply.result === 'done' && reply.action === 'confirm_files') {
+    return t('ledger.reply.confirmed');
+  }
+  if (
+    fill &&
+    reply.result !== 'needs_owner' &&
+    FILL_CODES.has(reply.code ?? '')
+  ) {
+    return t(`ledger.fill.code.${reply.code}`);
+  }
+  if (fill && reply.result === 'done') {
+    const others = reply.followups ?? [];
+    const left = others.filter((f) => f.result !== 'done').length;
+    if (left > 0) return t('ledger.fill.left_waiting', { count: left });
+    return others.length > 0
+      ? t('ledger.fill.done_shelved')
+      : t('ledger.fill.done');
+  }
+  if (
+    reply.action.startsWith('legacy_') &&
+    LEGACY_CODES.has(reply.code ?? '')
+  ) {
+    return t(`ledger.legacy.code.${reply.code}`);
+  }
+  if (reply.code === 'left_confirmed_season' && heldInRecovery) {
+    return t('ledger.code.left_confirmed_season_held');
+  }
+  if (reply.code) {
+    if (KNOWN_CODES.has(reply.code)) return t(`ledger.code.${reply.code}`);
+    if (KNOWN_PROBLEMS.has(reply.code)) return problemText(t, reply.code);
+    return t('ledger.code.unknown', { code: reply.code });
+  }
+  return t(`ledger.results.explain.${reply.result}`);
+}

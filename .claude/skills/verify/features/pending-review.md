@@ -2,6 +2,8 @@
 
 Feeds that found bangumi needing review show a `{count} to review` badge in the top bar. The user opens it, picks which torrents to keep, and activates the bangumi. A saved bangumi can also backfill episodes from its own source feed.
 
+The version center's New and Needs you tabs (releases waiting for an episode, stopped ledger ops, the one batch bar) are not this feature: see [legacy-fill.md](legacy-fill.md).
+
 ## Sub-features
 
 - `pending-count` `GET /api/v1/rss/{rss_id}/pending-count`, `GET /api/v1/rss/{rss_id}/pending`.

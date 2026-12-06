@@ -304,3 +304,44 @@ export function makeDecision(
     ...overrides,
   };
 }
+
+/**
+ * A tidy's PLACE stopped `name_taken` (prod ops 24-31): the release waits in
+ * `prepared/`, a file the ledger does not know holds the official name.
+ */
+export function makeNameTakenOp(opId: number, slotId: number): WaitingOp {
+  const name = `迷宫饭 S01E${String(slotId).padStart(2, '0')}.mkv`;
+  const video = makeFile({
+    file_ref: 500 + opId,
+    file_id: `P${opId}`,
+    name,
+    placement: 'prepared',
+    seen_parent_id: 'PREPARED',
+    op_id: opId,
+  });
+  return {
+    op_id: opId,
+    kind: 'place',
+    trigger: 'auto',
+    state: 'needs_owner',
+    attempt_id: 900 + opId,
+    shown_slot_version: null,
+    error_code: 'name_taken',
+    error_detail: `step 2: '${name}' (VPtheirs${opId}) holds the name in VPseason`,
+    legacy_swap_id: null,
+    created_at: '2026-12-05T20:15:40',
+    finished_at: null,
+    slots: [slotId],
+    rolling_back: false,
+    placed: false,
+    in_recovery: [],
+    prepared_folder_id: 'PREPARED',
+    recovery_folder_id: null,
+    steps: [
+      makeStep(1, { file: video, state: 'verified', to_placement: 'prepared' }),
+      makeStep(2, { file: video, state: 'failed', detail: 'name_taken' }),
+    ],
+    actions: ['retry', 'discard'],
+    name_taken: name,
+  };
+}

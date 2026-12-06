@@ -11,11 +11,26 @@ attr() { printf '%s' "document.querySelector('$1')?.getAttribute('$2') ?? 'none'
 text() { printf '%s' "document.querySelector('$1')?.innerText ?? ''" | b eval --stdin; }
 must() { printf '%s' "$1" | grep -q -- "$2" || { echo "FAIL: $3 (got: $1)"; exit 1; }; echo "PASS $3"; }
 episode() { printf '[data-testid="episode-%s"]' "$1"; }
+results() { text '[data-testid=ledger-results]'; }
+# Every answer is a pick: Apply asks once (ledger-confirm), then sends the batch.
+apply() {
+    b click '[data-testid=ledger-batch-apply]' > /dev/null
+    b wait '[data-testid=ledger-confirm-send]' > /dev/null
+}
+send() {
+    b click '[data-testid=ledger-confirm-send]' > /dev/null
+    b wait '[data-testid=ledger-results]' > /dev/null
+}
 fill() {
     b find nth "$2" "$(episode "$1") [data-testid=pick-fill]" click > /dev/null
-    b wait --text 'Fill with this video' > /dev/null
+    apply
 }
-confirm() { b find role button click --name 'Fill with this video' > /dev/null; }
+confirm() { send; }
+retry() {
+    b find nth 0 '[data-testid=op-retry]' click > /dev/null
+    apply
+    send
+}
 mkdir -p "$OUT"
 b close > /dev/null 2>&1 || true
 sleep 2
@@ -33,7 +48,7 @@ b wait "$(episode 1) [data-testid=pick-fill]" > /dev/null
 
 fill 1 0
 shot desktop-01-confirm-e01-tv
-must "$(text "$(episode 1) [data-testid=fill-asking]")" 'Only this video goes under the official name' 'E01 asks before it puts only the picked video in place'
+must "$(text '[data-testid=ledger-confirm]')" 'under the official name' 'E01 asks once before it puts only the picked video in place'
 confirm
 b wait --text 'Filled. The other cuts of the same download went to .versions/.' > /dev/null
 shot desktop-02-filled-e01
@@ -49,15 +64,15 @@ b scrollintoview "$(episode 4)" > /dev/null
 control refuse-move 4
 fill 4 0
 confirm
-b wait --fn "document.querySelector('$(episode 4) [data-testid=item-reply]')?.innerText.includes('Stopped')" > /dev/null
-must "$(text "$(episode 4) [data-testid=item-reply]")" 'Stopped' 'E04 stops for the owner after the refused move'
+b wait --fn "document.querySelector('[data-testid=ledger-results]')?.innerText.includes('Stopped')" > /dev/null
+must "$(results)" 'Stopped' 'E04 stops for the owner after the refused move'
 control swap-seasons 4
 b reload > /dev/null
 b wait '[data-testid=tab-attention]' > /dev/null
 b click '[data-testid=tab-attention]' > /dev/null
 b wait '[data-testid=op-retry]' > /dev/null
 b scrollintoview '[data-testid=op-retry]' > /dev/null
-b find nth 0 '[data-testid=op-retry]' click > /dev/null
+retry
 b wait --text 'Filling the empty official place is paused' > /dev/null
 must "$(text '[data-testid=op-reason]')" 'renamed, moved, or the rule changed' 'E04 retry after the rename says why it paused'
 shot desktop-04-retry-paused-season-changed
@@ -79,7 +94,7 @@ b reload > /dev/null
 b wait '[data-testid=tab-attention]' > /dev/null
 b click '[data-testid=tab-attention]' > /dev/null
 b wait '[data-testid=op-retry]' > /dev/null
-b find nth 0 '[data-testid=op-retry]' click > /dev/null
+retry
 b wait --fn "!document.querySelector('[data-testid=op-retry]')" > /dev/null
 shot desktop-05-same-season-retry-done
 echo 'PASS E04 same-season retry after the folder was put back'
@@ -108,7 +123,7 @@ b scrollintoview '[data-testid=op-reason]' > /dev/null
 must "$(text '[data-testid=op-reason]')" 'Filling the empty official place is paused' 'E10 a planned fill paused before it made any folder'
 shot desktop-06-planned-fill-paused-before-folder
 control swap-seasons 0
-b find nth 0 '[data-testid=op-retry]' click > /dev/null
+retry
 b wait --fn "!document.querySelector('[data-testid=op-retry]')" > /dev/null
 echo 'PASS E10 retried in the same season once the folder was put back'
 
@@ -120,14 +135,14 @@ b wait "$(episode 11) [data-testid=pick-fill]" > /dev/null
 b scrollintoview "$(episode 11)" > /dev/null
 fill 11 0
 confirm
-b wait --fn "document.querySelector('$(episode 11) [data-testid=item-reply]')?.innerText.includes('Stopped')" > /dev/null
+b wait --fn "document.querySelector('[data-testid=ledger-results]')?.innerText.includes('Stopped')" > /dev/null
 control drop-scope "$(needs_owner_op)"
 control swap-seasons 0
 b reload > /dev/null
 b wait '[data-testid=tab-attention]' > /dev/null
 b click '[data-testid=tab-attention]' > /dev/null
 b wait '[data-testid=op-retry]' > /dev/null
-b find nth 0 '[data-testid=op-retry]' click > /dev/null
+retry
 b wait --text 'stopped for good' > /dev/null
 b scrollintoview '[data-testid=op-reason]' > /dev/null
 must "$(text '[data-testid=op-reason]')" 'did not keep the Season folder' 'E11 a fill with no approved scope says it stopped for good'

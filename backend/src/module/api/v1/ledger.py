@@ -12,7 +12,10 @@ An action answers ``{"status", "action", "result", "slot_id", "member_id",
 ``conflict`` 409 (``version_conflict``: the page showed an older version of
 the episode, reload it; ``op_in_flight``; ``changed``); ``refused`` 422,
 or 404 when its code is ``not_found``. The batch answers 200 with one such
-item per decision, in the order sent. Never 401 but for the login.
+item per decision, in the order sent: ``/decisions`` for the episodes
+(``fill`` sends the old version and the audit the page showed), and
+``/answers`` for what waits under Needs you (ops, attempts, subtitles).
+Never 401 but for the login.
 """
 
 from __future__ import annotations
@@ -22,7 +25,7 @@ from typing import Annotated, Literal, Optional
 
 from fastapi import APIRouter, Depends, Query
 from fastapi.responses import JSONResponse
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, model_validator
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from module.api.middleware.auth import get_current_user
@@ -31,7 +34,7 @@ from module.database.engine import get_db_session
 from module.domain.inbox_paths import InboxPathError, inbox_path
 from module.services import ledger_center
 from module.services.downloader.cloud_drive import CloudDrive
-from module.services.ledger_center import AttemptActions
+from module.services.ledger_center import AnswerItem, AttemptActions, answer_many
 from module.services.ledger_ops import Action, Decision, DecisionItem, LedgerOps, Result
 from module.services.ledger_runtime import (
     inbox_service,
@@ -60,11 +63,37 @@ class Decide(BaseModel):
 
 class BatchItem(Decide):
     slot_id: int
-    action: Literal["replace", "reject", "keep", "switch", "take_back", "shelve"]
+    action: Literal["replace", "reject", "keep", "switch", "take_back", "shelve", "fill", "place"]
+    shown_active_member_id: Optional[int] = Field(None, description="fill: legacy_binding.member_id the page showed")
+    fingerprint: Optional[str] = Field(None, description="fill: legacy_binding.audit.fingerprint the page showed")
+
+    @model_validator(mode="after")
+    def _fill_names_its_audit(self):
+        if self.action == "fill" and (self.shown_active_member_id is None or not self.fingerprint):
+            raise ValueError("a fill sends shown_active_member_id and fingerprint")
+        return self
 
 
 class Batch(BaseModel):
     items: Annotated[list[BatchItem], Field(min_length=1, max_length=500)]
+
+
+class Answer(BaseModel):
+    kind: Literal["op", "attempt", "subtitles"]
+    id: int = Field(description="op_id, attempt_id, or the subtitles' slot_id")
+    action: Literal["retry", "rollback", "restore", "discard", "recheck", "abandon", "retry_subtitles"]
+
+    @model_validator(mode="after")
+    def _action_of_kind(self):
+        allowed = {"op": {"retry", "rollback", "restore", "discard"}, "attempt": {"recheck", "abandon"},
+                   "subtitles": {"retry_subtitles"}}[self.kind]
+        if self.action not in allowed:
+            raise ValueError(f"{self.kind} takes {sorted(allowed)}")
+        return self
+
+
+class Answers(BaseModel):
+    items: Annotated[list[Answer], Field(min_length=1, max_length=500)]
 
 
 class AssignEpisode(BaseModel):
@@ -169,8 +198,24 @@ async def decide_many(body: Batch, session: AsyncSession = Depends(get_db_sessio
     ledger = _ledger(session)
     if isinstance(ledger, JSONResponse):
         return ledger
-    items = [DecisionItem(i.slot_id, i.member_id, Action(i.action), i.shown_slot_version) for i in body.items]
+    items = [DecisionItem(i.slot_id, i.member_id, Action(i.action), i.shown_slot_version,
+                          i.shown_active_member_id, i.fingerprint) for i in body.items]
     decisions = await ledger.ops.decide_many(items)
+    return _batch(decisions)
+
+
+@router.post("/answers")
+async def answer_many_route(body: Answers, session: AsyncSession = Depends(get_db_session)):
+    """What waits under Needs you, answered in one request: each item as its
+    own button would run it, in the order sent."""
+    ledger = _ledger(session)
+    if isinstance(ledger, JSONResponse):
+        return ledger
+    items = [AnswerItem(i.kind, i.id, i.action) for i in body.items]
+    return _batch(await answer_many(ledger.ops, ledger.attempts, items))
+
+
+def _batch(decisions: list[Decision]) -> JSONResponse:
     results = []
     for d in decisions:
         status = _status(d)
@@ -180,7 +225,7 @@ async def decide_many(body: Batch, session: AsyncSession = Depends(get_db_sessio
 
 
 _EPISODE_ACTIONS = {"replace": "replace", "switch": "switch", "reject": "reject", "take-back": "take_back",
-                    "keep": "keep", "shelve": "shelve"}
+                    "keep": "keep", "shelve": "shelve", "place": "place"}
 
 
 @router.post("/episodes/{slot_id}/retry-subtitles")
@@ -216,7 +261,8 @@ async def fill_legacy_place(slot_id: int, body: FillLegacy, session: AsyncSessio
 
 
 @router.post("/episodes/{slot_id}/{action}")
-async def decide_one(slot_id: int, action: Literal["replace", "switch", "reject", "take-back", "keep", "shelve"],
+async def decide_one(slot_id: int,
+                     action: Literal["replace", "switch", "reject", "take-back", "keep", "shelve", "place"],
                      body: Decide, session: AsyncSession = Depends(get_db_session)):
     method = _EPISODE_ACTIONS[action]
     return await _act(session, lambda ledger: getattr(ledger.ops, method)(
@@ -231,10 +277,13 @@ async def attention(session: AsyncSession = Depends(get_db_session)):
 
 
 @router.post("/ops/{op_id}/{action}")
-async def answer_op(op_id: int, action: Literal["retry", "rollback", "restore"],
+async def answer_op(op_id: int, action: Literal["retry", "rollback", "restore", "discard"],
                     session: AsyncSession = Depends(get_db_session)):
     """``restore`` puts the old official video back from ``recovery/``: the
-    same as ``rollback``."""
+    same as ``rollback``. ``discard`` keeps the file that holds the official
+    name and trashes the stopped PLACE's download (``LedgerOps.discard``)."""
+    if action == "discard":
+        return await _act(session, lambda ledger: ledger.ops.discard(op_id))
     method = "retry" if action == "retry" else "rollback"
     return await _act(session, lambda ledger: getattr(ledger.ops, method)(op_id))
 

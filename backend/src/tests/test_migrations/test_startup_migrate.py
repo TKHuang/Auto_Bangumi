@@ -68,7 +68,7 @@ async def test_run_migrations_on_fresh_db_creates_schema(tmp_path, monkeypatch):
         row = conn.execute(sa.text("SELECT version_num FROM alembic_version")).first()
     assert row is not None
     # Track the latest migration head; when adding a new revision update this.
-    assert row[0] == "0022_op_season_scope"
+    assert row[0] == "0023_member_release"
 
 
 @pytest.mark.xfail(

@@ -2,14 +2,11 @@
 import type { LedgerMember } from '#/ledger';
 import LedgerFile from './ledger-file.vue';
 import LedgerLegacy from './ledger-legacy.vue';
-import LedgerReply from './ledger-reply.vue';
-import { apiLedger } from '@/api/ledger';
 import {
   type EpisodeEntry,
   type EpisodePick,
   type MemberAction,
   blockReason,
-  fillBlock,
   fillOffered,
   fillSubtitles,
   keptOver,
@@ -49,8 +46,6 @@ const emit = defineEmits<{
 }>();
 
 const { t } = useMyI18n();
-const message = useMessage();
-const store = useLedgerStore();
 
 const episode = computed(() => props.entry.episode);
 const note = computed(() => officialNote(episode.value, props.oldSwapSlots));
@@ -110,28 +105,12 @@ function ownBlock(member: LedgerMember) {
   return reason === 'legacy_file' || reason === 'no_file' ? reason : null;
 }
 
-/** The waiting release the owner is asked about before it fills the official place. */
-const filling = ref<number | null>(null);
-const fillKey = computed(() => `legacy:fill:${episode.value.slot_id}`);
-const fillRun = computed(() => store.replies[fillKey.value]);
 const canFill = computed(() => fillOffered(episode.value));
-watch(
-  () =>
-    `${episode.value.slot_version}:${episode.value.legacy_binding?.audit?.fingerprint}`,
-  () => (filling.value = null)
-);
-onDeactivated(() => (filling.value = null));
-
-function fillDisabled(member: LedgerMember) {
-  return (
-    props.locked ||
-    fillRun.value?.phase === 'running' ||
-    fillBlock(episode.value, member) !== null
-  );
-}
+/** No official video at all: a waiting release is placed by the tidy again. */
+const canPlace = computed(() => !episode.value.active && !canFill.value);
 
 function fillWhy(member: LedgerMember) {
-  const reason = fillBlock(episode.value, member);
+  const reason = blocked(member, 'fill');
   if (!reason) return undefined;
   if (reason === 'old_subtitle') {
     return t('ledger.fill.old_subtitle', {
@@ -143,30 +122,6 @@ function fillWhy(member: LedgerMember) {
       ? 'ledger.fill.other_video'
       : `ledger.blocked.${reason}`
   );
-}
-
-async function fill(member: LedgerMember) {
-  const binding = episode.value.legacy_binding;
-  if (!binding?.audit) return;
-  const body = {
-    member_id: member.member_id,
-    shown_active_member_id: binding.member_id,
-    fingerprint: binding.audit.fingerprint,
-    shown_slot_version: episode.value.slot_version,
-  };
-  filling.value = null;
-  const answer = await store.act(fillKey.value, () =>
-    apiLedger.fillLegacy(episode.value.slot_id, body)
-  );
-  if (answer?.result === 'done') {
-    const others = answer.followups ?? [];
-    const left = others.filter((f) => f.result !== 'done').length;
-    if (left > 0)
-      message.warning(t('ledger.fill.left_waiting', { count: left }));
-    else if (others.length > 0) message.success(t('ledger.fill.done_shelved'));
-    else message.success(t('ledger.fill.done'));
-  }
-  emit('changed');
 }
 
 const outcome = computed(() => {
@@ -191,7 +146,13 @@ const outcome = computed(() => {
     const shelved = episode.value.shelf.includes(member);
     const key =
       action === 'reject' ? (shelved ? 'reject_shelf' : 'reject') : action;
-    lines.push(t(`ledger.will.${key}`, { current, target }));
+    lines.push(
+      t(`ledger.will.${key}`, {
+        current,
+        target,
+        episode: episode.value.official_name,
+      })
+    );
   }
   return lines;
 });
@@ -333,6 +294,7 @@ const outcome = computed(() => {
           {{ $t('ledger.action.shelve') }}
         </button>
         <button
+          v-if="episode.active && !canFill"
           type="button"
           class="lg-choice"
           :class="{ 'lg-choice--on': chosen(member, 'replace') }"
@@ -348,12 +310,27 @@ const outcome = computed(() => {
           v-if="canFill"
           type="button"
           class="lg-choice"
-          :disabled="fillDisabled(member)"
+          :class="{ 'lg-choice--on': chosen(member, 'fill') }"
+          :aria-pressed="chosen(member, 'fill')"
+          :disabled="disabled(member, 'fill')"
           :title="fillWhy(member)"
           data-testid="pick-fill"
-          @click="filling = member.member_id"
+          @click="emit('choose', member.member_id, 'fill')"
         >
           {{ $t('ledger.action.fill') }}
+        </button>
+        <button
+          v-if="canPlace"
+          type="button"
+          class="lg-choice"
+          :class="{ 'lg-choice--on': chosen(member, 'place') }"
+          :aria-pressed="chosen(member, 'place')"
+          :disabled="disabled(member, 'place')"
+          :title="why(member, 'place')"
+          data-testid="pick-place"
+          @click="emit('choose', member.member_id, 'place')"
+        >
+          {{ $t('ledger.action.place') }}
         </button>
         <button
           type="button"
@@ -367,39 +344,6 @@ const outcome = computed(() => {
         >
           {{ $t('ledger.action.reject') }}
         </button>
-      </div>
-      <div
-        v-if="filling === member.member_id"
-        class="lg-note lg-note--warn lg-row__ask"
-        data-testid="fill-asking"
-      >
-        <div>
-          {{
-            $t('ledger.fill.ask', {
-              file: memberFileName(member),
-              episode: episode.official_name,
-            })
-          }}
-        </div>
-        <div>{{ $t('ledger.fill.only') }}</div>
-        <div class="lg-card__actions">
-          <button
-            type="button"
-            class="vs-btn vs-btn--primary"
-            :disabled="fillDisabled(member)"
-            data-testid="fill-confirm"
-            @click="fill(member)"
-          >
-            {{ $t('ledger.fill.confirm') }}
-          </button>
-          <button
-            type="button"
-            class="vs-btn vs-btn--ghost"
-            @click="filling = null"
-          >
-            {{ $t('ledger.cancel') }}
-          </button>
-        </div>
       </div>
       <div
         v-if="member.extra_cut"
@@ -440,6 +384,7 @@ const outcome = computed(() => {
           {{ $t('ledger.action.shelve') }}
         </button>
         <button
+          v-if="episode.active && !canFill"
           type="button"
           class="lg-choice"
           :class="{ 'lg-choice--on': chosen(member, 'replace') }"
@@ -455,12 +400,27 @@ const outcome = computed(() => {
           v-if="canFill"
           type="button"
           class="lg-choice"
-          :disabled="fillDisabled(member)"
+          :class="{ 'lg-choice--on': chosen(member, 'fill') }"
+          :aria-pressed="chosen(member, 'fill')"
+          :disabled="disabled(member, 'fill')"
           :title="fillWhy(member)"
           data-testid="pick-fill"
-          @click="filling = member.member_id"
+          @click="emit('choose', member.member_id, 'fill')"
         >
           {{ $t('ledger.action.fill') }}
+        </button>
+        <button
+          v-if="canPlace"
+          type="button"
+          class="lg-choice"
+          :class="{ 'lg-choice--on': chosen(member, 'place') }"
+          :aria-pressed="chosen(member, 'place')"
+          :disabled="disabled(member, 'place')"
+          :title="why(member, 'place')"
+          data-testid="pick-place"
+          @click="emit('choose', member.member_id, 'place')"
+        >
+          {{ $t('ledger.action.place') }}
         </button>
         <button
           type="button"
@@ -474,39 +434,6 @@ const outcome = computed(() => {
         >
           {{ $t('ledger.action.reject') }}
         </button>
-      </div>
-      <div
-        v-if="filling === member.member_id"
-        class="lg-note lg-note--warn lg-row__ask"
-        data-testid="fill-asking"
-      >
-        <div>
-          {{
-            $t('ledger.fill.ask', {
-              file: memberFileName(member),
-              episode: episode.official_name,
-            })
-          }}
-        </div>
-        <div>{{ $t('ledger.fill.only') }}</div>
-        <div class="lg-card__actions">
-          <button
-            type="button"
-            class="vs-btn vs-btn--primary"
-            :disabled="fillDisabled(member)"
-            data-testid="fill-confirm"
-            @click="fill(member)"
-          >
-            {{ $t('ledger.fill.confirm') }}
-          </button>
-          <button
-            type="button"
-            class="vs-btn vs-btn--ghost"
-            @click="filling = null"
-          >
-            {{ $t('ledger.cancel') }}
-          </button>
-        </div>
       </div>
       <div class="lg-row__why">{{ $t('ledger.set_aside_note') }}</div>
     </div>
@@ -577,8 +504,6 @@ const outcome = computed(() => {
         </span>
       </div>
     </div>
-
-    <LedgerReply :reply="fillRun" />
 
     <ul v-if="outcome.length > 0" class="lg-will" data-testid="pick-summary">
       <li v-for="line in outcome" :key="line">{{ line }}</li>

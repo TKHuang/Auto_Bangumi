@@ -29,6 +29,8 @@ declare global {
   const afterAll: typeof import('vitest').afterAll
   const afterEach: typeof import('vitest').afterEach
   const announceStaleView: typeof import('../../src/utils/stale-view').announceStaleView
+  const answerKey: typeof import('../../src/utils/ledger').answerKey
+  const answerLines: typeof import('../../src/utils/ledger').answerLines
   const apiAuth: typeof import('../../src/api/auth').apiAuth
   const apiBangumi: typeof import('../../src/api/bangumi').apiBangumi
   const apiCheck: typeof import('../../src/api/check').apiCheck
@@ -73,8 +75,10 @@ declare global {
   const effectScope: typeof import('vue').effectScope
   const errorKey: typeof import('../../src/utils/mikan').errorKey
   const expect: typeof import('vitest').expect
+  const explainDecision: typeof import('../../src/utils/ledger').explainDecision
   const fillBlock: typeof import('../../src/utils/ledger').fillBlock
   const fillOffered: typeof import('../../src/utils/ledger').fillOffered
+  const fillSubtitles: typeof import('../../src/utils/ledger').fillSubtitles
   const filterGroups: typeof import('../../src/utils/mikan').filterGroups
   const formatFileSize: typeof import('../../src/utils/episode-versions').formatFileSize
   const formatLocalTime: typeof import('../../src/utils/episode-versions').formatLocalTime
@@ -115,6 +119,7 @@ declare global {
   const normalizeEpisodeKey: typeof import('../../src/utils/episode-versions').normalizeEpisodeKey
   const noteWrite: typeof import('../../src/utils/fresh-read').noteWrite
   const observedPlace: typeof import('../../src/utils/ledger').observedPlace
+  const offeredAnswers: typeof import('../../src/utils/ledger').offeredAnswers
   const officialNote: typeof import('../../src/utils/ledger').officialNote
   const omit: typeof import('../../src/utils/omit').omit
   const onActivated: typeof import('vue').onActivated
@@ -143,6 +148,7 @@ declare global {
   const playableState: typeof import('../../src/utils/ledger').playableState
   const posterThumbUrl: typeof import('../../src/utils/poster').posterThumbUrl
   const provide: typeof import('vue').provide
+  const pruneAnswers: typeof import('../../src/utils/ledger').pruneAnswers
   const pruneSelection: typeof import('../../src/utils/ledger').pruneSelection
   const reactive: typeof import('vue').reactive
   const readonly: typeof import('vue').readonly
@@ -173,10 +179,12 @@ declare global {
   const toRefs: typeof import('vue').toRefs
   const toValue: typeof import('vue').toValue
   const toVersionApiError: typeof import('../../src/utils/episode-versions').toVersionApiError
+  const toggleAnswer: typeof import('../../src/utils/ledger').toggleAnswer
   const toggleKeep: typeof import('../../src/utils/ledger').toggleKeep
   const toggleMember: typeof import('../../src/utils/ledger').toggleMember
   const triggerRef: typeof import('vue').triggerRef
   const unref: typeof import('vue').unref
+  const useAction: typeof import('../../src/utils/ledger').useAction
   const useApi: typeof import('../../src/hooks/useApi').useApi
   const useAppInfo: typeof import('../../src/hooks/useAppInfo').useAppInfo
   const useAttrs: typeof import('vue').useAttrs
@@ -261,7 +269,7 @@ declare global {
   export type { LedgerError } from '../../src/utils/ledger-errors'
   import('../../src/utils/ledger-errors')
   // @ts-ignore
-  export type { MemberAction, BlockReason, OfficialNote, FillBlock, EpisodePick, Selection, EpisodeEntry, ChoiceLine, ResultTone, OpenWrite, Observed, Playable } from '../../src/utils/ledger'
+  export type { MemberAction, BlockReason, OfficialNote, FillBlock, EpisodePick, Selection, EpisodeEntry, ChoiceLine, AnswerLine, BatchLine, Answers, ResultTone, OpenWrite, Observed, Playable } from '../../src/utils/ledger'
   import('../../src/utils/ledger')
   // @ts-ignore
   export type { AbState, CardState, CatalogFilter, ErrorRemedy } from '../../src/utils/mikan'

@@ -6,14 +6,21 @@ real PikPak downloader and session constructors raise. Run it only inside
 the network sandbox (``features/legacy-fill.md``), from a fresh empty
 working directory, with ``PYTHONPATH=<checkout>/backend/src``.
 
-    serve.py PORT [--ui DIST] [--qb] [--item25]
+    serve.py PORT [--ui DIST] [--qb] [--item25] [--item27]
 
 ``--ui`` serves a built WebUI (``webui/dist``); ``--qb`` sets the downloader
 to qBittorrent, where the ledger is off. ``--item25`` adds E12 (another old
 episode whose video is gone, for Needs you) and two swaps from before the
 ledger on E06: ``#1`` failed ``name_taken`` and superseded by ``#2`` (done),
 and ``#3`` failed holding a retired file in the trash. Prints ``fixture
-ready``."""
+ready``.
+
+``--item27`` adds prod's Item 27 states: E13–E15 each a download whose
+official name a file the ledger does not know holds, so the tidy's PLACE
+stopped ``name_taken`` (prod ops 24–31); E16 played a ledger video whose
+torrent was then deleted while another group's release waited, the old file
+no longer in PikPak (prod slot 923); E17 and E18 an old version with no file,
+looked at, with one release waiting (Fill all)."""
 
 import argparse
 import json
@@ -23,13 +30,14 @@ from pathlib import Path
 
 import uvicorn
 from fastapi import HTTPException
-from sqlalchemy import select, update
+from sqlalchemy import delete, select, update
 
 parser = argparse.ArgumentParser()
 parser.add_argument("port", type=int)
 parser.add_argument("--ui")
 parser.add_argument("--qb", action="store_true")
 parser.add_argument("--item25", action="store_true")
+parser.add_argument("--item27", action="store_true")
 args = parser.parse_args()
 assert not any(Path.cwd().iterdir()) or (Path.cwd() / "config").is_dir(), "start in a fresh directory"
 
@@ -95,6 +103,7 @@ from module.domain.models.episode_version import (  # noqa: E402
     VersionSwap,
 )
 from module.domain.models.ledger import CloudFile, LedgerOp, LedgerStep, LegacyBindCandidate  # noqa: E402
+from module.domain.models.torrent import Torrent  # noqa: E402
 from module.repositories.user import UserRepository  # noqa: E402
 from module.security.password import hash_password  # noqa: E402
 from module.services import torrent_status  # noqa: E402
@@ -139,6 +148,8 @@ async def fixture_lifespan(_app):
         app.state.other_id = lib.make(f"{LIBRARY}/Show/Season 2")
         if args.item25:
             await old_swaps(session, lib)
+        if args.item27:
+            await item27(session, lib)
     drive.calls.clear()
     drive.write_calls.clear()
     print("fixture ready", flush=True)
@@ -168,6 +179,33 @@ async def old_swaps(session, lib):
                             retired_file_id=retired, retired_action="trash"))
     await session.commit()
     episodes[BOUND]["retired"] = retired
+
+
+async def item27(session, lib):
+    """Item 27: E13–E15 stopped ``name_taken``, E16 the orphan of prod slot
+    923, E17 and E18 fillable with one release each."""
+    season = lib.make(SEASON)
+    for number in (13, 14, 15):
+        theirs = drive.put_file(season, f"Show S01E{number}.mkv", size=321, mime_type=MKV)
+        _, attempt = await lib.single(f"[A] Show - {number} [1080p].mkv", salt=f"taken{number}")
+        await lib.tidy_attempt(attempt)
+        episodes[number] = {"slot": (await lib.slot(f"E{number}")).id, "theirs": theirs, "attempt": attempt}
+    first, attempt = await lib.placed("[A] Show - 16 [1080p].mkv", salt="orphan16")
+    (played,) = await lib.ledger(attempt)
+    _, later = await lib.single("[B] Show - 16 [1080p].mkv", group="B", salt="orphan16b")
+    await lib.tidy_attempt(later)
+    async with serialized(session):
+        await session.execute(delete(Torrent).where(Torrent.id == first.id))
+        await session.commit()
+    drive.vanish(played.file_id)
+    episodes[16] = {"slot": (await lib.slot("E16")).id, "attempt": later}
+    for number in (17, 18):
+        old = await lib.old_episode(number=number)
+        drive.vanish(old.file_id)
+        _, attempt = await lib.single(f"[A] Show - {number} [1080p].mkv", salt=f"fill{number}")
+        await lib.tidy_attempt(attempt)
+        await lib.audit(old.slot_id)
+        episodes[number] = {"slot": old.slot_id, "old_member": old.member_id}
 
 
 app.router.lifespan_context = fixture_lifespan

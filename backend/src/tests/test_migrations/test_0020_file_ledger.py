@@ -205,7 +205,7 @@ def test_0020_makes_what_create_all_makes(tmp_path):
         "ledger_step_frozen_add", "ledger_step_frozen_comp", "ledger_step_frozen_replace",
         "ledger_step_frozen_update_replace", "ledger_step_frozen_delete", "ledger_step_frozen_edit",
         "ledger_op_never_replanned", "ledger_op_frozen_delete", "ledger_op_frozen_replace",
-        "ledger_op_frozen_update_replace", "ledger_slot_release"}
+        "ledger_op_frozen_update_replace", "ledger_slot_release", "ledger_member_release"}
     assert got["columns"] == want["columns"]
     assert got["nullability"] == want["nullability"]
     ledger_indexes = {name for kind, name in got["names"] if kind == "index"} & LEDGER_INDEXES

@@ -17,6 +17,7 @@ import {
 import { apiLedger } from '@/api/ledger';
 import { useMyI18n } from '@/hooks/useMyI18n';
 import type {
+  BatchReply,
   LedgerAttention,
   LedgerDecision,
   LedgerEpisode,
@@ -25,6 +26,7 @@ import type {
 
 localStorage.setItem('lang', 'zh-CN');
 await useMyI18n().ready;
+const say = (key: string) => useMyI18n().i18n.global.t(key);
 
 vi.mock('@/api/ledger', () => ({
   apiLedger: {
@@ -32,9 +34,7 @@ vi.mock('@/api/ledger', () => ({
     attention: vi.fn(),
     legacySwaps: vi.fn(),
     decide: vi.fn(),
-    answerOp: vi.fn(),
-    retrySubtitles: vi.fn(),
-    answerAttempt: vi.fn(),
+    answer: vi.fn(),
     assignEpisode: vi.fn(),
     probeSwap: vi.fn(),
     restoreSwap: vi.fn(),
@@ -92,6 +92,21 @@ async function go(wrapper: Page, tab: 'attention' | 'history') {
 async function click(wrapper: Page, testid: string) {
   await wrapper.get(`[data-testid="${testid}"]`).trigger('click');
   await flushPromises();
+}
+
+/** Apply the batch, confirming it when it asks. */
+async function apply(wrapper: Page) {
+  await click(wrapper, 'ledger-batch-apply');
+  if (wrapper.find('[data-testid="ledger-confirm-send"]').exists()) {
+    await click(wrapper, 'ledger-confirm-send');
+  }
+}
+
+function answered(...replies: LedgerDecision[]): BatchReply {
+  return {
+    results: replies.map((r) => ({ ...r, http_status: r.status ? 200 : 422 })),
+    summary: {} as BatchReply['summary'],
+  };
 }
 
 beforeEach(() => {
@@ -214,22 +229,25 @@ describe('ledger version center', () => {
     expect(wrapper.find('[data-testid="dropped"]').exists()).toBe(true);
   });
 
-  it('offers nothing but a re-read for an unconfirmed write', async () => {
+  it('offers nothing but a re-read for an unconfirmed write, sent by the batch', async () => {
     const op = makeUnconfirmedOp(4);
     serve([makeEpisode(4, { busy: true, op_id: 23 })], { ops: [op] });
-    api.answerOp.mockResolvedValue(
-      makeDecision({
-        status: true,
-        action: 'retry',
-        result: 'needs_owner',
-        code: 'write_unconfirmed',
-      })
+    api.answer.mockResolvedValue(
+      answered(
+        makeDecision({
+          status: true,
+          action: 'retry',
+          result: 'needs_owner',
+          code: 'write_unconfirmed',
+        })
+      )
     );
     const wrapper = await open();
     await go(wrapper, 'attention');
 
     const card = wrapper.get('[data-testid="op-23"]');
     expect(card.find('[data-testid="op-put-back"]').exists()).toBe(false);
+    expect(card.find('[data-testid="op-discard"]').exists()).toBe(false);
     expect(card.get('[data-testid="unconfirmed-advice"]').text()).toContain(
       '保持原位'
     );
@@ -239,19 +257,23 @@ describe('ledger version center', () => {
     expect(card.text()).not.toMatch(/请(你)?手动|可以删除|已丢失/);
 
     await click(wrapper, 'op-retry');
+    expect(api.answer).not.toHaveBeenCalled();
+    await apply(wrapper);
 
-    expect(api.answerOp).toHaveBeenCalledWith(23, 'retry');
-    expect(wrapper.get('[data-testid="item-reply"]').text()).toContain(
-      '仍然无法确认'
+    expect(api.answer).toHaveBeenCalledWith([
+      { kind: 'op', id: 23, action: 'retry' },
+    ]);
+    expect(wrapper.get('[data-testid="ledger-results"]').text()).toContain(
+      say('ledger.reply.still_unconfirmed')
     );
   });
 
-  it('keeps the card while its re-read is still being answered', async () => {
+  it('reads nothing while the batch is being answered, so the card stays', async () => {
     serve([makeEpisode(4, { busy: true, op_id: 23 })], {
       ops: [makeUnconfirmedOp(4)],
     });
-    let answer: (reply: LedgerDecision) => void = () => undefined;
-    api.answerOp.mockReturnValue(
+    let answer: (reply: BatchReply) => void = () => undefined;
+    api.answer.mockReturnValue(
       new Promise((resolve) => {
         answer = resolve;
       })
@@ -259,46 +281,49 @@ describe('ledger version center', () => {
     const wrapper = await open();
     await go(wrapper, 'attention');
     await click(wrapper, 'op-retry');
+    await apply(wrapper);
+
+    expect(
+      wrapper.get('[data-testid="ledger-refresh"]').attributes('disabled')
+    ).toBeDefined();
+    expect(wrapper.find('[data-testid="op-23"]').exists()).toBe(true);
 
     serve([makeEpisode(4, { busy: true, op_id: 23 })]);
-    await click(wrapper, 'ledger-refresh');
-
-    expect(wrapper.get('[data-testid="op-23"]').text()).toContain('处理中');
-    expect(wrapper.find('[data-testid="processing"]').exists()).toBe(false);
-    expect(wrapper.get('[data-testid="tab-attention"]').text()).toContain('1');
-
-    answer(makeDecision({ action: 'retry', result: 'done' }));
+    answer(answered(makeDecision({ action: 'retry', result: 'done' })));
     await flushPromises();
 
     expect(wrapper.find('[data-testid="op-23"]').exists()).toBe(false);
   });
 
-  it.each([
-    ['write_in_flight', '不能执行'],
-    ['cannot_roll_back', '不能执行'],
-  ])('explains a rollback answered 422 %s', async (code, label) => {
-    const op = {
-      ...makeUnconfirmedOp(4),
-      error_code: 'name_taken',
-      actions: ['retry' as const, 'rollback' as const],
-    };
-    serve([makeEpisode(4, { busy: true, op_id: 23 })], { ops: [op] });
-    api.answerOp.mockResolvedValue(
-      makeDecision({
-        status: false,
-        action: 'rollback',
-        result: 'refused',
-        code,
-      })
-    );
-    const wrapper = await open();
-    await go(wrapper, 'attention');
-    await click(wrapper, 'op-put-back');
+  it.each(['write_in_flight', 'cannot_roll_back'])(
+    'explains a rollback answered 422 %s',
+    async (code) => {
+      const op = {
+        ...makeUnconfirmedOp(4),
+        error_code: 'name_taken',
+        actions: ['retry' as const, 'rollback' as const],
+      };
+      serve([makeEpisode(4, { busy: true, op_id: 23 })], { ops: [op] });
+      api.answer.mockResolvedValue(
+        answered(
+          makeDecision({
+            status: false,
+            action: 'rollback',
+            result: 'refused',
+            code,
+          })
+        )
+      );
+      const wrapper = await open();
+      await go(wrapper, 'attention');
+      await click(wrapper, 'op-put-back');
+      await apply(wrapper);
 
-    const reply = wrapper.get('[data-testid="item-reply"]').text();
-    expect(reply).toContain(label);
-    expect(reply).not.toContain('未识别');
-  });
+      const reply = wrapper.get('[data-testid="ledger-results"]').text();
+      expect(reply).toContain(say(`ledger.code.${code}`));
+      expect(reply).not.toContain('未识别');
+    }
+  );
 
   it('does not offer a second restore while one is stopped', async () => {
     const op = makeStoppedRestore(27, 2);

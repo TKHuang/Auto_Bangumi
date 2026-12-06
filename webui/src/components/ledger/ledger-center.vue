@@ -1,10 +1,5 @@
 <script lang="ts" setup>
-import type {
-  WaitingBinding,
-  OpAction,
-  WaitingAttempt,
-  WaitingOp,
-} from '#/ledger';
+import type { WaitingBinding, WaitingAttempt, WaitingOp } from '#/ledger';
 import type { RenameConflict, VersionConflict } from '#/episode-version';
 import LedgerAttemptCard from './ledger-attempt-card.vue';
 import LedgerBatchBar from './ledger-batch-bar.vue';
@@ -16,7 +11,7 @@ import LedgerResults from './ledger-results.vue';
 import LedgerSwapCard from './ledger-swap-card.vue';
 import { apiLedger } from '@/api/ledger';
 import { useLedgerBatch } from '@/hooks/useLedgerBatch';
-import type { EpisodeEntry } from '@/utils/ledger';
+import { type EpisodeEntry, isUnconfirmed, useAction } from '@/utils/ledger';
 
 type Tab = 'new' | 'attention' | 'shelf' | 'legacy' | 'history';
 type ShelfFilter = 'all' | 'cuts' | 'other';
@@ -44,11 +39,12 @@ const { conflicts, renameConflicts } = storeToRefs(conflictStore);
 
 const batch = useLedgerBatch(
   () => entries.value,
-  () => store.refresh()
+  () => store.refresh(),
+  () => attention.value
 );
 const { selection, dropped, sending, outcomes, failure } = batch;
 
-watch(overview, () => batch.checked());
+watch([overview, attention], () => batch.checked());
 
 const tab = ref<Tab>('new');
 const shelfFilter = ref<ShelfFilter>('all');
@@ -108,6 +104,13 @@ const shelfShows = computed(() =>
   })
 );
 const newEpisodes = computed(() => newShows.value.flatMap((s) => s.episodes));
+/** Episodes whose one waiting release would fill an empty official place. */
+const fillable = computed(
+  () =>
+    newEpisodes.value.filter(
+      (e) => e.awaiting.length === 1 && useAction(e) !== 'replace'
+    ).length
+);
 /** Waiting cuts of a download whose other cut already plays. */
 const extraCuts = computed(
   () =>
@@ -154,6 +157,18 @@ const processing = computed(() =>
   busy.value.filter((e) => !stoppedSlots.value.has(e.episode.slot_id))
 );
 const attentionCount = computed(() => attention.value?.count ?? 0);
+/** Ops a file the ledger does not know stopped, that may be discarded. */
+const nameConflicts = computed(() =>
+  ops.value.filter(
+    (op) => op.error_code === 'name_taken' && op.actions.includes('discard')
+  )
+);
+const retryable = computed(() =>
+  ops.value.filter((op) => op.actions.includes('retry') && !isUnconfirmed(op))
+);
+function asOps(list: readonly WaitingOp[]) {
+  return list.map((op) => ({ kind: 'op' as const, id: op.op_id }));
+}
 const shelfCount = computed(
   () =>
     [...entries.value.values()].filter(
@@ -238,23 +253,6 @@ onDeactivated(() => {
   away = true;
 });
 
-async function answerOp(op: WaitingOp, action: OpAction) {
-  const reply = await store.act(`op:${op.op_id}`, () =>
-    apiLedger.answerOp(op.op_id, action)
-  );
-  announce(reply);
-}
-
-async function answerAttempt(
-  attempt: WaitingAttempt,
-  action: 'recheck' | 'abandon'
-) {
-  const reply = await store.act(`attempt:${attempt.attempt_id}`, () =>
-    apiLedger.answerAttempt(attempt.attempt_id, action)
-  );
-  settled(reply);
-}
-
 async function confirmFiles(attempt: WaitingAttempt, fingerprint: string) {
   const reply = await store.act(`attempt:${attempt.attempt_id}`, () =>
     apiLedger.confirmFiles(attempt.attempt_id, fingerprint)
@@ -269,6 +267,20 @@ async function assign(attempt: WaitingAttempt, episode: number) {
   settled(reply);
 }
 
+function opPick(op: WaitingOp) {
+  const picked = batch.answered('op', op.op_id);
+  return picked === 'recheck' ||
+    picked === 'abandon' ||
+    picked === 'retry_subtitles'
+    ? null
+    : picked;
+}
+
+function attemptPick(attempt: WaitingAttempt) {
+  const picked = batch.answered('attempt', attempt.attempt_id);
+  return picked === 'recheck' || picked === 'abandon' ? picked : null;
+}
+
 /** A placed release waiting beside an official video is decided under New. */
 function settled(reply: { result: string; code: string | null } | null) {
   if (reply?.code === 'awaiting_decision') {
@@ -276,13 +288,6 @@ function settled(reply: { result: string; code: string | null } | null) {
     open('new');
     return;
   }
-  announce(reply);
-}
-
-async function retrySubtitles(slotId: number) {
-  const reply = await store.act(`subtitles:${slotId}`, () =>
-    apiLedger.retrySubtitles(slotId)
-  );
   announce(reply);
 }
 
@@ -345,7 +350,7 @@ function renameLine(conflict: RenameConflict) {
         <button
           type="button"
           class="vs-btn vs-btn--ghost"
-          :disabled="loading"
+          :disabled="loading || sending > 0"
           data-testid="ledger-refresh"
           @click="refresh"
         >
@@ -362,6 +367,16 @@ function renameLine(conflict: RenameConflict) {
           @click="batch.shelveExtras(newEpisodes)"
         >
           {{ $t('ledger.bulk.shelve', { count: extraCuts }) }}
+        </button>
+        <button
+          v-if="fillable > 0"
+          type="button"
+          class="vs-btn vs-btn--ghost vs-btn--small"
+          :disabled="sending > 0"
+          data-testid="bulk-fill"
+          @click="batch.fillAll(newEpisodes)"
+        >
+          {{ $t('ledger.bulk.fill', { count: fillable }) }}
         </button>
         <button
           type="button"
@@ -382,6 +397,36 @@ function renameLine(conflict: RenameConflict) {
           {{ $t('ledger.bulk.keep') }}
         </button>
         <span class="lg-file__meta">{{ $t('ledger.bulk.hint') }}</span>
+      </div>
+      <div
+        v-if="
+          tab === 'attention' &&
+          (nameConflicts.length > 0 || retryable.length > 1)
+        "
+        class="lg-bulk"
+        data-testid="attention-bulk"
+      >
+        <button
+          v-if="nameConflicts.length > 0"
+          type="button"
+          class="vs-btn vs-btn--ghost vs-btn--small"
+          :disabled="sending > 0"
+          data-testid="bulk-discard"
+          @click="batch.answerEach(asOps(nameConflicts), 'discard')"
+        >
+          {{ $t('ledger.bulk.discard', { count: nameConflicts.length }) }}
+        </button>
+        <button
+          v-if="retryable.length > 1"
+          type="button"
+          class="vs-btn vs-btn--ghost vs-btn--small"
+          :disabled="sending > 0"
+          data-testid="bulk-retry"
+          @click="batch.answerEach(asOps(retryable), 'retry')"
+        >
+          {{ $t('ledger.bulk.retry', { count: retryable.length }) }}
+        </button>
+        <span class="lg-file__meta">{{ $t('ledger.bulk.answer_hint') }}</span>
       </div>
       <div v-if="tab === 'shelf'" class="lg-bulk">
         <button
@@ -503,7 +548,9 @@ function renameLine(conflict: RenameConflict) {
             :op="op"
             :entry="entryOf(op.slots[0])"
             :reply="replies[`op:${op.op_id}`]"
-            @answer="(action) => answerOp(op, action)"
+            :picked="opPick(op)"
+            :locked="sending > 0"
+            @answer="(action) => batch.answer('op', op.op_id, action)"
           />
         </section>
         <section
@@ -541,7 +588,11 @@ function renameLine(conflict: RenameConflict) {
             :key="attempt.attempt_id"
             :attempt="attempt"
             :reply="replies[`attempt:${attempt.attempt_id}`]"
-            @answer="(action) => answerAttempt(attempt, action)"
+            :picked="attemptPick(attempt)"
+            :locked="sending > 0"
+            @answer="
+              (action) => batch.answer('attempt', attempt.attempt_id, action)
+            "
             @confirm="(fingerprint) => confirmFiles(attempt, fingerprint)"
             @assign="(episode) => assign(attempt, episode)"
           />
@@ -591,12 +642,21 @@ function renameLine(conflict: RenameConflict) {
             <div class="lg-card__actions">
               <button
                 type="button"
-                class="vs-btn vs-btn--primary"
-                :disabled="
-                  replies[`subtitles:${item.slot_id}`]?.phase === 'running'
+                class="lg-choice"
+                :class="{
+                  'lg-choice--on':
+                    batch.answered('subtitles', item.slot_id) ===
+                    'retry_subtitles',
+                }"
+                :aria-pressed="
+                  batch.answered('subtitles', item.slot_id) ===
+                  'retry_subtitles'
                 "
+                :disabled="sending > 0"
                 data-testid="retry-subtitles"
-                @click="retrySubtitles(item.slot_id)"
+                @click="
+                  batch.answer('subtitles', item.slot_id, 'retry_subtitles')
+                "
               >
                 {{ $t('ledger.subtitle.retry') }}
               </button>

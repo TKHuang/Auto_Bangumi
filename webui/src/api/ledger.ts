@@ -1,4 +1,5 @@
 import type {
+  AnswerItem,
   BatchItem,
   BatchReply,
   LedgerAttention,
@@ -8,7 +9,6 @@ import type {
   LedgerOverview,
   LegacyProbe,
   LegacySwap,
-  OpAction,
 } from '#/ledger';
 import { toDecision, toLedgerError } from '@/utils/ledger-errors';
 
@@ -81,16 +81,21 @@ export const apiLedger = {
     }
   },
 
-  answerOp(opId: number, action: OpAction) {
-    return decision(`api/v1/ledger/ops/${opId}/${action}`);
-  },
-
-  retrySubtitles(slotId: number) {
-    return decision(`api/v1/ledger/episodes/${slotId}/retry-subtitles`);
-  },
-
-  answerAttempt(attemptId: number, action: 'recheck' | 'abandon') {
-    return decision(`api/v1/ledger/attempts/${attemptId}/${action}`);
+  /**
+   * Answers to what waits under Needs you (ops, attempts, subtitles), each
+   * as its own button would run it, in the order sent.
+   */
+  async answer(items: AnswerItem[]) {
+    try {
+      const { data } = await axios.post<BatchReply>(
+        'api/v1/ledger/answers',
+        { items },
+        write
+      );
+      return data;
+    } catch (error) {
+      throw toLedgerError(error);
+    }
   },
 
   /** Confirm exactly the files the page listed (`candidates.fingerprint`). */
@@ -122,23 +127,6 @@ export const apiLedger = {
     }
   ) {
     return decision(`api/v1/ledger/episodes/${slotId}/legacy-bind`, body);
-  },
-
-  /**
-   * Put the one waiting release the owner picked under the official name of
-   * an episode whose old version has no file ID and whose audit found no
-   * video there. The server reads the Season folder again first.
-   */
-  fillLegacy(
-    slotId: number,
-    body: {
-      member_id: number;
-      shown_active_member_id: number;
-      fingerprint: string;
-      shown_slot_version: number;
-    }
-  ) {
-    return decision(`api/v1/ledger/episodes/${slotId}/legacy-fill`, body);
   },
 
   async probeSwap(swapId: number) {

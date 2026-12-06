@@ -10,6 +10,9 @@ runs: triggers freeze that set and every step's plan once the op leaves
 let a compensating step name only a file already in it. Deleting an episode
 slot (a card's last rule, its feed) gives up the official name its files
 held: they become ``gone``, AutoBangumi's no longer, and keep no slot.
+Deleting the member of an official video (its torrent deleted, which
+deletes the member by ``ON DELETE CASCADE``) does the same for that video:
+the slot keeps no official video it has no member for.
 Migration ``0020_file_ledger`` creates the same tables, indexes and triggers.
 """
 
@@ -55,6 +58,7 @@ from module.domain.ledger_states import (
 )
 
 from .base import Base
+from .episode_version import SlotMember
 
 _NOW = text("(strftime('%Y-%m-%d %H:%M:%f','now'))")
 
@@ -169,11 +173,27 @@ SLOT_RELEASE_TRIGGER = (
 """SQLite runs it for a slot an ``ON DELETE CASCADE`` of its series deletes
 too, before ``cloud_file.slot_id``'s ``SET NULL``: without it that SET NULL
 would leave an official video with no slot, which the CHECK refuses."""
+MEMBER_RELEASE_TRIGGER = (
+    "CREATE TRIGGER ledger_member_release BEFORE DELETE ON slot_member\n"
+    "WHEN OLD.file_ref IS NOT NULL\n"
+    "BEGIN\n"
+    "  UPDATE cloud_file SET placement = 'gone', slot_id = NULL\n"
+    "  WHERE id = OLD.file_ref AND slot_id = OLD.slot_id AND placement = 'official' AND kind = 'video'\n"
+    "    AND op_id IS NULL;\n"
+    "END"
+)
+"""A deleted torrent deletes its members (``ON DELETE CASCADE``) and the
+slot's ``active_member_id`` goes NULL: without this the member's official
+video stayed official in the slot with no member, so the tidy took the
+episode for occupied (the new release waited) while the version center had
+no official video to replace (migration 0023). The file stays in the cloud;
+the ledger only stops holding it, as ``ledger_slot_release`` does. A file an
+op holds is left to that op."""
 
 LEDGER_TRIGGERS = (
     FROZEN_ADD_TRIGGER, FROZEN_COMP_TRIGGER, FROZEN_REPLACE_TRIGGER, FROZEN_UPDATE_REPLACE_TRIGGER,
     FROZEN_DELETE_TRIGGER, FROZEN_EDIT_TRIGGER, NEVER_REPLANNED_TRIGGER, OP_FROZEN_DELETE_TRIGGER,
-    OP_FROZEN_REPLACE_TRIGGER, OP_FROZEN_UPDATE_REPLACE_TRIGGER, SLOT_RELEASE_TRIGGER,
+    OP_FROZEN_REPLACE_TRIGGER, OP_FROZEN_UPDATE_REPLACE_TRIGGER, SLOT_RELEASE_TRIGGER, MEMBER_RELEASE_TRIGGER,
 )
 
 
@@ -416,3 +436,4 @@ for _trigger in (NEVER_REPLANNED_TRIGGER, OP_FROZEN_DELETE_TRIGGER, OP_FROZEN_RE
                  OP_FROZEN_UPDATE_REPLACE_TRIGGER):
     event.listen(LedgerOp.__table__, "after_create", DDL(_trigger).execute_if(dialect="sqlite"))
 event.listen(CloudFile.__table__, "after_create", DDL(SLOT_RELEASE_TRIGGER).execute_if(dialect="sqlite"))
+event.listen(SlotMember.__table__, "after_create", DDL(MEMBER_RELEASE_TRIGGER).execute_if(dialect="sqlite"))

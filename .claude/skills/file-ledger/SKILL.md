@@ -5,7 +5,7 @@ description: Model-check (TLA+) one download attempt of the file ledger from its
 
 # File ledger: one attempt's inventory (TLA+)
 
-An attempt downloads into its own inbox folder `a/<attempt id>`, and the ledger records only the files its hash-checked `.torrent` manifest names. The model checks every order of submit steps, crashes, late task listings, partial listings, owner files and owner downloads against the rules below. `model-place/` (`LedgerPlace`, U4) checks one PLACE op of the executor; `model-swap/` (`LedgerSwap`, U5a) checks one owner decision: REPLACE, SWITCH or REJECT; `model-fill/` (`LedgerFill`, Item 20) checks one owner's `legacy-fill` and its retries.
+An attempt downloads into its own inbox folder `a/<attempt id>`, and the ledger records only the files its hash-checked `.torrent` manifest names. The model checks every order of submit steps, crashes, late task listings, partial listings, owner files and owner downloads against the rules below. `model-place/` (`LedgerPlace`, U4) checks one PLACE op of the executor and the owner's discard of one that stopped (Item 27); `model-swap/` (`LedgerSwap`, U5a) checks one owner decision: REPLACE, SWITCH or REJECT; `model-fill/` (`LedgerFill`, Item 20) checks one owner's `legacy-fill` and its retries; `model-orphan/` (`LedgerOrphan`, Item 27) checks one episode slot whose torrent is deleted and what the version center can do with the next release.
 
 ## Rules
 
@@ -26,7 +26,7 @@ An attempt downloads into its own inbox folder `a/<attempt id>`, and the ledger 
 scripts/formal/check.sh file-ledger
 ```
 
-About two minutes; it runs `model/`, `model-place/`, `model-swap/` and `model-fill/`. Configs in `model/`:
+About two minutes; it runs `model/`, `model-place/`, `model-swap/`, `model-fill/` and `model-orphan/`. Configs in `model/`:
 
 | Config | What it is | Expected |
 |---|---|---|
@@ -111,7 +111,9 @@ One attempt and one manifest; files that U4 moves out on purpose; the owner's "t
 | `ShelveKeepsTheSlot` | The owner's shelve never changes what the episode plays. | Clearing an extra cut swaps or empties the episode in use. |
 | `OnlyVideosStopTheOp` | Only a video's step stops the op for the owner, or a write of any file that may still land (its step still `sent`); a subtitle that fails only fails itself. | A subtitle stops the episode (#13). |
 | `OneWriteInFlight` | At most one write of a file is in flight or under way. | A second write of the file lands after a later step, by file ID. |
-| `NeverCommitted`, `NeverNeedsOwner`, `NeverCommittedWithoutSubtitle`, `NeverSuffixed`, `NeverWaitsForLanding` | Witnesses: a commit, an op for the owner, a commit with a failed subtitle, a `(1)` landing and a stop for a write that never landed are reachable. | A rule that passes only because nothing happens. |
+| `NameTakenHasExit` | A PLACE whose video stopped on a name another file holds, with nothing of it landed, can always be discarded. | The owner only has Retry, which stops on the same name for good (prod ops 24–31, Item 27). |
+| `DiscardedNeverPlays` | A discarded op never made its video play or its torrent done. | A discard leaves the episode pointing at a trashed file. |
+| `NeverCommitted`, `NeverNeedsOwner`, `NeverCommittedWithoutSubtitle`, `NeverSuffixed`, `NeverWaitsForLanding`, `NeverDiscarded` | Witnesses: a commit, an op for the owner, a commit with a failed subtitle, a `(1)` landing, a stop for a write that never landed and a discard are reachable. | A rule that passes only because nothing happens. |
 
 | Config | What it is | Expected |
 |---|---|---|
@@ -121,6 +123,7 @@ One attempt and one manifest; files that U4 moves out on purpose; the owner's "t
 | `SubtitleRequired.cfg` | a subtitle is a required step | `OnlyVideosStopTheOp` fails |
 | `Shelve.cfg` | the owner's shelve as written: S alone into `.versions/` | every rule passes; the witnesses of a commit, a stop, a `(1)` landing and a write that never landed fail |
 | `ShelveTrustName.cfg` | the shelve verifies a file read in `.versions/` whatever its name | `VerifiedIsThere` fails |
+| `NoDiscard.cfg` | before Item 27 (`NO_DISCARD`): a stopped PLACE offers only a retry | `NameTakenHasExit` fails |
 
 | Model action | Code (`backend/src/module/services/ledger_executor.py`) |
 |---|---|
@@ -131,6 +134,7 @@ One attempt and one manifest; files that U4 moves out on purpose; the owner's "t
 | `Stop` | `_stop`: a required step fails and the op goes `needs_owner`; a subtitle fails `subtitle_failed` |
 | `Commit` | `_commit` + `_project_torrent` |
 | `Crash` | any await: the call `_send` was about to make is lost; the next pass reads the file first |
+| `Discard` | `LedgerOps.discard` (`POST /ledger/answers` `{kind: "op", action: "discard"}`): `LedgerExecutor.rollback(discard=True)` when `discardable` (a PLACE of a video for one episode, no activating step verified, no compensation begun, no write that may still land), whose compensating steps move each file the op moved back to the inbox and whose `_park` binds the files to the episode and sets the members `awaiting_owner` in the same turn, then one REJECT (`plan_reject`) of the op's inbox files. The file under the name is never one of the op's files, so it is never touched |
 
 Outside the model, covered by `test_rc01_rc13_u4.py`: the hop through `ops/<op>/prepared/` for a file that needs another name, the settle delays and the next pass that reads an open write again and never sends a second, a listing that is not full (waits), a file read trashed or gone, the tidy's choice of episodes and slots, and the database's own guards (`uq_one_official_video`, `official_target`).
 
@@ -229,3 +233,31 @@ The owner's `legacy-fill` first makes the op's own `prepared/` folder (folder), 
 With `SCOPE_KEPT` false and the fix, every `Write` stops `fill_scope_missing` (`_fill_check` on `NO_SCOPE`); a write already sent is still read back (`Land`). `Fill.cfg` treats the last check, the write and its landing as one step. `LastMoment.cfg` splits them.
 
 Outside the model, by design and with no second model: how a fill is told from another PLACE (`_fill_of`: a PLACE the owner started that moves a video under the official name; an owner's `shelve`, which moves a video to `.versions/` only, is not a fill; `test_legacy_fill.py`, `test_item25_needs_you.py` and the subtitle-retry and tidy tests run the other PLACEs unchanged), and migration 0022's downgrade, which refuses while a fill is unfinished and otherwise only forgets finished fills' scopes (`test_0022_op_season_scope.py` runs both on SQLite). Rolling back is restoring the pre-upgrade binary with its cold database backup, never a downgrade of a live database. The rest is outside the model and covered by `test_legacy_fill.py`: write-once and read-back (`LedgerPlace`), a crash mid-op, the stored audit, fingerprint and slot version the page showed, and the API codes. Player behavior and subtitle pairing are not modelled.
+
+# One episode whose torrent is deleted (LedgerOrphan, `model-orphan/`)
+
+Item 27, prod slot 923. The slot plays a release: its member is active and bound to the ledger's official video, which holds the official name in the Season folder. The owner deletes that release's torrent (a card's re-fetch, a rule reset); `slot_member.torrent_id` is `ON DELETE CASCADE`, so the member goes and the slot's active member is NULL. A new release of the episode then arrives: the tidy (`TidyService._occupied`) leaves it waiting while the episode holds an official video or an active member, and otherwise places it with a PLACE that stops `name_taken` when a file holds the name. The owner may also remove the file under the name in PikPak (`Clear`).
+
+| Rule | Plain sentence | Harm when broken |
+|---|---|---|
+| `NoOrphanOfficial` | No official video stays in a slot with no active member. | The tidy holds every new release for the owner while the version center shows "no official video recorded" and refuses Replace. |
+| `NoDeadEnd` | A release waiting for an episode can always be made its video, by Replace or by Place; Reject alone is no answer. | The owner can only throw the new release away. |
+| `NeedsOwnerHasExit` | A PLACE stopped for the owner can always be discarded, or retried once the name is free. | The op sits in Needs you for good. |
+| `NeverStoppedOnTheName`, `NeverWaitingWithoutOfficial` | Witnesses: a stop on the name and a release waiting for an episode with no active member are reachable. | A rule that passes only because nothing happens. |
+
+| Config | What it is | Expected |
+|---|---|---|
+| `Orphan.cfg` | Item 27 as written: the `ledger_member_release` trigger and the owner's place | every rule passes, witnesses fail |
+| `OldCascade.cfg` | before Item 27 (prod slot 923): the cascade leaves the official video, no place | `NoOrphanOfficial`, `NoDeadEnd` fail |
+| `NoTrigger.cfg` | the place alone: the orphan official video still blocks it | `NoOrphanOfficial`, `NoDeadEnd` fail |
+| `NoPlace.cfg` | the trigger alone: a release that waited before the torrent was deleted has no way in | `NoDeadEnd` fails |
+
+| Model action | Code |
+|---|---|
+| `DeleteTorrent` | any delete of a `torrent` row (`TorrentRepository.delete*`, a card's re-fetch or delete, a rule reset); `MEMBER_RELEASE` is the `ledger_member_release` trigger (`domain/models/ledger.py` `MEMBER_RELEASE_TRIGGER`, migration `0023_member_release`): on a member's delete its official video that no op holds (`op_id IS NULL`) turns `placement='gone'` with no slot. The file stays in the cloud under its name; 0023 also lets go of every official video already stranded so (prod slot 923) |
+| `Arrive`, `TidyPlace` | `TidyService.tidy_attempt` and `_occupied`; the PLACE and its `name_taken` stop (`LedgerPlace` `Send`) |
+| `Replace` | `LedgerOps.replace` (Version center: Replace with this), only over an official video |
+| `Place` | `LedgerOps.place` (`/ledger/decisions` `action: "place"`, Version center: Place this): refused `episode_has_official` while the episode has an official video and `torrent_gone` when the torrent is; deletes the waiting members, lets go of the attempt's inbox files' `slot_id` and hands the attempt back to the tidy (`retidy`) |
+| `Reject`, `Discard`, `Retry` | `LedgerOps.reject`, `LedgerOps.discard` (`LedgerPlace` `Discard`), `LedgerExecutor.retry` |
+
+Outside the model: an official video an op still holds is left to that op (`test_a_video_an_op_holds_is_left_to_the_op`); after a discard the file under the name is still there and unknown to the ledger, so the next release of the episode stops `name_taken` again and the owner discards it or clears the name in PikPak. Tests: `test_item27_version_center.py` (`TestNoOrphanOfficialVideo`, `TestPlaceAnEpisodeWithNoOfficialVideo`, `TestDiscardAStoppedPlace`, `TestEveryStoppedOpHasAWayOut`). The version center's `fill` in a batch (`/ledger/decisions` `action: "fill"`, `TestFillInTheBatch`) calls the same `LegacyBinding.fill` that `LedgerFill` checks.

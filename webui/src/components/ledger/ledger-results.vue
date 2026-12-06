@@ -1,6 +1,6 @@
 <script lang="ts" setup>
 import type { LedgerOutcome } from '@/hooks/useLedgerBatch';
-import { KNOWN_CODES, resultTone } from '@/utils/ledger';
+import { explainDecision, resultTone } from '@/utils/ledger';
 import type { LedgerError } from '@/utils/ledger-errors';
 
 const props = withDefaults(
@@ -41,14 +41,8 @@ function subtitleLeft(outcome: LedgerOutcome) {
 }
 
 function explain(outcome: LedgerOutcome) {
-  const { result, code } = outcome.reply;
   if (subtitleLeft(outcome)) return t('ledger.results.subtitle_left');
-  if (code) {
-    return KNOWN_CODES.has(code)
-      ? t(`ledger.code.${code}`)
-      : t('ledger.code.unknown', { code });
-  }
-  return t(`ledger.results.explain.${result}`);
+  return explainDecision(outcome.reply, t);
 }
 
 function tone(outcome: LedgerOutcome) {

@@ -219,7 +219,7 @@ from module.domain.models.episode_version import (
     SlotMember,
     VersionSwap,
 )
-from module.domain.models.ledger import DownloadAttempt, LedgerOp, LedgerStep
+from module.domain.models.ledger import CloudFile, DownloadAttempt, LedgerOp, LedgerStep
 from module.domain.models.torrent import Torrent
 from module.repositories.episode_version import EpisodeVersionRepository
 from module.repositories.ledger import LedgerRepository, Position
@@ -299,6 +299,25 @@ land: it only shows the op to the owner."""
 
 ROLLBACK_KINDS: frozenset[OpKind] = frozenset({OpKind.REPLACE, OpKind.SWITCH, OpKind.RESTORE})
 """Ops that move the official video to ``recovery/`` and may roll back."""
+
+
+def discardable(op: LedgerOp, steps: Collection[LedgerStep], kinds: Mapping[int, FileKind]) -> bool:
+    """Whether the owner may discard a stopped op (``LedgerExecutor.rollback``
+    with ``discard``): a PLACE that moves a video (the tidy's, an owner's
+    ``legacy-fill`` or shelve: every file of it came from the inbox; never
+    ``retry-subtitles``, which moves subtitles alone) for one episode, whose
+    video is not official yet, with no rollback begun and no write that may
+    still land."""
+    if OpKind(op.kind) is not OpKind.PLACE:
+        return False
+    rows = [_Step.of(s) for s in steps]
+    slots = {s.target_slot_id for s in rows if s.target_slot_id is not None}
+    return (len(slots) == 1 and any(kinds[s.file_ref] is FileKind.VIDEO for s in rows)
+            and not any(not s.original for s in rows)
+            and not any(s.activates(kinds[s.file_ref]) and s.state is StepState.VERIFIED for s in rows)
+            and not writes_may_land(steps))
+
+
 _RUNNABLE: frozenset[OpState] = frozenset({OpState.RUNNING, OpState.PLACED, OpState.ROLLING_BACK})
 _IN_LIBRARY: frozenset[Placement] = frozenset({Placement.OFFICIAL, Placement.SHELF})
 
@@ -785,7 +804,7 @@ class LedgerExecutor:
             logger.info("[ledger] op %s: the owner retries it", op_id)
             return await self.run(op_id)
 
-    async def rollback(self, op_id: int) -> Optional[OpState]:
+    async def rollback(self, op_id: int, *, discard: bool = False) -> Optional[OpState]:
         """The owner puts back what an op that stopped moved: the old
         official video from ``recovery/`` into the Season folder under its
         old name, the new release back to the inbox. Only a REPLACE, SWITCH
@@ -795,10 +814,16 @@ class LedgerExecutor:
         only while that video's confirmed Season folder, read by its ID up
         its chain, still holds its scope: refused ``left_confirmed_season``
         when it does not, ``season_unreadable`` when it cannot be read now,
-        nothing sent and the op left as it was."""
+        nothing sent and the op left as it was.
+
+        ``discard``: the owner gives up a stopped PLACE (``discardable``):
+        its files go back to the inbox the same way, and in the turn that
+        starts the rollback each is bound to its episode and each video's
+        member waits for the owner again (``_park``), so no tidy places them
+        again, however the rollback ends."""
         async with downloader_lane():
             async with self._turn():
-                kind, steps, lost, bound = await self._may_roll_back(op_id)
+                kind, steps, lost, bound = await self._may_roll_back(op_id, discard=discard)
             for ref, file_id in bound:
                 reason = await self._season_reason(ref)
                 if reason is OutOfScope.NOT_VISIBLE:
@@ -808,14 +833,17 @@ class LedgerExecutor:
                     raise OwnerRefused(LEFT_SCOPE, f"{reason.value}: the Season folder the confirm of the old "
                                                    f"video {file_id} approved is not where it was; nothing was sent")
             async with self._turn():
-                kind, steps, lost, _ = await self._may_roll_back(op_id)
+                kind, steps, lost, _ = await self._may_roll_back(op_id, discard=discard)
                 await self.repo.advance(op_id, OpState.NEEDS_OWNER, OpState.ROLLING_BACK,
                                         error_code=None, error_detail=None)
                 await self._compensate(op_id, kind, steps, lost)
+                if discard:
+                    await self._park(steps)
             logger.info("[ledger] op %s: the owner rolls it back", op_id)
             return await self.run(op_id)
 
-    async def _may_roll_back(self, op_id: int) -> tuple[OpKind, list[_Step], set[int], list[tuple[int, str]]]:
+    async def _may_roll_back(self, op_id: int, *, discard: bool = False
+                             ) -> tuple[OpKind, list[_Step], set[int], list[tuple[int, str]]]:
         """Inside a turn: the op's kind, steps, files read lost and the old
         videos the owner bound (ledger id, file ID) when the owner may roll
         it back now; raises ``OwnerRefused`` otherwise."""
@@ -827,20 +855,41 @@ class LedgerExecutor:
         rows = await self.repo.steps(op_id)
         if any(r.compensates is not None for r in rows):
             raise OwnerRefused("already_rolling_back", "retry it instead")
-        if OpKind(op.kind) not in ROLLBACK_KINDS:
-            raise OwnerRefused("cannot_roll_back", OpKind(op.kind).value)
         found = await self.repo.files({r.file_ref for r in rows})
         kinds = {f.id: FileKind(f.kind) for f in found}
         lost = {f.id for f in found if Seen(f.seen) in (Seen.TRASHED, Seen.CONFIRMED_GONE)}
         steps = [_Step.of(r) for r in rows]
+        bound = [(f.id, f.file_id) for f in found if CloudOrigin(f.origin) is CloudOrigin.OWNER_CONFIRMED]
+        if discard:
+            if not discardable(op, rows, kinds):
+                raise OwnerRefused("cannot_discard", OpKind(op.kind).value)
+            return OpKind(op.kind), steps, lost, bound
+        if OpKind(op.kind) not in ROLLBACK_KINDS:
+            raise OwnerRefused("cannot_roll_back", OpKind(op.kind).value)
         if not any(s.original and s.to_placement is Placement.RECOVERY for s in steps):
             raise OwnerRefused("cannot_roll_back", "the op never moved an official video")
         if any(s.activates(kinds[s.file_ref]) and s.state is StepState.VERIFIED for s in steps):
             raise OwnerRefused("already_placed", "switch back to the old version instead")
         if writes_may_land(rows):
             raise OwnerRefused("write_in_flight", "a move of this op may still land; retry it instead")
-        bound = [(f.id, f.file_id) for f in found if CloudOrigin(f.origin) is CloudOrigin.OWNER_CONFIRMED]
         return OpKind(op.kind), steps, lost, bound
+
+    async def _park(self, steps: list[_Step]) -> None:
+        """Inside the turn that starts a discard's rollback: each file of the
+        op is bound to the one episode it was for (``cloud_file.slot_id``,
+        which a tidy never takes) and each video's member waits for the
+        owner again, as when the tidy found the episode taken. A file back
+        in the inbox is then a waiting release, never placed by itself."""
+        slot_id = next(s.target_slot_id for s in steps if s.target_slot_id is not None)
+        refs = sorted({s.file_ref for s in steps})
+        await self.session.execute(
+            update(CloudFile).where(CloudFile.id.in_(refs), CloudFile.slot_id.is_(None))
+            .values(slot_id=slot_id).execution_options(synchronize_session=False))
+        await self.session.execute(
+            update(SlotMember).where(SlotMember.file_ref.in_(refs), SlotMember.slot_id == slot_id)
+            .values(disposition=MemberDisposition.AWAITING_OWNER, kept_current_at=None,
+                    file_state=MemberFileState.PENDING, cloud_file_id=None)
+            .execution_options(synchronize_session=False))
 
     async def _compensate(self, op_id: int, kind: OpKind, steps: list[_Step], lost: Collection[int] = ()) -> None:
         """Inside a turn, the op ``rolling_back``: one compensating step per

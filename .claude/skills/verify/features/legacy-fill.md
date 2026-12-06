@@ -1,4 +1,4 @@
-# Fill an empty official place (legacy-fill), offline
+# The version center's answers (legacy-fill, place, discard), offline
 
 The owner's `legacy-fill` (`docs/agents/episode-versions.md`) moves files in PikPak, and the dev stack shares production's paid PikPak account. So this feature is verified **offline**: the real FastAPI app, routes, login, middleware, Alembic, SQLite and the built WebUI, with `FakeDrive` in place of PikPak. Do not run it against the dev stack.
 
@@ -7,7 +7,10 @@ Files in [`../offline/legacy-fill/`](../offline/legacy-fill/):
 - `serve.py`: the fixture server. E01–E11 each have an old version with no file ID and a TV and an uncensored cut waiting, each with an `.eng.srt`. E03 also has an old `Show S01E03.eng.srt` in the Season folder. E06's old video is still in place (the bound case). It fakes both downloader entry points: the ledger's drive and the general `create_downloader` that `/bangumi/completion-status` calls. The real PikPak downloader and session constructors raise. `/__verify/<action>/<n>` controls the fake drive: `refuse-move`, `swap-seasons` (the Season folder renamed, another folder at its path), `occupy`, `subtitle`, `unreadable`, `late-occupy`, `refuse-folder` (the next `ensure_folder` refused: the op stays `planned`), `recover` (one scheduled ledger pass, `ledger_tick`) and `drop-scope/<op>` (the op's `season_scope` cleared, as the unreleased 9c184671 left a fill).
 - `probe_api.py PORT OUT [--qb PORT]`: the HTTP cases. Each case checks the answer, the drive's write calls and the SQLite rows.
 - `probe_ui.sh`: the WebUI cases at desktop (1440×950) and mobile (390×844) sizes, with `agent-browser`.
+- Item 27 (`serve.py --item27` adds E13–E15, each a download whose official name a file the ledger does not know holds, so the tidy's PLACE stopped `name_taken` (prod ops 24–31); E16, whose ledger video's torrent was deleted while another group's release waited, the old file no longer in PikPak (prod slot 923); E17 and E18, an old version with no file, looked at, with one release waiting): `probe_item27.py PORT OUT` (the HTTP cases) and `probe_item27_ui.sh` (New and Needs you in English and Chinese, desktop 1440×900 and mobile 390×844).
 - Item 25 (`serve.py --item25` adds E12 and two swaps from before the ledger on E06: `#1` failed and superseded by `#2`, `#3` failed holding a trashed file): `probe_item25.py PORT OUT` (the HTTP cases), `item25_state.py PORT` (puts the server in prod's state: E09 and E10 filled through a refused move and the owner's retry, each TV cut still waiting; E01 and E12 looked at) and `probe_item25_ui.sh` (New, Needs you and History in English and Chinese, desktop and mobile).
+
+Every standard answer in the WebUI is a pick (Item 27): a button such as `pick-fill`, `pick-place`, `op-retry` or `op-discard` only toggles it into the batch bar, `ledger-batch-apply` opens one confirmation (`ledger-confirm`) and `ledger-confirm-send` sends all picks; each answer then shows in `ledger-results`. The probes drive that path for one pick and for many.
 
 ## Isolation first
 
@@ -47,17 +50,21 @@ python probe_item25.py 31523 item25.jsonl                        # ALL ITEM 25 A
 PYTHONPATH=<copy>/backend/src python serve.py 31525 --item25 --ui <copy>/webui/dist
 python item25_state.py 31525                                    # item25 state ready
 BROWSER=<confined agent-browser> ENDPOINT=http://127.0.0.1:31525 OUT=<dir> sh probe_item25_ui.sh   # ALL ITEM 25 UI CHECKS PASSED
+PYTHONPATH=<copy>/backend/src python serve.py 31627 --item27
+python probe_item27.py 31627 item27.jsonl                        # ALL ITEM 27 API CHECKS PASSED
+PYTHONPATH=<copy>/backend/src python serve.py 31640 --item27 --ui <copy>/webui/dist
+BROWSER=<confined agent-browser> ENDPOINT=http://127.0.0.1:31640 OUT=<dir> sh probe_item27_ui.sh   # ALL ITEM 27 UI CHECKS PASSED
 ```
 
-The confined browser needs local unix sockets (Brave binds its `SingletonSocket` under `/var/folders/.../T`): add `(allow network* (local unix-socket)) (allow network* (remote unix-socket))` and deny `/private/var/run/mDNSResponder`, pass `--args '--no-sandbox,--disable-background-networking'`, and restart the session's daemon (`<socket dir>/<session>.pid`) after a profile change, since it launches the browser. On mobile the tab bar scrolls sideways: scroll a tab into view before clicking it.
+The confined browser is `agent-browser --session <fresh> --allowed-domains 127.0.0.1 --executable-path <Brave> --args ...` with `AGENT_BROWSER_SOCKET_DIR` in the scratch directory and no `--profile` (agent-browser refuses `--allowed-domains` with a profile; without one it starts a fresh profile). It needs local unix sockets (Brave binds its `SingletonSocket` under `/var/folders/.../T`): add `(allow network* (local unix-socket)) (allow network* (remote unix-socket))` and deny `/private/var/run/mDNSResponder`, pass `--args '--no-sandbox,--disable-background-networking'`, and restart the session's daemon (`<socket dir>/<session>.pid`) after a profile change, since it launches the browser. On mobile the tab bar scrolls sideways: scroll a tab into view before clicking it.
 
 ## Cases
 
 | Case | Expected |
 |---|---|
 | `completion-status` | 200 through the fake general downloader (`create_downloader`, `get_hash_status_map`) |
-| E01 TV, E02 uncensored, E07 after a wait | 200 `done`. The fill op moves the picked file ID alone, and a `stat` of it follows its last move. It ends at `Season 1/Show S01E0n.mkv`, and the op keeps `season_scope`. Then a second op (`followups`: one `shelve`, no scope) puts the other cut in `Season 1/.versions/Show S01E0n - <label>.mkv`; both release subtitles stay in the inbox. The episode leaves New. The old member and its audit row stay. Filling again answers 422 `not_legacy`. |
-| E03, an old subtitle of the official name | 422 `old_subtitle_present` naming the file, with no write. The subtitle stays at its path and is not in the ledger. The WebUI names it, says it is never moved or deleted, and disables "Fill with this". |
+| E01 TV, E02 uncensored, E07 after a wait | The WebUI asks once in the batch confirmation ("Put … under the official name …"). 200 `done`. The fill op moves the picked file ID alone, and a `stat` of it follows its last move. It ends at `Season 1/Show S01E0n.mkv`, and the op keeps `season_scope`. Then a second op (`followups`: one `shelve`, no scope) puts the other cut in `Season 1/.versions/Show S01E0n - <label>.mkv`; both release subtitles stay in the inbox. The episode leaves New. The old member and its audit row stay. Filling again answers 422 `not_legacy`. |
+| E03, an old subtitle of the official name | 422 `old_subtitle_present` naming the file, with no write. The subtitle stays at its path and is not in the ledger. The WebUI names it, says it is never moved or deleted, and disables "Fill with this". A fillable episode shows no Replace button. |
 | E04, refused, renamed, then retried | 202 `write_refused`. After `swap-seasons`, the retry answers 202 `fill_season_changed` with no write: the video stays in `ops/<op>/prepared/`, the old record and the other cut stay, and the op card says why it paused. Once the folder is put back, the same-season retry answers 200 `done`. |
 | E05, refused, then a `.mp4` already there | The retry answers 202 `name_taken` with no write, and the `.mp4` is untouched. |
 | E07, unreadable | 202 `waiting` `listing_incomplete` with no write |
@@ -71,5 +78,10 @@ The confined browser needs local unix sockets (Brave binds its `SingletonSocket`
 | Item 25: E09 after a retried fill (prod's 令和 E01) | The TV cut waits with `extra_cut`; one `shelve` moves only it into `.versions/`, the official video stays, and the episode leaves New. The same shelve from the stale page answers 409 `version_conflict` with no write. |
 | Item 25: E12 and E02 under Needs you | Keep current over both cuts: `kept` twice, no write, the episode leaves Needs you. Reject both: `done` twice, it leaves Needs you. |
 | Item 25: WebUI | New marks each extra cut "Other cut" with a plain note and "Keep on .versions/"; "Shelve 2 extra cuts" sends both in one batch. Needs you shows each old episode's card with a plain note of what Fill, Reject and Keep current do, Fill done there shelves the other cut ("Filled. The other cuts of the same download went to .versions/."), and "Leave it" on swap `#3` asks once, then the card leaves. History shows `#1` "Settled". |
+| Item 27: E13–E15 under Needs you | `/ledger/attention` lists each stopped PLACE with `actions` `["retry", "discard"]` and `name_taken` `Show S01E1n.mkv`. The card says a file of that name already exists in the season folder and nothing was overwritten or deleted; the PikPak IDs stay under Diagnostics. |
+| Item 27: discard E13 and E14 in one Apply (`POST /ledger/answers`) | 200 `done` twice. Each PLACE op ends `rolled_back` and one REJECT op `committed` trashes the download; the files that hold the names stay at `Season 1/Show S01E1n.mkv`, never moved, renamed or trashed; the slot is free, the release is under Rejected with `can_take_back`, and both leave Needs you. A second discard answers `refused`. A retry of E15 stops `name_taken` again with no write. |
+| Item 27: E16, the orphan (prod slot 923) | `active` is null with one release waiting; Replace answers `no_official_video`, and the WebUI shows no Replace button, only "Place this" with a plain note. Place answers 200 `done` and the release lands at `Season 1/Show S01E16.mkv`. |
+| Item 27: Fill all | `Fill 3 empty episodes` picks E17 and E18 (`fill`, one release each) and E16 (`place`); the bar reads `fill 2, place 1`, Apply asks once for all three, one send answers `done` three times, and they leave New. A `fill` sent without `fingerprint` is 422. |
+| Item 27: one pick or many | `op-retry` on one card puts `retry 1` in the same bar; `Keep existing files for 3 name conflicts` picks every discard, and one send answers all of them. The confirmation names each download, never the file that holds the name. |
 
 Not covered offline: PikPak's real landing delay, a real `(1)` name, and Jellyfin's scan or a player's subtitle choice. A player that loads external subtitles by name would show an old `Show S01E0n.*.srt` beside the new video, which is why it blocks the fill.

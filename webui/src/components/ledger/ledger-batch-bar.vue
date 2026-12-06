@@ -1,20 +1,32 @@
 <script lang="ts" setup>
-import type { LedgerAction } from '#/ledger';
+import type { AnswerAction, LedgerAction } from '#/ledger';
 import { BATCH_LIMIT, type LedgerBatch } from '@/hooks/useLedgerBatch';
-import type { ChoiceLine } from '@/utils/ledger';
+import type { BatchLine } from '@/utils/ledger';
 
 const props = defineProps<{ batch: LedgerBatch }>();
 
 const { t } = useMyI18n();
 
-const ORDER: readonly LedgerAction[] = [
+const ORDER: readonly (LedgerAction | AnswerAction)[] = [
   'replace',
+  'fill',
+  'place',
   'switch',
   'shelve',
   'take_back',
   'reject',
   'keep',
+  'discard',
+  'retry',
+  'rollback',
+  'restore',
+  'recheck',
+  'abandon',
+  'retry_subtitles',
 ];
+
+/** Picks that trash something; the confirmation marks them. */
+const DANGER: ReadonlySet<string> = new Set(['reject', 'discard', 'abandon']);
 
 const lines = computed(() => props.batch.lines.value);
 const sending = computed(() => props.batch.sending.value);
@@ -28,14 +40,14 @@ const summary = computed(() =>
 const tooMany = computed(() => lines.value.length > BATCH_LIMIT);
 
 const confirming = ref(false);
-const confirmed = ref<ChoiceLine[]>([]);
+const confirmed = ref<BatchLine[]>([]);
 const swaps = computed(() =>
   confirmed.value.some(
     (l) => l.item.action === 'replace' || l.item.action === 'switch'
   )
 );
 
-function text(line: ChoiceLine) {
+function text(line: BatchLine) {
   const action = line.item.action;
   const key =
     action === 'reject'
@@ -48,6 +60,8 @@ function text(line: ChoiceLine) {
   return t(`ledger.will.${key}`, {
     current: line.current ?? t('ledger.no_video'),
     target: line.target ?? '',
+    episode: line.official ?? '',
+    title: line.title,
   });
 }
 
@@ -140,7 +154,8 @@ watch(verifying, (now) => {
         <li
           v-for="line in confirmed"
           :key="line.key"
-          :class="{ 'lg-confirm__item--danger': line.item.action === 'reject' }"
+          :class="{ 'lg-confirm__item--danger': DANGER.has(line.item.action) }"
+          :data-testid="`confirm-${line.key}`"
         >
           <strong>{{ line.title }} {{ line.episode }}</strong>
           <div>{{ text(line) }}</div>

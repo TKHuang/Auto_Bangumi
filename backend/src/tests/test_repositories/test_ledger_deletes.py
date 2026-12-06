@@ -2,9 +2,9 @@
 (its last rule takes its series and slots), a bury, a feed's cascade.
 
 SQLite foreign keys are on, as in the app. A deleted torrent leaves its
-attempts (``torrent_id`` NULL); a deleted slot leaves its official files
-``gone`` with no slot, and the CHECK that an official video has a slot
-still holds."""
+attempts (``torrent_id`` NULL) and lets go of its members' official videos;
+a deleted slot leaves its official files ``gone`` with no slot, and the
+CHECK that an official video has a slot still holds."""
 
 from datetime import datetime
 
@@ -113,13 +113,17 @@ async def test_deleting_a_series_last_card_keeps_the_ledger_and_releases_its_off
 
 
 @pytest.mark.integration
-async def test_deleting_one_of_two_cards_of_a_series_leaves_its_official_files_alone(session):
+async def test_deleting_one_of_two_cards_of_a_series_releases_only_the_deleted_releases_official_video(session):
+    """The deleted card held the episode's active member: its official video
+    leaves the slot (``ledger_member_release``, Item 27), or the episode would
+    hold an official video with no member (prod slot 923). The slot, its
+    subtitle and the shelved edition stay."""
     ids = await seed(session, rules=2)
     assert await BangumiRepository(session).delete_one(ids["cards"][0]) is True
     await session.commit()
     assert await count(session, EpisodeSlot) == 1
     assert [a[1] for a in await attempts(session)] == [None, None]
-    assert await ledger_files(session) == {"id-video": (Placement.OFFICIAL, ids["slot"]),
+    assert await ledger_files(session) == {"id-video": (Placement.GONE, None),
                                            "id-subtitle": (Placement.OFFICIAL, ids["slot"]),
                                            "id-tv": (Placement.SHELF, ids["slot"])}
 
@@ -131,7 +135,7 @@ async def test_burying_a_card_deletes_its_torrents_and_keeps_their_attempts(sess
     await session.commit()
     assert await count(session, Torrent) == 0 and await count(session, EpisodeSlot) == 1
     assert [a[1] for a in await attempts(session)] == [None, None]
-    assert (await ledger_files(session))["id-video"] == (Placement.OFFICIAL, ids["slot"])
+    assert (await ledger_files(session))["id-video"] == (Placement.GONE, None)
 
 
 @pytest.mark.integration

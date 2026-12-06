@@ -65,9 +65,10 @@ echo 'PASS E09 and E10 left New with one send; their TV cuts are on .versions/'
 tab attention
 must "$(text '[data-testid=what-now-fill]')" 'Fill with this' 'Needs you explains what Fill does right on the card'
 b find nth 1 '[data-testid=legacy-todo-12] [data-testid=pick-fill]' click > /dev/null
-b wait '[data-testid=fill-confirm]' > /dev/null
+b click '[data-testid=ledger-batch-apply]' > /dev/null
+b wait '[data-testid=ledger-confirm-send]' > /dev/null
 shot desktop-en-07-needs-you-fill-asking
-b click '[data-testid=fill-confirm]' > /dev/null
+b click '[data-testid=ledger-confirm-send]' > /dev/null
 b wait --text 'Filled. The other cuts of the same download went to .versions/.' > /dev/null
 shot desktop-en-08-needs-you-filled
 echo 'PASS E12 filled from Needs you; its TV cut shelved in the same click'

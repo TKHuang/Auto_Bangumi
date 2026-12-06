@@ -8,7 +8,12 @@ import LedgerCardPanel from './ledger-card-panel.vue';
 import rawFixture from './missing-current-fixture.json?raw';
 import { apiLedger } from '@/api/ledger';
 import { useMyI18n } from '@/hooks/useMyI18n';
-import type { LedgerAttention, LedgerOverview } from '#/ledger';
+import type {
+  BatchReply,
+  LedgerAttention,
+  LedgerDecision,
+  LedgerOverview,
+} from '#/ledger';
 
 localStorage.setItem('lang', 'zh-CN');
 await useMyI18n().ready;
@@ -21,7 +26,6 @@ vi.mock('@/api/ledger', () => ({
     decide: vi.fn(),
     auditLegacy: vi.fn(),
     bindLegacy: vi.fn(),
-    fillLegacy: vi.fn(),
   },
 }));
 vi.mock('@/api/episode-versions', () => ({
@@ -77,6 +81,13 @@ async function mountOn(surface: string, related: unknown[] = []) {
   return { wrapper, api, slot: read.overview.shows[0].episodes[0] };
 }
 
+function replied(reply: LedgerDecision): BatchReply {
+  return {
+    results: [{ ...reply, http_status: reply.status ? 200 : 202 }],
+    summary: {} as BatchReply['summary'],
+  };
+}
+
 it.each(['center', 'card'])(
   'fills the official place with the one cut the owner picked on the %s',
   async (surface) => {
@@ -90,9 +101,7 @@ it.each(['center', 'card'])(
         const row = episode.get(
           `[data-testid="awaiting-${candidate.member_id}"]`
         );
-        expect(
-          row.get('[data-testid="pick-replace"]').attributes('disabled')
-        ).toBeDefined();
+        expect(row.find('[data-testid="pick-replace"]').exists()).toBe(false);
         expect(
           row.get('[data-testid="pick-fill"]').attributes('disabled')
         ).toBeUndefined();
@@ -102,34 +111,47 @@ it.each(['center', 'card'])(
         `[data-testid="awaiting-${uncensored.member_id}"]`
       );
       await row.get('[data-testid="pick-fill"]').trigger('click');
-      const asking = row.get('[data-testid="fill-asking"]');
-      expect(asking.text()).toContain(uncensored.file!.name);
-      expect(asking.text()).toContain(slot.official_name);
-      expect(asking.text()).toContain('只有这一支会放到正式文件名');
-      expect(episode.findAll('[data-testid="fill-asking"]')).toHaveLength(1);
+      expect(
+        row.get('[data-testid="pick-fill"]').attributes('aria-pressed')
+      ).toBe('true');
+      expect(episode.find('[data-testid="fill-asking"]').exists()).toBe(false);
+      expect(episode.get('[data-testid="pick-summary"]').text()).toContain(
+        uncensored.file!.name
+      );
 
-      api.fillLegacy.mockResolvedValue({
-        status: true,
-        action: 'legacy_fill',
-        result: 'done',
-        slot_id: slot.slot_id,
-        member_id: uncensored.member_id,
-        op_id: 1,
-        op_state: 'committed',
-        code: null,
-        detail: '',
-      });
-      await asking.get('[data-testid="fill-confirm"]').trigger('click');
+      api.decide.mockResolvedValue(
+        replied({
+          status: true,
+          action: 'fill',
+          result: 'done',
+          slot_id: slot.slot_id,
+          member_id: uncensored.member_id,
+          op_id: 1,
+          op_state: 'committed',
+          code: null,
+          detail: '',
+        })
+      );
+      await wrapper.get('[data-testid="ledger-batch-apply"]').trigger('click');
+      const confirm = wrapper.get('[data-testid="ledger-confirm"]');
+      expect(confirm.text()).toContain(uncensored.file!.name);
+      expect(confirm.text()).toContain(slot.official_name);
+      await wrapper.get('[data-testid="ledger-confirm-send"]').trigger('click');
       await flushPromises();
-      expect(api.fillLegacy).toHaveBeenCalledOnce();
-      expect(api.fillLegacy).toHaveBeenCalledWith(slot.slot_id, {
-        member_id: uncensored.member_id,
-        shown_active_member_id: slot.legacy_binding!.member_id,
-        fingerprint: slot.legacy_binding!.audit!.fingerprint,
-        shown_slot_version: slot.slot_version,
-      });
-      expect(api.decide).not.toHaveBeenCalled();
-      expect(wrapper.text()).toContain('已补上');
+      expect(api.decide).toHaveBeenCalledOnce();
+      expect(api.decide).toHaveBeenCalledWith([
+        {
+          slot_id: slot.slot_id,
+          member_id: uncensored.member_id,
+          action: 'fill',
+          shown_slot_version: slot.slot_version,
+          shown_active_member_id: slot.legacy_binding!.member_id,
+          fingerprint: slot.legacy_binding!.audit!.fingerprint,
+        },
+      ]);
+      expect(wrapper.get('[data-testid="ledger-results"]').text()).toContain(
+        '用这支补上'
+      );
     } finally {
       wrapper.unmount();
     }
@@ -152,7 +174,7 @@ it('offers no fill while the Season folder holds another video of the episode', 
         '季文件夹里有这一集的其他视频，请先处理'
       );
     }
-    expect(api.fillLegacy).not.toHaveBeenCalled();
+    expect(api.decide).not.toHaveBeenCalled();
   } finally {
     wrapper.unmount();
   }
@@ -183,7 +205,7 @@ it.each(['center', 'card'])(
         expect(fill.attributes('disabled')).toBeDefined();
         expect(fill.attributes('title')).toContain('Show S01E01.eng.srt');
       }
-      expect(api.fillLegacy).not.toHaveBeenCalled();
+      expect(api.decide).not.toHaveBeenCalled();
     } finally {
       wrapper.unmount();
     }
@@ -201,24 +223,25 @@ it.each([
     const [tv] = slot.awaiting;
     const row = episode.get(`[data-testid="awaiting-${tv.member_id}"]`);
     await row.get('[data-testid="pick-fill"]').trigger('click');
-    api.fillLegacy.mockResolvedValue({
-      status: true,
-      action: 'legacy_fill',
-      result: 'needs_owner',
-      slot_id: slot.slot_id,
-      member_id: tv.member_id,
-      op_id: 1,
-      op_state: 'needs_owner',
-      code,
-      detail: 'step 1: details',
-    });
-    await row
-      .get('[data-testid="fill-asking"]')
-      .get('[data-testid="fill-confirm"]')
-      .trigger('click');
+    api.decide.mockResolvedValue(
+      replied({
+        status: true,
+        action: 'fill',
+        result: 'needs_owner',
+        slot_id: slot.slot_id,
+        member_id: tv.member_id,
+        op_id: 1,
+        op_state: 'needs_owner',
+        code,
+        detail: 'step 1: details',
+      })
+    );
+    await wrapper.get('[data-testid="ledger-batch-apply"]').trigger('click');
+    await wrapper.get('[data-testid="ledger-confirm-send"]').trigger('click');
     await flushPromises();
-    expect(episode.get('[data-testid="item-reply"]').text()).toContain(text);
-    expect(wrapper.text()).not.toContain('已补上');
+    expect(wrapper.get('[data-testid="ledger-results"]').text()).toContain(
+      text
+    );
   } finally {
     wrapper.unmount();
   }

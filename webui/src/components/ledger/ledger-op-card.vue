@@ -13,11 +13,17 @@ import {
 } from '@/utils/ledger';
 import { formatFileSize, formatLocalTime } from '@/utils/episode-versions';
 
-const props = defineProps<{
-  op: WaitingOp;
-  entry?: EpisodeEntry;
-  reply?: ItemReply;
-}>();
+const props = withDefaults(
+  defineProps<{
+    op: WaitingOp;
+    entry?: EpisodeEntry;
+    reply?: ItemReply;
+    /** The answer picked for this op in the batch, if any. */
+    picked?: OpAction | null;
+    locked?: boolean;
+  }>(),
+  { entry: undefined, reply: undefined, picked: null, locked: false }
+);
 
 const emit = defineEmits<{ (e: 'answer', action: OpAction): void }>();
 
@@ -26,7 +32,15 @@ const { t } = useMyI18n();
 const unconfirmed = computed(() => isUnconfirmed(props.op));
 const historical = computed(() => props.op.kind === 'restore');
 const playable = computed(() => playableState(props.op));
-const running = computed(() => props.reply?.phase === 'running');
+const running = computed(
+  () => props.locked || props.reply?.phase === 'running'
+);
+/** A file the ledger does not know holds the name: the plain story. */
+const nameTaken = computed(() =>
+  props.op.error_code === 'name_taken' && props.op.name_taken
+    ? props.op.name_taken
+    : null
+);
 /** A season-scope stop of an op whose old video the ledger has in recovery/. */
 const heldInRecovery = computed(
   () =>
@@ -133,6 +147,19 @@ const files = computed(() => {
         <div v-if="inherited">{{ $t('ledger.unconfirmed.inherited') }}</div>
       </div>
     </template>
+    <div
+      v-else-if="nameTaken"
+      class="lg-note lg-note--warn"
+      data-testid="op-name-taken"
+    >
+      <strong>{{
+        $t('ledger.op.name_taken.title', { name: nameTaken })
+      }}</strong>
+      <div>{{ $t('ledger.op.name_taken.body') }}</div>
+      <div v-if="op.actions.includes('discard')">
+        {{ $t('ledger.op.name_taken.choose') }}
+      </div>
+    </div>
     <div v-else class="lg-note lg-note--warn" data-testid="op-reason">
       <div>{{ reason }}</div>
       <div v-if="heldInRecovery && op.placed" data-testid="op-placed-before">
@@ -209,9 +236,23 @@ const files = computed(() => {
 
     <div class="lg-card__actions">
       <button
+        v-if="op.actions.includes('discard') && !unconfirmed"
+        type="button"
+        class="lg-choice lg-choice--danger"
+        :class="{ 'lg-choice--on': picked === 'discard' }"
+        :aria-pressed="picked === 'discard'"
+        :disabled="running"
+        data-testid="op-discard"
+        @click="emit('answer', 'discard')"
+      >
+        {{ $t('ledger.op.discard') }}
+      </button>
+      <button
         v-if="op.actions.includes('retry')"
         type="button"
-        class="vs-btn vs-btn--primary"
+        class="lg-choice"
+        :class="{ 'lg-choice--on': picked === 'retry' }"
+        :aria-pressed="picked === 'retry'"
         :disabled="running"
         data-testid="op-retry"
         @click="emit('answer', 'retry')"
@@ -221,7 +262,9 @@ const files = computed(() => {
       <button
         v-if="canPutBack(op)"
         type="button"
-        class="vs-btn vs-btn--ghost"
+        class="lg-choice"
+        :class="{ 'lg-choice--on': picked === 'rollback' }"
+        :aria-pressed="picked === 'rollback'"
         :disabled="running"
         data-testid="op-put-back"
         @click="emit('answer', 'rollback')"
@@ -230,6 +273,9 @@ const files = computed(() => {
       </button>
       <span v-if="unconfirmed" class="lg-file__meta">
         {{ $t('ledger.op.reread_hint') }}
+      </span>
+      <span v-else-if="nameTaken" class="lg-file__meta">
+        {{ $t('ledger.op.retry_hint') }}
       </span>
     </div>
     <LedgerReply :reply="reply" :held-in-recovery="heldInRecovery" />

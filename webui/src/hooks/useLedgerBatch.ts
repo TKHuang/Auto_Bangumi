@@ -1,15 +1,28 @@
-import type { LedgerDecision, LedgerEpisode } from '#/ledger';
+import type {
+  AnswerAction,
+  AnswerKind,
+  LedgerAttention,
+  LedgerDecision,
+  LedgerEpisode,
+} from '#/ledger';
 import { apiLedger } from '@/api/ledger';
 import {
-  type ChoiceLine,
+  type Answers,
+  type BatchLine,
   type EpisodeEntry,
   type MemberAction,
   type Selection,
+  answerKey,
+  answerLines,
   blockReason,
   choiceLines,
+  offeredAnswers,
+  pruneAnswers,
   pruneSelection,
+  toggleAnswer,
   toggleKeep,
   toggleMember,
+  useAction,
 } from '@/utils/ledger';
 import type { LedgerError } from '@/utils/ledger-errors';
 
@@ -17,20 +30,24 @@ import type { LedgerError } from '@/utils/ledger-errors';
 export const BATCH_LIMIT = 500;
 
 export interface LedgerOutcome {
-  line: ChoiceLine;
+  line: BatchLine;
   reply: LedgerDecision;
 }
 
 /**
- * The owner's picks on a set of episodes and the one request that sends them.
- * `reload` reads the episodes again after every send, whatever it answered;
- * it says whether the read came back (anything but `false`).
+ * Every pick of the version center, episodes and Needs you alike, and the
+ * one Apply that sends them: one item or many, the same way. `reload` reads
+ * everything again after every send, whatever it answered; it says whether
+ * the read came back (anything but `false`). `attention` is what waits
+ * under Needs you, whose answers are checked against each new read.
  */
 export function useLedgerBatch(
   entries: () => ReadonlyMap<number, EpisodeEntry>,
-  reload: () => Promise<unknown>
+  reload: () => Promise<unknown>,
+  attention: () => LedgerAttention | null = () => null
 ) {
   const selection = ref<Selection>({});
+  const answers = ref<Answers>({});
   const dropped = ref(0);
   const sending = ref(0);
   /**
@@ -41,7 +58,10 @@ export function useLedgerBatch(
   const outcomes = ref<LedgerOutcome[]>([]);
   const failure = ref<LedgerError | null>(null);
 
-  const lines = computed(() => choiceLines(selection.value, entries()));
+  const lines = computed<BatchLine[]>(() => [
+    ...choiceLines(selection.value, entries()),
+    ...answerLines(answers.value, attention(), entries()),
+  ]);
 
   function locked() {
     return sending.value > 0;
@@ -59,6 +79,49 @@ export function useLedgerBatch(
   function keep(episode: LedgerEpisode) {
     if (locked()) return;
     selection.value = toggleKeep(selection.value, episode);
+  }
+
+  /** Pick an answer for an item under Needs you, or unpick it. */
+  function answer(kind: AnswerKind, id: number, action: AnswerAction) {
+    if (locked()) return;
+    answers.value = toggleAnswer(answers.value, kind, id, action);
+  }
+
+  function answered(kind: AnswerKind, id: number): AnswerAction | null {
+    return answers.value[answerKey(kind, id)]?.action ?? null;
+  }
+
+  /** Pick `action` for every listed item that offers it and has no answer yet. */
+  function answerEach(
+    items: readonly { kind: AnswerKind; id: number }[],
+    action: AnswerAction
+  ) {
+    if (locked()) return;
+    for (const { kind, id } of items) {
+      if (answered(kind, id) === action) continue;
+      if (!offeredAnswers(attention(), kind, id).includes(action)) continue;
+      answers.value = toggleAnswer(answers.value, kind, id, action);
+    }
+  }
+
+  /**
+   * Pick fill or place for every episode with no usable official video and
+   * exactly one release that may go there.
+   */
+  function fillAll(episodes: readonly LedgerEpisode[]) {
+    if (locked()) return;
+    for (const episode of episodes) {
+      const [member, ...others] = episode.awaiting;
+      if (!member || others.length > 0) continue;
+      const action = useAction(episode);
+      if (action === 'replace') continue;
+      if (blockReason(episode, member, action)) continue;
+      if (
+        selection.value[episode.slot_id]?.members[member.member_id] !== action
+      ) {
+        choose(episode, member.member_id, action);
+      }
+    }
   }
 
   /** Pick replace for every episode with exactly one release that may be taken. */
@@ -107,10 +170,11 @@ export function useLedgerBatch(
   function clear() {
     if (locked()) return;
     selection.value = {};
+    answers.value = {};
     dropped.value = 0;
   }
 
-  /** Call after the episodes were read again. */
+  /** Call after the episodes and Needs you were read again. */
   function prune() {
     if (locked()) return;
     const next = pruneSelection(
@@ -118,7 +182,9 @@ export function useLedgerBatch(
       new Map([...entries()].map(([id, entry]) => [id, entry.episode]))
     );
     selection.value = next.selection;
-    dropped.value += next.dropped;
+    const left = pruneAnswers(answers.value, attention());
+    answers.value = left.answers;
+    dropped.value += next.dropped + left.dropped;
   }
 
   /** A read of the episodes came back: check the picks, then let them go. */
@@ -136,7 +202,7 @@ export function useLedgerBatch(
     return fresh;
   }
 
-  async function submit(batch: readonly ChoiceLine[] = lines.value) {
+  async function submit(batch: readonly BatchLine[] = lines.value) {
     if (
       locked() ||
       verifying.value ||
@@ -149,17 +215,36 @@ export function useLedgerBatch(
     outcomes.value = [];
     failure.value = null;
     dropped.value = 0;
-    let answered = false;
+    let sent = false;
+    const decisions = batch.filter((line) => line.kind === 'decision');
+    const replies = batch.filter((line) => line.kind === 'answer');
     try {
-      const reply = await apiLedger.decide(batch.map((line) => line.item));
-      outcomes.value = reply.results.map((result, index) => ({
-        line: batch[index],
-        reply: result,
-      }));
-      const next = { ...selection.value };
-      for (const line of batch) delete next[line.item.slot_id];
-      selection.value = next;
-      answered = true;
+      if (decisions.length > 0) {
+        const reply = await apiLedger.decide(decisions.map((l) => l.item));
+        outcomes.value = reply.results.map((result, index) => ({
+          line: decisions[index],
+          reply: result,
+        }));
+        const next = { ...selection.value };
+        for (const line of decisions) delete next[line.item.slot_id];
+        selection.value = next;
+      }
+      if (replies.length > 0) {
+        const reply = await apiLedger.answer(replies.map((l) => l.item));
+        outcomes.value = [
+          ...outcomes.value,
+          ...reply.results.map((result, index) => ({
+            line: replies[index],
+            reply: result,
+          })),
+        ];
+        const next = { ...answers.value };
+        for (const line of replies) {
+          delete next[answerKey(line.item.kind, line.item.id)];
+        }
+        answers.value = next;
+      }
+      sent = true;
     } catch (error) {
       failure.value = error as LedgerError;
     }
@@ -169,7 +254,7 @@ export function useLedgerBatch(
       sending.value = 0;
       prune();
     }
-    return answered;
+    return sent;
   }
 
   function dismissOutcomes() {
@@ -179,6 +264,7 @@ export function useLedgerBatch(
 
   return {
     selection,
+    answers,
     lines,
     dropped,
     sending,
@@ -187,6 +273,10 @@ export function useLedgerBatch(
     failure,
     choose,
     keep,
+    answer,
+    answered,
+    answerEach,
+    fillAll,
     replaceAll,
     shelveExtras,
     keepAll,

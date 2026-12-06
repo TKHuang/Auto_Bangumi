@@ -6,7 +6,14 @@
 import type { MemberFileState, SwapStep, SwapTrigger } from './episode-version';
 
 export type LedgerAction =
-  'replace' | 'switch' | 'reject' | 'keep' | 'take_back' | 'shelve';
+  | 'replace'
+  | 'switch'
+  | 'reject'
+  | 'keep'
+  | 'take_back'
+  | 'shelve'
+  | 'fill'
+  | 'place';
 
 export type LedgerResult =
   | 'done'
@@ -212,7 +219,7 @@ export interface LedgerStep {
   file: LedgerFile;
 }
 
-export type OpAction = 'retry' | 'rollback' | 'restore';
+export type OpAction = 'retry' | 'rollback' | 'restore' | 'discard';
 
 export interface WaitingOp extends LedgerOpSummary {
   slots: number[];
@@ -224,6 +231,8 @@ export interface WaitingOp extends LedgerOpSummary {
   recovery_folder_id: string | null;
   steps: LedgerStep[];
   actions: OpAction[];
+  /** The file a `name_taken` stop read under the name the op wanted. */
+  name_taken?: string | null;
 }
 
 export type AttemptAction =
@@ -345,6 +354,21 @@ export interface BatchItem {
   member_id: number;
   action: LedgerAction;
   shown_slot_version: number;
+  /** A fill's old version, as the page showed it. */
+  shown_active_member_id?: number;
+  /** A fill's audit of the Season folder, as the page showed it. */
+  fingerprint?: string;
+}
+
+/** What waits under Needs you and the answers a batch sends for it. */
+export type AnswerKind = 'op' | 'attempt' | 'subtitles';
+export type AnswerAction = OpAction | 'recheck' | 'abandon' | 'retry_subtitles';
+
+export interface AnswerItem {
+  kind: AnswerKind;
+  /** `op_id`, `attempt_id`, or the subtitles' `slot_id`. */
+  id: number;
+  action: AnswerAction;
 }
 
 export interface BatchReply {

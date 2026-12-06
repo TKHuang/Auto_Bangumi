@@ -23,7 +23,9 @@ import {
 import { apiLedger } from '@/api/ledger';
 import { useMyI18n } from '@/hooks/useMyI18n';
 import type {
+  BatchReply,
   LedgerAttention,
+  LedgerDecision,
   LedgerEpisode,
   LedgerOverview,
   LegacySwap,
@@ -39,7 +41,6 @@ vi.mock('@/api/ledger', () => ({
     legacySwaps: vi.fn(),
     decide: vi.fn(),
     auditLegacy: vi.fn(),
-    fillLegacy: vi.fn(),
     probeSwap: vi.fn(),
     restoreSwap: vi.fn(),
     dismissSwap: vi.fn(),
@@ -65,6 +66,14 @@ const PopupStub = defineComponent({
 });
 
 const api = vi.mocked(apiLedger);
+
+/** One decision answered by the batch, as `POST /ledger/decisions` does. */
+function batch(reply: LedgerDecision): BatchReply {
+  return {
+    results: [{ ...reply, http_status: 200 }],
+    summary: {} as BatchReply['summary'],
+  };
+}
 
 async function open() {
   const wrapper = mount(LedgerCenter, {
@@ -229,23 +238,27 @@ describe('an old episode whose video is gone, under Needs you', () => {
     const [, uncensored] = slot.awaiting;
     const row = card.get(`[data-testid="awaiting-${uncensored.member_id}"]`);
     await row.get('[data-testid="pick-fill"]').trigger('click');
-    api.fillLegacy.mockResolvedValue(
-      makeDecision({
-        action: 'legacy_fill',
-        slot_id: slot.slot_id,
-        member_id: uncensored.member_id,
-        followups: [
-          makeDecision({
-            action: 'shelve',
-            slot_id: slot.slot_id,
-            member_id: slot.awaiting[0].member_id,
-          }),
-        ],
-      })
+    api.decide.mockResolvedValue(
+      batch(
+        makeDecision({
+          action: 'fill',
+          slot_id: slot.slot_id,
+          member_id: uncensored.member_id,
+          followups: [
+            makeDecision({
+              action: 'shelve',
+              slot_id: slot.slot_id,
+              member_id: slot.awaiting[0].member_id,
+            }),
+          ],
+        })
+      )
     );
-    await click(wrapper, 'fill-confirm');
+    await click(wrapper, 'ledger-batch-apply');
+    await click(wrapper, 'ledger-confirm-send');
 
-    expect(api.fillLegacy).toHaveBeenCalledOnce();
+    expect(api.decide).toHaveBeenCalledOnce();
+    expect(api.decide.mock.calls[0][0][0].action).toBe('fill');
     expect(wrapper.text()).toContain(
       '已补上。同一个下载里的其他版本已收进 .versions/。'
     );
@@ -261,21 +274,24 @@ describe('an old episode whose video is gone, under Needs you', () => {
     const [tv, uncensored] = slot.awaiting;
     const row = wrapper.get(`[data-testid="awaiting-${uncensored.member_id}"]`);
     await row.get('[data-testid="pick-fill"]').trigger('click');
-    api.fillLegacy.mockResolvedValue(
-      makeDecision({
-        action: 'legacy_fill',
-        member_id: uncensored.member_id,
-        followups: [
-          makeDecision({
-            action: 'shelve',
-            result: 'waiting',
-            code: 'listing_incomplete',
-            member_id: tv.member_id,
-          }),
-        ],
-      })
+    api.decide.mockResolvedValue(
+      batch(
+        makeDecision({
+          action: 'fill',
+          member_id: uncensored.member_id,
+          followups: [
+            makeDecision({
+              action: 'shelve',
+              result: 'waiting',
+              code: 'listing_incomplete',
+              member_id: tv.member_id,
+            }),
+          ],
+        })
+      )
     );
-    await click(wrapper, 'fill-confirm');
+    await click(wrapper, 'ledger-batch-apply');
+    await click(wrapper, 'ledger-confirm-send');
 
     expect(wrapper.text()).toContain('有 1 个其他版本现在没能收进 .versions/');
   });

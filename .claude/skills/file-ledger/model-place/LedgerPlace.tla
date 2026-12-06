@@ -24,6 +24,12 @@
    into .versions/, with no official video and no subtitle; the slot never
    changes.
 
+   Discard is the owner's answer to a PLACE stopped before its video was
+   official (Item 27, LedgerOps.discard): the op rolls back and one REJECT
+   trashes its files; the file that holds the name is never touched. NO_DISCARD is the code
+   before Item 27, which offered only a retry, and a retry stops on the
+   same taken name.
+
    services/ledger_executor.py: Send is _check_name then _send (the step
    is marked sent with its write open, committed before the call), Read is
    the stat that opens every pass of _step with _open_write, its verified
@@ -34,7 +40,8 @@ EXTENDS Naturals
 CONSTANTS TRUST_ANY_NAME,   \* bug: verify a file read in the folder whatever its name
           DONE_AT_PLACED,   \* bug: mark the torrent done once the episode plays
           SUB_REQUIRED,     \* bug: the subtitle is a required step
-          SHELVE_ONLY       \* the op holds S alone (the owner's shelve)
+          SHELVE_ONLY,      \* the op holds S alone (the owner's shelve)
+          NO_DISCARD        \* before Item 27: a stopped PLACE offers only a retry
 
 Files == IF SHELVE_ONLY THEN {"S"} ELSE {"V", "S", "T"}
 Videos == {"V", "S"} \cap Files
@@ -139,10 +146,25 @@ Crash ==
   /\ calling' = [f \in Files |-> FALSE]
   /\ UNCHANGED <<loc, nm, inflight, open, occupied, step, op, slot, done>>
 
+\* LedgerOps.discard: the op stopped for the owner before its video played,
+\* with no write that may still land (writes_may_land); its files the
+\* ledger still holds go back to the inbox (a compensating step undoes each
+\* step, a verified one too) and then to the trash. A file the owner put
+\* under a step's name (occupied) is never touched.
+Discard ==
+  /\ ~NO_DISCARD
+  /\ op = "needs_owner" /\ ~slot
+  /\ \A f \in Files : ~open[f] /\ inflight[f] = 0 /\ ~calling[f]
+  /\ loc' = [f \in Files |-> IF loc[f] \in {"src", "dst"} THEN "trash" ELSE loc[f]]
+  /\ step' = [f \in Files |-> IF loc[f] \in {"src", "dst"} THEN "undone" ELSE step[f]]
+  /\ op' = "discarded"
+  /\ UNCHANGED <<nm, inflight, calling, open, occupied, slot, done>>
+
 Next ==
   \/ \E f \in Files : Send(f) \/ Call(f) \/ Land(f) \/ Read(f) \/ Unconfirmed(f) \/ Drop(f) \/ Steal(f)
   \/ Commit
   \/ Crash
+  \/ Discard
 
 Spec == Init /\ [][Next]_vars
 
@@ -163,9 +185,19 @@ OnlyVideosStopTheOp == op = "needs_owner" => \/ \E f \in Videos : step[f] = "fai
 \* At most one write of a file is in flight or under way.
 OneWriteInFlight == \A f \in Files : inflight[f] + (IF calling[f] THEN 1 ELSE 0) <= 1
 
+\* Item 27: a PLACE whose video stopped on a name another file holds, with
+\* nothing of it landed, always has an exit that ends it; a retry would
+\* only stop on the same name.
+NameTakenHasExit ==
+  (op = "needs_owner" /\ \E f \in Videos : step[f] = "failed" /\ occupied[f] /\ loc[f] = "src")
+    => ENABLED Discard
+\* A discarded op never made its video play or its torrent done.
+DiscardedNeverPlays == op = "discarded" => ~slot /\ ~done
+
 NeverCommitted == op # "committed"
 NeverNeedsOwner == op # "needs_owner"
 NeverCommittedWithoutSubtitle == ~(op = "committed" /\ "T" \in Files /\ step["T"] = "failed")
 NeverSuffixed == \A f \in Files : nm[f] = "ok"
+NeverDiscarded == op # "discarded"
 NeverWaitsForLanding == ~(op = "needs_owner" /\ \E f \in Files : open[f] /\ step[f] = "sent")
 =============================================================================

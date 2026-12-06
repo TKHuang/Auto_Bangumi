@@ -972,7 +972,15 @@
       "reject": "不要这版",
       "take_back": "拿回来",
       "fill": "用这支补上",
-      "shelve": "收进 .versions"
+      "shelve": "收进 .versions",
+      "place": "放进正式位置",
+      "discard": "保留现有文件，放弃这次下载",
+      "retry": "重试",
+      "rollback": "放回旧片",
+      "restore": "放回旧片",
+      "recheck": "重新检查",
+      "abandon": "放弃这个下载",
+      "retry_subtitles": "重新放字幕"
     },
     "will": {
       "replace": "换成：{target}。现用的 {current} 移到 .versions/ 保留。",
@@ -981,7 +989,16 @@
       "reject_shelf": "丢进回收站：{target}。从版本架丢掉的版本，目前无法从这里拿回来。",
       "take_back": "从回收站拿回：{target}，重新等你决定。",
       "keep_over": "保留现用：{current}。{target} 先不换：仍留在收件匣，不搬任何文件，也不再显示为新版本；之后仍可在版本架换上或丢掉。",
-      "shelve": "收进 .versions/：{target}。现用的 {current} 不变。"
+      "shelve": "收进 .versions/：{target}。现用的 {current} 不变。",
+      "fill": "把 {target} 放到正式文件名 {episode}。同一个下载的其他版本收进 .versions/。放之前会重新读取季文件夹：如果那时已有文件占用这个名字，不会覆盖，会停下来。",
+      "place": "把 {target} 放到正式文件名 {episode}。如果 PikPak 里已经有同名文件，不会覆盖：会停下来，在「需要处理」问你。",
+      "discard": "保留季文件夹里已经叫这个名字的文件。{target} 先搬回收件匣，再丢进回收站（之后可在版本架的「已丢掉」拿回来）。现有文件完全不会动。",
+      "retry": "重新试一次 {target}。如果占用名字的文件还在，会用同样的原因停下来。",
+      "rollback": "把旧片从暂存区放回去，新片搬回收件匣。",
+      "restore": "把旧片从暂存区放回去，新片搬回收件匣。",
+      "recheck": "现在重新检查 {target}。检查本身不会搬动任何文件。",
+      "abandon": "放弃 {target}：账本不会放置它的任何文件，文件留在原处。这个动作无法复原。",
+      "retry_subtitles": "重新搬 {title} 的字幕：{target}。"
     },
     "state": {
       "busy": "处理中",
@@ -996,7 +1013,7 @@
       "stopped": "这一集的操作停下来了，需要你查看。"
     },
     "official_note": {
-      "none": "账本里这一集还没有正式视频，暂时不能换版。",
+      "none": "账本里这一集没有正式视频。在新版本上选「放进正式位置」，就会放到正式文件名。如果 PikPak 里已经有同名文件，不会覆盖：会停下来，在「需要处理」问你。",
       "legacy": "现用视频是账本之前下载的，还没有绑定文件，所以不能换版。请在下面盘点并确认是哪个文件。",
       "old_swap": "这一集有一笔账本启用前没完成的换版，旧正式视频可能还在回收站。请到「历史换版」检查。",
       "not_in_place": "账本里现用视频目前不在正式位置，暂时不能换版或切换。请看「需要处理」。"
@@ -1007,13 +1024,21 @@
       "legacy_official": "现用视频的文件 ID 还没有确认",
       "official_not_in_place": "现用视频不在正式位置",
       "no_file": "账本里没有这个版本的文件",
-      "legacy_file": "这个版本的文件 ID 是账本启用前的记录，还没有确认"
+      "legacy_file": "这个版本的文件 ID 是账本启用前的记录，还没有确认",
+      "has_official": "这一集已经有正式视频，请用「换成这版」",
+      "not_fillable": "上次盘点没有发现正式位置是空的",
+      "other_video": "季文件夹里有这一集的其他视频",
+      "old_subtitle": "季文件夹里有正式文件名的旧字幕"
     },
     "bulk": {
       "replace": "全部换成新版",
       "keep": "全部保留现用",
       "hint": "有多个新版本或暂时不能换的集数要逐一选。",
-      "shelve": "把 {count} 个多出来的版本收进 .versions"
+      "shelve": "把 {count} 个多出来的版本收进 .versions",
+      "fill": "补上 {count} 个空缺的集数",
+      "discard": "{count} 个同名冲突全部保留现有文件",
+      "retry": "全部重试 {count} 项",
+      "answer_hint": "每张卡片也可以单独选。按下送出前不会执行任何动作。"
     },
     "filter": {
       "all": "全部",
@@ -1039,7 +1064,16 @@
         "switch": "切换 {n}",
         "reject": "不要 {n}",
         "take_back": "拿回 {n}",
-        "shelve": "收进 {n}"
+        "shelve": "收进 {n}",
+        "fill": "补上 {n}",
+        "place": "放进 {n}",
+        "discard": "放弃下载 {n}",
+        "retry": "重试 {n}",
+        "rollback": "放回 {n}",
+        "restore": "放回 {n}",
+        "recheck": "重新检查 {n}",
+        "abandon": "放弃 {n}",
+        "retry_subtitles": "重放字幕 {n}"
       },
       "too_many": "一次最多 {limit} 项，请减少选择。",
       "clear": "清除选择",
@@ -1166,7 +1200,10 @@
       "superseded": "这一集之后的换版已经完成，没有需要还原的东西。",
       "nothing_to_dismiss": "这一项已经处理过了。",
       "no_versions_folder": "无法建立 .versions/ 文件夹，没有移动任何文件。请稍后再试。",
-      "video_of_another_episode": "这支视频属于另一集，没有移动任何文件。"
+      "video_of_another_episode": "这支视频属于另一集，没有移动任何文件。",
+      "cannot_discard": "这笔操作不能放弃：新视频已经放好，或者它不是第一次放置。",
+      "episode_has_official": "这一集现在已有正式视频，请用「换成这版」。",
+      "torrent_gone": "这个版本的种子已经不在任何卡片里，无法放置。"
     },
     "section": {
       "processing": "处理中",
@@ -1272,7 +1309,14 @@
       "put_back": "放回旧片",
       "rolling_back": "这是放回旧片的过程中停下来的。",
       "in_recovery": "旧片安全地留在暂存区，没有被删除。",
-      "placed_before_pause": "新片在暂停前已经送进季文件夹，这次只读回确认，没有再搬动它。"
+      "placed_before_pause": "新片在暂停前已经送进季文件夹，这次只读回确认，没有再搬动它。",
+      "discard": "保留现有文件，放弃这次下载",
+      "retry_hint": "只有在你自己到 PikPak 删除或改名那个文件后，才需要重试。",
+      "name_taken": {
+        "title": "季文件夹里已经有一个叫「{name}」的文件。",
+        "body": "所以这次下载没有搬进去。没有覆盖或删除任何文件。",
+        "choose": "可以保留现有文件并放弃这次下载；或在 PikPak 处理好那个文件后再重试。"
+      }
     },
     "problem": {
       "ambiguous_episode": "认不出这些视频是哪一集，请你指定。",

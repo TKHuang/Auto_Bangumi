@@ -1,0 +1,5 @@
+NoOrphanOfficial pass
+NoDeadEnd pass
+NeedsOwnerHasExit pass
+NeverStoppedOnTheName fail
+NeverWaitingWithoutOfficial fail

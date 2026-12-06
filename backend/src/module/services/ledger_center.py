@@ -36,6 +36,7 @@ import re
 from collections import defaultdict
 from collections.abc import AsyncIterator, Collection, Iterable
 from contextlib import asynccontextmanager
+from dataclasses import dataclass
 from datetime import datetime
 from typing import Any, Optional
 
@@ -63,10 +64,12 @@ from module.domain.models.series import Series
 from module.domain.models.torrent import Torrent
 from module.repositories.batching import in_chunks
 from module.repositories.ledger import LedgerRepository
+from module.services.downloader.cloud_drive import DriveError
 from module.services.inbox import InboxService, InventoryNote, offered_files
-from module.services.ledger_executor import ROLLBACK_KINDS, writes_may_land
+from module.services.ledger_executor import ROLLBACK_KINDS, discardable, writes_may_land
 from module.services.ledger_ops import (
     Decision,
+    LedgerOps,
     Result,
     inbox_rejections,
     pending_subtitles,
@@ -78,6 +81,15 @@ from module.services.version_center import episode_label, member_labels
 logger = logging.getLogger(__name__)
 
 _HOLDS_THE_NAME = re.compile(r"name_taken: ('(?:[^'\\]|\\.)*'|\"(?:[^\"\\]|\\.)*\") \(([^()\s]+)\) holds the name")
+_HOLDS_NAME = re.compile(r"('(?:[^'\\]|\\.)*'|\"(?:[^\"\\]|\\.)*\") \(([^()\s]+)\)")
+"""The file an op's ``name_taken`` stop read under the name it wanted."""
+
+
+def _literal(quoted: str) -> Optional[str]:
+    try:
+        return ast.literal_eval(quoted)
+    except (ValueError, SyntaxError):
+        return None
 
 ATTENTION_STATES = (AttemptState.INVENTORYING, AttemptState.COMPLETE, AttemptState.FAILED)
 
@@ -277,10 +289,14 @@ async def _waiting_op(session: AsyncSession, op: LedgerOp) -> dict[str, Any]:
     actions = ["retry"]
     if not rolling and not placed and recovery and OpKind(op.kind) in ROLLBACK_KINDS and not writes_may_land(steps):
         actions += ["rollback", "restore"]
+    if discardable(op, steps, {f.id: FileKind(f.kind) for f in files.values()}):
+        actions.append("discard")
+    taken = _HOLDS_NAME.search(op.error_detail or "") if op.error_code == "name_taken" else None
     item = op_json(op)
     item.update(
         slots=sorted({s.target_slot_id for s in steps if s.target_slot_id is not None}),
         rolling_back=rolling, placed=placed,
+        name_taken=None if taken is None else _literal(taken.group(1)),
         in_recovery=[f.id for f in files.values() if Placement(f.placement) is Placement.RECOVERY],
         prepared_folder_id=op.prepared_folder_id, recovery_folder_id=op.recovery_folder_id,
         steps=[{"seq": s.seq, "action": s.action.value if hasattr(s.action, "value") else s.action,
@@ -559,3 +575,45 @@ class AttemptActions:
             if not await self.repo.advance_attempt(attempt_id, state, AttemptState.ABANDONED):
                 return Decision(action, Result.CONFLICT, code="changed")
         return Decision(action, Result.DONE)
+
+
+@dataclass(frozen=True)
+class AnswerItem:
+    """One answer to an item of ``attention``: an op (``retry``,
+    ``rollback``, ``restore``, ``discard``), an attempt (``recheck``,
+    ``abandon``) or an episode's subtitles (``retry_subtitles``)."""
+
+    kind: str
+    id: int
+    action: str
+
+
+OP_ANSWERS = frozenset({"retry", "rollback", "restore", "discard"})
+ATTEMPT_ANSWERS = frozenset({"recheck", "abandon"})
+
+
+async def answer_many(ops: LedgerOps, attempts: AttemptActions, items: Iterable[AnswerItem]) -> list[Decision]:
+    """Each answer on its own, in the order sent, as its own button would
+    run it; a drive error answers that item ``waiting`` and the rest go on.
+    ``restore`` is ``rollback``: the old video back from ``recovery/``."""
+    answers = []
+    for item in items:
+        try:
+            answers.append(await _answer(ops, attempts, item))
+        except DriveError as e:
+            answers.append(Decision(item.action, Result.WAITING, code="drive_error", detail=str(e)))
+    return answers
+
+
+async def _answer(ops: LedgerOps, attempts: AttemptActions, item: AnswerItem) -> Decision:
+    if item.kind == "op" and item.action in OP_ANSWERS:
+        if item.action == "discard":
+            return await ops.discard(item.id)
+        decision = await (ops.retry(item.id) if item.action == "retry" else ops.rollback(item.id))
+        decision.action = item.action
+        return decision
+    if item.kind == "attempt" and item.action in ATTEMPT_ANSWERS:
+        return await (attempts.recheck(item.id) if item.action == "recheck" else attempts.abandon(item.id))
+    if item.kind == "subtitles" and item.action == "retry_subtitles":
+        return await ops.retry_subtitles(item.id)
+    return Decision(item.action, Result.REFUSED, code="unsupported_action", detail=f"{item.kind} {item.action}")

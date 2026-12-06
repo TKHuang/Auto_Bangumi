@@ -5,8 +5,11 @@ SlotPlaysVerified pass
 ShelveKeepsTheSlot pass
 OnlyVideosStopTheOp pass
 OneWriteInFlight pass
+NameTakenHasExit pass
+DiscardedNeverPlays pass
 NeverCommitted fail
 NeverNeedsOwner fail
 NeverCommittedWithoutSubtitle fail
 NeverSuffixed fail
 NeverWaitsForLanding fail
+NeverDiscarded fail

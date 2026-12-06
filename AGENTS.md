@@ -55,6 +55,16 @@ Dev stack: `make dev`, `make down`, `make logs-backend`, `make clean` (also remo
 - **Commits.** Write the subject as `type(scope): Capitalized imperative`, for example `fix(api): Count an episode only once its release finished downloading`.
 - **Agent docs.** Keep this file under 16 KB. Put a rule that only one subsystem needs in that subsystem's doc below, and add one line here that says when to read it.
 
+## Rule table
+
+Each rule below is enforced by the checks beside it, and each check fails on the code from before the rule. When a check fails, fix the code and leave the check as it is. The details are in `docs/agents/episode-versions.md` under "One batch for every answer, and no dead ends".
+
+| Rule | Enforced by |
+|---|---|
+| Deleting a torrent, member or rule never leaves an `official` `cloud_file` on a slot with no active member, and a release waiting for an episode with no official video can always be placed. | The `ledger_member_release` trigger and migration `0023_member_release`. `test_item27_version_center.py::TestNoOrphanOfficialVideo` and `TestPlaceAnEpisodeWithNoOfficialVideo`. `file-ledger` `LedgerOrphan` `NoOrphanOfficial` and `NoDeadEnd` (`OldCascade.cfg` fails them). |
+| Every op stopped `needs_owner` offers a way out other than a retry that stops again: `discard` for a PLACE stopped before its video became official (`name_taken`). | `ledger_executor.discardable` and `LedgerOps.discard`. `TestEveryStoppedOpHasAWayOut` and `TestDiscardAStoppedPlace`. `file-ledger` `LedgerPlace` `NameTakenHasExit` (`NoDiscard.cfg` fails it) and `LedgerOrphan` `NeedsOwnerHasExit`. |
+| Every standard version-center answer (fill, place, replace, shelve, reject, keep, and the Needs-you retry, rollback, restore, discard, recheck, abandon and subtitle retry) is a pick in `useLedgerBatch`, sent by `LedgerBatchBar` through `/ledger/decisions` or `/ledger/answers`. No component calls a single-answer client. | The `BatchLine` type (`webui/src/utils/ledger.ts`). `apiLedger`'s allowed set in `ledger-batch-contract.test.ts`, and `ledger-item27.test.ts`. |
+
 ## Read before you change
 
 - `backend/AGENTS.md`: anything under `backend/`. It holds the layer rules, the write and lock rules, the torrent and bangumi types, and how to write tests.
