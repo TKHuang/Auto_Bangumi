@@ -917,12 +917,15 @@ class LedgerOps:
 
     async def place(self, slot_id: int, member_id: int, shown_slot_version: Optional[int]) -> Decision:
         """Put a waiting release of an episode that has no official video
-        under its official name: the release's files of the episode go back
-        to the tidy (no longer bound to it, their waiting members gone) and
-        the tidy runs now, as for a download that just completed, with the
-        picked video as the episode's official one (``plan_place`` ``chosen``):
-        the release's other cuts go to ``.versions/``. Its PLACE moves nothing
-        over a file that holds the name (``name_taken``)."""
+        under its official name: the tidy runs now on the release's files of
+        the episode (``held``), as for a download that just completed, with
+        the picked video as the episode's official one (``plan_place``
+        ``chosen``): the release's other cuts go to ``.versions/``. The files
+        stay bound and waiting until the turn that opens the PLACE, so a read
+        of the cloud that cannot tell (``waiting_for_files``, ``drive_error``)
+        leaves the release waiting in New and no later tidy takes it with its
+        own pick. Its PLACE moves nothing over a file that holds the name
+        (``name_taken``)."""
         action = Action.PLACE.value
         ids = dict(slot_id=slot_id, member_id=member_id)
         if self.retidy is None:
@@ -930,16 +933,10 @@ class LedgerOps:
         async with downloader_lane():
             async with self._turn():
                 found = await self._place_inputs(slot_id, member_id, shown_slot_version)
-                if isinstance(found, Decision):
-                    return found
-                attempt_id, refs, video_ref = found
-                waiting = await self._members_by_file(refs)
-                await EpisodeVersionRepository(self.session).delete_members([m.id for m in waiting.values()])
-                await self.session.execute(
-                    update(CloudFile).where(CloudFile.id.in_(refs), CloudFile.op_id.is_(None),
-                                            CloudFile.placement == Placement.INBOX)
-                    .values(slot_id=None).execution_options(synchronize_session=False))
-            result = await self.retidy(attempt_id, chosen={slot_id: video_ref})
+            if isinstance(found, Decision):
+                return found
+            attempt_id, refs, video_ref = found
+            result = await self.retidy(attempt_id, chosen={slot_id: video_ref}, held=refs)
         return await self._placed(action, slot_id, member_id, result)
 
     async def _place_inputs(self, slot_id: int, member_id: int,

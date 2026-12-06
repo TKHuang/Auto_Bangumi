@@ -243,6 +243,50 @@ class TestPlaceTheCutTheOwnerPicked:
         assert lib.names(SEASON).count("Show S01E03.eng.srt") == 1
 
 
+class TestPlaceSurvivesACloudReadThatCannotTell:
+    """A Place this whose tidy cannot read the cloud (a stat not visible, a
+    .versions/ listing not in full) opens no op and leaves the release
+    waiting in New, bound to its episode: the scheduled tidy never takes it
+    with its own uncensored-first pick, and the owner's Place this works once
+    the cloud answers (Item 27 fix 2, the second independent verify)."""
+
+    @pytest.mark.parametrize("interruption", ["stat_not_visible", "versions_listing_incomplete"])
+    async def test_the_release_keeps_waiting_and_the_pick_still_works(self, lib, api, interruption):
+        slot = await two_cuts_orphaned(lib)
+        shown = await lib.view(slot.id)
+        tv, uncensored = fills.cut(shown, "tv"), fills.cut(shown, "uncensored")
+        versions = lib.make(f"{SEASON}/.versions")
+        if interruption == "stat_not_visible":
+            lib.drive.blind(tv["file"]["file_id"], times=1)
+        else:
+            lib.drive.break_listing(versions)
+        lib.drive.write_calls.clear()
+        ops = len(await lib.ops())
+        item = {"slot_id": slot.id, "member_id": tv["member_id"], "action": "place",
+                "shown_slot_version": shown["slot_version"]}
+
+        (first,) = await item25.decide(api, [item])
+
+        assert first["result"] == "waiting" and first["op_id"] is None, first
+        assert len(await lib.ops()) == ops
+        kept = await lib.view(slot.id)
+        assert kept["active"] is None
+        assert sorted(m["member_id"] for m in kept["awaiting"]) == sorted([tv["member_id"], uncensored["member_id"]])
+        lib.drive.mend_listing(versions)
+        await lib.tidy_pass()
+        assert not [name for name, _ in lib.drive.write_calls if name in ("move", "rename", "trash")]
+        assert len(await lib.ops()) == ops
+        assert (await lib.view(slot.id))["active"] is None
+
+        (again,) = await item25.decide(api, [dict(item, shown_slot_version=kept["slot_version"])])
+
+        assert (again["action"], again["result"]) == ("place", "done"), again
+        after = await lib.view(slot.id)
+        assert after["active"]["file"]["file_id"] == tv["file"]["file_id"]
+        assert lib.drive.path_of(tv["file"]["file_id"]) == f"{SEASON}/{OFFICIAL}"
+        assert lib.drive.path_of(uncensored["file"]["file_id"]).startswith(f"{SEASON}/.versions/")
+
+
 class TestDiscardAStoppedPlace:
     async def test_attention_names_the_file_and_offers_discard(self, lib, api):
         op, _, _ = await name_taken(lib)

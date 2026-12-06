@@ -64,12 +64,12 @@ from __future__ import annotations
 
 import logging
 import posixpath
-from collections.abc import AsyncIterator, Mapping
+from collections.abc import AsyncIterator, Collection, Mapping
 from contextlib import asynccontextmanager
 from dataclasses import dataclass, field
 from typing import Optional
 
-from sqlalchemy import select
+from sqlalchemy import select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from module.concurrency.mutation import downloader_lane, serialized
@@ -168,6 +168,7 @@ class _Context:
     file_ids: dict[int, str]
     inbox_folder_id: Optional[str]
     assigned_episode: Optional[float] = None
+    held: frozenset[int] = frozenset()
 
 
 @dataclass
@@ -267,13 +268,17 @@ class TidyService:
             except DriveError as e:
                 logger.warning("[tidy] attempt %s waits: %s", attempt_id, e)
 
-    async def tidy(self, attempt_id: int, *, chosen: Optional[Mapping[int, int]] = None) -> Optional[TidyResult]:
+    async def tidy(self, attempt_id: int, *, chosen: Optional[Mapping[int, int]] = None,
+                   held: Collection[int] = ()) -> Optional[TidyResult]:
         """Tidy one complete attempt; None when it has nothing to tidy now.
         ``chosen``: the official video the owner picked for a slot (slot id to
         ledger file id, ``LedgerOps.place``) instead of the uncensored-first
-        pick."""
+        pick. ``held``: files of the attempt still waiting for the owner in a
+        slot that ``LedgerOps.place`` hands back; they stay bound and waiting
+        until the turn that opens their PLACE (``_release``), so a read of the
+        cloud that cannot tell leaves them waiting as they were."""
         async with self._turn():
-            context = await self._read(attempt_id)
+            context = await self._read(attempt_id, frozenset(held))
         if context is None:
             return None
         if not folder_contains(self.library, clean_cloud_path(context.save_path)):
@@ -321,13 +326,14 @@ class TidyService:
             await self.legacy.audit_arrivals(result.waiting_slots)
         return result
 
-    async def _read(self, attempt_id: int) -> Optional[_Context]:
+    async def _read(self, attempt_id: int, held: frozenset[int] = frozenset()) -> Optional[_Context]:
         attempt = await self.session.get(DownloadAttempt, attempt_id, populate_existing=True)
         if (attempt is None or attempt.account_key != self.drive.account_key
                 or AttemptState(attempt.state) is not AttemptState.COMPLETE or attempt.torrent_id is None):
             return None
         rows = [f for f in await self.repo.files_of_attempt(attempt_id)
-                if Placement(f.placement) is Placement.INBOX and f.op_id is None and f.slot_id is None]
+                if Placement(f.placement) is Placement.INBOX and f.op_id is None
+                and (f.slot_id is None or f.id in held)]
         if not any(FileKind(f.kind) in (FileKind.VIDEO, FileKind.UNKNOWN) for f in rows):
             return None
         torrent = await self.session.get(Torrent, attempt.torrent_id, populate_existing=True)
@@ -349,6 +355,7 @@ class TidyService:
             file_ids={f.id: f.file_id for f in rows},
             inbox_folder_id=attempt.inbox_folder_id,
             assigned_episode=InventoryNote.read(attempt.problem_detail).assigned(),
+            held=held,
         )
 
     async def _still_in_inbox(self, context: _Context) -> Optional[_Context]:
@@ -385,7 +392,7 @@ class TidyService:
                 if await self.repo.release_inbox_file(ref, seen, parent_id=parent, name=name):
                     logger.warning("[tidy] attempt %s: file %s moved_elsewhere: it left the inbox folder (now in "
                                    "%s as %r); never tidied", context.attempt_id, ref, parent, name)
-            return await self._read(context.attempt_id)
+            return await self._read(context.attempt_id, context.held)
 
     async def _problem(self, context: _Context, classification: Classification,
                        problem: Optional[AttemptProblem] = None, message: Optional[str] = None) -> TidyResult:
@@ -437,7 +444,7 @@ class TidyService:
                     chosen: Optional[Mapping[int, int]] = None) -> Optional[TidyResult]:
         """Inside one turn: what each episode is now, the waiting files'
         members, then the PLACE op with its members and names."""
-        fresh = await self._read(context.attempt_id)
+        fresh = await self._read(context.attempt_id, context.held)
         if fresh is None or {f.id for f in fresh.files} != {f.id for f in context.files}:
             return None
         by_slot: dict[int, list[EpisodeVerdict]] = {}
@@ -459,6 +466,9 @@ class TidyService:
                 continue
             name = slot.official_name
             if await self._occupied(slot, season_id, name):
+                if any(v.file_ref in context.held for v in by_slot[slot_id]):
+                    result.waiting_slots.append(slot_id)
+                    continue
                 await self._wait_for_owner(context, slot_id, by_slot[slot_id])
                 result.waiting_slots.append(slot_id)
                 upgrade = await self._upgrade_of(context, slot, classification)
@@ -483,6 +493,7 @@ class TidyService:
             return True
 
         try:
+            await self._release(context)
             result.op_id = await self.executor.open_op_in_turn(
                 plan, positions=context.positions, reservations=reservations, prepare=members)
         except OpRefused as refused:
@@ -536,6 +547,23 @@ class TidyService:
         if member is None or not ledger_upgrade(release_facts(member), release_facts(active), self.policy):
             return None
         return member.id
+
+    async def _release(self, context: _Context) -> None:
+        """Inside the turn that opens the PLACE: the held files' waiting
+        members go and the files leave their slot, so the PLACE binds them
+        as the tidy does any new file. An exception later in the turn rolls
+        this back with the op."""
+        if not context.held:
+            return
+        refs = sorted(context.held)
+        waiting = (await self.session.scalars(select(SlotMember.id).where(
+            SlotMember.file_ref.in_(refs),
+            SlotMember.disposition == MemberDisposition.AWAITING_OWNER))).all()
+        await EpisodeVersionRepository(self.session).delete_members(list(waiting))
+        await self.session.execute(
+            update(CloudFile).where(CloudFile.id.in_(refs), CloudFile.op_id.is_(None),
+                                    CloudFile.placement == Placement.INBOX)
+            .values(slot_id=None).execution_options(synchronize_session=False))
 
     async def _wait_for_owner(self, context: _Context, slot_id: int, verdicts: list[EpisodeVerdict]) -> None:
         """The episode holds an official video: its new files stay in the
