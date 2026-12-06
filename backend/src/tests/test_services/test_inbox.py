@@ -45,7 +45,7 @@ class TestSubmit:
         assert attempt.state is AttemptState.DOWNLOADING
         assert ib.drive.path_of(attempt.inbox_folder_id) == f"{INBOX}/a/{attempt.id}"
         task = ib.drive.tasks[attempt.pikpak_task_id]
-        assert (task.parent_id, task.url) == (attempt.inbox_folder_id, torrent.url)
+        assert (task.parent_id, task.url) == (attempt.inbox_folder_id, f"magnet:?xt=urn:btih:{torrent.hash}")
         assert attempt.root_file_id == task.root_file_id
         assert [name for name, _ in ib.drive.write_calls] == ["ensure_folder", "create_child_folder", "submit"]
         assert (await ib.repo.manifest(attempt.info_hash))[0] is ManifestSource.TORRENT_FILE

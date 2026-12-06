@@ -30,6 +30,7 @@ from module.domain.ledger_states import (
 from module.domain.media_types import media_extension
 from module.domain.models.ledger import CloudFile
 from module.services.downloader.cloud_drive import SubmitRefused
+from module.services.downloader.pikpak.tasks import extract_hash
 from module.services.inbox import EMPTY_FOLDER_GAP, LISTING_PATIENCE, InventoryNote
 from tests.inbox_helpers import Inbox, ledger_session
 
@@ -74,7 +75,7 @@ class TestRc04RetriesAreSeparateAttempts:
         real = ib.drive.submit
 
         async def submit(url, parent_id):
-            same = [t for t in ib.drive.tasks.values() if t.url == url]
+            same = [t for t in ib.drive.tasks.values() if extract_hash(t.url) == extract_hash(url)]
             if same and reuse:
                 return same[0].state()
             if same:

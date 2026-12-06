@@ -192,6 +192,7 @@ from module.domain.torrent_manifest import (
     ManifestError,
     ManifestFile,
     normalize_info_hash,
+    offline_link,
 )
 from module.repositories.ledger import LedgerRepository
 from module.repositories.torrent import TorrentRepository
@@ -931,7 +932,7 @@ class InboxService:
         says, in its message, to remove the task in PikPak
         (``_duplicate_hint``)."""
         try:
-            return await self.drive.submit(url, folder_id), False
+            return await self.drive.submit(offline_link(url, info_hash), folder_id), False
         except SubmitRefused as e:
             refused = e
         except DriveError as e:

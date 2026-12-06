@@ -55,6 +55,16 @@ def normalize_info_hash(value: str) -> str:
     raise ManifestError(f"not a v1 info-hash: {value!r}")
 
 
+def offline_link(url: str, info_hash: str | None) -> str:
+    """What a cloud drive's offline download is given: ``url`` when it is
+    already a magnet, else the bare magnet of the v1 ``info_hash``. Given
+    an http(s) ``.torrent`` link, PikPak sometimes saves that file instead
+    of downloading the torrent. Without a hash ``url`` is kept."""
+    if not info_hash or url.lower().startswith("magnet:"):
+        return url
+    return f"magnet:?xt=urn:btih:{info_hash}"
+
+
 class _Decoder:
     def __init__(self, data: bytes):
         self.data = data

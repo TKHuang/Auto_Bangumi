@@ -331,6 +331,24 @@ class TestPikPakDownloaderTorrents:
         assert mock_instance.offline_download.call_count == 2
 
     @pytest.mark.asyncio
+    async def test_add_torrents_sends_the_magnet_of_a_torrent_link(
+        self, pikpak_downloader, mock_pikpak_api
+    ):
+        """PikPak may save a .torrent link as a file; a link with a hash goes as its magnet."""
+        _, mock_instance = mock_pikpak_api
+        info_hash = "2e9bab5358cb38225dc5c6636e0a1b833cc06ab0"
+        kept = "magnet:?xt=urn:btih:" + "1" * 40 + "&dn=ep2"
+
+        result = await pikpak_downloader.add_torrents(
+            urls=[f"https://mikanani.me/Download/20261206/{info_hash}.torrent", kept],
+            save_path="Test Series/Season 1",
+        )
+
+        assert result is True
+        sent = [c.kwargs["file_url"] for c in mock_instance.offline_download.await_args_list]
+        assert sent == [f"magnet:?xt=urn:btih:{info_hash}", kept]
+
+    @pytest.mark.asyncio
     async def test_add_torrents_no_urls_returns_false(self, pikpak_downloader):
         """Test add_torrents returns False when no URLs provided."""
         result = await pikpak_downloader.add_torrents(urls=None)

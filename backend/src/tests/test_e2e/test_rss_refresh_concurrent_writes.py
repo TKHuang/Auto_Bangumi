@@ -23,7 +23,7 @@ from module.domain.models.rss import RSSItem
 from module.domain.models.torrent import Torrent
 from module.scheduler.jobs.rss_refresh import rss_refresh_job, run_refresh_once
 from module.services.downloader.pikpak.adapter import PikPakDownloader
-from module.services.downloader.pikpak.tasks import OfflineTasks
+from module.services.downloader.pikpak.tasks import OfflineTasks, extract_hash
 from module.services.downloader.qbittorrent import QBittorrentDownloader
 from module.services.rss_engine import RSSEngine
 from tests.shown_helpers import delete_card, disable_card
@@ -301,15 +301,16 @@ def pikpak_with_mocked_cloud(dl, urls, *, user_task=None):
         ))
 
     async def offline_download(*, file_url, parent_id):
-        if file_url == urls[0] and user_task == "first_add":
+        url = next(u for u in urls if extract_hash(u) == extract_hash(file_url))
+        if url == urls[0] and user_task == "first_add":
             add_user_task()
-        if file_url == urls[1] and user_task == "second_add":
+        if url == urls[1] and user_task == "second_add":
             add_user_task()
         offline.append(dict(
-            id=f"job-{urls.index(file_url)}", file_url=file_url,
+            id=f"job-{urls.index(url)}", file_url=file_url,
             phase="PHASE_TYPE_RUNNING",
         ))
-        if file_url == urls[1]:
+        if url == urls[1]:
             second_add_in_flight.set()
             await asyncio.sleep(0.9)
         return {}
@@ -430,8 +431,7 @@ def test_other_bangumi_collecting_the_same_hash_keeps_its_task(authed_client, mo
 
     wire.offline_list.side_effect = list_then_collect
     dl.torrents_info.side_effect = lambda *a, **k: [
-        SimpleNamespace(hash=t["file_url"].split("/")[-1].removesuffix(".torrent"))
-        for t in offline
+        SimpleNamespace(hash=extract_hash(t["file_url"])) for t in offline
     ]
     with ThreadPoolExecutor(max_workers=1) as pool, patch("module.searcher.SearchTorrent") as search:
         searcher = search.return_value.__enter__.return_value
@@ -453,7 +453,7 @@ def test_other_bangumi_collecting_the_same_hash_keeps_its_task(authed_client, mo
     assert collected[0].status_code == 200
     assert claimed == (1,)
     assert deleted_task_params(wire) == []
-    assert urls[1] in {t["file_url"] for t in offline}
+    assert shared_hash in {extract_hash(t["file_url"]) for t in offline}
 
 
 def pending_torrents(client, size):

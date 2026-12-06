@@ -15,6 +15,7 @@ import httpx
 from module.concurrency.mutation import downloader_change, downloader_read
 
 from ....conf import settings
+from ....domain.torrent_manifest import offline_link
 from ....domain.value_objects import (
     OwnedTorrents,
     TrackedTorrent,
@@ -265,9 +266,10 @@ class PikPakDownloader:
             )
 
         async def _add_single(url: str) -> None:
-            logger.info(f"Adding download to PikPak: {url[:80]}...")
+            link = offline_link(url, extract_hash(url))
+            logger.info(f"Adding download to PikPak: {link[:80]}...")
             result = await self._client.offline_download(
-                file_url=url, parent_id=folder_id
+                file_url=link, parent_id=folder_id
             )
             logger.debug(f"Download added, result: {result}")
 

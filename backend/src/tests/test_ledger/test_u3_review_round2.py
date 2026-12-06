@@ -107,7 +107,7 @@ class TestP1_01AtMostTwoPostsPerAttempt:
         retry = await start(ib, torrent)
         assert (retry.state, retry.problem) == (AttemptState.FAILED, AttemptProblem.TASK_ERROR)
         assert [args for args in calls(ib, "submit") if args[1] == retry.inbox_folder_id] == [
-            (torrent.url, retry.inbox_folder_id)]
+            (f"magnet:?xt=urn:btih:{torrent.hash}", retry.inbox_folder_id)]
 
 
 class TestP1_02OnlyATaskProvenInTheFolderIsKeptOrForgotten:
