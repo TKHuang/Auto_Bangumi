@@ -7,7 +7,10 @@
 * A leftover that still waits can be dismissed: only its row is noted.
 * An old episode whose video went missing (令和 E08) is answered right in
   "Needs you": keep the old record, reject the new release, or fill.
-* Every attempt that waits offers a way out (``abandon``)."""
+* Every attempt that waits offers a way out (``abandon``).
+* One ``POST /ledger/decisions`` shelves every other cut of a filled
+  episode: a shelve moves the episode's version, and the batch's later
+  decisions on it follow that move, never another's."""
 
 from __future__ import annotations
 
@@ -16,10 +19,16 @@ from datetime import datetime
 import pytest
 from sqlalchemy import update
 
+from module.concurrency.mutation import serialized
 from module.domain.ledger_states import AttemptProblem, AttemptState
-from module.domain.models.episode_version import SwapStep, SwapTrigger, VersionSwap
+from module.domain.models.episode_version import (
+    EpisodeSlot,
+    SwapStep,
+    SwapTrigger,
+    VersionSwap,
+)
 from module.domain.models.ledger import DownloadAttempt
-from module.services.ledger_ops import Result
+from module.services.ledger_ops import LedgerOps, Result
 from module.services.legacy_swaps import DISMISSED, LegacySwaps
 from tests.inbox_helpers import LIBRARY
 from tests.test_ledger import test_legacy_fill as fills
@@ -199,3 +208,146 @@ class TestEveryWaitingAttemptHasAWayOut:
             assert (await u5a_attention.attention(owner))["attempts"] == []
             (row,) = await owner.rows(DownloadAttempt, DownloadAttempt.id == attempt_id)
             assert AttemptState(row.state) is AttemptState.ABANDONED
+
+
+THREE_CUTS = {**fills.CUTS, "[A] Show - 01 [Director's Cut].mkv": (1100, fills.MKV)}
+
+
+async def two_cuts_waiting(lib, api):
+    """EP01 filled with its uncensored cut through the owner's retry, so
+    its two other cuts still wait in the inbox beside it."""
+    old = await lib.old_episode(number=1)
+    lib.drive.vanish(old.file_id)
+    _, attempt = await lib.single("[A] Show - 01", files=THREE_CUTS, salt="three-cuts")
+    assert (await lib.tidy_attempt(attempt)).waiting_slots == [old.slot_id]
+    shown = await fills.audited(lib, api, old)
+    chosen = fills.cut(shown, "uncensored")
+    fills.refuse_the_season_move(lib)
+    refused = (await fills.fill(api, old, fills.fill_body(shown, chosen["member_id"]))).json()
+    lib.drive.on_call = None
+    assert (refused["result"], refused["code"]) == ("needs_owner", "write_refused")
+    assert (await fills.retry(api, refused["op_id"])).json()["result"] == "done"
+    shown = await lib.view(old.slot_id)
+    assert shown["active"]["member_id"] == chosen["member_id"]
+    assert len(shown["awaiting"]) == 2 and all(m["extra_cut"] for m in shown["awaiting"])
+    lib.drive.write_calls.clear()
+    return old, shown, chosen
+
+
+def decision(old, member: dict, action: str, version: int) -> dict:
+    return {"slot_id": old.slot_id, "member_id": member["member_id"], "action": action, "shown_slot_version": version}
+
+
+async def decide(api, items: list[dict]) -> list[dict]:
+    reply = await api.post("/api/v1/ledger/decisions", json={"items": items})
+    assert reply.status_code == 200
+    return reply.json()["results"]
+
+
+def bump_after_first(lib, monkeypatch) -> None:
+    """Another request changes the episode once the batch's first decision
+    is answered, before its second."""
+    answered = []
+    decide_one = LedgerOps.decide
+
+    async def bumped(self, item):
+        if answered:
+            async with serialized(lib.session):
+                await lib.session.execute(update(EpisodeSlot).where(EpisodeSlot.id == item.slot_id)
+                                          .values(version=EpisodeSlot.version + 1))
+                await lib.session.commit()
+        found = await decide_one(self, item)
+        answered.append(found)
+        return found
+
+    monkeypatch.setattr(LedgerOps, "decide", bumped)
+
+
+class TestOneBatchShelvesEveryOtherCut:
+    async def test_both_cuts_go_to_the_shelf_and_the_official_video_stays(self, lib, api):
+        old, shown, chosen = await two_cuts_waiting(lib, api)
+        official = lib.drive.path_of(chosen["file"]["file_id"])
+
+        results = await decide(api, [decision(old, m, "shelve", shown["slot_version"]) for m in shown["awaiting"]])
+
+        assert [(r["result"], r["code"]) for r in results] == [("done", None), ("done", None)]
+        after = await lib.view(old.slot_id)
+        assert after["awaiting"] == [] and not after["has_new_version"]
+        assert after["active"]["member_id"] == chosen["member_id"]
+        assert lib.drive.path_of(chosen["file"]["file_id"]) == official == f"{fills.SEASON}/Show S01E01.mkv"
+        assert {m["member_id"] for m in after["shelf"]} == {m["member_id"] for m in shown["awaiting"]}
+        for m in shown["awaiting"]:
+            assert lib.drive.path_of(m["file"]["file_id"]).startswith(f"{fills.SEASON}/.versions/Show S01E01 - ")
+        assert after["slot_version"] == shown["slot_version"] + 2
+
+    async def test_another_change_between_the_two_still_conflicts(self, lib, api, monkeypatch):
+        old, shown, _ = await two_cuts_waiting(lib, api)
+        first, second = shown["awaiting"]
+        bump_after_first(lib, monkeypatch)
+
+        results = await decide(api, [decision(old, m, "shelve", shown["slot_version"]) for m in (first, second)])
+
+        assert [r["result"] for r in results] == ["done", "conflict"]
+        assert results[1]["code"] == "version_conflict"
+        assert fills.moved(lib) == {first["file"]["file_id"]}
+        assert lib.drive.path_of(second["file"]["file_id"]).startswith(f"{fills.INBOX}/")
+        (waiting,) = (await lib.view(old.slot_id))["awaiting"]
+        assert waiting["member_id"] == second["member_id"]
+
+    async def test_a_stale_page_moves_nothing(self, lib, api):
+        old, shown, _ = await two_cuts_waiting(lib, api)
+
+        results = await decide(api, [decision(old, m, "shelve", shown["slot_version"] - 1)
+                                     for m in shown["awaiting"]])
+
+        assert [(r["result"], r["code"]) for r in results] == [("conflict", "version_conflict")] * 2
+        assert lib.drive.write_calls == []
+        after = await lib.view(old.slot_id)
+        assert after["slot_version"] == shown["slot_version"] and len(after["awaiting"]) == 2
+
+    async def test_a_decision_that_showed_another_version_is_not_carried(self, lib, api):
+        old, shown, _ = await two_cuts_waiting(lib, api)
+        first, second = shown["awaiting"]
+
+        results = await decide(api, [decision(old, first, "shelve", shown["slot_version"]),
+                                     decision(old, second, "shelve", shown["slot_version"] - 1)])
+
+        assert [r["result"] for r in results] == ["done", "conflict"]
+        assert fills.moved(lib) == {first["file"]["file_id"]}
+
+    async def test_reject_one_cut_and_shelve_the_other(self, lib, api):
+        old, shown, chosen = await two_cuts_waiting(lib, api)
+        rejected, shelved = shown["awaiting"]
+
+        results = await decide(api, [decision(old, shelved, "shelve", shown["slot_version"]),
+                                     decision(old, rejected, "reject", shown["slot_version"])])
+
+        assert [r["result"] for r in results] == ["done", "done"]
+        after = await lib.view(old.slot_id)
+        assert after["awaiting"] == [] and after["active"]["member_id"] == chosen["member_id"]
+        assert [m["member_id"] for m in after["shelf"]] == [shelved["member_id"]]
+        assert lib.drive.nodes[rejected["file"]["file_id"]].trashed
+        assert lib.drive.path_of(shelved["file"]["file_id"]).startswith(f"{fills.SEASON}/.versions/")
+
+    async def test_shelve_one_cut_and_replace_with_the_other(self, lib, api):
+        old, shown, chosen = await two_cuts_waiting(lib, api)
+        shelved, picked = shown["awaiting"]
+
+        results = await decide(api, [decision(old, picked, "replace", shown["slot_version"]),
+                                     decision(old, shelved, "shelve", shown["slot_version"])])
+
+        assert [r["result"] for r in results] == ["done", "done"]
+        after = await lib.view(old.slot_id)
+        assert after["active"]["member_id"] == picked["member_id"] and after["awaiting"] == []
+        assert {m["member_id"] for m in after["shelf"]} == {shelved["member_id"], chosen["member_id"]}
+        assert lib.drive.path_of(picked["file"]["file_id"]) == f"{fills.SEASON}/Show S01E01.mkv"
+
+    async def test_after_a_replace_the_batch_carries_no_version(self, lib, api):
+        old, shown, _ = await two_cuts_waiting(lib, api)
+        first, second = shown["awaiting"]
+
+        results = await decide(api, [decision(old, m, "replace", shown["slot_version"]) for m in (first, second)])
+
+        assert [r["result"] for r in results] == ["done", "conflict"]
+        assert results[1]["code"] == "version_conflict"
+        assert (await lib.view(old.slot_id))["active"]["member_id"] == first["member_id"]

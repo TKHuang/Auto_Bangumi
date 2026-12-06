@@ -55,7 +55,7 @@ import logging
 import posixpath
 from collections.abc import AsyncIterator, Collection, Iterable, Sequence
 from contextlib import asynccontextmanager
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import datetime, timezone
 from enum import Enum
 from typing import Any, Optional, Union
@@ -232,6 +232,47 @@ def _conflict(action: str, code: str, detail: str = "", **ids) -> Decision:
     return Decision(action, Result.CONFLICT, code=code, detail=detail, **ids)
 
 
+@dataclass
+class _BatchVersions:
+    """The version each episode's decisions in one batch are sent at.
+
+    A shelve moves its episode's version by exactly one, in the turn that
+    opens its op, after that turn read the episode at the version it was
+    sent (``_moved_version``); no other decision of a batch moves it before
+    the official video changes. So a later decision on the episode that
+    showed the batch's first version is sent at the version the batch's own
+    shelves moved it to, and still conflicts when anyone else moved it. Not
+    carried: a decision sent at another version, one about a release the
+    batch shelved, and every one after a decision that may have moved the
+    episode otherwise (a replace or switch changes the official video; a
+    drive error leaves unknown whether the op opened)."""
+
+    shown: dict[int, int] = field(default_factory=dict)
+    moved_to: dict[int, Optional[int]] = field(default_factory=dict)
+    shelved: set[int] = field(default_factory=set)
+
+    def sent(self, item: DecisionItem) -> DecisionItem:
+        if item.shown_slot_version is None:
+            return item
+        shown = self.shown.setdefault(item.slot_id, item.shown_slot_version)
+        now = self.moved_to.get(item.slot_id, shown)
+        if item.shown_slot_version != shown or now is None or item.member_id in self.shelved:
+            return item
+        return replace(item, shown_slot_version=now)
+
+    def answered(self, sent: DecisionItem, decision: Decision) -> None:
+        action = Action(sent.action)
+        opened = decision.op_id is not None
+        unknown = decision.code == "drive_error"
+        if action is Action.SHELVE and opened:
+            now = self.moved_to.get(sent.slot_id, self.shown.get(sent.slot_id))
+            on_track = sent.shown_slot_version is not None and sent.shown_slot_version == now
+            self.moved_to[sent.slot_id] = sent.shown_slot_version + 1 if on_track else None
+            self.shelved.add(sent.member_id)
+        elif action in (Action.SHELVE, Action.REPLACE, Action.SWITCH) and (opened or unknown):
+            self.moved_to[sent.slot_id] = None
+
+
 class LedgerOps:
     """The owner's decisions on one drive's account."""
 
@@ -258,17 +299,20 @@ class LedgerOps:
     async def decide_many(self, items: Sequence[DecisionItem]) -> list[Decision]:
         """Each item on its own, rejects first (a cut the owner does not want
         is then no sibling of a replace), then keeps, shelves, switches, replaces;
-        answered in the order sent."""
+        answered in the order sent. A shelve's move of the episode's version
+        carries to the batch's later decisions on it (``_BatchVersions``)."""
         order = {Action.REJECT: 0, Action.KEEP: 1, Action.TAKE_BACK: 2, Action.SHELVE: 3, Action.SWITCH: 4,
                  Action.REPLACE: 5}
+        versions = _BatchVersions()
         answers: dict[int, Decision] = {}
         for index in sorted(range(len(items)), key=lambda i: (order[items[i].action], i)):
-            item = items[index]
+            item = versions.sent(items[index])
             try:
                 answers[index] = await self.decide(item)
             except DriveError as e:
                 answers[index] = Decision(item.action.value, Result.WAITING, item.slot_id, item.member_id,
                                           code="drive_error", detail=str(e))
+            versions.answered(item, answers[index])
         return [answers[i] for i in range(len(items))]
 
     async def decide(self, item: DecisionItem) -> Decision:
