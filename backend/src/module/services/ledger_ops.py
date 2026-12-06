@@ -241,11 +241,12 @@ class _BatchVersions:
     sent (``_moved_version``); no other decision of a batch moves it before
     the official video changes. So a later decision on the episode that
     showed the batch's first version is sent at the version the batch's own
-    shelves moved it to, and still conflicts when anyone else moved it. Not
-    carried: a decision sent at another version, one about a release the
-    batch shelved, and every one after a decision that may have moved the
-    episode otherwise (a replace or switch changes the official video; a
-    drive error leaves unknown whether the op opened)."""
+    finished shelves moved it to, and still conflicts when anyone else
+    moved it. Not carried: a decision sent at another version, one about a
+    release the batch shelved, and every one after a decision that may have
+    moved the episode otherwise (a replace or switch changes the official
+    video; a shelve that opened its op and did not finish leaves it
+    unfinished; a drive error leaves unknown whether the op opened)."""
 
     shown: dict[int, int] = field(default_factory=dict)
     moved_to: dict[int, Optional[int]] = field(default_factory=dict)
@@ -264,7 +265,7 @@ class _BatchVersions:
         action = Action(sent.action)
         opened = decision.op_id is not None
         unknown = decision.code == "drive_error"
-        if action is Action.SHELVE and opened:
+        if action is Action.SHELVE and opened and decision.result is Result.DONE:
             now = self.moved_to.get(sent.slot_id, self.shown.get(sent.slot_id))
             on_track = sent.shown_slot_version is not None and sent.shown_slot_version == now
             self.moved_to[sent.slot_id] = sent.shown_slot_version + 1 if on_track else None

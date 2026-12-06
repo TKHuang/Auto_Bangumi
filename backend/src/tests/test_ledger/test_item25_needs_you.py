@@ -351,3 +351,57 @@ class TestOneBatchShelvesEveryOtherCut:
         assert [r["result"] for r in results] == ["done", "conflict"]
         assert results[1]["code"] == "version_conflict"
         assert (await lib.view(old.slot_id))["active"]["member_id"] == first["member_id"]
+
+
+def stop_the_first_shelve(lib, mode: str) -> None:
+    """The drive fails the batch's first rename once: the shelve opened its
+    op and moved its release to ``prepared/``, then stops unfinished."""
+    stopped: list[tuple] = []
+
+    def stop(name: str, args: tuple) -> None:
+        if name == "rename" and not stopped:
+            stopped.append(args)
+            lib.drive.fail_next_write(mode)
+
+    lib.drive.on_call = stop
+
+
+def writes_after_first(lib, monkeypatch) -> list[int]:
+    """How many drive writes there were once the batch's first decision was answered."""
+    counted: list[int] = []
+    decide_one = LedgerOps.decide
+
+    async def counting(self, item):
+        found = await decide_one(self, item)
+        if not counted:
+            counted.append(len(lib.drive.write_calls))
+        return found
+
+    monkeypatch.setattr(LedgerOps, "decide", counting)
+    return counted
+
+
+class TestAnUnfinishedShelveCarriesNoVersion:
+    @pytest.mark.parametrize("mode, result", [("refuse", "needs_owner"), ("lost", "waiting")])
+    @pytest.mark.parametrize("then", ["shelve", "replace"])
+    async def test_the_next_decision_on_the_episode_conflicts_and_writes_nothing(
+            self, lib, api, monkeypatch, mode, result, then):
+        old, shown, chosen = await two_cuts_waiting(lib, api)
+        first, second = shown["awaiting"]
+        official = lib.drive.path_of(chosen["file"]["file_id"])
+        stop_the_first_shelve(lib, mode)
+        counted = writes_after_first(lib, monkeypatch)
+
+        results = await decide(api, [decision(old, first, "shelve", shown["slot_version"]),
+                                     decision(old, second, then, shown["slot_version"])])
+        lib.drive.on_call = None
+
+        assert results[0]["result"] == result and results[0]["op_id"] is not None
+        assert (results[1]["result"], results[1]["code"]) == ("conflict", "version_conflict")
+        assert len(lib.drive.write_calls) == counted[0]
+        assert fills.moved(lib) == {first["file"]["file_id"]}
+        assert lib.drive.path_of(chosen["file"]["file_id"]) == official == f"{fills.SEASON}/Show S01E01.mkv"
+        assert lib.drive.path_of(second["file"]["file_id"]).startswith(f"{fills.INBOX}/")
+        after = await lib.view(old.slot_id)
+        assert after["active"]["member_id"] == chosen["member_id"]
+        assert second["member_id"] in {m["member_id"] for m in after["awaiting"]}
