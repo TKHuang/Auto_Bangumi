@@ -10,6 +10,7 @@ shot() { b screenshot "$OUT/$1.png" > /dev/null; b snapshot > "$OUT/$1.txt"; }
 text() { printf '%s' "document.querySelector('$1')?.innerText ?? ''" | b eval --stdin; }
 count() { printf '%s' "document.querySelectorAll('$1').length" | b eval --stdin; }
 must() { printf '%s' "$1" | grep -q -- "$2" || { echo "FAIL: $3 (got: $1)"; exit 1; }; echo "PASS $3"; }
+mustnot() { if printf '%s' "$1" | grep -q -- "$2"; then echo "FAIL: $3 (got: $1)"; exit 1; fi; echo "PASS $3"; }
 lang() { printf '%s' "localStorage.setItem('lang', '$1')" | b eval --stdin > /dev/null; b reload > /dev/null; b wait '[data-testid=tab-new]' > /dev/null; }
 tab() { b scrollintoview "[data-testid=tab-$1]" > /dev/null; b click "[data-testid=tab-$1]" > /dev/null; sleep 1; }
 size() { b set viewport "$1" "$2" > /dev/null; }
@@ -56,6 +57,19 @@ done
 lang en
 size 1440 900
 tab new
+E19=$(episode 19)
+b scrollintoview "$E19" > /dev/null
+printf '%s' "[...document.querySelectorAll('$E19 [data-testid^=awaiting-]')].find((row) => row.innerText.includes('[TV]')).querySelector('[data-testid=pick-place]').click()" | b eval --stdin > /dev/null
+must "$(text '[data-testid=ledger-batch-bar]')" 'place 1' 'Place this on the TV cut of E19 is one pick'
+apply
+must "$(text '[data-testid=ledger-confirm]')" 'Show - 19 \[TV\].mkv' 'the confirmation names the TV cut'
+must "$(text 'body')" 'Confirm 1 decision' 'one pick reads "Confirm 1 decision"'
+mustnot "$(text 'body')" 'Confirm 1 decisions' 'and never "Confirm 1 decisions"'
+shot desktop-en-03a-new-place-tv-cut-confirm
+send
+placed=$(curl -fsS --noproxy '*' "$ENDPOINT/__verify/state" | python3 -c "import json, sys; s = json.load(sys.stdin); c = s['episodes']['19']['cuts']; print(s['paths'][c['TV']], s['paths'][c['Uncensored']])")
+must "$placed" '^/Bangumi-dev/Show/Season 1/Show S01E19.mkv /Bangumi-dev/Show/Season 1/.versions/' 'E19: the TV cut the owner picked is the official video, the uncensored cut is on .versions/'
+b click '[data-testid=results-dismiss]' > /dev/null
 must "$(count "$E16 [data-testid=pick-replace]")" '^0$' 'E16 (orphan) offers no disabled Replace'
 must "$(count "$E16 [data-testid=pick-place]")" '^1$' 'E16 offers Place this'
 must "$(text "$E16 [data-testid=official-note]")" 'Place this' 'E16 says in plain words what Place does'

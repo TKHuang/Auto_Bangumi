@@ -146,7 +146,13 @@ watch(verifying, (now) => {
 
   <ab-popup
     v-model:show="confirming"
-    :title="$t('ledger.batch.confirm_title', { count: confirmed.length })"
+    :title="
+      $t(
+        'ledger.batch.confirm_title',
+        { count: confirmed.length },
+        confirmed.length
+      )
+    "
     css="lg-popup w-640 max-w-92vw"
   >
     <div class="lg-confirm" data-testid="ledger-confirm">

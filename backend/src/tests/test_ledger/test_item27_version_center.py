@@ -35,6 +35,7 @@ from module.domain.ledger_states import (
 from module.domain.models.episode_version import EpisodeSlot, SlotMember
 from module.domain.models.ledger import CloudFile, LedgerOp
 from module.domain.models.torrent import Torrent
+from tests.ledger_ops_helpers import MKV
 from tests.test_ledger import test_item25_needs_you as item25
 from tests.test_ledger import test_legacy_fill as fills
 from tests.test_ledger import test_u6_legacy_binding_api as binding_api
@@ -43,6 +44,7 @@ from tests.tidy_helpers import SEASON
 lib = binding_api.lib
 api = binding_api.api
 
+SRT = "application/x-subrip"
 EP3 = "[A] Show - 03 [1080p].mkv"
 LATER = "[B] Show - 03 [1080p].mkv"
 OFFICIAL = "Show S01E03.mkv"
@@ -192,6 +194,53 @@ class TestPlaceAnEpisodeWithNoOfficialVideo:
 
         assert [(r["result"], r["code"]) for r in results] == [("refused", "episode_has_official")]
         assert lib.drive.write_calls == []
+
+
+async def two_cuts_orphaned(lib):
+    """E03 played a ledger video whose torrent was then deleted and its file
+    removed in PikPak; one later download of group B brings a TV and an
+    uncensored cut, each with its own subtitle, both waiting."""
+    first, _ = await lib.placed(EP3)
+    slot = await lib.slot()
+    (old,) = await official_videos(lib, slot.id)
+    files = {"[B] Show - 03 [TV].mkv": (900, MKV), "[B] Show - 03 [Uncensored].mkv": (1000, MKV),
+             "[B] Show - 03 [TV].eng.srt": (31, SRT), "[B] Show - 03 [Uncensored].eng.srt": (42, SRT)}
+    _, attempt = await lib.single("[B] Show - 03", files=files, group="B", salt="orphan-two-cuts")
+    assert (await lib.tidy_attempt(attempt)).waiting_slots == [slot.id]
+    await write(lib, delete(Torrent).where(Torrent.id == first.id))
+    await lib.drive.trash(old.file_id)
+    return slot
+
+
+class TestPlaceTheCutTheOwnerPicked:
+    """Place this puts the very video the owner picked under the official
+    name, never the tidy's uncensored-first pick of the same download; the
+    other cut goes to .versions/ and only the picked cut's subtitle takes
+    the official name (Item 27 fix 1, the independent verify)."""
+
+    @pytest.mark.parametrize(("picked", "other"), [("tv", "uncensored"), ("uncensored", "tv")])
+    async def test_place_this_places_the_selected_cut_of_one_download(self, lib, api, picked, other):
+        slot = await two_cuts_orphaned(lib)
+        shown = await lib.view(slot.id)
+        assert shown["active"] is None
+        chosen, sibling = fills.cut(shown, picked), fills.cut(shown, other)
+
+        results = await item25.decide(api, [{"slot_id": slot.id, "member_id": chosen["member_id"],
+                                             "action": "place", "shown_slot_version": shown["slot_version"]}])
+
+        assert [(r["action"], r["result"]) for r in results] == [("place", "done")]
+        after = await lib.view(slot.id)
+        assert after["active"]["file"]["file_id"] == chosen["file"]["file_id"]
+        assert lib.drive.path_of(chosen["file"]["file_id"]) == f"{SEASON}/{OFFICIAL}"
+        assert [m["file"]["file_id"] for m in after["shelf"]] == [sibling["file"]["file_id"]]
+        assert lib.drive.path_of(sibling["file"]["file_id"]).startswith(f"{SEASON}/.versions/")
+        assert after["awaiting"] == []
+        subtitle = {"tv": "[B] Show - 03 [TV].eng.srt", "uncensored": "[B] Show - 03 [Uncensored].eng.srt"}
+        official_subtitles = await lib.rows(CloudFile, CloudFile.slot_id == slot.id,
+                                            CloudFile.placement == Placement.OFFICIAL,
+                                            CloudFile.kind == FileKind.SUBTITLE)
+        assert [f.source_rel_path.rsplit("/", 1)[-1] for f in official_subtitles] == [subtitle[picked]]
+        assert lib.names(SEASON).count("Show S01E03.eng.srt") == 1
 
 
 class TestDiscardAStoppedPlace:

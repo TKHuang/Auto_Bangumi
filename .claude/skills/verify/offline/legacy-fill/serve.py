@@ -20,7 +20,9 @@ official name a file the ledger does not know holds, so the tidy's PLACE
 stopped ``name_taken`` (prod ops 24–31); E16 played a ledger video whose
 torrent was then deleted while another group's release waited, the old file
 no longer in PikPak (prod slot 923); E17 and E18 an old version with no file,
-looked at, with one release waiting (Fill all)."""
+looked at, with one release waiting (Fill all); E19 the same orphan as E16
+whose waiting download brings a TV and an uncensored cut (Place this on the
+TV cut must place the TV cut)."""
 
 import argparse
 import json
@@ -206,6 +208,17 @@ async def item27(session, lib):
         await lib.tidy_attempt(attempt)
         await lib.audit(old.slot_id)
         episodes[number] = {"slot": old.slot_id, "old_member": old.member_id}
+    first, attempt = await lib.placed("[A] Show - 19 [1080p].mkv", salt="orphan19")
+    (played,) = await lib.ledger(attempt)
+    cuts = {f"[B] Show - 19 [{label}].mkv": (size, MKV) for label, size in (("TV", 900), ("Uncensored", 1000))}
+    _, later = await lib.single("[B] Show - 19", files=cuts, group="B", salt="orphan19b")
+    await lib.tidy_attempt(later)
+    async with serialized(session):
+        await session.execute(delete(Torrent).where(Torrent.id == first.id))
+        await session.commit()
+    drive.vanish(played.file_id)
+    cut_ids = {"TV" if "[TV]" in f.source_rel_path else "Uncensored": f.file_id for f in await lib.ledger(later)}
+    episodes[19] = {"slot": (await lib.slot("E19")).id, "attempt": later, "cuts": cut_ids}
 
 
 app.router.lifespan_context = fixture_lifespan

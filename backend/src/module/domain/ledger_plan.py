@@ -334,10 +334,13 @@ def plan_place(
     files: Sequence[LedgerFile],
     targets: Mapping[int, SlotTarget],
     trigger: OpTrigger = OpTrigger.AUTO,
+    chosen: Optional[Mapping[int, int]] = None,
 ) -> PlanResult:
     """First placement of an attempt's videos in the slots of ``targets``
     (slots with no official video yet). One video of each episode takes the
-    official name (uncensored first); its other editions and extras go to
+    official name: the one ``chosen`` names for the slot (the owner's
+    "Place this", refused ``chosen_not_of_episode`` unless it is a video of
+    the episode), else uncensored first; its other editions and extras go to
     ``.versions/``; subtitles of the official video follow, not required:
     those the classification ties to it (``video_ref``) first, then those
     of the episode tied to no video, unless their name writes another
@@ -362,12 +365,17 @@ def plan_place(
         target = targets[slot_id]
         videos = [v for v in classification.videos_of(slot_id) if v.file_ref in authorized]
         full = [v for v in videos if not v.extra]
-        if not full:
+        picked = (chosen or {}).get(slot_id)
+        if picked is not None:
+            _require(any(v.file_ref == picked for v in videos), "chosen_not_of_episode", str(picked))
+            official_ref = picked
+        elif not full:
             continue
-        official_ref = full[0].file_ref if len(full) == 1 else pick_official(
-            [(v.file_ref, v.edition or EditionKind.OTHER, authorized[v.file_ref].size) for v in full]
-        )
-        official_edition = next(v.edition for v in full if v.file_ref == official_ref)
+        else:
+            official_ref = full[0].file_ref if len(full) == 1 else pick_official(
+                [(v.file_ref, v.edition or EditionKind.OTHER, authorized[v.file_ref].size) for v in full]
+            )
+        official_edition = next(v.edition for v in videos if v.file_ref == official_ref)
         _swap_in(b, target, authorized[official_ref], None, None)
         shelf = _Shelf(target)
         for v in videos:

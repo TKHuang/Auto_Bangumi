@@ -64,7 +64,7 @@ from __future__ import annotations
 
 import logging
 import posixpath
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Mapping
 from contextlib import asynccontextmanager
 from dataclasses import dataclass, field
 from typing import Optional
@@ -267,8 +267,11 @@ class TidyService:
             except DriveError as e:
                 logger.warning("[tidy] attempt %s waits: %s", attempt_id, e)
 
-    async def tidy(self, attempt_id: int) -> Optional[TidyResult]:
-        """Tidy one complete attempt; None when it has nothing to tidy now."""
+    async def tidy(self, attempt_id: int, *, chosen: Optional[Mapping[int, int]] = None) -> Optional[TidyResult]:
+        """Tidy one complete attempt; None when it has nothing to tidy now.
+        ``chosen``: the official video the owner picked for a slot (slot id to
+        ledger file id, ``LedgerOps.place``) instead of the uncensored-first
+        pick."""
         async with self._turn():
             context = await self._read(attempt_id)
         if context is None:
@@ -304,7 +307,8 @@ class TidyService:
             season_id = await self.drive.ensure_folder(clean_cloud_path(context.save_path))
             versions_id, shelf_taken = await self._versions(context, classification, slots)
             async with self._turn():
-                result = await self._open(context, classification, slots, season_id, versions_id, shelf_taken)
+                result = await self._open(context, classification, slots, season_id, versions_id, shelf_taken,
+                                          chosen)
             if result is not None and result.op_id is not None:
                 result.op_state = await self.executor.run(result.op_id)
             for slot_id, member_id in (result.upgrades if result is not None else []):
@@ -429,7 +433,8 @@ class TidyService:
         return folder, frozenset(entry.name for _, entry in listing.entries)
 
     async def _open(self, context: _Context, classification: Classification, slots: dict, season_id: str,
-                    versions_id: str, shelf_taken: frozenset[str]) -> Optional[TidyResult]:
+                    versions_id: str, shelf_taken: frozenset[str],
+                    chosen: Optional[Mapping[int, int]] = None) -> Optional[TidyResult]:
         """Inside one turn: what each episode is now, the waiting files'
         members, then the PLACE op with its members and names."""
         fresh = await self._read(context.attempt_id)
@@ -465,7 +470,8 @@ class TidyService:
         if not targets:
             return result
         handed = {v.file_ref for slot_id in targets for v in by_slot[slot_id]}
-        plan = plan_place(context.attempt_id, classification, [f for f in context.files if f.id in handed], targets)
+        plan = plan_place(context.attempt_id, classification, [f for f in context.files if f.id in handed], targets,
+                          chosen=chosen)
         if isinstance(plan, Refused):
             logger.warning("[tidy] attempt %s: no PLACE (%s %s)", context.attempt_id, plan.reason, plan.detail)
             return result

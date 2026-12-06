@@ -142,4 +142,20 @@ for number in (17, 18):
     assert view(number)["awaiting"] == []
 passed("fill of E17 and E18 in one /decisions request: both under their official names", results)
 
+shown = view(19)
+assert shown["active"] is None and len(shown["awaiting"]) == 2, shown
+cuts = {m["edition_kind"]: m for m in shown["awaiting"]}
+tv, uncensored = cuts["tv"], cuts["uncensored"]
+(placed,) = decide([{"slot_id": shown["slot_id"], "member_id": tv["member_id"], "action": "place",
+                     "shown_slot_version": shown["slot_version"]}])
+assert (placed["action"], placed["result"]) == ("place", "done"), placed
+after = view(19)
+assert after["active"]["file"]["file_id"] == tv["file"]["file_id"], after["active"]
+assert [m["file"]["file_id"] for m in after["shelf"]] == [uncensored["file"]["file_id"]], after["shelf"]
+now = state()
+assert now["paths"][tv["file"]["file_id"]] == f"{SEASON}/Show S01E19.mkv", now["paths"].get(tv["file"]["file_id"])
+assert now["paths"][uncensored["file"]["file_id"]].startswith(f"{SEASON}/.versions/")
+passed("E19 (two cuts of one download): Place this on the TV cut puts the TV cut under the official name "
+       "and the uncensored cut on .versions/", after)
+
 print("ALL ITEM 27 API CHECKS PASSED", flush=True)

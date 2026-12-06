@@ -1079,7 +1079,7 @@
       "clear": "Clear",
       "apply": "Send {count} together",
       "sending": "Sending {count}. A slow cloud can take tens of seconds…",
-      "confirm_title": "Confirm {count} decisions",
+      "confirm_title": "Confirm {count} decision | Confirm {count} decisions",
       "confirm": "Send {count}",
       "swap_risk": "A replacement first moves the video in use to a holding folder. If the cloud stays silent for long, the system stops, the episode may have no playable video for a while, and only a re-check is possible.",
       "swap_subtitles": "Old external subtitles the ledger has no record of stay where they are in the season folder; they are not moved or deleted. A player may still pick them up. When one has the new subtitle's name, the new subtitle cannot go in and waits under Needs you.",

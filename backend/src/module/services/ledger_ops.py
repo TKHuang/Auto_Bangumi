@@ -314,7 +314,7 @@ class LedgerOps:
         self.executor = executor or LedgerExecutor(session, drive, library_path=library_path, inbox=inbox)
         self.legacy: Any = None
         """``LegacyBinding`` for a batch's ``fill``; set by ``TidyService``."""
-        self.retidy: Optional[Callable[[int], Awaitable[Any]]] = None
+        self.retidy: Optional[Callable[..., Awaitable[Any]]] = None
         """``TidyService.tidy`` for ``place``; set by ``TidyService``."""
 
     @asynccontextmanager
@@ -919,8 +919,10 @@ class LedgerOps:
         """Put a waiting release of an episode that has no official video
         under its official name: the release's files of the episode go back
         to the tidy (no longer bound to it, their waiting members gone) and
-        the tidy runs now, as for a download that just completed. Its PLACE
-        moves nothing over a file that holds the name (``name_taken``)."""
+        the tidy runs now, as for a download that just completed, with the
+        picked video as the episode's official one (``plan_place`` ``chosen``):
+        the release's other cuts go to ``.versions/``. Its PLACE moves nothing
+        over a file that holds the name (``name_taken``)."""
         action = Action.PLACE.value
         ids = dict(slot_id=slot_id, member_id=member_id)
         if self.retidy is None:
@@ -930,18 +932,18 @@ class LedgerOps:
                 found = await self._place_inputs(slot_id, member_id, shown_slot_version)
                 if isinstance(found, Decision):
                     return found
-                attempt_id, refs = found
+                attempt_id, refs, video_ref = found
                 waiting = await self._members_by_file(refs)
                 await EpisodeVersionRepository(self.session).delete_members([m.id for m in waiting.values()])
                 await self.session.execute(
                     update(CloudFile).where(CloudFile.id.in_(refs), CloudFile.op_id.is_(None),
                                             CloudFile.placement == Placement.INBOX)
                     .values(slot_id=None).execution_options(synchronize_session=False))
-            result = await self.retidy(attempt_id)
+            result = await self.retidy(attempt_id, chosen={slot_id: video_ref})
         return await self._placed(action, slot_id, member_id, result)
 
     async def _place_inputs(self, slot_id: int, member_id: int,
-                            shown: Optional[int]) -> Union[Decision, tuple[int, list[int]]]:
+                            shown: Optional[int]) -> Union[Decision, tuple[int, list[int], int]]:
         action = Action.PLACE.value
         ids = dict(slot_id=slot_id, member_id=member_id)
         found = await self._slot(action, slot_id, member_id, shown)
@@ -971,7 +973,7 @@ class LedgerOps:
             return _refused(action, "torrent_gone", "the release's torrent is no longer in a card", **ids)
         rows = await self._rows(CloudFile.attempt_id == video.attempt_id, CloudFile.slot_id == slot.id,
                                 CloudFile.placement == Placement.INBOX, CloudFile.op_id.is_(None))
-        return video.attempt_id, [r.id for r in rows]
+        return video.attempt_id, [r.id for r in rows], video.id
 
     async def _placed(self, action: str, slot_id: int, member_id: int, result: Any) -> Decision:
         """What the tidy did with the release ``place`` gave back to it."""
