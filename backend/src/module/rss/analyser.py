@@ -239,6 +239,11 @@ class RSSAnalyser(TitleParser):
     ) -> BangumiCandidate | ResponseModel:
         """Convert an RSS link to a Bangumi object.
 
+        Analysis ignores the filters and download does not, on purpose: one
+        torrent identifies the bangumi, so a batch-only feed is fetched again
+        without filters. The new bangumi still copies the global filter, so
+        that batch is parsed but not downloaded; keep the filters at download.
+
         Args:
             rss: RSSItem to parse.
             official_title: Optional manual title override. When provided, skips raw_parser

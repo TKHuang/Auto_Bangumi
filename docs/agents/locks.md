@@ -22,7 +22,7 @@ Every change that adds, deletes, moves or renames a downloader task or file hold
 - `yielding(downloader, session)` wraps a downloader so that every call hands the queue back (renamer, version swaps).
 - Recording that a task is downloaded or moved, and moving or deleting torrent rows that stand for tasks (merge, undo, recreate, delete, re-download), happens only in the lane. So a delete that reads in the lane which hashes it owns sees every task another path could add meanwhile.
 - A lane change names the cards it works on (`downloader_lane(cards=)`, or `changing(session, cards=, downloader=)`). Another change of those cards (`serialized(session, cards=)`, `cards_free`) waits until it is done, so an edit never lands between a save's file move and its write. Changes of other cards do not wait.
-- Never await the downloader with a write pending (`backend/AGENTS.md`). A downloader that answers a delete with False raises `DownloaderRefused`: keep the rows and the card, answer 502, and let the owner retry.
+- Never await the downloader with a write pending: read, commit, call the downloader, then make a short write and commit. SQLite has one write lock, and a WebUI write that waits for it past `busy_timeout` fails with `database is locked`. A downloader that answers a delete with False raises `DownloaderRefused`: keep the rows and the card, answer 502, and let the owner retry.
 - Do not undo a submit after the fact instead of waiting: the downloader matches tasks by hash, so the undo also removes a task the user or another subscription added for that hash meanwhile.
 
 ## Lock order

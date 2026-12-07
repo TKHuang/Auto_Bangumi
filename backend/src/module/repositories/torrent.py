@@ -308,6 +308,8 @@ class TorrentRepository:
         return update_result.rowcount + inserted_count
 
     async def get_by_bangumi(self, bangumi_id: int, fresh: bool = False) -> list[Torrent]:
+        """Every row of the bangumi, the EXCLUDED sentinels a deselect saves
+        included. For torrents the user sees, use ``get_visible_by_bangumi``."""
         stmt = (
             select(Torrent)
             .where(Torrent.bangumi_id == bangumi_id)
@@ -516,6 +518,8 @@ class TorrentRepository:
         return any(folder_contains(cloud_path, p) for p in result.scalars())
 
     async def get_by_rss(self, rss_id: int) -> list[Torrent]:
+        """Every row of the feed, the EXCLUDED sentinels a deselect saves
+        included. For torrents the user sees, use ``get_visible_by_rss``."""
         stmt = select(Torrent).where(Torrent.rss_id == rss_id)
         result = await self.session.execute(stmt)
         return list(result.scalars().all())
