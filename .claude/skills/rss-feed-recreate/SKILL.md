@@ -28,7 +28,7 @@ About 3 seconds. Exit 0 means every rule ended as `model/RssFeedRecreate.expecte
 None. Both earlier findings came from storing `"Recreating"` in the database and were fixed by the feed lock:
 
 - `FeedNotStuck`: a restart or a cancelled task during a re-subscribe used to leave `"Recreating"` committed, and every later refresh skipped the feed. The lock lives in memory, so a restart frees it; migration 0013 clears rows an older version left stuck.
-- `RefreshWaitsForRecreate`: the refresh read a copy of `last_status` taken when it listed the feeds, and the recreate committed `"Recreating"` late, so a refresh could process the feed during a recreate (replayed: `run_for_feed` ran while `subscribe` was downloading). `run_for_feed` now finds the feed's lock held and skips it. `backend/docs/dataflow-sync-issues.md` ISSUE 12.
+- `RefreshWaitsForRecreate`: the refresh read a copy of `last_status` taken when it listed the feeds, and the recreate committed `"Recreating"` late, so a refresh could process the feed during a recreate (replayed: `run_for_feed` ran while `subscribe` was downloading). `run_for_feed` now finds the feed's lock held and skips it.
 
 ## What the model covers
 

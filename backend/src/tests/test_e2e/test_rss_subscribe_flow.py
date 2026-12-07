@@ -327,8 +327,6 @@ class TestYearMissing:
     This causes save_path to lack the year suffix that manual adds include.
     The non-aggregate path uses analyser.link_to_data() which can extract
     year from Mikan metadata, so manual adds may have a year.
-
-    See: dataflow-sync-issues.md Issues 1, 2, 15
     """
 
     def test_year_missing_on_auto_create_but_present_on_manual_add(self, authed_client):

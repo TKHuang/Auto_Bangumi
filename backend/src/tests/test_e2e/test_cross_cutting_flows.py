@@ -335,4 +335,3 @@ class TestSavePathConsistency:
             save_path = bangumi.get("save_path", "")
             assert "Season" in save_path
             # year field is expected to be None for auto-created bangumi
-            # (see dataflow-sync-issues.md Issue 2/15)

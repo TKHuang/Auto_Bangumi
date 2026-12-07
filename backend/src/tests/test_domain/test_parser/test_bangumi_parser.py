@@ -1329,7 +1329,7 @@ class TestEpisodeEdgeCases:
     """Edge case tests for episode extraction functionality.
 
     These tests cover uncommon but valid episode formats that may cause parsing issues.
-    Failing tests should be documented in tasks/parser-bugs-discovered.md.
+    Mark a known failure with pytest.mark.xfail(reason=...).
     """
 
     @pytest.fixture
@@ -1651,7 +1651,7 @@ class TestTitleEdgeCases:
     - Extremely long titles (light novel adaptations)
     - Titles with numbers that aren't episodes
 
-    Failing tests should be documented in tasks/parser-bugs-discovered.md.
+    Mark a known failure with pytest.mark.xfail(reason=...).
     """
 
     @pytest.fixture
