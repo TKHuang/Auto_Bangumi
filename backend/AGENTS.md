@@ -15,3 +15,5 @@ AB_ALEMBIC_DB_URL="sqlite+aiosqlite:////tmp/other.db" uv run alembic upgrade hea
 ```
 
 Keep only your change in the generated revision: on SQLite, autogenerate at head with no model change still emits about 200 `alter_column`, foreign-key and constraint operations.
+
+Before you upgrade a live database from below `0008` (it drops the legacy bangumi columns), rehearse on a copy placed at `data/bangumi.db` in a scratch checkout's `backend/`: run `backend/scripts/backfill_series.py`, `backend/scripts/migrate_duplicates.py --dry-run` and `alembic upgrade head` there. No test covers that path (`tests/test_migrations/test_startup_migrate.py` marks it `xfail`).
