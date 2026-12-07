@@ -18,7 +18,7 @@ from typing import Optional
 
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
-from sqlalchemy.orm import selectinload
+from sqlalchemy.orm import joinedload
 
 from module.domain.inbox_paths import clean_cloud_path
 from module.domain.ledger_states import AuditState, Seen
@@ -69,7 +69,7 @@ async def season_rule_paths(session: AsyncSession, series_id: int, season: int, 
     """The Season folder paths (``save_path``) inside the library of the
     rules of a series and season."""
     rules = (await session.execute(
-        select(Bangumi).options(selectinload(Bangumi.series))
+        select(Bangumi).options(joinedload(Bangumi.series, innerjoin=True))
         .where(Bangumi.series_id == series_id, Bangumi.deleted.is_(False)))).scalars()
     paths = {clean_cloud_path(rule.save_path) for rule in rules
              if rule.series is not None and rule.season == season}
