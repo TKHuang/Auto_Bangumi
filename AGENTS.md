@@ -13,7 +13,7 @@ AutoBangumi subscribes to anime RSS feeds (mostly Mikan Project), downloads the 
 - **Schema.** Change the database schema only with a new Alembic revision (`backend/AGENTS.md`).
 - **Mikan secrets.** The Mikan username, password, cookies and MyBangumi token live only in `data/mikan_session.enc`. Never put them in a log line, an API answer, `config.json`, the database (the feed URL aside, `docs/agents/mikan.md`), a test fixture or a commit; answers show the token's last 4 characters only.
 - **The real Mikan.** Never log in to or send anything to the real Mikan from the dev stack.
-- **Formal models.** When a change touches code a TLA+ model covers (each `.claude/skills/<name>/SKILL.md` names its code), follow that skill before and after the change and run `scripts/formal/check.sh <name>` (no argument runs all, about a minute). Known findings are the expected failures in each model's `.expected` files.
+- **Formal models.** When a change touches code a TLA+ model covers (each `.claude/skills/<name>/SKILL.md` names its code), follow that skill before and after the change and run `scripts/formal/check.sh <name>` (no argument runs every model and takes well over 20 minutes). Known findings are the expected failures in each model's `.expected` files.
 - **Checks.** When a test, lint, hook or model check fails, fix the code and leave the check as it is.
 
 ## Read before you change
