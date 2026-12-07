@@ -3,7 +3,7 @@
 Status: resolved
 Blocked by: none
 
-Rules: `FeedNotStuck` (replayed) and `RefreshWaitsForRecreate` (not replayed; `docs/dataflow-sync-issues.md` ISSUE 12), rss-feed-recreate.
+Rules: `FeedNotStuck` (replayed) and `RefreshWaitsForRecreate` (not replayed; ISSUE 12 of the February dataflow audit, now under Known findings in `.claude/skills/rss-feed-recreate/SKILL.md`), rss-feed-recreate.
 
 Paths:
 1. `collector.subscribe` commits `"Recreating"` with the new bangumi (`services/collector.py:431`) and writes `"Success"` at :493. A restart or a cancelled task in between (`except Exception` does not catch `CancelledError`) leaves `"Recreating"`. Nothing clears it, and `rss_refresh.py:385` skips the feed forever.

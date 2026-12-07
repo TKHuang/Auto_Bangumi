@@ -39,7 +39,7 @@ line from `fail` to `pass`.
 | 03 | `services/bangumi_rules.py`, tests, torrent-rename model + `SKILL.md` |
 | 04 | `services/pipeline/rss_pipeline.py`, tests, mikan-resolution model + `SKILL.md` |
 | 05 | `services/bangumi_rules.py`, tests, bangumi-lifecycle model + `SKILL.md` |
-| 06 | new `concurrency/feed_lock.py`, `services/collector.py`, `scheduler/jobs/rss_refresh.py`, a new Alembic data migration, tests, rss-feed-recreate model + `SKILL.md`, `CLAUDE.md`, `docs/dataflow-sync-issues.md` (ISSUE 12) |
+| 06 | new `concurrency/feed_lock.py`, `services/collector.py`, `scheduler/jobs/rss_refresh.py`, a new Alembic data migration, tests, rss-feed-recreate model + `SKILL.md`, `CLAUDE.md`, ISSUE 12 of the February dataflow audit (now under Known findings in `.claude/skills/rss-feed-recreate/SKILL.md`) |
 | 07 | decided in its design note; expected `services/bangumi_merge.py` and/or `services/download_submit.py`, `repositories/torrent.py` |
 
 Paths are under `backend/src/module/` unless they start with `.claude/`, `docs/`, `scripts/` or `CLAUDE.md`.
