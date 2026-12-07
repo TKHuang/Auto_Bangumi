@@ -1,6 +1,7 @@
 import asyncio
 import json
 import os
+import socket
 from pathlib import Path
 from typing import AsyncGenerator
 
@@ -8,6 +9,8 @@ import pytest
 import pytest_asyncio
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_async_engine
 from sqlalchemy.pool import StaticPool
+
+Path("config").mkdir(exist_ok=True)
 
 import module.domain.models.bangumi  # noqa: F401
 import module.domain.models.episode_version  # noqa: F401
@@ -28,6 +31,33 @@ from module.domain.models.base import Base
 # items or the merge history outside mutation() fails the test.
 os.environ.setdefault("AB_STRICT_MUTATIONS", "1")
 install_mutation_guard()
+
+REAL_MIKAN_HOSTS = ("mikanani.me", "mikanime.tv")
+_real_mikan_lookups: list[str] = []
+_getaddrinfo = socket.getaddrinfo
+
+
+def _refuse_real_mikan(host, *args, **kwargs):
+    name = host.decode() if isinstance(host, bytes) else str(host or "")
+    if name.rstrip(".").lower().endswith(REAL_MIKAN_HOSTS):
+        _real_mikan_lookups.append(name)
+        raise OSError(f"tests never reach the real Mikan ({name}); use tests/fake_mikan.py")
+    return _getaddrinfo(host, *args, **kwargs)
+
+
+socket.getaddrinfo = _refuse_real_mikan
+
+
+@pytest.fixture(autouse=True)
+def _no_real_mikan():
+    _real_mikan_lookups.clear()
+    yield
+    if _real_mikan_lookups:
+        pytest.fail(
+            f"The test looked up the real Mikan ({', '.join(_real_mikan_lookups)}). "
+            "Tests never log in to or send anything to the real Mikan: use "
+            "tests/fake_mikan.py, or patch the client as tests/test_e2e/conftest.py does."
+        )
 
 
 @pytest.fixture(scope="session")
