@@ -1,7 +1,10 @@
 import asyncio
+import atexit
 import json
 import os
+import shutil
 import socket
+import tempfile
 from pathlib import Path
 from typing import AsyncGenerator
 
@@ -10,7 +13,14 @@ import pytest_asyncio
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_async_engine
 from sqlalchemy.pool import StaticPool
 
-Path("config").mkdir(exist_ok=True)
+# The app opens data/ and config/ relative to the working directory (the
+# database, config_dev.json, posters, the Mikan session), and the e2e client
+# deletes data/bangumi.db. Run the whole session in a folder it owns so a
+# checkout or the dev container keeps its own.
+TEST_HOME = Path(tempfile.mkdtemp(prefix="ab-tests-")).resolve()
+(TEST_HOME / "config").mkdir()
+os.chdir(TEST_HOME)
+atexit.register(shutil.rmtree, TEST_HOME, ignore_errors=True)
 
 import module.domain.models.bangumi  # noqa: F401
 import module.domain.models.episode_version  # noqa: F401

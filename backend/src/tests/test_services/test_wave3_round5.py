@@ -12,6 +12,7 @@ import json
 import os
 import subprocess
 import sys
+from pathlib import Path
 from unittest.mock import MagicMock, patch
 
 import pytest
@@ -305,7 +306,7 @@ def _migrate(db, revision):
     env = dict(os.environ, AB_ALEMBIC_DB_URL=f"sqlite+aiosqlite:///{db}")
     subprocess.run(
         [sys.executable, "-m", "alembic", "upgrade", revision],
-        env=env, check=True, capture_output=True, timeout=60,
+        cwd=Path(__file__).resolve().parents[3], env=env, check=True, capture_output=True, timeout=60,
     )
 
 
