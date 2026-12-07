@@ -9,7 +9,7 @@ class TestApplicationSmoke:
     def test_complete_application_flow(self, e2e_client):
         """
         Test complete application flow from startup to shutdown.
-        
+
         Flow:
         1. Startup: App starts with lifespan (creates tables, default user)
         2. Login: POST /auth/login with default credentials
@@ -30,10 +30,10 @@ class TestApplicationSmoke:
         assert "access_token" in login_data
         assert login_data["token_type"] == "bearer"
         assert "expire" in login_data
-        
+
         token = login_data["access_token"]
         client.cookies.set("token", token)
-        
+
         bangumi_response = client.get("/api/v1/bangumi/get/all")
         assert bangumi_response.status_code == 200
         assert bangumi_response.json() == []
@@ -47,9 +47,10 @@ class TestApplicationSmoke:
         config_data = config_response.json()
         assert "program" in config_data
         assert "downloader" in config_data
-        
+
         log_response = client.get("/api/v1/log")
         assert log_response.status_code == 200
-        
+
         check_response = client.get("/api/v1/check/downloader")
-        assert check_response.status_code in [200, 500]
+        assert check_response.status_code == 200
+        assert check_response.json() is True
