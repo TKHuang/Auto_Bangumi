@@ -2,17 +2,9 @@
 
 Read this before you change `services/downloader/`, or code that gives the downloader save paths and folder ownership. Paths are under `backend/src/module/`. The `pikpak-session` skill models the PikPak login.
 
-## Protocol
+## PikPak drive
 
-`services/downloader/interface.py` defines `DownloaderProtocol`, with `QBittorrentDownloader` and `PikPakDownloader`. `factory.py` creates a new instance per call. PikPak instances share one login through the module-level `_AccountAuth` in `pikpak/session.py` and the token file, so a new instance reuses the saved session.
-
-`services/downloader/pikpak/` has one job per file:
-
-- `session.py`: the login, the token file and `pikpak_retry_async`.
-- `cloud_fs.py` (`CloudFs`): path lookup, listing and folder cleanup.
-- `tasks.py`: the offline task cache (`OfflineTasks`), `task_hash`, task states and the files each task resolves to.
-- `adapter.py` (`PikPakDownloader`): the protocol, built from the three above.
-- `drive.py` (`PikPakDrive`): the file ledger's `CloudDrive` (`services/downloader/cloud_drive.py`), by ID only. Nothing calls it yet; the paths above are unchanged. Its contract (writes return None and only `stat` of the same ID is believed, `not_visible` versus `confirmed_gone`, `exhaustive` listings, `forget_task` never deletes files) is in `cloud_drive.py`; tests run against `tests/fake_drive.py`.
+`pikpak/drive.py` (`PikPakDrive`) is the file ledger's `CloudDrive`, by ID only. Its contract (writes return None and only `stat` of the same ID is believed, `not_visible` versus `confirmed_gone`, `exhaustive` listings, `forget_task` never deletes files) is in `cloud_drive.py`; tests run against `tests/fake_drive.py`.
 
 ## PikPak paths
 
@@ -24,7 +16,7 @@ pikpakapi's `path_to_id` strips every part of a path and, for a missing folder, 
 
 ## Save paths and ownership
 
-Downloaders never read or write the database. Callers pass each torrent's save path as `TrackedTorrent(hash, save_path)` (`domain/value_objects.py`), built by `TorrentRepository`:
+Callers pass each torrent's save path as `TrackedTorrent(hash, save_path)` (`domain/value_objects.py`), built by `TorrentRepository`:
 
 - `TorrentRepository.tracked(rows)`: from rows the caller already holds (renamer, torrent-status endpoints).
 - `tracked_by_hashes(hashes)`: when the caller only has hashes. It reads the row `get_by_hash` picks.
@@ -46,11 +38,3 @@ A rollback (`undo_submitted`, `tracked_for_rollback`) removes only those hashes,
 ## Delete
 
 qBittorrent's `torrents_delete` removes its tasks by hash. Every caller that deletes torrents with their files goes through `services/download_removal.py` `remove_downloads` (in the downloader lane and the change queue, nothing pending to write). With PikPak (the file ledger) it never asks the drive for a task's or a folder's files: the ledger files of those torrents go to the trash by one PURGE op (`LedgerOps.purge`, by file ID, its steps frozen; `PURGE_TIMEOUT`), a file the owner moved away is skipped, and a file the ledger does not hold (the owner's, a legacy one with no ID) stays. The adapter's `torrents_delete` answers True and touches nothing; the inbox forgets the tasks. A purge that is still running when the request gives up is finished by the next rename tick.
-
-## Empty folders
-
-Nothing trashes a folder by itself any more: PikPak's old folder cleanup (`remove_empty_folders`, `owns_folder`) is gone with the delete by hash.
-
-## Other calls
-
-`torrents_rename_file` takes the `TorrentInfo` from `torrents_info`.

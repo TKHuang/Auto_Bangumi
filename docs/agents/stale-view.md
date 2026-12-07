@@ -7,7 +7,7 @@ A destructive change acts on what the owner's page showed, never on what the ser
 ## Versions
 
 - `bangumi`, `rssitem` and `series` carry a `version` that moves with every write of a column that decides what a change does (`DECIDING_COLUMNS` in `domain/models/versioning.py`): a card's feed, series, subgroup, filter, offset, path and enabled state; a feed's URL, enabled, aggregate and parser; a series' Mikan id, title, season, year and folder.
-- SQLite triggers `<table>_version_moves` (migration `0018_version_triggers`, also installed by `create_all`) move it for any UPDATE of those columns, ORM or core. A status write of the refresh (`last_status`, counts, `eps_collect`) does not, so a refresh does not make every page stale. A new deciding column needs a new migration that recreates the trigger.
+- SQLite triggers `<table>_version_moves` (migration `0018_version_triggers`, also installed by `create_all`) move it for any UPDATE of those columns, ORM or core. A status write of the refresh (`last_status`, counts, `eps_collect`) does not, so a refresh does not make every page stale.
 - Ids are never reused (migration `0017_ids_never_reused`), so the same id and version mean the same row in the same state.
 
 ## What a request sends
