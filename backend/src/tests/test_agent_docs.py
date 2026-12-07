@@ -1,6 +1,7 @@
 """The agent instruction files: each CLAUDE.md only imports the AGENTS.md
-beside it, the root AGENTS.md stays small, and every path from the
-repository root that an AGENTS.md names exists."""
+beside it, the root AGENTS.md stays small, and every path, Markdown link and
+top-level doc name that an AGENTS.md, a doc under docs/agents/ or a skill
+names exists."""
 
 import re
 import subprocess
@@ -10,6 +11,8 @@ REPO = Path(__file__).resolve().parents[3]
 ROOT_BUDGET = 16 * 1024
 PATH = re.compile(r"`([\w.-]+(?:/[\w.*-]+)+/?)`")
 TOP_LEVEL = {"backend", "webui", "docs", ".claude", "scripts", ".scratch"}
+LINK = re.compile(r"\[[^\]]*\]\(([^)\s]+)\)")
+DOC_NAME = re.compile(r"\b([A-Z][A-Z0-9_-]+\.md)\b")
 
 
 def _tracked(name: str) -> list[Path]:
@@ -43,12 +46,35 @@ def test_root_agents_md_stays_small():
     )
 
 
-def test_every_path_an_agents_md_names_exists():
-    missing = [
-        f"{doc.relative_to(REPO)}: {name}"
-        for doc in _tracked("AGENTS.md")
-        for name in PATH.findall(doc.read_text(encoding="utf-8"))
+def _agent_docs() -> list[Path]:
+    return sorted(
+        set(_tracked("AGENTS.md"))
+        | {path for path in _tracked(".md") if path.is_relative_to(REPO / "docs" / "agents")}
+        | set(_tracked("SKILL.md"))
+    )
+
+
+def _dead(doc: Path) -> list[str]:
+    text = doc.read_text(encoding="utf-8")
+    names = {path.name for path in _tracked(".md")}
+    dead = [
+        name
+        for name in PATH.findall(text)
         if name.split("/")[0] in TOP_LEVEL and not list(REPO.glob(name.rstrip("/")))
+    ]
+    dead += [
+        target
+        for target in LINK.findall(text)
+        if not target.startswith(("http://", "https://", "mailto:", "#"))
+        and not (doc.parent / target.split("#")[0]).exists()
+    ]
+    dead += [name for name in DOC_NAME.findall(text) if name not in names]
+    return dead
+
+
+def test_every_path_an_agent_doc_names_exists():
+    missing = [
+        f"{doc.relative_to(REPO)}: {name}" for doc in _agent_docs() for name in _dead(doc)
     ]
     assert not missing, (
         "These paths no longer exist. Point the line at the file that holds the "
