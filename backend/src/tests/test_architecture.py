@@ -298,11 +298,17 @@ def _is_401(node: ast.AST | None) -> bool:
 
 def _answers_401(node: ast.AST) -> bool:
     """A 401 sent as a status: a status argument, a positional call argument,
-    a status variable, a returned 401, or an HTTP_401_* constant."""
+    a status variable, a returned 401, a status table's ``(401, ...)`` entry,
+    or an HTTP_401_* constant."""
     if isinstance(node, ast.keyword):
         return node.arg in STATUS_ARGUMENTS and _is_401(node.value)
     if isinstance(node, ast.Call):
         return any(_is_401(arg) for arg in node.args)
+    if isinstance(node, ast.Dict):
+        return any(
+            isinstance(value, ast.Tuple) and value.elts and _is_401(value.elts[0])
+            for value in node.values
+        )
     if isinstance(node, (ast.Assign, ast.AnnAssign)) and _is_401(node.value):
         targets = node.targets if isinstance(node, ast.Assign) else [node.target]
         return any("status" in (_name(target, {}) or "") for target in targets)
