@@ -92,3 +92,28 @@ class TestSearchBangumi:
             params={"keywords": "test", "site": "mikan"},
         )
         assert resp.status_code == 401
+
+
+@pytest.mark.e2e
+def test_search_torrent_answers_from_the_fixtures_without_the_network(e2e_client, monkeypatch):
+    """SearchTorrent subclasses RequestContent, so the collector's season
+    search reads the fixtures only when SearchTorrent itself is patched."""
+    import httpx
+
+    from module.models import BangumiCandidate
+    from module.searcher import SearchTorrent
+    from module.services import search
+
+    sent = []
+    monkeypatch.setattr(httpx.HTTPTransport, "handle_request", lambda _t, request: sent.append(request))
+    candidate = BangumiCandidate(
+        official_title="葬送的芙莉莲", title_raw="Sousou no Frieren", group_name="ANi"
+    )
+
+    with SearchTorrent() as st:
+        torrents = st.search_season(candidate)
+
+    assert isinstance(st, MockRequestContent)
+    assert search.SearchTorrent is SearchTorrent
+    assert [t.name for t in torrents] and all("Sousou no Frieren" in t.name for t in torrents)
+    assert sent == []

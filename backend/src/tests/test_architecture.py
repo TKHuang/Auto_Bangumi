@@ -12,7 +12,6 @@ MODULE = SRC / "module"
 E2E_CONFTEST = SRC / "tests" / "test_e2e" / "conftest.py"
 
 BCRYPT_HELPERS = {"verify_password", "dummy_verify_password", "hash_password"}
-PATCHED_WHERE_LOOKED_UP = {"create_downloader", "RequestContent"}
 MIKAN_ANSWERS = ["api/v1/mikan.py", "services/subscription.py", "services/mikan_*.py"]
 
 
@@ -58,16 +57,32 @@ def _imported_modules(path: Path) -> Iterator[tuple[ast.AST, str]]:
                 yield node, f"{source}.{alias.name}"
 
 
-def _called_name(node: ast.Call) -> str | None:
-    if isinstance(node.func, ast.Name):
-        return node.func.id
-    if isinstance(node.func, ast.Attribute):
-        return node.func.attr
+def _aliases(tree: ast.Module) -> dict[str, str]:
+    """The imported name behind each `from X import name as local`."""
+    return {
+        alias.asname: alias.name
+        for node in ast.walk(tree)
+        if isinstance(node, ast.ImportFrom)
+        for alias in node.names
+        if alias.asname
+    }
+
+
+def _name(node: ast.AST, aliases: dict[str, str]) -> str | None:
+    if isinstance(node, ast.Name):
+        return aliases.get(node.id, node.id)
+    if isinstance(node, ast.Attribute):
+        return node.attr
     return None
 
 
-def _calls(path: Path) -> Iterator[ast.Call]:
-    yield from (node for node in ast.walk(_tree(path)) if isinstance(node, ast.Call))
+def _calls(path: Path) -> Iterator[tuple[ast.Call, str | None]]:
+    """Each call in the file with the imported name it calls."""
+    tree = _tree(path)
+    aliases = _aliases(tree)
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Call):
+            yield node, _name(node.func, aliases)
 
 
 def _reaching(files: list[Path], packages: tuple[str, ...]) -> list[str]:
@@ -108,8 +123,8 @@ def test_a_bangumi_loads_its_series_in_the_same_select():
     found = [
         _where(path, node)
         for path in _files("**/*")
-        for node in _calls(path)
-        if _called_name(node) == "selectinload"
+        for node, name in _calls(path)
+        if name == "selectinload"
         and node.args
         and isinstance(node.args[0], ast.Attribute)
         and node.args[0].attr == "series"
@@ -125,19 +140,22 @@ def test_a_bangumi_loads_its_series_in_the_same_select():
 
 def test_bangumi_read_is_built_only_from_a_row():
     home = MODULE / "models" / "bangumi.py"
-    found = [
-        _where(path, node)
-        for path in _files("**/*")
-        if path != home
-        for node in _calls(path)
-        if (isinstance(node.func, ast.Name) and node.func.id == "BangumiRead")
-        or (
-            isinstance(node.func, ast.Attribute)
-            and isinstance(node.func.value, ast.Name)
-            and node.func.value.id == "BangumiRead"
-            and node.func.attr != "from_row"
-        )
-    ]
+    found = []
+    for path in _files("**/*"):
+        if path == home:
+            continue
+        aliases = _aliases(_tree(path))
+        found += [
+            _where(path, node)
+            for node, name in _calls(path)
+            if (isinstance(node.func, ast.Name) and name == "BangumiRead")
+            or (
+                isinstance(node.func, ast.Attribute)
+                and _name(node.func.value, aliases) == "BangumiRead"
+                and isinstance(node.func.value, ast.Name)
+                and node.func.attr != "from_row"
+            )
+        ]
     assert not found, (
         "Build a BangumiRead only with BangumiRead.from_row(row), and never "
         "return an ORM row to a response_model:\n" + "\n".join(found)
@@ -147,11 +165,11 @@ def test_bangumi_read_is_built_only_from_a_row():
 def test_bcrypt_runs_off_the_event_loop():
     home = MODULE / "security" / "password.py"
     found = [
-        f"{_where(path, node)} calls {_called_name(node)}"
+        f"{_where(path, node)} calls {name}"
         for path in _files("**/*")
         if path != home
-        for node in _calls(path)
-        if _called_name(node) in BCRYPT_HELPERS
+        for node, name in _calls(path)
+        if name in BCRYPT_HELPERS
     ]
     assert not found, (
         "Pass bcrypt helpers to asyncio.to_thread (await asyncio.to_thread("
@@ -164,22 +182,45 @@ def test_bcrypt_runs_off_the_event_loop():
 def _patched_in_e2e() -> set[str]:
     return {
         node.args[0].value
-        for node in _calls(E2E_CONFTEST)
-        if _called_name(node) == "patch"
+        for node, name in _calls(E2E_CONFTEST)
+        if name == "patch"
         and node.args
         and isinstance(node.args[0], ast.Constant)
         and isinstance(node.args[0].value, str)
     }
 
 
-def _lookups(path: Path) -> Iterator[tuple[ast.ImportFrom, str]]:
+def _network_classes() -> dict[str, tuple[Path, ast.ClassDef]]:
+    """RequestContent and every class in module/ built on it, by name."""
+    found: dict[str, tuple[Path, ast.ClassDef]] = {}
+    grew = True
+    while grew:
+        grew = False
+        for path in _files("**/*"):
+            tree = _tree(path)
+            aliases = _aliases(tree)
+            for node in ast.walk(tree):
+                if (
+                    isinstance(node, ast.ClassDef)
+                    and node.name not in found
+                    and any(
+                        _name(base, aliases) in {"RequestContent", *found}
+                        for base in node.bases
+                    )
+                ):
+                    found[node.name] = (path, node)
+                    grew = True
+    return found
+
+
+def _lookups(path: Path, names: set[str]) -> Iterator[tuple[ast.ImportFrom, str]]:
     tree = _tree(path)
     top_level = {id(node) for node in tree.body}
     for node in ast.walk(tree):
         if not isinstance(node, ast.ImportFrom):
             continue
         for alias in node.names:
-            if alias.name not in PATCHED_WHERE_LOOKED_UP:
+            if alias.name not in names:
                 continue
             where = _dotted(path) if id(node) in top_level else _absolute(path, node)
             yield node, f"{where}.{alias.asname or alias.name}"
@@ -187,15 +228,24 @@ def _lookups(path: Path) -> Iterator[tuple[ast.ImportFrom, str]]:
 
 def test_e2e_patches_each_network_and_downloader_name_where_it_is_looked_up():
     patched = _patched_in_e2e()
-    missing = sorted({
-        f"{_where(path, node)}: patch(\"{target}\", ...)"
+    subclasses = _network_classes()
+    names = {"create_downloader", "RequestContent", *subclasses}
+    wanted = {
+        (_where(path, node), f"{_dotted(path)}.{name}")
+        for name, (path, node) in subclasses.items()
+    } | {
+        (_where(path, node), target)
         for path in _files("**/*")
-        for node, target in _lookups(path)
-        if target not in patched
-    })
+        for node, target in _lookups(path, names)
+    }
+    missing = sorted(
+        f"{where}: patch(\"{target}\", ...)" for where, target in wanted if target not in patched
+    )
     assert not missing, (
         "A module-level `from X import name` binds the name in the importing "
-        "module, so patching X alone misses it. Add these to the patches in "
+        "module, so patching X alone misses it, and a subclass of RequestContent "
+        "keeps the real one as its base (patch it with a fixture subclass like "
+        "FixtureSearchTorrent). Add these to the patches in "
         "tests/test_e2e/conftest.py:\n" + "\n".join(missing)
     )
 

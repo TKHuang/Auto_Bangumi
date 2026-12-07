@@ -18,6 +18,7 @@ from module.concurrency.rate_limiter import RateLimiter
 from module.database.engine import DB_PATH as _DB_PATH
 from module.database.engine import engine as _async_engine
 from module.database.engine import sync_engine as _sync_engine
+from module.searcher.searcher import SearchTorrent
 
 FIXTURES_DIR = Path(__file__).parent.parent / "fixtures"
 
@@ -189,6 +190,11 @@ class MockRequestContent:
         return True
 
 
+class FixtureSearchTorrent(MockRequestContent, SearchTorrent):
+    """SearchTorrent subclasses the real RequestContent, so patching the name
+    RequestContent misses it: the fixture methods come first here."""
+
+
 # ---------------------------------------------------------------------------
 # Mock downloader fixture
 # ---------------------------------------------------------------------------
@@ -299,6 +305,9 @@ def e2e_client(mock_downloader, fixture_request_content):
         patch("module.services.rss_feeds.RequestContent", mock_rc_class),
         patch("module.services.search.RequestContent", mock_rc_class),
         patch("module.searcher.searcher.RequestContent", mock_rc_class),
+        patch("module.searcher.searcher.SearchTorrent", FixtureSearchTorrent),
+        patch("module.searcher.SearchTorrent", FixtureSearchTorrent),
+        patch("module.services.search.SearchTorrent", FixtureSearchTorrent),
         patch("module.domain.parser.analyser.bgm_parser.RequestContent", mock_rc_class),
         patch("module.domain.parser.analyser.tmdb_parser.RequestContent", mock_rc_class),
         patch("module.rss.analyser.RequestContent", mock_rc_class),
