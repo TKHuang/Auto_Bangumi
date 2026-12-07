@@ -21,4 +21,8 @@ if [ ! -d node_modules ]; then
   exit 1
 fi
 
-pnpm run lint && pnpm run format:check
+if ! pnpm run lint || ! pnpm run format:check; then
+  echo "pre-commit: fix it with 'pnpm --dir webui lint:fix && pnpm --dir webui format'," >&2
+  echo "then stage the changes and commit again." >&2
+  exit 1
+fi

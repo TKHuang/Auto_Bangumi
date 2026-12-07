@@ -1,0 +1,19 @@
+#!/usr/bin/env sh
+# Every commit subject reads `type(scope): Capitalized imperative`.
+
+subject=$(grep -v '^#' "$1" | head -n 1)
+
+case "$subject" in
+  "Merge "* | "Revert \""* | "fixup! "* | "squash! "* | "amend! "*) exit 0 ;;
+esac
+
+types='feat|fix|refactor|perf|test|docs|build|ci|chore|style|revert|merge'
+if printf '%s\n' "$subject" | grep -Eq "^($types)(\([a-z0-9._/,-]+\))?!?: [A-Z]"; then
+  exit 0
+fi
+
+echo "commit-msg: the subject must read 'type(scope): Capitalized imperative'," >&2
+echo "  for example: fix(api): Count an episode only once its release finished downloading" >&2
+echo "  type is one of: $(echo "$types" | tr '|' ' '); the scope is optional." >&2
+echo "  got: $subject" >&2
+exit 1
