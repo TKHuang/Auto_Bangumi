@@ -1,9 +1,12 @@
-"""RSSAnalyser.analyse_torrents: title_raw matching on a real feed."""
+"""RSSAnalyser.analyse_torrents: title_raw matching on a real feed; and
+link_to_data on a feed of batches only."""
 
 import xml.etree.ElementTree as ET
 from unittest.mock import patch
 
-from module.models import RSSItem
+from module.conf import settings
+from module.domain.filters import excludes_by_filter
+from module.models import BangumiCandidate, RSSItem
 from module.network.request_contents import RequestContent
 from module.rss.analyser import RSSAnalyser
 
@@ -43,3 +46,28 @@ def test_analyse_torrents_skips_unparseable():
 
 def test_analyse_torrents_without_title_raw_returns_all():
     assert len(_analyse(None)) == 3
+
+
+BATCH = "[SubGroup] Test Anime [01-12 合集][1080p]"
+BATCH_ONLY_FEED = f"""<?xml version="1.0" encoding="utf-8"?>
+<rss version="2.0"><channel><title>Mikan Project - Test</title>
+<item><title>{BATCH}</title>
+<link>https://mikanani.me/Home/Episode/b1</link>
+<enclosure url="https://mikanani.me/Download/20240104/2222222222222222222222222222222222222222.torrent"/></item>
+</channel></rss>"""
+
+
+def test_a_batch_only_feed_makes_a_bangumi_whose_filter_still_keeps_the_batch_out(monkeypatch):
+    """Analysis drops the filters to find one torrent that names the bangumi;
+    the bangumi keeps the global filter, so the batch is not downloaded."""
+    monkeypatch.setattr(settings.rss_parser, "filter", ["720", r"\d+-\d", "合集"])
+    rss = RSSItem(url="http://example.com/rss", parser="mikan")
+    with (
+        patch.object(RequestContent, "get_xml", return_value=ET.fromstring(BATCH_ONLY_FEED)),
+        patch.object(RSSAnalyser, "official_title_parser"),
+    ):
+        candidate = RSSAnalyser().link_to_data(rss)
+
+    assert isinstance(candidate, BangumiCandidate), candidate
+    assert candidate.title_raw == "Test Anime"
+    assert excludes_by_filter(BATCH, candidate.filter)
