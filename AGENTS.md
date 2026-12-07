@@ -77,6 +77,4 @@ Each rule below is enforced by the checks beside it, and each check fails on the
 
 ## Agent skills
 
-- Issue tracker: local Markdown under `.scratch/`, not GitHub. See `docs/agents/issue-tracker.md`.
-- Triage labels: the five default role labels, used as they are. See `docs/agents/triage-labels.md`.
-- Domain docs: single context, root `GLOSSARY.md` and `docs/adr/` once they exist. See `docs/agents/domain.md`.
+- Issue tracker: local Markdown under `.scratch/`, not GitHub, with the triage labels. See `docs/agents/issue-tracker.md`.
