@@ -3,7 +3,6 @@ import atexit
 import json
 import os
 import shutil
-import socket
 import tempfile
 from pathlib import Path
 from typing import AsyncGenerator
@@ -36,38 +35,12 @@ import module.domain.models.torrent  # noqa: F401
 import module.domain.models.user  # noqa: F401
 from module.concurrency.mutation import install_mutation_guard
 from module.domain.models.base import Base
+from tests.no_real_mikan import no_real_mikan, pytest_sessionfinish  # noqa: F401
 
 # A request or a scheduled job that writes rules, feeds, torrents, pending
 # items or the merge history outside mutation() fails the test.
 os.environ.setdefault("AB_STRICT_MUTATIONS", "1")
 install_mutation_guard()
-
-REAL_MIKAN_HOSTS = ("mikanani.me", "mikanime.tv")
-_real_mikan_lookups: list[str] = []
-_getaddrinfo = socket.getaddrinfo
-
-
-def _refuse_real_mikan(host, *args, **kwargs):
-    name = host.decode() if isinstance(host, bytes) else str(host or "")
-    if name.rstrip(".").lower().endswith(REAL_MIKAN_HOSTS):
-        _real_mikan_lookups.append(name)
-        raise OSError(f"tests never reach the real Mikan ({name}); use tests/fake_mikan.py")
-    return _getaddrinfo(host, *args, **kwargs)
-
-
-socket.getaddrinfo = _refuse_real_mikan
-
-
-@pytest.fixture(autouse=True)
-def _no_real_mikan():
-    _real_mikan_lookups.clear()
-    yield
-    if _real_mikan_lookups:
-        pytest.fail(
-            f"The test looked up the real Mikan ({', '.join(_real_mikan_lookups)}). "
-            "Tests never log in to or send anything to the real Mikan: use "
-            "tests/fake_mikan.py, or patch the client as tests/test_e2e/conftest.py does."
-        )
 
 
 @pytest.fixture(scope="session")
