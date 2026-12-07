@@ -11,11 +11,12 @@ BACKEND_DIR = Path(__file__).parent.parent.parent.parent  # backend/
 
 
 @pytest.mark.unit
-def test_alembic_env_resolves_config():
+def test_alembic_env_resolves_config(tmp_path):
     """`alembic current` must succeed, proving env.py can load target_metadata."""
     result = subprocess.run(
         ["uv", "run", "alembic", "current"],
         cwd=BACKEND_DIR,
+        env=dict(os.environ, AB_ALEMBIC_DB_URL=f"sqlite+aiosqlite:///{tmp_path / 'current.db'}"),
         capture_output=True,
         text=True,
     )
