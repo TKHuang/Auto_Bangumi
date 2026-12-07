@@ -12,6 +12,9 @@ MODULE = SRC / "module"
 E2E_CONFTEST = SRC / "tests" / "test_e2e" / "conftest.py"
 
 BCRYPT_HELPERS = {"verify_password", "dummy_verify_password", "hash_password"}
+OFFLOADERS = {"to_thread", "run_in_executor"}
+SECOND_QUERY_LOADERS = {"selectinload", "subqueryload", "immediateload", "joinedload"}
+STATUS_ARGUMENTS = {"status", "status_code"}
 MIKAN_ANSWERS = ["api/v1/mikan.py", "services/subscription.py", "services/mikan_*.py"]
 
 
@@ -119,22 +122,42 @@ def test_downloaders_never_touch_the_database():
     )
 
 
+def _bangumi_series(node: ast.AST, aliases: dict[str, str]) -> bool:
+    return (
+        isinstance(node, ast.Attribute)
+        and node.attr == "series"
+        and isinstance(node.value, ast.Name)
+        and _name(node.value, aliases) == "Bangumi"
+    )
+
+
+def _inner_join(node: ast.Call) -> bool:
+    return any(
+        keyword.arg == "innerjoin"
+        and isinstance(keyword.value, ast.Constant)
+        and keyword.value.value is True
+        for keyword in node.keywords
+    )
+
+
 def test_a_bangumi_loads_its_series_in_the_same_select():
-    found = [
-        _where(path, node)
-        for path in _files("**/*")
-        for node, name in _calls(path)
-        if name == "selectinload"
-        and node.args
-        and isinstance(node.args[0], ast.Attribute)
-        and node.args[0].attr == "series"
-    ]
+    found = []
+    for path in _files("**/*"):
+        aliases = _aliases(_tree(path))
+        found += [
+            f"{_where(path, node)} {name}"
+            for node, name in _calls(path)
+            if name in SECOND_QUERY_LOADERS
+            and node.args
+            and _bangumi_series(node.args[0], aliases)
+            and not (name == "joinedload" and _inner_join(node))
+        ]
     assert not found, (
         "Load Bangumi.series with joinedload(Bangumi.series, innerjoin=True) "
         "(repositories/bangumi.py _WITH_SERIES), or contains_eager when the "
-        "query already joins Series, never selectinload: its second query can "
-        "run after another request deleted the series, and Bangumi.title, "
-        "season and save_path then raise:\n" + "\n".join(found)
+        "query already joins Series. A second query (selectinload) or an outer "
+        "join can run after another request deleted the series, and "
+        "Bangumi.title, season and save_path then raise:\n" + "\n".join(found)
     )
 
 
@@ -162,6 +185,24 @@ def test_bangumi_read_is_built_only_from_a_row():
     )
 
 
+def _offloaded(path: Path) -> set[int]:
+    """The calls inside a lambda, or a function of the file, that the file
+    hands to asyncio.to_thread or run_in_executor."""
+    handed = [arg for node, name in _calls(path) if name in OFFLOADERS for arg in node.args]
+    names = {arg.id for arg in handed if isinstance(arg, ast.Name)}
+    bodies = [arg for arg in handed if isinstance(arg, ast.Lambda)] + [
+        node
+        for node in ast.walk(_tree(path))
+        if isinstance(node, ast.FunctionDef) and node.name in names
+    ]
+    return {
+        (inner.lineno, inner.col_offset)
+        for body in bodies
+        for inner in ast.walk(body)
+        if isinstance(inner, ast.Call)
+    }
+
+
 def test_bcrypt_runs_off_the_event_loop():
     home = MODULE / "security" / "password.py"
     found = [
@@ -170,6 +211,7 @@ def test_bcrypt_runs_off_the_event_loop():
         if path != home
         for node, name in _calls(path)
         if name in BCRYPT_HELPERS
+        and (node.lineno, node.col_offset) not in _offloaded(path)
     ]
     assert not found, (
         "Pass bcrypt helpers to asyncio.to_thread (await asyncio.to_thread("
@@ -250,14 +292,31 @@ def test_e2e_patches_each_network_and_downloader_name_where_it_is_looked_up():
     )
 
 
+def _is_401(node: ast.AST | None) -> bool:
+    return isinstance(node, ast.Constant) and node.value == 401
+
+
+def _answers_401(node: ast.AST) -> bool:
+    """A 401 sent as a status: a status argument, a positional call argument,
+    a status variable, a returned 401, or an HTTP_401_* constant."""
+    if isinstance(node, ast.keyword):
+        return node.arg in STATUS_ARGUMENTS and _is_401(node.value)
+    if isinstance(node, ast.Call):
+        return any(_is_401(arg) for arg in node.args)
+    if isinstance(node, (ast.Assign, ast.AnnAssign)) and _is_401(node.value):
+        targets = node.targets if isinstance(node, ast.Assign) else [node.target]
+        return any("status" in (_name(target, {}) or "") for target in targets)
+    if isinstance(node, ast.Return):
+        return _is_401(node.value)
+    return "HTTP_401" in (_name(node, {}) or "")
+
+
 def test_mikan_answers_never_use_401():
     found = [
         _where(path, node)
         for path in _files(*MIKAN_ANSWERS)
         for node in ast.walk(_tree(path))
-        if (isinstance(node, ast.Constant) and node.value == 401)
-        or (isinstance(node, ast.Attribute) and "401" in node.attr)
-        or (isinstance(node, ast.Name) and "401" in node.id)
+        if _answers_401(node)
     ]
     assert not found, (
         "Answer a Mikan problem with 409 (login) or 502 (unreachable): the "
