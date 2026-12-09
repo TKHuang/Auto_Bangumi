@@ -19,7 +19,15 @@ const size = computed(() => props.member.file?.size ?? props.member.file_size);
 <template>
   <div class="lg-file">
     <div class="lg-file__tags">
-      <span class="vs-chip vs-chip--pinned">{{ member.group_name }}</span>
+      <span
+        v-if="member.torrent_id === null"
+        class="vs-chip vs-chip--pinned"
+        data-testid="kept-file"
+        >{{ t('ledger.kept_file') }}</span
+      >
+      <span v-else-if="member.group_name" class="vs-chip vs-chip--pinned">{{
+        member.group_name
+      }}</span>
       <span v-if="edition" class="vs-chip vs-chip--swapping">{{
         edition
       }}</span>
