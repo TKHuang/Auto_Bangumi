@@ -116,6 +116,11 @@ class SlotMember(Base, TimestampMixin, VersionMixin):
     (``binding='verified'``); ``disposition`` is what the owner or the version
     rules decided for it. Migration 0020 sets both from the rows before it and
     never guesses a file for a member that had no id.
+
+    ``torrent_id`` is None only for a file that already held the episode's
+    official name, which the owner kept over a new download and the ledger
+    took as the official video after reading it back
+    (``services/name_holder.py``, migration 0024): no torrent brought it.
     """
 
     __tablename__ = "slot_member"
@@ -130,8 +135,8 @@ class SlotMember(Base, TimestampMixin, VersionMixin):
     slot_id: Mapped[int] = mapped_column(
         Integer, ForeignKey("episode_slot.id", ondelete="CASCADE"), nullable=False
     )
-    torrent_id: Mapped[int] = mapped_column(
-        Integer, ForeignKey("torrent.id", ondelete="CASCADE"), nullable=False
+    torrent_id: Mapped[Optional[int]] = mapped_column(
+        Integer, ForeignKey("torrent.id", ondelete="CASCADE"), nullable=True
     )
     file_path: Mapped[str] = mapped_column(
         String, nullable=False, default="", server_default=""
