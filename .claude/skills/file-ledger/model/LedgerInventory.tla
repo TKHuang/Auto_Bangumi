@@ -64,7 +64,24 @@
    OldTaskRead: U3 round 2: a read of the task list that failed or left the
    task out let optional entries stay missing, as a complete one does.
    OldInventoryEnds: U3 round 2: once inventorying, a task in error or a
-   lost root kept the attempt waiting for good. *)
+   lost root kept the attempt waiting for good.
+
+   HashNames: PikPak may name the one file of a single-entry torrent by its
+   info-hash with no extension (misnamed), and that file may not be the
+   entry at all (wrongRoot: the .torrent itself, another size or a type
+   that is not video). SoleRootMatch: the inventory pairs the task's root
+   file with the one entry by size and type (_sole_root); FALSE: 41680083,
+   only paths pair. SoleRootChecks FALSE: a strawman that pairs the lone
+   root without its size and type.
+   Clean (clean_inbox_folders): the folder of a finished attempt is
+   trashed once two full listings a day apart found it empty, every ledger
+   file left (MoveOut: the tidy placed them) and, for a failed attempt, its
+   task does not run (or no task can exist: no send began, or the drive
+   said it made none). The two listings stand for the folder's real
+   content: the model assumes PikPak never leaves a file out of its
+   listings for a whole day (a ledger file it leaves out is caught by its
+   own stat). CleanChecks FALSE: a strawman that trashes any finished
+   attempt's folder. *)
 EXTENDS Naturals, FiniteSets
 
 CONSTANTS
@@ -81,7 +98,11 @@ CONSTANTS
     RecoverChecksTried, \* FALSE: recovery takes a lone task even when it never sent one
     OwnerTasks,         \* TRUE: the owner may add a download into the attempt's folder
     OldTaskRead,        \* TRUE: an unavailable task read lets optional entries be missing
-    OldInventoryEnds    \* TRUE: inventorying never fails on an error or a lost root
+    OldInventoryEnds,   \* TRUE: inventorying never fails on an error or a lost root
+    HashNames,          \* TRUE: PikPak may name a single-entry torrent's root by its hash
+    SoleRootMatch,      \* TRUE: the task's lone root pairs by size and type (_sole_root)
+    SoleRootChecks,     \* FALSE: the lone root pairs without its size and type
+    CleanChecks         \* FALSE: any finished attempt's folder is trashed
 
 None == 0
 OldTask == 100          \* a finished attempt's task of the same hash
@@ -91,10 +112,13 @@ Twin == CHOOSE e \in Required : TRUE   \* the entry an owner file is named like
 
 VARIABLES state, folder, mine, visible, stranger, returned, recorded, cooled,
           problem, arrived, gone, dropped, manifest, ledger, completedOn, recovered,
-          tried, notSent, phase, rootLost, lastRead
+          tried, notSent, phase, rootLost, lastRead,
+          misnamed, wrongRoot, trashed, trashedWith
 vars == <<state, folder, mine, visible, stranger, returned, recorded, cooled,
           problem, arrived, gone, dropped, manifest, ledger, completedOn, recovered,
-          tried, notSent, phase, rootLost, lastRead>>
+          tried, notSent, phase, rootLost, lastRead,
+          misnamed, wrongRoot, trashed, trashedWith>>
+cleanVars == <<misnamed, wrongRoot, trashed, trashedWith>>
 
 Optional == Entries \ Required
 Reads == {"none", "running", "complete", "error", "unavailable", "lost"}
@@ -121,6 +145,10 @@ TypeOK ==
     /\ phase \in {"running", "complete", "error"}
     /\ rootLost \in BOOLEAN
     /\ lastRead \in Reads
+    /\ misnamed \in BOOLEAN
+    /\ wrongRoot \in BOOLEAN
+    /\ trashed \in BOOLEAN
+    /\ trashedWith \subseteq Entries \cup Foreign
 
 Init ==
     /\ state = "submitting"
@@ -144,6 +172,10 @@ Init ==
     /\ phase = "running"
     /\ rootLost = FALSE
     /\ lastRead = "none"
+    /\ misnamed \in IF HashNames /\ Cardinality(Entries) = 1 THEN BOOLEAN ELSE {FALSE}
+    /\ wrongRoot \in IF misnamed THEN BOOLEAN ELSE {FALSE}
+    /\ trashed = FALSE
+    /\ trashedWith = {}
 
 InFolder == mine \cup (IF stranger THEN {StrangerTask} ELSE {})
 Listed == InFolder \cap visible
@@ -260,13 +292,16 @@ Inventory ==
     /\ \E read \in {phase, "unavailable"}, seen \in SUBSET (arrived \cup dropped),
           statSeen \in SUBSET (ledger \cap arrived), exhaustive \in BOOLEAN :
         LET inRoot == seen \cap Entries
+            named == IF misnamed THEN {} ELSE inRoot
+            sole == IF misnamed /\ SoleRootMatch /\ (~wrongRoot \/ ~SoleRootChecks) THEN inRoot ELSE {}
+            paired == named \cup sole
             claimed == IF ScopeToRoot THEN {} ELSE seen \cap dropped
             standIn == IF claimed # {} THEN {Twin} ELSE {}
             new == IF OldListing THEN ledger \cup seen
-                   ELSE IF manifest THEN ledger \cup inRoot \cup claimed
+                   ELSE IF manifest THEN ledger \cup paired \cup claimed
                    ELSE ledger
             counted == IF OldEvidence THEN (new \cap Entries) \cup standIn
-                       ELSE inRoot \cup statSeen \cup standIn
+                       ELSE paired \cup statSeen \cup standIn
             relaxed == read = "complete" \/ (OldTaskRead /\ read = "unavailable")
             done == IF OldListing THEN exhaustive /\ new \cap Videos # {}
                     ELSE /\ manifest /\ exhaustive /\ Required \subseteq counted /\ counted \cap Videos # {}
@@ -347,12 +382,34 @@ LoseRoot ==
     /\ UNCHANGED <<state, folder, mine, visible, stranger, returned, recorded, cooled, problem,
                    dropped, manifest, ledger, completedOn, recovered, tried, notSent, phase, lastRead>>
 
+\* The tidy (U4) places the attempt's ledger files out of its folder.
+MoveOut ==
+    /\ state = "complete" /\ ~trashed /\ arrived \cap ledger # {}
+    /\ arrived' = arrived \ ledger
+    /\ gone' = gone \cup (arrived \cap ledger)
+    /\ UNCHANGED <<state, folder, mine, visible, stranger, returned, recorded, cooled, problem,
+                   dropped, manifest, ledger, completedOn, recovered, tried, notSent, phase, rootLost, lastRead,
+                   cleanVars>>
+
+\* clean_inbox_folders: check_empty_inbox_folder found it safe, then trash.
+Clean ==
+    /\ folder /\ ~trashed /\ state \in {"complete", "failed"}
+    /\ CleanChecks => /\ arrived \cup dropped = {}
+                      /\ state = "failed" => IF recorded # None THEN phase # "running" ELSE Unsent
+    /\ trashed' = TRUE
+    /\ trashedWith' = arrived \cup dropped
+    /\ UNCHANGED <<state, folder, mine, visible, stranger, returned, recorded, cooled, problem, arrived,
+                   gone, dropped, manifest, ledger, completedOn, recovered, tried, notSent, phase, rootLost,
+                   lastRead, misnamed, wrongRoot>>
+
 Next ==
-    \/ MakeFolder \/ Send \/ SendUncertain \/ SendRefused \/ SendEndsUnsent \/ RecordReturned \/ Crash
-    \/ Recover
-    \/ StartInventory \/ Inventory
-    \/ Arrive \/ Leave \/ Drop \/ Stranger \/ Visible \/ Cooled \/ Fetch
-    \/ TaskComplete \/ TaskError \/ LoseRoot
+    \/ /\ \/ MakeFolder \/ Send \/ SendUncertain \/ SendRefused \/ SendEndsUnsent \/ RecordReturned \/ Crash
+          \/ Recover
+          \/ StartInventory \/ Inventory
+          \/ Arrive \/ Leave \/ (Drop /\ ~trashed) \/ Stranger \/ Visible \/ Cooled \/ Fetch
+          \/ TaskComplete \/ TaskError \/ LoseRoot
+       /\ UNCHANGED cleanVars
+    \/ MoveOut \/ Clean
 
 Spec == Init /\ [][Next]_vars
 
@@ -397,6 +454,16 @@ OptionalNeverLost ==
 \* torrent's one live attempt so the owner cannot retry.
 InventoryEnds == ~(state = "inventorying" /\ lastRead \in {"error", "lost"})
 
+\* A root file PikPak saved that is not the entry (the .torrent itself,
+\* another size, a type that is not video) is never in the ledger.
+WrongRootNeverLedgered == wrongRoot => ledger \cap Entries = {}
+
+\* A folder is trashed only when nothing is in it.
+CleanOnlyEmpty == trashed => trashedWith = {}
+
+\* Nothing of the attempt's task lands in a trashed folder.
+NothingLandsInTrash == trashed => arrived = {}
+
 \* Witnesses: each fails when the normal path is reachable.
 NeverComplete == state # "complete"
 NeverRecovered == ~recovered
@@ -405,4 +472,6 @@ NeverFailed == state # "failed"
 NeverCompleteUnread == ~(state = "complete" /\ lastRead = "unavailable")
 NeverFailedInInventory == ~(state = "failed" /\ lastRead \in {"error", "lost"})
 NeverFailedUnsent == ~(state = "failed" /\ Unsent)
+NeverCompleteMisnamed == ~(state = "complete" /\ misnamed)
+NeverCleaned == ~trashed
 =============================================================================

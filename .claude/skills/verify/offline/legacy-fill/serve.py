@@ -6,7 +6,7 @@ real PikPak downloader and session constructors raise. Run it only inside
 the network sandbox (``features/legacy-fill.md``), from a fresh empty
 working directory, with ``PYTHONPATH=<checkout>/backend/src``.
 
-    serve.py PORT [--ui DIST] [--qb] [--item25] [--item27]
+    serve.py PORT [--ui DIST] [--qb] [--item25] [--item27] [--unmatched]
 
 ``--ui`` serves a built WebUI (``webui/dist``); ``--qb`` sets the downloader
 to qBittorrent, where the ledger is off. ``--item25`` adds E12 (another old
@@ -22,12 +22,20 @@ torrent was then deleted while another group's release waited, the old file
 no longer in PikPak (prod slot 923); E17 and E18 an old version with no file,
 looked at, with one release waiting (Fill all); E19 the same orphan as E16
 whose waiting download brings a TV and an uncensored cut (Place this on the
-TV cut must place the TV cut)."""
+TV cut must place the TV cut).
+
+``--unmatched`` adds two single-file downloads PikPak saved under their
+info-hash with no extension, each stuck ``unmatched_files`` as prod left
+attempts 1014 and 1015 before the hash-named root was paired: E20 (an
+``.mp4`` of the manifest's size, due for its next check, which the next
+ledger pass completes and places) and E21 (one byte short, a long name, its
+checks stopped: it stays for the owner)."""
 
 import argparse
 import json
 import sys
 from contextlib import asynccontextmanager
+from datetime import datetime
 from pathlib import Path
 
 import uvicorn
@@ -40,6 +48,7 @@ parser.add_argument("--ui")
 parser.add_argument("--qb", action="store_true")
 parser.add_argument("--item25", action="store_true")
 parser.add_argument("--item27", action="store_true")
+parser.add_argument("--unmatched", action="store_true")
 args = parser.parse_args()
 assert not any(Path.cwd().iterdir()) or (Path.cwd() / "config").is_dir(), "start in a fresh directory"
 
@@ -104,7 +113,13 @@ from module.domain.models.episode_version import (  # noqa: E402
     SwapTrigger,
     VersionSwap,
 )
-from module.domain.models.ledger import CloudFile, LedgerOp, LedgerStep, LegacyBindCandidate  # noqa: E402
+from module.domain.models.ledger import (  # noqa: E402
+    CloudFile,
+    DownloadAttempt,
+    LedgerOp,
+    LedgerStep,
+    LegacyBindCandidate,
+)
 from module.domain.models.torrent import Torrent  # noqa: E402
 from module.repositories.user import UserRepository  # noqa: E402
 from module.security.password import hash_password  # noqa: E402
@@ -152,6 +167,8 @@ async def fixture_lifespan(_app):
             await old_swaps(session, lib)
         if args.item27:
             await item27(session, lib)
+        if args.unmatched:
+            await unmatched(session, lib)
     drive.calls.clear()
     drive.write_calls.clear()
     print("fixture ready", flush=True)
@@ -219,6 +236,31 @@ async def item27(session, lib):
     drive.vanish(played.file_id)
     cut_ids = {"TV" if "[TV]" in f.source_rel_path else "Uncensored": f.file_id for f in await lib.ledger(later)}
     episodes[19] = {"slot": (await lib.slot("E19")).id, "attempt": later, "cuts": cut_ids}
+
+
+async def unmatched(session, lib):
+    """Prod's attempts 1014 and 1015 before the fix: inventorying,
+    ``unmatched_files``, the hash-named root foreign, checked 160 times."""
+    cases = (
+        (20, "[Sub] Show - 20 [1080p][CHT].mp4", 139425227, 139425227, "video/mp4", False),
+        (21, "[Lilith-Raws] Show With A Very Long Title That Wraps On A Phone - 21 [Baha][WEB-DL][1080p]"
+             "[AVC AAC][CHT][MKV].mkv", 618329368, 618329367, "video/x-matroska", True),
+    )
+    for number, name, size, saved, mime, stopped in cases:
+        torrent = await lib.torrent(name, length=size, salt=f"hash{number}")
+        attempt = await lib.attempt(await lib.call("submit", torrent.id))
+        lib.drive.finish_task(attempt.pikpak_task_id, {torrent.hash: (saved, mime)})
+        note = {"since": "2026-12-07T08:00:00+00:00", "tries": 160, "foreign": [torrent.hash],
+                "foreign_sizes": {torrent.hash: saved}}
+        if stopped:
+            note["message"] = ("unmatched_files: the same for 1:00:00 after the task completed; no automatic check "
+                               "until the owner checks again")
+        async with serialized(session):
+            await session.execute(update(DownloadAttempt).where(DownloadAttempt.id == attempt.id).values(
+                state="inventorying", problem="unmatched_files", problem_detail=json.dumps(note),
+                next_check_at=None if stopped else datetime(2026, 12, 9, 0, 0)))
+            await session.commit()
+        episodes[number] = {"attempt": attempt.id, "hash": torrent.hash, "root": attempt.root_file_id}
 
 
 app.router.lifespan_context = fixture_lifespan

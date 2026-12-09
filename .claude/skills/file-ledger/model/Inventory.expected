@@ -13,3 +13,7 @@ InventoryEnds pass
 NeverCompleteUnread fail
 NeverFailedInInventory fail
 NeverFailedUnsent fail
+WrongRootNeverLedgered pass
+CleanOnlyEmpty pass
+NothingLandsInTrash pass
+NeverCleaned fail

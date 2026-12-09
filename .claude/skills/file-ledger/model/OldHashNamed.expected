@@ -1,0 +1,15 @@
+TypeOK pass
+CompleteImpliesManifest pass
+ForeignNeverLedgered pass
+PartialListingNeverCompletes pass
+OneAttemptOneTask pass
+RecordsOnlyAfterSend pass
+OptionalNeverLost pass
+InventoryEnds pass
+CleanOnlyEmpty pass
+NothingLandsInTrash pass
+NeverComplete fail
+NeverFailed fail
+NeverCleaned fail
+WrongRootNeverLedgered pass
+NeverCompleteMisnamed pass
