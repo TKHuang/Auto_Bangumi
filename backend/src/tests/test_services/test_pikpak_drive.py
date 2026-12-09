@@ -290,6 +290,60 @@ class TestListings:
         assert not walk.exhaustive and [p for p, _ in walk.entries] == ["a"]
 
 
+class TestAWalkOfAFolderOfSubfolders:
+    """What the inbox cleanup reads (``check_empty_inbox_folder``): a
+    multi-file torrent's attempt folder that holds only its torrent's folder,
+    empty or nested, is exhaustive with no file; one file anywhere in it, done
+    or not, is listed."""
+
+    RELEASE = "[TV版&无修版] Show - EP05"
+
+    def tree(self, wire, deepest: list) -> None:
+        wire.on("GET", f"files/{INBOX}", (200, file_json(INBOX, "VOroot", "979", folder=True)))
+        wire.answer("GET", "files/D1", lambda _p, _b: (200, file_json("D1", INBOX, self.RELEASE, folder=True)))
+        wire.answer("GET", "files/D2", lambda _p, _b: (200, file_json("D2", "D1", "Extras", folder=True)))
+        pages = {INBOX: listing(file_json("D1", INBOX, self.RELEASE, folder=True)),
+                 "D1": listing(file_json("D2", "D1", "Extras", folder=True)),
+                 "D2": listing(*deepest)}
+        wire.answer("GET", "files", lambda params, _: pages[params["parent_id"]])
+
+    async def test_only_empty_subfolders_is_exhaustive_with_no_file(self, wire, drive):
+        self.tree(wire, [])
+        walk = await drive.walk(INBOX)
+        assert walk.exhaustive and walk.files() == ()
+        assert [(p, e.is_folder) for p, e in walk.entries] == [(self.RELEASE, True), (f"{self.RELEASE}/Extras", True)]
+
+    @pytest.mark.parametrize("entry", [
+        file_json("F1", "D2", "Show - 05.mp4", phase="PHASE_TYPE_RUNNING"),
+        file_json("F1", "D2", "Show - 05.torrent", mime="application/x-bittorrent"),
+        file_json("F1", "D2", "Show - 05.ass", size="0", mime="text/plain"),
+    ])
+    async def test_one_file_in_a_subfolder_is_listed(self, wire, drive, entry):
+        self.tree(wire, [entry])
+        walk = await drive.walk(INBOX)
+        assert walk.exhaustive
+        assert [(p, e.file_id) for p, e in walk.files()] == [(f"{self.RELEASE}/Extras/{entry['name']}", "F1")]
+
+    async def test_a_subfolder_whose_page_fails_is_not_exhaustive(self, wire, drive):
+        self.tree(wire, [])
+        good = wire.routes[("GET", "files")]
+        wire.answer("GET", "files", lambda params, body: (500, {"error": "internal"})
+                    if params["parent_id"] == "D2" else good(params, body))
+        walk = await drive.walk(INBOX)
+        assert not walk.exhaustive and walk.files() == ()
+
+    async def test_a_subfolder_moved_away_while_walked_is_not_exhaustive(self, wire, drive):
+        self.tree(wire, [])
+        wire.answer("GET", "files/D2", lambda _p, _b: (200, file_json("D2", "elsewhere", "Extras", folder=True)))
+        walk = await drive.walk(INBOX)
+        assert not walk.exhaustive and walk.files() == ()
+
+    async def test_a_subfolder_past_the_depth_limit_is_not_exhaustive(self, wire):
+        self.tree(wire, [])
+        walk = await PikPakDrive(Session(wire), "pikpak:x", max_depth=1).walk(INBOX)
+        assert not walk.exhaustive and walk.files() == ()
+
+
 def task_json(task_id, file_id, phase="PHASE_TYPE_COMPLETE", **extra):
     return {
         "kind": "drive#task", "id": task_id, "name": "[Group] Show - 11 [1080p].mkv", "type": "offline",

@@ -181,7 +181,10 @@ again.
 ``clean_inbox_folders`` (the tick, at most ``CLEANUP_PER_TICK`` folders a
 pass) trashes the folder of a finished attempt only when
 ``check_empty_inbox_folder`` found it safe: two full empty listings
-``EMPTY_FOLDER_GAP`` apart, the folder still in ``<inbox>/a``, no file of
+``EMPTY_FOLDER_GAP`` apart (empty: an exhaustive ``walk`` of the whole
+folder tree finds no file at any depth; empty subfolders, such as the
+torrent folder a multi-file download leaves once its videos are placed, do
+not keep it), the folder still in ``<inbox>/a``, no file of
 the attempt ``inbox`` or held by an op and every one read elsewhere, and
 for a failed or abandoned attempt its task read ``complete`` or ``error``
 (a task the list does not show waits). One with no task is cleaned only
@@ -2056,8 +2059,13 @@ class InboxService:
         ``complete`` or ``error`` (a task the list does not show waits:
         ``task_not_visible``); one with no task is safe only when its note
         proves it was never sent (``_never_sent``), else never
-        (``send_outcome_unknown``). The database is read before the cloud.
-        Reads only: it never trashes or deletes."""
+        (``send_outcome_unknown``). Empty means the whole folder tree holds
+        no file at any depth, read by an exhaustive ``walk``: empty
+        subfolders (a multi-file torrent's own folder, its videos placed)
+        are allowed; any file, complete or not, keeps it (``not_empty``) and
+        a walk that is not exhaustive (a read failed, a page or the depth
+        limit) waits (``listing_incomplete``). The database is read before
+        the cloud. Reads only: it never trashes or deletes."""
         async with self._turn():
             attempt = await self._attempt(attempt_id)
             rows = [] if attempt is None else await self.repo.files_of_attempt(attempt_id)
@@ -2088,10 +2096,10 @@ class InboxService:
                     found.entry.parent_id == folder_id
                     or await self.drive.is_under(file_id, folder_id) is not False):
                 return EmptyInboxCheck(False, None, "file_still_in_folder")
-        listing = await self.drive.children(folder_id)
+        listing = await self.drive.walk(folder_id)
         if not listing.exhaustive:
             return EmptyInboxCheck(False, None, "listing_incomplete")
-        if listing.entries:
+        if listing.files():
             return EmptyInboxCheck(False, None, "not_empty")
         now = self._now()
         first = _utc(first_empty_at)
