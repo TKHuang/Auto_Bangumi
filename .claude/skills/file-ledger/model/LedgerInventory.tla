@@ -67,20 +67,25 @@
    lost root kept the attempt waiting for good.
 
    HashNames: PikPak may name the one file of a single-entry torrent by its
-   info-hash with no extension (misnamed), and that file may not be the
-   entry at all (wrongRoot: the .torrent itself, another size or a type
-   that is not video). SoleRootMatch: the inventory pairs the task's root
-   file with the one entry by size and type (_sole_root); FALSE: 41680083,
-   only paths pair. SoleRootChecks FALSE: a strawman that pairs the lone
-   root without its size and type.
+   info-hash with no extension (misnamed: only a manifest of exactly one
+   file), and that file may not be the entry at all (wrongRoot: a name that
+   is not the attempt's info-hash, such as an unrelated .mp4, the .torrent
+   itself, another size or a MIME type that is not a video one).
+   SoleRootMatch: the inventory pairs the task's root file with the one entry only by its
+   hash name, exact size and video MIME type (_sole_root); FALSE:
+   41680083, only paths pair. SoleRootChecks FALSE: a strawman that pairs
+   the lone root without its name, size and type.
    Clean (clean_inbox_folders): the folder of a finished attempt is
    trashed once two full listings a day apart found it empty, every ledger
-   file left (MoveOut: the tidy placed them) and, for a failed attempt, its
-   task does not run (or no task can exist: no send began, or the drive
-   said it made none). The two listings stand for the folder's real
-   content: the model assumes PikPak never leaves a file out of its
-   listings for a whole day (a ledger file it leaves out is caught by its
-   own stat). CleanChecks FALSE: a strawman that trashes any finished
+   file left (MoveOut: the tidy placed them) and, for a failed attempt, a
+   read of its task shows it complete or in error (a read that does not
+   show the task waits), or, with no task, its note proves no task can
+   exist (Unsent: no send began, or the drive said it made none; an older
+   note whose submit a failure blanked proves nothing and is never
+   cleaned, which only takes Clean steps away). The two listings stand
+   for the folder's real content: the model assumes PikPak never leaves a
+   file out of its listings for a whole day (a ledger file it leaves out
+   is caught by its own stat). CleanChecks FALSE: a strawman that trashes any finished
    attempt's folder. *)
 EXTENDS Naturals, FiniteSets
 
@@ -100,8 +105,8 @@ CONSTANTS
     OldTaskRead,        \* TRUE: an unavailable task read lets optional entries be missing
     OldInventoryEnds,   \* TRUE: inventorying never fails on an error or a lost root
     HashNames,          \* TRUE: PikPak may name a single-entry torrent's root by its hash
-    SoleRootMatch,      \* TRUE: the task's lone root pairs by size and type (_sole_root)
-    SoleRootChecks,     \* FALSE: the lone root pairs without its size and type
+    SoleRootMatch,      \* TRUE: the task's lone root pairs by hash name, size and video type (_sole_root)
+    SoleRootChecks,     \* FALSE: the lone root pairs without its name, size and type
     CleanChecks         \* FALSE: any finished attempt's folder is trashed
 
 None == 0
@@ -392,10 +397,15 @@ MoveOut ==
                    cleanVars>>
 
 \* clean_inbox_folders: check_empty_inbox_folder found it safe, then trash.
+\* A failed attempt's task is read once: only a read that shows it complete
+\* or in error lets the folder go; one that does not show it waits.
 Clean ==
     /\ folder /\ ~trashed /\ state \in {"complete", "failed"}
     /\ CleanChecks => /\ arrived \cup dropped = {}
-                      /\ state = "failed" => IF recorded # None THEN phase # "running" ELSE Unsent
+                      /\ state = "failed" =>
+                            IF recorded # None
+                            THEN \E read \in {phase, "unavailable"} : read \in {"complete", "error"}
+                            ELSE Unsent
     /\ trashed' = TRUE
     /\ trashedWith' = arrived \cup dropped
     /\ UNCHANGED <<state, folder, mine, visible, stranger, returned, recorded, cooled, problem, arrived,
@@ -454,8 +464,9 @@ OptionalNeverLost ==
 \* torrent's one live attempt so the owner cannot retry.
 InventoryEnds == ~(state = "inventorying" /\ lastRead \in {"error", "lost"})
 
-\* A root file PikPak saved that is not the entry (the .torrent itself,
-\* another size, a type that is not video) is never in the ledger.
+\* A root file PikPak saved that is not the entry (not named the info-hash,
+\* the .torrent itself, another size, a type that is not a video one) is
+\* never in the ledger.
 WrongRootNeverLedgered == wrongRoot => ledger \cap Entries = {}
 
 \* A folder is trashed only when nothing is in it.
