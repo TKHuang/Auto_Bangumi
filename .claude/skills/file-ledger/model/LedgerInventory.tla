@@ -85,8 +85,12 @@
    cleaned, which only takes Clean steps away). The two listings stand
    for the folder's real content: the model assumes PikPak never leaves a
    file out of its listings for a whole day (a ledger file it leaves out
-   is caught by its own stat). CleanChecks FALSE: a strawman that trashes any finished
-   attempt's folder. *)
+   is caught by its own stat). The model holds files only, never
+   subfolders: empty is no file at any depth of the folder's tree, which
+   check_empty_inbox_folder reads with an exhaustive walk (the empty folder
+   a multi-file torrent leaves once its videos are placed does not keep it;
+   a walk that is not exhaustive waits). CleanChecks FALSE: a strawman that
+   trashes any finished attempt's folder. *)
 EXTENDS Naturals, FiniteSets
 
 CONSTANTS
