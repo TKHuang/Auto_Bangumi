@@ -12,7 +12,8 @@ episodes kept so, the card showed 1/10) and the next release of it stopped
 ``NameHolders`` takes that file as the episode's official video, only once a
 read of it by its ID proves it: live, a complete file and a video, in the
 Season folder the PLACE stopped in, under the name the stop read, and that
-folder still under the library. In one queue turn, with the episode read
+folder still at the Season folder path of the episode's rules (``save_path``,
+inside the library). In one queue turn, with the episode read
 again (no official video, no active member, no op, the discard's REJECT
 committed), the file is recorded ``official`` in the slot (a new
 ``legacy_known`` row, or the ``gone`` row the ledger kept of it), the slot
@@ -22,23 +23,28 @@ discarded download keeps its own member, ``rejected``, and can still be
 taken back.
 
 Where the holder comes from: the stop's step detail (``name_taken: 'name'
-(file ID) holds the name in folder``); the op's own error is cleared when
-it rolls back. Nothing is guessed: a slot with an official video, an active
-member, an op, a name another slot holds or reserves, or a holder the ledger
-holds elsewhere or a member names, is left alone without a read.
+(file ID) holds the name in folder``, the name a Python ``repr`` read back
+with ``ast.literal_eval``); the op's own error is cleared when it rolls
+back. Nothing is guessed: a slot with an official video, an active member,
+an op, a member of no torrent already, a name another slot holds or
+reserves, no Season folder path of its rules, or a holder the ledger holds
+elsewhere or a member names, is left alone without a read.
 
 The discard takes the file at once (``adopt``). The ledger tick
 (``run_once``) takes the ones a discard from before this left, a few per
-pass (``ADOPT_PER_PASS``). A read that cannot tell (not visible, a folder
+pass (``ADOPT_PER_PASS``), each pass starting after the slot the one before
+it read last, so holders that cannot be read never keep the others waiting.
+A read that cannot tell (not visible, a file still downloading, a folder
 chain that cannot be read) waits for the next pass; one that shows the file
-trashed, gone, moved, renamed, not a video or the folder out of the library
-is written to the holder's row (``seen`` and ``seen_at`` after the
-discard's REJECT finished, ``placement`` gone), and that holder is never
-read again.
+trashed, gone, moved, renamed, not a video or the folder no longer at the
+Season folder path is written to the holder's row (``seen`` and ``seen_at``
+after the discard's REJECT finished, ``placement`` gone), and that holder
+is never read again.
 """
 
 from __future__ import annotations
 
+import ast
 import logging
 import re
 from collections.abc import AsyncIterator
@@ -81,12 +87,16 @@ from module.services.downloader.cloud_drive import (
     DriveError,
     FileStat,
 )
-from module.services.ledger_executor import NAME_TAKEN, folder_under_root
+from module.services.ledger_executor import NAME_TAKEN
+from module.services.legacy_scope import folder_chain, season_rule_paths
 
 logger = logging.getLogger(__name__)
 
 ADOPT_PER_PASS = 20
 """Holders one ledger tick reads at most."""
+
+_read_after: dict[str, int] = {}
+"""Per account, the slot the last pass of ``run_once`` read last."""
 
 _STOP = re.compile(
     rf"^{NAME_TAKEN}: ('(?:[^'\\]|\\.)*'|\"(?:[^\"\\]|\\.)*\") \(([^()\s]+)\) holds the name in (\S+?)(?: \(|$)")
@@ -94,10 +104,13 @@ _STOP = re.compile(
 folder (``LedgerExecutor._check_name``, then ``_stop``'s ``(writes)``)."""
 
 
-def _literal(quoted: str) -> str:
-    """The Python ``repr`` of a str back to the str."""
-    body = quoted[1:-1]
-    return re.sub(r"\\(.)", lambda m: {"n": "\n", "t": "\t", "r": "\r"}.get(m.group(1), m.group(1)), body)
+def _literal(quoted: str) -> Optional[str]:
+    """The Python ``repr`` of a str back to the str; None for anything else."""
+    try:
+        value = ast.literal_eval(quoted)
+    except (ValueError, SyntaxError):
+        return None
+    return value if isinstance(value, str) else None
 
 
 def holder_of(detail: Optional[str]) -> Optional[tuple[str, str, str]]:
@@ -106,7 +119,10 @@ def holder_of(detail: Optional[str]) -> Optional[tuple[str, str, str]]:
     found = _STOP.match(detail or "")
     if found is None:
         return None
-    return _literal(found.group(1)), found.group(2), found.group(3)
+    name = _literal(found.group(1))
+    if name is None:
+        return None
+    return name, found.group(2), found.group(3)
 
 
 class Outcome(str, Enum):
@@ -130,6 +146,8 @@ class Holder:
     season_id: str
     official_name: str
     """The step's name (official stem and the download's extension)."""
+    season_paths: tuple[str, ...]
+    """The Season folder paths of the episode's rules inside the library."""
 
 
 class _Changed(Exception):
@@ -164,12 +182,16 @@ class NameHolders:
 
     async def run_once(self, limit: int = ADOPT_PER_PASS) -> dict[Outcome, int]:
         """The ledger tick: read up to ``limit`` holders and take each one a
-        read proves."""
+        read proves, starting after the slot the pass before read last."""
         counts = {outcome: 0 for outcome in Outcome}
+        account = self.drive.account_key
         async with downloader_lane():
             async with self._turn():
                 holders = await self._holders()
+            after = _read_after.get(account, 0)
+            holders.sort(key=lambda h: (h.slot_id <= after, h.slot_id))
             for holder in holders[:limit]:
+                _read_after[account] = holder.slot_id
                 try:
                     outcome = await self._take(holder)
                 except DriveError as e:
@@ -195,13 +217,18 @@ class NameHolders:
             logger.info("[name-holder] slot %s: file %s cannot be read now", holder.slot_id, holder.file_id)
             return Outcome.WAITING
         why = self._why_not(holder, found)
+        if why is None and not found.entry.complete:
+            logger.info("[name-holder] slot %s: file %s is still downloading", holder.slot_id, holder.file_id)
+            return Outcome.WAITING
         if why is None:
-            inside = await folder_under_root(self.drive, holder.season_id, self.library)
-            if inside is None:
+            chain = await folder_chain(self.drive, holder.season_id)
+            if chain is None:
                 logger.info("[name-holder] slot %s: folder %s cannot be read now", holder.slot_id, holder.season_id)
                 return Outcome.WAITING
-            if not inside:
-                why = f"its folder {holder.season_id} is no longer under {self.library}"
+            if chain.broken:
+                why = f"its folder {holder.season_id} is gone"
+            elif not any(chain.is_at(path) for path in holder.season_paths):
+                why = f"its folder {holder.season_id} reads at {chain.path!r}, not at {list(holder.season_paths)}"
         try:
             async with self._turn():
                 if holder not in await self._holders(holder.slot_id):
@@ -223,11 +250,13 @@ class NameHolders:
 
     @staticmethod
     def _why_not(holder: Holder, found: FileStat) -> Optional[str]:
+        """Why the read shows the holder unfit for good; None when it does
+        not (a file still downloading is left to the caller)."""
         entry = found.entry
         if found.seen is not Seen.LIVE or entry is None:
             return f"it reads {found.seen.value}"
-        if entry.file_id != holder.file_id or entry.is_folder or not entry.complete:
-            return "it is not a complete file"
+        if entry.file_id != holder.file_id or entry.is_folder:
+            return "it is not a file"
         if entry.parent_id != holder.season_id:
             return f"it moved to {entry.parent_id}"
         if entry.name != holder.name or stem_key(entry.name) != stem_key(holder.official_name):
@@ -292,6 +321,14 @@ class NameHolders:
             CloudFile.placement == Placement.OFFICIAL).limit(1))
         if official is not None:
             return None
+        if await self._kept_member(slot_id):
+            return None
+        slot = await self.session.get(EpisodeSlot, slot_id, populate_existing=True)
+        if slot is None:
+            return None
+        paths = tuple(sorted(await season_rule_paths(self.session, slot.series_id, slot.season, self.library)))
+        if not paths:
+            return None
         key = stem_key(step.to_name)
         target = await self.session.get(OfficialTarget, (account, season_id, key), populate_existing=True)
         if target is not None and target.slot_id != slot_id:
@@ -314,7 +351,13 @@ class NameHolders:
             seen_at, finished = _naive(row.seen_at), _naive(reject.finished_at)
             if seen_at is not None and finished is not None and seen_at >= finished:
                 return None
-        return Holder(slot_id, op_id, reject.id, reject.finished_at, file_id, name, season_id, step.to_name)
+        return Holder(slot_id, op_id, reject.id, reject.finished_at, file_id, name, season_id, step.to_name, paths)
+
+    async def _kept_member(self, slot_id: int) -> bool:
+        """Whether the slot has a member of no torrent already: the unique
+        ``(slot_id, torrent_id, file_path)`` lets NULL torrents repeat."""
+        return await self.session.scalar(select(SlotMember.id).where(
+            SlotMember.slot_id == slot_id, SlotMember.torrent_id.is_(None)).limit(1)) is not None
 
     async def _note(self, holder: Holder, found: FileStat) -> None:
         """What a read showed of a holder that is not taken, so it is never
@@ -337,6 +380,10 @@ class NameHolders:
         """The holder is the slot's official video: its name, its ledger row
         and a member of no torrent, active; all or nothing."""
         account, slot_id = self.drive.account_key, holder.slot_id
+        slot = await self.session.get(EpisodeSlot, slot_id, populate_existing=True)
+        if (slot is None or slot.active_member_id is not None or slot.op_id is not None
+                or await self._kept_member(slot_id)):
+            raise _Changed
         key = stem_key(holder.official_name)
         if not (await self.repo.reserve_official_target(account, holder.season_id, key, slot_id)
                 and await self.repo.settle_official_target(account, holder.season_id, key, slot_id)):
@@ -363,7 +410,8 @@ class NameHolders:
                 .execution_options(synchronize_session=False))
             if moved.rowcount != 1:
                 raise _Changed
-        slot = await self.session.get(EpisodeSlot, slot_id, populate_existing=True)
+        if await self.session.scalar(select(SlotMember.id).where(SlotMember.file_ref == file_ref).limit(1)):
+            raise _Changed
         title_key = await self.session.scalar(select(SlotMember.title_key).where(
             SlotMember.slot_id == slot_id).order_by(SlotMember.id).limit(1))
         member = SlotMember(

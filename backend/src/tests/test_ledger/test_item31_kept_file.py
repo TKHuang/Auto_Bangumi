@@ -37,9 +37,9 @@ from module.domain.models.episode_version import (
     MemberFileState,
     SlotMember,
 )
-from module.domain.models.ledger import CloudFile
+from module.domain.models.ledger import CloudFile, LedgerStep
 from module.repositories.torrent import OfficialFile, TorrentRepository
-from module.services import torrent_status
+from module.services import name_holder, torrent_status
 from module.services.ledger_runtime import ledger_tick
 from module.services.name_holder import NameHolders, Outcome, holder_of
 from tests.test_ledger import test_item27_version_center as item27
@@ -94,6 +94,33 @@ def stats_of(lib, file_ids) -> list:
     return [args for name, args in lib.drive.calls if name == "stat" and args[0] in wanted]
 
 
+async def name_taken_by(lib, holder_name: str):
+    """``item27.name_taken`` with the holder under ``holder_name``, a name
+    of the same official stem."""
+    folder = await lib.drive.ensure_folder(SEASON)
+    theirs = lib.drive.put_file(folder, holder_name, size=1)
+    _, attempt = await lib.single(item27.EP3)
+    await lib.tidy_attempt(attempt)
+    (op,) = await lib.ops()
+    assert (op.state, op.error_code) == (OpState.NEEDS_OWNER, "name_taken")
+    return op, theirs
+
+
+async def discarded_unread(lib, api, monkeypatch):
+    """``item27.name_taken``, discarded with a build that never took the
+    kept file."""
+    op, theirs, _ = await item27.name_taken(lib)
+
+    async def unread(self, slot_id):
+        return Outcome.NONE
+
+    with monkeypatch.context() as patched:
+        patched.setattr(NameHolders, "adopt", unread)
+        await answers(api, [{"kind": "op", "id": op.id, "action": "discard"}])
+    lib.drive.calls.clear()
+    return theirs
+
+
 async def reincarnated(lib, api, monkeypatch):
     """Series 105 as prod left it: E01 placed; E02-E10 held by files the
     ledger did not know, each PLACE stopped ``name_taken`` and discarded by
@@ -134,6 +161,12 @@ class TestHolderOfAStop:
         assert holder_of("write_refused: the move was refused") is None
         assert holder_of(None) is None
 
+    @pytest.mark.parametrize("name", ["転生\u3000S02E09.mp4", "Show\xa0S01E03.mkv", "a\\b 'c' \"d\"\u200b.mkv"])
+    def test_reads_back_every_name_a_repr_escapes(self, name):
+        detail = f"name_taken: {name!r} (F1) holds the name in D1 (every_write_refused; open=none)"
+        assert "\\" in detail
+        assert holder_of(detail) == (name, "F1", "D1")
+
 
 class TestDiscardTakesTheKeptFile:
     async def test_the_kept_file_becomes_the_official_video(self, lib, api):
@@ -158,6 +191,72 @@ class TestDiscardTakesTheKeptFile:
         assert (target.season_folder_id, target.state) == (lib.folder(SEASON), TargetState.CURRENT)
         assert lib.drive.live(theirs).name == item27.OFFICIAL
         assert all(args[0] != theirs for _, args in lib.drive.write_calls)
+
+    @pytest.mark.parametrize("space", ["\u3000", "\xa0"])
+    async def test_a_kept_file_named_with_an_escaped_space_is_taken(self, lib, api, space):
+        held = item27.OFFICIAL.replace(" ", space)
+        op, theirs = await name_taken_by(lib, held)
+        (step,) = await lib.rows(LedgerStep, LedgerStep.op_id == op.id, LedgerStep.detail.startswith("name_taken"))
+        assert repr(held)[1:-1] in step.detail and holder_of(step.detail)[0] == held
+
+        results = await answers(api, [{"kind": "op", "id": op.id, "action": "discard"}])
+
+        assert [(r["result"], r["detail"]) for r in results] == [
+            ("done", "the existing file is the episode's official video now")]
+        slot = await lib.slot()
+        (row,) = await lib.rows(CloudFile, CloudFile.file_id == theirs)
+        assert (row.placement, row.slot_id, row.seen_name) == (Placement.OFFICIAL, slot.id, held)
+        assert slot.active_member_id is not None
+
+    async def test_a_kept_file_still_downloading_waits_and_is_taken_once_complete(self, lib, api):
+        op, theirs, _ = await item27.name_taken(lib)
+        lib.drive.nodes[theirs].complete = False
+
+        results = await answers(api, [{"kind": "op", "id": op.id, "action": "discard"}])
+
+        assert [(r["result"], r["detail"]) for r in results] == [("done", "")]
+        assert (await lib.slot()).active_member_id is None
+        assert await lib.rows(CloudFile, CloudFile.file_id == theirs) == []
+        assert (await holders_pass(lib))[Outcome.WAITING] == 1
+        assert await lib.rows(CloudFile, CloudFile.file_id == theirs) == []
+
+        lib.drive.nodes[theirs].complete = True
+
+        assert (await holders_pass(lib))[Outcome.ADOPTED] == 1
+        slot = await lib.slot()
+        (row,) = await lib.rows(CloudFile, CloudFile.file_id == theirs)
+        assert (row.placement, row.slot_id) == (Placement.OFFICIAL, slot.id)
+
+    async def test_a_season_folder_no_longer_at_the_rules_path_is_never_taken(self, lib, api, monkeypatch):
+        theirs = await discarded_unread(lib, api, monkeypatch)
+        lib.drive.nodes[lib.folder(SEASON)].name = "Season 1 (old)"
+
+        assert (await holders_pass(lib))[Outcome.NOT_ADOPTED] == 1
+
+        assert (await lib.slot()).active_member_id is None
+        (row,) = await lib.rows(CloudFile, CloudFile.file_id == theirs)
+        assert (row.placement, row.slot_id, row.seen) == (Placement.GONE, None, Seen.LIVE)
+        lib.drive.calls.clear()
+        assert await holders_pass(lib) == {o: 0 for o in Outcome}
+        assert stats_of(lib, [theirs]) == []
+
+    async def test_a_slot_with_a_member_of_no_torrent_is_never_read(self, lib, api, monkeypatch):
+        theirs = await discarded_unread(lib, api, monkeypatch)
+        slot = await lib.slot()
+        (rejected,) = await lib.members(SlotMember.slot_id == slot.id)
+        async with serialized(lib.session):
+            lib.session.add(SlotMember(
+                slot_id=slot.id, torrent_id=None, file_path="", release_version=1, version_marked=False,
+                title_key=rejected.title_key, episode_token=None, group_key="", shape=rejected.shape,
+                file_size=1, file_state=MemberFileState.READY, cloud_file_id="elsewhere",
+                first_seen_at=rejected.first_seen_at, binding=MemberBinding.VERIFIED,
+                disposition=MemberDisposition.REJECTED))
+            await lib.session.commit()
+
+        assert await holders_pass(lib) == {o: 0 for o in Outcome}
+
+        assert stats_of(lib, [theirs]) == [] and (await lib.slot()).active_member_id is None
+        assert len(await lib.members(SlotMember.slot_id == slot.id, SlotMember.torrent_id.is_(None))) == 1
 
     async def test_the_version_center_shows_it_with_no_torrent(self, lib, api):
         op, theirs, _ = await item27.name_taken(lib)
@@ -323,6 +422,20 @@ class TestSeries105:
             third = await holders.run_once(limit=4)
 
         assert [c[Outcome.ADOPTED] for c in (first, second, third)] == [4, 4, 1]
+
+    async def test_holders_that_cannot_be_read_never_keep_the_rest_waiting(self, lib, api, monkeypatch):
+        _, theirs = await reincarnated(lib, api, monkeypatch)
+        monkeypatch.setattr(name_holder, "_read_after", {})
+        for n in (2, 3, 4, 5):
+            lib.drive.blind(theirs[n], times=100)
+        holders = NameHolders(lib.session, lib.drive, library_path=lib.executor.library)
+
+        with checked_entry("item31:holders"):
+            passes = [await holders.run_once(limit=4) for _ in range(3)]
+
+        assert [(c[Outcome.WAITING], c[Outcome.ADOPTED]) for c in passes] == [(4, 0), (0, 4), (3, 1)]
+        slots = await lib.slots()
+        assert [k for k, s in sorted(slots.items()) if s.active_member_id is None] == ["E02", "E03", "E04", "E05"]
 
 
 class TestTheCardCount:
