@@ -12,3 +12,5 @@ NeverNeedsOwner fail
 NeverCommittedWithoutSubtitle pass
 NeverSuffixed fail
 NeverWaitsForLanding fail
+KeptIsTheHolder pass
+NeverKept pass

@@ -6,7 +6,7 @@ real PikPak downloader and session constructors raise. Run it only inside
 the network sandbox (``features/legacy-fill.md``), from a fresh empty
 working directory, with ``PYTHONPATH=<checkout>/backend/src``.
 
-    serve.py PORT [--ui DIST] [--qb] [--item25] [--item27] [--unmatched]
+    serve.py PORT [--ui DIST] [--qb] [--item25] [--item27] [--unmatched] [--item31]
 
 ``--ui`` serves a built WebUI (``webui/dist``); ``--qb`` sets the downloader
 to qBittorrent, where the ledger is off. ``--item25`` adds E12 (another old
@@ -29,7 +29,16 @@ info-hash with no extension, each stuck ``unmatched_files`` as prod left
 attempts 1014 and 1015 before the hash-named root was paired: E20 (an
 ``.mp4`` of the manifest's size, due for its next check, which the next
 ledger pass completes and places) and E21 (one byte short, a long name, its
-checks stopped: it stays for the owner)."""
+checks stopped: it stays for the owner).
+
+``--item31`` adds prod series 105 (转生就是剑 第二季, bangumi 111) as an
+earlier build left it: one card with ten downloads, E22 placed; E23–E31
+each held under its official name by a file the ledger did not know, each
+PLACE stopped ``name_taken`` and discarded by the owner with a build that
+never took the kept file (prod ops 36–44). Every E23–E31 slot has no active
+member, so the card reads 1/10. ``/__verify/recover/0`` runs one ledger
+pass, which takes the kept files; ``/__verify/kept-trash/<n>`` and
+``kept-gone/<n>`` trash or delete one kept file first."""
 
 import argparse
 import json
@@ -49,6 +58,7 @@ parser.add_argument("--qb", action="store_true")
 parser.add_argument("--item25", action="store_true")
 parser.add_argument("--item27", action="store_true")
 parser.add_argument("--unmatched", action="store_true")
+parser.add_argument("--item31", action="store_true")
 args = parser.parse_args()
 assert not any(Path.cwd().iterdir()) or (Path.cwd() / "config").is_dir(), "start in a fresh directory"
 
@@ -125,6 +135,7 @@ from module.repositories.user import UserRepository  # noqa: E402
 from module.security.password import hash_password  # noqa: E402
 from module.services import torrent_status  # noqa: E402
 from module.services.ledger_runtime import ledger_tick  # noqa: E402
+from module.services.name_holder import NameHolders, Outcome  # noqa: E402
 
 for loaded in tuple(sys.modules.values()):
     if loaded is not None and getattr(loaded, "__name__", "").startswith("module."):
@@ -169,6 +180,8 @@ async def fixture_lifespan(_app):
             await item27(session, lib)
         if args.unmatched:
             await unmatched(session, lib)
+        if args.item31:
+            await item31(session, lib)
     drive.calls.clear()
     drive.write_calls.clear()
     print("fixture ready", flush=True)
@@ -263,6 +276,38 @@ async def unmatched(session, lib):
         episodes[number] = {"attempt": attempt.id, "hash": torrent.hash, "root": attempt.root_file_id}
 
 
+KEPT = range(23, 32)
+
+
+async def item31(session, lib):
+    """Prod series 105 before Item 31: E22 placed, E23–E31 discarded on a
+    taken name and their kept files unknown to the ledger."""
+    season = lib.make(SEASON)
+    first, attempt = await lib.placed("[R] Show - 22 [1080p].mkv", salt="series105")
+    episodes[22] = {"slot": (await lib.slot("E22")).id, "bangumi": first.bangumi_id, "attempt": attempt}
+    for number in KEPT:
+        theirs = drive.put_file(season, f"Show S01E{number}.mkv", size=400 + number, mime_type=MKV)
+        _, attempt = await lib.later(first, f"[R] Show - {number} [1080p].mkv")
+        await lib.tidy_attempt(attempt)
+        episodes[number] = {"slot": (await lib.slot(f"E{number}")).id, "theirs": theirs, "attempt": attempt}
+    stopped = [o.id for o in await lib.ops() if o.state == "needs_owner" and o.error_code == "name_taken"]
+    assert len(stopped) == len(KEPT), stopped
+    adopt = NameHolders.adopt
+
+    async def before_item31(self, slot_id):
+        return Outcome.NONE
+
+    NameHolders.adopt = before_item31
+    try:
+        for op_id in stopped:
+            decision = await lib.op("discard", op_id)
+            assert decision.result.value == "done", decision
+    finally:
+        NameHolders.adopt = adopt
+    for number in KEPT:
+        assert (await lib.slot(f"E{number}")).active_member_id is None
+
+
 app.router.lifespan_context = fixture_lifespan
 
 
@@ -324,6 +369,10 @@ async def control(action: str, number: int):
     elif action == "recover":
         async with AsyncSessionLocal() as session:
             await ledger_tick(session, settings, drive)
+    elif action == "kept-trash":
+        drive.nodes[episodes[number]["theirs"]].trashed = True
+    elif action == "kept-gone":
+        drive.vanish(episodes[number]["theirs"])
     elif action == "drop-scope":
         async with AsyncSessionLocal() as session, serialized(session):
             await session.execute(update(LedgerOp).where(LedgerOp.id == number).values(season_scope=None))

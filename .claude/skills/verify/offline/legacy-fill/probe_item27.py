@@ -108,10 +108,12 @@ left = request("GET", f"{LEDGER}/attention")
 assert [o["op_id"] for o in left["ops"]] == [stopped[15]], left["ops"]
 for number in (13, 14):
     gone = view(number)
-    assert gone["active"] is None and gone["awaiting"] == [], gone
+    kept = gone["active"]
+    assert kept and kept["torrent_id"] is None and kept["file"]["file_id"] == theirs[number], gone
+    assert kept["file"]["name"] == f"Show S01E{number}.mkv" and gone["awaiting"] == [], gone
     assert gone["rejected"] and gone["rejected"][0]["can_take_back"], gone
 passed("discard E13 and E14 in one request: their files stay under the name, the downloads go to the trash, "
-       "the slot is free and they leave Needs you", now["writes"])
+       "the kept files are the episodes' official videos (Item 31) and they leave Needs you", now["writes"])
 
 request("POST", "/__verify/clear/0")
 (again,) = answer([{"kind": "op", "id": stopped[15], "action": "retry"}])
