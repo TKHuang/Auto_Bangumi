@@ -9,7 +9,7 @@ from module.conf import settings
 from module.domain.ledger_states import AttemptState
 from module.repositories.bangumi import BangumiRepository
 from module.repositories.ledger import LedgerRepository
-from module.repositories.torrent import TorrentRepository
+from module.repositories.torrent import OfficialFile, TorrentRepository
 from module.services.downloader.factory import create_downloader
 from module.services.inbox import NOT_SENT, InventoryNote
 from module.services.ledger_runtime import ledger_enabled
@@ -35,8 +35,10 @@ async def completion_counts(session: AsyncSession) -> dict[int, int] | None:
 
     An episode is downloaded when the torrent that stands for it is: the
     slot's active release, or the torrent itself when it is in no slot
-    (``TorrentRepository.get_visible_units_by_bangumi_ids``). The downloader
-    is asked only about those torrents, never a retired or held release."""
+    (``TorrentRepository.get_visible_units_by_bangumi_ids``); an episode
+    whose official video is a file the owner kept (``OfficialFile``, no
+    torrent) is downloaded. The downloader is asked only about those
+    torrents, never a retired or held release."""
     bangumi_repo = BangumiRepository(session)
     torrent_repo = TorrentRepository(session)
 
@@ -48,7 +50,8 @@ async def completion_counts(session: AsyncSession) -> dict[int, int] | None:
         ]
     )
     hashes = [
-        t.hash for episodes in episodes_by_bangumi.values() for t in episodes if t and t.hash
+        t.hash for episodes in episodes_by_bangumi.values() for t in episodes
+        if t is not None and not isinstance(t, OfficialFile) and t.hash
     ]
 
     try:
@@ -64,6 +67,8 @@ async def completion_counts(session: AsyncSession) -> dict[int, int] | None:
     result: dict[int, int] = {}
 
     def _is_completed(t) -> bool:
+        if isinstance(t, OfficialFile):
+            return True
         if t is None or not t.downloaded:
             return False
         if t.hash and t.hash.lower() in hash_status_map:
