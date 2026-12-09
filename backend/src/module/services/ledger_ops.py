@@ -33,7 +33,10 @@ Every decision is one ledger op (``domain/ledger_plan.py`` plans it,
   that file: the op rolls back (its files back to the inbox, bound to the
   episode and waiting, ``LedgerExecutor.rollback(discard=True)``), then one
   REJECT trashes them, as a reject of a waiting release does. The file
-  under the official name is never read for it or touched.
+  under the official name is never moved or written; once the REJECT
+  committed, a read of it by its ID that proves it still there makes it the
+  episode's official video (``NameHolders.adopt``), so the episode counts
+  as downloaded and its next release waits for the owner.
 * ``place``: a release waiting for an episode that has no official video
   at all (its official video's release was deleted, or trashed with a card)
   goes back to the tidy, which places it the safe way: a PLACE that stops
@@ -142,6 +145,7 @@ from module.services.ledger_executor import (
     folder_under_root,
 )
 from module.services.legacy_scope import approved_scope, chain_of_file
+from module.services.name_holder import NameHolders, Outcome
 
 logger = logging.getLogger(__name__)
 
@@ -894,8 +898,20 @@ class LedgerOps:
                     await self.session.rollback()
                     return _conflict(action, "op_in_flight", str(refused), slot_id=slot_id)
             state = await self.executor.run(reject_id)
-        logger.info("[ledger-ops] discard of op %s: reject op %s %s", op_id, reject_id, state.value if state else None)
-        return await self.answer(action, reject_id, state, slot_id=slot_id)
+            adopted = Outcome.NONE
+            if state is OpState.COMMITTED:
+                try:
+                    adopted = await NameHolders(self.session, self.drive,
+                                                library_path=self.executor.library).adopt(slot_id)
+                except DriveError as e:
+                    logger.warning("[ledger-ops] discard of op %s: the kept file waits for the tick: %s", op_id, e)
+                    adopted = Outcome.WAITING
+        logger.info("[ledger-ops] discard of op %s: reject op %s %s, kept file %s", op_id, reject_id,
+                    state.value if state else None, adopted.value)
+        decision = await self.answer(action, reject_id, state, slot_id=slot_id)
+        if adopted is Outcome.ADOPTED:
+            decision.detail = "the existing file is the episode's official video now"
+        return decision
 
     async def _discard_inputs(self, op_id: int) -> Union[Decision, tuple[OpPlan, dict, int]]:
         """Inside a turn: the REJECT of the files a discarded op left in the
