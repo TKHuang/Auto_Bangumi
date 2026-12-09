@@ -413,15 +413,15 @@ class TestAConfirmedManifestIsReadOneWay:
     @pytest.mark.parametrize("value", list(MALFORMED.values()), ids=list(MALFORMED))
     def test_a_malformed_value_is_present_and_gives_no_manifest(self, value):
         note = InventoryNote.read(json.dumps({"confirmed": value}))
-        assert inbox_module._owner_manifest(note, "0" * 40) == (True, None)
+        assert inbox_module.owner_manifest(note, "0" * 40) == (True, None)
         assert json.loads(note.text())["confirmed"] == value
 
     @pytest.mark.parametrize("text", ["{}", json.dumps({"confirmed": None}), ""])
     def test_no_value_is_absent(self, text):
-        assert inbox_module._owner_manifest(InventoryNote.read(text), "0" * 40) == (False, None)
+        assert inbox_module.owner_manifest(InventoryNote.read(text), "0" * 40) == (False, None)
 
     def test_a_well_formed_value_is_the_manifest(self):
-        present, manifest = inbox_module._owner_manifest(InventoryNote.read(json.dumps({"confirmed": VALID})), "0" * 40)
+        present, manifest = inbox_module.owner_manifest(InventoryNote.read(json.dumps({"confirmed": VALID})), "0" * 40)
         assert present and [(f.index, f.rel_path) for f in manifest.files] == [(0, "a.mkv"), (1, "b.mkv")]
 
     @pytest.mark.parametrize("value", list(MALFORMED.values()), ids=list(MALFORMED))

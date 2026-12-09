@@ -65,7 +65,12 @@ from module.domain.models.torrent import Torrent
 from module.repositories.batching import in_chunks
 from module.repositories.ledger import LedgerRepository
 from module.services.downloader.cloud_drive import DriveError
-from module.services.inbox import InboxService, InventoryNote, offered_files
+from module.services.inbox import (
+    InboxService,
+    InventoryNote,
+    offered_files,
+    owner_manifest,
+)
 from module.services.ledger_executor import ROLLBACK_KINDS, discardable, writes_may_land
 from module.services.ledger_ops import (
     Decision,
@@ -316,6 +321,24 @@ _ANY_PROBLEM = ["recheck", "abandon"]
 where they are). No attempt that waits for the owner is offered nothing."""
 
 
+async def _unmatched(session: AsyncSession, attempt: DownloadAttempt, note: InventoryNote) -> dict[str, Any]:
+    """Of an ``unmatched_files`` attempt: the files its manifest promises
+    (``expected_files``, with sizes and kinds) and the files PikPak showed
+    that no entry names (``seen_files``, with the size the walk gave), so
+    the owner can compare them; and whether the automatic checks stopped
+    (``checks_stopped``: only "check again" looks again)."""
+    confirmed, manifest = owner_manifest(note, attempt.info_hash)
+    if not confirmed:
+        known = await LedgerRepository(session).manifest(attempt.info_hash)
+        manifest = None if known is None else known[1]
+    return {
+        "expected_files": [] if manifest is None else [
+            {"path": f.rel_path, "size": f.size, "kind": f.kind.value} for f in manifest.files],
+        "seen_files": [{"path": path, "size": note.foreign_sizes.get(path)} for path in note.foreign],
+        "checks_stopped": AttemptState(attempt.state) is AttemptState.INVENTORYING and attempt.next_check_at is None,
+    }
+
+
 async def _attempt_json(session: AsyncSession, attempt: DownloadAttempt,
                         torrents: dict[int, Torrent]) -> dict[str, Any]:
     note = InventoryNote.read(attempt.problem_detail)
@@ -329,6 +352,8 @@ async def _attempt_json(session: AsyncSession, attempt: DownloadAttempt,
         actions = ["abandon"]
     files = await LedgerRepository(session).files_of_attempt(attempt.id)
     torrent = torrents.get(attempt.torrent_id)
+    unmatched = await _unmatched(session, attempt, note) if problem is AttemptProblem.UNMATCHED_FILES else {
+        "expected_files": [], "seen_files": [], "checks_stopped": False}
     return {
         "attempt_id": attempt.id, "torrent_id": attempt.torrent_id, "torrent_name": torrent.name if torrent else "",
         "bangumi_id": torrent.bangumi_id if torrent else None, "state": state.value,
@@ -341,6 +366,7 @@ async def _attempt_json(session: AsyncSession, attempt: DownloadAttempt,
         },
         "next_check_at": _iso(attempt.next_check_at), "created_at": _iso(attempt.created_at),
         "files": [file_json(f) for f in files], "actions": actions,
+        **unmatched,
     }
 
 

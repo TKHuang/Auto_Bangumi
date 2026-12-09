@@ -1343,7 +1343,13 @@
       "ask_confirm_files": "The {count} files listed above ({size}) will be treated as the complete download and tidied. If they changed since this page read them, nothing is confirmed.",
       "ask_abandon": "The ledger will place none of these files; they stay where they are. This cannot be undone.",
       "candidates": "Read twice the same: {count} files, {size} in total.",
-      "no_candidates": "No file list has been read twice the same yet, so there is nothing to confirm. Check again."
+      "no_candidates": "No file list has been read twice the same yet, so there is nothing to confirm. Check again.",
+      "expected_files": "The torrent's file list promises",
+      "seen_files": "PikPak shows, matching no entry",
+      "bytes": "{n} bytes",
+      "size_unknown": "size unknown",
+      "unmatched_hint": "The names differ, so the system cannot tell these are the promised files and places none of them. Compare the sizes: if a file in PikPak is the right one, rename it there to the promised name and press Check again; if not, abandon this download and download again.",
+      "checks_stopped": "Nothing changed for a while after PikPak finished, so the system stopped checking by itself. Press Check again after fixing it in PikPak."
     },
     "subtitle": {
       "body": "The video is in place; these subtitles are not. A retry leaves the video alone.",

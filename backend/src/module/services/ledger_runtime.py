@@ -59,13 +59,15 @@ def tidy_service(session: AsyncSession, config: Config, drive: CloudDrive | None
 async def ledger_tick(session: AsyncSession, config: Config, drive: CloudDrive | None = None) -> None:
     """One pass of the ledger, as the rename job runs it for PikPak: finish
     interrupted submits and move downloads on (``InboxService.run_once``),
-    run ops a crash left (``recover_running_ops``), then tidy complete
-    attempts. Each part runs even when one before it failed."""
+    run ops a crash left (``recover_running_ops``), tidy complete attempts,
+    then trash a few empty inbox folders of finished attempts
+    (``clean_inbox_folders``). Each part runs even when one before it
+    failed."""
     drive = drive or ledger_drive(config)
     inbox = inbox_service(session, config, drive)
     tidy = tidy_service(session, config, drive)
     for name, step in (("inbox", inbox.run_once), ("recovery", tidy.executor.recover_running_ops),
-                       ("tidy", tidy.run_once)):
+                       ("tidy", tidy.run_once), ("cleanup", inbox.clean_inbox_folders)):
         try:
             await step()
         except Exception as e:

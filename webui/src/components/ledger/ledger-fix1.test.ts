@@ -105,6 +105,9 @@ function attempt(overrides: Partial<WaitingAttempt> = {}): WaitingAttempt {
     created_at: null,
     files: [],
     actions: ['confirm_files', 'recheck'],
+    expected_files: [],
+    seen_files: [],
+    checks_stopped: false,
     ...overrides,
   };
 }
@@ -358,5 +361,83 @@ describe('coming back to the page', () => {
     );
     expect(wrapper.get('[data-testid="dropped"]').text()).toContain('1');
     expect(api.decide).not.toHaveBeenCalled();
+  });
+});
+
+describe('a download whose files match no entry of its list', () => {
+  const hash = '2539c0677abc2dc0fbcd72764c466aa912053b5b';
+  const unmatched = () =>
+    attempt({
+      attempt_id: 1014,
+      problem: 'unmatched_files',
+      confirmable: false,
+      candidates: null,
+      foreign: [hash],
+      expected_files: [
+        {
+          path: '[Sub] Show - 05 [1080p][CHT].mp4',
+          size: 139425227,
+          kind: 'video',
+        },
+      ],
+      seen_files: [{ path: hash, size: 139425226 }],
+      checks_stopped: true,
+      actions: ['recheck', 'abandon'],
+    });
+
+  it('shows the promised files beside what PikPak shows, with sizes and what to do', async () => {
+    serve([], { attempts: [unmatched()] });
+    const wrapper = await open();
+    await wrapper.get('[data-testid="tab-attention"]').trigger('click');
+
+    const compare = wrapper.get('[data-testid="unmatched-files"]').text();
+    expect(compare).toContain('种子文件清单应有');
+    expect(compare).toContain('[Sub] Show - 05 [1080p][CHT].mp4');
+    expect(compare).toContain('PikPak 实际看到');
+    expect(compare).toContain(hash);
+    expect(compare).toContain('139,425,227 字节');
+    expect(compare).toContain('139,425,226 字节');
+    expect(compare).toContain('请比对大小');
+    expect(wrapper.get('[data-testid="checks-stopped"]').text()).toContain(
+      '已停止自动检查'
+    );
+  });
+
+  it('checks it again in the batch, as every attempt answer of a card', async () => {
+    serve([], { attempts: [unmatched()] });
+    api.answer.mockResolvedValue({
+      results: [
+        {
+          ...makeDecision({
+            action: 'recheck',
+            result: 'waiting',
+            code: 'still_inventorying',
+            detail: 'unmatched_files',
+            op_id: null,
+          }),
+          http_status: 202,
+        },
+      ],
+      summary: {} as never,
+    });
+    const wrapper = await open();
+    await wrapper.get('[data-testid="tab-attention"]').trigger('click');
+    await wrapper.get('[data-testid="attempt-recheck"]').trigger('click');
+    await wrapper.get('[data-testid="ledger-batch-apply"]').trigger('click');
+    await wrapper.get('[data-testid="ledger-confirm-send"]').trigger('click');
+    await flushPromises();
+    expect(api.answer.mock.calls).toEqual([
+      [[{ kind: 'attempt', id: 1014, action: 'recheck' }]],
+    ]);
+  });
+
+  it('shows no comparison for another problem', async () => {
+    serve([], { attempts: [attempt()] });
+    const wrapper = await open();
+    await wrapper.get('[data-testid="tab-attention"]').trigger('click');
+    expect(wrapper.find('[data-testid="unmatched-files"]').exists()).toBe(
+      false
+    );
+    expect(wrapper.find('[data-testid="checks-stopped"]').exists()).toBe(false);
   });
 });

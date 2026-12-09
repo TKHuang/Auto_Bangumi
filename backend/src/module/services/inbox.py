@@ -4,8 +4,9 @@ again after a crash, and put what arrived in the file ledger.
 Every attempt downloads into ``<inbox>/a/<attempt id>`` (``inbox_paths``:
 beside the library, never in it). Nothing here moves a file: the files stay
 in the inbox, ``placement='inbox'``, until a ledger op (U4) places them.
-Nothing is wired to the scheduler yet. Every entry point works on attempts
-of its drive's account only.
+The ledger tick (``ledger_runtime.ledger_tick``) runs ``run_once`` and
+``clean_inbox_folders``. Every entry point works on attempts of its drive's
+account only.
 
 An attempt that turns ``complete`` marks its torrent row downloaded in the
 same turn (``TorrentRepository.mark_downloaded_by_attempt``, a row still
@@ -152,8 +153,40 @@ in its note, never the hash's; a file with no known extension and a weak
 type is an ``unknown`` (required) entry of it. The note keeps it when the
 attempt fails, and ``manifest_for_attempt`` reads it before the hash's.
 A ``confirmed`` that is present but malformed is never read as absent:
-both read ``_owner_manifest``, which gives no manifest then, never the
+both read ``owner_manifest``, which gives no manifest then, never the
 hash's.
+
+PikPak names the one output file of a torrent it has no cached copy of
+by the info-hash, with no extension (``offline_link`` sends no ``dn=``;
+attempts 1014 and 1015, 2026-12). No path names that file, so
+``match_manifest`` leaves it out. ``_sole_root`` pairs it all the same, and
+only it: a manifest of one video entry, the task's root a live file (not a
+folder) in the attempt's folder and the only complete file under it,
+recorded by no attempt, of the entry's size (above 0) and a video by its
+name and type (``.torrent``, another size or a type that is not
+``video/*`` never pairs). Its row keeps the entry's path
+(``source_rel_path``: the tidy reads the episode and the extension there)
+and the name the cloud shows (``seen_name``).
+
+``unmatched_files`` (a full walk, nothing downloading, a required entry
+missing and a file no entry names) waits 1, 5, then 15 minutes; once the
+task read ``complete`` for ``UNMATCHED_PATIENCE`` of it nothing will
+change by itself, so the inventory stops checking (``next_check_at`` NULL,
+which ``advance`` skips for this problem) until the owner's "check again"
+(``reinventory``).
+
+``clean_inbox_folders`` (the tick, at most ``CLEANUP_PER_TICK`` folders a
+pass) trashes the folder of a finished attempt only when
+``check_empty_inbox_folder`` found it safe: two full empty listings
+``EMPTY_FOLDER_GAP`` apart, the folder still in ``<inbox>/a``, no file of
+the attempt ``inbox`` or held by an op and every one read elsewhere, and
+for a failed or abandoned attempt its task not running (one whose send's
+outcome is unknown, with no task, is never cleaned). It reads the folder
+back trashed or gone before the note says ``folder_cleanup``; a folder the
+owner already trashed or deleted, or moved out of ``<inbox>/a``, ends the
+cleanup too, untouched. Each attempt's progress (``folder_empty_at``,
+``folder_check_at``) is in its note, so a folder is looked at again only
+when due.
 
 ``problem_detail`` holds the attempt's note as JSON (``InventoryNote``).
 """
@@ -221,6 +254,9 @@ RESUBMIT_COOLDOWN = timedelta(minutes=10)
 SUBMIT_PATIENCE = timedelta(minutes=30)
 ROOT_GONE_GRACE = timedelta(minutes=10)
 EMPTY_FOLDER_GAP = timedelta(hours=24)
+UNMATCHED_PATIENCE = timedelta(hours=1)
+CLEANUP_PER_TICK = 5
+CLEANUP_RETRY = timedelta(hours=1)
 FINISHED_STATES = frozenset({AttemptState.COMPLETE, AttemptState.FAILED, AttemptState.ABANDONED})
 DRIVE_ROOT_IDS = frozenset({"", None})
 
@@ -240,6 +276,15 @@ IN_INBOX = "in_inbox"
 PLACE_UNKNOWN = "place_unknown"
 FOLDER_GONE = "inbox_folder_gone"
 FOLDER_RELOCATED = "inbox_folder_relocated"
+TRASHED = "trashed"
+SEND_UNKNOWN = "send_outcome_unknown"
+"""A failed or abandoned attempt with no task whose send's outcome is
+unknown: a task PikPak may still run could write into its folder, so it is
+never cleaned."""
+CLEANUP_ENDS = frozenset({TRASHED, FOLDER_GONE, FOLDER_RELOCATED, SEND_UNKNOWN})
+CLEANUP_WAITS = frozenset({PLACE_UNKNOWN, "listing_incomplete", "file_not_visible"})
+"""Reasons that say nothing of the folder: look again in ``CLEANUP_RETRY``,
+keeping the first empty listing."""
 
 TASK_COMPLETE = "complete"
 TASK_ERROR = "error"
@@ -310,6 +355,8 @@ class InventoryNote:
     """Required manifest entries with no file under the root this run."""
     foreign: list[str] = field(default_factory=list)
     """Files in the folder no manifest entry names or outside the task's root: never recorded."""
+    foreign_sizes: dict[str, int] = field(default_factory=dict)
+    """The size the walk gave each ``foreign`` file, by path, for the owner."""
     downloading: list[str] = field(default_factory=list)
     lost: list[str] = field(default_factory=list)
     """Recorded files this run found gone, trashed or out of the root."""
@@ -345,13 +392,22 @@ class InventoryNote:
     """The files the owner confirmed for this attempt alone
     (``confirm_seen_files``), as JSON: its manifest while no ``.torrent``
     one was known; never the hash's. Kept as read, whatever its type, so a
-    malformed value stays malformed (``_owner_manifest``) and is never
+    malformed value stays malformed (``owner_manifest``) and is never
     taken for no value."""
     message: str = ""
     assigned_episode: Optional[str] = None
     """The episode the owner said every video of a complete attempt is
     (``ambiguous_episode``), as text (``"3"``, ``"12.5"``): the tidy reads
     each file as that episode, whatever its names say."""
+    folder_empty_at: Optional[str] = None
+    """Of a finished attempt: when a full listing first found its inbox
+    folder empty, since it last found it otherwise (``clean_inbox_folders``)."""
+    folder_check_at: Optional[str] = None
+    """Of a finished attempt: when the cleanup may look at its folder again."""
+    folder_cleanup: str = ""
+    """How the cleanup ended: ``trashed`` (read back trashed or gone), the
+    folder already ``inbox_folder_gone`` or ``inbox_folder_relocated``, or
+    ``send_outcome_unknown`` (kept); empty while it goes on."""
 
     def assigned(self) -> Optional[float]:
         """``assigned_episode`` as a number above 0; None when unset or not one."""
@@ -381,8 +437,9 @@ class InventoryNote:
             elif isinstance(default, list):
                 fits = _is_text_list(value)
             elif isinstance(default, dict):
+                value_type = int if spec.name == "foreign_sizes" else str
                 fits = isinstance(value, dict) and all(
-                    isinstance(k, str) and isinstance(v, str) for k, v in value.items())
+                    isinstance(k, str) and type(v) is value_type for k, v in value.items())
             elif isinstance(default, bool):
                 fits = isinstance(value, bool)
             elif isinstance(default, int):
@@ -578,7 +635,7 @@ def _manifest_text(manifest: Manifest) -> str:
                       ensure_ascii=False)
 
 
-def _owner_manifest(note: InventoryNote, info_hash: str) -> tuple[bool, Optional[Manifest]]:
+def owner_manifest(note: InventoryNote, info_hash: str) -> tuple[bool, Optional[Manifest]]:
     """Whether the note holds the owner's confirmed manifest at all
     (``confirmed`` present and not null), and that manifest when it is well
     formed: a non-empty JSON string of an object whose ``root`` is a string
@@ -758,7 +815,8 @@ class InboxService:
         with its root and stays in the note only (``dropped_task``): a later
         retry never forgets it."""
         old = InventoryNote.read(current.problem_detail)
-        note = InventoryNote(message=message, confirmed=old.confirmed, root_verified=not drop_task and old.root_verified)
+        note = InventoryNote(message=message, confirmed=old.confirmed, root_verified=not drop_task and old.root_verified,
+                             submit=old.submit, sent_at=old.sent_at)
         values = {}
         if not note.root_verified and (current.pikpak_task_id or current.root_file_id):
             values = dict(pikpak_task_id=None, root_file_id=None)
@@ -1247,6 +1305,8 @@ class InboxService:
             attempt = await self._check_download(attempt)
         if attempt is None or attempt.state is not AttemptState.INVENTORYING:
             return None if attempt is None else attempt.state
+        if not force and attempt.next_check_at is None and attempt.problem is AttemptProblem.UNMATCHED_FILES:
+            return attempt.state
         if not force and attempt.next_check_at is not None and self._now() < attempt.next_check_at:
             return attempt.state
         return await self._inventory(attempt)
@@ -1424,6 +1484,30 @@ class InboxService:
             return found.entry.mime_type
         return entry.mime_type
 
+    async def _sole_root(self, manifest: Manifest, root: _Root, complete: list[tuple[str, CloudEntry]],
+                         named: dict[str, ManifestFile], held: set[str],
+                         ) -> Optional[tuple[str, CloudEntry, ManifestFile, Optional[str]]]:
+        """The task's root file that PikPak named by the info-hash, paired
+        with the manifest's one entry: only when no path paired anything,
+        the manifest is one video entry of a known size, the root is a
+        live file in the folder and the only complete file under it, no
+        attempt recorded it (``held``), its size is the entry's and its
+        name and type make it a video. Its path, entry, the entry and its
+        type; None otherwise."""
+        if named or len(manifest.files) != 1 or root.ok is not True or root.is_folder or len(complete) != 1:
+            return None
+        (wanted,) = manifest.files
+        path, entry = complete[0]
+        if (wanted.kind is not FileKind.VIDEO or not wanted.size or entry.size != wanted.size
+                or entry.file_id != root.entry.file_id or entry.file_id in held):
+            return None
+        mime = await self._strong_mime(entry)
+        if file_kind(entry.name, mime) is not FileKind.VIDEO:
+            return None
+        logger.info("[inbox] attempt root %s (%s) taken for %s by its size and type", entry.file_id, path,
+                    wanted.rel_path)
+        return path, entry, wanted, mime
+
     async def _task_phase(self, attempt: _Attempt) -> tuple[str, Optional[TaskState]]:
         """The attempt's task as one read of the task list shows it."""
         if not attempt.pikpak_task_id:
@@ -1462,7 +1546,7 @@ class InboxService:
         if phase == TASK_ERROR:
             logger.info("[inbox] attempt %s: task %s failed while inventorying", attempt.id, task.task_id)
             return _state(await self._fail(attempt, AttemptProblem.TASK_ERROR, task.error_detail or "the task failed"))
-        confirmed, manifest = _owner_manifest(InventoryNote.read(attempt.problem_detail), attempt.info_hash)
+        confirmed, manifest = owner_manifest(InventoryNote.read(attempt.problem_detail), attempt.info_hash)
         if not confirmed:
             async with self._turn():
                 known = await self.repo.manifest(attempt.info_hash)
@@ -1543,13 +1627,18 @@ class InboxService:
                                             and kind is not FileKind.VIDEO):
                 continue
             settled[f.id] = (mime, kind)
-        to_record: list[tuple[str, CloudEntry, ManifestFile, Optional[str]]] = []
+        to_record: list[tuple[str, CloudEntry, ManifestFile, Optional[str], str]] = []
         if manifest is not None:
             match = match_manifest(manifest, [SeenFile(p, e.size, e.file_id) for p, e in complete
                                               if e.file_id not in others])
             named = dict(match.matched)
+            sole = await self._sole_root(manifest, root, complete, named, mine | others)
+            if sole is not None:
+                path, entry, wanted, mime = sole
+                to_record.append((path, entry, wanted, mime, wanted.rel_path))
+                named[path] = wanted
             for path, entry in complete:
-                if entry.file_id in mine:
+                if entry.file_id in mine or (sole is not None and path == sole[0]):
                     continue
                 if entry.file_id in others or path not in named:
                     foreign.append(path)
@@ -1558,18 +1647,18 @@ class InboxService:
                         await self.drive.is_under(entry.file_id, attempt.root_file_id) is not True):
                     foreign.append(path)
                     continue
-                to_record.append((path, entry, named[path], await self._strong_mime(entry)))
+                to_record.append((path, entry, named[path], await self._strong_mime(entry), path))
         async with self._turn():
             current = await self._attempt(attempt.id)
             if current is None or current.state is not AttemptState.INVENTORYING:
                 return None if current is None else current.state
             recorded: list[tuple[int, str, FileKind, Optional[str]]] = []
-            for path, entry, wanted, mime in to_record:
+            for path, entry, wanted, mime, source in to_record:
                 kind = _recorded_kind(wanted.kind, entry.name, mime)
                 row = await self.repo.record_file(
                     account_key=self.drive.account_key, file_id=entry.file_id, origin=CloudOrigin.ATTEMPT,
                     kind=kind, placement=Placement.INBOX, attempt_id=attempt.id, manifest_index=wanted.index,
-                    source_rel_path=path, size=entry.size, mime_type=mime, parent_id=entry.parent_id,
+                    source_rel_path=source, size=entry.size, mime_type=mime, parent_id=entry.parent_id,
                     name=entry.name,
                 )
                 if row is None:
@@ -1599,6 +1688,8 @@ class InboxService:
             media.update({index: (name, kind, mime) for index, name, kind, mime in recorded})
             note = InventoryNote.read(current.problem_detail)
             note.foreign = sorted(set(foreign))
+            sizes = {path: e.size for path, e in listing.files() if e.size is not None}
+            note.foreign_sizes = {path: sizes[path] for path in note.foreign if path in sizes}
             note.downloading = downloading
             note.lost = [f"{f.source_rel_path} ({f.file_id}: {'moved' if seen is Seen.LIVE else seen.value})"
                          for f, seen, _ in lost]
@@ -1720,7 +1811,8 @@ class InboxService:
             if lost_required:
                 return await self._wait(attempt, AttemptProblem.INCOMPLETE_LISTING, note, now)
             if missing and exhaustive and note.foreign and not note.downloading:
-                return await self._wait(attempt, AttemptProblem.UNMATCHED_FILES, note, now)
+                return await self._wait(attempt, AttemptProblem.UNMATCHED_FILES, note, now,
+                                        stop_after=UNMATCHED_PATIENCE if phase == TASK_COMPLETE else None)
             return await self._wait(attempt, AttemptProblem.WAITING_LISTING, note, now,
                                     escalate_to=AttemptProblem.INCOMPLETE_LISTING)
         unsure = [m.rel_path for m in manifest.files
@@ -1793,10 +1885,12 @@ class InboxService:
 
     async def _wait(self, attempt: _Attempt, problem: AttemptProblem, note: InventoryNote, now: datetime, *,
                     escalate_to: Optional[AttemptProblem] = None,
-                    escalate_from: Optional[datetime] = None) -> AttemptState:
+                    escalate_from: Optional[datetime] = None,
+                    stop_after: Optional[timedelta] = None) -> AttemptState:
         """Keep the attempt waiting with ``problem`` and back off; after
         ``LISTING_PATIENCE`` of it (or since ``escalate_from``), with
-        ``escalate_to`` instead."""
+        ``escalate_to`` instead. After ``stop_after`` of it, no next check:
+        only the owner's "check again" looks again."""
         if attempt.problem is not problem and (escalate_to is None or attempt.problem is not escalate_to):
             note.since, note.tries = None, 0
         since = note.since_at() or now
@@ -1805,8 +1899,15 @@ class InboxService:
         delay = INVENTORY_BACKOFF[min(note.tries, len(INVENTORY_BACKOFF)) - 1]
         if escalate_to is not None and now - (escalate_from or since) >= LISTING_PATIENCE:
             problem = escalate_to
-        await self.repo.set_attempt_problem(attempt.id, problem, note.text(), now + delay)
-        logger.info("[inbox] attempt %s: %s (try %d, next in %s)", attempt.id, problem.value, note.tries, delay)
+        due: Optional[datetime] = now + delay
+        if stop_after is not None and now - since >= stop_after:
+            due = None
+            note.message = note.message or (
+                f"{problem.value}: the same for {stop_after} after the task completed; no automatic check "
+                "until the owner checks again")
+        await self.repo.set_attempt_problem(attempt.id, problem, note.text(), due)
+        logger.info("[inbox] attempt %s: %s (try %d, next in %s)", attempt.id, problem.value, note.tries,
+                    delay if due is not None else "never: checks stopped")
         return AttemptState.INVENTORYING
 
     # The owner
@@ -1877,14 +1978,14 @@ class InboxService:
         the owner's confirmed one in the attempt's note first, kept also
         when the attempt failed, else the hash's ``.torrent`` one. None for
         an attempt of another account, with no manifest, or whose note
-        holds a ``confirmed`` that is malformed (``_owner_manifest``: any
+        holds a ``confirmed`` that is malformed (``owner_manifest``: any
         value but null that is not a well-formed manifest): never the
         hash's then, another index space."""
         async with self._turn():
             attempt = await self._attempt(attempt_id)
             if attempt is None or attempt.account_key != self.drive.account_key:
                 return None
-            confirmed, manifest = _owner_manifest(InventoryNote.read(attempt.problem_detail), attempt.info_hash)
+            confirmed, manifest = owner_manifest(InventoryNote.read(attempt.problem_detail), attempt.info_hash)
             if confirmed:
                 return manifest
             known = await self.repo.manifest(attempt.info_hash)
@@ -1893,37 +1994,44 @@ class InboxService:
     async def check_empty_inbox_folder(self, attempt_id: int, *,
                                        first_empty_at: Optional[datetime] = None) -> EmptyInboxCheck:
         """Whether the attempt's folder may be cleaned: the attempt is
-        finished, its folder is still in ``<inbox>/a``, every file of it
-        left the inbox (its placement, and a fresh ``stat`` shows it
-        elsewhere), and this full listing of the folder is empty at least
-        ``EMPTY_FOLDER_GAP`` after the one at ``first_empty_at``. Reads
-        only: it never trashes or deletes."""
+        finished, no file of it is still ``inbox`` or held by an op, its
+        folder is still in ``<inbox>/a``, a fresh ``stat`` shows every file
+        of it elsewhere, this full listing of the folder is empty at least
+        ``EMPTY_FOLDER_GAP`` after the one at ``first_empty_at``, and, for
+        an attempt that did not complete, its task (kept or dropped) does
+        not read running; one with no task whose send's outcome is unknown
+        is never safe (``send_outcome_unknown``). The database is read
+        before the cloud. Reads only: it never trashes or deletes."""
         async with self._turn():
             attempt = await self._attempt(attempt_id)
-            files = [] if attempt is None else [
-                _Ledgered(f.id, f.file_id, f.manifest_index, FileKind(f.kind), Placement(f.placement),
-                          f.source_rel_path)
-                for f in await self.repo.files_of_attempt(attempt_id)
-            ]
+            rows = [] if attempt is None else await self.repo.files_of_attempt(attempt_id)
+            files = [(Placement(f.placement), f.file_id, f.op_id) for f in rows]
         if attempt is not None and attempt.account_key != self.drive.account_key:
             return EmptyInboxCheck(False, None, "other_account")
         if attempt is None or attempt.inbox_folder_id is None:
             return EmptyInboxCheck(False, None, "no_folder")
         if attempt.state not in FINISHED_STATES:
             return EmptyInboxCheck(False, None, "attempt_not_finished")
+        note = InventoryNote.read(attempt.problem_detail)
+        task_id = None if attempt.state is AttemptState.COMPLETE else (attempt.pikpak_task_id or note.dropped_task)
+        if (attempt.state is not AttemptState.COMPLETE and task_id is None
+                and (note.submit in (SENDING, UNCERTAIN) or SUBMIT_OUTCOME_UNKNOWN in note.message)):
+            return EmptyInboxCheck(False, None, SEND_UNKNOWN)
+        if any(placement is Placement.INBOX for placement, _, _ in files):
+            return EmptyInboxCheck(False, None, "file_in_inbox")
+        if any(op_id is not None for _, _, op_id in files):
+            return EmptyInboxCheck(False, None, "op_in_flight")
         folder_id = attempt.inbox_folder_id
         place = await self._folder_place(folder_id)
         if place != IN_INBOX:
             return EmptyInboxCheck(False, None, place)
-        for f in files:
-            if f.placement is Placement.INBOX:
-                return EmptyInboxCheck(False, None, "file_in_inbox")
-            found = await self.drive.stat(f.file_id)
+        for _, file_id, _ in files:
+            found = await self.drive.stat(file_id)
             if found.seen is Seen.NOT_VISIBLE:
                 return EmptyInboxCheck(False, None, "file_not_visible")
             if found.seen is Seen.LIVE and found.entry is not None and (
                     found.entry.parent_id == folder_id
-                    or await self.drive.is_under(f.file_id, folder_id) is not False):
+                    or await self.drive.is_under(file_id, folder_id) is not False):
                 return EmptyInboxCheck(False, None, "file_still_in_folder")
         listing = await self.drive.children(folder_id)
         if not listing.exhaustive:
@@ -1933,5 +2041,86 @@ class InboxService:
         now = self._now()
         first = _utc(first_empty_at)
         if first is None or now - first < EMPTY_FOLDER_GAP:
-            return EmptyInboxCheck(False, now, "empty_once")
+            return EmptyInboxCheck(False, now if first is None else first, "empty_once")
+        if task_id is not None:
+            task = await self.drive.task(task_id)
+            if task is not None and task.phase not in (TASK_COMPLETE, TASK_ERROR):
+                return EmptyInboxCheck(False, None, "task_running")
         return EmptyInboxCheck(True, now, "empty_twice")
+
+    async def clean_inbox_folders(self, limit: int = CLEANUP_PER_TICK) -> dict[int, str]:
+        """Trash the inbox folders of finished attempts that are safe to
+        clean (``check_empty_inbox_folder``), at most ``limit`` folders a
+        pass, those never looked at first, then the longest due. What each
+        looked-at attempt ended with, by ID."""
+        now = self._now()
+        async with self._turn():
+            rows = await self.repo.attempts_in(list(FINISHED_STATES), account_key=self.drive.account_key)
+            due: list[tuple[bool, datetime, int]] = []
+            for row in rows:
+                note = InventoryNote.read(row.problem_detail)
+                at = _moment(note.folder_check_at)
+                if row.inbox_folder_id and not note.folder_cleanup and (at is None or at <= now):
+                    due.append((at is not None, at or now, row.id))
+        outcomes: dict[int, str] = {}
+        for _, _, attempt_id in sorted(due)[:limit]:
+            try:
+                outcomes[attempt_id] = await self._clean_folder(attempt_id)
+            except DriveError as e:
+                logger.warning("[inbox] attempt %s: folder cleanup waits: %s", attempt_id, e)
+                await self._folder_note(attempt_id, check_at=self._now() + CLEANUP_RETRY)
+                outcomes[attempt_id] = "drive_error"
+        return outcomes
+
+    async def _clean_folder(self, attempt_id: int) -> str:
+        """One attempt's cleanup, in the downloader lane so no op of ours
+        moves a file into the folder between the check and the trash."""
+        async with downloader_lane():
+            async with self._turn():
+                attempt = await self._attempt(attempt_id)
+            if attempt is None or attempt.state not in FINISHED_STATES:
+                return "attempt_not_finished"
+            note = InventoryNote.read(attempt.problem_detail)
+            check = await self.check_empty_inbox_folder(attempt_id, first_empty_at=_moment(note.folder_empty_at))
+            now = self._now()
+            if check.reason in CLEANUP_ENDS:
+                await self._folder_note(attempt_id, ended=check.reason)
+                logger.info("[inbox] attempt %s: folder cleanup ends: %s", attempt_id, check.reason)
+                return check.reason
+            if check.reason == "empty_once":
+                await self._folder_note(attempt_id, empty_at=check.empty_at,
+                                        check_at=check.empty_at + EMPTY_FOLDER_GAP)
+                return check.reason
+            if check.reason in CLEANUP_WAITS:
+                await self._folder_note(attempt_id, check_at=now + CLEANUP_RETRY)
+                return check.reason
+            if not check.safe:
+                await self._folder_note(attempt_id, empty_at=None, check_at=now + EMPTY_FOLDER_GAP)
+                return check.reason
+            folder_id = attempt.inbox_folder_id
+            await self.drive.trash(folder_id)
+            found = await self.drive.stat(folder_id)
+            if found.seen not in (Seen.TRASHED, Seen.CONFIRMED_GONE):
+                logger.warning("[inbox] attempt %s: folder %s still reads %s after the trash", attempt_id,
+                               folder_id, found.seen.value)
+                await self._folder_note(attempt_id, check_at=now + CLEANUP_RETRY)
+                return "trash_unconfirmed"
+            await self._folder_note(attempt_id, ended=TRASHED)
+            logger.info("[inbox] attempt %s: empty inbox folder %s trashed", attempt_id, folder_id)
+            return TRASHED
+
+    async def _folder_note(self, attempt_id: int, *, empty_at=_KEEP, check_at=_KEEP, ended: str = "") -> None:
+        """Write the cleanup's progress into the note of a finished attempt,
+        keeping its problem, the rest of its note and its next check."""
+        async with self._turn():
+            current = await self._attempt(attempt_id)
+            if current is None or current.state not in FINISHED_STATES:
+                return
+            note = InventoryNote.read(current.problem_detail)
+            if empty_at is not _KEEP:
+                note.folder_empty_at = None if empty_at is None else empty_at.isoformat()
+            if check_at is not _KEEP:
+                note.folder_check_at = check_at.isoformat()
+            if ended:
+                note.folder_cleanup, note.folder_check_at = ended, None
+            await self.repo.set_attempt_problem(attempt_id, current.problem, note.text(), current.next_check_at)

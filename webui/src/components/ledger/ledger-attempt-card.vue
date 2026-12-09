@@ -90,6 +90,19 @@ const counts = computed(() => ({
   count: candidates.value?.count ?? 0,
   size: formatFileSize(candidates.value?.total_size ?? 0),
 }));
+
+/** Exact bytes beside the rounded size: files a byte apart read the same in MiB. */
+function exactSize(size: number) {
+  return `${formatFileSize(size)} · ${t('ledger.attempt.bytes', { n: size.toLocaleString() })}`;
+}
+
+/** `unmatched_files`: what the list promises beside what PikPak shows. */
+const unmatched = computed(
+  () =>
+    props.attempt.problem === 'unmatched_files' &&
+    ((props.attempt.expected_files?.length ?? 0) > 0 ||
+      (props.attempt.seen_files?.length ?? 0) > 0)
+);
 </script>
 
 <template>
@@ -136,6 +149,46 @@ const counts = computed(() => ({
       data-testid="no-candidates"
     >
       {{ $t('ledger.attempt.no_candidates') }}
+    </div>
+    <section v-if="unmatched" class="lg-compare" data-testid="unmatched-files">
+      <div class="lg-compare__col">
+        <h4 class="lg-compare__title">
+          {{ $t('ledger.attempt.expected_files') }}
+        </h4>
+        <ul class="lg-list">
+          <li v-for="file in attempt.expected_files" :key="file.path">
+            <span class="lg-file__name">{{ file.path }}</span>
+            <span class="lg-file__meta">{{ exactSize(file.size) }}</span>
+          </li>
+        </ul>
+      </div>
+      <div class="lg-compare__col">
+        <h4 class="lg-compare__title">
+          {{ $t('ledger.attempt.seen_files') }}
+        </h4>
+        <ul class="lg-list">
+          <li v-for="file in attempt.seen_files" :key="file.path">
+            <span class="lg-file__name">{{ file.path }}</span>
+            <span class="lg-file__meta">
+              {{
+                file.size === null
+                  ? $t('ledger.attempt.size_unknown')
+                  : exactSize(file.size)
+              }}
+            </span>
+          </li>
+        </ul>
+      </div>
+      <div class="lg-note lg-note--guide" data-testid="unmatched-hint">
+        {{ $t('ledger.attempt.unmatched_hint') }}
+      </div>
+    </section>
+    <div
+      v-if="attempt.checks_stopped"
+      class="lg-file__meta"
+      data-testid="checks-stopped"
+    >
+      {{ $t('ledger.attempt.checks_stopped') }}
     </div>
     <div v-if="attempt.next_check_at" class="lg-file__meta">
       {{

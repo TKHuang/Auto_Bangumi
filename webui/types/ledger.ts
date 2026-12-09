@@ -267,6 +267,12 @@ export interface WaitingAttempt {
   created_at: string | null;
   files: LedgerFile[];
   actions: AttemptAction[];
+  /** `unmatched_files` only: what the torrent's file list promises. */
+  expected_files: { path: string; size: number; kind: string }[];
+  /** `unmatched_files` only: what PikPak showed that no entry names. */
+  seen_files: { path: string; size: number | null }[];
+  /** `unmatched_files` only: no automatic check until the owner checks again. */
+  checks_stopped: boolean;
 }
 
 export interface WaitingSubtitles {
