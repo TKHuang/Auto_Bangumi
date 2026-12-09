@@ -621,7 +621,8 @@ class PikPakDrive:
         except Exception as e:
             logger.debug(f"[PikPak] list {folder_id}: {e}")
             return None
-        if status != 200 or _error(page) or not isinstance(page.get("files"), list):
+        if (status != 200 or _error(page) or not _no_error_code(page)
+                or not isinstance(page.get("files"), list)):
             return None
         return page
 
@@ -701,7 +702,7 @@ class PikPakDrive:
                 visited.add(entry.file_id)
                 found.append((path, entry))
                 if entry.is_folder:
-                    if depth + 1 > self.max_depth:
+                    if depth + 1 > self.max_depth or not _is_id(entry.file_id):
                         complete = False
                         continue
                     pending.append((entry.file_id, f"{path}/", depth + 1, entry))
@@ -782,8 +783,12 @@ class PikPakDrive:
 
 def _require_id(value: str) -> None:
     """An ID PikPak gave: never empty (the root, "My Pack"), never a path."""
-    if not isinstance(value, str) or not value or "/" in value or value != value.strip():
+    if not _is_id(value):
         raise ValueError(f"not a PikPak ID: {value!r}")
+
+
+def _is_id(value: Any) -> bool:
+    return isinstance(value, str) and bool(value) and "/" not in value and value == value.strip()
 
 
 def _unrelated(name: str, looking_for: Optional[str]) -> bool:

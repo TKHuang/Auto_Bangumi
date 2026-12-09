@@ -243,7 +243,8 @@ class TestListings:
         assert walk.exhaustive and [path for path, _ in walk.entries] == ["Show", "readme.txt", "zz.mkv"]
 
     @pytest.mark.parametrize("broken", ["page", "timeout", "token_loop", "bad_entry", "wrong_parent", "slash",
-                                        "trashed_entry", "no_files_key"])
+                                        "trashed_entry", "no_files_key", "error_code", "error_code_page_2",
+                                        "files_not_a_list"])
     async def test_any_flaw_in_a_listing_is_not_exhaustive(self, wire, drive, broken):
         wire.on("GET", f"files/{INBOX}", (200, file_json(INBOX, "VOroot", "1", folder=True)))
         good = file_json("F1", INBOX, "a.mkv")
@@ -256,6 +257,10 @@ class TestListings:
             "slash": [listing(good, file_json("F2", INBOX, "a/b.mkv"))],
             "trashed_entry": [listing(good, file_json("F2", INBOX, "b.mkv", trashed=True))],
             "no_files_key": [(200, {"next_page_token": ""})],
+            "error_code": [(200, {"error_code": 16, "next_page_token": "", "files": []})],
+            "error_code_page_2": [listing(good, token="p2"),
+                                  (200, {"error_code": 16, "next_page_token": "", "files": []})],
+            "files_not_a_list": [(200, {"next_page_token": "", "files": None})],
         }[broken]
         wire.on("GET", "files", *answers)
         walk = await drive.children(INBOX)
@@ -342,6 +347,25 @@ class TestAWalkOfAFolderOfSubfolders:
         self.tree(wire, [])
         walk = await PikPakDrive(Session(wire), "pikpak:x", max_depth=1).walk(INBOX)
         assert not walk.exhaustive and walk.files() == ()
+
+    async def test_a_subfolder_page_with_an_error_code_is_not_an_empty_page(self, wire, drive):
+        self.tree(wire, [])
+        good = wire.routes[("GET", "files")]
+        wire.answer("GET", "files", lambda params, body: (200, {"error_code": 16, "next_page_token": "",
+                                                                "files": []})
+                    if params["parent_id"] == "D2" else good(params, body))
+        walk = await drive.walk(INBOX)
+        assert not walk.exhaustive and walk.files() == ()
+
+    @pytest.mark.parametrize("bad_id", [" D2", "D2 ", "D/2"])
+    async def test_a_subfolder_with_a_malformed_id_is_not_walked_into(self, wire, drive, bad_id):
+        self.tree(wire, [])
+        pages = {INBOX: listing(file_json("D1", INBOX, self.RELEASE, folder=True)),
+                 "D1": listing(file_json(bad_id, "D1", "Extras", folder=True))}
+        wire.answer("GET", "files", lambda params, _: pages[params["parent_id"]])
+        walk = await drive.walk(INBOX)
+        assert not walk.exhaustive and walk.files() == ()
+        assert all(r[1] != f"files/{bad_id}" for r in wire.requests)
 
 
 def task_json(task_id, file_id, phase="PHASE_TYPE_COMPLETE", **extra):
