@@ -961,6 +961,7 @@
     "rejected": "已丢掉",
     "no_video": "目前没有正式视频记录",
     "no_take_back": "无法从这里拿回",
+    "kept_file": "原有文件",
     "edition": {
       "tv": "TV 版",
       "uncensored": "无修版"

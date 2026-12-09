@@ -306,12 +306,14 @@ class TestDiscardAStoppedPlace:
         assert [(r["action"], r["result"]) for r in results] == [("discard", "done")]
         stopped, reject = await lib.ops()
         assert stopped.state is OpState.ROLLED_BACK and reject.state is OpState.COMMITTED
-        assert (await lib.slot()).op_id is None and (await lib.slot()).active_member_id is None
+        assert (await lib.slot()).op_id is None
         assert not [t for t in await lib.targets() if t.slot_id == slot.id and t.state is TargetState.RESERVED]
         assert lib.drive.live(theirs).size == 1 and lib.names(SEASON) == [OFFICIAL]
         assert lib.drive.nodes[video.file_id].trashed
-        (member,) = await lib.members(SlotMember.slot_id == slot.id)
+        member, kept = await lib.members(SlotMember.slot_id == slot.id)
         assert member.disposition is MemberDisposition.REJECTED
+        assert (await lib.slot()).active_member_id == kept.id
+        assert (kept.torrent_id, kept.cloud_file_id, kept.disposition) == (None, theirs, MemberDisposition.KEPT)
         assert all(name not in {"move", "rename", "trash"} or args[0] != theirs
                    for name, args in lib.drive.write_calls)
         assert (await attention(api))["count"] == 0

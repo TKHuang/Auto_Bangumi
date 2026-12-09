@@ -1,12 +1,30 @@
 """The torrent lists the user sees, of a bangumi and of a feed, leave out the
-EXCLUDED rows a deselect saves (repositories/torrent.py get_visible_by_*)."""
+EXCLUDED rows a deselect saves (repositories/torrent.py get_visible_by_*);
+the card's count takes an episode whose official video is a file the owner
+kept (no torrent) as downloaded, once and only while it is official and
+live (Item 31)."""
 
+from datetime import datetime
 from unittest.mock import AsyncMock, patch
 
+from module.domain.ledger_states import (
+    CloudOrigin,
+    FileKind,
+    MemberBinding,
+    Placement,
+    Seen,
+)
 from module.domain.models.bangumi import Bangumi
+from module.domain.models.episode_version import (
+    EpisodeSlot,
+    MemberFileState,
+    SlotMember,
+)
+from module.domain.models.ledger import CloudFile
 from module.domain.models.rss import RSSItem
 from module.domain.models.series import Series
 from module.domain.models.torrent import Torrent, TorrentState
+from module.repositories.torrent import OfficialFile, TorrentRepository
 from module.services import torrent_status
 
 
@@ -37,3 +55,53 @@ async def test_the_bangumi_and_feed_torrent_lists_leave_out_excluded_rows(db_ses
 
     assert [row["id"] for row in of_bangumi] == [1]
     assert [row["id"] for row in of_feed] == [1]
+
+
+async def _kept(session, slot_id: int, file_id: str, seen: Seen = Seen.LIVE) -> None:
+    """The slot's official video is a kept file: a member of no torrent."""
+    row = CloudFile(account_key="pikpak:a", file_id=file_id, origin=CloudOrigin.LEGACY_KNOWN, kind=FileKind.VIDEO,
+                    placement=Placement.OFFICIAL, slot_id=slot_id, seen=seen)
+    session.add(row)
+    await session.flush()
+    member = SlotMember(slot_id=slot_id, torrent_id=None, title_key="show", group_key="", shape="single",
+                        first_seen_at=datetime(2026, 12, 9), file_ref=row.id, binding=MemberBinding.VERIFIED,
+                        file_state=MemberFileState.READY, cloud_file_id=file_id)
+    session.add(member)
+    await session.flush()
+    (await session.get(EpisodeSlot, slot_id)).active_member_id = member.id
+
+
+async def test_an_episode_whose_official_video_is_a_kept_file_counts_once(db_session):
+    """Series 105: E01 downloaded; E02 and E03 each a rejected duplicate
+    beside the kept file that plays; E03's kept file read gone since; E04 a
+    torrent with no download yet."""
+    db_session.add(Series(id=1, canonical_title="Show", normalized_title="show", season=1, root_path="/dl/Show"))
+    db_session.add(Bangumi(id=1, series_id=1, filter=""))
+    now = datetime(2026, 12, 6)
+    db_session.add_all([
+        Torrent(id=n, bangumi_id=1, hash=f"{n:040x}", name=f"[G] Show - {n:02d}.mkv", url=f"u{n}",
+                downloaded=True, renamed_at=now) for n in (1, 2, 3)])
+    db_session.add(Torrent(id=4, bangumi_id=1, hash=f"{4:040x}", name="[G] Show - 04.mkv", url="u4"))
+    db_session.add_all([EpisodeSlot(id=n, series_id=1, season=1, episode_key=f"E{n:02d}",
+                                    official_name=f"Show S01E{n:02d}") for n in (1, 2, 3)])
+    await db_session.flush()
+    for n in (1, 2, 3):
+        db_session.add(SlotMember(id=10 + n, slot_id=n, torrent_id=n, title_key="show", group_key="g",
+                                  shape="single", first_seen_at=now))
+    await db_session.flush()
+    (await db_session.get(EpisodeSlot, 1)).active_member_id = 11
+    await _kept(db_session, 2, "F-kept-2")
+    await _kept(db_session, 3, "F-kept-3", Seen.CONFIRMED_GONE)
+    await db_session.commit()
+    downloader = AsyncMock()
+    downloader.get_hash_status_map.return_value = {}
+
+    units = (await TorrentRepository(db_session).get_visible_units_by_bangumi_ids([1]))[1]
+    visible = await TorrentRepository(db_session).visible_counts_by_bangumi()
+    with patch.object(torrent_status, "create_downloader", return_value=downloader):
+        counts = await torrent_status.completion_counts(db_session)
+
+    assert len(units) == 4 and OfficialFile(2) in units and None in units
+    assert [u.id for u in units if isinstance(u, Torrent)] == [1, 4]
+    assert (visible[1].torrents, visible[1].episodes) == (4, 4)
+    assert counts == {1: 2}

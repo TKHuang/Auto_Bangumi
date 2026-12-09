@@ -30,6 +30,13 @@
    before Item 27, which offered only a retry, and a retry stops on the
    same taken name.
 
+   Adopt is the step after a discard (Item 31, services/name_holder.py):
+   the file that held V's name (occupied["V"], the stop's name_taken) is
+   taken as the episode's official video, only once a read of it by its ID
+   shows it still there (LoseHolder: the owner trashes, deletes, moves or
+   renames it at any time). The download V never plays for it. ADOPT_UNREAD
+   is a strawman that takes the stop's file without that read.
+
    services/ledger_executor.py: Send is _check_name then _send (the step
    is marked sent with its write open, committed before the call), Read is
    the stat that opens every pass of _step with _open_write, its verified
@@ -41,16 +48,22 @@ CONSTANTS TRUST_ANY_NAME,   \* bug: verify a file read in the folder whatever it
           DONE_AT_PLACED,   \* bug: mark the torrent done once the episode plays
           SUB_REQUIRED,     \* bug: the subtitle is a required step
           SHELVE_ONLY,      \* the op holds S alone (the owner's shelve)
-          NO_DISCARD        \* before Item 27: a stopped PLACE offers only a retry
+          NO_DISCARD,       \* before Item 27: a stopped PLACE offers only a retry
+          ADOPT_UNREAD      \* bug: take the file that held the name without reading it back
 
 Files == IF SHELVE_ONLY THEN {"S"} ELSE {"V", "S", "T"}
 Videos == {"V", "S"} \cap Files
 Pos == [f \in Files |-> IF f = "S" THEN 1 ELSE IF f = "V" THEN 2 ELSE 3]
 Req == IF SUB_REQUIRED THEN Files ELSE Videos
 
-VARIABLES loc, nm, inflight, calling, open, occupied, step, op, slot, done
+VARIABLES loc, nm, inflight, calling, open, occupied, step, op, slot, done,
+          nameStop, \* V's step stopped on a name another file held (name_taken)
+          gone,     \* the owner took that file away since
+          kept,     \* the ledger took that file as the official video
+          keptLive  \* it was there when the ledger took it
 
-vars == <<loc, nm, inflight, calling, open, occupied, step, op, slot, done>>
+vars == <<loc, nm, inflight, calling, open, occupied, step, op, slot, done, nameStop, gone, kept, keptLive>>
+held == <<nameStop, gone, kept, keptLive>>
 
 Init ==
   /\ loc = [f \in Files |-> "src"]
@@ -63,6 +76,10 @@ Init ==
   /\ op = "running"
   /\ slot = FALSE
   /\ done = FALSE
+  /\ nameStop = FALSE
+  /\ gone = FALSE
+  /\ kept = FALSE
+  /\ keptLive = FALSE
 
 Open(f) == step[f] \in {"pending", "sent"}
 \* The executor works on the first open step of the plan's order.
@@ -81,16 +98,20 @@ Send(f) ==
   /\ Live /\ Cur(f) /\ loc[f] = "src" /\ ~calling[f] /\ ~open[f]
   /\ IF occupied[f]
        THEN /\ Stop(f) /\ UNCHANGED <<loc, nm, inflight, calling, open, occupied>>
+            /\ nameStop' = (nameStop \/ f = "V")
+            /\ UNCHANGED <<gone, kept, keptLive>>
        ELSE /\ step' = [step EXCEPT ![f] = "sent"]
             /\ calling' = [calling EXCEPT ![f] = TRUE]
             /\ open' = [open EXCEPT ![f] = TRUE]
             /\ UNCHANGED <<loc, nm, inflight, occupied, op, slot, done>>
+            /\ UNCHANGED held
 
 Call(f) ==
   /\ calling[f]
   /\ inflight' = [inflight EXCEPT ![f] = @ + 1]
   /\ calling' = [calling EXCEPT ![f] = FALSE]
   /\ UNCHANGED <<loc, nm, open, occupied, step, op, slot, done>>
+  /\ UNCHANGED held
 
 \* PikPak lands the move later, by file ID wherever the file is; a taken
 \* name gives "(1)".
@@ -102,6 +123,7 @@ Land(f) ==
             /\ nm' = [nm EXCEPT ![f] = IF occupied[f] THEN "bad" ELSE "ok"]
   /\ inflight' = [inflight EXCEPT ![f] = @ - 1]
   /\ UNCHANGED <<calling, open, occupied, step, op, slot, done>>
+  /\ UNCHANGED held
 
 \* stat of the step's own file: verified only at the target under its name;
 \* while its write is open, only a read of it landed is judged.
@@ -116,6 +138,7 @@ Read(f) ==
             /\ done' = (done \/ (DONE_AT_PLACED /\ f = "V"))
        ELSE Stop(f)
   /\ UNCHANGED <<loc, nm, inflight, calling, occupied>>
+  /\ UNCHANGED held
 
 \* _unlanded: the step's open write has not landed after the passes the
 \* code allows (any bound); the op stops for the owner, the step sent.
@@ -123,6 +146,7 @@ Unconfirmed(f) ==
   /\ Live /\ Cur(f) /\ ~calling[f] /\ open[f] /\ loc[f] # "dst"
   /\ op' = "needs_owner"
   /\ UNCHANGED <<loc, nm, inflight, calling, open, occupied, step, slot, done>>
+  /\ UNCHANGED held
 
 Commit ==
   /\ Live
@@ -130,21 +154,25 @@ Commit ==
   /\ \A f \in Req : step[f] = "verified"
   /\ op' = "committed" /\ done' = TRUE
   /\ UNCHANGED <<loc, nm, inflight, calling, open, occupied, step, slot>>
+  /\ UNCHANGED held
 
 Drop(f) ==
   /\ ~occupied[f] /\ loc[f] # "dst"
   /\ occupied' = [occupied EXCEPT ![f] = TRUE]
   /\ UNCHANGED <<loc, nm, inflight, calling, open, step, op, slot, done>>
+  /\ UNCHANGED held
 
 Steal(f) ==
   /\ loc[f] = "src" /\ inflight[f] = 0 /\ ~calling[f]
   /\ loc' = [loc EXCEPT ![f] = "other"]
   /\ UNCHANGED <<nm, inflight, calling, open, occupied, step, op, slot, done>>
+  /\ UNCHANGED held
 
 Crash ==
   /\ \E f \in Files : calling[f]
   /\ calling' = [f \in Files |-> FALSE]
   /\ UNCHANGED <<loc, nm, inflight, open, occupied, step, op, slot, done>>
+  /\ UNCHANGED held
 
 \* LedgerOps.discard: the op stopped for the owner before its video played,
 \* with no write that may still land (writes_may_land); its files the
@@ -159,12 +187,33 @@ Discard ==
   /\ step' = [f \in Files |-> IF loc[f] \in {"src", "dst"} THEN "undone" ELSE step[f]]
   /\ op' = "discarded"
   /\ UNCHANGED <<nm, inflight, calling, open, occupied, slot, done>>
+  /\ UNCHANGED held
+
+\* The owner trashes, deletes, moves or renames the file under V's name.
+LoseHolder ==
+  /\ "V" \in Files /\ occupied["V"] /\ ~gone
+  /\ gone' = TRUE
+  /\ UNCHANGED <<loc, nm, inflight, calling, open, occupied, step, op, slot, done, nameStop, kept, keptLive>>
+
+\* NameHolders.adopt after the discard's REJECT committed, or the tick's
+\* run_once for a discard from before: the stop's file is the slot's
+\* official video once its stat shows it live in the Season folder under
+\* the name the stop read (a read that shows it gone is noted, and the
+\* file is never taken). Only for an episode with no official video.
+Adopt ==
+  /\ op = "discarded" /\ nameStop /\ ~slot /\ ~kept
+  /\ ADOPT_UNREAD \/ ~gone
+  /\ kept' = TRUE
+  /\ keptLive' = ~gone
+  /\ UNCHANGED <<loc, nm, inflight, calling, open, occupied, step, op, slot, done, nameStop, gone>>
 
 Next ==
   \/ \E f \in Files : Send(f) \/ Call(f) \/ Land(f) \/ Read(f) \/ Unconfirmed(f) \/ Drop(f) \/ Steal(f)
   \/ Commit
   \/ Crash
   \/ Discard
+  \/ LoseHolder
+  \/ Adopt
 
 Spec == Init /\ [][Next]_vars
 
@@ -194,7 +243,17 @@ NameTakenHasExit ==
 \* A discarded op never made its video play or its torrent done.
 DiscardedNeverPlays == op = "discarded" => ~slot /\ ~done
 
+\* Item 31: the ledger takes the file that held the name only after the
+\* owner's discard, and only as it was there when read; the download never
+\* plays for it.
+KeptIsTheHolder == kept => keptLive
+KeptAfterDiscard == kept => op = "discarded" /\ nameStop /\ ~slot /\ ~done
+\* After a discard on a taken name, a file still under the name can always
+\* be taken: the episode is not left with no official video for good.
+KeptHolderHasExit == (op = "discarded" /\ nameStop /\ ~gone /\ ~kept) => ENABLED Adopt
+
 NeverCommitted == op # "committed"
+NeverKept == ~kept
 NeverNeedsOwner == op # "needs_owner"
 NeverCommittedWithoutSubtitle == ~(op = "committed" /\ "T" \in Files /\ step["T"] = "failed")
 NeverSuffixed == \A f \in Files : nm[f] = "ok"

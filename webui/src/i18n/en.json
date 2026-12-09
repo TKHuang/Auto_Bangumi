@@ -961,6 +961,7 @@
     "rejected": "Rejected",
     "no_video": "no official video recorded",
     "no_take_back": "Cannot be taken back here",
+    "kept_file": "Existing file",
     "edition": {
       "tv": "TV cut",
       "uncensored": "Uncensored"

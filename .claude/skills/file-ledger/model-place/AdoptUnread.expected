@@ -1,0 +1,4 @@
+KeptIsTheHolder fail
+KeptAfterDiscard pass
+KeptHolderHasExit pass
+DiscardedNeverPlays pass

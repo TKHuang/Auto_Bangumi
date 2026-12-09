@@ -13,3 +13,7 @@ NeverCommittedWithoutSubtitle fail
 NeverSuffixed fail
 NeverWaitsForLanding fail
 NeverDiscarded fail
+KeptIsTheHolder pass
+KeptAfterDiscard pass
+KeptHolderHasExit pass
+NeverKept fail
