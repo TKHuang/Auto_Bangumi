@@ -14,6 +14,8 @@ from module.concurrency.mutation import checked_entry
 from module.conf import settings
 from module.database.engine import get_db_session
 from module.domain.ledger_states import AttemptProblem
+from module.services.downloader.cloud_drive import DriveError
+from module.services.ledger_center import AttemptActions
 from tests.inbox_helpers import INBOX, LIBRARY, ledger_session
 from tests.ledger_ops_helpers import MKV, Owner
 from tests.test_ledger.test_u5a_legacy_swaps import leftover_swap
@@ -210,3 +212,21 @@ class TestAttention:
         assert (await api.get("/api/v1/ledger/attention")).json()["legacy_swaps"] == []
         missing = await api.post("/api/v1/ledger/legacy-swaps/999/probe")
         assert missing.status_code == 404
+
+
+class TestADriveErrorAnswersTheSameAloneOrInABatch:
+    async def test_a_drive_error_is_waiting_drive_error_for_one_button_and_for_the_batch(self, ow, api, monkeypatch):
+        async def broken(self, attempt_id):
+            raise DriveError("PikPak timed out")
+
+        monkeypatch.setattr(AttemptActions, "recheck", broken)
+        alone = await api.post("/api/v1/ledger/attempts/7/recheck")
+        assert alone.status_code == 202
+        batch = await api.post("/api/v1/ledger/answers", json={"items": [
+            {"kind": "attempt", "id": 7, "action": "recheck"}]})
+        assert batch.status_code == 200
+        (item,) = batch.json()["results"]
+        expected = {"action": "recheck", "result": "waiting", "code": "drive_error", "detail": "PikPak timed out"}
+        assert {k: alone.json()[k] for k in expected} == expected
+        assert {k: item[k] for k in expected} == expected
+        assert item["http_status"] == alone.status_code

@@ -620,15 +620,22 @@ ATTEMPT_ANSWERS = frozenset({"recheck", "abandon"})
 
 async def answer_many(ops: LedgerOps, attempts: AttemptActions, items: Iterable[AnswerItem]) -> list[Decision]:
     """Each answer on its own, in the order sent, as its own button would
-    run it; a drive error answers that item ``waiting`` and the rest go on.
-    ``restore`` is ``rollback``: the old video back from ``recovery/``."""
+    run it; a drive error answers that item ``waiting`` (``drive_waiting``,
+    as its own button does) and the rest go on. ``restore`` is
+    ``rollback``: the old video back from ``recovery/``."""
     answers = []
     for item in items:
         try:
             answers.append(await _answer(ops, attempts, item))
         except DriveError as e:
-            answers.append(Decision(item.action, Result.WAITING, code="drive_error", detail=str(e)))
+            answers.append(drive_waiting(item.action, e))
     return answers
+
+
+def drive_waiting(action: str, error: DriveError) -> Decision:
+    """What an owner's action answers when the drive failed under it, alone
+    or in a batch: ``waiting`` with ``drive_error``; the owner tries again."""
+    return Decision(action, Result.WAITING, code="drive_error", detail=str(error))
 
 
 async def _answer(ops: LedgerOps, attempts: AttemptActions, item: AnswerItem) -> Decision:

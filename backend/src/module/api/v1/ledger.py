@@ -11,8 +11,11 @@ An action answers ``{"status", "action", "result", "slot_id", "member_id",
 202 (the op runs on, or stopped for the owner: see ``/ledger/attention``);
 ``conflict`` 409 (``version_conflict``: the page showed an older version of
 the episode, reload it; ``op_in_flight``; ``changed``); ``refused`` 422,
-or 404 when its code is ``not_found``. The batch answers 200 with one such
-item per decision, in the order sent: ``/decisions`` for the episodes
+or 404 when its code is ``not_found``. An answer of what waits under Needs
+you (an op's retry, rollback, restore or discard, an attempt's recheck or
+abandon, retry-subtitles) that a drive error stops is ``waiting``
+``drive_error`` 202, alone as in ``/answers``. The batch answers 200 with
+one such item per decision, in the order sent: ``/decisions`` for the episodes
 (``fill`` sends the old version and the audit the page showed), and
 ``/answers`` for what waits under Needs you (ops, attempts, subtitles).
 Never 401 but for the login.
@@ -33,8 +36,13 @@ from module.conf import settings
 from module.database.engine import get_db_session
 from module.domain.inbox_paths import InboxPathError, inbox_path
 from module.services import ledger_center
-from module.services.downloader.cloud_drive import CloudDrive
-from module.services.ledger_center import AnswerItem, AttemptActions, answer_many
+from module.services.downloader.cloud_drive import CloudDrive, DriveError
+from module.services.ledger_center import (
+    AnswerItem,
+    AttemptActions,
+    answer_many,
+    drive_waiting,
+)
 from module.services.ledger_ops import Action, Decision, DecisionItem, LedgerOps, Result
 from module.services.ledger_runtime import (
     inbox_service,
@@ -166,6 +174,21 @@ async def _act(session: AsyncSession, call) -> JSONResponse:
     return _decision(await call(ledger))
 
 
+async def _answer(session: AsyncSession, action: str, call) -> JSONResponse:
+    """One answer of what waits under Needs you, as ``/answers`` runs it
+    (``answer_many``): a drive error answers ``waiting`` (202,
+    ``drive_error``), never a 500."""
+    ledger = _ledger(session)
+    if isinstance(ledger, JSONResponse):
+        return ledger
+    try:
+        decision = await call(ledger)
+    except DriveError as e:
+        logger.warning("[ledger] %s waits on the drive: %s", action, e)
+        decision = drive_waiting(action, e)
+    return _decision(decision)
+
+
 def _inbox_path() -> Optional[str]:
     try:
         return inbox_path(settings.downloader.path, settings.downloader.inbox_path)
@@ -230,7 +253,7 @@ _EPISODE_ACTIONS = {"replace": "replace", "switch": "switch", "reject": "reject"
 
 @router.post("/episodes/{slot_id}/retry-subtitles")
 async def retry_subtitles(slot_id: int, session: AsyncSession = Depends(get_db_session)):
-    return await _act(session, lambda ledger: ledger.ops.retry_subtitles(slot_id))
+    return await _answer(session, "retry_subtitles", lambda ledger: ledger.ops.retry_subtitles(slot_id))
 
 
 @router.post("/episodes/{slot_id}/legacy-audit")
@@ -283,9 +306,9 @@ async def answer_op(op_id: int, action: Literal["retry", "rollback", "restore", 
     same as ``rollback``. ``discard`` keeps the file that holds the official
     name and trashes the stopped PLACE's download (``LedgerOps.discard``)."""
     if action == "discard":
-        return await _act(session, lambda ledger: ledger.ops.discard(op_id))
+        return await _answer(session, action, lambda ledger: ledger.ops.discard(op_id))
     method = "retry" if action == "retry" else "rollback"
-    return await _act(session, lambda ledger: getattr(ledger.ops, method)(op_id))
+    return await _answer(session, action, lambda ledger: getattr(ledger.ops, method)(op_id))
 
 
 @router.post("/attempts/{attempt_id}/confirm-files")
@@ -297,7 +320,7 @@ async def confirm_files(attempt_id: int, body: ConfirmFiles, session: AsyncSessi
 
 @router.post("/attempts/{attempt_id}/recheck")
 async def recheck(attempt_id: int, session: AsyncSession = Depends(get_db_session)):
-    return await _act(session, lambda ledger: ledger.attempts.recheck(attempt_id))
+    return await _answer(session, "recheck", lambda ledger: ledger.attempts.recheck(attempt_id))
 
 
 @router.post("/attempts/{attempt_id}/assign-episode")
@@ -307,7 +330,7 @@ async def assign_episode(attempt_id: int, body: AssignEpisode, session: AsyncSes
 
 @router.post("/attempts/{attempt_id}/abandon")
 async def abandon(attempt_id: int, session: AsyncSession = Depends(get_db_session)):
-    return await _act(session, lambda ledger: ledger.attempts.abandon(attempt_id))
+    return await _answer(session, "abandon", lambda ledger: ledger.attempts.abandon(attempt_id))
 
 
 @router.get("/legacy-swaps")

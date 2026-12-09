@@ -160,29 +160,36 @@ PikPak names the one output file of a torrent it has no cached copy of
 by the info-hash, with no extension (``offline_link`` sends no ``dn=``;
 attempts 1014 and 1015, 2026-12). No path names that file, so
 ``match_manifest`` leaves it out. ``_sole_root`` pairs it all the same, and
-only it: a manifest of one video entry, the task's root a live file (not a
-folder) in the attempt's folder and the only complete file under it,
-recorded by no attempt, of the entry's size (above 0) and a video by its
-name and type (``.torrent``, another size or a type that is not
-``video/*`` never pairs). Its row keeps the entry's path
+only it: a manifest of exactly one file, a video entry, the task's root a
+live file (not a folder) in the attempt's folder and the only complete file
+under it, recorded by no attempt, named the attempt's info-hash (any case,
+no extension), of the entry's size (above 0) and of a ``video/*`` MIME type
+(another name, a ``.torrent`` or ``.mp4`` name, another size or a type that
+is not ``video/*`` never pairs). Its row keeps the entry's path
 (``source_rel_path``: the tidy reads the episode and the extension there)
 and the name the cloud shows (``seen_name``).
 
 ``unmatched_files`` (a full walk, nothing downloading, a required entry
 missing and a file no entry names) waits 1, 5, then 15 minutes; once the
-task read ``complete`` for ``UNMATCHED_PATIENCE`` of it nothing will
-change by itself, so the inventory stops checking (``next_check_at`` NULL,
-which ``advance`` skips for this problem) until the owner's "check again"
-(``reinventory``).
+problem has stood ``UNMATCHED_PATIENCE`` with the task read ``complete``
+(``unmatched_complete_since``, written at the first such wait, never the
+problem's ``since``) nothing will change by itself, so the inventory stops
+checking (``next_check_at`` NULL, which ``advance`` skips for this problem)
+until the owner's "check again" (``reinventory``), which counts the hour
+again.
 
 ``clean_inbox_folders`` (the tick, at most ``CLEANUP_PER_TICK`` folders a
 pass) trashes the folder of a finished attempt only when
 ``check_empty_inbox_folder`` found it safe: two full empty listings
 ``EMPTY_FOLDER_GAP`` apart, the folder still in ``<inbox>/a``, no file of
 the attempt ``inbox`` or held by an op and every one read elsewhere, and
-for a failed or abandoned attempt its task not running (one whose send's
-outcome is unknown, with no task, is never cleaned). It reads the folder
-back trashed or gone before the note says ``folder_cleanup``; a folder the
+for a failed or abandoned attempt its task read ``complete`` or ``error``
+(a task the list does not show waits). One with no task is cleaned only
+when its note proves nothing was sent (``not_sent``, or a message of a
+failure before the send); any other, an empty ``submit`` of an older note
+included, is never cleaned. It marks ``folder_trashed_at`` before the
+trash and reads the folder back trashed or gone before the note says
+``folder_cleanup``; until then a pass only reads it again. A folder the
 owner already trashed or deleted, or moved out of ``<inbox>/a``, ends the
 cleanup too, untouched. Each attempt's progress (``folder_empty_at``,
 ``folder_check_at``) is in its note, so a folder is looked at again only
@@ -217,7 +224,7 @@ from module.domain.ledger_states import (
     Placement,
     Seen,
 )
-from module.domain.media_types import file_kind, known_extension, weak_mime
+from module.domain.media_types import file_kind, known_extension, video_mime, weak_mime
 from module.domain.models.ledger import DownloadAttempt
 from module.domain.models.torrent import Torrent
 from module.domain.torrent_manifest import (
@@ -278,13 +285,18 @@ FOLDER_GONE = "inbox_folder_gone"
 FOLDER_RELOCATED = "inbox_folder_relocated"
 TRASHED = "trashed"
 SEND_UNKNOWN = "send_outcome_unknown"
-"""A failed or abandoned attempt with no task whose send's outcome is
-unknown: a task PikPak may still run could write into its folder, so it is
-never cleaned."""
+"""A failed or abandoned attempt with no task whose note does not prove it
+was never sent (``_never_sent``): a task PikPak may still run could write
+into its folder, so it is never cleaned."""
+NEVER_SENT_MESSAGES = (WITHDRAWN, "submit refused", "throttled_after_retry")
+"""How the message of a failure before any send begins, also in notes
+written before ``submit`` was kept on a failure."""
+TASK_NOT_VISIBLE = "task_not_visible"
 CLEANUP_ENDS = frozenset({TRASHED, FOLDER_GONE, FOLDER_RELOCATED, SEND_UNKNOWN})
-CLEANUP_WAITS = frozenset({PLACE_UNKNOWN, "listing_incomplete", "file_not_visible"})
+CLEANUP_WAITS = frozenset({PLACE_UNKNOWN, "listing_incomplete", "file_not_visible", TASK_NOT_VISIBLE})
 """Reasons that say nothing of the folder: look again in ``CLEANUP_RETRY``,
 keeping the first empty listing."""
+CHECKS_STOPPED = "no automatic check until the owner checks again"
 
 TASK_COMPLETE = "complete"
 TASK_ERROR = "error"
@@ -340,6 +352,17 @@ def _moment(text: Optional[str]) -> Optional[datetime]:
         return None
 
 
+def _never_sent(note: "InventoryNote") -> bool:
+    """Whether the note of an attempt with no task proves nothing was ever
+    sent into its folder: the drive refused the send (``not_sent``), or the
+    failure's message is one written before any send (``NEVER_SENT_MESSAGES``).
+    An empty ``submit`` proves nothing: before ``submit`` was kept on a
+    failure, a failure after the send cleared it too."""
+    if note.submit in (SENDING, UNCERTAIN) or SUBMIT_OUTCOME_UNKNOWN in note.message:
+        return False
+    return note.submit == NOT_SENT or note.message.startswith(NEVER_SENT_MESSAGES)
+
+
 def _is_text_list(value: object) -> bool:
     return isinstance(value, list) and all(isinstance(item, str) for item in value)
 
@@ -351,6 +374,11 @@ class InventoryNote:
     since: Optional[str] = None
     """When the current problem was first found (ISO, UTC)."""
     tries: int = 0
+    unmatched_complete_since: Optional[str] = None
+    """When an inventory first found ``unmatched_files`` with the task read
+    ``complete`` (ISO, UTC), since the problem or the task's phase last
+    changed or the owner last checked again: the inventory stops checking
+    ``UNMATCHED_PATIENCE`` after it, never after ``since``."""
     missing: list[str] = field(default_factory=list)
     """Required manifest entries with no file under the root this run."""
     foreign: list[str] = field(default_factory=list)
@@ -408,6 +436,10 @@ class InventoryNote:
     """How the cleanup ended: ``trashed`` (read back trashed or gone), the
     folder already ``inbox_folder_gone`` or ``inbox_folder_relocated``, or
     ``send_outcome_unknown`` (kept); empty while it goes on."""
+    folder_trashed_at: Optional[str] = None
+    """When the cleanup trashed the folder and has not yet read it back
+    trashed or gone: the next pass only reads it again, never trashes it
+    again blindly."""
 
     def assigned(self) -> Optional[float]:
         """``assigned_episode`` as a number above 0; None when unset or not one."""
@@ -1312,7 +1344,18 @@ class InboxService:
         return await self._inventory(attempt)
 
     async def reinventory(self, attempt_id: int) -> Optional[AttemptState]:
-        """The owner's "check again": inventory now, whatever the backoff."""
+        """The owner's "check again": inventory now, whatever the backoff;
+        an ``unmatched_files`` that stopped checking (or would soon) counts
+        its ``UNMATCHED_PATIENCE`` again from this inventory."""
+        async with self._turn():
+            current = await self._attempt(attempt_id)
+            if (current is not None and current.account_key == self.drive.account_key
+                    and current.state is AttemptState.INVENTORYING):
+                note = InventoryNote.read(current.problem_detail)
+                if note.unmatched_complete_since is not None:
+                    note.unmatched_complete_since = None
+                    await self.repo.set_attempt_problem(attempt_id, current.problem, note.text(),
+                                                        current.next_check_at)
         return await self.advance(attempt_id, force=True)
 
     async def _check_download(self, attempt: _Attempt) -> Optional[_Attempt]:
@@ -1484,28 +1527,30 @@ class InboxService:
             return found.entry.mime_type
         return entry.mime_type
 
-    async def _sole_root(self, manifest: Manifest, root: _Root, complete: list[tuple[str, CloudEntry]],
-                         named: dict[str, ManifestFile], held: set[str],
+    async def _sole_root(self, attempt: _Attempt, manifest: Manifest, root: _Root,
+                         complete: list[tuple[str, CloudEntry]], named: dict[str, ManifestFile], held: set[str],
                          ) -> Optional[tuple[str, CloudEntry, ManifestFile, Optional[str]]]:
         """The task's root file that PikPak named by the info-hash, paired
         with the manifest's one entry: only when no path paired anything,
-        the manifest is one video entry of a known size, the root is a
-        live file in the folder and the only complete file under it, no
-        attempt recorded it (``held``), its size is the entry's and its
-        name and type make it a video. Its path, entry, the entry and its
-        type; None otherwise."""
+        the manifest holds one file and it is a video of a known size, the
+        root is a live file in the folder and the only complete file under
+        it, no attempt recorded it (``held``), its name is the attempt's
+        info-hash (any case, no extension), its size is the entry's and
+        its MIME type is ``video/*`` (never guessed from a name). Its path,
+        entry, the entry and its type; None otherwise."""
         if named or len(manifest.files) != 1 or root.ok is not True or root.is_folder or len(complete) != 1:
             return None
         (wanted,) = manifest.files
         path, entry = complete[0]
-        if (wanted.kind is not FileKind.VIDEO or not wanted.size or entry.size != wanted.size
-                or entry.file_id != root.entry.file_id or entry.file_id in held):
+        if (wanted.kind is not FileKind.VIDEO or not wanted.size or wanted.size <= 0 or entry.size != wanted.size
+                or entry.file_id != root.entry.file_id or entry.file_id in held
+                or not attempt.info_hash or (entry.name or "").lower() != attempt.info_hash.lower()):
             return None
         mime = await self._strong_mime(entry)
-        if file_kind(entry.name, mime) is not FileKind.VIDEO:
+        if not video_mime(mime):
             return None
-        logger.info("[inbox] attempt root %s (%s) taken for %s by its size and type", entry.file_id, path,
-                    wanted.rel_path)
+        logger.info("[inbox] attempt root %s (%s) taken for %s by its hash name, size and type", entry.file_id,
+                    path, wanted.rel_path)
         return path, entry, wanted, mime
 
     async def _task_phase(self, attempt: _Attempt) -> tuple[str, Optional[TaskState]]:
@@ -1632,7 +1677,7 @@ class InboxService:
             match = match_manifest(manifest, [SeenFile(p, e.size, e.file_id) for p, e in complete
                                               if e.file_id not in others])
             named = dict(match.matched)
-            sole = await self._sole_root(manifest, root, complete, named, mine | others)
+            sole = await self._sole_root(attempt, manifest, root, complete, named, mine | others)
             if sole is not None:
                 path, entry, wanted, mime = sole
                 to_record.append((path, entry, wanted, mime, wanted.rel_path))
@@ -1889,10 +1934,12 @@ class InboxService:
                     stop_after: Optional[timedelta] = None) -> AttemptState:
         """Keep the attempt waiting with ``problem`` and back off; after
         ``LISTING_PATIENCE`` of it (or since ``escalate_from``), with
-        ``escalate_to`` instead. After ``stop_after`` of it, no next check:
-        only the owner's "check again" looks again."""
+        ``escalate_to`` instead. ``stop_after`` (the task read complete):
+        that long after the first such wait (``unmatched_complete_since``,
+        never ``since``), no next check: only the owner's "check again"
+        looks again."""
         if attempt.problem is not problem and (escalate_to is None or attempt.problem is not escalate_to):
-            note.since, note.tries = None, 0
+            note.since, note.tries, note.unmatched_complete_since = None, 0, None
         since = note.since_at() or now
         note.since = since.isoformat()
         note.tries += 1
@@ -1900,11 +1947,18 @@ class InboxService:
         if escalate_to is not None and now - (escalate_from or since) >= LISTING_PATIENCE:
             problem = escalate_to
         due: Optional[datetime] = now + delay
-        if stop_after is not None and now - since >= stop_after:
-            due = None
+        if stop_after is None:
+            note.unmatched_complete_since = None
+        else:
+            complete_since = _moment(note.unmatched_complete_since) or now
+            note.unmatched_complete_since = complete_since.isoformat()
+            if now - complete_since >= stop_after:
+                due = None
+        if due is None:
             note.message = note.message or (
-                f"{problem.value}: the same for {stop_after} after the task completed; no automatic check "
-                "until the owner checks again")
+                f"{problem.value}: the same for {stop_after} after the task completed; {CHECKS_STOPPED}")
+        elif CHECKS_STOPPED in note.message:
+            note.message = ""
         await self.repo.set_attempt_problem(attempt.id, problem, note.text(), due)
         logger.info("[inbox] attempt %s: %s (try %d, next in %s)", attempt.id, problem.value, note.tries,
                     delay if due is not None else "never: checks stopped")
@@ -1998,10 +2052,12 @@ class InboxService:
         folder is still in ``<inbox>/a``, a fresh ``stat`` shows every file
         of it elsewhere, this full listing of the folder is empty at least
         ``EMPTY_FOLDER_GAP`` after the one at ``first_empty_at``, and, for
-        an attempt that did not complete, its task (kept or dropped) does
-        not read running; one with no task whose send's outcome is unknown
-        is never safe (``send_outcome_unknown``). The database is read
-        before the cloud. Reads only: it never trashes or deletes."""
+        an attempt that did not complete, its task (kept or dropped) reads
+        ``complete`` or ``error`` (a task the list does not show waits:
+        ``task_not_visible``); one with no task is safe only when its note
+        proves it was never sent (``_never_sent``), else never
+        (``send_outcome_unknown``). The database is read before the cloud.
+        Reads only: it never trashes or deletes."""
         async with self._turn():
             attempt = await self._attempt(attempt_id)
             rows = [] if attempt is None else await self.repo.files_of_attempt(attempt_id)
@@ -2014,8 +2070,7 @@ class InboxService:
             return EmptyInboxCheck(False, None, "attempt_not_finished")
         note = InventoryNote.read(attempt.problem_detail)
         task_id = None if attempt.state is AttemptState.COMPLETE else (attempt.pikpak_task_id or note.dropped_task)
-        if (attempt.state is not AttemptState.COMPLETE and task_id is None
-                and (note.submit in (SENDING, UNCERTAIN) or SUBMIT_OUTCOME_UNKNOWN in note.message)):
+        if attempt.state is not AttemptState.COMPLETE and task_id is None and not _never_sent(note):
             return EmptyInboxCheck(False, None, SEND_UNKNOWN)
         if any(placement is Placement.INBOX for placement, _, _ in files):
             return EmptyInboxCheck(False, None, "file_in_inbox")
@@ -2044,7 +2099,9 @@ class InboxService:
             return EmptyInboxCheck(False, now if first is None else first, "empty_once")
         if task_id is not None:
             task = await self.drive.task(task_id)
-            if task is not None and task.phase not in (TASK_COMPLETE, TASK_ERROR):
+            if task is None:
+                return EmptyInboxCheck(False, None, TASK_NOT_VISIBLE)
+            if task.phase not in (TASK_COMPLETE, TASK_ERROR):
                 return EmptyInboxCheck(False, None, "task_running")
         return EmptyInboxCheck(True, now, "empty_twice")
 
@@ -2074,13 +2131,18 @@ class InboxService:
 
     async def _clean_folder(self, attempt_id: int) -> str:
         """One attempt's cleanup, in the downloader lane so no op of ours
-        moves a file into the folder between the check and the trash."""
+        moves a file into the folder between the check and the trash. The
+        note says ``folder_trashed_at`` before the trash is sent: until a
+        read shows the folder trashed or gone, a pass only reads it again
+        (``_confirm_trash``), never trashes it again on its own."""
         async with downloader_lane():
             async with self._turn():
                 attempt = await self._attempt(attempt_id)
             if attempt is None or attempt.state not in FINISHED_STATES:
                 return "attempt_not_finished"
             note = InventoryNote.read(attempt.problem_detail)
+            if note.folder_trashed_at is not None and attempt.inbox_folder_id:
+                return await self._confirm_trash(attempt_id, attempt.inbox_folder_id, again=True)
             check = await self.check_empty_inbox_folder(attempt_id, first_empty_at=_moment(note.folder_empty_at))
             now = self._now()
             if check.reason in CLEANUP_ENDS:
@@ -2098,18 +2160,35 @@ class InboxService:
                 await self._folder_note(attempt_id, empty_at=None, check_at=now + EMPTY_FOLDER_GAP)
                 return check.reason
             folder_id = attempt.inbox_folder_id
+            await self._folder_note(attempt_id, trashed_at=now, check_at=now + CLEANUP_RETRY)
             await self.drive.trash(folder_id)
-            found = await self.drive.stat(folder_id)
-            if found.seen not in (Seen.TRASHED, Seen.CONFIRMED_GONE):
-                logger.warning("[inbox] attempt %s: folder %s still reads %s after the trash", attempt_id,
-                               folder_id, found.seen.value)
-                await self._folder_note(attempt_id, check_at=now + CLEANUP_RETRY)
-                return "trash_unconfirmed"
+            return await self._confirm_trash(attempt_id, folder_id, again=False)
+
+    async def _confirm_trash(self, attempt_id: int, folder_id: str, *, again: bool) -> str:
+        """Read back a folder the cleanup trashed (``folder_trashed_at``):
+        trashed or gone ends the cleanup ``trashed``; not visible, or a
+        live read right after the trash, waits ``CLEANUP_RETRY`` with the
+        mark kept. A live read on a later pass (``again``): the trash did
+        not take, so the mark goes and the next pass checks the folder in
+        full before it may trash it."""
+        found = await self.drive.stat(folder_id)
+        now = self._now()
+        if found.seen in (Seen.TRASHED, Seen.CONFIRMED_GONE):
             await self._folder_note(attempt_id, ended=TRASHED)
             logger.info("[inbox] attempt %s: empty inbox folder %s trashed", attempt_id, folder_id)
             return TRASHED
+        if found.seen is Seen.LIVE and again:
+            logger.warning("[inbox] attempt %s: folder %s still reads live after the trash; checked in full "
+                           "again next pass", attempt_id, folder_id)
+            await self._folder_note(attempt_id, trashed_at=None, check_at=now + CLEANUP_RETRY)
+            return "trash_not_taken"
+        logger.warning("[inbox] attempt %s: folder %s reads %s after the trash; read again in %s", attempt_id,
+                       folder_id, found.seen.value, CLEANUP_RETRY)
+        await self._folder_note(attempt_id, check_at=now + CLEANUP_RETRY)
+        return "trash_unconfirmed"
 
-    async def _folder_note(self, attempt_id: int, *, empty_at=_KEEP, check_at=_KEEP, ended: str = "") -> None:
+    async def _folder_note(self, attempt_id: int, *, empty_at=_KEEP, check_at=_KEEP, trashed_at=_KEEP,
+                           ended: str = "") -> None:
         """Write the cleanup's progress into the note of a finished attempt,
         keeping its problem, the rest of its note and its next check."""
         async with self._turn():
@@ -2121,6 +2200,8 @@ class InboxService:
                 note.folder_empty_at = None if empty_at is None else empty_at.isoformat()
             if check_at is not _KEEP:
                 note.folder_check_at = check_at.isoformat()
+            if trashed_at is not _KEEP:
+                note.folder_trashed_at = None if trashed_at is None else trashed_at.isoformat()
             if ended:
-                note.folder_cleanup, note.folder_check_at = ended, None
+                note.folder_cleanup, note.folder_check_at, note.folder_trashed_at = ended, None, None
             await self.repo.set_attempt_problem(attempt_id, current.problem, note.text(), current.next_check_at)

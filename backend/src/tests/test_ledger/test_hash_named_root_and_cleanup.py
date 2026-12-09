@@ -4,10 +4,11 @@ empty inbox folders nothing trashed (43 of them).
 
 PikPak names the one output file of a torrent it has no cached copy of by
 the 40-character info-hash with no extension. The inventory pairs that
-file, the task's own root, with the manifest's one video entry only by its
-size and type; anything else stays foreign. An ``unmatched_files`` attempt
-whose task completed stops checking by itself after ``UNMATCHED_PATIENCE``;
-the owner's "check again" still works. The ledger tick trashes a finished
+file, the task's own root, with the manifest's one file, a video entry, only
+by its hash name, size and ``video/*`` type; anything else stays foreign. An
+``unmatched_files`` attempt whose task completed stops checking by itself
+``UNMATCHED_PATIENCE`` after its first check with the task complete; the
+owner's "check again" counts the hour again. The ledger tick trashes a finished
 attempt's folder once two full listings a day apart found it empty, at most
 ``CLEANUP_PER_TICK`` folders a pass, and never one that holds anything, left
 ``<inbox>/a`` or may still be written to.
@@ -32,8 +33,10 @@ from module.domain.ledger_states import (
 )
 from module.domain.models.ledger import CloudFile, DownloadAttempt
 from module.services import ledger_center
+from module.services.downloader.cloud_drive import DriveError
 from module.services.inbox import (
     CLEANUP_PER_TICK,
+    CLEANUP_RETRY,
     EMPTY_FOLDER_GAP,
     UNMATCHED_PATIENCE,
     InventoryNote,
@@ -354,14 +357,21 @@ class TestEmptyInboxFoldersAreTrashed:
         await td.call("advance", attempt.id)
         assert await clean(td) == {}
 
-    async def test_a_trash_that_still_reads_live_is_tried_again(self, td):
+    async def test_a_trash_that_still_reads_live_is_read_again_then_checked_in_full_before_another(self, td):
         attempt = await placed(td)
         await clean(td)
         td.clock.tick(days=1)
         td.drive.fail_next_write("noop")
         assert await clean(td) == {attempt.id: "trash_unconfirmed"}
+        assert note_of(await td.attempt(attempt.id)).folder_trashed_at is not None
+        td.clock.tick(hours=1)
+        before = len(td.drive.write_calls)
+        assert await clean(td) == {attempt.id: "trash_not_taken"}
+        assert td.drive.write_calls[before:] == []
+        assert note_of(await td.attempt(attempt.id)).folder_trashed_at is None
         td.clock.tick(hours=1)
         assert await clean(td) == {attempt.id: "trashed"}
+        assert sum(1 for name, _ in td.drive.write_calls if name == "trash") == 2
 
     async def test_the_inbox_root_and_its_a_folder_stay(self, td):
         attempt = await placed(td)
@@ -371,3 +381,197 @@ class TestEmptyInboxFoldersAreTrashed:
         assert seen(td, td.a_folder()) is Seen.LIVE
         assert td.drive.path_of(td.a_folder()) == f"{INBOX}/a"
         assert seen(td, attempt.inbox_folder_id) is Seen.TRASHED
+
+
+class TestOnlyAHashNamedRootOfAOneFileManifestPairs:
+    """R1: the root must be named the attempt's info-hash, the manifest must
+    hold one file alone, and the type must read ``video/*`` itself."""
+
+    refused = TestOnlyTheVerifiedRootOfTheRightSizeAndTypePairs.refused
+
+    @pytest.mark.parametrize("mime", ["video/mp4", "application/x-bittorrent"])
+    async def test_an_unrelated_mp4_of_the_same_size_never_pairs(self, td, mime):
+        _, attempt = await hash_named(td, EP5, 700, mime, saved_as="unrelated.mp4")
+        await self.refused(td, attempt)
+
+    async def test_a_hash_named_root_of_a_torrent_type_never_pairs(self, td):
+        _, attempt = await hash_named(td, EP5, 700, "application/x-bittorrent")
+        await self.refused(td, attempt)
+
+    async def test_a_name_of_another_hash_never_pairs(self, td):
+        torrent, attempt = await hash_named(td, EP5, 700, "video/mp4", saved_as="0" * 40)
+        assert torrent.hash != "0" * 40
+        await self.refused(td, attempt)
+
+    async def test_the_hash_name_pairs_in_any_case(self, td):
+        torrent = await td.torrent(EP5, length=700)
+        attempt = await td.attempt(await td.call("submit", torrent.id))
+        td.drive.finish_task(attempt.pikpak_task_id, {torrent.hash.upper(): (700, "video/mp4")})
+        assert await td.call("advance", attempt.id) is AttemptState.COMPLETE
+
+    async def test_one_video_beside_a_subtitle_in_the_manifest_never_pairs_a_lone_root(self, td):
+        torrent = await td.torrent("[Sub] Show", {"Show - 05.mkv": 700, "Show - 05.ass": 30})
+        attempt = await td.attempt(await td.call("submit", torrent.id))
+        td.drive.finish_task(attempt.pikpak_task_id, {torrent.hash: (700, "video/x-matroska")})
+        assert await td.call("advance", attempt.id) is AttemptState.INVENTORYING
+        assert await td.files(attempt.id) == []
+
+    async def test_one_video_beside_another_file_in_the_manifest_never_pairs_a_lone_root(self, td):
+        torrent = await td.torrent("[Sub] Show", {"Show - 05.mkv": 700, "readme.txt": 30})
+        attempt = await td.attempt(await td.call("submit", torrent.id))
+        td.drive.finish_task(attempt.pikpak_task_id, {torrent.hash: (700, "video/x-matroska")})
+        assert await td.call("advance", attempt.id) is AttemptState.INVENTORYING
+        assert await td.files(attempt.id) == []
+
+
+class TestUnmatchedChecksCountFromTheCompleteTask:
+    async def test_a_problem_two_hours_old_whose_task_just_completed_checks_an_hour_more(self, td):
+        _, attempt = await hash_named(td, EP5, 700, "video/mp4", saved_size=650)
+        await stuck(td, attempt)
+        first = td.clock.at
+        assert await td.call("advance", attempt.id) is AttemptState.INVENTORYING
+        row = await td.attempt(attempt.id)
+        assert row.next_check_at is not None
+        assert note_of(row).unmatched_complete_since == first.isoformat()
+        assert "no automatic check" not in note_of(row).message
+        while (row := await td.attempt(attempt.id)).next_check_at is not None:
+            assert td.clock.at - first < UNMATCHED_PATIENCE + timedelta(minutes=15)
+            td.clock.at = row.next_check_at.replace(tzinfo=first.tzinfo)
+            await td.call("advance", attempt.id)
+        assert td.clock.at - first >= UNMATCHED_PATIENCE
+        assert note_of(row).unmatched_complete_since == first.isoformat()
+
+    async def test_check_again_counts_the_hour_again(self, td):
+        _, attempt = await hash_named(td, EP5, 700, "video/mp4", saved_size=650)
+        await td.call("advance", attempt.id)
+        td.clock.tick(hours=2)
+        await td.call("advance", attempt.id)
+        row = await td.attempt(attempt.id)
+        assert row.next_check_at is None and "no automatic check" in note_of(row).message
+        td.clock.tick(days=1)
+        actions = AttemptActions(td.session, td.service, td.tidy)
+        with checked_entry("ledger-api"):
+            await actions.recheck(attempt.id)
+        row = await td.attempt(attempt.id)
+        assert row.state is AttemptState.INVENTORYING and row.problem is AttemptProblem.UNMATCHED_FILES
+        assert row.next_check_at is not None
+        assert note_of(row).unmatched_complete_since == td.clock.at.isoformat()
+        assert "no automatic check" not in note_of(row).message
+        td.clock.tick(hours=1)
+        await td.call("advance", attempt.id)
+        assert (await td.attempt(attempt.id)).next_check_at is None
+
+
+async def failed_unsent(td, detail: dict, name: str = "[A] Show - 09 [1080p].mkv") -> DownloadAttempt:
+    """A failed attempt whose folder is empty and that holds no task."""
+    torrent = await td.torrent(name, length=700, salt=name)
+    attempt = await td.attempt(await td.call("submit", torrent.id))
+    await td.session.execute(update(DownloadAttempt).where(DownloadAttempt.id == attempt.id).values(
+        state=AttemptState.FAILED, problem=AttemptProblem.TASK_ERROR, problem_detail=json.dumps(detail),
+        pikpak_task_id=None, root_file_id=None))
+    await td.session.commit()
+    return await td.attempt(attempt.id)
+
+
+class TestAFailureWithNoTaskIsCleanedOnlyWhenNeverSent:
+    @pytest.mark.parametrize("detail", [
+        {"submit": "", "message": "tasks T1, T2 in one folder"},
+        {"submit": "", "message": "files in the folder and no task 30 minutes after the send"},
+        {"message": "the task failed"},
+        {"submit": "not_sent", "message": "submit_outcome_unknown: no task in the folder"},
+    ])
+    async def test_an_older_failure_that_may_have_sent_is_never_cleaned(self, td, detail):
+        attempt = await failed_unsent(td, detail)
+        before = len(td.drive.calls)
+        assert await clean(td) == {attempt.id: "send_outcome_unknown"}
+        assert td.drive.calls[before:] == []
+        td.clock.tick(days=3)
+        assert await clean(td) == {}
+        assert not [name for name, _ in td.drive.write_calls if name == "trash"]
+
+    @pytest.mark.parametrize("detail", [
+        {"submit": "not_sent", "message": "submit refused (rejected): no"},
+        {"message": "withdrawn_before_send: the torrent no longer waited for download"},
+        {"submit": "", "message": "submit refused (duplicate): already there"},
+        {"submit": "not_sent", "message": "throttled_after_retry: the resend was refused"},
+    ])
+    async def test_a_failure_before_any_send_is_cleaned(self, td, detail):
+        attempt = await failed_unsent(td, detail)
+        assert await clean(td) == {attempt.id: "empty_once"}
+        td.clock.tick(days=1)
+        assert await clean(td) == {attempt.id: "trashed"}
+
+
+class TestATaskTheListDoesNotShowWaits:
+    @pytest.mark.parametrize("state", [AttemptState.FAILED, AttemptState.ABANDONED])
+    async def test_the_folder_is_kept_and_read_again_later(self, td, state):
+        torrent = await td.torrent("[A] Show - 10 [1080p].mkv", length=700)
+        attempt = await td.attempt(await td.call("submit", torrent.id))
+        await td.session.execute(update(DownloadAttempt).where(DownloadAttempt.id == attempt.id).values(
+            state=state, problem=AttemptProblem.TASK_ERROR))
+        await td.session.commit()
+        task = td.drive.tasks.pop(attempt.pikpak_task_id)
+        assert await clean(td) == {attempt.id: "empty_once"}
+        first = note_of(await td.attempt(attempt.id)).folder_empty_at
+        td.clock.tick(days=1)
+        assert await clean(td) == {attempt.id: "task_not_visible"}
+        row = await td.attempt(attempt.id)
+        assert note_of(row).folder_empty_at == first
+        assert note_of(row).folder_check_at == (td.clock.at + CLEANUP_RETRY).isoformat()
+        assert not [name for name, _ in td.drive.write_calls if name == "trash"]
+        td.clock.tick(minutes=59)
+        assert await clean(td) == {}
+        td.clock.tick(minutes=1)
+        assert await clean(td) == {attempt.id: "task_not_visible"}
+        task.phase = "error"
+        td.drive.tasks[attempt.pikpak_task_id] = task
+        td.clock.tick(hours=1)
+        assert await clean(td) == {attempt.id: "trashed"}
+
+
+class TestATrashIsReadBackNeverSentAgainBlindly:
+    async def test_a_folder_not_visible_after_the_trash_is_read_again_without_a_second_trash(self, td):
+        attempt = await placed(td)
+        await clean(td)
+        td.clock.tick(days=1)
+        td.drive.on_call = lambda name, args: td.drive.blind(args[0]) if name == "trash" else None
+        assert await clean(td) == {attempt.id: "trash_unconfirmed"}
+        td.drive.on_call = None
+        row = await td.attempt(attempt.id)
+        assert note_of(row).folder_trashed_at == td.clock.at.isoformat() and note_of(row).folder_cleanup == ""
+        td.clock.tick(hours=1)
+        assert await clean(td) == {attempt.id: "trashed"}
+        assert sum(1 for name, _ in td.drive.write_calls if name == "trash") == 1
+        assert note_of(await td.attempt(attempt.id)).folder_trashed_at is None
+
+    async def test_a_trash_whose_answer_was_lost_is_read_back_not_sent_again(self, td):
+        attempt = await placed(td)
+        await clean(td)
+        td.clock.tick(days=1)
+        td.drive.fail_next_write("phantom")
+        assert await clean(td) == {attempt.id: "drive_error"}
+        assert note_of(await td.attempt(attempt.id)).folder_trashed_at is not None
+        td.clock.tick(hours=1)
+        assert await clean(td) == {attempt.id: "trashed"}
+        assert sum(1 for name, _ in td.drive.write_calls if name == "trash") == 1
+
+    async def test_a_read_that_fails_after_the_trash_keeps_the_mark(self, td):
+        attempt = await placed(td)
+        await clean(td)
+        td.clock.tick(days=1)
+        real_stat = td.drive.stat
+        trashed = []
+
+        async def stat(file_id):
+            if trashed:
+                raise DriveError("stat timed out")
+            return await real_stat(file_id)
+
+        td.drive.on_call = lambda name, args: trashed.append(1) if name == "trash" else None
+        td.drive.stat = stat
+        assert await clean(td) == {attempt.id: "drive_error"}
+        td.drive.stat, td.drive.on_call = real_stat, None
+        assert note_of(await td.attempt(attempt.id)).folder_trashed_at is not None
+        td.clock.tick(hours=1)
+        assert await clean(td) == {attempt.id: "trashed"}
+        assert sum(1 for name, _ in td.drive.write_calls if name == "trash") == 1

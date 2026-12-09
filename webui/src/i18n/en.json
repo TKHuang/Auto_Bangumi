@@ -1348,7 +1348,7 @@
       "seen_files": "PikPak shows, matching no entry",
       "bytes": "{n} bytes",
       "size_unknown": "size unknown",
-      "unmatched_hint": "The names differ, so the system cannot tell these are the promised files and places none of them. Compare the sizes: if a file in PikPak is the right one, rename it there to the promised name and press Check again; if not, abandon this download and download again.",
+      "unmatched_hint": "The names or sizes differ, so the system cannot tell these are the promised files and places none of them. Compare the sizes and names: if a file in PikPak is the right one and its size is the same, rename it there to the promised name and press Check again; if its size differs or it is not the right file, abandon this download and download again.",
       "checks_stopped": "Nothing changed for a while after PikPak finished, so the system stopped checking by itself. Press Check again after fixing it in PikPak."
     },
     "subtitle": {
