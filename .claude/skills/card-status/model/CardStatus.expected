@@ -1,0 +1,6 @@
+TypeOK pass
+RedownloadShowsAtOnce pass
+NeverUpgrades pass
+NoStaleTakeaway pass
+BreakStaysShown pass
+NeverHidden fail
