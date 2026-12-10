@@ -64,6 +64,7 @@ class SeriesPatch(BaseModel):
     season: Optional[int] = None
     year: Optional[int] = None
     poster_url: Optional[str] = None
+    root_path: Optional[str] = None
 
 
 def _apply(

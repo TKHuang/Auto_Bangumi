@@ -7,10 +7,14 @@ Identity lookup order (spec §6.4):
 """
 from typing import Optional
 
-from sqlalchemy import and_, func, select
+from sqlalchemy import and_, exists, func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from module.domain.models.bangumi import Bangumi
+from module.domain.models.episode_version import EpisodeSlot
+from module.domain.models.ledger import DownloadAttempt
 from module.domain.models.series import Series
+from module.domain.models.torrent import Torrent, TorrentState
 from module.repositories.bangumi import series_with_only_buried_rules
 
 
@@ -25,6 +29,23 @@ class SeriesRepository:
         stmt = select(Series).where(Series.mikan_bangumi_id == mikan_bangumi_id)
         result = await self.session.execute(stmt)
         return result.scalar_one_or_none()
+
+    async def holds_files(self, series_id: int) -> bool:
+        """Whether the series may have files in the cloud: an episode slot, a
+        download attempt of one of its torrents, or a torrent sent to the
+        downloader (an excluded one never was)."""
+        cards = select(Bangumi.id).where(Bangumi.series_id == series_id)
+        torrents = select(Torrent.id).where(Torrent.bangumi_id.in_(cards))
+        found = await self.session.scalar(select(or_(
+            exists().where(EpisodeSlot.series_id == series_id),
+            exists().where(DownloadAttempt.torrent_id.in_(torrents)),
+            exists().where(
+                Torrent.bangumi_id.in_(cards),
+                Torrent.downloaded.is_(True),
+                Torrent.state != TorrentState.EXCLUDED,
+            ),
+        )))
+        return bool(found)
 
     async def get_by_fallback(
         self,

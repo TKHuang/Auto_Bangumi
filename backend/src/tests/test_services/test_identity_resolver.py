@@ -1,6 +1,8 @@
 """IdentityResolver integration tests (spec §6.4)."""
 import pytest
 
+from module.conf import settings
+from module.domain.value_objects import gen_save_path
 from module.mikan.parser import MikanRef
 from module.repositories.series import SeriesRepository
 from module.services.identity_resolver import IdentityResolver, ResolvedIdentity
@@ -328,3 +330,23 @@ class TestFindConflictingMikanSubscription:
             db_session, rss_link=self.LINK, exclude_rss_id=1
         )
         assert hit is not None and hit.rss_id == 2
+
+
+@pytest.mark.integration
+async def test_a_new_series_folder_is_the_folder_a_rule_saves_to(db_session):
+    """One naming rule for a series' root and a rule's save path: series 86
+    (乱马1/2 第三季) once had its files in ``乱马1／2 第三季/Season 3`` while
+    its root said ``乱马1 2 第三季``."""
+    resolver = IdentityResolver(series_repo=SeriesRepository(db_session))
+
+    result = await resolver.resolve(
+        mikan_ref=MikanRef(mikan_bangumi_id=86, mikan_subgroup_id=1, canonical_title="乱马1/2 第三季"),
+        normalized_title="乱马1/2",
+        season=3,
+        cour_part=None,
+        raw_title_for_root="乱马1/2 第三季",
+    )
+
+    save_path = gen_save_path(settings.downloader.path, "乱马1/2 第三季", 3)
+    assert f"{result.series.root_path}/Season 3" == save_path
+    assert result.series.root_path.endswith("/乱马1／2 第三季")

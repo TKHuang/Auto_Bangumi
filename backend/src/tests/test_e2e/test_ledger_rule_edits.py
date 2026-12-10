@@ -1,0 +1,125 @@
+"""With the file ledger (PikPak) a card edit never splits a show's files:
+a change of title, season, year or offset of a show with downloads answers
+409 ``needs_reseason`` and changes nothing; without downloads only the
+database changes. qBittorrent keeps moving and renaming (test_bangumi_crud)."""
+
+import pytest
+from sqlalchemy import text
+
+from module.conf import settings
+from module.database.engine import sync_engine
+from tests.test_e2e.conftest import add_non_aggregate_rss, get_all_bangumi
+from tests.test_e2e.test_bangumi_crud import _bangumi_to_update_payload
+
+RELOCATING = [
+    ("season", 2),
+    ("offset", -12),
+    ("official_title", "Another Title"),
+    ("year", "2027"),
+]
+
+
+def _rows(bangumi_id: int) -> dict:
+    with sync_engine.connect() as conn:
+        row = conn.execute(text(
+            "SELECT b.offset, b.path_override, b.version, s.canonical_title, s.season,"
+            " s.year, s.root_path, s.version AS series_version, s.id AS series_id"
+            " FROM bangumi b JOIN series s ON s.id = b.series_id WHERE b.id = :id"
+        ), {"id": bangumi_id}).mappings().one()
+    return dict(row)
+
+
+def _sql(statement: str, **params) -> None:
+    with sync_engine.begin() as conn:
+        conn.execute(text(statement), params)
+
+
+@pytest.fixture
+def card(authed_client, monkeypatch):
+    """A subscribed card, then the file ledger switched on."""
+    client, mock_dl, _token = authed_client
+    add_non_aggregate_rss(client)
+    bangumi = get_all_bangumi(client).json()[0]
+    monkeypatch.setattr(settings.downloader, "type", "pikpak")
+    mock_dl.reset_mock()
+    return client, mock_dl, bangumi
+
+
+def _patch(client, bangumi: dict, **changes):
+    payload = _bangumi_to_update_payload(bangumi) | changes
+    return client.patch(f"/api/v1/bangumi/update/{bangumi['id']}", json=payload)
+
+
+@pytest.mark.e2e
+@pytest.mark.parametrize(("field", "value"), RELOCATING)
+def test_a_show_with_downloads_refuses_a_relocating_edit(card, field, value):
+    client, mock_dl, bangumi = card
+    _sql("UPDATE torrent SET downloaded = 1 WHERE bangumi_id = :id", id=bangumi["id"])
+    before = _rows(bangumi["id"])
+
+    resp = _patch(client, bangumi, **{field: value})
+
+    assert resp.status_code == 409, resp.text
+    assert resp.json()["error_type"] == "needs_reseason"
+    assert _rows(bangumi["id"]) == before
+    assert before["path_override"] is None
+    assert mock_dl.mock_calls == []
+
+
+@pytest.mark.e2e
+def test_an_episode_slot_counts_as_a_download(card):
+    client, mock_dl, bangumi = card
+    _sql("DELETE FROM torrent")
+    series_id = _rows(bangumi["id"])["series_id"]
+    _sql(
+        "INSERT INTO episode_slot (series_id, season, episode_key, official_name, version,"
+        " created_at, updated_at) VALUES (:s, 1, 'E01', 'Show S01E01', 1,"
+        " CURRENT_TIMESTAMP, CURRENT_TIMESTAMP)",
+        s=series_id,
+    )
+
+    resp = _patch(client, bangumi, season=2)
+
+    assert resp.status_code == 409, resp.text
+    assert _rows(bangumi["id"])["season"] == bangumi["season"]
+    assert mock_dl.mock_calls == []
+
+
+@pytest.mark.e2e
+@pytest.mark.parametrize(("field", "value"), RELOCATING)
+def test_a_show_without_downloads_saves_only_the_database(card, field, value):
+    client, mock_dl, bangumi = card
+    _sql("DELETE FROM torrent")
+
+    resp = _patch(client, bangumi, **{field: value})
+
+    assert resp.status_code == 200, resp.text
+    after = _rows(bangumi["id"])
+    stored = {
+        "season": after["season"], "offset": after["offset"],
+        "official_title": after["canonical_title"],
+        "year": str(after["year"]) if after["year"] else None,
+    }
+    assert stored[field] == value
+    assert after["path_override"] is None
+    assert mock_dl.mock_calls == []
+    saved = resp.json()["data"]
+    title = saved["official_title"]
+    folder = f"{title} ({saved['year']})" if saved["year"] else title
+    assert saved["save_path"] == f"{settings.downloader.path}/{folder}/Season {saved['season']}"
+
+
+@pytest.mark.e2e
+@pytest.mark.parametrize(
+    ("field", "value"),
+    [("filter", "720p"), ("group_name", "Other Group"), ("eps_collect", True)],
+)
+def test_a_show_with_downloads_still_saves_other_edits(card, field, value):
+    client, mock_dl, bangumi = card
+    _sql("UPDATE torrent SET downloaded = 1 WHERE bangumi_id = :id", id=bangumi["id"])
+
+    resp = _patch(client, bangumi, **{field: value})
+
+    assert resp.status_code == 200, resp.text
+    assert resp.json()["data"][field] == value
+    assert mock_dl.mock_calls == []

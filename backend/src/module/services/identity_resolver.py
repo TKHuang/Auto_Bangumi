@@ -15,12 +15,11 @@ Tier 3 (pending_review): no match in tiers 1/2
 `raw_title_for_root` is the human-readable title used to derive the
 Series.canonical_title and root_path when creating a new row. Normally this
 is `MikanRef.canonical_title` when Mikan resolved, else the torrent's raw
-title (best guess).
+title (best guess). The folder name follows `gen_root_path`, as a rule's save
+path does.
 """
 from __future__ import annotations
 
-import os
-import re
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Optional
 
@@ -31,6 +30,7 @@ if TYPE_CHECKING:
 
 from module.conf import settings
 from module.domain.models.series import Series
+from module.domain.value_objects import gen_root_path
 from module.mikan.parser import MikanRef, extract_mikan_ids_from_rss
 from module.repositories.series import SeriesRepository
 
@@ -43,22 +43,8 @@ class ResolvedIdentity:
     merge_candidates: list[int] = field(default_factory=list)
 
 
-_ILLEGAL_PATH_CHARS = re.compile(r'[\\/:*?"<>|]+')
-
-
-def _safe_path_component(title: str) -> str:
-    """Strip characters that would confuse file systems (PikPak + Win + POSIX).
-
-    Mirrors the sanitation applied in the legacy save_path pipeline (see
-    commit f327af6c). Replaces runs of illegal chars with a single space.
-    """
-    cleaned = _ILLEGAL_PATH_CHARS.sub(" ", title).strip()
-    return cleaned or "untitled"
-
-
 def _derive_root_path(title: str) -> str:
-    base = settings.downloader.path.rstrip("/\\")
-    return os.path.join(base, _safe_path_component(title))
+    return gen_root_path(settings.downloader.path, title)
 
 
 class IdentityResolver:

@@ -321,8 +321,9 @@ def sanitize_path_component(name: str) -> str:
     return cleaned or "_"
 
 
-def gen_save_path(base_path: str, official_title: str, season: int, year: Optional[str] = None) -> str:
-    """Generate save path: <base>/<title[ (year)]>/Season <n>.
+def gen_root_path(base_path: str, official_title: str, year: Optional[str | int] = None) -> str:
+    """A show's folder: <base>/<title[ (year)]>, the one naming rule for a
+    series' ``root_path`` and a rule's save path.
 
     Sanitizes ``official_title`` so titles containing ``?``, ``:``, ``/`` etc.
     do not break PikPak folder creation ("name contains illegal characters").
@@ -331,4 +332,9 @@ def gen_save_path(base_path: str, official_title: str, season: int, year: Option
 
     safe_title = sanitize_path_component(official_title)
     folder = f"{safe_title} ({year})" if year else safe_title
-    return str(PurePosixPath(base_path) / folder / f"Season {season}")
+    return str(PurePosixPath(base_path) / folder)
+
+
+def gen_save_path(base_path: str, official_title: str, season: int, year: Optional[str] = None) -> str:
+    """Generate save path: <base>/<title[ (year)]>/Season <n>."""
+    return f"{gen_root_path(base_path, official_title, year)}/Season {season}"

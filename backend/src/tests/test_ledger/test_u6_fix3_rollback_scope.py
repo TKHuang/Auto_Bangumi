@@ -17,7 +17,7 @@ import pytest
 from tests.fake_drive import Crash
 from tests.inbox_helpers import INBOX, LIBRARY
 from tests.test_ledger import test_u6_legacy_binding_api as binding_api
-from tests.test_ledger.test_u6_fix2_resume_scope import Resumed, _edit_year
+from tests.test_ledger.test_u6_fix2_resume_scope import Resumed, _repoint_rule
 from tests.test_ledger.test_u6_legacy_binding_api import confirmation
 from tests.tidy_helpers import SEASON
 
@@ -57,14 +57,14 @@ async def _cut_off(lib, api) -> Resumed:
     return run
 
 
-async def _drift(lib, run: Resumed, change: str, monkeypatch) -> None:
+async def _drift(lib, run: Resumed, change: str) -> None:
     folder = lib.drive.nodes[run.season]
     if change == "rename":
         folder.name = "Season 2"
     elif change == "move":
         folder.parent_id = lib.make(f"{LIBRARY}/Archived Show")
     else:
-        assert await _edit_year(lib, run, "2027", monkeypatch) != SEASON
+        assert await _repoint_rule(lib, run, "2027") != SEASON
 
 
 async def _waiting_op(api, run: Resumed) -> dict:
@@ -80,9 +80,9 @@ def _in_recovery(lib, run: Resumed) -> bool:
 
 @pytest.mark.parametrize("change", ["rename", "move", "rules"])
 @pytest.mark.parametrize("action", ["rollback", "restore"])
-async def test_put_back_outside_the_confirmed_season_sends_nothing(lib, api, monkeypatch, change, action):
+async def test_put_back_outside_the_confirmed_season_sends_nothing(lib, api, change, action):
     run = await _cut_off(lib, api)
-    await _drift(lib, run, change, monkeypatch)
+    await _drift(lib, run, change)
     await run.tick()
     before = await _waiting_op(api, run)
     assert before["error_code"] == LEFT and before["in_recovery"]
@@ -99,9 +99,9 @@ async def test_put_back_outside_the_confirmed_season_sends_nothing(lib, api, mon
         LEFT, False, before["actions"])
 
 
-async def test_put_back_waits_while_the_season_cannot_be_read(lib, api, monkeypatch):
+async def test_put_back_waits_while_the_season_cannot_be_read(lib, api):
     run = await _cut_off(lib, api)
-    await _drift(lib, run, "rename", monkeypatch)
+    await _drift(lib, run, "rename")
     await run.tick()
     lib.drive.nodes[run.season].name = "Season 1"
     lib.drive.blind(run.season, 1)
@@ -118,14 +118,14 @@ async def test_put_back_waits_while_the_season_cannot_be_read(lib, api, monkeypa
 
 
 @pytest.mark.parametrize("change", ["rename", "rules"])
-async def test_put_back_once_the_season_is_restored(lib, api, monkeypatch, change):
+async def test_put_back_once_the_season_is_restored(lib, api, change):
     run = await _cut_off(lib, api)
-    await _drift(lib, run, change, monkeypatch)
+    await _drift(lib, run, change)
     await run.tick()
     if change == "rename":
         lib.drive.nodes[run.season].name = "Season 1"
     else:
-        assert await _edit_year(lib, run, None, monkeypatch) == SEASON
+        assert await _repoint_rule(lib, run, None) == SEASON
 
     reply = await api.post(f"{LEDGER}/ops/{run.op_id}/rollback")
 
@@ -136,9 +136,9 @@ async def test_put_back_once_the_season_is_restored(lib, api, monkeypatch, chang
 
 
 @pytest.mark.parametrize("change", ["rename", "move", "rules"])
-async def test_a_lost_new_video_does_not_compensate_outside_the_season(lib, api, monkeypatch, change):
+async def test_a_lost_new_video_does_not_compensate_outside_the_season(lib, api, change):
     run = await _cut_off(lib, api)
-    await _drift(lib, run, change, monkeypatch)
+    await _drift(lib, run, change)
     lib.drive.vanish(run.incoming)
 
     await run.tick()
@@ -152,9 +152,9 @@ async def test_a_lost_new_video_does_not_compensate_outside_the_season(lib, api,
     assert run.writes() == [] and _in_recovery(lib, run)
 
 
-async def test_a_lost_new_video_rolls_back_once_the_season_is_restored(lib, api, monkeypatch):
+async def test_a_lost_new_video_rolls_back_once_the_season_is_restored(lib, api):
     run = await _cut_off(lib, api)
-    await _drift(lib, run, "rename", monkeypatch)
+    await _drift(lib, run, "rename")
     lib.drive.vanish(run.incoming)
     await run.tick()
     lib.drive.nodes[run.season].name = "Season 1"
@@ -166,7 +166,7 @@ async def test_a_lost_new_video_rolls_back_once_the_season_is_restored(lib, api,
     assert lib.drive.path_of(run.old.file_id) == PUT_BACK
 
 
-async def test_a_lost_new_video_waits_while_the_season_cannot_be_read(lib, api, monkeypatch):
+async def test_a_lost_new_video_waits_while_the_season_cannot_be_read(lib, api):
     run = await _cut_off(lib, api)
     lib.drive.vanish(run.incoming)
     lib.drive.blind(run.season, 1)
@@ -211,9 +211,9 @@ async def test_season_renamed_while_its_names_are_listed_sends_no_new_video(lib,
     assert (op["error_code"], op["rolling_back"]) == (LEFT, False)
 
 
-async def test_season_renamed_while_a_put_back_lists_it_sends_no_old_video(lib, api, monkeypatch):
+async def test_season_renamed_while_a_put_back_lists_it_sends_no_old_video(lib, api):
     run = await _cut_off(lib, api)
-    await _drift(lib, run, "rename", monkeypatch)
+    await _drift(lib, run, "rename")
     await run.tick()
     lib.drive.nodes[run.season].name = "Season 1"
     lib.drive.on_call = _rename_while_listed(lib, run)

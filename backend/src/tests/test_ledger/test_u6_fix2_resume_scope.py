@@ -11,17 +11,14 @@ only; each test asserts every write the drive saw."""
 
 from __future__ import annotations
 
-from types import SimpleNamespace
-
 import pytest
 
 from module.concurrency.mutation import checked_entry
 from module.conf import settings
 from module.domain.ledger_states import OpState, Placement, StepState
 from module.domain.models.ledger import LedgerStep
-from module.models.bangumi import BangumiUpdate
+from module.domain.value_objects import gen_save_path
 from module.repositories.bangumi import BangumiRepository
-from module.services import bangumi_rules
 from module.services.ledger_executor import LEFT_SCOPE
 from module.services.ledger_ops import Result
 from module.services.ledger_runtime import ledger_tick
@@ -115,23 +112,16 @@ def _moved_whole(run: Resumed) -> None:
     run.lib.drive.nodes[run.season].parent_id = run.lib.make(f"{LIBRARY}/Archived Show")
 
 
-async def _edit_year(lib, run: Resumed, year, monkeypatch) -> str:
-    """The owner edits the rule's year in the WebUI (``update_rule``); PikPak
-    moves no cloud file for a new save path."""
-    async def leave_files_alone(*args):
-        return []
-
-    monkeypatch.setattr(bangumi_rules, "create_downloader",
-                        lambda _: SimpleNamespace(move_torrent=leave_files_alone))
-    rule_id = run.rule_id
-    rule = await BangumiRepository(lib.session).get_by_id(rule_id)
-    update = BangumiUpdate(year=year, version=rule.version, series_version=rule.series.version)
+async def _repoint_rule(lib, run: Resumed, year) -> str:
+    """The rule's Season folder changes under the op: the year and the folder
+    it names, as a year edit in the WebUI once wrote. ``update_rule`` now
+    refuses that edit for a show with downloads (``needs_reseason``), but the
+    op still checks the season's rules before every write."""
+    rule = await BangumiRepository(lib.session).get_by_id(run.rule_id)
+    rule.series.year = int(year) if year else None
+    rule.path_override = gen_save_path(settings.downloader.path, rule.title, rule.season, year)
     await lib.session.commit()
-    with checked_entry("u6-resume-test:edit-rule"):
-        answer = await bangumi_rules.update_rule(lib.session, rule_id, update)
-    assert answer.status_code == 200, answer
-    await lib.session.commit()
-    return (await BangumiRepository(lib.session).get_by_id(rule_id)).save_path
+    return (await BangumiRepository(lib.session).get_by_id(run.rule_id)).save_path
 
 
 async def _assert_held(run: Resumed, recovered: str) -> None:
@@ -176,10 +166,10 @@ class TestTheScheduledPassAfterARestart:
         (step,) = [s for s in await run.steps() if StepState(s.state) is StepState.FAILED]
         assert "season_folder_moved" in step.detail, step.detail
 
-    async def test_a_rule_edited_to_another_folder_stops_it(self, lib, monkeypatch):
+    async def test_a_rule_edited_to_another_folder_stops_it(self, lib):
         run = await _in_recovery(lib)
         recovered = lib.drive.path_of(run.old.file_id)
-        assert await _edit_year(lib, run, "2027", monkeypatch) != SEASON
+        assert await _repoint_rule(lib, run, "2027") != SEASON
         run.mark_now()
         await run.tick()
         await _assert_held(run, recovered)
@@ -220,11 +210,11 @@ class TestTheOwnerAfterAStop:
         assert decision.result is Result.DONE, decision
         await _assert_done(run)
 
-    async def test_the_rule_put_back_and_a_retry_finish_it(self, lib, monkeypatch):
+    async def test_the_rule_put_back_and_a_retry_finish_it(self, lib):
         run = await _in_recovery(lib)
-        await _edit_year(lib, run, "2027", monkeypatch)
+        await _repoint_rule(lib, run, "2027")
         await run.tick()
-        assert await _edit_year(lib, run, None, monkeypatch) == SEASON
+        assert await _repoint_rule(lib, run, None) == SEASON
         decision = await lib.op("retry", run.op_id)
         assert decision.result is Result.DONE, decision
         await _assert_done(run)
