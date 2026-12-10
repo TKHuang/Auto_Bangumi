@@ -55,7 +55,7 @@ None. The four bug configs record the designs the code must not return to.
 | `Shown` | `domain/card_completion.py` `shows_done`, summed per card in `services/card_status.py` `list_cards` |
 | `SingleFlight` | `refresh` returns False while `_scanning`; the scheduler also runs one `cloud_status` at a time |
 
-Sync commit: `37f0d066` (2026-12-10).
+Sync commit: `b8f62de3` (2026-12-10).
 
 ## Does my change touch this?
 

@@ -27,9 +27,9 @@ export interface BangumiRule {
   // Episodes, not torrents: releases of one episode (a retired v1, a held
   // duplicate) count once. The card shows completed_count/episode_count.
   episode_count: number;
-  // null = downloader state not yet fetched (UI shows loading). The
-  // /bangumi/get/all endpoint returns null; the slow /completion-status
-  // call patches in real numbers when it resolves.
+  // /bangumi/get/all returns it with the list, from the database and the
+  // last downloader scan (docs/agents/card-status.md). null = a disabled
+  // card (or an older backend), which has no count; the card shows -/Y.
   completed_count: number | null;
   // Saved rows only. Sent back on update so a stale edit gets a 409.
   version?: number;

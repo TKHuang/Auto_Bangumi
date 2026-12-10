@@ -58,6 +58,7 @@ Prove a change end to end offline with `.claude/skills/verify/features/home-card
 - After a restart, until the first scan finishes (about 15 s on PikPak), the cards count from the database alone: a cloud error shows late, nothing shows done that is not.
 - A cloud error reaches an open page within one scan interval plus one poll (600 s + 60 s). The page shows no sign that the scan is old; `CLOUD_STATUS.last_error` is only logged.
 - The Torrents window (`GET /bangumi/torrent/{id}`) still asks the downloader live.
+- The time rule compares the scan's start with `renamed_at` / `finished_at` on the UTC wall clock (`utc_naive_now`). It assumes that clock only moves forward: if it steps back, a scan can start "before" a completion it ran after, and an error it saw no longer takes the episode away until a scan starts after the completion again. The model's `Tick` only moves forward, so TLC does not cover a clock that steps back.
 - A hash no scan asks for any more (its card deleted, or disabled) keeps its last observation in memory until a scan reads it again or the process restarts: a few hundred small entries at most.
 
 ## Removing either half breaks the card

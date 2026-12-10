@@ -110,6 +110,28 @@ describe('the homepage cards', () => {
     wrapper.unmount();
   });
 
+  it('skip a round while the batch confirmation is open over the list', async () => {
+    const { wrapper } = mountPage();
+    await flushPromises();
+    const store = useBangumiStore();
+    store.enterSelectMode();
+    store.toggleSelect(1);
+    await flushPromises();
+    const batchDisable = wrapper.findAllComponents({ name: 'AbButton' })[3];
+    batchDisable.vm.$emit('click');
+    await flushPromises();
+    const confirm = wrapper.findComponent({ name: 'AbPopup' });
+    expect(confirm.props('show')).toBe(true);
+
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(reads()).toBe(1);
+
+    confirm.vm.$emit('update:show', false);
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(reads()).toBe(2);
+    wrapper.unmount();
+  });
+
   it('stop reading once the page is left', async () => {
     const { wrapper, onPage } = mountPage();
     await flushPromises();

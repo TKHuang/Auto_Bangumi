@@ -62,7 +62,8 @@ def cloud(action):
 
 
 def asked_downloader(since):
-    return [e for e in state()["factory"][since:] if e["event"] != "torrents_info"]
+    """Every downloader call since ``since``: a scan, a status list, a factory."""
+    return state()["factory"][since:]
 
 
 request("POST", "/api/v1/auth/login", data={"username": "admin", "password": "adminadmin"})
