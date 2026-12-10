@@ -52,6 +52,7 @@ class OpKind(str, Enum):
     SWITCH = "switch"
     PURGE = "purge"
     RESTORE = "restore"
+    RELOCATE = "relocate"
 
 
 class OpTrigger(str, Enum):

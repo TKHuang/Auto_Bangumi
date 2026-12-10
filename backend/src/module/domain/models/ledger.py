@@ -300,6 +300,9 @@ class LedgerOp(Base):
     season_scope: Mapped[Optional[str]] = mapped_column(String)
     """A ``legacy-fill``'s approved Season folder (``FillScope`` JSON):
     every write of the op first reads it again; None for any other op."""
+    relocation: Mapped[Optional[str]] = mapped_column(String)
+    """A ``relocate``'s from and to (``Relocation`` JSON, ``domain/relocate.py``);
+    None for any other op."""
     created_at: Mapped[datetime] = _created_at()
     finished_at: Mapped[Optional[datetime]] = mapped_column(DateTime)
 

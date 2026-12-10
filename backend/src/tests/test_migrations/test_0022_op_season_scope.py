@@ -73,7 +73,7 @@ def test_0022_up_down_up_keeps_every_row(tmp_path):
             with con:
                 con.execute("DELETE FROM ledger_op WHERE id = ?", (op,))
 
-    _alembic(tmp_path, "upgrade", "head")
+    _alembic(tmp_path, "upgrade", "0022_op_season_scope")
     assert COLUMN in _columns(db) and _digest(db) == before
     assert _health(db) == ([], [("ok",)])
 
