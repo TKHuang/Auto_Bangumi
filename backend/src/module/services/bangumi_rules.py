@@ -30,7 +30,12 @@ from module.services.download_removal import remove_downloads
 from module.services.downloader.factory import create_downloader
 from module.services.downloader.interface import DownloaderRefused
 from module.services.ledger_runtime import ledger_drive, ledger_enabled
-from module.services.relocate import Edit, RelocateService
+from module.services.relocate import (
+    Edit,
+    RelocateService,
+    relocating_cards_of,
+    relocating_refusal,
+)
 from module.services.renamer import RenamerService
 from module.services.shown import Shown
 
@@ -439,6 +444,8 @@ async def delete_rule(
     async with changing(session, cards=[bangumi_id], downloader=delete_files):
         if True:
             await shown_check.require(session, shown, cards=[bangumi_id], gone_ok=True)
+        if moving := await relocating_cards_of(session, [bangumi_id]):
+            return relocating_refusal(moving)
         try:
             return await _delete_rule(session, bangumi_id, delete_files)
         except (DownloaderRefused, TimeoutError) as exc:
@@ -612,6 +619,8 @@ async def delete_rules(
     async with changing(session, cards=bangumi_ids, downloader=delete_files):
         if True:
             await shown_check.require(session, shown, cards=bangumi_ids, gone_ok=True)
+        if moving := await relocating_cards_of(session, bangumi_ids):
+            return relocating_refusal(moving)
         try:
             return await _delete_rules(session, bangumi_ids, delete_files)
         except (DownloaderRefused, TimeoutError) as exc:
@@ -640,6 +649,8 @@ async def disable_rule(
     async with changing(session, cards=[bangumi_id], downloader=delete_files):
         if delete_files:
             await shown_check.require(session, shown, cards=[bangumi_id], gone_ok=True)
+            if moving := await relocating_cards_of(session, [bangumi_id]):
+                return relocating_refusal(moving)
         try:
             return await _disable_rule(session, bangumi_id, delete_files)
         except (DownloaderRefused, TimeoutError) as exc:
@@ -684,6 +695,8 @@ async def disable_rules(
     async with changing(session, cards=bangumi_ids, downloader=delete_files):
         if delete_files:
             await shown_check.require(session, shown, cards=bangumi_ids, gone_ok=True)
+            if moving := await relocating_cards_of(session, bangumi_ids):
+                return relocating_refusal(moving)
         try:
             return await _disable_rules(session, bangumi_ids, delete_files)
         except (DownloaderRefused, TimeoutError) as exc:

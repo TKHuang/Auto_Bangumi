@@ -7,20 +7,28 @@ every call a checked entry."""
 
 from __future__ import annotations
 
-import pytest
-from sqlalchemy import inspect
+from datetime import datetime
 
-from module.concurrency.mutation import checked_entry
+import pytest
+from sqlalchemy import inspect, update
+
+from module.concurrency.mutation import checked_entry, serialized
 from module.conf import settings
 from module.domain.ledger_states import OpKind, OpState, Placement, TargetState
 from module.domain.models.bangumi import Bangumi
+from module.domain.models.episode_version import EpisodeSlot
 from module.domain.models.ledger import CloudFile, LedgerOp
+from module.domain.models.merge_history import BangumiMergeHistory
 from module.domain.models.series import Series
+from module.domain.models.torrent import Torrent
 from module.domain.relocate import Relocation
 from module.models.bangumi import BangumiUpdate
 from module.services import bangumi_rules
+from module.services.bangumi_merge import merge_and_commit, undo_and_commit
 from module.services.ledger_ops import Result
 from module.services.legacy_scope import approved_scope
+from module.services.relocate import RelocateService
+from module.services.shown import Shown
 from tests.fake_drive import Crash
 from tests.inbox_helpers import INBOX, LIBRARY, ledger_session
 from tests.ledger_ops_helpers import MKV
@@ -51,8 +59,7 @@ class Mover(Librarian):
         return [op for op in await self.ops() if op.kind is OpKind.RELOCATE]
 
     async def series(self) -> Series:
-        (row,) = await self.rows(Series)
-        return row
+        return (await self.rows(Series))[0]
 
     async def card(self, bangumi_id: int) -> Bangumi:
         return (await self.rows(Bangumi, Bangumi.id == bangumi_id))[0]
@@ -252,3 +259,155 @@ class TestCrashAfterAnyCall:
             assert sorted(await ow.slots()) == ["E02", "E03"]
             assert {s.season for s in (await ow.slots()).values()} == {2}
             assert len(await ow.targets()) == 2
+
+
+async def _stopped_on_a_name(ow: Mover):
+    """A season change stopped ``name_taken`` by the owner's file in the new
+    Season folder: the op holds the show until the owner answers."""
+    torrent, _ = await ow.placed()
+    mine = ow.drive.put_file(ow.make(SEASON_2), "Show S02E03.mkv", size=9, mime_type=MKV)
+    assert (await ow.edit(torrent, season=2)).status_code == 202
+    await ow.settle()
+    (op,) = await ow.relocates()
+    assert op.state is OpState.NEEDS_OWNER
+    return await ow.torrent_row(inspect(torrent).identity[0]), op, mine
+
+
+async def _slot(ow: Mover, key: str, season: int = 1, **values) -> EpisodeSlot:
+    slot = EpisodeSlot(series_id=(await ow.series()).id, season=season, episode_key=key,
+                       official_name=f"Show S{season:02d}{key}", **values)
+    ow.session.add(slot)
+    await ow.session.commit()
+    return slot
+
+
+class TestRefusals:
+    """Each reason a relocate cannot start answers before any cloud write,
+    with nothing saved."""
+
+    @staticmethod
+    async def refused(ow: Mover, torrent, code: str, status: int, **changes) -> None:
+        before = ((await ow.series()).season, (await ow.card(await ow.card_of(torrent))).offset,
+                  sorted(await ow.slots()), len(await ow.ops()))
+        writes = len(ow.drive.write_calls)
+        answer = await ow.edit(torrent, **changes)
+        assert (answer.status_code, answer.error_type) == (status, code), answer
+        after = ((await ow.series()).season, (await ow.card(await ow.card_of(torrent))).offset,
+                 sorted(await ow.slots()), len(await ow.ops()))
+        assert after == before
+        assert ow.drive.write_calls[writes:] == []
+
+    async def test_relocating(self, ow):
+        torrent, op, _ = await _stopped_on_a_name(ow)
+        await self.refused(ow, torrent, "relocating", 409, season=3)
+
+    async def test_op_in_flight(self, ow):
+        torrent, _ = await ow.placed()
+        stopped = LedgerOp(account_key=ow.drive.account_key, kind=OpKind.PLACE, trigger="owner",
+                           state=OpState.NEEDS_OWNER)
+        ow.session.add(stopped)
+        await ow.session.flush()
+        await _slot(ow, "E04", op_id=stopped.id)
+        await self.refused(ow, torrent, "op_in_flight", 409, season=2)
+
+    async def test_folder_taken(self, ow):
+        torrent, _ = await ow.placed()
+        ow.session.add(Series(canonical_title="Other", normalized_title="other", season=2,
+                              root_path="Bangumi-dev/Show"))
+        await ow.session.commit()
+        await self.refused(ow, torrent, "folder_taken", 409, season=2)
+
+    async def test_legacy_unbound(self, ow):
+        old = await ow.old_episode(3)
+        await self.refused(ow, old.torrent, "legacy_unbound", 422, season=2)
+
+    async def test_unaccounted_downloads(self, ow):
+        torrent, _ = await ow.placed()
+        bangumi_id = await ow.card_of(torrent)
+        ow.session.add(Torrent(bangumi_id=bangumi_id, name="Show 01-12 合集", hash="b" * 40, url="magnet:?x",
+                               downloaded=True))
+        await ow.session.commit()
+        await self.refused(ow, torrent, "unaccounted_downloads", 422, season=2)
+
+    async def test_episode_below_one(self, ow):
+        torrent, _ = await ow.placed()
+        await self.refused(ow, torrent, "episode_below_one", 422, offset=-3)
+
+    async def test_episode_key_collision(self, ow):
+        torrent, _ = await ow.placed()
+        await _slot(ow, "E03.0")
+        await self.refused(ow, torrent, "episode_key_collision", 422, offset=1)
+
+    async def test_stray_slots(self, ow):
+        torrent, _ = await ow.placed()
+        await _slot(ow, "E09", season=2)
+        await self.refused(ow, torrent, "stray_slots", 422, season=2)
+
+    async def test_offset_shared(self, ow):
+        torrent, _ = await ow.placed()
+        await ow.placed("[B] Show - 04 [1080p].mkv", group="B")
+        await self.refused(ow, torrent, "offset_shared", 422, offset=1)
+
+    async def test_version_conflict_of_the_page(self, ow):
+        torrent, _ = await ow.placed()
+        await self.refused(ow, torrent, "version_conflict", 409, season=2,
+                           series_version=(await ow.series()).version - 1)
+
+    async def test_version_conflict_while_the_folder_was_made(self, ow, monkeypatch):
+        torrent, _ = await ow.placed()
+        made = RelocateService._destination
+
+        async def edited_meanwhile(service, edit, survey):
+            async with serialized(ow.session):
+                await ow.session.execute(update(Series).values(year=2030))
+                await ow.session.commit()
+            return await made(service, edit, survey)
+
+        monkeypatch.setattr(RelocateService, "_destination", edited_meanwhile)
+        answer = await ow.edit(torrent, season=2)
+        assert (answer.status_code, answer.error_type) == (409, "version_conflict")
+        assert ((await ow.series()).season, await ow.relocates()) == (1, [])
+
+
+class TestWhileItMoves:
+    async def test_the_tidy_leaves_a_new_episode_in_the_inbox_until_the_commit(self, ow):
+        torrent, op, mine = await _stopped_on_a_name(ow)
+        _, attempt = await ow.later(torrent, "[A] Show - 04 [1080p].mkv")
+        await ow.settle(2)
+        assert sorted(await ow.slots()) == ["E03"]
+        assert [f.placement for f in await ow.ledger(attempt)] == [Placement.INBOX]
+
+        ow.drive.vanish(mine)
+        assert (await ow.op("retry", op.id)).result is Result.DONE
+        await ow.settle(2)
+
+        assert ow.names(SEASON_2) == ["Show S02E03.mkv", "Show S02E04.mkv"]
+        assert (await ow.slot("E04")).season == 2
+
+    async def test_a_delete_a_disable_with_files_a_merge_and_an_undo_wait(self, ow):
+        torrent, op, _ = await _stopped_on_a_name(ow)
+        bangumi_id = await ow.card_of(torrent)
+        other, _ = await ow.placed("[B] Show - 05 [1080p].mkv", group="B")
+        other_id = await ow.card_of(other)
+        shown = Shown(cards={bangumi_id: (await ow.card(bangumi_id)).version})
+        ow.session.add(BangumiMergeHistory(winner_bangumi_id=bangumi_id, loser_bangumi_id=other_id,
+                                           loser_snapshot="{}", moved_torrent_ids="[]", merge_reason="t",
+                                           merged_by="owner", merged_at=datetime(2026, 12, 10),
+                                           dropped_torrents="[]"))
+        await ow.session.commit()
+        (history,) = await ow.rows(BangumiMergeHistory)
+        with checked_entry("relocate-test:guards"):
+            for answer in (await bangumi_rules.delete_rule(ow.session, bangumi_id, False, shown),
+                           await bangumi_rules.delete_rules(ow.session, [bangumi_id], True, shown),
+                           await bangumi_rules.disable_rule(ow.session, bangumi_id, True, shown),
+                           await bangumi_rules.disable_rules(ow.session, [bangumi_id], True, shown)):
+                assert (answer.status_code, answer.error_type) == (409, "relocating"), answer
+            with pytest.raises(ValueError, match="relocating"):
+                await merge_and_commit(ow.session, winner_id=other_id, loser_id=bangumi_id, merge_reason="test",
+                                       merged_by="owner")
+            with pytest.raises(ValueError, match="relocating"):
+                await undo_and_commit(ow.session, history_id=history.id, undone_by="owner")
+            disabled = await bangumi_rules.disable_rule(ow.session, bangumi_id, False)
+        assert disabled.status_code == 200, disabled
+        assert (await ow.card(bangumi_id)).deleted is True
+        assert (await ow.relocates())[0].state is OpState.NEEDS_OWNER

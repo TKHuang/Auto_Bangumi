@@ -142,6 +142,7 @@ from module.services.ledger_executor import (
 )
 from module.services.ledger_ops import VERSIONS_FOLDER, Decision, LedgerOps, ledger_file
 from module.services.legacy_binding import LegacyBinding
+from module.services.relocate import relocating_series
 
 logger = logging.getLogger(__name__)
 TIDY_PROBLEMS: frozenset[AttemptProblem] = frozenset(
@@ -304,6 +305,8 @@ class TidyService:
             return await self._problem(context, episodes, AttemptProblem.AMBIGUOUS_EPISODE,
                                        f"the rule's offset {context.offset} puts an episode at or below 0")
         async with self._turn():
+            if context.series_id in await relocating_series(self.session):
+                return None
             slots = await self._slots(context, numbers)
         classification = classify(slots)
         if classification.problem is not None:
@@ -341,6 +344,8 @@ class TidyService:
             return None
         bangumi = await BangumiRepository(self.session).get_by_id(torrent.bangumi_id, fresh=True)
         if bangumi is None or bangumi.series_id is None:
+            return None
+        if bangumi.series_id in await relocating_series(self.session):
             return None
         return _Context(
             attempt_id=attempt_id, torrent_id=torrent.id, torrent_title=torrent.name or "",

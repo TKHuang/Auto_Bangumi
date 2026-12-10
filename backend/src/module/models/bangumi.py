@@ -70,6 +70,9 @@ class BangumiRead(_BangumiFields):
     version: int = Field(default=1, title="番剧版本")
     series_version: int = Field(default=1, title="系列版本")
     custom_save_path: bool = Field(default=False, title="自訂保存路徑")
+    # With the file ledger: the RELOCATE op that moves the show's files
+    # (``services/relocate.py`` ``progress``), else None.
+    relocating: Optional[dict] = Field(default=None, title="搬移中")
 
     @classmethod
     def from_row(cls, row: "Bangumi") -> "BangumiRead":

@@ -29,6 +29,7 @@ from module.domain.models.torrent import Torrent, TorrentState
 from module.repositories.bangumi import BangumiRepository
 from module.repositories.merge_history import BangumiMergeHistoryRepository
 from module.repositories.torrent import TorrentRepository
+from module.services.relocate import relocating_cards_of
 
 
 def _serialize_bangumi(b: Bangumi) -> dict:
@@ -99,6 +100,9 @@ async def merge_and_commit(
     hashes it owns) finishes before rows move under it. Raises ValueError
     like ``merge``."""
     async with downloader_lane(), serialized(session):
+        if moving := await relocating_cards_of(session, [winner_id, loser_id]):
+            raise ValueError(f"cards {moving} are relocating: their files are being moved; merge them once "
+                             "the move finishes or is rolled back")
         history = await BangumiMergeService(session).merge(
             winner_id=winner_id,
             loser_id=loser_id,
@@ -120,6 +124,11 @@ async def undo_and_commit(
     ``merge_and_commit``."""
     async with downloader_lane(), serialized(session):
         try:
+            pair = await BangumiMergeHistoryRepository(session).get_by_id(history_id)
+            cards = [] if pair is None else [c for c in (pair.winner_bangumi_id, pair.loser_bangumi_id) if c]
+            if moving := await relocating_cards_of(session, cards):
+                raise ValueError(f"cards {moving} are relocating: their files are being moved; undo the merge "
+                                 "once the move finishes or is rolled back")
             history = await BangumiMergeService(session).undo(
                 history_id=history_id, undone_by=undone_by
             )

@@ -24,6 +24,7 @@ from module.domain.card_completion import CloudSnapshot, after_scan, shows_done
 from module.models.bangumi import BangumiRead
 from module.repositories.bangumi import BangumiRepository
 from module.repositories.torrent import TorrentRepository
+from module.services.relocate import relocating_cards
 
 logger = logging.getLogger(__name__)
 
@@ -86,9 +87,11 @@ async def list_cards(session: AsyncSession) -> list[BangumiRead]:
     listed = await BangumiRepository(session).get_listed()
     cards = await TorrentRepository(session).card_episodes([row.id for row in listed])
     snapshot = CLOUD_STATUS.snapshot
+    moving = await relocating_cards(session)
     result = []
     for row in listed:
         card = BangumiRead.from_row(row)
+        card.relocating = moving.get(row.id)
         torrents, episodes = cards[row.id]
         card.torrent_count = torrents
         card.episode_count = len(episodes)

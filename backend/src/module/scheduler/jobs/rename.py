@@ -161,6 +161,31 @@ def wake_ledger_soon() -> None:
         scheduler.wake_later("rename", delay, _attempts_live)
 
 
+RELOCATE_WAKE_DELAYS: tuple[float, ...] = (1.0, 30.0)
+"""Seconds after a card edit opened a RELOCATE op when the ledger tick runs
+it, instead of waiting for the next scheduled tick."""
+
+
+def wake_ledger_for_relocate() -> None:
+    """Run the ledger tick soon after a card edit opened a RELOCATE op; a
+    wake finds nothing to do once no RELOCATE op is unfinished."""
+    from module.api.v1.program import get_scheduler
+
+    try:
+        scheduler = get_scheduler()
+    except RuntimeError:
+        return
+    for delay in RELOCATE_WAKE_DELAYS:
+        scheduler.wake_later("rename", delay, _relocating)
+
+
+async def _relocating() -> bool:
+    from module.services.relocate import relocating_series
+
+    async with AsyncSessionLocal() as session:
+        return bool(await relocating_series(session))
+
+
 async def _attempts_live() -> bool:
     async with AsyncSessionLocal() as session:
         return bool(await LedgerRepository(session).attempts_in(LIVE_ATTEMPT_STATES))
