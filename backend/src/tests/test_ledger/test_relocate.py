@@ -31,7 +31,7 @@ from module.services.ledger_ops import Result
 from module.services.legacy_scope import approved_scope
 from module.services.mikan_errors import ServiceError
 from module.services.relocate import RelocateService, RelocatingRefused
-from module.services.rss_feeds import delete_feed, delete_feeds
+from module.services.rss_feeds import delete_feed, delete_feed_of, delete_feeds
 from module.services.shown import Shown, shown_now
 from tests.fake_drive import Crash
 from tests.inbox_helpers import INBOX, LIBRARY, ledger_session
@@ -488,6 +488,38 @@ class TestWhileItMoves:
         card = await ow.card(bangumi_id)
         assert (card.deleted, card.rss_id) == (False, feed.id)
         assert (await ow.relocates())[0].state is OpState.NEEDS_OWNER
+
+    async def test_a_feed_delete_that_keeps_the_files_waits_too(self, ow):
+        torrent, op, mine = await _stopped_on_a_name(ow)
+        bangumi_id = await ow.card_of(torrent)
+        feed = RSSItem(url="https://mikan.invalid/RSS/Bangumi?bangumiId=1&subgroupid=2", name="Show")
+        ow.session.add(feed)
+        await ow.session.flush()
+        await ow.session.execute(update(Bangumi).where(Bangumi.id == bangumi_id).values(rss_id=feed.id))
+        await ow.session.commit()
+        feed_id, op_id = feed.id, op.id
+        slots = {key: (s.id, s.season) for key, s in (await ow.slots()).items()}
+        with checked_entry("relocate-test:feed-delete-keep-files"):
+            shown = await shown_now(ow.session, feeds=[feed.id])
+            with pytest.raises(RelocatingRefused) as refused:
+                await delete_feed(ow.session, feed.id, False, shown)
+            assert (refused.value.answer.status_code, refused.value.answer.error_type) == (409, "relocating")
+            with pytest.raises(RelocatingRefused):
+                await delete_feeds(ow.session, [feed.id], False, shown)
+            with pytest.raises(RelocatingRefused):
+                await delete_feed_of(ow.session, feed.id, False, only={bangumi_id})
+        await ow.session.rollback()
+        card = await ow.card(bangumi_id)
+        assert (card.deleted, card.rss_id) == (False, feed_id)
+        assert len(await ow.rows(RSSItem)) == 1
+        assert {key: (s.id, s.season) for key, s in (await ow.slots()).items()} == slots == {"E03": (slots["E03"][0], 1)}
+
+        ow.drive.vanish(mine)
+        assert (await ow.op("retry", op_id)).result is Result.DONE
+        (done,) = await ow.relocates()
+        assert done.state is OpState.COMMITTED
+        assert (await ow.series()).season == 2 and ow.names(SEASON_2) == ["Show S02E03.mkv"]
+        assert {s.season for s in (await ow.slots()).values()} == {2}
 
 
 class TestOldFolderCleanup:
