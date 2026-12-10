@@ -39,12 +39,12 @@ None. `ResolvedLeavesQueue` had two paths, both fixed:
 | `Finalize` | `rss_pipeline.py` `finalize_resolved_item` (new bangumi; existing bangumi whose filter excludes returns early; else torrent + remove) |
 | `ManualResolve` | `api/v1/pending_resolution.py` `resolve_pending` |
 
-Sync commit: `51503c70719256dc3625bb997609326f8b3ca03c` (2026-11-27).
+Sync commit: `b337aae618ab98755c3047ce0c80f5649500f018` (2026-12-10).
 
 ## Does my change touch this?
 
 ```sh
-git diff --stat 51503c70719256dc3625bb997609326f8b3ca03c -- \
+git diff --stat b337aae618ab98755c3047ce0c80f5649500f018 -- \
   backend/src/module/mikan/resolver.py backend/src/module/services/pipeline/rss_pipeline.py \
   backend/src/module/scheduler/jobs/enrichment_retry.py backend/src/module/services/pending_enrichment.py \
   backend/src/module/api/v1/pending_resolution.py backend/src/module/repositories/mikan_ref.py

@@ -24,6 +24,7 @@ AutoBangumi subscribes to anime RSS feeds (mostly Mikan Project), downloads the 
 - `docs/agents/bangumi-lifecycle.md`: disable, delete, enable, merge undo, bury or revive of a card, the pending resolve, or anything a subscribe creates.
 - `docs/agents/mikan.md`: `mikan/`, the Mikan services and routes, `services/subscription.py`, or the WebUI's Mikan page. It lists the known gaps the owner accepted (I1–I10).
 - `docs/agents/downloader.md`: `services/downloader/`, or code that gives the downloader save paths and folder ownership.
+- `docs/agents/series-and-season.md`: where a series' season comes from, the folder naming rule, or a card edit of the title, season, year or offset.
 - `docs/agents/episode-versions.md`: renaming, episode slots, version swaps, the version center, or the file ledger and its download inbox.
 - `docs/agents/card-status.md`: the homepage card's `X/Y` (what it is for: PikPak errors at a glance, instantly), the counts of `GET /bangumi/get/all`, the downloader scan behind them, or the homepage polling and re-download refresh.
 - `docs/agents/issue-tracker.md`: before you file or update an issue. Issues live in `.scratch/`, not on GitHub.

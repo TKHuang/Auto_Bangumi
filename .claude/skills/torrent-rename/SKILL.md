@@ -41,12 +41,12 @@ None. The offset finding (`DoneNamedForEpisode`) was fixed: `_update_rule` now c
 | `Retrigger` | `bangumi_rules.py` `retrigger_rename` (`rename_bangumi(retrigger=True)` under the rename lock) |
 | `RetryConflict` | `api/v1/bangumi.py` `retry_rename_conflict` -> `clear_rename_conflict` (a CONFLICT or ERROR row back to PENDING) |
 
-Sync commit: `312059913654bdb1da41553d99a1a8ccd970d217` (2026-12-02).
+Sync commit: `17c894dd460f03c69f7f359b89365792731db3c8` (2026-12-10).
 
 ## Does my change touch this?
 
 ```sh
-git diff --stat 312059913654bdb1da41553d99a1a8ccd970d217 -- \
+git diff --stat 17c894dd460f03c69f7f359b89365792731db3c8 -- \
   backend/src/module/services/renamer.py backend/src/module/scheduler/jobs/rename.py \
   backend/src/module/concurrency/rename_lock.py backend/src/module/services/bangumi_rules.py \
   backend/src/module/api/v1/bangumi.py \
