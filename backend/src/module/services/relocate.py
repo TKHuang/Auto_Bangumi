@@ -597,8 +597,12 @@ async def clean_old_folders(session: AsyncSession, drive: CloudDrive, *, library
     it trashed or gone (``trashed``). A file in it (the owner's old
     subtitle) keeps it for good (``kept:not_empty (...)``); a walk that is
     not full or a read that fails looks again next tick (``pending:...``).
-    A trash is sent once: after it only reads follow. When the title or the
-    year changed, the old show folder goes the same way once it is empty."""
+    A folder that no longer reads at its old path (moved or renamed, by its
+    ID up its chain) is the owner's now and kept (``kept:moved``). A trash
+    is sent once: once ``pending:trash_sent`` is written, only reads follow,
+    and a read that cannot tell (not visible, a drive error) keeps that
+    state. When the title or the year changed, the old show folder goes the
+    same way once it is empty and still reads at the old show path."""
     async with serialized(session):
         rows = (await session.execute(
             select(LedgerOp).where(LedgerOp.kind == OpKind.RELOCATE, LedgerOp.state == OpState.COMMITTED,
@@ -618,6 +622,8 @@ async def clean_old_folders(session: AsyncSession, drive: CloudDrive, *, library
             op = await session.get(LedgerOp, op_id, populate_existing=True)
             now = Relocation.read(op.relocation) if op is not None else None
             if now is not None and now.cleanup in (rel.cleanup, TRASH_SENT):
+                if now.cleanup == TRASH_SENT and outcome.startswith("pending"):
+                    outcome = TRASH_SENT
                 op.relocation = now.with_cleanup(outcome).text()
             await session.commit()
         logger.info("[relocate] op %s: the old folder %s: %s", op_id, rel.src.season_path, outcome)
@@ -655,13 +661,16 @@ async def _clean(session: AsyncSession, drive: CloudDrive, library: str, op_id: 
 
 
 async def _empty(drive: CloudDrive, library: str, folder: str, path: str) -> Optional[str]:
-    """None when ``folder`` is a folder strictly in the library and a full
-    walk shows no file at any depth; else the cleanup's next state."""
+    """None when ``folder`` reads at ``path`` (by its ID up its chain), a
+    folder strictly in the library, and a full walk shows no file at any
+    depth; else the cleanup's next state."""
     chain = await folder_chain(drive, folder)
     if chain is None:
         return "pending:not_visible"
     if chain.broken or not folder_below(library, chain.path):
         return "kept:outside_library"
+    if not chain.is_at(path):
+        return "kept:moved"
     walk = await drive.walk(folder)
     if not walk.exhaustive:
         return "pending:listing_incomplete"

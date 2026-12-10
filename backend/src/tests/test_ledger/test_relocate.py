@@ -587,6 +587,58 @@ class TestOldFolderCleanup:
         assert ow.folder(f"{LIBRARY}/Show") is None
         assert ow.names(f"{LIBRARY}/Renamed/Season 1") == ["Renamed S01E03.mkv"]
 
+    async def test_an_old_folder_moved_under_another_folder_is_kept_with_that_folder(self, ow):
+        await self.moved(ow, official_title="Renamed")
+        old = ow.folder(SEASON)
+        other = ow.make(f"{LIBRARY}/Unrelated")
+        sibling = ow.make(f"{LIBRARY}/Unrelated/Empty sibling")
+        await ow.drive.move(old, other)
+
+        assert await self.clean(ow) == "kept:moved"
+        assert self.trashes(ow) == []
+        for folder in (old, other, sibling):
+            assert ow.drive._stat(folder).seen is Seen.LIVE
+        assert await self.clean(ow) == "kept:moved"
+        assert self.trashes(ow) == []
+
+    async def test_an_old_show_folder_moved_elsewhere_is_kept(self, ow):
+        await self.moved(ow, official_title="Renamed")
+        show = ow.folder(f"{LIBRARY}/Show")
+        await ow.drive.rename(show, "Show (old)")
+        old = ow.folder(f"{LIBRARY}/Show (old)/Season 1")
+
+        assert await self.clean(ow) == "kept:moved"
+        assert self.trashes(ow) == []
+        assert ow.drive._stat(old).seen is Seen.LIVE and ow.drive._stat(show).seen is Seen.LIVE
+
+    async def test_a_sent_trash_is_never_sent_again_while_the_folder_cannot_be_read(self, ow):
+        await self.moved(ow, season=2)
+        old = ow.folder(SEASON)
+        ow.drive.fail_next_write("noop")
+
+        assert await self.clean(ow) == "pending:trash_sent"
+        ow.drive.blind(old, times=2)
+        assert await self.clean(ow) == "pending:trash_sent"
+        assert await self.clean(ow) == "pending:trash_sent"
+        assert self.trashes(ow) == [old]
+        assert await self.clean(ow) == "kept:trash_not_taken"
+        assert self.trashes(ow) == [old]
+
+    async def test_a_drive_error_after_the_trash_keeps_it_sent(self, ow, monkeypatch):
+        await self.moved(ow, season=2)
+        old = ow.folder(SEASON)
+        trash = ow.drive.trash
+
+        async def lost_answer(file_id):
+            await trash(file_id)
+            raise relocate.DriveError("the answer was lost")
+
+        monkeypatch.setattr(ow.drive, "trash", lost_answer)
+        ow.drive.fail_next_write("noop")
+        assert await self.clean(ow) == "pending:trash_sent"
+        assert await self.clean(ow) == "kept:trash_not_taken"
+        assert self.trashes(ow) == [old]
+
     async def test_an_offset_shift_inside_one_folder_leaves_it_alone(self, ow):
         torrent = await _two_of_one_card(ow)
         assert (await ow.edit(torrent, offset=1)).status_code == 202
