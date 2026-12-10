@@ -62,6 +62,7 @@ from module.domain.models.episode_version import EpisodeSlot, SlotMember, Versio
 from module.domain.models.ledger import CloudFile, DownloadAttempt, LedgerOp, LedgerStep
 from module.domain.models.series import Series
 from module.domain.models.torrent import Torrent
+from module.domain.relocate import Relocation
 from module.repositories.batching import in_chunks
 from module.repositories.ledger import LedgerRepository
 from module.services.downloader.cloud_drive import DriveError
@@ -81,6 +82,7 @@ from module.services.ledger_ops import (
 )
 from module.services.legacy_binding import binding_views, old_subtitle_views
 from module.services.legacy_swaps import open_leftover, swap_json
+from module.services.relocate import progress
 from module.services.version_center import episode_label, member_labels
 
 logger = logging.getLogger(__name__)
@@ -294,6 +296,9 @@ async def _waiting_op(session: AsyncSession, op: LedgerOp) -> dict[str, Any]:
     actions = ["retry"]
     if not rolling and not placed and recovery and OpKind(op.kind) in ROLLBACK_KINDS and not writes_may_land(steps):
         actions += ["rollback", "restore"]
+    rel = Relocation.read(op.relocation) if OpKind(op.kind) is OpKind.RELOCATE else None
+    if rel is not None and not rolling and not writes_may_land(steps):
+        actions.append("rollback")
     if discardable(op, steps, {f.id: FileKind(f.kind) for f in files.values()}):
         actions.append("discard")
     taken = _HOLDS_NAME.search(op.error_detail or "") if op.error_code == "name_taken" else None
@@ -310,6 +315,8 @@ async def _waiting_op(session: AsyncSession, op: LedgerOp) -> dict[str, Any]:
                 "file": file_json(files.get(s.file_ref))} for s in steps],
         actions=actions,
     )
+    if rel is not None:
+        item["relocate"] = progress(op, rel, steps)
     return item
 
 

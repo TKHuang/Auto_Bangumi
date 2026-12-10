@@ -13,13 +13,14 @@ from module.domain.relocate import (
     Relocation,
     SlotFacts,
     SlotMove,
-    key_episode,
     new_name,
     plan_relocate,
     relocate_blocks,
     shift_key,
+    slot_name,
 )
 from module.domain.value_objects import EpisodeType
+from module.services.tidy import official_stem as tidy_stem
 
 SRC = Place("Show", 1, None, 0, "/Bangumi/Show", "/Bangumi/Show/Season 1", "D1", "V1")
 DST = Place("Show", 2, 2024, 0, "/Bangumi/Show (2024)", "/Bangumi/Show (2024)/Season 2", "D2", None)
@@ -50,11 +51,18 @@ def test_shift_key_moves_only_regular_episodes_and_never_to_zero(key, delta, shi
 
 
 @pytest.mark.unit
-@pytest.mark.parametrize(("key", "episode"), [
-    ("E06", (6.0, None)), ("E06.5", (6.5, None)), ("SP01", (1.0, EpisodeType.SP)), ("MOVIE", None), ("X1", None),
+@pytest.mark.parametrize(("key", "name"), [
+    ("E12", "Show S02E12"), ("E06.5", "Show S02E06.5"), ("SP01", "Show SP 01"), ("MOVIE", "Show"),
 ])
-def test_key_episode(key, episode):
-    assert key_episode(key) == episode
+def test_slot_name_names_an_episode_as_the_tidy_does(key, name):
+    assert slot_name("Show", 2, key) == name
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize(("key", "episode", "kind"), [("E12", 12, None), ("E06.5", 6.5, None),
+                                                      ("SP01", 1, EpisodeType.SP)])
+def test_slot_name_is_the_tidys_official_stem(key, episode, kind):
+    assert slot_name("某番 第二季", 2, key) == tidy_stem("某番 第二季", 2, episode, kind)
 
 
 MOVE = SlotMove(1, "E12", "E12", "Show S01E12", "Show S02E12", True)

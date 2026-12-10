@@ -1,7 +1,10 @@
 """With the file ledger (PikPak) a card edit never splits a show's files:
-a change of title, season, year or offset of a show with downloads answers
-409 ``needs_reseason`` and changes nothing; without downloads only the
-database changes. qBittorrent keeps moving and renaming (test_bangumi_crud)."""
+a change of title, season, year or offset moves them by one RELOCATE op
+(``tests/test_ledger/test_relocate.py``), refuses with nothing changed when
+the ledger holds no file of a download (422 ``unaccounted_downloads``), and
+without files in the library changes only the database, the episode slots'
+keys and names included. qBittorrent keeps moving and renaming
+(test_bangumi_crud)."""
 
 import pytest
 from sqlalchemy import text
@@ -52,22 +55,22 @@ def _patch(client, bangumi: dict, **changes):
 
 @pytest.mark.e2e
 @pytest.mark.parametrize(("field", "value"), RELOCATING)
-def test_a_show_with_downloads_refuses_a_relocating_edit(card, field, value):
+def test_downloads_the_ledger_holds_no_file_of_refuse_a_relocating_edit(card, field, value):
     client, mock_dl, bangumi = card
     _sql("UPDATE torrent SET downloaded = 1 WHERE bangumi_id = :id", id=bangumi["id"])
     before = _rows(bangumi["id"])
 
     resp = _patch(client, bangumi, **{field: value})
 
-    assert resp.status_code == 409, resp.text
-    assert resp.json()["error_type"] == "needs_reseason"
+    assert resp.status_code == 422, resp.text
+    assert resp.json()["error_type"] == "unaccounted_downloads"
     assert _rows(bangumi["id"]) == before
     assert before["path_override"] is None
     assert mock_dl.mock_calls == []
 
 
 @pytest.mark.e2e
-def test_an_episode_slot_counts_as_a_download(card):
+def test_an_episode_slot_with_no_file_takes_its_new_key_and_name_in_the_database(card):
     client, mock_dl, bangumi = card
     _sql("DELETE FROM torrent")
     series_id = _rows(bangumi["id"])["series_id"]
@@ -80,8 +83,11 @@ def test_an_episode_slot_counts_as_a_download(card):
 
     resp = _patch(client, bangumi, season=2)
 
-    assert resp.status_code == 409, resp.text
-    assert _rows(bangumi["id"])["season"] == bangumi["season"]
+    assert resp.status_code == 200, resp.text
+    assert _rows(bangumi["id"])["season"] == 2
+    with sync_engine.connect() as conn:
+        slot = conn.execute(text("SELECT season, episode_key, official_name FROM episode_slot")).one()
+    assert tuple(slot) == (2, "E01", f"{bangumi['official_title']} S02E01")
     assert mock_dl.mock_calls == []
 
 

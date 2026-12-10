@@ -10,11 +10,11 @@ from it and from the op's steps, so each may run again."""
 from __future__ import annotations
 
 import json
-import re
 from collections.abc import Mapping, Sequence
 from dataclasses import asdict, dataclass, field, replace
 from typing import Any, Optional
 
+from module.domain.episode_naming import official_stem, split_slot_key, with_slot_key
 from module.domain.episode_versions import episode_slot_key
 from module.domain.ledger_plan import (
     LedgerFile,
@@ -32,7 +32,7 @@ from module.domain.ledger_states import (
     StepAction,
 )
 from module.domain.media_types import known_extension, media_extension, subtitle_suffix
-from module.domain.value_objects import EpisodeType
+from module.domain.value_objects import EpisodeFile
 
 
 @dataclass(frozen=True)
@@ -122,30 +122,24 @@ def _place(raw: dict[str, Any]) -> Place:
 
 # Keys and names
 
-_KEY = re.compile(r"^(E|SP|OVA|OAD)(\d+)(?:\.(\d+))?$")
-
-
-def key_episode(key: str) -> Optional[tuple[float, Optional[EpisodeType]]]:
-    """The episode number and type ``key`` names (``E06.5`` is 6.5,
-    ``SP01`` is 1 of ``SP``); None for ``MOVIE`` or a key of no known shape."""
-    match = _KEY.match(key)
-    if match is None:
-        return None
-    number = float(f"{match[2]}.{match[3]}") if match[3] else float(match[2])
-    return number, None if match[1] == "E" else EpisodeType(match[1])
-
-
 def shift_key(key: str, delta: int) -> Optional[str]:
     """The key of a regular episode ``delta`` further (``E12`` and -11 is
     ``E01``, ``E06.5`` and +1 is ``E07.5``); a special, an OVA, an OAD or
     ``MOVIE`` keeps its key. None when the episode would be 0 or below."""
-    found = key_episode(key)
-    if found is None or found[1] is not None or delta == 0:
+    found = split_slot_key(key)
+    if found is None or found[0] != "E" or delta == 0:
         return key
-    shifted = found[0] + delta
+    shifted = found[1] + delta
     if shifted <= 0:
         return None
     return episode_slot_key(shifted)
+
+
+def slot_name(title: str, season: int, key: str) -> str:
+    """The official name (no extension) of the episode ``key`` of a show,
+    as the tidy names it (``Title S02E12``, ``Title SP 01``)."""
+    ep = with_slot_key(EpisodeFile(media_path="x.mkv", title=title, season=season, suffix=".mkv"), key)
+    return official_stem(ep, title, "advance")
 
 
 def new_name(name: str, kind: FileKind, placement: Placement, move: SlotMove,

@@ -20,18 +20,17 @@ from module.domain.models.bangumi import Bangumi
 from module.domain.value_objects import (
     ResponseModel,
     folder_key,
-    gen_root_path,
     gen_save_path,
 )
 from module.models.bangumi import BangumiRead, BangumiUpdate
 from module.repositories.bangumi import BangumiPatch, BangumiRepository, SeriesPatch
-from module.repositories.series import SeriesRepository
 from module.repositories.torrent import TorrentRepository
 from module.services import shown as shown_check
 from module.services.download_removal import remove_downloads
 from module.services.downloader.factory import create_downloader
 from module.services.downloader.interface import DownloaderRefused
-from module.services.ledger_runtime import ledger_enabled
+from module.services.ledger_runtime import ledger_drive, ledger_enabled
+from module.services.relocate import Edit, RelocateService
 from module.services.renamer import RenamerService
 from module.services.shown import Shown
 
@@ -103,38 +102,6 @@ def _move_failed(old_path: str, new_path: str) -> ResponseModel:
             f"无法将文件移动到 {new_path}，文件仍在 {old_path}，"
             "本次修改未保存。请再次保存以重试。"
         ),
-    )
-
-
-def _needs_reseason(title: str) -> ResponseModel:
-    return ResponseModel(
-        status=False,
-        status_code=409,
-        msg_en=(
-            f"{title} already has downloads. Changing its title, season, year or "
-            "episode offset would leave them in the old folder under the old "
-            "names, so nothing was saved. Moving them comes with the file "
-            "ledger's re-season operation."
-        ),
-        msg_zh=(
-            f"{title} 已有下载的文件。修改标题、季度、年份或集数偏移会让这些文件"
-            "留在旧文件夹并保留旧名称，因此本次修改未保存。搬移文件的功能将随"
-            "文件账本的改季操作提供。"
-        ),
-        error_type="needs_reseason",
-    )
-
-
-def _folder_taken(title: str, folder: str) -> ResponseModel:
-    return ResponseModel(
-        status=False,
-        status_code=409,
-        msg_en=(
-            f"Another show already saves to {folder}, so {title} was not saved. "
-            "Pick another title, year or season."
-        ),
-        msg_zh=f"{folder} 已属于另一部番剧，因此 {title} 的修改未保存。请换一个标题、年份或季度。",
-        error_type="folder_taken",
     )
 
 
@@ -213,21 +180,26 @@ async def _trash_files(torrent_repo: TorrentRepository, bangumi) -> bool:
 
 
 async def update_rule(
-    session: AsyncSession, bangumi_id: int, data: BangumiUpdate
+    session: AsyncSession, bangumi_id: int, data: BangumiUpdate,
+    on_relocate: Callable[[], None] | None = None,
 ) -> ResponseModel:
     """Save the rule in one queue turn.
 
     With qBittorrent a change of title, season or year also moves its files,
     and one that changes a file name renames them: those run in the
     downloader lane and hand the queue back while the downloader works.
-    With the file ledger (PikPak) nothing is moved or renamed: a change of
-    title, season, year or offset of a show that has downloads answers 409
-    (``needs_reseason``) and saves nothing. Any other edit never waits for
-    the downloader."""
+    With the file ledger (PikPak) a change of title, season, year or offset
+    of a show with files in the library opens one RELOCATE op
+    (``services/relocate.py``) and answers 202; the ledger tick moves the
+    files and flips the rule when every file is in place (``on_relocate``
+    wakes it). Any other edit never waits for the downloader."""
     async with changing(
         session, cards=[bangumi_id], downloader=await _calls_downloader(session, bangumi_id, data)
     ):
-        return await _update_rule(session, bangumi_id, data)
+        answer = await _update_rule(session, bangumi_id, data)
+    if answer.status_code == 202 and on_relocate is not None:
+        on_relocate()
+    return answer
 
 
 async def _calls_downloader(session: AsyncSession, bangumi_id: int, data: BangumiUpdate) -> bool:
@@ -239,9 +211,10 @@ async def _calls_downloader(session: AsyncSession, bangumi_id: int, data: Bangum
 
 
 def _needs_downloader(row, data: BangumiUpdate) -> bool:
-    if ledger_enabled(settings):
-        return False
     location = _new_location(row, data)
+    if ledger_enabled(settings):
+        # A relocate makes the new Season folder before it opens its op.
+        return location is not None or "offset" in _bangumi_changes(row, data, None)
     path = gen_save_path(settings.downloader.path, *location) if location else None
     columns = _bangumi_changes(row, data, path)
     title, season = (location[0], location[1]) if location else (row.title, row.season)
@@ -302,6 +275,11 @@ async def _update_rule(
         # Nothing to save: no rename lock, no downloader call.
         return await _saved_response(bangumi_repo, bangumi_id, old_data.title, 0)
     if ledger:
+        if (location or "offset" in columns) and not lane_held():
+            return _version_conflict(
+                "This bangumi was changed elsewhere. Reload the page and edit again.",
+                "该番剧已在别处被修改，请重新加载页面后再编辑。",
+            )
         return await _save_ledger_rule(
             session, bangumi_repo, old_data, columns, series_fields, location
         )
@@ -390,6 +368,11 @@ async def _update_rule(
         return await _saved_response(bangumi_repo, bangumi_id, title, renamed_count)
 
 
+def _ledger_drive():
+    """The PikPak drive of the configured account (tests swap it)."""
+    return ledger_drive(settings)
+
+
 async def _save_ledger_rule(
     session: AsyncSession,
     bangumi_repo: BangumiRepository,
@@ -398,23 +381,26 @@ async def _save_ledger_rule(
     series_fields: dict,
     location: tuple[str, int, str | None] | None,
 ) -> ResponseModel:
-    """Save a rule whose files the file ledger keeps, by ID. The ledger has
-    no operation yet that moves placed files to another folder or name, so
-    a title, season, year or offset change of a show that has downloads is
-    refused; without downloads only the database changes, and the series
-    folder follows a new title or year. A Season folder another series
-    saves to is refused too: two series would share its episode names."""
-    series_repo = SeriesRepository(session)
-    if (location or "offset" in columns) and await series_repo.holds_files(row.series_id):
-        return _needs_reseason(row.title)
-    if location:
-        title, season, year = location
-        root = gen_root_path(settings.downloader.path, title, year)
-        if {"canonical_title", "year"} & set(series_fields) and root != row.series.root_path:
-            series_fields["root_path"] = root
-        folder = series_fields.get("root_path", row.series.root_path)
-        if await series_repo.holds_folder(folder, season, other_than=row.series_id):
-            return _folder_taken(row.title, f"{folder}/Season {season}")
+    """Save a rule whose files the file ledger keeps, by ID. A change of
+    title, season, year or offset goes through ``RelocateService``: refused
+    with nothing saved, saved in the database alone when no file of the
+    show is in the library, or 202 with the RELOCATE op that moves them.
+    Other edits save as they are."""
+    if location or "offset" in columns:
+        title, season, year = location or (
+            row.title, row.season, str(row.year) if row.year is not None else None)
+        edit = Edit(title, season, int(year) if year else None, columns.get("offset", row.offset or 0),
+                    location is not None)
+        answer = await RelocateService(
+            session, _ledger_drive(), library_path=settings.downloader.path
+        ).start(row, edit, columns, series_fields)
+        if answer.status_code not in (200, 202):
+            return answer
+        saved = await _saved_response(bangumi_repo, row.id, title, 0)
+        if answer.status_code == 202:
+            saved.status_code, saved.msg_en, saved.msg_zh = 202, answer.msg_en, answer.msg_zh
+            saved.data = {**(saved.data or {}), **(answer.data or {})}
+        return saved
     if not await bangumi_repo.update_if_unchanged(
         row, BangumiPatch(**columns), SeriesPatch(**series_fields)
     ):

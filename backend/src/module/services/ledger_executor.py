@@ -221,6 +221,7 @@ from module.domain.models.episode_version import (
 )
 from module.domain.models.ledger import CloudFile, DownloadAttempt, LedgerOp, LedgerStep
 from module.domain.models.torrent import Torrent
+from module.domain.relocate import Relocation
 from module.repositories.episode_version import EpisodeVersionRepository
 from module.repositories.ledger import LedgerRepository, Position
 from module.repositories.torrent import TorrentRepository
@@ -239,6 +240,7 @@ from module.services.legacy_scope import (
     folder_chain,
     season_rule_paths,
 )
+from module.services.relocate import commit_relocation, restore_relocation
 
 logger = logging.getLogger(__name__)
 
@@ -580,11 +582,15 @@ class _Stop:
 Prepare = Callable[[LedgerRepository, int], Awaitable[bool]]
 
 
-def _was(kind: OpKind, first: _Step) -> Placement:
+def _was(kind: OpKind, first: _Step, steps: Sequence[_Step] = ()) -> Placement:
     """Where a file was when the op opened, from the op's kind and the
     file's first step: a file the op takes to ``recovery/`` was official;
     the video a SWITCH or RESTORE makes official came from the shelf; a
-    REPLACE or PLACE takes its files from the inbox."""
+    REPLACE or PLACE takes its files from the inbox. A RELOCATE moves a file
+    and keeps its placement: where its second step (``steps``) puts it."""
+    if kind is OpKind.RELOCATE:
+        later = [s for s in steps if s.original and s.file_ref == first.file_ref and s.seq > first.seq]
+        return later[0].to_placement if later else first.to_placement
     if first.to_placement is Placement.RECOVERY:
         return Placement.OFFICIAL
     if kind in (OpKind.SWITCH, OpKind.RESTORE):
@@ -864,6 +870,10 @@ class LedgerExecutor:
             if not discardable(op, rows, kinds):
                 raise OwnerRefused("cannot_discard", OpKind(op.kind).value)
             return OpKind(op.kind), steps, lost, bound
+        if OpKind(op.kind) is OpKind.RELOCATE:
+            if writes_may_land(rows):
+                raise OwnerRefused("write_in_flight", "a move of this op may still land; retry it instead")
+            return OpKind.RELOCATE, steps, lost, bound
         if OpKind(op.kind) not in ROLLBACK_KINDS:
             raise OwnerRefused("cannot_roll_back", OpKind(op.kind).value)
         if not any(s.original and s.to_placement is Placement.RECOVERY for s in steps):
@@ -898,6 +908,9 @@ class LedgerExecutor:
         Files that were official go back last, so the new video has left
         the Season folder before the old one returns."""
         rows = {r.id: r for r in await self.repo.steps(op_id)}
+        if kind is OpKind.RELOCATE:
+            await self._compensate_each(op_id, steps, rows, lost)
+            return
         firsts: dict[int, _Step] = {}
         touched: set[int] = set()
         for s in steps:
@@ -911,6 +924,20 @@ class LedgerExecutor:
             first = firsts[ref]
             if await self.repo.add_compensation(rows[first.id], to_placement=_was(kind, first)) is None:
                 raise DriveError(f"op {op_id}: the ledger refused a compensation of file {ref}")
+
+    async def _compensate_each(self, op_id: int, steps: list[_Step], rows: Mapping[int, LedgerStep],
+                               lost: Collection[int]) -> None:
+        """A RELOCATE's compensation: one step per original step that may
+        have moved its file, latest first. Every file leaves the new folder
+        for ``prepared/`` before any goes back to the old one, so a shift
+        inside one folder never meets its own files' names on the way back."""
+        touched = [s for s in steps if s.original and s.state not in (StepState.PENDING, StepState.SKIPPED)
+                   and s.file_ref not in lost]
+        for step in sorted(touched, key=lambda s: -s.seq):
+            placement = (Placement.PREPARED if step.to_placement is not Placement.PREPARED
+                         else _was(OpKind.RELOCATE, step, steps))
+            if await self.repo.add_compensation(rows[step.id], to_placement=placement) is None:
+                raise DriveError(f"op {op_id}: the ledger refused a compensation of step {step.seq}")
 
     async def _start(self, op_id: int, steps: list[_Step], state: OpState, *, fill: Optional[_Fill],
                      video: Optional[str], made: Mapping[Placement, Optional[str]]) -> OpState:
@@ -1024,6 +1051,8 @@ class LedgerExecutor:
                 await self._project_torrent(attempt_id)
             if kind is OpKind.RESTORE and legacy_swap_id is not None:
                 await self._restored_by_owner(op_id, legacy_swap_id)
+            if kind is OpKind.RELOCATE:
+                await self._relocated(op, commit_relocation)
         logger.info("[ledger] op %s committed", op_id)
         return OpState.COMMITTED
 
@@ -1045,12 +1074,26 @@ class LedgerExecutor:
             kinds = {f.id: FileKind(f.kind) for f in await self.repo.files({s.file_ref for s in steps})}
             if not await self.repo.advance(op_id, OpState.ROLLING_BACK, OpState.ROLLED_BACK):
                 return OpState((await self.repo.get_op(op_id)).state)
+            op = await self.repo.get_op(op_id)
+            if OpKind(op.kind) is OpKind.RELOCATE:
+                await self._relocated(op, restore_relocation)
+                logger.info("[ledger] op %s rolled back", op_id)
+                return OpState.ROLLED_BACK
             for s in steps:
                 if s.activates(kinds[s.file_ref]) and s.state is not StepState.VERIFIED and s.to_parent_id:
                     await self.repo.release_official_target(self.drive.account_key, s.to_parent_id,
                                                             stem_key(s.to_name or ""), s.target_slot_id)
         logger.info("[ledger] op %s rolled back", op_id)
         return OpState.ROLLED_BACK
+
+    async def _relocated(self, op: LedgerOp, settle) -> None:
+        """Inside the turn that finishes a RELOCATE: ``settle`` (commit or
+        restore) the records its ``relocation`` names; a relocation that
+        cannot be read refuses the turn."""
+        rel = Relocation.read(op.relocation)
+        if rel is None:
+            raise DriveError(f"op {op.id} keeps no relocation it can read")
+        await settle(self.session, op, rel)
 
     async def _project_torrent(self, attempt_id: int) -> None:
         """Inside the commit's turn: the attempt's torrent is renamed once
