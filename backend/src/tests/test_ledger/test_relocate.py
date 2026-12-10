@@ -29,6 +29,7 @@ from module.services.bangumi_merge import merge_and_commit, undo_and_commit
 from module.services.collector import FeedChoice, RecreateRefused, _read_old_cards
 from module.services.ledger_ops import Result
 from module.services.legacy_scope import approved_scope
+from module.services.mikan_errors import ServiceError
 from module.services.relocate import RelocateService, RelocatingRefused
 from module.services.rss_feeds import delete_feed, delete_feeds
 from module.services.shown import Shown, shown_now
@@ -47,7 +48,13 @@ class Mover(Librarian):
         return (await self.torrent_row(inspect(torrent).identity[0])).bangumi_id
 
     async def edit(self, torrent, **changes):
+        """The card edit the WebUI sends: with the versions the page showed
+        unless ``changes`` names them."""
         bangumi_id = await self.card_of(torrent)
+        if "version" not in changes or "series_version" not in changes:
+            card = await self.card(bangumi_id)
+            series = (await self.rows(Series, Series.id == card.series_id))[0]
+            changes = {"version": card.version, "series_version": series.version, **changes}
         with checked_entry("relocate-test:edit"):
             return await bangumi_rules.update_rule(self.session, bangumi_id, BangumiUpdate(**changes))
 
@@ -365,6 +372,21 @@ class TestRefusals:
         torrent, _ = await ow.placed()
         await self.refused(ow, torrent, "version_conflict", 409, season=2,
                            series_version=(await ow.series()).version - 1)
+
+    @pytest.mark.parametrize("missing", [("version",), ("series_version",), ("version", "series_version")])
+    async def test_a_location_edit_without_the_page_versions_is_stale(self, ow, missing):
+        torrent, _ = await ow.placed()
+        bangumi_id = await ow.card_of(torrent)
+        card = await ow.card(bangumi_id)
+        sent = {"version": card.version, "series_version": (await ow.series()).version}
+        for name in missing:
+            del sent[name]
+        for changes in ({"season": 2}, {"offset": 1}, {"official_title": "Renamed"}):
+            with checked_entry("relocate-test:versionless"), pytest.raises(ServiceError) as refused:
+                await bangumi_rules.update_rule(ow.session, bangumi_id, BangumiUpdate(**changes, **sent))
+            assert (refused.value.status_code, refused.value.error_code) == (409, "stale_view")
+        assert await ow.relocates() == []
+        assert ((await ow.series()).season, (await ow.card(bangumi_id)).offset, ow.names(SEASON_2)) == (1, 0, [])
 
     async def test_version_conflict_while_the_folder_was_made(self, ow, monkeypatch):
         torrent, _ = await ow.placed()

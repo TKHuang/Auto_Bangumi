@@ -31,9 +31,11 @@ def _bangumi_to_update_payload(bangumi: dict) -> dict:
         "rule_name": bangumi.get("rule_name"),
         "save_path": bangumi.get("save_path"),
         "deleted": bangumi.get("deleted", False),
-        # The edit dialog sends the version it loaded; a folder move or a
-        # feed rebind needs it (``services/shown.py``).
+        # The edit dialog sends the versions it loaded; a folder move, a
+        # feed rebind or a ledger location edit needs them
+        # (``services/shown.py``).
         "version": bangumi.get("version"),
+        "series_version": bangumi.get("series_version"),
     }
 
 

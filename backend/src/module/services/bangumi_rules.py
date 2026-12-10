@@ -276,6 +276,12 @@ async def _update_rule(
         # what the page showed: without its version it may be another card
         # state than the owner saw (``services/shown.py``).
         raise shown_check.stale_view(missing=True)
+    if ledger and (location or "offset" in columns) and (
+            data.version is None or data.series_version is None):
+        # With the file ledger a title, season, year or offset edit moves
+        # the show's files (RELOCATE): it answers both versions the page
+        # showed, never a request that sent none.
+        raise shown_check.stale_view(missing=True)
     if not columns and not series_fields:
         # Nothing to save: no rename lock, no downloader call.
         return await _saved_response(bangumi_repo, bangumi_id, old_data.title, 0)
