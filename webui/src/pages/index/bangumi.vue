@@ -49,9 +49,17 @@ function executeBatchAction(deleteFile: boolean) {
   batchManage(deleteFileDialog.action, ids, deleteFile);
 }
 
-onActivated(() => {
+// Background completions and cloud errors reach the cards while the page is
+// open. A round is skipped while a window over the list is open, so the
+// list never moves under it; the next round after it closes catches up.
+const HOME_POLL = 60_000;
+const poll = useVisibleInterval(() => {
+  if (editRule.value.show || deleteFileDialog.show) return;
   getAll();
-});
+}, HOME_POLL);
+
+onActivated(() => poll.resume());
+onDeactivated(() => poll.pause());
 
 // The rule window is teleported out of this kept-alive page: leaving the
 // page (browser back, a link) closes it first, while the page is still

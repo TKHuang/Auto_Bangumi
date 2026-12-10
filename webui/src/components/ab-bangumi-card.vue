@@ -20,12 +20,8 @@ defineEmits(['click', 'select']);
 
 const countTagType = computed(() => {
   const { completed_count, episode_count } = props.bangumi;
-  // null = downloader status still loading; the tag is rendered as
-  // inactive with a spinner (see :loading prop below). Never colour-
-  // hint here because we don't know the real state yet.
+  // null: a server without counts; never colour-hint an unknown state.
   if (completed_count === null) return 'inactive';
-  // The two counts come from separate reads, so a rename between them can
-  // put completed_count above episode_count.
   if (completed_count >= episode_count) return 'active';
   if (completed_count > 0) return 'notify';
   return 'inactive';
@@ -34,9 +30,7 @@ const countTagType = computed(() => {
 const countTitle = computed(() => {
   const { completed_count, episode_count } = props.bangumi;
   const shown =
-    completed_count === null
-      ? completed_count
-      : Math.min(completed_count, episode_count);
+    completed_count === null ? '-' : Math.min(completed_count, episode_count);
   return `${shown}/${episode_count}`;
 });
 </script>
@@ -124,7 +118,6 @@ const countTitle = computed(() => {
         <div flex="~ wrap col" pc:flex-row gap-5>
           <ab-tag
             v-if="bangumi.episode_count > 0 && !bangumi.deleted"
-            :loading="bangumi.completed_count === null"
             :title="countTitle"
             :type="countTagType"
           />

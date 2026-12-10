@@ -41,10 +41,19 @@ function mountCard(bangumi: Partial<typeof ruleTemplate>) {
 }
 
 describe('ab-bangumi-card count tag', () => {
-  it('shows the count of an enabled bangumi, loading until it arrives', () => {
-    const wrapper = mountCard({ deleted: false });
-    const tags = wrapper.findAll('.tag');
-    expect(tags.map((t) => t.attributes('data-loading'))).toContain('true');
+  it('shows the count of an enabled bangumi at once, never a spinner', () => {
+    const wrapper = mountCard({ deleted: false, completed_count: 2 });
+    const tag = wrapper.find('.tag');
+    expect(tag.text()).toBe('2/3');
+    expect(
+      wrapper.findAll('.tag').map((t) => t.attributes('data-loading'))
+    ).not.toContain('true');
+  });
+
+  it('shows an unknown count as a dash on a server that sends none', () => {
+    const wrapper = mountCard({ deleted: false, completed_count: null });
+    expect(wrapper.find('.tag').text()).toBe('-/3');
+    expect(wrapper.find('.tag').attributes('data-type')).toBe('inactive');
   });
 
   it('shows no count for a disabled bangumi, whose status is never fetched', () => {

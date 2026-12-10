@@ -14,7 +14,6 @@ vi.mock('@/api/bangumi', () => ({
     disableRule: vi.fn().mockResolvedValue({ msg_en: '', msg_zh: '' }),
     deleteRule: vi.fn().mockResolvedValue({ msg_en: '', msg_zh: '' }),
     getAll: vi.fn().mockResolvedValue([]),
-    getCompletionStatus: vi.fn().mockResolvedValue({}),
   },
 }));
 vi.mock('@/hooks/useMessage', () => {
@@ -114,12 +113,11 @@ describe('bangumi store updateRule', () => {
       series_version: 1,
       torrent_count: 3,
       episode_count: 2,
+      completed_count: 2,
     };
     vi.mocked(apiBangumi.getAll).mockResolvedValueOnce([loaded]);
-    vi.mocked(apiBangumi.getCompletionStatus).mockResolvedValueOnce({ '1': 2 });
     const store = useBangumiStore();
     await store.getAll();
-    await new Promise((resolve) => setTimeout(resolve));
     vi.mocked(apiBangumi.getAll).mockReturnValueOnce(new Promise(() => {}));
     vi.mocked(apiBangumi.updateRule).mockResolvedValue({
       msg_en: 'ok',
@@ -196,12 +194,12 @@ describe('bangumi store updateRule', () => {
 });
 
 describe('bangumi store list cache', () => {
-  const row = (id: number) => ({
+  const row = (id: number, completed: number | null = 2) => ({
     ...ruleTemplate,
     id,
     torrent_count: 3,
     episode_count: 3,
-    completed_count: null,
+    completed_count: completed,
   });
 
   beforeEach(() => {
@@ -209,9 +207,6 @@ describe('bangumi store list cache', () => {
     vi.mocked(apiBangumi.getAll)
       .mockReset()
       .mockResolvedValue([row(1)]);
-    vi.mocked(apiBangumi.getCompletionStatus)
-      .mockReset()
-      .mockResolvedValue({ '1': 2 });
   });
 
   afterEach(() => {
@@ -225,14 +220,23 @@ describe('bangumi store list cache', () => {
     vi.advanceTimersByTime(9_000);
     await store.getAll();
     expect(apiBangumi.getAll).toHaveBeenCalledTimes(1);
-    expect(apiBangumi.getCompletionStatus).toHaveBeenCalledTimes(1);
+  });
+
+  it('shows the counts with the list, from one request', async () => {
+    vi.mocked(apiBangumi.getAll).mockResolvedValueOnce([row(1, 2), row(2, 0)]);
+    const store = useBangumiStore();
+    await store.getAll();
+    expect(apiBangumi.getAll).toHaveBeenCalledTimes(1);
+    expect(store.bangumi!.map((b) => [b.id, b.completed_count])).toEqual([
+      [2, 0],
+      [1, 2],
+    ]);
   });
 
   it('keeps the cached list on screen while an old one is read again', async () => {
     vi.useFakeTimers();
     const store = useBangumiStore();
     await store.getAll();
-    await vi.runAllTimersAsync();
     expect(store.bangumi![0].completed_count).toBe(2);
 
     vi.advanceTimersByTime(10_000);
@@ -242,21 +246,13 @@ describe('bangumi store list cache', () => {
         answer = resolve;
       })
     );
-    const status = deferredStatus();
-    vi.mocked(apiBangumi.getCompletionStatus).mockReturnValueOnce(
-      status.promise
-    );
     const reading = store.getAll();
-    expect(store.bangumi!.map((b) => b.id)).toEqual([1]);
-
-    answer([row(1), row(2)]);
-    await reading;
     expect(store.bangumi!.map((b) => [b.id, b.completed_count])).toEqual([
-      [2, null],
       [1, 2],
     ]);
-    status.resolve({ '1': 3, '2': 1 });
-    await vi.runAllTimersAsync();
+
+    answer([row(1, 3), row(2, 1)]);
+    await reading;
     expect(store.bangumi!.map((b) => [b.id, b.completed_count])).toEqual([
       [2, 1],
       [1, 3],
@@ -271,32 +267,21 @@ describe('bangumi store list cache', () => {
     expect(apiBangumi.getAll).toHaveBeenCalledTimes(2);
   });
 
+  it('reads again when forced, as a re-download does', async () => {
+    const store = useBangumiStore();
+    await store.getAll();
+    vi.mocked(apiBangumi.getAll).mockResolvedValueOnce([row(1, 1)]);
+    await store.getAll({ force: true });
+    expect(apiBangumi.getAll).toHaveBeenCalledTimes(2);
+    expect(store.bangumi![0].completed_count).toBe(1);
+  });
+
   it('shares one read between callers that ask at once', async () => {
     const store = useBangumiStore();
     await Promise.all([store.getAll(), store.getAll()]);
     expect(apiBangumi.getAll).toHaveBeenCalledTimes(1);
   });
-
-  it('shows the loading spinner again when the counts cannot be read', async () => {
-    const store = useBangumiStore();
-    await store.getAll();
-    await new Promise((resolve) => setTimeout(resolve));
-    vi.mocked(apiBangumi.getCompletionStatus).mockRejectedValueOnce(
-      new Error('downloader down')
-    );
-    await store.getAll({ force: true });
-    await new Promise((resolve) => setTimeout(resolve));
-    expect(store.bangumi![0].completed_count).toBeNull();
-  });
 });
-
-function deferredStatus() {
-  let resolve!: (value: Record<string, number>) => void;
-  const promise = new Promise<Record<string, number>>((done) => {
-    resolve = done;
-  });
-  return { promise, resolve };
-}
 
 describe('bangumi store destructive changes', () => {
   beforeEach(() => {

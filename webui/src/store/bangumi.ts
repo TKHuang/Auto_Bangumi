@@ -67,38 +67,10 @@ export const useBangumiStore = defineStore('bangumi', () => {
 
     const enabled = sort(res.filter((e) => !e.deleted));
     const disabled = sort(res.filter((e) => e.deleted));
-
-    // While the counts are read again, a card keeps the count it shows
-    // instead of flashing back to the loading spinner.
-    const shown = new Map(
-      (bangumi.value ?? []).map((b) => [b.id, b.completed_count])
-    );
-    bangumi.value = [...enabled, ...disabled].map((b) =>
-      b.completed_count === null && shown.get(b.id) != null
-        ? { ...b, completed_count: shown.get(b.id)! }
-        : b
-    );
-
-    // Fetch completion counts in the background. The cards above are
-    // already on screen; this patches in real X/Y numbers when the
-    // downloader responds. On failure completed_count goes back to null so
-    // the card shows a loading indicator (never a misleading stale count).
-    apiBangumi
-      .getCompletionStatus()
-      .then((map) => {
-        if (!bangumi.value || seq !== listSeq) return;
-        bangumi.value = bangumi.value.map((b) => ({
-          ...b,
-          completed_count: map[String(b.id)] ?? null,
-        }));
-      })
-      .catch(() => {
-        if (!bangumi.value || seq !== listSeq) return;
-        bangumi.value = bangumi.value.map((b) => ({
-          ...b,
-          completed_count: null,
-        }));
-      });
+    // Each card's X/Y comes with the list: the server counts from its
+    // database and its last downloader scan, so the page never waits on
+    // PikPak (docs/agents/card-status.md).
+    bangumi.value = [...enabled, ...disabled];
   }
 
   // Coming back to the list within LIST_TTL of a read, with no write since,
@@ -116,8 +88,8 @@ export const useBangumiStore = defineStore('bangumi', () => {
   }
 
   // The list reload can answer after the user reopens the card; hold the
-  // saved row (and its new versions) until then. The counts come from
-  // other calls, so the card keeps the ones it has.
+  // saved row (and its new versions) until then. A saved row carries no
+  // counts, so the card keeps the ones it has.
   function keepSaved(saved: BangumiRule) {
     if (!bangumi.value) return;
     bangumi.value = bangumi.value.map((b) =>

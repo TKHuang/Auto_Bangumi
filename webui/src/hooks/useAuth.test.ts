@@ -10,7 +10,6 @@ import { axios } from '@/utils/axios';
 vi.mock('@/api/bangumi', () => ({
   apiBangumi: {
     getAll: vi.fn().mockResolvedValue([]),
-    getCompletionStatus: vi.fn().mockResolvedValue({}),
   },
 }));
 vi.mock('@/api/auth', () => ({

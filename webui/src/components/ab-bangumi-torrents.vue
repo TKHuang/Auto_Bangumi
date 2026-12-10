@@ -165,6 +165,8 @@ async function handleDownload(torrentId: number) {
         : t('notify.update_success')
     );
     getTorrents();
+    // The card behind this window counts the episode out at once.
+    useBangumiStore().getAll({ force: true });
   } catch (e: any) {
     // The request layer already showed the server's words for these.
     const shown = [404, 406, 409, 500, 502, 503, 504].includes(e?.status);
@@ -220,6 +222,7 @@ async function handleBatchDownload() {
   }
   checkedRowKeys.value = [];
   getTorrents();
+  if (accepted > 0) useBangumiStore().getAll({ force: true });
 }
 
 watch(

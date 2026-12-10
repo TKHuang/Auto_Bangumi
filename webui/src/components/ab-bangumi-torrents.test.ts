@@ -10,6 +10,10 @@ import { useMessage } from '@/hooks/useMessage';
 vi.mock('@/api/bangumi', () => ({
   apiBangumi: { getTorrentStatus: vi.fn(), downloadTorrent: vi.fn() },
 }));
+const getAll = vi.fn();
+vi.mock('@/store/bangumi', () => ({
+  useBangumiStore: () => ({ getAll }),
+}));
 vi.mock('@/hooks/useMessage', () => {
   const message = { success: vi.fn(), error: vi.fn(), warning: vi.fn() };
   return { useMessage: () => message };
@@ -188,5 +192,69 @@ describe('ab-bangumi-torrents', () => {
       expect.stringContaining('Downloaded')
     );
     wrapper.unmount();
+  });
+
+  describe('the card behind the window', () => {
+    async function batch(wrapper: Awaited<ReturnType<typeof opened>>) {
+      await wrapper.find('thead .n-checkbox').trigger('click');
+      await flushPromises();
+      await wrapper
+        .findAll('button')
+        .find((b) => b.text().includes('Batch Download'))!
+        .trigger('click');
+      await flushPromises();
+    }
+
+    it('counts the episode out at once after one download', async () => {
+      vi.mocked(apiBangumi.getTorrentStatus).mockResolvedValue([
+        rows[0],
+      ] as never);
+      vi.mocked(apiBangumi.downloadTorrent).mockResolvedValue({
+        msg_en: 'Queued',
+        msg_zh: '',
+      } as never);
+      const wrapper = await opened();
+
+      await rowOf(wrapper, 'Ep 01').find('button').trigger('click');
+      await flushPromises();
+
+      expect(getAll).toHaveBeenCalledTimes(1);
+      expect(getAll).toHaveBeenCalledWith({ force: true });
+      wrapper.unmount();
+    });
+
+    it('reads the cards once after a batch with any accepted', async () => {
+      vi.mocked(apiBangumi.getTorrentStatus).mockResolvedValue(rows as never);
+      vi.mocked(apiBangumi.downloadTorrent).mockImplementation((async (
+        id: number
+      ) => {
+        if (id === 2) throw { status: 400, msg_en: 'no', msg_zh: '' };
+        return { msg_en: 'Queued', msg_zh: '' };
+      }) as never);
+      const wrapper = await opened();
+
+      await batch(wrapper);
+
+      expect(getAll).toHaveBeenCalledTimes(1);
+      expect(getAll).toHaveBeenCalledWith({ force: true });
+      wrapper.unmount();
+    });
+
+    it('reads nothing when every request failed', async () => {
+      vi.mocked(apiBangumi.getTorrentStatus).mockResolvedValue(rows as never);
+      vi.mocked(apiBangumi.downloadTorrent).mockRejectedValue({
+        status: 400,
+        msg_en: 'no',
+        msg_zh: '',
+      });
+      const wrapper = await opened();
+
+      await batch(wrapper);
+      await rowOf(wrapper, 'Ep 01').find('button').trigger('click');
+      await flushPromises();
+
+      expect(getAll).not.toHaveBeenCalled();
+      wrapper.unmount();
+    });
   });
 });
