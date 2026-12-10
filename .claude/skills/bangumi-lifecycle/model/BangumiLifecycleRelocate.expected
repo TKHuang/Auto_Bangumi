@@ -1,0 +1,10 @@
+# Wave 2: card 1 may be moved by a RELOCATE (a card edit with the file ledger).
+TypeOK pass
+MergedLoserNeverDownloads pass
+EnabledCardDownloads pass
+NoInvisibleRule pass
+DisabledShowStaysOff pass
+UnsubscribedCardStaysHidden pass
+ResubscribedShowComesBack pass
+OneCardPerShow pass
+MovingCardKept pass

@@ -1,0 +1,15 @@
+KeysFlipWithRule pass
+RuleNewOnlyCommitted pass
+CommittedIsWhole pass
+NoneLeftBehind pass
+RolledBackIsWhole pass
+NeverBlockedBySelf pass
+ForeignUntouched pass
+MovedNeverFollowed pass
+CleanOnlyEmpty pass
+NeverCommitted fail
+NeverRolledBack fail
+NeverNameTaken fail
+NeverMovedElsewhere fail
+NeverUnconfirmed fail
+NeverCleaned pass

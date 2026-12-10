@@ -71,6 +71,18 @@
                       kept downloading what another feed brought
                       (UnsubscribeKeepDisables = FALSE)
 
+     StartMove        with the file ledger, a card edit of title, season,
+                      year or offset that opens a RELOCATE op of the show
+                      (services/relocate.py RelocateService.start); FinishMove
+                      its commit or rollback. While it runs, HardDelete,
+                      Unsubscribe (bury_rule, and unsubscribe_card first),
+                      Merge and Undo of the card answer 409 relocating
+                      (relocating_cards_of, in their queue turn); a disable
+                      that keeps the files and UnsubscribeKeep go on. A feed
+                      delete or recreate with the card's files is refused the
+                      same way (stale-view). RelocateGuard = FALSE is the code
+                      before Wave 2's guards (BangumiLifecycleBeforeRelocateGuard)
+
    What the WebUI shows (repositories/bangumi.py get_listed, get_pending_review,
    webui/src/store/bangumi.ts) and what the refresh downloads
    (repositories/torrent.py _subscribable) are the operators below.
@@ -102,6 +114,8 @@ CONSTANTS
     ReviveShownFirst,          \* revive a shown disabled card before a hidden one
     EnableRefusesTakenShow,    \* enable refuses a show another shown card holds
     GlobalQueue,               \* nothing runs between a check and its write
+    RelocateGuard,             \* delete, unsubscribe, merge and undo refuse a card that is moving
+    Movable,                   \* rules a card edit may move (model size: {} outside the relocate configs)
     MaxMerges                  \* bound on merge history rows (model size only)
 
 None == 0
@@ -109,8 +123,11 @@ None == 0
 \* Mikan identity. Rules are positive ids, so 0 never clashes with one.
 Key(r) == IF r \in SameShow THEN 0 ELSE r
 
-VARIABLES exists, deleted, active, pending, merges, off, on, unsub, inflight
-vars == <<exists, deleted, active, pending, merges, off, on, unsub, inflight>>
+VARIABLES exists, deleted, active, pending, merges, off, on, unsub, inflight, moving
+vars == <<exists, deleted, active, pending, merges, off, on, unsub, inflight, moving>>
+
+\* The card is free of a running RELOCATE (or the guard is off).
+Still(r) == RelocateGuard => r \notin moving
 
 NoOp == [op |-> "none", r |-> 0, s |-> 0]
 Rows == <<exists, deleted, active, pending, merges, off, on, unsub>>
@@ -153,6 +170,7 @@ Init ==
     /\ on = {}
     /\ unsub = {}
     /\ inflight = NoOp
+    /\ moving = {}
 
 Create(r) ==
     /\ ~exists[r]
@@ -270,6 +288,7 @@ EnableWrite ==
 
 Merge(w, l) ==
     /\ w # l /\ exists[w] /\ exists[l]
+    /\ Still(w) /\ Still(l)
     /\ ~Blacklisted(w, l)
     /\ deleted' = [deleted EXCEPT ![l] = TRUE]
     /\ active' = [active EXCEPT ![l] = FALSE]
@@ -283,6 +302,7 @@ Undo(i) ==
     /\ ~merges[i].undone
     /\ merges[i].w # None /\ merges[i].l # None
     /\ ~Blocked(i)
+    /\ Still(merges[i].w) /\ Still(merges[i].l)
     /\ LET l == merges[i].l IN
          /\ ~merges[i].sd => ~Taken(l)
          /\ UndoRefusesTakenShow => ~ShownElsewhere(l)
@@ -305,7 +325,7 @@ DeleteRow(r) ==
     /\ unsub' = unsub \ {r}
 
 HardDelete(r) ==
-    /\ exists[r]
+    /\ exists[r] /\ Still(r)
     /\ DeleteRow(r)
     \* D2: deleting a rule says the user accepts it coming back
     /\ off' = off \ {Key(r)}
@@ -314,7 +334,7 @@ HardDelete(r) ==
 \* Stop the source and drop the card with its files: the user wants no more
 \* episodes of this show.
 Unsubscribe(r) ==
-    /\ exists[r]
+    /\ exists[r] /\ Still(r)
     /\ ~IsLoser(r)
     \* unsubscribe_card refuses a disabled card whose show another card has on
     /\ deleted[r] => ~Taken(r)
@@ -343,21 +363,36 @@ UnsubscribeKeep(r) ==
 \* The queue: while a check waits for its write, nothing else runs.
 QueueFree == GlobalQueue => inflight = NoOp
 
+\* A card edit opens a RELOCATE of the card's show; its commit or rollback ends it.
+StartMove(r) ==
+    /\ r \in Movable /\ exists[r] /\ ~IsLoser(r) /\ ~Buried(r) /\ r \notin moving
+    /\ moving' = moving \cup {r}
+    /\ UNCHANGED Rows
+
+FinishMove(r) ==
+    /\ r \in moving
+    /\ moving' = moving \ {r}
+    /\ UNCHANGED Rows
+
 Next ==
-    \/ \E r \in Rules : EnableCheck(r)
-    \/ EnableWrite
-    \/ \E r \in Rules : SubscribeCheck(r)
-    \/ SubscribeWrite
+    \/ /\ UNCHANGED moving
+       /\ \/ \E r \in Rules : EnableCheck(r)
+          \/ EnableWrite
+          \/ \E r \in Rules : SubscribeCheck(r)
+          \/ SubscribeWrite
+          \/ /\ QueueFree
+             /\ UNCHANGED inflight
+             /\ \/ \E r \in Rules : RefreshCreates(r)
+                \/ \E r \in Rules : ActivatePending(r)
+                \/ \E r \in Rules : Disable(r)
+                \/ \E w, l \in Rules : Merge(w, l)
+                \/ \E i \in 1..MaxMerges : Undo(i)
+                \/ \E r \in Rules : HardDelete(r)
+                \/ \E r \in Rules : Unsubscribe(r)
+                \/ \E r \in Rules : UnsubscribeKeep(r)
     \/ /\ QueueFree
        /\ UNCHANGED inflight
-       /\ \/ \E r \in Rules : RefreshCreates(r)
-          \/ \E r \in Rules : ActivatePending(r)
-          \/ \E r \in Rules : Disable(r)
-          \/ \E w, l \in Rules : Merge(w, l)
-          \/ \E i \in 1..MaxMerges : Undo(i)
-          \/ \E r \in Rules : HardDelete(r)
-          \/ \E r \in Rules : Unsubscribe(r)
-          \/ \E r \in Rules : UnsubscribeKeep(r)
+       /\ \E r \in Rules : StartMove(r) \/ FinishMove(r)
 
 Bound == Len(merges) <= MaxMerges
 
@@ -407,6 +442,10 @@ OneCardPerShow ==
 \* A card the user unsubscribed without keeping stays out of every list.
 UnsubscribedCardStaysHidden ==
     \A r \in unsub : exists[r] => ~Listed(r) /\ ~InPendingList(r)
+
+\* A card whose files a RELOCATE moves keeps its row, its files and its own
+\* history: it is never deleted, buried or merged into another meanwhile.
+MovingCardKept == \A r \in moving : exists[r] /\ ~Buried(r) /\ ~IsLoser(r)
 
 \* A show the user disabled gets no new episodes until the user turns it back
 \* on (enables it, adds it again, deletes the rule, or undoes the merge).

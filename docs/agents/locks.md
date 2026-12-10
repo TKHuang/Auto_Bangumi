@@ -25,6 +25,14 @@ Every change that adds, deletes, moves or renames a downloader task or file hold
 - Never await the downloader with a write pending: read, commit, call the downloader, then make a short write and commit. SQLite has one write lock, and a WebUI write that waits for it past `busy_timeout` fails with `database is locked`. A downloader that answers a delete with False raises `DownloaderRefused`: keep the rows and the card, answer 502, and let the owner retry.
 - Do not undo a submit after the fact instead of waiting: the downloader matches tasks by hash, so the undo also removes a task the user or another subscription added for that hash meanwhile.
 
+## A show being relocated
+
+With the file ledger a card edit of title, season, year or offset opens one RELOCATE op of the series (`services/relocate.py`, `docs/agents/series-and-season.md`). It holds the lane only while it opens the op: the op then runs in the ledger tick, and the series is held by the op itself, not by a lock. `relocating_series(session)` (the series of every unfinished RELOCATE) is that hold; read it in the same queue turn as the write it guards.
+
+- The tidy leaves a relocating series alone (`TidyService.tidy`, `_read`): its new downloads wait in the inbox until the op commits or rolls back.
+- A change that deletes the card or its files, merges it or undoes its merge refuses a relocating card with 409 `relocating` in its queue turn, before any downloader call: `delete_rule(s)`, `disable_rule(s)` with files, `bury_rule` (and `unsubscribe_card` before it calls Mikan), an unsubscribe that deletes a feed with its cards' files (`subscription._stop_feed`), `merge` and `undo`, `delete_feed(s)` with files (`refuse_relocating`) and a recreate (`collector._read_old_cards`). A disable that keeps the files and a database-only edit go on. Add the same check to any new change of that kind (`bangumi-lifecycle` `MovingCardKept`).
+- A second location edit of the show answers 409 `relocating` (`stale-view` `OneMoveAtATime`).
+
 ## Lock order
 
 A feed's reservation (`rss_lock`), then a Mikan show (`subscription._one_show`), then the lane, then the queue. Taking the lane while holding the queue raises: it would wait for a lane holder that waits for the queue.

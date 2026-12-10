@@ -1,0 +1,3 @@
+NeverBlockedBySelf fail
+NeverRolledBack pass
+RuleNewOnlyCommitted pass

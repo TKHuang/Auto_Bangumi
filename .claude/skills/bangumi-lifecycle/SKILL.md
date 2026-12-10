@@ -1,6 +1,6 @@
 ---
 name: bangumi-lifecycle
-description: Model-check (TLA+) the life of a bangumi rule (deleted, active and pending_review flags, merge and undo) against what the WebUI lists and what the refresh downloads. Use before and after changing services/bangumi_rules.py enable/disable/delete, services/bangumi_merge.py merge/undo, repositories/bangumi.py get_listed / get_pending_review / activate_pending, repositories/torrent.py _subscribable, services/pipeline/rss_pipeline.py bangumi creation, or webui/src/store/bangumi.ts.
+description: Model-check (TLA+) the life of a bangumi rule (deleted, active and pending_review flags, merge and undo) against what the WebUI lists and what the refresh downloads. Use before and after changing services/bangumi_rules.py enable/disable/delete, services/bangumi_merge.py merge/undo, repositories/bangumi.py get_listed / get_pending_review / activate_pending, repositories/torrent.py _subscribable, services/pipeline/rss_pipeline.py bangumi creation, webui/src/store/bangumi.ts, or the relocating guards (services/relocate.py relocating_cards_of / relocating_refusal / refuse_relocating in delete, bury_rule, unsubscribe_card, merge, undo).
 ---
 
 # Bangumi rule lifecycle (TLA+)
@@ -18,6 +18,7 @@ A bangumi's state is three flags on its row plus the merge history. No code name
 | `UnsubscribedCardStaysHidden` | A card unsubscribed without keeping it stays out of every list. | A card the user removed comes back. |
 | `ResubscribedShowComesBack` | A show the user subscribes again on purpose downloads again. | The tombstone the unsubscribe left blocks the show forever. |
 | `OneCardPerShow` | The WebUI lists at most one card per Mikan identity. | Two cards of one show, one of them dead. |
+| `MovingCardKept` | A card whose files a RELOCATE moves (a card edit of title, season, year or offset with the file ledger) is never deleted, buried or merged into another until the move commits or rolls back. | The delete trashes files the op is moving, or the merge moves its torrents away, and the op stops for good. |
 
 ## Run
 
@@ -30,6 +31,7 @@ Several minutes (TLC runs once per rule and config). Each config has its own `.e
 - `BangumiLifecycle.cfg`: 3 rules, each its own show, up to 2 merges.
 - `BangumiLifecycleSameShow.cfg`: rules 1 and 2 share one Mikan identity `(series_id, mikan_subgroup_id)`, so the partial UNIQUE index and the tombstones matter.
 - `BangumiLifecycleSameShowNoMerge.cfg`: the same without merges.
+- `BangumiLifecycleRelocate.cfg`: 2 rules, 1 merge, and rule 1 may be moved by a RELOCATE (`Movable = {1}`; every other config has `Movable = {}`, so the move adds no states there).
 - The `Before*` configs each switch one fix off and expect the rule it fixed to fail:
   - `BeforeF1` (`RefreshSkipsDisabled = FALSE`): `DisabledShowStaysOff` (disable, then the refresh builds a second rule).
   - `BeforeBury` (`UnsubscribeBuries = FALSE`): `DisabledShowStaysOff` (the deleted row is built again from MyBangumi).
@@ -38,6 +40,7 @@ Several minutes (TLC runs once per rule and config). Each config has its own `.e
   - `BeforeKeepStops` (`UnsubscribeKeepDisables = FALSE`): `DisabledShowStaysOff` (a kept card only lost its feed).
   - `BeforeReviveShownFirst` (`ReviveShownFirst = FALSE`): `OneCardPerShow` (a show with a disabled card and a hidden tombstone revives the hidden one).
   - `BeforeEnableGuard` (`EnableRefusesTakenShow = FALSE`): `OneCardPerShow` (a stale page enables a buried card beside the disabled card a merge undo brought back).
+  - `BeforeRelocateGuard` (`RelocateGuard = FALSE`, before Wave 2's guards, on `BangumiLifecycleRelocate.cfg`): `MovingCardKept` (a delete, an unsubscribe that drops the card, or a merge of a card that is moving).
   - `BeforeQueue` (`GlobalQueue = FALSE`, the code before the one change queue): `OneCardPerShow` (a subscribe chose to create or revive a card, another session built, disabled or un-merged a card of the show, the subscribe wrote; F1 of the second re-check is the revive case: a re-subscribe picked a buried card and a merge undo brought the hidden loser back before the revive wrote), `MergedLoserNeverDownloads` and `NoInvisibleRule` (another session merges the card away between an enable's check and its write), `ResubscribedShowComesBack` (another session disables the card a subscribe found on).
 
 Exit 0 means every rule ended as its `.expected` says. Read every result with the `/statechart` skill: give it `model/BangumiLifecycle.tla`, `model/chart/BangumiLifecycle.cfg` (2 rules, 1 merge, small enough to draw) and `model/view.mjs`. It shows the life of rule 1 in the WebUI's words.
@@ -68,6 +71,7 @@ None. The earlier findings were fixed and their rules now pass:
 | `Merge` | `services/bangumi_merge.py` `BangumiMergeService.merge`; `merge_history.is_pair_blacklisted` |
 | `Undo` (`UndoRefusesTakenShow`) | `undo_and_commit` -> `BangumiMergeService.undo` (restores `deleted` and `active` from `loser_snapshot`; the merge record's `sd`/`sa`); `merge_history.find_cascade_blockers`; refuses while another shown card holds the loser's identity (`_refuse_taken_show`: `cards_of_identity`, in the same queue turn as the write, so one step) |
 | `HardDelete` | `bangumi_rules.py` `_delete_rule` -> `delete_one`; merge-history FKs set NULL (migration 0010) |
+| `StartMove`, `FinishMove` (`RelocateGuard`) | `services/relocate.py` `RelocateService.start` opens a RELOCATE op (202), its commit or rollback ends it. While it runs `relocating_cards_of` refuses with 409 `relocating`, in the same queue turn as the write: `delete_rule(s)`, `disable_rule(s)` with files, `bury_rule` (and `unsubscribe_card` before it calls Mikan, `_stop_feed` for a feed), `merge` and `undo` (`bangumi_merge.py`), and a feed delete or recreate with the card's files (`rss_feeds.delete_feed(s)`, `collector._read_old_cards`) |
 | `Listed`, `InPendingList` | `repositories/bangumi.py` `get_listed`, `get_pending_review`; `webui/src/store/bangumi.ts` |
 | `Downloads` | `repositories/torrent.py` `_subscribable` |
 

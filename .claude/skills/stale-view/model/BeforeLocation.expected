@@ -1,0 +1,8 @@
+# Wave 2: a location edit that skips the version and the running move in
+# its queue turn opens a move from a card state the popup did not show, or
+# a second move of a card while one runs.
+TypeOK pass
+NoUnseenCardDeleted pass
+OldTabNeverDeletes pass
+MoveFromWhatWasSeen fail
+OneMoveAtATime fail

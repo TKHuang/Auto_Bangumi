@@ -4,3 +4,5 @@
 TypeOK pass
 NoUnseenCardDeleted fail
 OldTabNeverDeletes fail
+MoveFromWhatWasSeen pass
+OneMoveAtATime pass

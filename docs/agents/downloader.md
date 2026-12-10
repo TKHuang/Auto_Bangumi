@@ -33,7 +33,7 @@ A rollback (`undo_submitted`, `tracked_for_rollback`) removes only those hashes,
 
 ## Move
 
-`move_torrent` returns the hashes it moved, or None on failure. The caller records the new folder with `TorrentRepository.record_moved`. On None the bangumi update writes nothing and returns 502, so saving the same new folder again retries the move. With PikPak it moves nothing and returns `[]`: files are the ledger's and are never found by a folder or a name. No ledger op moves files already placed yet, so with the file ledger `update_rule` never calls it: a title, season, year or offset change of a show with downloads answers 409 `needs_reseason` (`docs/agents/series-and-season.md`).
+`move_torrent` returns the hashes it moved, or None on failure. The caller records the new folder with `TorrentRepository.record_moved`. On None the bangumi update writes nothing and returns 502, so saving the same new folder again retries the move. With PikPak it moves nothing and returns `[]`: files are the ledger's and are never found by a folder or a name. With the file ledger `update_rule` never calls it: a title, season, year or offset change of a show with placed files moves them by file ID in one RELOCATE op of the ledger (`services/relocate.py`, `docs/agents/series-and-season.md`).
 
 ## Delete
 

@@ -1,0 +1,313 @@
+---------------------------- MODULE LedgerRelocate ----------------------------
+(* One RELOCATE op of a series (services/relocate.py, the executor's RELOCATE
+   branches): the series' placed files move by file ID from the old Season
+   folder to the new one under new names, every file first into the op's own
+   prepared/ folder (phase 1), then each to its new place (phase 2). PikPak
+   lands a move late, may never confirm one (write_unconfirmed), and lands a
+   move onto a taken name as "(1)". Before the commit the owner may drop a
+   file under a new name, or move one of the series' files away; the tidy
+   may place a new episode; the owner may retry or roll back a stopped op.
+   After the commit, the cleanup trashes the old Season folder only when a
+   full walk finds no file in it. The executor keeps no memory between
+   actions (a crash anywhere is a no-op): every decision reads the database
+   (step states) and the cloud (loc). *)
+EXTENDS Naturals, Sequences, FiniteSets
+
+CONSTANTS
+    SAME_FOLDER,   \* an offset-only edit: the old and the new Season folder are one; V1's new name is V2's old one
+    SHELF_AND_SUB, \* the files are V1 (official), its subtitle S and a shelved version B in .versions/, not V1 and V2
+    DIRECT_ORDER,  \* strawman: each file straight to its new place, one after the other (no evacuation to prepared/ first)
+    FLIP_AT_OPEN,  \* strawman (shape B): the rule and slot keys change when the op opens, not in its commit turn
+    TIDY_GATED,    \* the tidy leaves a series with an unfinished RELOCATE alone (TidyService's series gate)
+    PER_FILE_COMP, \* strawman: the other kinds' _compensate, one step per file from its first step, later file first
+    CLEAN_UNWALKED \* strawman: the cleanup trashes the old Season folder without a full walk
+
+Files == IF SHELF_AND_SUB THEN {"V1", "S", "B"} ELSE {"V1", "V2"}
+Old   == "S1"
+New   == IF SAME_FOLDER THEN "S1" ELSE "S2"
+OldShelf == "S1/.versions"
+NewShelf == IF SAME_FOLDER THEN "S1/.versions" ELSE "S2/.versions"
+Prep  == "prep"
+Away  == "away"
+
+Home(f, season, shelf) == IF f = "B" THEN shelf ELSE season
+OldName == [f \in Files |-> CASE f = "V1" -> "e1" [] f = "V2" -> "e2" [] f = "S" -> "e1.srt" [] f = "B" -> "e1 - B"]
+NewName == [f \in Files |-> IF SAME_FOLDER
+                              THEN (CASE f = "V1" -> "e2" [] f = "V2" -> "e3" [] f = "S" -> "e2.srt" [] f = "B" -> "e2 - B")
+                              ELSE (CASE f = "V1" -> "n1" [] f = "V2" -> "n2" [] f = "S" -> "n1.srt" [] f = "B" -> "n1 - B")]
+OldPos(f) == <<Home(f, Old, OldShelf), OldName[f]>>
+NewPos(f) == <<Home(f, New, NewShelf), NewName[f]>>
+PrepPos(f) == <<Prep, NewName[f]>>
+AwayPos(f) == <<Away, OldName[f]>>
+Suffixed(p) == <<p[1], "taken(1)">>
+
+Order == IF SHELF_AND_SUB THEN <<"V1", "S", "B">> ELSE <<"V1", "V2">>
+K == Len(Order)
+
+\* The op's steps, in order (domain/relocate.py plan_relocate).
+Forward ==
+    IF DIRECT_ORDER
+    THEN [i \in 1..K |-> [f |-> Order[i], from |-> OldPos(Order[i]), to |-> NewPos(Order[i])]]
+    ELSE [i \in 1..(2 * K) |->
+            IF i <= K THEN [f |-> Order[i], from |-> OldPos(Order[i]), to |-> PrepPos(Order[i])]
+            ELSE [f |-> Order[i - K], from |-> PrepPos(Order[i - K]), to |-> NewPos(Order[i - K])]]
+N == Len(Forward)
+
+VARIABLES
+    loc,        \* each file's place in the cloud; "X" the owner's file, "T" the tidy's new episode
+    inflight,   \* a write PikPak accepted and has not landed: the place it goes, or <<>>
+    step,       \* forward step states
+    comp,       \* compensation steps (a sequence of [f, from, to, st])
+    opState,    \* "none" "planned" "running" "needs_owner" "rolling_back" "committed" "rolled_back"
+    stopCode,   \* why the op stopped
+    stopHolder, \* the file that held the name of a name_taken stop
+    rule,       \* the series' season/offset/title: "old" or "new"
+    keys,       \* the slots' (season, episode_key): "old" or "new"
+    dropped,    \* the owner dropped a file
+    tidied,     \* the tidy placed the new episode
+    away,       \* the series' file the owner moved out of the library, or ""
+    cleanup,    \* the old Season folder: "none" "kept" "trashed"
+    binned      \* the files that were in the old Season folder when it was trashed
+
+vars == <<loc, inflight, step, comp, opState, stopCode, stopHolder, rule, keys, dropped, tidied, away,
+          cleanup, binned>>
+ops == <<step, comp, opState, stopCode, stopHolder, rule, keys>>
+world == <<dropped, tidied, away, cleanup, binned>>
+
+All == Files \cup {"X", "T"}
+Absent == <<"", "">>
+
+Init ==
+    /\ loc = [g \in All |-> IF g \in Files THEN OldPos(g) ELSE Absent]
+    /\ inflight = [g \in Files |-> <<>>]
+    /\ step = [i \in 1..N |-> "pending"]
+    /\ comp = << >>
+    /\ opState = "none"
+    /\ stopCode = "" /\ stopHolder = ""
+    /\ rule = "old" /\ keys = "old"
+    /\ dropped = FALSE /\ tidied = FALSE /\ away = ""
+    /\ cleanup = "none" /\ binned = {}
+
+HolderOf(p, f) == {g \in All \ {f} : loc[g] = p}
+Unfinished == opState \in {"planned", "running", "needs_owner", "rolling_back"}
+
+\* The edit: preflight passed, op written with every step and its claims.
+Open ==
+    /\ opState = "none"
+    /\ opState' = "planned"
+    /\ IF FLIP_AT_OPEN THEN rule' = "new" /\ keys' = "new" ELSE UNCHANGED <<rule, keys>>
+    /\ UNCHANGED <<loc, inflight, step, comp, stopCode, stopHolder>> /\ UNCHANGED world
+
+Start ==
+    /\ opState = "planned"
+    /\ opState' = "running"
+    /\ UNCHANGED <<loc, inflight, step, comp, stopCode, stopHolder, rule, keys>> /\ UNCHANGED world
+
+Stop(code, holder) ==
+    /\ opState' = "needs_owner" /\ stopCode' = code /\ stopHolder' = holder
+
+\* The first forward step not verified, as the executor reads it.
+Next1 == CHOOSE i \in 1..N : step[i] # "verified" /\ \A j \in 1..(i-1) : step[j] = "verified"
+
+\* One pass of the executor on the current step: a step it sent is read back
+\* (verified once landed, else it waits); a pending one is checked, then sent.
+Work ==
+    /\ opState = "running"
+    /\ \E i \in 1..N : step[i] # "verified"
+    /\ LET i == Next1
+           s == Forward[i]
+           f == s.f IN
+       IF step[i] = "sent"
+       THEN /\ inflight[f] = <<>>
+            /\ IF loc[f] = s.to
+               THEN /\ step' = [step EXCEPT ![i] = "verified"] /\ UNCHANGED <<opState, stopCode, stopHolder>>
+               ELSE IF loc[f] = Suffixed(s.to)
+               THEN /\ Stop("name_taken", "suffix") /\ step' = [step EXCEPT ![i] = "failed"]
+               ELSE /\ Stop("moved_elsewhere", "") /\ step' = [step EXCEPT ![i] = "failed"]
+            /\ UNCHANGED inflight
+       ELSE IF loc[f] = s.to
+       THEN /\ step' = [step EXCEPT ![i] = "verified"]
+            /\ UNCHANGED <<opState, stopCode, stopHolder, inflight>>
+       ELSE IF loc[f] # s.from
+       THEN /\ Stop("moved_elsewhere", "") /\ step' = [step EXCEPT ![i] = "failed"] /\ UNCHANGED inflight
+       ELSE IF s.to[1] # Prep /\ HolderOf(s.to, f) # {}
+       THEN /\ Stop("name_taken", CHOOSE g \in HolderOf(s.to, f) : TRUE)
+            /\ step' = [step EXCEPT ![i] = "failed"] /\ UNCHANGED inflight
+       ELSE /\ step' = [step EXCEPT ![i] = "sent"]
+            /\ inflight' = [inflight EXCEPT ![f] = s.to]
+            /\ UNCHANGED <<opState, stopCode, stopHolder>>
+    /\ UNCHANGED <<loc, comp, rule, keys>> /\ UNCHANGED world
+
+\* PikPak runs an accepted move; onto a taken name it lands as "(1)".
+Land(f) ==
+    /\ inflight[f] # <<>>
+    /\ LET p == inflight[f] IN
+       loc' = [loc EXCEPT ![f] = IF HolderOf(p, f) # {} THEN Suffixed(p) ELSE p]
+    /\ inflight' = [inflight EXCEPT ![f] = <<>>]
+    /\ UNCHANGED ops /\ UNCHANGED world
+
+\* A move PikPak accepted is not read back within PASSES_FOR_OWNER passes:
+\* the op stops write_unconfirmed and its step stays sent.
+Unconfirmed(f) ==
+    /\ opState \in {"running", "rolling_back"}
+    /\ inflight[f] # <<>>
+    /\ Stop("write_unconfirmed", "")
+    /\ UNCHANGED <<loc, inflight, step, comp, rule, keys>> /\ UNCHANGED world
+
+\* The commit turn: every step verified; the rule and every slot key flip together.
+Commit ==
+    /\ opState = "running"
+    /\ \A i \in 1..N : step[i] = "verified"
+    /\ opState' = "committed"
+    /\ rule' = "new" /\ keys' = "new"
+    /\ UNCHANGED <<loc, inflight, step, comp, stopCode, stopHolder>> /\ UNCHANGED world
+
+\* The owner's retry: failed steps are sent again from where things are read now.
+Retry ==
+    /\ opState = "needs_owner"
+    /\ comp = << >>
+    /\ step' = [i \in 1..N |-> IF step[i] = "failed" THEN "pending" ELSE step[i]]
+    /\ opState' = "running" /\ stopCode' = "" /\ stopHolder' = ""
+    /\ UNCHANGED <<loc, inflight, comp, rule, keys>> /\ UNCHANGED world
+
+\* The owner's rollback of a stopped op with no step sent (writes_may_land).
+Touched(i) == step[i] \notin {"pending"}
+RevTouched == SelectSeq([k \in 1..N |-> N + 1 - k], LAMBDA i : Touched(i))
+Rollback ==
+    /\ opState = "needs_owner"
+    /\ comp = << >>
+    /\ \A i \in 1..N : step[i] # "sent"
+    /\ \E i \in 1..N : Touched(i)
+    /\ comp' = IF PER_FILE_COMP
+               THEN \* one step per touched file, back from wherever, to its old place; later file first
+                    LET fs == {Forward[i].f : i \in {j \in 1..N : Touched(j)}}
+                        order == SelectSeq([k \in 1..K |-> Order[K + 1 - k]], LAMBDA g : g \in fs) IN
+                    [k \in 1..Len(order) |-> [f |-> order[k], from |-> <<"*", "*">>, to |-> OldPos(order[k]),
+                                              st |-> "pending"]]
+               ELSE [k \in 1..Len(RevTouched) |->
+                       [f |-> Forward[RevTouched[k]].f, from |-> Forward[RevTouched[k]].to,
+                        to |-> Forward[RevTouched[k]].from, st |-> "pending"]]
+    /\ opState' = "rolling_back" /\ stopCode' = "" /\ stopHolder' = ""
+    /\ UNCHANGED <<loc, inflight, step, rule, keys>> /\ UNCHANGED world
+
+NextC == CHOOSE k \in 1..Len(comp) : comp[k].st # "verified" /\ \A j \in 1..(k-1) : comp[j].st = "verified"
+
+CompWork ==
+    /\ opState = "rolling_back"
+    /\ \E k \in 1..Len(comp) : comp[k].st # "verified"
+    /\ LET k == NextC
+           c == comp[k]
+           f == c.f IN
+       IF c.st = "sent"
+       THEN /\ inflight[f] = <<>>
+            /\ IF loc[f] = c.to
+               THEN /\ comp' = [comp EXCEPT ![k].st = "verified"] /\ UNCHANGED <<opState, stopCode, stopHolder>>
+               ELSE /\ Stop("comp_blocked", "") /\ comp' = [comp EXCEPT ![k].st = "pending"]
+            /\ UNCHANGED inflight
+       ELSE IF loc[f] = c.to
+       THEN /\ comp' = [comp EXCEPT ![k].st = "verified"]
+            /\ UNCHANGED <<opState, stopCode, stopHolder, inflight>>
+       ELSE IF loc[f] = Suffixed(c.to) \/ (c.from # <<"*", "*">> /\ loc[f] \notin {c.from, Suffixed(c.from)})
+                \/ loc[f][1] = Away
+       THEN /\ Stop("comp_blocked", "") /\ UNCHANGED <<comp, inflight>>
+       ELSE IF c.to[1] # Prep /\ HolderOf(c.to, f) # {}
+       THEN /\ Stop("name_taken", CHOOSE g \in HolderOf(c.to, f) : TRUE) /\ UNCHANGED <<comp, inflight>>
+       ELSE /\ comp' = [comp EXCEPT ![k].st = "sent"]
+            /\ inflight' = [inflight EXCEPT ![f] = c.to]
+            /\ UNCHANGED <<opState, stopCode, stopHolder>>
+    /\ UNCHANGED <<loc, step, rule, keys>> /\ UNCHANGED world
+
+RetryComp ==
+    /\ opState = "needs_owner" /\ comp # << >>
+    /\ opState' = "rolling_back" /\ stopCode' = "" /\ stopHolder' = ""
+    /\ UNCHANGED <<loc, inflight, step, comp, rule, keys>> /\ UNCHANGED world
+
+RolledBack ==
+    /\ opState = "rolling_back"
+    /\ \A k \in 1..Len(comp) : comp[k].st = "verified"
+    /\ opState' = "rolled_back"
+    /\ UNCHANGED <<loc, inflight, step, comp, stopCode, stopHolder, rule, keys>> /\ UNCHANGED world
+
+\* The owner drops a file of their own under a new name before the commit.
+Drop ==
+    /\ ~dropped /\ opState \in {"planned", "running", "needs_owner"}
+    /\ \E f \in Files : HolderOf(NewPos(f), "X") = {} /\ loc' = [loc EXCEPT !["X"] = NewPos(f)]
+    /\ dropped' = TRUE
+    /\ UNCHANGED <<inflight>> /\ UNCHANGED ops /\ UNCHANGED <<tidied, away, cleanup, binned>>
+
+\* The owner moves one of the series' files out of the library before the
+\* commit (no move of it in flight: PikPak would then land that move after).
+MoveAway ==
+    /\ away = "" /\ Unfinished
+    /\ \E f \in Files :
+        /\ inflight[f] = <<>>
+        /\ loc' = [loc EXCEPT ![f] = AwayPos(f)]
+        /\ away' = f
+    /\ UNCHANGED <<inflight>> /\ UNCHANGED ops /\ UNCHANGED <<dropped, tidied, cleanup, binned>>
+
+\* The tidy places a new episode into the Season folder the rule names now.
+TidyPlace ==
+    /\ ~tidied /\ opState # "none"
+    /\ TIDY_GATED => opState \in {"committed", "rolled_back"}
+    /\ LET p == <<IF rule = "new" THEN New ELSE Old, "e9">> IN
+       /\ HolderOf(p, "T") = {}
+       /\ loc' = [loc EXCEPT !["T"] = p]
+    /\ tidied' = TRUE
+    /\ UNCHANGED <<inflight>> /\ UNCHANGED ops /\ UNCHANGED <<dropped, away, cleanup, binned>>
+
+\* After the commit (clean_old_folders): a full walk of the old Season folder,
+\* .versions/ too; empty, it goes to the trash, else it is kept for good.
+InOld == {g \in All : loc[g][1] \in {Old, OldShelf}}
+Clean ==
+    /\ opState = "committed" /\ cleanup = "none" /\ ~SAME_FOLDER
+    /\ IF CLEAN_UNWALKED \/ InOld = {}
+       THEN cleanup' = "trashed" /\ binned' = InOld
+       ELSE cleanup' = "kept" /\ UNCHANGED binned
+    /\ UNCHANGED <<loc, inflight>> /\ UNCHANGED ops /\ UNCHANGED <<dropped, tidied, away>>
+
+Next ==
+    \/ Open \/ Start \/ Work \/ Commit \/ Retry \/ Rollback \/ CompWork \/ RetryComp \/ RolledBack
+    \/ Drop \/ MoveAway \/ TidyPlace \/ Clean
+    \/ \E f \in Files : Land(f) \/ Unconfirmed(f)
+
+Spec == Init /\ [][Next]_vars
+
+\* ---- Rules ----
+
+\* The series' rule and its slots' keys name where the episodes are: they
+\* change together, and only in the commit turn.
+KeysFlipWithRule == keys = rule
+RuleNewOnlyCommitted == rule = "new" => opState = "committed"
+
+\* A committed op left every file at its new place under its new name, but
+\* one the owner moved out of the library (MovedNeverFollowed keeps it there).
+CommittedIsWhole == opState = "committed" => \A f \in Files \ {away} : loc[f] = NewPos(f)
+
+\* Nothing the series owns is left in the old Season folder once committed.
+NoneLeftBehind ==
+    (opState = "committed" /\ ~SAME_FOLDER) => \A g \in Files \cup {"T"} : loc[g][1] \notin {Old, OldShelf}
+
+\* A rolled-back op put every file back, and the rule never changed.
+RolledBackIsWhole == opState = "rolled_back" => (\A f \in Files \ {away} : loc[f] = OldPos(f)) /\ rule = "old"
+
+\* The op never stops on a name its own file holds.
+NeverBlockedBySelf == ~(opState = "needs_owner" /\ stopHolder \in Files)
+
+\* A file of the owner is never moved by the op.
+ForeignUntouched == dropped => loc["X"][1] \in {New, NewShelf}
+
+\* A file the owner moved out of the library stays where the owner put it.
+MovedNeverFollowed == away # "" => loc[away] = AwayPos(away)
+
+\* The cleanup trashes the old Season folder only when no file is in it.
+CleanOnlyEmpty == binned = {}
+
+\* ---- Witnesses (expected to fail) ----
+NeverCommitted == opState # "committed"
+NeverRolledBack == opState # "rolled_back"
+NeverNameTaken == ~(opState = "needs_owner" /\ stopCode = "name_taken")
+NeverMovedElsewhere == ~(opState = "needs_owner" /\ stopCode = "moved_elsewhere")
+NeverUnconfirmed == ~(opState = "needs_owner" /\ stopCode = "write_unconfirmed")
+NeverCleaned == cleanup # "trashed"
+
+=============================================================================

@@ -1,0 +1,4 @@
+RuleNewOnlyCommitted fail
+RolledBackIsWhole fail
+KeysFlipWithRule pass
+CommittedIsWhole pass

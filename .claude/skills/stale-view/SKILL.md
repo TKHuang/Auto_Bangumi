@@ -1,6 +1,6 @@
 ---
 name: stale-view
-description: Model-check (TLA+) a destructive change sent from a page (delete a feed with its cards, re-create a feed's cards, delete or disable cards with files, unsubscribe) against what that page showed, while the refresh adds cards, edits rebind or change them, and other requests delete them; and a tab opened before the upgrade that sends no versions. Use before and after changing services/shown.py (Shown, require, shown_now, feed_targets), the version triggers (domain/models/versioning.py, migration 0018), GET /rss/targets, rss_feeds.delete_feed / delete_feeds (only=), collector FeedChoice / subscribe_season / subscribe_batch / collect_season, bangumi_rules delete/disable with shown, or the WebUI requests that send shown.
+description: Model-check (TLA+) a destructive change sent from a page (delete a feed with its cards, re-create a feed's cards, delete or disable cards with files, unsubscribe) against what that page showed, while the refresh adds cards, edits rebind or change them, and other requests delete them; and a tab opened before the upgrade that sends no versions. Use before and after changing services/shown.py (Shown, require, shown_now, feed_targets), the version triggers (domain/models/versioning.py, migration 0018), GET /rss/targets, rss_feeds.delete_feed / delete_feeds (only=), collector FeedChoice / subscribe_season / subscribe_batch / collect_season, bangumi_rules delete/disable with shown, a card edit of title, season, year or offset with the file ledger (update_rule's _is_stale, RelocateService.start, the relocating refusals), or the WebUI requests that send shown.
 ---
 
 # A change from a stale page (TLA+)
@@ -13,6 +13,9 @@ Every request that deletes, re-creates, rebinds or collects sends what the page 
 |---|---|---|
 | `NoUnseenCardDeleted` | Files and rows go only for a card the owner saw in the dialog, at the version seen. | You confirm deleting a feed with 2 shows; a card rebound to it or added by the refresh after the dialog opened is deleted with its files too (H1, H2). |
 | `OldTabNeverDeletes` | A request that sends no versions never deletes anything. | A tab open since before the upgrade deletes whatever the feed id names now (H5). |
+| `MoveFromWhatWasSeen` | A card edit of title, season, year or offset moves the files (a RELOCATE op) only from the card state the edit popup showed. | A stale popup moves the show's files to a folder named from a title or season the owner never saw. |
+| `OneMoveAtATime` | A card's files move by one op at a time. | A second edit while the first move runs plans from files that are half moved. |
+| `NeverMoving` | Witness: a location edit opens a move. | A rule that passes only because nothing happens. |
 | `TypeOK` | The state stays well formed. | |
 
 ## Run
@@ -21,12 +24,13 @@ Every request that deletes, re-creates, rebinds or collects sends what the page 
 scripts/formal/check.sh stale-view
 ```
 
-About 5 seconds. `StaleView.cfg` is the code now (every rule passes). The `Before*.cfg` configs turn one round-5 fix off and must fail the rule it protects:
+About a minute. `StaleView.cfg` is the code now (every rule passes, the witness fails). The `Before*.cfg` configs turn one round-5 fix off and must fail the rule it protects:
 
 | Config | Fix turned off | Fails |
 |---|---|---|
 | `BeforeVersion.cfg` | `VersionChecked = FALSE`: the server decided the targets from the database when the owner confirmed | `NoUnseenCardDeleted` (H1), `OldTabNeverDeletes` (H5) |
 | `BeforeScope.cfg` | `ScopeLocked = FALSE`: the versions matched, but the delete took the feed's cards when it ran | `NoUnseenCardDeleted` (H2) |
+| `BeforeLocation.cfg` | `LocationChecked = FALSE`: a location edit opens a move without its version and running-move checks | `MoveFromWhatWasSeen`, `OneMoveAtATime` |
 
 Read any result with `/statechart`: `model/StaleView.tla`, `model/chart/StaleView.cfg`, `model/view.mjs`.
 
@@ -40,6 +44,10 @@ Read any result with `/statechart`: `model/StaleView.tla`, `model/chart/StaleVie
 | `OtherDelete` | another delete, bury or recreate of one card |
 | `Check` | the request's queue turn: `shown_check.require(session, shown, feeds=..., cards=...)` |
 | `Delete` | `delete_feed_of(..., only=checked.cards)`, `FeedChoice` members, the cards a delete or disable named |
+| `OpenEdit` | the card's edit popup (`openEditPopup`), which sends back the `version` and `series_version` it read |
+| `EditLocation` | `update_rule` in its queue turn and the downloader lane: `_is_stale` (409 `version_conflict`), then `RelocateService.start` (409 `relocating` while a move of the show runs; 202 with the op) |
+| `CommitMove` | the executor's `_commit` → `commit_relocation`: the rule's new columns move its version (the version triggers) |
+| `Check` refusing a moving card | `relocating_cards_of` in the request's queue turn: `delete_rule(s)`, `disable_rule(s)` with files, `refuse_relocating` in `delete_feed(s)` with files, `_read_old_cards` of a recreate (409 `relocating`) |
 
 ## Keeping the model true
 
@@ -49,4 +57,4 @@ Read any result with `/statechart`: `model/StaleView.tla`, `model/chart/StaleVie
 
 ## Not covered
 
-One feed, three card ids, three versions, one request at a time. Not modeled: the Mikan side of an unsubscribe (`mikan-intent`), tombstones and revive (`bangumi-lifecycle`), the downloader's own folder rules (`torrent-download-locks`).
+One feed, three card ids, three versions, one request at a time; only card 1 is edited. Not modeled: the Mikan side of an unsubscribe (`mikan-intent`), tombstones and revive (`bangumi-lifecycle`), the downloader's own folder rules (`torrent-download-locks`).

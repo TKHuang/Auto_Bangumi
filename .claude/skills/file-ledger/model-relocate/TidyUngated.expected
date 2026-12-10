@@ -1,0 +1,4 @@
+NoneLeftBehind fail
+CommittedIsWhole pass
+RolledBackIsWhole pass
+CleanOnlyEmpty pass
