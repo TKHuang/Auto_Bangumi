@@ -13,9 +13,9 @@
                  with renamed_at set is never renamed, so never marked)
    Edit rule: services/bangumi_rules.py _update_rule
      EditSaves   rename_lock_guard() (409 when held), update_if_unchanged; when
-                 title or season changed: clear_rename_status (PENDING,
-                 renamed_at NULL) + commit, then rename_bangumi right away.
-                 An offset change is saved the same way, nothing is cleared.
+                 title, season or offset changed: clear_rename_status
+                 (PENDING, renamed_at NULL) + commit, then rename_bangumi
+                 right away (OffsetEditClears = TRUE).
      then UserReads / UserRenames / UserCommits = RenamerService.rename_bangumi
    Re-rename: services/bangumi_rules.py retrigger_rename (rename lock, clears
      and renames).

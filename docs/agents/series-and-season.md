@@ -10,18 +10,18 @@ Read this before you change how a series gets its season, the card edit (`servic
 
 ## Where a new series' season comes from
 
-- A new series takes the explicit season marker of the Mikan show title (`domain/parser/season.py` `season_from_title`: `第二季`, `S2`, `2nd Season`), else the torrent name's, else 1. `第3部分` is a part, not a season. The refresh and the enrichment retry (`services/pipeline/rss_pipeline.py` `_persist_resolved_item`) and the WebUI's analyse (`rss/analyser.py` `official_title_parser`) read it the same way.
-- The season the owner types in the add-RSS form wins over both: `torrent_to_data` applies it after the Mikan title.
+- A new series takes the explicit season marker of the Mikan show title (`domain/parser/season.py` `season_from_title`: `第二季`, `S2`, `2nd Season`, and `第一季`, `S01` or `1st Season` for 1), else the torrent name's, else 1. `第3部分` and `Part 3` are parts, not seasons. The refresh and the enrichment retry (`services/pipeline/rss_pipeline.py` `_persist_resolved_item`) and the WebUI's analyse (`rss/analyser.py` `official_title_parser`) read it the same way.
+- The season the owner types in the add-RSS form wins over both: `torrent_to_data` applies it after the Mikan title. A title the owner types does not: the Mikan title's season still applies.
 - A known series (found by `mikan_bangumi_id`) keeps its season whatever a feed item says. Its season is set once, when it is created; a later change would point its cards at a new, empty Season folder.
 - Not read as a season: `第2期`, `II-`, a bare trailing number, `R`.
 
 ## Folder names
 
-- One rule names a show's folder: `gen_root_path(base, title, year)` gives `<base>/<title>` or `<base>/<title> (<year>)`, with full-width replacements for `? * < > | " : / \`. A new series' `root_path` and a rule's save path (`gen_save_path`, `<root>/Season N`) both use it. Root paths stored before (spaces for those characters, such as `乱马1 2 第三季`) are not rewritten.
+- One rule names a show's folder: `gen_root_path(base, title, year)` gives `<base>/<title>` or `<base>/<title> (<year>)`, with full-width replacements for `? * < > | " : / \`. A new series' `root_path` and a rule's save path (`gen_save_path`, `<root>/Season N`) both use it. Every path that creates a series (a single feed, the aggregate refresh, Mikan search) passes the Mikan title unchanged, so one show gets one folder name. Root paths stored before (spaces for those characters, such as `乱马1 2 第三季`) are not rewritten.
 - A card without `path_override` saves to `<series.root_path>/Season <series.season>`.
 
 ## Changing a show's title, season, year or offset
 
-- qBittorrent: `update_rule` moves the files to the new folder (`move_torrent`, then a `path_override` to it) and renames them again.
-- File ledger (PikPak): a change of title, season, year or offset of a show with downloads (`SeriesRepository.holds_files`: an episode slot, a download attempt, or a torrent sent) answers 409 `needs_reseason`, saves nothing and calls no downloader. The ledger has no op yet that moves placed files, so saving would leave the old episodes in the old Season folder, put new ones in a new one and orphan the old slots. Without downloads only the database changes: no `path_override` is written, and the series folder follows a new title or year. Other fields save as usual.
+- qBittorrent: a change of title, season or year moves the files to the new folder (`move_torrent`, then a `path_override` to it). A change of title, season or offset also renames them again; a change of the year alone only moves the folder, since the year is not in a file name.
+- File ledger (PikPak): a change of title, season, year or offset of a show with downloads (`SeriesRepository.holds_files`: an episode slot, a download attempt, or a torrent sent) answers 409 `needs_reseason`, saves nothing and calls no downloader. The ledger has no op yet that moves placed files, so saving would leave the old episodes in the old Season folder, put new ones in a new one and orphan the old slots. Without downloads only the database changes: no `path_override` is written, and the series folder follows a new title or year. A change that would put the card in a Season folder another series saves to (`SeriesRepository.holds_folder`) answers 409 `folder_taken` and saves nothing. Other fields save as usual.
 - A ledger op that moves a show's placed files (RESEASON) will replace the 409.

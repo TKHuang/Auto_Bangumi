@@ -36,8 +36,8 @@ None. The offset finding (`DoneNamedForEpisode`) was fixed: `_update_rule` now c
 | `JobRenames` | `services/renamer.py` `_rename_torrent_files` -> `torrents_rename_file` -> `RenameOutcome` OK / CONFLICT / ERROR |
 | `JobCommits` | `renamer.py` `_rename`: OK -> DONE + `renamed_at`; CONFLICT -> CONFLICT; any other failure -> ERROR + `rename_error` (still picked up by `_unrenamed_base_stmt`, so retried every tick) |
 | (episode slots) | `renamer._plan_versions` -> `episode_slots.SlotPlanner`: a held release (`HOLD`) is written as CONFLICT, a standby, deferred or swap release (`STANDBY`, `DEFER`, `SWAP`) writes nothing; the swap marks its release DONE in `old_retired`, in the commit that records its file under the official name (`version_swap._old_retired`, under the rename lock). None of these marks a row DONE before its file holds the name, so the rules are unchanged; the swap itself is the `version-swap` model. |
-| `EditSaves` (`EditTakesRenameLock`, `OffsetEditClears`) | `services/bangumi_rules.py` `_update_rule`: `rename_lock_guard` (409 when held), `rename_fields_changed`, `clear_rename_status` + commit |
-| `UserReads/Renames/Commits/Releases` | `RenamerService.rename_bangumi` called from `_update_rule` under the rename lock |
+| `EditSaves` (`EditTakesRenameLock`, `OffsetEditClears`) | `services/bangumi_rules.py` `_update_rule`, the qBittorrent branch: `rename_lock_guard` (409 when held), `rename_fields_changed`, `clear_rename_status` + commit. The file ledger's branch (`_save_ledger_rule`) takes no rename lock and renames nothing. |
+| `UserReads/Renames/Commits/Releases` | `RenamerService.rename_bangumi` called from `_update_rule` (qBittorrent) under the rename lock |
 | `Retrigger` | `bangumi_rules.py` `retrigger_rename` (`rename_bangumi(retrigger=True)` under the rename lock) |
 | `RetryConflict` | `api/v1/bangumi.py` `retry_rename_conflict` -> `clear_rename_conflict` (a CONFLICT or ERROR row back to PENDING) |
 

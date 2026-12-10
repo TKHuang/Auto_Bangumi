@@ -258,4 +258,3 @@ def test_redownload_of_a_disabled_bangumi_is_refused(authed_client):
     assert "disabled" in resp.json()["msg_en"]
     assert fake.adds == 0
     assert fake.tasks == {}
-
