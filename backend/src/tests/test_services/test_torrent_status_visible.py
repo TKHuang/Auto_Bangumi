@@ -7,6 +7,7 @@ live (Item 31)."""
 from datetime import datetime
 from unittest.mock import AsyncMock, patch
 
+from module.domain.card_completion import KNOWN_LONG_AGO, EpisodeFacts
 from module.domain.ledger_states import (
     CloudOrigin,
     FileKind,
@@ -24,7 +25,7 @@ from module.domain.models.ledger import CloudFile
 from module.domain.models.rss import RSSItem
 from module.domain.models.series import Series
 from module.domain.models.torrent import Torrent, TorrentState
-from module.repositories.torrent import OfficialFile, TorrentRepository
+from module.repositories.torrent import TorrentRepository
 from module.services import torrent_status
 
 
@@ -96,12 +97,11 @@ async def test_an_episode_whose_official_video_is_a_kept_file_counts_once(db_ses
     downloader = AsyncMock()
     downloader.get_hash_status_map.return_value = {}
 
-    units = (await TorrentRepository(db_session).get_visible_units_by_bangumi_ids([1]))[1]
-    visible = await TorrentRepository(db_session).visible_counts_by_bangumi()
+    card = (await TorrentRepository(db_session).card_episodes([1]))[1]
     with patch.object(torrent_status, "create_downloader", return_value=downloader):
         counts = await torrent_status.completion_counts(db_session)
 
-    assert len(units) == 4 and OfficialFile(2) in units and None in units
-    assert [u.id for u in units if isinstance(u, Torrent)] == [1, 4]
-    assert (visible[1].torrents, visible[1].episodes) == (4, 4)
+    assert (card.torrents, len(card.episodes)) == (4, 4)
+    assert EpisodeFacts(None, KNOWN_LONG_AGO) in card.episodes and EpisodeFacts(None, None) in card.episodes
+    assert [e.hash for e in card.episodes if e.hash] == [f"{1:040x}", f"{4:040x}"]
     assert counts == {1: 2}

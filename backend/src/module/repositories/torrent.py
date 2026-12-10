@@ -8,10 +8,11 @@ from sqlalchemy.dialects.sqlite import insert as sqlite_insert
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import aliased
 
+from module.domain.card_completion import KNOWN_LONG_AGO, EpisodeFacts, done_since
 from module.domain.filters import excludes_by_filter
-from module.domain.ledger_states import Placement, Seen
+from module.domain.ledger_states import AttemptState, Placement, Seen
 from module.domain.models.episode_version import EpisodeSlot, SlotMember
-from module.domain.models.ledger import CloudFile
+from module.domain.models.ledger import CloudFile, DownloadAttempt
 from module.domain.models.torrent import (
     RenameStatus,
     Torrent,
@@ -27,6 +28,14 @@ class VisibleCounts(NamedTuple):
 
     torrents: int
     episodes: int
+
+
+class CardEpisodes(NamedTuple):
+    """A card's visible torrents and what the database says of each of its
+    episodes."""
+
+    torrents: int
+    episodes: list[EpisodeFacts]
 
 
 @dataclass(frozen=True)
@@ -411,6 +420,98 @@ class TorrentRepository:
                 else:
                     episodes[(True, slot_id)] = active
         return {bangumi_id: list(episodes.values()) for bangumi_id, episodes in grouped.items()}
+
+    async def card_episodes(self, bangumi_ids: Collection[int]) -> dict[int, CardEpisodes]:
+        """Each card's visible torrents and episodes, one statement per
+        ``IN_CHUNK`` ids. An episode is the torrent that stands for it: the
+        slot's active release (whichever bangumi it belongs to), or the
+        torrent itself when it is in no slot; it is done since it was renamed,
+        else since its newest download attempt completed
+        (``domain/card_completion.py``). A slot whose official video is a file
+        the owner kept, held official and last read live, is done with no
+        hash; a slot with no active release is not done.
+
+        Every id is a key, with no torrents and no episodes when it has no
+        visible torrent."""
+        active_member = aliased(SlotMember)
+        active_torrent = aliased(Torrent)
+        active_file = aliased(CloudFile)
+        newest = (
+            select(DownloadAttempt.torrent_id, func.max(DownloadAttempt.id).label("id"))
+            .where(DownloadAttempt.torrent_id.is_not(None))
+            .group_by(DownloadAttempt.torrent_id)
+            .cte("newest_attempt")
+        )
+        own_newest, active_newest = aliased(newest), aliased(newest)
+        own_attempt, active_attempt = aliased(DownloadAttempt), aliased(DownloadAttempt)
+        torrents: dict[int, set[int]] = {bangumi_id: set() for bangumi_id in bangumi_ids}
+        grouped: dict[int, dict[tuple[bool, int], EpisodeFacts]] = {
+            bangumi_id: {} for bangumi_id in bangumi_ids
+        }
+        for chunk in in_chunks(grouped):
+            stmt = (
+                select(
+                    Torrent.id, Torrent.bangumi_id, Torrent.hash, Torrent.downloaded,
+                    Torrent.renamed_at, own_attempt.state, own_attempt.finished_at,
+                    SlotMember.slot_id, active_torrent.id, active_torrent.hash,
+                    active_torrent.downloaded, active_torrent.renamed_at,
+                    active_attempt.state, active_attempt.finished_at, active_file.id,
+                )
+                .select_from(Torrent)
+                .outerjoin(own_newest, own_newest.c.torrent_id == Torrent.id)
+                .outerjoin(own_attempt, own_attempt.id == own_newest.c.id)
+                .outerjoin(SlotMember, SlotMember.torrent_id == Torrent.id)
+                .outerjoin(EpisodeSlot, EpisodeSlot.id == SlotMember.slot_id)
+                .outerjoin(active_member, active_member.id == EpisodeSlot.active_member_id)
+                .outerjoin(
+                    active_torrent,
+                    and_(
+                        active_torrent.id == active_member.torrent_id,
+                        active_torrent.state != TorrentState.EXCLUDED,
+                    ),
+                )
+                .outerjoin(active_newest, active_newest.c.torrent_id == active_torrent.id)
+                .outerjoin(active_attempt, active_attempt.id == active_newest.c.id)
+                .outerjoin(
+                    active_file,
+                    and_(
+                        active_member.torrent_id.is_(None),
+                        active_file.id == active_member.file_ref,
+                        active_file.slot_id == EpisodeSlot.id,
+                        active_file.placement == Placement.OFFICIAL,
+                        active_file.seen == Seen.LIVE,
+                    ),
+                )
+                .where(
+                    Torrent.bangumi_id.in_(chunk),
+                    Torrent.state != TorrentState.EXCLUDED,
+                )
+                .order_by(Torrent.id, SlotMember.slot_id)
+            )
+            for (
+                torrent_id, bangumi_id, torrent_hash, downloaded, renamed_at, state, finished_at,
+                slot_id, active_id, active_hash, active_downloaded, active_renamed_at,
+                active_state, active_finished_at, kept_file,
+            ) in (await self.session.execute(stmt)).all():
+                torrents[bangumi_id].add(torrent_id)
+                episodes = grouped[bangumi_id]
+                if slot_id is None:
+                    episodes[(False, torrent_id)] = _facts(
+                        torrent_hash, downloaded, renamed_at, state, finished_at
+                    )
+                elif kept_file is not None:
+                    episodes[(True, slot_id)] = EpisodeFacts(None, KNOWN_LONG_AGO)
+                elif active_id is None:
+                    episodes[(True, slot_id)] = EpisodeFacts(None, None)
+                else:
+                    episodes[(True, slot_id)] = _facts(
+                        active_hash, active_downloaded, active_renamed_at,
+                        active_state, active_finished_at,
+                    )
+        return {
+            bangumi_id: CardEpisodes(len(torrents[bangumi_id]), list(episodes.values()))
+            for bangumi_id, episodes in grouped.items()
+        }
 
     async def visible_counts_by_bangumi(self) -> dict[int, VisibleCounts]:
         """{bangumi_id: its visible torrents and episodes}, in one query. A
@@ -965,3 +1066,21 @@ class TorrentRepository:
         )
         await self.session.execute(stmt)
         await self.session.flush()
+
+
+def _facts(
+    torrent_hash: Optional[str],
+    downloaded: Optional[bool],
+    renamed_at: Optional[datetime],
+    newest_state: Optional[str],
+    newest_finished_at: Optional[datetime],
+) -> EpisodeFacts:
+    return EpisodeFacts(
+        torrent_hash.lower() if torrent_hash else None,
+        done_since(
+            downloaded=bool(downloaded),
+            renamed_at=renamed_at,
+            newest_state=AttemptState(newest_state) if newest_state is not None else None,
+            newest_finished_at=newest_finished_at,
+        ),
+    )

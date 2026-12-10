@@ -23,6 +23,7 @@ from sqlalchemy import update
 
 from module.concurrency.mutation import checked_entry, serialized
 from module.conf import settings
+from module.domain.card_completion import KNOWN_LONG_AGO, EpisodeFacts
 from module.domain.ledger_states import (
     CloudOrigin,
     MemberBinding,
@@ -38,7 +39,7 @@ from module.domain.models.episode_version import (
     SlotMember,
 )
 from module.domain.models.ledger import CloudFile, LedgerStep
-from module.repositories.torrent import OfficialFile, TorrentRepository
+from module.repositories.torrent import TorrentRepository
 from module.services import name_holder, torrent_status
 from module.services.ledger_runtime import ledger_tick
 from module.services.name_holder import NameHolders, Outcome, holder_of
@@ -356,9 +357,8 @@ class TestSeries105:
     async def test_the_tick_takes_every_kept_file_and_the_card_shows_10_of_10(self, lib, api, monkeypatch, counts):
         first, theirs = await reincarnated(lib, api, monkeypatch)
         assert await counts() == {first.bangumi_id: 1}
-        units = (await TorrentRepository(lib.session).get_visible_units_by_bangumi_ids([first.bangumi_id]))[
-            first.bangumi_id]
-        assert len(units) == 10 and sum(u is None for u in units) == 9
+        units = (await TorrentRepository(lib.session).card_episodes([first.bangumi_id]))[first.bangumi_id].episodes
+        assert len(units) == 10 and units.count(EpisodeFacts(None, None)) == 9
 
         await tick(lib)
 
@@ -375,11 +375,10 @@ class TestSeries105:
         assert targets[slots["E01"].id].state is TargetState.CURRENT
         assert len(stats_of(lib, theirs.values())) == len(KEPT)
         assert await counts() == {first.bangumi_id: 10}
-        visible = await TorrentRepository(lib.session).visible_counts_by_bangumi()
-        assert visible[first.bangumi_id].episodes == 10 and visible[first.bangumi_id].torrents == 10
-        units = (await TorrentRepository(lib.session).get_visible_units_by_bangumi_ids([first.bangumi_id]))[
-            first.bangumi_id]
-        assert sorted(type(u).__name__ for u in units) == ["OfficialFile"] * 9 + ["Torrent"]
+        card = (await TorrentRepository(lib.session).card_episodes([first.bangumi_id]))[first.bangumi_id]
+        assert card.torrents == 10 and len(card.episodes) == 10
+        assert card.episodes.count(EpisodeFacts(None, KNOWN_LONG_AGO)) == 9
+        assert [e.hash is not None for e in card.episodes].count(True) == 1
         await lib.session.commit()
 
         lib.drive.calls.clear()
@@ -449,7 +448,6 @@ class TestTheCardCount:
                            .values(seen=Seen.CONFIRMED_GONE))
 
         assert await counts() == {first.bangumi_id: 9}
-        units = (await TorrentRepository(lib.session).get_visible_units_by_bangumi_ids([first.bangumi_id]))[
-            first.bangumi_id]
-        assert OfficialFile(slot.id) not in units and None in units
+        units = (await TorrentRepository(lib.session).card_episodes([first.bangumi_id]))[first.bangumi_id].episodes
+        assert units.count(EpisodeFacts(None, KNOWN_LONG_AGO)) == 8 and EpisodeFacts(None, None) in units
         await lib.session.commit()
