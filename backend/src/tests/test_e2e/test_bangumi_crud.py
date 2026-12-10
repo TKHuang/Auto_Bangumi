@@ -749,6 +749,21 @@ def _add_second_bangumi(client, *, mikan_subgroup_id=99999):
     return client.portal.call(add)
 
 
+def _add_done_torrent(client, bangumi_id: int, info_hash: str) -> None:
+    from datetime import datetime
+
+    from module.database.engine import AsyncSessionLocal
+    from module.domain.models.torrent import Torrent
+
+    async def add():
+        async with AsyncSessionLocal() as session:
+            session.add(Torrent(bangumi_id=bangumi_id, hash=info_hash, name="Other 01", url="u-other",
+                                downloaded=True, renamed_at=datetime(2026, 1, 1)))
+            await session.commit()
+
+    client.portal.call(add)
+
+
 @pytest.mark.e2e
 class TestListedDisabledBangumiIsSafe:
     """Review of the disabled-bangumi listing (db193f9e): grey cards are now
@@ -886,6 +901,52 @@ class TestListedDisabledBangumiIsSafe:
         mock_dl.get_hash_status_map.assert_not_awaited()
         [card] = [b for b in client.get("/api/v1/bangumi/get/all").json() if b["id"] == 1]
         assert card["completed_count"] is None
+
+    @pytest.mark.parametrize("other_card", [False, True], ids=["nothing-else-to-scan", "another-card-scanned"])
+    def test_a_known_error_is_on_the_card_the_moment_it_is_enabled(self, authed_client, other_card):
+        """The card exists to show PikPak errors at a glance. Disabled with
+        its files, it is not scanned, and its known error stays: enabling it
+        shows that error at once, with no scan in between and no downloader
+        on /get/all. PikPak reports every task, so the other card's scan
+        also answers the disabled card's hash, unresolved: that never clears
+        the error (``.claude/skills/card-status``: ``DropUnscanned.cfg``)."""
+        from module.scheduler.jobs.cloud_status import cloud_status_job
+
+        client, mock_dl, token = authed_client
+        add_non_aggregate_rss(client)
+        _sql("update torrent set downloaded = 1, renamed_at = '2026-01-01 00:00:00' where bangumi_id = 1")
+        if other_card:
+            _add_done_torrent(client, _add_second_bangumi(client), "f" * 40)
+
+        def card() -> tuple[int | None, int]:
+            [shown] = [b for b in client.get("/api/v1/bangumi/get/all").json() if b["id"] == 1]
+            return shown["completed_count"], shown["episode_count"]
+
+        broken: list[str] = []
+
+        async def first_scan(tracked, *_):
+            broken.append(tracked[0].hash)
+            return {t.hash: "error" if t.hash == broken[0] else "completed" for t in tracked}
+
+        mock_dl.get_hash_status_map.side_effect = first_scan
+        client.portal.call(cloud_status_job)
+        _, episodes = card()
+        assert card() == (episodes - 1, episodes)
+
+        assert disable_card(client, 1).status_code == 200
+        mock_dl.get_hash_status_map.reset_mock()
+
+        async def later_scan(tracked, *_):
+            return {**{t.hash: "completed" for t in tracked}, broken[0]: "completed"}
+
+        mock_dl.get_hash_status_map.side_effect = later_scan
+        client.portal.call(cloud_status_job)
+        assert mock_dl.get_hash_status_map.await_count == (1 if other_card else 0)
+
+        assert client.patch("/api/v1/bangumi/enable/1").status_code == 200
+        mock_dl.reset_mock()
+        assert card() == (episodes - 1, episodes)
+        assert mock_dl.mock_calls == []
 
 
 @pytest.mark.e2e

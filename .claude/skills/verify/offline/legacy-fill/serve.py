@@ -416,8 +416,8 @@ async def state():
 def _cloud_now() -> dict:
     snapshot = card_status.CLOUD_STATUS.snapshot
     return {"mode": cloud["mode"], "scans": cloud["scans"], "states": cloud["states"],
-            "started_at": snapshot.started_at.isoformat() if snapshot else None,
-            "published": dict(snapshot.states) if snapshot else None,
+            "published": {h: seen.state for h, seen in snapshot.items()},
+            "seen_at": {h: seen.started_at.isoformat() for h, seen in snapshot.items()},
             "last_error": card_status.CLOUD_STATUS.last_error}
 
 

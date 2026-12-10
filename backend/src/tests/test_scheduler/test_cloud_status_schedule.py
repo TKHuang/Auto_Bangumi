@@ -88,13 +88,18 @@ async def test_the_job_scans_only_the_done_episodes_and_publishes(database, monk
     await cloud_status.cloud_status_job()
 
     assert downloader.asked == [["a" * 40]]
-    assert dict(card_status.CLOUD_STATUS.snapshot.states) == {"a" * 40: "error"}
+    assert {h: seen.state for h, seen in card_status.CLOUD_STATUS.snapshot.items()} == {"a" * 40: "error"}
 
 
-async def test_with_nothing_done_the_job_publishes_an_empty_scan_without_the_downloader(
+async def test_with_nothing_done_the_job_keeps_what_it_knew_without_the_downloader(
     database, monkeypatch
 ):
-    await database.delete(await database.get(Torrent, 1))
+    """The only card disabled with its files: its known error stays for the
+    moment it is enabled again."""
+    monkeypatch.setattr(cloud_status, "create_downloader", lambda _settings: _Downloader())
+    await cloud_status.cloud_status_job()
+    known = card_status.CLOUD_STATUS.snapshot
+    (await database.get(Bangumi, 1)).deleted = True
     await database.commit()
 
     def no_downloader(_settings):
@@ -104,8 +109,8 @@ async def test_with_nothing_done_the_job_publishes_an_empty_scan_without_the_dow
 
     await cloud_status.cloud_status_job()
 
-    assert card_status.CLOUD_STATUS.snapshot is not None
-    assert dict(card_status.CLOUD_STATUS.snapshot.states) == {}
+    assert card_status.CLOUD_STATUS.snapshot == known
+    assert known["a" * 40].state == "error"
 
 
 async def test_stopping_the_scheduler_mid_scan_ends_it_and_publishes_nothing(database, monkeypatch):
@@ -123,8 +128,8 @@ async def test_stopping_the_scheduler_mid_scan_ends_it_and_publishes_nothing(dat
 
     await asyncio.wait_for(scheduler.stop(), 2)
 
-    assert card_status.CLOUD_STATUS.snapshot is None
-    assert await card_status.CLOUD_STATUS.refresh(_empty), "the next scan runs after a cancel"
+    assert card_status.CLOUD_STATUS.snapshot == {}
+    assert await card_status.CLOUD_STATUS.refresh([], _empty), "the next scan runs after a cancel"
 
 
 async def _empty():

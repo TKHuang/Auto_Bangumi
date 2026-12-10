@@ -9,8 +9,8 @@ import pytest
 from sqlalchemy import event, select
 
 from module.domain.card_completion import (
-    CloudSnapshot,
     EpisodeFacts,
+    after_scan,
     done_since,
     shows_done,
 )
@@ -188,12 +188,13 @@ async def _seed(session, bangumi: int = BANGUMI) -> None:
     await session.commit()
 
 
-SCAN = CloudSnapshot(datetime(2026, 1, 15), {
+_STATES = {
     f"{i:04x}{n:02x}": ["completed", "error", "missing", "downloading", "stalledUP"][(i + n) % 5]
     for i in range(1, BANGUMI + 1)
     for n in range(3)
     if i % 3
-})
+}
+SCAN = after_scan({}, _STATES, _STATES, datetime(2026, 1, 15))
 
 
 async def _expected(session) -> list:
@@ -257,7 +258,7 @@ class TestGetAll:
         async def down():
             raise RuntimeError("PikPak down")
 
-        assert not await card_status.CLOUD_STATUS.refresh(down)
+        assert not await card_status.CLOUD_STATUS.refresh(_STATES, down)
         after = [b.completed_count for b in await bangumi_api.get_all_data(session=db_session)]
 
         assert after == before

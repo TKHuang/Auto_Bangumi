@@ -3,9 +3,11 @@
 a glance, the moment the page opens, and to show a re-download at once. One
 card of three placed episodes (3/3). In order: the startup scan warmed the
 snapshot; a hung scan never holds up ``/get/all``; a scan that sees E02
-broken takes it away; a failed scan keeps that; a re-download of E03 counts
-it out with no scan in between, and its old task broken in a later scan
-never hides it once the new download completes (the scan started before).
+broken takes it away; a failed scan keeps that; the card disabled with its
+files, a scan, and enabled again still shows E02 broken at once; a
+re-download of E03 counts it out with no scan in between, a scan while it
+downloads again does not read it (not done), so its old task's error is
+never published, and the new download completing counts it again.
 Writes one JSON line per request and check to OUT; prints PASS per case and
 exits non-zero on the first failure.
 
@@ -101,13 +103,27 @@ passed("a scan that sees E02's task in error takes it away: 2/3", broken)
 cloud("fail")
 failed = cloud("scan")
 assert failed["last_error"] and "PikPak unreachable" in failed["last_error"], failed
-assert failed["started_at"] == broken["started_at"] and failed["published"] == broken["published"], failed
+assert failed["seen_at"] == broken["seen_at"] and failed["published"] == broken["published"], failed
 shown, _ = card()
 assert shown == (2, 3), shown
 passed("a scan that fails keeps the last one: still 2/3, the error logged", failed)
 cloud("answer")
 
+shown_card = {"cards": {str(bangumi): request("GET", f"/api/v1/bangumi/get/{bangumi}")["version"]}}
+request("DELETE", f"/api/v1/bangumi/disable/{bangumi}", params={"file": "false"}, json={"shown": shown_card})
+factory = len(state()["factory"])
+idle = cloud("scan")
+assert idle["scans"] == failed["scans"] + 1 and asked_downloader(factory) == [], idle
+assert idle["seen_at"] == broken["seen_at"] and idle["published"] == broken["published"], idle
+request("PATCH", f"/api/v1/bangumi/enable/{bangumi}")
+shown, _ = card()
+assert shown == (2, 3), shown
+assert asked_downloader(factory) == [], "enable or the card list asked the downloader"
+passed("disabled with its files, a scan that asks nothing, enabled: E02's known error is on the card "
+       "at once, 2/3, with no downloader", idle)
+
 before = request("GET", "/__verify/cloud")
+e03 = episodes[3]["hash"]
 answer = request("POST", "/api/v1/bangumi/torrent/download", params={"torrent_id": episodes[3]["torrent"]})
 shown, _ = card()
 assert shown == (1, 3), shown
@@ -119,16 +135,15 @@ while not any(name == "submit" for name, _ in state()["writes"]):
     assert time.monotonic() < deadline, "the re-download was never sent"
     time.sleep(0.05)
 request("POST", "/__verify/cloud/state/3/error")
-stale = cloud("scan")
+unread = cloud("scan")
+assert unread["published"][e03] == "completed" and unread["seen_at"][e03] == before["seen_at"][e03], unread
 shown, _ = card()
 assert shown == (1, 3), shown
 request("POST", "/__verify/cloud/finish/3")
 request("POST", "/__verify/recover/0")
 shown, _ = card()
 assert shown == (2, 3), shown
-now = request("GET", "/__verify/cloud")
-assert now["published"][episodes[3]["hash"]] == "error" and now["started_at"] == stale["started_at"], now
-passed("E03's new download completes after the last scan started: it counts again over that scan's "
-       "error for its old task, 2/3", now)
+passed("a scan while E03 downloads again does not read it, so its old task's error is never published; "
+       "its new download completes: 2/3", unread)
 
 print("ALL CARD STATUS API CHECKS PASSED", flush=True)

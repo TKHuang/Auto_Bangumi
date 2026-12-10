@@ -4,7 +4,7 @@ The card's `X/Y` is how the owner sees at a glance that PikPak failed or lost an
 
 Files in [`../offline/legacy-fill/`](../offline/legacy-fill/):
 
-- `serve.py --card-status`: one card of three placed episodes (E01–E03, 3/3). The scheduler starts with the app's own schedules (`program._add_all_schedules`; every job but `cloud_status` idles), so the scan warms up at once. `/__verify/cloud/state/<n>/<state>` sets E<n>'s task state, `answer`, `hang` (until `release`) and `fail` set how the scan answers, and `scan` wakes `cloud_status` and waits for that run. `/__verify/cloud/finish/<n>` finishes E<n>'s live download; `/__verify/recover/0` then completes it. A re-download's wake sends through `FakeDrive`.
+- `serve.py --card-status`: one card of three placed episodes (E01–E03, 3/3). The scheduler starts with the app's own schedules (`program._add_all_schedules`; every job but `cloud_status` idles), so the scan warms up at once. `/__verify/cloud/state/<n>/<state>` sets E<n>'s task state, `answer`, `hang` (until `release`) and `fail` set how the scan answers, and `scan` wakes `cloud_status` and waits for that run. `/__verify/cloud` shows the snapshot: each hash's state (`published`) and when the scan that saw it started (`seen_at`). `/__verify/cloud/finish/<n>` finishes E<n>'s live download; `/__verify/recover/0` then completes it. A re-download's wake sends through `FakeDrive`.
 - `probe_card_status.py PORT OUT`: the HTTP cases.
 - `probe_card_status_ui.sh`: the WebUI cases, one size and language per server (`VIEW=desktop|mobile`, `LANG_CODE=en|zh-CN`, `FULL=1` adds the open-page cases).
 
@@ -13,11 +13,12 @@ Files in [`../offline/legacy-fill/`](../offline/legacy-fill/):
 | Case | Expected |
 |---|---|
 | Startup | The `cloud_status` run at startup publishes every done hash; `get/all` reads 3/3 |
-| A scan hangs | `get/all` answers 3/3 within 300 ms and asks the downloader nothing |
+| A scan hangs | `get/all` answers 3/3 within 300 ms and asks the downloader nothing (no call of any kind) |
 | E02's task in error, scan | 2/3 |
 | The next scan fails | Still 2/3: the snapshot and its start time are unchanged, `last_error` names the failure |
+| Disable the card keeping its files, scan, enable | The scan asks the downloader nothing and keeps E02's error and its time; right after enable, `get/all` reads 2/3 with no downloader call |
 | Download on E03 | 1/3 in the same read, no scan in between |
-| E03's old task in error in a scan, then its new download completes | 2/3: the scan started before the completion, so it cannot hide it |
+| E03's old task in error in a scan while E03 downloads again, then its new download completes | The scan does not read E03 (not done), so its old task's error is never published: still 1/3, then 2/3 |
 | WebUI entry | The first frame shows `3/3`, green (`active`), and no spinner |
 | WebUI colours | 2/3 yellow (`notify`), 0/3 grey (`inactive`) |
 | WebUI Download in the Torrents window | The card behind the open window reads 1/3 at once |

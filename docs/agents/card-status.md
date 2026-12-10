@@ -13,8 +13,8 @@ The card's `X/Y` is how the owner sees at a glance that PikPak failed or lost an
 
 ## The scan
 
-- `services/card_status.py` `CLOUD_STATUS` (`CloudStatus`) owns the snapshot, in memory only. `refresh` runs one scan at a time (a second call returns at once), publishes a finished scan with the time it started, and keeps the last one when a scan raises, times out (`CLOUD_SCAN_TIMEOUT`) or is cancelled.
-- The `cloud_status` schedule (`scheduler/jobs/cloud_status.py`, interval `rename_time`, 600 s in prod) runs as soon as it is added, which warms the snapshot at startup; `/program/stop` and `/program/restart` include it, and shutdown cancels it. The job reads the done hashes of the enabled cards (`done_hashes`: by the database, never by the last scan, so a hidden episode is read again and comes back once fixed), closes its session, then asks the downloader. With no done episode it publishes an empty scan without asking.
+- `services/card_status.py` `CLOUD_STATUS` (`CloudStatus`) owns the snapshot, in memory only: for each hash, what the last scan that read it saw and when that scan started (`domain/card_completion.py` `CloudObservation`). `refresh(hashes, scan)` runs one scan at a time (a second call returns at once) and keeps the snapshot when a scan raises, times out (`CLOUD_SCAN_TIMEOUT`) or is cancelled. A finished scan replaces only the hashes it asked for (`after_scan`): a hash it left out, such as one of a card disabled for a while, keeps its observation and that observation's time, so a known error is on the card the moment it is enabled again, and the time rule still lets a later completion count. A state of a hash not asked for is ignored: PikPak answers every task, but resolves files only for the hashes asked.
+- The `cloud_status` schedule (`scheduler/jobs/cloud_status.py`, interval `rename_time`, 600 s in prod) runs as soon as it is added, which warms the snapshot at startup; `/program/stop` and `/program/restart` include it, and shutdown cancels it. The job reads the done hashes of the enabled cards (`done_hashes`: by the database, never by the last scan, so a hidden episode is read again and comes back once fixed), closes its session, then asks the downloader. With no done episode it asks nothing and the snapshot stays as it was.
 - `get_hash_status_map` raises when the downloader cannot answer. An empty map would read as "the downloader holds nothing". PikPak's also raises when a folder of a completed task cannot be read (`resolve_task_files(..., raise_on_error=True)`): it says `missing` only when PikPak answered that the folder is not there, never for a timeout.
 
 ## The WebUI
@@ -30,6 +30,7 @@ The card's `X/Y` is how the owner sees at a glance that PikPak failed or lost an
 | A re-download shows at once and stays out until it completes | `RedownloadShowsAtOnce` | `tests/test_e2e/test_redownload_card.py` |
 | The scan never adds an episode | `NeverUpgrades` | `tests/test_domain/test_card_completion.py` `test_never_upgrades`, `test_redownload_card.py` |
 | A scan older than the database's fact never hides it | `NoStaleTakeaway` | `test_card_completion.py` `test_no_stale_takeaway`, `test_redownload_card.py` stale error |
+| A seen break stays shown through a failed or overlapping scan, or one that left it out (its card disabled, then enabled) | `BreakStaysShown` (`DropUnscanned.cfg`) | `test_card_completion.py` `test_a_hash_left_out_of_a_scan_keeps_what_an_earlier_scan_saw`, `tests/test_e2e/test_bangumi_crud.py` `test_a_known_error_is_on_the_card_the_moment_it_is_enabled` |
 | A seen break stays shown through a failed or overlapping scan | `BreakStaysShown` | `tests/test_services/test_card_status.py`, `tests/test_services/test_pikpak.py` and `test_qbittorrent.py` (raise, not `{}`) |
 | A folder PikPak cannot read is never missing | `NoStaleTakeaway` (`ReadFailIsMissing.cfg`) | `tests/test_services/test_pikpak.py` `TestStatusMapReadsBeforeItSaysMissing` |
 | The snapshot can hide a broken episode | `NeverHidden` (fails, the witness) | `tests/test_services/test_episode_completion.py` `test_active_release_gone_from_downloader_is_not_done` |
@@ -57,6 +58,7 @@ Prove a change end to end offline with `.claude/skills/verify/features/home-card
 - After a restart, until the first scan finishes (about 15 s on PikPak), the cards count from the database alone: a cloud error shows late, nothing shows done that is not.
 - A cloud error reaches an open page within one scan interval plus one poll (600 s + 60 s). The page shows no sign that the scan is old; `CLOUD_STATUS.last_error` is only logged.
 - The Torrents window (`GET /bangumi/torrent/{id}`) still asks the downloader live.
+- A hash no scan asks for any more (its card deleted, or disabled) keeps its last observation in memory until a scan reads it again or the process restarts: a few hundred small entries at most.
 
 ## Removing either half breaks the card
 

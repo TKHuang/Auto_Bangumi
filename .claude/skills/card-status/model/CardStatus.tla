@@ -6,14 +6,18 @@
    complete; doneSince = renamed_at / finished_at). A published snapshot hides
    a done episode only when it saw the hash broken (error, missing) and its
    scan started after doneSince. CloudStatus runs at most one scan
-   (SingleFlight); a failed scan keeps the snapshot (KeepOnFail); a finished
-   scan replaces the snapshot. Restart loses the snapshot. *)
+   (SingleFlight); a failed scan keeps the snapshot (KeepOnFail). A scan
+   reads the hash only while its card is enabled and the database says it
+   is done (done_hashes, read before the scan starts); a finished scan that
+   read it replaces what the snapshot holds of it, one that did not keeps
+   it with its old time (KeepUnscanned). Restart loses the snapshot. *)
 EXTENDS Integers
 
-CONSTANTS MaxT, Runners, SingleFlight, KeepOnFail, TimeRule, CloudUpgrades, ReadFailIsMissing
+CONSTANTS MaxT, Runners, SingleFlight, KeepOnFail, TimeRule, CloudUpgrades, ReadFailIsMissing,
+          KeepUnscanned
 
-VARIABLES now, dbDone, doneSince, cloud, lastBreak, scan, snap, redownloaded, sawBreak
-vars == <<now, dbDone, doneSince, cloud, lastBreak, scan, snap, redownloaded, sawBreak>>
+VARIABLES now, dbDone, doneSince, cloud, lastBreak, scan, snap, redownloaded, sawBreak, enabled
+vars == <<now, dbDone, doneSince, cloud, lastBreak, scan, snap, redownloaded, sawBreak, enabled>>
 
 R == 1..Runners
 NoSnap == [has |-> FALSE, at |-> 0, seen |-> "none"]
@@ -28,13 +32,14 @@ Init ==
     /\ doneSince = 0
     /\ cloud = IF dbDone THEN "done" ELSE "running"
     /\ lastBreak = -1
-    /\ scan = [r \in R |-> [ph |-> "idle", at |-> 0, seen |-> "none"]]
+    /\ scan = [r \in R |-> [ph |-> "idle", at |-> 0, seen |-> "none", scoped |-> FALSE]]
     /\ snap = NoSnap
     /\ redownloaded = FALSE
     /\ sawBreak = FALSE
+    /\ enabled = TRUE
 
 Tick == now < MaxT /\ now' = now + 1
-        /\ UNCHANGED <<dbDone, doneSince, cloud, lastBreak, scan, snap, redownloaded, sawBreak>>
+        /\ UNCHANGED <<enabled, dbDone, doneSince, cloud, lastBreak, scan, snap, redownloaded, sawBreak>>
 
 \* bangumi_download.redownload_torrent: downloaded=False (PikPak) or
 \* renamed_at=None (qBittorrent). PikPak keeps the old task; a broken old
@@ -44,7 +49,7 @@ Redownload ==
     /\ cloud' = IF cloud = "broken" THEN "running" ELSE cloud
     /\ redownloaded' = TRUE
     /\ sawBreak' = FALSE
-    /\ UNCHANGED <<now, doneSince, lastBreak, scan, snap>>
+    /\ UNCHANGED <<enabled, now, doneSince, lastBreak, scan, snap>>
 
 \* The ledger marks the attempt complete (finished_at) or the renamer
 \* renames (renamed_at): only when the file is there.
@@ -52,36 +57,47 @@ Complete ==
     /\ ~dbDone /\ cloud /= "broken"
     /\ dbDone' = TRUE /\ doneSince' = now /\ cloud' = "done"
     /\ redownloaded' = FALSE /\ sawBreak' = FALSE
-    /\ UNCHANGED <<now, lastBreak, scan, snap>>
+    /\ UNCHANGED <<enabled, now, lastBreak, scan, snap>>
 
 \* PikPak: the task errors or its files are deleted.
 Break ==
     /\ cloud /= "broken"
     /\ cloud' = "broken" /\ lastBreak' = now
-    /\ UNCHANGED <<now, dbDone, doneSince, scan, snap, redownloaded, sawBreak>>
+    /\ UNCHANGED <<enabled, now, dbDone, doneSince, scan, snap, redownloaded, sawBreak>>
+
+\* The owner disables the card keeping its files (deleted=True), or enables
+\* it again: neither touches the cloud or the database's done.
+Disable == enabled /\ enabled' = FALSE
+           /\ UNCHANGED <<now, dbDone, doneSince, cloud, lastBreak, scan, snap, redownloaded, sawBreak>>
+Enable == ~enabled /\ enabled' = TRUE
+          /\ UNCHANGED <<now, dbDone, doneSince, cloud, lastBreak, scan, snap, redownloaded, sawBreak>>
 
 Idle(r) == scan[r].ph = "idle"
 
 ScanStart(r) ==
     /\ Idle(r) /\ (SingleFlight => \A o \in R : Idle(o))
-    /\ scan' = [scan EXCEPT ![r] = [ph |-> "started", at |-> now, seen |-> "none"]]
-    /\ UNCHANGED <<now, dbDone, doneSince, cloud, lastBreak, snap, redownloaded, sawBreak>>
+    /\ scan' = [scan EXCEPT ![r] = [ph |-> "started", at |-> now, seen |-> "none",
+                                     scoped |-> enabled /\ dbDone]]
+    /\ UNCHANGED <<enabled, now, dbDone, doneSince, cloud, lastBreak, snap, redownloaded, sawBreak>>
 
 \* With ReadFailIsMissing, a folder PikPak could not read is taken for
 \* missing files (CloudFs's old "except: return []"): the scan reads
 \* "broken" whatever the cloud holds. Without it, that read raises (ScanFail).
 ScanRead(r) ==
     /\ scan[r].ph = "started"
-    /\ \E seen \in IF ReadFailIsMissing THEN {cloud, "broken"} ELSE {cloud} :
+    /\ \E seen \in IF ~scan[r].scoped THEN {"none"}
+                   ELSE IF ReadFailIsMissing THEN {cloud, "broken"} ELSE {cloud} :
         scan' = [scan EXCEPT ![r].ph = "read", ![r].seen = seen]
-    /\ UNCHANGED <<now, dbDone, doneSince, cloud, lastBreak, snap, redownloaded, sawBreak>>
+    /\ UNCHANGED <<enabled, now, dbDone, doneSince, cloud, lastBreak, snap, redownloaded, sawBreak>>
 
 ScanPublish(r) ==
     /\ scan[r].ph = "read"
     /\ scan' = [scan EXCEPT ![r].ph = "idle"]
-    /\ snap' = [has |-> TRUE, at |-> scan[r].at, seen |-> scan[r].seen]
+    /\ snap' = IF scan[r].scoped \/ ~KeepUnscanned
+               THEN [has |-> TRUE, at |-> scan[r].at, seen |-> scan[r].seen]
+               ELSE snap
     /\ sawBreak' = (sawBreak \/ (scan[r].seen = "broken" /\ dbDone /\ scan[r].at > doneSince))
-    /\ UNCHANGED <<now, dbDone, doneSince, cloud, lastBreak, redownloaded>>
+    /\ UNCHANGED <<enabled, now, dbDone, doneSince, cloud, lastBreak, redownloaded>>
 
 \* PikPak unreachable, a timeout. Without KeepOnFail the adapter's old
 \* "return {} on any error" publishes an empty map.
@@ -89,21 +105,21 @@ ScanFail(r) ==
     /\ scan[r].ph \in {"started", "read"}
     /\ scan' = [scan EXCEPT ![r].ph = "idle"]
     /\ snap' = IF KeepOnFail THEN snap ELSE [has |-> TRUE, at |-> scan[r].at, seen |-> "none"]
-    /\ UNCHANGED <<now, dbDone, doneSince, cloud, lastBreak, redownloaded, sawBreak>>
+    /\ UNCHANGED <<enabled, now, dbDone, doneSince, cloud, lastBreak, redownloaded, sawBreak>>
 
 Restart ==
-    /\ scan' = [r \in R |-> [ph |-> "idle", at |-> 0, seen |-> "none"]]
+    /\ scan' = [r \in R |-> [ph |-> "idle", at |-> 0, seen |-> "none", scoped |-> FALSE]]
     /\ snap' = NoSnap /\ sawBreak' = FALSE
-    /\ UNCHANGED <<now, dbDone, doneSince, cloud, lastBreak, redownloaded>>
+    /\ UNCHANGED <<enabled, now, dbDone, doneSince, cloud, lastBreak, redownloaded>>
 
-Next == Tick \/ Redownload \/ Complete \/ Break \/ Restart
+Next == Tick \/ Redownload \/ Complete \/ Break \/ Restart \/ Disable \/ Enable
         \/ \E r \in R : ScanStart(r) \/ ScanRead(r) \/ ScanPublish(r) \/ ScanFail(r)
 
 -----------------------------------------------------------------------------
 TypeOK ==
     /\ now \in 0..MaxT /\ dbDone \in BOOLEAN /\ doneSince \in 0..MaxT
     /\ cloud \in {"done", "running", "broken"} /\ lastBreak \in -1..MaxT
-    /\ snap.has \in BOOLEAN
+    /\ snap.has \in BOOLEAN /\ enabled \in BOOLEAN
 
 \* The owner's re-download shows at once: from the click until the download
 \* completes, the card never counts the episode.

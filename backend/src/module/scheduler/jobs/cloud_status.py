@@ -16,18 +16,14 @@ from module.services import card_status
 from module.services.downloader import create_downloader
 
 
-async def _nothing_done() -> dict[str, str]:
-    return {}
-
-
 async def cloud_status_job() -> None:
-    """Scan the downloader for the done episodes of the cards. With none, an
-    empty scan is published without asking the downloader."""
+    """Scan the downloader for the done episodes of the cards. With none,
+    the downloader is not asked, and every hash keeps what an earlier scan
+    saw of it."""
     async with AsyncSessionLocal() as session:
         hashes = await card_status.done_hashes(session)
         tracked = await TorrentRepository(session).tracked_by_hashes(hashes)
     if not hashes:
-        await card_status.CLOUD_STATUS.refresh(_nothing_done)
         return
     downloader = create_downloader(settings)
-    await card_status.CLOUD_STATUS.refresh(lambda: downloader.get_hash_status_map(tracked))
+    await card_status.CLOUD_STATUS.refresh(hashes, lambda: downloader.get_hash_status_map(tracked))

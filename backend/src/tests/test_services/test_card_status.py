@@ -1,14 +1,17 @@
 """The card exists to show PikPak errors at a glance, so the scan it reads
 must keep what it saw: ``CloudStatus`` runs one scan at a time, publishes a
-finished one, and keeps the last one when a scan fails, times out or is
-cancelled (``.claude/skills/card-status``: ``SwallowFailure.cfg`` and
-``TwoRunners.cfg`` are the bugs these tests keep out)."""
+finished one for the hashes it read, keeps what earlier scans saw of every
+other hash, and keeps the snapshot when a scan fails, times out or is
+cancelled (``.claude/skills/card-status``: ``SwallowFailure.cfg``,
+``DropUnscanned.cfg`` and ``TwoRunners.cfg`` are the bugs these tests keep
+out)."""
 
 import asyncio
 from datetime import datetime, timedelta
 
 import pytest
 
+from module.domain.card_completion import CloudObservation
 from module.domain.ledger_states import AttemptState
 from module.domain.models.bangumi import Bangumi
 from module.domain.models.ledger import DownloadAttempt
@@ -41,30 +44,30 @@ def _fail(exc: Exception):
 async def test_a_finished_scan_is_published_with_the_time_it_started():
     status = CloudStatus(clock=_clock(T1))
 
-    assert await status.refresh(_answer({"ABC": "error"}))
+    assert await status.refresh(["ABC"], _answer({"ABC": "error"}))
 
-    assert status.snapshot.started_at == T1
-    assert dict(status.snapshot.states) == {"abc": "error"}
+    assert status.snapshot == {"abc": CloudObservation("error", T1)}
     assert status.last_error is None
 
 
 async def test_a_failed_scan_keeps_the_last_one():
     status = CloudStatus(clock=_clock(T1, T2, T2))
-    await status.refresh(_answer({"abc": "error"}))
+    await status.refresh(["abc"], _answer({"abc": "error"}))
     kept = status.snapshot
 
-    assert not await status.refresh(_fail(RuntimeError("PikPak down")))
+    assert not await status.refresh(["abc"], _fail(RuntimeError("PikPak down")))
 
     assert status.snapshot is kept
     assert status.last_error == "RuntimeError: PikPak down"
-    assert await status.refresh(_answer({}))
-    assert status.last_error is None and status.snapshot.started_at == T2
+    assert await status.refresh(["abc"], _answer({"abc": "completed"}))
+    assert status.last_error is None
+    assert status.snapshot == {"abc": CloudObservation("completed", T2)}
 
 
 async def test_a_scan_that_hangs_times_out_and_keeps_the_last_one(monkeypatch):
     monkeypatch.setattr(card_status, "CLOUD_SCAN_TIMEOUT", 0.01)
     status = CloudStatus(clock=_clock(T1, T2))
-    await status.refresh(_answer({"abc": "missing"}))
+    await status.refresh(["abc"], _answer({"abc": "missing"}))
     kept = status.snapshot
     never = asyncio.Event()
 
@@ -72,7 +75,7 @@ async def test_a_scan_that_hangs_times_out_and_keeps_the_last_one(monkeypatch):
         await never.wait()
         return {}
 
-    assert not await status.refresh(hang)
+    assert not await status.refresh(["abc"], hang)
 
     assert status.snapshot is kept
     assert status.last_error.startswith("TimeoutError")
@@ -80,7 +83,7 @@ async def test_a_scan_that_hangs_times_out_and_keeps_the_last_one(monkeypatch):
 
 async def test_a_cancelled_scan_keeps_the_last_one_and_the_cancel_propagates():
     status = CloudStatus(clock=_clock(T1, T2, T2))
-    await status.refresh(_answer({"abc": "error"}))
+    await status.refresh(["abc"], _answer({"abc": "error"}))
     kept = status.snapshot
     reading = asyncio.Event()
 
@@ -89,14 +92,14 @@ async def test_a_cancelled_scan_keeps_the_last_one_and_the_cancel_propagates():
         await asyncio.Event().wait()
         return {}
 
-    task = asyncio.create_task(status.refresh(hang))
+    task = asyncio.create_task(status.refresh(["abc"], hang))
     await reading.wait()
     task.cancel()
     with pytest.raises(asyncio.CancelledError):
         await task
 
     assert status.snapshot is kept
-    assert await status.refresh(_answer({})), "a cancelled scan must not block the next one"
+    assert await status.refresh(["abc"], _answer({})), "a cancelled scan must not block the next one"
 
 
 async def test_two_scans_never_run_at_once():
@@ -110,13 +113,28 @@ async def test_two_scans_never_run_at_once():
         await release.wait()
         return {"abc": "error"}
 
-    first = asyncio.create_task(status.refresh(slow))
+    first = asyncio.create_task(status.refresh(["abc"], slow))
     await asyncio.sleep(0)
-    second = await status.refresh(slow)
+    second = await status.refresh(["abc"], slow)
     release.set()
 
     assert (await first, second, calls) == (True, False, 1)
-    assert status.snapshot.started_at == T1
+    assert status.snapshot == {"abc": CloudObservation("error", T1)}
+
+
+async def test_a_scan_of_some_hashes_keeps_what_earlier_scans_saw_of_the_others():
+    """A card disabled for a while is not scanned: its known error and the
+    time of the scan that saw it stay, so it is on the card again the
+    moment the card is enabled."""
+    status = CloudStatus(clock=_clock(T1, T2))
+    await status.refresh(["abc", "def"], _answer({"abc": "error", "def": "completed"}))
+
+    assert await status.refresh(["def"], _answer({"abc": "completed", "def": "missing"}))
+
+    assert status.snapshot == {
+        "abc": CloudObservation("error", T1),
+        "def": CloudObservation("missing", T2),
+    }
 
 
 async def test_done_hashes_follow_the_database_not_the_last_scan(db_session, monkeypatch):
@@ -141,7 +159,7 @@ async def test_done_hashes_follow_the_database_not_the_last_scan(db_session, mon
                                    state=AttemptState.COMPLETE, finished_at=T1))
     await db_session.commit()
     status = CloudStatus(clock=_clock(T2))
-    await status.refresh(_answer({"a" * 40: "error"}))
+    await status.refresh(["a" * 40], _answer({"a" * 40: "error"}))
     monkeypatch.setattr(card_status, "CLOUD_STATUS", status)
 
     assert await card_status.done_hashes(db_session) == ["a" * 40, "b" * 40]

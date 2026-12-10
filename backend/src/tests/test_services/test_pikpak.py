@@ -1280,7 +1280,7 @@ class TestStatusMapReadsBeforeItSaysMissing:
         times = iter(self.DONE + timedelta(minutes=10 * n) for n in range(1, 10))
         status = CloudStatus(clock=lambda: next(times))
         scan = lambda: pikpak_downloader.get_hash_status_map(track([self.HASH], self.SAVE_PATH))  # noqa: E731
-        assert await status.refresh(scan)
+        assert await status.refresh([self.HASH], scan)
         assert self._shown(status) and status.last_error is None
         return status, scan
 
@@ -1308,7 +1308,7 @@ class TestStatusMapReadsBeforeItSaysMissing:
 
         with pytest.raises(TimeoutError):
             await scan()
-        assert not await status.refresh(scan)
+        assert not await status.refresh([self.HASH], scan)
 
         assert status.snapshot is kept
         assert self._shown(status)
@@ -1325,7 +1325,7 @@ class TestStatusMapReadsBeforeItSaysMissing:
         drive._path_id_cache.clear()
 
         assert await scan() == {self.HASH: "missing"}
-        assert await status.refresh(scan)
+        assert await status.refresh([self.HASH], scan)
 
         assert not self._shown(status)
         assert status.last_error is None

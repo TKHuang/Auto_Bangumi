@@ -10,7 +10,7 @@ from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
 from module.api.v1.bangumi import router as bangumi_router
-from module.domain.card_completion import CloudSnapshot, EpisodeFacts
+from module.domain.card_completion import EpisodeFacts, after_scan
 from module.domain.models.bangumi import Bangumi as OrmBangumi
 from module.domain.models.series import Series
 from module.domain.value_objects import ResponseModel
@@ -164,14 +164,14 @@ class TestGetAllBangumi:
     async def test_get_all_answers_while_a_scan_hangs(self, app, forbid_downloader):
         """A scan that hangs (PikPak slow or down) never holds up the page,
         and the cards keep the last scan's errors meanwhile."""
-        card_status.CLOUD_STATUS.snapshot = CloudSnapshot(T0 + timedelta(hours=1), {"a" * 40: "error"})
+        card_status.CLOUD_STATUS.snapshot = after_scan({}, ["a" * 40], {"a" * 40: "error"}, T0 + timedelta(hours=1))
         never = asyncio.Event()
 
         async def hang():
             await never.wait()
             return {}
 
-        scanning = asyncio.create_task(card_status.CLOUD_STATUS.refresh(hang))
+        scanning = asyncio.create_task(card_status.CLOUD_STATUS.refresh(["a" * 40], hang))
         await asyncio.sleep(0)
         try:
             with patch("module.services.card_status.BangumiRepository") as mock_repo_cls, \

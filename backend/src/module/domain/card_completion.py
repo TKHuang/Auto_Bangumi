@@ -7,9 +7,10 @@ episode was there. Pure data: no session, no network.
 
 from __future__ import annotations
 
-from collections.abc import Mapping
+from collections.abc import Iterable, Mapping
 from dataclasses import dataclass
 from datetime import datetime, timezone
+from types import MappingProxyType
 
 from module.domain.ledger_states import AttemptState
 
@@ -38,13 +39,37 @@ class EpisodeFacts:
 
 
 @dataclass(frozen=True)
-class CloudSnapshot:
-    """One finished scan of the downloader."""
+class CloudObservation:
+    """What the last scan that read one hash saw of it."""
 
+    state: str
+    """The downloader's state of the hash."""
     started_at: datetime
-    """Naive UTC, taken before the scan read anything."""
-    states: Mapping[str, str]
-    """Lowercase hash -> downloader state."""
+    """Naive UTC, when that scan started, before it read anything."""
+
+
+CloudSnapshot = Mapping[str, CloudObservation]
+"""Lowercase hash -> what the last scan that read it saw."""
+
+
+def after_scan(
+    snapshot: CloudSnapshot,
+    scanned: Iterable[str],
+    states: Mapping[str, str],
+    started_at: datetime,
+) -> CloudSnapshot:
+    """The snapshot once a scan of the hashes ``scanned``, started at
+    ``started_at``, read ``states``. A scanned hash becomes what this scan saw,
+    or nothing when the downloader holds no task of it. Every other hash
+    keeps what an earlier scan saw, with that scan's time: a card disabled
+    for a while is not scanned, and its known error must still be on it
+    when it comes back. A state of a hash outside ``scanned`` is ignored:
+    PikPak reports every task, but resolves files only for the hashes asked."""
+    asked = {h.lower() for h in scanned}
+    read = {h.lower(): s for h, s in states.items()}
+    kept = {h: seen for h, seen in snapshot.items() if h not in asked}
+    fresh = {h: CloudObservation(read[h], started_at) for h in asked if h in read}
+    return MappingProxyType(kept | fresh)
 
 
 def naive_utc(moment: datetime) -> datetime:
@@ -73,11 +98,12 @@ def done_since(
     return None
 
 
-def shows_done(episode: EpisodeFacts, snapshot: CloudSnapshot | None) -> bool:
+def shows_done(episode: EpisodeFacts, snapshot: CloudSnapshot) -> bool:
     """The database decides done; a scan newer than that fact may only take
     it away, when it saw the episode's hash broken."""
     if episode.done_since is None:
         return False
-    if snapshot is None or episode.hash is None or snapshot.started_at <= episode.done_since:
+    seen = snapshot.get(episode.hash) if episode.hash is not None else None
+    if seen is None or seen.started_at <= episode.done_since:
         return True
-    return snapshot.states.get(episode.hash) not in CLOUD_BROKEN_STATES
+    return seen.state not in CLOUD_BROKEN_STATES

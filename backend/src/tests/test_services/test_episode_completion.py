@@ -8,7 +8,7 @@ from datetime import datetime, timedelta
 
 import pytest
 
-from module.domain.card_completion import CloudSnapshot
+from module.domain.card_completion import after_scan
 from module.domain.episode_versions import HoldReason
 from module.domain.models.bangumi import Bangumi
 from module.domain.models.episode_version import (
@@ -93,7 +93,7 @@ async def _cards(session, status: dict[str, str]):
     async def scan():
         return status
 
-    assert await card_status.CLOUD_STATUS.refresh(scan)
+    assert await card_status.CLOUD_STATUS.refresh(status, scan)
     cards = await bangumi_api.get_all_data(session=session)
     counts = {b.id: (b.torrent_count, b.episode_count) for b in cards}
     completed = {b.id: b.completed_count for b in cards if b.completed_count is not None}
@@ -321,7 +321,7 @@ async def test_a_scan_older_than_the_rename_never_hides_the_episode(db_session):
     show = await lib.bangumi("Show")
     await lib.torrent(show, "m01", renamed_at=T0)
     await db_session.commit()
-    card_status.CLOUD_STATUS.snapshot = CloudSnapshot(T0 - timedelta(minutes=5), {"m01": "error"})
+    card_status.CLOUD_STATUS.snapshot = after_scan({}, ["m01"], {"m01": "error"}, T0 - timedelta(minutes=5))
     from module.api.v1 import bangumi as bangumi_api
 
     [card] = await bangumi_api.get_all_data(session=db_session)

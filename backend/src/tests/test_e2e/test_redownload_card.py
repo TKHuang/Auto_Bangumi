@@ -11,7 +11,7 @@ from datetime import datetime, timedelta
 
 import pytest
 
-from module.domain.card_completion import CloudSnapshot
+from module.domain.card_completion import after_scan
 from module.domain.ledger_states import (
     AttemptState,
     CloudOrigin,
@@ -44,7 +44,7 @@ from tests.test_ledger.test_manual_redownload_wake import (  # noqa: F401
 async def _answer(states: dict[str, str]):
     async def scan():
         return states
-    assert await card_status.CLOUD_STATUS.refresh(scan)
+    assert await card_status.CLOUD_STATUS.refresh(states, scan)
 
 
 async def _completed(client, bangumi_id: int) -> int | None:
@@ -87,7 +87,7 @@ class TestPikPak:
         td.drive.finish_task(live.pikpak_task_id, {EP: VIDEO})
         assert await td.call("advance", live.id) is AttemptState.COMPLETE
 
-        assert dict(card_status.CLOUD_STATUS.snapshot.states) == {torrent.hash: "error"}
+        assert {h: seen.state for h, seen in card_status.CLOUD_STATUS.snapshot.items()} == {torrent.hash: "error"}
         assert await _completed(client, torrent.bangumi_id) == 1
 
 
@@ -103,8 +103,8 @@ class TestQBittorrent:
             "select id, hash from torrent where bangumi_id = ? and state != 'excluded' order by id", (bangumi_id,)
         )[0]
         hashes = [h for (h,) in _sql("select hash from torrent where bangumi_id = ?", (bangumi_id,))]
-        card_status.CLOUD_STATUS.snapshot = CloudSnapshot(
-            card_status.utc_naive_now(), {h.lower(): "stalledUP" for h in hashes}
+        card_status.CLOUD_STATUS.snapshot = after_scan(
+            {}, hashes, {h: "stalledUP" for h in hashes}, card_status.utc_naive_now()
         )
 
         def completed() -> int:
@@ -203,7 +203,7 @@ class TestTheCardKeepsItsCount:
         db_session.add(Torrent(id=1, bangumi_id=1, hash="a" * 40, name="e1", url="u1",
                                downloaded=True, renamed_at=T0))
         await db_session.commit()
-        card_status.CLOUD_STATUS.snapshot = CloudSnapshot(T0 + timedelta(hours=1), {"a" * 40: "missing"})
+        card_status.CLOUD_STATUS.snapshot = after_scan({}, ["a" * 40], {"a" * 40: "missing"}, T0 + timedelta(hours=1))
         assert await _count(db_session) == 0
 
         await _redownload_writes(db_session, 1)

@@ -3,8 +3,8 @@ downloader scan.
 
 The card exists so the owner sees at a glance, the moment the page opens,
 that PikPak lost or failed an episode. The database decides an episode done
-(``domain/card_completion.py``); ``CLOUD_STATUS`` holds the last scan of the
-downloader, which may only take a done episode away. Reading the cards never
+(``domain/card_completion.py``); ``CLOUD_STATUS`` holds what the last scan
+that read each hash saw, which may only take a done episode away. Reading the cards never
 waits for the downloader: the ``cloud_status`` schedule scans it
 (``scheduler/jobs/cloud_status.py``). Never import the downloader here
 (``tests/test_architecture.py``). See ``docs/agents/card-status.md``.
@@ -14,13 +14,13 @@ from __future__ import annotations
 
 import asyncio
 import logging
-from collections.abc import Awaitable, Callable, Mapping
+from collections.abc import Awaitable, Callable, Collection, Mapping
 from datetime import datetime, timezone
 from types import MappingProxyType
 
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from module.domain.card_completion import CloudSnapshot, shows_done
+from module.domain.card_completion import CloudSnapshot, after_scan, shows_done
 from module.models.bangumi import BangumiRead
 from module.repositories.bangumi import BangumiRepository
 from module.repositories.torrent import TorrentRepository
@@ -40,13 +40,19 @@ class CloudStatus:
     """The one owner of the downloader snapshot the cards read."""
 
     def __init__(self, clock: Callable[[], datetime] = utc_naive_now) -> None:
-        self.snapshot: CloudSnapshot | None = None
+        self.snapshot: CloudSnapshot = MappingProxyType({})
         self.last_error: str | None = None
         self._scanning = False
         self._clock = clock
 
-    async def refresh(self, scan: Callable[[], Awaitable[Mapping[str, str]]]) -> bool:
-        """Run one scan unless one runs (then return False) and publish it.
+    async def refresh(
+        self,
+        hashes: Collection[str],
+        scan: Callable[[], Awaitable[Mapping[str, str]]],
+    ) -> bool:
+        """Run one scan of ``hashes`` unless one runs (then return False),
+        and publish what it saw of them (``after_scan``): every other hash
+        keeps what an earlier scan saw, with that scan's time.
 
         A scan that raises or times out keeps the snapshot and records the
         error; a cancelled one keeps it and the cancel propagates. Two scans
@@ -65,9 +71,7 @@ class CloudStatus:
             return False
         finally:
             self._scanning = False
-        self.snapshot = CloudSnapshot(
-            started_at, MappingProxyType({h.lower(): s for h, s in states.items()})
-        )
+        self.snapshot = after_scan(self.snapshot, hashes, states, started_at)
         self.last_error = None
         return True
 
@@ -77,7 +81,7 @@ CLOUD_STATUS = CloudStatus()
 
 async def list_cards(session: AsyncSession) -> list[BangumiRead]:
     """The homepage list with each card's counts, from the database and the
-    last scan only: never the downloader. A disabled card has no completed
+    snapshot only: never the downloader. A disabled card has no completed
     count."""
     listed = await BangumiRepository(session).get_listed()
     cards = await TorrentRepository(session).card_episodes([row.id for row in listed])
@@ -99,7 +103,8 @@ async def done_hashes(session: AsyncSession) -> list[str]:
     that are not disabled: the only ones a scan can take away, so the only
     ones it resolves files for. Done by the database alone, never by the last
     scan, so an episode a scan took away is read again and comes back once
-    the cloud is fixed."""
+    the cloud is fixed. A hash left out keeps what an earlier scan saw
+    (``after_scan``)."""
     ids = [b.id for b in await BangumiRepository(session).get_listed() if b.id and not b.deleted]
     cards = await TorrentRepository(session).card_episodes(ids)
     return list(dict.fromkeys(
