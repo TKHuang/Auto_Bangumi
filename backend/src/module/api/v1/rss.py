@@ -23,6 +23,7 @@ from module.repositories.rss import RSSRepository
 from module.services.collector import RecreateRefused, SeasonCollectorService
 from module.services.downloader.factory import create_downloader
 from module.services.downloader.interface import DownloaderRefused
+from module.services.relocate import RelocatingRefused
 from module.services.rss_feeds import (
     FeedEdit,
     PreviewRejected,
@@ -197,6 +198,8 @@ async def delete_rss(
         deleted = await delete_feed(session, rss_id, file, shown)
     except DownloaderRefused:
         return JSONResponse(status_code=502, content=_FILES_NOT_DELETED)
+    except RelocatingRefused as refused:
+        return u_response(refused.answer)
     if deleted:
         return JSONResponse(
             status_code=200,
@@ -221,7 +224,10 @@ async def delete_many_rss(
     shown: Shown | None = Body(default=None, embed=True),
     session: AsyncSession = Depends(get_db_session),
 ):
-    result = await delete_feeds(session, rss_ids, file, shown)
+    try:
+        result = await delete_feeds(session, rss_ids, file, shown)
+    except RelocatingRefused as refused:
+        return u_response(refused.answer)
     if result.kept:
         return u_response(ResponseModel(
             status=False, status_code=502,

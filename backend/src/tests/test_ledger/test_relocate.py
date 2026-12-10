@@ -19,16 +19,19 @@ from module.domain.models.bangumi import Bangumi
 from module.domain.models.episode_version import EpisodeSlot
 from module.domain.models.ledger import CloudFile, LedgerOp
 from module.domain.models.merge_history import BangumiMergeHistory
+from module.domain.models.rss import RSSItem
 from module.domain.models.series import Series
 from module.domain.models.torrent import Torrent
 from module.domain.relocate import Relocation
 from module.models.bangumi import BangumiUpdate
 from module.services import bangumi_rules, relocate
 from module.services.bangumi_merge import merge_and_commit, undo_and_commit
+from module.services.collector import FeedChoice, RecreateRefused, _read_old_cards
 from module.services.ledger_ops import Result
 from module.services.legacy_scope import approved_scope
-from module.services.relocate import RelocateService
-from module.services.shown import Shown
+from module.services.relocate import RelocateService, RelocatingRefused
+from module.services.rss_feeds import delete_feed, delete_feeds
+from module.services.shown import Shown, shown_now
 from tests.fake_drive import Crash
 from tests.inbox_helpers import INBOX, LIBRARY, ledger_session
 from tests.ledger_ops_helpers import MKV
@@ -420,6 +423,33 @@ class TestWhileItMoves:
             disabled = await bangumi_rules.disable_rule(ow.session, bangumi_id, False)
         assert disabled.status_code == 200, disabled
         assert (await ow.card(bangumi_id)).deleted is True
+        assert (await ow.relocates())[0].state is OpState.NEEDS_OWNER
+
+    async def test_an_unsubscribe_or_a_feed_delete_that_drops_its_files_waits(self, ow):
+        torrent, _, _ = await _stopped_on_a_name(ow)
+        bangumi_id = await ow.card_of(torrent)
+        feed = RSSItem(url="https://mikan.invalid/RSS/Bangumi?bangumiId=1&subgroupid=2", name="Show")
+        ow.session.add(feed)
+        await ow.session.flush()
+        await ow.session.execute(update(Bangumi).where(Bangumi.id == bangumi_id).values(rss_id=feed.id))
+        await ow.session.commit()
+        writes = len(ow.drive.write_calls)
+        with checked_entry("relocate-test:file-deletes"):
+            buried = await bangumi_rules.bury_rule(ow.session, bangumi_id)
+            assert (buried.status_code, buried.error_type) == (409, "relocating"), buried
+            shown = await shown_now(ow.session, feeds=[feed.id])
+            with pytest.raises(RelocatingRefused):
+                await delete_feed(ow.session, feed.id, True, shown)
+            with pytest.raises(RelocatingRefused):
+                await delete_feeds(ow.session, [feed.id], True, shown)
+            choice = FeedChoice(feed.id, feed.url, await shown_now(ow.session, feeds=[feed.id], change="recreate"))
+            async with serialized(ow.session):
+                with pytest.raises(RecreateRefused) as refused:
+                    await _read_old_cards(ow.session, feed.id, choice)
+        assert refused.value.error_type == "relocating"
+        assert ow.drive.write_calls[writes:] == []
+        card = await ow.card(bangumi_id)
+        assert (card.deleted, card.rss_id) == (False, feed.id)
         assert (await ow.relocates())[0].state is OpState.NEEDS_OWNER
 
 

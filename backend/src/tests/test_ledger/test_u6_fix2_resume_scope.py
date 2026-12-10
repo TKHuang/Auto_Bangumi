@@ -115,8 +115,9 @@ def _moved_whole(run: Resumed) -> None:
 async def _repoint_rule(lib, run: Resumed, year) -> str:
     """The rule's Season folder changes under the op: the year and the folder
     it names, as a year edit in the WebUI once wrote. ``update_rule`` now
-    refuses that edit for a show with downloads (``needs_reseason``), but the
-    op still checks the season's rules before every write."""
+    moves a show's files by a RELOCATE op instead (refused ``op_in_flight``
+    while another op holds an episode), but the op still checks the
+    season's rules before every write."""
     rule = await BangumiRepository(lib.session).get_by_id(run.rule_id)
     rule.series.year = int(year) if year else None
     rule.path_override = gen_save_path(settings.downloader.path, rule.title, rule.season, year)

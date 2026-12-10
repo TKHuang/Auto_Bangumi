@@ -89,7 +89,13 @@ async def open_relocations(session: AsyncSession) -> dict[int, tuple[LedgerOp, R
 async def relocating_series(session: AsyncSession) -> frozenset[int]:
     """The series an unfinished RELOCATE op moves: the tidy leaves their new
     downloads in the inbox, and a delete, a disable with files, a merge or
-    an undo of their cards waits."""
+    an undo of their cards waits. None without the file ledger, which alone
+    opens a RELOCATE."""
+    from module.conf import settings
+    from module.services.ledger_runtime import ledger_enabled
+
+    if not ledger_enabled(settings):
+        return frozenset()
     return frozenset(await open_relocations(session))
 
 
@@ -105,14 +111,31 @@ async def relocating_cards_of(session: AsyncSession, card_ids: Sequence[int]) ->
 
 
 def relocating_refusal(card_ids: Sequence[int]) -> ResponseModel:
-    """409: a delete, a disable with files, a merge or an undo would take
-    episode slots or files an unfinished RELOCATE holds."""
+    """409: a delete (of the card, its feed with files, or an unsubscribe
+    that drops the card), a disable with files, a merge or an undo would
+    take episode slots or files an unfinished RELOCATE holds."""
     ids = ", ".join(map(str, card_ids))
     return ResponseModel(
         status=False, status_code=409, error_type="relocating",
         msg_en=f"The files of card {ids} are being moved to a new folder; delete, disable with files, merge "
                "or undo it once the move finishes or is rolled back (Needs you).",
         msg_zh=f"卡片 {ids} 的文件正在搬移到新的文件夹，搬完或还原之后才能删除、连同文件停用、合并或撤销合并。")
+
+
+class RelocatingRefused(Exception):
+    """A change that deletes files of cards an unfinished RELOCATE moves;
+    ``answer`` is the 409 (``relocating_refusal``)."""
+
+    def __init__(self, card_ids: Sequence[int]):
+        super().__init__(f"cards {list(card_ids)} are relocating")
+        self.answer = relocating_refusal(card_ids)
+
+
+async def refuse_relocating(session: AsyncSession, card_ids: Sequence[int]) -> None:
+    """Inside a queue turn: raise ``RelocatingRefused`` when a RELOCATE
+    moves the show of any of ``card_ids``."""
+    if moving := await relocating_cards_of(session, card_ids):
+        raise RelocatingRefused(moving)
 
 
 async def _rekey(session: AsyncSession, moves: tuple[SlotMove, ...], season: int, *, to: bool) -> None:

@@ -84,6 +84,7 @@ from module.services import shown as shown_check
 from module.services.bangumi_rules import bury_rule, owned_hashes, revive_for_subscribe
 from module.services.downloader.interface import DownloaderRefused
 from module.services.mikan_errors import ServiceError, remote_error
+from module.services.relocate import relocating_cards_of, relocating_refusal
 from module.services.rss_feeds import delete_feed_of
 from module.services.shown import Shown
 
@@ -448,6 +449,8 @@ async def _local_bury_rule(
         ) from None
     if result.error_type == "card_changed":
         raise _local_changed(remote)
+    if result.error_type == "relocating":
+        raise ServiceError(409, "relocating", result.msg_en, result.msg_zh, {"remote": remote, **(progress or {})})
     if not result.status and result.status_code != 404:
         raise ServiceError(
             500, "local_failed", result.msg_en, result.msg_zh, {"remote": remote, **(progress or {})}
@@ -505,6 +508,9 @@ async def _stop_feed(
                     {"shared_bangumis": _shared_json(identity.bangumi_id, members), "rss_id": rss_id},
                 )
         await shown_check.require(session, shown, feeds=[rss_id], cards=[identity.bangumi_id])
+        if not keep_bangumi and (moving := await relocating_cards_of(session, member_ids)):
+            refusal = relocating_refusal(moving)
+            raise ServiceError(409, "relocating", refusal.msg_en, refusal.msg_zh)
         if keep_bangumi:
             kept = await rss_repo.delete_keeping_bangumi(rss_id)
             await BangumiRepository(session).stop_kept_many(kept)
@@ -607,6 +613,11 @@ async def unsubscribe_card(
             "This bangumi was merged into another one; unsubscribe that one, or undo the merge first.",
             "这部番已合并到其他番剧，请对合并后的番剧取消订阅，或先撤销合并。",
         )
+    if not keep_bangumi and (moving := await relocating_cards_of(session, [bangumi_id])):
+        # Dropping the card deletes its files: never while a RELOCATE moves
+        # them, and nothing is sent to Mikan.
+        refusal = relocating_refusal(moving)
+        raise ServiceError(409, "relocating", refusal.msg_en, refusal.msg_zh)
     row = await bangumi_repo.get_by_id(bangumi_id)
     if row.deleted and row.mikan_subgroup_id is not None:
         enabled = await bangumi_repo.get_by_series_and_subgroup(row.series_id, row.mikan_subgroup_id)

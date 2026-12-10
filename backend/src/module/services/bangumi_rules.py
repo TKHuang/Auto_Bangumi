@@ -527,6 +527,8 @@ async def bury_rule(
             not expect(data) or await bangumi_repo.is_merged_loser(bangumi_id)
         ):
             return _card_changed(_title)
+        if moving := await relocating_cards_of(session, [bangumi_id]):
+            return relocating_refusal(moving)
         await _trash_files(torrent_repo, data)
         await bangumi_repo.bury(bangumi_id)
         await session.commit()

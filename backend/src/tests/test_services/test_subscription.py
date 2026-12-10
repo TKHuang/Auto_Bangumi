@@ -468,6 +468,46 @@ async def test_single_delete_keeps_everything_when_the_downloader_fails(db_sessi
     assert await _bangumi(db_session, 12) is not None
 
 
+async def test_dropping_a_card_whose_files_a_relocate_moves_is_refused(
+    db_session, account, site, downloader, monkeypatch,
+):
+    """Wave 2: an unsubscribe that drops a card deletes its files, so it
+    waits while a RELOCATE moves them (409 ``relocating``), whether the card
+    is the one unsubscribed or another card of the shared feed; keeping the
+    cards goes on."""
+    await _feed(db_session, 4, "https://mikanani.me/RSS/Search?searchstr=x", aggregate=False)
+    await _rule(db_session, 13, rss_id=4, mikan_id=13, hashes=("1" * 40,))
+    await _rule(db_session, 14, rss_id=4, mikan_id=14, hashes=("2" * 40,))
+
+    async def moving_series(session):
+        return frozenset({14})
+
+    monkeypatch.setattr("module.services.relocate.relocating_series", moving_series)
+
+    with pytest.raises(ServiceError) as err:
+        await subscription.unsubscribe_card(db_session, account, 14, keep_bangumi=False, shown=await unsub_shown(db_session, 14))
+    assert (err.value.status_code, err.value.error_code) == (409, "relocating")
+
+    with pytest.raises(ServiceError) as err:
+        await subscription.unsubscribe_card(db_session, account, 13, keep_bangumi=False, shown=await unsub_shown(db_session, 13))
+    shared = err.value.data["shared_bangumis"]
+    with pytest.raises(ServiceError) as err:
+        await subscription.unsubscribe_card(
+            db_session, account, 13, keep_bangumi=False, confirm_shared_rss=True,
+            confirmed_bangumi_keys=[b["key"] for b in shared], shown=await unsub_shown(db_session, 13),
+        )
+    assert (err.value.status_code, err.value.error_code) == (409, "relocating")
+    downloader.torrents_delete.assert_not_called()
+    assert await _feed_exists(db_session, 4)
+    assert await _bangumi(db_session, 13) is not None and await _bangumi(db_session, 14) is not None
+
+    result = await subscription.unsubscribe_card(
+        db_session, account, 13, keep_bangumi=True, confirm_shared_rss=True,
+        confirmed_bangumi_keys=[b["key"] for b in shared], shown=await unsub_shown(db_session, 13),
+    )
+    assert sorted(result["kept_bangumi_ids"]) == [13, 14]
+
+
 @pytest.mark.parametrize("keep", [True, False])
 async def test_shared_feed_needs_confirmation(db_session, account, site, downloader, keep):
     await _feed(db_session, 4, "https://mikanani.me/RSS/Search?searchstr=x", aggregate=False)

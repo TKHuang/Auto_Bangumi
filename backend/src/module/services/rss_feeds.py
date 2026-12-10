@@ -27,6 +27,7 @@ from module.services.identity_resolver import (
     find_conflicting_mikan_subscription,
     resolve_series_for_rss,
 )
+from module.services.relocate import refuse_relocating
 from module.services.rss_engine import RSSEngine
 from module.services.search_adapter import AsyncRSSAnalyserAdapter
 from module.services.shown import Shown
@@ -239,7 +240,8 @@ async def delete_feed(
     session: AsyncSession, rss_id: int, delete_files: bool, shown: Optional[Shown]
 ) -> bool:
     """The owner deletes a feed: it and the cards the page showed with it
-    (``shown``, ``services/shown.py``), with their files when asked. A page
+    (``shown``, ``services/shown.py``), with their files when asked (refused
+    ``RelocatingRefused`` while a RELOCATE moves one of them). A page
     that no longer shows what the feed would delete answers 409
     ``stale_view`` before anything is deleted; a card that joins the feed
     or matches its new URL while the files go stays, without the feed
@@ -249,6 +251,8 @@ async def delete_feed(
         if await RSSRepository(session).get_by_id(rss_id) is None:
             return False
         checked = await shown_check.require(session, shown, feeds=[rss_id])
+        if delete_files:
+            await refuse_relocating(session, checked.cards)
         await session.commit()
         return await delete_feed_of(session, rss_id, delete_files, only=set(checked.cards))
 
@@ -377,6 +381,8 @@ async def delete_feeds(
     async with serialized(session):
         existing = [i for i in rss_ids if await RSSRepository(session).get_by_id(i) is not None]
         checked = await shown_check.require(session, shown, feeds=existing)
+        if delete_files:
+            await refuse_relocating(session, checked.cards)
         await session.commit()
     only = set(checked.cards)
     deleted = kept = 0

@@ -33,6 +33,7 @@ from module.services.identity_resolver import (
     resolve_series_for_rss,
 )
 from module.services.mikan_errors import ServiceError
+from module.services.relocate import relocating_cards_of, relocating_refusal
 from module.services.rss_engine import BackfillResult, RSSEngine
 from module.services.shown import STALE_VIEW, Shown, shown_now
 
@@ -164,6 +165,9 @@ async def _read_old_cards(
     """Step 1 of a recreate, in its queue turn: the cards the owner saw."""
     if not await choice.holds(session):
         raise RecreateRefused.changed()
+    if moving := await relocating_cards_of(session, list(choice.members)):
+        answer = relocating_refusal(moving)
+        raise RecreateRefused(409, answer.msg_en, answer.msg_zh, "relocating")
     torrent_repo = TorrentRepository(session)
     old_ids = set(choice.members)
     tasks = []
