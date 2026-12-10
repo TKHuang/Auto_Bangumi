@@ -16,16 +16,18 @@ Flow per RSS feed:
      while the only feed is disabled or cannot be read.
      A re-download the owner queues is also sent at once, through the same
      ``_submit_to_inbox`` (``wake_inbox_dispatch``); this pass catches what
-     a lost wake left. Once that wake has sent, the ledger tick runs early
+     a lost wake left. Each re-download that wake sends (its attempt live
+     and its row recorded) runs the ledger tick early
      (``rename.wake_ledger_soon``), so the homepage card shows a download
-     PikPak finished at once without waiting for the next tick.
+     PikPak finished at once without waiting for the next tick; a refused,
+     failed or skipped one wakes nothing.
 """
 
 from __future__ import annotations
 
 import asyncio
 import logging
-from collections.abc import Iterable
+from collections.abc import Callable, Iterable
 from dataclasses import dataclass
 from functools import partial
 from typing import Optional
@@ -173,7 +175,11 @@ async def _trigger_downloads(
             await _submit_one(session, downloader, torrent_id, bangumi_id)
 
 
-async def _submit_to_inbox(session: AsyncSession, wanted: Optional[set[int]] = None) -> None:
+async def _submit_to_inbox(
+    session: AsyncSession,
+    wanted: Optional[set[int]] = None,
+    on_submitted: Optional[Callable[[], None]] = None,
+) -> None:
     """PikPak: every torrent ``get_downloadable`` lists (``wanted``: of
     those, only these) to its own inbox folder (``InboxService.submit``,
     which takes the lane and its own queue turns, and reads the row again in
@@ -191,7 +197,9 @@ async def _submit_to_inbox(session: AsyncSession, wanted: Optional[set[int]] = N
     live attempt (a crash after its submit) is only marked. A send the cloud
     refused (``duplicate``, ``rejected``) failed its attempt: the row stays
     waiting and the next refresh sends it again. An inbox that is not beside
-    the library submits nothing."""
+    the library submits nothing. ``on_submitted`` is called once per row
+    recorded with a live attempt, right after that row, never for a row
+    that was refused, failed or skipped."""
     downloadable = await TorrentRepository(session).get_downloadable()
     owners = [(t.id, t.bangumi_id) for t in downloadable if wanted is None or t.id in wanted]
     newest = await LedgerRepository(session).newest_attempts([torrent_id for torrent_id, _ in owners])
@@ -234,6 +242,8 @@ async def _submit_to_inbox(session: AsyncSession, wanted: Optional[set[int]] = N
                 session, row, name,
                 SubmitResult(ok=True, save_path=save_path, submitted=[row.torrent_hash], added=[]),
             )
+        if on_submitted is not None:
+            on_submitted()
 
 
 async def _still_downloadable(session: AsyncSession, torrent_id: int, bangumi_id: int):
@@ -279,19 +289,15 @@ def wake_inbox_dispatch(torrent_ids: Iterable[int]) -> None:
 async def _send_woken() -> None:
     global _waking
     try:
-        sent = False
         while _woken:
             wanted = set(_woken)
             _woken.clear()
             try:
                 with checked_entry("inbox wake"):
                     async with AsyncSessionLocal() as session:
-                        await _submit_to_inbox(session, wanted)
-                sent = True
+                        await _submit_to_inbox(session, wanted, on_submitted=wake_ledger_soon)
             except Exception as exc:
                 logger.exception("[rss_refresh] sending re-downloads failed; the next refresh sends them: %s", exc)
-        if sent:
-            wake_ledger_soon()
     finally:
         _waking = False
 

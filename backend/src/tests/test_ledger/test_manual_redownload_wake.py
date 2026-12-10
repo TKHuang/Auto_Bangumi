@@ -617,6 +617,71 @@ class TestARedownloadWakesTheLedgerEarly:
         assert len(td.drive.tasks) == 1
         assert _pending_wakes() == []
 
+    @pytest.mark.parametrize("failure", ["rejected", "duplicate", "raises"])
+    async def test_a_download_that_is_not_sent_wakes_nothing_while_another_runs(self, world, scheduler,
+                                                                               monkeypatch, failure):
+        td, client = world
+        running = await td.torrent("[Fixture] Show - 02.mkv", length=700)
+        await scheduled_refresh()
+        assert [a.torrent_id for a in await td.attempts()] == [running.id]
+        torrent = await td.torrent(EP, length=700)
+        if failure == "raises":
+            real_submit = InboxService.submit
+
+            async def broken(self, torrent_id, *args, **kwargs):
+                if torrent_id == torrent.id:
+                    raise RuntimeError("folder listing failed")
+                return await real_submit(self, torrent_id, *args, **kwargs)
+
+            monkeypatch.setattr(InboxService, "submit", broken)
+        else:
+            refuse_next_submit(td, failure)
+        runs = await self._ticks(scheduler, AsyncMock())
+
+        await queue(client, torrent.id)
+        await until(lambda: not rss_refresh._wake_tasks)
+        await asyncio.sleep(1)
+
+        assert not (await td.torrent_row(torrent.id)).downloaded
+        assert [a.state for a in await td.attempts() if a.torrent_id == running.id] == [AttemptState.DOWNLOADING]
+        assert len(runs) == 1
+
+    async def test_the_first_of_a_batch_wakes_the_tick_while_a_later_send_is_held(self, world, scheduler,
+                                                                                 monkeypatch):
+        td, client = world
+        first = await td.torrent(EP, length=700)
+        second = await td.torrent("[Fixture] Show - 02.mkv", length=700)
+        held, release = asyncio.Event(), asyncio.Event()
+        real_submit = InboxService.submit
+
+        async def hold_second(self, torrent_id, *args, **kwargs):
+            if torrent_id == second.id:
+                held.set()
+                await release.wait()
+            return await real_submit(self, torrent_id, *args, **kwargs)
+
+        monkeypatch.setattr(InboxService, "submit", hold_second)
+
+        async def pikpak_finished_at_once():
+            for attempt in await td.attempts():
+                if attempt.state is AttemptState.DOWNLOADING:
+                    td.drive.finish_task(attempt.pikpak_task_id, {EP: VIDEO})
+                    assert await td.call("advance", attempt.id) is AttemptState.COMPLETE
+
+        runs = await self._ticks(scheduler, pikpak_finished_at_once)
+        await queue(client, first.id)
+        await queue(client, second.id)
+        await asyncio.wait_for(held.wait(), timeout=5)
+
+        await until(lambda: len(runs) == 2, timeout=2)
+        assert not release.is_set()
+        assert [(a.torrent_id, a.state) for a in await td.attempts()] == [(first.id, AttemptState.COMPLETE)]
+        assert await completed_count(client, first) == 1
+
+        release.set()
+        await until(lambda: not rss_refresh._wake_tasks)
+        assert sorted(a.torrent_id for a in await td.attempts()) == sorted([first.id, second.id])
+
 
 def _pending_wakes() -> list[asyncio.Task]:
     return [t for t in asyncio.all_tasks() if t.get_name().startswith("wake:") and not t.done()]
