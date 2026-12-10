@@ -6,7 +6,9 @@ from typing import Any
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from module.conf import settings
+from module.domain.card_completion import CLOUD_BROKEN_STATES, done_since
 from module.domain.ledger_states import AttemptState
+from module.domain.models.ledger import DownloadAttempt
 from module.repositories.ledger import LedgerRepository
 from module.repositories.torrent import TorrentRepository
 from module.services.downloader.factory import create_downloader
@@ -59,57 +61,72 @@ def _unreachable(db_t, downloader_error: str) -> dict[str, Any]:
 async def bangumi_torrent_status(
     session: AsyncSession, bangumi_id: int
 ) -> list[dict[str, Any]]:
-    torrent_repo = TorrentRepository(session)
-    downloader = create_downloader(settings)
-
-    db_torrents = await torrent_repo.get_visible_by_bangumi(bangumi_id)
+    """Each visible row of the bangumi with its status. The database is read
+    first, all at once, and PikPak's task list after it: from the owner's
+    Download until the episode is done the database alone places the row
+    (queued, its live attempt, done as the homepage card counts it), so a
+    task list that does not show the new task yet, or still shows an old
+    broken one, never makes a re-download read ``missing``."""
+    db_torrents = await TorrentRepository(session).get_visible_by_bangumi(bangumi_id)
     if not db_torrents:
         return []
-
+    ids = [t.id for t in db_torrents]
+    newest = await LedgerRepository(session).newest_attempts(ids) if ledger_enabled(settings) else {}
+    waiting = await _waiting(session, set(ids), newest)
     online_torrents, downloader_error = await _online_torrents(
-        downloader, db_torrents, f"bangumi={bangumi_id}"
+        create_downloader(settings), db_torrents, f"bangumi={bangumi_id}"
     )
-
     online_by_hash = _by_hash(online_torrents)
-    waiting = await _waiting(session, {t.id for t in db_torrents})
-    status_list = []
-    for db_t in db_torrents:
-        matched_online = online_by_hash.get(db_t.hash.lower()) if db_t.hash else None
-        if db_t.id in waiting:
-            status_list.append({
-                "id": db_t.id, "name": db_t.name, "url": db_t.url,
-                "downloaded": db_t.downloaded, "progress": 0, "hash": db_t.hash,
-                **waiting[db_t.id],
-            })
-        elif matched_online:
-            status_list.append({
-                "id": db_t.id, "name": db_t.name, "url": db_t.url,
-                "downloaded": db_t.downloaded, "status": matched_online.state,
-                "progress": matched_online.progress, "hash": matched_online.hash,
-            })
-        elif downloader_error is not None:
-            status_list.append(_unreachable(db_t, downloader_error))
-        else:
-            status = "archived" if db_t.renamed_at else "missing"
-            status_list.append({
-                "id": db_t.id, "name": db_t.name, "url": db_t.url,
-                "downloaded": db_t.downloaded, "status": status,
-                "progress": 1.0 if status == "archived" else 0,
-                "hash": db_t.hash,
-            })
-    return status_list
+    return [
+        _row_status(
+            db_t, waiting.get(db_t.id), newest.get(db_t.id),
+            online_by_hash.get(db_t.hash.lower()) if db_t.hash else None, downloader_error,
+        )
+        for db_t in db_torrents
+    ]
 
 
-async def _waiting(session: AsyncSession, torrent_ids: set[int]) -> dict[int, dict[str, Any]]:
+def _row_status(
+    db_t, waiting: dict[str, Any] | None, attempt: DownloadAttempt | None, online, downloader_error: str | None
+) -> dict[str, Any]:
+    """One row of the Torrents list, by the first that applies: the next
+    dispatch sends it (``waiting``); its newest attempt is live (``submitting``
+    reads ``queued``, a running one what the task list says unless that is
+    missing or broken, else ``downloading``); the task list; the downloader
+    unreachable; done as the homepage card counts it (``done_since``), else
+    ``missing``."""
+    row = {"id": db_t.id, "name": db_t.name, "url": db_t.url, "downloaded": db_t.downloaded, "hash": db_t.hash}
+    state = AttemptState(attempt.state) if attempt is not None else None
+    if waiting is not None:
+        return row | {"progress": 0} | waiting
+    if state is AttemptState.SUBMITTING:
+        return row | {"status": "queued", "progress": 0}
+    if state in (AttemptState.DOWNLOADING, AttemptState.INVENTORYING) and (
+        online is None or online.state in CLOUD_BROKEN_STATES
+    ):
+        return row | {"status": "downloading", "progress": 0}
+    if online is not None:
+        return row | {"status": online.state, "progress": online.progress, "hash": online.hash}
+    if downloader_error is not None:
+        return _unreachable(db_t, downloader_error)
+    done = done_since(
+        downloaded=db_t.downloaded, renamed_at=db_t.renamed_at, newest_state=state,
+        newest_finished_at=attempt.finished_at if attempt is not None else None,
+    )
+    return row | ({"status": "archived", "progress": 1.0} if done is not None else {"status": "missing", "progress": 0})
+
+
+async def _waiting(
+    session: AsyncSession, torrent_ids: set[int], newest: dict[int, DownloadAttempt]
+) -> dict[int, dict[str, Any]]:
     """With PikPak, of ``torrent_ids`` the rows the next dispatch sends
     (``get_sendable``): they read ``queued``, whatever an older task of their
     hash says; or ``refused``, with the cloud's words, once the cloud refused
     the send of their newest attempt (no task was made; the next refresh,
-    or Download, sends it again)."""
+    or Download, sends it again). ``newest``: each row's newest attempt."""
     if not ledger_enabled(settings):
         return {}
     sendable = [t.id for t in await TorrentRepository(session).get_sendable() if t.id in torrent_ids]
-    newest = await LedgerRepository(session).newest_attempts(sendable)
     waiting: dict[int, dict[str, Any]] = {}
     for torrent_id in sendable:
         attempt = newest.get(torrent_id)

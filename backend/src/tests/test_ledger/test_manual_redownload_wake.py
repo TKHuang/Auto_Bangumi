@@ -403,6 +403,101 @@ async def listed_row(client, torrent) -> dict:
     return row
 
 
+class TestTheTorrentsListNeverSaysMissingWhileARedownloadRuns:
+    """Re:Zero EP23 (2026-12-10): after Download the Torrents list read
+    PikPak's task list before the task existed and the database after the
+    send was recorded, so the row said ``missing``. From the click until the
+    episode is done the database alone says where the row is: queued, then
+    its live attempt, then done as the homepage card counts it."""
+
+    async def test_a_send_that_lands_while_the_list_reads_the_task_list_never_reads_missing(self, world,
+                                                                                           monkeypatch):
+        td, client = world
+        torrent = await td.torrent(EP, length=700)
+        entered, release = pause_first_inbox_submit(monkeypatch)
+        await queue(client, torrent.id)
+        await asyncio.wait_for(entered.wait(), timeout=5)
+
+        async def sent_while_read(*_args, **_kwargs):
+            release.set()
+            await settled()
+            return []
+
+        downloader = MagicMock(torrents_info=sent_while_read)
+        monkeypatch.setattr(torrent_status, "create_downloader", lambda _: downloader)
+
+        assert (await listed_row(client, torrent))["status"] == "queued"
+        assert (await td.torrent_row(torrent.id)).downloaded
+        assert (await listed_row(client, torrent))["status"] == "downloading"
+
+    async def test_a_sent_redownload_the_task_list_does_not_show_yet_reads_downloading(self, world):
+        td, client = world
+        torrent = await td.torrent(EP, length=700)
+
+        await queue(client, torrent.id)
+        await settled()
+
+        (attempt,) = await td.attempts()
+        assert attempt.state is AttemptState.DOWNLOADING
+        row = await listed_row(client, torrent)
+        assert (row["status"], row["downloaded"], row["progress"]) == ("downloading", True, 0)
+
+    @pytest.mark.parametrize("old", ["missing", "error"])
+    async def test_an_old_broken_task_of_the_hash_never_hides_a_running_redownload(self, world, monkeypatch, old):
+        td, client = world
+        torrent = await td.torrent(EP, length=700)
+        listing = MagicMock(torrents_info=AsyncMock(
+            return_value=[SimpleNamespace(hash=torrent.hash, state=old, progress=0.0)]))
+        monkeypatch.setattr(torrent_status, "create_downloader", lambda _: listing)
+
+        await queue(client, torrent.id)
+        await settled()
+
+        assert (await listed_row(client, torrent))["status"] == "downloading"
+
+    async def test_a_running_task_the_list_shows_reads_as_the_cloud_says(self, world, monkeypatch):
+        td, client = world
+        torrent = await td.torrent(EP, length=700)
+        listing = MagicMock(torrents_info=AsyncMock(
+            return_value=[SimpleNamespace(hash=torrent.hash, state="completed", progress=1.0)]))
+        monkeypatch.setattr(torrent_status, "create_downloader", lambda _: listing)
+
+        await queue(client, torrent.id)
+        await settled()
+
+        row = await listed_row(client, torrent)
+        assert (row["status"], row["progress"]) == ("completed", 1.0)
+
+    async def test_a_send_still_waiting_to_go_out_reads_queued(self, world, monkeypatch):
+        td, client = world
+        torrent = await td.torrent(EP, length=700)
+        stale_vendor_listing(monkeypatch, torrent)
+        refuse_next_submit(td, "throttled")
+
+        await queue(client, torrent.id)
+        await settled()
+
+        (attempt,) = await td.attempts()
+        assert attempt.state is AttemptState.SUBMITTING
+        row = await listed_row(client, torrent)
+        assert (row["status"], row["downloaded"]) == ("queued", True)
+
+    async def test_a_complete_download_not_tidied_yet_reads_archived(self, world):
+        """The homepage card counts it from the moment the attempt is
+        complete (``done_since``); the list says the same."""
+        td, client = world
+        torrent = await td.torrent(EP, length=700)
+        await queue(client, torrent.id)
+        await settled()
+        (attempt,) = await td.attempts()
+        td.drive.finish_task(attempt.pikpak_task_id, {EP: VIDEO})
+        assert await td.call("advance", attempt.id) is AttemptState.COMPLETE
+
+        assert (await td.torrent_row(torrent.id)).renamed_at is None
+        row = await listed_row(client, torrent)
+        assert (row["status"], row["progress"]) == ("archived", 1.0)
+
+
 async def set_filter(client, torrent, pattern: str) -> None:
     response = await client.patch(f"/api/v1/bangumi/update/{torrent.bangumi_id}", json={"filter": pattern})
     assert response.status_code == 200, response.text
@@ -445,7 +540,7 @@ class TestARowTheDispatchSkipsIsNeverQueued:
         assert [a.torrent_id for a in await td.attempts()] == [wanted.id]
         assert len(sends(td)) == 1
         assert [(await listed_row(client, t))["status"] for t in (wanted, filtered, disabled)] == [
-            "error", "error", "error"]
+            "downloading", "error", "error"]
         assert (await listed_row(client, wanted))["downloaded"] is True
 
 
