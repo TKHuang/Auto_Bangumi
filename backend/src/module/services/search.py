@@ -8,6 +8,7 @@ from typing import AsyncGenerator, AsyncIterator
 from urllib.parse import urlencode
 
 from module.conf import SEARCH_CONFIG, settings
+from module.domain.parser.season import season_from_title
 from module.domain.value_objects import BangumiParsingError
 from module.mikan.parser import (
     MikanSearchHit,
@@ -18,7 +19,6 @@ from module.mikan.parser import (
 from module.models import BangumiCandidate
 from module.network import RequestContent
 from module.rss import RSSAnalyser
-from module.rss.analyser import _extract_season_from_title
 from module.searcher import SearchTorrent
 from module.searcher.provider import search_url
 from module.utils.cache_image import save_image
@@ -68,7 +68,7 @@ def _mikan_hits(hit: MikanSearchHit) -> list[BangumiCandidate]:
             poster_link = save_image(img, hit.poster_path.rsplit(".", 1)[-1])
 
     title = re.sub(r"[/:.\\]", " ", hit.title)
-    season = _extract_season_from_title(hit.title) or 1
+    season = season_from_title(hit.title) or 1
     return [
         BangumiCandidate(
             official_title=title,

@@ -2,29 +2,13 @@ import logging
 import re
 
 from module.conf import settings
+from module.domain.parser.season import season_from_title
 from module.domain.parser.title_parser import TitleParser
 from module.domain.value_objects import BangumiParsingError, ResponseModel
 from module.models import BangumiCandidate, RSSItem, Torrent
 from module.network import RequestContent
 
 logger = logging.getLogger(__name__)
-
-
-def _extract_season_from_title(title: str | None) -> int | None:
-    """Parse an explicit season marker from a title.
-
-    Returns parsed season when the input carries an explicit marker, else
-    ``None`` so the caller's "default to 1" branch wins.
-    """
-    if not title:
-        return None
-    try:
-        from module.domain.parser.analyser.bangumi_parser import BangumiParser
-
-        parsed = BangumiParser().parse(title)
-        return parsed.season if parsed and parsed.season != 1 else None
-    except Exception:
-        return None
 
 
 class RSSAnalyser(TitleParser):
@@ -50,15 +34,12 @@ class RSSAnalyser(TitleParser):
             group_name = torrent.name.split("★", 1)[0].strip() or group_name
 
         title = re.sub(r"[/:.\\]", " ", result.official_title)
-        # Parsing season from the Mikan-derived title prevents S2 shows from
-        # being written as S01.
-        season_from_title = _extract_season_from_title(
-            result.official_title
-        ) or _extract_season_from_title(torrent.name) or 1
         return BangumiCandidate(
             official_title=title,
             title_raw=torrent.name,
-            season=season_from_title,
+            season=season_from_title(result.official_title)
+            or season_from_title(torrent.name)
+            or 1,
             group_name=group_name,
             filter=",".join(settings.rss_parser.filter),
             rss_link=result.season_rss_link or rss.url,
@@ -77,7 +58,8 @@ class RSSAnalyser(TitleParser):
         """Parse official title and metadata from torrent homepage.
 
         For Mikan parser, also extracts the season-specific RSS link and stores
-        it in bangumi.rss_link for use with eps_complete_from_source.
+        it in bangumi.rss_link for use with eps_complete_from_source. The Mikan
+        title's explicit season marker wins over the torrent name's season.
 
         Args:
             bangumi: BangumiCandidate object to update with parsed metadata.
@@ -93,6 +75,9 @@ class RSSAnalyser(TitleParser):
                 bangumi.poster_link = result.poster_link
                 if not skip_title_update:
                     bangumi.official_title = result.official_title
+                    bangumi.season = (
+                        season_from_title(result.official_title) or bangumi.season
+                    )
 
                 # Store season-specific RSS link if extracted
                 # This enables eps_complete_from_source to use the specific season feed
@@ -211,9 +196,6 @@ class RSSAnalyser(TitleParser):
             bangumi = self.raw_parser(raw=torrent.name)
             if not bangumi:
                 return None
-            # Apply manual overrides to parsed data if provided
-            if season is not None:
-                bangumi.season = season
             if group_name:
                 bangumi.group_name = group_name
 
@@ -224,6 +206,9 @@ class RSSAnalyser(TitleParser):
             torrent=torrent,
             skip_title_update=bool(official_title),
         )
+        # The owner's season wins over the Mikan title's.
+        if season is not None:
+            bangumi.season = season
         # Ensure rss_link is set (fallback to aggregate URL if not set by parser)
         if not bangumi.rss_link:
             bangumi.rss_link = rss.url

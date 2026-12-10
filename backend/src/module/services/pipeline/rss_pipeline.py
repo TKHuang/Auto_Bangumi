@@ -29,6 +29,7 @@ from module.concurrency.rss_lock import RssLockRegistry
 from module.concurrency.seen import Seen, look, still
 from module.conf import settings
 from module.domain.filters import excludes_by_filter
+from module.domain.parser.season import season_from_title
 from module.mikan.parser import MikanRef, build_season_rss_url
 from module.mikan.resolver import MikanResolver
 from module.repositories.bangumi import BangumiRepository
@@ -207,11 +208,13 @@ async def _persist_resolved_item(
     item: FeedItem,
     mikan_ref: MikanRef,
 ) -> None:
+    # A Mikan show page is one season: its title's marker wins over the
+    # torrent name's. Only a new series takes it; a known one keeps its season.
     resolved = await resolve_series_for_rss(
         session=session,
         rss_link=item.rss_link,
         parsed_title=item.parsed_title,
-        parsed_season=item.parsed_season,
+        parsed_season=season_from_title(mikan_ref.canonical_title) or item.parsed_season,
         parsed_poster=item.parsed_poster,
         mikan_ref=mikan_ref,
     )
