@@ -62,7 +62,7 @@ async def bangumi_torrent_status(
     session: AsyncSession, bangumi_id: int
 ) -> list[dict[str, Any]]:
     """Each visible row of the bangumi with its status. The database is read
-    first, all at once, and PikPak's task list after it: from the owner's
+    first, back to back, and PikPak's task list after it: from the owner's
     Download until the episode is done the database alone places the row
     (queued, its live attempt, done as the homepage card counts it), so a
     task list that does not show the new task yet, or still shows an old
