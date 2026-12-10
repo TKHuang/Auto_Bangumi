@@ -181,11 +181,13 @@ class RSSAnalyser(TitleParser):
         if official_title:
             # Manual override mode: create Bangumi with provided official_title
             # This avoids calling raw_parser which could raise BangumiParsingError
-            # title_raw keeps the original torrent name for reference
+            # title_raw keeps the original torrent name for reference, and the
+            # torrent name's season stays the fallback under the Mikan title's.
+            torrent_season = season_from_title(torrent.name)
             bangumi = BangumiCandidate(
                 official_title=official_title,
                 title_raw=torrent.name,
-                season=season if season is not None else 1,
+                season=torrent_season if torrent_season is not None else 1,
                 group_name=group_name if group_name else "Unknown",
                 filter=",".join(settings.rss_parser.filter),
             )

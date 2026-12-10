@@ -66,7 +66,9 @@ def _mikan_hits(hit: MikanSearchHit) -> list[BangumiCandidate]:
         if img:
             poster_link = save_image(img, hit.poster_path.rsplit(".", 1)[-1])
 
-    season = season_from_title(hit.title) or 1
+    season = season_from_title(hit.title)
+    if season is None:
+        season = 1
     return [
         BangumiCandidate(
             official_title=hit.title,

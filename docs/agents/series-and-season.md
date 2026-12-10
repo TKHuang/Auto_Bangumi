@@ -11,7 +11,7 @@ Read this before you change how a series gets its season, the card edit (`servic
 ## Where a new series' season comes from
 
 - A new series takes the explicit season marker of the Mikan show title (`domain/parser/season.py` `season_from_title`: `第二季`, `S2`, `2nd Season`, and `第一季`, `S01` or `1st Season` for 1), else the torrent name's, else 1. `第3部分` and `Part 3` are parts, not seasons. The refresh and the enrichment retry (`services/pipeline/rss_pipeline.py` `_persist_resolved_item`) and the WebUI's analyse (`rss/analyser.py` `official_title_parser`) read it the same way.
-- The season the owner types in the add-RSS form wins over both: `torrent_to_data` applies it after the Mikan title. A title the owner types does not: the Mikan title's season still applies.
+- The season the owner types in the add-RSS form wins over both: `torrent_to_data` applies it after the Mikan title. A title the owner types does not: the Mikan title's season still applies, and the torrent name's stays the fallback. Season 0 (`S00`) is an explicit season, never a missing one.
 - A known series (found by `mikan_bangumi_id`) keeps its season whatever a feed item says. Its season is set once, when it is created; a later change would point its cards at a new, empty Season folder.
 - Not read as a season: `第2期`, `II-`, a bare trailing number, `R`.
 

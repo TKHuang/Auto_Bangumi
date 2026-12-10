@@ -40,6 +40,8 @@ CASES = [
     ("某番 第一季", f"[ANi] 某番 S04 - 01 {ANI}", 1),
     ("某番 S01", f"[ANi] 某番 S04 - 01 {ANI}", 1),
     ("某番 Part 3", f"[ANi] 某番 S04 - 01 {ANI}", 4),
+    # Season 0 is a season, not a missing one.
+    ("某番 S00", f"[ANi] 某番 S04 - 01 {ANI}", 0),
 ]
 
 
@@ -138,6 +140,14 @@ def test_the_owner_season_wins_over_the_mikan_title():
 def test_a_typed_title_still_takes_the_mikan_title_season():
     bangumi = _analyse("幼女战记 第二季", f"[ANi] 幼女战记 2 - 01 {ANI}", official_title="幼女战记")
     assert (bangumi.official_title, bangumi.season) == ("幼女战记", 2)
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize("mikan_title", ["Example", "Example Part 3"])
+def test_a_typed_title_keeps_the_torrent_season_when_the_mikan_title_has_none(mikan_title):
+    """`POST /rss/add` with only `official_title`: the torrent's S04 stays."""
+    bangumi = _analyse(mikan_title, f"[ANi] Example S04 - 01 {ANI}", official_title="Owner title")
+    assert (bangumi.official_title, bangumi.season) == ("Owner title", 4)
 
 
 @pytest.mark.integration

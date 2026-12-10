@@ -342,7 +342,7 @@ async def _insert(
         session,
         rss_link=data.rss_link,
         parsed_title=title,
-        parsed_season=data.season or 1,
+        parsed_season=data.season if data.season is not None else 1,
         parsed_poster=data.poster_link,
     )
     series_id = resolved.series.id

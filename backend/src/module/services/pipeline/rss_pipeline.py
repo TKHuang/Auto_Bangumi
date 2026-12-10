@@ -210,11 +210,12 @@ async def _persist_resolved_item(
 ) -> None:
     # A Mikan show page is one season: its title's marker wins over the
     # torrent name's. Only a new series takes it; a known one keeps its season.
+    title_season = season_from_title(mikan_ref.canonical_title)
     resolved = await resolve_series_for_rss(
         session=session,
         rss_link=item.rss_link,
         parsed_title=item.parsed_title,
-        parsed_season=season_from_title(mikan_ref.canonical_title) or item.parsed_season,
+        parsed_season=title_season if title_season is not None else item.parsed_season,
         parsed_poster=item.parsed_poster,
         mikan_ref=mikan_ref,
     )
