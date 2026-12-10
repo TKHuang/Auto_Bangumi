@@ -642,6 +642,13 @@ class BangumiParser:
             The extracted season number.
             Returns 1 (default) if no season marker is found.
         """
+        season = self.season_marker(text)
+        return 1 if season is None else season
+
+    def season_marker(self, text: str, *, parts: bool = True) -> Optional[int]:
+        """The season an explicit marker in ``text`` names, or None without
+        one. ``Part N`` counts only with ``parts``; a lone Roman ``I`` never
+        counts, since it is also a word."""
         # Try standard format first (most common): S01, Season 1
         match = self._season_standard_re.search(text)
         if match:
@@ -666,17 +673,17 @@ class BangumiParser:
             return self._chinese_to_arabic(chinese_num)
 
         # Try Part format: Part 1, Part 2
-        match = self._season_part_re.search(text)
-        if match:
-            return int(match.group(1))
+        if parts:
+            match = self._season_part_re.search(text)
+            if match:
+                return int(match.group(1))
 
         # Try Roman numerals: II, III, IV
         match = self._season_roman_re.search(text)
-        if match:
-            return self._roman_to_arabic(match.group(1))
+        if match and (season := self._roman_to_arabic(match.group(1))) != 1:
+            return season
 
-        # Default to season 1
-        return 1
+        return None
 
     def _recover_trailing_season(self, title: Optional[str]) -> tuple[Optional[str], Optional[int]]:
         """Pull a bare trailing digit off a parsed title fragment.

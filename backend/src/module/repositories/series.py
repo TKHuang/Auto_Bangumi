@@ -46,6 +46,16 @@ class SeriesRepository:
         )))
         return bool(found)
 
+    async def holds_folder(self, root_path: str, season: int, *, other_than: int) -> bool:
+        """Whether a series other than ``other_than`` saves to
+        ``<root_path>/Season <season>``."""
+        found = await self.session.scalar(select(exists().where(
+            Series.root_path == root_path,
+            Series.season == season,
+            Series.id != other_than,
+        )))
+        return bool(found)
+
     async def get_by_fallback(
         self,
         normalized_title: str,

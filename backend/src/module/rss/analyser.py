@@ -1,5 +1,4 @@
 import logging
-import re
 
 from module.conf import settings
 from module.domain.parser.season import season_from_title
@@ -33,13 +32,13 @@ class RSSAnalyser(TitleParser):
         if "★" in torrent.name:
             group_name = torrent.name.split("★", 1)[0].strip() or group_name
 
-        title = re.sub(r"[/:.\\]", " ", result.official_title)
+        season = season_from_title(result.official_title)
+        if season is None:
+            season = season_from_title(torrent.name)
         return BangumiCandidate(
-            official_title=title,
+            official_title=result.official_title,
             title_raw=torrent.name,
-            season=season_from_title(result.official_title)
-            or season_from_title(torrent.name)
-            or 1,
+            season=season if season is not None else 1,
             group_name=group_name,
             filter=",".join(settings.rss_parser.filter),
             rss_link=result.season_rss_link or rss.url,
@@ -59,7 +58,8 @@ class RSSAnalyser(TitleParser):
 
         For Mikan parser, also extracts the season-specific RSS link and stores
         it in bangumi.rss_link for use with eps_complete_from_source. The Mikan
-        title's explicit season marker wins over the torrent name's season.
+        title's explicit season marker wins over the torrent name's season,
+        also when the owner typed the title.
 
         Args:
             bangumi: BangumiCandidate object to update with parsed metadata.
@@ -75,9 +75,9 @@ class RSSAnalyser(TitleParser):
                 bangumi.poster_link = result.poster_link
                 if not skip_title_update:
                     bangumi.official_title = result.official_title
-                    bangumi.season = (
-                        season_from_title(result.official_title) or bangumi.season
-                    )
+                season = season_from_title(result.official_title)
+                if season is not None:
+                    bangumi.season = season
 
                 # Store season-specific RSS link if extracted
                 # This enables eps_complete_from_source to use the specific season feed
@@ -100,8 +100,6 @@ class RSSAnalyser(TitleParser):
             bangumi.poster_link = poster_link
         else:
             pass
-        if not skip_title_update:
-            bangumi.official_title = re.sub(r"[/:.\\]", " ", bangumi.official_title)
 
     @staticmethod
     def get_rss_torrents(rss_link: str, full_parse: bool = True, apply_filter: bool = True) -> list[Torrent]:

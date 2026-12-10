@@ -3,7 +3,6 @@
 import asyncio
 import json
 import logging
-import re
 from typing import AsyncGenerator, AsyncIterator
 from urllib.parse import urlencode
 
@@ -67,11 +66,10 @@ def _mikan_hits(hit: MikanSearchHit) -> list[BangumiCandidate]:
         if img:
             poster_link = save_image(img, hit.poster_path.rsplit(".", 1)[-1])
 
-    title = re.sub(r"[/:.\\]", " ", hit.title)
     season = season_from_title(hit.title) or 1
     return [
         BangumiCandidate(
-            official_title=title,
+            official_title=hit.title,
             title_raw=hit.title,
             season=season,
             group_name=sub.name,

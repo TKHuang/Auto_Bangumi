@@ -125,6 +125,19 @@ def _needs_reseason(title: str) -> ResponseModel:
     )
 
 
+def _folder_taken(title: str, folder: str) -> ResponseModel:
+    return ResponseModel(
+        status=False,
+        status_code=409,
+        msg_en=(
+            f"Another show already saves to {folder}, so {title} was not saved. "
+            "Pick another title, year or season."
+        ),
+        msg_zh=f"{folder} 已属于另一部番剧，因此 {title} 的修改未保存。请换一个标题、年份或季度。",
+        error_type="folder_taken",
+    )
+
+
 def _series_changes(row, data: BangumiUpdate) -> dict:
     """The series fields the request sets to a value other than the stored one."""
     sent = data.model_fields_set
@@ -389,16 +402,19 @@ async def _save_ledger_rule(
     no operation yet that moves placed files to another folder or name, so
     a title, season, year or offset change of a show that has downloads is
     refused; without downloads only the database changes, and the series
-    folder follows a new title or year."""
-    if (location or "offset" in columns) and await SeriesRepository(session).holds_files(
-        row.series_id
-    ):
+    folder follows a new title or year. A Season folder another series
+    saves to is refused too: two series would share its episode names."""
+    series_repo = SeriesRepository(session)
+    if (location or "offset" in columns) and await series_repo.holds_files(row.series_id):
         return _needs_reseason(row.title)
-    if location and {"canonical_title", "year"} & set(series_fields):
-        title, _season, year = location
+    if location:
+        title, season, year = location
         root = gen_root_path(settings.downloader.path, title, year)
-        if root != row.series.root_path:
+        if {"canonical_title", "year"} & set(series_fields) and root != row.series.root_path:
             series_fields["root_path"] = root
+        folder = series_fields.get("root_path", row.series.root_path)
+        if await series_repo.holds_folder(folder, season, other_than=row.series_id):
+            return _folder_taken(row.title, f"{folder}/Season {season}")
     if not await bangumi_repo.update_if_unchanged(
         row, BangumiPatch(**columns), SeriesPatch(**series_fields)
     ):

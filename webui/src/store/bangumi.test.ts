@@ -97,6 +97,29 @@ describe('bangumi store updateRule', () => {
     expect(store.editRule.show).toBe(true);
   });
 
+  it('says which show already has the folder, and keeps the popup open', async () => {
+    vi.mocked(apiBangumi.updateRule).mockRejectedValue({
+      status: 409,
+      error_type: 'folder_taken',
+      msg_en:
+        'Another show already saves to /downloads/Bangumi/Other／Show/Season 1.',
+      msg_zh: '',
+    });
+    const store = useBangumiStore();
+    store.editRule.show = true;
+
+    await store.updateRule(1, {
+      ...ruleTemplate,
+      id: 1,
+      official_title: 'Other/Show',
+    });
+
+    expect(useMessage().error).toHaveBeenCalledWith(
+      'Another show already saves to /downloads/Bangumi/Other／Show/Season 1.'
+    );
+    expect(store.editRule.show).toBe(true);
+  });
+
   it('shows the server message when the rule is gone', async () => {
     vi.mocked(apiBangumi.updateRule).mockRejectedValue({
       status: 404,

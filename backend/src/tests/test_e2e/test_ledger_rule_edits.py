@@ -123,3 +123,46 @@ def test_a_show_with_downloads_still_saves_other_edits(card, field, value):
     assert resp.status_code == 200, resp.text
     assert resp.json()["data"][field] == value
     assert mock_dl.mock_calls == []
+
+
+def _other_series(root_path: str, season: int) -> None:
+    _sql(
+        "INSERT INTO series (canonical_title, normalized_title, season, root_path,"
+        " default_offset, pending_review, created_at, updated_at, version)"
+        " VALUES ('Other/Show', 'other show', :season, :root, 0, 0,"
+        " CURRENT_TIMESTAMP, CURRENT_TIMESTAMP, 1)",
+        season=season, root=root_path,
+    )
+
+
+def _other_root(bangumi: dict) -> str:
+    folder = f"Other／Show ({bangumi['year']})" if bangumi["year"] else "Other／Show"
+    return f"{settings.downloader.path}/{folder}"
+
+
+@pytest.mark.e2e
+def test_a_show_without_downloads_refuses_another_series_season_folder(card):
+    client, mock_dl, bangumi = card
+    _sql("DELETE FROM torrent")
+    _other_series(_other_root(bangumi), bangumi["season"])
+    before = _rows(bangumi["id"])
+
+    resp = _patch(client, bangumi, official_title="Other/Show")
+
+    assert resp.status_code == 409, resp.text
+    assert resp.json()["error_type"] == "folder_taken"
+    assert _rows(bangumi["id"]) == before
+    assert mock_dl.mock_calls == []
+
+
+@pytest.mark.e2e
+def test_a_show_without_downloads_may_share_a_root_in_another_season(card):
+    client, mock_dl, bangumi = card
+    _sql("DELETE FROM torrent")
+    _other_series(_other_root(bangumi), bangumi["season"] + 1)
+
+    resp = _patch(client, bangumi, official_title="Other/Show")
+
+    assert resp.status_code == 200, resp.text
+    assert _rows(bangumi["id"])["root_path"] == _other_root(bangumi)
+    assert mock_dl.mock_calls == []
