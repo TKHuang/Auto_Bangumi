@@ -1378,6 +1378,12 @@ class LedgerExecutor:
                     return moved
             if needed == "move" and shared:
                 checked = await self._check_name(op_id, step, f, target, found)
+                if checked is _Outcome.WAIT and step.original and to in places:
+                    off = await self._destination_off(to, places[to])
+                    if isinstance(off, str):
+                        return await self._stop(op_id, step, _Stop(
+                            DESTINATION_MOVED, f"the folder {to} reads at {off}, not {places[to]}; the file "
+                                               "stays in the op's prepared folder", found))
                 if checked is not None:
                     return checked
             unchecked = bound

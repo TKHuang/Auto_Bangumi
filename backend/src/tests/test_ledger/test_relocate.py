@@ -277,6 +277,35 @@ class TestNameTaken:
         assert ow.drive.names_in(moved[0]) == ["Show S02E03.mkv"]
         assert ((await ow.series()).season, (await ow.slot()).season) == (1, 1)
 
+    async def test_retry_into_a_trashed_new_folder_stops_and_rolls_back(self, ow):
+        torrent, op, _ = await _stopped_on_a_name(ow)
+        destination = ow.folder(SEASON_2)
+        await ow.drive.trash(destination)
+        assert (await ow.drive.stat(destination)).seen is Seen.TRASHED
+        assert not (await ow.drive.children(destination)).exhaustive
+
+        await ow.op("retry", op.id)
+        await ow.settle()
+
+        (after,) = await ow.relocates()
+        assert (after.state, after.error_code) == (OpState.NEEDS_OWNER, "destination_moved"), after.error_detail
+        assert ow.drive.names_in(after.prepared_folder_id) == ["Show S02E03.mkv"]
+        decision = await ow.op("rollback", op.id)
+        assert decision.result is Result.ROLLED_BACK, decision
+        assert ow.names(SEASON) == ["Show S01E03.mkv"]
+        assert ((await ow.series()).season, (await ow.slot()).season) == (1, 1)
+
+    async def test_retry_while_the_new_folder_is_not_listed_in_full_waits(self, ow):
+        torrent, op, _ = await _stopped_on_a_name(ow)
+        ow.drive.break_listing(ow.folder(SEASON_2))
+
+        await ow.op("retry", op.id)
+        await ow.settle()
+
+        (after,) = await ow.relocates()
+        assert (after.state, after.error_code) == (OpState.RUNNING, None), after.error_detail
+        assert ow.names(SEASON) == []
+
 
 def _late(held, moved: list, ow: Mover):
     """``_destination_held`` once the new folder was moved away after the
