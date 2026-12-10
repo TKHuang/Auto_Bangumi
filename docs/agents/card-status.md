@@ -38,6 +38,8 @@ The card's `X/Y` is how the owner sees at a glance that PikPak failed or lost an
 
 Each test's docstring starts with what the card is for. When one fails, fix the code and leave the check as it is.
 
+Prove a change end to end offline with `.claude/skills/verify/features/home-card-status.md` (a hung and a failed scan, PikPak errors and a re-download, in the built WebUI).
+
 ## Deliberate behavior changes (from the live count of `/completion-status`)
 
 | Case | Before | Now | Why |

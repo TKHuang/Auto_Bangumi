@@ -6,7 +6,7 @@ real PikPak downloader and session constructors raise. Run it only inside
 the network sandbox (``features/legacy-fill.md``), from a fresh empty
 working directory, with ``PYTHONPATH=<checkout>/backend/src``.
 
-    serve.py PORT [--ui DIST] [--qb] [--item25] [--item27] [--unmatched] [--item31]
+    serve.py PORT [--ui DIST] [--qb] [--item25] [--item27] [--unmatched] [--item31] [--card-status]
 
 ``--ui`` serves a built WebUI (``webui/dist``); ``--qb`` sets the downloader
 to qBittorrent, where the ledger is off. ``--item25`` adds E12 (another old
@@ -38,14 +38,26 @@ PLACE stopped ``name_taken`` and discarded by the owner with a build that
 never took the kept file (prod ops 36–44). Every E23–E31 slot has no active
 member, so the card reads 1/10. ``/__verify/recover/0`` runs one ledger
 pass, which takes the kept files; ``/__verify/kept-trash/<n>`` and
-``kept-gone/<n>`` trash or delete one kept file first."""
+``kept-gone/<n>`` trash or delete one kept file first.
+
+``--card-status`` seeds only one card of three placed episodes (E01–E03,
+3/3) and starts the scheduler with the app's own schedules
+(``program._add_all_schedules``; every job but ``cloud_status`` idles), so
+the cards' scan warms up at once. The general downloader answers the scan
+from ``/__verify/cloud/...``: ``state/<n>/<state>`` (E<n>'s hash),
+``answer``, ``hang`` (the scan waits until ``release``), ``fail`` (it
+raises), and ``scan`` (wakes ``cloud_status`` and waits for that run).
+``/__verify/cloud/finish/<n>`` finishes the live download of E<n> in the
+drive; ``/__verify/recover/0`` then completes it."""
 
 import argparse
+import asyncio
 import json
 import sys
 from contextlib import asynccontextmanager
 from datetime import datetime
 from pathlib import Path
+from types import SimpleNamespace
 
 import uvicorn
 from fastapi import HTTPException
@@ -59,6 +71,7 @@ parser.add_argument("--item25", action="store_true")
 parser.add_argument("--item27", action="store_true")
 parser.add_argument("--unmatched", action="store_true")
 parser.add_argument("--item31", action="store_true")
+parser.add_argument("--card-status", action="store_true")
 args = parser.parse_args()
 assert not any(Path.cwd().iterdir()) or (Path.cwd() / "config").is_dir(), "start in a fresh directory"
 
@@ -86,10 +99,25 @@ settings.downloader.username_ = ""
 settings.downloader.password_ = ""
 
 
+cloud: dict = {"states": {}, "mode": "answer", "release": None, "scans": 0}
+
+
 class FakeDownloader:
     async def get_hash_status_map(self, torrents):
         factory_events.append({"event": "get_hash_status_map", "count": len(torrents)})
-        return {}
+        if cloud["mode"] == "fail":
+            raise RuntimeError("PikPak unreachable (fixture)")
+        if cloud["mode"] == "hang":
+            cloud["release"] = asyncio.Event()
+            await cloud["release"].wait()
+        return dict(cloud["states"])
+
+    async def torrents_info(self, tracked, status_filter=None):
+        """The Torrents list of a card: each tracked hash in its cloud state."""
+        factory_events.append({"event": "torrents_info", "count": len(tracked)})
+        states = cloud["states"]
+        return [SimpleNamespace(hash=t.hash, state=states[t.hash], progress=1.0 if states[t.hash] == "completed"
+                                else 0) for t in tracked if t.hash in states]
 
     def __getattr__(self, name):
         raise AssertionError(f"unexpected use of the general downloader: {name}")
@@ -113,7 +141,7 @@ pikpak_session.PikPakSession.__init__ = refuse_real
 from main import app  # noqa: E402
 from module.concurrency.mutation import serialized  # noqa: E402
 from module.api import static  # noqa: E402
-from module.api.v1 import ledger  # noqa: E402
+from module.api.v1 import ledger, program  # noqa: E402
 from module.database.engine import AsyncSessionLocal  # noqa: E402
 from module.database.migrate import run_migrations  # noqa: E402
 from module.domain.models.episode_version import (  # noqa: E402
@@ -131,9 +159,14 @@ from module.domain.models.ledger import (  # noqa: E402
     LegacyBindCandidate,
 )
 from module.domain.models.torrent import Torrent  # noqa: E402
+from module.repositories.ledger import LedgerRepository  # noqa: E402
 from module.repositories.user import UserRepository  # noqa: E402
+from module.scheduler.engine import AsyncScheduler  # noqa: E402
+from module.scheduler.jobs import cloud_status as cloud_status_jobs  # noqa: E402
+from module.scheduler.jobs import rss_refresh  # noqa: E402
 from module.security.password import hash_password  # noqa: E402
-from module.services import torrent_status  # noqa: E402
+from module.services import card_status, torrent_status  # noqa: E402
+from module.services.inbox import InboxService  # noqa: E402
 from module.services.ledger_runtime import ledger_tick  # noqa: E402
 from module.services.name_holder import NameHolders, Outcome  # noqa: E402
 
@@ -142,6 +175,7 @@ for loaded in tuple(sys.modules.values()):
         if vars(loaded).get("create_downloader") is original:
             loaded.create_downloader = make_general
 assert torrent_status.create_downloader is make_general
+assert cloud_status_jobs.create_downloader is make_general
 ledger._drive = lambda: drive
 
 BOUND = 6
@@ -155,7 +189,7 @@ async def fixture_lifespan(_app):
         await UserRepository(session).create({"username": "admin", "password": hash_password("adminadmin")})
         await session.commit()
         lib = Librarian(session, drive=drive)
-        for number in range(1, 13 if args.item25 else 12):
+        for number in () if args.card_status else range(1, 13 if args.item25 else 12):
             old = await lib.old_episode(number=number)
             if number != BOUND:
                 drive.vanish(old.file_id)
@@ -182,10 +216,19 @@ async def fixture_lifespan(_app):
             await unmatched(session, lib)
         if args.item31:
             await item31(session, lib)
+        if args.card_status:
+            await card(session, lib)
     drive.calls.clear()
     drive.write_calls.clear()
+    scheduler = AsyncScheduler()
+    if args.card_status:
+        await scheduler.start()
+        program.set_scheduler(scheduler)
+        await program._add_all_schedules()
     print("fixture ready", flush=True)
     yield
+    if args.card_status:
+        await scheduler.stop()
     assert not tripwires, tripwires
 
 
@@ -308,6 +351,41 @@ async def item31(session, lib):
         assert (await lib.slot(f"E{number}")).active_member_id is None
 
 
+async def card(session, lib):
+    """One card of three placed episodes; every PikPak task completed. A
+    re-download's wake sends through this drive and its torrent files."""
+    first, attempt = await lib.placed("[C] Show - 01 [1080p].mkv", salt="card")
+    rows = [(first, attempt)]
+    for number in (2, 3):
+        torrent, later = await lib.later(first, f"[C] Show - {number:02d} [1080p].mkv")
+        await lib.tidy_attempt(later)
+        rows.append((torrent, later))
+    for number, (torrent, attempt) in enumerate(rows, start=1):
+        episodes[number] = {"torrent": torrent.id, "hash": torrent.hash, "bangumi": first.bangumi_id,
+                            "name": torrent.name, "attempt": attempt}
+        cloud["states"][torrent.hash] = "completed"
+
+    def inbox_for(session, config):
+        return InboxService(session, drive, library_path=config.downloader.path,
+                            inbox=config.downloader.inbox_path, fetcher=lib.fetch)
+
+    rss_refresh.inbox_service = inbox_for
+
+    async def idle():
+        pass
+
+    real_job = program.cloud_status_job
+
+    async def counted():
+        try:
+            await real_job()
+        finally:
+            cloud["scans"] += 1
+
+    program.rename_job = program.rss_refresh_job = program.enrichment_retry_job = idle
+    program.cloud_status_job = counted
+
+
 app.router.lifespan_context = fixture_lifespan
 
 
@@ -333,6 +411,58 @@ async def state():
             "audits": {a.slot_member_id: json.loads(a.evidence_note) for a in audits},
             "members": [[m.id, m.slot_id, m.file_ref, m.disposition] for m in members],
         }
+
+
+def _cloud_now() -> dict:
+    snapshot = card_status.CLOUD_STATUS.snapshot
+    return {"mode": cloud["mode"], "scans": cloud["scans"], "states": cloud["states"],
+            "started_at": snapshot.started_at.isoformat() if snapshot else None,
+            "published": dict(snapshot.states) if snapshot else None,
+            "last_error": card_status.CLOUD_STATUS.last_error}
+
+
+@app.get("/__verify/cloud")
+async def cloud_state():
+    return _cloud_now()
+
+
+@app.post("/__verify/cloud/state/{number}/{state}")
+async def cloud_set(number: int, state: str):
+    cloud["states"][episodes[number]["hash"]] = state
+    return _cloud_now()
+
+
+@app.post("/__verify/cloud/finish/{number}")
+async def cloud_finish(number: int):
+    """PikPak finishes E<n>'s live download (a re-download's new task)."""
+    async with AsyncSessionLocal() as session:
+        attempt = await LedgerRepository(session).live_attempt(episodes[number]["torrent"])
+        if attempt is None or attempt.pikpak_task_id is None:
+            raise HTTPException(409, "no live download with a task")
+        drive.finish_task(attempt.pikpak_task_id, {episodes[number]["name"]: (710, MKV)})
+        return {"attempt": attempt.id}
+
+
+@app.post("/__verify/cloud/{action}")
+async def cloud_control(action: str):
+    if action in ("answer", "hang", "fail"):
+        cloud["mode"] = action
+    elif action == "release":
+        cloud["mode"] = "answer"
+        if cloud["release"] is not None:
+            cloud["release"].set()
+    elif action == "scan":
+        before = cloud["scans"]
+        program.get_scheduler().wake("cloud_status")
+        if cloud["mode"] == "hang":
+            await asyncio.sleep(0.3)
+        else:
+            async with asyncio.timeout(10):
+                while cloud["scans"] == before:
+                    await asyncio.sleep(0.02)
+    else:
+        raise HTTPException(404)
+    return _cloud_now()
 
 
 @app.post("/__verify/{action}/{number}")
