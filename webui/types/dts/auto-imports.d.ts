@@ -46,7 +46,6 @@ declare global {
   const apiProgram: typeof import('../../src/api/program').apiProgram
   const apiRSS: typeof import('../../src/api/rss').apiRSS
   const apiSearch: typeof import('../../src/api/search').apiSearch
-  const apiSeries: typeof import('../../src/api/series').apiSeries
   const assert: typeof import('vitest').assert
   const axios: typeof import('../../src/utils/axios').axios
   const beforeAll: typeof import('vitest').beforeAll
@@ -212,7 +211,6 @@ declare global {
   const useRoute: typeof import('vue-router').useRoute
   const useRouter: typeof import('vue-router').useRouter
   const useSearchStore: typeof import('../../src/store/search').useSearchStore
-  const useSeriesStore: typeof import('../../src/store/series').useSeriesStore
   const useSlots: typeof import('vue').useSlots
   const useTemplateRef: typeof import('vue').useTemplateRef
   const useVersionCenterStore: typeof import('../../src/store/versionCenter').useVersionCenterStore
@@ -244,9 +242,6 @@ declare global {
   // @ts-ignore
   export type { PendingTorrentPreview } from '../../src/api/rss'
   import('../../src/api/rss')
-  // @ts-ignore
-  export type { SeriesItem, SeriesList, SeriesPatch } from '../../src/api/series'
-  import('../../src/api/series')
   // @ts-ignore
   export type { ItemReply } from '../../src/store/ledger'
   import('../../src/store/ledger')

@@ -266,40 +266,6 @@
     "refresh": "Refresh",
     "actions": "Actions"
   },
-  "series": {
-    "loading": "Loading…",
-    "empty": "No series yet.",
-    "detail": {
-      "title": "Series Detail"
-    },
-    "col": {
-      "title": "Title",
-      "season": "Season",
-      "year": "Year",
-      "root": "Root Path",
-      "status": "Status"
-    },
-    "status": {
-      "active": "Active",
-      "pending": "Pending Review"
-    },
-    "field": {
-      "title": "Canonical Title",
-      "root": "Root Path",
-      "filter": "Default Filter",
-      "offset": "Episode Offset",
-      "season": "Season",
-      "year": "Year"
-    },
-    "defaults_hint": "Default filter and offset apply to bangumi added to this series later.",
-    "save": "Save",
-    "cancel": "Cancel",
-    "saving": "Saving…",
-    "confirm_root_title": "Confirm title change",
-    "confirm_root_body": "Renaming the canonical title also moves the download folder. All downloaded files are moved and renamed now, and external libraries (Jellyfin etc.) pointing at the old folder need a re-scan. Continue?",
-    "confirm": "Confirm",
-    "save_failed": "Save failed"
-  },
   "pending": {
     "loading": "Loading…",
     "empty": "No pending items.",
@@ -359,7 +325,6 @@
     "pending": "Pending Resolution",
     "player": "Player",
     "rss": "RSS Manager",
-    "series": "Series",
     "title": "Menu",
     "version_center": "Versions",
     "mikan": "Mikan",

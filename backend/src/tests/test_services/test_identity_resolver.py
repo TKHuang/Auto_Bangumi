@@ -1,7 +1,9 @@
 """IdentityResolver integration tests (spec §6.4)."""
 import pytest
+from sqlalchemy import func, select
 
 from module.conf import settings
+from module.domain.models.series import Series
 from module.domain.value_objects import gen_save_path
 from module.mikan.parser import MikanRef
 from module.repositories.series import SeriesRepository
@@ -237,13 +239,11 @@ class TestFindConflictingMikanSubscription:
             find_conflicting_mikan_subscription,
         )
 
-        repo = SeriesRepository(db_session)
-        _, before = await repo.list_paginated(limit=1000, offset=0)
+        before = await db_session.scalar(select(func.count(Series.id)))
         assert await find_conflicting_mikan_subscription(
             db_session, rss_link=self.LINK, exclude_rss_id=None
         ) is None
-        _, after = await repo.list_paginated(limit=1000, offset=0)
-        assert after == before
+        assert await db_session.scalar(select(func.count(Series.id))) == before
 
     async def test_same_show_and_group_from_other_rss_is_conflict(self, db_session):
         from module.services.identity_resolver import (

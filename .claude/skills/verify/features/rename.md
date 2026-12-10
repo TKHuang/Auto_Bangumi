@@ -6,7 +6,7 @@ When a PikPak download finishes, the `rename` job (every `program.rename_time` =
 
 - `rename-auto` renames finished downloads on the job tick. It picks torrents with no `renamed_at` whose PikPak task is `completed` or `missing`.
 - `rename-retrigger` clears the rename state and re-runs rename for one bangumi (`POST /api/v1/bangumi/{id}/retrigger-rename`, 409 while the rename lock is held).
-- `rename-on-edit` a rule save whose title, season or year value changed takes the bangumi lock, moves the files, checks the version (409 on a stale page), then calls `rename_bangumi(..., retrigger=False)`. A series `canonical_title` change (`PATCH /api/v1/series/{id}`) takes the rename lock (409 while busy) and runs `rename_bangumi(..., retrigger=True)` for each bangumi in the series without `path_override`. See `series-edit.md`.
+- `rename-on-edit` a rule save whose title, season or year value changed takes the bangumi lock, moves the files, checks the version (409 on a stale page), then calls `rename_bangumi(..., retrigger=False)`. With the file ledger (PikPak) a title, season, year or offset change of a show with downloads answers 409 `needs_reseason` instead. See `rule-edit.md`.
 - `rename-conflicts` lists name conflicts (`GET /api/v1/bangumi/rename-conflicts`) and retries one (`POST /api/v1/bangumi/rename-conflicts/{torrent_id}/retry`). Conflict rows are never retried by the job. API only; the WebUI has no conflict screen.
 
 ## How to get to it (user POV)

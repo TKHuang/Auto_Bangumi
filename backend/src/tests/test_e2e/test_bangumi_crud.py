@@ -160,6 +160,20 @@ class TestUpdateBangumi:
         updated = client.get(f"/api/v1/bangumi/get/{bangumi_id}").json()
         assert updated["season"] == 3
 
+    def test_a_card_offset_starts_at_0_and_saves(self, authed_client):
+        """The card is the one place the episode offset is edited."""
+        client, mock_dl, token = authed_client
+        add_non_aggregate_rss(client)
+        bangumi = get_all_bangumi(client).json()[0]
+        assert bangumi["offset"] == 0
+
+        payload = _bangumi_to_update_payload(bangumi)
+        payload["offset"] = -12
+        resp = client.patch(f"/api/v1/bangumi/update/{bangumi['id']}", json=payload)
+
+        assert resp.status_code == 200, resp.text
+        assert client.get(f"/api/v1/bangumi/get/{bangumi['id']}").json()["offset"] == -12
+
     def test_update_filter(self, authed_client):
         """Changing filter works."""
         client, mock_dl, token = authed_client

@@ -1,6 +1,6 @@
 ---
 name: torrent-rename
-description: Model-check (TLA+) a torrent's rename_status / renamed_at and its file name while the rename job runs and the user edits the rule, re-renames, or retries a conflict. Use before and after changing services/renamer.py, scheduler/jobs/rename.py, concurrency/rename_lock.py, services/bangumi_rules.py _update_rule / retrigger_rename, api/v1/series.py title change, or repositories/torrent.py clear_rename_status / _unrenamed_base_stmt / rename conflict methods.
+description: Model-check (TLA+) a torrent's rename_status / renamed_at and its file name while the rename job runs and the user edits the rule, re-renames, or retries a conflict. Use before and after changing services/renamer.py, scheduler/jobs/rename.py, concurrency/rename_lock.py, services/bangumi_rules.py _update_rule / retrigger_rename, or repositories/torrent.py clear_rename_status / _unrenamed_base_stmt / rename conflict methods.
 ---
 
 # Torrent rename status (TLA+)
@@ -38,7 +38,7 @@ None. The offset finding (`DoneNamedForEpisode`) was fixed: `_update_rule` now c
 | (episode slots) | `renamer._plan_versions` -> `episode_slots.SlotPlanner`: a held release (`HOLD`) is written as CONFLICT, a standby, deferred or swap release (`STANDBY`, `DEFER`, `SWAP`) writes nothing; the swap marks its release DONE in `old_retired`, in the commit that records its file under the official name (`version_swap._old_retired`, under the rename lock). None of these marks a row DONE before its file holds the name, so the rules are unchanged; the swap itself is the `version-swap` model. |
 | `EditSaves` (`EditTakesRenameLock`, `OffsetEditClears`) | `services/bangumi_rules.py` `_update_rule`: `rename_lock_guard` (409 when held), `rename_fields_changed`, `clear_rename_status` + commit |
 | `UserReads/Renames/Commits/Releases` | `RenamerService.rename_bangumi` called from `_update_rule` under the rename lock |
-| `Retrigger` | `bangumi_rules.py` `retrigger_rename`; `api/v1/series.py` title change (`rename_bangumi(retrigger=True)` under the rename lock) |
+| `Retrigger` | `bangumi_rules.py` `retrigger_rename` (`rename_bangumi(retrigger=True)` under the rename lock) |
 | `RetryConflict` | `api/v1/bangumi.py` `retry_rename_conflict` -> `clear_rename_conflict` (a CONFLICT or ERROR row back to PENDING) |
 
 Sync commit: `312059913654bdb1da41553d99a1a8ccd970d217` (2026-12-02).
@@ -49,7 +49,7 @@ Sync commit: `312059913654bdb1da41553d99a1a8ccd970d217` (2026-12-02).
 git diff --stat 312059913654bdb1da41553d99a1a8ccd970d217 -- \
   backend/src/module/services/renamer.py backend/src/module/scheduler/jobs/rename.py \
   backend/src/module/concurrency/rename_lock.py backend/src/module/services/bangumi_rules.py \
-  backend/src/module/api/v1/series.py backend/src/module/api/v1/bangumi.py \
+  backend/src/module/api/v1/bangumi.py \
   backend/src/module/repositories/torrent.py
 ```
 

@@ -24,7 +24,6 @@ from module.api.v1 import (
     program,
     rss,
     search,
-    series,
 )
 from module.concurrency.mutation import checked_entry
 from module.conf import VERSION, settings, setup_logger
@@ -173,7 +172,6 @@ def create_app() -> FastAPI:
     app.include_router(program.router, prefix="/api/v1")
     app.include_router(rss.router, prefix="/api/v1")
     app.include_router(search.router, prefix="/api/v1")
-    app.include_router(series.router, prefix="/api/v1")
     app.include_router(merge.router, prefix="/api/v1")
     app.include_router(pending_resolution.router, prefix="/api/v1")
     app.include_router(health.router, prefix="/api/v1")

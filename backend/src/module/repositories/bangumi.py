@@ -100,15 +100,6 @@ def buried():
     )
 
 
-def series_with_only_buried_rules():
-    """Series whose every rule is buried: the series page hides them."""
-    of_series = Bangumi.series_id == Series.id
-    return and_(
-        select(Bangumi.id).where(of_series, buried()).exists(),
-        ~select(Bangumi.id).where(of_series, ~buried()).exists(),
-    )
-
-
 class BangumiRepository:
     def __init__(self, session: AsyncSession):
         self.session = session

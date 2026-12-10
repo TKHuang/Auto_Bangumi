@@ -79,6 +79,24 @@ describe('bangumi store updateRule', () => {
     expect(useMessage().error).toHaveBeenCalledWith('notify.rename_busy');
   });
 
+  it('says why a show with downloads keeps its season, and keeps the popup open', async () => {
+    vi.mocked(apiBangumi.updateRule).mockRejectedValue({
+      status: 409,
+      error_type: 'needs_reseason',
+      msg_en: 'Show already has downloads. Nothing was saved.',
+      msg_zh: '',
+    });
+    const store = useBangumiStore();
+    store.editRule.show = true;
+
+    await store.updateRule(1, { ...ruleTemplate, id: 1, season: 2 });
+
+    expect(useMessage().error).toHaveBeenCalledWith(
+      'Show already has downloads. Nothing was saved.'
+    );
+    expect(store.editRule.show).toBe(true);
+  });
+
   it('shows the server message when the rule is gone', async () => {
     vi.mocked(apiBangumi.updateRule).mockRejectedValue({
       status: 404,

@@ -77,7 +77,7 @@ agent-browser snapshot -i                               # refs for the next clic
 agent-browser screenshot "$RUN/NN-name.png"
 ```
 
-- The router uses hash history: routes are `/#/bangumi`, `/#/rss`, `/#/series`, `/#/config`, `/#/log`, `/#/pending-resolution`, `/#/merge-history`, `/#/calendar`, `/#/player`.
+- The router uses hash history: routes are `/#/bangumi`, `/#/rss`, `/#/config`, `/#/log`, `/#/pending-resolution`, `/#/merge-history`, `/#/calendar`, `/#/player`.
 - Sidebar links have names: `HomePage`, `RSS Manager`, `Series`, `Config`, `Log`, `Pending Resolution`, `Merge History`.
 - The top-bar "Add RSS" icon has no name. Click it with `agent-browser click '.i-icon-add-one'`.
 - Buttons with text: `agent-browser find role button click --name <Text>`. Text matches: `agent-browser find text "<substring>" click`.

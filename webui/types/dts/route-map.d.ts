@@ -46,7 +46,6 @@ declare module 'vue-router/auto-routes' {
       | 'PendingResolution'
       | 'Player'
       | 'RSS'
-      | 'Series'
       | 'Version Center'
     >,
     'Bangumi List': RouteRecordInfo<
@@ -119,13 +118,6 @@ declare module 'vue-router/auto-routes' {
       Record<never, never>,
       | never
     >,
-    'Series': RouteRecordInfo<
-      'Series',
-      '/series',
-      Record<never, never>,
-      Record<never, never>,
-      | never
-    >,
     'Version Center': RouteRecordInfo<
       'Version Center',
       '/version-center',
@@ -166,7 +158,6 @@ declare module 'vue-router/auto-routes' {
         | 'PendingResolution'
         | 'Player'
         | 'RSS'
-        | 'Series'
         | 'Version Center'
       views:
         | 'default'
@@ -248,14 +239,6 @@ declare module 'vue-router/auto-routes' {
     'src/pages/index/rss.vue': {
       routes:
         | 'RSS'
-      views:
-        | never
-      pathParamNames:
-        | never
-    }
-    'src/pages/index/series.vue': {
-      routes:
-        | 'Series'
       views:
         | never
       pathParamNames:

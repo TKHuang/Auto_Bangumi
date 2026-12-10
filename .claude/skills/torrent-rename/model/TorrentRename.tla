@@ -18,7 +18,7 @@
                  An offset change is saved the same way, nothing is cleared.
      then UserReads / UserRenames / UserCommits = RenamerService.rename_bangumi
    Re-rename: services/bangumi_rules.py retrigger_rename (rename lock, clears
-     and renames) and api/v1/series.py title change (same, under the lock).
+     and renames).
    Retry conflict or error: api/v1/bangumi.py retry_rename_conflict ->
      clear_rename_conflict (PENDING)
 

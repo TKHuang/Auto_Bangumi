@@ -9,7 +9,6 @@ const items = [
   { id: 4, path: '/player' },
   { id: 6, path: '/log' },
   { id: 7, path: '/config' },
-  { id: 8, path: '/series' },
   { id: 9, path: '/pending-resolution' },
   { id: 10, path: '/merge-history' },
   { id: 11, path: '/version-center', badge: () => 3 },
@@ -26,7 +25,6 @@ describe('splitMobileNav', () => {
     ]);
     expect(more.map((i) => i.path)).toEqual([
       '/log',
-      '/series',
       '/pending-resolution',
       '/merge-history',
       '/version-center',
@@ -41,7 +39,7 @@ describe('splitMobileNav', () => {
 
   it('carries the badge of a hidden entry and shows active on its page', () => {
     const { more } = splitMobileNav(items, [4]);
-    expect(moreSignal(more, '/series')).toEqual({
+    expect(moreSignal(more, '/merge-history')).toEqual({
       active: true,
       badge: 3,
       dot: false,

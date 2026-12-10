@@ -15,7 +15,6 @@ from module.domain.models.episode_version import EpisodeSlot
 from module.domain.models.ledger import DownloadAttempt
 from module.domain.models.series import Series
 from module.domain.models.torrent import Torrent, TorrentState
-from module.repositories.bangumi import series_with_only_buried_rules
 
 
 class SeriesRepository:
@@ -117,23 +116,6 @@ class SeriesRepository:
         await self.session.flush()
         await self.session.refresh(series)
         return series
-
-    async def list_paginated(
-        self, *, limit: int, offset: int
-    ) -> tuple[list[Series], int]:
-        shown = ~series_with_only_buried_rules()
-        total_stmt = select(func.count(Series.id)).where(shown)
-        total = (await self.session.execute(total_stmt)).scalar() or 0
-
-        stmt = (
-            select(Series)
-            .where(shown)
-            .order_by(Series.canonical_title)
-            .limit(limit)
-            .offset(offset)
-        )
-        rows = (await self.session.execute(stmt)).scalars().all()
-        return list(rows), int(total)
 
     async def list_pending_review(self) -> list[Series]:
         stmt = select(Series).where(Series.pending_review == True)  # noqa: E712

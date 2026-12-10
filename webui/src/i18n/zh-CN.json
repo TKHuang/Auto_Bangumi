@@ -266,40 +266,6 @@
     "refresh": "刷新",
     "actions": "操作"
   },
-  "series": {
-    "loading": "加载中…",
-    "empty": "暂无 Series。",
-    "detail": {
-      "title": "Series 详情"
-    },
-    "col": {
-      "title": "标题",
-      "season": "季数",
-      "year": "年份",
-      "root": "根路径",
-      "status": "状态"
-    },
-    "status": {
-      "active": "正常",
-      "pending": "待审核"
-    },
-    "field": {
-      "title": "规范标题",
-      "root": "根路径",
-      "filter": "默认过滤",
-      "offset": "集数偏移",
-      "season": "季数",
-      "year": "年份"
-    },
-    "defaults_hint": "默认过滤与集数偏移只套用到之后加入此 Series 的番剧。",
-    "save": "保存",
-    "cancel": "取消",
-    "saving": "保存中…",
-    "confirm_root_title": "确认变更标题",
-    "confirm_root_body": "变更标题会同时移动下载文件夹。所有已下载文件会立即搬到新位置并重命名；指向旧文件夹的外部媒体库（Jellyfin 等）需要重新扫描。要继续吗？",
-    "confirm": "确认",
-    "save_failed": "保存失败"
-  },
   "pending": {
     "loading": "加载中…",
     "empty": "无待解析项目。",
@@ -359,7 +325,6 @@
     "pending": "待解析",
     "player": "播放器",
     "rss": "RSS 管理",
-    "series": "番剧系列",
     "title": "菜单",
     "version_center": "版本中心",
     "mikan": "Mikan",

@@ -13,7 +13,6 @@ import {
   Protect,
   SettingTwo,
   TvOne,
-  VideoOne,
 } from '@icon-park/vue-next';
 import rssSvg from '@/assets/rss.svg?raw';
 import { CONFLICTS_TTL } from '@/store/versionCenter';
@@ -113,12 +112,6 @@ const items = [
     icon: SettingTwo,
     label: () => t('sidebar.config'),
     path: '/config',
-  },
-  {
-    id: 8,
-    icon: VideoOne,
-    label: () => t('sidebar.series'),
-    path: '/series',
   },
   {
     id: 9,

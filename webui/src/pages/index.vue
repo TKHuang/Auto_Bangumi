@@ -17,7 +17,6 @@ const titleKeys: Record<string, string> = {
   '/downloader': 'sidebar.downloader',
   '/log': 'sidebar.log',
   '/config': 'sidebar.config',
-  '/series': 'sidebar.series',
   '/pending-resolution': 'sidebar.pending',
   '/merge-history': 'sidebar.merge',
   '/version-center': 'sidebar.version_center',

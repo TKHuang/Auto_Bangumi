@@ -116,8 +116,13 @@ export const useBangumiStore = defineStore('bangumi', () => {
     // axios said the page was out of date and the list reloads.
     if (isStaleView(error)) return;
     if (error?.status === 409) {
-      if (error?.error_type === 'version_conflict') {
-        // The server says what was kept, e.g. where the files were moved.
+      if (
+        error?.error_type === 'version_conflict' ||
+        error?.error_type === 'needs_reseason'
+      ) {
+        // The server says what was kept, e.g. where the files were moved,
+        // or why the files of a ledger show cannot move yet. The popup stays
+        // open so the owner can put the old values back.
         message.error(returnUserLangMsg(error) || t('notify.version_conflict'));
         return;
       }

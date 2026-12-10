@@ -8,7 +8,6 @@ the Season folder.
 import asyncio
 import hashlib
 from datetime import datetime, timedelta
-from functools import partial
 from unittest.mock import patch
 
 import pytest
@@ -470,35 +469,6 @@ async def test_assign_episode_places_a_misread_release_under_the_chosen_episode(
     assert stack.cloud.live(season)["Show S01E07.mp4"].torrent_hash == (await stack.torrent(torrent_id)).hash
     assert (await stack.slot_of(torrent_id)).episode_key == "E07"
     assert (await stack.torrent(torrent_id)).rename_status == RenameStatus.DONE
-
-
-async def move_files(stack, hashes, owned, new_folder):
-    for file in stack.cloud.files.values():
-        if file.torrent_hash in hashes:
-            file.folder = new_folder.strip("/")
-    return hashes
-
-
-async def test_renaming_a_series_with_an_upgrade_waiting_does_not_deadlock(stack, monkeypatch):
-    """Review: PATCH /series waited for the bangumi lock it held, and the rename job with it."""
-    from module.api.v1 import series as series_api
-
-    [bangumi], season = await stack.series("Show")
-    await stack.release(bangumi, season, "[Group] Show - 06 [1080p]")
-    await stack.tick()
-    v2 = await stack.release(bangumi, season, "[Group] Show - 06v2 [1080p]", minutes=60)
-    monkeypatch.setattr(series_api, "create_downloader", lambda _settings: stack.cloud)
-    monkeypatch.setattr(stack.cloud, "move_torrent", partial(move_files, stack), raising=False)
-
-    async with stack.maker() as s:
-        await asyncio.wait_for(
-            series_api.patch_series(1, series_api.SeriesPatch(canonical_title="New"), s), timeout=5
-        )
-    await stack.tick()
-
-    new_season = "Bangumi/New/Season 1"
-    assert [(s.trigger, s.step) for s in await stack.swaps()] == [(SwapTrigger.AUTO_UPGRADE, SwapStep.DONE)]
-    assert stack.cloud.live(new_season)["New S01E06.mp4"].torrent_hash == (await stack.torrent(v2)).hash
 
 
 async def test_the_renamer_never_waits_for_the_change_queue_its_caller_holds(stack):

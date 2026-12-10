@@ -123,9 +123,9 @@ async def _rules_of(session, mikan_id=4031, subgroup=583) -> list[tuple[int, boo
 
 
 async def _shown_anywhere(session, bangumi_id: int, mikan_id=4031) -> list[str]:
-    """The WebUI lists that show the rule: the home cards, the Mikan page's
-    local status (an unsubscribed rule shows there only as "unsubscribed")
-    and the series page."""
+    """The WebUI lists that show the rule: the home cards and the Mikan
+    page's local status (an unsubscribed rule shows there only as
+    "unsubscribed")."""
     session.expire_all()
     repo = BangumiRepository(session)
     shown = []
@@ -133,10 +133,6 @@ async def _shown_anywhere(session, bangumi_id: int, mikan_id=4031) -> list[str]:
         shown.append("cards")
     if bangumi_id in {r.bangumi_id for r in await repo.mikan_rules([mikan_id]) if not r.unsubscribed}:
         shown.append("mikan_page")
-    row = await session.get(Bangumi, bangumi_id)
-    series, _ = await SeriesRepository(session).list_paginated(limit=200, offset=0)
-    if row is not None and row.series_id in {s.id for s in series}:
-        shown.append("series")
     return shown
 
 
@@ -280,7 +276,7 @@ async def test_subscribing_again_on_the_mikan_page_brings_back_the_same_card(
     assert await _rules_of(db_session) == [(10, False, True)]
     row = await _bangumi(db_session, 10)
     assert (row.rss_id, row.filter) == (1, "720")
-    assert await _shown_anywhere(db_session, 10) == ["cards", "mikan_page", "series"]
+    assert await _shown_anywhere(db_session, 10) == ["cards", "mikan_page"]
     torrents = (await db_session.execute(select(Torrent.bangumi_id, Torrent.hash))).all()
     assert torrents == [(10, "c" * 40)]
 
@@ -327,7 +323,7 @@ async def test_subscribing_another_subgroup_moves_the_card_to_it(db_session, acc
     db_session.expire_all()
     rules = (await db_session.execute(select(Bangumi.id, Bangumi.mikan_subgroup_id, Bangumi.deleted))).all()
     assert rules == [(10, 615, False), (11, 583, True)]
-    assert await _shown_anywhere(db_session, 11) == ["series"], "only as card 10's series"
+    assert await _shown_anywhere(db_session, 11) == []
     row = await _bangumi(db_session, 10)
     assert row.group_name == "LoliHouse"
     assert row.rss_link.endswith("bangumiId=4031&subgroupid=615")
@@ -539,7 +535,7 @@ async def test_mikan_unsubscribe_handles_only_aggregate_rules(db_session, accoun
         "remote": "unsubscribed", "kept_bangumi_ids": [], "deleted_bangumi_ids": [10],
         "skipped_bangumi_ids": [], "changed_bangumi_ids": [],
     }
-    assert await _shown_anywhere(db_session, 10) == ["series"], "rule 12 keeps the series listed"
+    assert await _shown_anywhere(db_session, 10) == []
     await _refresh(db_session, 1, "c" * 40)
     assert [deleted for _, deleted, _ in await _rules_of(db_session)] == [True]
     assert (await _bangumi(db_session, 12)).rss_id == 3
