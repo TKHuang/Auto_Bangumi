@@ -15,7 +15,7 @@ The card's `X/Y` is how the owner sees at a glance that PikPak failed or lost an
 
 - `services/card_status.py` `CLOUD_STATUS` (`CloudStatus`) owns the snapshot, in memory only. `refresh` runs one scan at a time (a second call returns at once), publishes a finished scan with the time it started, and keeps the last one when a scan raises, times out (`CLOUD_SCAN_TIMEOUT`) or is cancelled.
 - The `cloud_status` schedule (`scheduler/jobs/cloud_status.py`, interval `rename_time`, 600 s in prod) runs as soon as it is added, which warms the snapshot at startup; `/program/stop` and `/program/restart` include it, and shutdown cancels it. The job reads the done hashes of the enabled cards (`done_hashes`: by the database, never by the last scan, so a hidden episode is read again and comes back once fixed), closes its session, then asks the downloader. With no done episode it publishes an empty scan without asking.
-- `get_hash_status_map` raises when the downloader cannot answer. An empty map would read as "the downloader holds nothing".
+- `get_hash_status_map` raises when the downloader cannot answer. An empty map would read as "the downloader holds nothing". PikPak's also raises when a folder of a completed task cannot be read (`resolve_task_files(..., raise_on_error=True)`): it says `missing` only when PikPak answered that the folder is not there, never for a timeout.
 
 ## The WebUI
 
@@ -31,6 +31,7 @@ The card's `X/Y` is how the owner sees at a glance that PikPak failed or lost an
 | The scan never adds an episode | `NeverUpgrades` | `tests/test_domain/test_card_completion.py` `test_never_upgrades`, `test_redownload_card.py` |
 | A scan older than the database's fact never hides it | `NoStaleTakeaway` | `test_card_completion.py` `test_no_stale_takeaway`, `test_redownload_card.py` stale error |
 | A seen break stays shown through a failed or overlapping scan | `BreakStaysShown` | `tests/test_services/test_card_status.py`, `tests/test_services/test_pikpak.py` and `test_qbittorrent.py` (raise, not `{}`) |
+| A folder PikPak cannot read is never missing | `NoStaleTakeaway` (`ReadFailIsMissing.cfg`) | `tests/test_services/test_pikpak.py` `TestStatusMapReadsBeforeItSaysMissing` |
 | The snapshot can hide a broken episode | `NeverHidden` (fails, the witness) | `tests/test_services/test_episode_completion.py` `test_active_release_gone_from_downloader_is_not_done` |
 | The list never waits on the downloader | none | `tests/test_api_contract/test_bangumi.py` `test_get_all_returns_counts_without_the_downloader`, `test_get_all_answers_while_a_scan_hangs`; `tests/test_architecture.py` `test_the_card_list_never_reaches_the_downloader`; `tests/test_api_contract/test_batched_counts.py` (at most 3 statements) |
 | The scan runs at startup and on its schedule | none | `tests/test_scheduler/test_cloud_status_schedule.py` |

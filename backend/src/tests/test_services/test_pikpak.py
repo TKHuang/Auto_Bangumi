@@ -8,6 +8,7 @@ import json
 import logging
 import os
 import tempfile
+from datetime import datetime, timedelta
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
@@ -1238,6 +1239,96 @@ class TestSharedAccountSession:
             )
 
         mock_instance.login.assert_not_awaited()
+
+
+class TestStatusMapReadsBeforeItSaysMissing:
+    """The homepage card shows PikPak errors at a glance, so the status map
+    says ``missing`` only when PikPak answered that the folder is not there.
+    A folder read that fails raises out of ``get_hash_status_map``, and
+    ``CloudStatus`` keeps the last scan (``.claude/skills/card-status``:
+    ``ReadFailIsMissing.cfg``). The real adapter, ``CloudFs`` and
+    ``CloudStatus``; only PikPak's client is faked."""
+
+    HASH = "c" * 40
+    SAVE_PATH = "/downloads/Bangumi/Show/Season 1"
+    BATCH = "[Group] Show Batch"
+    DONE = datetime(2026, 12, 1, 12, 0)
+
+    def _cloud(self, mock_instance):
+        from tests.test_services.test_pikpak_cloud_fs import FakeDrive, season
+
+        drive = FakeDrive({"downloads": {"Bangumi": {"Show": {"Season 1": {
+            self.BATCH: season("e1.mkv", "e2.mkv"),
+        }}}}})
+        mock_instance.offline_list = AsyncMock(return_value={"tasks": [{
+            "id": "task_1", "name": self.BATCH, "file_name": self.BATCH,
+            "phase": "PHASE_TYPE_COMPLETE", "progress": 100,
+            "file_url": f"magnet:?xt=urn:btih:{self.HASH}",
+        }]})
+        mock_instance.path_to_id = AsyncMock(side_effect=drive.path_to_id)
+        mock_instance.file_list = AsyncMock(side_effect=drive.file_list)
+        return drive
+
+    def _shown(self, status):
+        from module.domain.card_completion import EpisodeFacts, shows_done
+
+        return shows_done(EpisodeFacts(self.HASH, self.DONE), status.snapshot)
+
+    async def _healthy_scan(self, pikpak_downloader):
+        from module.services.card_status import CloudStatus
+
+        times = iter(self.DONE + timedelta(minutes=10 * n) for n in range(1, 10))
+        status = CloudStatus(clock=lambda: next(times))
+        scan = lambda: pikpak_downloader.get_hash_status_map(track([self.HASH], self.SAVE_PATH))  # noqa: E731
+        assert await status.refresh(scan)
+        assert self._shown(status) and status.last_error is None
+        return status, scan
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("unreadable", ["root", "batch folder"])
+    async def test_a_folder_read_that_times_out_keeps_the_last_scan(
+        self, pikpak_downloader, mock_pikpak_api, unreadable
+    ):
+        _, mock_instance = mock_pikpak_api
+        drive = self._cloud(mock_instance)
+        status, scan = await self._healthy_scan(pikpak_downloader)
+        kept = status.snapshot
+        if unreadable == "root":
+            mock_instance.path_to_id.side_effect = TimeoutError("path_to_id")
+        else:
+            batch = drive.id_of("downloads", "Bangumi", "Show", "Season 1", self.BATCH)
+
+            async def file_list(parent_id=None, **kwargs):
+                if parent_id == batch:
+                    raise TimeoutError("listing the batch folder")
+                return await drive.file_list(parent_id=parent_id, **kwargs)
+
+            mock_instance.file_list.side_effect = file_list
+        pikpak_downloader._fs.invalidate_path_cache()
+
+        with pytest.raises(TimeoutError):
+            await scan()
+        assert not await status.refresh(scan)
+
+        assert status.snapshot is kept
+        assert self._shown(status)
+        assert status.last_error.startswith("TimeoutError")
+
+    @pytest.mark.asyncio
+    async def test_a_folder_pikpak_says_is_gone_is_missing(
+        self, pikpak_downloader, mock_pikpak_api
+    ):
+        _, mock_instance = mock_pikpak_api
+        drive = self._cloud(mock_instance)
+        status, scan = await self._healthy_scan(pikpak_downloader)
+        drive._drop(drive.id_of("downloads", "Bangumi", "Show", "Season 1", self.BATCH))
+        drive._path_id_cache.clear()
+
+        assert await scan() == {self.HASH: "missing"}
+        assert await status.refresh(scan)
+
+        assert not self._shown(status)
+        assert status.last_error is None
 
 
 class TestStalePathDetection:

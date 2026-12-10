@@ -31,6 +31,7 @@ About 20 seconds. Exit 0 means every rule ended as each `model/*.expected` says.
 | `CloudUpgrades.cfg` | The snapshot may add a done episode (the live rule of the deleted `/bangumi/completion-status`) | `RedownloadShowsAtOnce`, `NeverUpgrades` fail |
 | `NoTimeRule.cfg` | `shows_done` ignores the scan's start time | `NoStaleTakeaway` fails |
 | `SwallowFailure.cfg` | A failed scan publishes an empty map (the adapters' old `except: return {}`) | `BreakStaysShown` fails |
+| `ReadFailIsMissing.cfg` | A PikPak folder that cannot be read is taken for missing files (`CloudFs`'s `except: return []` on the scan's path) | `NoStaleTakeaway` fails: a timeout hides an episode whose files are there |
 | `TwoRunners.cfg` | Two scans run at once | `BreakStaysShown` fails: the scan that read first can publish last |
 
 ## Known findings (current code)
@@ -45,7 +46,7 @@ None. The four bug configs record the designs the code must not return to.
 | `Complete` | `repositories/ledger.py` `advance_attempt` to `complete` (`finished_at`), or `repositories/torrent.py` `mark_renamed` (`renamed_at`): `done_since` |
 | `Break` | PikPak: the task errors or its files are deleted (`pikpak/tasks.py` `normalize_task_state` gives `error` or `missing`) |
 | `ScanStart` | `services/card_status.py` `CloudStatus.refresh`: `_scanning` set and `started_at` read before the scan awaits anything |
-| `ScanRead` | `scheduler/jobs/cloud_status.py` `cloud_status_job`: `get_hash_status_map` of the done hashes |
+| `ScanRead` | `scheduler/jobs/cloud_status.py` `cloud_status_job`: `get_hash_status_map` of the done hashes. PikPak resolves a completed task's files with `resolve_task_files(..., raise_on_error=True)`: `missing` only when PikPak answered the folder is not there, a read that fails raises (`ScanFail`) |
 | `ScanPublish` | `refresh` replaces `snapshot` with the scan's `CloudSnapshot` |
 | `ScanFail` | `refresh`: the scan raised, timed out (`CLOUD_SCAN_TIMEOUT`) or was cancelled; `snapshot` kept |
 | `Restart` | process stop: `CLOUD_STATUS` is in memory only |
@@ -72,6 +73,7 @@ Search the diff for `card_episodes`, `done_since`, `shows_done`, `CLOUD_BROKEN_S
 - The snapshot only takes away. Never let a downloader state make an episode done that the database says is not (`CloudUpgrades.cfg`), and never let an in-progress state (`downloading`, `stalledDL`) take one away: PikPak's task list lags the database by 1-2 minutes.
 - Compare the scan's `started_at` with `done_since`; do not add a `forget(hash)` to the writers instead (`NoTimeRule.cfg`).
 - A downloader that cannot answer raises; never publish `{}` for a failure (`SwallowFailure.cfg`).
+- A folder read that fails is not a missing file: the status map raises (`ReadFailIsMissing.cfg`). Only `get_hash_status_map` passes `raise_on_error=True`; the other `CloudFs` callers keep reading a failure as empty.
 - One scan at a time is enforced by `CloudStatus` itself, not only by the scheduler (`TwoRunners.cfg`).
 - A rule that newly fails is a bug until shown otherwise. Never weaken a rule.
 - After you confirm the model describes the code at a new commit, write that commit as the sync commit above.

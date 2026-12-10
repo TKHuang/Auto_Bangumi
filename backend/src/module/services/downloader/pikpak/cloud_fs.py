@@ -199,34 +199,38 @@ class CloudFs:
                     found.append((f"{name}/{rel}", sub))
         return found
 
-    async def _tree(self, folder_path: str) -> list[tuple[str, dict]] | None:
+    async def _tree(self, folder_path: str) -> list[tuple[str, dict]]:
         """``_walk_files`` of the folder at ``folder_path``: empty when it is
-        missing, None when it or a subfolder cannot be read."""
-        try:
-            folder_id = await self.folder_id(folder_path)
-            if not folder_id:
-                logger.debug(f"Folder not found: {folder_path}")
-                return []
-            return await self._walk_files(folder_id, folder_path, set(), 0)
-        except Exception as e:
-            logger.warning(f"[PikPak] Error listing files in {folder_path}: {e}")
-            return None
+        missing. Raises when it or a subfolder cannot be read."""
+        folder_id = await self.folder_id(folder_path)
+        if not folder_id:
+            logger.debug(f"Folder not found: {folder_path}")
+            return []
+        return await self._walk_files(folder_id, folder_path, set(), 0)
 
-    async def list_files_in_folder(self, folder_path: str) -> list[TorrentFile]:
+    async def list_files_in_folder(
+        self, folder_path: str, raise_on_error: bool = False
+    ) -> list[TorrentFile]:
         """Media and subtitle files under ``folder_path``, recursively, with
-        paths relative to it, for the Renamer. Empty when the folder is missing."""
-        return [
-            TorrentFile(name=rel, size=0, path=rel)
-            for rel, _ in await self._tree(folder_path) or []
-        ]
+        paths relative to it, for the Renamer. Empty when the folder is
+        missing, and when it cannot be read unless ``raise_on_error``."""
+        try:
+            tree = await self._tree(folder_path)
+        except Exception as e:
+            if raise_on_error:
+                raise
+            logger.warning(f"[PikPak] Error listing files in {folder_path}: {e}")
+            return []
+        return [TorrentFile(name=rel, size=0, path=rel) for rel, _ in tree]
 
     async def list_direct_files_in_folder(
-        self, folder_path: str
+        self, folder_path: str, raise_on_error: bool = False
     ) -> list[TorrentFile]:
         """Files directly in ``folder_path``, not in its subfolders.
 
         Used to find media files that were moved from a collection subfolder
-        to the save_path root by a previous rename cycle.
+        to the save_path root by a previous rename cycle. Empty when the
+        folder is missing, and when it cannot be read unless ``raise_on_error``.
         """
         try:
             folder_id = await self.folder_id(folder_path)
@@ -234,6 +238,8 @@ class CloudFs:
                 return []
             entries = await self._children(folder_id)
         except Exception as e:
+            if raise_on_error:
+                raise
             logger.debug(f"[PikPak] Error listing direct files in {folder_path}: {e}")
             return []
         return [

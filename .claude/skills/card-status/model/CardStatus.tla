@@ -10,7 +10,7 @@
    scan replaces the snapshot. Restart loses the snapshot. *)
 EXTENDS Integers
 
-CONSTANTS MaxT, Runners, SingleFlight, KeepOnFail, TimeRule, CloudUpgrades
+CONSTANTS MaxT, Runners, SingleFlight, KeepOnFail, TimeRule, CloudUpgrades, ReadFailIsMissing
 
 VARIABLES now, dbDone, doneSince, cloud, lastBreak, scan, snap, redownloaded, sawBreak
 vars == <<now, dbDone, doneSince, cloud, lastBreak, scan, snap, redownloaded, sawBreak>>
@@ -67,9 +67,13 @@ ScanStart(r) ==
     /\ scan' = [scan EXCEPT ![r] = [ph |-> "started", at |-> now, seen |-> "none"]]
     /\ UNCHANGED <<now, dbDone, doneSince, cloud, lastBreak, snap, redownloaded, sawBreak>>
 
+\* With ReadFailIsMissing, a folder PikPak could not read is taken for
+\* missing files (CloudFs's old "except: return []"): the scan reads
+\* "broken" whatever the cloud holds. Without it, that read raises (ScanFail).
 ScanRead(r) ==
     /\ scan[r].ph = "started"
-    /\ scan' = [scan EXCEPT ![r].ph = "read", ![r].seen = cloud]
+    /\ \E seen \in IF ReadFailIsMissing THEN {cloud, "broken"} ELSE {cloud} :
+        scan' = [scan EXCEPT ![r].ph = "read", ![r].seen = seen]
     /\ UNCHANGED <<now, dbDone, doneSince, cloud, lastBreak, snap, redownloaded, sawBreak>>
 
 ScanPublish(r) ==

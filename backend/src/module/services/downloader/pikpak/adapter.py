@@ -493,7 +493,7 @@ class PikPakDownloader:
                 h_tracked = tracked_by_hash.get(torrent_hash)
                 if h_tracked:
                     files = await resolve_task_files(
-                        self._fs, task, h_tracked.save_path, state
+                        self._fs, task, h_tracked.save_path, state, raise_on_error=True
                     )
                     state = normalize_task_state(task, state, files)
                 # Same hash may appear in multiple tasks (error + completed).

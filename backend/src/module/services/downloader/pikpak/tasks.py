@@ -245,8 +245,11 @@ async def resolve_task_files(
     task: dict[str, Any],
     save_path: str,
     state: str,
+    raise_on_error: bool = False,
 ) -> list[TorrentFile]:
-    """Best-effort file resolution for a PikPak task."""
+    """Best-effort file resolution for a PikPak task. A folder PikPak cannot
+    read counts as empty, unless ``raise_on_error``: then it raises, so an
+    unreadable folder is never taken for missing files."""
     task_file_name = task.get("file_name", "")
 
     if state == "completed" and saved_torrent_file(task):
@@ -257,7 +260,7 @@ async def resolve_task_files(
         return []
 
     if state == "completed":
-        return await _resolve_completed_task_files(fs, task, save_path)
+        return await _resolve_completed_task_files(fs, task, save_path, raise_on_error)
 
     if state == "error":
         error_detail = task.get("params", {}).get("error_detail", "")
@@ -267,7 +270,7 @@ async def resolve_task_files(
             # After collection rename, PikPak's task may go stale because
             # its original folder/file_id disappeared, while the moved files
             # still exist in the save_path root.
-            root_files = await fs.list_direct_files_in_folder(save_path)
+            root_files = await fs.list_direct_files_in_folder(save_path, raise_on_error)
             if _task_represents_single_file(task):
                 matched_root_files = _filter_root_files_for_task(task, root_files)
                 if matched_root_files:
@@ -277,7 +280,7 @@ async def resolve_task_files(
                 return root_files
             if task_file_name:
                 collection_path = f"{save_path}/{task_file_name}"
-                raw_files = await fs.list_files_in_folder(collection_path)
+                raw_files = await fs.list_files_in_folder(collection_path, raise_on_error)
                 return [
                     TorrentFile(
                         name=f"{task_file_name}/{f.name}",
@@ -286,7 +289,7 @@ async def resolve_task_files(
                     )
                     for f in raw_files
                 ]
-            return await fs.list_files_in_folder(save_path)
+            return await fs.list_files_in_folder(save_path, raise_on_error)
 
     return []
 
@@ -295,6 +298,7 @@ async def _resolve_completed_task_files(
     fs: CloudFs,
     task: dict[str, Any],
     save_path: str,
+    raise_on_error: bool,
 ) -> list[TorrentFile]:
     """Resolve files for a normal completed PikPak task."""
     # PikPak sets file_name to the folder name (no extension)
@@ -314,7 +318,7 @@ async def _resolve_completed_task_files(
     elif task_file_name:
         collection_path = f"{save_path}/{task_file_name}"
         logger.info(f"[PikPak] Collection detected, listing: {collection_path}")
-        raw_files = await fs.list_files_in_folder(collection_path)
+        raw_files = await fs.list_files_in_folder(collection_path, raise_on_error)
         files = [
             TorrentFile(
                 name=f"{task_file_name}/{f.name}",
@@ -326,7 +330,7 @@ async def _resolve_completed_task_files(
         # On retrigger, media files from a previous rename cycle
         # may have been moved to save_path root (parent folder).
         # Scan root for direct files and merge any not already found.
-        root_files = await fs.list_direct_files_in_folder(save_path)
+        root_files = await fs.list_direct_files_in_folder(save_path, raise_on_error)
         task_episode = episode_key_for_name(
             _task_display_name(task)
         )
@@ -338,6 +342,6 @@ async def _resolve_completed_task_files(
                 files.append(rf)
     else:
         logger.info(f"[PikPak] No file_name, listing save_path: {save_path}")
-        files = await fs.list_files_in_folder(save_path)
+        files = await fs.list_files_in_folder(save_path, raise_on_error)
     logger.info(f"[PikPak] Task '{task.get('name')}': found {len(files)} files")
     return files
