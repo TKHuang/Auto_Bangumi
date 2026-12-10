@@ -13,3 +13,6 @@ NeverNameTaken fail
 NeverMovedElsewhere fail
 NeverUnconfirmed fail
 NeverCleaned pass
+NothingIntoMovedFolder pass
+CommittedInPlace pass
+NeverDestinationMoved fail

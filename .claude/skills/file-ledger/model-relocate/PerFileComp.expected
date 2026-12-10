@@ -1,3 +1,5 @@
 NeverBlockedBySelf fail
-NeverRolledBack pass
+# With staging names in prepared/ some of its rollbacks finish; others still
+# meet their own names in the Season folder.
+NeverRolledBack fail
 RuleNewOnlyCommitted pass

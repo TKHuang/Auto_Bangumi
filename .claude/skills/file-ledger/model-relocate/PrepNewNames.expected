@@ -1,0 +1,7 @@
+# Before 9582763b phase 1 named each file its new name in prepared/: an
+# offset shift's rollback renamed one file there onto the name the other held
+# (write_refused, file_name_duplicated) and no rollback ever finished.
+NeverBlockedBySelf fail
+NeverRolledBack pass
+RolledBackIsWhole pass
+CommittedIsWhole pass

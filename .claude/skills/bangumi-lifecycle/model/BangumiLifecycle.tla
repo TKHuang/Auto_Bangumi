@@ -79,9 +79,18 @@
                       Merge and Undo of the card answer 409 relocating
                       (relocating_cards_of, in their queue turn); a disable
                       that keeps the files and UnsubscribeKeep go on. A feed
-                      delete or recreate with the card's files is refused the
-                      same way (stale-view). RelocateGuard = FALSE is the code
-                      before Wave 2's guards (BangumiLifecycleBeforeRelocateGuard)
+                      recreate with the card's files is refused the same way
+                      (stale-view). RelocateGuard = FALSE is the code before
+                      Wave 2's guards (BangumiLifecycleBeforeRelocateGuard)
+     FeedDelete       services/rss_feeds.py delete_feed / delete_feeds ->
+                      delete_feed_of -> repositories/rss.py cascade_delete: the
+                      owner deletes the card's feed, with its files or keeping
+                      them; the card's row (and its episode slots) goes either
+                      way. A moving card answers 409 relocating in both modes
+                      (refuse_relocating, also in delete_feed_of's own turn).
+                      FeedDeleteKeepGuard = FALSE is the code before it: only
+                      a delete with files refused it
+                      (BangumiLifecycleBeforeFeedDeleteGuard)
 
    What the WebUI shows (repositories/bangumi.py get_listed, get_pending_review,
    webui/src/store/bangumi.ts) and what the refresh downloads
@@ -115,6 +124,7 @@ CONSTANTS
     EnableRefusesTakenShow,    \* enable refuses a show another shown card holds
     GlobalQueue,               \* nothing runs between a check and its write
     RelocateGuard,             \* delete, unsubscribe, merge and undo refuse a card that is moving
+    FeedDeleteKeepGuard,       \* a feed delete that keeps the files refuses a moving card too
     Movable,                   \* rules a card edit may move (model size: {} outside the relocate configs)
     MaxMerges                  \* bound on merge history rows (model size only)
 
@@ -331,6 +341,15 @@ HardDelete(r) ==
     /\ off' = off \ {Key(r)}
     /\ on' = on \ {Key(r)}
 
+\* The owner deletes the card's feed, with its files or keeping them: the
+\* card's row goes either way (cascade_delete).
+FeedDelete(r, files) ==
+    /\ exists[r]
+    /\ (files \/ FeedDeleteKeepGuard) => Still(r)
+    /\ DeleteRow(r)
+    /\ off' = off \ {Key(r)}
+    /\ on' = on \ {Key(r)}
+
 \* Stop the source and drop the card with its files: the user wants no more
 \* episodes of this show.
 Unsubscribe(r) ==
@@ -388,6 +407,7 @@ Next ==
                 \/ \E w, l \in Rules : Merge(w, l)
                 \/ \E i \in 1..MaxMerges : Undo(i)
                 \/ \E r \in Rules : HardDelete(r)
+                \/ \E r \in Rules, files \in BOOLEAN : FeedDelete(r, files)
                 \/ \E r \in Rules : Unsubscribe(r)
                 \/ \E r \in Rules : UnsubscribeKeep(r)
     \/ /\ QueueFree

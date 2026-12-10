@@ -31,6 +31,7 @@ About a minute. `StaleView.cfg` is the code now (every rule passes, the witness 
 | `BeforeVersion.cfg` | `VersionChecked = FALSE`: the server decided the targets from the database when the owner confirmed | `NoUnseenCardDeleted` (H1), `OldTabNeverDeletes` (H5) |
 | `BeforeScope.cfg` | `ScopeLocked = FALSE`: the versions matched, but the delete took the feed's cards when it ran | `NoUnseenCardDeleted` (H2) |
 | `BeforeLocation.cfg` | `LocationChecked = FALSE`: a location edit opens a move without its version and running-move checks | `MoveFromWhatWasSeen`, `OneMoveAtATime` |
+| `BeforeVersionRequired.cfg` | `VersionRequired = FALSE`: a location edit that sends no version has nothing to compare and opens a move (the Wave 2 review's versionless PATCH) | `MoveFromWhatWasSeen` |
 
 Read any result with `/statechart`: `model/StaleView.tla`, `model/chart/StaleView.cfg`, `model/view.mjs`.
 
@@ -44,10 +45,10 @@ Read any result with `/statechart`: `model/StaleView.tla`, `model/chart/StaleVie
 | `OtherDelete` | another delete, bury or recreate of one card |
 | `Check` | the request's queue turn: `shown_check.require(session, shown, feeds=..., cards=...)` |
 | `Delete` | `delete_feed_of(..., only=checked.cards)`, `FeedChoice` members, the cards a delete or disable named |
-| `OpenEdit` | the card's edit popup (`openEditPopup`), which sends back the `version` and `series_version` it read |
-| `EditLocation` | `update_rule` in its queue turn and the downloader lane: `_is_stale` (409 `version_conflict`), then `RelocateService.start` (409 `relocating` while a move of the show runs; 202 with the op) |
+| `OpenEdit` | the card's edit popup (`openEditPopup`), which sends back the `version` and `series_version` it read; `OpenEdit(FALSE)` is a request that sends neither (a tab from before, a script) |
+| `EditLocation` | `update_rule` in its queue turn and the downloader lane: with the file ledger a location edit without both versions answers 409 `stale_view` (`VersionRequired`), then `_is_stale` (409 `version_conflict`), then `RelocateService.start` (409 `relocating` while a move of the show runs; 202 with the op) |
 | `CommitMove` | the executor's `_commit` → `commit_relocation`: the rule's new columns move its version (the version triggers) |
-| `Check` refusing a moving card | `relocating_cards_of` in the request's queue turn: `delete_rule(s)`, `disable_rule(s)` with files, `refuse_relocating` in `delete_feed(s)` with files, `_read_old_cards` of a recreate (409 `relocating`) |
+| `Check` refusing a moving card | `relocating_cards_of` in the request's queue turn: `delete_rule(s)`, `disable_rule(s)` with files, `refuse_relocating` in `delete_feed(s)` and `delete_feed_of`, files kept or not, `_read_old_cards` of a recreate (409 `relocating`) |
 
 ## Keeping the model true
 

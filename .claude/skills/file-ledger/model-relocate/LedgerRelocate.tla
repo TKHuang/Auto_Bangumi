@@ -2,15 +2,26 @@
 (* One RELOCATE op of a series (services/relocate.py, the executor's RELOCATE
    branches): the series' placed files move by file ID from the old Season
    folder to the new one under new names, every file first into the op's own
-   prepared/ folder (phase 1), then each to its new place (phase 2). PikPak
+   prepared/ folder under a name of its own (phase 1), then each to its new
+   place under its new name (phase 2), renamed in prepared/ right before it
+   leaves; a rename onto a name another file holds in prepared/ is refused
+   (file_name_duplicated, write_refused). PikPak
    lands a move late, may never confirm one (write_unconfirmed), and lands a
    move onto a taken name as "(1)". Before the commit the owner may drop a
    file under a new name, or move one of the series' files away; the tidy
-   may place a new episode; the owner may retry or roll back a stopped op.
+   may place a new episode; the owner may move the new Season folder out of
+   its path (a move into it and the commit first read it up its chain:
+   destination_moved); the owner may retry or roll back a stopped op.
    After the commit, the cleanup trashes the old Season folder only when a
    full walk finds no file in it. The executor keeps no memory between
    actions (a crash anywhere is a no-op): every decision reads the database
-   (step states) and the cloud (loc). *)
+   (step states) and the cloud (loc).
+
+   Not modelled (tests/test_ledger/test_relocate.py covers them): an old
+   video the owner bound (its confirmed season scope, and the rollback of one
+   the op put in the new folder), the cleanup's path check of the old folder
+   (kept:moved) and its pending:trash_sent mark kept across reads that tell
+   nothing. *)
 EXTENDS Naturals, Sequences, FiniteSets
 
 CONSTANTS
@@ -20,7 +31,9 @@ CONSTANTS
     FLIP_AT_OPEN,  \* strawman (shape B): the rule and slot keys change when the op opens, not in its commit turn
     TIDY_GATED,    \* the tidy leaves a series with an unfinished RELOCATE alone (TidyService's series gate)
     PER_FILE_COMP, \* strawman: the other kinds' _compensate, one step per file from its first step, later file first
-    CLEAN_UNWALKED \* strawman: the cleanup trashes the old Season folder without a full walk
+    CLEAN_UNWALKED, \* strawman: the cleanup trashes the old Season folder without a full walk
+    PREP_NEW_NAMES, \* strawman (before 9582763b): phase 1 names each file its new name in prepared/
+    DEST_UNCHECKED  \* strawman (before a810299b): no read of the new Season folder's path before a move into it or the commit
 
 Files == IF SHELF_AND_SUB THEN {"V1", "S", "B"} ELSE {"V1", "V2"}
 Old   == "S1"
@@ -37,7 +50,7 @@ NewName == [f \in Files |-> IF SAME_FOLDER
                               ELSE (CASE f = "V1" -> "n1" [] f = "V2" -> "n2" [] f = "S" -> "n1.srt" [] f = "B" -> "n1 - B")]
 OldPos(f) == <<Home(f, Old, OldShelf), OldName[f]>>
 NewPos(f) == <<Home(f, New, NewShelf), NewName[f]>>
-PrepPos(f) == <<Prep, NewName[f]>>
+PrepPos(f) == IF PREP_NEW_NAMES THEN <<Prep, NewName[f]>> ELSE <<Prep, f>>   \* staging_name: unique per file
 AwayPos(f) == <<Away, OldName[f]>>
 Suffixed(p) == <<p[1], "taken(1)">>
 
@@ -67,12 +80,14 @@ VARIABLES
     tidied,     \* the tidy placed the new episode
     away,       \* the series' file the owner moved out of the library, or ""
     cleanup,    \* the old Season folder: "none" "kept" "trashed"
-    binned      \* the files that were in the old Season folder when it was trashed
+    binned,     \* the files that were in the old Season folder when it was trashed
+    newMoved,   \* the owner moved the new Season folder out of its path (by its ID, files and all)
+    intoMoved   \* a move into the new Season folder was sent after it left its path
 
 vars == <<loc, inflight, step, comp, opState, stopCode, stopHolder, rule, keys, dropped, tidied, away,
-          cleanup, binned>>
+          cleanup, binned, newMoved, intoMoved>>
 ops == <<step, comp, opState, stopCode, stopHolder, rule, keys>>
-world == <<dropped, tidied, away, cleanup, binned>>
+world == <<dropped, tidied, away, cleanup, binned, newMoved, intoMoved>>
 
 All == Files \cup {"X", "T"}
 Absent == <<"", "">>
@@ -87,8 +102,14 @@ Init ==
     /\ rule = "old" /\ keys = "old"
     /\ dropped = FALSE /\ tidied = FALSE /\ away = ""
     /\ cleanup = "none" /\ binned = {}
+    /\ newMoved = FALSE /\ intoMoved = FALSE
 
 HolderOf(p, f) == {g \in All \ {f} : loc[g] = p}
+\* Leaving prepared/ under another name: the rename there first, onto a name
+\* another file holds in prepared/ (refused, file_name_duplicated).
+PrepClash(f, to) == IF loc[f][1] = Prep /\ to[1] # Prep /\ to[2] # loc[f][2]
+                    THEN HolderOf(<<Prep, to[2]>>, f) ELSE {}
+IntoNew(to) == to # <<>> /\ to[1] \in {New, NewShelf}
 Unfinished == opState \in {"planned", "running", "needs_owner", "rolling_back"}
 
 \* The edit: preflight passed, op written with every step and its claims.
@@ -130,13 +151,21 @@ Work ==
             /\ UNCHANGED <<opState, stopCode, stopHolder, inflight>>
        ELSE IF loc[f] # s.from
        THEN /\ Stop("moved_elsewhere", "") /\ step' = [step EXCEPT ![i] = "failed"] /\ UNCHANGED inflight
+       ELSE IF PrepClash(f, s.to) # {}
+       THEN /\ Stop("write_refused", CHOOSE g \in PrepClash(f, s.to) : TRUE)
+            /\ step' = [step EXCEPT ![i] = "failed"] /\ UNCHANGED inflight
        ELSE IF s.to[1] # Prep /\ HolderOf(s.to, f) # {}
        THEN /\ Stop("name_taken", CHOOSE g \in HolderOf(s.to, f) : TRUE)
+            /\ step' = [step EXCEPT ![i] = "failed"] /\ UNCHANGED inflight
+       ELSE IF ~DEST_UNCHECKED /\ newMoved /\ IntoNew(s.to)
+       THEN /\ Stop("destination_moved", "")
             /\ step' = [step EXCEPT ![i] = "failed"] /\ UNCHANGED inflight
        ELSE /\ step' = [step EXCEPT ![i] = "sent"]
             /\ inflight' = [inflight EXCEPT ![f] = s.to]
             /\ UNCHANGED <<opState, stopCode, stopHolder>>
-    /\ UNCHANGED <<loc, comp, rule, keys>> /\ UNCHANGED world
+    /\ intoMoved' = (intoMoved \/ (step'[Next1] = "sent" /\ step[Next1] = "pending" /\ newMoved
+                                   /\ IntoNew(Forward[Next1].to)))
+    /\ UNCHANGED <<loc, comp, rule, keys>> /\ UNCHANGED <<dropped, tidied, away, cleanup, binned, newMoved>>
 
 \* PikPak runs an accepted move; onto a taken name it lands as "(1)".
 Land(f) ==
@@ -158,9 +187,19 @@ Unconfirmed(f) ==
 Commit ==
     /\ opState = "running"
     /\ \A i \in 1..N : step[i] = "verified"
+    /\ DEST_UNCHECKED \/ ~newMoved
     /\ opState' = "committed"
     /\ rule' = "new" /\ keys' = "new"
     /\ UNCHANGED <<loc, inflight, step, comp, stopCode, stopHolder>> /\ UNCHANGED world
+
+\* Every step verified, but the new Season folder left its path: the op
+\* stops before its commit (_destination_held).
+HoldCommit ==
+    /\ opState = "running"
+    /\ \A i \in 1..N : step[i] = "verified"
+    /\ ~DEST_UNCHECKED /\ newMoved
+    /\ Stop("destination_moved", "")
+    /\ UNCHANGED <<loc, inflight, step, comp, rule, keys>> /\ UNCHANGED world
 
 \* The owner's retry: failed steps are sent again from where things are read now.
 Retry ==
@@ -210,6 +249,8 @@ CompWork ==
        ELSE IF loc[f] = Suffixed(c.to) \/ (c.from # <<"*", "*">> /\ loc[f] \notin {c.from, Suffixed(c.from)})
                 \/ loc[f][1] = Away
        THEN /\ Stop("comp_blocked", "") /\ UNCHANGED <<comp, inflight>>
+       ELSE IF PrepClash(f, c.to) # {}
+       THEN /\ Stop("write_refused", CHOOSE g \in PrepClash(f, c.to) : TRUE) /\ UNCHANGED <<comp, inflight>>
        ELSE IF c.to[1] # Prep /\ HolderOf(c.to, f) # {}
        THEN /\ Stop("name_taken", CHOOSE g \in HolderOf(c.to, f) : TRUE) /\ UNCHANGED <<comp, inflight>>
        ELSE /\ comp' = [comp EXCEPT ![k].st = "sent"]
@@ -233,7 +274,7 @@ Drop ==
     /\ ~dropped /\ opState \in {"planned", "running", "needs_owner"}
     /\ \E f \in Files : HolderOf(NewPos(f), "X") = {} /\ loc' = [loc EXCEPT !["X"] = NewPos(f)]
     /\ dropped' = TRUE
-    /\ UNCHANGED <<inflight>> /\ UNCHANGED ops /\ UNCHANGED <<tidied, away, cleanup, binned>>
+    /\ UNCHANGED <<inflight>> /\ UNCHANGED ops /\ UNCHANGED <<tidied, away, cleanup, binned, newMoved, intoMoved>>
 
 \* The owner moves one of the series' files out of the library before the
 \* commit (no move of it in flight: PikPak would then land that move after).
@@ -243,7 +284,15 @@ MoveAway ==
         /\ inflight[f] = <<>>
         /\ loc' = [loc EXCEPT ![f] = AwayPos(f)]
         /\ away' = f
-    /\ UNCHANGED <<inflight>> /\ UNCHANGED ops /\ UNCHANGED <<dropped, tidied, cleanup, binned>>
+    /\ UNCHANGED <<inflight>> /\ UNCHANGED ops /\ UNCHANGED <<dropped, tidied, cleanup, binned, newMoved, intoMoved>>
+
+\* The owner moves the new Season folder, files and all, out of the path the
+\* edit names before the commit (no move into it in flight).
+MoveNew ==
+    /\ ~newMoved /\ Unfinished
+    /\ \A f \in Files : ~IntoNew(inflight[f])
+    /\ newMoved' = TRUE
+    /\ UNCHANGED <<loc, inflight, intoMoved>> /\ UNCHANGED ops /\ UNCHANGED <<dropped, tidied, away, cleanup, binned>>
 
 \* The tidy places a new episode into the Season folder the rule names now.
 TidyPlace ==
@@ -253,7 +302,7 @@ TidyPlace ==
        /\ HolderOf(p, "T") = {}
        /\ loc' = [loc EXCEPT !["T"] = p]
     /\ tidied' = TRUE
-    /\ UNCHANGED <<inflight>> /\ UNCHANGED ops /\ UNCHANGED <<dropped, away, cleanup, binned>>
+    /\ UNCHANGED <<inflight>> /\ UNCHANGED ops /\ UNCHANGED <<dropped, away, cleanup, binned, newMoved, intoMoved>>
 
 \* After the commit (clean_old_folders): a full walk of the old Season folder,
 \* .versions/ too; empty, it goes to the trash, else it is kept for good.
@@ -263,11 +312,11 @@ Clean ==
     /\ IF CLEAN_UNWALKED \/ InOld = {}
        THEN cleanup' = "trashed" /\ binned' = InOld
        ELSE cleanup' = "kept" /\ UNCHANGED binned
-    /\ UNCHANGED <<loc, inflight>> /\ UNCHANGED ops /\ UNCHANGED <<dropped, tidied, away>>
+    /\ UNCHANGED <<loc, inflight>> /\ UNCHANGED ops /\ UNCHANGED <<dropped, tidied, away, newMoved, intoMoved>>
 
 Next ==
-    \/ Open \/ Start \/ Work \/ Commit \/ Retry \/ Rollback \/ CompWork \/ RetryComp \/ RolledBack
-    \/ Drop \/ MoveAway \/ TidyPlace \/ Clean
+    \/ Open \/ Start \/ Work \/ Commit \/ HoldCommit \/ Retry \/ Rollback \/ CompWork \/ RetryComp \/ RolledBack
+    \/ Drop \/ MoveAway \/ MoveNew \/ TidyPlace \/ Clean
     \/ \E f \in Files : Land(f) \/ Unconfirmed(f)
 
 Spec == Init /\ [][Next]_vars
@@ -302,6 +351,11 @@ MovedNeverFollowed == away # "" => loc[away] = AwayPos(away)
 \* The cleanup trashes the old Season folder only when no file is in it.
 CleanOnlyEmpty == binned = {}
 
+\* No move goes into the new Season folder once it left the path the edit
+\* names, and the op never commits with it there.
+NothingIntoMovedFolder == ~intoMoved
+CommittedInPlace == opState = "committed" => ~newMoved
+
 \* ---- Witnesses (expected to fail) ----
 NeverCommitted == opState # "committed"
 NeverRolledBack == opState # "rolled_back"
@@ -309,5 +363,6 @@ NeverNameTaken == ~(opState = "needs_owner" /\ stopCode = "name_taken")
 NeverMovedElsewhere == ~(opState = "needs_owner" /\ stopCode = "moved_elsewhere")
 NeverUnconfirmed == ~(opState = "needs_owner" /\ stopCode = "write_unconfirmed")
 NeverCleaned == cleanup # "trashed"
+NeverDestinationMoved == ~(opState = "needs_owner" /\ stopCode = "destination_moved")
 
 =============================================================================

@@ -1,0 +1,5 @@
+# Wave 2 review: a feed delete that kept the files deleted a card whose
+# files a RELOCATE moved (and its episode slots); only a delete with files
+# refused it.
+MovingCardKept fail
+OneCardPerShow pass

@@ -20,10 +20,13 @@
 (*                                                                         *)
 (* With the file ledger a card edit of title, season, year or offset moves *)
 (* the show's files (a RELOCATE op, Wave 2): `OpenEdit` is the edit popup  *)
-(* reading card 1 and its version, `EditLocation` its Apply. With         *)
-(* `LocationChecked` the queue turn opens the op only while the card is at *)
-(* the version the popup showed (else 409 `version_conflict`) and no move  *)
-(* of it runs (else 409 `relocating`); `CommitMove` is the op's commit,    *)
+(* reading card 1 and its version, `EditLocation` its Apply. A request may *)
+(* send no version at all (a tab from before, a script): `OpenEdit(FALSE)`.*)
+(* With `VersionRequired` such an edit answers 409 `stale_view`; without  *)
+(* it there is nothing to compare. With `LocationChecked` the queue turn   *)
+(* opens the op only while the card is at the version the popup showed     *)
+(* (else 409 `version_conflict`) and no move of it runs (else 409          *)
+(* `relocating`); `CommitMove` is the op's commit,                         *)
 (* which moves the card's version. Both take the downloader lane, so they *)
 (* wait while a request holds the card. A request whose cards include one *)
 (* that is moving is refused in its queue turn (409 `relocating`,          *)
@@ -35,6 +38,7 @@ CONSTANTS
     VersionChecked,  \* `shown_check.require` in the request's queue turn
     ScopeLocked,     \* the delete acts on the checked cards only (`only=`)
     LocationChecked, \* a location edit checks the version and the running move in its queue turn
+    VersionRequired, \* a location edit that sends no version answers 409 stale_view
     MaxIds,          \* ids ever made (never reused: migration 0017)
     MaxVer           \* versions a card may reach
 
@@ -48,7 +52,7 @@ VARIABLES
     req,       \* the confirmed request: [phase, targets, seen, versions]
     wrong,     \* a card the owner did not see, or saw at another version, was deleted
     oldTabDel, \* a request without versions deleted something
-    edit,      \* the edit popup: [open, id, ver] (the card's version it read)
+    edit,      \* the edit popup: [open, id, ver, sent] (the card's version it read; sent: the request carries it)
     move,      \* the card's running RELOCATE: [active, id, from, seen]
     staleMove, \* a move opened from a card state the popup did not show
     twice      \* a second move of a card opened while one ran
@@ -70,7 +74,7 @@ Init ==
     /\ req = Idle
     /\ wrong = FALSE
     /\ oldTabDel = FALSE
-    /\ edit = [open |-> FALSE, id |-> 1, ver |-> 0]
+    /\ edit = [open |-> FALSE, id |-> 1, ver |-> 0, sent |-> TRUE]
     /\ move = [active |-> FALSE, id |-> 1, from |-> 0, seen |-> 0]
     /\ staleMove = FALSE
     /\ twice = FALSE
@@ -130,10 +134,11 @@ Delete ==
     /\ req' = Idle
     /\ UNCHANGED <<nextId, page>> /\ UNCHANGED moves
 
-(* The owner opens card 1's edit popup: it reads the card's version.     *)
-OpenEdit ==
+(* The owner opens card 1's edit popup: it reads the card's version, and *)
+(* its request sends it back, or not (`withVersion`).                     *)
+OpenEdit(withVersion) ==
     /\ ~edit.open /\ card[1].st \in {"on", "off"}
-    /\ edit' = [open |-> TRUE, id |-> 1, ver |-> card[1].ver]
+    /\ edit' = [open |-> TRUE, id |-> 1, ver |-> card[1].ver, sent |-> withVersion]
     /\ UNCHANGED <<card, nextId, page, req, wrong, oldTabDel, move, staleMove, twice>>
 
 (* Apply of a new title, season, year or offset: the queue turn of       *)
@@ -145,6 +150,12 @@ EditLocation ==
            opened == [active |-> TRUE, id |-> i, from |-> card[i].ver, seen |-> edit.ver] IN
        IF card[i].st \notin {"on", "off"}
        THEN UNCHANGED <<move, staleMove, twice>>                       \* 404
+       ELSE IF LocationChecked /\ ~edit.sent
+       THEN IF VersionRequired \/ i \in Moving
+            THEN UNCHANGED <<move, staleMove, twice>>                  \* 409, nothing saved
+            ELSE /\ move' = opened                                     \* nothing to compare
+                 /\ staleMove' = (staleMove \/ card[i].ver # edit.ver)
+                 /\ UNCHANGED twice
        ELSE IF LocationChecked
        THEN IF card[i].ver = edit.ver /\ i \notin Moving
             THEN move' = opened /\ UNCHANGED <<staleMove, twice>>
@@ -163,7 +174,7 @@ CommitMove ==
 
 Next ==
     \/ Open(TRUE) \/ Open(FALSE)
-    \/ OpenEdit
+    \/ OpenEdit(TRUE) \/ OpenEdit(FALSE)
     \/ EditLocation \/ CommitMove
     \/ RefreshAdds
     \/ \E i \in Ids : Edit(i) \/ OtherDelete(i)

@@ -1,0 +1,5 @@
+# Before a810299b nothing read the new Season folder's path: files went
+# into it after the owner moved it out of the library, and the op committed.
+NothingIntoMovedFolder fail
+CommittedInPlace fail
+CommittedIsWhole pass

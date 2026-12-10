@@ -1,0 +1,8 @@
+# Wave 2 review: a location edit that sent no version passed _is_stale
+# (it compares only the versions sent) and opened a move from a card state
+# the popup did not show.
+TypeOK pass
+NoUnseenCardDeleted pass
+OldTabNeverDeletes pass
+MoveFromWhatWasSeen fail
+OneMoveAtATime pass
