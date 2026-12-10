@@ -27,6 +27,7 @@ from module.models.bangumi import BangumiUpdate
 from module.services import bangumi_rules, card_status, relocate
 from module.services.bangumi_merge import merge_and_commit, undo_and_commit
 from module.services.collector import FeedChoice, RecreateRefused, _read_old_cards
+from module.services.ledger_executor import LedgerExecutor
 from module.services.ledger_ops import Result
 from module.services.legacy_scope import approved_scope
 from module.services.mikan_errors import ServiceError
@@ -240,6 +241,54 @@ class TestNameTaken:
         assert (target.season_folder_id, target.state) == (ow.folder(SEASON), TargetState.CURRENT)
         assert ((await ow.series()).season, (await ow.card(await ow.card_of(torrent))).offset) == (1, 0)
 
+    async def test_retry_into_a_new_folder_moved_out_of_the_library_stops_before_the_move(self, ow):
+        torrent, op, mine = await self._stopped(ow)
+        destination = ow.folder(SEASON_2)
+        outside = ow.make("Owner files")
+        ow.drive.vanish(mine)
+        await ow.drive.move(destination, outside)
+        (staged,) = await ow.rows(CloudFile, CloudFile.slot_id.is_not(None))
+        writes = len(ow.drive.write_calls)
+
+        decision = await ow.op("retry", op.id)
+
+        (after,) = await ow.relocates()
+        assert (after.state, after.error_code) == (OpState.NEEDS_OWNER, "destination_moved"), after.error_detail
+        assert decision.result is Result.NEEDS_OWNER
+        assert ow.drive.live(staged.file_id).parent_id == after.prepared_folder_id
+        assert [c for c in ow.drive.write_calls[writes:] if c[0] == "move"] == []
+        assert ow.drive.names_in(destination) == []
+        assert (await ow.series()).season == 1 and await ow.official() == {}
+
+        await ow.drive.move(destination, ow.folder(f"{LIBRARY}/Show"))
+        assert (await ow.op("retry", op.id)).result is Result.DONE
+        assert ow.names(SEASON_2) == ["Show S02E03.mkv"] and (await ow.series()).season == 2
+
+    async def test_a_new_folder_moved_away_after_the_last_move_holds_the_commit(self, ow, monkeypatch):
+        torrent, _ = await ow.placed()
+        assert (await ow.edit(torrent, season=2)).status_code == 202
+        moved: list[str] = []
+        monkeypatch.setattr(LedgerExecutor, "_destination_held", _late(LedgerExecutor._destination_held, moved, ow))
+
+        await ow.settle()
+
+        (op,) = await ow.relocates()
+        assert (op.state, op.error_code) == (OpState.NEEDS_OWNER, "destination_moved"), op.error_detail
+        assert ow.drive.names_in(moved[0]) == ["Show S02E03.mkv"]
+        assert ((await ow.series()).season, (await ow.slot()).season) == (1, 1)
+
+
+def _late(held, moved: list, ow: Mover):
+    """``_destination_held`` once the new folder was moved away after the
+    last file landed in it, as if the owner moved it right then."""
+    async def check(executor, op_id, places):
+        if not moved:
+            folder = ow.folder(SEASON_2)
+            await ow.drive.move(folder, ow.make("Owner files"))
+            moved.append(folder)
+        return await held(executor, op_id, places)
+    return check
+
 
 class TestOldVideoTheOwnerBound:
     async def test_its_confirmed_scope_follows_it_to_the_new_folder(self, ow):
@@ -259,6 +308,64 @@ class TestOldVideoTheOwnerBound:
             scope, rules = await approved_scope(ow.session, bound.id, LIBRARY)
         assert (scope.season_folder_id, scope.season_path) == (ow.folder(SEASON_2), SEASON_2)
         assert rules == frozenset({SEASON_2})
+
+    @staticmethod
+    async def half_moved(ow: Mover):
+        """Two old videos bound, E03 already in Season 2, E04 stopped on
+        the owner's file there."""
+        first = await ow.old_episode(3)
+        second = await ow.old_episode(4)
+        for old in (first, second):
+            assert (await ow.audit(old.slot_id)).code == "candidate"
+            assert (await ow.bind(old.slot_id, old.file_id)).result is Result.DONE
+        mine = ow.drive.put_file(ow.make(SEASON_2), "Show S02E04.mkv", size=9, mime_type=MKV)
+        assert (await ow.edit(first.torrent, season=2)).status_code == 202
+        await ow.settle()
+        (op,) = await ow.relocates()
+        assert (op.state, op.error_code) == (OpState.NEEDS_OWNER, "name_taken"), op.error_detail
+        assert ow.drive.live(first.file_id).parent_id == ow.folder(SEASON_2)
+        return first, second, op, mine
+
+    async def test_one_the_op_put_in_the_new_folder_rolls_back_from_there(self, ow):
+        first, second, op, mine = await self.half_moved(ow)
+
+        decision = await ow.op("rollback", op.id)
+
+        assert decision.result is Result.ROLLED_BACK, decision
+        assert ow.names(SEASON) == ["Show S01E03.mkv", "Show S01E04.mkv"]
+        assert ow.drive.live(first.file_id).parent_id == ow.folder(SEASON)
+        assert ow.drive.live(second.file_id).parent_id == ow.folder(SEASON)
+        assert ow.names(SEASON_2) == ["Show S02E04.mkv"] and ow.drive.live(mine).name == "Show S02E04.mkv"
+        for bound in await ow.bound():
+            async with ow.session.begin():
+                scope, _ = await approved_scope(ow.session, bound.id, LIBRARY)
+            assert (scope.season_folder_id, scope.season_path) == (ow.folder(SEASON), SEASON)
+
+    async def test_one_whose_new_folder_moved_away_is_left_alone_on_a_rollback(self, ow):
+        first, second, op, _ = await self.half_moved(ow)
+        new = ow.folder(SEASON_2)
+        await ow.drive.move(new, ow.make(f"{LIBRARY}/Unrelated"))
+
+        decision = await ow.op("rollback", op.id)
+
+        (after,) = await ow.relocates()
+        assert (after.state, after.error_code) == (OpState.NEEDS_OWNER, "left_confirmed_season"), after.error_detail
+        assert decision.result is Result.NEEDS_OWNER
+        assert ow.drive.live(first.file_id).parent_id == new
+
+    async def test_one_moved_by_someone_else_is_left_alone_on_a_rollback(self, ow):
+        first, second, op, _ = await self.half_moved(ow)
+        elsewhere = ow.make(f"{LIBRARY}/Unrelated")
+        await ow.drive.move(first.file_id, elsewhere)
+        writes = len(ow.drive.write_calls)
+
+        decision = await ow.op("rollback", op.id)
+
+        (after,) = await ow.relocates()
+        assert after.state is OpState.NEEDS_OWNER and decision.result is Result.NEEDS_OWNER
+        assert after.error_code in ("moved_elsewhere", "left_confirmed_season"), after.error_detail
+        assert ow.drive.live(first.file_id).parent_id == elsewhere
+        assert [c for c in ow.drive.write_calls[writes:] if first.file_id in map(str, c[1])] == []
 
 
 class TestCrashAfterAnyCall:
@@ -289,6 +396,27 @@ class TestCrashAfterAnyCall:
             assert sorted(await ow.slots()) == ["E02", "E03"]
             assert {s.season for s in (await ow.slots()).values()} == {2}
             assert len(await ow.targets()) == 2
+
+    @pytest.mark.parametrize("crash_at", range(1, 31))
+    async def test_a_crash_after_any_call_of_a_shift_rollback_converges(self, tmp_path, monkeypatch, crash_at):
+        async with ledger_session(tmp_path / f"undo{crash_at}.db") as session:
+            ow = await _mover(session, monkeypatch)
+            torrent = await _two_of_one_card(ow)
+            ow.drive.put_file(ow.folder(SEASON), "Show S01E03.mkv", size=9, mime_type=MKV)
+            assert (await ow.edit(torrent, offset=1)).status_code == 202
+            await ow.settle()
+            (op,) = await ow.relocates()
+            op_id = op.id
+            ow.drive.crash_after(crash_at)
+            try:
+                await ow.op("rollback", op_id)
+            except Crash:
+                await ow.session.rollback()
+            await ow.settle(12)
+            (op,) = await ow.relocates()
+            assert op.state is OpState.ROLLED_BACK, (op.state, op.error_code, op.error_detail)
+            assert ow.names(SEASON) == ["Show S01E01.mkv", "Show S01E02.mkv", "Show S01E03.mkv"]
+            assert sorted(await ow.slots()) == ["E01", "E02"]
 
 
 async def _stopped_on_a_name(ow: Mover):
@@ -422,27 +550,6 @@ class TestRefusals:
         answer = await ow.edit(torrent, season=2)
         assert (answer.status_code, answer.error_type) == (409, "version_conflict")
         assert ((await ow.series()).season, await ow.relocates()) == (1, [])
-
-    @pytest.mark.parametrize("crash_at", range(1, 31))
-    async def test_a_crash_after_any_call_of_a_shift_rollback_converges(self, tmp_path, monkeypatch, crash_at):
-        async with ledger_session(tmp_path / f"undo{crash_at}.db") as session:
-            ow = await _mover(session, monkeypatch)
-            torrent = await _two_of_one_card(ow)
-            ow.drive.put_file(ow.folder(SEASON), "Show S01E03.mkv", size=9, mime_type=MKV)
-            assert (await ow.edit(torrent, offset=1)).status_code == 202
-            await ow.settle()
-            (op,) = await ow.relocates()
-            op_id = op.id
-            ow.drive.crash_after(crash_at)
-            try:
-                await ow.op("rollback", op_id)
-            except Crash:
-                await ow.session.rollback()
-            await ow.settle(12)
-            (op,) = await ow.relocates()
-            assert op.state is OpState.ROLLED_BACK, (op.state, op.error_code, op.error_detail)
-            assert ow.names(SEASON) == ["Show S01E01.mkv", "Show S01E02.mkv", "Show S01E03.mkv"]
-            assert sorted(await ow.slots()) == ["E01", "E02"]
 
 
 class TestWhileItMoves:

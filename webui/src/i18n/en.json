@@ -1107,6 +1107,7 @@
       "cannot_roll_back": "This operation moved no official video away, so there is no old video to put back.",
       "cannot_take_back": "This version was rejected from the shelf and cannot be taken back here.",
       "changed": "The files changed while this was planned, so it did not run. Pick again.",
+      "destination_moved": "The new Season folder this move puts the files in was moved or renamed, so the move stopped and the edit was not saved; nothing more goes into that folder. Put the folder back where it was, then press Retry, or press Move the files back.",
       "drive_error": "PikPak did not answer; this has not finished.",
       "episode_gone": "The record of this episode is gone.",
       "episode_has_another_version": "The episode has another official version now.",

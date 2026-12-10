@@ -705,6 +705,7 @@ export const KNOWN_CODES: ReadonlySet<string> = new Set([
   'cannot_roll_back',
   'cannot_take_back',
   'changed',
+  'destination_moved',
   'drive_error',
   'episode_gone',
   'episode_has_official',

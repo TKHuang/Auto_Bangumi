@@ -293,6 +293,12 @@ SEASON_UNREADABLE = "season_unreadable"
 """The owner's ``rollback`` refused: the Season folder an old video the
 owner bound was confirmed in cannot be read now; nothing was sent, the op
 waits as it was."""
+DESTINATION_MOVED = "destination_moved"
+"""A RELOCATE's stop code: a folder the op puts files in (the new Season
+folder or its ``.versions/``), read by its ID up its chain, is no longer at
+the path the edit names (``Relocation.destination``). No file is moved into
+it and the op does not commit; the owner puts the folder back and retries,
+or rolls the op back."""
 PASSES_FOR_OWNER = 4
 """Passes in a row (a tick, an owner's action) that end with a step's open
 write not landed after every settle read, after which the op stops for the
@@ -993,6 +999,8 @@ class LedgerExecutor:
                          for f in await self.repo.files({s.file_ref for s in steps})}
                 folders = (op.prepared_folder_id, op.recovery_folder_id)
                 fill = _fill_of(op, steps, {ref: f.kind for ref, f in files.items()})
+                rel = Relocation.read(op.relocation) if kind is OpKind.RELOCATE else None
+                places = rel.destination if rel is not None else {}
             if state not in _RUNNABLE:
                 return state
             rolling = state is OpState.ROLLING_BACK
@@ -1001,6 +1009,11 @@ class LedgerExecutor:
             if step is None:
                 if rolling:
                     return await self._rolled_back(op_id)
+                if places:
+                    held = await self._destination_held(op_id, places)
+                    if held is not None:
+                        async with self._turn():
+                            return OpState((await self.repo.get_op(op_id)).state)
                 return await self._commit(op_id, state)
             if not rolling and step.state is StepState.PENDING and step is next(s for s in steps if s.original):
                 guarded = await self._guard_scope(op_id, kind, steps, files)
@@ -1019,7 +1032,7 @@ class LedgerExecutor:
                         return OpState((await self.repo.get_op(op_id)).state)
             bound = tuple(f for f in files.values() if f.confirmed)
             outcome = await self._step(op_id, step, steps, files[step.file_ref], folders, kind, bound,
-                                       fill if step.original else None)
+                                       fill if step.original else None, places)
             if outcome is not _Outcome.DONE:
                 async with self._turn():
                     return OpState((await self.repo.get_op(op_id)).state)
@@ -1292,13 +1305,18 @@ class LedgerExecutor:
 
     async def _step(self, op_id: int, step: _Step, steps: list[_Step], f: _File,
                     folders: tuple[Optional[str], Optional[str]], kind: Optional[OpKind] = None,
-                    bound: Collection[_File] = (), fill: Optional[_Fill] = None) -> _Outcome:
+                    bound: Collection[_File] = (), fill: Optional[_Fill] = None,
+                    places: Mapping[str, str] = {}) -> _Outcome:
         """Move one file where the step puts it, as far as the cloud lets it
         now; each write, forward or compensating, only once the season scope
         of every bound old video of the op (``bound``) still holds, read
         after the step's other reads and right before the write is sent. In
         an owner's ``legacy-fill`` (``fill``) each write also waits for the
-        Season folder the fill approved to read as approved (``_fill_held``)."""
+        Season folder the fill approved to read as approved (``_fill_held``).
+        A RELOCATE's ``places`` (``Relocation.destination``): a file moves
+        into one of them only while it reads at its path, last before the
+        write; and a bound old video the op itself put there goes back from
+        it on a rollback while it does, without its confirmed folder's scope."""
         if step.action is StepAction.TRASH:
             return await self._trash(op_id, step, steps, f, folders, kind)
         if step.action is StepAction.UNTRASH:
@@ -1363,11 +1381,15 @@ class LedgerExecutor:
                 if checked is not None:
                     return checked
             unchecked = bound
-            if parent in sources and f.confirmed and f.placement in _IN_LIBRARY:
-                left = await self._left_scope(op_id, kind, step, f, found)
-                if left is not None:
-                    return left
-                unchecked = [b for b in bound if b.id != f.id]
+            if parent in sources and parent not in folders and f.confirmed and f.placement in _IN_LIBRARY:
+                landed = await self._put_there(step, steps, parent, places)
+                if landed is _Outcome.WAIT:
+                    return _Outcome.WAIT
+                if not landed:
+                    left = await self._left_scope(op_id, kind, step, f, found)
+                    if left is not None:
+                        return left
+                    unchecked = [b for b in bound if b.id != f.id]
             if unchecked:
                 held = await self._season_held(op_id, kind, step, unchecked, found)
                 if held is not None:
@@ -1376,12 +1398,66 @@ class LedgerExecutor:
                 held = await self._fill_held(op_id, step, f, fill, found)
                 if held is not None:
                     return held
+            if needed == "move" and step.original and to in places:
+                off = await self._destination_off(to, places[to])
+                if off is _Outcome.WAIT:
+                    return _Outcome.WAIT
+                if off is not None:
+                    return await self._stop(op_id, step, _Stop(
+                        DESTINATION_MOVED, f"the folder {to} reads at {off}, not {places[to]}; the file stays "
+                                           "in the op's prepared folder", found))
             if needed == "rename":
                 answer = await self._send(step, f"rename:{to}", parent,
                                           lambda: self.drive.rename(f.file_id, step.to_name))
             else:
                 answer = await self._send(step, f"{needed}:{to}", parent, lambda: self.drive.move(f.file_id, to))
             last, delays = needed, iter(self.settle_delays)
+
+    async def _destination_off(self, folder: str, path: str) -> Union[None, _Outcome, str]:
+        """Out of the queue: None while ``folder`` reads at ``path`` by its
+        ID up its chain; ``WAIT`` when the chain cannot be read; else where
+        it reads now."""
+        chain = await folder_chain(self.drive, folder)
+        if chain is None:
+            return _Outcome.WAIT
+        if chain.is_at(path):
+            return None
+        return "no path (trashed or gone)" if chain.broken else chain.path
+
+    async def _destination_held(self, op_id: int, places: Mapping[str, str]) -> Optional[_Outcome]:
+        """Out of the queue, before a RELOCATE commits: None while every
+        folder the op put files in reads at its path; ``WAIT`` when one
+        cannot be read; else the op stops ``destination_moved`` and does
+        not commit."""
+        for folder, path in places.items():
+            off = await self._destination_off(folder, path)
+            if off is None:
+                continue
+            if off is _Outcome.WAIT:
+                logger.info("[ledger] op %s: %s cannot be read up its chain; waiting", op_id, folder)
+                return _Outcome.WAIT
+            detail = f"the folder {folder} the files went to reads at {off}, not {path}; the op did not commit"
+            async with self._turn():
+                op = await self.repo.get_op(op_id)
+                await self.repo.advance(op_id, OpState(op.state), OpState.NEEDS_OWNER,
+                                        error_code=DESTINATION_MOVED, error_detail=detail)
+            logger.warning("[ledger] op %s %s: %s", op_id, DESTINATION_MOVED, detail)
+            return _Outcome.OWNER
+        return None
+
+    async def _put_there(self, step: _Step, steps: list[_Step], parent: str,
+                         places: Mapping[str, str]) -> Union[bool, _Outcome]:
+        """Out of the queue: whether ``step`` is a RELOCATE's compensation
+        finding its file in a folder of ``places`` a verified step of the op
+        put it in, and that folder still reads at its path (``WAIT`` when it
+        cannot be read). Such a bound old video goes back from there by the
+        op's own record; anywhere else its confirmed scope judges it."""
+        if step.original or parent not in places or not any(
+                s.original and s.file_ref == step.file_ref and s.to_parent_id == parent
+                and s.state is StepState.VERIFIED for s in steps):
+            return False
+        off = await self._destination_off(parent, places[parent])
+        return off if off is _Outcome.WAIT else off is None
 
     @staticmethod
     def _parent(to_parent: Optional[str], placement: Placement,

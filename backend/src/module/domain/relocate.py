@@ -14,6 +14,7 @@ from collections.abc import Mapping, Sequence
 from dataclasses import asdict, dataclass, field, replace
 from typing import Any, Optional
 
+from module.domain.editions import VERSIONS_DIR
 from module.domain.episode_naming import official_stem, split_slot_key, with_slot_key
 from module.domain.episode_versions import episode_slot_key
 from module.domain.ledger_plan import (
@@ -82,6 +83,16 @@ class Relocation:
     @property
     def moves_folder(self) -> bool:
         return self.src.season_folder_id != self.dst.season_folder_id
+
+    @property
+    def destination(self) -> dict[str, str]:
+        """Each folder the op puts files in (the new Season folder and its
+        ``.versions/``) by its ID, and the path it must read at, up its chain,
+        before a file goes into it and before the op commits."""
+        found = {self.dst.season_folder_id: self.dst.season_path}
+        if self.dst.versions_folder_id:
+            found[self.dst.versions_folder_id] = f"{self.dst.season_path}/{VERSIONS_DIR}"
+        return found
 
     def with_cleanup(self, cleanup: Optional[str]) -> "Relocation":
         return replace(self, cleanup=cleanup)
