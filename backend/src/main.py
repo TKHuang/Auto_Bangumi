@@ -111,7 +111,8 @@ async def lifespan(app: FastAPI):
     logger.info(
         f"Scheduled jobs: rename ({settings.program.rename_time}s), "
         f"rss_refresh ({settings.program.rss_time}s), "
-        f"enrichment_retry ({settings.program.enrichment_retry_time}s)"
+        f"enrichment_retry ({settings.program.enrichment_retry_time}s), "
+        f"cloud_status ({settings.program.rename_time}s)"
     )
 
     try:

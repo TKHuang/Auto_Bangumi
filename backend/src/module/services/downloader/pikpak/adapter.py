@@ -477,32 +477,30 @@ class PikPakDownloader:
         Returns:
             Dict mapping lowercase torrent hash to state string
             (e.g. 'completed', 'error', 'downloading', 'stalledDL').
+
+        Raises when PikPak cannot answer, or one tracked task's files cannot
+        be read.
         """
-        try:
-            tasks = await self._tasks.get_all()
-            result: dict[str, str] = {}
-            tracked_by_hash = self._by_hash(tracked)
+        tasks = await self._tasks.get_all()
+        result: dict[str, str] = {}
+        tracked_by_hash = self._by_hash(tracked)
 
-            for task in tasks:
-                torrent_hash = task_hash(task)
-                if torrent_hash:
-                    phase = task.get("phase", "")
-                    state = PHASE_STATE_MAP.get(phase, "unknown")
-                    h_tracked = tracked_by_hash.get(torrent_hash)
-                    if h_tracked:
-                        files = await resolve_task_files(
-                            self._fs, task, h_tracked.save_path, state
-                        )
-                        state = normalize_task_state(task, state, files)
-                    # Same hash may appear in multiple tasks (error + completed).
-                    # Keep the best state (completed > error).
-                    if torrent_hash not in result or outranks(state, result[torrent_hash]):
-                        result[torrent_hash] = state
+        for task in tasks:
+            torrent_hash = task_hash(task)
+            if torrent_hash:
+                phase = task.get("phase", "")
+                state = PHASE_STATE_MAP.get(phase, "unknown")
+                h_tracked = tracked_by_hash.get(torrent_hash)
+                if h_tracked:
+                    files = await resolve_task_files(
+                        self._fs, task, h_tracked.save_path, state
+                    )
+                    state = normalize_task_state(task, state, files)
+                # Same hash may appear in multiple tasks (error + completed).
+                # Keep the best state (completed > error).
+                if torrent_hash not in result or outranks(state, result[torrent_hash]):
+                    result[torrent_hash] = state
 
-            logger.debug(f"Found {len(result)} hash-status entries in PikPak")
-            return result
-
-        except Exception as e:
-            logger.warning(f"[Downloader] Failed to get hash status map: {e}")
-            return {}
+        logger.debug(f"Found {len(result)} hash-status entries in PikPak")
+        return result
 

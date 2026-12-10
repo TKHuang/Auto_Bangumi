@@ -287,6 +287,10 @@ class DownloaderProtocol(Protocol):
 
         Returns:
             Dict mapping lowercase torrent hash to state string.
+
+        Raises when the downloader cannot answer: an empty map would say the
+        downloader holds none of them, and the homepage cards keep their last
+        scan instead (``services/card_status.py``).
         """
         ...
 

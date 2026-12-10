@@ -298,3 +298,14 @@ class TestHeldHashes:
 
         with pytest.raises(APIConnectionError):
             await downloader.held_hashes(["abc"])
+
+
+class TestHashStatusMap:
+    @pytest.mark.asyncio
+    async def test_raises_when_qbittorrent_cannot_answer(self, downloader, mock_qb_client):
+        """An empty map would read as "qBittorrent holds nothing": the
+        homepage cards keep their last scan instead (services/card_status.py)."""
+        mock_qb_client.torrents_info.side_effect = APIConnectionError("down")
+
+        with pytest.raises(APIConnectionError):
+            await downloader.get_hash_status_map([])

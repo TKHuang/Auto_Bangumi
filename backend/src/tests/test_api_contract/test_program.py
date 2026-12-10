@@ -56,10 +56,11 @@ class TestProgramStop:
 
         await _remove_all_schedules()
 
-        assert mock_scheduler.remove_schedule.call_count == 3
+        assert mock_scheduler.remove_schedule.call_count == 4
         mock_scheduler.remove_schedule.assert_any_call("rename")
         mock_scheduler.remove_schedule.assert_any_call("rss_refresh")
         mock_scheduler.remove_schedule.assert_any_call("enrichment_retry")
+        mock_scheduler.remove_schedule.assert_any_call("cloud_status")
 
     async def test_stop_ignores_missing_schedules(self, mock_scheduler):
         set_scheduler(mock_scheduler)
@@ -76,7 +77,7 @@ class TestProgramStart:
 
         await _add_all_schedules()
 
-        assert mock_scheduler.add_schedule.call_count == 3
+        assert mock_scheduler.add_schedule.call_count == 4
 
 
 class TestSchedulerNotInitialized:

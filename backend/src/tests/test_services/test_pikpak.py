@@ -693,18 +693,24 @@ class TestPikPakDownloaderTorrents:
         assert result[target_hash] == "error"
 
     @pytest.mark.asyncio
-    @pytest.mark.parametrize("view, attempts, expected", [
-        ("torrents_info", 2, []),
-        ("get_hash_status_map", 1, {}),
+    @pytest.mark.parametrize("view, attempts", [
+        ("torrents_info", 2),
+        ("get_hash_status_map", 1),
     ])
     async def test_task_views_keep_their_fetch_retry_scope(
-        self, pikpak_downloader, view, attempts, expected
+        self, pikpak_downloader, view, attempts
     ):
-        """Only the torrent list retries transient fetch failures."""
+        """Only the torrent list retries transient fetch failures. The status
+        map raises instead of answering {}: the homepage cards keep their last
+        scan rather than read "PikPak holds nothing" (services/card_status.py)."""
         with patch.object(pikpak_downloader._tasks, "get_all", AsyncMock(
             side_effect=[RuntimeError("connection reset"), []]
         )) as fetch, patch("module.services.downloader.pikpak.session.asyncio.sleep", AsyncMock()):
-            assert await getattr(pikpak_downloader, view)([]) == expected
+            if view == "torrents_info":
+                assert await pikpak_downloader.torrents_info([]) == []
+            else:
+                with pytest.raises(RuntimeError, match="connection reset"):
+                    await pikpak_downloader.get_hash_status_map([])
         assert fetch.await_count == attempts
 
     @pytest.mark.asyncio

@@ -17,6 +17,7 @@ from fastapi.responses import JSONResponse
 from module.api.middleware.auth import get_current_user
 from module.conf import VERSION, settings
 from module.scheduler.engine import ScheduleLookupError
+from module.scheduler.jobs.cloud_status import cloud_status_job
 from module.scheduler.jobs.enrichment_retry import enrichment_retry_job
 from module.scheduler.jobs.rename import rename_job
 from module.scheduler.jobs.rss_refresh import rss_refresh_job
@@ -30,7 +31,7 @@ router = APIRouter(tags=["program"])
 # Global scheduler instance - will be set by main.py
 _scheduler: AsyncScheduler | None = None
 
-_SCHEDULE_IDS = ["rename", "rss_refresh", "enrichment_retry"]
+_SCHEDULE_IDS = ["rename", "rss_refresh", "enrichment_retry", "cloud_status"]
 
 
 def set_scheduler(scheduler: AsyncScheduler) -> None:
@@ -70,6 +71,9 @@ async def _add_all_schedules() -> None:
         id="enrichment_retry",
         seconds=settings.program.enrichment_retry_time,
     )
+    await scheduler.add_schedule(
+        cloud_status_job, id="cloud_status", seconds=settings.program.rename_time
+    )
 
 
 async def _has_active_schedules() -> bool:
@@ -90,7 +94,8 @@ async def restart():
         logger.info(
             f"Schedules restarted: rename ({settings.program.rename_time}s), "
             f"rss_refresh ({settings.program.rss_time}s), "
-            f"enrichment_retry ({settings.program.enrichment_retry_time}s)"
+            f"enrichment_retry ({settings.program.enrichment_retry_time}s), "
+            f"cloud_status ({settings.program.rename_time}s)"
         )
         return {
             "msg_en": "Program restarted successfully.",

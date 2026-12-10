@@ -43,6 +43,14 @@ os.environ.setdefault("AB_STRICT_MUTATIONS", "1")
 install_mutation_guard()
 
 
+@pytest.fixture(autouse=True)
+def fresh_cloud_status(monkeypatch):
+    """Each test starts with no downloader scan of the homepage cards."""
+    from module.services import card_status
+
+    monkeypatch.setattr(card_status, "CLOUD_STATUS", card_status.CloudStatus())
+
+
 @pytest.fixture(scope="session")
 def event_loop():
     loop = asyncio.get_event_loop_policy().new_event_loop()
