@@ -20,7 +20,7 @@ from typing import Any, Optional
 from sqlalchemy import delete, exists, or_, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from module.concurrency.mutation import outside_queue
+from module.concurrency.mutation import downloader_lane, outside_queue, serialized
 from module.domain.inbox_paths import clean_cloud_path
 from module.domain.ledger_plan import LedgerFile, Refused
 from module.domain.ledger_states import (
@@ -31,6 +31,7 @@ from module.domain.ledger_states import (
     OpKind,
     OpState,
     Placement,
+    Seen,
     StepState,
     TargetState,
 )
@@ -60,11 +61,12 @@ from module.domain.relocate import (
     shift_key,
     slot_name,
 )
-from module.domain.value_objects import ResponseModel, gen_root_path
+from module.domain.value_objects import ResponseModel, folder_below, gen_root_path
 from module.repositories.bangumi import BangumiPatch, BangumiRepository, SeriesPatch
 from module.repositories.ledger import LedgerRepository
 from module.repositories.series import SeriesRepository
 from module.services.downloader.cloud_drive import CloudDrive, DriveError
+from module.services.legacy_scope import folder_chain
 
 logger = logging.getLogger(__name__)
 
@@ -553,3 +555,105 @@ class RelocateService:
                                  "to": {"title": edit.title, "season": edit.season, "year": edit.year,
                                         "offset": edit.offset}}})
 
+
+
+# After the commit: the old Season folder
+
+CLEANUP_PER_TICK = 5
+"""Old Season folders ``clean_old_folders`` looks at in one ledger tick."""
+TRASH_SENT = "pending:trash_sent"
+
+
+async def clean_old_folders(session: AsyncSession, drive: CloudDrive, *, library_path: str,
+                            limit: int = CLEANUP_PER_TICK) -> None:
+    """The last step of the ledger tick: the Season folder each committed
+    RELOCATE of this account left behind goes to PikPak's trash once a full
+    walk shows no file in it at any depth and the ledger places no file in
+    it (empty subfolders, its ``.versions/``, are fine), then a read shows
+    it trashed or gone (``trashed``). A file in it (the owner's old
+    subtitle) keeps it for good (``kept:not_empty (...)``); a walk that is
+    not full or a read that fails looks again next tick (``pending:...``).
+    A trash is sent once: after it only reads follow. When the title or the
+    year changed, the old show folder goes the same way once it is empty."""
+    async with serialized(session):
+        rows = (await session.execute(
+            select(LedgerOp).where(LedgerOp.kind == OpKind.RELOCATE, LedgerOp.state == OpState.COMMITTED,
+                                   LedgerOp.account_key == drive.account_key)
+            .order_by(LedgerOp.id))).scalars().all()
+        due = [(op.id, rel) for op in rows if (rel := Relocation.read(op.relocation)) is not None
+               and rel.cleanup is not None and rel.cleanup.startswith("pending")][:limit]
+        await session.commit()
+    library = clean_cloud_path(library_path)
+    for op_id, rel in due:
+        try:
+            async with downloader_lane():
+                outcome = await _clean(session, drive, library, op_id, rel)
+        except DriveError as e:
+            outcome = f"pending:drive_error ({e})"
+        async with serialized(session):
+            op = await session.get(LedgerOp, op_id, populate_existing=True)
+            now = Relocation.read(op.relocation) if op is not None else None
+            if now is not None and now.cleanup in (rel.cleanup, TRASH_SENT):
+                op.relocation = now.with_cleanup(outcome).text()
+            await session.commit()
+        logger.info("[relocate] op %s: the old folder %s: %s", op_id, rel.src.season_path, outcome)
+
+
+async def _clean(session: AsyncSession, drive: CloudDrive, library: str, op_id: int, rel: Relocation) -> str:
+    folder = rel.src.season_folder_id
+    found = await drive.stat(folder)
+    if found.seen is Seen.NOT_VISIBLE:
+        return "pending:not_visible"
+    if found.seen in (Seen.TRASHED, Seen.CONFIRMED_GONE):
+        return "trashed" + await _clean_root(drive, library, rel, None)
+    if rel.cleanup == TRASH_SENT:
+        return "kept:trash_not_taken"
+    parent = found.entry.parent_id if found.entry is not None else None
+    async with serialized(session):
+        held = await session.scalar(select(CloudFile.id).where(
+            CloudFile.seen_parent_id == folder,
+            CloudFile.placement.in_([Placement.OFFICIAL, Placement.SHELF])).limit(1))
+        await session.commit()
+    if held is not None:
+        return "kept:in_ledger"
+    verdict = await _empty(drive, library, folder, rel.src.season_path)
+    if verdict is not None:
+        return verdict
+    async with serialized(session):
+        op = await session.get(LedgerOp, op_id, populate_existing=True)
+        op.relocation = rel.with_cleanup(TRASH_SENT).text()
+        await session.commit()
+    await drive.trash(folder)
+    after = await drive.stat(folder)
+    if after.seen not in (Seen.TRASHED, Seen.CONFIRMED_GONE):
+        return TRASH_SENT
+    return "trashed" + await _clean_root(drive, library, rel, parent)
+
+
+async def _empty(drive: CloudDrive, library: str, folder: str, path: str) -> Optional[str]:
+    """None when ``folder`` is a folder strictly in the library and a full
+    walk shows no file at any depth; else the cleanup's next state."""
+    chain = await folder_chain(drive, folder)
+    if chain is None:
+        return "pending:not_visible"
+    if chain.broken or not folder_below(library, chain.path):
+        return "kept:outside_library"
+    walk = await drive.walk(folder)
+    if not walk.exhaustive:
+        return "pending:listing_incomplete"
+    files = [name for name, _ in walk.files()]
+    if files:
+        shown = ", ".join(files[:3]) + (", ..." if len(files) > 3 else "")
+        return f"kept:not_empty ({len(files)} files: {shown})"
+    return None
+
+
+async def _clean_root(drive: CloudDrive, library: str, rel: Relocation, parent: Optional[str]) -> str:
+    """When the show's folder changed too: its old folder, once empty."""
+    if parent is None or clean_cloud_path(rel.src.root_path) == clean_cloud_path(rel.dst.root_path):
+        return ""
+    verdict = await _empty(drive, library, parent, rel.src.root_path)
+    if verdict is not None:
+        return f" (old show folder {verdict})"
+    await drive.trash(parent)
+    return " (old show folder trashed)"

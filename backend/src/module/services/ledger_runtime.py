@@ -62,9 +62,11 @@ async def ledger_tick(session: AsyncSession, config: Config, drive: CloudDrive |
     run ops a crash left (``recover_running_ops``), tidy complete attempts,
     take a few files the owner kept over a discarded download as their
     episodes' official videos (``NameHolders.run_once``), then trash a few
-    empty inbox folders of finished attempts (``clean_inbox_folders``). Each
+    empty inbox folders of finished attempts (``clean_inbox_folders``) and
+    the empty Season folders relocates left (``clean_old_folders``). Each
     part runs even when one before it failed."""
     from module.services.name_holder import NameHolders
+    from module.services.relocate import clean_old_folders
 
     drive = drive or ledger_drive(config)
     inbox = inbox_service(session, config, drive)
@@ -72,7 +74,9 @@ async def ledger_tick(session: AsyncSession, config: Config, drive: CloudDrive |
     holders = NameHolders(session, drive, library_path=tidy.executor.library)
     for name, step in (("inbox", inbox.run_once), ("recovery", tidy.executor.recover_running_ops),
                        ("tidy", tidy.run_once), ("kept files", holders.run_once),
-                       ("cleanup", inbox.clean_inbox_folders)):
+                       ("cleanup", inbox.clean_inbox_folders),
+                       ("old folders", lambda: clean_old_folders(session, drive,
+                                                                 library_path=config.downloader.path))):
         try:
             await step()
         except Exception as e:

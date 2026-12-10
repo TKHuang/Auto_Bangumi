@@ -14,7 +14,7 @@ from sqlalchemy import inspect, update
 
 from module.concurrency.mutation import checked_entry, serialized
 from module.conf import settings
-from module.domain.ledger_states import OpKind, OpState, Placement, TargetState
+from module.domain.ledger_states import OpKind, OpState, Placement, Seen, TargetState
 from module.domain.models.bangumi import Bangumi
 from module.domain.models.episode_version import EpisodeSlot
 from module.domain.models.ledger import CloudFile, LedgerOp
@@ -23,7 +23,7 @@ from module.domain.models.series import Series
 from module.domain.models.torrent import Torrent
 from module.domain.relocate import Relocation
 from module.models.bangumi import BangumiUpdate
-from module.services import bangumi_rules
+from module.services import bangumi_rules, relocate
 from module.services.bangumi_merge import merge_and_commit, undo_and_commit
 from module.services.ledger_ops import Result
 from module.services.legacy_scope import approved_scope
@@ -411,3 +411,76 @@ class TestWhileItMoves:
         assert disabled.status_code == 200, disabled
         assert (await ow.card(bangumi_id)).deleted is True
         assert (await ow.relocates())[0].state is OpState.NEEDS_OWNER
+
+
+class TestOldFolderCleanup:
+    @staticmethod
+    async def moved(ow: Mover, **changes) -> LedgerOp:
+        torrent, _ = await ow.placed()
+        assert (await ow.edit(torrent, **changes)).status_code == 202
+        await ow.settle()
+        (op,) = await ow.relocates()
+        assert op.state is OpState.COMMITTED
+        return op
+
+    @staticmethod
+    async def clean(ow: Mover) -> str:
+        await ow.run(relocate, "clean_old_folders", ow.session, ow.drive, library_path=LIBRARY)
+        (op,) = await ow.relocates()
+        return Relocation.read(op.relocation).cleanup
+
+    @staticmethod
+    def trashes(ow: Mover) -> list:
+        return [args[0] for name, args in ow.drive.write_calls if name == "trash"]
+
+    async def test_an_empty_old_folder_goes_to_the_trash_once(self, ow):
+        await self.moved(ow, season=2)
+        old = ow.folder(SEASON)
+
+        assert await self.clean(ow) == "trashed"
+        assert ow.drive._stat(old).seen is Seen.TRASHED
+        assert ow.folder(SEASON) is None and self.trashes(ow) == [old]
+        assert await self.clean(ow) == "trashed"
+        assert self.trashes(ow) == [old]
+
+    async def test_a_file_of_the_owner_keeps_it_for_good(self, ow):
+        await self.moved(ow, season=2)
+        ow.drive.put_file(ow.make(f"{SEASON}/extra"), "notes.ass", size=3)
+
+        assert await self.clean(ow) == "kept:not_empty (1 files: extra/notes.ass)"
+        walks = len([c for c in ow.drive.calls if c[0] == "walk"])
+        assert await self.clean(ow) == "kept:not_empty (1 files: extra/notes.ass)"
+        assert len([c for c in ow.drive.calls if c[0] == "walk"]) == walks
+        assert self.trashes(ow) == [] and ow.names(SEASON) == ["extra"]
+
+    async def test_a_walk_that_is_not_full_looks_again_next_tick(self, ow):
+        await self.moved(ow, season=2)
+        ow.drive.break_listing(ow.folder(SEASON), after=0)
+
+        assert await self.clean(ow) == "pending:listing_incomplete"
+        assert self.trashes(ow) == []
+        ow.drive.mend_listing(ow.folder(SEASON))
+        assert await self.clean(ow) == "trashed"
+
+    async def test_a_trash_not_taken_is_never_sent_twice(self, ow):
+        await self.moved(ow, season=2)
+        ow.drive.fail_next_write("noop")
+
+        assert await self.clean(ow) == "pending:trash_sent"
+        assert await self.clean(ow) == "kept:trash_not_taken"
+        assert len(self.trashes(ow)) == 1 and ow.folder(SEASON) is not None
+        assert await self.clean(ow) == "kept:trash_not_taken"
+        assert len(self.trashes(ow)) == 1
+
+    async def test_a_new_title_also_trashes_the_old_show_folder_once_empty(self, ow):
+        await self.moved(ow, official_title="Renamed")
+        assert await self.clean(ow) == "trashed (old show folder trashed)"
+        assert ow.folder(f"{LIBRARY}/Show") is None
+        assert ow.names(f"{LIBRARY}/Renamed/Season 1") == ["Renamed S01E03.mkv"]
+
+    async def test_an_offset_shift_inside_one_folder_leaves_it_alone(self, ow):
+        torrent = await _two_of_one_card(ow)
+        assert (await ow.edit(torrent, offset=1)).status_code == 202
+        await ow.settle()
+        assert await self.clean(ow) == "same_folder"
+        assert self.trashes(ow) == []
