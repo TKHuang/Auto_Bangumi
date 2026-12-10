@@ -13,7 +13,7 @@ because that is the JSON the WebUI reads and sends back.
 
 from typing import TYPE_CHECKING, Optional
 
-from pydantic import BaseModel, ConfigDict, Field, field_validator
+from pydantic import BaseModel, ConfigDict, Field, field_validator, model_serializer
 
 if TYPE_CHECKING:
     from module.domain.models.bangumi import Bangumi
@@ -71,8 +71,16 @@ class BangumiRead(_BangumiFields):
     series_version: int = Field(default=1, title="系列版本")
     custom_save_path: bool = Field(default=False, title="自訂保存路徑")
     # With the file ledger: the RELOCATE op that moves the show's files
-    # (``services/relocate.py`` ``progress``), else None.
+    # (``services/relocate.py`` ``progress``). A card no move holds leaves
+    # it out, so its JSON is what it was before Wave 2.
     relocating: Optional[dict] = Field(default=None, title="搬移中")
+
+    @model_serializer(mode="wrap")
+    def _leave_out_no_move(self, handler):
+        data = handler(self)
+        if isinstance(data, dict) and data.get("relocating") is None:
+            data.pop("relocating", None)
+        return data
 
     @classmethod
     def from_row(cls, row: "Bangumi") -> "BangumiRead":

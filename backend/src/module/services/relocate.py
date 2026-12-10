@@ -74,7 +74,13 @@ _OPEN = (OpState.PLANNED, OpState.RUNNING, OpState.PLACED, OpState.NEEDS_OWNER, 
 
 
 async def open_relocations(session: AsyncSession) -> dict[int, tuple[LedgerOp, Relocation]]:
-    """Each unfinished RELOCATE op by the series it moves."""
+    """Each unfinished RELOCATE op by the series it moves; none without the
+    file ledger, which alone opens a RELOCATE."""
+    from module.conf import settings
+    from module.services.ledger_runtime import ledger_enabled
+
+    if not ledger_enabled(settings):
+        return {}
     ops = (await session.execute(
         select(LedgerOp).where(LedgerOp.kind == OpKind.RELOCATE, LedgerOp.state.in_(_OPEN))
         .order_by(LedgerOp.id))).scalars()
@@ -89,13 +95,7 @@ async def open_relocations(session: AsyncSession) -> dict[int, tuple[LedgerOp, R
 async def relocating_series(session: AsyncSession) -> frozenset[int]:
     """The series an unfinished RELOCATE op moves: the tidy leaves their new
     downloads in the inbox, and a delete, a disable with files, a merge or
-    an undo of their cards waits. None without the file ledger, which alone
-    opens a RELOCATE."""
-    from module.conf import settings
-    from module.services.ledger_runtime import ledger_enabled
-
-    if not ledger_enabled(settings):
-        return frozenset()
+    an undo of their cards waits."""
     return frozenset(await open_relocations(session))
 
 

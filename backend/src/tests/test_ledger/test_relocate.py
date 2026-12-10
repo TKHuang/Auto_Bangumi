@@ -24,7 +24,7 @@ from module.domain.models.series import Series
 from module.domain.models.torrent import Torrent
 from module.domain.relocate import Relocation
 from module.models.bangumi import BangumiUpdate
-from module.services import bangumi_rules, relocate
+from module.services import bangumi_rules, card_status, relocate
 from module.services.bangumi_merge import merge_and_commit, undo_and_commit
 from module.services.collector import FeedChoice, RecreateRefused, _read_old_cards
 from module.services.ledger_ops import Result
@@ -424,6 +424,21 @@ class TestWhileItMoves:
         assert disabled.status_code == 200, disabled
         assert (await ow.card(bangumi_id)).deleted is True
         assert (await ow.relocates())[0].state is OpState.NEEDS_OWNER
+
+    async def test_the_card_list_shows_the_move_while_it_runs(self, ow):
+        torrent, _ = await ow.placed()
+        bangumi_id = await ow.card_of(torrent)
+        before = {c.id: c.model_dump(mode="json") for c in await card_status.list_cards(ow.session)}
+        assert "relocating" not in before[bangumi_id]
+
+        ow.drive.put_file(ow.make(SEASON_2), "Show S02E03.mkv", size=9, mime_type=MKV)
+        assert (await ow.edit(torrent, season=2)).status_code == 202
+        await ow.settle()
+        (op,) = await ow.relocates()
+        cards = {c.id: c.model_dump(mode="json") for c in await card_status.list_cards(ow.session)}
+        moving = cards[bangumi_id]["relocating"]
+        assert (moving["op_id"], moving["state"]) == (op.id, "needs_owner")
+        assert (moving["from"]["season"], moving["to"]["season"]) == (1, 2)
 
     async def test_an_unsubscribe_or_a_feed_delete_that_drops_its_files_waits(self, ow):
         torrent, _, _ = await _stopped_on_a_name(ow)
