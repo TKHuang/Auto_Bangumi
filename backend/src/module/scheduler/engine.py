@@ -4,14 +4,15 @@ Each schedule is one task on the app's event loop: it runs the job as soon
 as the schedule is added, then on a fixed grid every ``seconds``. One
 schedule never runs its job twice at once; grid points that pass while the
 job runs are skipped, not queued. ``wake`` runs the job now (or once more
-right after a run in progress). A job's exception is logged and the
-schedule carries on.
+right after a run in progress); ``wake_later`` does so after a delay, once
+for a burst of calls, unless it is no longer needed then. A job's exception
+is logged and the schedule carries on.
 
 Removing a schedule stops its future runs and lets a run in progress
 finish, so saving the config never cuts a refresh in half; a schedule
 added again under the same id waits for that run instead of overlapping
 it. ``stop`` cancels every schedule, running jobs included, and returns
-once all of their tasks have ended.
+once all of their tasks have ended, pending ``wake_later`` wakes included.
 """
 
 from __future__ import annotations
@@ -26,6 +27,7 @@ from module.concurrency.mutation import checked_entry
 logger = logging.getLogger(__name__)
 
 Job = Callable[[], Awaitable[None]]
+StillNeeded = Callable[[], Awaitable[bool]]
 
 
 class ScheduleLookupError(LookupError):
@@ -47,6 +49,7 @@ class AsyncScheduler:
     def __init__(self) -> None:
         self._schedules: dict[str, Schedule] = {}
         self._run_locks: dict[str, asyncio.Lock] = {}
+        self._pending_wakes: set[tuple[str, float]] = set()
         self._tasks: set[asyncio.Task] = set()
         self._started = False
 
@@ -115,6 +118,38 @@ class AsyncScheduler:
         if schedule is None:
             raise ScheduleLookupError(job_id)
         schedule.wake.set()
+
+    def wake_later(self, job_id: str, delay: float, still_needed: StillNeeded) -> None:
+        """Wake the job ``delay`` seconds from now if it is still scheduled
+        then and ``still_needed()`` says so. A wake of the same job and delay
+        still pending stands for this one, so a burst of calls wakes the job
+        once per delay. A stopped scheduler sets none."""
+        key = (job_id, delay)
+        if not self._started or key in self._pending_wakes:
+            return
+        self._pending_wakes.add(key)
+        task = asyncio.get_running_loop().create_task(
+            self._wake_after(key, still_needed), name=f"wake:{job_id}:{delay:g}s"
+        )
+        self._tasks.add(task)
+        task.add_done_callback(self._tasks.discard)
+
+    async def _wake_after(self, key: tuple[str, float], still_needed: StillNeeded) -> None:
+        job_id, delay = key
+        try:
+            await asyncio.sleep(delay)
+        finally:
+            self._pending_wakes.discard(key)
+        if job_id not in self._schedules:
+            return
+        try:
+            needed = await still_needed()
+        except Exception:
+            logger.exception(f"Deciding the delayed wake of {job_id} failed; its schedule runs it")
+            return
+        schedule = self._schedules.get(job_id)
+        if needed and schedule is not None:
+            schedule.wake.set()
 
     async def _loop(self, schedule: Schedule) -> None:
         loop = asyncio.get_running_loop()

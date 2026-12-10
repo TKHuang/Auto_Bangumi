@@ -212,3 +212,84 @@ class TestAsyncSchedulerRemoveAndStop:
         assert job.cancelled is True
         assert _schedule_tasks() == []
         assert await scheduler.get_schedule("slow") is None
+
+
+def _wake_tasks() -> list[asyncio.Task]:
+    return [t for t in asyncio.all_tasks() if t.get_name().startswith("wake:") and not t.done()]
+
+
+class Needed:
+    """``still_needed`` for wake_later: counts its calls, answers ``answer``."""
+
+    def __init__(self, answer: bool = True):
+        self.answer = answer
+        self.calls = 0
+
+    async def __call__(self) -> bool:
+        self.calls += 1
+        return self.answer
+
+
+class TestWakeLater:
+    async def test_a_burst_wakes_the_job_once_per_delay(self):
+        job, needed = Recorder(), Needed()
+        async with create_scheduler() as scheduler:
+            await scheduler.add_schedule(job, id="job", seconds=3600)
+            await _until(lambda: job.runs == 1)
+            for _ in range(4):
+                scheduler.wake_later("job", 0.03, needed)
+                scheduler.wake_later("job", 0.1, needed)
+            await _until(lambda: job.runs == 3)
+            await asyncio.sleep(0.15)
+        assert job.runs == 3
+        assert needed.calls == 2
+
+    async def test_a_wake_whose_delay_passed_is_set_again(self):
+        job, needed = Recorder(), Needed()
+        async with create_scheduler() as scheduler:
+            await scheduler.add_schedule(job, id="job", seconds=3600)
+            await _until(lambda: job.runs == 1)
+            scheduler.wake_later("job", 0.02, needed)
+            await _until(lambda: job.runs == 2)
+            scheduler.wake_later("job", 0.02, needed)
+            await _until(lambda: job.runs == 3)
+
+    async def test_a_wake_no_longer_needed_leaves_the_job_to_its_schedule(self):
+        job, needed = Recorder(), Needed(answer=False)
+        async with create_scheduler() as scheduler:
+            await scheduler.add_schedule(job, id="job", seconds=3600)
+            await _until(lambda: job.runs == 1)
+            scheduler.wake_later("job", 0.02, needed)
+            await _until(lambda: needed.calls == 1)
+            await asyncio.sleep(0.05)
+        assert job.runs == 1
+
+    async def test_a_wake_of_a_removed_schedule_asks_and_runs_nothing(self):
+        job, needed = Recorder(), Needed()
+        async with create_scheduler() as scheduler:
+            await scheduler.add_schedule(job, id="job", seconds=3600)
+            await _until(lambda: job.runs == 1)
+            scheduler.wake_later("job", 0.02, needed)
+            await scheduler.remove_schedule("job")
+            await _until(lambda: not _wake_tasks())
+        assert (job.runs, needed.calls) == (1, 0)
+
+    async def test_stop_cancels_pending_wakes_and_leaves_no_task(self):
+        needed = Needed()
+        scheduler = create_scheduler()
+        await scheduler.start()
+        await scheduler.add_schedule(Recorder(), id="job", seconds=3600)
+        scheduler.wake_later("job", 30, needed)
+        scheduler.wake_later("job", 120, needed)
+        assert len(_wake_tasks()) == 2
+
+        async with asyncio.timeout(1):
+            await scheduler.stop()
+
+        assert _wake_tasks() == []
+        assert needed.calls == 0
+
+    async def test_a_stopped_scheduler_sets_no_wake(self):
+        scheduler = create_scheduler()
+        scheduler.wake_later("job", 0.01, Needed())
+        assert _wake_tasks() == []

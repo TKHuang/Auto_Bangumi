@@ -16,7 +16,9 @@ Flow per RSS feed:
      while the only feed is disabled or cannot be read.
      A re-download the owner queues is also sent at once, through the same
      ``_submit_to_inbox`` (``wake_inbox_dispatch``); this pass catches what
-     a lost wake left.
+     a lost wake left. Once that wake has sent, the ledger tick runs early
+     (``rename.wake_ledger_soon``), so the homepage card shows a download
+     PikPak finished at once without waiting for the next tick.
 """
 
 from __future__ import annotations
@@ -64,6 +66,7 @@ from ...services.inbox import Listed
 from ...services.ledger_runtime import inbox_service, ledger_enabled
 from ...services.pipeline.rss_pipeline import FeedItem, RssPipeline
 from ...services.rss_engine import RSSEngine
+from .rename import wake_ledger_soon
 
 logger = logging.getLogger(__name__)
 
@@ -276,6 +279,7 @@ def wake_inbox_dispatch(torrent_ids: Iterable[int]) -> None:
 async def _send_woken() -> None:
     global _waking
     try:
+        sent = False
         while _woken:
             wanted = set(_woken)
             _woken.clear()
@@ -283,8 +287,11 @@ async def _send_woken() -> None:
                 with checked_entry("inbox wake"):
                     async with AsyncSessionLocal() as session:
                         await _submit_to_inbox(session, wanted)
+                sent = True
             except Exception as exc:
                 logger.exception("[rss_refresh] sending re-downloads failed; the next refresh sends them: %s", exc)
+        if sent:
+            wake_ledger_soon()
     finally:
         _waking = False
 

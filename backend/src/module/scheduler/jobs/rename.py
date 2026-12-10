@@ -12,6 +12,10 @@ With PikPak the tick is the file ledger's instead (``ledger_tick``): the
 inbox, the ops a crash left, then the first tidy of complete downloads. The
 renamer and version swaps never touch PikPak files (U5 brings replace,
 switch and restore to the ledger).
+
+``wake_ledger_soon`` runs that tick early, ``LEDGER_WAKE_DELAYS`` after the
+owner's re-download is sent, so a download PikPak finishes at once reaches
+the homepage card in about a minute instead of at the next tick.
 """
 
 from __future__ import annotations
@@ -22,6 +26,8 @@ import logging
 from module.concurrency.rename_lock import try_acquire_rename_lock
 from module.conf import settings
 from module.database.engine import AsyncSessionLocal
+from module.domain.ledger_states import LIVE_ATTEMPT_STATES
+from module.repositories.ledger import LedgerRepository
 from module.services.downloader import create_downloader
 from module.services.ledger_runtime import ledger_enabled, ledger_tick
 from module.services.renamer import RenamerService
@@ -32,6 +38,11 @@ logger = logging.getLogger(__name__)
 _legacy_names_converged = False
 _wake_pending = False
 _wake_tasks: set[asyncio.Task] = set()
+
+LEDGER_WAKE_DELAYS: tuple[float, ...] = (30.0, 120.0)
+"""Seconds after the owner's re-download is sent when the ledger tick runs
+early: PikPak finishes an instant transfer within seconds, and its task list
+lags 1-2 minutes. The scheduled tick (``rename_time``) is left as it is."""
 
 
 async def _swaps(session, downloader, *, reconcile: bool) -> None:
@@ -133,3 +144,23 @@ async def _run_woken_swaps() -> None:
         logger.exception(f"Error running woken version swaps: {e}")
     finally:
         lock.release()
+
+
+def wake_ledger_soon() -> None:
+    """Run the ``rename`` schedule (the ledger tick) at each of
+    ``LEDGER_WAKE_DELAYS``: one wake per delay for a burst of re-downloads,
+    none once no attempt is live (an earlier tick finished them), none after
+    ``/program/stop``, and none left behind when the scheduler stops."""
+    from module.api.v1.program import get_scheduler
+
+    try:
+        scheduler = get_scheduler()
+    except RuntimeError:
+        return
+    for delay in LEDGER_WAKE_DELAYS:
+        scheduler.wake_later("rename", delay, _attempts_live)
+
+
+async def _attempts_live() -> bool:
+    async with AsyncSessionLocal() as session:
+        return bool(await LedgerRepository(session).attempts_in(LIVE_ATTEMPT_STATES))

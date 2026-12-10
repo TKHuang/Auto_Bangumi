@@ -20,7 +20,7 @@ from fastapi import FastAPI
 from sqlalchemy import event, text
 from sqlalchemy.ext.asyncio import async_sessionmaker
 
-from module.api.v1 import bangumi, rss
+from module.api.v1 import bangumi, program, rss
 from module.concurrency.mutation import checked_entry, serialized
 from module.conf import settings
 from module.database.engine import set_sqlite_pragma
@@ -29,7 +29,7 @@ from module.domain.models.bangumi import Bangumi
 from module.domain.models.rss import RSSItem
 from module.domain.models.torrent import Torrent, TorrentState
 from module.scheduler.engine import AsyncScheduler
-from module.scheduler.jobs import rss_refresh
+from module.scheduler.jobs import rename, rss_refresh
 from module.services import torrent_status
 from module.services.bangumi_rules import disable_rule
 from module.services.inbox import WITHDRAWN, InboxService, InventoryNote
@@ -72,6 +72,8 @@ async def world(tmp_path, monkeypatch):
             return InboxService(session, td.drive, library_path=LIBRARY, fetcher=td.fetch, now_fn=td.clock)
 
         monkeypatch.setattr(rss_refresh, "AsyncSessionLocal", factory)
+        monkeypatch.setattr(rename, "AsyncSessionLocal", factory)
+        monkeypatch.setattr(program, "_scheduler", None)
         monkeypatch.setattr(rss_refresh, "inbox_service", inbox_for)
         monkeypatch.setattr(rss_refresh, "create_downloader", lambda _: MagicMock())
         no_tasks = MagicMock(torrents_info=AsyncMock(return_value=[]))
@@ -496,6 +498,128 @@ class TestTheTorrentsListNeverSaysMissingWhileARedownloadRuns:
         assert (await td.torrent_row(torrent.id)).renamed_at is None
         row = await listed_row(client, torrent)
         assert (row["status"], row["progress"]) == ("archived", 1.0)
+
+
+async def until(condition, timeout: float = 5) -> None:
+    async with asyncio.timeout(timeout):
+        while not condition():
+            await asyncio.sleep(0.01)
+
+
+async def completed_count(client, torrent) -> int:
+    response = await client.get("/api/v1/bangumi/get/all")
+    assert response.status_code == 200
+    (card,) = [card for card in response.json() if card["id"] == torrent.bangumi_id]
+    return card["completed_count"]
+
+
+class TestARedownloadWakesTheLedgerEarly:
+    """Re:Zero EP23 (2026-12-10): PikPak finished the transfer at once, but
+    the homepage card waited 4.5 minutes for the next ledger tick to mark the
+    attempt complete. Once the owner's Download is sent the ledger tick runs
+    at each of ``LEDGER_WAKE_DELAYS`` (30 s and 120 s in production)."""
+
+    @pytest.fixture
+    async def scheduler(self, monkeypatch):
+        monkeypatch.setattr(rename, "LEDGER_WAKE_DELAYS", (0.3, 0.8))
+        scheduler = AsyncScheduler()
+        await scheduler.start()
+        monkeypatch.setattr(program, "_scheduler", scheduler)
+        yield scheduler
+        await scheduler.stop()
+
+    async def _ticks(self, scheduler, tick) -> list[float]:
+        runs: list[float] = []
+        loop = asyncio.get_running_loop()
+
+        async def ledger_tick():
+            started = loop.time()
+            await tick()
+            runs.append(started)
+
+        await scheduler.add_schedule(ledger_tick, id="rename", seconds=3600)
+        await until(lambda: len(runs) == 1)
+        return runs
+
+    async def test_a_burst_of_downloads_wakes_the_tick_once_per_delay(self, world, scheduler):
+        td, client = world
+        torrents = [await td.torrent(f"[Fixture] Show - {n:02}.mkv", length=700) for n in (1, 2, 3, 4)]
+        runs = await self._ticks(scheduler, AsyncMock())
+        clicked = asyncio.get_running_loop().time()
+
+        for torrent in torrents:
+            await queue(client, torrent.id)
+        await until(lambda: len(runs) == 3)
+        await asyncio.sleep(0.5)
+
+        assert len(runs) == 3
+        assert runs[1] - clicked >= 0.3
+        assert runs[2] - runs[1] == pytest.approx(0.5, abs=0.15)
+        assert [a.state for a in await td.attempts()] == [AttemptState.DOWNLOADING] * 4
+
+    async def test_the_card_counts_an_instant_download_at_the_first_wake_and_the_second_is_skipped(
+        self, world, scheduler
+    ):
+        td, client = world
+        torrent = await td.torrent(EP, length=700)
+
+        async def pikpak_finished_at_once():
+            for attempt in await td.attempts():
+                if attempt.state is AttemptState.DOWNLOADING:
+                    td.drive.finish_task(attempt.pikpak_task_id, {EP: VIDEO})
+                    assert await td.call("advance", attempt.id) is AttemptState.COMPLETE
+
+        runs = await self._ticks(scheduler, pikpak_finished_at_once)
+        await queue(client, torrent.id)
+        await until(lambda: bool(td.drive.tasks))
+        assert await completed_count(client, torrent) == 0
+
+        await until(lambda: len(runs) == 2)
+        assert await completed_count(client, torrent) == 1
+        await asyncio.sleep(0.8)
+
+        assert len(runs) == 2
+        assert (await listed_row(client, torrent))["status"] == "archived"
+
+    async def test_stop_cancels_the_pending_wakes(self, world, scheduler):
+        td, client = world
+        torrent = await td.torrent(EP, length=700)
+        runs = await self._ticks(scheduler, AsyncMock())
+        await queue(client, torrent.id)
+        await until(lambda: len(_pending_wakes()) == 2)
+
+        async with asyncio.timeout(1):
+            await scheduler.stop()
+
+        assert _pending_wakes() == []
+        await asyncio.sleep(1)
+        assert len(runs) == 1
+
+    async def test_program_stop_leaves_the_tick_to_its_schedule(self, world, scheduler):
+        td, client = world
+        torrent = await td.torrent(EP, length=700)
+        runs = await self._ticks(scheduler, AsyncMock())
+        await queue(client, torrent.id)
+        await until(lambda: len(_pending_wakes()) == 2)
+
+        await scheduler.remove_schedule("rename")
+        await until(lambda: not _pending_wakes(), timeout=2)
+
+        assert len(runs) == 1
+
+    async def test_the_refresh_wakes_nothing(self, world, scheduler):
+        td, _client = world
+        await td.torrent(EP, length=700)
+        await self._ticks(scheduler, AsyncMock())
+
+        await scheduled_refresh()
+
+        assert len(td.drive.tasks) == 1
+        assert _pending_wakes() == []
+
+
+def _pending_wakes() -> list[asyncio.Task]:
+    return [t for t in asyncio.all_tasks() if t.get_name().startswith("wake:") and not t.done()]
 
 
 async def set_filter(client, torrent, pattern: str) -> None:
