@@ -11,8 +11,10 @@ is logged and the schedule carries on.
 Removing a schedule stops its future runs and lets a run in progress
 finish, so saving the config never cuts a refresh in half; a schedule
 added again under the same id waits for that run instead of overlapping
-it. ``stop`` cancels every schedule, running jobs included, and returns
-once all of their tasks have ended, pending ``wake_later`` wakes included.
+it. Removing it also drops its pending ``wake_later`` wakes, so one set
+before the removal never wakes a schedule added again under that id.
+``stop`` cancels every schedule, running jobs included, and returns once
+all of their tasks have ended, pending ``wake_later`` wakes included.
 """
 
 from __future__ import annotations
@@ -49,7 +51,7 @@ class AsyncScheduler:
     def __init__(self) -> None:
         self._schedules: dict[str, Schedule] = {}
         self._run_locks: dict[str, asyncio.Lock] = {}
-        self._pending_wakes: set[tuple[str, float]] = set()
+        self._pending_wakes: dict[tuple[str, float], asyncio.Task] = {}
         self._tasks: set[asyncio.Task] = set()
         self._started = False
 
@@ -81,6 +83,7 @@ class AsyncScheduler:
         for task in tasks:
             task.cancel()
         await asyncio.gather(*tasks, return_exceptions=True)
+        self._pending_wakes.clear()
         logger.info("Scheduler stopped")
 
     async def add_schedule(self, func: Job, *, id: str, seconds: float) -> Schedule:
@@ -108,6 +111,8 @@ class AsyncScheduler:
         schedule.removed = True
         if not schedule.running:
             schedule.task.cancel()
+        for key in [key for key in self._pending_wakes if key[0] == job_id]:
+            self._pending_wakes.pop(key).cancel()
 
     async def get_schedule(self, job_id: str) -> Schedule | None:
         return self._schedules.get(job_id)
@@ -127,10 +132,10 @@ class AsyncScheduler:
         key = (job_id, delay)
         if not self._started or key in self._pending_wakes:
             return
-        self._pending_wakes.add(key)
         task = asyncio.get_running_loop().create_task(
             self._wake_after(key, still_needed), name=f"wake:{job_id}:{delay:g}s"
         )
+        self._pending_wakes[key] = task
         self._tasks.add(task)
         task.add_done_callback(self._tasks.discard)
 
@@ -139,7 +144,8 @@ class AsyncScheduler:
         try:
             await asyncio.sleep(delay)
         finally:
-            self._pending_wakes.discard(key)
+            if self._pending_wakes.get(key) is asyncio.current_task():
+                del self._pending_wakes[key]
         if job_id not in self._schedules:
             return
         try:

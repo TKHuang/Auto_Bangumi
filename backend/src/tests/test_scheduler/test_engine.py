@@ -289,6 +289,37 @@ class TestWakeLater:
         assert _wake_tasks() == []
         assert needed.calls == 0
 
+    async def test_a_wake_stopped_before_it_started_can_be_set_again_after_a_restart(self):
+        job, needed = Recorder(), Needed()
+        scheduler = create_scheduler()
+        await scheduler.start()
+        await scheduler.add_schedule(Recorder(), id="job", seconds=3600)
+        scheduler.wake_later("job", 0.02, needed)
+        await scheduler.stop()
+
+        async with scheduler:
+            await scheduler.add_schedule(job, id="job", seconds=3600)
+            await _until(lambda: job.runs == 1)
+            scheduler.wake_later("job", 0.02, needed)
+            await _until(lambda: job.runs == 2)
+        assert needed.calls == 1
+
+    async def test_a_wake_set_before_a_removal_never_wakes_the_schedule_added_again(self):
+        job, needed = Recorder(), Needed()
+        async with create_scheduler() as scheduler:
+            await scheduler.add_schedule(Recorder(), id="job", seconds=3600)
+            scheduler.wake_later("job", 0.05, needed)
+            await asyncio.sleep(0)
+            await scheduler.remove_schedule("job")
+            await scheduler.add_schedule(job, id="job", seconds=3600)
+            await _until(lambda: job.runs == 1)
+            await asyncio.sleep(0.15)
+            assert (job.runs, needed.calls) == (1, 0)
+
+            scheduler.wake_later("job", 0.02, needed)
+            await _until(lambda: job.runs == 2)
+        assert needed.calls == 1
+
     async def test_a_stopped_scheduler_sets_no_wake(self):
         scheduler = create_scheduler()
         scheduler.wake_later("job", 0.01, Needed())
