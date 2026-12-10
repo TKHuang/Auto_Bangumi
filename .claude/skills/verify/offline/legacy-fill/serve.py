@@ -1,7 +1,7 @@
 """An offline AutoBangumi for the owner's legacy-fill: the real FastAPI app,
 routes, login, middleware, Alembic and SQLite, on FakeDrive. Both downloader
 entry points are faked: the ledger's drive (``ledger._drive``) and the
-general ``create_downloader`` that ``/bangumi/completion-status`` calls; the
+general ``create_downloader`` that the cards' ``cloud_status`` scan calls; the
 real PikPak downloader and session constructors raise. Run it only inside
 the network sandbox (``features/legacy-fill.md``), from a fresh empty
 working directory, with ``PYTHONPATH=<checkout>/backend/src``.

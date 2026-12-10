@@ -28,7 +28,7 @@ About 20 seconds. Exit 0 means every rule ended as each `model/*.expected` says.
 | Config | What it changes | Result |
 |---|---|---|
 | `CardStatus.cfg` | The code | Four rules pass, `NeverHidden` fails as the witness |
-| `CloudUpgrades.cfg` | The snapshot may add a done episode (the old live rule of `torrent_status.completion_counts`) | `RedownloadShowsAtOnce`, `NeverUpgrades` fail |
+| `CloudUpgrades.cfg` | The snapshot may add a done episode (the live rule of the deleted `/bangumi/completion-status`) | `RedownloadShowsAtOnce`, `NeverUpgrades` fail |
 | `NoTimeRule.cfg` | `shows_done` ignores the scan's start time | `NoStaleTakeaway` fails |
 | `SwallowFailure.cfg` | A failed scan publishes an empty map (the adapters' old `except: return {}`) | `BreakStaysShown` fails |
 | `TwoRunners.cfg` | Two scans run at once | `BreakStaysShown` fails: the scan that read first can publish last |
@@ -52,12 +52,12 @@ None. The four bug configs record the designs the code must not return to.
 | `Shown` | `domain/card_completion.py` `shows_done`, summed per card in `services/card_status.py` `list_cards` |
 | `SingleFlight` | `refresh` returns False while `_scanning`; the scheduler also runs one `cloud_status` at a time |
 
-Sync commit: `bee27b96` (2026-12-10, before the code existed).
+Sync commit: `37f0d066` (2026-12-10).
 
 ## Does my change touch this?
 
 ```sh
-git diff --stat bee27b96 -- \
+git diff --stat 37f0d066 -- \
   backend/src/module/domain/card_completion.py backend/src/module/services/card_status.py \
   backend/src/module/scheduler/jobs/cloud_status.py backend/src/module/repositories/torrent.py \
   backend/src/module/services/downloader backend/src/module/api/v1/bangumi.py \

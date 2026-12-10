@@ -1,0 +1,61 @@
+# The homepage card's X/Y
+
+Read this before you change how a card counts its episodes, `GET /bangumi/get/all`, the downloader scan behind the counts, the downloaders' `get_hash_status_map`, or the homepage's polling and its refresh after a re-download. Paths are under `backend/src/module/` unless they start with `tests/` (`backend/src/tests/`) or `webui/`.
+
+The card's `X/Y` is how the owner sees at a glance that PikPak failed or lost an episode. It must be on screen the moment the homepage opens, never behind a spinner that waits for PikPak (a whole-account scan takes 10-17 s). A re-download must show on the card at once, and a completion or a cloud error must reach an open page by itself.
+
+## The rule
+
+- The database decides whether an episode is there (`domain/card_completion.py` `done_since`): its torrent is downloaded and renamed (`renamed_at`), or its newest download attempt is `complete` (`finished_at`). A re-download writes `downloaded=False` (PikPak) or `renamed_at=None` (qBittorrent) and commits, so the episode stops counting in that commit, with no change to the re-download code.
+- The last downloader scan may only take a done episode away (`shows_done`): when it saw the episode's hash broken (`error`, `missing`, `missingFiles`) and the scan started after the database learned the episode was done. It never adds an episode: PikPak keeps the old `completed` task of a re-downloaded hash, and it outranks the new one. An in-progress state never takes one away: PikPak's task list lags the database by 1-2 minutes.
+- An episode is the torrent that stands for it (`repositories/torrent.py` `card_episodes`): a slot's active release, whichever card it belongs to, or a torrent in no slot. A slot whose official video is a file the owner kept (Item 31) is done while the ledger holds it `official` and last read it `live`; no scan reaches it. A slot with no active release is not done. A disabled card has no completed count.
+- `GET /bangumi/get/all` returns `torrent_count`, `episode_count` and `completed_count` together (`services/card_status.py` `list_cards`), in two SQL statements for fewer than 500 cards, without the downloader.
+
+## The scan
+
+- `services/card_status.py` `CLOUD_STATUS` (`CloudStatus`) owns the snapshot, in memory only. `refresh` runs one scan at a time (a second call returns at once), publishes a finished scan with the time it started, and keeps the last one when a scan raises, times out (`CLOUD_SCAN_TIMEOUT`) or is cancelled.
+- The `cloud_status` schedule (`scheduler/jobs/cloud_status.py`, interval `rename_time`, 600 s in prod) runs as soon as it is added, which warms the snapshot at startup; `/program/stop` and `/program/restart` include it, and shutdown cancels it. The job reads the done hashes of the enabled cards (`done_hashes`: by the database, never by the last scan, so a hidden episode is read again and comes back once fixed), closes its session, then asks the downloader. With no done episode it publishes an empty scan without asking.
+- `get_hash_status_map` raises when the downloader cannot answer. An empty map would read as "the downloader holds nothing".
+
+## The WebUI
+
+- `webui/src/store/bangumi.ts` reads the counts with the list, one request; the card never shows a spinner.
+- `webui/src/components/ab-bangumi-torrents.vue` reads the list again (`getAll({ force: true })`) after a single re-download, and after a batch with any accepted.
+- `webui/src/pages/index/bangumi.vue` reads the list every 60 s while the tab is visible (`HOME_POLL`), and skips a round while the rule window or the batch confirmation is open over it.
+
+## Invariants and their checks
+
+| Invariant | Model rule (`.claude/skills/card-status`) | Check that fails |
+|---|---|---|
+| A re-download shows at once and stays out until it completes | `RedownloadShowsAtOnce` | `tests/test_e2e/test_redownload_card.py` |
+| The scan never adds an episode | `NeverUpgrades` | `tests/test_domain/test_card_completion.py` `test_never_upgrades`, `test_redownload_card.py` |
+| A scan older than the database's fact never hides it | `NoStaleTakeaway` | `test_card_completion.py` `test_no_stale_takeaway`, `test_redownload_card.py` stale error |
+| A seen break stays shown through a failed or overlapping scan | `BreakStaysShown` | `tests/test_services/test_card_status.py`, `tests/test_services/test_pikpak.py` and `test_qbittorrent.py` (raise, not `{}`) |
+| The snapshot can hide a broken episode | `NeverHidden` (fails, the witness) | `tests/test_services/test_episode_completion.py` `test_active_release_gone_from_downloader_is_not_done` |
+| The list never waits on the downloader | none | `tests/test_api_contract/test_bangumi.py` `test_get_all_returns_counts_without_the_downloader`, `test_get_all_answers_while_a_scan_hangs`; `tests/test_architecture.py` `test_the_card_list_never_reaches_the_downloader`; `tests/test_api_contract/test_batched_counts.py` (at most 3 statements) |
+| The scan runs at startup and on its schedule | none | `tests/test_scheduler/test_cloud_status_schedule.py` |
+| The WebUI reads the counts with the list, every minute, and after a re-download | none | `webui/src/home-card-contract.test.ts`, `webui/src/pages/index/bangumi.test.ts`, `webui/src/components/ab-bangumi-torrents.test.ts` |
+
+Each test's docstring starts with what the card is for. When one fails, fix the code and leave the check as it is.
+
+## Deliberate behavior changes (from the live count of `/completion-status`)
+
+| Case | Before | Now | Why |
+|---|---|---|---|
+| qBittorrent: downloaded, seeding, not renamed yet | done | done once renamed (at most one rename tick) | the scan only takes away; an old seeding torrent would keep a re-download counted |
+| PikPak legacy row: downloaded, never renamed | by the PikPak phase | not done | the same; a missing episode on the card points the owner at the stuck row |
+| Done, while PikPak says `downloading` (lagging list, re-seed) | not done | done | the database decides progress; `downloading` is not a cloud error |
+| Newest attempt `abandoned` or `failed` | by the old task | not done | the newest download did not succeed |
+| qBittorrent: rename conflict or error, in no slot | done while seeding | not done | the owner has to act; showing it is right |
+
+## Known limits
+
+- A scan is all or nothing: one batch whose folder cannot be listed fails the whole scan, and the last one stays.
+- After a restart, until the first scan finishes (about 15 s on PikPak), the cards count from the database alone: a cloud error shows late, nothing shows done that is not.
+- A cloud error reaches an open page within one scan interval plus one poll (600 s + 60 s). The page shows no sign that the scan is old; `CLOUD_STATUS.last_error` is only logged.
+- The Torrents window (`GET /bangumi/torrent/{id}`) still asks the downloader live.
+
+## Removing either half breaks the card
+
+- Drop the snapshot and count from the database alone, and the card no longer shows a PikPak error: the reason it exists.
+- Ask the downloader on the request again, and the homepage waits 10-17 s on PikPak, or shows spinners that may never resolve.

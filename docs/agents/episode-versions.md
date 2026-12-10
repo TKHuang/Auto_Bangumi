@@ -98,11 +98,7 @@ The page has two forms, picked by `ledger_enabled` of `GET /ledger/attention` (`
 
 ## Episode counts on a bangumi card
 
-A bangumi card shows episodes, not torrents: `completed_count/episode_count`.
-
-- An episode is a slot that one of the bangumi's visible torrents has a file in, however many releases it holds (a retired v1, a held duplicate). A visible torrent in no slot (not renamed yet, a batch, a `path_override` rule) is an episode of its own.
-- `GET /bangumi/get/all` returns `episode_count` (and `torrent_count`, the visible rows) from one `GROUP BY`.
-- `GET /bangumi/completion-status` counts an episode as downloaded when the torrent that stands for it is downloaded: the slot's active release, else the torrent itself. A slot with no active release is not downloaded. A slot whose active member has no torrent (a file the owner kept over a discarded download, Item 31) is downloaded while the ledger holds its video `official` in the slot and last read it `live` (`OfficialFile` in `get_visible_units_by_bangumi_ids`); it is still an episode of the card only through the card's own torrents in it, so the count never exceeds `episode_count`. It asks the downloader only about those torrents.
+How a card counts its episodes, and how the last downloader scan takes a broken one away, is in `docs/agents/card-status.md`.
 
 ## The file ledger
 

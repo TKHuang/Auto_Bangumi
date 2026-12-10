@@ -54,8 +54,7 @@ def view(number):
 def card():
     """(completed, episodes) of the series 105 card, as the home page reads it."""
     listed = {b["id"]: b for b in request("GET", "/api/v1/bangumi/get/all")}
-    done = request("GET", "/api/v1/bangumi/completion-status")
-    return done.get(str(bangumi)), listed[bangumi]["episode_count"]
+    return listed[bangumi]["completed_count"], listed[bangumi]["episode_count"]
 
 
 def stats_of(now, file_ids):

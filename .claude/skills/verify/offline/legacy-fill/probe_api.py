@@ -53,9 +53,10 @@ class Server:
     def login(self):
         self.request("GET", "/api/v1/health")
         self.request("POST", "/api/v1/auth/login", data={"username": "admin", "password": "adminadmin"})
-        self.request("GET", "/api/v1/bangumi/completion-status")
-        events = [e["event"] for e in self.state()["factory"]]
-        assert events[-2:] == ["create_downloader", "get_hash_status_map"], events
+        before = len(self.state()["factory"])
+        cards = self.request("GET", "/api/v1/bangumi/get/all")
+        assert all(c["deleted"] or isinstance(c["completed_count"], int) for c in cards), cards
+        assert self.state()["factory"][before:] == [], "the card list asked the downloader"
 
 
 def passed(label, snapshot=None):
@@ -65,7 +66,7 @@ def passed(label, snapshot=None):
 
 app = Server(args.port)
 app.login()
-passed("completion-status used the fake general downloader")
+passed("get/all answered the card counts without the downloader")
 initial = app.state()
 slots = {int(n): e["slot"] for n, e in initial["episodes"].items()}
 
