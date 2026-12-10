@@ -7,78 +7,13 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from module.conf import settings
 from module.domain.ledger_states import AttemptState
-from module.repositories.bangumi import BangumiRepository
 from module.repositories.ledger import LedgerRepository
-from module.repositories.torrent import OfficialFile, TorrentRepository
+from module.repositories.torrent import TorrentRepository
 from module.services.downloader.factory import create_downloader
 from module.services.inbox import NOT_SENT, InventoryNote
 from module.services.ledger_runtime import ledger_enabled
 
 logger = logging.getLogger(__name__)
-
-# Downloader states that say a torrent's files are not all there yet, or no
-# longer are: qBittorrent's (5.x names, and the 4.x pausedDL) and the ones
-# PikPak maps its phases to (``pikpak.tasks.PHASE_STATE_MAP``, plus the
-# ``missing`` of ``normalize_task_state``). Any other state (stalledUP,
-# uploading, completed, moving, ...) counts as downloaded, and so does a
-# torrent the downloader no longer holds once it was renamed.
-NOT_DOWNLOADED_STATES = frozenset({
-    "allocating", "checkingDL", "downloading", "forcedDL", "forcedMetaDL",
-    "metaDL", "pausedDL", "queuedDL", "stalledDL", "stoppedDL",
-    "error", "missingFiles", "missing",
-})
-
-
-async def completion_counts(session: AsyncSession) -> dict[int, int] | None:
-    """Return {bangumi_id: number of its episodes downloaded}, or None when
-    the downloader fails.
-
-    An episode is downloaded when the torrent that stands for it is: the
-    slot's active release, or the torrent itself when it is in no slot
-    (``TorrentRepository.get_visible_units_by_bangumi_ids``); an episode
-    whose official video is a file the owner kept (``OfficialFile``, no
-    torrent) is downloaded. The downloader is asked only about those
-    torrents, never a retired or held release."""
-    bangumi_repo = BangumiRepository(session)
-    torrent_repo = TorrentRepository(session)
-
-    episodes_by_bangumi = await torrent_repo.get_visible_units_by_bangumi_ids(
-        [
-            orm_bangumi.id
-            for orm_bangumi in await bangumi_repo.get_listed()
-            if orm_bangumi.id and not orm_bangumi.deleted
-        ]
-    )
-    hashes = [
-        t.hash for episodes in episodes_by_bangumi.values() for t in episodes
-        if t is not None and not isinstance(t, OfficialFile) and t.hash
-    ]
-
-    try:
-        downloader = create_downloader(settings)
-        hash_status_map = await downloader.get_hash_status_map(
-            await torrent_repo.tracked_by_hashes(hashes)
-        )
-    except Exception:
-        await session.rollback()
-        logger.warning("Failed to query downloader for completion status")
-        return None
-
-    result: dict[int, int] = {}
-
-    def _is_completed(t) -> bool:
-        if isinstance(t, OfficialFile):
-            return True
-        if t is None or not t.downloaded:
-            return False
-        if t.hash and t.hash.lower() in hash_status_map:
-            return hash_status_map[t.hash.lower()] not in NOT_DOWNLOADED_STATES
-        return bool(t.renamed_at)
-
-    for bangumi_id, episodes in episodes_by_bangumi.items():
-        result[bangumi_id] = sum(1 for t in episodes if _is_completed(t))
-
-    return result
 
 
 async def _online_torrents(

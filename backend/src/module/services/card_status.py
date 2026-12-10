@@ -20,7 +20,8 @@ from types import MappingProxyType
 
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from module.domain.card_completion import CloudSnapshot
+from module.domain.card_completion import CloudSnapshot, shows_done
+from module.models.bangumi import BangumiRead
 from module.repositories.bangumi import BangumiRepository
 from module.repositories.torrent import TorrentRepository
 
@@ -72,6 +73,25 @@ class CloudStatus:
 
 
 CLOUD_STATUS = CloudStatus()
+
+
+async def list_cards(session: AsyncSession) -> list[BangumiRead]:
+    """The homepage list with each card's counts, from the database and the
+    last scan only: never the downloader. A disabled card has no completed
+    count."""
+    listed = await BangumiRepository(session).get_listed()
+    cards = await TorrentRepository(session).card_episodes([row.id for row in listed])
+    snapshot = CLOUD_STATUS.snapshot
+    result = []
+    for row in listed:
+        card = BangumiRead.from_row(row)
+        torrents, episodes = cards[row.id]
+        card.torrent_count = torrents
+        card.episode_count = len(episodes)
+        if not row.deleted:
+            card.completed_count = sum(shows_done(episode, snapshot) for episode in episodes)
+        result.append(card)
+    return result
 
 
 async def done_hashes(session: AsyncSession) -> list[str]:

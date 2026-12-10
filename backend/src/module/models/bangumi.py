@@ -48,11 +48,11 @@ class _BangumiFields(BaseModel):
     global_filter_matches: Optional[str] = Field(default=None, title="全局过滤匹配")
     torrent_count: int = Field(default=0, title="总种子数")
     # Several releases of one episode count once; see
-    # TorrentRepository.visible_counts_by_bangumi.
+    # TorrentRepository.card_episodes.
     episode_count: int = Field(default=0, title="总集数")
-    # None = downloader state not yet fetched (UI shows loading); int = real count.
-    # Never default to 0 from a stale DB read — that would silently hide a
-    # downloader outage and make missing/errored torrents look completed.
+    # The episodes the database says are there, less those the last
+    # downloader scan saw broken (services/card_status.py); None for a
+    # disabled card.
     completed_count: Optional[int] = Field(default=None, title="已完成集数")
 
 

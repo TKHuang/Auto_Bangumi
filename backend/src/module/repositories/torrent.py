@@ -1,9 +1,8 @@
 from collections.abc import Collection, Iterable
-from dataclasses import dataclass
 from datetime import datetime, timezone
-from typing import NamedTuple, Optional, Union
+from typing import NamedTuple, Optional
 
-from sqlalchemy import and_, case, delete, distinct, func, or_, select, update
+from sqlalchemy import and_, delete, func, or_, select, update
 from sqlalchemy.dialects.sqlite import insert as sqlite_insert
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import aliased
@@ -23,33 +22,12 @@ from module.domain.value_objects import OwnedTorrents, TrackedTorrent, folder_co
 from module.repositories.batching import in_chunks
 
 
-class VisibleCounts(NamedTuple):
-    """A bangumi's visible torrents and the episodes they make up."""
-
-    torrents: int
-    episodes: int
-
-
 class CardEpisodes(NamedTuple):
     """A card's visible torrents and what the database says of each of its
     episodes."""
 
     torrents: int
     episodes: list[EpisodeFacts]
-
-
-@dataclass(frozen=True)
-class OfficialFile:
-    """An episode whose active release no torrent brought: a file that held
-    its official name, which the owner kept over a duplicate and the ledger
-    took as the official video (``services/name_holder.py``). It stands for
-    the episode while the ledger holds that file official and the cloud last
-    showed it live."""
-
-    slot_id: int
-
-
-Episode = Union[Torrent, OfficialFile, None]
 
 
 class TorrentRepository:
@@ -364,63 +342,6 @@ class TorrentRepository:
     # of its own. A slot whose active member has no torrent (a kept file) is
     # still an episode of the bangumi only through its own visible torrents.
 
-    async def get_visible_units_by_bangumi_ids(
-        self, bangumi_ids: Collection[int]
-    ) -> dict[int, list[Episode]]:
-        """Each bangumi's episodes, one query per chunk of ids. An episode is
-        given as the torrent whose download says it is there: the slot's
-        active release (whichever bangumi it belongs to), or the torrent
-        itself when it is in no slot; ``OfficialFile`` for a slot whose
-        active member has no torrent and whose official video the ledger
-        holds and last read live; None for a slot with no active release.
-
-        Every id is a key, with an empty list when it has no visible torrent."""
-        active_member = aliased(SlotMember)
-        active_torrent = aliased(Torrent)
-        active_file = aliased(CloudFile)
-        grouped: dict[int, dict[tuple[bool, int], Episode]] = {
-            bangumi_id: {} for bangumi_id in bangumi_ids
-        }
-        for chunk in in_chunks(grouped):
-            stmt = (
-                select(Torrent, SlotMember.slot_id, active_torrent, active_file.id)
-                .select_from(Torrent)
-                .outerjoin(SlotMember, SlotMember.torrent_id == Torrent.id)
-                .outerjoin(EpisodeSlot, EpisodeSlot.id == SlotMember.slot_id)
-                .outerjoin(active_member, active_member.id == EpisodeSlot.active_member_id)
-                .outerjoin(
-                    active_torrent,
-                    and_(
-                        active_torrent.id == active_member.torrent_id,
-                        active_torrent.state != TorrentState.EXCLUDED,
-                    ),
-                )
-                .outerjoin(
-                    active_file,
-                    and_(
-                        active_member.torrent_id.is_(None),
-                        active_file.id == active_member.file_ref,
-                        active_file.slot_id == EpisodeSlot.id,
-                        active_file.placement == Placement.OFFICIAL,
-                        active_file.seen == Seen.LIVE,
-                    ),
-                )
-                .where(
-                    Torrent.bangumi_id.in_(chunk),
-                    Torrent.state != TorrentState.EXCLUDED,
-                )
-                .order_by(Torrent.id, SlotMember.slot_id)
-            )
-            for torrent, slot_id, active, kept_file in (await self.session.execute(stmt)).all():
-                episodes = grouped[torrent.bangumi_id]
-                if slot_id is None:
-                    episodes[(False, torrent.id)] = torrent
-                elif kept_file is not None:
-                    episodes[(True, slot_id)] = OfficialFile(slot_id)
-                else:
-                    episodes[(True, slot_id)] = active
-        return {bangumi_id: list(episodes.values()) for bangumi_id, episodes in grouped.items()}
-
     async def card_episodes(self, bangumi_ids: Collection[int]) -> dict[int, CardEpisodes]:
         """Each card's visible torrents and episodes, one statement per
         ``IN_CHUNK`` ids. An episode is the torrent that stands for it: the
@@ -511,31 +432,6 @@ class TorrentRepository:
         return {
             bangumi_id: CardEpisodes(len(torrents[bangumi_id]), list(episodes.values()))
             for bangumi_id, episodes in grouped.items()
-        }
-
-    async def visible_counts_by_bangumi(self) -> dict[int, VisibleCounts]:
-        """{bangumi_id: its visible torrents and episodes}, in one query. A
-        bangumi with no visible torrent is absent."""
-        episode = case(
-            (SlotMember.slot_id.is_not(None), -SlotMember.slot_id), else_=Torrent.id
-        )
-        stmt = (
-            select(
-                Torrent.bangumi_id,
-                func.count(distinct(Torrent.id)),
-                func.count(distinct(episode)),
-            )
-            .select_from(Torrent)
-            .outerjoin(SlotMember, SlotMember.torrent_id == Torrent.id)
-            .where(
-                Torrent.bangumi_id.is_not(None),
-                Torrent.state != TorrentState.EXCLUDED,
-            )
-            .group_by(Torrent.bangumi_id)
-        )
-        return {
-            bangumi_id: VisibleCounts(torrents, episodes)
-            for bangumi_id, torrents, episodes in await self.session.execute(stmt)
         }
 
     async def visible_counts_of(self, bangumi_ids: Collection[int]) -> dict[int, int]:

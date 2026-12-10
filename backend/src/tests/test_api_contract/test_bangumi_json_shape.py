@@ -147,8 +147,8 @@ async def test_get_all_json(client):
     resp = await client.get("/api/v1/bangumi/get/all")
     assert resp.status_code == 200
     assert resp.content == _body([
-        {**FRIEREN, "torrent_count": 2, "episode_count": 2},
-        CUSTOM,
+        {**FRIEREN, "torrent_count": 2, "episode_count": 2, "completed_count": 0},
+        {**CUSTOM, "completed_count": 0},
     ])
 
 

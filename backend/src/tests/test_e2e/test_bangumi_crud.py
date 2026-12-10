@@ -869,18 +869,23 @@ class TestListedDisabledBangumiIsSafe:
         assert resp.status_code == 200
         assert _sql("select deleted from bangumi where id=2") == [(0,)]
 
-    def test_completion_status_skips_disabled_bangumi(self, authed_client):
+    def test_a_disabled_card_has_no_count_and_is_never_scanned(self, authed_client):
+        from module.scheduler.jobs.cloud_status import cloud_status_job
+
         client, mock_dl, token = authed_client
         add_non_aggregate_rss(client)
+        _sql("update torrent set downloaded = 1, renamed_at = '2026-01-01 00:00:00' where bangumi_id = 1")
+        mock_dl.get_hash_status_map.reset_mock()
+        client.portal.call(cloud_status_job)
+        mock_dl.get_hash_status_map.assert_awaited_once()
+
         assert disable_card(client, 1).status_code == 200
         mock_dl.get_hash_status_map.reset_mock()
+        client.portal.call(cloud_status_job)
 
-        resp = client.get("/api/v1/bangumi/completion-status")
-
-        assert resp.status_code == 200
-        assert "1" not in resp.json()
-        [tracked] = mock_dl.get_hash_status_map.await_args.args
-        assert list(tracked) == []
+        mock_dl.get_hash_status_map.assert_not_awaited()
+        [card] = [b for b in client.get("/api/v1/bangumi/get/all").json() if b["id"] == 1]
+        assert card["completed_count"] is None
 
 
 @pytest.mark.e2e

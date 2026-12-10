@@ -18,13 +18,14 @@ from module.repositories.torrent import TorrentRepository
 from module.services import (
     bangumi_download,
     bangumi_rules,
+    card_status,
     subscription,
     version_center,
 )
 from module.services.mikan_errors import ServiceError
 from module.services.poster import refresh_poster_of, refresh_stale_posters
 from module.services.shown import Shown, answers_stale_view, shown_now
-from module.services.torrent_status import bangumi_torrent_status, completion_counts
+from module.services.torrent_status import bangumi_torrent_status
 
 logger = logging.getLogger(__name__)
 
@@ -42,50 +43,7 @@ def _no_ids():
     "/get/all", response_model=list[BangumiRead], dependencies=[Depends(get_current_user)]
 )
 async def get_all_data(session: AsyncSession = Depends(get_db_session)):
-    # DB-only — never call the downloader here. Clients fetch
-    # /bangumi/completion-status separately to populate completed_count.
-    # This avoids blocking the page render on slow backends like PikPak.
-    bangumi_repo = BangumiRepository(session)
-    torrent_repo = TorrentRepository(session)
-
-    orm_bangumi_list = await bangumi_repo.get_listed()
-    visible_counts = await torrent_repo.visible_counts_by_bangumi()
-    schema_bangumi_list = []
-
-    for orm_bangumi in orm_bangumi_list:
-        schema_bangumi = BangumiRead.from_row(orm_bangumi)
-        # Explicit so the contract is obvious: this endpoint NEVER returns
-        # a real completion count; the frontend must call
-        # /bangumi/completion-status separately.
-        schema_bangumi.completed_count = None
-        if orm_bangumi.id and orm_bangumi.id in visible_counts:
-            counts = visible_counts[orm_bangumi.id]
-            schema_bangumi.torrent_count = counts.torrents
-            schema_bangumi.episode_count = counts.episodes
-        schema_bangumi_list.append(schema_bangumi)
-
-    return schema_bangumi_list
-
-
-@router.get(
-    "/completion-status",
-    response_model=dict[int, int],
-    dependencies=[Depends(get_current_user)],
-)
-async def get_completion_status(session: AsyncSession = Depends(get_db_session)):
-    # Returns {bangumi_id: episodes downloaded} computed against live
-    # downloader state. Split from /get/all so cards can render before this
-    # resolves — PikPak's offline_list call can take seconds on a cold cache.
-    counts = await completion_counts(session)
-    if counts is None:
-        return JSONResponse(
-            status_code=503,
-            content={
-                "msg_en": "Downloader unavailable",
-                "msg_zh": "下载器暂时不可用",
-            },
-        )
-    return counts
+    return await card_status.list_cards(session)
 
 
 @router.get(

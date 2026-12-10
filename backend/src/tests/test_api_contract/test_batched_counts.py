@@ -8,21 +8,30 @@ from unittest.mock import AsyncMock, patch
 import pytest
 from sqlalchemy import event, select
 
+from module.domain.card_completion import (
+    CloudSnapshot,
+    EpisodeFacts,
+    done_since,
+    shows_done,
+)
+from module.domain.ledger_states import AttemptState
 from module.domain.models.bangumi import Bangumi
 from module.domain.models.episode_version import (
     EpisodeSlot,
     MemberFileState,
     SlotMember,
 )
+from module.domain.models.ledger import DownloadAttempt
 from module.domain.models.merge_history import BangumiMergeHistory
 from module.domain.models.rss import RSSItem
 from module.domain.models.series import Series
 from module.domain.models.torrent import Torrent, TorrentState
 from module.repositories.bangumi import BangumiRepository
 from module.repositories.episode_version import EpisodeVersionRepository
+from module.repositories.ledger import LedgerRepository
 from module.repositories.rss import RSSRepository
 from module.repositories.torrent import TorrentRepository
-from module.services.torrent_status import NOT_DOWNLOADED_STATES
+from module.services import card_status
 
 pytestmark = pytest.mark.asyncio
 
@@ -75,10 +84,27 @@ async def _episodes_row_by_row(session, bangumi_id: int) -> list:
                 await versions.get_member(slot.active_member_id)
                 if slot.active_member_id else None
             )
+            standing = await session.get(Torrent, active.torrent_id) if active else None
             episodes[("slot", slot.id)] = (
-                await session.get(Torrent, active.torrent_id) if active else None
+                standing if standing and standing.state != TorrentState.EXCLUDED else None
             )
     return list(episodes.values())
+
+
+async def _facts_row_by_row(session, bangumi_id: int) -> list[EpisodeFacts]:
+    """What the database says of each episode, one row at a time."""
+    facts = []
+    for torrent in await _episodes_row_by_row(session, bangumi_id):
+        if torrent is None:
+            facts.append(EpisodeFacts(None, None))
+            continue
+        newest = (await LedgerRepository(session).newest_attempts([torrent.id])).get(torrent.id)
+        facts.append(EpisodeFacts(torrent.hash.lower() if torrent.hash else None, done_since(
+            downloaded=torrent.downloaded, renamed_at=torrent.renamed_at,
+            newest_state=AttemptState(newest.state) if newest else None,
+            newest_finished_at=newest.finished_at if newest else None,
+        )))
+    return facts
 
 
 async def _seed(session, bangumi: int = BANGUMI) -> None:
@@ -120,6 +146,18 @@ async def _seed(session, bangumi: int = BANGUMI) -> None:
         elif i % 4 == 2:
             one_release.append((i, torrent_id - 1))
     await session.flush()
+    for attempt_of in range(1, torrent_id + 1):
+        if attempt_of % 3 == 0:
+            state, finished = AttemptState.COMPLETE, datetime(2026, 2, 1)
+        elif attempt_of % 6 == 4:
+            state, finished = AttemptState.DOWNLOADING, None
+        else:
+            continue
+        session.add(DownloadAttempt(
+            torrent_id=attempt_of, info_hash=f"{attempt_of:040x}", account_key="pikpak:a",
+            state=state, finished_at=finished,
+        ))
+    await session.flush()
     for i, old, new in two_releases:
         slot = EpisodeSlot(series_id=i, season=1, episode_key="E01", official_name=f"Show {i} S01E01")
         session.add(slot)
@@ -150,29 +188,55 @@ async def _seed(session, bangumi: int = BANGUMI) -> None:
     await session.commit()
 
 
+SCAN = CloudSnapshot(datetime(2026, 1, 15), {
+    f"{i:04x}{n:02x}": ["completed", "error", "missing", "downloading", "stalledUP"][(i + n) % 5]
+    for i in range(1, BANGUMI + 1)
+    for n in range(3)
+    if i % 3
+})
+
+
+async def _expected(session) -> list:
+    """Each listed card read one row at a time, under SCAN."""
+    repo = TorrentRepository(session)
+    expected = []
+    for row in await BangumiRepository(session).get_listed():
+        facts = await _facts_row_by_row(session, row.id)
+        expected.append((
+            row.id,
+            len(await repo.get_visible_by_bangumi(row.id)),
+            len(facts),
+            None if row.deleted else sum(shows_done(f, SCAN) for f in facts),
+        ))
+    return expected
+
+
 class TestGetAll:
-    async def test_counts_match_one_query_per_bangumi(self, db_session):
+    """The card exists to show PikPak errors at a glance, the moment the page
+    opens: /get/all counts from the database and the last scan, in a fixed
+    number of statements and without the downloader."""
+
+    async def test_counts_match_one_query_per_bangumi(self, db_session, monkeypatch):
         from module.api.v1 import bangumi as bangumi_api
 
         await _seed(db_session)
-        with count_sql(db_session) as statements:
-            result = await bangumi_api.get_all_data(session=db_session)
+        monkeypatch.setattr(card_status.CLOUD_STATUS, "snapshot", SCAN)
+        downloader = AsyncMock()
+        downloader.get_hash_status_map.side_effect = AssertionError("never the downloader")
+        with ExitStack() as stack:
+            _patch_downloader(stack, downloader)
+            with count_sql(db_session) as statements:
+                result = await bangumi_api.get_all_data(session=db_session)
         assert len(statements) <= 3, statements
 
-        repo = TorrentRepository(db_session)
-        expected = []
-        for row in await BangumiRepository(db_session).get_listed():
-            expected.append((
-                row.id,
-                len(await repo.get_visible_by_bangumi(row.id)),
-                len(await _episodes_row_by_row(db_session, row.id)),
-                None,
-            ))
+        expected = await _expected(db_session)
         assert [
             (b.id, b.torrent_count, b.episode_count, b.completed_count) for b in result
         ] == expected
         assert {torrents for _, torrents, _, _ in expected} >= {0, 1, 2}
         assert any(torrents > episodes for _, torrents, episodes, _ in expected)
+        assert {done for *_, done in expected} >= {None, 0, 1}
+        assert any(done < episodes for _, _, episodes, done in expected if done is not None)
 
     async def test_sql_count_does_not_grow_with_bangumi(self, db_session):
         from module.api.v1 import bangumi as bangumi_api
@@ -183,64 +247,36 @@ class TestGetAll:
         assert len(result) > 90
         assert len(statements) <= 3
 
-
-async def _episodes_by_bangumi(session) -> dict[int, list]:
-    return {
-        row.id: await _episodes_row_by_row(session, row.id)
-        for row in await BangumiRepository(session).get_listed()
-        if row.id and not row.deleted
-    }
-
-
-async def _row_by_row_completion_counts(session, hash_status_map) -> dict[int, int]:
-    """completion_counts read one bangumi and one row at a time."""
-    episodes_by_bangumi = await _episodes_by_bangumi(session)
-
-    def completed(t) -> bool:
-        if t is None or not t.downloaded:
-            return False
-        if t.hash and t.hash.lower() in hash_status_map:
-            return hash_status_map[t.hash.lower()] not in NOT_DOWNLOADED_STATES
-        return bool(t.renamed_at)
-
-    return {
-        bangumi_id: sum(1 for t in episodes if completed(t))
-        for bangumi_id, episodes in episodes_by_bangumi.items()
-    }
-
-
-class TestCompletionStatus:
-    async def test_counts_match_one_query_per_bangumi(self, db_session):
+    async def test_a_failed_scan_keeps_the_cards_as_they_were(self, db_session, monkeypatch):
         from module.api.v1 import bangumi as bangumi_api
 
         await _seed(db_session)
-        states = ["completed", "error", "missing", "downloading", "stalledUP"]
-        hash_status_map = {
-            f"{i:04x}{n:02x}": states[(i + n) % 4]
-            for i in range(1, BANGUMI + 1)
-            for n in range(3)
-            if i % 3
-        }
-        downloader = AsyncMock()
-        downloader.get_hash_status_map.return_value = hash_status_map
-        with ExitStack() as stack:
-            _patch_downloader(stack, downloader)
-            with count_sql(db_session) as statements:
-                result = await bangumi_api.get_completion_status(session=db_session)
-        assert len(statements) <= 3, statements
+        monkeypatch.setattr(card_status.CLOUD_STATUS, "snapshot", SCAN)
+        before = [b.completed_count for b in await bangumi_api.get_all_data(session=db_session)]
 
-        expected = await _row_by_row_completion_counts(db_session, hash_status_map)
-        assert result == expected
-        assert list(result) == list(expected)
-        assert set(result.values()) >= {0, 1}
-        tracked = downloader.get_hash_status_map.await_args.args[0]
-        deciding = {
-            t.hash.lower()
-            for episodes in (await _episodes_by_bangumi(db_session)).values()
-            for t in episodes
-            if t and t.hash
+        async def down():
+            raise RuntimeError("PikPak down")
+
+        assert not await card_status.CLOUD_STATUS.refresh(down)
+        after = [b.completed_count for b in await bangumi_api.get_all_data(session=db_session)]
+
+        assert after == before
+
+    async def test_a_scan_reads_only_the_done_episodes_that_stand_for_one(self, db_session):
+        """Never a retired or held release, a disabled card, or an episode
+        the database says is not there."""
+        await _seed(db_session)
+
+        scanned = set(await card_status.done_hashes(db_session))
+
+        done = {
+            f.hash
+            for row in await BangumiRepository(db_session).get_listed()
+            if not row.deleted
+            for f in await _facts_row_by_row(db_session, row.id)
+            if f.hash and f.done_since is not None
         }
-        assert {t.hash for t in tracked} == deciding
+        assert scanned == done
         retired = {
             t.hash.lower()
             for t in (await db_session.execute(
@@ -249,18 +285,7 @@ class TestCompletionStatus:
             )).scalars()
             if t.hash
         }
-        assert retired and not retired & deciding
-
-    async def test_downloader_failure_is_503(self, db_session):
-        from module.api.v1 import bangumi as bangumi_api
-
-        await _seed(db_session)
-        downloader = AsyncMock()
-        downloader.get_hash_status_map.side_effect = RuntimeError("down")
-        with ExitStack() as stack:
-            _patch_downloader(stack, downloader)
-            response = await bangumi_api.get_completion_status(session=db_session)
-        assert response.status_code == 503
+        assert retired and not retired & scanned
 
 
 class TestPendingCounts:

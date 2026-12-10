@@ -122,6 +122,19 @@ def test_downloaders_never_touch_the_database():
     )
 
 
+def test_the_card_list_never_reaches_the_downloader():
+    found = _reaching(
+        _files("services/card_status.py", "domain/card_completion.py"),
+        ("module.services.downloader",),
+    )
+    assert not found, (
+        "The card exists to show PikPak errors at a glance, the moment the page "
+        "opens: GET /bangumi/get/all reads the database and the last scan only. "
+        "Scan the downloader in scheduler/jobs/cloud_status.py and publish "
+        "through CLOUD_STATUS.refresh (docs/agents/card-status.md):\n" + "\n".join(found)
+    )
+
+
 def _bangumi_series(node: ast.AST, aliases: dict[str, str]) -> bool:
     return (
         isinstance(node, ast.Attribute)

@@ -1,15 +1,21 @@
 """API contract tests for bangumi endpoints."""
+import asyncio
+import sys
+from datetime import datetime, timedelta
 from unittest.mock import ANY, AsyncMock, MagicMock, patch
 
+import httpx
 import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
 from module.api.v1.bangumi import router as bangumi_router
+from module.domain.card_completion import CloudSnapshot, EpisodeFacts
 from module.domain.models.bangumi import Bangumi as OrmBangumi
 from module.domain.models.series import Series
 from module.domain.value_objects import ResponseModel
-from module.repositories.torrent import VisibleCounts
+from module.repositories.torrent import CardEpisodes
+from module.services import card_status
 from module.services.rss_engine import BackfillResult
 
 
@@ -32,6 +38,20 @@ def app():
 @pytest.fixture
 def client(app):
     return TestClient(app)
+
+
+T0 = datetime(2026, 12, 1, 12, 0)
+
+
+@pytest.fixture
+def forbid_downloader(monkeypatch):
+    """Every create_downloader a loaded module.* holds fails the test."""
+    def refuse(*_args, **_kwargs):
+        raise AssertionError("/get/all must never reach the downloader")
+
+    for loaded in tuple(sys.modules.values()):
+        if getattr(loaded, "__name__", "").startswith("module.") and hasattr(loaded, "create_downloader"):
+            monkeypatch.setattr(loaded, "create_downloader", refuse)
 
 
 def _mock_bangumi_obj(**overrides):
@@ -76,6 +96,9 @@ def _orm_bangumi(id=1, official_title="Test Bangumi", season=1):
 
 
 class TestGetAllBangumi:
+    """The card exists to show PikPak errors at a glance, the moment the page
+    opens: /get/all answers from the database and the last downloader scan,
+    never from the downloader itself."""
 
     @pytest.mark.asyncio
     async def test_get_all_success(self, client):
@@ -83,14 +106,14 @@ class TestGetAllBangumi:
             _orm_bangumi(id=1, official_title="Test Bangumi 1"),
             _orm_bangumi(id=2, official_title="Test Bangumi 2", season=2),
         ]
-        with patch("module.api.v1.bangumi.BangumiRepository") as mock_repo_cls, \
-             patch("module.api.v1.bangumi.TorrentRepository") as mock_torrent_cls:
+        with patch("module.services.card_status.BangumiRepository") as mock_repo_cls, \
+             patch("module.services.card_status.TorrentRepository") as mock_torrent_cls:
             mock_repo = AsyncMock()
             mock_repo_cls.return_value = mock_repo
             mock_repo.get_listed.return_value = mock_list
             mock_torrent = AsyncMock()
             mock_torrent_cls.return_value = mock_torrent
-            mock_torrent.visible_counts_by_bangumi.return_value = {}
+            mock_torrent.card_episodes.return_value = {1: CardEpisodes(0, []), 2: CardEpisodes(0, [])}
             response = client.get("/api/v1/bangumi/get/all")
             assert response.status_code == 200
             data = response.json()
@@ -99,171 +122,77 @@ class TestGetAllBangumi:
 
     @pytest.mark.asyncio
     async def test_get_all_empty(self, client):
-        with patch("module.api.v1.bangumi.BangumiRepository") as mock_repo_cls, \
-             patch("module.api.v1.bangumi.TorrentRepository") as mock_torrent_cls:
+        with patch("module.services.card_status.BangumiRepository") as mock_repo_cls, \
+             patch("module.services.card_status.TorrentRepository") as mock_torrent_cls:
             mock_repo = AsyncMock()
             mock_repo_cls.return_value = mock_repo
             mock_repo.get_listed.return_value = []
-            mock_torrent_cls.return_value = AsyncMock()
+            mock_torrent = AsyncMock()
+            mock_torrent_cls.return_value = mock_torrent
+            mock_torrent.card_episodes.return_value = {}
             response = client.get("/api/v1/bangumi/get/all")
             assert response.status_code == 200
             assert response.json() == []
 
     @pytest.mark.asyncio
-    async def test_get_all_returns_null_completed_count(self, client):
-        # /get/all must not call the downloader. completed_count is left
-        # null so the UI can render a loading indicator instead of a
-        # potentially-stale DB value.
-        bangumi = _orm_bangumi(id=1, official_title="Test")
-        mock_dl = MagicMock()
-        with patch("module.api.v1.bangumi.BangumiRepository") as mock_repo_cls, \
-             patch("module.api.v1.bangumi.TorrentRepository") as mock_torrent_cls, \
-             patch("module.services.torrent_status.create_downloader", mock_dl), \
-             patch("module.services.bangumi_rules.create_downloader", mock_dl), \
-             patch("module.services.bangumi_download.create_downloader", mock_dl):
+    async def test_get_all_returns_counts_without_the_downloader(self, client, forbid_downloader):
+        """Counts arrive with the list, so the card shows X/Y with no
+        spinner; a disabled card has no completed count."""
+        enabled = _orm_bangumi(id=1, official_title="Test")
+        disabled = _orm_bangumi(id=2, official_title="Off")
+        disabled.deleted = True
+        done = EpisodeFacts("a" * 40, T0)
+        with patch("module.services.card_status.BangumiRepository") as mock_repo_cls, \
+             patch("module.services.card_status.TorrentRepository") as mock_torrent_cls:
             mock_repo = AsyncMock()
             mock_repo_cls.return_value = mock_repo
-            mock_repo.get_listed.return_value = [bangumi]
+            mock_repo.get_listed.return_value = [enabled, disabled]
             mock_torrent = AsyncMock()
             mock_torrent_cls.return_value = mock_torrent
-            mock_torrent.visible_counts_by_bangumi.return_value = {1: VisibleCounts(2, 1)}
+            mock_torrent.card_episodes.return_value = {
+                1: CardEpisodes(3, [done, EpisodeFacts("b" * 40, None)]),
+                2: CardEpisodes(1, [done]),
+            }
             response = client.get("/api/v1/bangumi/get/all")
-            assert response.status_code == 200
-            data = response.json()
-            assert data[0]["torrent_count"] == 2
-            assert data[0]["episode_count"] == 1
-            assert data[0]["completed_count"] is None
-            # Critically: /get/all must never instantiate the downloader.
-            mock_dl.assert_not_called()
-
-
-class TestGetCompletionStatus:
-    """Tests for the /bangumi/completion-status endpoint.
-
-    These previously lived under TestGetAllBangumi when /get/all computed
-    completion counts inline. The completion logic moved to its own
-    endpoint so /get/all can return immediately without waiting on the
-    downloader.
-    """
-
-    @pytest.mark.parametrize(
-        "torrents,hash_status_map,expected_count",
-        [
-            # excludes_missing: only "aaa" is completed, "ccc" has no online hash
-            (
-                [("aaa", None), ("bbb", None), ("ccc", None)],
-                {"aaa": "completed"},
-                1,
-            ),
-            # excludes_error: error-state torrents must NOT count as completed
-            (
-                [("aaa", None), ("bbb", None)],
-                {"aaa": "completed", "bbb": "error"},
-                1,
-            ),
-            # error_overrides_renamed_at: downloader error takes priority over renamed_at
-            (
-                [("aaa", "2025-01-01"), ("bbb", "2025-01-01")],
-                {"aaa": "completed", "bbb": "error"},
-                1,
-            ),
-            # renamed_at_counts_as_completed_without_online_hash
-            (
-                [("aaa", "2025-01-01"), ("bbb", "2025-01-01"), ("ccc", None)],
-                {},
-                2,
-            ),
-        ],
-        ids=[
-            "excludes_missing",
-            "excludes_error",
-            "error_overrides_renamed_at",
-            "renamed_at_counts_as_completed_without_online_hash",
-        ],
-    )
-    @pytest.mark.asyncio
-    async def test_completion_count_variants(self, client, torrents, hash_status_map, expected_count):
-        from datetime import datetime
-        bangumi = _mock_bangumi_obj(id=1, official_title="Test")
-        db_torrents = [
-            MagicMock(
-                downloaded=True, hash=h,
-                renamed_at=datetime.fromisoformat(renamed) if renamed else None,
-            )
-            for h, renamed in torrents
+        assert response.status_code == 200
+        data = response.json()
+        assert [(b["torrent_count"], b["episode_count"], b["completed_count"]) for b in data] == [
+            (3, 2, 1), (1, 1, None),
         ]
-        with patch("module.services.torrent_status.BangumiRepository") as mock_repo_cls, \
-             patch("module.services.torrent_status.TorrentRepository") as mock_torrent_cls, \
-             patch("module.services.torrent_status.create_downloader") as mock_dl:
-            mock_repo = AsyncMock()
-            mock_repo_cls.return_value = mock_repo
-            mock_repo.get_listed.return_value = [bangumi]
-            mock_torrent = AsyncMock()
-            mock_torrent_cls.return_value = mock_torrent
-            mock_torrent.get_visible_units_by_bangumi_ids.return_value = {1: db_torrents}
-            dl = AsyncMock()
-            mock_dl.return_value = dl
-            dl.get_hash_status_map = AsyncMock(return_value=hash_status_map)
-            response = client.get("/api/v1/bangumi/completion-status")
+
+    @pytest.mark.asyncio
+    async def test_get_all_answers_while_a_scan_hangs(self, app, forbid_downloader):
+        """A scan that hangs (PikPak slow or down) never holds up the page,
+        and the cards keep the last scan's errors meanwhile."""
+        card_status.CLOUD_STATUS.snapshot = CloudSnapshot(T0 + timedelta(hours=1), {"a" * 40: "error"})
+        never = asyncio.Event()
+
+        async def hang():
+            await never.wait()
+            return {}
+
+        scanning = asyncio.create_task(card_status.CLOUD_STATUS.refresh(hang))
+        await asyncio.sleep(0)
+        try:
+            with patch("module.services.card_status.BangumiRepository") as mock_repo_cls, \
+                 patch("module.services.card_status.TorrentRepository") as mock_torrent_cls:
+                mock_repo_cls.return_value.get_listed = AsyncMock(return_value=[_orm_bangumi(id=1)])
+                mock_torrent_cls.return_value.card_episodes = AsyncMock(return_value={
+                    1: CardEpisodes(2, [EpisodeFacts("a" * 40, T0), EpisodeFacts("b" * 40, T0)]),
+                })
+                transport = httpx.ASGITransport(app=app)
+                async with httpx.AsyncClient(transport=transport, base_url="http://test") as http:
+                    async with asyncio.timeout(1):
+                        response = await http.get("/api/v1/bangumi/get/all")
+            assert not scanning.done()
             assert response.status_code == 200
-            data = response.json()
-            assert data["1"] == expected_count
+            assert response.json()[0]["completed_count"] == 1
+        finally:
+            scanning.cancel()
 
-    @pytest.mark.asyncio
-    async def test_returns_503_on_downloader_error(self, client):
-        # When the downloader can't be reached we must surface that
-        # explicitly so the UI keeps the loading state visible. Returning
-        # 200 with DB-only counts would mislead the user into thinking
-        # missing/errored torrents are fine.
-        bangumi = _mock_bangumi_obj(id=1, official_title="Test")
-        with patch("module.services.torrent_status.BangumiRepository") as mock_repo_cls, \
-             patch("module.services.torrent_status.TorrentRepository") as mock_torrent_cls, \
-             patch("module.services.torrent_status.create_downloader") as mock_dl:
-            mock_repo = AsyncMock()
-            mock_repo_cls.return_value = mock_repo
-            mock_repo.get_listed.return_value = [bangumi]
-            mock_torrent = AsyncMock()
-            mock_torrent_cls.return_value = mock_torrent
-            mock_torrent.get_visible_units_by_bangumi_ids.return_value = {1: []}
-            mock_dl.side_effect = Exception("downloader unavailable")
-            response = client.get("/api/v1/bangumi/completion-status")
-            assert response.status_code == 503
-
-    @pytest.mark.asyncio
-    async def test_rolls_back_session_after_downloader_error(self, client, app):
-        from module.database.engine import get_db_session
-
-        session = AsyncMock()
-
-        async def override_get_session():
-            yield session
-
-        app.dependency_overrides[get_db_session] = override_get_session
-
-        bangumi = _mock_bangumi_obj(id=1, official_title="Test")
-        torrent = MagicMock(downloaded=True, hash="aaa")
-
-        with patch("module.services.torrent_status.BangumiRepository") as mock_repo_cls, \
-             patch("module.services.torrent_status.TorrentRepository") as mock_torrent_cls, \
-             patch("module.services.torrent_status.create_downloader") as mock_dl:
-            mock_repo = AsyncMock()
-            mock_repo_cls.return_value = mock_repo
-            mock_repo.get_listed.return_value = [bangumi]
-
-            mock_torrent = AsyncMock()
-            mock_torrent_cls.return_value = mock_torrent
-            mock_torrent.get_visible_units_by_bangumi_ids.return_value = {1: [torrent]}
-
-            downloader = AsyncMock()
-            downloader.get_hash_status_map = AsyncMock(
-                side_effect=Exception("disk I/O error")
-            )
-            mock_dl.return_value = downloader
-
-            response = client.get("/api/v1/bangumi/completion-status")
-
-        assert response.status_code == 503
-        session.rollback.assert_awaited_once()
+    def test_completion_status_is_gone(self, client):
+        """The counts come with /get/all; the second request is gone."""
+        assert client.get("/api/v1/bangumi/completion-status").status_code == 404
 
 
 class TestGetBangumiById:

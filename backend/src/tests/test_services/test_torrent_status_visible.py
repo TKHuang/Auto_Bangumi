@@ -26,7 +26,7 @@ from module.domain.models.rss import RSSItem
 from module.domain.models.series import Series
 from module.domain.models.torrent import Torrent, TorrentState
 from module.repositories.torrent import TorrentRepository
-from module.services import torrent_status
+from module.services import card_status, torrent_status
 
 
 async def _seed(session) -> None:
@@ -94,12 +94,8 @@ async def test_an_episode_whose_official_video_is_a_kept_file_counts_once(db_ses
     await _kept(db_session, 2, "F-kept-2")
     await _kept(db_session, 3, "F-kept-3", Seen.CONFIRMED_GONE)
     await db_session.commit()
-    downloader = AsyncMock()
-    downloader.get_hash_status_map.return_value = {}
-
     card = (await TorrentRepository(db_session).card_episodes([1]))[1]
-    with patch.object(torrent_status, "create_downloader", return_value=downloader):
-        counts = await torrent_status.completion_counts(db_session)
+    counts = {b.id: b.completed_count for b in await card_status.list_cards(db_session)}
 
     assert (card.torrents, len(card.episodes)) == (4, 4)
     assert EpisodeFacts(None, KNOWN_LONG_AGO) in card.episodes and EpisodeFacts(None, None) in card.episodes

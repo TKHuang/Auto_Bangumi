@@ -1,12 +1,14 @@
 """The bangumi card counts episodes, not torrents: releases of one episode
 (a retired v1, a held duplicate, a standby) count once, and the episode is
-downloaded when its active release is. A torrent in no slot counts on its own."""
+downloaded when its active release is. A torrent in no slot counts on its own.
+The card exists to show PikPak errors at a glance: a scan newer than the
+database's fact takes a done episode away when it saw it broken."""
 
-from datetime import datetime
-from unittest.mock import AsyncMock, patch
+from datetime import datetime, timedelta
 
 import pytest
 
+from module.domain.card_completion import CloudSnapshot
 from module.domain.episode_versions import HoldReason
 from module.domain.models.bangumi import Bangumi
 from module.domain.models.episode_version import (
@@ -19,7 +21,7 @@ from module.domain.models.episode_version import (
 from module.domain.models.series import Series
 from module.domain.models.torrent import Torrent, TorrentState
 from module.repositories.torrent import TorrentRepository
-from module.services.torrent_status import completion_counts
+from module.services import card_status
 from tests.test_services.test_version_swap import (  # noqa: F401
     V1_HASH,
     V2_HASH,
@@ -83,21 +85,19 @@ READY, TRASHED = MemberFileState.READY, MemberFileState.TRASHED
 
 
 async def _cards(session, status: dict[str, str]):
-    """What the cards read: {id: (torrent_count, episode_count)} from
-    /get/all, {id: completed} from /completion-status, and the hashes the
-    downloader was asked about."""
+    """What the cards read after a scan that saw ``status``: {id: (torrent_count,
+    episode_count)} and {id: completed} from /get/all, and the hashes the
+    scan resolves files for."""
     from module.api.v1 import bangumi as bangumi_api
 
-    counts = {
-        b.id: (b.torrent_count, b.episode_count)
-        for b in await bangumi_api.get_all_data(session=session)
-    }
-    downloader = AsyncMock()
-    downloader.get_hash_status_map.return_value = status
-    with patch("module.services.torrent_status.create_downloader", return_value=downloader):
-        completed = await completion_counts(session)
-    [tracked] = downloader.get_hash_status_map.await_args.args
-    return counts, completed, {t.hash for t in tracked}
+    async def scan():
+        return status
+
+    assert await card_status.CLOUD_STATUS.refresh(scan)
+    cards = await bangumi_api.get_all_data(session=session)
+    counts = {b.id: (b.torrent_count, b.episode_count) for b in cards}
+    completed = {b.id: b.completed_count for b in cards if b.completed_count is not None}
+    return counts, completed, set(await card_status.done_hashes(session))
 
 
 async def test_switched_movie_shows_one_of_one(db_session):
@@ -156,20 +156,27 @@ async def test_new_episode_still_downloading_is_not_done(db_session, state):
 
     assert counts[show.id] == (2, 2)
     assert completed[show.id] == 1
-    assert asked == {"c01", "c02"}
+    assert asked == {"c01"}
 
 
 @pytest.mark.parametrize(
     "state", ["completed", "uploading", "stalledUP", "queuedUP", "stoppedUP", "pausedUP"]
 )
-async def test_a_finished_download_counts_whatever_it_seeds(db_session, state):
+async def test_a_seeding_download_counts_once_renamed(db_session, state):
+    """The database decides done: a torrent the downloader seeds counts once
+    the renamer renamed it, never on the downloader's word (an old task of a
+    re-downloaded hash says completed too)."""
     lib = Library(db_session)
     show = await lib.bangumi("Show")
-    await lib.torrent(show, "j01", renamed_at=None)
+    torrent = await lib.torrent(show, "j01", renamed_at=None)
     await db_session.commit()
 
     _, completed, _ = await _cards(db_session, {"j01": state})
+    assert completed[show.id] == 0
 
+    torrent.renamed_at = card_status.utc_naive_now()
+    await db_session.commit()
+    _, completed, _ = await _cards(db_session, {"j01": state})
     assert completed[show.id] == 1
 
 
@@ -182,7 +189,7 @@ async def test_a_renamed_torrent_the_downloader_no_longer_holds_counts(db_sessio
 
     _, completed, asked = await _cards(db_session, {})
 
-    assert asked == {"k01", "k02"}
+    assert asked == {"k01"}
     assert completed[show.id] == 1
 
 
@@ -305,3 +312,32 @@ async def test_after_a_conflict_resolve_swap_runs_through(world):  # noqa: F811
     assert counts[bangumi_id] == (2, 1)
     assert completed[bangumi_id] == 1
     assert asked == {V2_HASH}
+
+
+async def test_a_scan_older_than_the_rename_never_hides_the_episode(db_session):
+    """The scan saw the old task broken; the episode was downloaded again and
+    renamed after the scan started: the card counts it until a newer scan."""
+    lib = Library(db_session)
+    show = await lib.bangumi("Show")
+    await lib.torrent(show, "m01", renamed_at=T0)
+    await db_session.commit()
+    card_status.CLOUD_STATUS.snapshot = CloudSnapshot(T0 - timedelta(minutes=5), {"m01": "error"})
+    from module.api.v1 import bangumi as bangumi_api
+
+    [card] = await bangumi_api.get_all_data(session=db_session)
+
+    assert card.completed_count == 1
+
+
+@pytest.mark.parametrize("state", ["downloading", "stalledDL", "unknown"])
+async def test_a_newer_scan_that_sees_it_in_progress_never_hides_it(db_session, state):
+    """PikPak's task list lags the database by 1-2 minutes: only a broken
+    state takes a done episode away."""
+    lib = Library(db_session)
+    show = await lib.bangumi("Show")
+    await lib.torrent(show, "n01")
+    await db_session.commit()
+
+    _, completed, _ = await _cards(db_session, {"n01": state})
+
+    assert completed[show.id] == 1

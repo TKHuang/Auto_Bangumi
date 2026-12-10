@@ -8,7 +8,7 @@ from datetime import datetime, timedelta
 from unittest.mock import MagicMock, patch
 
 import pytest
-from sqlalchemy import select
+from sqlalchemy import select, update
 from sqlalchemy.orm import Session
 
 from module.database.engine import sync_engine
@@ -24,6 +24,7 @@ from module.domain.models.episode_version import (
 )
 from module.domain.models.series import Series
 from module.domain.models.torrent import RenameStatus, Torrent
+from module.scheduler.jobs.cloud_status import cloud_status_job
 from module.services.downloader.interface import (
     FileIdentity,
     RetireOutcome,
@@ -564,11 +565,12 @@ class TestConflicts:
             "1" * 40: "completed", "2" * 40: "completed", "5" * 40: "missing",
         }
 
+        with Session(sync_engine) as s, s.begin():
+            s.execute(update(Torrent).where(Torrent.hash == "1" * 40).values(renamed_at=T0))
+        client.portal.call(cloud_status_job)
         [card] = client.get("/api/v1/bangumi/get/all").json()
-        status = client.get("/api/v1/bangumi/completion-status")
 
-        assert (card["torrent_count"], card["episode_count"]) == (3, 1)
-        assert status.status_code == 200 and status.json() == {str(ids["bangumi"]): 1}
+        assert (card["torrent_count"], card["episode_count"], card["completed_count"]) == (3, 1, 1)
         [tracked] = mock_dl.get_hash_status_map.await_args.args
         assert [t.hash for t in tracked] == ["1" * 40]
 

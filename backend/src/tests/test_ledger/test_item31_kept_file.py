@@ -14,7 +14,7 @@ and the card showed 1/10 for good.
   (``NameHolders.run_once``), reads each once, and never again once taken
   or shown unfit (trashed, gone, moved, renamed).
 * The card counts an episode whose official video is such a file
-  (``OfficialFile``): 10/10."""
+  (a done episode with no hash, ``TorrentRepository.card_episodes``): 10/10."""
 
 from __future__ import annotations
 
@@ -40,7 +40,7 @@ from module.domain.models.episode_version import (
 )
 from module.domain.models.ledger import CloudFile, LedgerStep
 from module.repositories.torrent import TorrentRepository
-from module.services import name_holder, torrent_status
+from module.services import card_status, name_holder
 from module.services.ledger_runtime import ledger_tick
 from module.services.name_holder import NameHolders, Outcome, holder_of
 from tests.test_ledger import test_item27_version_center as item27
@@ -62,17 +62,11 @@ def official(number: int) -> str:
     return f"Show S01E{number:02d}.mkv"
 
 
-class _Downloader:
-    async def get_hash_status_map(self, tracked) -> dict:
-        return {}
-
-
 @pytest.fixture
-def counts(monkeypatch, lib):
-    monkeypatch.setattr(torrent_status, "create_downloader", lambda _settings: _Downloader())
-
+def counts(lib):
+    """The cards' completed counts, as GET /bangumi/get/all reads them."""
     async def completed() -> dict[int, int]:
-        found = await torrent_status.completion_counts(lib.session)
+        found = {b.id: b.completed_count for b in await card_status.list_cards(lib.session)}
         await lib.session.commit()
         return found
 
