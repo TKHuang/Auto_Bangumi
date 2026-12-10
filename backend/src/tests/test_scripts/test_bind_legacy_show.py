@@ -125,3 +125,25 @@ async def test_a_server_error_stops_it(lib, api):
         assert await run(client, bangumi_id, confirm=True, out=lines.append) == 1
     assert "answered 500" in lines[0]
     assert await _unbound(api) == {"E01", "E02", "E03"}
+
+
+async def test_no_answer_mid_batch_stops_it_with_what_it_bound(lib, api):
+    olds, bangumi_id = await _show(lib)
+    asgi = api._transport
+    binds = 0
+
+    class TimesOut(httpx.AsyncBaseTransport):
+        async def handle_async_request(self, request):
+            nonlocal binds
+            if request.url.path.endswith("/legacy-bind"):
+                binds += 1
+                if binds == 2:
+                    raise httpx.ReadTimeout("timed out", request=request)
+            return await asgi.handle_async_request(request)
+
+    async with httpx.AsyncClient(transport=TimesOut(), base_url="http://ab") as client:
+        lines: list[str] = []
+        assert await run(client, bangumi_id, confirm=True, out=lines.append) == 1
+    assert lines[-2].startswith("stopped: POST") and "ReadTimeout" in lines[-2]
+    assert lines[-1] == "bound before the stop: E01"
+    assert await _unbound(api) == {"E02", "E03"}

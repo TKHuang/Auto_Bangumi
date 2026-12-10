@@ -15,7 +15,8 @@ reads the Season folder and keeps what it saw) and prints what it found.
 has exactly one unblocked candidate; otherwise it binds nothing and prints
 the episodes the owner settles in the version center first. Episodes already
 bound are skipped, so a second run binds nothing more. Any answer it does not
-expect (a 5xx, a refusal, a folder it could not read) stops it at once.
+expect (a 5xx, a refusal, a folder it could not read) or no answer at all (a
+timeout, a lost connection) stops it at once, naming what it bound so far.
 
 Exit codes: 0 done, 1 stopped on an answer, 2 an episode needs the owner.
 """
@@ -65,7 +66,11 @@ class Episode:
 
 async def _call(client: httpx.AsyncClient, method: str, path: str, *, ok: tuple[int, ...] = (200,),
                 **kwargs: Any) -> dict[str, Any]:
-    reply = await client.request(method, path, **kwargs)
+    try:
+        reply = await client.request(method, path, **kwargs)
+    except httpx.RequestError as e:
+        raise Stopped(f"{method} {path} got no answer ({type(e).__name__}: {e}); it may still have "
+                      "reached the app, so run --dry-run again to see what is bound") from e
     try:
         body = reply.json()
     except ValueError:
