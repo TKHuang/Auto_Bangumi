@@ -129,7 +129,7 @@ def test_plan_relocate_takes_every_file_out_first_then_puts_each_in_at_its_place
         (10, "D2", "Show S02E01.mkv", OFF, 1), (20, "D2", "Show S02E02.mkv", OFF, 2),
         (12, "V2", "Show S02E01 - Previous.mp4", SHELF, 1), (11, "D2", "Show S02E01.chs.ass", OFF, 1)]
     assert all(s.required for s in plan.steps)
-    assert [s.to_name for s in phase1] == [s.to_name for s in phase2]
+    assert [s.to_name for s in phase1] == [f"{s.file_ref}-{s.to_name}" for s in phase2]
     assert [(a.slot_id, a.file_ref, a.after_seq) for a in plan.activations] == [(1, 10, 5), (2, 20, 6)]
     assert plan.slots == {1, 2}
 
@@ -143,6 +143,17 @@ def test_plan_relocate_shifts_inside_one_folder_without_meeting_its_own_names():
                          Destination("D1"))
     assert [s.to_placement for s in plan.steps] == [Placement.PREPARED] * 2 + [OFF] * 2
     assert [s.to_name for s in plan.steps[2:]] == ["Show S02E01.mkv", "Show S02E02.mkv"]
+    assert [s.to_name for s in plan.steps[:2]] == ["1-Show S02E01.mkv", "2-Show S02E02.mkv"]
+
+
+@pytest.mark.unit
+def test_plan_relocate_gives_no_two_files_one_name_in_prepared_even_when_old_meets_new():
+    moves = (SlotMove(1, "E01", "E02", "Show S01E01", "Show S01E02", True),
+             SlotMove(2, "E02", "E03", "Show S01E02", "Show S01E03", True))
+    plan = plan_relocate(moves, [_f(1, 1, "Show S01E01.mkv"), _f(2, 2, "Show S01E02.mkv")], Destination("D1"))
+    staged = [s.to_name for s in plan.steps[:2]]
+    assert len(set(staged)) == 2
+    assert not set(staged) & {"Show S01E01.mkv", "Show S01E02.mkv", "Show S01E03.mkv"}
 
 
 @pytest.mark.unit

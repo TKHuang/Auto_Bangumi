@@ -1,9 +1,9 @@
 """RELOCATE (Item 37 Wave 2): a card edit of a show's title, season, year or
 offset with PikPak opens one op that moves the show's placed files by ID
-(first all to the op's ``prepared/`` under their new names, then each into
-the new Season folder) and flips the rule, the series and the slots' keys
-only in the turn that commits it. Against a SQLite ledger and FakeDrive,
-every call a checked entry."""
+(first all to the op's ``prepared/`` under names of their own, then each
+under its new name into the new Season folder) and flips the rule, the
+series and the slots' keys only in the turn that commits it. Against a
+SQLite ledger and FakeDrive, every call a checked entry."""
 
 from __future__ import annotations
 
@@ -174,6 +174,26 @@ class TestOffsetShift:
         assert now == {"Show S01E02.mkv": ids["Show S01E01.mkv"], "Show S01E03.mkv": ids["Show S01E02.mkv"]}
         assert sorted((await ow.slots())) == ["E02", "E03"]
         assert (await ow.card(await ow.card_of(torrent))).offset == 1
+        assert not [c for c in ow.drive.write_calls if c[0] == "rename" and "(1)" in str(c[1])]
+
+    async def test_a_shift_stopped_on_a_name_rolls_back_without_meeting_its_own_names(self, ow):
+        ow.session.sync_session.autoflush = False
+        torrent = await _two_of_one_card(ow)
+        ids = {r.seen_name: r.file_id for r in (await ow.official()).values()}
+        mine = ow.drive.put_file(ow.folder(SEASON), "Show S01E03.mkv", size=9, mime_type=MKV)
+        assert (await ow.edit(torrent, offset=1)).status_code == 202
+        await ow.settle()
+        (op,) = await ow.relocates()
+        assert (op.state, op.error_code) == (OpState.NEEDS_OWNER, "name_taken"), op.error_detail
+
+        decision = await ow.op("rollback", op.id)
+
+        assert decision.result is Result.ROLLED_BACK, decision
+        assert ow.names(SEASON) == ["Show S01E01.mkv", "Show S01E02.mkv", "Show S01E03.mkv"]
+        assert ow.drive.live(mine).parent_id == ow.folder(SEASON)
+        assert {r.seen_name: r.file_id for r in (await ow.official()).values()} == ids
+        assert sorted(await ow.slots()) == ["E01", "E02"]
+        assert (await ow.card(await ow.card_of(torrent))).offset == 0
         assert not [c for c in ow.drive.write_calls if c[0] == "rename" and "(1)" in str(c[1])]
 
 
@@ -402,6 +422,27 @@ class TestRefusals:
         answer = await ow.edit(torrent, season=2)
         assert (answer.status_code, answer.error_type) == (409, "version_conflict")
         assert ((await ow.series()).season, await ow.relocates()) == (1, [])
+
+    @pytest.mark.parametrize("crash_at", range(1, 31))
+    async def test_a_crash_after_any_call_of_a_shift_rollback_converges(self, tmp_path, monkeypatch, crash_at):
+        async with ledger_session(tmp_path / f"undo{crash_at}.db") as session:
+            ow = await _mover(session, monkeypatch)
+            torrent = await _two_of_one_card(ow)
+            ow.drive.put_file(ow.folder(SEASON), "Show S01E03.mkv", size=9, mime_type=MKV)
+            assert (await ow.edit(torrent, offset=1)).status_code == 202
+            await ow.settle()
+            (op,) = await ow.relocates()
+            op_id = op.id
+            ow.drive.crash_after(crash_at)
+            try:
+                await ow.op("rollback", op_id)
+            except Crash:
+                await ow.session.rollback()
+            await ow.settle(12)
+            (op,) = await ow.relocates()
+            assert op.state is OpState.ROLLED_BACK, (op.state, op.error_code, op.error_detail)
+            assert ow.names(SEASON) == ["Show S01E01.mkv", "Show S01E02.mkv", "Show S01E03.mkv"]
+            assert sorted(await ow.slots()) == ["E01", "E02"]
 
 
 class TestWhileItMoves:

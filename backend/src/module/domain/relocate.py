@@ -142,6 +142,14 @@ def slot_name(title: str, season: int, key: str) -> str:
     return official_stem(ep, title, "advance")
 
 
+def staging_name(ref: int, name: str) -> str:
+    """The name a file of the op holds in its ``prepared/``: its ledger ID in
+    front of its new name, so no two files of the op ever meet there, on the
+    way out or rolling back (a shift by one gives one file's new name to
+    another file's old one)."""
+    return f"{ref}-{name}"
+
+
 def new_name(name: str, kind: FileKind, placement: Placement, move: SlotMove,
              mime_type: Optional[str] = None) -> Optional[str]:
     """The name a file of the slot takes: its name with the old official
@@ -302,11 +310,14 @@ class _Names:
 
 def plan_relocate(moves: Sequence[SlotMove], files: Sequence[LedgerFile], dst: Destination) -> PlanResult:
     """Every library file of the show's slots in two phases: first each to
-    the op's ``prepared/`` under its new name, then each into the new Season
-    folder (or its ``.versions/``) at its old placement. No file goes into
-    a folder before every file has left it, so a shift inside one folder
-    never meets its own files' names. Every step is required; each official
-    video's second step switches its slot; the op claims every slot."""
+    the op's ``prepared/`` under a name of its own (``staging_name``), then
+    each into the new Season folder (or its ``.versions/``) at its old
+    placement under its new name, renamed in ``prepared/`` right before it
+    leaves. No file goes into a folder before every file has left it, and
+    no two files share a name in ``prepared/``, so a shift inside one
+    folder never meets its own files' names, nor does its rollback. Every
+    step is required; each official video's second step switches its slot;
+    the op claims every slot."""
     by_slot = {m.slot_id: m for m in moves}
     keys = {m.slot_id: m.from_key for m in moves}
     seen: set[int] = set()
@@ -336,7 +347,8 @@ def plan_relocate(moves: Sequence[SlotMove], files: Sequence[LedgerFile], dst: D
         placed = [names[f.id] for f in files if f.placement is placement]
         if len(placed) != len(set(placed)):
             return Refused("name_twice", f"two files would take one name in the {placement.value} folder")
-    steps: list[StepPlan] = [StepPlan(f.id, StepAction.MOVE, None, names[f.id], Placement.PREPARED)
+    steps: list[StepPlan] = [StepPlan(f.id, StepAction.MOVE, None, staging_name(f.id, names[f.id]),
+                                      Placement.PREPARED)
                              for f in ordered]
     activations: list[SlotActivation] = []
     for f in ordered:

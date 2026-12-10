@@ -929,8 +929,10 @@ class LedgerExecutor:
                                lost: Collection[int]) -> None:
         """A RELOCATE's compensation: one step per original step that may
         have moved its file, latest first. Every file leaves the new folder
-        for ``prepared/`` before any goes back to the old one, so a shift
-        inside one folder never meets its own files' names on the way back."""
+        for ``prepared/``, under the staging name its first step gave it,
+        before any goes back to the old one, so a shift inside one folder
+        never meets its own files' names on the way back, in ``prepared/``
+        or in the folder."""
         touched = [s for s in steps if s.original and s.state not in (StepState.PENDING, StepState.SKIPPED)
                    and s.file_ref not in lost]
         for step in sorted(touched, key=lambda s: -s.seq):
