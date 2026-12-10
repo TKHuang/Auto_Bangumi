@@ -55,3 +55,21 @@ describe('apiBangumi.updateRule', () => {
     expect(res).toEqual({ msg_en: 'ok', msg_zh: '好' });
   });
 });
+
+describe('apiBangumi.updateRule moving the files', () => {
+  it('keeps the move a 202 saved row carries', async () => {
+    const relocating = { op_id: 7, state: 'planned', done: 0, total: 3 };
+    vi.mocked(axios.patch).mockResolvedValue({
+      data: {
+        msg_en: 'Moving',
+        msg_zh: '搬',
+        data: { id: 5, filter: '', rss_link: '', season: 1, relocating },
+      },
+    });
+
+    const res = await apiBangumi.updateRule(5, { ...ruleTemplate, id: 5 });
+
+    expect(res.data?.relocating).toEqual(relocating);
+    expect(res.data?.season).toBe(1);
+  });
+});

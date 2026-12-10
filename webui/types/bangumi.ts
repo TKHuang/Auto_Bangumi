@@ -35,6 +35,30 @@ export interface BangumiRule {
   version?: number;
   series_version?: number;
   custom_save_path?: boolean;
+  // With the file ledger: the op that moves the show's files to the Season
+  // folder its new title, season, year or offset names (null: none).
+  relocating?: RelocateProgress | null;
+}
+
+/** One Season folder of a show, as a relocate names it. */
+export interface RelocatePlace {
+  title: string;
+  season: number;
+  year: number | null;
+  offset: number;
+  path: string;
+}
+
+/** `services/relocate.py` `progress`: a RELOCATE op of a card's show. */
+export interface RelocateProgress {
+  op_id: number;
+  state: string;
+  error_code: string | null;
+  done: number;
+  total: number;
+  from: RelocatePlace;
+  to: RelocatePlace;
+  cleanup: string | null;
 }
 
 export interface BangumiAPI extends Omit<BangumiRule, 'filter' | 'rss_link'> {

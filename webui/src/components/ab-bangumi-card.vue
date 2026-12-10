@@ -18,6 +18,8 @@ const props = withDefaults(
 
 defineEmits(['click', 'select']);
 
+const { t } = useMyI18n();
+
 const countTagType = computed(() => {
   const { completed_count, episode_count } = props.bangumi;
   // null: a server without counts; never colour-hint an unknown state.
@@ -25,6 +27,24 @@ const countTagType = computed(() => {
   if (completed_count >= episode_count) return 'active';
   if (completed_count > 0) return 'notify';
   return 'inactive';
+});
+
+/** The show's files are moving to a new Season folder, or the move waits
+ * for the owner under Needs you. */
+const relocateTag = computed(() => {
+  const moving = props.bangumi.relocating;
+  if (!moving) return null;
+  if (moving.state === 'needs_owner') {
+    return { type: 'warn' as const, title: t('homepage.relocating.paused') };
+  }
+  return {
+    type: 'notify' as const,
+    title: t('homepage.relocating.moving', {
+      done: moving.done,
+      total: moving.total,
+      season: moving.to.season,
+    }),
+  };
 });
 
 const countTitle = computed(() => {
@@ -116,6 +136,12 @@ const countTitle = computed(() => {
         <div text-h3 truncate>{{ bangumi.official_title }}</div>
 
         <div flex="~ wrap col" pc:flex-row gap-5>
+          <ab-tag
+            v-if="relocateTag"
+            :title="relocateTag.title"
+            :type="relocateTag.type"
+            data-testid="card-relocating"
+          />
           <ab-tag
             v-if="bangumi.episode_count > 0 && !bangumi.deleted"
             :title="countTitle"

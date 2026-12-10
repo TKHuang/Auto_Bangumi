@@ -48,7 +48,12 @@ const heldInRecovery = computed(
     props.op.in_recovery.length > 0
 );
 
+const relocate = computed(() =>
+  props.op.kind === 'relocate' ? (props.op.relocate ?? null) : null
+);
+
 const title = computed(() => {
+  if (relocate.value) return relocate.value.from.title;
   if (props.entry) {
     return `${props.entry.show.title} ${props.entry.episode.label}`;
   }
@@ -155,7 +160,15 @@ const files = computed(() => {
       <strong>{{
         $t('ledger.op.name_taken.title', { name: nameTaken })
       }}</strong>
-      <div>{{ $t('ledger.op.name_taken.body') }}</div>
+      <div>
+        {{
+          $t(
+            relocate
+              ? 'ledger.op.name_taken.relocate_body'
+              : 'ledger.op.name_taken.body'
+          )
+        }}
+      </div>
       <div v-if="op.actions.includes('discard')">
         {{ $t('ledger.op.name_taken.choose') }}
       </div>
@@ -171,6 +184,19 @@ const files = computed(() => {
       <div>
         <dt>{{ $t('ledger.facts.effect') }}</dt>
         <dd>{{ $t(`ledger.effect.${op.kind}`) }}</dd>
+      </div>
+      <div v-if="relocate" data-testid="op-relocate">
+        <dt>{{ $t('ledger.facts.relocate') }}</dt>
+        <dd>
+          {{
+            $t('ledger.op.relocate_from_to', {
+              from: relocate.from.path,
+              to: relocate.to.path,
+              done: relocate.done,
+              total: relocate.total,
+            })
+          }}
+        </dd>
       </div>
       <div data-testid="op-playable">
         <dt>{{ $t('ledger.facts.playable') }}</dt>
@@ -269,7 +295,7 @@ const files = computed(() => {
         data-testid="op-put-back"
         @click="emit('answer', 'rollback')"
       >
-        {{ $t('ledger.op.put_back') }}
+        {{ $t(relocate ? 'ledger.op.move_back' : 'ledger.op.put_back') }}
       </button>
       <span v-if="unconfirmed" class="lg-file__meta">
         {{ $t('ledger.op.reread_hint') }}

@@ -106,7 +106,13 @@
       "season": "季度",
       "year": "年份",
       "yes_btn": "是",
-      "episode_versions": "剧集版本"
+      "episode_versions": "剧集版本",
+      "relocating_note": "后台正在依序把这部番的文件搬到第 {season} 季文件夹（已完成 {done}/{total} 步）。搬完，或在「需要处理」里退回后，才能再改标题、年份、季度和偏移。",
+      "check_old_videos": "先确认旧视频"
+    },
+    "relocating": {
+      "moving": "搬移中 {done}/{total} → S{season}",
+      "paused": "搬移暂停：请看「需要处理」"
     }
   },
   "log": {
@@ -1186,7 +1192,8 @@
       "reject": "丢掉版本",
       "switch": "切换版本",
       "purge": "删除卡片文件",
-      "restore": "历史还原"
+      "restore": "历史还原",
+      "relocate": "搬移整季"
     },
     "effect": {
       "place": "把新下载的视频放到季文件夹的正式位置。",
@@ -1194,7 +1201,8 @@
       "reject": "把不要的版本丢进回收站。",
       "switch": "让版本架上的版本成为正式视频，现用视频收进 .versions/。",
       "purge": "把这张卡片下载的文件移到回收站。",
-      "restore": "把旧换版移到回收站的正式视频从回收站还原。"
+      "restore": "把旧换版移到回收站的正式视频从回收站还原。",
+      "relocate": "把这部番已放好的文件逐个搬到新标题、季度、年份或偏移对应的季文件夹，并按新集数改名。最后一个文件核实到位后，卡片才会切换。"
     },
     "facts": {
       "effect": "这次要做什么",
@@ -1204,7 +1212,8 @@
       "open": "还没有完成。",
       "recorded": "账本最后核实",
       "observed": "最后一次读到",
-      "step": "这一步"
+      "step": "这一步",
+      "relocate": "从 → 到"
     },
     "playable": {
       "new_verified": "账本已核实新版本在正式位置。",
@@ -1217,7 +1226,8 @@
       "restore_unconfirmed": "无法确认：文件可能还在回收站，也可能已经出现在季文件夹。就算出现了，也不代表还原完成。",
       "not_placed": "账本记录：新下载的视频还没有放到正式位置。",
       "unaffected": "这次操作不碰正式视频。",
-      "unknown": "账本无法判断。"
+      "unknown": "账本无法判断。",
+      "relocating": "已核实在旧季或新季文件夹里的文件可以播放；停在这次操作暂存区的文件，要等搬移继续或退回后才能播放。"
     },
     "place": {
       "inbox": "收件匣",
@@ -1281,8 +1291,11 @@
       "name_taken": {
         "title": "季文件夹里已经有一个叫「{name}」的文件。",
         "body": "所以这次下载没有搬进去。没有覆盖或删除任何文件。",
-        "choose": "可以保留现有文件并放弃这次下载；或在 PikPak 处理好那个文件后再重试。"
-      }
+        "choose": "可以保留现有文件并放弃这次下载；或在 PikPak 处理好那个文件后再重试。",
+        "relocate_body": "所以这个文件没有搬过去。没有覆盖或删除任何文件。"
+      },
+      "relocate_from_to": "{from} → {to}（已完成 {done}/{total} 步）",
+      "move_back": "把文件搬回原处"
     },
     "problem": {
       "ambiguous_episode": "认不出这些视频是哪一集，请你指定。",

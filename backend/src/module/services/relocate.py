@@ -276,7 +276,8 @@ def _refusal(code: str, status: int, en: str, zh: str, **data: Any) -> ResponseM
 
 def _blocked(blocks: list[Block]) -> ResponseModel:
     first = blocks[0]
-    return _refusal(first.code, first.status, "; ".join(b.detail for b in blocks) + ". Nothing was saved.",
+    en = "; ".join(b.detail for b in blocks)
+    return _refusal(first.code, first.status, en[:1].upper() + en[1:] + ". Nothing was saved.",
                     "；".join(b.detail_zh for b in blocks) + "。本次修改未保存。",
                     blocks=[b.code for b in blocks])
 
@@ -551,9 +552,9 @@ class RelocateService:
                    "background; new episodes of the show wait in the inbox until it is done.",
             msg_zh=f"已开始在后台把 {edit.title} 的 {len(survey.files)} 个文件依序搬到 {survey.dst_season_path}；"
                    "搬完之前这部番的新集数会先留在收件匣。",
-            data={"relocating": {"op_id": op_id, "state": OpState.PLANNED.value, "done": 0, "total": steps,
-                                 "to": {"title": edit.title, "season": edit.season, "year": edit.year,
-                                        "offset": edit.offset}}})
+            data={"relocating": {"op_id": op_id, "state": OpState.PLANNED.value, "error_code": None, "done": 0,
+                                 "total": steps, "from": _place_json(rel.src), "to": _place_json(rel.dst),
+                                 "cleanup": None}})
 
 
 

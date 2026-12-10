@@ -212,3 +212,90 @@ describe('a refused move of the old video onto the shelf', () => {
     expect(row).not.toContain('ops/3/');
   });
 });
+
+describe('a stopped relocate on the op card', () => {
+  beforeEach(() => setActivePinia(createPinia()));
+
+  const placed = makeFile({
+    file_ref: 4,
+    file_id: 'F000011',
+    name: 'Show S01E03.mkv',
+    placement: 'official',
+  });
+
+  function relocateStop(overrides: Partial<WaitingOp> = {}): WaitingOp {
+    return seasonStop({
+      kind: 'relocate',
+      error_code: 'name_taken',
+      error_detail: 'step 2: a file is already named Show S02E03.mkv',
+      name_taken: 'Show S02E03.mkv',
+      in_recovery: [],
+      steps: [
+        {
+          seq: 1,
+          action: 'move',
+          state: 'failed',
+          required: true,
+          detail: null,
+          to_placement: 'official',
+          compensates: null,
+          file: placed,
+        },
+      ],
+      actions: ['retry', 'rollback'],
+      relocate: {
+        op_id: 1,
+        state: 'needs_owner',
+        error_code: 'name_taken',
+        done: 1,
+        total: 4,
+        from: {
+          title: 'Show',
+          season: 1,
+          year: null,
+          offset: 0,
+          path: '/Bangumi/Show/Season 1',
+        },
+        to: {
+          title: 'Show',
+          season: 2,
+          year: null,
+          offset: 0,
+          path: '/Bangumi/Show/Season 2',
+        },
+        cleanup: null,
+      },
+      ...overrides,
+    });
+  }
+
+  it('names the show, both folders and how far the move got', () => {
+    const card = mount(LedgerOpCard, {
+      global: { plugins: [useMyI18n().i18n] },
+      props: { op: relocateStop() },
+    });
+    expect(card.text()).toContain('搬移整季');
+    expect(card.get('[data-testid="op-relocate"]').text()).toContain(
+      '/Bangumi/Show/Season 1 → /Bangumi/Show/Season 2（已完成 1/4 步）'
+    );
+    expect(card.get('[data-testid="op-playable"]').text()).toContain(
+      '停在这次操作暂存区的文件'
+    );
+  });
+
+  it('says the file was not moved, and offers retry or moving the files back', () => {
+    const card = mount(LedgerOpCard, {
+      global: { plugins: [useMyI18n().i18n] },
+      props: { op: relocateStop() },
+    });
+    const note = card.get('[data-testid="op-name-taken"]').text();
+    expect(note).toContain('Show S02E03.mkv');
+    expect(note).toContain('这个文件没有搬过去');
+    expect(note).not.toContain('这次下载');
+    expect(card.get('[data-testid="op-retry"]').text()).toBe('重试');
+    expect(card.get('[data-testid="op-put-back"]').text()).toBe(
+      '把文件搬回原处'
+    );
+    expect(card.find('[data-testid="op-discard"]').exists()).toBe(false);
+  });
+});

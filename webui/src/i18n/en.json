@@ -106,7 +106,13 @@
       "season": "Season",
       "year": "Year",
       "yes_btn": "Yes",
-      "episode_versions": "Episode versions"
+      "episode_versions": "Episode versions",
+      "relocating_note": "Moving this show's files to Season {season} in the background ({done}/{total} steps done). Title, year, season and offset can be edited again once the move finishes or is rolled back under Needs you.",
+      "check_old_videos": "Confirm the old videos"
+    },
+    "relocating": {
+      "moving": "Moving {done}/{total} → S{season}",
+      "paused": "Move paused: see Needs you"
     }
   },
   "log": {
@@ -1186,7 +1192,8 @@
       "reject": "Rejection",
       "switch": "Switch",
       "purge": "Card file deletion",
-      "restore": "Historical restore"
+      "restore": "Historical restore",
+      "relocate": "Move season"
     },
     "effect": {
       "place": "Put a new download under the official name in the Season folder.",
@@ -1194,7 +1201,8 @@
       "reject": "Move the unwanted version to the trash.",
       "switch": "Make a shelved version official and keep the video in use in .versions/.",
       "purge": "Move the files this card downloaded to the trash.",
-      "restore": "Take back from the trash the official video an old swap removed."
+      "restore": "Take back from the trash the official video an old swap removed.",
+      "relocate": "Move every placed file of this show, one by one, to the Season folder its new title, season, year or offset names, renaming each episode. The card switches only after the last file is verified there."
     },
     "facts": {
       "effect": "What this does",
@@ -1204,7 +1212,8 @@
       "open": "Not finished.",
       "recorded": "Last verified",
       "observed": "Last read",
-      "step": "This step"
+      "step": "This step",
+      "relocate": "From → to"
     },
     "playable": {
       "new_verified": "The ledger verified the new version under the official name.",
@@ -1217,7 +1226,8 @@
       "restore_unconfirmed": "Unknown: the file may still be in the trash or may already show in the Season folder. Showing there does not mean the restore finished.",
       "not_placed": "Ledger record: the new download is not under the official name yet.",
       "unaffected": "This operation does not touch the official video.",
-      "unknown": "The ledger cannot tell."
+      "unknown": "The ledger cannot tell.",
+      "relocating": "A file the ledger verified in the old or the new Season folder plays; a file waiting in this operation's holding folder plays again once the move goes on or is rolled back."
     },
     "place": {
       "inbox": "inbox",
@@ -1281,8 +1291,11 @@
       "name_taken": {
         "title": "A file named “{name}” already exists in the season folder.",
         "body": "So this download was not moved in. Nothing was overwritten or deleted.",
-        "choose": "Keep the existing file and discard this download, or retry after you dealt with that file in PikPak."
-      }
+        "choose": "Keep the existing file and discard this download, or retry after you dealt with that file in PikPak.",
+        "relocate_body": "So this file was not moved there. Nothing was overwritten or deleted."
+      },
+      "relocate_from_to": "{from} → {to} ({done}/{total} steps done)",
+      "move_back": "Move the files back"
     },
     "problem": {
       "ambiguous_episode": "The episode of these videos cannot be told. Set it.",

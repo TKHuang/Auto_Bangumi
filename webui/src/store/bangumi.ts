@@ -3,6 +3,14 @@ import { ruleTemplate } from '#/bangumi';
 import type { Shown } from '#/shown';
 import { cardsShown, isStaleView, onStaleView } from '@/utils/stale-view';
 
+/** The 409s of a card edit whose message the owner reads as it is. */
+const UPDATE_CONFLICTS = new Set([
+  'version_conflict',
+  'folder_taken',
+  'relocating',
+  'op_in_flight',
+]);
+
 /** How long a read of the list answers for a return to the page. */
 const LIST_TTL = 10_000;
 
@@ -14,9 +22,14 @@ export const useBangumiStore = defineStore('bangumi', () => {
   const editRule = reactive<{
     show: boolean;
     item: BangumiRule;
+    /** Why the server refused the last Apply of a title, season, year or
+     * offset change that would move the show's files (422), shown in the
+     * popup with what the owner can do. */
+    refusal: { code: string; message: string } | null;
   }>({
     show: false,
     item: ruleTemplate,
+    refusal: null,
   });
 
   const selectMode = ref(false);
@@ -116,19 +129,24 @@ export const useBangumiStore = defineStore('bangumi', () => {
     // axios said the page was out of date and the list reloads.
     if (isStaleView(error)) return;
     if (error?.status === 409) {
-      if (
-        error?.error_type === 'version_conflict' ||
-        error?.error_type === 'needs_reseason' ||
-        error?.error_type === 'folder_taken'
-      ) {
+      if (UPDATE_CONFLICTS.has(error?.error_type)) {
         // The server says what was kept, e.g. where the files were moved,
-        // why the files of a ledger show cannot move yet, or which show
-        // already has the folder. The popup stays open so the owner can put
-        // the old values back.
+        // that the show's files are being moved, or which show already has
+        // the folder. The popup stays open so the owner can put the old
+        // values back.
         message.error(returnUserLangMsg(error) || t('notify.version_conflict'));
         return;
       }
       showRenameBusy(error);
+      return;
+    }
+    // axios hands a 422 back as the answer's body, with no status.
+    if (error?.status === undefined && error?.error_type) {
+      // A move of the show's files the ledger cannot make yet: nothing was
+      // saved, and the popup says what to do first.
+      const text = returnUserLangMsg(error) || t('notify.update_failed');
+      editRule.refusal = { code: error.error_type, message: text };
+      message.error(text);
       return;
     }
     // updateRule suppresses the axios toast; it still shows these itself.
@@ -146,7 +164,12 @@ export const useBangumiStore = defineStore('bangumi', () => {
 
   const update = useApi(apiBangumi.updateRule, {
     showMessage: true,
+    onBeforeExecute() {
+      editRule.refusal = null;
+    },
     onSuccess(res) {
+      // A 202 saved row carries the move it opened (`relocating`), so the
+      // card shows it at once.
       if (res.data) keepSaved(res.data);
       refreshData();
     },
@@ -205,6 +228,7 @@ export const useBangumiStore = defineStore('bangumi', () => {
 
   function openEditPopup(data: BangumiRule) {
     editRule.show = true;
+    editRule.refusal = null;
     // The popup edits a copy, so the card keeps what is saved until a save
     // succeeds.
     editRule.item = {

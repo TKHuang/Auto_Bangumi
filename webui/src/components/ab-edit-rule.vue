@@ -13,10 +13,13 @@ const props = withDefaults(
   defineProps<{
     renameInProgress?: boolean;
     busy?: boolean;
+    /** Why the server refused the last Apply that would move the files. */
+    refusal?: { code: string; message: string } | null;
   }>(),
   {
     renameInProgress: false,
     busy: false,
+    refusal: null,
   }
 );
 
@@ -49,6 +52,9 @@ const deleteFileDialog = reactive<{
 });
 
 const showTorrents = ref(false);
+const relocating = computed(() => rule.value.relocating ?? null);
+/** Old episodes to confirm first: the card's episode versions list them. */
+const needsBinding = computed(() => props.refusal?.code === 'legacy_unbound');
 const showVersions = ref(false);
 const renameInProgress = computed(() => props.renameInProgress);
 
@@ -152,7 +158,40 @@ const boxSize = computed(() => {
     </div>
 
     <div v-else space-y-12>
-      <ab-rule v-model:rule="rule"></ab-rule>
+      <ab-rule v-model:rule="rule" :location-locked="!!relocating"></ab-rule>
+
+      <div
+        v-if="relocating"
+        class="relocate-note"
+        role="status"
+        data-testid="rule-relocating"
+      >
+        {{
+          $t('homepage.rule.relocating_note', {
+            done: relocating.done,
+            total: relocating.total,
+            season: relocating.to.season,
+          })
+        }}
+      </div>
+
+      <div
+        v-if="refusal && !relocating"
+        class="relocate-note relocate-note--warn"
+        role="alert"
+        data-testid="rule-refusal"
+      >
+        <div>{{ refusal.message }}</div>
+        <button
+          v-if="needsBinding"
+          type="button"
+          class="vs-btn vs-btn--primary vs-btn--small relocate-note__action"
+          data-testid="rule-refusal-versions"
+          @click="() => (showVersions = true)"
+        >
+          {{ $t('homepage.rule.check_old_videos') }}
+        </button>
+      </div>
 
       <ab-subscription-source
         :bangumi-id="rule.id"
@@ -301,6 +340,26 @@ const boxSize = computed(() => {
 </template>
 
 <style scoped lang="scss">
+.relocate-note {
+  padding: 8px 12px;
+  border-radius: 8px;
+  font-size: 12px;
+  line-height: 1.6;
+  color: #3f3180;
+  background: #eee5f4;
+  border: 1px solid #d6c8ec;
+}
+
+.relocate-note--warn {
+  color: #892f2f;
+  background: #fff1f1;
+  border-color: #f3c4c4;
+}
+
+.relocate-note__action {
+  margin-top: 6px;
+}
+
 .action-section {
   --action-primary: #4e3c94;
   --action-primary-deep: #281e52;

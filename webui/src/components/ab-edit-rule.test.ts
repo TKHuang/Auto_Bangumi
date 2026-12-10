@@ -91,3 +91,85 @@ describe('ab-edit-rule delete or disable in English', () => {
     wrapper.unmount();
   });
 });
+
+describe('ab-edit-rule and a move of the files', () => {
+  const moving = {
+    op_id: 7,
+    state: 'running',
+    error_code: null,
+    done: 1,
+    total: 3,
+    from: {
+      title: 'Show',
+      season: 1,
+      year: null,
+      offset: 0,
+      path: '/Bangumi/Show/Season 1',
+    },
+    to: {
+      title: 'Show',
+      season: 2,
+      year: null,
+      offset: 0,
+      path: '/Bangumi/Show/Season 2',
+    },
+    cleanup: null,
+  };
+
+  function mountWith(props: Record<string, unknown>) {
+    return mount(AbEditRule, {
+      props: { show: true, rule: { ...ruleTemplate, id: 5 }, ...props },
+      global: {
+        components: { AbButtonMulti },
+        stubs: {
+          AbPopup: PopupStub,
+          AbButton: ButtonStub,
+          AbRule: true,
+          AbBangumiTorrents: true,
+          AbEpisodeVersions: true,
+          AbSubscriptionSource: true,
+        },
+        mocks: { $t: (key: string) => key },
+      },
+    });
+  }
+
+  it('says the files are moving and locks the location fields', () => {
+    const wrapper = mountWith({
+      rule: { ...ruleTemplate, id: 5, relocating: moving },
+    });
+    expect(wrapper.find('[data-testid="rule-relocating"]').exists()).toBe(true);
+    expect(
+      wrapper.findComponent({ name: 'AbRule' }).props('locationLocked')
+    ).toBe(true);
+  });
+
+  it('shows a legacy_unbound refusal with a way to the episode versions', async () => {
+    const wrapper = mountWith({
+      refusal: { code: 'legacy_unbound', message: 'Confirm the old videos.' },
+    });
+    const note = wrapper.get('[data-testid="rule-refusal"]');
+    expect(note.text()).toContain('Confirm the old videos.');
+    expect(
+      wrapper.findComponent({ name: 'AbEpisodeVersions' }).props('show')
+    ).toBe(false);
+
+    await wrapper.get('[data-testid="rule-refusal-versions"]').trigger('click');
+
+    expect(
+      wrapper.findComponent({ name: 'AbEpisodeVersions' }).props('show')
+    ).toBe(true);
+  });
+
+  it('shows another refusal with no button', () => {
+    const wrapper = mountWith({
+      refusal: { code: 'episode_below_one', message: 'Episode 0.' },
+    });
+    expect(wrapper.get('[data-testid="rule-refusal"]').text()).toContain(
+      'Episode 0.'
+    );
+    expect(wrapper.find('[data-testid="rule-refusal-versions"]').exists()).toBe(
+      false
+    );
+  });
+});

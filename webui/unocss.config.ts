@@ -97,6 +97,10 @@ export default defineConfig({
                      px-12 text-main text-right
                      rounded-6 shadow-inset
                      border-1 border-black hover:border-color-[#7A46AE]
+                     disabled:bg-[#F1EEF6] disabled:text-[#6B6385]
+                     disabled:border-color-[#C9C3D9]
+                     disabled:hover:border-color-[#C9C3D9]
+                     disabled:cursor-not-allowed
                     `,
 
       'input-error': 'border-color-[#CA0E0E]',

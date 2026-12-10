@@ -46,3 +46,31 @@ describe('ab-rule offset', () => {
     expect(rule.offset).toBe(-12);
   });
 });
+
+describe('ab-rule while the show is being moved', () => {
+  it('locks title, year, season and offset, and nothing else', () => {
+    const wrapper = mount(AbRule, {
+      props: { rule: { ...ruleTemplate, id: 5 }, locationLocked: true },
+      global: { stubs: { NDynamicTags: true } },
+    });
+
+    for (const label of [
+      'homepage.rule.official_title',
+      'homepage.rule.year',
+      'homepage.rule.season',
+      'homepage.rule.offset',
+    ]) {
+      expect(field(wrapper, label).disabled).toBe(true);
+    }
+  });
+
+  it('leaves them editable otherwise', () => {
+    const wrapper = mount(AbRule, {
+      props: { rule: { ...ruleTemplate, id: 5 } },
+      global: { stubs: { NDynamicTags: true } },
+    });
+
+    expect(field(wrapper, 'homepage.rule.season').disabled).toBe(false);
+    expect(field(wrapper, 'homepage.rule.offset').disabled).toBe(false);
+  });
+});

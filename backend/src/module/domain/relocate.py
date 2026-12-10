@@ -218,9 +218,9 @@ def relocate_blocks(slots: Sequence[SlotFacts], *, series_season: int, delta: in
         blocks.append(Block(
             "legacy_unbound", 422,
             f"{count} episode(s) are videos from before the file ledger whose file is not confirmed yet "
-            f"({keys}). Confirm them under Old videos in the version center first, then change the season.",
-            f"有 {count} 集是文件账本之前下载的旧文件，还没确认是哪个文件（{keys}）。"
-            "请先到版本中心的“旧文件”核对并确认，之后再修改季度。"))
+            f"({keys}); confirm them under Old videos in the version center first, then change the season",
+            f"有 {count} 集是文件账本之前下载的旧文件，还没确认是哪个文件（{keys}），"
+            "请先到版本中心的“旧文件”核对并确认，之后再修改季度"))
     if unaccounted:
         names = ", ".join(repr(n) for n in unaccounted[:3])
         blocks.append(Block(

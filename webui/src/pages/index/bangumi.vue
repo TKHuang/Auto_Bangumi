@@ -142,6 +142,7 @@ onBeforeRouteLeave(() => {
         v-model:rule="editRule.item"
         :rename-in-progress="isRenaming(editRule.item.id)"
         :busy="ruleBusy"
+        :refusal="editRule.refusal"
         @enable="(id) => enableRule(id)"
         @retrigger-rename="(id) => retriggerRename(id)"
         @backfill-source="(id) => backfillSource(id)"

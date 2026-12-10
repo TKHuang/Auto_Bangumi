@@ -286,7 +286,7 @@ class TestRefusals:
     with nothing saved."""
 
     @staticmethod
-    async def refused(ow: Mover, torrent, code: str, status: int, **changes) -> None:
+    async def refused(ow: Mover, torrent, code: str, status: int, **changes):
         before = ((await ow.series()).season, (await ow.card(await ow.card_of(torrent))).offset,
                   sorted(await ow.slots()), len(await ow.ops()))
         writes = len(ow.drive.write_calls)
@@ -296,6 +296,7 @@ class TestRefusals:
                  sorted(await ow.slots()), len(await ow.ops()))
         assert after == before
         assert ow.drive.write_calls[writes:] == []
+        return answer
 
     async def test_relocating(self, ow):
         torrent, op, _ = await _stopped_on_a_name(ow)
@@ -319,7 +320,16 @@ class TestRefusals:
 
     async def test_legacy_unbound(self, ow):
         old = await ow.old_episode(3)
-        await self.refused(ow, old.torrent, "legacy_unbound", 422, season=2)
+        answer = await self.refused(ow, old.torrent, "legacy_unbound", 422, season=2)
+        assert answer.msg_en.startswith("1 episode(s) are videos from before the file ledger")
+        assert answer.msg_en.endswith("then change the season. Nothing was saved.")
+        assert answer.msg_zh.endswith("之后再修改季度。本次修改未保存。")
+
+    async def test_a_refusal_reads_as_one_sentence(self, ow):
+        torrent, _ = await ow.placed()
+        answer = await self.refused(ow, torrent, "episode_below_one", 422, offset=-5)
+        assert answer.msg_en.startswith("The offset change -5 puts E03 at episode 0 or below")
+        assert answer.msg_en.endswith(". Nothing was saved.")
 
     async def test_unaccounted_downloads(self, ow):
         torrent, _ = await ow.placed()

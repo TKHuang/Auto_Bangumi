@@ -641,6 +641,7 @@ export type Playable =
   | 'restore_unconfirmed'
   | 'not_placed'
   | 'unaffected'
+  | 'relocating'
   | 'unknown';
 
 /**
@@ -650,6 +651,7 @@ export type Playable =
  */
 export function playableState(op: WaitingOp): Playable {
   if (op.kind === 'reject') return 'unaffected';
+  if (op.kind === 'relocate') return 'relocating';
   if (op.kind === 'purge') return 'unknown';
   const videos = op.steps.filter((s) => s.file.kind === 'video');
   if (op.kind === 'restore') {

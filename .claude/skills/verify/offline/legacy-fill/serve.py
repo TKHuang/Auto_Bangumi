@@ -6,7 +6,7 @@ real PikPak downloader and session constructors raise. Run it only inside
 the network sandbox (``features/legacy-fill.md``), from a fresh empty
 working directory, with ``PYTHONPATH=<checkout>/backend/src``.
 
-    serve.py PORT [--ui DIST] [--qb] [--item25] [--item27] [--unmatched] [--item31] [--card-status]
+    serve.py PORT [--ui DIST] [--qb] [--item25] [--item27] [--unmatched] [--item31] [--card-status] [--relocate]
 
 ``--ui`` serves a built WebUI (``webui/dist``); ``--qb`` sets the downloader
 to qBittorrent, where the ledger is off. ``--item25`` adds E12 (another old
@@ -48,7 +48,15 @@ from ``/__verify/cloud/...``: ``state/<n>/<state>`` (E<n>'s hash),
 ``answer``, ``hang`` (the scan waits until ``release``), ``fail`` (it
 raises), and ``scan`` (wakes ``cloud_status`` and waits for that run).
 ``/__verify/cloud/finish/<n>`` finishes the live download of E<n> in the
-drive; ``/__verify/recover/0`` then completes it."""
+drive; ``/__verify/recover/0`` then completes it.
+
+``--relocate`` seeds only one card of four placed episodes (E01–E04 in
+``Show/Season 1``) for a card edit that moves them (a RELOCATE op, Wave 2).
+A ``PATCH`` of its season answers 202 and opens the op; no scheduler runs,
+so each ``/__verify/recover/0`` is one ledger pass that moves it on.
+``/__verify/occupy-to/<n>`` first puts a file the ledger does not know
+under ``Show S02E<n>.mkv`` in ``Show/Season 2``, so the move of E<n> stops
+``name_taken`` and the op waits under Needs you."""
 
 import argparse
 import asyncio
@@ -72,6 +80,7 @@ parser.add_argument("--item27", action="store_true")
 parser.add_argument("--unmatched", action="store_true")
 parser.add_argument("--item31", action="store_true")
 parser.add_argument("--card-status", action="store_true")
+parser.add_argument("--relocate", action="store_true")
 args = parser.parse_args()
 assert not any(Path.cwd().iterdir()) or (Path.cwd() / "config").is_dir(), "start in a fresh directory"
 
@@ -165,7 +174,7 @@ from module.scheduler.engine import AsyncScheduler  # noqa: E402
 from module.scheduler.jobs import cloud_status as cloud_status_jobs  # noqa: E402
 from module.scheduler.jobs import rss_refresh  # noqa: E402
 from module.security.password import hash_password  # noqa: E402
-from module.services import card_status, torrent_status  # noqa: E402
+from module.services import bangumi_rules, card_status, torrent_status  # noqa: E402
 from module.services.inbox import InboxService  # noqa: E402
 from module.services.ledger_runtime import ledger_tick  # noqa: E402
 from module.services.name_holder import NameHolders, Outcome  # noqa: E402
@@ -177,6 +186,7 @@ for loaded in tuple(sys.modules.values()):
 assert torrent_status.create_downloader is make_general
 assert cloud_status_jobs.create_downloader is make_general
 ledger._drive = lambda: drive
+bangumi_rules._ledger_drive = lambda: drive
 
 BOUND = 6
 OLD_SUBTITLE = 3
@@ -189,7 +199,7 @@ async def fixture_lifespan(_app):
         await UserRepository(session).create({"username": "admin", "password": hash_password("adminadmin")})
         await session.commit()
         lib = Librarian(session, drive=drive)
-        for number in () if args.card_status else range(1, 13 if args.item25 else 12):
+        for number in () if args.card_status or args.relocate else range(1, 13 if args.item25 else 12):
             old = await lib.old_episode(number=number)
             if number != BOUND:
                 drive.vanish(old.file_id)
@@ -218,6 +228,8 @@ async def fixture_lifespan(_app):
             await item31(session, lib)
         if args.card_status:
             await card(session, lib)
+        if args.relocate:
+            await relocate(session, lib)
     drive.calls.clear()
     drive.write_calls.clear()
     scheduler = AsyncScheduler()
@@ -386,6 +398,16 @@ async def card(session, lib):
     program.cloud_status_job = counted
 
 
+async def relocate(session, lib):
+    """One card of four placed episodes in ``Show/Season 1``."""
+    first, attempt = await lib.placed("[C] Show - 01 [1080p].mkv", salt="relocate")
+    episodes[1] = {"torrent": first.id, "bangumi": first.bangumi_id, "attempt": attempt}
+    for number in (2, 3, 4):
+        torrent, later = await lib.later(first, f"[C] Show - {number:02d} [1080p].mkv")
+        await lib.tidy_attempt(later)
+        episodes[number] = {"torrent": torrent.id, "bangumi": first.bangumi_id, "attempt": later}
+
+
 app.router.lifespan_context = fixture_lifespan
 
 
@@ -475,6 +497,8 @@ async def control(action: str, number: int):
         drive.write_calls.clear()
     elif action == "occupy":
         return {"id": drive.put_file(season, f"Show S01E{number:02d}.mp4", size=321, mime_type="video/mp4")}
+    elif action == "occupy-to":
+        return {"id": drive.put_file(app.state.other_id, f"Show S02E{number:02d}.mkv", size=321, mime_type=MKV)}
     elif action == "subtitle":
         return {"id": drive.put_file(season, f"Show S01E{number:02d}.eng.srt", size=12, mime_type=SRT)}
     elif action == "unreadable":

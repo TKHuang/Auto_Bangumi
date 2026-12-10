@@ -7,9 +7,13 @@ const { t } = useMyI18n();
 const props = withDefaults(
   defineProps<{
     readonlyOfficialTitle?: boolean;
+    /** The show's files are being moved: its title, year, season and
+     * offset wait until the move finishes or is rolled back. */
+    locationLocked?: boolean;
   }>(),
   {
     readonlyOfficialTitle: false,
+    locationLocked: false,
   }
 );
 
@@ -24,7 +28,7 @@ const items = computed<SettingItem<BangumiRule>[]>(() => [
     type: 'input',
     prop: {
       type: 'text',
-      disabled: props.readonlyOfficialTitle,
+      disabled: props.readonlyOfficialTitle || props.locationLocked,
     },
   },
   {
@@ -34,6 +38,7 @@ const items = computed<SettingItem<BangumiRule>[]>(() => [
     css: 'w-72',
     prop: {
       type: 'text',
+      disabled: props.locationLocked,
     },
   },
   {
@@ -43,6 +48,7 @@ const items = computed<SettingItem<BangumiRule>[]>(() => [
     css: 'w-72',
     prop: {
       type: 'number',
+      disabled: props.locationLocked,
     },
   },
   {
@@ -52,6 +58,7 @@ const items = computed<SettingItem<BangumiRule>[]>(() => [
     css: 'w-72',
     prop: {
       type: 'number',
+      disabled: props.locationLocked,
     },
     bottomLine: true,
   },

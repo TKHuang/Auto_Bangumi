@@ -4,6 +4,9 @@ import { mount } from '@vue/test-utils';
 import { describe, expect, it } from 'vitest';
 import AbBangumiCard from './ab-bangumi-card.vue';
 import { ruleTemplate } from '#/bangumi';
+import { useMyI18n } from '@/hooks/useMyI18n';
+
+await useMyI18n().ready;
 
 const TagStub = defineComponent({
   props: { title: String, loading: Boolean, type: String },
@@ -98,5 +101,54 @@ describe('ab-bangumi-card count tag', () => {
         .findAll('.tag')
         .map((t) => t.attributes('data-loading'))
     ).not.toContain('true');
+  });
+});
+
+describe('ab-bangumi-card relocate tag', () => {
+  const moving = {
+    op_id: 7,
+    state: 'running',
+    error_code: null,
+    done: 2,
+    total: 6,
+    from: {
+      title: 'Show',
+      season: 1,
+      year: null,
+      offset: 0,
+      path: '/Bangumi/Show/Season 1',
+    },
+    to: {
+      title: 'Show',
+      season: 2,
+      year: null,
+      offset: 0,
+      path: '/Bangumi/Show/Season 2',
+    },
+    cleanup: null,
+  };
+
+  it('shows no move tag on a card whose files stay put', () => {
+    const wrapper = mountCard({ deleted: false, relocating: null });
+    expect(wrapper.find('[data-testid="card-relocating"]').exists()).toBe(
+      false
+    );
+  });
+
+  it('shows a running move with its progress', () => {
+    const tag = mountCard({ deleted: false, relocating: moving }).get(
+      '[data-testid="card-relocating"]'
+    );
+    expect(tag.attributes('data-type')).toBe('notify');
+    expect(tag.text()).toContain('2/6');
+    expect(tag.text()).toContain('S2');
+  });
+
+  it('shows a move that waits for the owner as a warning', () => {
+    const tag = mountCard({
+      deleted: false,
+      relocating: { ...moving, state: 'needs_owner' },
+    }).get('[data-testid="card-relocating"]');
+    expect(tag.attributes('data-type')).toBe('warn');
   });
 });

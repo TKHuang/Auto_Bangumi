@@ -79,11 +79,11 @@ describe('bangumi store updateRule', () => {
     expect(useMessage().error).toHaveBeenCalledWith('notify.rename_busy');
   });
 
-  it('says why a show with downloads keeps its season, and keeps the popup open', async () => {
+  it('says the show is being moved, and keeps the popup open', async () => {
     vi.mocked(apiBangumi.updateRule).mockRejectedValue({
       status: 409,
-      error_type: 'needs_reseason',
-      msg_en: 'Show already has downloads. Nothing was saved.',
+      error_type: 'relocating',
+      msg_en: 'The files of card 1 are being moved to a new folder.',
       msg_zh: '',
     });
     const store = useBangumiStore();
@@ -92,9 +92,87 @@ describe('bangumi store updateRule', () => {
     await store.updateRule(1, { ...ruleTemplate, id: 1, season: 2 });
 
     expect(useMessage().error).toHaveBeenCalledWith(
-      'Show already has downloads. Nothing was saved.'
+      'The files of card 1 are being moved to a new folder.'
     );
     expect(store.editRule.show).toBe(true);
+    expect(store.editRule.refusal).toBeNull();
+  });
+
+  it('keeps a 422 refusal in the popup so it can say what to do first', async () => {
+    // utils/axios.ts rejects a 422 with the answer's body as it is.
+    vi.mocked(apiBangumi.updateRule).mockRejectedValue({
+      error_type: 'legacy_unbound',
+      msg_en: 'Confirm the old videos of Show under Episode versions first.',
+      msg_zh: '',
+    });
+    const store = useBangumiStore();
+    store.editRule.show = true;
+
+    await store.updateRule(1, { ...ruleTemplate, id: 1, season: 2 });
+
+    expect(store.editRule.show).toBe(true);
+    expect(store.editRule.refusal).toEqual({
+      code: 'legacy_unbound',
+      message: 'Confirm the old videos of Show under Episode versions first.',
+    });
+    expect(useMessage().error).toHaveBeenCalledWith(
+      'Confirm the old videos of Show under Episode versions first.'
+    );
+
+    vi.mocked(apiBangumi.updateRule).mockResolvedValue({
+      msg_en: 'ok',
+      msg_zh: '',
+    });
+    await store.updateRule(1, { ...ruleTemplate, id: 1, season: 2 });
+    expect(store.editRule.refusal).toBeNull();
+  });
+
+  it('opening another card forgets the last refusal', () => {
+    const store = useBangumiStore();
+    store.editRule.refusal = { code: 'legacy_unbound', message: 'x' };
+
+    store.openEditPopup({ ...ruleTemplate, id: 2 });
+
+    expect(store.editRule.refusal).toBeNull();
+  });
+
+  it('shows a 202 move on the card at once and closes the popup', async () => {
+    const moving = {
+      op_id: 7,
+      state: 'planned',
+      error_code: null,
+      done: 0,
+      total: 4,
+      from: {
+        title: 'Show',
+        season: 1,
+        year: null,
+        offset: 0,
+        path: '/Bangumi/Show/Season 1',
+      },
+      to: {
+        title: 'Show',
+        season: 2,
+        year: null,
+        offset: 0,
+        path: '/Bangumi/Show/Season 2',
+      },
+      cleanup: null,
+    };
+    vi.mocked(apiBangumi.getAll).mockReturnValueOnce(new Promise(() => {}));
+    vi.mocked(apiBangumi.updateRule).mockResolvedValue({
+      msg_en: 'Moving',
+      msg_zh: '',
+      data: { ...ruleTemplate, id: 1, relocating: moving },
+    });
+    const store = useBangumiStore();
+    store.bangumi = [{ ...ruleTemplate, id: 1 }];
+    store.openEditPopup({ ...ruleTemplate, id: 1 });
+
+    await store.updateRule(1, { ...ruleTemplate, id: 1, season: 2 });
+
+    expect(store.editRule.show).toBe(false);
+    expect(store.bangumi?.[0].relocating).toEqual(moving);
   });
 
   it('says which show already has the folder, and keeps the popup open', async () => {

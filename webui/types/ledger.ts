@@ -1,3 +1,5 @@
+import type { RelocateProgress } from './bangumi';
+
 /**
  * The file ledger's version center, as `backend/src/module/api/v1/ledger.py`
  * and `services/ledger_center.py` send it. Every time is a UTC ISO string
@@ -34,7 +36,7 @@ export type FileKind = 'video' | 'subtitle' | 'other' | 'unknown';
 export type StepState = 'pending' | 'sent' | 'verified' | 'failed' | 'skipped';
 
 export type OpKind =
-  'place' | 'replace' | 'reject' | 'switch' | 'purge' | 'restore';
+  'place' | 'replace' | 'reject' | 'switch' | 'purge' | 'restore' | 'relocate';
 
 export type OpState =
   | 'planned'
@@ -233,6 +235,8 @@ export interface WaitingOp extends LedgerOpSummary {
   actions: OpAction[];
   /** The file a `name_taken` stop read under the name the op wanted. */
   name_taken?: string | null;
+  /** A `relocate`: where the show moves from and to, and how far it got. */
+  relocate?: RelocateProgress;
 }
 
 export type AttemptAction =
