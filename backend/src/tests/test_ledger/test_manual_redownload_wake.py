@@ -22,6 +22,7 @@ from sqlalchemy import event, text
 from sqlalchemy.ext.asyncio import async_sessionmaker
 
 from module.api.v1 import bangumi, program, rss
+from module.api.v1 import ledger as ledger_api
 from module.concurrency.mutation import checked_entry, serialized
 from module.conf import settings
 from module.database.engine import set_sqlite_pragma
@@ -39,7 +40,7 @@ from module.services.inbox import (
     InboxService,
     InventoryNote,
 )
-from tests.inbox_helpers import LIBRARY, ledger_session
+from tests.inbox_helpers import INBOX, LIBRARY, ledger_session
 from tests.test_ledger.test_u4_fix1 import refuse_next_submit
 from tests.tidy_helpers import SEASON, Tidier
 
@@ -67,6 +68,8 @@ async def settled() -> None:
 async def world(tmp_path, monkeypatch):
     monkeypatch.setattr(settings.downloader, "type", "pikpak")
     monkeypatch.setattr(settings.bangumi_manage, "eps_complete", False)
+    monkeypatch.setattr(settings.downloader, "path", LIBRARY)
+    monkeypatch.setattr(settings.downloader, "inbox_path", INBOX)
     async with ledger_session(tmp_path / "manual-wake.db") as seed:
         event.listen(seed.bind.sync_engine, "connect", set_sqlite_pragma)
         assert (await seed.execute(text("PRAGMA journal_mode=WAL"))).scalar_one() == "wal"
@@ -94,6 +97,8 @@ async def world(tmp_path, monkeypatch):
         app = FastAPI()
         app.include_router(bangumi.router, prefix="/api/v1")
         app.include_router(rss.router, prefix="/api/v1")
+        app.include_router(ledger_api.router, prefix="/api/v1")
+        monkeypatch.setattr(ledger_api, "_drive", lambda: td.drive)
 
         async def db():
             async with factory() as session:
@@ -102,6 +107,8 @@ async def world(tmp_path, monkeypatch):
         app.dependency_overrides[bangumi.get_db_session] = db
         app.dependency_overrides[bangumi.get_current_user] = lambda: object()
         app.dependency_overrides[rss.get_current_user] = lambda: object()
+        app.dependency_overrides[ledger_api.get_db_session] = db
+        app.dependency_overrides[ledger_api.get_current_user] = lambda: object()
         async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app),
                                      base_url="http://fixture.invalid") as client:
             yield td, client
@@ -363,6 +370,51 @@ class TestADownloadInProgressIsNeverQueuedAgain:
         assert (old.id, old.problem) == (attempt.id, AttemptProblem.TASK_GONE)
         assert new.state is AttemptState.DOWNLOADING
         assert len(sends(td)) == 2
+
+    async def test_a_partial_file_left_by_a_gone_task_is_abandoned_then_downloaded_again(self, world):
+        """R1 (2026-12-13): the owner removed the task in PikPak and kept
+        its partial root in the attempt's folder. The attempt stays
+        ``downloading`` (the file is there), and 30 minutes on Needs you
+        offers Abandon; once abandoned the row reads ``missing`` and a
+        Download starts a new attempt. No cloud file is touched."""
+        td, client = world
+        torrent = await td.torrent(EP, length=700)
+        await queue(client, torrent.id)
+        await settled()
+        (attempt,) = await td.attempts()
+        td.drive._add(attempt.inbox_folder_id, EP, file_id=attempt.root_file_id, is_folder=False, size=300,
+                      complete=False)
+        assert await td.call("advance", attempt.id) is AttemptState.DOWNLOADING
+        del td.drive.tasks[attempt.pikpak_task_id]
+        assert await td.call("advance", attempt.id) is AttemptState.DOWNLOADING
+        assert (await client.get("/api/v1/ledger/attention")).json()["attempts"] == []
+        td.clock.tick(seconds=TASK_GONE_PATIENCE.total_seconds() + 1)
+
+        assert await td.call("advance", attempt.id) is AttemptState.DOWNLOADING
+        (item,) = (await client.get("/api/v1/ledger/attention")).json()["attempts"]
+        assert (item["attempt_id"], item["state"], item["problem"], item["actions"]) == (
+            attempt.id, "downloading", "task_gone", ["abandon"])
+        assert (await redownload(client, torrent.id)).status_code == 409
+        td.drive.write_calls.clear()
+
+        with checked_entry("needs-you: abandon"):
+            answer = await client.post(f"/api/v1/ledger/attempts/{attempt.id}/abandon")
+        assert answer.status_code == 200, answer.json()
+        old = (await td.attempts())[0]
+        assert old.state is AttemptState.ABANDONED
+        assert td.drive.write_calls == []
+        assert td.drive.live(attempt.root_file_id)
+        assert (await listed_row(client, torrent))["status"] == "missing"
+
+        await queue(client, torrent.id)
+        await settled()
+
+        old, new = await td.attempts()
+        assert (old.id, old.state) == (attempt.id, AttemptState.ABANDONED)
+        assert new.state is AttemptState.DOWNLOADING
+        assert len(sends(td)) == 1
+        assert [name for name, _ in td.drive.write_calls if name in ("trash", "move", "forget_task")] == []
+        assert td.drive.live(attempt.root_file_id)
 
     async def test_a_dispatch_that_finds_a_live_attempt_logs_it(self, world, caplog):
         td, client = world

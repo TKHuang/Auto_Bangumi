@@ -5,12 +5,15 @@ Needs you item and no way to abandon it, so the episode could never be
 downloaded again).
 
 ``_check_download`` starts a clock (``task_unseen_since``) when the task
-list leaves the task out while its root is not live in the folder; a
-listed task or a live root stops it. ``TASK_GONE_PATIENCE`` later, with
-the root not live and a full walk of the folder holding no file, the
+list leaves out the task while its root is not live in the folder, or is
+live there but not ready for inventory (a partial file, a folder short of
+its files); a listed task or a root ready in the folder stops it.
+``TASK_GONE_PATIENCE`` later, with the root not live and a full walk of
+the folder holding no file, the
 attempt fails ``task_gone`` and its torrent's one live slot
 (``uq_attempt_live``) is free. With a file in the folder, or a walk that
-is not full, it stays ``downloading`` with the problem ``task_gone`` and
+is not full, or a partial root, it stays ``downloading`` with the problem
+``task_gone`` and
 Needs you offers Abandon, which a ``downloading`` attempt now takes. A task
 never proven the attempt's own is dropped into the note and never
 forgotten, and the cleanup never trashes such a folder."""
@@ -34,6 +37,7 @@ from module.services.ledger_ops import Result
 from tests.inbox_helpers import Inbox, ledger_session
 
 EP49 = "[A] Show - 49 [1080p].mkv"
+FOLDER = "[A] Show - 49 [1080p]"
 PATIENCE = TASK_GONE_PATIENCE.total_seconds()
 
 
@@ -43,8 +47,8 @@ async def ib(tmp_path):
         yield Inbox(session)
 
 
-async def downloading(ib, name=EP49):
-    torrent = await ib.torrent(name, length=700)
+async def downloading(ib, name=EP49, files=None):
+    torrent = await ib.torrent(name, files, length=None if files else 700)
     attempt_id = await ib.call("submit", torrent.id)
     attempt = await ib.attempt(attempt_id)
     assert attempt.state is AttemptState.DOWNLOADING
@@ -76,10 +80,29 @@ async def attention(ib):
     return result
 
 
-def land_root(ib, attempt, *, complete=False):
+def land_root(ib, attempt, *, complete=False, size=300):
     """The task's root file appears in the attempt's folder (still downloading by default)."""
-    ib.drive._add(attempt.inbox_folder_id, EP49, file_id=attempt.root_file_id, is_folder=False, size=300,
+    ib.drive._add(attempt.inbox_folder_id, EP49, file_id=attempt.root_file_id, is_folder=False, size=size,
                   complete=complete)
+
+
+async def partly_landed(ib, kind):
+    """A download whose root lands in the attempt's folder not ready for
+    inventory: a partial file (``partial_file``), or the folder of a
+    folder torrent holding its one video still partial (``folder_short``).
+    Returns the torrent, the attempt and the IDs of what landed."""
+    if kind == "partial_file":
+        torrent, attempt = await downloading(ib)
+        land_root(ib, attempt, size=700)
+        return torrent, attempt, {attempt.root_file_id}
+    torrent, attempt = await downloading(ib, FOLDER, {EP49: 300})
+    folder = ib.drive._add(attempt.inbox_folder_id, FOLDER, file_id=attempt.root_file_id, is_folder=True)
+    return torrent, attempt, {folder, ib.drive.put_file(folder, EP49, size=300, complete=False)}
+
+
+def complete_all(ib, file_ids):
+    for file_id in file_ids:
+        ib.drive.nodes[file_id].complete = True
 
 
 async def task_gone_long(ib, attempt):
@@ -173,19 +196,6 @@ class TestTheClockStopsWhenTheTaskIsThere:
         row = await ib.attempt(attempt.id)
         assert (row.problem, _moment(note_of(row).task_unseen_since)) == (None, ib.clock())
 
-    async def test_a_root_live_in_the_folder_stops_the_clock(self, ib):
-        _, attempt = await downloading(ib)
-        del ib.drive.tasks[attempt.pikpak_task_id]
-        await advance(ib, attempt.id)
-        ib.clock.tick(seconds=PATIENCE - 60)
-        land_root(ib, attempt)
-
-        assert await advance(ib, attempt.id) is AttemptState.DOWNLOADING
-        ib.clock.tick(seconds=PATIENCE)
-        assert await advance(ib, attempt.id) is AttemptState.DOWNLOADING
-        row = await ib.attempt(attempt.id)
-        assert (row.problem, note_of(row).task_unseen_since) == (None, None)
-
     async def test_a_complete_root_in_the_folder_still_goes_to_inventory(self, ib):
         _, attempt = await downloading(ib)
         del ib.drive.tasks[attempt.pikpak_task_id]
@@ -194,6 +204,32 @@ class TestTheClockStopsWhenTheTaskIsThere:
         land_root(ib, attempt, complete=True)
 
         assert await advance(ib, attempt.id) in (AttemptState.INVENTORYING, AttemptState.COMPLETE)
+
+    @pytest.mark.parametrize("kind", ["partial_file", "folder_short"])
+    async def test_a_partial_root_that_completes_clears_task_gone_and_goes_to_inventory(self, ib, kind):
+        _, attempt, files = await partly_landed(ib, kind)
+        await task_gone_long(ib, attempt)
+        assert await advance(ib, attempt.id) is AttemptState.DOWNLOADING
+        assert (await ib.attempt(attempt.id)).problem is AttemptProblem.TASK_GONE
+        complete_all(ib, files)
+
+        assert await advance(ib, attempt.id) is AttemptState.COMPLETE
+        assert (await ib.attempt(attempt.id)).problem is None
+        assert (await attention(ib))["attempts"] == []
+
+    @pytest.mark.parametrize("kind", ["partial_file", "folder_short"])
+    async def test_a_task_listed_again_clears_task_gone_over_a_partial_root(self, ib, kind):
+        _, attempt, _ = await partly_landed(ib, kind)
+        task = ib.drive.tasks[attempt.pikpak_task_id]
+        await task_gone_long(ib, attempt)
+        assert await advance(ib, attempt.id) is AttemptState.DOWNLOADING
+        assert (await ib.attempt(attempt.id)).problem is AttemptProblem.TASK_GONE
+        ib.drive.tasks[task.task_id] = task
+
+        assert await advance(ib, attempt.id) is AttemptState.DOWNLOADING
+        row = await ib.attempt(attempt.id)
+        assert (row.problem, note_of(row).task_unseen_since, note_of(row).message) == (None, None, "")
+        assert (await attention(ib))["attempts"] == []
 
     async def test_a_listed_task_clears_an_earlier_task_gone_stop(self, ib):
         _, attempt = await downloading(ib)
@@ -226,6 +262,43 @@ class TestTheClockStopsWhenTheTaskIsThere:
 
 
 class TestAFolderNotProvenEmptyAsksTheOwner:
+    @pytest.mark.parametrize("kind", ["partial_file", "folder_short"])
+    async def test_a_partial_root_left_in_the_folder_asks_the_owner_after_the_patience(self, ib, kind):
+        """R1 (2026-12-13): the owner removed the task in PikPak and kept its
+        partial root in the attempt's folder. The live root stopped the
+        clock on every check while the root was never ready for inventory,
+        so the attempt stayed ``downloading`` for good, with no Needs you
+        item and every Download refused 409."""
+        torrent, attempt, files = await partly_landed(ib, kind)
+        assert await advance(ib, attempt.id) is AttemptState.DOWNLOADING
+        assert note_of(await ib.attempt(attempt.id)).root_verified
+        del ib.drive.tasks[attempt.pikpak_task_id]
+
+        assert await advance(ib, attempt.id) is AttemptState.DOWNLOADING
+        first = await ib.attempt(attempt.id)
+        assert (first.problem, _moment(note_of(first).task_unseen_since)) == (None, ib.clock())
+        ib.clock.tick(seconds=PATIENCE - 60)
+        assert await advance(ib, attempt.id) is AttemptState.DOWNLOADING
+        assert (await ib.attempt(attempt.id)).problem is None
+        assert (await attention(ib))["attempts"] == []
+        ib.clock.tick(seconds=120)
+
+        assert await advance(ib, attempt.id) is AttemptState.DOWNLOADING
+        row = await ib.attempt(attempt.id)
+        assert row.problem is AttemptProblem.TASK_GONE
+        assert "until the owner abandons it" in note_of(row).message
+        (item,) = (await attention(ib))["attempts"]
+        assert (item["state"], item["problem"], item["actions"]) == ("downloading", "task_gone", ["abandon"])
+        assert await advance(ib, attempt.id) is AttemptState.DOWNLOADING
+
+        assert (await abandon(ib, attempt.id)).result is Result.DONE
+        assert (await ib.attempt(attempt.id)).state is AttemptState.ABANDONED
+        assert await ib.repo.live_attempt(torrent.id) is None
+        assert not calls(ib, "trash") and not calls(ib, "forget_task") and not calls(ib, "move")
+        assert all(ib.drive.live(f) for f in files)
+        again = await ib.call("submit", torrent.id)
+        assert again is not None and again != attempt.id
+
     @pytest.mark.parametrize("why", ["a_file", "a_listing_not_full"])
     async def test_it_stays_downloading_under_needs_you_with_abandon(self, ib, why):
         torrent, attempt = await downloading(ib)
