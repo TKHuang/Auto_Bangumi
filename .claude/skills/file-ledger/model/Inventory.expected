@@ -20,3 +20,6 @@ NeverCleaned fail
 DownloadEnds pass
 NeverFailedTaskGone fail
 NeverAskedTaskGone fail
+PartialRootAsks pass
+NeverAskedPartialRoot fail
+NeverReadyAfterGone fail

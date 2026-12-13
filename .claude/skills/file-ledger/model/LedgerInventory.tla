@@ -101,14 +101,23 @@
    (_check_download -> _task_unseen): a downloading attempt whose task is
    gone that long walks its folder (any part of it, saying full or not,
    #5) and stats its root (live or not visible once an entry arrived, else
-   not live): a full walk showing no file and a root not live fail the
-   attempt task_gone; anything else leaves it downloading with the
-   problem task_gone for the owner (Needs you, Abandon). A root read live
-   stops the clock. OldDownloadEnds TRUE: before this fix, a downloading
-   attempt whose task left the list waited for good, holding the
-   torrent's one live attempt. A give-up on a walk that hid a file loses
-   nothing: the failed attempt's task never reads complete or error again,
-   so the cleanup never trashes its folder. *)
+   not live; ready for inventory, a complete file or a folder holding
+   every required entry, only once every required entry arrived, and a
+   read may still find it not ready): a root live and ready stops the
+   clock and goes to inventory; a full walk showing no file and a root not
+   live fail the attempt task_gone; anything else, a live root not ready
+   too (a partial file the removed task never finishes), leaves it
+   downloading with the problem task_gone for the owner (Needs you,
+   Abandon). With the task gone, StartInventory needs every required
+   entry arrived (the code goes to inventory only by a ready root then).
+   OldDownloadEnds TRUE: before this fix, a downloading attempt whose task
+   left the list waited for good, holding the torrent's one live attempt.
+   OldPartialRoot TRUE: R1 of 2026-12-13, a root read live in the folder
+   stopped the clock whether ready or not, so a partial root left by a
+   removed task kept the attempt downloading with no problem for good. A
+   give-up on a walk that hid a file loses nothing: the failed attempt's
+   task never reads complete or error again, so the cleanup never trashes
+   its folder. *)
 EXTENDS Naturals, FiniteSets
 
 CONSTANTS
@@ -130,7 +139,8 @@ CONSTANTS
     SoleRootMatch,      \* TRUE: the task's lone root pairs by hash name, size and video type (_sole_root)
     SoleRootChecks,     \* FALSE: the lone root pairs without its name, size and type
     CleanChecks,        \* FALSE: any finished attempt's folder is trashed
-    OldDownloadEnds     \* TRUE: a downloading attempt whose task is gone waits for good
+    OldDownloadEnds,    \* TRUE: a downloading attempt whose task is gone waits for good
+    OldPartialRoot      \* TRUE: a live root stops the gone task's clock even when not ready
 
 None == 0
 OldTask == 100          \* a finished attempt's task of the same hash
@@ -182,7 +192,7 @@ TypeOK ==
     /\ trashedWith \subseteq Entries \cup Foreign
     /\ vanished \in BOOLEAN
     /\ unseenLong \in BOOLEAN
-    /\ downloadRead \in {"none", "gone_empty", "gone_held"}
+    /\ downloadRead \in {"none", "gone_empty", "gone_held", "partial_held", "ready", "silent"}
 
 Init ==
     /\ state = "submitting"
@@ -319,6 +329,7 @@ Recover ==
 
 StartInventory ==
     /\ state = "downloading"
+    /\ vanished => Required \subseteq arrived
     /\ state' = "inventorying"
     /\ UNCHANGED <<folder, mine, visible, stranger, returned, recorded, cooled, problem,
                    arrived, gone, dropped, manifest, ledger, completedOn, recovered, tried, notSent, phase, rootLost, lastRead>>
@@ -466,16 +477,24 @@ Patience ==
 
 \* _check_download -> _task_unseen once the patience ran out: one walk of
 \* the folder (any part of it, full or not, #5) and one stat of the root
-\* (live or not visible once an entry arrived; never live before).
+\* (live or not visible once an entry arrived; never live before), ready
+\* for inventory only once every required entry arrived. "silent": the
+\* check stopped the clock with nothing done (OldPartialRoot).
 CheckDownload ==
     /\ state = "downloading" /\ vanished /\ unseenLong
     /\ \E seen \in SUBSET (arrived \cup dropped), exhaustive \in BOOLEAN,
-          rootLive \in IF arrived \cap Entries # {} THEN BOOLEAN ELSE {FALSE} :
-        LET empty == exhaustive /\ seen = {} /\ ~rootLive
-        IN /\ downloadRead' = IF rootLive THEN "none"
+          rootLive \in IF arrived \cap Entries # {} THEN BOOLEAN ELSE {FALSE},
+          rootReady \in IF Required \subseteq arrived THEN BOOLEAN ELSE {FALSE} :
+        LET ready == rootLive /\ rootReady
+            silent == rootLive /\ ~ready /\ OldPartialRoot
+            empty == exhaustive /\ seen = {} /\ ~rootLive
+        IN /\ downloadRead' = IF ready THEN "ready"
+                              ELSE IF silent THEN "silent"
+                              ELSE IF rootLive THEN "partial_held"
                               ELSE IF empty THEN "gone_empty" ELSE "gone_held"
-           /\ unseenLong' = ~rootLive
-           /\ state' = IF empty /\ ~OldDownloadEnds THEN "failed" ELSE state
+           /\ unseenLong' = ~(ready \/ silent)
+           /\ state' = IF ready THEN "inventorying"
+                       ELSE IF empty /\ ~OldDownloadEnds THEN "failed" ELSE state
     /\ UNCHANGED <<folder, mine, visible, stranger, returned, recorded, cooled, problem,
                    arrived, gone, dropped, manifest, ledger, completedOn, recovered, tried, notSent, phase,
                    rootLost, lastRead, cleanVars, vanished>>
@@ -541,6 +560,13 @@ InventoryEnds == ~(state = "inventorying" /\ lastRead \in {"error", "lost"})
 \* neither download the episode again nor abandon it (prod attempt 1041).
 DownloadEnds == ~(state = "downloading" /\ downloadRead = "gone_empty")
 
+\* A downloading attempt whose task the owner removed, checked once
+\* TASK_GONE_PATIENCE ran out, never stays downloading with nothing for the
+\* owner to press: a live root not ready for inventory (a partial file the
+\* removed task never finishes) leaves it under Needs you with task_gone
+\* (Abandon), it never stops the clock with nothing done (R1, 2026-12-13).
+PartialRootAsks == ~(state = "downloading" /\ downloadRead = "silent")
+
 \* A root file PikPak saved that is not the entry (not named the info-hash,
 \* the .torrent itself, another size, a type that is not a video one) is
 \* never in the ledger.
@@ -564,4 +590,6 @@ NeverCompleteMisnamed == ~(state = "complete" /\ misnamed)
 NeverCleaned == ~trashed
 NeverFailedTaskGone == ~(state = "failed" /\ downloadRead = "gone_empty")
 NeverAskedTaskGone == ~(state = "downloading" /\ downloadRead = "gone_held")
+NeverAskedPartialRoot == ~(state = "downloading" /\ downloadRead = "partial_held")
+NeverReadyAfterGone == ~(state = "inventorying" /\ downloadRead = "ready")
 =============================================================================

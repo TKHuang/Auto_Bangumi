@@ -5,3 +5,4 @@ CleanOnlyEmpty pass
 NothingLandsInTrash pass
 DownloadEnds fail
 NeverFailedTaskGone pass
+PartialRootAsks pass
