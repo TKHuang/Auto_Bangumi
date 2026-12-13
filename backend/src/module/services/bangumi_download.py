@@ -8,10 +8,12 @@ from module.concurrency.mutation import downloader_lane, outside_queue, serializ
 from module.conf import settings
 from module.conf.const import is_mikan_season_rss
 from module.domain.filters import excludes_by_filter
+from module.domain.ledger_states import AttemptState
 from module.domain.models.bangumi import Bangumi
 from module.domain.models.torrent import Torrent
 from module.domain.value_objects import ResponseModel
 from module.repositories.bangumi import BangumiRepository
+from module.repositories.ledger import LedgerRepository
 from module.repositories.torrent import TorrentRepository
 from module.services.download_submit import submit
 from module.services.downloader.factory import create_downloader
@@ -167,10 +169,26 @@ async def _queue_for_inbox(session: AsyncSession, torrent: Torrent, bangumi: Ban
     them, and a new release of a placed episode waits for the owner. Only a
     row that dispatch would send (``TorrentRepository.sendable_with_owner``)
     is queued: one its bangumi's filter excludes, or that otherwise would
-    never be sent, is refused and nothing changes."""
+    never be sent, is refused and nothing changes. A torrent that already
+    has a live attempt (submitting, downloading or inventorying) is refused
+    409 and nothing changes: the dispatch could start no new attempt
+    (``uq_attempt_live``), so a 200 would say queued while nothing is sent.
+    The owner abandons that attempt (Needs you) first."""
     from module.scheduler.jobs.rss_refresh import wake_inbox_dispatch
 
     torrent_id, name, title = torrent.id, torrent.name, bangumi.title
+    live = await LedgerRepository(session).live_attempt(torrent_id)
+    if live is not None:
+        state = AttemptState(live.state).value
+        logger.info("[Redownload] %s already has live attempt %s (%s); not queued", name, live.id, state)
+        return _response(
+            409,
+            f"{name} already has a download in progress (attempt {live.id}, {state}), so nothing was queued. "
+            "If you removed its task in PikPak, it ends by itself or shows under Needs you within about "
+            "30 minutes; abandon it there, then download again.",
+            f"{name} 已有进行中的下载（attempt {live.id}，{state}），所以没有排入下载。"
+            "如果你已在 PikPak 删除了它的任务，约 30 分钟内它会自行结束或出现在「需要处理」；在那里放弃它后再重新下载。",
+        )
     if excludes_by_filter(name, bangumi.filter):
         return _response(
             400,

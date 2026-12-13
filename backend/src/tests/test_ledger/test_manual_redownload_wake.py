@@ -11,6 +11,7 @@ the scheduled refresh still sends whatever a lost wake left.
 from __future__ import annotations
 
 import asyncio
+import logging
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock
 
@@ -24,7 +25,7 @@ from module.api.v1 import bangumi, program, rss
 from module.concurrency.mutation import checked_entry, serialized
 from module.conf import settings
 from module.database.engine import set_sqlite_pragma
-from module.domain.ledger_states import AttemptState
+from module.domain.ledger_states import AttemptProblem, AttemptState
 from module.domain.models.bangumi import Bangumi
 from module.domain.models.rss import RSSItem
 from module.domain.models.torrent import Torrent, TorrentState
@@ -32,7 +33,12 @@ from module.scheduler.engine import AsyncScheduler
 from module.scheduler.jobs import rename, rss_refresh
 from module.services import torrent_status
 from module.services.bangumi_rules import disable_rule
-from module.services.inbox import WITHDRAWN, InboxService, InventoryNote
+from module.services.inbox import (
+    TASK_GONE_PATIENCE,
+    WITHDRAWN,
+    InboxService,
+    InventoryNote,
+)
 from tests.inbox_helpers import LIBRARY, ledger_session
 from tests.test_ledger.test_u4_fix1 import refuse_next_submit
 from tests.tidy_helpers import SEASON, Tidier
@@ -113,6 +119,15 @@ async def redownload(client, torrent_id) -> httpx.Response:
 async def queue(client, torrent_id) -> None:
     response = await redownload(client, torrent_id)
     assert response.status_code == 200, response.json()
+
+
+async def waiting_behind_its_attempt(td, torrent) -> None:
+    """The row waits for the downloader again while its attempt is live (a
+    crash after the submit, before the row was marked): the request now
+    refuses that row (409), so only a dispatch can still meet it."""
+    async with serialized(td.session):
+        (await td.session.get(Torrent, torrent.id, populate_existing=True)).downloaded = False
+        await td.session.commit()
 
 
 async def scheduled_refresh() -> None:
@@ -302,6 +317,69 @@ class TestTheRefreshStillCatchesUp:
         assert (await td.torrent_row(torrent.id)).downloaded
 
 
+class TestADownloadInProgressIsNeverQueuedAgain:
+    """Prod 2026-12-13 (attempt 1041): a Batch Download of an episode whose
+    attempt was still ``downloading`` answered 200 "queued", while the
+    dispatch could start no attempt (``uq_attempt_live``) and quietly
+    marked the row downloaded again. Now the request answers 409 and
+    changes nothing; the dispatch that finds a live attempt says so."""
+
+    async def test_a_download_of_a_row_with_a_live_attempt_answers_409_and_sends_nothing(self, world):
+        td, client = world
+        torrent = await td.torrent(EP, length=700)
+        await queue(client, torrent.id)
+        await settled()
+        (attempt,) = await td.attempts()
+        assert attempt.state is AttemptState.DOWNLOADING
+        td.drive.write_calls.clear()
+
+        response = await redownload(client, torrent.id)
+        await settled()
+
+        assert response.status_code == 409
+        body = response.json()
+        assert "already has a download in progress" in body["msg_en"]
+        assert f"attempt {attempt.id}" in body["msg_en"] and "已有进行中的下载" in body["msg_zh"]
+        assert sends(td) == []
+        assert [a.id for a in await td.attempts()] == [attempt.id]
+        assert (await td.torrent_row(torrent.id)).downloaded
+
+    async def test_once_the_gone_task_ends_the_attempt_the_download_is_sent(self, world):
+        td, client = world
+        torrent = await td.torrent(EP, length=700)
+        await queue(client, torrent.id)
+        await settled()
+        (attempt,) = await td.attempts()
+        del td.drive.tasks[attempt.pikpak_task_id]
+        await td.call("advance", attempt.id)
+        td.clock.tick(seconds=TASK_GONE_PATIENCE.total_seconds() + 1)
+        assert await td.call("advance", attempt.id) is AttemptState.FAILED
+        assert (await listed_row(client, torrent))["status"] == "missing"
+
+        await queue(client, torrent.id)
+        await settled()
+
+        old, new = await td.attempts()
+        assert (old.id, old.problem) == (attempt.id, AttemptProblem.TASK_GONE)
+        assert new.state is AttemptState.DOWNLOADING
+        assert len(sends(td)) == 2
+
+    async def test_a_dispatch_that_finds_a_live_attempt_logs_it(self, world, caplog):
+        td, client = world
+        torrent = await td.torrent(EP, length=700)
+        await queue(client, torrent.id)
+        await settled()
+        (attempt,) = await td.attempts()
+        await waiting_behind_its_attempt(td, torrent)
+
+        with caplog.at_level(logging.INFO):
+            await scheduled_refresh()
+
+        assert f"attempt {attempt.id} (downloading) already holds it" in caplog.text
+        assert len(sends(td)) == 1
+        assert (await td.torrent_row(torrent.id)).downloaded
+
+
 class TestTheTorrentsListSaysQueued:
     async def test_a_queued_row_reads_queued_not_its_old_task_until_it_is_sent(self, world, monkeypatch):
         td, client = world
@@ -355,7 +433,9 @@ class TestTheSendGuardsHold:
         assert InventoryNote.read(attempt.problem_detail).submit == "not_sent"
         assert len(sends(td)) == 1
 
-        await queue(client, torrent.id)
+        assert (await redownload(client, torrent.id)).status_code == 409
+        await waiting_behind_its_attempt(td, torrent)
+        rss_refresh.wake_inbox_dispatch([torrent.id])
         await settled()
         await scheduled_refresh()
         td.clock.tick(minutes=9, seconds=59)
@@ -382,7 +462,9 @@ class TestTheSendGuardsHold:
         assert InventoryNote.read(attempt.problem_detail).submit == "uncertain"
         assert len(td.drive.tasks) == 1
 
-        await queue(client, torrent.id)
+        assert (await redownload(client, torrent.id)).status_code == 409
+        await waiting_behind_its_attempt(td, torrent)
+        rss_refresh.wake_inbox_dispatch([torrent.id])
         await settled()
         await scheduled_refresh()
 

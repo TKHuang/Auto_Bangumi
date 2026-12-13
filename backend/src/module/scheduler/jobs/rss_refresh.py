@@ -50,6 +50,7 @@ from ...domain.filters import (
     matching_global_filters,
 )
 from ...domain.inbox_paths import InboxPathError
+from ...domain.ledger_states import AttemptState
 from ...domain.models.torrent import Torrent
 from ...domain.parser.title_parser import TitleParser
 from ...domain.value_objects import BangumiParsingError, folder_key
@@ -228,7 +229,8 @@ async def _submit_to_inbox(
             logger.error("[rss_refresh] submit to the inbox failed for torrent %s: %s", name, exc)
             continue
         async with serialized(session):
-            live = await LedgerRepository(session).live_attempt(torrent_id) is not None
+            holder = await LedgerRepository(session).live_attempt(torrent_id)
+            live = holder is not None
             await session.commit()
             if not live:
                 if attempt_id is None:
@@ -238,6 +240,10 @@ async def _submit_to_inbox(
                     logger.warning("[rss_refresh] attempt %s of torrent %s ended without a task (refused, or "
                                    "withdrawn before its send); see its note", attempt_id, name)
                 continue
+            if attempt_id is None:
+                logger.info("[rss_refresh] torrent %s was not sent again: attempt %s (%s) already holds it "
+                            "(uq_attempt_live); the row is only marked downloaded", name, holder.id,
+                            AttemptState(holder.state).value)
             await _record_submitted(
                 session, row, name,
                 SubmitResult(ok=True, save_path=save_path, submitted=[row.torrent_hash], added=[]),

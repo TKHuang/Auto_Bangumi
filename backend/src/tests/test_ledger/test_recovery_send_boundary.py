@@ -26,7 +26,7 @@ from module.conf import settings
 from module.domain.ledger_states import AttemptState
 from module.domain.models.bangumi import Bangumi
 from module.domain.models.torrent import Torrent, TorrentState
-from module.scheduler.jobs import rename
+from module.scheduler.jobs import rename, rss_refresh
 from module.services import ledger_runtime
 from module.services.downloader.cloud_drive import DriveError
 from module.services.inbox import (
@@ -47,6 +47,7 @@ from tests.test_ledger.test_manual_redownload_wake import (
     sends,
     settled,
     stale_vendor_listing,
+    waiting_behind_its_attempt,
     world,  # noqa: F401
 )
 from tests.test_ledger.test_u4_fix1 import refuse_next_submit
@@ -248,14 +249,19 @@ class TestARefusalOfRecoverysSendRequeuesTheRow:
 
     async def test_a_refresh_and_a_download_that_overlap_the_refused_send_never_resend_it(self, scene,
                                                                                           monkeypatch):
-        """A Download's wake and a refresh both list the row while
-        recovery's send is at the cloud and wait for the lane; the cloud
-        refuses it; neither sends it again. The next refresh does."""
+        """A wake and a refresh both list the row while recovery's send is
+        at the cloud and wait for the lane; the cloud refuses it; neither
+        sends it again. The next refresh does. The owner's Download of a
+        row whose attempt is live answers 409 and queues nothing now
+        (2026-12-13), so the wake here meets a row put back to wait behind
+        its attempt (a crash after the submit)."""
         td, client = scene
         torrent, _attempt = await unsent_attempt(td, client, monkeypatch, "rss", "listing")
         stale_vendor_listing(monkeypatch, torrent)
         woken, release_wake = pause_first_inbox_submit(monkeypatch)
-        assert (await redownload(client, torrent.id)).status_code == 200
+        assert (await redownload(client, torrent.id)).status_code == 409
+        await waiting_behind_its_attempt(td, torrent)
+        rss_refresh.wake_inbox_dispatch([torrent.id])
         await asyncio.wait_for(woken.wait(), timeout=5)
         at_cloud, release = answer_at_cloud(td, monkeypatch, "rejected")
         tick = asyncio.create_task(rename_tick())
