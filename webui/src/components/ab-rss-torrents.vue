@@ -48,12 +48,16 @@ async function handleDownload(torrentId: number) {
     message.success(t('notify.update_success'));
     getTorrents();
   } catch (e: any) {
-    // Show specific backend error message or generic fallback
-    const errorMsg =
-      e?.msg_en || e?.msg_zh
-        ? returnUserLangText({ en: e.msg_en || '', 'zh-CN': e.msg_zh || '' })
-        : t('notify.update_failed');
-    message.error(errorMsg);
+    // The request layer already showed the server's words for these (a 409
+    // of a live attempt too); say it once.
+    const shown = [401, 404, 406, 409, 500, 502, 503, 504].includes(e?.status);
+    if (!(shown && (e?.msg_en || e?.msg_zh))) {
+      message.error(
+        e?.msg_en || e?.msg_zh
+          ? returnUserLangText({ en: e.msg_en || '', 'zh-CN': e.msg_zh || '' })
+          : t('notify.update_failed')
+      );
+    }
   }
 }
 
