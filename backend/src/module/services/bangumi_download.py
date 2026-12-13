@@ -161,6 +161,31 @@ async def _redownload_locked(
         )
 
 
+def _live_message(name: str, attempt_id: int, state: AttemptState) -> tuple[str, str]:
+    """Why a Download of a torrent with a live attempt queued nothing, by
+    what the attempt does: only a ``downloading`` one may wait on a task the
+    owner removed (``task_gone``, then Abandon under Needs you)."""
+    if state is AttemptState.DOWNLOADING:
+        return (
+            f"{name} is downloading (attempt {attempt_id}), so nothing was queued. If you removed its task "
+            "in PikPak, within about 30 minutes it ends by itself or shows under Needs you, where you can "
+            "abandon it and download it again.",
+            f"{name} 正在下载中（attempt {attempt_id}），所以没有排入下载。如果你已在 PikPak 删除了它的任务，"
+            "约 30 分钟后它会自动解锁，或出现在「需要处理」，届时可放弃它并重新下载。",
+        )
+    if state is AttemptState.SUBMITTING:
+        return (
+            f"{name} is being sent to PikPak (attempt {attempt_id}), so nothing was queued. "
+            "Wait for it to finish.",
+            f"{name} 正在送出下载（attempt {attempt_id}），所以没有排入下载。请稍候它完成。",
+        )
+    return (
+        f"{name} is downloaded and its files are being sorted (attempt {attempt_id}), so nothing was queued. "
+        "Wait for it to finish.",
+        f"{name} 已下载完成，正在整理文件（attempt {attempt_id}），所以没有排入下载。请稍候它完成。",
+    )
+
+
 async def _queue_for_inbox(session: AsyncSession, torrent: Torrent, bangumi: Bangumi) -> ResponseModel:
     """PikPak: the torrent is queued, then sent to a new inbox folder (a new
     attempt) right after the commit, by the refresh's own dispatch
@@ -173,7 +198,7 @@ async def _queue_for_inbox(session: AsyncSession, torrent: Torrent, bangumi: Ban
     has a live attempt (submitting, downloading or inventorying) is refused
     409 and nothing changes: the dispatch could start no new attempt
     (``uq_attempt_live``), so a 200 would say queued while nothing is sent.
-    The owner abandons that attempt (Needs you) first."""
+    The message says what the attempt is doing (``_live_message``)."""
     from module.scheduler.jobs.rss_refresh import wake_inbox_dispatch
 
     torrent_id, name, title = torrent.id, torrent.name, bangumi.title
@@ -181,14 +206,7 @@ async def _queue_for_inbox(session: AsyncSession, torrent: Torrent, bangumi: Ban
     if live is not None:
         state = AttemptState(live.state).value
         logger.info("[Redownload] %s already has live attempt %s (%s); not queued", name, live.id, state)
-        return _response(
-            409,
-            f"{name} already has a download in progress (attempt {live.id}, {state}), so nothing was queued. "
-            "If you removed its task in PikPak, it ends by itself or shows under Needs you within about "
-            "30 minutes; abandon it there, then download again.",
-            f"{name} 已有进行中的下载（attempt {live.id}，{state}），所以没有排入下载。"
-            "如果你已在 PikPak 删除了它的任务，约 30 分钟内它会自行结束或出现在「需要处理」；在那里放弃它后再重新下载。",
-        )
+        return _response(409, *_live_message(name, live.id, AttemptState(live.state)))
     if excludes_by_filter(name, bangumi.filter):
         return _response(
             400,

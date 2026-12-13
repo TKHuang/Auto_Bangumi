@@ -345,11 +345,44 @@ class TestADownloadInProgressIsNeverQueuedAgain:
 
         assert response.status_code == 409
         body = response.json()
-        assert "already has a download in progress" in body["msg_en"]
-        assert f"attempt {attempt.id}" in body["msg_en"] and "已有进行中的下载" in body["msg_zh"]
+        assert f"is downloading (attempt {attempt.id})" in body["msg_en"]
+        assert "shows under Needs you" in body["msg_en"] and "abandon it" in body["msg_en"]
+        assert f"正在下载中（attempt {attempt.id}）" in body["msg_zh"] and "需要处理" in body["msg_zh"]
         assert sends(td) == []
         assert [a.id for a in await td.attempts()] == [attempt.id]
         assert (await td.torrent_row(torrent.id)).downloaded
+
+    @pytest.mark.parametrize("state", [AttemptState.SUBMITTING, AttemptState.INVENTORYING])
+    async def test_a_409_says_what_the_live_attempt_is_doing(self, world, state):
+        """Only a downloading attempt may wait on a removed task: a
+        submitting one cannot be abandoned, an inventorying one is sorting
+        its files, and neither 409 sends the owner to Needs you."""
+        td, client = world
+        torrent = await td.torrent(EP, length=700)
+        if state is AttemptState.SUBMITTING:
+            td.drive._write_failures[:] = [None, None, "throttled"]
+        await queue(client, torrent.id)
+        await settled()
+        (attempt,) = await td.attempts()
+        if state is AttemptState.INVENTORYING:
+            td.drive._add(attempt.inbox_folder_id, EP, file_id=attempt.root_file_id, is_folder=False, size=300)
+            await td.call("advance", attempt.id)
+        assert (await td.attempt(attempt.id)).state is state
+        td.drive.write_calls.clear()
+
+        response = await redownload(client, torrent.id)
+        await settled()
+
+        assert response.status_code == 409
+        body = response.json()
+        en, zh = {
+            AttemptState.SUBMITTING: (f"is being sent to PikPak (attempt {attempt.id})", "正在送出下载"),
+            AttemptState.INVENTORYING: (f"its files are being sorted (attempt {attempt.id})", "正在整理文件"),
+        }[state]
+        assert en in body["msg_en"] and "Wait for it to finish" in body["msg_en"]
+        assert zh in body["msg_zh"] and f"attempt {attempt.id}" in body["msg_zh"]
+        assert "Needs you" not in body["msg_en"] and "需要处理" not in body["msg_zh"]
+        assert sends(td) == []
 
     async def test_once_the_gone_task_ends_the_attempt_the_download_is_sent(self, world):
         td, client = world
