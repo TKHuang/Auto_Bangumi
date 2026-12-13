@@ -830,6 +830,7 @@ export const KNOWN_PROBLEMS: ReadonlySet<string> = new Set([
   'no_files',
   'no_media',
   'task_error',
+  'task_gone',
   'unmatched_files',
   'waiting_listing',
 ]);

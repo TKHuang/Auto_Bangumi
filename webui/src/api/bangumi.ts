@@ -153,8 +153,9 @@ export const apiBangumi = {
   /**
    * 重新下载指定 torrentId 的种子
    * @param torrentId
+   * @param options.quiet - leave the error toast to the caller (a batch sums its answers up once)
    */
-  async downloadTorrent(torrent_id: number) {
+  async downloadTorrent(torrent_id: number, options?: { quiet?: boolean }) {
     const { data } = await axios.post<ApiSuccess>(
       `api/v1/bangumi/torrent/download`,
       null,
@@ -162,7 +163,8 @@ export const apiBangumi = {
         params: {
           torrent_id,
         },
-      }
+        ...(options?.quiet ? { suppressErrorMessage: true } : {}),
+      } as any
     );
     return data;
   },

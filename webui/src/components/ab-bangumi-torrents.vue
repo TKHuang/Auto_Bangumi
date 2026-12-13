@@ -26,6 +26,20 @@ const dialogTitle = computed(() =>
     : t('rss.torrents')
 );
 
+/**
+ * Whether Download may be pressed for a row: missing files or an error
+ * (e.g. a file deleted on PikPak), an archived episode, or a send PikPak
+ * refused. The row's button and Batch Download ask the same question.
+ */
+function canRedownload(row: any): boolean {
+  return (
+    row?.status === 'missing' ||
+    row?.status === 'error' ||
+    row?.status === 'archived' ||
+    row?.status === 'refused'
+  );
+}
+
 const columns = computed<any[]>(() => [
   {
     type: 'selection',
@@ -85,26 +99,20 @@ const columns = computed<any[]>(() => [
     width: 120,
     fixed: 'right',
     render: (row: any) => {
-      // Allow redownload for missing files or error states (e.g., file deleted on PikPak),
-      // and for a send PikPak refused
-      const canRedownload =
-        row.status === 'missing' ||
-        row.status === 'error' ||
-        row.status === 'archived' ||
-        row.status === 'refused';
+      const allowed = canRedownload(row);
       const queued = row.status === 'queued';
       return h(
         NButton,
         {
           size: 'small',
-          type: canRedownload ? 'primary' : undefined,
-          disabled: !canRedownload || redownloading.value.has(row.id),
+          type: allowed ? 'primary' : undefined,
+          disabled: !allowed || redownloading.value.has(row.id),
           loading: redownloading.value.has(row.id),
           onClick: () => handleDownload(row.id),
         },
         {
           default: () =>
-            canRedownload
+            allowed
               ? t('bangumi.download')
               : t(queued ? 'bangumi.queued' : 'bangumi.downloaded'),
         }
@@ -184,6 +192,20 @@ async function handleDownload(torrentId: number) {
   }
 }
 
+function serverWords(e: any): string {
+  return e?.msg_en || e?.msg_zh
+    ? returnUserLangText({ en: e.msg_en || '', 'zh-CN': e.msg_zh || '' })
+    : t('notify.update_failed');
+}
+
+/**
+ * Sends only the selected rows whose own Download button is enabled, one
+ * request each, and says what really happened: how many were queued, how
+ * many were skipped (already downloading, queued or downloaded), how many
+ * the server refused because a download of them is still in progress
+ * (409), and how many failed otherwise. It never reports "all accepted"
+ * unless every selected row was queued.
+ */
 async function handleBatchDownload() {
   if (checkedRowKeys.value.length === 0) {
     message.warning('Please select torrents first');
@@ -191,34 +213,47 @@ async function handleBatchDownload() {
   }
 
   const requested = [...checkedRowKeys.value];
+  const byId = new Map(torrents.value.map((row) => [row.id, row]));
+  const sendable = requested.filter((id) => canRedownload(byId.get(id)));
+  const skipped = requested.length - sendable.length;
   let accepted = 0;
+  const conflicts: string[] = [];
   const failures: string[] = [];
-  for (const torrentId of requested) {
+  for (const torrentId of sendable) {
     try {
-      await apiBangumi.downloadTorrent(torrentId);
+      await apiBangumi.downloadTorrent(torrentId, { quiet: true });
       accepted++;
     } catch (e: any) {
-      failures.push(
-        e?.msg_en || e?.msg_zh
-          ? returnUserLangText({ en: e.msg_en || '', 'zh-CN': e.msg_zh || '' })
-          : t('notify.update_failed')
-      );
+      (e?.status === 409 ? conflicts : failures).push(serverWords(e));
     }
   }
 
-  if (failures.length === 0) {
-    message.success(
-      t('bangumi.batch_download_done', { accepted, total: requested.length })
+  const total = requested.length;
+  const parts = [t('bangumi.batch_download_queued', { accepted, total })];
+  if (skipped > 0) {
+    parts.push(t('bangumi.batch_download_skipped', { count: skipped }));
+  }
+  if (conflicts.length > 0) {
+    parts.push(
+      t('bangumi.batch_download_conflict', {
+        count: conflicts.length,
+        reason: conflicts[0],
+      })
     );
-  } else {
-    message.warning(
+  }
+  if (failures.length > 0) {
+    parts.push(
       t('bangumi.batch_download_failed', {
-        accepted,
-        failed: failures.length,
-        total: requested.length,
+        count: failures.length,
         reason: failures[0],
       })
     );
+  }
+  const text = parts.join(t('bangumi.batch_download_sep'));
+  if (accepted === total) {
+    message.success(text);
+  } else {
+    message.warning(text);
   }
   checkedRowKeys.value = [];
   getTorrents();

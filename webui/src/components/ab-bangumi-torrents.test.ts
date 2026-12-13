@@ -160,12 +160,86 @@ describe('ab-bangumi-torrents', () => {
     expect(useMessage().success).not.toHaveBeenCalled();
     expect(useMessage().warning).toHaveBeenCalledWith(
       expect.stringContaining(
-        'bangumi.batch_download_failed {"accepted":2,"failed":1,"total":3'
+        'bangumi.batch_download_queued {"accepted":2,"total":3}'
       )
+    );
+    expect(useMessage().warning).toHaveBeenCalledWith(
+      expect.stringContaining('bangumi.batch_download_failed {"count":1')
     );
     expect(useMessage().warning).toHaveBeenCalledWith(
       expect.stringContaining('Show is disabled')
     );
+    wrapper.unmount();
+  });
+
+  it('sends only the rows whose own Download is enabled and says how many it skipped', async () => {
+    vi.mocked(apiBangumi.getTorrentStatus).mockResolvedValue([
+      rows[0],
+      { id: 6, name: 'Ep 06', status: 'downloading', progress: 0 },
+      { id: 7, name: 'Ep 07', status: 'queued', progress: 0 },
+      { id: 8, name: 'Ep 08', status: 'complete', progress: 1 },
+    ] as never);
+    vi.mocked(apiBangumi.downloadTorrent).mockResolvedValue({
+      msg_en: 'Queued',
+      msg_zh: '',
+    } as never);
+    const wrapper = await opened();
+
+    await wrapper.find('thead .n-checkbox').trigger('click');
+    await flushPromises();
+    await wrapper
+      .findAll('button')
+      .find((b) => b.text().includes('Batch Download'))!
+      .trigger('click');
+    await flushPromises();
+
+    expect(apiBangumi.downloadTorrent).toHaveBeenCalledTimes(1);
+    expect(apiBangumi.downloadTorrent).toHaveBeenCalledWith(1, {
+      quiet: true,
+    });
+    expect(useMessage().success).not.toHaveBeenCalled();
+    const said = vi.mocked(useMessage().warning).mock.calls[0][0] as string;
+    expect(said).toContain(
+      'bangumi.batch_download_queued {"accepted":1,"total":4}'
+    );
+    expect(said).toContain('bangumi.batch_download_skipped {"count":3}');
+    expect(said).not.toContain('batch_download_failed');
+    wrapper.unmount();
+  });
+
+  it('counts a download still in progress (409) as not queued, never as accepted', async () => {
+    vi.mocked(apiBangumi.getTorrentStatus).mockResolvedValue(rows as never);
+    vi.mocked(apiBangumi.downloadTorrent).mockImplementation((async (
+      id: number
+    ) => {
+      if (id !== 2) {
+        throw {
+          status: 409,
+          msg_en: 'Ep already has a download in progress (attempt 9)',
+          msg_zh: '',
+        };
+      }
+      return { msg_en: 'Queued', msg_zh: '' };
+    }) as never);
+    const wrapper = await opened();
+
+    await wrapper.find('thead .n-checkbox').trigger('click');
+    await flushPromises();
+    await wrapper
+      .findAll('button')
+      .find((b) => b.text().includes('Batch Download'))!
+      .trigger('click');
+    await flushPromises();
+
+    expect(useMessage().success).not.toHaveBeenCalled();
+    const said = vi.mocked(useMessage().warning).mock.calls[0][0] as string;
+    expect(said).toContain(
+      'bangumi.batch_download_queued {"accepted":1,"total":3}'
+    );
+    expect(said).toContain('bangumi.batch_download_conflict {"count":2');
+    expect(said).toContain('attempt 9');
+    expect(said).not.toContain('batch_download_failed');
+    expect(useMessage().error).not.toHaveBeenCalled();
     wrapper.unmount();
   });
 
@@ -186,7 +260,7 @@ describe('ab-bangumi-torrents', () => {
     await flushPromises();
 
     expect(useMessage().success).toHaveBeenCalledWith(
-      'bangumi.batch_download_done {"accepted":3,"total":3}'
+      'bangumi.batch_download_queued {"accepted":3,"total":3}'
     );
     expect(useMessage().success).not.toHaveBeenCalledWith(
       expect.stringContaining('Downloaded')

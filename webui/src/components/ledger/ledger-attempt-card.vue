@@ -37,6 +37,8 @@ const problem = computed(() => {
 const duplicate = computed(() =>
   props.attempt.message.includes('duplicate_unverified')
 );
+/** PikPak no longer lists the task: ended (failed) or still waiting on files in its folder. */
+const taskGone = computed(() => props.attempt.problem === 'task_gone');
 const running = computed(
   () => props.locked || props.reply?.phase === 'running'
 );
@@ -119,6 +121,19 @@ const unmatched = computed(
     <div class="lg-note lg-note--warn">{{ problem }}</div>
     <div v-if="duplicate" class="lg-note" data-testid="duplicate-hint">
       {{ $t('ledger.attempt.duplicate') }}
+    </div>
+    <div
+      v-if="taskGone"
+      class="lg-note lg-note--guide"
+      data-testid="task-gone-hint"
+    >
+      {{
+        $t(
+          failed
+            ? 'ledger.attempt.task_gone_failed'
+            : 'ledger.attempt.task_gone_waiting'
+        )
+      }}
     </div>
     <ul v-if="attempt.files.length > 0" class="lg-list">
       <li v-for="file in attempt.files" :key="file.file_ref">
