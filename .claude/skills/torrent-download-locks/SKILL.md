@@ -17,6 +17,7 @@ The refresh submits one torrent at a time, each in the downloader lane and its o
 | `WithdrawsOnlyWhatTheOwnerTurnedOff` (`model-inbox/`) | A send is withdrawn at its boundary only because the owner turned the row off, never because another dispatch already recorded the row downloaded for this very attempt. | A wanted episode never sent and marked downloaded. |
 | `NeverResendsARefusal` (`model-inbox/`) | When the cloud refuses one dispatch's send, a dispatch that listed the row before that refusal does not send it again; the next refresh, or the owner's Download, does. | The same refused send repeated within milliseconds by the overlapping tick. |
 | `UnsentRowWaits` (`model-inbox/`) | A row whose newest attempt failed before any task (refused or withdrawn) waits for the next dispatch and the Torrents list says `refused` or `queued`, never downloaded. | A refused episode that no refresh ever sends again. |
+| `QueueStartsANewAttempt` (`model-inbox/`) | The owner's Download (one row or Batch Download) that answered "queued" (200) is kept by a new attempt: the row is marked downloaded again only by an attempt that started after the queue, never by the one already live. A row whose attempt is live is refused 409 and nothing changes. | The request says queued while the dispatch, refused by `uq_attempt_live`, only marks the row downloaded again: nothing is sent and nothing says so (prod 2026-12-13, attempt 1041). |
 
 ## Run
 
@@ -35,10 +36,11 @@ Two configs in `model/`:
 
 | Config | What it is | Expected |
 |---|---|---|
-| `InboxDispatch.cfg` | the code as written: `submit` compares the newest attempt with the one listed (`Listed`) and asks `still_wanted` where it creates the attempt; `_send` asks `owner_wants` where the send begins, for the dispatch and for `recover_submitting` alike; an unsent failure of either requeues its row | the four rules pass |
+| `InboxDispatch.cfg` | the code as written: `submit` compares the newest attempt with the one listed (`Listed`) and asks `still_wanted` where it creates the attempt; `_send` asks `owner_wants` where the send begins, for the dispatch and for `recover_submitting` alike; an unsent failure of either requeues its row; the owner's Download refuses a row whose attempt is live (`QueueRefusesLive`) | the five rules pass |
 | `OldRecovery.cfg` | `a443df59`: the dispatch as written, `recover_submitting` asking nothing and requeuing nothing | `SendsOnlyWhatIsWanted` fails (List, Create, PrepareFails, RecoverPrepare, Disable, RecoverSend: a disable saved while recovery makes the folder is sent); `UnsentRowWaits` fails (List, Create, PrepareFails, Record, RecoverPrepare, RecoverSend, RecoverAnswer refused: the row stays downloaded with no task) |
 | `NoRecoveryRead.cfg` | the fix without recovery's owner read | `SendsOnlyWhatIsWanted` fails on the stuck path |
 | `NoRecoveryRequeue.cfg` | the fix without recovery's requeue | `UnsentRowWaits` fails on the stuck path |
+| `OldQueue.cfg` | before 2026-12-13: the owner's Download queues a row whose attempt is still live | `QueueStartsANewAttempt` fails (List, Create, Prepare, Send, Answer live, Record, Queue, Complete: the old attempt marks the queued row downloaded and nothing new is sent; a dispatch that lists the row, finds the attempt live in `Create` and only records it ends the same way) |
 | `AttemptTurnOnly.cfg` | `ccdc5db5`: `still_wanted` only where the attempt is created | `SendsOnlyWhatIsWanted` fails (List, Create, Disable, Prepare, Send); `NeverResendsARefusal` fails (the wake sends, the tick lists, the cloud refuses, the tick sends); `UnsentRowWaits` fails (below) |
 | `NoReadAtSend.cfg` | the fix without the send-boundary read | `SendsOnlyWhatIsWanted` fails on the folder path |
 | `NoListedMark.cfg` | the fix without `Listed`, no owner edit | `NeverResendsARefusal` fails on the overlap path |
@@ -86,7 +88,7 @@ None. Both earlier findings came from the merge undo and were replayed against t
 | `RecoverPrepare` | `ledger_tick` -> `InboxService.run_once` -> `recover_submitting` -> `_recover`: in `downloader_lane()`, `_make_folder` and `_folder_is_empty` (no folder recorded), or `_recover_unsent`'s `tasks_in`, `walk` and cooldown (a folder recorded, no send begun or `not_sent`) |
 | `RecoverSend` (`RecoveryReadsOwner`) | `_send` with `partial(self._owner_wants, torrent_id)` (`wanted_with_owner` of the card that owns the row now): the same turn as `Send(d)`. A send of unknown outcome (`_recover_sent`) never reaches it |
 | `RecoverAnswer` (`RecoveryRequeues`) | `_submit` with `requeue=True`: a task, a refusal that fails the attempt and `_requeue`s its row, or a throttle (`stuck` again, the same attempt and folder) |
-| `Queue` | `services/bangumi_download.py` `_queue_for_inbox`: refuses a row its card's filter excludes, then `downloaded=False` only while `sendable_with_owner` takes it (else rollback, 400), then `wake_inbox_dispatch`; `_redownload_owners` refuses a disabled card or an excluded row |
+| `Queue` | `services/bangumi_download.py` `_queue_for_inbox`: refuses (409) a row with a live attempt (`LedgerRepository.live_attempt`, `QueueRefusesLive`; the other configs, older code, queue it), refuses a row its card's filter excludes, then `downloaded=False` only while `sendable_with_owner` takes it (else rollback, 400), then `wake_inbox_dispatch`; `_redownload_owners` refuses a disabled card or an excluded row |
 | `Disable`, `Enable`, `Drop`, `Keep` (`OwnerEdits`) | `bangumi_rules.py` disable keeping files and enable; a row excluded (`TorrentState.EXCLUDED`) or its card's filter edited |
 | `Complete` | `InboxService` inventory: `complete` and `mark_downloaded_by_attempt` in one transaction |
 

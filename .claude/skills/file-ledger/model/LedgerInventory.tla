@@ -90,7 +90,25 @@
    check_empty_inbox_folder reads with an exhaustive walk (the empty folder
    a multi-file torrent leaves once its videos are placed does not keep it;
    a walk that is not exhaustive waits). CleanChecks FALSE: a strawman that
-   trashes any finished attempt's folder. *)
+   trashes any finished attempt's folder.
+
+   DeleteTask: the owner removes the attempt's running offline task in
+   PikPak while it downloads or inventories (prod attempt 1041,
+   2026-12-13): the task list never shows it again and it writes nothing
+   more. Patience: TASK_GONE_PATIENCE (30 minutes) passes after the check
+   first found the task missing (the model assumes the task list never
+   leaves a live task out that long; it lags 1-2 minutes). CheckDownload
+   (_check_download -> _task_unseen): a downloading attempt whose task is
+   gone that long walks its folder (any part of it, saying full or not,
+   #5) and stats its root (live or not visible once an entry arrived, else
+   not live): a full walk showing no file and a root not live fail the
+   attempt task_gone; anything else leaves it downloading with the
+   problem task_gone for the owner (Needs you, Abandon). A root read live
+   stops the clock. OldDownloadEnds TRUE: before this fix, a downloading
+   attempt whose task left the list waited for good, holding the
+   torrent's one live attempt. A give-up on a walk that hid a file loses
+   nothing: the failed attempt's task never reads complete or error again,
+   so the cleanup never trashes its folder. *)
 EXTENDS Naturals, FiniteSets
 
 CONSTANTS
@@ -111,7 +129,8 @@ CONSTANTS
     HashNames,          \* TRUE: PikPak may name a single-entry torrent's root by its hash
     SoleRootMatch,      \* TRUE: the task's lone root pairs by hash name, size and video type (_sole_root)
     SoleRootChecks,     \* FALSE: the lone root pairs without its name, size and type
-    CleanChecks         \* FALSE: any finished attempt's folder is trashed
+    CleanChecks,        \* FALSE: any finished attempt's folder is trashed
+    OldDownloadEnds     \* TRUE: a downloading attempt whose task is gone waits for good
 
 None == 0
 OldTask == 100          \* a finished attempt's task of the same hash
@@ -122,12 +141,15 @@ Twin == CHOOSE e \in Required : TRUE   \* the entry an owner file is named like
 VARIABLES state, folder, mine, visible, stranger, returned, recorded, cooled,
           problem, arrived, gone, dropped, manifest, ledger, completedOn, recovered,
           tried, notSent, phase, rootLost, lastRead,
-          misnamed, wrongRoot, trashed, trashedWith
+          misnamed, wrongRoot, trashed, trashedWith,
+          vanished, unseenLong, downloadRead
 vars == <<state, folder, mine, visible, stranger, returned, recorded, cooled,
           problem, arrived, gone, dropped, manifest, ledger, completedOn, recovered,
           tried, notSent, phase, rootLost, lastRead,
-          misnamed, wrongRoot, trashed, trashedWith>>
+          misnamed, wrongRoot, trashed, trashedWith,
+          vanished, unseenLong, downloadRead>>
 cleanVars == <<misnamed, wrongRoot, trashed, trashedWith>>
+goneVars == <<vanished, unseenLong, downloadRead>>
 
 Optional == Entries \ Required
 Reads == {"none", "running", "complete", "error", "unavailable", "lost"}
@@ -158,6 +180,9 @@ TypeOK ==
     /\ wrongRoot \in BOOLEAN
     /\ trashed \in BOOLEAN
     /\ trashedWith \subseteq Entries \cup Foreign
+    /\ vanished \in BOOLEAN
+    /\ unseenLong \in BOOLEAN
+    /\ downloadRead \in {"none", "gone_empty", "gone_held"}
 
 Init ==
     /\ state = "submitting"
@@ -185,9 +210,15 @@ Init ==
     /\ wrongRoot \in IF misnamed THEN BOOLEAN ELSE {FALSE}
     /\ trashed = FALSE
     /\ trashedWith = {}
+    /\ vanished = FALSE
+    /\ unseenLong = FALSE
+    /\ downloadRead = "none"
 
 InFolder == mine \cup (IF stranger THEN {StrangerTask} ELSE {})
 Listed == InFolder \cap visible
+\* What one read of the task list can show of the attempt's task: never
+\* complete or error once the owner removed it.
+TaskReads == IF vanished THEN {"unavailable"} ELSE {phase, "unavailable"}
 
 MakeFolder ==
     /\ state = "submitting" /\ ~folder
@@ -298,7 +329,7 @@ StartInventory ==
 \* there.
 Inventory ==
     /\ state = "inventorying"
-    /\ \E read \in {phase, "unavailable"}, seen \in SUBSET (arrived \cup dropped),
+    /\ \E read \in TaskReads, seen \in SUBSET (arrived \cup dropped),
           statSeen \in SUBSET (ledger \cap arrived), exhaustive \in BOOLEAN :
         LET inRoot == seen \cap Entries
             named == IF misnamed THEN {} ELSE inRoot
@@ -329,7 +360,7 @@ Inventory ==
                    arrived, gone, dropped, manifest, recovered, tried, notSent, phase, rootLost>>
 
 Arrive ==
-    /\ InFolder # {} /\ phase = "running"
+    /\ InFolder # {} /\ phase = "running" /\ ~vanished
     /\ \E e \in Entries \ (arrived \cup gone) : arrived' = arrived \cup {e}
     /\ UNCHANGED <<state, folder, mine, visible, stranger, returned, recorded, cooled, problem,
                    gone, dropped, manifest, ledger, completedOn, recovered, tried, notSent, phase, rootLost, lastRead>>
@@ -372,13 +403,13 @@ Fetch ==
                    arrived, gone, dropped, ledger, completedOn, recovered, tried, notSent, phase, rootLost, lastRead>>
 
 TaskComplete ==
-    /\ phase = "running" /\ InFolder # {} /\ Entries \subseteq arrived \cup gone
+    /\ phase = "running" /\ InFolder # {} /\ Entries \subseteq arrived \cup gone /\ ~vanished
     /\ phase' = "complete"
     /\ UNCHANGED <<state, folder, mine, visible, stranger, returned, recorded, cooled, problem, arrived,
                    gone, dropped, manifest, ledger, completedOn, recovered, tried, notSent, rootLost, lastRead>>
 
 TaskError ==
-    /\ phase = "running" /\ InFolder # {}
+    /\ phase = "running" /\ InFolder # {} /\ ~vanished
     /\ phase' = "error"
     /\ UNCHANGED <<state, folder, mine, visible, stranger, returned, recorded, cooled, problem, arrived,
                    gone, dropped, manifest, ledger, completedOn, recovered, tried, notSent, rootLost, lastRead>>
@@ -408,13 +439,46 @@ Clean ==
     /\ CleanChecks => /\ arrived \cup dropped = {}
                       /\ state = "failed" =>
                             IF recorded # None
-                            THEN \E read \in {phase, "unavailable"} : read \in {"complete", "error"}
+                            THEN \E read \in TaskReads : read \in {"complete", "error"}
                             ELSE Unsent
     /\ trashed' = TRUE
     /\ trashedWith' = arrived \cup dropped
     /\ UNCHANGED <<state, folder, mine, visible, stranger, returned, recorded, cooled, problem, arrived,
                    gone, dropped, manifest, ledger, completedOn, recovered, tried, notSent, phase, rootLost,
                    lastRead, misnamed, wrongRoot>>
+
+\* The owner removes the attempt's running task in PikPak.
+DeleteTask ==
+    /\ state \in {"downloading", "inventorying"} /\ recorded # None
+    /\ phase = "running" /\ ~vanished
+    /\ vanished' = TRUE
+    /\ UNCHANGED <<state, folder, mine, visible, stranger, returned, recorded, cooled, problem,
+                   arrived, gone, dropped, manifest, ledger, completedOn, recovered, tried, notSent, phase,
+                   rootLost, lastRead, cleanVars, unseenLong, downloadRead>>
+
+\* TASK_GONE_PATIENCE passes since the check first found the task missing.
+Patience ==
+    /\ vanished /\ ~unseenLong
+    /\ unseenLong' = TRUE
+    /\ UNCHANGED <<state, folder, mine, visible, stranger, returned, recorded, cooled, problem,
+                   arrived, gone, dropped, manifest, ledger, completedOn, recovered, tried, notSent, phase,
+                   rootLost, lastRead, cleanVars, vanished, downloadRead>>
+
+\* _check_download -> _task_unseen once the patience ran out: one walk of
+\* the folder (any part of it, full or not, #5) and one stat of the root
+\* (live or not visible once an entry arrived; never live before).
+CheckDownload ==
+    /\ state = "downloading" /\ vanished /\ unseenLong
+    /\ \E seen \in SUBSET (arrived \cup dropped), exhaustive \in BOOLEAN,
+          rootLive \in IF arrived \cap Entries # {} THEN BOOLEAN ELSE {FALSE} :
+        LET empty == exhaustive /\ seen = {} /\ ~rootLive
+        IN /\ downloadRead' = IF rootLive THEN "none"
+                              ELSE IF empty THEN "gone_empty" ELSE "gone_held"
+           /\ unseenLong' = ~rootLive
+           /\ state' = IF empty /\ ~OldDownloadEnds THEN "failed" ELSE state
+    /\ UNCHANGED <<folder, mine, visible, stranger, returned, recorded, cooled, problem,
+                   arrived, gone, dropped, manifest, ledger, completedOn, recovered, tried, notSent, phase,
+                   rootLost, lastRead, cleanVars, vanished>>
 
 Next ==
     \/ /\ \/ MakeFolder \/ Send \/ SendUncertain \/ SendRefused \/ SendEndsUnsent \/ RecordReturned \/ Crash
@@ -423,7 +487,9 @@ Next ==
           \/ Arrive \/ Leave \/ (Drop /\ ~trashed) \/ Stranger \/ Visible \/ Cooled \/ Fetch
           \/ TaskComplete \/ TaskError \/ LoseRoot
        /\ UNCHANGED cleanVars
-    \/ MoveOut \/ Clean
+       /\ UNCHANGED goneVars
+    \/ (MoveOut \/ Clean) /\ UNCHANGED goneVars
+    \/ DeleteTask \/ Patience \/ CheckDownload
 
 Spec == Init /\ [][Next]_vars
 
@@ -468,6 +534,13 @@ OptionalNeverLost ==
 \* torrent's one live attempt so the owner cannot retry.
 InventoryEnds == ~(state = "inventorying" /\ lastRead \in {"error", "lost"})
 
+\* A downloading attempt whose task the owner removed, gone from the task
+\* list TASK_GONE_PATIENCE long, with a full walk of its folder showing no
+\* file and its root not live, ends: it never stays downloading, holding
+\* the torrent's one live attempt (uq_attempt_live) so the owner can
+\* neither download the episode again nor abandon it (prod attempt 1041).
+DownloadEnds == ~(state = "downloading" /\ downloadRead = "gone_empty")
+
 \* A root file PikPak saved that is not the entry (not named the info-hash,
 \* the .torrent itself, another size, a type that is not a video one) is
 \* never in the ledger.
@@ -489,4 +562,6 @@ NeverFailedInInventory == ~(state = "failed" /\ lastRead \in {"error", "lost"})
 NeverFailedUnsent == ~(state = "failed" /\ Unsent)
 NeverCompleteMisnamed == ~(state = "complete" /\ misnamed)
 NeverCleaned == ~trashed
+NeverFailedTaskGone == ~(state = "failed" /\ downloadRead = "gone_empty")
+NeverAskedTaskGone == ~(state = "downloading" /\ downloadRead = "gone_held")
 =============================================================================

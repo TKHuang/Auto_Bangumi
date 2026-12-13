@@ -17,3 +17,6 @@ WrongRootNeverLedgered pass
 CleanOnlyEmpty pass
 NothingLandsInTrash pass
 NeverCleaned fail
+DownloadEnds pass
+NeverFailedTaskGone fail
+NeverAskedTaskGone fail

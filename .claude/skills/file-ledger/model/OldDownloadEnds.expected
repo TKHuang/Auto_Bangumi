@@ -1,0 +1,7 @@
+TypeOK pass
+CompleteImpliesManifest pass
+OneAttemptOneTask pass
+CleanOnlyEmpty pass
+NothingLandsInTrash pass
+DownloadEnds fail
+NeverFailedTaskGone pass

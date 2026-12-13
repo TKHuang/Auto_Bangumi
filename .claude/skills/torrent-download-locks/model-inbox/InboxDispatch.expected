@@ -8,3 +8,4 @@ NeverResent fail
 NeverRetriedAfterRefusal fail
 NeverWithdrawn fail
 NeverRecoverySent fail
+QueueStartsANewAttempt pass

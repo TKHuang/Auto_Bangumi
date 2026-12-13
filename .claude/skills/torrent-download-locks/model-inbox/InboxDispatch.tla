@@ -60,7 +60,11 @@
      Queue       bangumi_download._queue_for_inbox: downloaded=False, only
                  for a row the dispatch sends (sendable_with_owner: card
                  enabled, row not excluded, not filtered out); the route
-                 refuses any other
+                 refuses any other. With QueueRefusesLive it also refuses
+                 (409) a row whose attempt is live: no dispatch could start
+                 one for it (uq_attempt_live), so a 200 would say queued
+                 while the dispatch only marks the row downloaded again
+                 (prod 2026-12-13, attempt 1041)
      Disable / Enable   bangumi_rules disable keeping files / enable
      Drop / Keep        the row excluded or filtered out, or back in
    The ledger:
@@ -80,14 +84,18 @@ CONSTANTS
     RecoveryReadsOwner,  \* recover_submitting's send asks _owner_wants where it begins
     RecoveryRequeues,    \* a refusal of recover_submitting's send puts the row back to wait
     OwnerEdits,          \* FALSE: no disable, enable, exclude or filter edit
+    QueueRefusesLive,    \* the owner's Download refuses a row whose attempt is live (409)
     MaxSends, MaxGen     \* state bounds
 
 VARIABLES downloaded, enabled, kept, attempt, gen, lane, pc, mark, stale, rpc,
           sends, unwantedSends, duplicates, refusalResends, withdrawals, wrongWithdrawals,
-          refusedWaits, retried, recoverySends
+          refusedWaits, retried, recoverySends,
+          queued, queuedAt, bornAt, phantom
 vars == <<downloaded, enabled, kept, attempt, gen, lane, pc, mark, stale, rpc,
           sends, unwantedSends, duplicates, refusalResends, withdrawals, wrongWithdrawals,
-          refusedWaits, retried, recoverySends>>
+          refusedWaits, retried, recoverySends,
+          queued, queuedAt, bornAt, phantom>>
+qVars == <<queued, queuedAt, bornAt, phantom>>
 
 Live == {"preparing", "stuck", "sending", "live"}
 OwnerWants == enabled /\ kept
@@ -108,6 +116,7 @@ TypeOK ==
     /\ withdrawals \in Nat /\ wrongWithdrawals \in Nat
     /\ refusedWaits \in BOOLEAN /\ retried \in BOOLEAN
     /\ recoverySends \in Nat
+    /\ queued \in BOOLEAN /\ queuedAt \in Nat /\ bornAt \in Nat /\ phantom \in BOOLEAN
 
 Init ==
     /\ downloaded = FALSE
@@ -124,6 +133,7 @@ Init ==
     /\ withdrawals = 0 /\ wrongWithdrawals = 0
     /\ refusedWaits = FALSE /\ retried = FALSE
     /\ recoverySends = 0
+    /\ queued = FALSE /\ queuedAt = 0 /\ bornAt = 0 /\ phantom = FALSE
 
 Owner == <<downloaded, enabled, kept>>
 Counters == <<sends, unwantedSends, duplicates, refusalResends, withdrawals, wrongWithdrawals,
@@ -152,6 +162,8 @@ Create(d) ==
             /\ attempt' = "preparing"
             /\ gen' = gen + 1
             /\ lane' = d
+    /\ bornAt' = IF pc'[d] = "creating" THEN gen' ELSE bornAt
+    /\ UNCHANGED <<queued, queuedAt, phantom>>
     /\ duplicates' = IF pc'[d] = "creating" /\ downloaded THEN duplicates + 1 ELSE duplicates
     /\ UNCHANGED <<downloaded, enabled, kept, mark, stale, rpc>>
     /\ UNCHANGED <<sends, unwantedSends, refusalResends, withdrawals, wrongWithdrawals, refusedWaits, retried,
@@ -214,6 +226,9 @@ Record(d) ==
     /\ pc[d] = "answered"
     /\ pc' = [pc EXCEPT ![d] = "idle"]
     /\ downloaded' = (downloaded \/ attempt \in Live)
+    /\ phantom' = (phantom \/ (queued /\ ~downloaded /\ attempt \in Live /\ bornAt <= queuedAt))
+    /\ queued' = (queued /\ ~downloaded')
+    /\ UNCHANGED <<queuedAt, bornAt>>
     /\ UNCHANGED <<enabled, kept, attempt, gen, lane, mark, stale, rpc>>
     /\ UNCHANGED Counters
 
@@ -264,7 +279,11 @@ RecoverAnswer ==
 
 Queue ==
     /\ enabled /\ kept /\ downloaded
+    /\ QueueRefusesLive => attempt \notin Live
     /\ downloaded' = FALSE
+    /\ queued' = TRUE
+    /\ queuedAt' = gen
+    /\ UNCHANGED <<bornAt, phantom>>
     /\ UNCHANGED <<enabled, kept, attempt, gen, lane, pc, mark, stale, rpc>>
     /\ UNCHANGED Counters
 
@@ -293,14 +312,19 @@ Complete ==
     /\ attempt' = "complete"
     /\ gen' = gen + 1
     /\ downloaded' = TRUE
+    /\ phantom' = (phantom \/ (queued /\ ~downloaded /\ bornAt <= queuedAt))
+    /\ queued' = FALSE
+    /\ UNCHANGED <<queuedAt, bornAt>>
     /\ UNCHANGED <<enabled, kept, lane, pc, mark, stale, rpc>>
     /\ UNCHANGED Counters
 
 Next ==
-    \/ \E d \in Dispatchers : List(d) \/ Create(d) \/ Prepare(d) \/ PrepareFails(d) \/ Send(d) \/ Answer(d)
-                              \/ Record(d)
-    \/ RecoverPrepare \/ RecoverSend \/ RecoverAnswer
-    \/ Queue \/ Disable \/ Enable \/ Drop \/ Keep \/ Complete
+    \/ \E d \in Dispatchers : Create(d) \/ Record(d)
+    \/ /\ \/ \E d \in Dispatchers : List(d) \/ Prepare(d) \/ PrepareFails(d) \/ Send(d) \/ Answer(d)
+          \/ RecoverPrepare \/ RecoverSend \/ RecoverAnswer
+          \/ Disable \/ Enable \/ Drop \/ Keep
+       /\ UNCHANGED qVars
+    \/ Queue \/ Complete
 
 Bound == sends <= MaxSends /\ gen <= MaxGen
 
@@ -310,6 +334,12 @@ Bound == sends <= MaxSends /\ gen <= MaxGen
 \* nor filtered out: never one the owner turned off after a dispatch read it
 \* or while its folder was made.
 SendsOnlyWhatIsWanted == unwantedSends = 0 /\ duplicates = 0
+
+\* The owner's Download that answered queued (200) is kept by a new
+\* attempt: the row is marked downloaded again only by an attempt that
+\* started after the queue, never by the one that was already live
+\* (which would make the 200 a lie: nothing new is sent).
+QueueStartsANewAttempt == ~phantom
 
 \* A send is withdrawn only when the owner turned the row off.
 WithdrawsOnlyWhatTheOwnerTurnedOff == wrongWithdrawals = 0

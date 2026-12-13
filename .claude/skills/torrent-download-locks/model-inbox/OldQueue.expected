@@ -1,0 +1,4 @@
+TypeOK pass
+SendsOnlyWhatIsWanted pass
+UnsentRowWaits pass
+QueueStartsANewAttempt fail
