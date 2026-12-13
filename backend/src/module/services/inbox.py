@@ -119,6 +119,17 @@ showed in ``seen``); one read gone leaves only when its folder or the
 task's root was read trashed or gone, or it is the file whose grace ran
 out (else ``not_visible``: one 404 says nothing).
 
+A ``downloading`` attempt whose task the task list leaves out while its
+root is not live in the folder starts a clock (``task_unseen_since``); a
+listed task or a live root in the folder stops it. ``TASK_GONE_PATIENCE``
+(30 minutes, far beyond the list's 1–2 minute lag) later, with the root
+not live and a full walk of the folder holding no file, the owner removed
+the task and nothing landed: the attempt fails ``task_gone`` (the task,
+never proven its own, dropped, never forgotten), so the torrent can be
+downloaded again. With anything in the folder, or a walk that is not
+full, it stays ``downloading`` with the problem ``task_gone`` and Needs
+you offers Abandon (the files stay where they are).
+
 The inventory (``inventorying``) walks the folder and records, by file id,
 each complete file under the task's root (the root file itself, or the
 root folder's subtree) whose path a hash-checked manifest names
@@ -263,6 +274,9 @@ LISTING_PATIENCE = timedelta(minutes=30)
 RESUBMIT_COOLDOWN = timedelta(minutes=10)
 SUBMIT_PATIENCE = timedelta(minutes=30)
 ROOT_GONE_GRACE = timedelta(minutes=10)
+TASK_GONE_PATIENCE = LISTING_PATIENCE
+"""How long a ``downloading`` attempt's task may be missing from the task
+list (which lags 1–2 minutes) before the attempt stops waiting for it."""
 EMPTY_FOLDER_GAP = timedelta(hours=24)
 UNMATCHED_PATIENCE = timedelta(hours=1)
 CLEANUP_PER_TICK = 5
@@ -295,6 +309,8 @@ NEVER_SENT_MESSAGES = (WITHDRAWN, "submit refused", "throttled_after_retry")
 """How the message of a failure before any send begins, also in notes
 written before ``submit`` was kept on a failure."""
 TASK_NOT_VISIBLE = "task_not_visible"
+TASK_GONE_MARK = "task_gone"
+"""How the note's message of a ``task_gone`` attempt begins."""
 CLEANUP_ENDS = frozenset({TRASHED, FOLDER_GONE, FOLDER_RELOCATED, SEND_UNKNOWN})
 CLEANUP_WAITS = frozenset({PLACE_UNKNOWN, "listing_incomplete", "file_not_visible", TASK_NOT_VISIBLE})
 """Reasons that say nothing of the folder: look again in ``CLEANUP_RETRY``,
@@ -418,7 +434,9 @@ class InventoryNote:
     task first read gone, since it last read otherwise."""
     task_unseen_since: Optional[str] = None
     """When the inventory first found the task list without the task (or
-    unreadable), since it last listed it."""
+    unreadable), since it last listed it; while ``downloading``, when the
+    task list first left the task out while its root was not live in the
+    folder, since it last listed the task or the root read live there."""
     confirmed: object = None
     """The files the owner confirmed for this attempt alone
     (``confirm_seen_files``), as JSON: its manifest while no ``.torrent``
@@ -1368,7 +1386,10 @@ class InboxService:
         not this attempt's, unless its root was read in the folder before
         (then it was moved out). A task in ``error`` whose root was never
         read in the folder waits while the root is not visible (or its place
-        not known): only a clear read says whose it is."""
+        not known): only a clear read says whose it is. A task the list
+        leaves out while the root is not live in the folder waits
+        ``TASK_GONE_PATIENCE``, then ends the attempt or asks the owner
+        (``_task_unseen``)."""
         folder_id = attempt.inbox_folder_id
         if folder_id is None:
             return attempt
@@ -1406,6 +1427,10 @@ class InboxService:
                 return await self._fail(attempt, AttemptProblem.UNMATCHED_FILES,
                                         f"the task's root file {root} is in the recycle bin from outside the "
                                         f"attempt's folder", drop_task=True)
+        if task is not None or under is True:
+            attempt = await self._task_seen(attempt)
+        elif attempt.pikpak_task_id:
+            return await self._task_unseen(attempt, root, found, folder_id)
         if task is not None and task.phase == "error":
             if not verified and found is not None and (
                     found.seen is Seen.NOT_VISIBLE or (found.seen is Seen.LIVE and under is None)):
@@ -1449,6 +1474,71 @@ class InboxService:
         if note.message != message:
             note.message = message
             await self._note(attempt.id, AttemptState.DOWNLOADING, attempt.problem, note)
+
+    async def _task_seen(self, attempt: _Attempt) -> _Attempt:
+        """The task list shows the task again, or its root reads live in the
+        folder: the missing task's clock (``task_unseen_since``) and its
+        ``task_gone`` stop end."""
+        note = InventoryNote.read(attempt.problem_detail)
+        if note.task_unseen_since is None and attempt.problem is not AttemptProblem.TASK_GONE:
+            return attempt
+        logger.info("[inbox] attempt %s: task %s is listed again, or its root is in the folder (missing since %s)",
+                    attempt.id, attempt.pikpak_task_id, note.task_unseen_since)
+        note.task_unseen_since = None
+        if note.message.startswith(TASK_GONE_MARK):
+            note.message = ""
+        problem = None if attempt.problem is AttemptProblem.TASK_GONE else attempt.problem
+        await self._note(attempt.id, attempt.state, problem, note)
+        async with self._turn():
+            return await self._attempt(attempt.id) or attempt
+
+    async def _task_unseen(self, attempt: _Attempt, root: Optional[str], found: Optional[FileStat],
+                           folder_id: str) -> Optional[_Attempt]:
+        """The task list does not show the task and its root is not live in
+        the folder. The task list lags 1–2 minutes, so this only starts a
+        clock (``task_unseen_since``). ``TASK_GONE_PATIENCE`` later, with the
+        root not live (none recorded, gone, not visible or trashed) and a
+        full walk of the folder holding no file at any depth, nothing of the
+        task landed and nothing will: the attempt fails ``task_gone`` (the
+        owner removed the task in PikPak), so it no longer holds the
+        torrent's one live attempt. Otherwise (a file in the folder, a walk
+        that is not full, a live root whose place is not known) it stays
+        ``downloading`` with the problem ``task_gone``, which Needs you shows
+        with Abandon. A task never proven the attempt's own is dropped by the
+        failure (``dropped_task``) and never forgotten."""
+        note = InventoryNote.read(attempt.problem_detail)
+        now = self._now()
+        seen = "nothing (no root recorded)" if found is None else found.seen.value
+        since = _moment(note.task_unseen_since)
+        if since is None:
+            note.task_unseen_since = now.isoformat()
+            logger.info("[inbox] attempt %s: task %s is not in PikPak's task list; root %s reads %s; "
+                        "waiting %s for it", attempt.id, attempt.pikpak_task_id, root, seen, TASK_GONE_PATIENCE)
+            await self._note(attempt.id, attempt.state, attempt.problem, note)
+            async with self._turn():
+                return await self._attempt(attempt.id) or attempt
+        logger.debug("[inbox] attempt %s: task %s still not listed (since %s); root %s reads %s",
+                     attempt.id, attempt.pikpak_task_id, since.isoformat(), root, seen)
+        if now - since < TASK_GONE_PATIENCE:
+            return attempt
+        listing = await self.drive.walk(folder_id)
+        files = [path for path, _ in listing.files()]
+        missing = (f"{TASK_GONE_MARK}: task {attempt.pikpak_task_id} has been missing from PikPak's task list "
+                   f"since {since.isoformat()} and its root {root} reads {seen}")
+        if listing.exhaustive and not files and (found is None or found.seen is not Seen.LIVE):
+            logger.warning("[inbox] attempt %s: %s; folder %s holds no file, so the attempt fails",
+                           attempt.id, missing, folder_id)
+            return await self._fail(attempt, AttemptProblem.TASK_GONE,
+                                    f"{missing}; folder {folder_id} holds no file")
+        held = (f"folder {folder_id} holds {len(files)} file(s): " + ", ".join(files[:5])) if files else (
+            f"folder {folder_id} could not be listed in full" if not listing.exhaustive
+            else f"root {root} reads live and its place is not known")
+        message = f"{missing}; {held}; it stays downloading until the owner abandons it"
+        if attempt.problem is not AttemptProblem.TASK_GONE or note.message != message:
+            logger.info("[inbox] attempt %s: %s", attempt.id, message)
+            note.message = message
+            await self._note(attempt.id, attempt.state, AttemptProblem.TASK_GONE, note)
+        return attempt
 
     async def _root_gone(self, attempt: _Attempt, root: str, folder_id: str) -> Optional[_Attempt]:
         """A finished task whose root file reads gone: a moment after the

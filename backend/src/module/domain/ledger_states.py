@@ -43,6 +43,7 @@ class AttemptProblem(str, Enum):
     UNMATCHED_FILES = "unmatched_files"
     AMBIGUOUS_EPISODE = "ambiguous_episode"
     TASK_ERROR = "task_error"
+    TASK_GONE = "task_gone"
 
 
 class OpKind(str, Enum):

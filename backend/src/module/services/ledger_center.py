@@ -17,14 +17,16 @@ record and what the last audit of its Season folder showed
 ``attention`` gathers everything that waits for the owner: ops stopped
 ``needs_owner``, attempts with a problem (``ambiguous_episode``,
 ``manifest_missing``, ``no_media``, ``no_extension``, the listing ones, a
-failed attempt), episodes with a new release whose official video is still
+failed attempt, a download whose task PikPak no longer lists, ``task_gone``),
+episodes with a new release whose official video is still
 unbound (``legacy_bindings``), subtitles a committed op could not move, and leftover
 version swaps of before the ledger. Each item names the actions it takes.
 
 ``AttemptActions`` answers an attempt: confirm its files (no manifest,
 ``InboxService.confirm_seen_files``, #5), check again, assign the episode
 of an ``ambiguous_episode`` attempt (``InventoryNote.assigned_episode``,
-then the tidy runs), or abandon it (its files stay where they are).
+then the tidy runs), or abandon it, still downloading too (its files stay
+where they are).
 """
 
 from __future__ import annotations
@@ -98,7 +100,13 @@ def _literal(quoted: str) -> Optional[str]:
     except (ValueError, SyntaxError):
         return None
 
-ATTENTION_STATES = (AttemptState.INVENTORYING, AttemptState.COMPLETE, AttemptState.FAILED)
+ATTENTION_STATES = (AttemptState.DOWNLOADING, AttemptState.INVENTORYING, AttemptState.COMPLETE, AttemptState.FAILED)
+"""Attempts in these states with a problem wait for the owner. A
+``downloading`` one has a problem only while its task is missing from the
+task list and its folder is not provably empty (``task_gone``)."""
+ABANDONABLE = frozenset({AttemptState.DOWNLOADING, AttemptState.INVENTORYING, AttemptState.COMPLETE,
+                         AttemptState.FAILED})
+"""What the owner may abandon: any attempt past its submit that is not abandoned yet."""
 
 
 def _iso(value: Optional[datetime]) -> Optional[str]:
@@ -355,7 +363,7 @@ async def _attempt_json(session: AsyncSession, attempt: DownloadAttempt,
     offered = offered_files(note) if problem is AttemptProblem.MANIFEST_MISSING else None
     if offered is not None and state is AttemptState.INVENTORYING:
         actions.insert(0, "confirm_files")
-    if state is AttemptState.FAILED:
+    if state in (AttemptState.FAILED, AttemptState.DOWNLOADING):
         actions = ["abandon"]
     files = await LedgerRepository(session).files_of_attempt(attempt.id)
     torrent = torrents.get(attempt.torrent_id)
@@ -593,20 +601,32 @@ class AttemptActions:
 
     async def abandon(self, attempt_id: int) -> Decision:
         """The owner gives up on an attempt: it is ``abandoned``; its files
-        stay where they are, the ledger places none of them."""
+        stay where they are, the ledger places none of them. A
+        ``downloading`` one too (its task gone from PikPak, or stuck): a task
+        it never proved its own (``root_verified``) leaves it for the note
+        (``dropped_task``, ``dropped_root``), as a failure does, and is
+        never forgotten. Its torrent can be downloaded again."""
         action = "abandon"
         async with self._turn():
             attempt = await self._attempt(attempt_id)
             if attempt is None:
                 return Decision(action, Result.REFUSED, code="not_found")
             state = AttemptState(attempt.state)
-            if state not in (AttemptState.COMPLETE, AttemptState.FAILED, AttemptState.INVENTORYING):
+            if state not in ABANDONABLE:
                 return Decision(action, Result.REFUSED, code="cannot_abandon", detail=state.value)
             held = [f.id for f in await self.repo.files_of_attempt(attempt_id) if f.op_id is not None]
             if held:
                 return Decision(action, Result.CONFLICT, code="op_in_flight")
-            if not await self.repo.advance_attempt(attempt_id, state, AttemptState.ABANDONED):
+            values = {}
+            if state is AttemptState.DOWNLOADING:
+                note = InventoryNote.read(attempt.problem_detail)
+                if not note.root_verified and (attempt.pikpak_task_id or attempt.root_file_id):
+                    note.dropped_task, note.dropped_root = attempt.pikpak_task_id, attempt.root_file_id
+                    values = dict(pikpak_task_id=None, root_file_id=None, problem_detail=note.text())
+            if not await self.repo.advance_attempt(attempt_id, state, AttemptState.ABANDONED, **values):
                 return Decision(action, Result.CONFLICT, code="changed")
+        if state is AttemptState.DOWNLOADING:
+            logger.info("[ledger] attempt %s abandoned by the owner while downloading", attempt_id)
         return Decision(action, Result.DONE)
 
 
