@@ -156,7 +156,7 @@
     "queued": "Queued",
     "batch_download_queued": "Queued {accepted} of {total} for download",
     "batch_download_skipped": "{count} skipped: already downloading, queued or downloaded",
-    "batch_download_conflict": "{count} not queued: a download is still in progress ({reason})",
+    "batch_download_conflict": "{count} not queued (conflict): {reason}",
     "batch_download_failed": "{count} failed: {reason}",
     "batch_download_sep": "; ",
     "select_mode": "Select",

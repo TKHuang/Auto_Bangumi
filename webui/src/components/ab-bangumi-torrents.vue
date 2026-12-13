@@ -199,12 +199,13 @@ function serverWords(e: any): string {
 }
 
 /**
- * Sends only the selected rows whose own Download button is enabled, one
- * request each, and says what really happened: how many were queued, how
- * many were skipped (already downloading, queued or downloaded), how many
- * the server refused because a download of them is still in progress
- * (409), and how many failed otherwise. It never reports "all accepted"
- * unless every selected row was queued.
+ * Sends only the selected rows whose own Download button is enabled (not
+ * a row whose own request still runs), one request each, and says what
+ * really happened: how many were queued, how many were skipped (already
+ * downloading, queued or downloaded), how many the server could not queue
+ * (409: a live attempt, a torrent qBittorrent shares, ... with the
+ * server's own reason), and how many failed otherwise. It never reports
+ * "all accepted" unless every selected row was queued.
  */
 async function handleBatchDownload() {
   if (checkedRowKeys.value.length === 0) {
@@ -214,17 +215,24 @@ async function handleBatchDownload() {
 
   const requested = [...checkedRowKeys.value];
   const byId = new Map(torrents.value.map((row) => [row.id, row]));
-  const sendable = requested.filter((id) => canRedownload(byId.get(id)));
+  const sendable = requested.filter(
+    (id) => canRedownload(byId.get(id)) && !redownloading.value.has(id)
+  );
   const skipped = requested.length - sendable.length;
   let accepted = 0;
   const conflicts: string[] = [];
   const failures: string[] = [];
+  redownloading.value = new Set([...redownloading.value, ...sendable]);
   for (const torrentId of sendable) {
     try {
       await apiBangumi.downloadTorrent(torrentId, { quiet: true });
       accepted++;
     } catch (e: any) {
       (e?.status === 409 ? conflicts : failures).push(serverWords(e));
+    } finally {
+      const next = new Set(redownloading.value);
+      next.delete(torrentId);
+      redownloading.value = next;
     }
   }
 

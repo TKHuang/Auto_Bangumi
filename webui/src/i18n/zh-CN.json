@@ -156,7 +156,7 @@
     "queued": "排队中",
     "batch_download_queued": "{total} 个中已排入 {accepted} 个下载",
     "batch_download_skipped": "{count} 个已跳过：正在下载、排队中或已下载",
-    "batch_download_conflict": "{count} 个未排入：仍有进行中的下载（{reason}）",
+    "batch_download_conflict": "{count} 个无法排入（冲突）：{reason}",
     "batch_download_failed": "{count} 个失败：{reason}",
     "batch_download_sep": "；",
     "select_mode": "选择",
