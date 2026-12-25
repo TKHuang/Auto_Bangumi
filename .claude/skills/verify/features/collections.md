@@ -22,7 +22,7 @@ Log in as `admin` / `adminadmin`, open `#/version-center`. A first redownload is
 
 ## Handles
 
-`pack-<torrent_id>` (card), `pack-table`, `pack-episode-<key>`, `pack-tick-<key>`, `pack-trash`, `pack-recheck`, `pack-running`, `confirm-pack-table`, `confirm-bind`, `confirm-skip`, `stopped-packs`, `bulk-drop-packs`, `processing`, `unwanted-packs`, `unwanted-<torrent_id>`, and the version center's own `ledger-batch-bar`, `ledger-batch-apply`, `ledger-confirm`, `ledger-confirm-send`, `ledger-results`.
+`pack-<torrent_id>` (card), `pack-table`, `pack-episode-<key>`, `pack-tick-<key>`, `pack-trash`, `pack-recheck`, `pack-running`, `confirm-pack-table`, `confirm-bind`, `confirm-skip`, `confirm-trashed`, `confirm-stays`, `stopped-packs`, `bulk-drop-packs`, `processing`, `unwanted-packs`, `unwanted-<torrent_id>`, and the version center's own `ledger-batch-bar`, `ledger-batch-apply`, `ledger-confirm`, `ledger-confirm-send`, `ledger-results`.
 
 ## Cases
 
@@ -37,6 +37,7 @@ Drive each in the WebUI at 1440×900 and 390×844, and look at the screenshot: n
 | Homepage | With the pack pending or stopped short the card reads `12/12`, not `12/13`. |
 | `complete`: New | One card, no per-episode cards; keep-mine suggested, "Replace all 12". Tick E01, E07, E12: the card leads with those three and "9 files to the trash"; the bar says `1 pack picked` and `3 changed, 9 kept`; the confirmation lists each file it binds. After sending, the three old videos are `.versions/… - Previous.mkv`, switchable from the shelf, the three new ones play, and the other nine pack videos are in the trash. |
 | `gap`: New | "Filled episodes 3, 8 … Replace the other 10 too?"; E03 and E08 read "In use" and cannot be ticked. |
-| `two`: Needs you | Two compact cards and one button that keeps mine for both; the bar says `2 packs picked`. |
+| `complete`: keep mine with the trash unticked; Shelf, Download again; `pack-finish/full`, `recover/0`; New: tick E01 only and replace | The card, the confirmation and the result all say the same 11 files and size; the confirmation says 12 files are left alone. `/__verify/state`: the first download's twelve files are still in their inbox folder, no write names a folder. |
+| `two`: Needs you | Two compact cards, each with its trash checkbox outside the folded part, and one button that keeps mine for both; the bar says `2 packs picked`. Untick one: its confirmation says 1 file stays, the other's says 1 file goes, and the drive shows just that. |
 
-Covered by the tests, not by this drive: a failed or unread trash, a folder that cannot be proven, an owner's file under the download's root (kept, `files_left`), a recorded file a listing leaves out (`file_unlisted`), a task still running, a `v2` inside a pack waiting on the card, a bind that fails for one episode (`backend/src/tests/test_ledger/test_pack_actions.py`, `webui/src/components/ledger/ledger-packs.test.ts`) and the `file-ledger` `model-pack/` rules.
+Covered by the tests, not by this drive: a failed or unread trash, a folder that cannot be proven, an owner's file under the download's root (kept, `files_left`), a known file or task a list leaves out (`file_unlisted`, `task_unlisted`), a file that arrived after the page was read (kept), two cuts and subtitles in the counts, a task still running, a `v2` inside a pack waiting on the card, a bind that fails for one episode (`backend/src/tests/test_ledger/test_pack_actions.py`, `webui/src/components/ledger/ledger-packs.test.ts`) and the `file-ledger` `model-pack/` rules.
