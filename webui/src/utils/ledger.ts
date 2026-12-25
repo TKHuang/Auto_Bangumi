@@ -556,6 +556,19 @@ export function unrecordedStep(op: WaitingOp): LedgerStep | null {
 }
 
 /**
+ * Whether such an op stopped with a step of the file sent and no read of the
+ * file in place: the step may have moved it on its way (through `prepared/`)
+ * since the last sighting the answer carries, so that place proves nothing.
+ */
+export function isUnlocated(op: WaitingOp, fileRef: number): boolean {
+  return (
+    isWriteLost(op) &&
+    unrecordedStep(op)?.file.file_ref !== fileRef &&
+    op.steps.some((s) => s.state === 'sent' && s.file.file_ref === fileRef)
+  );
+}
+
+/**
  * Whether such an op has every step verified and lacks only its closing
  * record: a retry then writes that record and reads no file.
  */
@@ -574,7 +587,7 @@ export function onlyEndMissing(op: WaitingOp): boolean {
 }
 
 export type Observed =
-  | { where: 'trash' | 'gone' | 'unreadable' | 'elsewhere' }
+  | { where: 'trash' | 'gone' | 'unreadable' | 'elsewhere' | 'unlocated' }
   | {
       where: 'source' | 'target' | 'season' | 'recorded' | 'arrived';
       placement: Placement;
@@ -613,7 +626,8 @@ function lastDeadRead(op: WaitingOp, fileRef: number): Observed | null {
  * answer tells: the trash, the folder its open write goes to, the folder it
  * was sent from, the folder the season's official videos sit in, one of the
  * op's own `prepared/` or `recovery/` folders, or, for a file with no step in
- * flight or failed, the place the ledger verified.
+ * flight or failed, the place the ledger verified. A file `isUnlocated` has
+ * none.
  */
 export function observedPlace(
   op: WaitingOp,
@@ -625,6 +639,7 @@ export function observedPlace(
   if (arrived?.file.file_ref === file.file_ref) {
     return { where: 'arrived', placement: arrived.to_placement };
   }
+  if (isUnlocated(op, file.file_ref)) return { where: 'unlocated' };
   const dead = lastDeadRead(op, file.file_ref);
   if (dead) return dead;
   if (file.seen === 'trashed') return { where: 'trash' };
@@ -717,14 +732,37 @@ export type Playable =
   | 'not_placed'
   | 'unaffected'
   | 'relocating'
+  | 'unlocated'
   | 'unknown';
 
 /**
  * What the ledger can say about a playable official video while an op is
  * unfinished. It is the ledger's record, not a live listing: whether the op
- * finished is a separate question.
+ * finished is a separate question. With a video `isUnlocated`, only a state
+ * that rests on another video, or on a move not sent yet, still holds.
  */
 export function playableState(op: WaitingOp): Playable {
+  const state = recordedPlayable(op);
+  const unlocated = op.steps.filter(
+    (s) => s.file.kind === 'video' && isUnlocated(op, s.file.file_ref)
+  );
+  if (unlocated.length === 0) return state;
+  switch (state) {
+    case 'new_verified':
+      return unlocated.some((s) => s.to_placement === 'official')
+        ? 'unlocated'
+        : state;
+    case 'old_unconfirmed':
+    case 'new_unconfirmed':
+    case 'restore_unconfirmed':
+    case 'vacant':
+      return 'unlocated';
+    default:
+      return state;
+  }
+}
+
+function recordedPlayable(op: WaitingOp): Playable {
   if (op.kind === 'reject') return 'unaffected';
   if (op.kind === 'relocate') return 'relocating';
   if (op.kind === 'purge') return 'unknown';

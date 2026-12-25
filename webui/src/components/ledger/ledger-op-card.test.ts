@@ -496,6 +496,30 @@ describe('an op whose next write of a file was not noted, so never sent', () => 
     expect(shown.text()).toContain('旧片安全地留在暂存区');
   });
 
+  it('claims no place for the new video on its way back to the inbox', () => {
+    const shown = card({
+      error_detail:
+        'step 4: its move:D000020 was not noted, so it was not sent',
+      rolling_back: true,
+      steps: [
+        step(1, prepared, 'prepared', 'verified'),
+        step(2, held, 'recovery', 'verified'),
+        step(3, prepared, 'official', 'failed'),
+        step(4, prepared, 'inbox', 'sent', {
+          detail: 'may_land=rename:D000029; open=none',
+          compensates: 1,
+        }),
+        step(5, held, 'official', 'pending', { compensates: 2 }),
+      ],
+    });
+    expect(row(shown, 0)).toContain(UNKNOWN);
+    expect(shown.get('[data-testid="op-playable"]').text()).toContain(
+      '有视频的位置还没有确认'
+    );
+    // The old video's way back was not sent: it is where it was verified.
+    expect(shown.text()).toContain('旧片安全地留在暂存区');
+  });
+
   it('keeps the verified place of a file whose step was never sent', () => {
     const shown = card({
       error_detail: 'step 4: its hop:D000029 was not noted, so it was not sent',

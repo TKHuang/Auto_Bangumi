@@ -1232,6 +1232,7 @@
     "playable": {
       "new_verified": "The ledger verified the new version under the official name.",
       "unrecorded": "Just before it stopped, the video was read in its official place, so it should play. Only the ledger has not recorded it.",
+      "unlocated": "Unknown for now: where a video is could not be confirmed. Retry reads it again.",
       "old_in_place": "Ledger record: the video in use is still in place; this did not move it.",
       "old_restored": "The ledger verified the old video back under the official name.",
       "old_unconfirmed": "Unknown: the video in use may still be in the Season folder, or may already (or later) be moved to the holding folder.",
@@ -1264,6 +1265,7 @@
       "recorded": "where the ledger last verified it ({place})",
       "season": "in the folder of this season's other videos",
       "arrived": "in place ({place}), only not recorded yet",
+      "unlocated": "cannot be confirmed right now; Retry reads it again",
       "op_folder": "in this operation's own {place} (ops/{op}/{folder}/ in the inbox)"
     },
     "step": {
@@ -1309,6 +1311,7 @@
       "write_lost": {
         "title": "The database did not save the record of this operation, so it stopped here and is not finished.",
         "body": "No video was lost because of it. Nothing moves these files again until you press Retry; where each one is is listed below.",
+        "unlocated_body": "No video was lost because of it. Nothing moves these files again until you press Retry. A file stopped on its way, so where it is now cannot be confirmed; see below.",
         "retry_hint": "Reads the files first: one already in place is not moved again, only recorded, then the remaining steps finish. If it stops here again, restart AutoBangumi and try once more.",
         "end_hint": "Every step is already verified: Retry only adds the closing record and reads or moves no file. If it stops here again, restart AutoBangumi and try once more."
       },

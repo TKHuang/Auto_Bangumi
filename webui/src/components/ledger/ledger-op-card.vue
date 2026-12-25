@@ -8,6 +8,7 @@ import {
   canPutBack,
   currentStep,
   isUnconfirmed,
+  isUnlocated,
   isWriteLost,
   observedPlace,
   oldIsHeld,
@@ -37,6 +38,9 @@ const { t } = useMyI18n();
 const unconfirmed = computed(() => isUnconfirmed(props.op));
 const writeLost = computed(() => isWriteLost(props.op));
 const endMissing = computed(() => onlyEndMissing(props.op));
+const unlocated = computed(() =>
+  props.op.steps.some((s) => isUnlocated(props.op, s.file.file_ref))
+);
 const seasons = computed(() => seasonFoldersOf(props.entry?.show));
 const oldHeld = computed(() => oldIsHeld(props.op, seasons.value));
 const historical = computed(() => props.op.kind === 'restore');
@@ -187,7 +191,15 @@ const files = computed(() => {
       data-testid="op-write-lost"
     >
       <strong>{{ $t('ledger.op.write_lost.title') }}</strong>
-      <div>{{ $t('ledger.op.write_lost.body') }}</div>
+      <div>
+        {{
+          $t(
+            unlocated
+              ? 'ledger.op.write_lost.unlocated_body'
+              : 'ledger.op.write_lost.body'
+          )
+        }}
+      </div>
     </div>
     <div v-else class="lg-note lg-note--warn" data-testid="op-reason">
       <div>{{ reason }}</div>
