@@ -237,6 +237,35 @@ async def test_redownload_gives_up_the_old_download_and_queues_the_pack_once(ow,
     assert [h["received"] for h in found.history] == [1, 4]
 
 
+async def test_a_redownload_whose_send_is_refused_can_be_pressed_again(ow, woken):
+    torrent, first = await _stopped_short(ow)
+    await ow.one("redownload", await ow.the_pack())
+
+    def refuse_submit(name, call):
+        if name == "submit":
+            ow.drive.on_call = None
+            ow.drive.fail_next_write("rejected")
+
+    async def still_wanted():
+        return True
+
+    ow.drive.on_call = refuse_submit
+    second = await ow.call("submit", torrent.id, owner_wants=still_wanted)
+    assert (await ow.attempt(second)).state is AttemptState.FAILED
+    failed = await ow.the_pack()
+    assert (failed.status, failed.attempt.id, failed.received) == ("incomplete", second, 0)
+
+    reply = await ow.one("redownload", failed)
+
+    assert reply.result.value == "done"
+    assert (await ow.attempt(second)).state is AttemptState.ABANDONED
+    assert (await ow.attempt(first)).state is AttemptState.ABANDONED
+    assert await _waiting_to_send(ow) == [torrent.id]
+    third = await ow.full(torrent)
+    found = await ow.the_pack()
+    assert (found.status, found.attempt.id, len(found.history)) == ("waiting", third, 3)
+
+
 async def test_redownload_of_an_unwanted_pack_lifts_the_exclusion(ow, woken):
     torrent, _ = await _stopped_short(ow)
     await ow.one("drop", await ow.the_pack())
