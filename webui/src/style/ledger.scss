@@ -903,13 +903,8 @@
   gap: 12px;
   padding: 14px;
 
-  p,
-  ul,
-  ol,
-  dl,
-  dd,
-  h3,
-  h4 {
+  // :where keeps the reset below the classes that pad or space these elements.
+  :where(p, ul, ol, dl, dd, h3, h4) {
     margin: 0;
     padding: 0;
   }
@@ -937,8 +932,13 @@
   flex-direction: column;
   gap: 12px;
 
-  &:is(details):not([open]) > :not(summary) {
-    display: none;
+  // Chrome keeps a slot for the folded content: no gap below the summary.
+  &:is(details):not([open]) {
+    gap: 0;
+
+    > :not(summary) {
+      display: none;
+    }
   }
 }
 
@@ -1095,8 +1095,17 @@
   }
 }
 
+// Fixed columns for the card's halves; the confirmation sizes to its names.
+.lg-pack__halves .lg-pack__table {
+  table-layout: fixed;
+}
+
+.lg-pack__episode-col {
+  width: 68px;
+}
+
 .lg-pack__tick {
-  width: 24px;
+  width: 32px;
 
   input {
     display: block;
@@ -1172,6 +1181,11 @@
   margin-top: 6px;
 }
 
+// Its headings are sentences: on a phone they wrap instead of clipping.
+.lg-pack__confirm th {
+  white-space: normal;
+}
+
 .lg-pack__confirm .lg-facts {
   margin: 0;
 
@@ -1229,6 +1243,26 @@
       flex: 1;
       min-height: 40px;
     }
+  }
+
+  // Narrower fixed columns keep the codec names on one line.
+  .lg-pack__episode-col {
+    width: 60px;
+  }
+
+  .lg-pack__tick {
+    width: 26px;
+  }
+
+  .lg-pack__state {
+    width: 62px;
+  }
+
+  // A compact card's answers sit under its title, one per line.
+  .lg-pack__top--compact,
+  .lg-pack__compact {
+    flex-direction: column;
+    align-items: stretch;
   }
 
   .lg-pack__line > .vs-btn {

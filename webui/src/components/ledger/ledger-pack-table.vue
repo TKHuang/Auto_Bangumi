@@ -50,6 +50,14 @@ function arrival(episode: PackEpisode) {
     <summary v-if="collapsed">{{ $t('ledger.pack.compare') }}</summary>
     <div class="lg-pack__halves">
       <table v-for="(half, i) in halves" :key="i" class="lg-pack__table">
+        <!-- Fixed widths keep the columns of stacked halves aligned. -->
+        <colgroup>
+          <col v-if="picking" class="lg-pack__tick" />
+          <col class="lg-pack__episode-col" />
+          <col />
+          <col />
+          <col class="lg-pack__state" />
+        </colgroup>
         <thead>
           <tr>
             <th v-if="picking" class="lg-pack__tick" />

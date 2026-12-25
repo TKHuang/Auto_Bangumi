@@ -1059,6 +1059,8 @@
       "too_many": "一次最多 {limit} 项，请减少选择。",
       "clear": "清除选择",
       "apply": "一次送出 {count} 项",
+      "picked_packs": "已选 {n} 包",
+      "apply_packs": "一次送出 {n} 包",
       "sending": "正在送出 {count} 项，云端较慢时可能要几十秒…",
       "confirm_title": "确认 {count} 项决定",
       "confirm": "确认送出 {count} 项",

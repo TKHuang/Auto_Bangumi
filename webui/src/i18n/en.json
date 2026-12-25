@@ -1059,6 +1059,8 @@
       "too_many": "At most {limit} at once. Pick fewer.",
       "clear": "Clear",
       "apply": "Send {count} together",
+      "picked_packs": "{n} pack picked | {n} packs picked",
+      "apply_packs": "Send {n} pack | Send {n} packs",
       "sending": "Sending {count}. A slow cloud can take tens of seconds…",
       "confirm_title": "Confirm {count} decision | Confirm {count} decisions",
       "confirm": "Send {count}",

@@ -64,6 +64,10 @@ const summary = computed(() =>
   }).join(t('ledger.batch.separator'))
 );
 const tooMany = computed(() => lines.value.length > BATCH_LIMIT);
+/** Packs alone are counted as packs: one pack is one pick, not its episodes. */
+const packsOnly = computed(
+  () => lines.value.length > 0 && lines.value.every((l) => l.kind === 'pack')
+);
 
 const confirming = ref(false);
 const confirmed = ref<BatchLine[]>([]);
@@ -140,7 +144,9 @@ watch(verifying, (now) => {
       </template>
       <template v-else>
         <strong>{{
-          $t('ledger.batch.picked', { count: lines.length })
+          packsOnly
+            ? $t('ledger.batch.picked_packs', { n: lines.length }, lines.length)
+            : $t('ledger.batch.picked', { count: lines.length })
         }}</strong>
         <span>{{ summary }}</span>
         <span v-if="tooMany" class="lg-batch__limit">
@@ -172,7 +178,11 @@ watch(verifying, (now) => {
         data-testid="ledger-batch-apply"
         @click="request"
       >
-        {{ $t('ledger.batch.apply', { count: sending || lines.length }) }}
+        {{
+          packsOnly
+            ? $t('ledger.batch.apply_packs', { n: lines.length }, lines.length)
+            : $t('ledger.batch.apply', { count: sending || lines.length })
+        }}
       </button>
     </div>
   </div>

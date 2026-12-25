@@ -68,8 +68,10 @@ const headline = computed(() => {
   }
   if (status === 'mismatched') return t('ledger.pack.title.mismatched', counts);
   if (status === 'downloading') {
+    // A queued download follows one the owner gave up.
+    const again = retried.value || props.pack.attempt_state === 'abandoned';
     return t(
-      `ledger.pack.title.${retried.value ? 'redownloading' : 'downloading'}`,
+      `ledger.pack.title.${again ? 'redownloading' : 'downloading'}`,
       counts
     );
   }
@@ -208,13 +210,14 @@ const options = computed<(Option & { best: boolean })[]>(() => {
     return list.map((o, i) => ({ ...o, best: i === 0 }));
   }
   if (props.pack.status !== 'waiting' || filled.value.length > 0) return [];
-  const list =
-    picked.value.length > 0
-      ? [replaceOption.value, dropOption.value]
-      : [dropOption.value, replaceOption.value];
+  // Ticked episodes lead with what the owner picked; that is no suggestion.
+  const ticked = picked.value.length > 0;
+  const list = ticked
+    ? [replaceOption.value, dropOption.value]
+    : [dropOption.value, replaceOption.value];
   return list
     .filter((o) => offers(props.pack, o.action))
-    .map((o, i) => ({ ...o, best: i === 0 }));
+    .map((o, i) => ({ ...o, best: !ticked && i === 0 }));
 });
 
 /** Missing episodes were filled: only the rest is asked. */
@@ -253,7 +256,7 @@ const newestSent = computed(() =>
     :class="{ 'lg-card--picked': choice.action }"
     :data-testid="`pack-${pack.torrent_id}`"
   >
-    <header class="lg-card__head">
+    <header class="lg-card__head" :class="{ 'lg-pack__top--compact': compact }">
       <div class="lg-pack__head">
         <div v-if="!hideShow" class="lg-file__meta">
           {{ pack.title }} {{ $t('ledger.season', { season: pack.season }) }}

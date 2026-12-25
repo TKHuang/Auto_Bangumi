@@ -149,7 +149,7 @@ describe('a waiting pack', () => {
     await click(wrapper, 'pack_replace');
 
     const bar = text(wrapper, 'ledger-batch-bar');
-    expect(bar).toContain('已选 1 项');
+    expect(bar).toContain('已选 1 包');
     expect(bar).toContain('换 1 集、保留 2 集');
   });
 
