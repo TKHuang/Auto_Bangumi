@@ -256,6 +256,96 @@ describe('a waiting pack', () => {
     expect(api.auditLegacy).toHaveBeenCalledExactlyOnceWith(1);
   });
 
+  describe('that filled an episode and was downloaded again', () => {
+    /** Two downloads: E03 plays the first one's, a copy of it waits. */
+    function filledTwice() {
+      const episodes = [
+        makePackEpisode(1),
+        makePackEpisode(2),
+        makePackEpisode(3, {
+          state: 'official',
+          current: { ...makePackEpisode(3).current!, from_pack: true },
+        }),
+      ];
+      const newest = makePackFiles(episodes).map((f, i) => ({
+        ...f,
+        size: [100_000_000, 120_000_000, 150_000_000][i],
+      }));
+      const first = newest
+        .slice(0, 2)
+        .map((f) => ({ ...f, id: `K${f.id}`, goes: false, spare: false }));
+      return makePack({ episodes, inbox: [...first, ...newest] });
+    }
+    const said = (n: number, bytes: number) =>
+      `没用到的 ${n} 个文件丢进回收站（${formatFileSize(bytes)}）`;
+    const trashLabel = (wrapper: VueWrapper) =>
+      wrapper
+        .get('[data-testid="pack-trash"]')
+        .element.closest('label')!
+        .textContent!.trim();
+
+    it('counts on the card the files the ticks leave unused', async () => {
+      serve([filledTwice()]);
+      const wrapper = await open();
+      const tick = (key: string, on: boolean) =>
+        wrapper.get(`[data-testid="pack-tick-${key}"]`).setValue(on);
+      expect(trashLabel(wrapper)).toBe(said(5, 590_000_000));
+
+      await tick('E01', true);
+      expect(trashLabel(wrapper)).toBe(said(2, 270_000_000));
+      await tick('E02', true);
+      expect(trashLabel(wrapper)).toBe(said(1, 150_000_000));
+      await tick('E01', false);
+      await tick('E02', false);
+      expect(trashLabel(wrapper)).toBe(said(5, 590_000_000));
+    });
+
+    it.each([
+      {
+        name: 'a replace of the ticked episode',
+        ticks: ['E01'],
+        action: 'pack_replace',
+        files: ['F502', 'F503'],
+        bytes: 270_000_000,
+      },
+      {
+        name: 'a replace of every episode',
+        ticks: [],
+        action: 'pack_replace',
+        files: ['F503'],
+        bytes: 150_000_000,
+      },
+      {
+        name: 'keeping the rest, which takes no ticks',
+        ticks: ['E01'],
+        action: 'pack_drop',
+        files: ['KF501', 'KF502', 'F501', 'F502', 'F503'],
+        bytes: 590_000_000,
+      },
+    ])(
+      'counts, confirms and sends one list: $name',
+      async ({ ticks, action, files, bytes }) => {
+        serve([filledTwice()]);
+        const wrapper = await open();
+        for (const key of ticks) {
+          await wrapper.get(`[data-testid="pack-tick-${key}"]`).setValue(true);
+        }
+        await click(wrapper, action);
+        expect(trashLabel(wrapper)).toBe(said(files.length, bytes));
+
+        await click(wrapper, 'ledger-batch-apply');
+        const confirm = text(wrapper, 'ledger-confirm');
+        expect(confirm).toContain(
+          `${files.length} 个文件（${formatFileSize(bytes)}）丢进回收站`
+        );
+        await click(wrapper, 'ledger-confirm-send');
+        expect(api.answer).toHaveBeenCalledWith([
+          expect.objectContaining({ action, files }),
+        ]);
+      }
+    );
+  });
+
   it('asks only about the rest when missing episodes were filled', async () => {
     const filled = makePackEpisode(3, {
       state: 'official',

@@ -133,10 +133,20 @@ const trashInbox = computed(() => {
   });
 });
 
+/** Missing episodes were filled: only the rest is asked. */
+const restOnly = computed(
+  () => props.pack.status === 'waiting' && filled.value.length > 0
+);
+
 const trashUnused = computed(() => {
-  const left = tally(
-    trashFiles(props.pack, 'pack_replace', props.choice.chosen)
-  );
+  let action: PackAction = 'pack_replace';
+  if (restOnly.value) {
+    // One checkbox for both answers: it counts what the picked one sends, and
+    // before a pick the whole pack until an episode is ticked.
+    const unpicked = picked.value.length > 0 ? 'pack_replace' : 'pack_drop';
+    action = props.choice.action ?? unpicked;
+  }
+  const left = tally(trashFiles(props.pack, action, props.choice.chosen));
   return left.files === 0
     ? null
     : t('ledger.pack.trash.unused', {
@@ -237,11 +247,6 @@ const options = computed<(Option & { best: boolean })[]>(() => {
     .filter((o) => offers(props.pack, o.action))
     .map((o, i) => ({ ...o, best: !ticked && i === 0 }));
 });
-
-/** Missing episodes were filled: only the rest is asked. */
-const restOnly = computed(
-  () => props.pack.status === 'waiting' && filled.value.length > 0
-);
 
 const guessed = computed(() => props.pack.episodes.filter((e) => e.guessed));
 const unbound = computed(() =>
@@ -353,7 +358,7 @@ const newestSent = computed(() =>
       </p>
 
       <div v-if="restOnly" class="lg-pack__row">
-        <label v-if="trashInbox" class="lg-pack__check">
+        <label v-if="trashUnused" class="lg-pack__check">
           <input
             type="checkbox"
             :checked="choice.trash"
@@ -361,12 +366,7 @@ const newestSent = computed(() =>
             data-testid="pack-trash"
             @change="emit('trash', ($event.target as HTMLInputElement).checked)"
           />
-          {{
-            $t('ledger.pack.trash.unused', {
-              n: inbox.files,
-              size: formatFileSize(inbox.size),
-            })
-          }}
+          {{ trashUnused }}
         </label>
         <span class="lg-pack__row-actions">
           <button
