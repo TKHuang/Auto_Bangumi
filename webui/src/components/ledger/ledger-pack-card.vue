@@ -40,6 +40,8 @@ const stopped = computed(
 );
 const downloading = computed(() => props.pack.status === 'downloading');
 const retried = computed(() => props.pack.history.length >= 2);
+/** PikPak may not have the whole torrent yet: waiting can help. */
+const partialAgain = computed(() => retried.value && !props.pack.refused);
 const total = computed(() => props.pack.episodes.length);
 const gaps = computed(() => missing(props.pack));
 const filled = computed(() => filledByPack(props.pack));
@@ -60,6 +62,7 @@ const gapNames = computed(() => episodeList(gaps.value, t));
 const headline = computed(() => {
   const { received, promised, status } = props.pack;
   const counts = { range: range.value, received, promised };
+  if (props.pack.refused) return t('ledger.pack.title.refused', counts);
   if (status === 'incomplete') {
     return t(
       `ledger.pack.title.${retried.value ? 'incomplete_again' : 'incomplete'}`,
@@ -88,6 +91,12 @@ const banner = computed(() => {
   const playing = total.value - gaps.value.length;
   if (downloading.value) {
     return { tone: 'run', text: t('ledger.pack.say.running', { n: playing }) };
+  }
+  if (props.pack.refused) {
+    return {
+      tone: 'gap',
+      text: t(`ledger.pack.say.refused_${props.pack.refused}`),
+    };
   }
   if (gaps.value.length > 0) {
     return {
@@ -155,7 +164,7 @@ const againOption = computed<Option>(() => {
   let title: string;
   if (gaps.value.length > 0) {
     title = t('ledger.pack.again.gap_title', { gaps: gapNames.value });
-  } else if (retried.value) {
+  } else if (partialAgain.value) {
     title = t('ledger.pack.again.later_title');
   } else if (props.pack.codec) {
     title = t('ledger.pack.again.codec_title', { codec: props.pack.codec });
@@ -165,7 +174,7 @@ const againOption = computed<Option>(() => {
   return {
     action: 'pack_redownload',
     title,
-    text: retried.value
+    text: partialAgain.value
       ? t('ledger.pack.again.later_text')
       : t('ledger.pack.again.text', { size }),
     trash: null,
@@ -408,12 +417,15 @@ const newestSent = computed(() =>
         <ul class="lg-list">
           <li v-for="entry in pack.history" :key="entry.attempt_id">
             {{
-              $t('ledger.pack.try', {
-                n: entry.number,
-                time: formatLocalTime(entry.sent_at),
-                received: entry.received,
-                promised: entry.promised,
-              })
+              $t(
+                entry.refused ? 'ledger.pack.try_refused' : 'ledger.pack.try',
+                {
+                  n: entry.number,
+                  time: formatLocalTime(entry.sent_at),
+                  received: entry.received,
+                  promised: entry.promised,
+                }
+              )
             }}
           </li>
         </ul>

@@ -1513,7 +1513,8 @@
         "downloading": "{range} pack: downloading",
         "redownloading": "{range} pack: downloading again",
         "complete": "{range} pack: all {promised} files arrived",
-        "filled": "Filled {filled} from the pack. Replace the other {rest} too?"
+        "filled": "Filled {filled} from the pack. Replace the other {rest} too?",
+        "refused": "{range} pack: PikPak refused the download"
       },
       "say": {
         "running": "Nothing to do now. The {n} episodes you have keep playing.",
@@ -1521,7 +1522,9 @@
         "gap": "No video yet for {gaps}.",
         "all_stopped": "{range} already have a video. Giving the pack up loses no episode.",
         "all_filled": "{range} all have a video now.",
-        "all": "{range} already have a video. Replacing or not, no episode is lost."
+        "all": "{range} already have a video. Replacing or not, no episode is lost.",
+        "refused_owner": "Nothing was downloaded, and it is not sent again by itself. Press Download again to retry.",
+        "refused_auto": "Nothing was downloaded. The next RSS refresh sends it again."
       },
       "trash": {
         "inbox": "Move the inbox videos to the trash: {n} file(s), {size}",
@@ -1566,6 +1569,7 @@
       "sent": "Download {n}, sent {time}: {files} files, {size}. If all arrive it shows under New; if not, under Needs you.",
       "history": "Downloads",
       "try": "No. {n}: sent {time}, got {received} of {promised} files",
+      "try_refused": "No. {n}: sent {time}, PikPak refused it",
       "compare": "Episode by episode",
       "compact_more": "Episodes and technical details",
       "column": {
@@ -1639,8 +1643,9 @@
       },
       "code": {
         "still_downloading": "PikPak is still downloading this task. Decide when it ends.",
-        "trash_unconfirmed": "The inbox folder could not be confirmed in the trash, so nothing changed. Press again later.",
-        "files_left": "The pack is dropped and will not be fetched again, but the inbox folder could not be proven to belong to this download, so it was left alone (see diagnostics).",
+        "trash_unconfirmed": "The trash could not be confirmed, so the ledger was not changed. Press again later.",
+        "file_unlisted": "PikPak's listing leaves out a file the ledger recorded, and where it is cannot be confirmed yet, so nothing was trashed. Press again later.",
+        "files_left": "The pack is dropped and will not be fetched again. Files in the inbox that could not be proven part of this download were left alone (see diagnostics).",
         "partial": "Some episodes did not finish; each is listed below.",
         "not_bound": "The old video is not bound, so this episode was skipped.",
         "nothing_picked": "No episode to replace.",

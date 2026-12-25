@@ -1513,7 +1513,8 @@
         "downloading": "{range}的合集，正在下载",
         "redownloading": "{range}的合集，正在重新下载",
         "complete": "{range}的合集，{promised} 个文件都到齐了",
-        "filled": "{filled}已用合集补上，其他 {rest} 集要换吗？"
+        "filled": "{filled}已用合集补上，其他 {rest} 集要换吗？",
+        "refused": "{range}的合集，PikPak 拒绝接收"
       },
       "say": {
         "running": "现在不用做任何事。现有 {n} 集照常播放。",
@@ -1521,7 +1522,9 @@
         "gap": "{gaps}现在没有正式视频。",
         "all_stopped": "{range}都已有正式视频。放弃这包，不会少任何一集。",
         "all_filled": "{range}现在都有正式视频。",
-        "all": "{range}都已有正式视频。换不换都不会少集。"
+        "all": "{range}都已有正式视频。换不换都不会少集。",
+        "refused_owner": "这次什么都没有下载，也不会自动再送。要再试就按「重新下载」。",
+        "refused_auto": "这次什么都没有下载。下次刷新 RSS 时会自动再送一次。"
       },
       "trash": {
         "inbox": "把收件匣里的 {n} 个文件丢进回收站（{size}）",
@@ -1566,6 +1569,7 @@
       "sent": "第 {n} 次下载，{time} 送出，共 {files} 个文件、{size}。到齐了会出现在「新版本」；没到齐会回到「需要处理」。",
       "history": "下载记录",
       "try": "第 {n} 次：{time} 送出，拿到 {received}／{promised} 个文件",
+      "try_refused": "第 {n} 次：{time} 送出，PikPak 拒绝接收",
       "compare": "逐集对照",
       "compact_more": "逐集对照与技术细节",
       "column": {
@@ -1639,8 +1643,9 @@
       },
       "code": {
         "still_downloading": "PikPak 还在下载这个任务，请等它结束后再决定。",
-        "trash_unconfirmed": "没能确认收件匣的文件夹已进回收站，什么都没有改。请稍后再按一次。",
-        "files_left": "这包已放弃且不会再抓，但收件匣的文件夹无法确认属于这次下载，没有动它（见诊断）。",
+        "trash_unconfirmed": "没能确认文件已进回收站，账本没有改动。请稍后再按一次。",
+        "file_unlisted": "PikPak 的列表漏掉了账本记录的文件，还不能确认它在哪里，这次什么都没有丢。请稍后再按一次。",
+        "files_left": "这包已放弃且不会再抓。收件匣里有无法证明属于这次下载的文件，没有动它们（见诊断）。",
         "partial": "部分集数没有完成，每一集的原因列在下面。",
         "not_bound": "旧视频还没绑定，这一集跳过。",
         "nothing_picked": "没有可取代的集。",

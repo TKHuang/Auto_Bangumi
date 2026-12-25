@@ -305,6 +305,35 @@ describe('a pack PikPak cut short', () => {
     );
   });
 
+  it('says PikPak refused the send, and whether the owner has to ask again', async () => {
+    const history = [1, 2].map((number) => ({
+      number,
+      attempt_id: 39 + number,
+      state: 'failed',
+      sent_at: null,
+      received: number === 1 ? 1 : 0,
+      promised: 3,
+      refused: number === 2,
+    }));
+    serve([short({ refused: 'owner', received: 0, history })]);
+    const wrapper = await open('attention');
+
+    const card = text(wrapper, 'pack-9');
+    expect(card).toContain('PikPak 拒绝接收');
+    expect(card).toContain('不会自动再送');
+    expect(card).not.toContain('PikPak 只给了');
+    expect(card).not.toContain('晚点再试一次');
+    expect(card).toContain('第 1 次');
+    expect(card).toContain('拿到 1／3 个文件');
+    expect(card).toContain('第 2 次');
+
+    serve([short({ refused: 'auto', received: 0 })]);
+    await click(wrapper, 'ledger-refresh');
+
+    expect(text(wrapper, 'pack-9')).toContain('会自动再送一次');
+    expect(text(wrapper, 'pack-9')).not.toContain('不会自动再送');
+  });
+
   it('shows the whole problem when the drive refuses the trash', async () => {
     serve([short()]);
     api.answer.mockResolvedValue(
@@ -325,7 +354,7 @@ describe('a pack PikPak cut short', () => {
     await send(wrapper);
 
     const result = text(wrapper, 'result-pack:9');
-    expect(result).toContain('没能确认收件匣的文件夹已进回收站');
+    expect(result).toContain('没能确认文件已进回收站');
     expect(result).not.toContain('没有变动');
   });
 

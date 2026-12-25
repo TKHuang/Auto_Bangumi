@@ -133,6 +133,7 @@ export function episodeList(
 const PACK_CODES: Readonly<Record<string, true>> = {
   still_downloading: true,
   trash_unconfirmed: true,
+  file_unlisted: true,
   files_left: true,
   partial: true,
   not_bound: true,

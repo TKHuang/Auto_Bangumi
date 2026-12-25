@@ -367,6 +367,7 @@ export function makePack(overrides: Partial<LedgerPack> = {}): LedgerPack {
     history: [],
     hash: 'aaaa',
     message: '',
+    refused: null,
     next_check_at: null,
     can_recheck: false,
     excluded_at: null,

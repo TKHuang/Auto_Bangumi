@@ -252,6 +252,8 @@ export interface PackDownload {
   sent_at: string | null;
   received: number;
   promised: number;
+  /** PikPak refused to take this send, so it made no download. */
+  refused: boolean;
 }
 
 /** A torrent holding several episodes, decided as one thing. */
@@ -274,11 +276,14 @@ export interface LedgerPack {
   episodes: PackEpisode[];
   received_files: { name: string; size: number | null }[];
   manifest: { path: string; size: number }[];
-  /** The videos its downloads left in the inbox. */
+  /** What a drop with the trash takes from the inbox. */
   inbox: { files: number; size: number };
   history: PackDownload[];
   hash: string;
   message: string;
+  /** PikPak refused the newest send; who sends it again: the owner
+   * (Download again) or the next refresh. */
+  refused: 'owner' | 'auto' | null;
   next_check_at: string | null;
   can_recheck: boolean;
   excluded_at: string | null;
