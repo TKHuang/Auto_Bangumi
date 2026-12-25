@@ -34,6 +34,7 @@ from module.domain.collection import (
     bind_choice,
     codec_label,
     guess_by_size,
+    hash_named,
     pack_videos,
 )
 from module.domain.editions import EditionKind, pick_official
@@ -306,7 +307,7 @@ async def packs(session: AsyncSession) -> list[Pack]:
         status = _status(torrent, rows, files, episodes, count, len(videos))
         if status is None:
             continue
-        inbox_files, inbox_size = _inbox(rows, files)
+        inbox_files, inbox_size = _inbox(rows, files, [e.size for e in entries])
         packs_found.append(Pack(
             torrent, bangumi, show, rows, status, episodes, count, len(videos), entries,
             [{"name": f.seen_name or posixpath.basename(f.source_rel_path or ""), "size": f.size}
@@ -322,16 +323,24 @@ async def packs(session: AsyncSession) -> list[Pack]:
     return packs_found
 
 
-def _inbox(attempts: list[DownloadAttempt], files: dict[int, list[CloudFile]]) -> tuple[int, int]:
-    """The videos the pack's downloads left in the inbox, as far as the ledger
-    knows: how many and their bytes."""
-    sizes: list[Optional[int]] = []
+def _inbox(attempts: list[DownloadAttempt], files: dict[int, list[CloudFile]],
+           sizes: list[int]) -> tuple[int, int]:
+    """The files a drop with the trash would put there, as far as the ledger
+    knows, how many and their bytes: of a finished download the videos it
+    recorded in the inbox; of an unfinished one every file it recorded there,
+    and the ones PikPak named by the info-hash that a manifest size proves
+    (``sizes``) and no drop has trashed or found gone."""
+    found: list[Optional[int]] = []
     for attempt in attempts:
-        sizes += [f.size for f in files[attempt.id]
-                  if FileKind(f.kind) in _VIDEOS and Placement(f.placement) is Placement.INBOX]
-        if AttemptState(attempt.state) is not AttemptState.COMPLETE:
-            sizes += [size for _, size in _unmatched(InventoryNote.read(attempt.problem_detail))]
-    return len(sizes), sum(size or 0 for size in sizes)
+        done = AttemptState(attempt.state) is AttemptState.COMPLETE
+        found += [f.size for f in files[attempt.id]
+                  if Placement(f.placement) is Placement.INBOX and (not done or FileKind(f.kind) in _VIDEOS)]
+        if not done:
+            note = InventoryNote.read(attempt.problem_detail)
+            left = set(note.left_inbox)
+            found += [size for path, size in _unmatched(note) if path not in left
+                      and hash_named(posixpath.basename(path), size, attempt.info_hash, sizes)]
+    return len(found), sum(size or 0 for size in found)
 
 
 async def _slots(session: AsyncSession, seasons: set[tuple[int, int]]) -> dict[tuple[int, int, str], EpisodeSlot]:

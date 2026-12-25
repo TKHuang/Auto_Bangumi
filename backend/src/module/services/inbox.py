@@ -439,6 +439,9 @@ class InventoryNote:
     unreadable), since it last listed it; while ``downloading``, when the
     task list first left the task out while its root was not live in the
     folder, since it last listed the task or the root read live there."""
+    left_inbox: list[str] = field(default_factory=list)
+    """``foreign`` paths no longer in the inbox: trashed by a pack's drop, or
+    found gone by it (``services/pack_actions.py``)."""
     confirmed: object = None
     """The files the owner confirmed for this attempt alone
     (``confirm_seen_files``), as JSON: its manifest while no ``.torrent``
