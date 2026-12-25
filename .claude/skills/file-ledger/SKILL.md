@@ -31,7 +31,7 @@ An attempt downloads into its own inbox folder `a/<attempt id>`, and the ledger 
 scripts/formal/check.sh file-ledger
 ```
 
-About eight minutes; it runs `model/`, `model-place/`, `model-swap/`, `model-fill/`, `model-orphan/`, `model-relocate/` (about 40 s) and `model-pack/` (about 2 min). Configs in `model/`:
+About ten minutes; it runs `model/`, `model-place/`, `model-swap/`, `model-fill/`, `model-orphan/`, `model-relocate/` (about 40 s) and `model-pack/` (about 4 min). Configs in `model/`:
 
 | Config | What it is | Expected |
 |---|---|---|
@@ -330,22 +330,25 @@ Outside the model, covered by `tests/test_ledger/test_relocate.py`: a crash afte
 
 # A pack's answers (LedgerPack, `model-pack/`)
 
-A collection's card (`services/pack_view.py`) is answered by `services/pack_actions.py`. The confirmation counts a list of files and the answer trashes no other. Drop reads each unfinished download's own `a/<id>` folder, trashes the counted files proven the download's, each by its ID (never a folder), reads them back, and only then abandons the attempts and excludes the torrent in one turn. A file any listing showed before, the task's root and the task itself are not taken for gone because a list leaves them out: while one may be there the drop stops. Drop without the trash reads nothing. Replace trashes only the newest download's counted files. Download again abandons them, lifts the exclusion and queues the row in one turn.
+A collection's card (`services/pack_view.py`) is answered by `services/pack_actions.py`. The confirmation counts a list of files and the answer trashes no other. Drop reads each unfinished download's own `a/<id>` folder, trashes the counted files proven the download's, each by its ID (never a folder), reads them back, and only then abandons the attempts and excludes the torrent in one turn. A file any listing showed before, the task's root and the task itself are not taken for gone because a list leaves them out: while one may be there the drop stops. Drop without the trash writes nothing to the cloud and waits on no read; only a task read as running refuses it. Replace trashes only the newest download's counted files, each by the file and not by what its episode plays: the second copy of an episode an earlier download of the pack filled goes too. An answer names each counted file it leaves in the inbox and never says done over one. Download again abandons them, lifts the exclusion and queues the row in one turn.
 
-The model holds two attempts (the download the pack has, short or complete, and the one download-again starts), the open confirmation and what may change between it and the press, a crash after any step, a trash that is refused, or taken and never read back, the owner dropping a file into a download folder (beside the root or under it, where a listing may leave it out for good), renaming it or taking the download's file out, a listing that leaves the download's file out, a task list that leaves out a running task, a video of a complete download put into the library, and a PikPak task that still writes (an abandoned one too). It does not stop the drop over an owner's file seen once and then left out, as the code does: the rules hold without it. The swap of the picked episodes and each reject are `LedgerSwap` and `LedgerPlace`.
+The model holds two attempts (the download the pack has, short or complete, and the one download-again starts), the open confirmation and what may change between it and the press, a crash after any step, a trash that is refused, or taken and never read back, the owner dropping a file into a download folder (beside the root or under it, where a listing may leave it out for good), renaming it or taking the download's file out, a listing that leaves the download's file out, a task list that leaves out a running task, a video of a complete download put into the library, a first download that filled an episode with no video (`filled`) so that the same pack downloaded again brings a second copy of it (`copy`, which the owner may set aside in another tab), and a PikPak task that still writes (an abandoned one too). It does not stop the drop over an owner's file seen once and then left out, as the code does: the rules hold without it. The swap of the picked episodes and each reject are `LedgerSwap` and `LedgerPlace`.
 
 | Rule | Plain sentence | Harm when broken |
 |---|---|---|
 | `OnlyOwnDownloadTrashed` | Only files proven the download's go to the trash: never an owner's file (beside the task's root or under it), a video in use, a folder a task still writes into, or (replace) what the owner kept from an earlier download. | The owner loses a file (#1). |
 | `TrashedIsConfirmed` | Every file trashed is one the confirmation counted. | The owner agrees to 3 files and loses 6. |
+| `ConfirmedTrashedOrSaid` | Every file the confirmation counted leaves the inbox, or the answer says it stayed. | The page counts 3 files, 1 goes and the answer says done. |
 | `DoneMeansTrashed` | Drop with the trash says done only when no download is left in its folder; a task that still writes, or a file or task a list leaves out, is not done. | "Trash failed" reads as success; a file stays in the inbox that no page shows. |
 | `OneLiveAttempt` | Never two live downloads of the pack. | `uq_attempt_live`, two tasks in one folder. |
 | `NeverStuck` | The pack is never left with nothing queued or running, not dropped and nothing left to answer. | It vanishes from the page with no way to answer it again. |
-| `NeverDroppedClean`, `NeverLeftSomething`, `NeverRequeued`, `NeverDroppedAfterRedownload`, `NeverWaited`, `NeverKeptUnderRoot`, `NeverSparedKept` | Witnesses: a clean drop, a drop that leaves something, a second download and a drop after it, a drop that waits over a left-out file, one that keeps the owner's file under the root while it takes the download's, and a replace that trashes its unused file and leaves an earlier download's are reachable. | A rule that passes only because nothing happens. |
+| `NeverDroppedClean`, `NeverLeftSomething`, `NeverRequeued`, `NeverDroppedAfterRedownload`, `NeverWaited`, `NeverKeptUnderRoot`, `NeverSparedKept`, `NeverTrashedCopy`, `NeverSaidLeft` | Witnesses: a clean drop, a drop that leaves something, a second download and a drop after it, a drop that waits over a left-out file, one that keeps the owner's file under the root while it takes the download's, a replace that trashes its unused file and leaves an earlier download's, one that trashes the second copy of a filled episode and one that names a counted file it leaves are reachable. | A rule that passes only because nothing happens. |
 
 | Config | What it is | Expected |
 |---|---|---|
 | `Pack.cfg` | the code as written | every rule passes, witnesses fail |
+| `OldOfficial.cfg` | `afbf84d3`: a replace passes over the second copy of an episode the pack already plays, and says done | `ConfirmedTrashedOrSaid` fails |
+| `Unsaid.cfg` | strawman: a counted file set aside in another tab is not named | `ConfirmedTrashedOrSaid` fails |
 | `OldReplace.cfg` | `e4e083d1`: the answer works out for itself what to trash | `OnlyOwnDownloadTrashed`, `TrashedIsConfirmed` fail |
 | `OldRoot.cfg` | `e4e083d1`: the root goes when every listed file is proven | `OnlyOwnDownloadTrashed` fails |
 | `OldUnlisted.cfg` | `e4e083d1`: only a recorded file is read when the listing leaves it out | `DoneMeansTrashed` fails |
@@ -353,7 +356,7 @@ The model holds two attempts (the download the pack has, short or complete, and 
 | `NoProof.cfg` | strawman: the whole folder of each unfinished download is trashed | `OnlyOwnDownloadTrashed`, `TrashedIsConfirmed`, `DoneMeansTrashed` fail |
 | `WholeRoot.cfg` | `327f8def`: the whole proven root is trashed, whatever is under it (a file that came after the page was read too) | `OnlyOwnDownloadTrashed`, `TrashedIsConfirmed` fail |
 | `Unverified.cfg` | `327f8def`: a file the listing leaves out is taken for not there | `DoneMeansTrashed` fails |
-| `UncheckedTrash.cfg` | strawman: a trash taken for done without reading it back | `DoneMeansTrashed` fails |
+| `UncheckedTrash.cfg` | strawman: a trash taken for done without reading it back | `ConfirmedTrashedOrSaid`, `DoneMeansTrashed` fail |
 | `AbandonFirst.cfg` | strawman: abandoned in a turn of its own before the trash | `NeverStuck` fails |
 | `TwoTurns.cfg` | strawman: download again abandons and queues in two turns | `NeverStuck` fails |
 
@@ -364,8 +367,10 @@ The model found one gap before it shipped: an abandoned download whose task stil
 | `AskDrop`, `AskReplace` | the page: `Pack.inbox` (`pack_view._inbox`), `trashFiles` in `ledger-pack.ts`; the answer's `files` |
 | `PressDrop` | `_drop`: the pack read in a turn, the newest task running refuses `still_downloading`, then `_look` per unfinished attempt (`folder_place`, the folder's name, `task_writes`, a full walk). Taken: the counted files the ledger recorded, or under the root and named by the info-hash with the size of one entry (`proven_by_hash`); the rest is reported `files_left` |
 | `PressDropWaits` (`VERIFY`, `VERIFY_TASK`) | `_look`, `_left`: a recorded or once seen file (`foreign_ids`), or the root, the walk leaves out and `stat` shows not visible or still under the folder (`file_unlisted`); a task the list leaves out (`task_unlisted`, `InboxService.task_writes`). Nothing changed |
-| `PressKeepFiles` | `_drop` with `files` null: `keep` of each video, then the same last turn |
-| `PressReplace`, `CommitReplace` | `_replace`: `_discard` of the episodes not picked, only `spare` files |
+| `PressKeepFiles` | `_drop` with `files` null: `keep` of each video, then the same last turn; a task list that cannot be read does not stop it (`_runs`) |
+| `PressReplace`, `CommitReplace` (`BY_FILE`) | `_replace`: `_discard` of every episode not picked, only `spare` files |
+| `CountedKept`, `left` (`REPORTS`) | `_outcome`: each counted file the ledger has neither in the trash nor gone is named, `not_trashed` (`files_left` when a drop also left others) |
+| `RedownloadListed`, `OwnerKeepsCopy` | `services/bangumi_download.py` `redownload_torrent`; `LedgerOps.keep` from another tab |
 | `TrashTaken`, `TrashLost` | `_trashed`: `drive.trash` then `stat` of each file (a finished download's: its REJECT op); not read back answers `waiting trash_unconfirmed` with the ledger unchanged |
 | `CommitDrop` | the last turn: `_abandon`, `_release` (recorded rows go to what they were read as, the unrecorded ones into the note's `left_inbox`), `_exclude_unused` |
 | `Omits`, `OwnerDropsUnderRoot`, `OwnerTakes` | the cloud and the owner: no code |
