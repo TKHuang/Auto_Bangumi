@@ -20,10 +20,11 @@ from module.repositories.torrent import TorrentRepository
 from module.scheduler.jobs import rss_refresh
 from module.services import torrent_status
 from module.services.bangumi_download import redownload_torrent
+from module.services.downloader.cloud_drive import DriveError
 from module.services.pack_actions import PackAction, PackItem
 from tests.inbox_helpers import INBOX, LIBRARY, ledger_session
 from tests.ledger_ops_helpers import MKV
-from tests.pack_helpers import SIZES, Packs, episode_file
+from tests.pack_helpers import NAME, SIZES, Packs, episode_file
 from tests.test_ledger.test_u5a_api import _Checked
 from tests.tidy_helpers import SEASON
 
@@ -791,6 +792,153 @@ async def test_an_answer_that_names_no_files_trashes_none(ow):
     assert (reply.result.value, reply.trashed) == ("done", 0)
     assert await _trashed(ow, attempt_id) == (0, 0)
     assert await ow.packs() == []
+
+
+SRT = "application/x-subrip"
+
+
+async def _arrives(ow, torrent, files) -> int:
+    attempt_id = await ow.complete(torrent, files, root_name=torrent.name)
+    await ow.sent(torrent.id)
+    await ow.tidy_attempt(attempt_id)
+    return attempt_id
+
+
+async def _filled_then_downloaded_again(ow, *, dropped_first: bool = False, subtitles: bool = False):
+    """Old E01 and E02, a whole pack that filled E03 and E04, and the same
+    pack downloaded again from the Torrents list, whole too."""
+    await ow.old_season((1, 2))
+    files = ow.arrived((1, 2, 3, 4))
+    if subtitles:
+        files |= {episode_file(n).replace(".mkv", ".eng.srt"): (20 + n, SRT) for n in (1, 2, 3, 4)}
+    torrent = await ow.torrent(NAME, {path: size for path, (size, _) in files.items()}, group="P")
+    first = await _arrives(ow, torrent, files)
+    if dropped_first:
+        assert (await ow.one("drop", await ow.the_pack())).result.value == "done"
+    assert (await redownload_torrent(ow.session, torrent.id)).status_code == 200
+    return torrent, first, await _arrives(ow, torrent, files)
+
+
+async def _where(ow, attempt_id: int, *placements: Placement) -> dict[str, str]:
+    """The files of a download in one of ``placements``, by where the cloud
+    shows them."""
+    return {f.file_id: ow.drive.path_of(f.file_id) for f in await ow.ledger(attempt_id)
+            if Placement(f.placement) in placements}
+
+
+@pytest.mark.parametrize("dropped_first, subtitles", [(False, False), (True, False), (False, True)])
+async def test_a_replace_trashes_the_second_copies_of_episodes_the_pack_already_filled(
+        ow, dispatch, dropped_first, subtitles):
+    _, first, second = await _filled_then_downloaded_again(ow, dropped_first=dropped_first, subtitles=subtitles)
+    stays = await _where(ow, first, Placement.OFFICIAL, Placement.INBOX)
+    assert len(await _where(ow, first, Placement.OFFICIAL)) == (4 if subtitles else 2)
+    pack = await ow.the_pack()
+    assert [(e.number, e.state) for e in pack.episodes] == [
+        (1, "waiting"), (2, "waiting"), (3, "official"), (4, "official")]
+    picks = ow.picks(pack, (1,))
+    confirmed = ow.confirmed(pack, "replace", picks)
+    assert len(confirmed) == (6 if subtitles else 3)
+
+    reply = await ow.one("replace", pack, episodes=picks)
+
+    assert (reply.result.value, reply.code, reply.trashed) == ("done", None, len(confirmed))
+    assert set(await _where(ow, second, Placement.TRASH)) == confirmed
+    assert await _trashed(ow, second) == _numbers([f for f in pack.inbox if f.id in confirmed])
+    assert {i: ow.drive.path_of(i) for i in stays} == stays
+    assert all([(await ow.drive.stat(i)).seen is Seen.LIVE for i in stays])
+
+
+async def test_a_replace_that_keeps_the_files_sets_every_second_copy_aside(ow, dispatch):
+    _, first, second = await _filled_then_downloaded_again(ow)
+    pack = await ow.the_pack()
+
+    reply = await ow.one("replace", pack, trash=False, episodes=ow.picks(pack, (1,)))
+
+    assert (reply.result.value, reply.trashed) == ("done", 0)
+    assert len(await _where(ow, second, Placement.INBOX)) == 3
+    assert len(await _where(ow, first, Placement.OFFICIAL)) == 2
+    assert await ow.packs() == []
+    refs = {f.id for f in await ow.ledger(second) if Placement(f.placement) is Placement.INBOX}
+    assert all(m.kept_current_at is not None for m in await ow.members() if m.file_ref in refs)
+
+
+@pytest.mark.parametrize("number", [2, 3])
+async def test_a_replace_names_a_confirmed_file_it_did_not_trash(ow, dispatch, number):
+    """The owner set that copy aside in another tab after this page was read."""
+    _, _, second = await _filled_then_downloaded_again(ow)
+    pack = await ow.the_pack()
+    episode = next(e for e in pack.episodes if e.number == number)
+    await ow.op("keep", episode.slot.id, episode.member_id, None)
+
+    reply = await ow.one("replace", pack, episodes=ow.picks(pack, (1,)))
+
+    assert (reply.result.value, reply.code, reply.trashed) == ("needs_owner", "not_trashed", 2)
+    assert episode_file(number) in reply.detail
+    (left,) = (await _where(ow, second, Placement.INBOX)).values()
+    assert left.endswith(episode_file(number))
+
+
+async def test_a_drop_names_a_confirmed_file_that_plays_now(ow):
+    await ow.old_season((1, 2))
+    torrent = await ow.pack()
+    attempt_id = await ow.full(torrent)
+    pack = await ow.the_pack()
+    await ow.one("replace", pack, trash=False, episodes=ow.picks(pack, (1,)))
+    # E02 waits again, so the pack still asks.
+    slot = await ow.slot("E02")
+    (member,) = [m for m in await ow.members() if m.slot_id == slot.id and m.torrent_id == torrent.id]
+    await ow.op("reject", slot.id, member.id, None)
+    await ow.op("take_back", slot.id, member.id, None)
+
+    reply = await ow.one("drop", pack)
+
+    assert (reply.result.value, reply.code, reply.trashed) == ("needs_owner", "not_trashed", 1)
+    assert episode_file(1) in reply.detail and episode_file(2) not in reply.detail
+    assert len(await _where(ow, attempt_id, Placement.OFFICIAL)) == 3
+
+
+async def test_a_drop_of_a_pack_dropped_in_another_tab_names_the_files_that_stay(ow):
+    torrent, attempt_id = await _stopped_short(ow)
+    pack = await ow.the_pack()
+    await ow.one("drop", pack, trash=False)
+
+    reply = await ow.one("drop", pack)
+
+    assert (reply.result.value, reply.code, reply.trashed) == ("needs_owner", "not_trashed", 0)
+    assert torrent.hash in reply.detail
+    assert not (await _root(ow, attempt_id)).trashed
+
+
+async def test_the_same_drop_sent_twice_is_done_twice(ow):
+    await _stopped_short(ow)
+    pack = await ow.the_pack()
+    assert (await ow.one("drop", pack)).result.value == "done"
+
+    assert (await ow.one("drop", pack)).result.value == "done"
+
+
+@pytest.mark.parametrize("read, trash, answer", [
+    ("error", False, ("done", None)), ("error", True, ("waiting", "drive_error")),
+    ("running", False, ("refused", "still_downloading"))])
+async def test_only_a_task_read_as_running_stops_a_drop_that_keeps_the_files(ow, monkeypatch, read, trash, answer):
+    torrent, attempt_id = await _stopped_short(ow)
+    pack = await ow.the_pack()
+    if read == "running":
+        ow.drive.start_task((await ow.attempt(attempt_id)).pikpak_task_id)
+    else:
+        async def unread(_task_id):
+            raise DriveError("the task list timed out")
+
+        monkeypatch.setattr(ow.drive, "task", unread)
+    writes = len(ow.drive.write_calls)
+
+    reply = await ow.one("drop", pack, trash=trash)
+
+    dropped = answer[0] == "done"
+    assert (reply.result.value, reply.code) == answer
+    assert len(ow.drive.write_calls) == writes and not (await _root(ow, attempt_id)).trashed
+    assert await ow.excluded(torrent.id) is dropped
+    assert ((await ow.attempt(attempt_id)).state is AttemptState.ABANDONED) is dropped
 
 
 @pytest.mark.parametrize("in_folder", [False, True])

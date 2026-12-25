@@ -427,6 +427,47 @@ describe('a pack PikPak cut short', () => {
     ]);
   });
 
+  it('tells several stopped packs apart without opening them', async () => {
+    const names = ['[A] 迷宫饭 01-03 [AVC]', '[A] 迷宫饭 01-03 [HEVC]'];
+    serve([
+      short({ torrent_name: names[0] }),
+      short({ torrent_id: 8, attempt_id: 41, torrent_name: names[1] }),
+    ]);
+    const wrapper = await open('attention');
+
+    ['pack-9', 'pack-8'].forEach((id, i) => {
+      const card = wrapper.get(`[data-testid="${id}"]`);
+      card.findAll('details').forEach((folded) => folded.element.remove());
+      expect(card.text()).toContain(names[i]);
+      expect(card.text()).not.toContain(names[1 - i]);
+    });
+  });
+
+  it('says when a counted file did not go to the trash', async () => {
+    serve([short()]);
+    api.answer.mockResolvedValue(
+      answered(
+        makeDecision({
+          status: false,
+          action: 'pack_drop',
+          result: 'needs_owner',
+          code: 'not_trashed',
+          slot_id: null,
+          member_id: null,
+          trashed: 2,
+        })
+      )
+    );
+    const wrapper = await open('attention');
+
+    await click(wrapper, 'pack_drop');
+    await send(wrapper);
+
+    const result = text(wrapper, 'result-pack:9');
+    expect(result).toContain('有文件没有丢进回收站');
+    expect(result).toContain('2 个文件已丢进回收站');
+  });
+
   it('lets the owner skip the trash when no file is seen to go', async () => {
     serve([short({ inbox: [], received: 0 })]);
     const wrapper = await open('attention');
