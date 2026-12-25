@@ -73,6 +73,7 @@ from sqlalchemy import select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from module.concurrency.mutation import downloader_lane, serialized
+from module.domain.collection import pack_videos
 from module.domain.editions import EditionKind
 from module.domain.episode_naming import rename_path
 from module.domain.episode_versions import (
@@ -296,6 +297,9 @@ class TidyService:
             logger.warning("[tidy] attempt %s: its manifest does not name every file; left in the inbox", attempt_id)
             return None
         files = [AttemptFile(f.id, paths[f.id], f.size, f.kind) for f in context.files]
+        # A collection's videos never replace an episode by themselves.
+        collection = bool(pack_videos([AttemptFile(e.index, e.rel_path, e.size, e.kind) for e in manifest.files],
+                                      context.torrent_title, context.season))
         classify = _classifier(files, context)
         episodes = classify({})
         if episodes.problem is not None:
@@ -316,7 +320,7 @@ class TidyService:
             versions_id, shelf_taken = await self._versions(context, classification, slots)
             async with self._turn():
                 result = await self._open(context, classification, slots, season_id, versions_id, shelf_taken,
-                                          chosen)
+                                          chosen, collection=collection)
             if result is not None and result.op_id is not None:
                 result.op_state = await self.executor.run(result.op_id)
             for slot_id, member_id in (result.upgrades if result is not None else []):
@@ -446,7 +450,7 @@ class TidyService:
 
     async def _open(self, context: _Context, classification: Classification, slots: dict, season_id: str,
                     versions_id: str, shelf_taken: frozenset[str],
-                    chosen: Optional[Mapping[int, int]] = None) -> Optional[TidyResult]:
+                    chosen: Optional[Mapping[int, int]] = None, *, collection: bool = False) -> Optional[TidyResult]:
         """Inside one turn: what each episode is now, the waiting files'
         members, then the PLACE op with its members and names."""
         fresh = await self._read(context.attempt_id, context.held)
@@ -476,7 +480,7 @@ class TidyService:
                     continue
                 await self._wait_for_owner(context, slot_id, by_slot[slot_id])
                 result.waiting_slots.append(slot_id)
-                upgrade = await self._upgrade_of(context, slot, classification)
+                upgrade = None if collection else await self._upgrade_of(context, slot, classification)
                 if upgrade is not None:
                     result.upgrades.append((slot_id, upgrade))
                 continue

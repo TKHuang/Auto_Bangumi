@@ -15,10 +15,12 @@ from module.database.engine import get_db_session
 from module.domain.ledger_states import AttemptState, Placement
 from module.repositories.torrent import TorrentRepository
 from module.scheduler.jobs import rss_refresh
+from module.services import torrent_status
+from module.services.bangumi_download import redownload_torrent
 from module.services.pack_actions import PackAction, PackItem
 from tests.inbox_helpers import INBOX, LIBRARY, ledger_session
 from tests.ledger_ops_helpers import MKV
-from tests.pack_helpers import Packs
+from tests.pack_helpers import SIZES, Packs
 from tests.test_ledger.test_u5a_api import _Checked
 from tests.tidy_helpers import SEASON
 
@@ -57,9 +59,9 @@ async def _waiting_to_send(ow) -> list[int]:
     return [t.id for t in found]
 
 
-async def test_drop_trashes_the_download_and_the_card_no_longer_counts_the_pack(ow):
+async def test_drop_trashes_the_download_and_excludes_the_pack(ow):
     torrent, attempt_id = await _stopped_short(ow)
-    assert await ow.card() == (5, 4)
+    assert await ow.card() == (4, 4)
 
     reply = await ow.one("drop", await ow.the_pack())
 
@@ -394,3 +396,330 @@ async def test_a_pack_still_downloading_is_not_dropped(ow):
 
     assert (reply.result.value, reply.code) == ("refused", "still_downloading")
     assert not (await _root(ow, attempt_id)).trashed
+
+
+# What a download folder holds that the download cannot prove
+
+
+async def _named_short(ow):
+    """Four old episodes and a pack of which PikPak gave episode 2, named."""
+    await ow.old_season()
+    torrent = await ow.pack()
+    attempt_id = await ow.partial(torrent, ow.arrived((2,)), root_name=torrent.name)
+    (recorded,) = await ow.ledger(attempt_id)
+    return torrent, attempt_id, recorded
+
+
+async def test_a_file_in_the_download_folder_that_is_not_the_download_is_kept(ow):
+    torrent, attempt_id, recorded = await _named_short(ow)
+    root_id = (await ow.attempt(attempt_id)).root_file_id
+    mine = ow.drive.put_file(root_id, "my-episode.mkv", 7781, MKV)
+    pack = await ow.the_pack()
+    assert pack.inbox_files == 1  # what the drop would trash
+
+    reply = await ow.one("drop", pack)
+
+    assert (reply.result.value, reply.code, reply.trashed) == ("needs_owner", "files_left", 1)
+    assert "my-episode.mkv" in reply.detail
+    assert not ow.drive.nodes[mine].trashed and not ow.drive.nodes[root_id].trashed
+    assert ow.drive.nodes[recorded.file_id].trashed
+    assert [Placement(f.placement) for f in await ow.ledger(attempt_id)] == [Placement.GONE]
+    assert await ow.excluded(torrent.id)
+    assert (await ow.the_pack()).inbox_files == 0
+
+
+@pytest.mark.parametrize("name, size", [("Show.torrent", 24_000), (None, 7)])
+async def test_a_lone_download_file_the_manifest_cannot_prove_is_kept(ow, name, size):
+    """Neither a .torrent PikPak saved for the download nor a hash-named file
+    of a size no entry has."""
+    await ow.old_season()
+    torrent = await ow.pack()
+    attempt_id = await ow.partial(torrent, {name or torrent.hash: (size, MKV)})
+
+    reply = await ow.one("drop", await ow.the_pack())
+
+    assert (reply.result.value, reply.code, reply.trashed) == ("needs_owner", "files_left", 0)
+    assert not (await _root(ow, attempt_id)).trashed
+    assert await ow.excluded(torrent.id)
+
+
+async def test_a_hash_named_file_two_entries_could_be_is_kept(ow):
+    files = {"[B] Show - 01.mkv": 50, "[B] Show - 02.mkv": 50}
+    torrent = await ow.torrent("[B] Show [01-02][AVC]", files, group="B")
+    attempt_id = await ow.partial(torrent, {torrent.hash: (50, MKV)})
+
+    reply = await ow.one("drop", await ow.the_pack())
+
+    assert (reply.code, reply.trashed) == ("files_left", 0)
+    assert not (await _root(ow, attempt_id)).trashed
+
+
+# Files the ledger recorded that a listing leaves out
+
+
+@pytest.mark.parametrize("unreadable", [False, True])
+async def test_a_recorded_file_the_listing_leaves_out_stops_the_drop(ow, unreadable):
+    torrent, attempt_id, recorded = await _named_short(ow)
+    ow.drive.omit(recorded.file_id)
+    if unreadable:
+        ow.drive.blind(recorded.file_id)
+    writes = len(ow.drive.write_calls)
+
+    reply = await ow.one("drop", await ow.the_pack())
+
+    assert (reply.result.value, reply.code) == ("waiting", "file_unlisted")
+    assert len(ow.drive.write_calls) == writes and not await ow.excluded(torrent.id)
+    assert (await ow.attempt(attempt_id)).state is AttemptState.INVENTORYING
+
+    ow.drive.unomit(recorded.file_id)
+    again = await ow.one("drop", await ow.the_pack())
+    assert (again.result.value, again.trashed) == ("done", 1)
+    assert ow.drive.nodes[recorded.file_id].trashed or (await _root(ow, attempt_id)).trashed
+
+
+@pytest.mark.parametrize("how", ["deleted", "moved"])
+async def test_a_recorded_file_no_longer_in_the_download_lets_the_drop_finish(ow, how):
+    torrent, attempt_id, recorded = await _named_short(ow)
+    if how == "deleted":
+        ow.drive.vanish(recorded.file_id)
+    else:
+        await ow.drive.move(recorded.file_id, ow.make("Elsewhere"))
+
+    reply = await ow.one("drop", await ow.the_pack())
+
+    assert reply.result.value == "done"
+    assert await ow.excluded(torrent.id)
+    assert [Placement(f.placement) for f in await ow.ledger(attempt_id)] == [Placement.GONE]
+    if how == "moved":
+        assert not ow.drive.nodes[recorded.file_id].trashed
+
+
+# What the page counts and what a lost reply leaves
+
+
+@pytest.mark.parametrize("files", [None, "named"])
+async def test_a_trash_whose_reply_was_lost_is_recorded_on_the_next_press(ow, files):
+    await ow.old_season()
+    torrent = await ow.pack()
+    attempt_id = await ow.partial(torrent, *([ow.arrived((2,))] if files else []),
+                                  root_name=torrent.name if files else None)
+    ow.drive.ghost_after_trash = (20, "not_visible")
+
+    first = await ow.one("drop", await ow.the_pack())
+    assert (first.result.value, first.code) == ("waiting", "trash_unconfirmed")
+    assert not await ow.excluded(torrent.id)
+
+    second = await ow.one("drop", await ow.the_pack())
+
+    assert second.result.value == "done" and await ow.excluded(torrent.id)
+    assert all(Placement(f.placement) is Placement.GONE for f in await ow.ledger(attempt_id))
+    assert (await ow.the_pack()).inbox_files == 0
+
+
+async def test_the_count_to_trash_leaves_out_what_is_already_trashed(ow, woken):
+    await _stopped_short(ow)
+    torrent = (await ow.the_pack()).torrent
+    await ow.one("drop", await ow.the_pack())
+    assert (await ow.the_pack()).inbox_files == 0
+    await ow.one("redownload", await ow.the_pack())
+    await ow.partial(torrent)
+
+    pack = await ow.the_pack()
+
+    assert pack.inbox_files == 1
+    assert [h["received"] for h in pack.history] == [1, 1]
+
+
+async def test_dropping_again_trashes_the_videos_an_earlier_download_left_waiting(ow, woken):
+    await ow.old_season()
+    torrent = await ow.pack()
+    first = await ow.full(torrent)
+    await ow.one("drop", await ow.the_pack(), trash=False)
+    await ow.one("redownload", await ow.the_pack())
+    await ow.partial(torrent)
+    pack = await ow.the_pack()
+    assert pack.inbox_files == 5
+
+    reply = await ow.one("drop", pack)
+
+    assert (reply.result.value, reply.trashed) == ("done", 5)
+    assert all(Placement(f.placement) is Placement.TRASH for f in await ow.ledger(first))
+    assert (await ow.the_pack()).inbox_files == 0
+
+
+# A pack adds no episode to its card
+
+
+async def test_a_pack_that_is_coming_or_waits_adds_no_episode_to_the_card(ow, woken):
+    await ow.old_season()
+    torrent = await ow.pack()
+    attempt_id = await ow.call("submit", torrent.id)
+    await ow.sent(torrent.id)
+    assert await ow.card() == (4, 4)  # downloading
+
+    attempt = await ow.attempt(attempt_id)
+    ow.drive.finish_task(attempt.pikpak_task_id, ow.arrived((2,)), root_name=torrent.name)
+    for _ in range(4):
+        assert await ow.call("advance", attempt_id) is AttemptState.INVENTORYING
+        ow.clock.tick(hours=1)
+    assert await ow.card() == (4, 4)  # stopped short
+
+    await ow.one("redownload", await ow.the_pack())
+    assert await ow.card() == (4, 4)  # queued
+
+    second = await ow.complete(torrent, ow.arrived((1, 2, 3, 4)), root_name=torrent.name)
+    await ow.sent(torrent.id)
+    assert await ow.card() == (4, 4)  # arrived, not tidied
+
+    await ow.tidy_attempt(second)
+    assert await ow.card() == (4, 4)  # waiting for the owner
+
+
+async def test_a_torrent_of_one_episode_still_counts_while_it_downloads(ow):
+    await ow.old_season((1, 2))
+    files = {"[A] Show - 03 [TV].mkv": 10, "[A] Show - 03 [Uncensored].mkv": 20}
+    cuts = await ow.torrent("[A] Show - 03 [TV+Uncensored]", files, group="V")
+    await ow.call("submit", cuts.id)
+    await ow.sent(cuts.id)
+
+    assert await ow.card() == (3, 2)
+
+
+# A pack's files never replace an episode by themselves
+
+
+async def test_a_pack_with_newer_marks_waits_for_the_owner(ow):
+    for number in (1, 2):
+        name = f"[A] Show - {number:02d} [1080P HEVC-10bit].mkv"
+        single = await ow.torrent(name, length=SIZES[number], group="A")
+        arrived = await ow.complete(single, {name: (SIZES[number], MKV)})
+        await ow.sent(single.id)
+        await ow.tidy_attempt(arrived)
+    files = {f"[A] Show - {n:02d}v2 [1080P HEVC-10bit].mkv": SIZES[n] + 10 for n in (1, 2)}
+    pack = await ow.torrent("[A] Show [01-02][1080P HEVC-10bit]", files, group="A")
+    attempt_id = await ow.complete(pack, {path: (size, MKV) for path, size in files.items()}, root_name=pack.name)
+    await ow.sent(pack.id)
+
+    result = await ow.tidy_attempt(attempt_id)
+
+    assert result.upgrades == []
+    found = await ow.the_pack()
+    assert (found.status, [e.state for e in found.episodes]) == ("waiting", ["waiting", "waiting"])
+    for key in ("E01", "E02"):
+        active = (await ow.slot(key)).active_member_id
+        (member,) = [m for m in await ow.members() if m.id == active]
+        assert member.torrent_id != pack.id
+
+
+# A pack's download the owner asked for, refused
+
+
+def _refusing(ow, reason: str) -> None:
+    """Every send is refused until ``ow.drive.on_call`` is cleared."""
+
+    def on_call(name, call):
+        if name == "submit":
+            ow.drive.fail_next_write(reason)
+
+    ow.drive.on_call = on_call
+
+
+def _submits(ow) -> int:
+    return sum(name == "submit" for name, _ in ow.drive.write_calls)
+
+
+@pytest.fixture
+def dispatch(ow, monkeypatch):
+    """The scheduled refresh's send to the inbox, on the fake drive."""
+    monkeypatch.setattr(settings.downloader, "type", "pikpak")
+    monkeypatch.setattr(settings.downloader, "path", LIBRARY)
+    monkeypatch.setattr(settings.downloader, "inbox_path", INBOX)
+    monkeypatch.setattr(rss_refresh, "inbox_service", lambda *_: ow.service)
+
+    async def send(wanted=None):
+        await rss_refresh._submit_to_inbox(ow.session, wanted)
+
+    return send
+
+
+@pytest.mark.parametrize("reason", ["rejected", "throttled", "duplicate"])
+async def test_a_refused_download_again_of_a_pack_waits_for_the_owner(ow, woken, dispatch, monkeypatch, reason):
+    torrent, _ = await _stopped_short(ow)
+    await ow.one("redownload", await ow.the_pack())
+    _refusing(ow, reason)
+    await dispatch({torrent.id})
+    ow.drive.on_call = None
+    refused = await ow.the_pack()
+    assert AttemptState(refused.attempt.state) is AttemptState.FAILED
+    assert refused.json()["refused"]
+    sends = _submits(ow)
+
+    for _ in range(3):
+        ow.clock.tick(hours=1)
+        await dispatch()  # the scheduled refresh
+        await ow.call("run_once")  # recovery
+
+    assert _submits(ow) == sends
+    assert (await ow.the_pack()).attempt.id == refused.attempt.id
+    assert await _waiting_to_send(ow) == []
+
+    class _NoTasks:
+        async def torrents_info(self, *args, **kwargs):
+            return []
+
+    monkeypatch.setattr(torrent_status, "create_downloader", lambda _: _NoTasks())
+    rows = await torrent_status.bangumi_torrent_status(ow.session, ow.rule_id)
+    assert next(r["status"] for r in rows if r["id"] == torrent.id) == "refused"
+
+    woken.clear()
+    again = await ow.one("redownload", await ow.the_pack())
+    assert again.result.value == "done" and woken == [torrent.id]
+    await dispatch(set(woken))
+    assert AttemptState((await ow.the_pack()).attempt.state) is AttemptState.DOWNLOADING
+
+
+async def test_a_refused_download_from_the_torrents_list_of_a_pack_waits_too(ow, woken, dispatch):
+    torrent, attempt_id = await _stopped_short(ow)
+    await ow.run(ow.actions().attempts, "abandon", attempt_id)
+    reply = await redownload_torrent(ow.session, torrent.id)
+    assert reply.status_code == 200
+    _refusing(ow, "rejected")
+    await dispatch({torrent.id})
+    ow.drive.on_call = None
+    sends = _submits(ow)
+
+    await dispatch()
+
+    assert _submits(ow) == sends
+
+
+async def test_a_packs_first_send_refused_is_sent_again_by_the_refresh(ow, dispatch):
+    await ow.old_season()
+    torrent = await ow.pack()
+    _refusing(ow, "rejected")
+    await dispatch()
+    ow.drive.on_call = None
+    sends = _submits(ow)
+
+    await dispatch()
+
+    assert _submits(ow) == sends + 1
+    assert await _waiting_to_send(ow) == []
+    assert (await ow.attempt((await ow.the_pack()).attempt.id)).torrent_id == torrent.id
+
+
+async def test_a_refused_download_again_of_one_episode_is_still_retried(ow, woken, dispatch):
+    name = "[A] Show - 01 [1080P HEVC-10bit].mkv"
+    single = await ow.torrent(name, length=SIZES[1], group="A")
+    attempt_id = await ow.complete(single, {name: (SIZES[1], MKV)})
+    await ow.sent(single.id)
+    await ow.tidy_attempt(attempt_id)
+    assert (await redownload_torrent(ow.session, single.id)).status_code == 200
+    _refusing(ow, "rejected")
+    await dispatch({single.id})
+    ow.drive.on_call = None
+    sends = _submits(ow)
+
+    await dispatch()
+
+    assert _submits(ow) == sends + 1

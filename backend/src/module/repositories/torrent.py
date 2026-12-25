@@ -10,8 +10,10 @@ from sqlalchemy.orm import aliased
 from module.domain.card_completion import KNOWN_LONG_AGO, EpisodeFacts, done_since
 from module.domain.filters import excludes_by_filter
 from module.domain.ledger_states import AttemptState, Placement, Seen
+from module.domain.models.bangumi import Bangumi
 from module.domain.models.episode_version import EpisodeSlot, SlotMember
 from module.domain.models.ledger import CloudFile, DownloadAttempt
+from module.domain.models.series import Series
 from module.domain.models.torrent import (
     RenameStatus,
     Torrent,
@@ -20,6 +22,7 @@ from module.domain.models.torrent import (
 )
 from module.domain.value_objects import OwnedTorrents, TrackedTorrent, folder_contains
 from module.repositories.batching import in_chunks
+from module.repositories.ledger import LedgerRepository
 
 
 class CardEpisodes(NamedTuple):
@@ -350,7 +353,9 @@ class TorrentRepository:
         else since its newest download attempt completed
         (``domain/card_completion.py``). A slot whose official video is a file
         the owner kept, held official and last read live, is done with no
-        hash; a slot with no active release is not done.
+        hash; a slot with no active release is not done. A collection in no
+        slot (downloading, stopped short, not tidied yet) is no episode of
+        its own: its episodes count by their slots once it has them.
 
         Every id is a key, with no torrents and no episodes when it has no
         visible torrent."""
@@ -369,6 +374,9 @@ class TorrentRepository:
         grouped: dict[int, dict[tuple[bool, int], EpisodeFacts]] = {
             bangumi_id: {} for bangumi_id in bangumi_ids
         }
+        # Rows in no slot that have a download, as ``pack_torrents`` reads them.
+        unslotted: dict[int, tuple[str, str, int]] = {}
+        owners: dict[int, int] = {}
         for chunk in in_chunks(grouped):
             stmt = (
                 select(
@@ -377,8 +385,11 @@ class TorrentRepository:
                     SlotMember.slot_id, active_torrent.id, active_torrent.hash,
                     active_torrent.downloaded, active_torrent.renamed_at,
                     active_attempt.state, active_attempt.finished_at, active_file.id,
+                    own_attempt.info_hash, Torrent.name, Series.season,
                 )
                 .select_from(Torrent)
+                .outerjoin(Bangumi, Bangumi.id == Torrent.bangumi_id)
+                .outerjoin(Series, Series.id == Bangumi.series_id)
                 .outerjoin(own_newest, own_newest.c.torrent_id == Torrent.id)
                 .outerjoin(own_attempt, own_attempt.id == own_newest.c.id)
                 .outerjoin(SlotMember, SlotMember.torrent_id == Torrent.id)
@@ -412,7 +423,7 @@ class TorrentRepository:
             for (
                 torrent_id, bangumi_id, torrent_hash, downloaded, renamed_at, state, finished_at,
                 slot_id, active_id, active_hash, active_downloaded, active_renamed_at,
-                active_state, active_finished_at, kept_file,
+                active_state, active_finished_at, kept_file, info_hash, name, season,
             ) in (await self.session.execute(stmt)).all():
                 torrents[bangumi_id].add(torrent_id)
                 episodes = grouped[bangumi_id]
@@ -420,6 +431,9 @@ class TorrentRepository:
                     episodes[(False, torrent_id)] = _facts(
                         torrent_hash, downloaded, renamed_at, state, finished_at
                     )
+                    if info_hash:
+                        unslotted[torrent_id] = (info_hash, name, 1 if season is None else season)
+                        owners[torrent_id] = bangumi_id
                 elif kept_file is not None:
                     episodes[(True, slot_id)] = EpisodeFacts(None, KNOWN_LONG_AGO)
                 elif active_id is None:
@@ -429,6 +443,8 @@ class TorrentRepository:
                         active_hash, active_downloaded, active_renamed_at,
                         active_state, active_finished_at,
                     )
+        for torrent_id in await LedgerRepository(self.session).pack_torrents(unslotted):
+            grouped[owners[torrent_id]].pop((False, torrent_id), None)
         return {
             bangumi_id: CardEpisodes(len(torrents[bangumi_id]), list(episodes.values()))
             for bangumi_id, episodes in grouped.items()
