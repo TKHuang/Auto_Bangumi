@@ -85,9 +85,11 @@ class Packs(Librarian):
     def confirmed(self, pack: Pack, action: str, episodes=()) -> frozenset[str]:
         """The files the confirm dialog counts for the trash
         (``webui/src/utils/ledger-pack.ts`` ``trashFiles``)."""
-        picked = {p.slot_id for p in episodes}
+        kept = {e.slot.id for e in pack.episodes if e.slot is not None and e.bind_skip == "no_file"}
+        if action == "replace":
+            kept |= {p.slot_id for p in episodes}
         return frozenset(f.id for f in pack.inbox
-                         if action == "drop" or (f.spare and f.slot_id not in picked))
+                         if f.slot_id not in kept and (action == "drop" or f.spare))
 
     def picks(self, pack: Pack, numbers, *, bind: bool = True) -> list[EpisodePick]:
         """The confirm dialog's picks of the episodes ``numbers``."""

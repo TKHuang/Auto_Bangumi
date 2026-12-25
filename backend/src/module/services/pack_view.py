@@ -24,7 +24,7 @@ from __future__ import annotations
 import posixpath
 from collections import defaultdict
 from collections.abc import Iterable
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from typing import Any, Optional
 
 from sqlalchemy import func, select
@@ -88,8 +88,10 @@ class PackEpisode:
     """Every other waiting or kept video of the pack in this episode."""
     current: Optional[dict[str, Any]] = None
     bind: Optional[dict[str, Any]] = None
-    """The old version's file a replace binds first; ``bind_skip``: why none."""
+    """The old version's file a replace binds first; none for a version of the pack itself."""
     bind_skip: Optional[str] = None
+    """Why the last look at the Season folder found no file to bind for an
+    unbound old version (``no_file``: no video under the official name)."""
     pack: dict[str, Any] = field(default_factory=dict)
 
     def json(self) -> dict[str, Any]:
@@ -116,6 +118,7 @@ class PackFile:
     file_id: Optional[str]
     """None where an older note holds the path alone."""
     slot_id: Optional[int] = None
+    """The episode it is of; None for one no manifest video tells."""
     member_id: Optional[int] = None
     """The waiting video; a subtitle that goes with one has none."""
     goes: bool = False
@@ -356,7 +359,7 @@ async def packs(session: AsyncSession) -> list[Pack]:
             [{"name": f.seen_name or posixpath.basename(f.source_rel_path or ""), "size": f.size}
              for f in ([] if queued else files[newest.id]) if FileKind(f.kind) in _VIDEOS]
             + [{"name": path, "size": size} for path, size in (() if complete else unmatched)],
-            _inbox(rows, files, episodes, members, member_files, [e.size for e in entries]),
+            _inbox(rows, files, episodes, members, member_files, entries),
             [{"number": n, "attempt_id": a.id, "state": AttemptState(a.state).value,
               "sent_at": InventoryNote.read(a.problem_detail).sent_at
               or (a.created_at.isoformat() if a.created_at else None),
@@ -392,17 +395,25 @@ def proven_by_hash(attempt: DownloadAttempt, file: PackFile, sizes: list[int]) -
 
 def _inbox(attempts: list[DownloadAttempt], files: dict[int, list[CloudFile]], episodes: list[PackEpisode],
            members: dict[int, list[SlotMember]], member_files: dict[int, CloudFile],
-           sizes: list[int]) -> list[PackFile]:
+           entries: list[ManifestEntry]) -> list[PackFile]:
     """The files a drop with the trash would put there, as far as the ledger
     knows: of an unfinished download every file it recorded in the inbox and
     those the info-hash proves; of a finished one each waiting or kept video,
     with the subtitles its reject takes (``LedgerOps.reject``)."""
     found: list[PackFile] = []
+    sizes = [e.size for e in entries]
+    slots = {i: e.slot.id for e in episodes if e.slot is not None for i in e.indexes}
     for attempt in attempts:
         if AttemptState(attempt.state) is not AttemptState.COMPLETE:
-            recorded = {f.file_id for f in files[attempt.id]}
-            found += [f for f in seen_files(attempt, files[attempt.id])
-                      if f.file_id in recorded or proven_by_hash(attempt, f, sizes)]
+            recorded = {f.file_id: f.manifest_index for f in files[attempt.id]}
+            for f in seen_files(attempt, files[attempt.id]):
+                if f.file_id in recorded:
+                    index = recorded[f.file_id]
+                elif proven_by_hash(attempt, f, sizes):
+                    index = entries[sizes.index(f.size)].file_index
+                else:
+                    continue
+                found.append(replace(f, slot_id=slots.get(index)))
     newest = attempts[-1].id
     for episode in episodes:
         if episode.slot is None or episode.member_id is None:
@@ -491,10 +502,9 @@ def _fill_slot(episode: PackEpisode, slot: EpisodeSlot, torrent: Torrent, newest
     episode.current = _current(name, row.size if playing else active.file_size,
                                codec_label(release.name if release else None, name), release is torrent,
                                binding is None, group=active.group_key)
-    if binding is not None and release is not torrent:
-        choice, skip = bind_choice(binding["audit"])
-        episode.bind_skip = skip
-        if choice is not None:
+    if binding is not None:
+        choice, episode.bind_skip = bind_choice(binding["audit"])
+        if choice is not None and release is not torrent:
             episode.bind = {"member_id": binding["member_id"], "file_id": choice["file_id"],
                             "name": choice["name"], "size": choice["size"],
                             "fingerprint": binding["audit"]["fingerprint"]}

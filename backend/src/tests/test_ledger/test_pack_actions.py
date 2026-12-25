@@ -1196,3 +1196,42 @@ async def test_a_refused_download_again_of_one_episode_is_still_retried(ow, woke
     await dispatch()
 
     assert _submits(ow) == sends + 1
+
+
+@pytest.mark.parametrize("action,numbers,trashed", [("drop", (), 3), ("replace", (1,), 2), ("replace", (1, 3, 4), 0)],
+                         ids=["drop", "replace_one", "replace_the_others"])
+async def test_the_kept_file_of_an_episode_whose_old_video_went_can_fill_it_later(ow, action, numbers, trashed):
+    old = await ow.old_season()
+    ow.drive.vanish(old[2].file_id)
+    await ow.full(await ow.pack())
+    pack = await ow.the_pack()
+    (e02,) = [f for f in pack.inbox if f.slot_id == old[2].slot_id]
+
+    reply = await ow.one(action, pack, episodes=ow.picks(pack, numbers))
+
+    assert (reply.result.value, reply.trashed) == ("done", trashed)
+    assert "waiting" not in [p.status for p in await ow.packs()]
+    shown = await ow.view(old[2].slot_id)
+    (kept,) = shown["set_aside"]
+    assert (kept["member_id"], kept["in_pack"]) == (e02.member_id, False)
+    filled = await ow.run(ow.tidy.legacy, "fill", old[2].slot_id, kept["member_id"], old[2].member_id,
+                          shown["legacy_binding"]["audit"]["fingerprint"], shown["slot_version"])
+    assert filled.result.value == "done"
+    assert ow.drive.path_of(e02.file_id) == f"{SEASON}/Show S01E02.mkv"
+
+
+async def test_a_stopped_pack_dropped_keeps_its_file_of_an_episode_whose_old_video_went(ow):
+    old = await ow.old_season()
+    ow.drive.vanish(old[2].file_id)
+    torrent = await ow.pack()
+    await ow.partial(torrent, {episode_file(n): (SIZES[n], MKV) for n in (1, 2)}, root_name=torrent.name)
+    await ow.audit(old[2].slot_id)
+    pack = await ow.the_pack()
+    ids = {f.slot_id: f.file_id for f in pack.inbox}
+
+    reply = await ow.one("drop", pack)
+
+    assert (reply.code, reply.trashed) == ("files_left", 1)
+    assert ow.drive.nodes[ids[old[1].slot_id]].trashed
+    assert not ow.drive.nodes[ids[old[2].slot_id]].trashed
+    assert episode_file(2) in reply.detail
