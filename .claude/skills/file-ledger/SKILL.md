@@ -330,30 +330,34 @@ Outside the model, covered by `tests/test_ledger/test_relocate.py`: a crash afte
 
 # A pack's answers (LedgerPack, `model-pack/`)
 
-A collection that stopped short (`services/pack_view.py` status `incomplete` or `mismatched`) is answered by `services/pack_actions.py`. Drop proves each unfinished download's root in its own `a/<id>` folder, trashes it, reads it back, and only then abandons the attempts and excludes the torrent in one turn. Download again abandons them, lifts the exclusion and queues the row in one turn. The model holds two attempts (the download the pack has, and the one download-again starts), a crash after any step, a trash that is refused or never reads back, the owner dropping a file into a download folder or renaming it, a video of a complete download put into the library, and a PikPak task that still writes (an abandoned one too). A waiting pack's answers are ordinary REJECT, keep, PLACE and REPLACE decisions (`LedgerSwap`, `LedgerPlace`).
+A collection that stopped short (`services/pack_view.py` status `incomplete` or `mismatched`) is answered by `services/pack_actions.py`. Drop proves each unfinished download's root in its own `a/<id>` folder, and of what it holds trashes only the files proven the download's (the whole root when all under it are proven, else each proven file by its ID), reads them back, and only then abandons the attempts and excludes the torrent in one turn. A recorded file the folder's listing leaves out is read by ID: while it may still be there the drop stops. Download again abandons them, lifts the exclusion and queues the row in one turn. The model holds two attempts (the download the pack has, and the one download-again starts), a crash after any step, a trash that is refused, or taken and never read back, the owner dropping a file into a download folder (beside the root or under it), renaming it or taking the download's file out, a listing that leaves a recorded file out, a video of a complete download put into the library, and a PikPak task that still writes (an abandoned one too). A waiting pack's answers are ordinary REJECT, keep, PLACE and REPLACE decisions (`LedgerSwap`, `LedgerPlace`).
 
 | Rule | Plain sentence | Harm when broken |
 |---|---|---|
-| `OnlyOwnDownloadTrashed` | Only a proven download root goes to the trash: never an owner's file, a video in use or a folder a task still writes into. | The owner loses a file (#1). |
-| `DoneMeansTrashed` | Drop says done only when no download it knows of is left in its folder; a task that still writes is reported as left. | "Trash failed" reads as success. |
+| `OnlyOwnDownloadTrashed` | Only files proven the download's go to the trash: never an owner's file (beside the task's root or under it), a video in use or a folder a task still writes into. | The owner loses a file (#1). |
+| `DoneMeansTrashed` | Drop says done only when no download it knows of is left in its folder; a task that still writes, or a recorded file a listing leaves out, is not done. | "Trash failed" reads as success; a file stays in the inbox that no page shows. |
 | `OneLiveAttempt` | Never two live downloads of the pack. | `uq_attempt_live`, two tasks in one folder. |
 | `NeverStuck` | The pack is never left with nothing queued or running, not dropped and nothing left to answer. | It vanishes from the page with no way to answer it again. |
-| `NeverDroppedClean`, `NeverLeftSomething`, `NeverRequeued`, `NeverDroppedAfterRedownload` | Witnesses: a clean drop, a drop that leaves something, a second download and a drop after it are reachable. | A rule that passes only because nothing happens. |
+| `NeverDroppedClean`, `NeverLeftSomething`, `NeverRequeued`, `NeverDroppedAfterRedownload`, `NeverWaited`, `NeverKeptUnderRoot` | Witnesses: a clean drop, a drop that leaves something, a second download and a drop after it, a drop that waits over a left-out file and one that keeps the owner's file under the root while it takes the download's are reachable. | A rule that passes only because nothing happens. |
 
 | Config | What it is | Expected |
 |---|---|---|
 | `Pack.cfg` | the code as written | every rule passes, witnesses fail |
 | `NoProof.cfg` | strawman: the whole folder of each unfinished download is trashed | `OnlyOwnDownloadTrashed`, `DoneMeansTrashed` fail |
+| `WholeRoot.cfg` | `327f8def`: the whole proven root is trashed, whatever is under it | `OnlyOwnDownloadTrashed` fails |
+| `Unverified.cfg` | `327f8def`: a recorded file the listing leaves out is taken for not there | `DoneMeansTrashed` fails |
 | `UncheckedTrash.cfg` | strawman: a trash taken for done without reading it back | `DoneMeansTrashed` fails |
 | `AbandonFirst.cfg` | strawman: abandoned in a turn of its own before the trash | `NeverStuck` fails |
 | `TwoTurns.cfg` | strawman: download again abandons and queues in two turns | `NeverStuck` fails |
 
-The model found one gap before it shipped: an abandoned download whose task still ran, with its folder empty, was neither trashed nor reported, so Drop said done and the task then wrote into the inbox. `_proven_root` now reads the task before the folder (`its task still runs`).
+The model found one gap before it shipped: an abandoned download whose task still ran, with its folder empty, was neither trashed nor reported, so Drop said done and the task then wrote into the inbox. `_look` reads the task before the folder (`its task still runs`).
 
 | Model action | Code (`services/pack_actions.py`) |
 |---|---|
-| `PressDrop` | `_drop`: the pack read in a turn, the newest task running refuses `still_downloading`, then `_proven_root` per unfinished attempt (`folder_place`, the folder's name, `_task_runs`, a full walk, `root_verified`, no file of the root in use); what is not proven is reported `files_left` |
-| `TrashTaken`, `TrashLost` | `_trashed`: `drive.trash` then `stat`; not read back answers `waiting trash_unconfirmed` with nothing changed |
-| `CommitDrop` | the last turn: `_abandon`, `_release`, `_exclude_unused` |
+| `PressDrop` | `_drop`: the pack read in a turn, the newest task running refuses `still_downloading`, then `_look` per unfinished attempt (`folder_place`, the folder's name, `_task_runs`, a full walk, `root_verified`, no file of the root in use). Proven (`EACH_FILE`): a file the ledger recorded, one the manifest names with its size, or one named by the info-hash with the size of one entry; what is not proven is reported `files_left` |
+| `PressDropWaits` (`VERIFY_UNLISTED`) | `_look`: a recorded inbox file the walk leaves out, `stat` not visible or still under the folder, answers `waiting file_unlisted` with nothing changed |
+| `TrashTaken`, `TrashLost` | `_trashed`: `drive.trash` then `stat` of the root or of one proven file; not read back answers `waiting trash_unconfirmed` with the ledger unchanged |
+| `CommitDrop` | the last turn: `_abandon`, `_release` (recorded rows go to what they were read as, the unrecorded ones into the note's `left_inbox`), `_exclude_unused` |
+| `Omits`, `OwnerDropsUnderRoot`, `OwnerTakes` | the cloud and the owner: no code |
 | `Redownload` | `_redownload`: `_abandon`, lift the exclusion and `wait_for_inbox` in one turn |
 | `Dispatch` | `wake_inbox_dispatch` / the refresh sending a queued row (`torrent-download-locks`) |

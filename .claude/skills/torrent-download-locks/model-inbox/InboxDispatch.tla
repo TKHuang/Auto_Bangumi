@@ -42,6 +42,12 @@
                  ("stuck"), for recover_submitting after the cooldown.
      Record(d)   live_attempt -> _record_submitted
                  (mark_downloaded_if_downloadable)
+   With IsPack the row is a collection (domain/collection.py). Once the owner
+   asked for it (Queue: TorrentState.QUEUED) and with HoldsRefusedPack, a send
+   PikPak refuses (a throttle too, which otherwise waits "stuck") fails the
+   attempt and keeps the row downloaded (InboxService._hold_asked): no dispatch
+   or recovery sends it again; only the owner's next Queue does. A refused row
+   of a collection the owner never asked for waits like any other.
    Recovery (recover_submitting, from the rename job's ledger tick), on a
    stuck attempt; it holds the lane from its first read to the answer:
      RecoverPrepare   _recover: the folder made, or the empty folder listed
@@ -85,21 +91,28 @@ CONSTANTS
     RecoveryRequeues,    \* a refusal of recover_submitting's send puts the row back to wait
     OwnerEdits,          \* FALSE: no disable, enable, exclude or filter edit
     QueueRefusesLive,    \* the owner's Download refuses a row whose attempt is live (409)
+    IsPack,              \* the row is a collection
+    HoldsRefusedPack,    \* a refused send of a collection the owner asked for waits for them
     MaxSends, MaxGen     \* state bounds
 
 VARIABLES downloaded, enabled, kept, attempt, gen, lane, pc, mark, stale, rpc,
           sends, unwantedSends, duplicates, refusalResends, withdrawals, wrongWithdrawals,
           refusedWaits, retried, recoverySends,
-          queued, queuedAt, bornAt, phantom
+          queued, queuedAt, bornAt, phantom,
+          asked, held, unasked
 vars == <<downloaded, enabled, kept, attempt, gen, lane, pc, mark, stale, rpc,
           sends, unwantedSends, duplicates, refusalResends, withdrawals, wrongWithdrawals,
           refusedWaits, retried, recoverySends,
-          queued, queuedAt, bornAt, phantom>>
+          queued, queuedAt, bornAt, phantom,
+          asked, held, unasked>>
 qVars == <<queued, queuedAt, bornAt, phantom>>
+aVars == <<asked, held, unasked>>
 
 Live == {"preparing", "stuck", "sending", "live"}
 OwnerWants == enabled /\ kept
 Eligible == ~downloaded /\ OwnerWants
+Asked == IsPack /\ asked
+Holds == HoldsRefusedPack /\ Asked
 SendRead == IF ReadAtSend = "owner" THEN OwnerWants
             ELSE IF ReadAtSend = "row" THEN Eligible ELSE TRUE
 
@@ -117,6 +130,7 @@ TypeOK ==
     /\ refusedWaits \in BOOLEAN /\ retried \in BOOLEAN
     /\ recoverySends \in Nat
     /\ queued \in BOOLEAN /\ queuedAt \in Nat /\ bornAt \in Nat /\ phantom \in BOOLEAN
+    /\ asked \in BOOLEAN /\ held \in BOOLEAN /\ unasked \in Nat
 
 Init ==
     /\ downloaded = FALSE
@@ -134,6 +148,7 @@ Init ==
     /\ refusedWaits = FALSE /\ retried = FALSE
     /\ recoverySends = 0
     /\ queued = FALSE /\ queuedAt = 0 /\ bornAt = 0 /\ phantom = FALSE
+    /\ asked = FALSE /\ held = FALSE /\ unasked = 0
 
 Owner == <<downloaded, enabled, kept>>
 Counters == <<sends, unwantedSends, duplicates, refusalResends, withdrawals, wrongWithdrawals,
@@ -151,7 +166,7 @@ List(d) ==
     /\ mark' = [mark EXCEPT ![d] = gen]
     /\ stale' = [stale EXCEPT ![d] = FALSE]
     /\ UNCHANGED <<downloaded, enabled, kept, attempt, gen, lane, rpc>>
-    /\ UNCHANGED Counters
+    /\ UNCHANGED Counters /\ UNCHANGED aVars
 
 Create(d) ==
     /\ pc[d] = "listed" /\ lane = "free"
@@ -168,12 +183,13 @@ Create(d) ==
     /\ UNCHANGED <<downloaded, enabled, kept, mark, stale, rpc>>
     /\ UNCHANGED <<sends, unwantedSends, refusalResends, withdrawals, wrongWithdrawals, refusedWaits, retried,
                    recoverySends>>
+    /\ UNCHANGED aVars
 
 Prepare(d) ==
     /\ pc[d] = "creating"
     /\ pc' = [pc EXCEPT ![d] = "prepared"]
     /\ UNCHANGED <<downloaded, enabled, kept, attempt, gen, lane, mark, stale, rpc>>
-    /\ UNCHANGED Counters
+    /\ UNCHANGED Counters /\ UNCHANGED aVars
 
 PrepareFails(d) ==
     /\ pc[d] = "creating"
@@ -181,7 +197,7 @@ PrepareFails(d) ==
     /\ attempt' = "stuck"
     /\ lane' = "free"
     /\ UNCHANGED <<downloaded, enabled, kept, gen, mark, stale, rpc>>
-    /\ UNCHANGED Counters
+    /\ UNCHANGED Counters /\ UNCHANGED aVars
 
 Send(d) ==
     /\ pc[d] = "prepared"
@@ -193,8 +209,9 @@ Send(d) ==
             /\ downloaded' = Requeued
             /\ withdrawals' = withdrawals + 1
             /\ wrongWithdrawals' = IF OwnerWants THEN wrongWithdrawals + 1 ELSE wrongWithdrawals
-            /\ UNCHANGED <<sends, unwantedSends, refusalResends, refusedWaits, retried>>
+            /\ UNCHANGED <<sends, unwantedSends, refusalResends, refusedWaits, retried, unasked>>
        ELSE /\ pc' = [pc EXCEPT ![d] = "inflight"]
+            /\ unasked' = IF held THEN unasked + 1 ELSE unasked
             /\ attempt' = "sending"
             /\ sends' = sends + 1
             /\ unwantedSends' = IF OwnerWants THEN unwantedSends ELSE unwantedSends + 1
@@ -202,7 +219,7 @@ Send(d) ==
             /\ retried' = (retried \/ refusedWaits)
             /\ refusedWaits' = FALSE
             /\ UNCHANGED <<downloaded, gen, lane, withdrawals, wrongWithdrawals>>
-    /\ UNCHANGED <<enabled, kept, mark, stale, duplicates, rpc, recoverySends>>
+    /\ UNCHANGED <<enabled, kept, mark, stale, duplicates, rpc, recoverySends, asked, held>>
 
 Answer(d) ==
     /\ pc[d] = "inflight"
@@ -210,15 +227,17 @@ Answer(d) ==
     /\ lane' = "free"
     /\ \/ /\ attempt' = "live"
           /\ gen' = gen + 1
-          /\ UNCHANGED <<downloaded, stale, refusedWaits>>
+          /\ UNCHANGED <<downloaded, stale, refusedWaits, held>>
        \/ /\ attempt' = "failed"
           /\ gen' = gen + 1
-          /\ downloaded' = Requeued
+          /\ downloaded' = IF Holds THEN TRUE ELSE Requeued
+          /\ held' = (held \/ Asked)
           /\ refusedWaits' = TRUE
           /\ stale' = StaleAfterRefusal(d)
-       \/ /\ attempt' = "stuck"
+       \/ /\ ~Holds /\ attempt' = "stuck"
+          /\ held' = (held \/ Asked)
           /\ UNCHANGED <<gen, downloaded, stale, refusedWaits>>
-    /\ UNCHANGED <<enabled, kept, mark, rpc>>
+    /\ UNCHANGED <<enabled, kept, mark, rpc, asked, unasked>>
     /\ UNCHANGED <<sends, unwantedSends, duplicates, refusalResends, withdrawals, wrongWithdrawals, retried,
                    recoverySends>>
 
@@ -230,14 +249,14 @@ Record(d) ==
     /\ queued' = (queued /\ ~downloaded')
     /\ UNCHANGED <<queuedAt, bornAt>>
     /\ UNCHANGED <<enabled, kept, attempt, gen, lane, mark, stale, rpc>>
-    /\ UNCHANGED Counters
+    /\ UNCHANGED Counters /\ UNCHANGED aVars
 
 RecoverPrepare ==
     /\ rpc = "idle" /\ attempt = "stuck" /\ lane = "free"
     /\ rpc' = "prepared"
     /\ lane' = "recovery"
     /\ UNCHANGED <<downloaded, enabled, kept, attempt, gen, pc, mark, stale>>
-    /\ UNCHANGED Counters
+    /\ UNCHANGED Counters /\ UNCHANGED aVars
 
 RecoverSend ==
     /\ rpc = "prepared"
@@ -248,8 +267,9 @@ RecoverSend ==
             /\ lane' = "free"
             /\ downloaded' = RecoveryRequeued
             /\ withdrawals' = withdrawals + 1
-            /\ UNCHANGED <<sends, unwantedSends, refusedWaits, retried, recoverySends>>
+            /\ UNCHANGED <<sends, unwantedSends, refusedWaits, retried, recoverySends, unasked>>
        ELSE /\ rpc' = "inflight"
+            /\ unasked' = IF held THEN unasked + 1 ELSE unasked
             /\ attempt' = "sending"
             /\ sends' = sends + 1
             /\ recoverySends' = recoverySends + 1
@@ -257,7 +277,7 @@ RecoverSend ==
             /\ retried' = (retried \/ refusedWaits)
             /\ refusedWaits' = FALSE
             /\ UNCHANGED <<downloaded, gen, lane, withdrawals>>
-    /\ UNCHANGED <<enabled, kept, pc, mark, stale, duplicates, refusalResends, wrongWithdrawals>>
+    /\ UNCHANGED <<enabled, kept, pc, mark, stale, duplicates, refusalResends, wrongWithdrawals, asked, held>>
 
 RecoverAnswer ==
     /\ rpc = "inflight"
@@ -265,47 +285,53 @@ RecoverAnswer ==
     /\ lane' = "free"
     /\ \/ /\ attempt' = "live"
           /\ gen' = gen + 1
-          /\ UNCHANGED <<downloaded, stale, refusedWaits>>
+          /\ UNCHANGED <<downloaded, stale, refusedWaits, held>>
        \/ /\ attempt' = "failed"
           /\ gen' = gen + 1
-          /\ downloaded' = RecoveryRequeued
+          /\ downloaded' = IF Holds THEN TRUE ELSE RecoveryRequeued
+          /\ held' = (held \/ Asked)
           /\ refusedWaits' = TRUE
           /\ stale' = StaleAfterRefusal("none")
-       \/ /\ attempt' = "stuck"
+       \/ /\ ~Holds /\ attempt' = "stuck"
+          /\ held' = (held \/ Asked)
           /\ UNCHANGED <<gen, downloaded, stale, refusedWaits>>
-    /\ UNCHANGED <<enabled, kept, pc, mark>>
+    /\ UNCHANGED <<enabled, kept, pc, mark, asked, unasked>>
     /\ UNCHANGED <<sends, unwantedSends, duplicates, refusalResends, withdrawals, wrongWithdrawals, retried,
                    recoverySends>>
 
+\* A collection's row can be asked for while it waits, too (Download on a
+\* refused row).
 Queue ==
-    /\ enabled /\ kept /\ downloaded
+    /\ enabled /\ kept /\ (downloaded \/ IsPack)
     /\ QueueRefusesLive => attempt \notin Live
     /\ downloaded' = FALSE
     /\ queued' = TRUE
     /\ queuedAt' = gen
-    /\ UNCHANGED <<bornAt, phantom>>
+    /\ asked' = IsPack
+    /\ held' = FALSE
+    /\ UNCHANGED <<bornAt, phantom, unasked>>
     /\ UNCHANGED <<enabled, kept, attempt, gen, lane, pc, mark, stale, rpc>>
     /\ UNCHANGED Counters
 
 Disable ==
     /\ OwnerEdits /\ enabled /\ enabled' = FALSE
     /\ UNCHANGED <<downloaded, kept, attempt, gen, lane, pc, mark, stale, rpc>>
-    /\ UNCHANGED Counters
+    /\ UNCHANGED Counters /\ UNCHANGED aVars
 
 Enable ==
     /\ OwnerEdits /\ ~enabled /\ enabled' = TRUE
     /\ UNCHANGED <<downloaded, kept, attempt, gen, lane, pc, mark, stale, rpc>>
-    /\ UNCHANGED Counters
+    /\ UNCHANGED Counters /\ UNCHANGED aVars
 
 Drop ==
     /\ OwnerEdits /\ kept /\ kept' = FALSE
     /\ UNCHANGED <<downloaded, enabled, attempt, gen, lane, pc, mark, stale, rpc>>
-    /\ UNCHANGED Counters
+    /\ UNCHANGED Counters /\ UNCHANGED aVars
 
 Keep ==
     /\ OwnerEdits /\ ~kept /\ kept' = TRUE
     /\ UNCHANGED <<downloaded, enabled, attempt, gen, lane, pc, mark, stale, rpc>>
-    /\ UNCHANGED Counters
+    /\ UNCHANGED Counters /\ UNCHANGED aVars
 
 Complete ==
     /\ attempt = "live"
@@ -316,7 +342,7 @@ Complete ==
     /\ queued' = FALSE
     /\ UNCHANGED <<queuedAt, bornAt>>
     /\ UNCHANGED <<enabled, kept, lane, pc, mark, stale, rpc>>
-    /\ UNCHANGED Counters
+    /\ UNCHANGED Counters /\ UNCHANGED aVars
 
 Next ==
     \/ \E d \in Dispatchers : Create(d) \/ Record(d)
@@ -345,8 +371,14 @@ QueueStartsANewAttempt == ~phantom
 WithdrawsOnlyWhatTheOwnerTurnedOff == wrongWithdrawals = 0
 
 \* A row whose newest attempt failed before any task (refused, withdrawn)
-\* waits for the next dispatch: never marked downloaded with no task.
-UnsentRowWaits == attempt = "failed" => ~downloaded
+\* waits for the next dispatch: never marked downloaded with no task. The one
+\* exception is a refusal the row holds for the owner (HoldsRefusedPack).
+UnsentRowWaits == attempt = "failed" /\ ~(HoldsRefusedPack /\ held) => ~downloaded
+
+\* Once PikPak refused a collection the owner asked for, nothing sends it
+\* until the owner asks again.
+RefusedPackWaitsForOwner == unasked = 0
+NeverRefusedAskedPack == ~held
 
 \* No dispatch that listed the row before the cloud refused another
 \* dispatch's send of it sends it again: that refusal stands until a later

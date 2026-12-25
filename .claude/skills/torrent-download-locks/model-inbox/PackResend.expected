@@ -1,0 +1,9 @@
+TypeOK pass
+SendsOnlyWhatIsWanted pass
+WithdrawsOnlyWhatTheOwnerTurnedOff pass
+NeverResendsARefusal pass
+UnsentRowWaits pass
+RefusedPackWaitsForOwner pass
+NeverRefusedAskedPack fail
+NeverRetriedAfterRefusal fail
+QueueStartsANewAttempt pass
