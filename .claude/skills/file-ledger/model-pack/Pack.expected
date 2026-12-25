@@ -1,5 +1,6 @@
 OnlyOwnDownloadTrashed pass
 TrashedIsConfirmed pass
+ConfirmedTrashedOrSaid pass
 DoneMeansTrashed pass
 OneLiveAttempt pass
 NeverStuck pass
@@ -10,3 +11,5 @@ NeverDroppedAfterRedownload fail
 NeverWaited fail
 NeverKeptUnderRoot fail
 NeverSparedKept fail
+NeverTrashedCopy fail
+NeverSaidLeft fail

@@ -1,5 +1,6 @@
 OnlyOwnDownloadTrashed pass
 TrashedIsConfirmed pass
+ConfirmedTrashedOrSaid fail
 DoneMeansTrashed fail
 OneLiveAttempt pass
 NeverStuck pass
