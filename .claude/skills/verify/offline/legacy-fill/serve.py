@@ -65,8 +65,8 @@ ledger (AVC 8-bit) and a collection (HEVC 10-bit) of the whole season:
 real case); ``complete`` all twelve wait; ``gap`` as ``complete`` without old
 E03 and E08, which the tidy fills; ``two`` two incomplete packs. A
 re-download's wake sends through this drive; ``/__verify/pack-finish/<partial|
-full>`` ends the first pack's live task and ``/__verify/recover/0`` runs one
-ledger pass."""
+full>`` ends the first pack's live task, ``/__verify/refuse-send/0`` makes
+PikPak refuse the next send and ``/__verify/recover/0`` runs one ledger pass."""
 
 import argparse
 import asyncio
@@ -582,6 +582,12 @@ async def control(action: str, number: int):
                 drive.on_call = None
                 drive.fail_next_write("refuse")
         drive.on_call = refuse_once
+    elif action == "refuse-send":
+        def refuse_next_send(name, call):
+            if name == "submit":
+                drive.on_call = None
+                drive.fail_next_write("rejected")
+        drive.on_call = refuse_next_send
     elif action == "refuse-folder":
         def refuse_folder_once(name, call):
             if name == "ensure_folder":

@@ -15,6 +15,7 @@ Isolation, the sandbox profile and the server command line are as in [legacy-fil
 PYTHONPATH=<copy>/backend/src python serve.py 31801 --packs incomplete --ui <copy>/webui/dist
 curl -X POST http://127.0.0.1:31801/__verify/pack-finish/partial   # the pack's live task ends with one file again ("full": all)
 curl -X POST http://127.0.0.1:31801/__verify/recover/0             # one ledger pass
+curl -X POST http://127.0.0.1:31801/__verify/refuse-send/0         # PikPak refuses the next send
 ```
 
 Log in as `admin` / `adminadmin`, open `#/version-center`. A first redownload is sent by the wake of the answer; no scheduler runs.
@@ -31,9 +32,11 @@ Drive each in the WebUI at 1440×900 and 390×844, and look at the screenshot: n
 |---|---|
 | `incomplete`: Needs you | One card: "Episodes 1–12 pack: PikPak gave only 1 of 12 files", no episode is lost, keep-mine suggested, download again beside it, E07 "Arrived" (size guess). Diagnostics lists the hash file and the manifest. |
 | Keep mine, drop this pack | The bar says `1 pack picked`; the confirmation names the trash of 1 file; the result says nothing changed for the 12 episodes and 1 file trashed; the card moves to Shelf, "Collections you dropped", with Download again. |
-| Download again | Processing card "downloading again, nothing to do"; after `pack-finish/partial` and `recover/0` it is back under Needs you with the download history and, if trashed, every download's files counted. |
+| Download again | Processing card "downloading again, nothing to do"; after `pack-finish/partial` and `recover/0` it is back under Needs you with the download history. If the first download was trashed, the trash checkbox counts 1 file (only what is in the inbox now) while the history shows each download's "1 of 12". |
+| Download again, PikPak refuses (`refuse-send/0` first) | Needs you: "Episodes 1–12 pack: PikPak refused the download", "not sent again by itself"; the history says each try; `recover/0` sends nothing; Download again sends it. |
+| Homepage | With the pack pending or stopped short the card reads `12/12`, not `12/13`. |
 | `complete`: New | One card, no per-episode cards; keep-mine suggested, "Replace all 12". Tick E01, E07, E12: the card leads with those three and "9 files to the trash"; the bar says `1 pack picked` and `3 changed, 9 kept`; the confirmation lists each file it binds. After sending, the three old videos are `.versions/… - Previous.mkv`, switchable from the shelf, the three new ones play, and the other nine pack videos are in the trash. |
 | `gap`: New | "Filled episodes 3, 8 … Replace the other 10 too?"; E03 and E08 read "In use" and cannot be ticked. |
 | `two`: Needs you | Two compact cards and one button that keeps mine for both; the bar says `2 packs picked`. |
 
-Covered by the tests, not by this drive: a failed trash, a folder that cannot be proven, a task still running, a bind that fails for one episode (`backend/src/tests/test_ledger/test_pack_actions.py`, `webui/src/components/ledger/ledger-packs.test.ts`) and the `file-ledger` `model-pack/` rules.
+Covered by the tests, not by this drive: a failed or unread trash, a folder that cannot be proven, an owner's file under the download's root (kept, `files_left`), a recorded file a listing leaves out (`file_unlisted`), a task still running, a `v2` inside a pack waiting on the card, a bind that fails for one episode (`backend/src/tests/test_ledger/test_pack_actions.py`, `webui/src/components/ledger/ledger-packs.test.ts`) and the `file-ledger` `model-pack/` rules.
