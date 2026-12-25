@@ -327,3 +327,33 @@ A card edit of title, season, year or offset of a show with placed files (`Reloc
 | `Drop`, `MoveAway`, `MoveNew` | the owner in PikPak |
 
 Outside the model, covered by `tests/test_ledger/test_relocate.py`: a crash after every drive call converging (`TestCrashAfterAnyCall`), `owner_confirmed` scopes re-pointed at the new folder, a crash after every drive call of an offset shift's rollback converging, an old video the owner bound rolled back from the new folder the op put it in (and left alone once that folder or the file moved elsewhere), the cleanup's `kept:in_ledger`, `kept:outside_library`, `kept:moved` (an old Season or show folder off its old path), `kept:trash_not_taken`, `pending:trash_sent` kept across reads that tell nothing or a drive error (the trash sent once) and the empty show root, a feed delete that keeps the files refused while the move runs, the refusal codes of `relocate_blocks` and the API (`relocating`, `stale_view` for an edit without both page versions, `op_in_flight`, `folder_taken`, `legacy_unbound`, `unaccounted_downloads`, `episode_below_one`, `episode_key_collision`, `stray_slots`, `offset_shared`, `version_conflict`); the pure plan in `tests/test_domain/test_relocate_plan.py`. The owner dropping a file into the old folder between the cleanup's walk and its trash is not closed (PikPak has no conditional trash); the trash is reversible.
+
+# A pack's answers (LedgerPack, `model-pack/`)
+
+A collection that stopped short (`services/pack_view.py` status `incomplete` or `mismatched`) is answered by `services/pack_actions.py`. Drop proves each unfinished download's root in its own `a/<id>` folder, trashes it, reads it back, and only then abandons the attempts and excludes the torrent in one turn. Download again abandons them, lifts the exclusion and queues the row in one turn. The model holds two attempts (the download the pack has, and the one download-again starts), a crash after any step, a trash that is refused or never reads back, the owner dropping a file into a download folder or renaming it, a video of a complete download put into the library, and a PikPak task that still writes (an abandoned one too). A waiting pack's answers are ordinary REJECT, keep, PLACE and REPLACE decisions (`LedgerSwap`, `LedgerPlace`).
+
+| Rule | Plain sentence | Harm when broken |
+|---|---|---|
+| `OnlyOwnDownloadTrashed` | Only a proven download root goes to the trash: never an owner's file, a video in use or a folder a task still writes into. | The owner loses a file (#1). |
+| `DoneMeansTrashed` | Drop says done only when no download it knows of is left in its folder; a task that still writes is reported as left. | "Trash failed" reads as success. |
+| `OneLiveAttempt` | Never two live downloads of the pack. | `uq_attempt_live`, two tasks in one folder. |
+| `NeverStuck` | The pack is never left with nothing queued or running, not dropped and nothing left to answer. | It vanishes from the page with no way to answer it again. |
+| `NeverDroppedClean`, `NeverLeftSomething`, `NeverRequeued`, `NeverDroppedAfterRedownload` | Witnesses: a clean drop, a drop that leaves something, a second download and a drop after it are reachable. | A rule that passes only because nothing happens. |
+
+| Config | What it is | Expected |
+|---|---|---|
+| `Pack.cfg` | the code as written | every rule passes, witnesses fail |
+| `NoProof.cfg` | strawman: the whole folder of each unfinished download is trashed | `OnlyOwnDownloadTrashed`, `DoneMeansTrashed` fail |
+| `UncheckedTrash.cfg` | strawman: a trash taken for done without reading it back | `DoneMeansTrashed` fails |
+| `AbandonFirst.cfg` | strawman: abandoned in a turn of its own before the trash | `NeverStuck` fails |
+| `TwoTurns.cfg` | strawman: download again abandons and queues in two turns | `NeverStuck` fails |
+
+The model found one gap before it shipped: an abandoned download whose task still ran, with its folder empty, was neither trashed nor reported, so Drop said done and the task then wrote into the inbox. `_proven_root` now reads the task before the folder (`its task still runs`).
+
+| Model action | Code (`services/pack_actions.py`) |
+|---|---|
+| `PressDrop` | `_drop`: the pack read in a turn, the newest task running refuses `still_downloading`, then `_proven_root` per unfinished attempt (`folder_place`, the folder's name, `_task_runs`, a full walk, `root_verified`, no file of the root in use); what is not proven is reported `files_left` |
+| `TrashTaken`, `TrashLost` | `_trashed`: `drive.trash` then `stat`; not read back answers `waiting trash_unconfirmed` with nothing changed |
+| `CommitDrop` | the last turn: `_abandon`, `_release`, `_exclude_unused` |
+| `Redownload` | `_redownload`: `_abandon`, lift the exclusion and `wait_for_inbox` in one turn |
+| `Dispatch` | `wake_inbox_dispatch` / the refresh sending a queued row (`torrent-download-locks`) |
