@@ -1,4 +1,5 @@
 OnlyOwnDownloadTrashed pass
+TrashedIsConfirmed pass
 DoneMeansTrashed pass
 OneLiveAttempt pass
 NeverStuck pass
@@ -8,3 +9,4 @@ NeverRequeued fail
 NeverDroppedAfterRedownload fail
 NeverWaited fail
 NeverKeptUnderRoot fail
+NeverSparedKept fail
