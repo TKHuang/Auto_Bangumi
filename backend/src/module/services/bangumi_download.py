@@ -10,7 +10,7 @@ from module.conf.const import is_mikan_season_rss
 from module.domain.filters import excludes_by_filter
 from module.domain.ledger_states import AttemptState
 from module.domain.models.bangumi import Bangumi
-from module.domain.models.torrent import Torrent
+from module.domain.models.torrent import Torrent, TorrentState
 from module.domain.value_objects import ResponseModel
 from module.repositories.bangumi import BangumiRepository
 from module.repositories.ledger import LedgerRepository
@@ -190,10 +190,13 @@ async def wait_for_inbox(session: AsyncSession, torrent: Torrent, bangumi: Bangu
     """Inside a turn: the row waits to be sent again. None once it does;
     ``filtered`` (its bangumi's filter excludes it, nothing written) or
     ``unsendable`` (the refresh's dispatch would never send it: the caller
-    rolls the turn back)."""
+    rolls the turn back). The row is marked as asked for by the owner: a
+    refused send of a collection then waits for them
+    (``InboxService._asked_collection``)."""
     if excludes_by_filter(torrent.name, bangumi.filter):
         return "filtered"
     torrent.bangumi_id = bangumi.id
+    torrent.state = TorrentState.QUEUED
     torrent.downloaded = False
     torrent.renamed_at = None
     torrent.renamed_file_count = None

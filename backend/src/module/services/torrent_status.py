@@ -9,6 +9,7 @@ from module.conf import settings
 from module.domain.card_completion import CLOUD_BROKEN_STATES, done_since
 from module.domain.ledger_states import AttemptState
 from module.domain.models.ledger import DownloadAttempt
+from module.domain.models.torrent import Torrent, TorrentState
 from module.repositories.ledger import LedgerRepository
 from module.repositories.torrent import TorrentRepository
 from module.services.downloader.factory import create_downloader
@@ -72,7 +73,7 @@ async def bangumi_torrent_status(
         return []
     ids = [t.id for t in db_torrents]
     newest = await LedgerRepository(session).newest_attempts(ids) if ledger_enabled(settings) else {}
-    waiting = await _waiting(session, set(ids), newest)
+    waiting = await _waiting(session, db_torrents, newest)
     online_torrents, downloader_error = await _online_torrents(
         create_downloader(settings), db_torrents, f"bangumi={bangumi_id}"
     )
@@ -117,24 +118,29 @@ def _row_status(
 
 
 async def _waiting(
-    session: AsyncSession, torrent_ids: set[int], newest: dict[int, DownloadAttempt]
+    session: AsyncSession, torrents: list[Torrent], newest: dict[int, DownloadAttempt]
 ) -> dict[int, dict[str, Any]]:
-    """With PikPak, of ``torrent_ids`` the rows the next dispatch sends
+    """With PikPak, of ``torrents`` the rows the next dispatch sends
     (``get_sendable``): they read ``queued``, whatever an older task of their
     hash says; or ``refused``, with the cloud's words, once the cloud refused
     the send of their newest attempt (no task was made; the next refresh,
-    or Download, sends it again). ``newest``: each row's newest attempt."""
+    or Download, sends it again). A collection the owner asked for whose send
+    was refused is not sent again by itself and reads ``refused`` too.
+    ``newest``: each row's newest attempt."""
     if not ledger_enabled(settings):
         return {}
-    sendable = [t.id for t in await TorrentRepository(session).get_sendable() if t.id in torrent_ids]
+    sendable = {t.id for t in await TorrentRepository(session).get_sendable()}
     waiting: dict[int, dict[str, Any]] = {}
-    for torrent_id in sendable:
-        attempt = newest.get(torrent_id)
+    for torrent in torrents:
+        attempt = newest.get(torrent.id)
         note = InventoryNote.read(attempt.problem_detail) if attempt is not None else None
-        if attempt is not None and AttemptState(attempt.state) is AttemptState.FAILED and note.submit == NOT_SENT:
-            waiting[torrent_id] = {"status": "refused", "refusal": note.message}
-        else:
-            waiting[torrent_id] = {"status": "queued"}
+        refused = (attempt is not None and AttemptState(attempt.state) is AttemptState.FAILED
+                   and note.submit == NOT_SENT)
+        held = refused and torrent.state == TorrentState.QUEUED and torrent.downloaded
+        if refused and (held or torrent.id in sendable):
+            waiting[torrent.id] = {"status": "refused", "refusal": note.message}
+        elif torrent.id in sendable:
+            waiting[torrent.id] = {"status": "queued"}
     return waiting
 
 

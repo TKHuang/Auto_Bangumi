@@ -242,7 +242,7 @@ from module.domain.ledger_states import (
 )
 from module.domain.media_types import file_kind, known_extension, video_mime, weak_mime
 from module.domain.models.ledger import DownloadAttempt
-from module.domain.models.torrent import Torrent
+from module.domain.models.torrent import Torrent, TorrentState
 from module.domain.torrent_manifest import (
     Manifest,
     ManifestError,
@@ -250,6 +250,7 @@ from module.domain.torrent_manifest import (
     normalize_info_hash,
     offline_link,
 )
+from module.repositories.bangumi import BangumiRepository
 from module.repositories.ledger import LedgerRepository
 from module.repositories.torrent import TorrentRepository
 from module.services.downloader.cloud_drive import (
@@ -1061,9 +1062,12 @@ class InboxService:
             return again, True
         message = f"submit refused ({refused.reason}): {refused}"
         if refused.reason == "throttled" and may_forget:
-            await self._mark_submit(attempt_id, NOT_SENT, str(refused), due=self._now() + RESUBMIT_COOLDOWN)
-            return None, False
-        if refused.reason == "throttled":
+            async with self._turn():
+                asked = await self._asked_collection(attempt_id)
+            if not asked:
+                await self._mark_submit(attempt_id, NOT_SENT, str(refused), due=self._now() + RESUBMIT_COOLDOWN)
+                return None, False
+        elif refused.reason == "throttled":
             message = f"throttled_after_retry: the resend was refused ({refused}); start a new attempt"
         async with self._turn():
             if refused.reason == "duplicate":
@@ -1073,9 +1077,35 @@ class InboxService:
                 problem_detail=InventoryNote(submit=NOT_SENT, message=message).text(),
                 next_check_at=None,
             )
-            if moved and requeue:
+            if moved and not await self._hold_asked(attempt_id) and requeue:
                 await self._requeue(await self._attempt(attempt_id))
         return None, False
+
+    async def _asked_collection(self, attempt_id: int) -> Optional[Torrent]:
+        """Inside a queue turn: the attempt's row when it is a collection the
+        owner asked to download (``TorrentState.QUEUED``, set by Download)."""
+        attempt = await self._attempt(attempt_id)
+        if attempt is None or attempt.torrent_id is None:
+            return None
+        torrent = await self.session.get(Torrent, attempt.torrent_id, populate_existing=True)
+        if torrent is None or torrent.state != TorrentState.QUEUED or torrent.bangumi_id is None:
+            return None
+        bangumi = await BangumiRepository(self.session).get_by_id(torrent.bangumi_id)
+        if bangumi is None or not await self.repo.pack_torrents(
+                {torrent.id: (attempt.info_hash, torrent.name, bangumi.season)}):
+            return None
+        return torrent
+
+    async def _hold_asked(self, attempt_id: int) -> bool:
+        """Inside the queue turn that fails an attempt which made no task of
+        its own: a collection the owner asked for is not left waiting for the
+        downloader, so no refresh or recovery sends it again; the owner does.
+        False for every other row."""
+        torrent = await self._asked_collection(attempt_id)
+        if torrent is None:
+            return False
+        torrent.downloaded = True
+        return True
 
     async def _requeue(self, attempt: Optional[_Attempt]) -> None:
         """Inside a queue turn: a dispatch's attempt ended before any task.
@@ -1175,10 +1205,11 @@ class InboxService:
                                          f"{task.root_file_id} is outside the attempt's folder",
                                  dropped_task=task.task_id, dropped_root=task.root_file_id)
             async with self._turn():
-                await self.repo.advance_attempt(
+                if await self.repo.advance_attempt(
                     attempt_id, AttemptState.SUBMITTING, AttemptState.FAILED, problem=AttemptProblem.UNMATCHED_FILES,
                     problem_detail=note.text(), next_check_at=None,
-                )
+                ):
+                    await self._hold_asked(attempt_id)
             logger.warning("[inbox] attempt %s: drive answered task %s from outside its folder", attempt_id,
                            task.task_id)
             return
@@ -1196,13 +1227,14 @@ class InboxService:
             return
         if not (reused and may_retry):
             async with self._turn():
-                await self.repo.advance_attempt(
+                if await self.repo.advance_attempt(
                     attempt_id, AttemptState.SUBMITTING, AttemptState.FAILED,
                     problem=AttemptProblem.UNMATCHED_FILES,
                     problem_detail=InventoryNote(message=f"the drive answered task {task.task_id} of "
                                                          f"attempt {owner_id}").text(),
                     next_check_at=None,
-                )
+                ):
+                    await self._hold_asked(attempt_id)
             logger.warning("[inbox] attempt %s: drive answered attempt %s's task %s", attempt_id,
                            owner_id, task.task_id)
             return

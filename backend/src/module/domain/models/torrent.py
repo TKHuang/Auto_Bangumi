@@ -44,6 +44,9 @@ class TorrentState(str, enum.Enum):
     Real-time status comes from downloader API queries.
     EXCLUDED is actively used to mark manually-excluded sentinel rows
     that exist solely to prevent cronjob re-downloads.
+    QUEUED marks a PikPak row the owner asked to download (Download, or a
+    collection's download again): a refused send of a collection then waits
+    for the owner instead of the next refresh.
     Any query returning user-visible torrents must filter state != EXCLUDED.
     """
 

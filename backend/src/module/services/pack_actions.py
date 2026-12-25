@@ -464,8 +464,6 @@ class PackActions:
             bangumi = await self.session.get(Bangumi, pack.bangumi.id, populate_existing=True)
             if torrent is None or bangumi is None:
                 raise _Refused(Result.CONFLICT, "changed")
-            if torrent.state == TorrentState.EXCLUDED:
-                torrent.state = TorrentState.PENDING
             refused = await wait_for_inbox(self.session, torrent, bangumi)
             if refused is not None:
                 raise _Refused(Result.REFUSED, refused)

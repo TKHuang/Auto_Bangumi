@@ -55,7 +55,7 @@ from module.domain.models.torrent import Torrent, TorrentState
 from module.domain.parser.analyser.bangumi_parser import BangumiParser
 from module.domain.value_objects import EpisodeType
 from module.repositories.batching import in_chunks
-from module.services.inbox import InventoryNote
+from module.services.inbox import NOT_SENT, InventoryNote
 from module.services.legacy_binding import binding_views
 from module.services.version_center import episode_label
 
@@ -147,6 +147,8 @@ class Pack:
             "manifest": [{"path": e.rel_path, "size": e.size} for e in self.manifest],
             "inbox": {"files": self.inbox_files, "size": self.inbox_size},
             "history": self.history, "hash": self.attempt.info_hash, "message": note.message,
+            # Who sends a refused download again: the owner, or the next refresh.
+            "refused": None if not _refused(self.attempt) else "owner" if self.torrent.downloaded else "auto",
             "next_check_at": self.attempt.next_check_at.isoformat() if self.attempt.next_check_at else None,
             "can_recheck": state is AttemptState.INVENTORYING,
             "excluded_at": self.torrent.updated_at.isoformat()
@@ -160,6 +162,13 @@ async def _rows(session: AsyncSession, model, column, ids: Iterable[int]) -> lis
         result = await session.execute(select(model).where(column.in_(chunk)).order_by(model.id))
         found.extend(result.scalars())
     return found
+
+
+def _refused(attempt: DownloadAttempt, *, given_up: bool = False) -> bool:
+    """Whether PikPak refused to take the download, so no task was made;
+    ``given_up``: also one abandoned since."""
+    states = (AttemptState.FAILED, AttemptState.ABANDONED) if given_up else (AttemptState.FAILED,)
+    return AttemptState(attempt.state) in states and InventoryNote.read(attempt.problem_detail).submit == NOT_SENT
 
 
 def _order(episode: Episode) -> tuple:
@@ -317,7 +326,8 @@ async def packs(session: AsyncSession) -> list[Pack]:
             [{"number": n, "attempt_id": a.id, "state": AttemptState(a.state).value,
               "sent_at": InventoryNote.read(a.problem_detail).sent_at
               or (a.created_at.isoformat() if a.created_at else None),
-              "received": _received(a, files[a.id], len(videos)), "promised": len(videos)}
+              "received": _received(a, files[a.id], len(videos)), "promised": len(videos),
+              "refused": _refused(a, given_up=True)}
              for n, a in enumerate(rows, start=1)],
         ))
     return packs_found

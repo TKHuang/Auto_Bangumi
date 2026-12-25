@@ -19,6 +19,7 @@ its own account only.
 
 from __future__ import annotations
 
+from collections import defaultdict
 from collections.abc import AsyncIterator, Collection, Mapping
 from contextlib import asynccontextmanager
 from datetime import datetime, timezone
@@ -29,7 +30,9 @@ from sqlalchemy.dialects.sqlite import insert as sqlite_insert
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from module.domain.collection import pack_videos
 from module.domain.editions import EditionKind
+from module.domain.file_classify import AttemptFile
 from module.domain.ledger_plan import OpPlan
 from module.domain.ledger_states import (
     FINISHED_OP_STATES,
@@ -171,6 +174,20 @@ class LedgerRepository:
             ManifestFile(e.file_index, e.rel_path, e.size, FileKind(e.kind)) for e in entries.scalars()
         )
         return ManifestSource(head.source), Manifest(info_hash, head.root_name, files)
+
+    async def pack_torrents(self, candidates: Mapping[int, tuple[str, str, Optional[int]]]) -> set[int]:
+        """Of ``{torrent ID: (info-hash, title, season)}``, the collections
+        (``domain/collection.py`` ``pack_videos``) by their manifest; one
+        with no manifest known is none."""
+        manifests: dict[str, list[AttemptFile]] = defaultdict(list)
+        for chunk in in_chunks({info_hash for info_hash, _, _ in candidates.values()}):
+            result = await self.session.execute(
+                select(ManifestEntry).where(ManifestEntry.info_hash.in_(chunk))
+                .order_by(ManifestEntry.info_hash, ManifestEntry.file_index))
+            for e in result.scalars():
+                manifests[e.info_hash].append(AttemptFile(e.file_index, e.rel_path, e.size, FileKind(e.kind)))
+        return {torrent_id for torrent_id, (info_hash, title, season) in candidates.items()
+                if info_hash in manifests and pack_videos(manifests[info_hash], title, season)}
 
     # Download attempts
 
