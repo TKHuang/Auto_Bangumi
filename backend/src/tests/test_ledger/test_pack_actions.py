@@ -12,7 +12,7 @@ from module.api.middleware.auth import get_current_user
 from module.api.v1 import ledger as ledger_api
 from module.conf import settings
 from module.database.engine import get_db_session
-from module.domain.ledger_states import AttemptState, Placement
+from module.domain.ledger_states import AttemptState, Placement, Seen
 from module.repositories.torrent import TorrentRepository
 from module.scheduler.jobs import rss_refresh
 from module.services import torrent_status
@@ -492,6 +492,170 @@ async def test_a_recorded_file_no_longer_in_the_download_lets_the_drop_finish(ow
     assert [Placement(f.placement) for f in await ow.ledger(attempt_id)] == [Placement.GONE]
     if how == "moved":
         assert not ow.drive.nodes[recorded.file_id].trashed
+
+
+# Known files a listing leaves out may still be there
+
+
+async def _hash_named_short(ow, *, in_folder: bool):
+    """Four old episodes and a pack of which PikPak gave one hash-named file,
+    as the task's root or in the task's folder. The ledger records neither."""
+    await ow.old_season()
+    torrent = await ow.pack()
+    attempt_id = await ow.partial(torrent, root_name=torrent.name if in_folder else None)
+    (file_id,) = [n.file_id for n in ow.drive.nodes.values() if n.name == torrent.hash and not n.is_folder]
+    assert await ow.ledger(attempt_id) == []
+    return torrent, attempt_id, file_id
+
+
+async def _dropped_nothing(ow, torrent, attempt_id: int, reply, writes: int) -> None:
+    assert (reply.result.value, reply.code, reply.trashed) == ("waiting", "file_unlisted", 0)
+    assert len(ow.drive.write_calls) == writes
+    assert not await ow.excluded(torrent.id)
+    assert (await ow.attempt(attempt_id)).state is AttemptState.INVENTORYING
+
+
+@pytest.mark.parametrize("in_folder", [False, True])
+@pytest.mark.parametrize("inventoried", [False, True])
+async def test_a_hash_named_file_the_listing_leaves_out_stops_the_drop(ow, in_folder, inventoried):
+    torrent, attempt_id, file_id = await _hash_named_short(ow, in_folder=in_folder)
+    ow.drive.omit(file_id)
+    if inventoried:  # a later inventory listed the folder without it too
+        await ow.run(ow.actions().attempts, "recheck", attempt_id)
+    writes = len(ow.drive.write_calls)
+
+    reply = await ow.one("drop", await ow.the_pack())
+
+    await _dropped_nothing(ow, torrent, attempt_id, reply, writes)
+    ow.drive.unomit(file_id)
+    again = await ow.one("drop", await ow.the_pack())
+    assert (again.result.value, again.trashed) == ("done", 1)
+    assert (await ow.drive.stat(file_id)).seen is Seen.TRASHED
+
+
+@pytest.mark.parametrize("how", ["trashed", "deleted", "moved"])
+async def test_a_hash_named_file_the_owner_took_lets_the_drop_finish(ow, how):
+    torrent, _, file_id = await _hash_named_short(ow, in_folder=True)
+    if how == "trashed":
+        await ow.drive.trash(file_id)
+    elif how == "deleted":
+        ow.drive.vanish(file_id)
+    else:
+        await ow.drive.move(file_id, ow.make("Elsewhere"))
+
+    reply = await ow.one("drop", await ow.the_pack())
+
+    assert (reply.result.value, reply.trashed) == ("done", 0)
+    assert await ow.excluded(torrent.id)
+    if how == "moved":
+        assert (await ow.drive.stat(file_id)).seen is Seen.LIVE
+
+
+async def test_a_download_root_no_listing_ever_showed_stops_the_drop(ow):
+    await ow.old_season()
+    torrent = await ow.pack()
+    attempt_id = await ow.call("submit", torrent.id)
+    await ow.sent(torrent.id)
+    root = ow.drive.finish_task((await ow.attempt(attempt_id)).pikpak_task_id, {torrent.hash: (SIZES[3], MKV)})
+    ow.drive.omit(root)
+    for _ in range(4):
+        assert await ow.call("advance", attempt_id) is AttemptState.INVENTORYING
+        ow.clock.tick(hours=1)
+    writes = len(ow.drive.write_calls)
+
+    reply = await ow.one("drop", await ow.the_pack())
+
+    await _dropped_nothing(ow, torrent, attempt_id, reply, writes)
+
+
+async def test_a_file_no_listing_shows_never_goes_with_the_folder(ow):
+    """The owner's file is in the download's folder, and every listing that
+    calls itself complete leaves it out."""
+    _, attempt_id, recorded = await _named_short(ow)
+    mine = ow.drive.put_file((await ow.attempt(attempt_id)).root_file_id, "my-episode.mkv", 7781, MKV)
+    ow.drive.omit(mine)
+
+    reply = await ow.one("drop", await ow.the_pack())
+
+    assert reply.trashed == 1
+    assert (await ow.drive.stat(recorded.file_id)).seen is Seen.TRASHED
+    assert (await ow.drive.stat(mine)).seen is Seen.LIVE
+
+
+async def test_an_owners_file_seen_once_and_then_left_out_stops_the_drop(ow):
+    torrent, attempt_id, _ = await _named_short(ow)
+    mine = ow.drive.put_file((await ow.attempt(attempt_id)).root_file_id, "my-episode.mkv", 7781, MKV)
+    await ow.run(ow.actions().attempts, "recheck", attempt_id)
+    ow.drive.omit(mine)
+    writes = len(ow.drive.write_calls)
+
+    reply = await ow.one("drop", await ow.the_pack())
+
+    await _dropped_nothing(ow, torrent, attempt_id, reply, writes)
+    ow.drive.unomit(mine)
+    again = await ow.one("drop", await ow.the_pack())
+    assert (again.result.value, again.code, again.trashed) == ("needs_owner", "files_left", 1)
+    assert "my-episode.mkv" in again.detail
+    assert (await ow.drive.stat(mine)).seen is Seen.LIVE
+
+
+async def test_the_folder_cleanup_keeps_a_kept_file_its_listings_leave_out(ow):
+    _, attempt_id, _ = await _named_short(ow)
+    mine = ow.drive.put_file((await ow.attempt(attempt_id)).root_file_id, "my-episode.mkv", 7781, MKV)
+    await ow.run(ow.actions().attempts, "recheck", attempt_id)
+    assert (await ow.one("drop", await ow.the_pack())).code == "files_left"
+    ow.drive.omit(mine)
+
+    for _ in range(4):
+        await ow.call("clean_inbox_folders")
+        ow.clock.tick(hours=25)
+
+    assert (await ow.drive.stat(mine)).seen is Seen.LIVE
+
+
+async def test_a_task_the_list_leaves_out_may_still_write(ow):
+    torrent, attempt_id, _ = await _named_short(ow)
+    task_id = (await ow.attempt(attempt_id)).pikpak_task_id
+    ow.drive.start_task(task_id)  # PikPak took it up again
+    await ow.run(ow.actions().attempts, "recheck", attempt_id)
+    ow.drive.tasks.pop(task_id)
+    writes = len(ow.drive.write_calls)
+
+    reply = await ow.one("drop", await ow.the_pack())
+
+    assert (reply.result.value, reply.code) == ("waiting", "task_unlisted")
+    assert len(ow.drive.write_calls) == writes and not await ow.excluded(torrent.id)
+    ow.clock.tick(hours=1)  # missing for longer than the list lags
+    again = await ow.one("drop", await ow.the_pack())
+    assert (again.result.value, again.trashed) == ("done", 1)
+
+
+async def test_a_task_that_ended_and_left_the_list_stops_nothing(ow):
+    _, attempt_id, _ = await _named_short(ow)
+    ow.drive.tasks.pop((await ow.attempt(attempt_id)).pikpak_task_id)
+
+    reply = await ow.one("drop", await ow.the_pack())
+
+    assert (reply.result.value, reply.trashed) == ("done", 1)
+
+
+# A replace trashes what its confirmation counted
+
+
+async def test_replacing_one_episode_leaves_what_an_earlier_download_kept(ow, woken):
+    await ow.old_season()
+    torrent = await ow.pack()
+    first = await ow.full(torrent)
+    await ow.one("drop", await ow.the_pack(), trash=False)
+    await ow.one("redownload", await ow.the_pack())
+    second = await ow.full(torrent)
+    pack = await ow.the_pack()
+
+    reply = await ow.one("replace", pack, episodes=ow.picks(pack, (1,)))
+
+    assert (reply.result.value, reply.trashed) == ("done", 3)
+    assert [Placement(f.placement).value for f in await ow.ledger(first)] == ["inbox"] * 4
+    assert [Placement(f.placement).value for f in await ow.ledger(second)] == ["official"] + ["trash"] * 3
 
 
 # What the page counts and what a lost reply leaves
