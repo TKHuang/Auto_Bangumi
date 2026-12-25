@@ -108,6 +108,7 @@ declare global {
   const isStaleView: typeof import('../../src/utils/stale-view').isStaleView
   const isSwapFinished: typeof import('../../src/utils/episode-versions').isSwapFinished
   const isUnconfirmed: typeof import('../../src/utils/ledger').isUnconfirmed
+  const isWriteLost: typeof import('../../src/utils/ledger').isWriteLost
   const it: typeof import('vitest').it
   const keptOver: typeof import('../../src/utils/ledger').keptOver
   const lacksNone: typeof import('../../src/utils/ledger-pack').lacksNone
@@ -202,6 +203,7 @@ declare global {
   const toggleMember: typeof import('../../src/utils/ledger').toggleMember
   const trashFiles: typeof import('../../src/utils/ledger-pack').trashFiles
   const triggerRef: typeof import('vue').triggerRef
+  const unrecordedStep: typeof import('../../src/utils/ledger').unrecordedStep
   const unref: typeof import('vue').unref
   const useAction: typeof import('../../src/utils/ledger').useAction
   const useApi: typeof import('../../src/hooks/useApi').useApi

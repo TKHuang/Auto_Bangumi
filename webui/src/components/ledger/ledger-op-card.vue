@@ -7,9 +7,11 @@ import {
   KNOWN_CODES,
   canPutBack,
   isUnconfirmed,
+  isWriteLost,
   observedPlace,
   playableState,
   seasonFoldersOf,
+  unrecordedStep,
 } from '@/utils/ledger';
 import { formatFileSize, formatLocalTime } from '@/utils/episode-versions';
 
@@ -30,6 +32,7 @@ const emit = defineEmits<{ (e: 'answer', action: OpAction): void }>();
 const { t } = useMyI18n();
 
 const unconfirmed = computed(() => isUnconfirmed(props.op));
+const writeLost = computed(() => isWriteLost(props.op));
 const historical = computed(() => props.op.kind === 'restore');
 const playable = computed(() => playableState(props.op));
 const running = computed(
@@ -83,6 +86,7 @@ const inherited = computed(() =>
 
 const files = computed(() => {
   const seasons = seasonFoldersOf(props.entry?.show);
+  const arrived = unrecordedStep(props.op);
   const byFile = new Map<number, LedgerStep[]>();
   for (const step of props.op.steps) {
     const steps = byFile.get(step.file.file_ref) ?? [];
@@ -105,7 +109,8 @@ const files = computed(() => {
             folder: seen.placement,
           })
         : t(`ledger.observed.${seen.where}`);
-    return { file: current.file, step: current, observed };
+    const state = current.seq === arrived?.seq ? 'unrecorded' : current.state;
+    return { file: current.file, step: current, state, observed };
   });
 });
 </script>
@@ -172,6 +177,14 @@ const files = computed(() => {
       <div v-if="op.actions.includes('discard')">
         {{ $t('ledger.op.name_taken.choose') }}
       </div>
+    </div>
+    <div
+      v-else-if="writeLost"
+      class="lg-note lg-note--warn"
+      data-testid="op-write-lost"
+    >
+      <strong>{{ $t('ledger.op.write_lost.title') }}</strong>
+      <div>{{ $t('ledger.op.write_lost.body') }}</div>
     </div>
     <div v-else class="lg-note lg-note--warn" data-testid="op-reason">
       <div>{{ reason }}</div>
@@ -241,7 +254,7 @@ const files = computed(() => {
           <span>
             {{ $t(`ledger.step.${row.step.action}`) }} →
             {{ $t(`ledger.place.${row.step.to_placement}`) }}
-            · {{ $t(`ledger.step_state.${row.step.state}`) }}
+            · {{ $t(`ledger.step_state.${row.state}`) }}
           </span>
         </div>
       </li>
@@ -302,6 +315,9 @@ const files = computed(() => {
       </span>
       <span v-else-if="nameTaken" class="lg-file__meta">
         {{ $t('ledger.op.retry_hint') }}
+      </span>
+      <span v-else-if="writeLost" class="lg-file__meta">
+        {{ $t('ledger.op.write_lost.retry_hint') }}
       </span>
     </div>
     <LedgerReply :reply="reply" :held-in-recovery="heldInRecovery" />

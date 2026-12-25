@@ -539,10 +539,26 @@ export function openWrite(detail: string | null): OpenWrite | null {
   return { segment, target: target || null, source: found[2] || null };
 }
 
+/** An op that stopped because the database did not keep one of its writes. */
+export function isWriteLost(op: { error_code: string | null }) {
+  return op.error_code === 'ledger_write_lost';
+}
+
+/**
+ * The step such an op stopped in after it read the file where the step puts
+ * it: the file is in place, only the record of it is missing. None when the
+ * lost write came with no read (the op's end, or a move never sent).
+ */
+export function unrecordedStep(op: WaitingOp): LedgerStep | null {
+  if (!isWriteLost(op)) return null;
+  const found = /^step (\d+): read back in /.exec(op.error_detail ?? '');
+  return op.steps.find((s) => s.seq === Number(found?.[1])) ?? null;
+}
+
 export type Observed =
   | { where: 'trash' | 'gone' | 'unreadable' | 'elsewhere' }
   | {
-      where: 'source' | 'target' | 'season' | 'recorded';
+      where: 'source' | 'target' | 'season' | 'recorded' | 'arrived';
       placement: Placement;
     }
   | { where: 'op_folder'; placement: 'prepared' | 'recovery' };
@@ -587,6 +603,10 @@ export function observedPlace(
   seasonFolders: ReadonlySet<string> = new Set()
 ): Observed {
   const file = step.file;
+  const arrived = unrecordedStep(op);
+  if (arrived?.file.file_ref === file.file_ref) {
+    return { where: 'arrived', placement: arrived.to_placement };
+  }
   const dead = lastDeadRead(op, file.file_ref);
   if (dead) return dead;
   if (file.seen === 'trashed') return { where: 'trash' };
@@ -643,6 +663,7 @@ export function seasonFoldersOf(show: LedgerShow | undefined): Set<string> {
 
 export type Playable =
   | 'new_verified'
+  | 'unrecorded'
   | 'old_in_place'
   | 'old_restored'
   | 'old_unconfirmed'
@@ -663,7 +684,15 @@ export function playableState(op: WaitingOp): Playable {
   if (op.kind === 'reject') return 'unaffected';
   if (op.kind === 'relocate') return 'relocating';
   if (op.kind === 'purge') return 'unknown';
-  const videos = op.steps.filter((s) => s.file.kind === 'video');
+  const arrived = unrecordedStep(op);
+  const videos = op.steps
+    .filter((s) => s.file.kind === 'video')
+    .map((s) =>
+      s.seq === arrived?.seq ? { ...s, state: 'verified' as const } : s
+    );
+  if (arrived?.file.kind === 'video' && arrived.to_placement === 'official') {
+    return 'unrecorded';
+  }
   if (op.kind === 'restore') {
     const restore = videos.find((s) => s.compensates === null);
     if (restore?.state === 'verified') return 'new_verified';
@@ -729,6 +758,7 @@ export const KNOWN_CODES: ReadonlySet<string> = new Set([
   'ledger_disabled',
   'ledger_disagrees',
   'ledger_refused',
+  'ledger_write_lost',
   'left_confirmed_season',
   'left_library',
   'legacy_unconfirmed',

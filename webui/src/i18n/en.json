@@ -1129,6 +1129,7 @@
       "ledger_disabled": "The file ledger runs only with PikPak.",
       "ledger_disagrees": "The ledger and this old swap disagree, so nothing ran.",
       "ledger_refused": "The ledger refused this step.",
+      "ledger_write_lost": "The database did not save the record of this operation, so it stopped and is not finished. No video was lost because of it. Press Retry under Needs you to add the record.",
       "left_library": "The file's folder is no longer in the library, so it was left alone.",
       "legacy_unconfirmed": "This touches a file record from before the ledger whose ID is not confirmed.",
       "legacy_without_file_id": "The video in use has no confirmed file ID, so it cannot be replaced.",
@@ -1230,6 +1231,7 @@
     },
     "playable": {
       "new_verified": "The ledger verified the new version under the official name.",
+      "unrecorded": "Just before it stopped, the video was read in its official place, so it should play. Only the ledger has not recorded it.",
       "old_in_place": "Ledger record: the video in use is still in place; this did not move it.",
       "old_restored": "The ledger verified the old video back under the official name.",
       "old_unconfirmed": "Unknown: the video in use may still be in the Season folder, or may already (or later) be moved to the holding folder.",
@@ -1260,6 +1262,7 @@
       "target": "showing where this move goes ({place}), but the operation is unconfirmed",
       "recorded": "where the ledger last verified it ({place})",
       "season": "in the folder of this season's other videos",
+      "arrived": "in place ({place}), only not recorded yet",
       "op_folder": "in this operation's own {place} (ops/{op}/{folder}/ in the inbox)"
     },
     "step": {
@@ -1273,7 +1276,8 @@
       "sent": "sent, unconfirmed",
       "verified": "verified",
       "failed": "not done",
-      "skipped": "skipped"
+      "skipped": "skipped",
+      "unrecorded": "in place, not recorded"
     },
     "kind": {
       "video": "video",
@@ -1301,6 +1305,11 @@
       "placed_before_pause": "The new video had already reached the Season folder before the pause; it was only read back, not moved again.",
       "discard": "Keep existing file, discard this download",
       "retry_hint": "Retry only if you removed or renamed that file in PikPak yourself.",
+      "write_lost": {
+        "title": "The database did not save the record of this operation, so it stopped here and is not finished.",
+        "body": "No video was lost because of it. Nothing moves these files again until you press Retry; where each one is is listed below.",
+        "retry_hint": "Reads the files first: one already in place is not moved again, only recorded, then the remaining steps finish. If it stops here again, restart AutoBangumi and try once more."
+      },
       "name_taken": {
         "title": "A file named “{name}” already exists in the season folder.",
         "body": "So this download was not moved in. Nothing was overwritten or deleted.",

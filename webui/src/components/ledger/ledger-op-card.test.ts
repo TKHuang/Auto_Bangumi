@@ -213,6 +213,74 @@ describe('a refused move of the old video onto the shelf', () => {
   });
 });
 
+describe('an op whose record the database did not save', () => {
+  const lost = (overrides: Partial<WaitingOp> = {}) => {
+    const op = seasonStop({
+      error_code: 'ledger_write_lost',
+      error_detail:
+        "step 3: read back in D000008 as 'Show S01E03.mkv', but the official place of file 3 was not saved",
+      actions: ['retry'],
+      ...overrides,
+    });
+    if (!overrides.steps) {
+      op.steps = op.steps.map((s) =>
+        s.seq === 3 ? { ...s, state: 'sent' as const } : s
+      );
+    }
+    return mount(LedgerOpCard, {
+      global: { plugins: [useMyI18n().i18n] },
+      props: { op },
+    });
+  };
+
+  it('says it is not finished, that the new video is in place, and offers only a retry', () => {
+    const card = lost();
+    const note = card.get('[data-testid="op-write-lost"]').text();
+    expect(note).toContain('不算完成');
+    expect(note).toContain('没有视频因此丢失');
+    expect(card.get('[data-testid="op-playable"]').text()).toContain(
+      '已经在正式位置'
+    );
+    const row = card.findAll('[data-testid="op-files"] li')[0].text();
+    expect(row).toContain('已经到位（季文件夹正式位置）');
+    expect(row).toContain('已到位，还没记下来');
+    expect(row).not.toContain('结果未确认');
+    expect(card.text()).toContain('旧片安全地留在暂存区');
+    expect(card.get('[data-testid="op-retry"]').text()).toBe('重试');
+    expect(card.find('[data-testid="op-put-back"]').exists()).toBe(false);
+    expect(card.text()).toContain('已经到位的不再搬');
+  });
+
+  it('claims no file arrived when only the end of the op was not saved', () => {
+    const card = lost({
+      error_detail: 'op 1 freed 1 of the 2 cloud_file rows it holds',
+      placed: true,
+      in_recovery: [],
+      steps: seasonStop().steps.map((s) => ({
+        ...s,
+        state: 'verified' as const,
+      })),
+    });
+    expect(card.get('[data-testid="op-playable"]').text()).toContain(
+      '账本已核实新版本在正式位置'
+    );
+    expect(card.text()).not.toContain('还没记');
+  });
+
+  it('never says the episode plays when the lost write was a move never sent', () => {
+    const card = lost({
+      error_detail:
+        'step 3: its move:D000008 was not noted, so it was not sent',
+      steps: seasonStop().steps.map((s) =>
+        s.seq === 3 ? { ...s, state: 'pending' as const } : s
+      ),
+    });
+    expect(card.get('[data-testid="op-playable"]').text()).toContain(
+      '季文件夹目前没有核实过的这一集正式视频'
+    );
+  });
+});
+
 describe('a stopped relocate on the op card', () => {
   beforeEach(() => setActivePinia(createPinia()));
 
