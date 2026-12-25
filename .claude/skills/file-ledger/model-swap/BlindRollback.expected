@@ -1,7 +1,8 @@
 OldNeverTrashed pass
 SlotPlaysVerified pass
 EndsPlaying pass
-EndsWithOneVideo pass
+EndsRecorded fail
+EndsWithOneVideo fail
 NothingLandsAfterTheEnd pass
 OneWriteInFlight pass
 NoSilentGap pass

@@ -1,6 +1,7 @@
 OldNeverTrashed pass
 SlotPlaysVerified fail
 EndsPlaying fail
+EndsRecorded fail
 EndsWithOneVideo fail
 NothingLandsAfterTheEnd fail
 OneWriteInFlight fail

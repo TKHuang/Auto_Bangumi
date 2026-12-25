@@ -43,6 +43,14 @@
    that catches the file astray (_strays) and a step from before writes went
    out once take the proof away too; the file gone for good closes any.
 
+   The database may drop the write that records a step (LoseRecord: an
+   UPDATE that changes no row and raises nothing): the file is where the
+   step puts it and its row still names the place before (recorded). The
+   turn is rolled back and the op stops for the owner with the step still
+   sent (_write_lost, ledger_write_lost); a retry reads the file and records
+   it. Not modelled: a lost write that marks a step sent, failed or open
+   again; nothing is sent after one either.
+
    services/ledger_executor.py: Send is _check_name / _guard_official then
    _send (open set, every_write_refused taken off), Call the drive taking
    it, Refuse and Unsent _send's DriveError and WriteNotSent or
@@ -52,7 +60,8 @@
    OwnerRetry LedgerExecutor.retry, OwnerRollback LedgerExecutor.rollback
    (writes_may_land), the place branch verify_step with _bind_member, unplace
    and back _compensate after _roll_back_after, the tail's Read _commit with
-   _project_torrent. *)
+   _project_torrent, LoseRecord verify_step or _bind_member raising
+   LedgerWriteLost. *)
 EXTENDS Naturals, FiniteSets
 
 CONSTANTS TRASH_OLD,          \* bug: the old official video goes to the trash (before the ledger, #9)
@@ -64,7 +73,8 @@ CONSTANTS TRASH_OLD,          \* bug: the old official video goes to the trash (
           UNLANDED_WAITS,     \* bug: a write that never lands leaves the op running for ever
           BLIND_ROLLBACK,     \* bug: the owner rolls back while the official move may still land
           PROVES_AFTER_STOP,  \* bug: a read where the write goes closes it after the op stopped for the owner
-          TRANSPORT_RESENDS   \* bug: the transport sends an answered write again, a failed resend closing it
+          TRANSPORT_RESENDS,  \* bug: the transport sends an answered write again, a failed resend closing it
+          LOST_RECORD_GOES_ON \* bug: a record the database did not keep is taken as saved (prod op 116)
 
 Files == {"Old", "New", "Stranger"}
 Ours == {"Old", "New"}
@@ -75,10 +85,10 @@ Terminal == {"committed", "rolled_back", "needs_owner", "conflict", "stranded"}
 MaxInFlight == 2
 
 VARIABLES kind, loc, nm, inflight, calling, open, pc, st, slot, done, version, stale, refused, allRefused,
-          clean, mayLand, stoppedAt, proof
+          clean, mayLand, stoppedAt, proof, recorded
 
 vars == <<kind, loc, nm, inflight, calling, open, pc, st, slot, done, version, stale, refused, allRefused,
-          clean, mayLand, stoppedAt, proof>>
+          clean, mayLand, stoppedAt, proof, recorded>>
 
 NewFrom == IF kind = "switch" THEN "shelf" ELSE "inbox"
 OldShelf == IF TRASH_OLD THEN "trash" ELSE "shelf"
@@ -131,6 +141,7 @@ Init ==
   /\ mayLand = FALSE
   /\ stoppedAt = "none"
   /\ proof = [f \in Files |-> TRUE]
+  /\ recorded = loc
 
 First == IF kind = "reject" THEN "trash" ELSE "prepare"
 
@@ -250,6 +261,16 @@ Land(f, s) ==
   /\ inflight' = [inflight EXCEPT ![f][s] = @ - 1]
   /\ UNCHANGED <<kind, calling, open, pc, st, slot, done, version, stale, refused, allRefused, clean, mayLand>>
 
+Arrived(s) == loc[F(s)] = Dst(s) /\ nm[F(s)] = "ok"
+\* The step is done: the op's next step, or its end.
+GoOn(s) == CASE s = "prepare" -> Go("aside") /\ UNCHANGED <<slot, done>>
+             [] s = "aside" -> Go("place") /\ UNCHANGED <<slot, done>>
+             [] s = "place" -> Go("tail") /\ slot' = "New" /\ UNCHANGED done
+             [] s = "tail" -> pc' = "committed" /\ done' = TRUE /\ UNCHANGED <<st, slot>>
+             [] s = "unplace" -> Go("back") /\ UNCHANGED <<slot, done>>
+             [] s = "back" -> pc' = "rolled_back" /\ UNCHANGED <<st, slot, done>>
+             [] s = "trash" -> pc' = "committed" /\ done' = DONE_ON_REJECT /\ UNCHANGED <<st, slot>>
+
 \* stat of the step's own file (_open_write first): an open write that the
 \* read shows landed is closed; while one is open and not landed nothing
 \* is judged. Verified only at its target, under its name; a file gone
@@ -259,18 +280,25 @@ Read(s) ==
   /\ open[F(s)] = "none" \/ Landed(F(s))
   /\ st = "sent" \/ loc[F(s)] = "other"
   /\ open' = [open EXCEPT ![F(s)] = "none"]
-  /\ IF loc[F(s)] = Dst(s) /\ nm[F(s)] = "ok"
-       THEN /\ CASE s = "prepare" -> Go("aside") /\ UNCHANGED <<slot, done>>
-                   [] s = "aside" -> Go("place") /\ UNCHANGED <<slot, done>>
-                   [] s = "place" -> Go("tail") /\ slot' = "New" /\ UNCHANGED done
-                   [] s = "tail" -> pc' = "committed" /\ done' = TRUE /\ UNCHANGED <<st, slot>>
-                   [] s = "unplace" -> Go("back") /\ UNCHANGED <<slot, done>>
-                   [] s = "back" -> pc' = "rolled_back" /\ UNCHANGED <<st, slot, done>>
-                   [] s = "trash" -> pc' = "committed" /\ done' = DONE_ON_REJECT /\ UNCHANGED <<st, slot>>
+  /\ recorded' = IF Arrived(s) THEN [recorded EXCEPT ![F(s)] = Dst(s)] ELSE recorded
+  /\ IF Arrived(s)
+       THEN /\ GoOn(s)
             /\ UNCHANGED mayLand
        ELSE /\ IF s = "place" /\ loc["New"] = "other" THEN CannotPlace ELSE Stop
             /\ UNCHANGED <<slot, done>>
   /\ UNCHANGED <<kind, loc, nm, inflight, calling, version, stale, refused, allRefused, clean>>
+
+\* The read shows the file where the step puts it, but the database did not
+\* keep the record of it: nothing of that turn stays and the op stops for
+\* the owner, the step still sent (writes_may_land refuses a rollback).
+LoseRecord(s) ==
+  /\ pc = s /\ st = "sent" /\ calling[F(s)] = "none" /\ Arrived(s)
+  /\ open[F(s)] = "none" \/ Landed(F(s))
+  /\ open' = [open EXCEPT ![F(s)] = "none"]
+  /\ IF LOST_RECORD_GOES_ON
+       THEN GoOn(s) /\ UNCHANGED mayLand
+       ELSE pc' = "needs_owner" /\ mayLand' = TRUE /\ UNCHANGED <<st, slot, done>>
+  /\ UNCHANGED <<kind, loc, nm, inflight, calling, version, stale, refused, allRefused, clean, recorded>>
 
 \* The owner saves another video under the official name.
 StrangerTakes ==
@@ -322,13 +350,14 @@ Crash ==
 Act ==
   \/ Decide \/ Interfere \/ StrangerTakes \/ StealNew \/ OwnerMimicsLanding \/ Crash \/ OwnerRetry
   \/ OwnerRollback
-  \/ \E s \in Steps : Send(s) \/ Read(s) \/ GiveUp(s) \/ Unconfirmed(s)
+  \/ \E s \in Steps : Send(s) \/ GiveUp(s) \/ Unconfirmed(s)
   \/ \E f \in Ours : Call(f) \/ Refuse(f) \/ Unsent(f) \/ AnsweredThenUnsent(f) \/ \E s \in Steps : Land(f, s)
 
 \* The step an op stopped at, for the owner's answer. A write sent is
 \* proven (_Writes: open with @, no ?); the op stopping for the owner with
 \* a write open takes the proof away for good (_unlanded).
-Next == /\ Act
+Next == /\ \/ Act /\ UNCHANGED recorded
+           \/ \E s \in Steps : Read(s) \/ LoseRecord(s)
         /\ stoppedAt' = IF pc' = "needs_owner" /\ pc # "needs_owner" THEN pc ELSE stoppedAt
         /\ proof' = [f \in Files |->
                        IF calling'[f] # "none" /\ calling[f] = "none" THEN TRUE
@@ -346,6 +375,10 @@ SlotPlaysVerified == slot = "New" => loc["New"] = "season" /\ nm["New"] = "ok"
 \* name, and nothing that lands later moves it.
 EndsPlaying == pc \in {"committed", "rolled_back"} /\ kind # "reject"
                  => loc[slot] = "season" /\ nm[slot] = "ok"
+\* An op that ended by itself has every file recorded where it is; only one
+\* the owner moved away may be elsewhere.
+EndsRecorded == pc \in {"committed", "rolled_back"}
+                  => \A f \in Ours : loc[f] = "other" \/ recorded[f] = loc[f]
 \* An op that ended by itself leaves one of the two videos in the Season
 \* folder, for good: no write of it lands a second one there later.
 EndsWithOneVideo == pc \in {"committed", "rolled_back"}
@@ -387,6 +420,7 @@ NeverRolledBack == pc # "rolled_back"
 NeverNeedsOwner == pc # "needs_owner"
 NeverConflict == pc # "conflict"
 NeverWaitsForLanding == ~(pc = "needs_owner" /\ mayLand)
+NeverStopsUnrecorded == ~(pc = "needs_owner" /\ stoppedAt = "place" /\ Arrived("place") /\ recorded["New"] # "season")
 NeverOwnerRollsBack == ~(pc \in {"unplace", "back"} /\ stoppedAt = "place")
 NeverCommitsAfterAStop == ~(pc = "committed" /\ stoppedAt # "none")
 =============================================================================

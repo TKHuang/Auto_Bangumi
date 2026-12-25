@@ -69,7 +69,11 @@ says ``no_file``); ``lost-two`` two such packs; ``lost-incomplete`` as
 ``incomplete`` with it gone and nobody having looked. A re-download's wake
 sends through this drive; ``/__verify/pack-finish/<partial|full>`` ends the
 first pack's live task, ``/__verify/refuse-send/0`` makes PikPak refuse the
-next send and ``/__verify/recover/0`` runs one ledger pass."""
+next send and ``/__verify/recover/0`` runs one ledger pass.
+
+``/__verify/lose-record/<n>`` makes SQLite drop, with no error, every write
+that records E<n>'s new official video (prod op 116), until
+``/__verify/keep-records/0``."""
 
 import argparse
 import asyncio
@@ -82,7 +86,7 @@ from types import SimpleNamespace
 
 import uvicorn
 from fastapi import HTTPException
-from sqlalchemy import delete, select, update
+from sqlalchemy import delete, select, text, update
 
 parser = argparse.ArgumentParser()
 parser.add_argument("port", type=int)
@@ -603,6 +607,17 @@ async def control(action: str, number: int):
     elif action == "recover":
         async with AsyncSessionLocal() as session:
             await ledger_tick(session, settings, drive)
+    elif action == "lose-record":
+        async with AsyncSessionLocal() as session, serialized(session):
+            await session.execute(text(
+                "CREATE TRIGGER lost_record BEFORE UPDATE ON cloud_file WHEN NEW.placement = 'official' "
+                "AND OLD.placement != 'official' "
+                f"AND NEW.slot_id = {int(episodes[number]['slot'])} BEGIN SELECT RAISE(IGNORE); END"))
+            await session.commit()
+    elif action == "keep-records":
+        async with AsyncSessionLocal() as session, serialized(session):
+            await session.execute(text("DROP TRIGGER IF EXISTS lost_record"))
+            await session.commit()
     elif action == "kept-trash":
         drive.nodes[episodes[number]["theirs"]].trashed = True
     elif action == "kept-gone":
