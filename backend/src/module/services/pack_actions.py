@@ -4,7 +4,9 @@ own; ``api/v1/ledger.py`` sends them as ``/answers`` items of kind ``pack``.
 An answer that trashes names the files its confirmation counted (``files``:
 the ``id`` of ``Pack.inbox`` entries; None leaves every file where it is).
 Only those go, each by its own cloud ID, never a download's folder: a folder
-may hold what no listing showed. An empty folder may stay behind.
+may hold what no listing showed. An empty folder may stay behind. A counted
+file the answer left where it is is named (``not_trashed``), never ``done``;
+one the owner had already taken out of the inbox is neither.
 
 * ``pack_drop`` (keep what plays, not this pack): its waiting videos are rejected
   or set aside; a pack that stopped short has its downloads given up
@@ -26,8 +28,9 @@ may hold what no listing showed. An empty folder may stay behind.
 * ``pack_replace``: each picked episode's version is replaced by the pack's, its
   old file bound first where the ledger never confirmed it; each episode on
   its own, so one that fails changes nothing for the others. Of the episodes
-  not picked, only the newest download's files the owner has not kept
-  (``PackFile.spare``) may be trashed; their other videos are set aside.
+  not picked, one an earlier download of the pack plays included, only the
+  newest download's files the owner has not kept (``PackFile.spare``) may be
+  trashed; their other videos are set aside.
 * ``pack_redownload``: in one turn the unfinished downloads are given up, the
   exclusion lifted and the torrent queued for a new download; a second press
   finds it queued.
@@ -40,12 +43,13 @@ from __future__ import annotations
 
 import asyncio
 import logging
-from collections.abc import AsyncIterator, Awaitable, Callable, Sequence
+from collections.abc import AsyncIterator, Awaitable, Callable, Collection, Sequence
 from contextlib import asynccontextmanager
 from dataclasses import dataclass, field
 from enum import Enum
 from typing import Optional
 
+from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from module.concurrency.mutation import downloader_lane, serialized
@@ -53,6 +57,7 @@ from module.domain.ledger_states import AttemptState, Placement, Seen
 from module.domain.models.bangumi import Bangumi
 from module.domain.models.ledger import CloudFile, DownloadAttempt
 from module.domain.models.torrent import Torrent, TorrentState
+from module.repositories.batching import in_chunks
 from module.repositories.ledger import LedgerRepository
 from module.services.bangumi_download import wait_for_inbox
 from module.services.downloader.cloud_drive import (
@@ -149,6 +154,8 @@ class _Download:
     """Recorded files a read shows no longer in the download's folder."""
     trashed: int = 0
     """Confirmed files a read already shows in the trash."""
+    settled: set[str] = field(default_factory=set)
+    """The ``PackFile.id`` of each file trashed here or read out of the folder."""
     left_inbox: list[str] = field(default_factory=list)
     """Paths of files the ledger has no row of, trashed or read out of the
     folder (``InventoryNote.left_inbox``)."""
@@ -212,8 +219,11 @@ class PackActions:
     # Drop
 
     async def _drop(self, item: PackItem, pack: Pack) -> Decision:
+        counted = item.files or frozenset()
         if pack.status == "unwanted":
-            return _reply(item, Result.DONE)
+            # Dropped before, in another tab: what that drop kept stays.
+            _, stays = await self._outcome(item, pack, counted - {f.id for f in pack.inbox})
+            return _reply(item, *_all_trashed(stays), stays)
         if pack.status == "downloading":
             raise _Refused(Result.REFUSED, "still_downloading")
         stopped = pack.status != "waiting"
@@ -221,7 +231,7 @@ class PackActions:
             live = AttemptState(attempt.state) in (AttemptState.DOWNLOADING, AttemptState.INVENTORYING)
             if stopped and live and await self.attempts.inbox.task_writes(attempt.id):
                 raise _Refused(Result.REFUSED, "still_downloading")
-        files = [f for f in pack.inbox if f.id in (item.files or ())]
+        files = [f for f in pack.inbox if f.id in counted]
         downloads: list[_Download] = []
         if item.files is not None:
             sizes = [e.size for e in pack.manifest]
@@ -235,10 +245,11 @@ class PackActions:
                                        f"the trash of {file_id} in a/{download.attempt.id} does not read back yet")
         # A pack that stopped short may still hold videos of an earlier download.
         episodes = await self._discard(pack.episodes, files)
-        trashed = sum(len(d.trash) + d.trashed for d in downloads) + await self._in_trash(files)
+        rejected, stays = await self._outcome(item, pack, {i for d in downloads for i in d.settled})
+        trashed = sum(len(d.trash) + d.trashed for d in downloads) + rejected
         if any(d.result not in _FINE for d in episodes):
             result, code = _summary(episodes)
-            return _reply(item, result, code, episodes=episodes, trashed=trashed)
+            return _reply(item, result, code, stays, episodes, trashed)
         async with self._turn():
             await self._still_newest(item)
             if stopped:
@@ -247,8 +258,9 @@ class PackActions:
             await self._exclude_unused(pack)
         left = [f"a/{d.attempt.id}: {why}" for d in downloads for why in d.left]
         if left:
-            return _reply(item, Result.NEEDS_OWNER, "files_left", "; ".join(left), episodes, trashed)
-        return _reply(item, Result.DONE, episodes=episodes, trashed=trashed)
+            return _reply(item, Result.NEEDS_OWNER, "files_left", "; ".join([*left, *filter(None, [stays])]), episodes,
+                          trashed)
+        return _reply(item, *_all_trashed(stays), stays, episodes, trashed)
 
     async def _discard(self, episodes: Sequence[PackEpisode], files: Sequence[PackFile]) -> list[Decision]:
         """The waiting and kept videos of these episodes: the ones among
@@ -266,14 +278,27 @@ class PackActions:
                     results.append(await self.ops.keep(episode.slot.id, member_id, None))
         return results
 
-    async def _in_trash(self, files: Sequence[PackFile]) -> int:
-        """How many of these files' ledger rows a reject put in the trash."""
-        count = 0
+    async def _outcome(self, item: PackItem, pack: Pack, settled: Collection[str] = ()) -> tuple[int, str]:
+        """Of the files the confirmation counted, less the ``settled``: how
+        many the ledger has in the trash, and in words each one it has neither
+        there nor gone ("" when none)."""
+        ids = (item.files or frozenset()).difference(settled)
+        stays = {i: i for i in ids} | {f.id: f.path for f in pack.inbox if f.id in ids}
+        trashed = 0
         async with self._turn():
-            for f in files:
-                row = await self.repo.file_by_cloud_id(self.drive.account_key, f.file_id) if f.file_id else None
-                count += row is not None and Placement(row.placement) is Placement.TRASH
-        return count
+            for chunk in in_chunks(ids):
+                rows = await self.session.execute(
+                    select(CloudFile)
+                    .where(CloudFile.account_key == self.drive.account_key, CloudFile.file_id.in_(chunk))
+                    .execution_options(populate_existing=True))
+                for row in rows.scalars():
+                    if Placement(row.placement) in (Placement.TRASH, Placement.GONE):
+                        trashed += Placement(row.placement) is Placement.TRASH
+                        del stays[row.file_id]
+                    else:
+                        stays[row.file_id] = row.source_rel_path or row.seen_name or row.file_id
+        named = ", ".join(sorted(stays.values()))
+        return trashed, f"counted in the confirmation but not trashed: {named}" if named else ""
 
     async def _look(self, attempt: DownloadAttempt, files: Sequence[PackFile], sizes: list[int]) -> _Download:
         """What of one download the drop trashes: the confirmed ``files``
@@ -320,6 +345,7 @@ class PackActions:
             if file.file_id in entries or (file.file_id is None and file.path in listed):
                 continue
             read = await self._left(attempt, file, place)
+            found.settled.add(file.id)
             found.trashed += read.seen is Seen.TRASHED and file.file_id in ids
             if file.file_id in rows:
                 found.gone.append((rows[file.file_id], read))
@@ -345,6 +371,8 @@ class PackActions:
                     found.left_inbox.append(path)
                 else:
                     kept.append(path)
+                    continue
+                found.settled |= {file_id, PackFile(attempt.id, path, e.size, None).id}
         if kept:
             found.left.append(f"kept {', '.join(sorted(kept))}: not counted in the confirmation, "
                               "or not proven to be part of the download")
@@ -428,12 +456,14 @@ class PackActions:
             raise _Refused(Result.REFUSED, "nothing_picked")
         results = [await self._replace_one(e, picks[e.slot.id])
                    for e in pack.episodes if e.slot is not None and e.slot.id in picks]
-        others = [e for e in pack.episodes
-                  if e.slot is not None and e.slot.id not in picks and e.state in ("waiting", "kept")]
+        others = [e for e in pack.episodes if e.slot is not None and e.slot.id not in picks]
         files = [f for f in pack.inbox if f.spare and f.slot_id not in picks and f.id in (item.files or ())]
         discarded = await self._discard(others, files)
+        trashed, stays = await self._outcome(item, pack)
         result, code = _summary(results + [d for d in discarded if d.result not in _FINE])
-        return _reply(item, result, code, episodes=results + discarded, trashed=await self._in_trash(files))
+        if result is Result.DONE:
+            result, code = _all_trashed(stays)
+        return _reply(item, result, code, stays, results + discarded, trashed)
 
     async def _replace_one(self, episode: PackEpisode, pick: EpisodePick) -> Decision:
         slot_id = pick.slot_id
@@ -493,6 +523,11 @@ def _under(entries: dict[str, CloudEntry], entry: CloudEntry, root: str) -> bool
         seen.add(parent.file_id)
         entry = parent
     return True
+
+
+def _all_trashed(stays: str) -> tuple[Result, Optional[str]]:
+    """The answer of a pack with nothing else to say (``stays``: ``_outcome``)."""
+    return (Result.NEEDS_OWNER, "not_trashed") if stays else (Result.DONE, None)
 
 
 def _summary(decisions: Sequence[Decision]) -> tuple[Result, Optional[str]]:

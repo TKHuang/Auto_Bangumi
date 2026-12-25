@@ -1648,6 +1648,7 @@
         "trash_unconfirmed": "The trash could not be confirmed, so the ledger was not changed. Press again later.",
         "file_unlisted": "PikPak's listing leaves out a file seen here before, and where it is cannot be confirmed yet, so nothing was trashed and the pack was not dropped. Press again later, or untick the trash to leave the files where they are.",
         "task_unlisted": "PikPak's task list does not show this download, and whether it stopped cannot be confirmed yet, so nothing was trashed and the pack was not dropped. Press again in half an hour, or untick the trash to leave the files where they are.",
+        "not_trashed": "The rest is done, but not every file the confirmation counted went to the trash. The others were left where they are (named in the diagnostics).",
         "files_left": "The pack is dropped and will not be fetched again. Files in the inbox that the confirmation did not count, or that could not be proven part of this download, were left alone (see diagnostics).",
         "partial": "Some episodes did not finish; each is listed below.",
         "not_bound": "The old video is not bound, so this episode was skipped.",

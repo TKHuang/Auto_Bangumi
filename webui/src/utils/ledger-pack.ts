@@ -148,6 +148,7 @@ const PACK_CODES: Readonly<Record<string, true>> = {
   file_unlisted: true,
   task_unlisted: true,
   files_left: true,
+  not_trashed: true,
   partial: true,
   not_bound: true,
   nothing_picked: true,
