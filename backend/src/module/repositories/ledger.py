@@ -43,6 +43,7 @@ from module.domain.ledger_states import (
     CloudOrigin,
     FileKind,
     ManifestSource,
+    OpKind,
     OpState,
     Placement,
     Seen,
@@ -659,6 +660,13 @@ class LedgerRepository:
             select(LedgerOp).where(LedgerOp.state.not_in(FINISHED_OP_STATES)).order_by(LedgerOp.id)
         )
         return list(result.scalars())
+
+    async def placing_unfinished(self, attempt_id: int) -> bool:
+        """Whether a PLACE or REPLACE of the attempt has not ended yet,
+        stopped for the owner included."""
+        return await self.session.scalar(select(exists().where(
+            LedgerOp.attempt_id == attempt_id, LedgerOp.kind.in_([OpKind.PLACE, OpKind.REPLACE]),
+            LedgerOp.state.not_in(FINISHED_OP_STATES))))
 
     async def advance(self, op_id: int, expected: OpState, new: OpState, **values) -> bool:
         """Move an op from ``expected`` to ``new``; a finished op frees its

@@ -201,6 +201,7 @@ from module.concurrency.mutation import downloader_lane, serialized
 from module.domain.inbox_paths import clean_cloud_path, inbox_path
 from module.domain.ledger_plan import OpPlan
 from module.domain.ledger_states import (
+    AttemptState,
     CloudOrigin,
     FileKind,
     MemberDisposition,
@@ -1088,18 +1089,18 @@ class LedgerExecutor:
         return None if attempt is None else attempt.inbox_folder_id
 
     async def _commit(self, op_id: int, state: OpState) -> OpState:
-        """The op is ``committed``; in the same turn a PLACE or REPLACE
-        renames its attempt's torrent, and a RESTORE of a swap from before
-        the ledger notes the restore on that swap, whichever run finishes
-        it."""
+        """The op is ``committed``; in the same turn a PLACE, REPLACE or
+        REJECT settles its attempt's torrent (``_project_torrent``), and a
+        RESTORE of a swap from before the ledger notes the restore on that
+        swap, whichever run finishes it."""
         async with self._turn():
             op = await self.repo.get_op(op_id)
             attempt_id, legacy_swap_id = op.attempt_id, op.legacy_swap_id
             kind = OpKind(op.kind)
             if not await self.repo.advance(op_id, state, OpState.COMMITTED):
                 return OpState((await self.repo.get_op(op_id)).state)
-            if kind in (OpKind.PLACE, OpKind.REPLACE) and attempt_id is not None:
-                await self._project_torrent(attempt_id)
+            if kind in (OpKind.PLACE, OpKind.REPLACE, OpKind.REJECT) and attempt_id is not None:
+                await self._project_torrent(attempt_id, placed_by_op=kind is not OpKind.REJECT)
             if kind is OpKind.RESTORE and legacy_swap_id is not None:
                 await self._restored_by_owner(op_id, legacy_swap_id)
             if kind is OpKind.RELOCATE:
@@ -1118,8 +1119,9 @@ class LedgerExecutor:
             .execution_options(synchronize_session=False))
 
     async def _rolled_back(self, op_id: int) -> OpState:
-        """Every compensation verified: the op is ``rolled_back`` and the
-        official names it reserved and never used are free again."""
+        """Every compensation verified: the op is ``rolled_back``, the
+        official names it reserved and never used are free again, and its
+        attempt's torrent is settled if it only waited for this op."""
         async with self._turn():
             steps = [_Step.of(s) for s in await self.repo.steps(op_id)]
             kinds = {f.id: FileKind(f.kind) for f in await self.repo.files({s.file_ref for s in steps})}
@@ -1134,6 +1136,8 @@ class LedgerExecutor:
                 if s.activates(kinds[s.file_ref]) and s.state is not StepState.VERIFIED and s.to_parent_id:
                     await self.repo.release_official_target(self.drive.account_key, s.to_parent_id,
                                                             stem_key(s.to_name or ""), s.target_slot_id)
+            if OpKind(op.kind) in (OpKind.PLACE, OpKind.REPLACE) and op.attempt_id is not None:
+                await self._project_torrent(op.attempt_id, placed_by_op=False)
         logger.info("[ledger] op %s rolled back", op_id)
         return OpState.ROLLED_BACK
 
@@ -1146,19 +1150,30 @@ class LedgerExecutor:
             raise DriveError(f"op {op.id} keeps no relocation it can read")
         await settle(self.session, op, rel)
 
-    async def _project_torrent(self, attempt_id: int) -> None:
-        """Inside the commit's turn: the attempt's torrent is renamed once
-        no video of the attempt is left in the inbox and one of its files
-        is in the library (an attempt the owner rejected whole never is)."""
+    async def _project_torrent(self, attempt_id: int, *, placed_by_op: bool) -> None:
+        """Inside the turn that ends an op: the attempt's torrent is renamed
+        once no PLACE or REPLACE of the attempt is unfinished, no video of
+        it is left in the inbox and one of its files is in the library (an
+        attempt the owner rejected whole never is). An op that put nothing
+        there (a REJECT, a rollback: not ``placed_by_op``) only ends the
+        wait of the ops before it: it leaves a torrent already renamed, or
+        one downloaded again since, as it is."""
         attempt = await self.session.get(DownloadAttempt, attempt_id, populate_existing=True)
-        if attempt is None or attempt.torrent_id is None:
+        if attempt is None or attempt.torrent_id is None or await self.repo.placing_unfinished(attempt_id):
             return
         files = await self.repo.files_of_attempt(attempt_id)
         if any(FileKind(f.kind) in (FileKind.VIDEO, FileKind.UNKNOWN) and Placement(f.placement) is Placement.INBOX
                for f in files):
             return
-        if await self.session.get(Torrent, attempt.torrent_id, populate_existing=True) is None:
+        torrent = await self.session.get(Torrent, attempt.torrent_id, populate_existing=True)
+        if torrent is None:
             return
+        if not placed_by_op:
+            newest = (await self.repo.newest_attempts([torrent.id]))[torrent.id]
+            again = not torrent.downloaded or (newest.id != attempt_id and AttemptState(newest.state) not in (
+                AttemptState.FAILED, AttemptState.ABANDONED))
+            if again or torrent.renamed_at is not None:
+                return
         placed = sum(Placement(f.placement) in (Placement.OFFICIAL, Placement.SHELF) for f in files)
         if placed:
             await TorrentRepository(self.session).mark_renamed(attempt.torrent_id, placed)
