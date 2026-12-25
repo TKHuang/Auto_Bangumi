@@ -76,7 +76,10 @@ that records E<n>'s new official video (prod op 116), until
 ``/__verify/keep-records/0``. In the same way ``lose-shelf`` drops the record
 of its old video's place on the shelf, ``lose-end`` only the end of the op
 (the official file's claim), and ``lose-back`` the old video's record back in
-the Season folder, once the new video vanished and the op rolled back."""
+the Season folder, once the new video vanished and the op rolled back.
+``lose-rename`` and ``lose-move`` drop the sent mark of a file on its way
+through ``prepared/`` (its rename, or its last move) in the step that takes
+the old video to the shelf or one of a rollback: the write is not sent."""
 
 import argparse
 import asyncio
@@ -449,6 +452,7 @@ async def packs_show(session, mode):
         episodes[number] = {"slot": old.slot_id, "old_member": old.member_id, "old_file": old.file_id}
         if mode.startswith("lost") and number == 2:
             drive.vanish(old.file_id)
+    app.state.season_id = lib.folder(SEASON)
     for group in ("P", "Q") if mode in ("two", "lost-two") else ("P",):
         name = f"[{group}] Show [01-12][WebRip][1080P][HEVC-10bit][AAC][CHT&JPN]"
         files = {f"[{group}] Show - {n:02d} [WebRip 1080P HEVC-10bit AAC][CHT&JPN].mp4": PACK_SIZES[n - 1]
@@ -482,6 +486,7 @@ LOST_WRITES = {
     "lose-end": "NEW.op_id IS NULL AND OLD.op_id IS NOT NULL AND OLD.placement = 'official'",
     "lose-back": "NEW.placement = 'official' AND OLD.placement = 'recovery'",
 }
+LOST_MARKS = {"lose-rename": "rename", "lose-move": "move"}
 
 
 @app.get("/__verify/state")
@@ -635,6 +640,15 @@ async def control(action: str, number: int):
                     drive.on_call = None
                     drive.nodes[new].trashed = True
             drive.on_call = vanish_new
+    elif action in LOST_MARKS:
+        slot = int(episodes[number]["slot"])
+        async with AsyncSessionLocal() as session, serialized(session):
+            await session.execute(text(
+                "CREATE TRIGGER lost_record BEFORE UPDATE ON ledger_step WHEN NEW.state = 'sent' "
+                f"AND NEW.detail LIKE '%open={LOST_MARKS[action]}:%' "
+                "AND (NEW.to_placement = 'shelf' OR NEW.compensates IS NOT NULL) AND NEW.file_ref IN "
+                f"(SELECT id FROM cloud_file WHERE slot_id = {slot}) BEGIN SELECT RAISE(IGNORE); END"))
+            await session.commit()
     elif action == "keep-records":
         async with AsyncSessionLocal() as session, serialized(session):
             await session.execute(text("DROP TRIGGER IF EXISTS lost_record"))
