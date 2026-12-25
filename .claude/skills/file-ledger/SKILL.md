@@ -352,8 +352,8 @@ The model holds two attempts (the download the pack has, short or complete, and 
 | `OldReplace.cfg` | `e4e083d1`: the answer works out for itself what to trash | `OnlyOwnDownloadTrashed`, `TrashedIsConfirmed` fail |
 | `OldRoot.cfg` | `e4e083d1`: the root goes when every listed file is proven | `OnlyOwnDownloadTrashed` fails |
 | `OldUnlisted.cfg` | `e4e083d1`: only a recorded file is read when the listing leaves it out | `DoneMeansTrashed` fails |
-| `OldTaskList.cfg` | `e4e083d1`: a task the list leaves out is taken for ended | `DoneMeansTrashed` fails |
-| `NoProof.cfg` | strawman: the whole folder of each unfinished download is trashed | `OnlyOwnDownloadTrashed`, `TrashedIsConfirmed`, `DoneMeansTrashed` fail |
+| `OldTaskList.cfg` | `e4e083d1`: a task the list leaves out is taken for ended, so it writes the counted file again after the answer looked | `ConfirmedTrashedOrSaid`, `DoneMeansTrashed` fail |
+| `NoProof.cfg` | strawman: the whole folder of each unfinished download is trashed, a running task's too | `OnlyOwnDownloadTrashed`, `TrashedIsConfirmed`, `ConfirmedTrashedOrSaid`, `DoneMeansTrashed` fail |
 | `WholeRoot.cfg` | `327f8def`: the whole proven root is trashed, whatever is under it (a file that came after the page was read too) | `OnlyOwnDownloadTrashed`, `TrashedIsConfirmed` fail |
 | `Unverified.cfg` | `327f8def`: a file the listing leaves out is taken for not there | `DoneMeansTrashed` fails |
 | `UncheckedTrash.cfg` | strawman: a trash taken for done without reading it back | `ConfirmedTrashedOrSaid`, `DoneMeansTrashed` fail |
