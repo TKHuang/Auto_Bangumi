@@ -9,6 +9,7 @@ import {
   makeDecision,
   makeEpisode,
   makeLedgerMember,
+  makeOldPackEpisode,
   makePack,
   makePackEpisode,
   makePackFiles,
@@ -300,6 +301,16 @@ describe('a waiting pack', () => {
       expect(trashLabel(wrapper)).toBe(said(5, 590_000_000));
     });
 
+    it('says on the replace button how many episodes it takes', async () => {
+      serve([filledTwice()]);
+      const wrapper = await open();
+      expect(text(wrapper, 'pack_replace')).toBe('其他 2 集也取代');
+      await wrapper.get('[data-testid="pack-tick-E01"]').setValue(true);
+      expect(text(wrapper, 'pack_replace')).toBe('取代勾选的 1 集');
+      await wrapper.get('[data-testid="pack-tick-E01"]').setValue(false);
+      expect(text(wrapper, 'pack_replace')).toBe('其他 2 集也取代');
+    });
+
     it.each([
       {
         name: 'a replace of the ticked episode',
@@ -583,6 +594,274 @@ describe('a pack PikPak cut short', () => {
       expect.objectContaining({ id: 9, action: 'pack_drop' }),
       expect.objectContaining({ id: 8, action: 'pack_drop' }),
     ]);
+  });
+});
+
+describe('an episode whose video in use is not found', () => {
+  const PROMISES = [
+    '都已有正式视频',
+    '都有正式视频',
+    '不会少',
+    '照常播放',
+    '集数都齐',
+  ];
+  function promisesNothing(said: string) {
+    for (const promise of PROMISES) expect(said).not.toContain(promise);
+  }
+  const episodes = () => [
+    makeOldPackEpisode(1, null),
+    makeOldPackEpisode(2, 'no_file'),
+    makeOldPackEpisode(3, null),
+  ];
+  const trashLabel = (wrapper: VueWrapper) =>
+    wrapper
+      .get('[data-testid="pack-trash"]')
+      .element.closest('label')!
+      .textContent!.trim();
+  /** Named, kept in the inbox, and where it can be used from. */
+  function keepsE02(said: string) {
+    expect(said).toContain('第 2 集找不到现有视频');
+    expect(said).toContain('改名');
+    expect(said).toContain('第 2 集的合集文件会留在收件匣');
+    expect(said).toContain('「版本架」');
+    expect(said).toContain('「用这支补上」');
+  }
+
+  it('is not promised, and giving the whole pack up keeps its file', async () => {
+    serve([makePack({ episodes: episodes() })]);
+    const wrapper = await open();
+
+    const card = text(wrapper, 'pack-9');
+    promisesNothing(card);
+    keepsE02(card);
+    expect(card).not.toContain('建议');
+    expect(text(wrapper, 'pack-episode-E02')).toContain('找不到');
+    expect(trashLabel(wrapper)).toContain('2 个文件');
+
+    await click(wrapper, 'pack_drop');
+    await click(wrapper, 'ledger-batch-apply');
+    const confirm = text(wrapper, 'ledger-confirm');
+    keepsE02(confirm);
+    expect(confirm).toContain('2 个文件');
+    expect(confirm).toContain('1 个文件留着不动');
+    expect(confirm).not.toContain('3 集不变');
+    await click(wrapper, 'ledger-confirm-send');
+
+    expect(api.answer).toHaveBeenCalledWith([
+      expect.objectContaining({
+        action: 'pack_drop',
+        files: ['F501', 'F503'],
+      }),
+    ]);
+    const result = text(wrapper, 'result-pack:9');
+    expect(result).not.toContain('3 集没有变动');
+    expect(result).toContain('第 2 集的合集文件会留在收件匣');
+  });
+
+  it('keeps its pack out of the answer for packs that lose no episode', async () => {
+    const found = [1, 2, 3].map((n) => makeOldPackEpisode(n, null));
+    serve([
+      makePack({ episodes: episodes() }),
+      makePack({ torrent_id: 8, attempt_id: 41, episodes: episodes() }),
+    ]);
+    const wrapper = await open();
+    expect(wrapper.find('[data-testid="bulk-drop-packs"]').exists()).toBe(
+      false
+    );
+
+    serve([
+      makePack({ episodes: episodes() }),
+      makePack({ torrent_id: 7, attempt_id: 42, episodes: found }),
+      makePack({ torrent_id: 8, attempt_id: 41, episodes: found }),
+    ]);
+    await click(wrapper, 'ledger-refresh');
+    expect(text(wrapper, 'bulk-drop-packs')).toContain('现有集数都齐的 2 包');
+    await click(wrapper, 'bulk-drop-packs');
+    await send(wrapper);
+    expect(api.answer.mock.calls[0][0].map((item) => item.id)).toEqual([7, 8]);
+  });
+
+  it.each([
+    { name: 'one ticked', ticks: ['E01'], slots: [1], files: ['F503'] },
+    { name: 'every episode', ticks: [], slots: [1, 3], files: [] },
+  ])(
+    'is left out of a replace, its file kept: $name',
+    async ({ ticks, slots, files }) => {
+      serve([makePack({ episodes: episodes() })]);
+      const wrapper = await open();
+      expect(wrapper.find('[data-testid="pack-tick-E02"]').exists()).toBe(
+        false
+      );
+      for (const key of ticks) {
+        await wrapper.get(`[data-testid="pack-tick-${key}"]`).setValue(true);
+        expect(text(wrapper, 'pack-9')).toContain('没用到的 1 个文件');
+      }
+      await click(wrapper, 'pack_replace');
+      await click(wrapper, 'ledger-batch-apply');
+
+      expect(wrapper.find('h1').text()).toBe(`确认取代 ${slots.length} 集`);
+      keepsE02(text(wrapper, 'confirm-lost'));
+      expect(text(wrapper, 'confirm-stays')).toContain('1 个文件');
+      expect(wrapper.find('[data-testid="confirm-trashed"]').exists()).toBe(
+        files.length > 0
+      );
+      await click(wrapper, 'ledger-confirm-send');
+      const [sent] = api.answer.mock.calls[0][0];
+      expect(sent).toMatchObject({ action: 'pack_replace', files });
+      expect('episodes' in sent && sent.episodes.map((e) => e.slot_id)).toEqual(
+        slots
+      );
+    }
+  );
+
+  it('is still not found on the card once the pack replaced the others', async () => {
+    const own = (n: number) =>
+      makePackEpisode(n, {
+        state: 'official',
+        member_id: null,
+        current: { ...makePackEpisode(n).current!, from_pack: true },
+      });
+    serve([makePack({ episodes: [own(1), episodes()[1], own(3)] })]);
+    const wrapper = await open();
+
+    const card = text(wrapper, 'pack-9');
+    promisesNothing(card);
+    keepsE02(card);
+    expect(card).not.toContain('保留现有');
+    expect(card).not.toContain('也取代');
+    expect(wrapper.find('[data-testid="pack-trash"]').exists()).toBe(false);
+    await click(wrapper, 'pack_drop');
+    await click(wrapper, 'ledger-batch-apply');
+    keepsE02(text(wrapper, 'ledger-confirm'));
+    await click(wrapper, 'ledger-confirm-send');
+    expect(api.answer).toHaveBeenCalledWith([
+      expect.objectContaining({ action: 'pack_drop', files: [] }),
+    ]);
+  });
+
+  it('is not taken for filled when the pack itself played it before the ledger', async () => {
+    const own = [1, 2, 3].map((n) => {
+      const old = makeOldPackEpisode(n, n === 2 ? 'no_file' : null);
+      return {
+        ...old,
+        bind: null,
+        current: { ...old.current!, from_pack: true },
+      };
+    });
+    serve([makePack({ episodes: own })]);
+    const wrapper = await open();
+
+    const card = text(wrapper, 'pack-9');
+    promisesNothing(card);
+    keepsE02(card);
+    expect(card).not.toContain('第 1～3 集已用合集补上');
+    await click(wrapper, 'pack_drop');
+    await send(wrapper);
+    expect(api.answer).toHaveBeenCalledWith([
+      expect.objectContaining({ files: ['F501', 'F503'] }),
+    ]);
+  });
+
+  it('keeps the file a stopped pack got of it, and suggests downloading again', async () => {
+    const file = (n: number) => ({
+      id: `H${n}`,
+      name: `${n}.mkv`,
+      size: 100,
+      slot_id: n,
+      goes: false,
+      spare: false,
+    });
+    const none = { state: 'none', member_id: null } as const;
+    serve([
+      makePack({
+        status: 'incomplete',
+        received: 2,
+        episodes: [
+          makeOldPackEpisode(1, null, none),
+          makeOldPackEpisode(2, 'no_file', none),
+          makeOldPackEpisode(3, null, { ...none, received: false }),
+        ],
+        inbox: [file(1), file(2)],
+      }),
+    ]);
+    const wrapper = await open('attention');
+
+    const card = text(wrapper, 'pack-9');
+    promisesNothing(card);
+    expect(card).toContain('第 2 集找不到现有视频');
+    // No release of it waits, so the shelf would have nothing to offer.
+    expect(card).not.toContain('用这支补上');
+    expect(card).toContain('1 个文件丢进回收站');
+    const buttons = wrapper
+      .get('[data-testid="pack-9"]')
+      .findAll('button')
+      .map((b) => b.attributes('data-testid'));
+    expect(buttons.indexOf('pack_redownload')).toBeLessThan(
+      buttons.indexOf('pack_drop')
+    );
+    await click(wrapper, 'pack_drop');
+    await click(wrapper, 'ledger-batch-apply');
+    const confirm = text(wrapper, 'ledger-confirm');
+    expect(confirm).toContain('第 2 集找不到现有视频');
+    expect(confirm).toContain('1 个文件留着不动');
+    expect(confirm).not.toContain('用这支补上');
+    await click(wrapper, 'ledger-confirm-send');
+    expect(api.answer).toHaveBeenCalledWith([
+      expect.objectContaining({ action: 'pack_drop', files: ['H1'] }),
+    ]);
+  });
+
+  describe('is told from one nobody looked at and one that was found', () => {
+    const stopped = (skip: string | null, id = 9) =>
+      makePack({
+        torrent_id: id,
+        status: 'incomplete',
+        received: 1,
+        episodes: [1, 2, 3].map((n) =>
+          makeOldPackEpisode(n, skip, { state: 'none', member_id: null })
+        ),
+        inbox: [],
+      });
+
+    it.each(['not_audited', 'read_failed', 'season_folder_missing'])(
+      'promises nothing while the folder is not read (%s)',
+      async (skip) => {
+        serve([stopped(skip)]);
+        const wrapper = await open('attention');
+        const card = text(wrapper, 'pack-9');
+        promisesNothing(card);
+        expect(card).toContain('还没确认视频还在不在');
+        expect(card).not.toContain('找不到现有视频，');
+        await click(wrapper, 'pack_drop');
+        await click(wrapper, 'ledger-batch-apply');
+        const confirm = text(wrapper, 'ledger-confirm');
+        expect(confirm).toContain('还没确认视频还在不在');
+        expect(confirm).not.toContain('3 集不变');
+        await click(wrapper, 'ledger-confirm-send');
+        expect(text(wrapper, 'result-pack:9')).not.toContain('3 集没有变动');
+
+        serve([stopped(skip), stopped(skip, 8)]);
+        await click(wrapper, 'ledger-refresh');
+        promisesNothing(text(wrapper, 'ledger-center'));
+        await click(wrapper, 'bulk-drop-packs');
+        expect(text(wrapper, 'ledger-batch-bar')).toContain('不要合集 2');
+      }
+    );
+
+    it.each([null, 'ambiguous', 'size_mismatch'])(
+      'promises what a look found (%s)',
+      async (skip) => {
+        serve([stopped(skip)]);
+        const wrapper = await open('attention');
+        const card = text(wrapper, 'pack-9');
+        expect(card).toContain('第 1～3 集都已有正式视频。');
+        expect(card).toContain('不会少任何一集');
+        expect(card).toContain('现有 3 集照常播放');
+        await click(wrapper, 'pack_drop');
+        await click(wrapper, 'ledger-batch-apply');
+        expect(text(wrapper, 'ledger-confirm')).toContain('现有 3 集不变');
+      }
+    );
   });
 });
 

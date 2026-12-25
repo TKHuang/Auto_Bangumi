@@ -341,6 +341,33 @@ export function makePackEpisode(
   };
 }
 
+/**
+ * Episode `n` whose video in use is from before the ledger and unbound;
+ * `skip`: why no file of the Season folder may be bound (null: one may).
+ */
+export function makeOldPackEpisode(
+  n: number,
+  skip: string | null,
+  overrides: Partial<PackEpisode> = {}
+): PackEpisode {
+  const episode = makePackEpisode(n, overrides);
+  return {
+    ...episode,
+    current: { ...episode.current!, name: null, bound: false },
+    bind:
+      skip === null
+        ? {
+            member_id: 100 + n,
+            file_id: `OLD${n}`,
+            name: `迷宫饭 S01E0${n}.mp4`,
+            size: 100,
+            fingerprint: `fp${n}`,
+          }
+        : null,
+    bind_skip: skip,
+  };
+}
+
 /** The files in the inbox of these episodes' waiting videos. */
 export function makePackFiles(episodes: readonly PackEpisode[]): PackFile[] {
   return episodes

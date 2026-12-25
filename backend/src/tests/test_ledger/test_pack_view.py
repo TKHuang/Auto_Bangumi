@@ -6,6 +6,7 @@ from __future__ import annotations
 
 import pytest
 
+from module.domain.models.episode_version import SlotMember
 from module.services import ledger_center
 from tests.inbox_helpers import ledger_session
 from tests.ledger_ops_helpers import MKV
@@ -85,6 +86,36 @@ async def test_a_pack_that_fills_missing_episodes_says_which_it_filled(ow):
     assert [(e.number, e.state) for e in pack.episodes] == [
         (1, "waiting"), (2, "waiting"), (3, "official"), (4, "official")]
     assert [e.current["from_pack"] for e in pack.episodes] == [False, False, True, True]
+
+
+async def test_an_old_video_the_look_did_not_find_is_said_of_the_packs_own_episodes_too(ow):
+    """A collection from before the ledger, downloaded again after E02 went."""
+    old = await ow.old_season()
+    ow.drive.vanish(old[2].file_id)
+    torrent = await ow.pack()
+    for episode in old.values():
+        member = await ow.session.get(SlotMember, episode.member_id)
+        member.torrent_id, member.file_path = torrent.id, f"old/{episode.slot_id}.mkv"
+    await ow.session.commit()
+    await ow.full(torrent)
+
+    pack = await ow.the_pack()
+    assert all(e.current["from_pack"] and not e.current["bound"] and e.bind is None for e in pack.episodes)
+    assert [e.bind_skip for e in pack.episodes] == [None, "no_file", None, None]
+
+
+@pytest.mark.parametrize("named", [True, False], ids=["named", "hash_named"])
+async def test_a_stopped_packs_file_says_which_episode_it_is_of(ow, named):
+    old = await ow.old_season()
+    torrent = await ow.pack()
+    if named:
+        await ow.partial(torrent, {episode_file(2): (SIZES[2], MKV)}, root_name=torrent.name)
+    else:
+        await ow.partial(torrent)
+
+    (file,) = (await ow.the_pack()).inbox
+    assert file.slot_id == old[2 if named else 3].slot_id
+    assert (file.member_id, file.goes, file.spare) == (None, False, False)
 
 
 async def test_a_single_file_torrent_is_no_pack(ow):
