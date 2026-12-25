@@ -354,6 +354,165 @@ describe('an op whose record the database did not save', () => {
   );
 });
 
+describe('an op whose next write of a file was not noted, so never sent', () => {
+  const at = (file: typeof old, seen_parent_id: string) => ({
+    ...file,
+    seen_parent_id,
+  });
+  const held = at(old, 'D000030');
+  const prepared = at({ ...incoming, placement: 'prepared' }, 'D000029');
+  const placed = at({ ...incoming, placement: 'official' }, 'D000008');
+  const step = (
+    seq: number,
+    file: typeof old,
+    to_placement: WaitingOp['steps'][number]['to_placement'],
+    state: WaitingOp['steps'][number]['state'],
+    over: Partial<WaitingOp['steps'][number]> = {}
+  ): WaitingOp['steps'][number] => ({
+    seq,
+    action: 'move',
+    state,
+    required: true,
+    detail: null,
+    to_placement,
+    compensates: null,
+    file,
+    ...over,
+  });
+  const card = (overrides: Partial<WaitingOp>) =>
+    mount(LedgerOpCard, {
+      global: { plugins: [useMyI18n().i18n] },
+      props: {
+        op: seasonStop({
+          error_code: 'ledger_write_lost',
+          prepared_folder_id: 'D000029',
+          recovery_folder_id: 'D000030',
+          actions: ['retry'],
+          ...overrides,
+        }),
+      },
+    });
+  const row = (shown: ReturnType<typeof card>, name: number) =>
+    shown.findAll('[data-testid="op-files"] li')[name].text();
+  const UNKNOWN = '目前位置无法确认，按「重试」会重新读取';
+
+  const hopped = 'may_land=hop:D000029; open=none';
+  const renamed = 'may_land=hop:D000029,rename:D000029; open=none';
+
+  it.each([
+    ['rename', 'rename:D000029', hopped],
+    ['last move', 'move:D000040', renamed],
+  ])(
+    'claims no place for the old video when its %s to the shelf was not noted',
+    (_, segment, detail) => {
+      const shown = card({
+        error_detail: `step 4: its ${segment} was not noted, so it was not sent`,
+        placed: true,
+        steps: [
+          step(1, placed, 'prepared', 'verified'),
+          step(2, held, 'recovery', 'verified'),
+          step(3, placed, 'official', 'verified'),
+          step(4, held, 'shelf', 'sent', { detail }),
+        ],
+      });
+      expect(row(shown, 1)).toContain(UNKNOWN);
+      expect(row(shown, 1)).not.toContain('ops/1/');
+      expect(row(shown, 0)).not.toContain(UNKNOWN);
+      expect(shown.text()).not.toContain('旧片安全地留在暂存区');
+      expect(shown.get('[data-testid="op-write-lost"]').text()).not.toContain(
+        '每个文件的位置列在下面'
+      );
+      // The new video is verified and has no write under way.
+      expect(shown.get('[data-testid="op-playable"]').text()).toContain(
+        '账本已核实新版本在正式位置'
+      );
+    }
+  );
+
+  it.each([
+    ['rename', 'rename:D000029', hopped],
+    ['last move', 'move:D000008', renamed],
+  ])(
+    'claims no place for the old video when its %s back was not noted',
+    (_, segment, detail) => {
+      const shown = card({
+        error_detail: `step 4: its ${segment} was not noted, so it was not sent`,
+        rolling_back: true,
+        steps: [
+          step(1, prepared, 'prepared', 'verified'),
+          step(2, held, 'recovery', 'verified'),
+          step(3, prepared, 'official', 'failed'),
+          step(4, held, 'official', 'sent', { detail, compensates: 2 }),
+        ],
+      });
+      expect(row(shown, 1)).toContain(UNKNOWN);
+      expect(shown.text()).not.toContain('旧片安全地留在暂存区');
+      const playable = shown.get('[data-testid="op-playable"]').text();
+      expect(playable).toContain('有视频的位置还没有确认');
+      expect(playable).not.toContain('季文件夹');
+      expect(playable).not.toContain('暂存区');
+    }
+  );
+
+  it('claims no place for the new video, and keeps the old one in use', () => {
+    const shown = card({
+      error_detail:
+        'step 1: its rename:D000029 was not noted, so it was not sent',
+      in_recovery: [],
+      steps: [
+        step(1, at(incoming, 'D000020'), 'prepared', 'sent', {
+          detail: 'may_land=move:D000029; open=none',
+        }),
+        step(
+          2,
+          at({ ...old, placement: 'official' }, 'D000008'),
+          'recovery',
+          'pending'
+        ),
+      ],
+    });
+    expect(row(shown, 0)).toContain(UNKNOWN);
+    expect(row(shown, 1)).toContain('和账本最后核实的位置相同');
+    expect(shown.get('[data-testid="op-playable"]').text()).toContain(
+      '现用视频仍在正式位置'
+    );
+  });
+
+  it('does not say whether the episode plays from where the new video was last read', () => {
+    const shown = card({
+      error_detail:
+        'step 3: its move:D000008 was not noted, so it was not sent',
+      steps: [
+        step(1, prepared, 'prepared', 'verified'),
+        step(2, held, 'recovery', 'verified'),
+        step(3, prepared, 'official', 'sent', { detail: renamed }),
+      ],
+    });
+    expect(row(shown, 0)).toContain(UNKNOWN);
+    expect(shown.get('[data-testid="op-playable"]').text()).toContain(
+      '有视频的位置还没有确认'
+    );
+    // Nothing of the old video is under way: it is where it was verified.
+    expect(shown.text()).toContain('旧片安全地留在暂存区');
+  });
+
+  it('keeps the verified place of a file whose step was never sent', () => {
+    const shown = card({
+      error_detail: 'step 4: its hop:D000029 was not noted, so it was not sent',
+      placed: true,
+      steps: [
+        step(2, held, 'recovery', 'verified'),
+        step(3, placed, 'official', 'verified'),
+        step(4, held, 'shelf', 'pending'),
+      ],
+    });
+    expect(row(shown, 0)).toContain('和账本最后核实的位置相同（旧片暂存区）');
+    expect(shown.text()).toContain('旧片安全地留在暂存区');
+    expect(shown.text()).toContain('每个文件的位置列在下面');
+    expect(shown.text()).not.toContain(UNKNOWN);
+  });
+});
+
 describe('an old video read outside the holding folder', () => {
   const stop = (error_detail: string, file = old) =>
     mount(LedgerOpCard, {
