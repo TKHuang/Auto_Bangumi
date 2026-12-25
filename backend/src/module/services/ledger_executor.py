@@ -1895,7 +1895,9 @@ class LedgerExecutor:
     async def _bind_member(self, op_id: int, step: _Step, f: _File) -> None:
         """Inside the verify's turn: the slot's member of the file follows
         it; an official video makes it the slot's active member and its
-        name the slot's current official name."""
+        name the slot's current official name. The release an owner's
+        ``legacy-fill`` took it from is no longer excluded from then on,
+        whichever run finishes the fill."""
         member = (await self.session.execute(
             select(SlotMember).where(SlotMember.file_ref == f.id, SlotMember.slot_id == step.target_slot_id)
         )).scalar_one_or_none()
@@ -1920,5 +1922,7 @@ class LedgerExecutor:
             logger.warning("[ledger] op %s: slot %s held no reservation of %r", op_id, step.target_slot_id,
                            step.to_name)
         op = await self.repo.get_op(op_id)
+        if member.torrent_id is not None and _fill_of(op, (step,), {f.id: f.kind}) is not None:
+            await TorrentRepository(self.session).lift_exclusion(member.torrent_id)
         if OpState(op.state) is OpState.RUNNING:
             await self.repo.advance(op_id, OpState.RUNNING, OpState.PLACED)

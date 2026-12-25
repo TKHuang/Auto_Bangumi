@@ -782,6 +782,16 @@ class TorrentRepository:
     def is_excluded(torrent: Torrent) -> bool:
         return torrent.state == TorrentState.EXCLUDED
 
+    async def lift_exclusion(self, torrent_id: int) -> None:
+        """The owner takes a video of a release they had excluded (a pack
+        they did not want), so it is theirs again and the episode it plays
+        counts on its card. It stays ``downloaded``: nothing fetches it
+        again."""
+        await self.session.execute(
+            update(Torrent).where(Torrent.id == torrent_id, Torrent.state == TorrentState.EXCLUDED)
+            .values(state=TorrentState.PENDING).execution_options(synchronize_session="fetch")
+        )
+
     async def mark_renamed(
         self, id: int, file_count: int, cloud_path: Optional[str] = None
     ) -> Torrent:

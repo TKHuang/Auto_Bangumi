@@ -127,11 +127,12 @@ from module.domain.legacy_binding import OutOfScope, out_of_scope
 from module.domain.media_types import known_extension, subtitle_suffix
 from module.domain.models.episode_version import EpisodeSlot, SlotMember
 from module.domain.models.ledger import CloudFile, DownloadAttempt, LedgerOp, LedgerStep
-from module.domain.models.torrent import Torrent, TorrentState
+from module.domain.models.torrent import Torrent
 from module.repositories.bangumi import BangumiRepository
 from module.repositories.batching import in_chunks
 from module.repositories.episode_version import EpisodeVersionRepository
 from module.repositories.ledger import LedgerRepository
+from module.repositories.torrent import TorrentRepository
 from module.services.downloader.cloud_drive import CloudDrive, DriveError
 from module.services.inbox import InventoryNote
 from module.services.ledger_executor import (
@@ -526,13 +527,12 @@ class LedgerOps:
                                    check=lambda: self._replace_inputs(slot_id, member_id, shown_slot_version))
 
     async def _wanted_again(self, member_id: int) -> None:
-        """Inside a turn: the owner takes a version of a release they had
-        excluded (a pack they did not want), so it is theirs again and the
-        episode it will play counts on its card."""
+        """Inside a turn: the release of a version the owner takes is no
+        longer excluded (``TorrentRepository.lift_exclusion``; a ``fill``
+        does it once its video is official, ``LedgerExecutor._bind_member``)."""
         member = await self.session.get(SlotMember, member_id)
-        torrent = await self.session.get(Torrent, member.torrent_id) if member and member.torrent_id else None
-        if torrent is not None and torrent.state == TorrentState.EXCLUDED:
-            torrent.state = TorrentState.PENDING
+        if member is not None and member.torrent_id is not None:
+            await TorrentRepository(self.session).lift_exclusion(member.torrent_id)
 
     async def _replace_inputs(self, slot_id: int, member_id: int,
                               shown: Optional[int]) -> Union[Decision, Planned]:
