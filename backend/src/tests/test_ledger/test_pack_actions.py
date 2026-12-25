@@ -5,6 +5,7 @@ pack as it was."""
 from __future__ import annotations
 
 import json
+from typing import Optional
 
 import httpx
 import pytest
@@ -22,6 +23,7 @@ from module.services import torrent_status
 from module.services.bangumi_download import redownload_torrent
 from module.services.downloader.cloud_drive import DriveError
 from module.services.pack_actions import PackAction, PackItem
+from tests.fake_drive import Crash
 from tests.inbox_helpers import INBOX, LIBRARY, ledger_session
 from tests.ledger_ops_helpers import MKV
 from tests.pack_helpers import NAME, SIZES, Packs, episode_file
@@ -1203,7 +1205,8 @@ async def test_a_refused_download_again_of_one_episode_is_still_retried(ow, woke
 async def test_the_kept_file_of_an_episode_whose_old_video_went_can_fill_it_later(ow, action, numbers, trashed):
     old = await ow.old_season()
     ow.drive.vanish(old[2].file_id)
-    await ow.full(await ow.pack())
+    torrent = await ow.pack()
+    attempt_id = await ow.full(torrent)
     pack = await ow.the_pack()
     (e02,) = [f for f in pack.inbox if f.slot_id == old[2].slot_id]
 
@@ -1214,10 +1217,88 @@ async def test_the_kept_file_of_an_episode_whose_old_video_went_can_fill_it_late
     shown = await ow.view(old[2].slot_id)
     (kept,) = shown["set_aside"]
     assert (kept["member_id"], kept["in_pack"]) == (e02.member_id, False)
-    filled = await ow.run(ow.tidy.legacy, "fill", old[2].slot_id, kept["member_id"], old[2].member_id,
-                          shown["legacy_binding"]["audit"]["fingerprint"], shown["slot_version"])
+    filled = await _fill(ow, old[2], shown)
     assert filled.result.value == "done"
-    assert ow.drive.path_of(e02.file_id) == f"{SEASON}/Show S01E02.mkv"
+    for _ in range(2):
+        assert ow.drive.path_of(e02.file_id) == f"{SEASON}/Show S01E02.mkv"
+        assert not await ow.excluded(torrent.id)
+        assert await ow.card() == (4, 4)
+        assert (await _waiting_to_send(ow), await ow.packs()) == ([], [])
+        await ow.tidy_attempt(attempt_id)
+
+
+async def _fill(ow, old, shown: dict, *, fingerprint: Optional[str] = None):
+    """The Shelf's "fill with this one" of the only video set aside."""
+    (kept,) = shown["set_aside"]
+    return await ow.run(ow.tidy.legacy, "fill", old.slot_id, kept["member_id"], old.member_id,
+                        fingerprint or shown["legacy_binding"]["audit"]["fingerprint"], shown["slot_version"])
+
+
+async def _dropped_but_for_e02(ow):
+    """A whole pack dropped; its E02 is kept, for the old one went."""
+    old = await ow.old_season()
+    ow.drive.vanish(old[2].file_id)
+    torrent = await ow.pack()
+    torrent_id = torrent.id
+    await ow.full(torrent)
+    assert (await ow.one("drop", await ow.the_pack())).trashed == 3
+    assert await ow.excluded(torrent_id)
+    shown = await ow.view(old[2].slot_id)
+    return torrent_id, old[2], shown, shown["set_aside"][0]["file"]["file_id"]
+
+
+async def test_a_fill_finished_after_a_crash_makes_the_dropped_pack_wanted_again(ow):
+    torrent_id, old, shown, file_id = await _dropped_but_for_e02(ow)
+    season = ow.folder(SEASON)
+
+    def crash_on_the_season_move(name: str, args: tuple) -> None:
+        if name == "move" and args[1] == season:
+            ow.drive.crash_after(1)
+
+    ow.drive.on_call = crash_on_the_season_move
+    with pytest.raises(Crash):
+        await _fill(ow, old, shown)
+    ow.drive.on_call = None
+    await ow.session.rollback()
+    assert await ow.excluded(torrent_id)
+
+    await ow.settle()
+
+    assert ow.drive.path_of(file_id) == f"{SEASON}/Show S01E02.mkv"
+    assert not await ow.excluded(torrent_id)
+    assert await ow.card() == (4, 4)
+    assert (await _waiting_to_send(ow), await ow.packs()) == ([], [])
+
+
+@pytest.mark.parametrize("why, answer", [
+    ("a later audit", ("conflict", "listing_changed")),
+    ("the old video is back", ("conflict", "listing_changed")),
+    ("the name is taken meanwhile", ("needs_owner", "name_taken")),
+])
+async def test_a_fill_that_does_not_finish_leaves_the_dropped_pack_excluded(ow, why, answer):
+    torrent_id, old, shown, file_id = await _dropped_but_for_e02(ow)
+
+    def back() -> None:
+        ow.drive.put_file(ow.folder(SEASON), "Show S01E02.mkv", size=902, mime_type=MKV)
+
+    def taken(name: str, args: tuple) -> None:
+        if name in ("move", "rename"):
+            ow.drive.on_call = None
+            back()
+
+    if why == "the old video is back":
+        back()
+    if why == "the name is taken meanwhile":
+        ow.drive.on_call = taken
+
+    reply = await _fill(ow, old, shown, fingerprint="another" if why == "a later audit" else None)
+
+    assert (reply.result.value, reply.code) == answer
+    await ow.settle()
+    assert ow.drive.path_of(file_id).startswith(f"{INBOX}/")
+    assert (await ow.slot("E02")).active_member_id == old.member_id
+    assert await ow.excluded(torrent_id)
+    assert await ow.card() == (4, 4)
 
 
 async def test_a_stopped_pack_dropped_keeps_its_file_of_an_episode_whose_old_video_went(ow):
