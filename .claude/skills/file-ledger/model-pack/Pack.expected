@@ -4,6 +4,7 @@ ConfirmedTrashedOrSaid pass
 DoneMeansTrashed pass
 OneLiveAttempt pass
 NeverStuck pass
+UsedIsWanted pass
 NeverDroppedClean fail
 NeverLeftSomething fail
 NeverRequeued fail

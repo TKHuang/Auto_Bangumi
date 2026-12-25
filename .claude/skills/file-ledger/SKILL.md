@@ -342,6 +342,7 @@ The model holds two attempts (the download the pack has, short or complete, and 
 | `DoneMeansTrashed` | Drop with the trash says done only when no download is left in its folder; a task that still writes, or a file or task a list leaves out, is not done. | "Trash failed" reads as success; a file stays in the inbox that no page shows. |
 | `OneLiveAttempt` | Never two live downloads of the pack. | `uq_attempt_live`, two tasks in one folder. |
 | `NeverStuck` | The pack is never left with nothing queued or running, not dropped and nothing left to answer. | It vanishes from the page with no way to answer it again. |
+| `UsedIsWanted` | A pack with a video in the library is never excluded. | The homepage card counts the episode that video plays as never done, for good (11/12 after a dropped pack's kept file filled its episode). |
 | `NeverDroppedClean`, `NeverLeftSomething`, `NeverRequeued`, `NeverDroppedAfterRedownload`, `NeverWaited`, `NeverKeptUnderRoot`, `NeverSparedKept`, `NeverTrashedCopy`, `NeverSaidLeft` | Witnesses: a clean drop, a drop that leaves something, a second download and a drop after it, a drop that waits over a left-out file, one that keeps the owner's file under the root while it takes the download's, a replace that trashes its unused file and leaves an earlier download's, one that trashes the second copy of a filled episode and one that names a counted file it leaves are reachable. | A rule that passes only because nothing happens. |
 
 | Config | What it is | Expected |
@@ -359,6 +360,7 @@ The model holds two attempts (the download the pack has, short or complete, and 
 | `UncheckedTrash.cfg` | strawman: a trash taken for done without reading it back | `ConfirmedTrashedOrSaid`, `DoneMeansTrashed` fail |
 | `AbandonFirst.cfg` | strawman: abandoned in a turn of its own before the trash | `NeverStuck` fails |
 | `TwoTurns.cfg` | strawman: download again abandons and queues in two turns | `NeverStuck` fails |
+| `OldFill.cfg` | `5f8e5abc`: a `legacy-fill` with a dropped pack's kept file leaves the pack excluded | `UsedIsWanted` fails |
 
 The model found one gap before it shipped: an abandoned download whose task still ran, with its folder empty, was neither trashed nor reported, so Drop said done and the task then wrote into the inbox. `_look` reads the task before the folder (`its task still runs`).
 
@@ -371,6 +373,7 @@ The model found one gap before it shipped: an abandoned download whose task stil
 | `PressReplace`, `CommitReplace` (`BY_FILE`) | `_replace`: `_discard` of every episode not picked, only `spare` files |
 | `CountedKept`, `left` (`REPORTS`) | `_outcome`: each counted file the ledger has neither in the trash nor gone is named, `not_trashed` (`files_left` when a drop also left others) |
 | `RedownloadListed`, `OwnerKeepsCopy` | `services/bangumi_download.py` `redownload_torrent`; `LedgerOps.keep` from another tab |
+| `OwnerUses` (`USE_LIFTS`) | `TorrentRepository.lift_exclusion`: `LedgerOps._wanted_again` in the first turn of a `replace`, `switch` or `place`; for a `legacy-fill` `LedgerExecutor._bind_member`, in the turn its video is official, so a fill that is refused or stops leaves the pack excluded and one a crash cut short lifts it when a later run finishes it |
 | `TrashTaken`, `TrashLost` | `_trashed`: `drive.trash` then `stat` of each file (a finished download's: its REJECT op); not read back answers `waiting trash_unconfirmed` with the ledger unchanged |
 | `CommitDrop` | the last turn: `_abandon`, `_release` (recorded rows go to what they were read as, the unrecorded ones into the note's `left_inbox`), `_exclude_unused` |
 | `Omits`, `OwnerDropsUnderRoot`, `OwnerTakes` | the cloud and the owner: no code |

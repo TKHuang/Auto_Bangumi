@@ -37,10 +37,13 @@
    stops the drop too. READ_BACK: a trash that does not read back stops the
    answer with nothing changed. ABANDON_FIRST (strawman): the attempts are
    abandoned before the trash, in a turn of their own. ONE_TURN: redownload
-   abandons and queues in one turn. *)
+   abandons and queues in one turn. USE_LIFTS: a video of a dropped pack that
+   goes into the library lifts the exclusion (5f8e5abc: a legacy-fill did
+   not). *)
 EXTENDS Naturals, FiniteSets
 
-CONSTANTS CONFIRMED_ONLY, BY_FILE, REPORTS, ROOT_CHECKED, TAKES, VERIFY, VERIFY_TASK, READ_BACK, ABANDON_FIRST, ONE_TURN
+CONSTANTS CONFIRMED_ONLY, BY_FILE, REPORTS, ROOT_CHECKED, TAKES, VERIFY, VERIFY_TASK, READ_BACK, ABANDON_FIRST, ONE_TURN,
+          USE_LIFTS
 
 Attempts == {1, 2}
 
@@ -349,12 +352,13 @@ OwnerMoves(a) ==
   /\ UNCHANGED <<att, root, recorded, unlisted, stray, owner, runs, hidden, used, kept, filled, copy, row, page,
                  answer, seen>>
 
-\* The version center puts a video of a complete download into the library.
+\* The version center puts a video of a complete download into the library:
+\* a replace, a switch, a place or a legacy-fill, a dropped pack's too.
 OwnerUses(a) ==
   /\ att[a] = "complete" /\ root[a] /\ ~used[a] /\ drop = "idle"
   /\ used' = [used EXCEPT ![a] = TRUE]
   /\ root' = [root EXCEPT ![a] = FALSE]
-  /\ excluded' = FALSE
+  /\ excluded' = (excluded /\ ~USE_LIFTS)
   /\ UNCHANGED <<att, recorded, unlisted, stray, owner, moved, runs, hidden, kept, filled, copy, downloaded, page,
                  answer, seen>>
 
@@ -376,6 +380,9 @@ OneLiveAttempt == Cardinality({a \in Attempts : att[a] = "inventorying"}) <= 1
 \* nothing left to answer: it would be gone from the page for good. One with a
 \* video in the library is left to the episode views.
 NeverStuck == ~(Idle /\ ~excluded /\ downloaded /\ att[Newest] = "abandoned" /\ ~InLibrary)
+\* The homepage counts an episode that plays an excluded torrent's video as
+\* never done.
+UsedIsWanted == ~(excluded /\ InLibrary)
 
 (* Witnesses *)
 NeverDroppedClean == ~(excluded /\ \A a \in Attempts : ~root[a])

@@ -4,3 +4,4 @@ ConfirmedTrashedOrSaid fail
 DoneMeansTrashed pass
 OneLiveAttempt pass
 NeverStuck pass
+UsedIsWanted pass
