@@ -279,6 +279,112 @@ describe('an op whose record the database did not save', () => {
       '季文件夹目前没有核实过的这一集正式视频'
     );
   });
+
+  const shelfStep: WaitingOp['steps'][number] = {
+    seq: 4,
+    action: 'move',
+    state: 'sent',
+    required: true,
+    detail: null,
+    to_placement: 'shelf',
+    compensates: null,
+    file: old,
+  };
+  const verified = (state: 'verified' = 'verified') =>
+    seasonStop().steps.map((s) => ({ ...s, state }));
+
+  it('does not leave the old video in the holding folder once it was read on the shelf', () => {
+    const card = lost({
+      error_detail:
+        "step 4: read back in D000029 as 'Show S01E03 - Previous.mkv', but the shelf place of file 2 was not saved",
+      placed: true,
+      steps: [...verified(), shelfStep],
+    });
+    expect(card.text()).not.toContain('旧片安全地留在暂存区');
+    const row = card.findAll('[data-testid="op-files"] li')[1].text();
+    expect(row).toContain('已经到位（版本架 .versions/）');
+    expect(card.text()).toContain('会先重新读取文件');
+  });
+
+  it('does not leave the old video in the holding folder once it was read back in the season', () => {
+    const card = lost({
+      error_detail:
+        "step 4: read back in D000008 as 'Show S01E03.mkv', but the official place of file 2 was not saved",
+      rolling_back: true,
+      steps: [
+        ...seasonStop().steps,
+        { ...shelfStep, to_placement: 'official', compensates: 2 },
+      ],
+    });
+    expect(card.text()).not.toContain('旧片安全地留在暂存区');
+    expect(card.get('[data-testid="op-playable"]').text()).toContain(
+      '已经在正式位置'
+    );
+  });
+
+  it.each([
+    ['the op', false, verified()],
+    [
+      'the rollback',
+      true,
+      [
+        ...seasonStop().steps,
+        {
+          ...shelfStep,
+          state: 'verified' as const,
+          to_placement: 'official' as const,
+          compensates: 2,
+        },
+      ],
+    ],
+  ])(
+    'promises no new read when only the end of %s is missing',
+    (_, rolling_back, steps) => {
+      const card = lost({
+        error_detail: 'op 1 freed 1 of the 2 cloud_file rows it holds',
+        placed: !rolling_back,
+        rolling_back,
+        in_recovery: [],
+        steps,
+      });
+      const actions = card.get('.lg-card__actions').text();
+      expect(actions).toContain('只补上结尾的记录');
+      expect(actions).not.toContain('先重新读取');
+    }
+  );
+});
+
+describe('an old video read outside the holding folder', () => {
+  const stop = (error_detail: string, file = old) =>
+    mount(LedgerOpCard, {
+      global: { plugins: [useMyI18n().i18n] },
+      props: {
+        op: seasonStop({
+          error_code: 'file_lost',
+          error_detail,
+          recovery_folder_id: 'D000030',
+          steps: seasonStop().steps.map((s) =>
+            s.seq === 2 ? { ...s, file } : s
+          ),
+        }),
+      },
+    }).text();
+
+  it('is not said to be there when the last read found it in the trash', () => {
+    const card = stop('step 2: it reads trashed');
+    expect(card).not.toContain('旧片安全地留在暂存区');
+    expect(card).not.toContain('旧片在暂存区，没有被删除');
+    expect(card).toContain('旧片最后读到的位置');
+  });
+
+  it('is said to be there when the last read found it there', () => {
+    const card = stop('step 3: the move was refused', {
+      ...old,
+      seen_parent_id: 'D000030',
+    });
+    expect(card).toContain('旧片安全地留在暂存区');
+    expect(card).toContain('旧片在暂存区，没有被删除');
+  });
 });
 
 describe('a stopped relocate on the op card', () => {
