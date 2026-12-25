@@ -955,7 +955,10 @@
       "restore": "放回旧片",
       "recheck": "重新检查",
       "abandon": "放弃这个下载",
-      "retry_subtitles": "重新放字幕"
+      "retry_subtitles": "重新放字幕",
+      "pack_drop": "不要这包",
+      "pack_replace": "用合集取代",
+      "pack_redownload": "重新下载合集"
     },
     "will": {
       "replace": "换成：{target}。现用的 {current} 移到 .versions/ 保留。",
@@ -1048,7 +1051,10 @@
         "restore": "放回 {n}",
         "recheck": "重新检查 {n}",
         "abandon": "放弃 {n}",
-        "retry_subtitles": "重放字幕 {n}"
+        "retry_subtitles": "重放字幕 {n}",
+        "pack_drop": "不要合集 {n}",
+        "pack_replace": "合集取代 {n} 包（换 {swapped} 集、保留 {kept} 集）",
+        "pack_redownload": "重新下载合集 {n}"
       },
       "too_many": "一次最多 {limit} 项，请减少选择。",
       "clear": "清除选择",
@@ -1182,6 +1188,7 @@
       "torrent_gone": "这个版本的种子已经不在任何卡片里，无法放置。"
     },
     "section": {
+      "packs": "合集",
       "processing": "处理中",
       "ops": "停下来的操作",
       "attempts": "下载问题",
@@ -1490,6 +1497,156 @@
       },
       "done_shelved": "已补上。同一个下载里的其他版本已收进 .versions/。",
       "left_waiting": "已补上，但有 {count} 个其他版本现在没能收进 .versions/，仍在「新版本」等你，可以再按「收进 .versions」。"
+    },
+    "pack": {
+      "range": "第 {first}～{last} 集",
+      "count": "{n} 集",
+      "of": "{range}的合集",
+      "to": "～",
+      "episodes": "第 {list} 集",
+      "title": {
+        "incomplete": "{range}的合集，PikPak 只给了 {received}／{promised} 个文件",
+        "incomplete_again": "{range}的合集，重新下载后还是只有 {received}／{promised} 个文件",
+        "mismatched": "{range}的合集，文件到了但和种子清单对不上",
+        "downloading": "{range}的合集，正在下载",
+        "redownloading": "{range}的合集，正在重新下载",
+        "complete": "{range}的合集，{promised} 个文件都到齐了",
+        "filled": "{filled}已用合集补上，其他 {rest} 集要换吗？"
+      },
+      "say": {
+        "running": "现在不用做任何事。现有 {n} 集照常播放。",
+        "gap_stopped": "{gaps}还没有正式视频。放弃这包，它们会继续缺着。",
+        "gap": "{gaps}现在没有正式视频。",
+        "all_stopped": "{range}都已有正式视频。放弃这包，不会少任何一集。",
+        "all_filled": "{range}现在都有正式视频。",
+        "all": "{range}都已有正式视频。换不换都不会少集。"
+      },
+      "trash": {
+        "inbox": "把收件匣里的 {n} 个文件丢进回收站（{size}）",
+        "inbox_all": "把几次下载留下的 {n} 个文件丢进回收站（{size}）",
+        "unused": "没用到的 {n} 个文件丢进回收站（{size}）"
+      },
+      "drop": {
+        "title": "现有 {n} 集照常播放，以后不再抓这包",
+        "gap_title": "不用这包，{gaps}会继续缺着",
+        "button": "保留现有，不要这包",
+        "gap_button": "不要这包"
+      },
+      "again": {
+        "title": "整包重新下载",
+        "codec_title": "想要 {codec} 版本，才需要重新下载",
+        "gap_title": "重新下载，补上{gaps}",
+        "later_title": "晚点再试一次",
+        "text": "整包重抓，共 {size}。PikPak 有可能还是只给一部分。现有的集不会动。",
+        "later_text": "种子刚发布时，PikPak 可能还没有完整的文件。过一阵子再抓也许会到齐，但不保证。",
+        "button": "重新下载"
+      },
+      "replace": {
+        "title": "换成合集的 {codec} 版本",
+        "some_title": "{episodes}换成 {codec}，其他 {rest} 集不动",
+        "picked_title": "{episodes}换成 {codec}",
+        "text": "旧版移到 .versions/ 保留，随时可以切回来。只想换几集，就在对照表里勾选。",
+        "kept_text": "旧版移到 .versions/ 保留，随时可以切回来。",
+        "button": "整包取代 {n} 集",
+        "picked_button": "取代勾选的 {n} 集"
+      },
+      "rest": {
+        "pack_drop": "其他 {n} 集保留现有",
+        "pack_replace": "其他 {n} 集也取代"
+      },
+      "pack_version": "合集版本",
+      "existing": "现有",
+      "from_pack": "合集版本",
+      "running": "下载中",
+      "decide": "等你决定",
+      "suggested": "建议",
+      "queued": "已排队，等 PikPak 接收。",
+      "sent": "第 {n} 次下载，{time} 送出，共 {files} 个文件、{size}。到齐了会出现在「新版本」；没到齐会回到「需要处理」。",
+      "history": "下载记录",
+      "try": "第 {n} 次：{time} 送出，拿到 {received}／{promised} 个文件",
+      "compare": "逐集对照",
+      "compact_more": "逐集对照与技术细节",
+      "column": {
+        "episode": "集",
+        "current": "现有版本",
+        "pack": "合集版本",
+        "file": "合集文件"
+      },
+      "file": {
+        "arrived": "已到",
+        "missing": "没给",
+        "official": "已在用",
+        "shelf": "版本架",
+        "rejected": "已丢掉"
+      },
+      "no_episode": "缺这一集",
+      "tick": "勾选{episode}",
+      "guessed": "收到的文件里有没有正常文件名的，大小和{episodes}相同，所以算作{episodes}。",
+      "unbound": "{episodes}的现有视频是账本之前下载的，还没绑定。取代时会一起绑定，确认框会列出是哪些文件。",
+      "skipped": "{episodes}的旧视频无法绑定（{reason}），取代时会跳过。",
+      "skip": {
+        "ambiguous": "这一集名下不止一个视频",
+        "no_file": "季文件夹里找不到现有视频",
+        "blocked": "这个文件现在不能绑定",
+        "size_mismatch": "文件大小对不上",
+        "id_mismatch": "文件 ID 对不上",
+        "unread": "PikPak 这次读不到季文件夹",
+        "folder": "无法确定季文件夹",
+        "other": "无法确认是哪个文件"
+      },
+      "bulk": "现有集数都齐的 {count} 包，全部保留现有",
+      "tech": {
+        "torrent": "种子",
+        "hash": "hash {hash} · 下载编号 #{id}",
+        "received": "PikPak 给的文件（{n} 个）",
+        "manifest": "种子清单（{n} 个，共 {size} 字节）",
+        "bytes": "{n} 字节",
+        "recheck_hint": "自己在 PikPak 改过文件的话："
+      },
+      "unwanted": {
+        "title": "不要的合集",
+        "since": "{time} 放弃，不会再自动抓"
+      },
+      "confirm": {
+        "title": "确认取代 {n} 集",
+        "button": "确认取代 {n} 集",
+        "drop": "不要这包，现有 {n} 集不变，以后不再抓。",
+        "drop_gap": "不要这包，以后不再抓；{gaps}会继续缺着。",
+        "trash": "收件匣里的 {n} 个文件（{size}）丢进回收站。",
+        "stay": "收件匣里的 {n} 个文件留着不动。",
+        "again": "整包重新下载（{files} 个文件，{size}）。现有视频不会动。",
+        "again_wanted": "同时从「不要的合集」移除。",
+        "now": "现在的视频（移到 .versions/）",
+        "next": "换成合集版本",
+        "old_where": "旧版去哪里",
+        "old_text": "上面 {n} 个现有视频移到季文件夹里的 .versions/，不会删除。",
+        "back": "怎么切回来",
+        "back_text": "到「版本架」选「切换成这版」。可以选好几集，一次送出。",
+        "bind_text": "这些是账本之前下载的。送出后先绑定上面列出的文件，再取代。文件对不上的集会跳过，其他集照常处理。",
+        "skip_text": "这一集会跳过：{reason}。",
+        "rest": "没用到的",
+        "rest_trash": "{n} 个文件（{size}）丢进回收站。",
+        "rest_stay": "{n} 个文件（{size}）留在收件匣。"
+      },
+      "done": {
+        "dropped": "现有 {n} 集没有变动。",
+        "trashed": " {n} 个文件已丢进回收站。",
+        "replaced": "已取代 {n} 集。",
+        "queued": "已经在排队了。",
+        "again": "已排队重新下载。"
+      },
+      "code": {
+        "still_downloading": "PikPak 还在下载这个任务，请等它结束后再决定。",
+        "trash_unconfirmed": "没能确认收件匣的文件夹已进回收站，什么都没有改。请稍后再按一次。",
+        "files_left": "这包已放弃且不会再抓，但收件匣的文件夹无法确认属于这次下载，没有动它（见诊断）。",
+        "partial": "部分集数没有完成，每一集的原因列在下面。",
+        "not_bound": "旧视频还没绑定，这一集跳过。",
+        "nothing_picked": "没有可取代的集。",
+        "not_stopped": "这个下载现在不能重新下载。",
+        "already_queued": "已经在排队了。",
+        "filtered": "这包被规则的过滤词排除，没有送出下载。",
+        "unsendable": "这包现在无法送出下载（请检查种子链接和设置）。"
+      }
     },
     "extra_cut": {
       "label": "另一个版本",

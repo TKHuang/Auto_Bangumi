@@ -955,7 +955,10 @@
       "restore": "Put the old video back",
       "recheck": "Check again",
       "abandon": "Give up this download",
-      "retry_subtitles": "Retry the subtitles"
+      "retry_subtitles": "Retry the subtitles",
+      "pack_drop": "Drop the pack",
+      "pack_replace": "Replace with the pack",
+      "pack_redownload": "Download the pack again"
     },
     "will": {
       "replace": "Use {target}. {current} moves to .versions/ and is kept.",
@@ -1048,7 +1051,10 @@
         "restore": "put back {n}",
         "recheck": "check again {n}",
         "abandon": "give up {n}",
-        "retry_subtitles": "retry subtitles {n}"
+        "retry_subtitles": "retry subtitles {n}",
+        "pack_drop": "drop {n} pack(s)",
+        "pack_replace": "replace with {n} pack(s): {swapped} episode(s) changed, {kept} kept",
+        "pack_redownload": "download {n} pack(s) again"
       },
       "too_many": "At most {limit} at once. Pick fewer.",
       "clear": "Clear",
@@ -1182,6 +1188,7 @@
       "torrent_gone": "This release’s torrent is no longer in a card, so it cannot be placed."
     },
     "section": {
+      "packs": "Collections",
       "processing": "In progress",
       "ops": "Stopped operations",
       "attempts": "Download problems",
@@ -1490,6 +1497,156 @@
       },
       "done_shelved": "Filled. The other cuts of the same download went to .versions/.",
       "left_waiting": "Filled, but {count} other cut(s) could not go to .versions/ now. They still wait under New, where “Keep on .versions/” tries again."
+    },
+    "pack": {
+      "range": "Episodes {first}–{last}",
+      "count": "{n} episodes",
+      "of": "{range} pack",
+      "to": "–",
+      "episodes": "episode {list} | episodes {list}",
+      "title": {
+        "incomplete": "{range} pack: PikPak gave only {received} of {promised} files",
+        "incomplete_again": "{range} pack: still only {received} of {promised} files after downloading again",
+        "mismatched": "{range} pack: the files do not match the torrent's list",
+        "downloading": "{range} pack: downloading",
+        "redownloading": "{range} pack: downloading again",
+        "complete": "{range} pack: all {promised} files arrived",
+        "filled": "Filled {filled} from the pack. Replace the other {rest} too?"
+      },
+      "say": {
+        "running": "Nothing to do now. The {n} episodes you have keep playing.",
+        "gap_stopped": "No video yet for {gaps}. Giving the pack up leaves them missing.",
+        "gap": "No video yet for {gaps}.",
+        "all_stopped": "{range} already have a video. Giving the pack up loses no episode.",
+        "all_filled": "{range} all have a video now.",
+        "all": "{range} already have a video. Replacing or not, no episode is lost."
+      },
+      "trash": {
+        "inbox": "Move the inbox videos to the trash: {n} file(s), {size}",
+        "inbox_all": "Move what these downloads left to the trash: {n} file(s), {size}",
+        "unused": "Move the unused videos to the trash: {n} file(s), {size}"
+      },
+      "drop": {
+        "title": "Keep the {n} episodes you have; never fetch this pack again",
+        "gap_title": "Skip this pack; {gaps} stay missing",
+        "button": "Keep mine, drop this pack",
+        "gap_button": "Drop this pack"
+      },
+      "again": {
+        "title": "Download the whole pack again",
+        "codec_title": "Only if you want the {codec} version: download again",
+        "gap_title": "Download again to fill {gaps}",
+        "later_title": "Try again later",
+        "text": "Downloads the whole pack, {size}. PikPak may again give only part of it. Episodes you have are left alone.",
+        "later_text": "PikPak may not have every file of a new torrent yet. Trying later may get them all, but nothing is promised.",
+        "button": "Download again"
+      },
+      "replace": {
+        "title": "Replace with the pack's {codec}",
+        "some_title": "Replace {episodes} with {codec}; leave the other {rest}",
+        "picked_title": "Replace {episodes} with {codec}",
+        "text": "The old versions move to .versions/ and can be switched back. To replace only some, tick them in the table.",
+        "kept_text": "The old versions move to .versions/ and can be switched back.",
+        "button": "Replace all {n} episodes",
+        "picked_button": "Replace the {n} ticked"
+      },
+      "rest": {
+        "pack_drop": "Keep the other {n}",
+        "pack_replace": "Replace the other {n} too"
+      },
+      "pack_version": "pack version",
+      "existing": "current",
+      "from_pack": "from the pack",
+      "running": "Downloading",
+      "decide": "Your call",
+      "suggested": "Suggested",
+      "queued": "Queued; waiting for PikPak to take it.",
+      "sent": "Download {n}, sent {time}: {files} files, {size}. If all arrive it shows under New; if not, under Needs you.",
+      "history": "Downloads",
+      "try": "No. {n}: sent {time}, got {received} of {promised} files",
+      "compare": "Episode by episode",
+      "compact_more": "Episodes and technical details",
+      "column": {
+        "episode": "Episode",
+        "current": "You have",
+        "pack": "Pack",
+        "file": "File"
+      },
+      "file": {
+        "arrived": "Arrived",
+        "missing": "Not given",
+        "official": "In use",
+        "shelf": "Shelf",
+        "rejected": "Rejected"
+      },
+      "no_episode": "Missing",
+      "tick": "Tick {episode}",
+      "guessed": "A file has no usable name. Its size is that of {episodes}, so it counts as it.",
+      "unbound": "The videos of {episodes} were downloaded before the ledger and are not bound yet. A replace binds them; the confirmation lists each file.",
+      "skipped": "The old video of {episodes} cannot be bound ({reason}), so a replace skips it.",
+      "skip": {
+        "ambiguous": "more than one video carries the episode's name",
+        "no_file": "no video with its name in the Season folder",
+        "blocked": "the file cannot be bound now",
+        "size_mismatch": "the file size differs",
+        "id_mismatch": "the file ID differs",
+        "unread": "PikPak could not read the Season folder",
+        "folder": "the Season folder cannot be told",
+        "other": "the file cannot be told"
+      },
+      "bulk": "Keep mine for all {count} packs that lose no episode",
+      "tech": {
+        "torrent": "Torrent",
+        "hash": "hash {hash} · download #{id}",
+        "received": "Files PikPak gave ({n})",
+        "manifest": "The torrent's file list ({n} files, {size} bytes)",
+        "bytes": "{n} bytes",
+        "recheck_hint": "Changed files in PikPak yourself?"
+      },
+      "unwanted": {
+        "title": "Packs you dropped",
+        "since": "dropped {time}, not fetched again"
+      },
+      "confirm": {
+        "title": "Replace {n} episode | Replace {n} episodes",
+        "button": "Replace {n} episode | Replace {n} episodes",
+        "drop": "Drop this pack: the {n} episodes stay as they are, and it is never fetched again.",
+        "drop_gap": "Drop this pack and never fetch it again; {gaps} stay missing.",
+        "trash": "Its inbox videos go to the trash: {n} file(s), {size}.",
+        "stay": "Its inbox videos stay where they are: {n} file(s).",
+        "again": "Download the whole pack again: {files} files, {size}. Your videos are left alone.",
+        "again_wanted": "It also leaves the dropped packs.",
+        "now": "Now (moves to .versions/)",
+        "next": "Becomes",
+        "old_where": "Old versions",
+        "old_text": "The videos above move to .versions/ in the Season folder ({n}). Nothing is deleted.",
+        "back": "Switching back",
+        "back_text": "On the Shelf, choose Switch to this version. Several episodes can be sent at once.",
+        "bind_text": "Downloaded before the ledger: each is first bound to the file listed above, then replaced. An episode whose file no longer matches is skipped; the others go on.",
+        "skip_text": "Skipped: {reason}.",
+        "rest": "Not used",
+        "rest_trash": "{n} file(s), {size}, go to the trash.",
+        "rest_stay": "{n} file(s), {size}, stay in the inbox."
+      },
+      "done": {
+        "dropped": "The {n} episodes are unchanged.",
+        "trashed": " Videos moved to the trash: {n}.",
+        "replaced": "Replaced {n} episode. | Replaced {n} episodes.",
+        "queued": "Already queued.",
+        "again": "Queued to download again."
+      },
+      "code": {
+        "still_downloading": "PikPak is still downloading this task. Decide when it ends.",
+        "trash_unconfirmed": "The inbox folder could not be confirmed in the trash, so nothing changed. Press again later.",
+        "files_left": "The pack is dropped and will not be fetched again, but the inbox folder could not be proven to belong to this download, so it was left alone (see diagnostics).",
+        "partial": "Some episodes did not finish; each is listed below.",
+        "not_bound": "The old video is not bound, so this episode was skipped.",
+        "nothing_picked": "No episode to replace.",
+        "not_stopped": "This download cannot be started again now.",
+        "already_queued": "Already queued.",
+        "filtered": "The rule's filter excludes this pack, so nothing was sent.",
+        "unsendable": "This pack cannot be sent now (check its link and the settings)."
+      }
     },
     "extra_cut": {
       "label": "Other cut",

@@ -1,6 +1,7 @@
 import type {
   AnswerItem,
   BatchItem,
+  PackAnswerItem,
   BatchReply,
   LedgerAttention,
   LedgerDecision,
@@ -82,10 +83,10 @@ export const apiLedger = {
   },
 
   /**
-   * Answers to what waits under Needs you (ops, attempts, subtitles), each
-   * as its own button would run it, in the order sent.
+   * Answers to what waits under Needs you (ops, attempts, subtitles) and to
+   * packs, each as its own button would run it, in the order sent.
    */
-  async answer(items: AnswerItem[]) {
+  async answer(items: (AnswerItem | PackAnswerItem)[]) {
     try {
       const { data } = await axios.post<BatchReply>(
         'api/v1/ledger/answers',

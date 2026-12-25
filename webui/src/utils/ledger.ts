@@ -8,7 +8,9 @@ import type {
   LedgerAction,
   LedgerEpisode,
   LedgerMember,
+  LedgerPack,
   LedgerResult,
+  PackAnswerItem,
   LedgerShow,
   LedgerStep,
   Placement,
@@ -321,8 +323,16 @@ export interface AnswerLine extends LineText {
   item: AnswerItem;
 }
 
+/** A pick on a pack, sent with `POST /ledger/answers`; one per pack. */
+export interface PackLine extends LineText {
+  kind: 'pack';
+  item: PackAnswerItem;
+  /** The pack as the page showed it, for the confirm and the result. */
+  pack: LedgerPack;
+}
+
 /** Every line the one batch bar confirms and sends, whichever tab it is on. */
-export type BatchLine = ChoiceLine | AnswerLine;
+export type BatchLine = ChoiceLine | AnswerLine | PackLine;
 
 export function memberFileName(member: LedgerMember | null): string | null {
   if (!member) return null;

@@ -1,13 +1,18 @@
 <script lang="ts" setup>
-import type { AnswerAction, LedgerAction } from '#/ledger';
+import type { AnswerAction, LedgerAction, PackAction } from '#/ledger';
+import LedgerPackConfirm from './ledger-pack-confirm.vue';
 import { BATCH_LIMIT, type LedgerBatch } from '@/hooks/useLedgerBatch';
-import type { BatchLine } from '@/utils/ledger';
+import type { BatchLine, PackLine } from '@/utils/ledger';
+import { replaceCounts } from '@/utils/ledger-pack';
 
 const props = defineProps<{ batch: LedgerBatch }>();
 
 const { t } = useMyI18n();
 
-const ORDER: readonly (LedgerAction | AnswerAction)[] = [
+const ORDER: readonly (LedgerAction | AnswerAction | PackAction)[] = [
+  'pack_replace',
+  'pack_drop',
+  'pack_redownload',
   'replace',
   'fill',
   'place',
@@ -31,10 +36,31 @@ const DANGER: ReadonlySet<string> = new Set(['reject', 'discard', 'abandon']);
 const lines = computed(() => props.batch.lines.value);
 const sending = computed(() => props.batch.sending.value);
 const verifying = computed(() => props.batch.verifying.value);
+/** How many episodes a pack replace changes and leaves, over every picked pack. */
+function replaced(list: readonly BatchLine[]) {
+  let swapped = 0;
+  let kept = 0;
+  for (const line of list) {
+    if (line.kind !== 'pack' || line.item.action !== 'pack_replace') continue;
+    const counts = replaceCounts(
+      line.pack,
+      line.item.episodes.map((e) => e.slot_id)
+    );
+    swapped += counts.swapped;
+    kept += counts.kept;
+  }
+  return { swapped, kept };
+}
 const summary = computed(() =>
   ORDER.flatMap((action) => {
     const count = lines.value.filter((l) => l.item.action === action).length;
-    return count > 0 ? [t(`ledger.batch.count.${action}`, { n: count })] : [];
+    if (count === 0) return [];
+    return [
+      t(`ledger.batch.count.${action}`, {
+        n: count,
+        ...(action === 'pack_replace' ? replaced(lines.value) : {}),
+      }),
+    ];
   }).join(t('ledger.batch.separator'))
 );
 const tooMany = computed(() => lines.value.length > BATCH_LIMIT);
@@ -42,12 +68,19 @@ const tooMany = computed(() => lines.value.length > BATCH_LIMIT);
 const confirming = ref(false);
 const confirmed = ref<BatchLine[]>([]);
 const swaps = computed(() =>
-  confirmed.value.some(
-    (l) => l.item.action === 'replace' || l.item.action === 'switch'
+  confirmed.value.some((l) =>
+    ['replace', 'switch', 'pack_replace'].includes(l.item.action)
   )
 );
+/** One pack replace alone is asked about as the episodes it changes. */
+const episodes = computed(() => {
+  const [only, ...others] = confirmed.value;
+  return others.length === 0 && only?.item.action === 'pack_replace'
+    ? replaced(confirmed.value).swapped
+    : null;
+});
 
-function text(line: BatchLine) {
+function text(line: Exclude<BatchLine, PackLine>) {
   const action = line.item.action;
   const key =
     action === 'reject'
@@ -147,11 +180,13 @@ watch(verifying, (now) => {
   <ab-popup
     v-model:show="confirming"
     :title="
-      $t(
-        'ledger.batch.confirm_title',
-        { count: confirmed.length },
-        confirmed.length
-      )
+      episodes === null
+        ? $t(
+            'ledger.batch.confirm_title',
+            { count: confirmed.length },
+            confirmed.length
+          )
+        : $t('ledger.pack.confirm.title', { n: episodes }, episodes)
     "
     css="lg-popup w-640 max-w-92vw"
   >
@@ -164,7 +199,8 @@ watch(verifying, (now) => {
           :data-testid="`confirm-${line.key}`"
         >
           <strong>{{ line.title }} {{ line.episode }}</strong>
-          <div>{{ text(line) }}</div>
+          <LedgerPackConfirm v-if="line.kind === 'pack'" :line="line" />
+          <div v-else>{{ text(line) }}</div>
         </li>
       </ol>
       <p v-if="swaps" class="lg-note lg-note--warn" data-testid="swap-risk">
@@ -187,7 +223,11 @@ watch(verifying, (now) => {
           data-testid="ledger-confirm-send"
           @click="send"
         >
-          {{ $t('ledger.batch.confirm', { count: confirmed.length }) }}
+          {{
+            episodes === null
+              ? $t('ledger.batch.confirm', { count: confirmed.length })
+              : $t('ledger.pack.confirm.button', { n: episodes }, episodes)
+          }}
         </button>
       </div>
     </div>

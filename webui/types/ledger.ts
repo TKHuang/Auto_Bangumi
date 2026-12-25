@@ -89,6 +89,8 @@ export interface LedgerMember {
    * the official video: an extra cut, not a new version of the episode.
    */
   extra_cut?: boolean;
+  /** A waiting video a waiting pack's card decides, not the episode list. */
+  in_pack?: boolean;
 }
 
 export interface RejectedMember extends LedgerMember {
@@ -192,8 +194,94 @@ export interface LedgerShow {
 export interface LedgerOverview {
   inbox_path: string | null;
   ledger_enabled: boolean;
+  /** Episodes with a new release plus waiting packs. */
   waiting_count: number;
   shows: LedgerShow[];
+  collections: LedgerPack[];
+}
+
+export type PackStatus =
+  'incomplete' | 'mismatched' | 'downloading' | 'waiting' | 'unwanted';
+
+/** What plays now in one episode of a pack. */
+export interface PackCurrent {
+  name: string | null;
+  size: number | null;
+  codec: string | null;
+  /** The pack's own video: it filled a missing episode. */
+  from_pack: boolean;
+  /** The ledger holds its file; false: a replace binds it first. */
+  bound: boolean;
+  group: string | null;
+}
+
+/** The one file of an old version a replace binds, as the audit showed it. */
+export interface PackBind {
+  member_id: number;
+  file_id: string;
+  name: string;
+  size: number | null;
+  fingerprint: string;
+}
+
+export interface PackEpisode {
+  key: string;
+  label: string;
+  number: number;
+  special: string | null;
+  received: boolean;
+  /** Counted as received by its size alone: shown, never placed by it. */
+  guessed: boolean;
+  state: 'waiting' | 'kept' | 'official' | 'shelf' | 'rejected' | 'none';
+  slot_id: number | null;
+  slot_version: number | null;
+  busy: boolean;
+  /** The pack's video a replace takes. */
+  member_id: number | null;
+  current: PackCurrent | null;
+  bind: PackBind | null;
+  /** Why an unbound old video cannot be bound (`not_audited`: not read yet). */
+  bind_skip: string | null;
+  pack: { codec: string | null; size: number | null };
+}
+
+export interface PackDownload {
+  number: number;
+  attempt_id: number;
+  state: string;
+  sent_at: string | null;
+  received: number;
+  promised: number;
+}
+
+/** A torrent holding several episodes, decided as one thing. */
+export interface LedgerPack {
+  torrent_id: number;
+  torrent_name: string;
+  bangumi_id: number;
+  series_id: number;
+  season: number;
+  title: string;
+  status: PackStatus;
+  /** The newest download: sent back with every answer. */
+  attempt_id: number;
+  attempt_state: string;
+  group_name: string | null;
+  codec: string | null;
+  received: number;
+  promised: number;
+  size: number;
+  episodes: PackEpisode[];
+  received_files: { name: string; size: number | null }[];
+  manifest: { path: string; size: number }[];
+  /** The videos its downloads left in the inbox. */
+  inbox: { files: number; size: number };
+  history: PackDownload[];
+  hash: string;
+  message: string;
+  next_check_at: string | null;
+  can_recheck: boolean;
+  excluded_at: string | null;
 }
 
 export interface LedgerOpSummary {
@@ -355,8 +443,11 @@ export interface LedgerDecision {
   code: string | null;
   detail: string;
   probe?: LegacyProbe;
-  /** What the same request did next: a fill shelves the release's other cuts. */
+  /** What the same request did next: a fill shelves the release's other cuts,
+   * a pack answers episode by episode. */
   followups?: LedgerDecision[];
+  /** Videos a pack's answer put in the trash. */
+  trashed?: number;
 }
 
 export interface BatchItem {
@@ -379,6 +470,26 @@ export interface AnswerItem {
   /** `op_id`, `attempt_id`, or the subtitles' `slot_id`. */
   id: number;
   action: AnswerAction;
+}
+
+export type PackAction = 'pack_drop' | 'pack_replace' | 'pack_redownload';
+
+export interface PackPick {
+  slot_id: number;
+  member_id: number;
+  shown_slot_version: number;
+  bind?: { member_id: number; file_id: string; fingerprint: string };
+}
+
+/** One pack's answer, sent with `POST /ledger/answers` like the others. */
+export interface PackAnswerItem {
+  kind: 'pack';
+  /** `torrent_id`. */
+  id: number;
+  action: PackAction;
+  attempt_id: number;
+  trash: boolean;
+  episodes: PackPick[];
 }
 
 export interface BatchReply {

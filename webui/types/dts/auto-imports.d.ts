@@ -53,6 +53,7 @@ declare global {
   const blockReason: typeof import('../../src/utils/ledger').blockReason
   const bucketOf: typeof import('../../src/utils/ledger').bucketOf
   const canPutBack: typeof import('../../src/utils/ledger').canPutBack
+  const canReplace: typeof import('../../src/utils/ledger-pack').canReplace
   const canWriteMikan: typeof import('../../src/utils/mikan').canWriteMikan
   const cardState: typeof import('../../src/utils/mikan').cardState
   const cardsShown: typeof import('../../src/utils/stale-view').cardsShown
@@ -65,6 +66,7 @@ declare global {
   const createPinia: typeof import('pinia').createPinia
   const customRef: typeof import('vue').customRef
   const decisionRemovesFiles: typeof import('../../src/utils/conflict-batch').decisionRemovesFiles
+  const defaultChoice: typeof import('../../src/utils/ledger-pack').defaultChoice
   const defineAsyncComponent: typeof import('vue').defineAsyncComponent
   const defineComponent: typeof import('vue').defineComponent
   const defineLoader: typeof import('vue-router/auto')['defineLoader']
@@ -72,12 +74,16 @@ declare global {
   const defineStore: typeof import('pinia').defineStore
   const describe: typeof import('vitest').describe
   const effectScope: typeof import('vue').effectScope
+  const episodeList: typeof import('../../src/utils/ledger-pack').episodeList
+  const episodeRange: typeof import('../../src/utils/ledger-pack').episodeRange
   const errorKey: typeof import('../../src/utils/mikan').errorKey
   const expect: typeof import('vitest').expect
   const explainDecision: typeof import('../../src/utils/ledger').explainDecision
+  const explainPack: typeof import('../../src/utils/ledger-pack').explainPack
   const fillBlock: typeof import('../../src/utils/ledger').fillBlock
   const fillOffered: typeof import('../../src/utils/ledger').fillOffered
   const fillSubtitles: typeof import('../../src/utils/ledger').fillSubtitles
+  const filledByPack: typeof import('../../src/utils/ledger-pack').filledByPack
   const filterGroups: typeof import('../../src/utils/mikan').filterGroups
   const formatFileSize: typeof import('../../src/utils/episode-versions').formatFileSize
   const formatLocalTime: typeof import('../../src/utils/episode-versions').formatLocalTime
@@ -112,13 +118,16 @@ declare global {
   const markRaw: typeof import('vue').markRaw
   const memberFileName: typeof import('../../src/utils/ledger').memberFileName
   const mikanDate: typeof import('../../src/utils/mikan').mikanDate
+  const missing: typeof import('../../src/utils/ledger-pack').missing
   const needsBangumiRuleReview: typeof import('../../src/utils/review-status').needsBangumiRuleReview
+  const needsBind: typeof import('../../src/utils/ledger-pack').needsBind
   const needsRelogin: typeof import('../../src/utils/mikan').needsRelogin
   const nextTick: typeof import('vue').nextTick
   const normalizeEpisodeKey: typeof import('../../src/utils/episode-versions').normalizeEpisodeKey
   const noteWrite: typeof import('../../src/utils/fresh-read').noteWrite
   const observedPlace: typeof import('../../src/utils/ledger').observedPlace
   const offeredAnswers: typeof import('../../src/utils/ledger').offeredAnswers
+  const offers: typeof import('../../src/utils/ledger-pack').offers
   const officialNote: typeof import('../../src/utils/ledger').officialNote
   const omit: typeof import('../../src/utils/omit').omit
   const onActivated: typeof import('vue').onActivated
@@ -141,18 +150,23 @@ declare global {
   const openEscapeLayers: typeof import('../../src/hooks/useEscapeLayer').openEscapeLayers
   const openWrite: typeof import('../../src/utils/ledger').openWrite
   const orderedActions: typeof import('../../src/utils/episode-versions').orderedActions
+  const packAnswer: typeof import('../../src/utils/ledger-pack').packAnswer
   const parseApiMessage: typeof import('../../src/utils/rename-conflicts').parseApiMessage
   const parseRenameConflicts: typeof import('../../src/utils/rename-conflicts').parseRenameConflicts
   const parseUtcIso: typeof import('../../src/utils/episode-versions').parseUtcIso
+  const pickedEpisodes: typeof import('../../src/utils/ledger-pack').pickedEpisodes
   const playableState: typeof import('../../src/utils/ledger').playableState
   const posterThumbUrl: typeof import('../../src/utils/poster').posterThumbUrl
   const provide: typeof import('vue').provide
   const pruneAnswers: typeof import('../../src/utils/ledger').pruneAnswers
+  const prunePacks: typeof import('../../src/utils/ledger-pack').prunePacks
   const pruneSelection: typeof import('../../src/utils/ledger').pruneSelection
   const reactive: typeof import('vue').reactive
   const readonly: typeof import('vue').readonly
   const ref: typeof import('vue').ref
   const remedyOf: typeof import('../../src/utils/mikan').remedyOf
+  const replaceCounts: typeof import('../../src/utils/ledger-pack').replaceCounts
+  const replaceable: typeof import('../../src/utils/ledger-pack').replaceable
   const requestsFor: typeof import('../../src/utils/conflict-batch').requestsFor
   const resolveComponent: typeof import('vue').resolveComponent
   const resultTone: typeof import('../../src/utils/ledger').resultTone
@@ -164,6 +178,7 @@ declare global {
   const shallowReactive: typeof import('vue').shallowReactive
   const shallowReadonly: typeof import('vue').shallowReadonly
   const shallowRef: typeof import('vue').shallowRef
+  const skipKey: typeof import('../../src/utils/ledger-pack').skipKey
   const sortDayGroups: typeof import('../../src/utils/mikan').sortDayGroups
   const storeToRefs: typeof import('pinia').storeToRefs
   const subgroupAbState: typeof import('../../src/utils/mikan').subgroupAbState
@@ -183,6 +198,7 @@ declare global {
   const toggleMember: typeof import('../../src/utils/ledger').toggleMember
   const triggerRef: typeof import('vue').triggerRef
   const unref: typeof import('vue').unref
+  const unused: typeof import('../../src/utils/ledger-pack').unused
   const useAction: typeof import('../../src/utils/ledger').useAction
   const useApi: typeof import('../../src/hooks/useApi').useApi
   const useAppInfo: typeof import('../../src/hooks/useAppInfo').useAppInfo
@@ -264,7 +280,10 @@ declare global {
   export type { LedgerError } from '../../src/utils/ledger-errors'
   import('../../src/utils/ledger-errors')
   // @ts-ignore
-  export type { MemberAction, BlockReason, OfficialNote, FillBlock, EpisodePick, Selection, EpisodeEntry, ChoiceLine, AnswerLine, BatchLine, Answers, ResultTone, OpenWrite, Observed, Playable } from '../../src/utils/ledger'
+  export type { PackChoice } from '../../src/utils/ledger-pack'
+  import('../../src/utils/ledger-pack')
+  // @ts-ignore
+  export type { MemberAction, BlockReason, OfficialNote, FillBlock, EpisodePick, Selection, EpisodeEntry, ChoiceLine, AnswerLine, PackLine, BatchLine, Answers, ResultTone, OpenWrite, Observed, Playable } from '../../src/utils/ledger'
   import('../../src/utils/ledger')
   // @ts-ignore
   export type { AbState, CardState, CatalogFilter, ErrorRemedy } from '../../src/utils/mikan'

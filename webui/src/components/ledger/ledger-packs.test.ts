@@ -1,0 +1,385 @@
+// @vitest-environment jsdom
+import { defineComponent, h } from 'vue';
+import { createPinia, setActivePinia } from 'pinia';
+import { type VueWrapper, flushPromises, mount } from '@vue/test-utils';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import LedgerCenter from './ledger-center.vue';
+import {
+  makeAttention,
+  makeDecision,
+  makeEpisode,
+  makeLedgerMember,
+  makePack,
+  makePackEpisode,
+} from './ledger.fixtures';
+import { apiLedger } from '@/api/ledger';
+import { useMyI18n } from '@/hooks/useMyI18n';
+import type { BatchReply, LedgerDecision, LedgerPack } from '#/ledger';
+
+localStorage.setItem('lang', 'zh-CN');
+await useMyI18n().ready;
+
+vi.mock('@/api/ledger', () => ({
+  apiLedger: {
+    overview: vi.fn(),
+    attention: vi.fn(),
+    legacySwaps: vi.fn(),
+    decide: vi.fn(),
+    answer: vi.fn(),
+    auditLegacy: vi.fn(),
+  },
+}));
+vi.mock('@/api/episode-versions', () => ({
+  apiEpisodeVersions: {
+    listConflicts: vi.fn(async () => []),
+    listRenameConflicts: vi.fn(async () => []),
+    listSwaps: vi.fn(async () => []),
+  },
+}));
+vi.mock('@/hooks/useMessage', () => {
+  const message = { success: vi.fn(), error: vi.fn(), warning: vi.fn() };
+  return { useMessage: () => message };
+});
+
+const PopupStub = defineComponent({
+  props: { show: Boolean, title: String },
+  setup(props, { slots }) {
+    return () =>
+      props.show
+        ? h('section', [h('h1', props.title), slots.default?.()])
+        : null;
+  },
+});
+
+const api = vi.mocked(apiLedger);
+
+/** The overview holds these packs and, for each episode, its waiting video. */
+function serve(packs: LedgerPack[]) {
+  const episodes = packs
+    .flatMap((p) => p.episodes)
+    .filter((e) => e.state === 'waiting')
+    .map((e) =>
+      makeEpisode(e.slot_id!, {
+        awaiting: [makeLedgerMember(e.member_id!, { in_pack: true })],
+      })
+    );
+  api.overview.mockResolvedValue({
+    inbox_path: '/Bangumi-dev-inbox',
+    ledger_enabled: true,
+    waiting_count: packs.filter((p) => p.status === 'waiting').length,
+    shows: [
+      {
+        series_id: 1,
+        season: 1,
+        title: '迷宫饭',
+        bangumi_ids: [1],
+        waiting_count: episodes.length,
+        episodes,
+      },
+    ],
+    collections: packs,
+  });
+  api.attention.mockResolvedValue(makeAttention());
+  api.legacySwaps.mockResolvedValue([]);
+}
+
+function answered(...replies: LedgerDecision[]): BatchReply {
+  return {
+    results: replies.map((r) => ({ ...r, http_status: 200 })),
+    summary: {} as BatchReply['summary'],
+  };
+}
+
+async function open(tab?: 'attention' | 'shelf') {
+  const wrapper: VueWrapper = mount(LedgerCenter, {
+    attachTo: document.body,
+    global: {
+      plugins: [useMyI18n().i18n],
+      stubs: { AbPopup: PopupStub },
+    },
+  });
+  await flushPromises();
+  if (tab) await click(wrapper, `tab-${tab}`);
+  return wrapper;
+}
+
+async function click(wrapper: VueWrapper, testid: string) {
+  await wrapper.get(`[data-testid="${testid}"]`).trigger('click');
+  await flushPromises();
+}
+
+async function send(wrapper: VueWrapper) {
+  await click(wrapper, 'ledger-batch-apply');
+  await click(wrapper, 'ledger-confirm-send');
+}
+
+const text = (wrapper: VueWrapper, testid: string) =>
+  wrapper.get(`[data-testid="${testid}"]`).text();
+
+beforeEach(() => {
+  setActivePinia(createPinia());
+  vi.clearAllMocks();
+  api.auditLegacy.mockResolvedValue(makeDecision({ action: 'legacy_audit' }));
+  api.answer.mockResolvedValue(
+    answered(
+      makeDecision({ action: 'pack_drop', slot_id: null, member_id: null })
+    )
+  );
+});
+
+afterEach(() => {
+  document.body.innerHTML = '';
+});
+
+describe('a waiting pack', () => {
+  it('is one card, not one card per episode', async () => {
+    serve([makePack()]);
+    const wrapper = await open();
+
+    expect(wrapper.findAll('article.lg-pack')).toHaveLength(1);
+    expect(wrapper.find('[data-testid^="awaiting-"]').exists()).toBe(false);
+    expect(text(wrapper, 'pack-9')).toContain('第 1～3 集的合集');
+  });
+
+  it('counts one pack in the bar and how many episodes change', async () => {
+    serve([makePack()]);
+    const wrapper = await open();
+
+    await wrapper.get('[data-testid="pack-tick-E02"]').setValue(true);
+    await click(wrapper, 'pack_replace');
+
+    const bar = text(wrapper, 'ledger-batch-bar');
+    expect(bar).toContain('已选 1 项');
+    expect(bar).toContain('换 1 集、保留 2 集');
+  });
+
+  it('lists the files it binds and the episodes it skips before sending', async () => {
+    const unbound = { bound: false } as const;
+    const episodes = [
+      makePackEpisode(1, {
+        current: { ...makePackEpisode(1).current!, ...unbound },
+        bind: {
+          member_id: 101,
+          file_id: 'F1',
+          name: '旧的 01.mp4',
+          size: 100,
+          fingerprint: 'fp1',
+        },
+      }),
+      makePackEpisode(2, {
+        current: { ...makePackEpisode(2).current!, ...unbound },
+        bind_skip: 'ambiguous',
+      }),
+      makePackEpisode(3),
+    ];
+    serve([makePack({ episodes })]);
+    const wrapper = await open();
+
+    await click(wrapper, 'pack_replace');
+    await click(wrapper, 'ledger-batch-apply');
+    const confirm = text(wrapper, 'ledger-confirm');
+    expect(confirm).toContain('旧的 01.mp4');
+    expect(text(wrapper, 'confirm-skip')).toContain('这一集名下不止一个视频');
+    expect(wrapper.find('h1').text()).toBe('确认取代 2 集');
+
+    await click(wrapper, 'ledger-confirm-send');
+    expect(api.answer).toHaveBeenCalledWith([
+      {
+        kind: 'pack',
+        id: 9,
+        action: 'pack_replace',
+        attempt_id: 40,
+        trash: true,
+        episodes: [
+          {
+            slot_id: 1,
+            member_id: 501,
+            shown_slot_version: 2,
+            bind: { member_id: 101, file_id: 'F1', fingerprint: 'fp1' },
+          },
+          { slot_id: 2, member_id: 502, shown_slot_version: 2 },
+          { slot_id: 3, member_id: 503, shown_slot_version: 2 },
+        ],
+      },
+    ]);
+  });
+
+  it('reads the folders it has not looked at when a replace is picked', async () => {
+    const episodes = [
+      makePackEpisode(1, {
+        current: { ...makePackEpisode(1).current!, bound: false },
+        bind_skip: 'not_audited',
+      }),
+      makePackEpisode(2),
+    ];
+    serve([makePack({ episodes })]);
+    const wrapper = await open();
+
+    await click(wrapper, 'pack_replace');
+
+    expect(api.auditLegacy).toHaveBeenCalledExactlyOnceWith(1);
+  });
+
+  it('asks only about the rest when missing episodes were filled', async () => {
+    const filled = makePackEpisode(3, {
+      state: 'official',
+      member_id: null,
+      current: { ...makePackEpisode(3).current!, from_pack: true },
+    });
+    serve([
+      makePack({
+        episodes: [makePackEpisode(1), makePackEpisode(2), filled],
+        inbox: { files: 2, size: 222_000_000 },
+      }),
+    ]);
+    const wrapper = await open();
+
+    const card = text(wrapper, 'pack-9');
+    expect(card).toContain('第 3 集已用合集补上，其他 2 集要换吗？');
+    await click(wrapper, 'pack_drop');
+    await send(wrapper);
+    expect(api.answer).toHaveBeenCalledWith([
+      expect.objectContaining({ action: 'pack_drop', trash: true }),
+    ]);
+  });
+});
+
+describe('a pack PikPak cut short', () => {
+  function short(overrides: Partial<LedgerPack> = {}) {
+    return makePack({
+      status: 'incomplete',
+      attempt_state: 'inventorying',
+      received: 1,
+      promised: 3,
+      episodes: [1, 2, 3].map((n) =>
+        makePackEpisode(n, {
+          state: 'none',
+          member_id: null,
+          received: n === 2,
+          guessed: n === 2,
+        })
+      ),
+      inbox: { files: 1, size: 178_104_299 },
+      ...overrides,
+    });
+  }
+
+  it('says what arrived, that nothing is lost, and drops with the trash ticked', async () => {
+    serve([short()]);
+    const wrapper = await open('attention');
+
+    const card = text(wrapper, 'pack-9');
+    expect(card).toContain('PikPak 只给了 1／3 个文件');
+    expect(card).toContain('不会少任何一集');
+    expect(card).toContain('算作第 2 集');
+    const box = wrapper.get<HTMLInputElement>('[data-testid="pack-trash"]');
+    expect(box.element.checked).toBe(true);
+    await box.setValue(false);
+    await click(wrapper, 'pack_drop');
+    await send(wrapper);
+
+    expect(api.answer).toHaveBeenCalledWith([
+      expect.objectContaining({
+        action: 'pack_drop',
+        trash: false,
+        episodes: [],
+      }),
+    ]);
+    expect(text(wrapper, 'result-pack:9')).toContain('现有 3 集没有变动');
+  });
+
+  it('suggests downloading again when an episode would stay missing', async () => {
+    const episodes = short().episodes;
+    episodes[0] = { ...episodes[0], current: null };
+    serve([short({ episodes })]);
+    const wrapper = await open('attention');
+
+    const card = text(wrapper, 'pack-9');
+    expect(card).toContain('第 1 集还没有正式视频');
+    const buttons = wrapper
+      .get('[data-testid="pack-9"]')
+      .findAll('button')
+      .map((b) => b.attributes('data-testid'));
+    expect(buttons.indexOf('pack_redownload')).toBeLessThan(
+      buttons.indexOf('pack_drop')
+    );
+  });
+
+  it('shows the whole problem when the drive refuses the trash', async () => {
+    serve([short()]);
+    api.answer.mockResolvedValue(
+      answered(
+        makeDecision({
+          status: false,
+          action: 'pack_drop',
+          result: 'waiting',
+          code: 'trash_unconfirmed',
+          slot_id: null,
+          member_id: null,
+        })
+      )
+    );
+    const wrapper = await open('attention');
+
+    await click(wrapper, 'pack_drop');
+    await send(wrapper);
+
+    const result = text(wrapper, 'result-pack:9');
+    expect(result).toContain('没能确认收件匣的文件夹已进回收站');
+    expect(result).not.toContain('没有变动');
+  });
+
+  it('answers two packs that lose no episode together', async () => {
+    serve([short(), short({ torrent_id: 8, attempt_id: 41 })]);
+    const wrapper = await open('attention');
+
+    await click(wrapper, 'bulk-drop-packs');
+    expect(text(wrapper, 'ledger-batch-bar')).toContain('不要合集 2');
+    await send(wrapper);
+
+    expect(api.answer.mock.calls[0][0]).toEqual([
+      expect.objectContaining({ id: 9, action: 'pack_drop' }),
+      expect.objectContaining({ id: 8, action: 'pack_drop' }),
+    ]);
+  });
+});
+
+describe('a dropped pack', () => {
+  it('can be downloaded again from the shelf', async () => {
+    serve([
+      makePack({
+        status: 'unwanted',
+        excluded_at: '2026-12-25T05:05:00',
+        episodes: [makePackEpisode(1), makePackEpisode(2)].map((e) => ({
+          ...e,
+          state: 'rejected' as const,
+        })),
+      }),
+    ]);
+    const wrapper = await open('shelf');
+
+    expect(text(wrapper, 'unwanted-9')).toContain('不会再自动抓');
+    await click(wrapper, 'pack_redownload');
+    await send(wrapper);
+
+    expect(api.answer).toHaveBeenCalledWith([
+      expect.objectContaining({ action: 'pack_redownload', attempt_id: 40 }),
+    ]);
+  });
+});
+
+describe('a pick on a pack', () => {
+  it('is let go when another download of it started', async () => {
+    serve([makePack()]);
+    const wrapper = await open();
+    await click(wrapper, 'pack_replace');
+
+    serve([makePack({ attempt_id: 41 })]);
+    await click(wrapper, 'ledger-refresh');
+
+    expect(wrapper.find('[data-testid="ledger-batch-bar"]').exists()).toBe(
+      false
+    );
+    expect(text(wrapper, 'dropped')).toContain('1');
+  });
+});

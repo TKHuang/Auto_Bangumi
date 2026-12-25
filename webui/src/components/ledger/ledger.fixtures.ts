@@ -5,7 +5,9 @@ import type {
   LedgerFile,
   LedgerMember,
   LedgerOverview,
+  LedgerPack,
   LedgerShow,
+  PackEpisode,
   LedgerStep,
   LegacySwap,
   RejectedMember,
@@ -125,6 +127,7 @@ export function makeOverview(episodes: LedgerEpisode[]): LedgerOverview {
     ledger_enabled: true,
     waiting_count: show.waiting_count,
     shows: [show],
+    collections: [],
   };
 }
 
@@ -302,6 +305,73 @@ export function makeDecision(
     code: null,
     detail: '',
     ...overrides,
+  };
+}
+
+/** Episode `n` of a waiting pack, with a bound video in use. */
+export function makePackEpisode(
+  n: number,
+  overrides: Partial<PackEpisode> = {}
+): PackEpisode {
+  return {
+    key: `E${String(n).padStart(2, '0')}`,
+    label: `第 ${n} 集`,
+    number: n,
+    special: null,
+    received: true,
+    guessed: false,
+    state: 'waiting',
+    slot_id: n,
+    slot_version: 2,
+    busy: false,
+    member_id: 500 + n,
+    current: {
+      name: `迷宫饭 S01E${String(n).padStart(2, '0')}.mkv`,
+      size: 124_000_000,
+      codec: 'AVC 8-bit',
+      from_pack: false,
+      bound: true,
+      group: '字幕组',
+    },
+    bind: null,
+    bind_skip: null,
+    pack: { codec: 'HEVC 10-bit', size: 111_000_000 },
+    ...overrides,
+  };
+}
+
+export function makePack(overrides: Partial<LedgerPack> = {}): LedgerPack {
+  const episodes = overrides.episodes ?? [
+    makePackEpisode(1),
+    makePackEpisode(2),
+    makePackEpisode(3),
+  ];
+  return {
+    torrent_id: 9,
+    torrent_name: '[字幕组] 迷宫饭 01-03 [HEVC 10bit]',
+    bangumi_id: 1,
+    series_id: 1,
+    season: 1,
+    title: '迷宫饭',
+    status: 'waiting',
+    attempt_id: 40,
+    attempt_state: 'complete',
+    group_name: '字幕组',
+    codec: 'HEVC 10-bit',
+    received: episodes.length,
+    promised: episodes.length,
+    size: 333_000_000,
+    received_files: [],
+    manifest: [],
+    inbox: { files: episodes.length, size: 333_000_000 },
+    history: [],
+    hash: 'aaaa',
+    message: '',
+    next_check_at: null,
+    can_recheck: false,
+    excluded_at: null,
+    ...overrides,
+    episodes,
   };
 }
 

@@ -2,6 +2,7 @@
 import type { LedgerOutcome } from '@/hooks/useLedgerBatch';
 import { explainDecision, resultTone } from '@/utils/ledger';
 import type { LedgerError } from '@/utils/ledger-errors';
+import { explainPack } from '@/utils/ledger-pack';
 
 const props = withDefaults(
   defineProps<{
@@ -44,6 +45,16 @@ function explain(outcome: LedgerOutcome) {
   if (subtitleLeft(outcome)) return t('ledger.results.subtitle_left');
   return explainDecision(outcome.reply, t);
 }
+
+/** Each outcome with what it says: a pack's answer adds its episodes' own. */
+const said = computed(() =>
+  ordered.value.map((outcome) => ({
+    outcome,
+    ...(outcome.line.kind === 'pack'
+      ? explainPack(outcome.reply, outcome.line.pack, t)
+      : { text: explain(outcome), problems: [] as string[] }),
+  }))
+);
 
 function tone(outcome: LedgerOutcome) {
   return subtitleLeft(outcome) ? 'warn' : resultTone(outcome.reply.result);
@@ -112,7 +123,7 @@ const failureText = computed(() => {
     <p v-if="failure" class="lg-results__failure">{{ failureText }}</p>
     <ul v-else class="lg-results__list">
       <li
-        v-for="outcome in ordered"
+        v-for="{ outcome, text, problems } in said"
         :key="outcome.line.key"
         class="lg-results__item"
         :data-testid="`result-${outcome.line.key}`"
@@ -128,7 +139,10 @@ const failureText = computed(() => {
               （{{ outcome.line.group }}）
             </template>
           </div>
-          <div class="lg-results__why">{{ explain(outcome) }}</div>
+          <div class="lg-results__why">{{ text }}</div>
+          <ul v-if="problems.length > 0" class="lg-list">
+            <li v-for="problem in problems" :key="problem">{{ problem }}</li>
+          </ul>
           <details v-if="outcome.reply.detail" class="lg-details">
             <summary>{{ $t('ledger.diagnostics') }}</summary>
             <code>{{ outcome.reply.detail }}</code>

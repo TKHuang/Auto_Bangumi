@@ -1,17 +1,26 @@
 <script lang="ts" setup>
-import type { WaitingBinding, WaitingAttempt, WaitingOp } from '#/ledger';
+import type {
+  LedgerEpisode,
+  PackStatus,
+  WaitingBinding,
+  WaitingAttempt,
+  WaitingOp,
+} from '#/ledger';
 import type { RenameConflict, VersionConflict } from '#/episode-version';
 import LedgerAttemptCard from './ledger-attempt-card.vue';
 import LedgerBatchBar from './ledger-batch-bar.vue';
 import LedgerEpisodeCard from './ledger-episode.vue';
 import LedgerLegacy from './ledger-legacy.vue';
 import LedgerOpCard from './ledger-op-card.vue';
+import LedgerPacks from './ledger-packs.vue';
 import LedgerReply from './ledger-reply.vue';
 import LedgerResults from './ledger-results.vue';
 import LedgerSwapCard from './ledger-swap-card.vue';
+import LedgerUnwanted from './ledger-unwanted.vue';
 import { apiLedger } from '@/api/ledger';
 import { useLedgerBatch } from '@/hooks/useLedgerBatch';
 import { type EpisodeEntry, isUnconfirmed, useAction } from '@/utils/ledger';
+import { missing } from '@/utils/ledger-pack';
 
 type Tab = 'new' | 'attention' | 'shelf' | 'legacy' | 'history';
 type ShelfFilter = 'all' | 'cuts' | 'other';
@@ -37,10 +46,12 @@ const {
 const conflictStore = useVersionCenterStore();
 const { conflicts, renameConflicts } = storeToRefs(conflictStore);
 
+const collections = computed(() => overview.value?.collections ?? []);
 const batch = useLedgerBatch(
   () => entries.value,
   () => store.refresh(),
-  () => attention.value
+  () => attention.value,
+  () => collections.value
 );
 const { selection, dropped, sending, outcomes, failure } = batch;
 
@@ -89,8 +100,34 @@ function showsWith(keep: (entry: EpisodeEntry) => boolean) {
   });
 }
 
+/** A waiting pack's videos are decided on its card, not per episode. */
+function outsidePacks(episode: LedgerEpisode): LedgerEpisode {
+  const awaiting = episode.awaiting.filter((m) => !m.in_pack);
+  return awaiting.length === episode.awaiting.length
+    ? episode
+    : { ...episode, awaiting };
+}
+
 const newShows = computed(() =>
-  showsWith(({ episode }) => episode.awaiting.length > 0)
+  showsWith(({ episode }) => episode.awaiting.some((m) => !m.in_pack)).map(
+    (group) => ({ ...group, episodes: group.episodes.map(outsidePacks) })
+  )
+);
+/** The search box filters the New and shelf lists only. */
+function packsOf(searched: boolean, ...statuses: PackStatus[]) {
+  return collections.value.filter(
+    (p) => statuses.includes(p.status) && (!searched || matches(p.title))
+  );
+}
+const waitingPacks = computed(() => packsOf(true, 'waiting'));
+const stoppedPacks = computed(() => packsOf(false, 'incomplete', 'mismatched'));
+const runningPacks = computed(() => packsOf(false, 'downloading'));
+const unwantedPacks = computed(() => packsOf(true, 'unwanted'));
+/** Packs that leave no episode missing when given up: answered together. */
+const droppable = computed(() =>
+  (tab.value === 'new' ? waitingPacks.value : stoppedPacks.value).filter(
+    (p) => missing(p).length === 0
+  )
 );
 const shelfShows = computed(() =>
   showsWith(({ episode }) => {
@@ -230,7 +267,10 @@ const poll = useVisibleInterval(() => store.refresh(), BUSY_POLL, {
 });
 const active = ref(true);
 watch(
-  () => active.value && busy.value.length > 0 && sending.value === 0,
+  () =>
+    active.value &&
+    (busy.value.length > 0 || runningPacks.value.length > 0) &&
+    sending.value === 0,
   (wanted) => (wanted ? poll.resume() : poll.pause()),
   { immediate: true }
 );
@@ -357,6 +397,22 @@ function renameLine(conflict: RenameConflict) {
           {{ $t('ledger.refresh') }}
         </button>
       </div>
+      <div
+        v-if="(tab === 'new' || tab === 'attention') && droppable.length > 1"
+        class="lg-bulk"
+        data-testid="pack-bulk"
+      >
+        <button
+          type="button"
+          class="vs-btn vs-btn--ghost vs-btn--small"
+          :disabled="sending > 0"
+          data-testid="bulk-drop-packs"
+          @click="batch.dropEach(droppable)"
+        >
+          {{ $t('ledger.pack.bulk', { count: droppable.length }) }}
+        </button>
+        <span class="lg-file__meta">{{ $t('ledger.bulk.answer_hint') }}</span>
+      </div>
       <div v-if="tab === 'new' && newEpisodes.length > 0" class="lg-bulk">
         <button
           v-if="extraCuts > 0"
@@ -473,13 +529,21 @@ function renameLine(conflict: RenameConflict) {
       <template v-else-if="tab === 'new' || tab === 'shelf'">
         <div
           v-if="
-            overview && (tab === 'new' ? newShows : shelfShows).length === 0
+            overview &&
+            (tab === 'new' ? newShows : shelfShows).length === 0 &&
+            (tab === 'new' ? waitingPacks : unwantedPacks).length === 0
           "
           class="lg-empty"
           data-testid="ledger-empty"
         >
           {{ $t(search ? 'ledger.empty.search' : `ledger.empty.${tab}`) }}
         </div>
+        <LedgerPacks
+          v-if="tab === 'new'"
+          :packs="waitingPacks"
+          :batch="batch"
+          by-show
+        />
         <section
           v-for="group in tab === 'new' ? newShows : shelfShows"
           :key="`${group.show.series_id}-${group.show.season}`"
@@ -505,22 +569,45 @@ function renameLine(conflict: RenameConflict) {
             @attention="open('attention')"
           />
         </section>
+        <LedgerUnwanted
+          v-if="tab === 'shelf' && unwantedPacks.length > 0"
+          :packs="unwantedPacks"
+          :batch="batch"
+        />
       </template>
 
       <template v-else-if="tab === 'attention'">
         <div
-          v-if="attention && attentionCount === 0 && processing.length === 0"
+          v-if="
+            attention &&
+            attentionCount === 0 &&
+            processing.length === 0 &&
+            runningPacks.length === 0
+          "
           class="lg-empty"
           data-testid="ledger-empty"
         >
           {{ $t('ledger.empty.attention') }}
         </div>
         <section
-          v-if="processing.length > 0"
+          v-if="stoppedPacks.length > 0"
+          class="lg-show"
+          data-testid="stopped-packs"
+        >
+          <h2 class="lg-show__title">{{ $t('ledger.section.packs') }}</h2>
+          <LedgerPacks
+            :packs="stoppedPacks"
+            :batch="batch"
+            :compact="stoppedPacks.length > 1"
+          />
+        </section>
+        <section
+          v-if="processing.length > 0 || runningPacks.length > 0"
           class="lg-show"
           data-testid="processing"
         >
           <h2 class="lg-show__title">{{ $t('ledger.section.processing') }}</h2>
+          <LedgerPacks :packs="runningPacks" :batch="batch" />
           <article
             v-for="item in processing"
             :key="item.episode.slot_id"
