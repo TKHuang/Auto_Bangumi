@@ -555,6 +555,24 @@ export function unrecordedStep(op: WaitingOp): LedgerStep | null {
   return op.steps.find((s) => s.seq === Number(found?.[1])) ?? null;
 }
 
+/**
+ * Whether such an op has every step verified and lacks only its closing
+ * record: a retry then writes that record and reads no file.
+ */
+export function onlyEndMissing(op: WaitingOp): boolean {
+  return (
+    isWriteLost(op) &&
+    op.steps
+      .filter((s) => (s.compensates !== null) === op.rolling_back)
+      .every(
+        (s) =>
+          s.state === 'verified' ||
+          s.state === 'skipped' ||
+          (s.state === 'failed' && !s.required)
+      )
+  );
+}
+
 export type Observed =
   | { where: 'trash' | 'gone' | 'unreadable' | 'elsewhere' }
   | {
@@ -647,6 +665,32 @@ export function observedPlace(
     return { where: 'recorded', placement: file.placement };
   }
   return { where: 'elsewhere' };
+}
+
+/** The step a file of an op is on: in flight, else the first not done. */
+export function currentStep(steps: LedgerStep[]): LedgerStep {
+  return (
+    steps.find((s) => s.state === 'sent') ??
+    steps.find((s) => s.state === 'failed') ??
+    steps.find((s) => s.state === 'pending') ??
+    steps.at(-1)!
+  );
+}
+
+/**
+ * Whether the old video is in the holding folder: the ledger has it there
+ * (`in_recovery`) and the last read did not find it anywhere else.
+ */
+export function oldIsHeld(
+  op: WaitingOp,
+  seasonFolders: ReadonlySet<string> = new Set()
+): boolean {
+  return op.in_recovery.some((ref) => {
+    const steps = op.steps.filter((s) => s.file.file_ref === ref);
+    if (steps.length === 0) return false;
+    const seen = observedPlace(op, currentStep(steps), seasonFolders);
+    return 'placement' in seen && seen.placement === 'recovery';
+  });
 }
 
 /** The folders a season's other official videos were last read in. */

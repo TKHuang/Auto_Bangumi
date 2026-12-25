@@ -6,9 +6,12 @@ import {
   type EpisodeEntry,
   KNOWN_CODES,
   canPutBack,
+  currentStep,
   isUnconfirmed,
   isWriteLost,
   observedPlace,
+  oldIsHeld,
+  onlyEndMissing,
   playableState,
   seasonFoldersOf,
   unrecordedStep,
@@ -33,6 +36,9 @@ const { t } = useMyI18n();
 
 const unconfirmed = computed(() => isUnconfirmed(props.op));
 const writeLost = computed(() => isWriteLost(props.op));
+const endMissing = computed(() => onlyEndMissing(props.op));
+const seasons = computed(() => seasonFoldersOf(props.entry?.show));
+const oldHeld = computed(() => oldIsHeld(props.op, seasons.value));
 const historical = computed(() => props.op.kind === 'restore');
 const playable = computed(() => playableState(props.op));
 const running = computed(
@@ -67,6 +73,9 @@ const playableText = computed(() => {
   if (historical.value && playable.value === 'vacant') {
     return t('ledger.playable.vacant_restore');
   }
+  if (playable.value === 'vacant' && !oldHeld.value) {
+    return t('ledger.playable.vacant_moved');
+  }
   return t(`ledger.playable.${playable.value}`);
 });
 
@@ -85,7 +94,6 @@ const inherited = computed(() =>
 );
 
 const files = computed(() => {
-  const seasons = seasonFoldersOf(props.entry?.show);
   const arrived = unrecordedStep(props.op);
   const byFile = new Map<number, LedgerStep[]>();
   for (const step of props.op.steps) {
@@ -94,13 +102,8 @@ const files = computed(() => {
     byFile.set(step.file.file_ref, steps);
   }
   return [...byFile.values()].map((steps) => {
-    // The step the file is on: the one in flight, else the first not done.
-    const current =
-      steps.find((s) => s.state === 'sent') ??
-      steps.find((s) => s.state === 'failed') ??
-      steps.find((s) => s.state === 'pending') ??
-      steps.at(-1)!;
-    const seen = observedPlace(props.op, current, seasons);
+    const current = currentStep(steps);
+    const seen = observedPlace(props.op, current, seasons.value);
     const observed =
       'placement' in seen
         ? t(`ledger.observed.${seen.where}`, {
@@ -227,7 +230,7 @@ const files = computed(() => {
     <div v-if="op.rolling_back" class="lg-note">
       {{ $t('ledger.op.rolling_back') }}
     </div>
-    <div v-if="!unconfirmed && op.in_recovery.length > 0" class="lg-note">
+    <div v-if="!unconfirmed && oldHeld" class="lg-note">
       {{ $t('ledger.op.in_recovery') }}
     </div>
 
@@ -317,7 +320,13 @@ const files = computed(() => {
         {{ $t('ledger.op.retry_hint') }}
       </span>
       <span v-else-if="writeLost" class="lg-file__meta">
-        {{ $t('ledger.op.write_lost.retry_hint') }}
+        {{
+          $t(
+            endMissing
+              ? 'ledger.op.write_lost.end_hint'
+              : 'ledger.op.write_lost.retry_hint'
+          )
+        }}
       </span>
     </div>
     <LedgerReply :reply="reply" :held-in-recovery="heldInRecovery" />

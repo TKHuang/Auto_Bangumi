@@ -64,6 +64,7 @@ declare global {
   const copyText: typeof import('../../src/utils/mikan').copyText
   const createApp: typeof import('vue').createApp
   const createPinia: typeof import('pinia').createPinia
+  const currentStep: typeof import('../../src/utils/ledger').currentStep
   const customRef: typeof import('vue').customRef
   const decisionRemovesFiles: typeof import('../../src/utils/conflict-batch').decisionRemovesFiles
   const defaultChoice: typeof import('../../src/utils/ledger-pack').defaultChoice
@@ -131,6 +132,7 @@ declare global {
   const offeredAnswers: typeof import('../../src/utils/ledger').offeredAnswers
   const offers: typeof import('../../src/utils/ledger-pack').offers
   const officialNote: typeof import('../../src/utils/ledger').officialNote
+  const oldIsHeld: typeof import('../../src/utils/ledger').oldIsHeld
   const omit: typeof import('../../src/utils/omit').omit
   const onActivated: typeof import('vue').onActivated
   const onBeforeMount: typeof import('vue').onBeforeMount
@@ -149,6 +151,7 @@ declare global {
   const onUnmounted: typeof import('vue').onUnmounted
   const onUpdated: typeof import('vue').onUpdated
   const onWatcherCleanup: typeof import('vue').onWatcherCleanup
+  const onlyEndMissing: typeof import('../../src/utils/ledger').onlyEndMissing
   const openEscapeLayers: typeof import('../../src/hooks/useEscapeLayer').openEscapeLayers
   const openWrite: typeof import('../../src/utils/ledger').openWrite
   const orderedActions: typeof import('../../src/utils/episode-versions').orderedActions

@@ -1237,6 +1237,7 @@
       "old_unconfirmed": "Unknown: the video in use may still be in the Season folder, or may already (or later) be moved to the holding folder.",
       "new_unconfirmed": "Unknown: the old video is verified in the holding folder; the new one cannot yet be counted as in the Season folder. See where each file was last read.",
       "vacant": "Ledger record: the Season folder has no verified video of this episode now. The old one is in the holding folder, not deleted.",
+      "vacant_moved": "Ledger record: the Season folder has no verified official video of this episode now. Where the old video was last read is listed below.",
       "vacant_restore": "Ledger record: this episode has no verified video now; the one to restore is not back yet.",
       "restore_unconfirmed": "Unknown: the file may still be in the trash or may already show in the Season folder. Showing there does not mean the restore finished.",
       "not_placed": "Ledger record: the new download is not under the official name yet.",
@@ -1308,7 +1309,8 @@
       "write_lost": {
         "title": "The database did not save the record of this operation, so it stopped here and is not finished.",
         "body": "No video was lost because of it. Nothing moves these files again until you press Retry; where each one is is listed below.",
-        "retry_hint": "Reads the files first: one already in place is not moved again, only recorded, then the remaining steps finish. If it stops here again, restart AutoBangumi and try once more."
+        "retry_hint": "Reads the files first: one already in place is not moved again, only recorded, then the remaining steps finish. If it stops here again, restart AutoBangumi and try once more.",
+        "end_hint": "Every step is already verified: Retry only adds the closing record and reads or moves no file. If it stops here again, restart AutoBangumi and try once more."
       },
       "name_taken": {
         "title": "A file named “{name}” already exists in the season folder.",
