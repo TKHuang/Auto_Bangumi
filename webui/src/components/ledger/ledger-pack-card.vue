@@ -280,7 +280,11 @@ const newestSent = computed(() =>
           {{ pack.title }} {{ $t('ledger.season', { season: pack.season }) }}
         </div>
         <h3 class="lg-pack__title">{{ headline }}</h3>
-        <div v-if="compact" class="lg-file__meta">{{ banner.text }}</div>
+        <template v-if="compact">
+          <!-- Two packs of a show read alike but for their torrent. -->
+          <div class="lg-file__name">{{ pack.torrent_name }}</div>
+          <div class="lg-file__meta">{{ banner.text }}</div>
+        </template>
       </div>
       <span
         v-if="!compact"
