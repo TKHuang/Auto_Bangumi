@@ -405,6 +405,41 @@ describe('a pack PikPak cut short', () => {
     expect(result).not.toContain('没有变动');
   });
 
+  it('lets the owner keep the files of one of several stopped packs', async () => {
+    serve([short(), short({ torrent_id: 8, attempt_id: 41 })]);
+    const wrapper = await open('attention');
+    const card = wrapper.get('[data-testid="pack-9"]');
+    const boxes = card.findAll<HTMLInputElement>('[data-testid="pack-trash"]');
+    expect(boxes).toHaveLength(1);
+    expect(boxes[0].element.closest('details')).toBeNull();
+    expect(boxes[0].element.checked).toBe(true);
+
+    await boxes[0].setValue(false);
+    await click(wrapper, 'bulk-drop-packs');
+    await click(wrapper, 'ledger-batch-apply');
+    expect(text(wrapper, 'confirm-pack:9')).toContain('1 个文件留着不动');
+    expect(text(wrapper, 'confirm-pack:8')).toContain('丢进回收站');
+    await click(wrapper, 'ledger-confirm-send');
+
+    expect(api.answer.mock.calls[0][0]).toEqual([
+      expect.objectContaining({ id: 9, action: 'pack_drop', files: null }),
+      expect.objectContaining({ id: 8, action: 'pack_drop', files: ['H1'] }),
+    ]);
+  });
+
+  it('lets the owner skip the trash when no file is seen to go', async () => {
+    serve([short({ inbox: [], received: 0 })]);
+    const wrapper = await open('attention');
+
+    await wrapper.get('[data-testid="pack-trash"]').setValue(false);
+    await click(wrapper, 'pack_drop');
+    await send(wrapper);
+
+    expect(api.answer).toHaveBeenCalledWith([
+      expect.objectContaining({ action: 'pack_drop', files: null }),
+    ]);
+  });
+
   it('answers two packs that lose no episode together', async () => {
     serve([short(), short({ torrent_id: 8, attempt_id: 41 })]);
     const wrapper = await open('attention');

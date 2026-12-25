@@ -310,6 +310,17 @@ const newestSent = computed(() =>
       </div>
     </header>
 
+    <label v-if="compact && trashInbox" class="lg-pack__check">
+      <input
+        type="checkbox"
+        :checked="choice.trash"
+        :disabled="locked"
+        data-testid="pack-trash"
+        @change="emit('trash', ($event.target as HTMLInputElement).checked)"
+      />
+      {{ trashInbox }}
+    </label>
+
     <component
       :is="compact ? 'details' : 'div'"
       class="lg-pack__body"
