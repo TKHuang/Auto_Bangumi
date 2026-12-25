@@ -1,0 +1,8 @@
+OnlyOwnDownloadTrashed pass
+DoneMeansTrashed pass
+OneLiveAttempt pass
+NeverStuck pass
+NeverDroppedClean fail
+NeverLeftSomething fail
+NeverRequeued fail
+NeverDroppedAfterRedownload fail

@@ -242,15 +242,15 @@ class PackActions:
         entry = (await self.drive.stat(folder)).entry
         if entry is None or entry.name != str(attempt.id):
             return None, "its folder was renamed"
+        if await self._task_runs(attempt):
+            # An abandoned download may still write into its folder.
+            return None, "its task still runs"
         listing = await self.drive.walk(folder)
         if not listing.exhaustive:
             raise DriveError(f"the folder of attempt {attempt.id} is not listed in full")
         files = [e for _, e in listing.files()]
         if not files:
             return None, None
-        if await self._task_runs(attempt):
-            # An abandoned download may still be writing into its folder.
-            return None, "its task still runs"
         note = InventoryNote.read(attempt.problem_detail)
         root = attempt.root_file_id
         entries = {e.file_id: e for _, e in listing.entries}

@@ -259,7 +259,8 @@ async def test_redownload_after_dropping_a_pack_that_had_arrived_queues_it(ow, w
     assert await _waiting_to_send(ow) == [torrent.id]
 
 
-async def test_the_folder_of_a_download_that_still_runs_is_left(ow, woken):
+@pytest.mark.parametrize("emptied", [False, True])
+async def test_the_folder_of_a_download_that_still_runs_is_left(ow, woken, emptied):
     torrent, first = await _stopped_short(ow)
     task_id = (await ow.attempt(first)).pikpak_task_id
     task = ow.drive.tasks[task_id]
@@ -269,12 +270,17 @@ async def test_the_folder_of_a_download_that_still_runs_is_left(ow, woken):
     ow.drive.tasks[task_id] = task
     folder = (await ow.attempt(first)).inbox_folder_id
     held = [e.file_id for _, e in (await ow.drive.walk(folder)).files()]
+    assert held
+    if emptied:  # nothing in it yet, but the task may write
+        for file_id in held:
+            await ow.drive.trash(file_id)
+        held = []
 
     reply = await ow.one("drop", await ow.the_pack())
 
     assert (reply.result.value, reply.code) == ("needs_owner", "files_left")
     assert f"a/{first}: its task still runs" in reply.detail
-    assert held and [e.file_id for _, e in (await ow.drive.walk(folder)).files()] == held
+    assert [e.file_id for _, e in (await ow.drive.walk(folder)).files()] == held
 
 
 async def test_a_redownload_its_rule_refuses_changes_nothing(ow, woken):
