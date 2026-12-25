@@ -10,11 +10,13 @@ one the owner had already taken out of the inbox is neither.
 
 * ``pack_drop`` (keep what plays, not this pack): its waiting videos are rejected
   or set aside; a pack that stopped short has its downloads given up
-  (abandoned) and the confirmed files of each trashed in the inbox. Only in a
-  folder still ``<inbox>/a/<attempt id>`` whose task no longer runs, and only
-  a file proven the download's: recorded in the ledger, or under the task's
-  root and named by the info-hash with the size of one manifest entry. The
-  answer names what else the folder holds (``files_left``).
+  (abandoned) and the confirmed files of each trashed in the inbox. A task read
+  as running refuses it (``still_downloading``); one that cannot be read stops
+  only a drop that trashes. A file goes only in a folder still
+  ``<inbox>/a/<attempt id>`` whose task no longer runs, and only when proven
+  the download's: recorded in the ledger, or under the task's root and named by
+  the info-hash with the size of one manifest entry. The answer names what else
+  the folder holds (``files_left``).
 
   Not listed never means gone. A file the ledger recorded or an inventory
   once saw, and the task's root, are read by ID when the listing leaves them
@@ -229,7 +231,7 @@ class PackActions:
         stopped = pack.status != "waiting"
         for attempt in pack.attempts:
             live = AttemptState(attempt.state) in (AttemptState.DOWNLOADING, AttemptState.INVENTORYING)
-            if stopped and live and await self.attempts.inbox.task_writes(attempt.id):
+            if stopped and live and await self._runs(attempt, item):
                 raise _Refused(Result.REFUSED, "still_downloading")
         files = [f for f in pack.inbox if f.id in counted]
         downloads: list[_Download] = []
@@ -261,6 +263,18 @@ class PackActions:
             return _reply(item, Result.NEEDS_OWNER, "files_left", "; ".join([*left, *filter(None, [stays])]), episodes,
                           trashed)
         return _reply(item, *_all_trashed(stays), stays, episodes, trashed)
+
+    async def _runs(self, attempt: DownloadAttempt, item: PackItem) -> bool:
+        """Whether the task list shows the attempt's task still running. A
+        list that cannot be read stops only a drop that trashes: one that
+        keeps every file writes nothing to the cloud."""
+        try:
+            return bool(await self.attempts.inbox.task_writes(attempt.id))
+        except DriveError as e:
+            if item.files is not None:
+                raise
+            logger.info("[pack] drop of torrent %s keeps its files; its task is not read: %s", item.torrent_id, e)
+            return False
 
     async def _discard(self, episodes: Sequence[PackEpisode], files: Sequence[PackFile]) -> list[Decision]:
         """The waiting and kept videos of these episodes: the ones among
