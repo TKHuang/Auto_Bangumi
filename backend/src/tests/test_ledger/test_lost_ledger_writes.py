@@ -10,9 +10,13 @@ missing."""
 
 from __future__ import annotations
 
+import asyncio
+from types import SimpleNamespace
+
 import pytest
 from sqlalchemy import text
 
+from module.conf import settings
 from module.domain.ledger_states import (
     FileKind,
     MemberDisposition,
@@ -21,6 +25,7 @@ from module.domain.ledger_states import (
     StepState,
     TargetState,
 )
+from module.domain.models.bangumi import Bangumi
 from module.domain.models.episode_version import EpisodeSlot
 from module.domain.models.ledger import CloudFile, LedgerOp
 from module.domain.models.torrent import RenameStatus
@@ -30,11 +35,14 @@ from tests.fake_drive import Crash
 from tests.inbox_helpers import INBOX, ledger_session
 from tests.ledger_ops_helpers import Owner
 from tests.pack_helpers import Packs
+from tests.test_ledger import test_u5a_fix1
 from tests.test_ledger.test_rc01_rc14_u5a import official_of, waiting_release
 from tests.tidy_helpers import SEASON
 
 VERSIONS = f"{SEASON}/.versions"
 LOST = "ledger_write_lost"
+
+deletes = test_u5a_fix1.deletes
 
 
 @pytest.fixture
@@ -54,13 +62,17 @@ async def heal(ow) -> None:
     await ow.session.commit()
 
 
+def kept(row, *names):
+    """The row's values: a turn that rolls back expires the rows themselves."""
+    return SimpleNamespace(**{name: getattr(row, name) for name in ("id", *names)})
+
+
 async def ready(ow):
-    """E03 plays A's video, B's waits: ``(slot, member, old, new, torrent)``,
-    the files as ``cloud_file`` rows."""
+    """E03 plays A's video, B's waits: ``(slot, member, old, new, torrent)``."""
     _, later, attempt, slot, member = await waiting_release(ow)
     (old,) = await official_of(ow, slot.id)
     (new,) = [r for r in await ow.ledger(attempt) if r.kind is FileKind.VIDEO]
-    return slot, member, old, new, later
+    return kept(slot, "version"), kept(member), kept(old, "file_id"), kept(new, "file_id"), kept(later)
 
 
 async def one(ow, model, row_id):
@@ -292,10 +304,11 @@ async def test_a_replace_with_every_write_in_place_is_not_stopped(ow):
 async def test_one_episode_of_a_pack_that_stops_leaves_the_others_done(tmp_path):
     async with ledger_session(tmp_path / "pack.db") as session:
         ow = Packs(session)
-        old = await ow.old_season()
+        old = {n: SimpleNamespace(file_id=o.file_id) for n, o in (await ow.old_season()).items()}
         attempt_id = await ow.full(await ow.pack())
         slots = {n: (await ow.slot(f"E{n:02d}")).id for n in (1, 2, 3, 4)}
-        new = {n: row for row in await ow.ledger(attempt_id) for n in slots if row.slot_id == slots[n]}
+        new = {n: kept(row, "file_id") for row in await ow.ledger(attempt_id) for n in slots
+               if row.slot_id == slots[n]}
         await lose(ow, "cloud_file", f"OLD.id = {new[2].id} AND OLD.placement = 'prepared'")
         pack = await ow.the_pack()
 
@@ -316,3 +329,100 @@ async def test_one_episode_of_a_pack_that_stops_leaves_the_others_done(tmp_path)
         assert {args[0] for _, args in ow.drive.write_calls[writes:]} == {old[2].file_id}
         assert ow.drive.path_of(old[2].file_id) == f"{VERSIONS}/Show S01E02 - Previous.mkv"
         assert await ow.card() == (4, 4)
+
+
+async def test_one_reject_of_a_dropped_pack_that_stops_leaves_the_others_done(tmp_path):
+    async with ledger_session(tmp_path / "drop.db") as session:
+        ow = Packs(session)
+        await ow.old_season()
+        attempt_id = await ow.full(await ow.pack())
+        slot_id = (await ow.slot("E02")).id
+        new = {row.slot_id: kept(row, "file_id") for row in await ow.ledger(attempt_id)}
+        await lose(ow, "cloud_file", f"OLD.id = {new[slot_id].id} AND NEW.placement = 'trash'")
+
+        reply = await ow.one("drop", await ow.the_pack())
+
+        assert (reply.result.value, reply.code) == ("needs_owner", "partial")
+        assert [(d["slot_id"], d["code"]) for d in reply.followups if d["result"] != "done"] == [(slot_id, LOST)]
+        assert {(await one(ow, CloudFile, r.id)).placement for s, r in new.items() if s != slot_id} == {
+            Placement.TRASH}
+
+
+async def test_a_delete_with_a_lost_record_keeps_the_card_until_the_retry(ow, deletes, monkeypatch):
+    monkeypatch.setattr(settings.downloader, "type", "pikpak")
+    torrent, attempt = await ow.placed()
+    card = torrent.bangumi_id
+    (video,) = [kept(r, "file_id") for r in await ow.ledger(attempt)]
+    await lose(ow, "cloud_file", f"OLD.id = {video.id} AND NEW.placement = 'trash'")
+    answer = await deletes(card)
+    assert not answer.status and await ow.rows(Bangumi, Bangumi.id == card)
+    op = await last_op(ow)
+    assert (op.state, op.error_code) == (OpState.NEEDS_OWNER, LOST)
+    await heal(ow)
+    assert (await ow.op("retry", op.id)).result is Result.DONE
+    assert trashes(ow) == [(video.file_id,)]
+    assert (await deletes(card)).status
+
+
+async def test_a_retry_that_could_not_be_noted_never_goes_past_its_step(ow):
+    """The old video never goes to the shelf over a step the retry skipped."""
+    slot, member, old, new, later = await ready(ow)
+    planted = []
+
+    def take_name(name, args):
+        if name == "move" and args[0] == old.file_id and not planted:
+            planted.append(ow.drive.put_file(ow.folder(VERSIONS), "Show S01E03 - Previous.mkv", size=3))
+
+    ow.drive.on_call = take_name
+    decision = await ow.op("replace", slot.id, member.id, slot.version)
+    ow.drive.on_call = None
+    assert (decision.result, decision.code) == (Result.NEEDS_OWNER, "name_taken")
+    op_id, writes = (await last_op(ow)).id, len(ow.drive.write_calls)
+    ow.drive.vanish(planted[0])
+    await lose(ow, "ledger_step", "OLD.state = 'failed' AND NEW.state = 'sent'")
+    again = await ow.op("retry", op_id)
+    assert (again.result, again.code) == (Result.NEEDS_OWNER, "name_taken")
+    assert (await last_op(ow)).state is OpState.NEEDS_OWNER and len(ow.drive.write_calls) == writes
+    await heal(ow)
+    assert (await ow.op("retry", op_id)).result is Result.DONE
+    await assert_replaced(ow, slot, old, new, later)
+
+
+async def test_a_subtitle_failure_that_could_not_be_noted_stops_instead_of_trying_for_ever(ow):
+    stem = "[A] Show - 03 [1080p]"
+    ow.drive.put_file(await ow.drive.ensure_folder(SEASON), "Show S01E03.tc.ass", size=1)
+    _, attempt = await ow.single(stem, files={f"{stem}.mkv": (700, "video/x-matroska"),
+                                              f"{stem}.tc.ass": (9, "text/x-ass")})
+    await lose(ow, "ledger_step", "NEW.state = 'failed'")
+    async with asyncio.timeout(10):
+        await ow.tidy_attempt(attempt)
+    op = await last_op(ow)
+    assert (op.state, op.error_code) == (OpState.NEEDS_OWNER, LOST)
+    assert ow.names(SEASON).count("Show S01E03.mkv") == 1
+    await heal(ow)
+    assert (await ow.op("retry", op.id)).result is Result.DONE
+
+
+async def test_a_stop_that_could_not_be_noted_leaves_its_step_open_for_the_next_pass(ow):
+    """A failed step of an op that is not stopped would never run again, and
+    the owner would never be asked."""
+    slot, member, old, new, later = await ready(ow)
+    planted = []
+
+    def take_name(name, args):
+        if name == "move" and args[0] == old.file_id and not planted:
+            planted.append(ow.drive.put_file(ow.folder(VERSIONS), "Show S01E03 - Previous.mkv", size=3))
+
+    ow.drive.on_call = take_name
+    await lose(ow, "ledger_op", "NEW.state = 'needs_owner'")
+    decision = await ow.op("replace", slot.id, member.id, slot.version)
+    ow.drive.on_call = None
+    assert decision.result is Result.WAITING
+    writes = len(ow.drive.write_calls)
+    await ow.executor.recover_running_ops()
+    assert (await last_op(ow)).state is OpState.PLACED and len(ow.drive.write_calls) == writes
+    await heal(ow)
+    ow.drive.vanish(planted[0])
+    await ow.executor.recover_running_ops()
+    assert (await last_op(ow)).state is OpState.COMMITTED
+    await assert_replaced(ow, slot, old, new, later)

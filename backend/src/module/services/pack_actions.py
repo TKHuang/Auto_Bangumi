@@ -45,7 +45,14 @@ from __future__ import annotations
 
 import asyncio
 import logging
-from collections.abc import AsyncIterator, Awaitable, Callable, Collection, Sequence
+from collections.abc import (
+    AsyncIterator,
+    Awaitable,
+    Callable,
+    Collection,
+    Mapping,
+    Sequence,
+)
 from contextlib import asynccontextmanager
 from dataclasses import dataclass, field
 from enum import Enum
@@ -246,7 +253,7 @@ class PackActions:
                         raise _Refused(Result.WAITING, "trash_unconfirmed",
                                        f"the trash of {file_id} in a/{download.attempt.id} does not read back yet")
         # A pack that stopped short may still hold videos of an earlier download.
-        episodes = await self._discard(pack.episodes, files)
+        episodes = await self._discard(_by_slot(pack), files)
         rejected, stays = await self._outcome(item, pack, {i for d in downloads for i in d.settled})
         trashed = sum(len(d.trash) + d.trashed for d in downloads) + rejected
         if any(d.result not in _FINE for d in episodes):
@@ -276,20 +283,20 @@ class PackActions:
             logger.info("[pack] drop of torrent %s keeps its files; its task is not read: %s", item.torrent_id, e)
             return False
 
-    async def _discard(self, episodes: Sequence[PackEpisode], files: Sequence[PackFile]) -> list[Decision]:
+    async def _discard(self, episodes: Mapping[int, PackEpisode], files: Sequence[PackFile]) -> list[Decision]:
         """The waiting and kept videos of these episodes: the ones among
         ``files`` rejected (to the trash with the subtitles in ``files``,
         taken back from the shelf tab), the others set aside."""
         rejected, ids = {f.member_id for f in files if f.member_id}, {f.file_id for f in files}
         results = []
-        for episode in episodes:
-            if episode.slot is None or episode.member_id is None:
+        for slot_id, episode in episodes.items():
+            if episode.member_id is None:
                 continue
             for member_id in (episode.member_id, *episode.others):
                 if member_id in rejected:
-                    results.append(await self.ops.reject(episode.slot.id, member_id, None, only=ids))
+                    results.append(await self.ops.reject(slot_id, member_id, None, only=ids))
                 else:
-                    results.append(await self.ops.keep(episode.slot.id, member_id, None))
+                    results.append(await self.ops.keep(slot_id, member_id, None))
         return results
 
     async def _outcome(self, item: PackItem, pack: Pack, settled: Collection[str] = ()) -> tuple[int, str]:
@@ -468,9 +475,9 @@ class PackActions:
         picks = {p.slot_id: p for p in item.episodes}
         if not picks:
             raise _Refused(Result.REFUSED, "nothing_picked")
-        results = [await self._replace_one(e, picks[e.slot.id])
-                   for e in pack.episodes if e.slot is not None and e.slot.id in picks]
-        others = [e for e in pack.episodes if e.slot is not None and e.slot.id not in picks]
+        episodes = _by_slot(pack)
+        results = [await self._replace_one(e, picks[slot_id]) for slot_id, e in episodes.items() if slot_id in picks]
+        others = {slot_id: e for slot_id, e in episodes.items() if slot_id not in picks}
         files = [f for f in pack.inbox if f.spare and f.slot_id not in picks and f.id in (item.files or ())]
         discarded = await self._discard(others, files)
         trashed, stays = await self._outcome(item, pack)
@@ -526,6 +533,12 @@ class PackActions:
                 raise _Refused(Result.REFUSED, refused)
         wake_inbox_dispatch([item.torrent_id])
         return _reply(item, Result.DONE)
+
+
+def _by_slot(pack: Pack) -> dict[int, PackEpisode]:
+    """The pack's episodes by slot ID, read before its first op: an op that
+    stops may roll its turn back, which expires every row read so far."""
+    return {e.slot.id: e for e in pack.episodes if e.slot is not None}
 
 
 def _under(entries: dict[str, CloudEntry], entry: CloudEntry, root: str) -> bool:

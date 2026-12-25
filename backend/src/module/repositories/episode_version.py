@@ -339,17 +339,17 @@ class EpisodeVersionRepository:
         """Pin ``member_id``, or follow the latest again when it is None."""
         return await self._update_slot(slot_id, expected_version, pinned_member_id=member_id)
 
-    async def set_active(self, slot_id: int, member_id: int) -> None:
+    async def set_active(self, slot_id: int, member_id: int) -> bool:
         """Make ``member_id`` active whatever the slot's version: only the
         swap that just put its file in place writes it. The first active
-        member also becomes the lineage."""
+        member also becomes the lineage. False when no slot was changed."""
         slot = await self.get_slot(slot_id, fresh=True)
         if slot is None:
-            return
+            return False
         values: dict = {"active_member_id": member_id}
         if slot.lineage_member_id is None:
             values["lineage_member_id"] = member_id
-        await self._update_slot(slot_id, slot.version, **values)
+        return await self._update_slot(slot_id, slot.version, **values)
 
     async def clear_active(self, slot_id: int) -> None:
         """The slot's official file left the library (a card deleted with

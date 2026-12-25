@@ -90,6 +90,13 @@ class _Lost(Exception):
     """Rolls back a savepoint whose conditional write found the row taken."""
 
 
+class LedgerWriteLost(Exception):
+    """An UPDATE of rows that are surely there changed fewer than it names,
+    with no error (2026-12-25: a page read from a stale WAL index hid a
+    file's row). The caller rolls its whole turn back: nothing after it may
+    count on that write."""
+
+
 class LedgerRepository:
     def __init__(self, session: AsyncSession):
         self.session = session
@@ -609,11 +616,27 @@ class LedgerRepository:
         return True
 
     async def release_claims(self, op_id: int) -> None:
-        for model in (EpisodeSlot, CloudFile):
-            await self.session.execute(
+        """Free every slot and file the op holds. Raises ``LedgerWriteLost``
+        when fewer rows were freed than it surely holds: each file of its
+        steps (a step keeps its file's row), and each slot one of its
+        official videos is in. A slot deleted meanwhile let go of its files,
+        so it is not missed. Counted from ``ledger_step``, never from the
+        claims: a read that misses a row misses its claim too."""
+        files = await self.session.scalar(
+            select(func.count(LedgerStep.file_ref.distinct())).where(LedgerStep.op_id == op_id))
+        slots = await self.session.scalar(
+            select(func.count(CloudFile.slot_id.distinct()))
+            .join(LedgerStep, LedgerStep.file_ref == CloudFile.id)
+            .where(LedgerStep.op_id == op_id, LedgerStep.compensates.is_(None),
+                   LedgerStep.to_placement == Placement.OFFICIAL, LedgerStep.target_slot_id == CloudFile.slot_id,
+                   CloudFile.kind == FileKind.VIDEO))
+        for model, held in ((EpisodeSlot, slots), (CloudFile, files)):
+            freed = (await self.session.execute(
                 update(model).where(model.op_id == op_id).values(op_id=None)
                 .execution_options(synchronize_session=False)
-            )
+            )).rowcount
+            if freed < held:
+                raise LedgerWriteLost(f"op {op_id} freed {freed} of the {held} {model.__tablename__} rows it holds")
 
     async def get_op(self, op_id: int) -> Optional[LedgerOp]:
         return await self.session.get(LedgerOp, op_id, populate_existing=True)
@@ -639,7 +662,8 @@ class LedgerRepository:
 
     async def advance(self, op_id: int, expected: OpState, new: OpState, **values) -> bool:
         """Move an op from ``expected`` to ``new``; a finished op frees its
-        claims. ``committed`` only once the op has steps and every required
+        claims, or raises ``LedgerWriteLost`` (``release_claims``).
+        ``committed`` only once the op has steps and every required
         one is verified or skipped (a PURGE skips a file the owner moved
         out of the library; no other op skips a step). ``expected`` and ``new`` are ``OpState`` or their
         values (``"committed"`` is ``OpState.COMMITTED`` and is checked as
@@ -709,7 +733,9 @@ class LedgerRepository:
         (``target_slot_id``) and sighting follow it. False, with nothing
         written, when the step was not ``expected``, the file is somewhere
         else or still live after a trash step, or the database refuses the
-        placement (another official video holds the slot)."""
+        placement (another official video holds the slot). Raises
+        ``LedgerWriteLost`` when the file's row was not changed: the step
+        names it, so it is there."""
         expected, seen = StepState(expected), Seen(seen)
         placement = Placement(step.to_placement)
         if placement is Placement.TRASH:
@@ -725,10 +751,12 @@ class LedgerRepository:
             values["slot_id"] = step.target_slot_id
         try:
             async with self._savepoint():
-                await self.session.execute(
+                moved = await self.session.execute(
                     update(CloudFile).where(CloudFile.id == step.file_ref).values(**values)
                     .execution_options(synchronize_session=False)
                 )
+                if moved.rowcount != 1:
+                    raise LedgerWriteLost(f"the {placement.value} place of file {step.file_ref} was not saved")
                 if not await self._advance_step(step.id, expected, StepState.VERIFIED):
                     raise _Lost
         except (_Lost, IntegrityError):

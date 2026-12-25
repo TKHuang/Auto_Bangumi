@@ -152,6 +152,14 @@ with the old video safe in ``recovery/``. The owner may then ``retry``
 has not put its new video official yet and no write of which may still
 land (``writes_may_land``).
 
+A database write an op's end depends on (a file's place, its slot, member
+and official name, the claims, the torrent, a step marked ``sent``) that
+changed fewer rows than it names, with no error, rolls its turn back and
+stops the op ``needs_owner`` (``ledger_write_lost``, ``_write_lost``), its
+steps as they were: nothing is sent and nothing rolls back by itself. The
+owner's ``retry`` reads each file first and only writes what is missing for
+one that is already in place.
+
 A refused write fails its step at once: no other write of the file is open
 when one is sent, so none may land. A required step stops the op for the
 owner, in ``running``, ``placed`` or ``rolling_back``; a subtitle fails
@@ -187,6 +195,7 @@ from typing import Optional, Union
 
 from sqlalchemy import select, update
 from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy.orm.exc import StaleDataError
 
 from module.concurrency.mutation import downloader_lane, serialized
 from module.domain.inbox_paths import clean_cloud_path, inbox_path
@@ -223,7 +232,7 @@ from module.domain.models.ledger import CloudFile, DownloadAttempt, LedgerOp, Le
 from module.domain.models.torrent import Torrent
 from module.domain.relocate import Relocation
 from module.repositories.episode_version import EpisodeVersionRepository
-from module.repositories.ledger import LedgerRepository, Position
+from module.repositories.ledger import LedgerRepository, LedgerWriteLost, Position
 from module.repositories.torrent import TorrentRepository
 from module.services.downloader.cloud_drive import (
     CloudDrive,
@@ -254,6 +263,11 @@ FILE_LOST = "file_lost"
 MOVED_ELSEWHERE = "moved_elsewhere"
 LEFT_LIBRARY = "left_library"
 LEDGER_REFUSED = "ledger_refused"
+LEDGER_WRITE_LOST = "ledger_write_lost"
+"""The ``error_code`` of an op stopped because the database did not keep a
+write (``LedgerWriteLost``, or ``StaleDataError`` of a row the session
+flushed): the files are where the last read found them, only their record
+is missing. A step it stopped in stays ``sent``, so the op is only retried."""
 UNSUPPORTED = "unsupported_action"
 WRITE_REFUSED = "write_refused"
 NOT_ROLLED_BACK = "not_rolled_back"
@@ -785,7 +799,21 @@ class LedgerExecutor:
                 state = await self._start(op_id, steps, state, fill=fill, video=video, made=made)
             if state not in _RUNNABLE:
                 return state
-            return await self._steps(op_id)
+            try:
+                return await self._steps(op_id)
+            except (LedgerWriteLost, StaleDataError) as lost:
+                return await self._write_lost(op_id, lost)
+
+    async def _write_lost(self, op_id: int, lost: Exception) -> OpState:
+        """A turn of the op was rolled back for a write the database did not
+        keep: the op stops for the owner, its steps untouched."""
+        logger.error("[ledger] op %s stops: a database write was lost: %s", op_id, lost)
+        async with self._turn():
+            state = OpState((await self.repo.get_op(op_id)).state)
+            if state in _RUNNABLE:
+                await self.repo.advance(op_id, state, OpState.NEEDS_OWNER, error_code=LEDGER_WRITE_LOST,
+                                        error_detail=str(lost))
+            return OpState((await self.repo.get_op(op_id)).state)
 
     # The owner's answers to an op that stopped
 
@@ -795,24 +823,32 @@ class LedgerExecutor:
         ``OwnerRefused`` unless the op is ``needs_owner``. A step still
         ``sent`` is only read again: its open write closes as ``_spent``
         says, so an op stopped ``write_unconfirmed`` stops again unless its
-        file is gone for good."""
+        file is gone for good. A retry the database did not keep whole
+        leaves the op stopped as it was: a failed step never opened again
+        would be passed over, and the steps after it sent."""
         async with downloader_lane():
-            async with self._turn():
-                op = await self.repo.get_op(op_id)
-                if op is None or op.account_key != self.drive.account_key:
-                    raise OwnerRefused("op_not_found", str(op_id))
-                if OpState(op.state) is not OpState.NEEDS_OWNER:
-                    raise OwnerRefused("op_not_waiting", OpState(op.state).value)
-                rows = await self.repo.steps(op_id)
-                rolling = any(r.compensates is not None for r in rows)
-                for row in rows:
-                    if StepState(row.state) is StepState.FAILED and row.required and (
-                            (row.compensates is not None) is rolling):
-                        await self.repo.advance_step(row.id, StepState.FAILED, StepState.SENT,
-                                                     detail=f"owner retry after: {row.detail or ''}")
-                await self.repo.advance(op_id, OpState.NEEDS_OWNER,
-                                        OpState.ROLLING_BACK if rolling else OpState.RUNNING,
-                                        error_code=None, error_detail=None)
+            try:
+                async with self._turn():
+                    op = await self.repo.get_op(op_id)
+                    if op is None or op.account_key != self.drive.account_key:
+                        raise OwnerRefused("op_not_found", str(op_id))
+                    if OpState(op.state) is not OpState.NEEDS_OWNER:
+                        raise OwnerRefused("op_not_waiting", OpState(op.state).value)
+                    rows = await self.repo.steps(op_id)
+                    rolling = any(r.compensates is not None for r in rows)
+                    for row in rows:
+                        if StepState(row.state) is StepState.FAILED and row.required and (
+                                (row.compensates is not None) is rolling):
+                            if not await self.repo.advance_step(row.id, StepState.FAILED, StepState.SENT,
+                                                                detail=f"owner retry after: {row.detail or ''}"):
+                                raise LedgerWriteLost(f"step {row.seq} was not opened again")
+                    if not await self.repo.advance(op_id, OpState.NEEDS_OWNER,
+                                                   OpState.ROLLING_BACK if rolling else OpState.RUNNING,
+                                                   error_code=None, error_detail=None):
+                        raise LedgerWriteLost("the op was not opened again")
+            except LedgerWriteLost as lost:
+                logger.error("[ledger] op %s stays stopped, its retry was not saved: %s", op_id, lost)
+                return OpState.NEEDS_OWNER
             logger.info("[ledger] op %s: the owner retries it", op_id)
             return await self.run(op_id)
 
@@ -1551,9 +1587,11 @@ class LedgerExecutor:
                 raise DriveError(f"step {step.id} still has the write {before.open} open")
             detail = _Writes(before.may_land | {segment}, segment, sent_from=sent_from).text()
             if state is not StepState.SENT:
-                await self.repo.advance_step(step.id, state, StepState.SENT, detail=detail)
+                noted = await self.repo.advance_step(step.id, state, StepState.SENT, detail=detail)
             else:
-                await self.repo.set_sent_step_detail(step.id, detail)
+                noted = await self.repo.set_sent_step_detail(step.id, detail)
+            if not noted:
+                raise LedgerWriteLost(f"step {step.seq}: its {segment} was not noted, so it was not sent")
         try:
             await call()
         except WriteOutcomeUnknown as e:
@@ -1804,7 +1842,10 @@ class LedgerExecutor:
         folder and no move of it is in flight; never for a season scope a
         bound old video left (``left_confirmed_season``): the rollback would
         put it back where its confirm no longer holds. A required step's detail
-        keeps what ``_Writes`` knew, through the owner's retry."""
+        keeps what ``_Writes`` knew, through the owner's retry. Raises
+        ``LedgerWriteLost`` with nothing written when the failure or the stop
+        was not saved: a run passes over a failed step of an op not stopped,
+        and tries a step not failed again at once."""
         detail = f"{stop.code}: {stop.detail}"
         if not step.required:
             detail = f"{SUBTITLE_FAILED}: {detail}"
@@ -1819,7 +1860,8 @@ class LedgerExecutor:
             landing = writes.open is not None
             if step.required:
                 detail = f"{detail} ({writes.text()}{'; ' + WRITES_MAY_LAND if landing else ''})"
-            await self.repo.advance_step(step.id, StepState(row.state), StepState.FAILED, detail=detail)
+            if not await self.repo.advance_step(step.id, StepState(row.state), StepState.FAILED, detail=detail):
+                raise LedgerWriteLost(f"step {step.seq}: {stop.code}, and its failure was not noted")
             if step.required:
                 op = await self.repo.get_op(op_id)
                 state, kind = OpState(op.state), OpKind(op.kind)
@@ -1829,8 +1871,8 @@ class LedgerExecutor:
                         never_sent or stop.code == FILE_LOST
                         or (stop.code == WRITE_REFUSED and writes.every_write_refused)):
                     rolled = await self._roll_back_after(op_id, kind, step, error)
-                if not rolled:
-                    await self.repo.advance(op_id, state, OpState.NEEDS_OWNER, **error)
+                if not rolled and not await self.repo.advance(op_id, state, OpState.NEEDS_OWNER, **error):
+                    raise LedgerWriteLost(f"step {step.seq}: {stop.code}, and the stop was not noted")
         logger.warning("[ledger] op %s step %s %s%s", op_id, step.seq, detail, "; rolling back" if rolled else "")
         return _Outcome.DONE if rolled or not step.required else _Outcome.OWNER
 
@@ -1848,7 +1890,8 @@ class LedgerExecutor:
             return False
         if any(s.state is StepState.SENT for s in steps):
             return False
-        await self.repo.advance(op_id, OpState.RUNNING, OpState.ROLLING_BACK, **error)
+        if not await self.repo.advance(op_id, OpState.RUNNING, OpState.ROLLING_BACK, **error):
+            raise LedgerWriteLost(f"step {step.seq}: {error['error_code']}, and the rollback was not noted")
         await self._compensate(op_id, kind, steps, lost={step.file_ref} if error["error_code"] == FILE_LOST else ())
         return True
 
@@ -1866,6 +1909,10 @@ class LedgerExecutor:
                     await self._member_follows(op_id, step, f)
         except OpRefused as refused:
             return await self._stop(op_id, step, _Stop(LEDGER_REFUSED, str(refused), found))
+        except (LedgerWriteLost, StaleDataError) as lost:
+            async with self._turn():
+                await self.repo.record_seen(step.file_ref, found.seen, parent_id=parent, name=name)
+            raise LedgerWriteLost(f"step {step.seq}: read back in {parent} as {name!r}, but {lost}") from lost
         return _Outcome.DONE
 
     async def _member_follows(self, op_id: int, step: _Step, f: _File) -> None:
@@ -1910,7 +1957,8 @@ class LedgerExecutor:
         await self.session.flush()
         if not official:
             return
-        await EpisodeVersionRepository(self.session).set_active(step.target_slot_id, member.id)
+        if not await EpisodeVersionRepository(self.session).set_active(step.target_slot_id, member.id):
+            raise LedgerWriteLost(f"the current version of slot {step.target_slot_id} was not saved")
         slot = await self.session.get(EpisodeSlot, step.target_slot_id, populate_existing=True)
         extension = known_extension(step.to_name or "")
         stem = (step.to_name or "")[: -len(extension)] if extension else step.to_name
@@ -1919,8 +1967,7 @@ class LedgerExecutor:
             await self.session.flush()
         if not await self.repo.settle_official_target(self.drive.account_key, step.to_parent_id,
                                                       stem_key(step.to_name or ""), step.target_slot_id):
-            logger.warning("[ledger] op %s: slot %s held no reservation of %r", op_id, step.target_slot_id,
-                           step.to_name)
+            raise LedgerWriteLost(f"the official name {step.to_name!r} of slot {step.target_slot_id} was not saved")
         op = await self.repo.get_op(op_id)
         if member.torrent_id is not None and _fill_of(op, (step,), {f.id: f.kind}) is not None:
             await TorrentRepository(self.session).lift_exclusion(member.torrent_id)

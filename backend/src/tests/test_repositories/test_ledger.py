@@ -38,7 +38,7 @@ from module.domain.models.ledger import CloudFile, DownloadAttempt, LedgerOp, Le
 from module.domain.models.series import Series
 from module.domain.models.torrent import Torrent
 from module.domain.torrent_manifest import Manifest, ManifestFile
-from module.repositories.ledger import LedgerRepository
+from module.repositories.ledger import LedgerRepository, LedgerWriteLost
 
 ACCOUNT = "acct"
 
@@ -315,6 +315,41 @@ class TestOperations:
         assert await session.scalar(select(EpisodeSlot.op_id).where(EpisodeSlot.id == slot.id)) is None
         assert set((await session.execute(select(CloudFile.op_id))).scalars()) == {None}
         assert [o.id for o in await repo.unfinished_ops()] == []
+
+    async def test_a_lost_placement_or_claim_raises_and_a_deleted_slot_is_no_loss(self, repo, world, session):
+        op, _, incoming, outgoing, slot = await replace_op(repo, world)
+        op_id, slot_id, incoming_id, outgoing_id = op.id, slot.id, incoming.id, outgoing.id
+        await repo.advance(op_id, OpState.PLANNED, OpState.RUNNING, prepared_folder_id="P", recovery_folder_id="R")
+        await session.commit()
+
+        async def lose(when):
+            await session.execute(text(f"CREATE TRIGGER lost_write BEFORE UPDATE ON cloud_file WHEN {when} "
+                                       "BEGIN SELECT RAISE(IGNORE); END"))
+            await session.commit()
+
+        async def heal():
+            await session.rollback()
+            await session.execute(text("DROP TRIGGER lost_write"))
+            await session.commit()
+
+        await lose(f"OLD.id = {incoming_id}")
+        with pytest.raises(LedgerWriteLost):
+            await repo.verify_step((await repo.steps(op_id))[0], StepState.PENDING, parent_id="P",
+                                   name="Show S01E10.mkv")
+        await heal()
+        steps = await repo.steps(op_id)
+        assert steps[0].state is StepState.PENDING
+        for step, parent in zip(steps, ("P", "R", "season", "versions")):
+            assert await repo.verify_step(step, StepState.PENDING, parent_id=parent, name=step.to_name)
+        await session.commit()
+        await lose(f"OLD.id = {outgoing_id} AND NEW.op_id IS NULL")
+        with pytest.raises(LedgerWriteLost, match="freed 1 of the 2 cloud_file"):
+            await repo.advance(op_id, OpState.RUNNING, OpState.COMMITTED)
+        await heal()
+        assert (await repo.get_op(op_id)).state is OpState.RUNNING
+        await session.execute(text(f"DELETE FROM episode_slot WHERE id = {slot_id}"))
+        assert await repo.advance(op_id, OpState.RUNNING, OpState.COMMITTED)
+        assert not await repo.advance(op_id, OpState.RUNNING, OpState.COMMITTED)
 
     async def test_a_reject_of_trashed_files_is_never_planned(self, repo, world):
         torrent, _ = world
