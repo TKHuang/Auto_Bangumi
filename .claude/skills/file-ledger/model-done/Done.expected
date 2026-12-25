@@ -1,0 +1,9 @@
+TypeOK pass
+DoneMeansEnded pass
+CountIsPlaced pass
+NeverLeftUndone pass
+RejectedWholeNeverDone pass
+NoMarkOverDownloadAgain pass
+NeverDone fail
+NeverDoneAfterReject fail
+NeverDoneAfterLost fail

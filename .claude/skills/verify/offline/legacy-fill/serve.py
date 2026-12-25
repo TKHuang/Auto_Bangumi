@@ -73,7 +73,10 @@ next send and ``/__verify/recover/0`` runs one ledger pass.
 
 ``/__verify/lose-record/<n>`` makes SQLite drop, with no error, every write
 that records E<n>'s new official video (prod op 116), until
-``/__verify/keep-records/0``."""
+``/__verify/keep-records/0``. In the same way ``lose-shelf`` drops the record
+of its old video's place on the shelf, ``lose-end`` only the end of the op
+(the official file's claim), and ``lose-back`` the old video's record back in
+the Season folder, once the new video vanished and the op rolled back."""
 
 import argparse
 import asyncio
@@ -473,6 +476,14 @@ async def relocate(session, lib):
 app.router.lifespan_context = fixture_lifespan
 
 
+LOST_WRITES = {
+    "lose-record": "NEW.placement = 'official' AND OLD.placement = 'prepared'",
+    "lose-shelf": "NEW.placement = 'shelf' AND OLD.placement = 'recovery'",
+    "lose-end": "NEW.op_id IS NULL AND OLD.op_id IS NOT NULL AND OLD.placement = 'official'",
+    "lose-back": "NEW.placement = 'official' AND OLD.placement = 'recovery'",
+}
+
+
 @app.get("/__verify/state")
 async def state():
     async with AsyncSessionLocal() as session:
@@ -481,7 +492,9 @@ async def state():
         audits = (await session.scalars(select(LegacyBindCandidate))).all()
         members = (await session.scalars(select(SlotMember))).all()
         files = (await session.scalars(select(CloudFile.file_id))).all()
+        torrents = (await session.scalars(select(Torrent).order_by(Torrent.id))).all()
         return {
+            "torrents": [[t.id, t.rename_status, t.renamed_file_count] for t in torrents],
             "episodes": episodes, "season": app.state.season_id, "other_season": app.state.other_id,
             "paths": {key: drive.path_of(key) for key, node in drive.nodes.items() if not node.gone},
             "writes": drive.write_calls, "calls": drive.calls, "overlaps": drive.overlapping_writes,
@@ -607,13 +620,21 @@ async def control(action: str, number: int):
     elif action == "recover":
         async with AsyncSessionLocal() as session:
             await ledger_tick(session, settings, drive)
-    elif action == "lose-record":
+    elif action in LOST_WRITES:
+        slot = int(episodes[number]["slot"])
         async with AsyncSessionLocal() as session, serialized(session):
             await session.execute(text(
-                "CREATE TRIGGER lost_record BEFORE UPDATE ON cloud_file WHEN NEW.placement = 'official' "
-                "AND OLD.placement != 'official' "
-                f"AND NEW.slot_id = {int(episodes[number]['slot'])} BEGIN SELECT RAISE(IGNORE); END"))
+                f"CREATE TRIGGER lost_record BEFORE UPDATE ON cloud_file WHEN {LOST_WRITES[action]} "
+                f"AND NEW.slot_id = {slot} BEGIN SELECT RAISE(IGNORE); END"))
+            new = await session.scalar(select(CloudFile.file_id).where(
+                CloudFile.slot_id == slot, CloudFile.placement == "inbox"))
             await session.commit()
+        if action == "lose-back":
+            def vanish_new(name, call):
+                if name == "move" and call[0] == episodes[number]["old_file"]:
+                    drive.on_call = None
+                    drive.nodes[new].trashed = True
+            drive.on_call = vanish_new
     elif action == "keep-records":
         async with AsyncSessionLocal() as session, serialized(session):
             await session.execute(text("DROP TRIGGER IF EXISTS lost_record"))
