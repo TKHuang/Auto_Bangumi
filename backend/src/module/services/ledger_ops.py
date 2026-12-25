@@ -127,7 +127,7 @@ from module.domain.legacy_binding import OutOfScope, out_of_scope
 from module.domain.media_types import known_extension, subtitle_suffix
 from module.domain.models.episode_version import EpisodeSlot, SlotMember
 from module.domain.models.ledger import CloudFile, DownloadAttempt, LedgerOp, LedgerStep
-from module.domain.models.torrent import Torrent
+from module.domain.models.torrent import Torrent, TorrentState
 from module.repositories.bangumi import BangumiRepository
 from module.repositories.batching import in_chunks
 from module.repositories.episode_version import EpisodeVersionRepository
@@ -187,7 +187,10 @@ class Decision:
     detail: str = ""
     followups: list[dict[str, Any]] = field(default_factory=list)
     """What the same request did next, one decision each (a fill shelves
-    the release's other cuts): shown only when there is one."""
+    the release's other cuts, a pack answers episode by episode): shown only
+    when there is one."""
+    trashed: int = 0
+    """Videos a pack's answer put in the trash."""
 
     def json(self) -> dict[str, Any]:
         found = {
@@ -197,6 +200,8 @@ class Decision:
         }
         if self.followups:
             found["followups"] = self.followups
+        if self.trashed:
+            found["trashed"] = self.trashed
         return found
 
 
@@ -495,6 +500,8 @@ class LedgerOps:
         async with downloader_lane():
             async with self._turn():
                 gathered = await self._replace_inputs(slot_id, member_id, shown_slot_version)
+                if not isinstance(gathered, Decision):
+                    await self._wanted_again(member_id)
             if isinstance(gathered, Decision):
                 return gathered
             refused = await self._out_of_scope(action, gathered, slot_id=slot_id, member_id=member_id)
@@ -517,6 +524,15 @@ class LedgerOps:
             return await self.run_planned(action, plan, gathered, slot_id=slot_id, member_id=member_id,
                                    shown=shown_slot_version, reserve=True,
                                    check=lambda: self._replace_inputs(slot_id, member_id, shown_slot_version))
+
+    async def _wanted_again(self, member_id: int) -> None:
+        """Inside a turn: the owner takes a version of a release they had
+        excluded (a pack they did not want), so it is theirs again and the
+        episode it will play counts on its card."""
+        member = await self.session.get(SlotMember, member_id)
+        torrent = await self.session.get(Torrent, member.torrent_id) if member and member.torrent_id else None
+        if torrent is not None and torrent.state == TorrentState.EXCLUDED:
+            torrent.state = TorrentState.PENDING
 
     async def _replace_inputs(self, slot_id: int, member_id: int,
                               shown: Optional[int]) -> Union[Decision, Planned]:
@@ -656,6 +672,8 @@ class LedgerOps:
         async with downloader_lane():
             async with self._turn():
                 gathered = await self._switch_inputs(slot_id, member_id, shown_slot_version)
+                if not isinstance(gathered, Decision):
+                    await self._wanted_again(member_id)
             if isinstance(gathered, Decision):
                 return gathered
             refused = await self._out_of_scope(action, gathered, slot_id=slot_id, member_id=member_id)
@@ -949,6 +967,8 @@ class LedgerOps:
         async with downloader_lane():
             async with self._turn():
                 found = await self._place_inputs(slot_id, member_id, shown_slot_version)
+                if not isinstance(found, Decision):
+                    await self._wanted_again(member_id)
             if isinstance(found, Decision):
                 return found
             attempt_id, refs, video_ref = found

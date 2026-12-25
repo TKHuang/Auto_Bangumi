@@ -186,6 +186,23 @@ def _live_message(name: str, attempt_id: int, state: AttemptState) -> tuple[str,
     )
 
 
+async def wait_for_inbox(session: AsyncSession, torrent: Torrent, bangumi: Bangumi) -> str | None:
+    """Inside a turn: the row waits to be sent again. None once it does;
+    ``filtered`` (its bangumi's filter excludes it, nothing written) or
+    ``unsendable`` (the refresh's dispatch would never send it: the caller
+    rolls the turn back)."""
+    if excludes_by_filter(torrent.name, bangumi.filter):
+        return "filtered"
+    torrent.bangumi_id = bangumi.id
+    torrent.downloaded = False
+    torrent.renamed_at = None
+    torrent.renamed_file_count = None
+    await session.flush()
+    if await TorrentRepository(session).sendable_with_owner(torrent.id) is None:
+        return "unsendable"
+    return None
+
+
 async def _queue_for_inbox(session: AsyncSession, torrent: Torrent, bangumi: Bangumi) -> ResponseModel:
     """PikPak: the torrent is queued, then sent to a new inbox folder (a new
     attempt) right after the commit, by the refresh's own dispatch
@@ -207,19 +224,15 @@ async def _queue_for_inbox(session: AsyncSession, torrent: Torrent, bangumi: Ban
         state = AttemptState(live.state).value
         logger.info("[Redownload] %s already has live attempt %s (%s); not queued", name, live.id, state)
         return _response(409, *_live_message(name, live.id, AttemptState(live.state)))
-    if excludes_by_filter(name, bangumi.filter):
+    refused = await wait_for_inbox(session, torrent, bangumi)
+    if refused == "filtered":
         return _response(
             400,
             f"{title}'s filter excludes {name}, so it would never be sent. "
             "Edit the filter first, then download it again.",
             f"{title} 的过滤规则排除了 {name}，所以不会送出下载。请先修改过滤规则，再重新下载。",
         )
-    torrent.bangumi_id = bangumi.id
-    torrent.downloaded = False
-    torrent.renamed_at = None
-    torrent.renamed_file_count = None
-    await session.flush()
-    if await TorrentRepository(session).sendable_with_owner(torrent_id) is None:
+    if refused is not None:
         await session.rollback()
         return _response(
             400,

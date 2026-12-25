@@ -17,8 +17,10 @@ abandon, retry-subtitles) that a drive error stops is ``waiting``
 ``drive_error`` 202, alone as in ``/answers``. The batch answers 200 with
 one such item per decision, in the order sent: ``/decisions`` for the episodes
 (``fill`` sends the old version and the audit the page showed), and
-``/answers`` for what waits under Needs you (ops, attempts, subtitles).
-Never 401 but for the login.
+``/answers`` for what waits under Needs you (ops, attempts, subtitles) and
+for the packs (``kind`` ``pack``: ``collections`` of ``/versions``, one
+answer per pack with each episode's in ``followups``,
+``services/pack_actions.py``). Never 401 but for the login.
 """
 
 from __future__ import annotations
@@ -52,6 +54,13 @@ from module.services.ledger_runtime import (
 )
 from module.services.legacy_binding import LegacyBinding
 from module.services.legacy_swaps import LegacySwaps, list_swaps
+from module.services.pack_actions import (
+    Bind,
+    EpisodePick,
+    PackAction,
+    PackActions,
+    PackItem,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -86,18 +95,44 @@ class Batch(BaseModel):
     items: Annotated[list[BatchItem], Field(min_length=1, max_length=500)]
 
 
+class PackBind(BaseModel):
+    member_id: int = Field(description="episodes[].bind.member_id: the old version the page showed")
+    file_id: str = Field(min_length=1, description="episodes[].bind.file_id the confirm dialog listed")
+    fingerprint: str = Field(min_length=1, description="episodes[].bind.fingerprint of that audit")
+
+
+class PackPick(BaseModel):
+    slot_id: int
+    member_id: int = Field(description="episodes[].member_id: the pack's waiting video")
+    shown_slot_version: int
+    bind: Optional[PackBind] = None
+
+
 class Answer(BaseModel):
-    kind: Literal["op", "attempt", "subtitles"]
-    id: int = Field(description="op_id, attempt_id, or the subtitles' slot_id")
-    action: Literal["retry", "rollback", "restore", "discard", "recheck", "abandon", "retry_subtitles"]
+    kind: Literal["op", "attempt", "subtitles", "pack"]
+    id: int = Field(description="op_id, attempt_id, the subtitles' slot_id, or a pack's torrent_id")
+    action: Literal["retry", "rollback", "restore", "discard", "recheck", "abandon", "retry_subtitles",
+                    "pack_drop", "pack_replace", "pack_redownload"]
+    attempt_id: Optional[int] = Field(None, description="pack: the attempt_id the page showed")
+    trash: bool = Field(True, description="pack: the videos it does not use go to the trash")
+    episodes: Annotated[list[PackPick], Field(max_length=500)] = Field(
+        [], description="pack_replace: the picked episodes")
 
     @model_validator(mode="after")
     def _action_of_kind(self):
         allowed = {"op": {"retry", "rollback", "restore", "discard"}, "attempt": {"recheck", "abandon"},
-                   "subtitles": {"retry_subtitles"}}[self.kind]
+                   "subtitles": {"retry_subtitles"}, "pack": {a.value for a in PackAction}}[self.kind]
         if self.action not in allowed:
             raise ValueError(f"{self.kind} takes {sorted(allowed)}")
+        if self.kind == "pack" and self.attempt_id is None:
+            raise ValueError("a pack answer sends attempt_id")
         return self
+
+    def pack_item(self) -> PackItem:
+        picks = tuple(EpisodePick(p.slot_id, p.member_id, p.shown_slot_version,
+                                  Bind(p.bind.member_id, p.bind.file_id, p.bind.fingerprint) if p.bind else None)
+                      for p in self.episodes)
+        return PackItem(self.id, self.attempt_id, PackAction(self.action), self.trash, picks)
 
 
 class Answers(BaseModel):
@@ -142,6 +177,7 @@ class _Ledger:
         self.legacy = LegacySwaps(session, drive, library_path=settings.downloader.path,
                                   inbox=settings.downloader.inbox_path, executor=self.tidy.executor)
         self.binding: LegacyBinding = self.tidy.legacy
+        self.packs = PackActions(session, self.ops, self.attempts, self.binding, inbox=self.inbox.inbox)
 
 
 def _error(status: int, code: str, en: str, zh: str) -> JSONResponse:
@@ -229,13 +265,18 @@ async def decide_many(body: Batch, session: AsyncSession = Depends(get_db_sessio
 
 @router.post("/answers")
 async def answer_many_route(body: Answers, session: AsyncSession = Depends(get_db_session)):
-    """What waits under Needs you, answered in one request: each item as its
-    own button would run it, in the order sent."""
+    """What waits under Needs you and the packs, answered in one request:
+    each item as its own button would run it, in the order sent."""
     ledger = _ledger(session)
     if isinstance(ledger, JSONResponse):
         return ledger
-    items = [AnswerItem(i.kind, i.id, i.action) for i in body.items]
-    return _batch(await answer_many(ledger.ops, ledger.attempts, items))
+    decisions = []
+    for i in body.items:
+        if i.kind == "pack":
+            decisions.append(await ledger.packs.run(i.pack_item()))
+        else:
+            decisions += await answer_many(ledger.ops, ledger.attempts, [AnswerItem(i.kind, i.id, i.action)])
+    return _batch(decisions)
 
 
 def _batch(decisions: list[Decision]) -> JSONResponse:
