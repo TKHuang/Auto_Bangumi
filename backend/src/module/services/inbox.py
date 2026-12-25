@@ -406,7 +406,12 @@ class InventoryNote:
     foreign: list[str] = field(default_factory=list)
     """Files in the folder no manifest entry names or outside the task's root: never recorded."""
     foreign_sizes: dict[str, int] = field(default_factory=dict)
-    """The size the walk gave each ``foreign`` file, by path, for the owner."""
+    """The size the walk gave each ``foreign`` file, by path, for the owner;
+    kept for the ones a later listing leaves out."""
+    foreign_ids: dict[str, str] = field(default_factory=dict)
+    """By cloud file ID: the path of every file any run found ``foreign``. A
+    later listing that leaves one out does not forget it: only a read by its
+    ID says it left (``seen_foreign``)."""
     downloading: list[str] = field(default_factory=list)
     lost: list[str] = field(default_factory=list)
     """Recorded files this run found gone, trashed or out of the root."""
@@ -443,6 +448,9 @@ class InventoryNote:
     left_inbox: list[str] = field(default_factory=list)
     """``foreign`` paths no longer in the inbox: trashed by a pack's drop, or
     found gone by it (``services/pack_actions.py``)."""
+    task_ended: bool = False
+    """The last read that listed the task showed it complete, or failed: a
+    list that leaves it out later does not make it unknown."""
     confirmed: object = None
     """The files the owner confirmed for this attempt alone
     (``confirm_seen_files``), as JSON: its manifest while no ``.torrent``
@@ -475,6 +483,15 @@ class InventoryNote:
         except ValueError:
             return None
         return value if value is not None and value > 0 else None
+
+    def seen_foreign(self) -> list[tuple[str, Optional[str]]]:
+        """``(path, cloud file ID)`` of each foreign file any run saw and no
+        drop has trashed or found gone (``left_inbox``). The ID is None where
+        a note from before ``foreign_ids`` holds the path alone."""
+        with_id = set(self.foreign_ids.values())
+        found = [(path, file_id) for file_id, path in self.foreign_ids.items()]
+        found += [(path, None) for path in self.foreign if path not in with_id]
+        return sorted((f for f in found if f[0] not in self.left_inbox), key=lambda f: f[0])
 
     @classmethod
     def read(cls, text: Optional[str]) -> "InventoryNote":
@@ -875,7 +892,10 @@ class InboxService:
         retry never forgets it."""
         old = InventoryNote.read(current.problem_detail)
         note = InventoryNote(message=message, confirmed=old.confirmed, root_verified=not drop_task and old.root_verified,
-                             submit=old.submit, sent_at=old.sent_at)
+                             submit=old.submit, sent_at=old.sent_at, foreign_ids=old.foreign_ids,
+                             foreign_sizes=old.foreign_sizes,
+                             task_ended=old.task_ended or problem in (AttemptProblem.TASK_ERROR, AttemptProblem.TASK_GONE)
+                             or message.startswith("completed_task"))
         values = {}
         if not note.root_verified and (current.pikpak_task_id or current.root_file_id):
             values = dict(pikpak_task_id=None, root_file_id=None)
@@ -930,6 +950,31 @@ class InboxService:
 
     async def _folder_place(self, folder_id: str) -> str:
         return await folder_place(self.drive, self.inbox, folder_id)
+
+    async def task_writes(self, attempt_id: int) -> Optional[bool]:
+        """Whether the attempt's task may still write into its folder, for a
+        pack's drop. The task list may leave a task out: one it does not show
+        has ended only when an earlier read showed it ended, or once it has
+        been missing ``TASK_GONE_PATIENCE`` (the first such read starts the
+        clock); None until then."""
+        attempt = await self._read(attempt_id)
+        if attempt is None or not attempt.pikpak_task_id:
+            return False
+        task = await self.drive.task(attempt.pikpak_task_id)
+        note = InventoryNote.read(attempt.problem_detail)
+        since = _moment(note.task_unseen_since)
+        if task is not None:
+            if since is not None:
+                note.task_unseen_since = None
+                await self._note(attempt.id, attempt.state, attempt.problem, note)
+            return task.phase in ("pending", "running")
+        if note.task_ended or note.unmatched_complete_since is not None:
+            return False
+        if since is None:
+            note.task_unseen_since = self._now().isoformat()
+            await self._note(attempt.id, attempt.state, attempt.problem, note)
+            return None
+        return None if self._now() - since < TASK_GONE_PATIENCE else False
 
     # Submit
 
@@ -1321,6 +1366,7 @@ class InboxService:
             return
         if listing.entries:
             note.foreign = [path for path, _ in listing.entries]
+            note.foreign_ids = {e.file_id: path for path, e in listing.files()}
             note.message = f"files in the folder {why}"
             await self._note(attempt.id, AttemptState.SUBMITTING, AttemptProblem.UNMATCHED_FILES, note)
             return
@@ -1854,6 +1900,7 @@ class InboxService:
                     foreign.append(path)
                 else:
                     recorded.append((wanted.index, entry.name, kind, mime))
+                    mine.add(entry.file_id)
             kinds = {f.id: f.kind for f in ledgered}
             mimes = {f.id: f.mime_type for f in ledgered}
             for ref, (mime, kind) in settled.items():
@@ -1878,7 +1925,10 @@ class InboxService:
             note = InventoryNote.read(current.problem_detail)
             note.foreign = sorted(set(foreign))
             sizes = {path: e.size for path, e in listing.files() if e.size is not None}
-            note.foreign_sizes = {path: sizes[path] for path in note.foreign if path in sizes}
+            note.foreign_sizes |= {path: sizes[path] for path in note.foreign if path in sizes}
+            unnamed = set(note.foreign)
+            note.foreign_ids |= {e.file_id: path for path, e in listing.files() if path in unnamed}
+            note.foreign_ids = {i: path for i, path in note.foreign_ids.items() if i not in mine}
             note.downloading = downloading
             note.lost = [f"{f.source_rel_path} ({f.file_id}: {'moved' if seen is Seen.LIVE else seen.value})"
                          for f, seen, _ in lost]
@@ -1968,7 +2018,7 @@ class InboxService:
         (``manifest`` None) never completes and is never offered to confirm."""
         now = self._now()
         if phase != TASK_UNAVAILABLE:
-            note.task_unseen_since = None
+            note.task_unseen_since, note.task_ended = None, phase == TASK_COMPLETE
         elif _moment(note.task_unseen_since) is None:
             note.task_unseen_since = now.isoformat()
         if manifest is None:
@@ -2026,8 +2076,8 @@ class InboxService:
         if not any(kind is FileKind.VIDEO for _, kind in files):
             problem = _no_video_problem(files)
             return await self._wait(attempt, problem, note, now)
-        kept = InventoryNote(foreign=note.foreign, confirmed=note.confirmed)
-        detail = kept.text() if note.foreign or note.confirmed is not None else None
+        kept = InventoryNote(foreign=note.foreign, foreign_ids=note.foreign_ids, confirmed=note.confirmed)
+        detail = kept.text() if note.foreign_ids or note.confirmed is not None else None
         completed = await self.repo.advance_attempt(attempt.id, AttemptState.INVENTORYING, AttemptState.COMPLETE,
                                                     problem=None, problem_detail=detail, next_check_at=None)
         if completed and attempt.torrent_id is not None and await TorrentRepository(
@@ -2194,7 +2244,8 @@ class InboxService:
         """Whether the attempt's folder may be cleaned: the attempt is
         finished, no file of it is still ``inbox`` or held by an op, its
         folder is still in ``<inbox>/a``, a fresh ``stat`` shows every file
-        of it elsewhere, this full listing of the folder is empty at least
+        of it, and every foreign one an inventory saw there
+        (``foreign_ids``), elsewhere, this full listing of the folder is empty at least
         ``EMPTY_FOLDER_GAP`` after the one at ``first_empty_at``, and, for
         an attempt that did not complete, its task (kept or dropped) reads
         ``complete`` or ``error`` (a task the list does not show waits:
@@ -2229,7 +2280,7 @@ class InboxService:
         place = await self._folder_place(folder_id)
         if place != IN_INBOX:
             return EmptyInboxCheck(False, None, place)
-        for _, file_id, _ in files:
+        for file_id in [*(file_id for _, file_id, _ in files), *note.foreign_ids]:
             found = await self.drive.stat(file_id)
             if found.seen is Seen.NOT_VISIBLE:
                 return EmptyInboxCheck(False, None, "file_not_visible")
