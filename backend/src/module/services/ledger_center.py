@@ -67,6 +67,7 @@ from module.domain.models.torrent import Torrent
 from module.domain.relocate import Relocation
 from module.repositories.batching import in_chunks
 from module.repositories.ledger import LedgerRepository
+from module.services import pack_view
 from module.services.downloader.cloud_drive import DriveError
 from module.services.inbox import (
     InboxService,
@@ -136,10 +137,12 @@ def file_json(row: Optional[CloudFile]) -> Optional[dict[str, Any]]:
 
 
 class _View:
-    """One read of the version center: rows fetched in batches."""
+    """One read of the version center: rows fetched in batches. ``in_pack``:
+    the waiting members a waiting pack's card decides."""
 
-    def __init__(self, session: AsyncSession):
+    def __init__(self, session: AsyncSession, in_pack: Collection[int] = ()):
         self.session = session
+        self.in_pack = in_pack
 
     async def slots_json(self, slots: list[EpisodeSlot]) -> list[dict[str, Any]]:
         members_by_slot: dict[int, list[SlotMember]] = defaultdict(list)
@@ -198,7 +201,7 @@ class _View:
                 "is_active": m.id == slot.active_member_id, "first_seen_at": _iso(m.first_seen_at),
                 "file_size": m.file_size, "file": file_json(files.get(m.file_ref)) if m.file_ref else None,
                 "kept_current_at": _iso(m.kept_current_at),
-                "extra_cut": extra_cut(m),
+                "extra_cut": extra_cut(m), "in_pack": m.id in self.in_pack,
             }
 
         def where(m: SlotMember) -> Optional[Placement]:
@@ -223,7 +226,7 @@ class _View:
             "set_aside": [member(m) for m in waiting if m.kept_current_at is not None],
             "rejected": [{**member(m), "can_take_back": self._can_take_back(m, files, takeable)} for m in others
                          if MemberDisposition(m.disposition) is MemberDisposition.REJECTED],
-            "has_new_version": bool(awaiting),
+            "has_new_version": any(not m["in_pack"] for m in awaiting),
         }
 
 
@@ -237,8 +240,10 @@ class _View:
 async def overview(session: AsyncSession, *, inbox_path: Optional[str], bangumi_id: Optional[int] = None,
                    waiting_only: bool = False) -> dict[str, Any]:
     """Every rule's episodes, grouped by series and season (rules sharing a
-    folder share its episodes); ``waiting_only``: only episodes with a new
-    release waiting for the owner."""
+    folder share its episodes), and every pack (``collections``);
+    ``waiting_only``: only episodes and packs with a new release waiting for
+    the owner. A waiting pack counts once in ``waiting_count``, its episodes
+    not at all."""
     query = select(Bangumi).where(Bangumi.deleted.is_(False)).order_by(Bangumi.id)
     if bangumi_id is not None:
         query = select(Bangumi).where(Bangumi.id == bangumi_id)
@@ -249,7 +254,9 @@ async def overview(session: AsyncSession, *, inbox_path: Optional[str], bangumi_
         series = series_rows.get(rule.series_id)
         if series is not None:
             groups[(series.id, series.season if series.season is not None else 1)].append(rule)
-    view = _View(session)
+    found = [p for p in await pack_view.packs(session) if bangumi_id is None or p.bangumi.id == bangumi_id]
+    waiting_packs = [p for p in found if p.status == "waiting"]
+    view = _View(session, {m for p in waiting_packs for m in p.waiting_members()})
     shows = []
     for (series_id, season), owners in groups.items():
         slots = list((await session.execute(
@@ -266,7 +273,8 @@ async def overview(session: AsyncSession, *, inbox_path: Optional[str], bangumi_
             "episodes": episodes,
         })
     return {"inbox_path": inbox_path, "shows": shows,
-            "waiting_count": sum(s["waiting_count"] for s in shows)}
+            "collections": [p.json() for p in (waiting_packs if waiting_only else found)],
+            "waiting_count": sum(s["waiting_count"] for s in shows) + len(waiting_packs)}
 
 
 async def episode(session: AsyncSession, slot_id: int) -> Optional[dict[str, Any]]:
@@ -400,14 +408,15 @@ async def _blocked_by(session: AsyncSession, account_key: str, detail: Optional[
     return {"name": name, "file_id": found.group(2), "in_ledger": known is not None}
 
 
-async def _legacy_bindings(session: AsyncSession) -> list[dict[str, Any]]:
+async def _legacy_bindings(session: AsyncSession, in_pack: Collection[int]) -> list[dict[str, Any]]:
     """The old episodes a new release waits for (not one the owner set
     aside) while their official video is unbound: only those ask for the
-    owner, never the rest of the library from before the ledger."""
+    owner, never the rest of the library from before the ledger. A waiting
+    pack's releases (``in_pack``) are bound where the pack is replaced."""
     waiting = set((await session.execute(
         select(SlotMember.slot_id).join(CloudFile, CloudFile.id == SlotMember.file_ref)
         .where(SlotMember.disposition == MemberDisposition.AWAITING_OWNER, SlotMember.kept_current_at.is_(None),
-               CloudFile.placement == Placement.INBOX))).scalars())
+               SlotMember.id.not_in(in_pack), CloudFile.placement == Placement.INBOX))).scalars())
     if not waiting:
         return []
     slots = await _rows(session, EpisodeSlot, EpisodeSlot.id, waiting)
@@ -432,7 +441,10 @@ async def attention(session: AsyncSession, *, account_key: Optional[str] = None)
                                                   DownloadAttempt.problem.is_not(None)).order_by(DownloadAttempt.id)
     if account_key is not None:
         attempt_query = attempt_query.where(DownloadAttempt.account_key == account_key)
-    attempts = list((await session.execute(attempt_query)).scalars())
+    packs = await pack_view.packs(session)
+    on_pack_card = {a.id for p in packs if p.status in ("incomplete", "mismatched", "downloading")
+                    for a in p.attempts}
+    attempts = [a for a in (await session.execute(attempt_query)).scalars() if a.id not in on_pack_card]
     torrents = await _rows(session, Torrent, Torrent.id, (a.torrent_id for a in attempts))
     attempt_items = [await _attempt_json(session, a, torrents) for a in attempts]
     subtitle_slots = sorted(set((await session.execute(
@@ -460,11 +472,12 @@ async def attention(session: AsyncSession, *, account_key: Optional[str] = None)
     slots = await _rows(session, EpisodeSlot, EpisodeSlot.id, (w.slot_id for w in swaps))
     leftovers = [swap_json(w, slots.get(w.slot_id), swaps) for w in swaps
                  if open_leftover(w, swaps, slots.get(w.slot_id))]
-    bindings = await _legacy_bindings(session)
+    bindings = await _legacy_bindings(session, {m for p in packs for m in p.waiting_members()})
+    stopped_packs = sum(p.status in ("incomplete", "mismatched") for p in packs)
     return {
         "ops": ops, "attempts": attempt_items, "subtitles": subtitles, "legacy_swaps": leftovers,
         "legacy_bindings": bindings,
-        "count": len(ops) + len(attempt_items) + len(subtitles) + len(leftovers) + len(bindings),
+        "count": len(ops) + len(attempt_items) + len(subtitles) + len(leftovers) + len(bindings) + stopped_packs,
     }
 
 
@@ -606,25 +619,29 @@ class AttemptActions:
         it never proved its own (``root_verified``) leaves it for the note
         (``dropped_task``, ``dropped_root``), as a failure does, and is
         never forgotten. Its torrent can be downloaded again."""
-        action = "abandon"
         async with self._turn():
-            attempt = await self._attempt(attempt_id)
-            if attempt is None:
-                return Decision(action, Result.REFUSED, code="not_found")
-            state = AttemptState(attempt.state)
-            if state not in ABANDONABLE:
-                return Decision(action, Result.REFUSED, code="cannot_abandon", detail=state.value)
-            held = [f.id for f in await self.repo.files_of_attempt(attempt_id) if f.op_id is not None]
-            if held:
-                return Decision(action, Result.CONFLICT, code="op_in_flight")
-            values = {}
-            if state is AttemptState.DOWNLOADING:
-                note = InventoryNote.read(attempt.problem_detail)
-                if not note.root_verified and (attempt.pikpak_task_id or attempt.root_file_id):
-                    note.dropped_task, note.dropped_root = attempt.pikpak_task_id, attempt.root_file_id
-                    values = dict(pikpak_task_id=None, root_file_id=None, problem_detail=note.text())
-            if not await self.repo.advance_attempt(attempt_id, state, AttemptState.ABANDONED, **values):
-                return Decision(action, Result.CONFLICT, code="changed")
+            return await self.abandon_in_turn(attempt_id)
+
+    async def abandon_in_turn(self, attempt_id: int) -> Decision:
+        """``abandon`` inside a turn the caller holds."""
+        action = "abandon"
+        attempt = await self._attempt(attempt_id)
+        if attempt is None:
+            return Decision(action, Result.REFUSED, code="not_found")
+        state = AttemptState(attempt.state)
+        if state not in ABANDONABLE:
+            return Decision(action, Result.REFUSED, code="cannot_abandon", detail=state.value)
+        held = [f.id for f in await self.repo.files_of_attempt(attempt_id) if f.op_id is not None]
+        if held:
+            return Decision(action, Result.CONFLICT, code="op_in_flight")
+        values = {}
+        if state is AttemptState.DOWNLOADING:
+            note = InventoryNote.read(attempt.problem_detail)
+            if not note.root_verified and (attempt.pikpak_task_id or attempt.root_file_id):
+                note.dropped_task, note.dropped_root = attempt.pikpak_task_id, attempt.root_file_id
+                values = dict(pikpak_task_id=None, root_file_id=None, problem_detail=note.text())
+        if not await self.repo.advance_attempt(attempt_id, state, AttemptState.ABANDONED, **values):
+            return Decision(action, Result.CONFLICT, code="changed")
         if state is AttemptState.DOWNLOADING:
             logger.info("[ledger] attempt %s abandoned by the owner while downloading", attempt_id)
         return Decision(action, Result.DONE)
