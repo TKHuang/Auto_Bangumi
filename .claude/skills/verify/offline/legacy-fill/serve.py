@@ -7,7 +7,7 @@ the network sandbox (``features/legacy-fill.md``), from a fresh empty
 working directory, with ``PYTHONPATH=<checkout>/backend/src``.
 
     serve.py PORT [--ui DIST] [--qb] [--item25] [--item27] [--unmatched] [--item31] [--card-status] [--relocate]
-             [--packs incomplete|complete|gap|two]
+             [--packs incomplete|complete|gap|two|lost|lost-two|lost-incomplete]
 
 ``--ui`` serves a built WebUI (``webui/dist``); ``--qb`` sets the downloader
 to qBittorrent, where the ledger is off. ``--item25`` adds E12 (another old
@@ -63,10 +63,13 @@ under ``Show S02E<n>.mkv`` in ``Show/Season 2``, so the move of E<n> stops
 ledger (AVC 8-bit) and a collection (HEVC 10-bit) of the whole season:
 ``incomplete`` PikPak handed over one hash-named file the size of E07 (the
 real case); ``complete`` all twelve wait; ``gap`` as ``complete`` without old
-E03 and E08, which the tidy fills; ``two`` two incomplete packs. A
-re-download's wake sends through this drive; ``/__verify/pack-finish/<partial|
-full>`` ends the first pack's live task, ``/__verify/refuse-send/0`` makes
-PikPak refuse the next send and ``/__verify/recover/0`` runs one ledger pass."""
+E03 and E08, which the tidy fills; ``two`` two incomplete packs; ``lost`` as
+``complete`` with old E02's video gone from the Season folder (the tidy's look
+says ``no_file``); ``lost-two`` two such packs; ``lost-incomplete`` as
+``incomplete`` with it gone and nobody having looked. A re-download's wake
+sends through this drive; ``/__verify/pack-finish/<partial|full>`` ends the
+first pack's live task, ``/__verify/refuse-send/0`` makes PikPak refuse the
+next send and ``/__verify/recover/0`` runs one ledger pass."""
 
 import argparse
 import asyncio
@@ -91,7 +94,8 @@ parser.add_argument("--unmatched", action="store_true")
 parser.add_argument("--item31", action="store_true")
 parser.add_argument("--card-status", action="store_true")
 parser.add_argument("--relocate", action="store_true")
-parser.add_argument("--packs", choices=("incomplete", "complete", "gap", "two"))
+parser.add_argument("--packs", choices=("incomplete", "complete", "gap", "two", "lost", "lost-two",
+                                        "lost-incomplete"))
 args = parser.parse_args()
 assert not any(Path.cwd().iterdir()) or (Path.cwd() / "config").is_dir(), "start in a fresh directory"
 
@@ -436,12 +440,14 @@ async def packs_show(session, mode):
         row.downloaded, row.renamed_at = True, datetime(2026, 12, 20)
         await session.commit()
         episodes[number] = {"slot": old.slot_id, "old_member": old.member_id, "old_file": old.file_id}
-    for group in ("P", "Q") if mode == "two" else ("P",):
+        if mode.startswith("lost") and number == 2:
+            drive.vanish(old.file_id)
+    for group in ("P", "Q") if mode in ("two", "lost-two") else ("P",):
         name = f"[{group}] Show [01-12][WebRip][1080P][HEVC-10bit][AAC][CHT&JPN]"
         files = {f"[{group}] Show - {n:02d} [WebRip 1080P HEVC-10bit AAC][CHT&JPN].mp4": PACK_SIZES[n - 1]
                  for n in range(1, 13)}
         torrent = await lib.torrent(name, files, group=group)
-        if mode in ("incomplete", "two"):
+        if mode in ("incomplete", "two", "lost-incomplete"):
             await lib.partial(torrent, {torrent.hash: (PACK_SIZES[6], MKV)})
         else:
             attempt = await lib.complete(torrent, {path: (size, MKV) for path, size in files.items()}, root_name=name)
