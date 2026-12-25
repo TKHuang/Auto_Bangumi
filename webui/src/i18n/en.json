@@ -1514,15 +1514,21 @@
         "redownloading": "{range} pack: downloading again",
         "complete": "{range} pack: all {promised} files arrived",
         "filled": "Filled {filled} from the pack. Replace the other {rest} too?",
+        "filled_lost": "Filled {filled} from the pack; the video of {lost} is not found",
         "refused": "{range} pack: PikPak refused the download"
       },
       "say": {
         "running": "Nothing to do now. The {n} episodes you have keep playing.",
+        "running_unsure": "Nothing to do now. The videos you have are left alone.",
         "gap_stopped": "No video yet for {gaps}. Giving the pack up leaves them missing.",
         "gap": "No video yet for {gaps}.",
         "all_stopped": "{range} already have a video. Giving the pack up loses no episode.",
         "all_filled": "{range} all have a video now.",
         "all": "{range} already have a video. Replacing or not, no episode is lost.",
+        "lost": "The video of {episodes} is not found: it may be deleted, renamed or moved. ",
+        "lost_kept": "The pack's file of {episodes} stays in the inbox and is not trashed; put it in later from the Shelf with “Fill with this”. ",
+        "unsure": "The ledger has a version of {episodes}, but whether the video is still there was not checked. ",
+        "untouched": "Giving the pack up touches none of the videos you have.",
         "refused_owner": "Nothing was downloaded, and it is not sent again by itself. Press Download again to retry.",
         "refused_auto": "Nothing was downloaded. The next RSS refresh sends it again."
       },
@@ -1535,6 +1541,9 @@
       "drop": {
         "title": "Keep the {n} episodes you have; never fetch this pack again",
         "gap_title": "Skip this pack; {gaps} stay missing",
+        "lost_title": "Skip this pack, keep only its file of {episodes}",
+        "lost_stopped_title": "Skip this pack; the video of {episodes} is still not found",
+        "unsure_title": "Skip this pack and never fetch it again; your videos are left alone",
         "button": "Keep mine, drop this pack",
         "gap_button": "Drop this pack"
       },
@@ -1542,6 +1551,7 @@
         "title": "Download the whole pack again",
         "codec_title": "Only if you want the {codec} version: download again",
         "gap_title": "Download again to fill {gaps}",
+        "lost_title": "Download again to get a file of {episodes}",
         "later_title": "Try again later",
         "text": "Downloads the whole pack, {size}. PikPak may again give only part of it. Episodes you have are left alone.",
         "later_text": "PikPak may not have every file of a new torrent yet. Trying later may get them all, but nothing is promised.",
@@ -1558,7 +1568,8 @@
       },
       "rest": {
         "pack_drop": "Keep the other {n}",
-        "pack_replace": "Replace the other {n} too"
+        "pack_replace": "Replace the other {n} too",
+        "lost": "Keep the file of {episodes} for later"
       },
       "pack_version": "pack version",
       "existing": "current",
@@ -1587,13 +1598,13 @@
         "rejected": "Rejected"
       },
       "no_episode": "Missing",
+      "not_found": "Not found",
       "tick": "Tick {episode}",
       "guessed": "A file has no usable name. Its size is that of {episodes}, so it counts as it.",
       "unbound": "The videos of {episodes} were downloaded before the ledger and are not bound yet. A replace binds them; the confirmation lists each file.",
       "skipped": "The old video of {episodes} cannot be bound ({reason}), so a replace skips it.",
       "skip": {
         "ambiguous": "more than one video carries the episode's name",
-        "no_file": "no video with its name in the Season folder",
         "blocked": "the file cannot be bound now",
         "size_mismatch": "the file size differs",
         "id_mismatch": "the file ID differs",
@@ -1602,6 +1613,7 @@
         "other": "the file cannot be told"
       },
       "bulk": "Keep mine for all {count} packs that lose no episode",
+      "bulk_unsure": "Keep mine for all {count} packs (some videos were not checked)",
       "tech": {
         "torrent": "Torrent",
         "hash": "hash {hash} · download #{id}",
@@ -1619,6 +1631,7 @@
         "button": "Replace {n} episode | Replace {n} episodes",
         "drop": "Drop this pack: the {n} episodes stay as they are, and it is never fetched again.",
         "drop_gap": "Drop this pack and never fetch it again; {gaps} stay missing.",
+        "drop_plain": "Drop this pack and never fetch it again. Your videos are left alone.",
         "trash": "Its inbox files go to the trash: {n} file(s), {size}.",
         "stay": "Its inbox files stay where they are: {n} file(s).",
         "again": "Download the whole pack again: {files} files, {size}. Your videos are left alone.",
@@ -1638,6 +1651,7 @@
       },
       "done": {
         "dropped": "The {n} episodes are unchanged.",
+        "untouched": "Your videos are unchanged.",
         "trashed": " Files moved to the trash: {n}.",
         "replaced": "Replaced {n} episode. | Replaced {n} episodes.",
         "queued": "Already queued.",

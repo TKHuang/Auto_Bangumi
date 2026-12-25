@@ -1,7 +1,7 @@
 <script lang="ts" setup>
 import type { LedgerPack, PackEpisode } from '#/ledger';
 import { formatFileSize } from '@/utils/episode-versions';
-import { replaceable } from '@/utils/ledger-pack';
+import { replaceable, standing } from '@/utils/ledger-pack';
 
 const props = defineProps<{
   pack: LedgerPack;
@@ -74,7 +74,7 @@ function arrival(episode: PackEpisode) {
             v-for="episode in half"
             :key="episode.key"
             :class="{
-              'lg-pack__gap': !episode.current,
+              'lg-pack__gap': ['none', 'lost'].includes(standing(episode)),
               'lg-pack__sel':
                 episode.slot_id !== null && chosen.includes(episode.slot_id),
             }"
@@ -95,6 +95,12 @@ function arrival(episode: PackEpisode) {
             <td>
               <span v-if="!episode.current" class="vs-chip vs-chip--warn">
                 {{ $t('ledger.pack.no_episode') }}
+              </span>
+              <span
+                v-else-if="standing(episode) === 'lost'"
+                class="vs-chip vs-chip--warn"
+              >
+                {{ $t('ledger.pack.not_found') }}
               </span>
               <template v-else>
                 {{

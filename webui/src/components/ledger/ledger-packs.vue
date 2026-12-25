@@ -4,7 +4,7 @@ import LedgerPackCard from './ledger-pack-card.vue';
 import LedgerReply from './ledger-reply.vue';
 import { apiLedger } from '@/api/ledger';
 import type { LedgerBatch } from '@/hooks/useLedgerBatch';
-import { missing, needsBind, replaceable } from '@/utils/ledger-pack';
+import { lacksNone, needsBind, replaceable } from '@/utils/ledger-pack';
 
 const props = defineProps<{
   packs: readonly LedgerPack[];
@@ -21,7 +21,7 @@ const { replies } = storeToRefs(store);
 const locked = computed(() => props.batch.sending.value > 0);
 
 function compactFor(pack: LedgerPack) {
-  return props.compact === true && missing(pack).length === 0;
+  return props.compact === true && lacksNone(pack);
 }
 
 function pick(pack: LedgerPack, action: PackAction) {

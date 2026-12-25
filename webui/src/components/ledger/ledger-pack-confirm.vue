@@ -2,11 +2,13 @@
 import { formatFileSize } from '@/utils/episode-versions';
 import {
   canReplace,
+  doubts,
   episodeList,
-  missing,
+  fillableLater,
   needsBind,
   pickedEpisodes,
   skipKey,
+  standingAt,
   tally,
 } from '@/utils/ledger-pack';
 import type { PackLine } from '@/utils/ledger';
@@ -42,13 +44,19 @@ const stays = computed(() => {
   );
 });
 
+/** Old videos not found: the pack's file of each stays for the shelf. */
+const later = computed(() => fillableLater(pack.value));
+
 const drop = computed(() => {
-  const gaps = missing(pack.value);
-  const lines = [
-    gaps.length > 0
-      ? t('ledger.pack.confirm.drop_gap', { gaps: episodeList(gaps, t) })
-      : t('ledger.pack.confirm.drop', { n: pack.value.episodes.length }),
-  ];
+  const gaps = standingAt(pack.value, 'none');
+  const doubted = doubts(pack.value, t);
+  let first = t('ledger.pack.confirm.drop', { n: pack.value.episodes.length });
+  if (gaps.length > 0) {
+    first = t('ledger.pack.confirm.drop_gap', { gaps: episodeList(gaps, t) });
+  } else if (doubted.length > 0) {
+    first = t('ledger.pack.confirm.drop_plain');
+  }
+  const lines = [first, ...doubted];
   if (trashed.value.files > 0) {
     lines.push(
       t('ledger.pack.confirm.trash', {
@@ -137,6 +145,15 @@ const drop = computed(() => {
             $t('ledger.pack.confirm.skip_text', {
               reason: $t(`ledger.pack.skip.${skipKey(episode.bind_skip)}`),
             })
+          }}
+        </dd>
+      </div>
+      <div v-if="later.length > 0" data-testid="confirm-lost">
+        <dt>{{ episodeList(later, t) }}</dt>
+        <dd>
+          {{ $t('ledger.pack.say.lost', { episodes: episodeList(later, t) })
+          }}{{
+            $t('ledger.pack.say.lost_kept', { episodes: episodeList(later, t) })
           }}
         </dd>
       </div>

@@ -27,14 +27,57 @@ export function defaultChoice(pack: LedgerPack): PackChoice {
   return { action: null, trash: true, chosen: [], shown: pack.attempt_id };
 }
 
-/** Episodes the pack still holds a video for, waiting for a decision. */
+/** Looks that did find a video under the official name, though not one to bind. */
+const FOUND: ReadonlySet<string> = new Set([
+  'ambiguous',
+  'blocked',
+  'size_mismatch',
+  'id_mismatch',
+]);
+
+/**
+ * What is known of the video an episode plays now. Every promise that no
+ * episode is lost rests on `found`.
+ *
+ * - `none`: the ledger has no official video.
+ * - `lost`: the ledger has one, but the last look found no video under its
+ *   name; it may be deleted, renamed or moved. The pack's file of it may be
+ *   the only one, so no answer trashes it.
+ * - `unsure`: nobody looked, or the folder could not be read.
+ */
+export type Standing = 'none' | 'lost' | 'unsure' | 'found';
+
+export function standing(episode: PackEpisode): Standing {
+  if (!episode.current) return 'none';
+  if (episode.current.bound || episode.bind_skip === null) return 'found';
+  if (episode.bind_skip === 'no_file') return 'lost';
+  return FOUND.has(episode.bind_skip) ? 'found' : 'unsure';
+}
+
+export function standingAt(
+  pack: LedgerPack,
+  ...at: readonly Standing[]
+): PackEpisode[] {
+  return pack.episodes.filter((e) => at.includes(standing(e)));
+}
+
+/** Not-found episodes whose file of the pack the shelf can fill in later. */
+export function fillableLater(pack: LedgerPack): PackEpisode[] {
+  return standingAt(pack, 'lost').filter((e) => e.member_id !== null);
+}
+
+/**
+ * Episodes the pack still holds a video for, waiting for a decision. One
+ * whose old video is not found has nothing to replace: its file is kept.
+ */
 export function replaceable(pack: LedgerPack): PackEpisode[] {
   return pack.episodes.filter(
     (e) =>
       (e.state === 'waiting' || e.state === 'kept') &&
       e.member_id !== null &&
       e.slot_id !== null &&
-      !e.busy
+      !e.busy &&
+      standing(e) !== 'lost'
   );
 }
 
@@ -77,16 +120,21 @@ export function replaceCounts(pack: LedgerPack, chosen: readonly number[]) {
 
 /**
  * The files an answer puts in the trash. The card and the confirm count this
- * list, and the answer sends it: nothing else is trashed.
+ * list, and the answer sends it: nothing else is trashed. A file of an
+ * episode whose old video is not found never is.
  */
 export function trashFiles(
   pack: LedgerPack,
   action: PackAction,
   chosen: readonly number[]
 ): PackFile[] {
-  if (action === 'pack_drop') return pack.inbox;
+  const lost = new Set(standingAt(pack, 'lost').map((e) => e.slot_id));
+  const inbox = pack.inbox.filter(
+    (f) => f.slot_id === null || !lost.has(f.slot_id)
+  );
+  if (action === 'pack_drop') return inbox;
   const picked = new Set(pickedEpisodes(pack, chosen).map((e) => e.slot_id));
-  return pack.inbox.filter((f) => f.spare && !picked.has(f.slot_id));
+  return inbox.filter((f) => f.spare && !picked.has(f.slot_id));
 }
 
 export function tally(files: readonly PackFile[]) {
@@ -183,6 +231,11 @@ export function explainPack(
   const trashed = reply.trashed
     ? t('ledger.pack.done.trashed', { n: reply.trashed }, reply.trashed)
     : '';
+  const later = fillableLater(pack);
+  const kept =
+    later.length > 0
+      ? t('ledger.pack.say.lost_kept', { episodes: episodeList(later, t) })
+      : '';
   if (reply.result !== 'done') {
     return { text: `${said(reply)}${trashed}`, problems };
   }
@@ -200,13 +253,17 @@ export function explainPack(
       (f) => f.action !== 'reject' && f.action !== 'keep' && f.result === 'done'
     ).length;
     return {
-      text: `${t('ledger.pack.done.replaced', { n: count }, count)}${trashed}`,
+      text: `${t('ledger.pack.done.replaced', { n: count }, count)}${trashed}${kept}`,
       problems,
     };
   }
-  const playing = pack.episodes.filter((e) => e.current).length;
+  const playing = standingAt(pack, 'found').length;
+  const untouched =
+    standingAt(pack, 'lost', 'unsure').length > 0
+      ? t('ledger.pack.done.untouched', {})
+      : t('ledger.pack.done.dropped', { n: playing }, playing);
   return {
-    text: `${t('ledger.pack.done.dropped', { n: playing }, playing)}${trashed}`,
+    text: `${untouched}${trashed}${kept}`,
     problems,
   };
 }
@@ -222,15 +279,7 @@ export function skipKey(reason: string | null): string {
     return 'unread';
   }
   if (reason.startsWith('season_folder')) return 'folder';
-  return [
-    'ambiguous',
-    'no_file',
-    'blocked',
-    'size_mismatch',
-    'id_mismatch',
-  ].includes(reason)
-    ? reason
-    : 'other';
+  return FOUND.has(reason) ? reason : 'other';
 }
 
 /** `[first, last]` when every episode is a regular one; else null. */
@@ -242,13 +291,34 @@ export function episodeRange(pack: LedgerPack): [number, number] | null {
   return [Math.min(...numbers), Math.max(...numbers)];
 }
 
-/** Episodes with no official video: giving the pack up leaves them missing. */
-export function missing(pack: LedgerPack): PackEpisode[] {
-  return pack.episodes.filter((e) => !e.current);
+/** No episode is known to lack a video: such packs are given up together. */
+export function lacksNone(pack: LedgerPack): boolean {
+  return standingAt(pack, 'none', 'lost').length === 0;
 }
 
 export function filledByPack(pack: LedgerPack): PackEpisode[] {
-  return pack.episodes.filter((e) => e.current?.from_pack);
+  return pack.episodes.filter(
+    (e) => e.current?.from_pack && standing(e) !== 'lost'
+  );
+}
+
+/**
+ * The episodes no video can be promised for, in words: `lost` ones (and that
+ * their file is kept, when a release of them waits), then `unsure` ones.
+ */
+export function doubts(pack: LedgerPack, t: Translate): string[] {
+  const lost = standingAt(pack, 'lost');
+  const later = fillableLater(pack);
+  const unsure = standingAt(pack, 'unsure');
+  const said = (key: string, episodes: readonly PackEpisode[]) =>
+    episodes.length > 0
+      ? [t(`ledger.pack.say.${key}`, { episodes: episodeList(episodes, t) })]
+      : [];
+  return [
+    ...said('lost', lost),
+    ...said('lost_kept', later),
+    ...said('unsure', unsure),
+  ];
 }
 
 export function packAnswer(

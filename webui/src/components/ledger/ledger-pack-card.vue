@@ -4,15 +4,17 @@ import LedgerPackTable from './ledger-pack-table.vue';
 import { formatFileSize, formatLocalTime } from '@/utils/episode-versions';
 import {
   type PackChoice,
+  doubts,
   episodeList,
   episodeRange,
+  fillableLater,
   filledByPack,
-  missing,
   needsBind,
   offers,
   pickedEpisodes,
   replaceable,
   skipKey,
+  standingAt,
   tally,
   trashFiles,
 } from '@/utils/ledger-pack';
@@ -44,7 +46,12 @@ const retried = computed(() => props.pack.history.length >= 2);
 /** PikPak may not have the whole torrent yet: waiting can help. */
 const partialAgain = computed(() => retried.value && !props.pack.refused);
 const total = computed(() => props.pack.episodes.length);
-const gaps = computed(() => missing(props.pack));
+/** With no official video: giving the pack up leaves them missing. */
+const gaps = computed(() => standingAt(props.pack, 'none'));
+const lost = computed(() => standingAt(props.pack, 'lost'));
+const unsure = computed(() => standingAt(props.pack, 'unsure'));
+/** Of the lost ones, those whose file of the pack waits in the inbox. */
+const later = computed(() => fillableLater(props.pack));
 const filled = computed(() => filledByPack(props.pack));
 const open = computed(() => replaceable(props.pack));
 const picked = computed(() =>
@@ -59,6 +66,7 @@ const range = computed(() => {
     : t('ledger.pack.count', { n: total.value });
 });
 const gapNames = computed(() => episodeList(gaps.value, t));
+const lostNames = computed(() => episodeList(lost.value, t));
 
 const headline = computed(() => {
   const { received, promised, status } = props.pack;
@@ -80,6 +88,12 @@ const headline = computed(() => {
     );
   }
   if (filled.value.length > 0) {
+    if (open.value.length === 0 && lost.value.length > 0) {
+      return t('ledger.pack.title.filled_lost', {
+        filled: episodeList(filled.value, t),
+        lost: lostNames.value,
+      });
+    }
     return t('ledger.pack.title.filled', {
       filled: episodeList(filled.value, t),
       rest: open.value.length,
@@ -89,9 +103,15 @@ const headline = computed(() => {
 });
 
 const banner = computed(() => {
-  const playing = total.value - gaps.value.length;
   if (downloading.value) {
-    return { tone: 'run', text: t('ledger.pack.say.running', { n: playing }) };
+    const playing = standingAt(props.pack, 'found').length;
+    return {
+      tone: 'run',
+      text:
+        unsure.value.length > 0
+          ? t('ledger.pack.say.running_unsure')
+          : t('ledger.pack.say.running', { n: playing }),
+    };
   }
   if (props.pack.refused) {
     return {
@@ -99,12 +119,17 @@ const banner = computed(() => {
       text: t(`ledger.pack.say.refused_${props.pack.refused}`),
     };
   }
+  const doubted = doubts(props.pack, t);
   if (gaps.value.length > 0) {
+    const gap = t(`ledger.pack.say.${stopped.value ? 'gap_stopped' : 'gap'}`, {
+      gaps: gapNames.value,
+    });
+    return { tone: 'gap', text: [gap, ...doubted].join('') };
+  }
+  if (doubted.length > 0) {
     return {
-      tone: 'gap',
-      text: t(`ledger.pack.say.${stopped.value ? 'gap_stopped' : 'gap'}`, {
-        gaps: gapNames.value,
-      }),
+      tone: lost.value.length > 0 ? 'gap' : 'run',
+      text: [...doubted, t('ledger.pack.say.untouched')].join(''),
     };
   }
   const key = stopped.value
@@ -118,9 +143,8 @@ const banner = computed(() => {
   };
 });
 
-const inbox = computed(() => tally(props.pack.inbox));
 const trashInbox = computed(() => {
-  const { files, size } = inbox.value;
+  const { files, size } = tally(trashFiles(props.pack, 'pack_drop', []));
   if (files === 0) {
     // The drop still looks for files no listing showed: the owner may skip it.
     return stopped.value && !props.pack.refused
@@ -164,17 +188,35 @@ interface Option {
   danger?: boolean;
 }
 
+/** An episode is known to lack a video, so giving the pack up is no advice. */
+const lacking = computed(() => gaps.value.length + lost.value.length > 0);
+
 const dropOption = computed<Option>(() => {
-  const gap = gaps.value.length > 0;
+  let title: string;
+  if (gaps.value.length > 0) {
+    title = t('ledger.pack.drop.gap_title', { gaps: gapNames.value });
+  } else if (later.value.length > 0) {
+    title = t('ledger.pack.drop.lost_title', {
+      episodes: episodeList(later.value, t),
+    });
+  } else if (lost.value.length > 0) {
+    title = t('ledger.pack.drop.lost_stopped_title', {
+      episodes: lostNames.value,
+    });
+  } else if (unsure.value.length > 0) {
+    title = t('ledger.pack.drop.unsure_title');
+  } else {
+    title = t('ledger.pack.drop.title', { n: total.value });
+  }
   return {
     action: 'pack_drop',
-    title: gap
-      ? t('ledger.pack.drop.gap_title', { gaps: gapNames.value })
-      : t('ledger.pack.drop.title', { n: total.value }),
+    title,
     text: null,
     trash: trashInbox.value,
-    button: t(gap ? 'ledger.pack.drop.gap_button' : 'ledger.pack.drop.button'),
-    danger: gap,
+    button: t(
+      lacking.value ? 'ledger.pack.drop.gap_button' : 'ledger.pack.drop.button'
+    ),
+    danger: lacking.value,
   };
 });
 
@@ -183,6 +225,8 @@ const againOption = computed<Option>(() => {
   let title: string;
   if (gaps.value.length > 0) {
     title = t('ledger.pack.again.gap_title', { gaps: gapNames.value });
+  } else if (lost.value.length > 0) {
+    title = t('ledger.pack.again.lost_title', { episodes: lostNames.value });
   } else if (partialAgain.value) {
     title = t('ledger.pack.again.later_title');
   } else if (props.pack.codec) {
@@ -231,10 +275,9 @@ const replaceOption = computed<Option>(() => {
 /** Recommended first; `best` marks the one the card suggests. */
 const options = computed<(Option & { best: boolean })[]>(() => {
   if (stopped.value) {
-    const list =
-      gaps.value.length > 0
-        ? [againOption.value, dropOption.value]
-        : [dropOption.value, againOption.value];
+    const list = lacking.value
+      ? [againOption.value, dropOption.value]
+      : [dropOption.value, againOption.value];
     return list.map((o, i) => ({ ...o, best: i === 0 }));
   }
   if (props.pack.status !== 'waiting' || filled.value.length > 0) return [];
@@ -245,7 +288,28 @@ const options = computed<(Option & { best: boolean })[]>(() => {
     : [dropOption.value, replaceOption.value];
   return list
     .filter((o) => offers(props.pack, o.action))
-    .map((o, i) => ({ ...o, best: !ticked && i === 0 }));
+    .map((o, i) => ({
+      ...o,
+      best: !ticked && lost.value.length === 0 && i === 0,
+    }));
+});
+
+/** The two answers of a pack that filled episodes. */
+const restOptions = computed(() => {
+  const n = open.value.length;
+  const drop =
+    n > 0
+      ? t('ledger.pack.rest.pack_drop', { n })
+      : t('ledger.pack.rest.lost', { episodes: lostNames.value });
+  const taken = picked.value.length;
+  const replace =
+    taken > 0
+      ? t('ledger.pack.replace.picked_button', { n: taken })
+      : t('ledger.pack.rest.pack_replace', { n });
+  return [
+    { action: 'pack_drop' as const, button: drop },
+    { action: 'pack_replace' as const, button: replace },
+  ].filter((o) => offers(props.pack, o.action));
 });
 
 const guessed = computed(() => props.pack.episodes.filter((e) => e.guessed));
@@ -370,7 +434,7 @@ const newestSent = computed(() =>
         </label>
         <span class="lg-pack__row-actions">
           <button
-            v-for="action in ['pack_drop', 'pack_replace'] as const"
+            v-for="{ action, button } in restOptions"
             :key="action"
             type="button"
             class="vs-btn lg-pack__pick"
@@ -378,11 +442,11 @@ const newestSent = computed(() =>
               action === 'pack_drop' ? 'vs-btn--primary' : 'vs-btn--ghost'
             "
             :aria-pressed="choice.action === action"
-            :disabled="locked || !offers(pack, action)"
+            :disabled="locked"
             :data-testid="action"
             @click="emit('pick', action)"
           >
-            {{ $t(`ledger.pack.rest.${action}`, { n: open.length }) }}
+            {{ button }}
           </button>
         </span>
       </div>

@@ -240,7 +240,8 @@ export interface PackEpisode {
   member_id: number | null;
   current: PackCurrent | null;
   bind: PackBind | null;
-  /** Why an unbound old video cannot be bound (`not_audited`: not read yet). */
+  /** Why the last look found no file to bind for an unbound old video
+   * (`not_audited`: not read yet; `no_file`: none under the official name). */
   bind_skip: string | null;
   pack: { codec: string | null; size: number | null };
 }
@@ -250,7 +251,7 @@ export interface PackFile {
   id: string;
   name: string;
   size: number | null;
-  /** The episode of a waiting video and of its subtitles; else null. */
+  /** The episode it is of; null when it is told by nothing. */
   slot_id: number | null;
   /** A replace of its episode takes it to the library. */
   goes: boolean;

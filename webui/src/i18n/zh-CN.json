@@ -1514,15 +1514,21 @@
         "redownloading": "{range}的合集，正在重新下载",
         "complete": "{range}的合集，{promised} 个文件都到齐了",
         "filled": "{filled}已用合集补上，其他 {rest} 集要换吗？",
+        "filled_lost": "{filled}已用合集补上，{lost}找不到现有视频",
         "refused": "{range}的合集，PikPak 拒绝接收"
       },
       "say": {
         "running": "现在不用做任何事。现有 {n} 集照常播放。",
+        "running_unsure": "现在不用做任何事，现有视频不会动。",
         "gap_stopped": "{gaps}还没有正式视频。放弃这包，它们会继续缺着。",
         "gap": "{gaps}现在没有正式视频。",
         "all_stopped": "{range}都已有正式视频。放弃这包，不会少任何一集。",
         "all_filled": "{range}现在都有正式视频。",
         "all": "{range}都已有正式视频。换不换都不会少集。",
+        "lost": "{episodes}找不到现有视频，可能被删除、改名或移走了。",
+        "lost_kept": "{episodes}的合集文件会留在收件匣，不丢进回收站；之后可以到「版本架」按「用这支补上」放进去。",
+        "unsure": "{episodes}在账本里有现有版本，但还没确认视频还在不在。",
+        "untouched": "放弃这包，不会动到现有视频。",
         "refused_owner": "这次什么都没有下载，也不会自动再送。要再试就按「重新下载」。",
         "refused_auto": "这次什么都没有下载。下次刷新 RSS 时会自动再送一次。"
       },
@@ -1535,6 +1541,9 @@
       "drop": {
         "title": "现有 {n} 集照常播放，以后不再抓这包",
         "gap_title": "不用这包，{gaps}会继续缺着",
+        "lost_title": "不用这包，只留下{episodes}的文件",
+        "lost_stopped_title": "不用这包，{episodes}仍然找不到现有视频",
+        "unsure_title": "不用这包，现有视频不会动，以后不再抓",
         "button": "保留现有，不要这包",
         "gap_button": "不要这包"
       },
@@ -1542,6 +1551,7 @@
         "title": "整包重新下载",
         "codec_title": "想要 {codec} 版本，才需要重新下载",
         "gap_title": "重新下载，补上{gaps}",
+        "lost_title": "重新下载，拿到{episodes}的文件",
         "later_title": "晚点再试一次",
         "text": "整包重抓，共 {size}。PikPak 有可能还是只给一部分。现有的集不会动。",
         "later_text": "种子刚发布时，PikPak 可能还没有完整的文件。过一阵子再抓也许会到齐，但不保证。",
@@ -1558,7 +1568,8 @@
       },
       "rest": {
         "pack_drop": "其他 {n} 集保留现有",
-        "pack_replace": "其他 {n} 集也取代"
+        "pack_replace": "其他 {n} 集也取代",
+        "lost": "{episodes}的文件先留着"
       },
       "pack_version": "合集版本",
       "existing": "现有",
@@ -1587,13 +1598,13 @@
         "rejected": "已丢掉"
       },
       "no_episode": "缺这一集",
+      "not_found": "找不到",
       "tick": "勾选{episode}",
       "guessed": "收到的文件里有没有正常文件名的，大小和{episodes}相同，所以算作{episodes}。",
       "unbound": "{episodes}的现有视频是账本之前下载的，还没绑定。取代时会一起绑定，确认框会列出是哪些文件。",
       "skipped": "{episodes}的旧视频无法绑定（{reason}），取代时会跳过。",
       "skip": {
         "ambiguous": "这一集名下不止一个视频",
-        "no_file": "季文件夹里找不到现有视频",
         "blocked": "这个文件现在不能绑定",
         "size_mismatch": "文件大小对不上",
         "id_mismatch": "文件 ID 对不上",
@@ -1602,6 +1613,7 @@
         "other": "无法确认是哪个文件"
       },
       "bulk": "现有集数都齐的 {count} 包，全部保留现有",
+      "bulk_unsure": "{count} 包全部保留现有（有的现有视频还没确认在不在）",
       "tech": {
         "torrent": "种子",
         "hash": "hash {hash} · 下载编号 #{id}",
@@ -1619,6 +1631,7 @@
         "button": "确认取代 {n} 集",
         "drop": "不要这包，现有 {n} 集不变，以后不再抓。",
         "drop_gap": "不要这包，以后不再抓；{gaps}会继续缺着。",
+        "drop_plain": "不要这包，以后不再抓。现有视频不会动。",
         "trash": "收件匣里的 {n} 个文件（{size}）丢进回收站。",
         "stay": "收件匣里的 {n} 个文件留着不动。",
         "again": "整包重新下载（{files} 个文件，{size}）。现有视频不会动。",
@@ -1638,6 +1651,7 @@
       },
       "done": {
         "dropped": "现有 {n} 集没有变动。",
+        "untouched": "现有视频没有变动。",
         "trashed": " {n} 个文件已丢进回收站。",
         "replaced": "已取代 {n} 集。",
         "queued": "已经在排队了。",

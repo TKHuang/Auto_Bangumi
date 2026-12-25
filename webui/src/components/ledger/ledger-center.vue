@@ -20,7 +20,7 @@ import LedgerUnwanted from './ledger-unwanted.vue';
 import { apiLedger } from '@/api/ledger';
 import { useLedgerBatch } from '@/hooks/useLedgerBatch';
 import { type EpisodeEntry, isUnconfirmed, useAction } from '@/utils/ledger';
-import { missing } from '@/utils/ledger-pack';
+import { lacksNone, standingAt } from '@/utils/ledger-pack';
 
 type Tab = 'new' | 'attention' | 'shelf' | 'legacy' | 'history';
 type ShelfFilter = 'all' | 'cuts' | 'other';
@@ -123,11 +123,14 @@ const waitingPacks = computed(() => packsOf(true, 'waiting'));
 const stoppedPacks = computed(() => packsOf(false, 'incomplete', 'mismatched'));
 const runningPacks = computed(() => packsOf(false, 'downloading'));
 const unwantedPacks = computed(() => packsOf(true, 'unwanted'));
-/** Packs that leave no episode missing when given up: answered together. */
+/** Packs that lack no known episode: given up together. */
 const droppable = computed(() =>
   (tab.value === 'new' ? waitingPacks.value : stoppedPacks.value).filter(
-    (p) => missing(p).length === 0
+    lacksNone
   )
+);
+const droppableFound = computed(() =>
+  droppable.value.every((p) => standingAt(p, 'unsure').length === 0)
 );
 const shelfShows = computed(() =>
   showsWith(({ episode }) => {
@@ -409,7 +412,14 @@ function renameLine(conflict: RenameConflict) {
           data-testid="bulk-drop-packs"
           @click="batch.dropEach(droppable)"
         >
-          {{ $t('ledger.pack.bulk', { count: droppable.length }) }}
+          {{
+            $t(
+              droppableFound ? 'ledger.pack.bulk' : 'ledger.pack.bulk_unsure',
+              {
+                count: droppable.length,
+              }
+            )
+          }}
         </button>
         <span class="lg-file__meta">{{ $t('ledger.bulk.answer_hint') }}</span>
       </div>
