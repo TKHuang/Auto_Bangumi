@@ -245,6 +245,20 @@ export interface PackEpisode {
   pack: { codec: string | null; size: number | null };
 }
 
+/** A file in the inbox an answer may trash, by the `id` it sends back. */
+export interface PackFile {
+  id: string;
+  name: string;
+  size: number | null;
+  /** The episode of a waiting video and of its subtitles; else null. */
+  slot_id: number | null;
+  /** A replace of its episode takes it to the library. */
+  goes: boolean;
+  /** A replace without its episode may trash it: this download brought it and
+   * the owner has not kept it. */
+  spare: boolean;
+}
+
 export interface PackDownload {
   number: number;
   attempt_id: number;
@@ -276,8 +290,8 @@ export interface LedgerPack {
   episodes: PackEpisode[];
   received_files: { name: string; size: number | null }[];
   manifest: { path: string; size: number }[];
-  /** What a drop with the trash takes from the inbox. */
-  inbox: { files: number; size: number };
+  /** Every file a drop with the trash takes, of every download. */
+  inbox: PackFile[];
   history: PackDownload[];
   hash: string;
   message: string;
@@ -451,7 +465,7 @@ export interface LedgerDecision {
   /** What the same request did next: a fill shelves the release's other cuts,
    * a pack answers episode by episode. */
   followups?: LedgerDecision[];
-  /** Videos a pack's answer put in the trash. */
+  /** Files a pack's answer put in the trash. */
   trashed?: number;
 }
 
@@ -493,7 +507,8 @@ export interface PackAnswerItem {
   id: number;
   action: PackAction;
   attempt_id: number;
-  trash: boolean;
+  /** Each file the confirmation counted for the trash; null: keep them all. */
+  files: string[] | null;
   episodes: PackPick[];
 }
 

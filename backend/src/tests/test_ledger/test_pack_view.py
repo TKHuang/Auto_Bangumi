@@ -40,7 +40,7 @@ async def test_one_hash_named_file_of_four_is_one_incomplete_pack_card(ow):
     assert [(e.number, e.received, e.guessed) for e in pack.episodes] == [
         (1, False, False), (2, False, False), (3, True, True), (4, False, False)]
     assert [(e.current["name"], e.current["from_pack"]) for e in pack.episodes] == [(None, False)] * 4
-    assert (pack.inbox_files, pack.inbox_size) == (1, SIZES[3])
+    assert [(f.path, f.size) for f in pack.inbox] == [(torrent.hash, SIZES[3])]
     attention = await _attention(ow)
     assert attention["attempts"] == [] and attention["count"] == 1
     overview = await _overview(ow, waiting_only=True)

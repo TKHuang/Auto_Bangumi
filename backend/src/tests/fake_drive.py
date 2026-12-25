@@ -197,6 +197,10 @@ class FakeDrive:
     def blind(self, file_id: str, times: int = 1) -> None:
         self._blind[file_id] = times
 
+    def ghosts_end(self) -> None:
+        """Every trashed file reads as trashed from now on."""
+        self._ghosts.clear()
+
     def vanish(self, file_id: str) -> None:
         self.nodes[file_id].gone = True
 

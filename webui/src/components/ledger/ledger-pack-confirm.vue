@@ -7,7 +7,7 @@ import {
   needsBind,
   pickedEpisodes,
   skipKey,
-  unused,
+  tally,
 } from '@/utils/ledger-pack';
 import type { PackLine } from '@/utils/ledger';
 
@@ -23,25 +23,42 @@ const swapped = computed(() => picked.value.filter(canReplace));
 const binding = computed(() => swapped.value.filter(needsBind));
 const skipped = computed(() => picked.value.filter((e) => !canReplace(e)));
 const replacedOld = computed(() => swapped.value.filter((e) => e.current));
-const left = computed(() => unused(pack.value, chosen.value));
+/** What is sent for the trash, and what stays in the inbox. */
+const trashed = computed(() =>
+  tally(pack.value.inbox.filter((f) => props.line.item.files?.includes(f.id)))
+);
+const stays = computed(() => {
+  const taken = new Set(
+    props.line.item.action === 'pack_replace'
+      ? swapped.value.map((e) => e.slot_id)
+      : []
+  );
+  return tally(
+    pack.value.inbox.filter(
+      (f) =>
+        !props.line.item.files?.includes(f.id) &&
+        !(f.goes && taken.has(f.slot_id))
+    )
+  );
+});
 
 const drop = computed(() => {
   const gaps = missing(pack.value);
-  const { files, size } = pack.value.inbox;
   const lines = [
     gaps.length > 0
       ? t('ledger.pack.confirm.drop_gap', { gaps: episodeList(gaps, t) })
       : t('ledger.pack.confirm.drop', { n: pack.value.episodes.length }),
   ];
-  if (files > 0) {
+  if (trashed.value.files > 0) {
     lines.push(
-      props.line.item.trash
-        ? t('ledger.pack.confirm.trash', {
-            n: files,
-            size: formatFileSize(size),
-          })
-        : t('ledger.pack.confirm.stay', { n: files })
+      t('ledger.pack.confirm.trash', {
+        n: trashed.value.files,
+        size: formatFileSize(trashed.value.size),
+      })
     );
+  }
+  if (stays.value.files > 0) {
+    lines.push(t('ledger.pack.confirm.stay', { n: stays.value.files }));
   }
   return lines;
 });
@@ -123,14 +140,25 @@ const drop = computed(() => {
           }}
         </dd>
       </div>
-      <div v-if="left.files > 0">
+      <div v-if="trashed.files > 0" data-testid="confirm-trashed">
         <dt>{{ $t('ledger.pack.confirm.rest') }}</dt>
         <dd>
           {{
-            $t(
-              `ledger.pack.confirm.${line.item.trash ? 'rest_trash' : 'rest_stay'}`,
-              { n: left.files, size: formatFileSize(left.size) }
-            )
+            $t('ledger.pack.confirm.rest_trash', {
+              n: trashed.files,
+              size: formatFileSize(trashed.size),
+            })
+          }}
+        </dd>
+      </div>
+      <div v-if="stays.files > 0" data-testid="confirm-stays">
+        <dt>{{ $t('ledger.pack.confirm.left') }}</dt>
+        <dd>
+          {{
+            $t('ledger.pack.confirm.rest_stay', {
+              n: stays.files,
+              size: formatFileSize(stays.size),
+            })
           }}
         </dd>
       </div>

@@ -184,6 +184,7 @@ declare global {
   const subgroupAbState: typeof import('../../src/utils/mikan').subgroupAbState
   const suite: typeof import('vitest').suite
   const swapStage: typeof import('../../src/utils/episode-versions').swapStage
+  const tally: typeof import('../../src/utils/ledger-pack').tally
   const test: typeof import('vitest').test
   const toDecision: typeof import('../../src/utils/ledger-errors').toDecision
   const toLedgerError: typeof import('../../src/utils/ledger-errors').toLedgerError
@@ -196,9 +197,9 @@ declare global {
   const toggleAnswer: typeof import('../../src/utils/ledger').toggleAnswer
   const toggleKeep: typeof import('../../src/utils/ledger').toggleKeep
   const toggleMember: typeof import('../../src/utils/ledger').toggleMember
+  const trashFiles: typeof import('../../src/utils/ledger-pack').trashFiles
   const triggerRef: typeof import('vue').triggerRef
   const unref: typeof import('vue').unref
-  const unused: typeof import('../../src/utils/ledger-pack').unused
   const useAction: typeof import('../../src/utils/ledger').useAction
   const useApi: typeof import('../../src/hooks/useApi').useApi
   const useAppInfo: typeof import('../../src/hooks/useAppInfo').useAppInfo

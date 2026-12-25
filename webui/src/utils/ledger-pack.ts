@@ -8,13 +8,14 @@ import type {
   PackAction,
   PackAnswerItem,
   PackEpisode,
+  PackFile,
 } from '#/ledger';
 import { KNOWN_CODES, LEGACY_CODES, explainDecision } from '@/utils/ledger';
 
 export interface PackChoice {
   /** Null: nothing picked (episodes may still be ticked). */
   action: PackAction | null;
-  /** The videos not used go to the trash. */
+  /** The files not used go to the trash. */
   trash: boolean;
   /** Ticked episodes (slot ids); none means all of them. */
   chosen: number[];
@@ -74,13 +75,24 @@ export function replaceCounts(pack: LedgerPack, chosen: readonly number[]) {
   return { swapped, kept: replaceable(pack).length - swapped };
 }
 
-/** The pack videos a replace leaves unused: how many and their bytes. */
-export function unused(pack: LedgerPack, chosen: readonly number[]) {
+/**
+ * The files an answer puts in the trash. The card and the confirm count this
+ * list, and the answer sends it: nothing else is trashed.
+ */
+export function trashFiles(
+  pack: LedgerPack,
+  action: PackAction,
+  chosen: readonly number[]
+): PackFile[] {
+  if (action === 'pack_drop') return pack.inbox;
   const picked = new Set(pickedEpisodes(pack, chosen).map((e) => e.slot_id));
-  const left = replaceable(pack).filter((e) => !picked.has(e.slot_id));
+  return pack.inbox.filter((f) => f.spare && !picked.has(f.slot_id));
+}
+
+export function tally(files: readonly PackFile[]) {
   return {
-    files: left.length,
-    size: left.reduce((sum, e) => sum + (e.pack.size ?? 0), 0),
+    files: files.length,
+    size: files.reduce((sum, f) => sum + (f.size ?? 0), 0),
   };
 }
 
@@ -134,6 +146,7 @@ const PACK_CODES: Readonly<Record<string, true>> = {
   still_downloading: true,
   trash_unconfirmed: true,
   file_unlisted: true,
+  task_unlisted: true,
   files_left: true,
   partial: true,
   not_bound: true,
@@ -241,14 +254,18 @@ export function packAnswer(
   pack: LedgerPack,
   choice: PackChoice
 ): PackAnswerItem {
+  const action = choice.action!;
   return {
     kind: 'pack',
     id: pack.torrent_id,
-    action: choice.action!,
+    action,
     attempt_id: choice.shown,
-    trash: choice.trash,
+    files:
+      choice.trash && action !== 'pack_redownload'
+        ? trashFiles(pack, action, choice.chosen).map((f) => f.id)
+        : null,
     episodes:
-      choice.action === 'pack_replace'
+      action === 'pack_replace'
         ? pickedEpisodes(pack, choice.chosen).map((e) => ({
             slot_id: e.slot_id!,
             member_id: e.member_id!,

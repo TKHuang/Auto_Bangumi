@@ -114,7 +114,8 @@ class Answer(BaseModel):
     action: Literal["retry", "rollback", "restore", "discard", "recheck", "abandon", "retry_subtitles",
                     "pack_drop", "pack_replace", "pack_redownload"]
     attempt_id: Optional[int] = Field(None, description="pack: the attempt_id the page showed")
-    trash: bool = Field(True, description="pack: the videos it does not use go to the trash")
+    files: Optional[Annotated[list[str], Field(max_length=5000)]] = Field(
+        None, description="pack: inbox[].id of each file the confirmation counted for the trash; null trashes nothing")
     episodes: Annotated[list[PackPick], Field(max_length=500)] = Field(
         [], description="pack_replace: the picked episodes")
 
@@ -132,7 +133,8 @@ class Answer(BaseModel):
         picks = tuple(EpisodePick(p.slot_id, p.member_id, p.shown_slot_version,
                                   Bind(p.bind.member_id, p.bind.file_id, p.bind.fingerprint) if p.bind else None)
                       for p in self.episodes)
-        return PackItem(self.id, self.attempt_id, PackAction(self.action), self.trash, picks)
+        files = None if self.files is None else frozenset(self.files)
+        return PackItem(self.id, self.attempt_id, PackAction(self.action), files, picks)
 
 
 class Answers(BaseModel):

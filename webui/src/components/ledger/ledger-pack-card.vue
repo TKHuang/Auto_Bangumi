@@ -13,7 +13,8 @@ import {
   pickedEpisodes,
   replaceable,
   skipKey,
-  unused,
+  tally,
+  trashFiles,
 } from '@/utils/ledger-pack';
 
 const props = defineProps<{
@@ -117,9 +118,15 @@ const banner = computed(() => {
   };
 });
 
+const inbox = computed(() => tally(props.pack.inbox));
 const trashInbox = computed(() => {
-  const { files, size } = props.pack.inbox;
-  if (files === 0) return null;
+  const { files, size } = inbox.value;
+  if (files === 0) {
+    // The drop still looks for files no listing showed: the owner may skip it.
+    return stopped.value && !props.pack.refused
+      ? t('ledger.pack.trash.inbox_none')
+      : null;
+  }
   return t(`ledger.pack.trash.${retried.value ? 'inbox_all' : 'inbox'}`, {
     n: files,
     size: formatFileSize(size),
@@ -127,7 +134,9 @@ const trashInbox = computed(() => {
 });
 
 const trashUnused = computed(() => {
-  const left = unused(props.pack, props.choice.chosen);
+  const left = tally(
+    trashFiles(props.pack, 'pack_replace', props.choice.chosen)
+  );
   return left.files === 0
     ? null
     : t('ledger.pack.trash.unused', {
@@ -339,8 +348,8 @@ const newestSent = computed(() =>
           />
           {{
             $t('ledger.pack.trash.unused', {
-              n: pack.inbox.files,
-              size: formatFileSize(pack.inbox.size),
+              n: inbox.files,
+              size: formatFileSize(inbox.size),
             })
           }}
         </label>

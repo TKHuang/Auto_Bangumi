@@ -4,6 +4,8 @@ pack as it was."""
 
 from __future__ import annotations
 
+import json
+
 import httpx
 import pytest
 from fastapi import FastAPI
@@ -13,6 +15,7 @@ from module.api.v1 import ledger as ledger_api
 from module.conf import settings
 from module.database.engine import get_db_session
 from module.domain.ledger_states import AttemptState, Placement, Seen
+from module.domain.models.ledger import DownloadAttempt
 from module.repositories.torrent import TorrentRepository
 from module.scheduler.jobs import rss_refresh
 from module.services import torrent_status
@@ -20,7 +23,7 @@ from module.services.bangumi_download import redownload_torrent
 from module.services.pack_actions import PackAction, PackItem
 from tests.inbox_helpers import INBOX, LIBRARY, ledger_session
 from tests.ledger_ops_helpers import MKV
-from tests.pack_helpers import SIZES, Packs
+from tests.pack_helpers import SIZES, Packs, episode_file
 from tests.test_ledger.test_u5a_api import _Checked
 from tests.tidy_helpers import SEASON
 
@@ -373,9 +376,10 @@ async def test_the_page_reads_the_pack_and_sends_its_answer_back(ow, monkeypatch
     app.dependency_overrides[get_db_session] = db
     async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://ab") as api:
         (shown,) = (await api.get("/api/v1/ledger/versions")).json()["collections"]
-        assert (shown["status"], shown["received"], shown["promised"], shown["inbox"]["files"]) == (
+        assert (shown["status"], shown["received"], shown["promised"], len(shown["inbox"])) == (
             "incomplete", 1, 4, 1)
-        item = {"kind": "pack", "id": shown["torrent_id"], "attempt_id": shown["attempt_id"], "action": "pack_drop"}
+        item = {"kind": "pack", "id": shown["torrent_id"], "attempt_id": shown["attempt_id"], "action": "pack_drop",
+                "files": [f["id"] for f in shown["inbox"]]}
         answer = await api.post("/api/v1/ledger/answers", json={"items": [item]})
         assert answer.status_code == 200
         (result,) = answer.json()["results"]
@@ -545,7 +549,7 @@ async def test_a_hash_named_file_the_owner_took_lets_the_drop_finish(ow, how):
 
     reply = await ow.one("drop", await ow.the_pack())
 
-    assert (reply.result.value, reply.trashed) == ("done", 0)
+    assert (reply.result.value, reply.trashed) == ("done", 1 if how == "trashed" else 0)
     assert await ow.excluded(torrent.id)
     if how == "moved":
         assert (await ow.drive.stat(file_id)).seen is Seen.LIVE
@@ -630,6 +634,34 @@ async def test_a_task_the_list_leaves_out_may_still_write(ow):
     assert (again.result.value, again.trashed) == ("done", 1)
 
 
+async def test_dropping_a_pack_and_keeping_its_files_waits_on_no_read(ow):
+    torrent, attempt_id, file_id = await _hash_named_short(ow, in_folder=True)
+    ow.drive.start_task((await ow.attempt(attempt_id)).pikpak_task_id)
+    await ow.run(ow.actions().attempts, "recheck", attempt_id)
+    ow.drive.tasks.clear()
+    ow.drive.omit(file_id)
+
+    reply = await ow.one("drop", await ow.the_pack(), trash=False)
+
+    assert (reply.result.value, reply.trashed) == ("done", 0)
+    assert await ow.excluded(torrent.id)
+    assert (await ow.drive.stat(file_id)).seen is Seen.LIVE
+
+
+async def test_a_file_seen_before_its_download_failed_is_still_counted_and_trashed(ow):
+    _, attempt_id, file_id = await _hash_named_short(ow, in_folder=True)
+    ow.drive.fail_task((await ow.attempt(attempt_id)).pikpak_task_id)
+    await ow.run(ow.actions().attempts, "recheck", attempt_id)
+    assert (await ow.attempt(attempt_id)).state is AttemptState.FAILED
+    pack = await ow.the_pack()
+    assert [f.file_id for f in pack.inbox] == [file_id]
+
+    reply = await ow.one("drop", pack)
+
+    assert (reply.result.value, reply.trashed) == ("done", 1)
+    assert (await ow.drive.stat(file_id)).seen is Seen.TRASHED
+
+
 async def test_a_task_that_ended_and_left_the_list_stops_nothing(ow):
     _, attempt_id, _ = await _named_short(ow)
     ow.drive.tasks.pop((await ow.attempt(attempt_id)).pikpak_task_id)
@@ -658,6 +690,129 @@ async def test_replacing_one_episode_leaves_what_an_earlier_download_kept(ow, wo
     assert [Placement(f.placement).value for f in await ow.ledger(second)] == ["official"] + ["trash"] * 3
 
 
+def _numbers(files) -> tuple[int, int]:
+    return len(files), sum(f.size for f in files)
+
+
+async def _trashed(ow, *attempt_ids: int) -> tuple[int, int]:
+    """Of these downloads, the files the ledger put in the trash and the
+    cloud shows there: how many, and their bytes."""
+    found = [f for a in attempt_ids for f in await ow.ledger(a) if Placement(f.placement) is Placement.TRASH]
+    for f in found:
+        assert (await ow.drive.stat(f.file_id)).seen is Seen.TRASHED
+    return _numbers(found)
+
+
+async def _two_cuts(ow):
+    """Old E01 and E02, and a whole pack with one cut of E01 and two of E02,
+    each with its subtitle."""
+    await ow.old_season((1, 2))
+    files = {"[V] Show - 01.mkv": 500, "[V] Show - 01.ass": 5, "[V] Show - 02 [TV].mkv": 600,
+             "[V] Show - 02 [TV].ass": 6, "[V] Show - 02 [Uncensored].mkv": 550, "[V] Show - 02 [Uncensored].ass": 7}
+    torrent = await ow.torrent("[V] Show [01-02]", files, group="V")
+    attempt_id = await ow.complete(
+        torrent, {p: (s, MKV if p.endswith("mkv") else "text/x-ssa") for p, s in files.items()}, root_name=torrent.name)
+    await ow.sent(torrent.id)
+    await ow.tidy_attempt(attempt_id)
+    return attempt_id
+
+
+async def test_a_replace_counts_and_trashes_every_cut_and_subtitle_it_leaves_unused(ow):
+    attempt_id = await _two_cuts(ow)
+    pack = await ow.the_pack()
+    picks = ow.picks(pack, (1,))
+    counted = [f for f in pack.inbox if f.id in ow.confirmed(pack, "replace", picks)]
+    assert _numbers(counted) == (4, 600 + 6 + 550 + 7)
+
+    reply = await ow.one("replace", pack, episodes=picks)
+
+    assert (reply.result.value, reply.trashed) == ("done", 4)
+    assert await _trashed(ow, attempt_id) == _numbers(counted)
+
+
+async def test_the_page_shows_the_size_of_the_cut_a_replace_takes(ow):
+    await _two_cuts(ow)
+
+    episodes = {e.number: e for e in (await ow.the_pack()).episodes}
+
+    assert (episodes[1].pack["size"], episodes[2].pack["size"]) == (500, 550)
+
+
+async def test_a_drop_of_a_whole_pack_trashes_the_files_the_page_counts(ow):
+    attempt_id = await _two_cuts(ow)
+    pack = await ow.the_pack()
+    assert _numbers(pack.inbox) == (6, 500 + 5 + 600 + 6 + 550 + 7)
+
+    reply = await ow.one("drop", pack)
+
+    assert (reply.result.value, reply.trashed) == ("done", 6)
+    assert await _trashed(ow, attempt_id) == _numbers(pack.inbox)
+
+
+async def test_a_drop_after_two_downloads_trashes_the_files_the_page_counts(ow, woken):
+    await ow.old_season()
+    torrent = await ow.pack()
+    first = await ow.full(torrent)
+    await ow.one("drop", await ow.the_pack(), trash=False)
+    await ow.one("redownload", await ow.the_pack())
+    second = await ow.full(torrent)
+    pack = await ow.the_pack()
+    assert _numbers(pack.inbox) == (8, 2 * sum(SIZES.values()))
+
+    reply = await ow.one("drop", pack)
+
+    assert (reply.result.value, reply.trashed) == ("done", 8)
+    assert await _trashed(ow, first, second) == _numbers(pack.inbox)
+
+
+async def test_only_the_files_the_confirmation_counted_are_trashed(ow):
+    """The page was read before one more file of the pack arrived."""
+    torrent, attempt_id, recorded = await _named_short(ow)
+    pack = await ow.the_pack()
+    late = ow.drive.put_file((await ow.attempt(attempt_id)).root_file_id, episode_file(3), SIZES[3], MKV)
+
+    reply = await ow.one("drop", pack)
+
+    assert (reply.result.value, reply.code, reply.trashed) == ("needs_owner", "files_left", 1)
+    assert episode_file(3) in reply.detail
+    assert (await ow.drive.stat(recorded.file_id)).seen is Seen.TRASHED
+    assert (await ow.drive.stat(late)).seen is Seen.LIVE
+
+
+async def test_an_answer_that_names_no_files_trashes_none(ow):
+    await ow.old_season()
+    torrent = await ow.pack()
+    attempt_id = await ow.full(torrent)
+    pack = await ow.the_pack()
+
+    (reply,) = await ow.decide(PackItem(torrent.id, pack.attempt.id, PackAction.REPLACE,
+                                        episodes=tuple(ow.picks(pack, (1,)))))
+
+    assert (reply.result.value, reply.trashed) == ("done", 0)
+    assert await _trashed(ow, attempt_id) == (0, 0)
+    assert await ow.packs() == []
+
+
+@pytest.mark.parametrize("in_folder", [False, True])
+async def test_a_download_noted_before_file_ids_were_kept(ow, in_folder):
+    torrent, attempt_id, file_id = await _hash_named_short(ow, in_folder=in_folder)
+    attempt = await ow.session.get(DownloadAttempt, attempt_id, populate_existing=True)
+    note = json.loads(attempt.problem_detail)
+    del note["foreign_ids"], note["task_ended"]
+    attempt.problem_detail = json.dumps(note)
+    await ow.session.commit()
+    ow.drive.omit(file_id)
+    writes = len(ow.drive.write_calls)
+
+    reply = await ow.one("drop", await ow.the_pack())
+
+    await _dropped_nothing(ow, torrent, attempt_id, reply, writes)
+    ow.drive.unomit(file_id)
+    again = await ow.one("drop", await ow.the_pack())
+    assert (again.result.value, again.trashed) == ("done", 1)
+    assert (await ow.drive.stat(file_id)).seen is Seen.TRASHED
+
+
 # What the page counts and what a lost reply leaves
 
 
@@ -673,9 +828,15 @@ async def test_a_trash_whose_reply_was_lost_is_recorded_on_the_next_press(ow, fi
     assert (first.result.value, first.code) == ("waiting", "trash_unconfirmed")
     assert not await ow.excluded(torrent.id)
 
+    # It still reads as nothing: it may be there, so the pack is not dropped.
     second = await ow.one("drop", await ow.the_pack())
+    assert (second.result.value, second.code) == ("waiting", "file_unlisted")
+    assert not await ow.excluded(torrent.id)
 
-    assert second.result.value == "done" and await ow.excluded(torrent.id)
+    ow.drive.ghosts_end()
+    third = await ow.one("drop", await ow.the_pack())
+
+    assert (third.result.value, third.trashed) == ("done", 1) and await ow.excluded(torrent.id)
     assert all(Placement(f.placement) is Placement.GONE for f in await ow.ledger(attempt_id))
     assert (await ow.the_pack()).inbox_files == 0
 

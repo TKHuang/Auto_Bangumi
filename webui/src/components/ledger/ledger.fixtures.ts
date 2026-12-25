@@ -8,6 +8,7 @@ import type {
   LedgerPack,
   LedgerShow,
   PackEpisode,
+  PackFile,
   LedgerStep,
   LegacySwap,
   RejectedMember,
@@ -340,6 +341,20 @@ export function makePackEpisode(
   };
 }
 
+/** The files in the inbox of these episodes' waiting videos. */
+export function makePackFiles(episodes: readonly PackEpisode[]): PackFile[] {
+  return episodes
+    .filter((e) => e.member_id !== null)
+    .map((e) => ({
+      id: `F${e.member_id}`,
+      name: `[字幕组] 迷宫饭 - ${e.number}.mkv`,
+      size: e.pack.size,
+      slot_id: e.slot_id,
+      goes: true,
+      spare: true,
+    }));
+}
+
 export function makePack(overrides: Partial<LedgerPack> = {}): LedgerPack {
   const episodes = overrides.episodes ?? [
     makePackEpisode(1),
@@ -363,7 +378,7 @@ export function makePack(overrides: Partial<LedgerPack> = {}): LedgerPack {
     size: 333_000_000,
     received_files: [],
     manifest: [],
-    inbox: { files: episodes.length, size: 333_000_000 },
+    inbox: makePackFiles(episodes),
     history: [],
     hash: 'aaaa',
     message: '',

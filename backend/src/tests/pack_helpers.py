@@ -77,9 +77,17 @@ class Packs(Librarian):
         return [await self.run(actions, "run", item) for item in items]
 
     async def one(self, action: str, pack: Pack, *, trash: bool = True, episodes=()) -> Decision:
-        item = PackItem(pack.torrent.id, pack.attempt.id, PackAction[action.upper()], trash, tuple(episodes))
+        item = PackItem(pack.torrent.id, pack.attempt.id, PackAction[action.upper()],
+                        self.confirmed(pack, action, episodes) if trash else None, tuple(episodes))
         (reply,) = await self.decide(item)
         return reply
+
+    def confirmed(self, pack: Pack, action: str, episodes=()) -> frozenset[str]:
+        """The files the confirm dialog counts for the trash
+        (``webui/src/utils/ledger-pack.ts`` ``trashFiles``)."""
+        picked = {p.slot_id for p in episodes}
+        return frozenset(f.id for f in pack.inbox
+                         if action == "drop" or (f.spare and f.slot_id not in picked))
 
     def picks(self, pack: Pack, numbers, *, bind: bool = True) -> list[EpisodePick]:
         """The confirm dialog's picks of the episodes ``numbers``."""

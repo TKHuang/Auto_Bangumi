@@ -190,7 +190,7 @@ class Decision:
     the release's other cuts, a pack answers episode by episode): shown only
     when there is one."""
     trashed: int = 0
-    """Videos a pack's answer put in the trash."""
+    """Files a pack's answer put in the trash, of those its confirmation counted."""
 
     def json(self) -> dict[str, Any]:
         found = {
@@ -746,11 +746,14 @@ class LedgerOps:
 
     # Reject, keep, take back
 
-    async def reject(self, slot_id: int, member_id: int, shown_slot_version: Optional[int]) -> Decision:
+    async def reject(self, slot_id: int, member_id: int, shown_slot_version: Optional[int], *,
+                     only: Optional[Collection[str]] = None) -> Decision:
+        """``only``: the cloud file IDs a pack's confirmation counted; a
+        subtitle of the waiting release that is not one of them stays."""
         action = Action.REJECT.value
         async with downloader_lane():
             async with self._turn():
-                gathered = await self._reject_inputs(slot_id, member_id, shown_slot_version)
+                gathered = await self._reject_inputs(slot_id, member_id, shown_slot_version, only)
             if isinstance(gathered, Decision):
                 return gathered
             refused = await self._out_of_scope(action, gathered, slot_id=slot_id, member_id=member_id)
@@ -759,10 +762,10 @@ class LedgerOps:
             plan = gathered.files["plan"]
             return await self.run_planned(action, plan, gathered, slot_id=slot_id, member_id=member_id,
                                    shown=shown_slot_version, reserve=False,
-                                   check=lambda: self._reject_inputs(slot_id, member_id, shown_slot_version))
+                                   check=lambda: self._reject_inputs(slot_id, member_id, shown_slot_version, only))
 
-    async def _reject_inputs(self, slot_id: int, member_id: int,
-                             shown: Optional[int]) -> Union[Decision, Planned]:
+    async def _reject_inputs(self, slot_id: int, member_id: int, shown: Optional[int],
+                             only: Optional[Collection[str]] = None) -> Union[Decision, Planned]:
         action = Action.REJECT.value
         ids = dict(slot_id=slot_id, member_id=member_id)
         found = await self._slot(action, slot_id, member_id, shown)
@@ -784,7 +787,8 @@ class LedgerOps:
             subtitles = [s for s in await self._rows(
                 CloudFile.attempt_id == row.attempt_id, CloudFile.slot_id == slot.id,
                 CloudFile.placement == Placement.INBOX, CloudFile.kind == FileKind.SUBTITLE,
-                CloudFile.op_id.is_(None)) if not others or subtitle_stem(ledger_file(s).name) == stem]
+                CloudFile.op_id.is_(None)) if (not others or subtitle_stem(ledger_file(s).name) == stem)
+                and (only is None or s.file_id in only)]
             plan = plan_reject([ledger_file(row), *(ledger_file(s) for s in subtitles)])
         elif placement is Placement.SHELF:
             if slot.op_id is not None:

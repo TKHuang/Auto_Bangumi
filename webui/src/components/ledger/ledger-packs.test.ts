@@ -11,9 +11,11 @@ import {
   makeLedgerMember,
   makePack,
   makePackEpisode,
+  makePackFiles,
 } from './ledger.fixtures';
 import { apiLedger } from '@/api/ledger';
 import { useMyI18n } from '@/hooks/useMyI18n';
+import { formatFileSize } from '@/utils/episode-versions';
 import type { BatchReply, LedgerDecision, LedgerPack } from '#/ledger';
 
 localStorage.setItem('lang', 'zh-CN');
@@ -189,7 +191,7 @@ describe('a waiting pack', () => {
         id: 9,
         action: 'pack_replace',
         attempt_id: 40,
-        trash: true,
+        files: [],
         episodes: [
           {
             slot_id: 1,
@@ -201,6 +203,40 @@ describe('a waiting pack', () => {
           { slot_id: 3, member_id: 503, shown_slot_version: 2 },
         ],
       },
+    ]);
+  });
+
+  it('counts, confirms and sends one list: every unused file of this download, none kept before', async () => {
+    const episodes = [1, 2, 3].map((n) => makePackEpisode(n));
+    const files = makePackFiles(episodes);
+    const kept = files.map((f) => ({
+      ...f,
+      id: `K${f.id}`,
+      goes: false,
+      spare: false,
+    }));
+    const cut = { ...files[1], id: 'CUT', size: 50_000_000, goes: false };
+    serve([makePack({ episodes, inbox: [...kept, ...files, cut] })]);
+    const wrapper = await open();
+
+    await wrapper.get('[data-testid="pack-tick-E01"]').setValue(true);
+    const size = formatFileSize(272_000_000);
+    expect(text(wrapper, 'pack-9')).toContain(
+      `没用到的 3 个文件丢进回收站（${size}）`
+    );
+    await click(wrapper, 'pack_replace');
+    await click(wrapper, 'ledger-batch-apply');
+    expect(text(wrapper, 'confirm-trashed')).toContain(
+      `3 个文件（${size}）丢进回收站`
+    );
+    expect(text(wrapper, 'confirm-stays')).toContain('3 个文件');
+
+    await click(wrapper, 'ledger-confirm-send');
+    expect(api.answer).toHaveBeenCalledWith([
+      expect.objectContaining({
+        action: 'pack_replace',
+        files: ['F502', 'F503', 'CUT'],
+      }),
     ]);
   });
 
@@ -229,7 +265,6 @@ describe('a waiting pack', () => {
     serve([
       makePack({
         episodes: [makePackEpisode(1), makePackEpisode(2), filled],
-        inbox: { files: 2, size: 222_000_000 },
       }),
     ]);
     const wrapper = await open();
@@ -239,7 +274,10 @@ describe('a waiting pack', () => {
     await click(wrapper, 'pack_drop');
     await send(wrapper);
     expect(api.answer).toHaveBeenCalledWith([
-      expect.objectContaining({ action: 'pack_drop', trash: true }),
+      expect.objectContaining({
+        action: 'pack_drop',
+        files: ['F501', 'F502'],
+      }),
     ]);
   });
 });
@@ -259,7 +297,16 @@ describe('a pack PikPak cut short', () => {
           guessed: n === 2,
         })
       ),
-      inbox: { files: 1, size: 178_104_299 },
+      inbox: [
+        {
+          id: 'H1',
+          name: 'aaaa',
+          size: 178_104_299,
+          slot_id: null,
+          goes: false,
+          spare: false,
+        },
+      ],
       ...overrides,
     });
   }
@@ -281,7 +328,7 @@ describe('a pack PikPak cut short', () => {
     expect(api.answer).toHaveBeenCalledWith([
       expect.objectContaining({
         action: 'pack_drop',
-        trash: false,
+        files: null,
         episodes: [],
       }),
     ]);

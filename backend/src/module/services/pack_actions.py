@@ -1,26 +1,33 @@
 """The owner's answers to a pack (``services/pack_view.py``), each pack on its
-own; ``api/v1/ledger.py`` sends them as ``/answers`` items of kind ``pack``:
+own; ``api/v1/ledger.py`` sends them as ``/answers`` items of kind ``pack``.
+
+An answer that trashes names the files its confirmation counted (``files``:
+the ``id`` of ``Pack.inbox`` entries; None leaves every file where it is).
+Only those go, each by its own cloud ID, never a download's folder: a folder
+may hold what no listing showed. An empty folder may stay behind.
 
 * ``pack_drop`` (keep what plays, not this pack): its waiting videos are rejected
-  (``trash``) or set aside; a pack that stopped short has its downloads given
-  up (abandoned) and, with ``trash``, what each download made is trashed in
-  the inbox. Only in a folder still ``<inbox>/a/<attempt id>`` whose task no
-  longer runs, under the task's root (read there when the download was made),
-  none of whose files the ledger uses elsewhere. Of those files only the ones
-  proven the download's: recorded in the ledger, named and sized as the
-  manifest says, or named by the info-hash with the size of one entry. The
-  whole root goes when all are proven, else only the proven files, and the
-  answer names what was kept. A recorded file the listing leaves out is read
-  by ID: while it may
-  still be in the folder nothing changes (``file_unlisted``); gone or moved
-  out, the ledger lets it go. A trash that does not read back leaves the pack
-  as it was, to be asked again; the next answer finds what did go. A pack
-  none of whose files is in the library is then excluded, so it is never
+  or set aside; a pack that stopped short has its downloads given up
+  (abandoned) and the confirmed files of each trashed in the inbox. Only in a
+  folder still ``<inbox>/a/<attempt id>`` whose task no longer runs, and only
+  a file proven the download's: recorded in the ledger, or under the task's
+  root and named by the info-hash with the size of one manifest entry. The
+  answer names what else the folder holds (``files_left``).
+
+  Not listed never means gone. A file the ledger recorded or an inventory
+  once saw, and the task's root, are read by ID when the listing leaves them
+  out: while one may still be there, or has no ID to read, nothing changes
+  (``file_unlisted``); trashed, gone or moved out, the ledger lets it go. A
+  task its list leaves out may still write (``task_unlisted``,
+  ``InboxService.task_writes``). A trash that does not read back leaves the
+  pack as it was, to be asked again; the next answer finds what did go. A
+  pack none of whose files is in the library is then excluded, so it is never
   fetched again and its card episode count drops it.
 * ``pack_replace``: each picked episode's version is replaced by the pack's, its
   old file bound first where the ledger never confirmed it; each episode on
-  its own, so one that fails changes nothing for the others. Waiting videos
-  of the episodes not picked are rejected (``trash``) or set aside.
+  its own, so one that fails changes nothing for the others. Of the episodes
+  not picked, only the newest download's files the owner has not kept
+  (``PackFile.spare``) may be trashed; their other videos are set aside.
 * ``pack_redownload``: in one turn the unfinished downloads are given up, the
   exclusion lifted and the torrent queued for a new download; a second press
   finds it queued.
@@ -42,29 +49,38 @@ from typing import Optional
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from module.concurrency.mutation import downloader_lane, serialized
-from module.domain.collection import hash_named
-from module.domain.file_classify import SeenFile, match_manifest
 from module.domain.ledger_states import AttemptState, Placement, Seen
 from module.domain.models.bangumi import Bangumi
 from module.domain.models.ledger import CloudFile, DownloadAttempt
 from module.domain.models.torrent import Torrent, TorrentState
-from module.domain.torrent_manifest import Manifest
 from module.repositories.ledger import LedgerRepository
 from module.services.bangumi_download import wait_for_inbox
-from module.services.downloader.cloud_drive import CloudEntry, DriveError, FileStat
+from module.services.downloader.cloud_drive import (
+    CONFIRMED_GONE,
+    NOT_VISIBLE,
+    CloudEntry,
+    DriveError,
+    FileStat,
+)
 from module.services.inbox import (
     FOLDER_GONE,
     IN_INBOX,
     PLACE_UNKNOWN,
     InventoryNote,
     folder_place,
-    owner_manifest,
 )
 from module.services.ledger_center import AttemptActions
 from module.services.ledger_executor import SETTLE_DELAYS
 from module.services.ledger_ops import Decision, LedgerOps, Result
 from module.services.legacy_binding import LegacyBinding
-from module.services.pack_view import Pack, PackEpisode, packs
+from module.services.pack_view import (
+    Pack,
+    PackEpisode,
+    PackFile,
+    packs,
+    proven_by_hash,
+    seen_files,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -101,7 +117,9 @@ class PackItem:
     torrent_id: int
     attempt_id: int
     action: PackAction
-    trash: bool = True
+    files: Optional[frozenset[str]] = None
+    """The ``PackFile.id`` of each file the confirmation counted for the
+    trash (empty: it counted none); None: the owner keeps them all."""
     episodes: tuple[EpisodePick, ...] = ()
 
 
@@ -124,15 +142,16 @@ class _Download:
 
     attempt: DownloadAttempt
     trash: list[str] = field(default_factory=list)
-    """Cloud file IDs to trash: the proven root, or its proven files."""
+    """Cloud file IDs to trash: confirmed, and proven the download's."""
     rows: list[CloudFile] = field(default_factory=list)
     """Recorded files the trash takes."""
     gone: list[tuple[CloudFile, FileStat]] = field(default_factory=list)
     """Recorded files a read shows no longer in the download's folder."""
-    unrecorded: int = 0
-    """Files the trash takes that the ledger has no row of."""
+    trashed: int = 0
+    """Confirmed files a read already shows in the trash."""
     left_inbox: list[str] = field(default_factory=list)
-    """``InventoryNote.foreign`` paths trashed or no longer there."""
+    """Paths of files the ledger has no row of, trashed or read out of the
+    folder (``InventoryNote.left_inbox``)."""
     left: list[str] = field(default_factory=list)
     """Why something stays."""
 
@@ -200,68 +219,72 @@ class PackActions:
         stopped = pack.status != "waiting"
         for attempt in pack.attempts:
             live = AttemptState(attempt.state) in (AttemptState.DOWNLOADING, AttemptState.INVENTORYING)
-            if stopped and live and await self._task_runs(attempt):
+            if stopped and live and await self.attempts.inbox.task_writes(attempt.id):
                 raise _Refused(Result.REFUSED, "still_downloading")
+        files = [f for f in pack.inbox if f.id in (item.files or ())]
         downloads: list[_Download] = []
-        if item.trash:
+        if item.files is not None:
+            sizes = [e.size for e in pack.manifest]
             for attempt in pack.attempts:
                 if AttemptState(attempt.state) is not AttemptState.COMPLETE:
-                    downloads.append(await self._look(attempt))
+                    downloads.append(await self._look(attempt, files, sizes))
             for download in downloads:
                 for file_id in download.trash:
                     if not await self._trashed(file_id):
                         raise _Refused(Result.WAITING, "trash_unconfirmed",
                                        f"the trash of {file_id} in a/{download.attempt.id} does not read back yet")
         # A pack that stopped short may still hold videos of an earlier download.
-        episodes = await self._discard(pack.episodes, item.trash)
+        episodes = await self._discard(pack.episodes, files)
+        trashed = sum(len(d.trash) + d.trashed for d in downloads) + await self._in_trash(files)
         if any(d.result not in _FINE for d in episodes):
             result, code = _summary(episodes)
-            return _reply(item, result, code, episodes=episodes, trashed=_rejected(episodes))
+            return _reply(item, result, code, episodes=episodes, trashed=trashed)
         async with self._turn():
             await self._still_newest(item)
             if stopped:
                 await self._abandon(pack.attempts)
-            released = await self._release(downloads)
+            await self._release(downloads)
             await self._exclude_unused(pack)
-        trashed = released + _rejected(episodes)
         left = [f"a/{d.attempt.id}: {why}" for d in downloads for why in d.left]
         if left:
             return _reply(item, Result.NEEDS_OWNER, "files_left", "; ".join(left), episodes, trashed)
         return _reply(item, Result.DONE, episodes=episodes, trashed=trashed)
 
-    async def _discard(self, episodes: Sequence[PackEpisode], trash: bool) -> list[Decision]:
-        """The waiting and set-aside videos of these episodes: rejected (to the
-        trash, taken back from the shelf tab) or set aside."""
+    async def _discard(self, episodes: Sequence[PackEpisode], files: Sequence[PackFile]) -> list[Decision]:
+        """The waiting and kept videos of these episodes: the ones among
+        ``files`` rejected (to the trash with the subtitles in ``files``,
+        taken back from the shelf tab), the others set aside."""
+        rejected, ids = {f.member_id for f in files if f.member_id}, {f.file_id for f in files}
         results = []
         for episode in episodes:
-            if episode.slot is None or episode.state not in ("waiting", "kept", "official"):
+            if episode.slot is None or episode.member_id is None:
                 continue
             for member_id in (episode.member_id, *episode.others):
-                if member_id is None:
-                    continue
-                call = self.ops.reject if trash else self.ops.keep
-                results.append(await call(episode.slot.id, member_id, None))
+                if member_id in rejected:
+                    results.append(await self.ops.reject(episode.slot.id, member_id, None, only=ids))
+                else:
+                    results.append(await self.ops.keep(episode.slot.id, member_id, None))
         return results
 
-    async def _task_runs(self, attempt: DownloadAttempt) -> bool:
-        if not attempt.pikpak_task_id:
-            return False
-        task = await self.drive.task(attempt.pikpak_task_id)
-        return task is not None and task.phase in ("pending", "running")
-
-    async def _look(self, attempt: DownloadAttempt) -> _Download:
-        """What of one download the drop may trash: only what is proven the
-        download's (see the module). A recorded file the folder's listing
-        leaves out is read by ID: while it may still be there the drop stops
-        (``file_unlisted``). A read that says nothing raises
-        ``DriveError``."""
-        found = _Download(attempt)
-        note = InventoryNote.read(attempt.problem_detail)
+    async def _in_trash(self, files: Sequence[PackFile]) -> int:
+        """How many of these files' ledger rows a reject put in the trash."""
+        count = 0
         async with self._turn():
-            rows = [f for f in await self.repo.files_of_attempt(attempt.id)
-                    if Placement(f.placement) is Placement.INBOX]
-            manifest = await self._manifest(attempt)
-        folder = attempt.inbox_folder_id
+            for f in files:
+                row = await self.repo.file_by_cloud_id(self.drive.account_key, f.file_id) if f.file_id else None
+                count += row is not None and Placement(row.placement) is Placement.TRASH
+        return count
+
+    async def _look(self, attempt: DownloadAttempt, files: Sequence[PackFile], sizes: list[int]) -> _Download:
+        """What of one download the drop trashes: the confirmed ``files``
+        still in its folder and proven its own (see the module). Every file
+        known there that the listing leaves out is read by ID first. A read
+        that says nothing raises ``DriveError``."""
+        found = _Download(attempt)
+        async with self._turn():
+            rows = {f.file_id: f for f in await self.repo.files_of_attempt(attempt.id)
+                    if Placement(f.placement) is Placement.INBOX}
+        folder, root = attempt.inbox_folder_id, attempt.root_file_id
         place = FOLDER_GONE if folder is None else await folder_place(self.drive, self.inbox, folder)
         if place == PLACE_UNKNOWN:
             raise DriveError(f"the folder of attempt {attempt.id} could not be read")
@@ -271,9 +294,15 @@ class PackActions:
             entry = (await self.drive.stat(folder)).entry
             if entry is None or entry.name != str(attempt.id):
                 found.left.append("its folder was renamed")
-            elif await self._task_runs(attempt):
+            else:
                 # An abandoned download may still write into its folder.
-                found.left.append("its task still runs")
+                writes = await self.attempts.inbox.task_writes(attempt.id)
+                if writes is None:
+                    raise _Refused(Result.WAITING, "task_unlisted",
+                                   f"a/{attempt.id}: the task list leaves out task {attempt.pikpak_task_id}, "
+                                   "which may still run")
+                if writes:
+                    found.left.append("its task still runs")
             listing = await self.drive.walk(folder)
             if not listing.exhaustive:
                 raise DriveError(f"the folder of attempt {attempt.id} is not listed in full")
@@ -281,68 +310,58 @@ class PackActions:
                 entries[e.file_id], paths[e.file_id] = e, path
         elif place != FOLDER_GONE:
             found.left.append("its folder left the inbox")
-        for row in rows:
-            if row.file_id in entries:
-                continue
-            read = await self.drive.stat(row.file_id)
-            if read.seen is Seen.NOT_VISIBLE or (
-                    read.seen is Seen.LIVE and place == IN_INBOX
-                    and await self.drive.is_under(row.file_id, folder) is not False):
-                raise _Refused(Result.WAITING, "file_unlisted",
-                               f"a/{attempt.id}: {row.source_rel_path} may still be in it, "
-                               "but its listing leaves it out")
-            found.gone.append((row, read))
-        if place != IN_INBOX:
-            found.left_inbox = list(note.foreign)
-            return found
-        if found.left:
-            return found
+        ids = {f.file_id for f in files if f.attempt_id == attempt.id}
+        only_paths = {f.path for f in files if f.attempt_id == attempt.id and f.file_id is None}
+        known = seen_files(attempt, rows.values())
+        if place == IN_INBOX and root is not None and root not in entries and root not in {f.file_id for f in known}:
+            await self._left(attempt, PackFile(attempt.id, "the download itself", None, root), place)
         listed = set(paths.values())
-        found.left_inbox = [path for path in note.foreign if path not in listed]
-        files = [e for e in entries.values() if not e.is_folder]
-        if not files:
+        for file in known:
+            if file.file_id in entries or (file.file_id is None and file.path in listed):
+                continue
+            read = await self._left(attempt, file, place)
+            found.trashed += read.seen is Seen.TRASHED and file.file_id in ids
+            if file.file_id in rows:
+                found.gone.append((rows[file.file_id], read))
+            else:
+                found.left_inbox.append(file.path)
+        if place != IN_INBOX or found.left:
             return found
-        root = attempt.root_file_id
-        if root is None or not note.root_verified:
-            found.left.append("no download of this attempt is proven to be what it holds")
-            return found
-        inside = [e for e in files if root in entries and _under(entries, e, root)]
-        held: dict[str, CloudFile] = {}
+        kept: list[str] = []
         async with self._turn():
-            for e in inside:
-                row = await self.repo.file_by_cloud_id(self.drive.account_key, e.file_id)
-                if row is None:
+            for file_id, e in entries.items():
+                if e.is_folder:
                     continue
-                if row.attempt_id != attempt.id or row.op_id is not None or Placement(row.placement) in _IN_USE:
-                    found.left.append(f"{e.name} in it is in use")
-                    return found
-                held[e.file_id] = row
-        named: set[str] = set()
-        sizes: list[int] = []
-        if manifest is not None:
-            seen = [SeenFile(paths[e.file_id], e.size, e.file_id) for e in inside]
-            named = {path for path, _ in match_manifest(manifest, seen).matched}
-            sizes = [m.size for m in manifest.files]
-        proven = {e.file_id for e in inside if e.file_id in held or paths[e.file_id] in named
-                  or hash_named(e.name, e.size, attempt.info_hash, sizes)}
-        unproven = sorted(paths[e.file_id] for e in inside if e.file_id not in proven)
-        found.trash = [root] if inside and not unproven else sorted(proven)
-        found.rows = [held[file_id] for file_id in sorted(proven) if file_id in held]
-        found.unrecorded = len(proven) - len(found.rows)
-        found.left_inbox += [paths[file_id] for file_id in proven]
-        if unproven:
-            found.left.append(f"kept {', '.join(unproven)}: not proven to be part of the download")
-        if outside := len(files) - len(inside):
-            found.left.append(f"{outside} other files in its folder are not part of the download")
+                path, row = paths[file_id], rows.get(file_id)
+                if file_id not in ids and path not in only_paths:
+                    kept.append(path)
+                elif row is not None and row.op_id is None:
+                    found.trash.append(file_id)
+                    found.rows.append(row)
+                elif (row is None and root in entries and _under(entries, e, root)
+                        and proven_by_hash(attempt, PackFile(attempt.id, path, e.size, file_id), sizes)
+                        and await self.repo.file_by_cloud_id(self.drive.account_key, file_id) is None):
+                    found.trash.append(file_id)
+                    found.left_inbox.append(path)
+                else:
+                    kept.append(path)
+        if kept:
+            found.left.append(f"kept {', '.join(sorted(kept))}: not counted in the confirmation, "
+                              "or not proven to be part of the download")
         return found
 
-    async def _manifest(self, attempt: DownloadAttempt) -> Optional[Manifest]:
-        """The manifest the attempt's inventory matches against."""
-        confirmed, manifest = owner_manifest(InventoryNote.read(attempt.problem_detail), attempt.info_hash)
-        if not confirmed:
-            known = await self.repo.manifest(attempt.info_hash)
-            manifest = None if known is None else known[1]
-        return manifest
+    async def _left(self, attempt: DownloadAttempt, file: PackFile, place: str) -> FileStat:
+        """The read by ID that shows a known file its folder's listing leaves
+        out is no longer there; ``file_unlisted`` when none does."""
+        if file.file_id is None and place != IN_INBOX:
+            return CONFIRMED_GONE  # it went with the folder, itself read by ID
+        read = NOT_VISIBLE if file.file_id is None else await self.drive.stat(file.file_id)
+        if read.seen is Seen.NOT_VISIBLE or (
+                read.seen is Seen.LIVE and place == IN_INBOX
+                and await self.drive.is_under(file.file_id, attempt.inbox_folder_id) is not False):
+            raise _Refused(Result.WAITING, "file_unlisted",
+                           f"a/{attempt.id}: {file.path} may still be in it, but its listing leaves it out")
+        return read
 
     async def _trashed(self, file_id: str) -> bool:
         """Trash it and read it back: True only once it reads trashed or gone."""
@@ -357,28 +376,21 @@ class PackActions:
                 return True
         return False
 
-    async def _release(self, downloads: Sequence[_Download]) -> int:
+    async def _release(self, downloads: Sequence[_Download]) -> None:
         """Inside a turn: the ledger lets go of each recorded file trashed or
-        gone, and each download's note of each unrecorded one. Returns how
-        many files are in the trash."""
-        trashed = 0
+        gone, and each download's note of each unrecorded one."""
         for download in downloads:
             for row in download.rows:
-                if await self.repo.release_inbox_file(row.id, Seen.TRASHED, parent_id=row.seen_parent_id,
-                                                      name=row.seen_name):
-                    trashed += 1
+                await self.repo.release_inbox_file(row.id, Seen.TRASHED, parent_id=row.seen_parent_id,
+                                                   name=row.seen_name)
             for row, read in download.gone:
                 parent, name = read.position if read.entry else (row.seen_parent_id, row.seen_name)
-                if await self.repo.release_inbox_file(row.id, read.seen, parent_id=parent, name=name) \
-                        and read.seen is Seen.TRASHED:
-                    trashed += 1
-            trashed += download.unrecorded
+                await self.repo.release_inbox_file(row.id, read.seen, parent_id=parent, name=name)
             if download.left_inbox:
                 current = await self.session.get(DownloadAttempt, download.attempt.id, populate_existing=True)
                 note = InventoryNote.read(current.problem_detail)
                 note.left_inbox = sorted(set(note.left_inbox) | set(download.left_inbox))
                 current.problem_detail = note.text()
-        return trashed
 
     async def _exclude_unused(self, pack: Pack) -> None:
         """Inside a turn: exclude the torrent when none of its files is in the
@@ -418,9 +430,10 @@ class PackActions:
                    for e in pack.episodes if e.slot is not None and e.slot.id in picks]
         others = [e for e in pack.episodes
                   if e.slot is not None and e.slot.id not in picks and e.state in ("waiting", "kept")]
-        discarded = await self._discard(others, item.trash)
+        files = [f for f in pack.inbox if f.spare and f.slot_id not in picks and f.id in (item.files or ())]
+        discarded = await self._discard(others, files)
         result, code = _summary(results + [d for d in discarded if d.result not in _FINE])
-        return _reply(item, result, code, episodes=results + discarded, trashed=_rejected(discarded))
+        return _reply(item, result, code, episodes=results + discarded, trashed=await self._in_trash(files))
 
     async def _replace_one(self, episode: PackEpisode, pick: EpisodePick) -> Decision:
         slot_id = pick.slot_id
@@ -480,10 +493,6 @@ def _under(entries: dict[str, CloudEntry], entry: CloudEntry, root: str) -> bool
         seen.add(parent.file_id)
         entry = parent
     return True
-
-
-def _rejected(decisions: Sequence[Decision]) -> int:
-    return sum(d.action == "reject" and d.result in _FINE for d in decisions)
 
 
 def _summary(decisions: Sequence[Decision]) -> tuple[Result, Optional[str]]:
