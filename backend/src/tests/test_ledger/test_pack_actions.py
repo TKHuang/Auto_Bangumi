@@ -223,7 +223,10 @@ async def test_redownload_gives_up_the_old_download_and_queues_the_pack_once(ow,
     assert (reply.result.value, woken) == ("done", [torrent.id])
     assert (await ow.attempt(attempt_id)).state is AttemptState.ABANDONED
     assert await _waiting_to_send(ow) == [torrent.id]
-    assert (await ow.the_pack()).status == "downloading"
+    queued = await ow.the_pack()
+    # Nothing of the download given up shows as the queued one's.
+    assert (queued.status, queued.received, queued.received_files) == ("downloading", 0, [])
+    assert not any(e.received or e.guessed for e in queued.episodes)
     again = await ow.one("redownload", pack)
     assert (again.result.value, again.code) == ("done", "already_queued")
     assert await _waiting_to_send(ow) == [torrent.id]

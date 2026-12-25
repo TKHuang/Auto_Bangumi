@@ -284,9 +284,11 @@ async def packs(session: AsyncSession) -> list[Pack]:
         rows = attempts[torrent.id]
         videos = {e.file_index: e.size for e in entries if FileKind(e.kind) in _VIDEOS}
         newest = rows[-1]
-        recorded = _recorded(files[newest.id])
+        # A download queued again has nothing yet; the one given up is history.
+        queued = AttemptState(newest.state) is AttemptState.ABANDONED
+        recorded = set() if queued else _recorded(files[newest.id])
         complete = AttemptState(newest.state) is AttemptState.COMPLETE
-        unmatched = _unmatched(InventoryNote.read(newest.problem_detail))
+        unmatched = [] if queued else _unmatched(InventoryNote.read(newest.problem_detail))
         guessed = guess_by_size({i: s for i, s in videos.items() if i not in recorded},
                                 [size for _, size in unmatched])
         sizes = {e.file_index: e for e in entries}
@@ -300,7 +302,7 @@ async def packs(session: AsyncSession) -> list[Pack]:
             if episode.slot is not None:
                 _fill_slot(episode, episode.slot, torrent, members[episode.slot.id], member_files, member_torrents,
                            orphan_officials.get(episode.slot.id), bindings.get(episode.slot.id))
-        count = _received(newest, files[newest.id], len(videos))
+        count = 0 if queued else _received(newest, files[newest.id], len(videos))
         status = _status(torrent, rows, files, episodes, count, len(videos))
         if status is None:
             continue
@@ -308,7 +310,7 @@ async def packs(session: AsyncSession) -> list[Pack]:
         packs_found.append(Pack(
             torrent, bangumi, show, rows, status, episodes, count, len(videos), entries,
             [{"name": f.seen_name or posixpath.basename(f.source_rel_path or ""), "size": f.size}
-             for f in files[newest.id] if FileKind(f.kind) in _VIDEOS]
+             for f in ([] if queued else files[newest.id]) if FileKind(f.kind) in _VIDEOS]
             + [{"name": path, "size": size} for path, size in (() if complete else unmatched)],
             inbox_files, inbox_size,
             [{"number": n, "attempt_id": a.id, "state": AttemptState(a.state).value,
