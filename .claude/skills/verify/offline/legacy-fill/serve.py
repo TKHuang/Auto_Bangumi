@@ -7,6 +7,7 @@ the network sandbox (``features/legacy-fill.md``), from a fresh empty
 working directory, with ``PYTHONPATH=<checkout>/backend/src``.
 
     serve.py PORT [--ui DIST] [--qb] [--item25] [--item27] [--unmatched] [--item31] [--card-status] [--relocate]
+             [--packs incomplete|complete|gap|two]
 
 ``--ui`` serves a built WebUI (``webui/dist``); ``--qb`` sets the downloader
 to qBittorrent, where the ledger is off. ``--item25`` adds E12 (another old
@@ -56,7 +57,16 @@ A ``PATCH`` of its season answers 202 and opens the op; no scheduler runs,
 so each ``/__verify/recover/0`` is one ledger pass that moves it on.
 ``/__verify/occupy-to/<n>`` first puts a file the ledger does not know
 under ``Show S02E<n>.mkv`` in ``Show/Season 2``, so the move of E<n> stops
-``name_taken`` and the op waits under Needs you."""
+``name_taken`` and the op waits under Needs you.
+
+``--packs`` seeds only one show of twelve episodes playing since before the
+ledger (AVC 8-bit) and a collection (HEVC 10-bit) of the whole season:
+``incomplete`` PikPak handed over one hash-named file the size of E07 (the
+real case); ``complete`` all twelve wait; ``gap`` as ``complete`` without old
+E03 and E08, which the tidy fills; ``two`` two incomplete packs. A
+re-download's wake sends through this drive; ``/__verify/pack-finish/<partial|
+full>`` ends the first pack's live task and ``/__verify/recover/0`` runs one
+ledger pass."""
 
 import argparse
 import asyncio
@@ -81,6 +91,7 @@ parser.add_argument("--unmatched", action="store_true")
 parser.add_argument("--item31", action="store_true")
 parser.add_argument("--card-status", action="store_true")
 parser.add_argument("--relocate", action="store_true")
+parser.add_argument("--packs", choices=("incomplete", "complete", "gap", "two"))
 args = parser.parse_args()
 assert not any(Path.cwd().iterdir()) or (Path.cwd() / "config").is_dir(), "start in a fresh directory"
 
@@ -93,6 +104,7 @@ from tests.fake_drive import FakeDrive  # noqa: E402
 from tests.inbox_helpers import INBOX, LIBRARY  # noqa: E402
 from tests.ledger_ops_helpers import MKV  # noqa: E402
 from tests.legacy_binding_helpers import Librarian  # noqa: E402
+from tests.pack_helpers import Packs  # noqa: E402
 from tests.tidy_helpers import SEASON  # noqa: E402
 
 SRT = "application/x-subrip"
@@ -199,7 +211,7 @@ async def fixture_lifespan(_app):
         await UserRepository(session).create({"username": "admin", "password": hash_password("adminadmin")})
         await session.commit()
         lib = Librarian(session, drive=drive)
-        for number in () if args.card_status or args.relocate else range(1, 13 if args.item25 else 12):
+        for number in () if args.card_status or args.relocate or args.packs else range(1, 13 if args.item25 else 12):
             old = await lib.old_episode(number=number)
             if number != BOUND:
                 drive.vanish(old.file_id)
@@ -230,6 +242,8 @@ async def fixture_lifespan(_app):
             await card(session, lib)
         if args.relocate:
             await relocate(session, lib)
+        if args.packs:
+            await packs_show(session, args.packs)
     drive.calls.clear()
     drive.write_calls.clear()
     scheduler = AsyncScheduler()
@@ -376,12 +390,7 @@ async def card(session, lib):
         episodes[number] = {"torrent": torrent.id, "hash": torrent.hash, "bangumi": first.bangumi_id,
                             "name": torrent.name, "attempt": attempt}
         cloud["states"][torrent.hash] = "completed"
-
-    def inbox_for(session, config):
-        return InboxService(session, drive, library_path=config.downloader.path,
-                            inbox=config.downloader.inbox_path, fetcher=lib.fetch)
-
-    rss_refresh.inbox_service = inbox_for
+    send_through(lib)
 
     async def idle():
         pass
@@ -396,6 +405,49 @@ async def card(session, lib):
 
     program.rename_job = program.rss_refresh_job = program.enrichment_retry_job = idle
     program.cloud_status_job = counted
+
+
+def send_through(lib):
+    """A re-download's wake sends through this drive and these torrent files."""
+    def inbox_for(session, config):
+        return InboxService(session, drive, library_path=config.downloader.path,
+                            inbox=config.downloader.inbox_path, fetcher=lib.fetch)
+
+    rss_refresh.inbox_service = inbox_for
+
+
+# Design case 1070: the collection's sizes and, for the old episodes, what played.
+PACK_SIZES = (111126127, 139411523, 123530701, 135755190, 123636538, 124303440, 178104299, 130817897, 114213389,
+              133253489, 124683280, 174480647)
+OLD_SIZES = (124176000, 153166000, 136135000, 148228000, 136473000, 137659000, 194931000, 144201000, 126500000,
+             139429000, 134533000, 168740000)
+seeded_packs: list[dict] = []
+
+
+async def packs_show(session, mode):
+    lib = Packs(session, drive=drive)
+    send_through(lib)
+    for number in range(1, 13):
+        if mode == "gap" and number in (3, 8):
+            continue
+        old = await lib.old_episode(number, size=OLD_SIZES[number - 1])
+        row = await lib.torrent_row(old.torrent.id)
+        row.name = f"[A] Show - {number:02d} [1080P AVC 8bit][CHT&JPN].mp4"
+        row.downloaded, row.renamed_at = True, datetime(2026, 12, 20)
+        await session.commit()
+        episodes[number] = {"slot": old.slot_id, "old_member": old.member_id, "old_file": old.file_id}
+    for group in ("P", "Q") if mode == "two" else ("P",):
+        name = f"[{group}] Show [01-12][WebRip][1080P][HEVC-10bit][AAC][CHT&JPN]"
+        files = {f"[{group}] Show - {n:02d} [WebRip 1080P HEVC-10bit AAC][CHT&JPN].mp4": PACK_SIZES[n - 1]
+                 for n in range(1, 13)}
+        torrent = await lib.torrent(name, files, group=group)
+        if mode in ("incomplete", "two"):
+            await lib.partial(torrent, {torrent.hash: (PACK_SIZES[6], MKV)})
+        else:
+            attempt = await lib.complete(torrent, {path: (size, MKV) for path, size in files.items()}, root_name=name)
+            await lib.sent(torrent.id)
+            await lib.tidy_attempt(attempt)
+        seeded_packs.append({"torrent": torrent.id, "hash": torrent.hash, "name": name, "files": files})
 
 
 async def relocate(session, lib):
@@ -485,6 +537,22 @@ async def cloud_control(action: str):
     else:
         raise HTTPException(404)
     return _cloud_now()
+
+
+@app.post("/__verify/pack-finish/{kind}")
+async def pack_finish(kind: str):
+    """PikPak ends the first pack's live download, with every file or with one."""
+    pack = seeded_packs[0]
+    async with AsyncSessionLocal() as session:
+        attempt = await LedgerRepository(session).live_attempt(pack["torrent"])
+        if attempt is None or attempt.pikpak_task_id is None:
+            raise HTTPException(409, "no live download with a task")
+    if kind == "full":
+        drive.finish_task(attempt.pikpak_task_id, {p: (s, MKV) for p, s in pack["files"].items()},
+                          root_name=pack["name"])
+    else:
+        drive.finish_task(attempt.pikpak_task_id, {pack["hash"]: (PACK_SIZES[6], MKV)})
+    return {"attempt": attempt.id}
 
 
 @app.post("/__verify/{action}/{number}")
