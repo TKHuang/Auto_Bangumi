@@ -109,6 +109,7 @@ declare global {
   const isStaleView: typeof import('../../src/utils/stale-view').isStaleView
   const isSwapFinished: typeof import('../../src/utils/episode-versions').isSwapFinished
   const isUnconfirmed: typeof import('../../src/utils/ledger').isUnconfirmed
+  const isUnlocated: typeof import('../../src/utils/ledger').isUnlocated
   const isWriteLost: typeof import('../../src/utils/ledger').isWriteLost
   const it: typeof import('vitest').it
   const keptOver: typeof import('../../src/utils/ledger').keptOver
