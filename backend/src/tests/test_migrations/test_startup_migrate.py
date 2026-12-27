@@ -67,8 +67,8 @@ async def test_run_migrations_on_fresh_db_creates_schema(tmp_path, monkeypatch):
     with engine.begin() as conn:
         row = conn.execute(sa.text("SELECT version_num FROM alembic_version")).first()
     assert row is not None
-    # Track the latest migration head; when adding a new revision update this.
-    assert row[0] == "0025_op_relocate"
+    assert "jellyfin_title_change" in tables
+    assert row[0] == "0026_jellyfin_titles"
 
 
 @pytest.mark.xfail(

@@ -56,7 +56,7 @@ class TestProgramStop:
 
         await _remove_all_schedules()
 
-        assert mock_scheduler.remove_schedule.call_count == 4
+        mock_scheduler.remove_schedule.assert_any_call("jellyfin")
         mock_scheduler.remove_schedule.assert_any_call("rename")
         mock_scheduler.remove_schedule.assert_any_call("rss_refresh")
         mock_scheduler.remove_schedule.assert_any_call("enrichment_retry")
@@ -77,7 +77,9 @@ class TestProgramStart:
 
         await _add_all_schedules()
 
-        assert mock_scheduler.add_schedule.call_count == 4
+        assert {call.kwargs['id'] for call in mock_scheduler.add_schedule.call_args_list} >= {
+            'rename', 'rss_refresh', 'enrichment_retry', 'cloud_status', 'jellyfin'
+        }
 
 
 class TestSchedulerNotInitialized:

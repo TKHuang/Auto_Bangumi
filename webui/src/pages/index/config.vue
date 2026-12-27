@@ -56,6 +56,8 @@ onActivated(() => {
           <config-proxy></config-proxy>
 
           <config-player></config-player>
+
+          <config-jellyfin></config-jellyfin>
         </div>
       </div>
 

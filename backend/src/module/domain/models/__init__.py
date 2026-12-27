@@ -10,6 +10,7 @@ from .episode_version import (
     SwapTrigger,
     VersionSwap,
 )
+from .jellyfin import TitleChange
 from .ledger import (
     CloudFile,
     DownloadAttempt,
@@ -49,6 +50,7 @@ __all__ = [
     "SlotMember",
     "SwapStep",
     "SwapTrigger",
+    "TitleChange",
     "Torrent",
     "TorrentManifest",
     "TorrentState",

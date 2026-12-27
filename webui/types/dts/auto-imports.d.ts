@@ -38,6 +38,7 @@ declare global {
   const apiDownload: typeof import('../../src/api/download').apiDownload
   const apiEpisodeVersions: typeof import('../../src/api/episode-versions').apiEpisodeVersions
   const apiHealth: typeof import('../../src/api/health').apiHealth
+  const apiJellyfin: typeof import('../../src/api/jellyfin').apiJellyfin
   const apiLedger: typeof import('../../src/api/ledger').apiLedger
   const apiLog: typeof import('../../src/api/log').apiLog
   const apiMerge: typeof import('../../src/api/merge').apiMerge

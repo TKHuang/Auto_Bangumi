@@ -132,7 +132,7 @@ def test_0025_down_without_a_relocate_op_puts_the_old_check_back(tmp_path):
         _raises(con, "INSERT INTO ledger_op(account_key, kind, trigger, state)"
                 " VALUES ('pikpak:a', 'relocate', 'owner', 'planned')", match="CHECK constraint failed")
 
-    _alembic(tmp_path, "upgrade", "head")
+    _alembic(tmp_path, "upgrade", HEAD)
     assert _version(db) == HEAD and _health(db) == ([], [("ok",)])
 
 

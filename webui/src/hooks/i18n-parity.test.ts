@@ -16,20 +16,24 @@ function keys(node: unknown, prefix = ''): string[] {
 }
 
 describe('i18n', () => {
-  it.each(['versions', 'ledger', 'config.manage_set', 'sidebar', 'mikan'])(
-    '%s has the same keys in English and Chinese',
-    (path) => {
-      const pick = (root: unknown) =>
-        path
-          .split('.')
-          .reduce<unknown>(
-            (node, part) =>
-              typeof node === 'object' && node !== null
-                ? Reflect.get(node, part)
-                : undefined,
-            root
-          );
-      expect(keys(pick(zhCN)).sort()).toEqual(keys(pick(en)).sort());
-    }
-  );
+  it.each([
+    'versions',
+    'ledger',
+    'config.jellyfin_set',
+    'config.manage_set',
+    'sidebar',
+    'mikan',
+  ])('%s has the same keys in English and Chinese', (path) => {
+    const pick = (root: unknown) =>
+      path
+        .split('.')
+        .reduce<unknown>(
+          (node, part) =>
+            typeof node === 'object' && node !== null
+              ? Reflect.get(node, part)
+              : undefined,
+          root
+        );
+    expect(keys(pick(zhCN)).sort()).toEqual(keys(pick(en)).sort());
+  });
 });

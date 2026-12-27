@@ -85,6 +85,7 @@ def test_domain_models_package_registers_all_tables():
         "cloud_file",
         "download_attempt",
         "episode_slot",
+        "jellyfin_title_change",
         "ledger_op",
         "ledger_step",
         "legacy_bind_candidate",

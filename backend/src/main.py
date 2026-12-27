@@ -16,6 +16,7 @@ from module.api.v1 import (
     check,
     config,
     health,
+    jellyfin,
     ledger,
     log,
     merge,
@@ -177,6 +178,7 @@ def create_app() -> FastAPI:
     app.include_router(health.router, prefix="/api/v1")
     app.include_router(mikan.router, prefix="/api/v1")
     app.include_router(ledger.router, prefix="/api/v1")
+    app.include_router(jellyfin.router, prefix="/api/v1")
 
     static.mount_posters(app)
 
