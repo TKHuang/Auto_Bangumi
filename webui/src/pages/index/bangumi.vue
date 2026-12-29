@@ -25,6 +25,7 @@ const {
   batchManage,
 } = store;
 
+const ledger = useLedgerStore();
 const { isMobile } = useBreakpointQuery();
 const { t } = useMyI18n();
 const message = useMessage();
@@ -141,6 +142,7 @@ onBeforeRouteLeave(() => {
         v-model:show="editRule.show"
         v-model:rule="editRule.item"
         :rename-in-progress="isRenaming(editRule.item.id)"
+        :ledger="ledger.mode === 'ledger'"
         :busy="ruleBusy"
         :refusal="editRule.refusal"
         @enable="(id) => enableRule(id)"

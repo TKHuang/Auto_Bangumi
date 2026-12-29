@@ -796,6 +796,17 @@ async def _enable_refused(
 
 
 async def retrigger_rename(session: AsyncSession, bangumi_id: int) -> ResponseModel:
+    """Clear the card's rename statuses and run the renamer again. Refused
+    with PikPak: the ledger names a file when it places it and never sets a
+    cleared status again, so its done episodes would count as unfinished."""
+    if ledger_enabled(settings):
+        return ResponseModel(
+            status=False,
+            status_code=409,
+            error_type="ledger_owns_names",
+            msg_en="With PikPak, episodes are named when they are placed. To rename them, edit the title, season or offset.",
+            msg_zh="PikPak 的文件在入库时就已命名。要改名请修改标题、季度或偏移。",
+        )
     async with rename_lock_guard() as lock, downloader_lane(cards=[bangumi_id]):
         if lock is None:
             return ResponseModel(

@@ -172,3 +172,29 @@ def test_a_show_without_downloads_may_share_a_root_in_another_season(card):
     assert resp.status_code == 200, resp.text
     assert _rows(bangumi["id"])["root_path"] == _other_root(bangumi)
     assert mock_dl.mock_calls == []
+
+
+@pytest.mark.e2e
+def test_a_re_rename_is_refused_and_leaves_every_placed_episode_done(card):
+    client, mock_dl, bangumi = card
+    _sql(
+        "UPDATE torrent SET downloaded = 1, rename_status = 'done',"
+        " renamed_at = CURRENT_TIMESTAMP, renamed_file_count = 1 WHERE bangumi_id = :id",
+        id=bangumi["id"],
+    )
+
+    def renamed():
+        with sync_engine.connect() as conn:
+            return conn.execute(text(
+                "SELECT id, rename_status, renamed_at, renamed_file_count FROM torrent ORDER BY id"
+            )).all()
+
+    before = renamed()
+    assert before
+
+    resp = client.post(f"/api/v1/bangumi/{bangumi['id']}/retrigger-rename")
+
+    assert resp.status_code == 409, resp.text
+    assert resp.json()["error_type"] == "ledger_owns_names"
+    assert renamed() == before
+    assert mock_dl.mock_calls == []

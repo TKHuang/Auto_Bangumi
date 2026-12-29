@@ -11,4 +11,4 @@ Precondition: a bangumi with one PikPak download (from `rss-subscribe.md`).
 ## Gotchas
 
 - The log format has no logger name, so grep message text, not the module.
-- The card's `Re-rename` still calls the old renamer; the PikPak adapter refuses to rename by path.
+- With PikPak the card has no `Re-rename`, and its route answers 409 `ledger_owns_names`.

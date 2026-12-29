@@ -12,12 +12,15 @@ import type { UnsubscribeCardResult } from '#/mikan';
 const props = withDefaults(
   defineProps<{
     renameInProgress?: boolean;
+    /** The file ledger (PikPak) names the files: there is no re-rename. */
+    ledger?: boolean;
     busy?: boolean;
     /** Why the server refused the last Apply that would move the files. */
     refusal?: { code: string; message: string } | null;
   }>(),
   {
     renameInProgress: false,
+    ledger: false,
     busy: false,
     refusal: null,
   }
@@ -209,6 +212,7 @@ const boxSize = computed(() => {
       <div class="action-section">
         <div class="action-grid">
           <ab-button
+            v-if="!ledger"
             size="small"
             class="action-btn action-btn--rename"
             :loading="renameInProgress"

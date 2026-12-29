@@ -92,6 +92,16 @@ describe('ab-edit-rule delete or disable in English', () => {
   });
 });
 
+describe('ab-edit-rule and the re-rename', () => {
+  it('offers it with qBittorrent and never with the file ledger', async () => {
+    const wrapper = mountRule();
+    expect(wrapper.text()).toContain('homepage.rule.retrigger_rename');
+    await wrapper.setProps({ ledger: true });
+    expect(wrapper.text()).not.toContain('homepage.rule.retrigger_rename');
+    wrapper.unmount();
+  });
+});
+
 describe('ab-edit-rule and a move of the files', () => {
   const moving = {
     op_id: 7,
