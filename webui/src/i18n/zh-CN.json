@@ -37,6 +37,7 @@
       "summary_release_blocked": "字幕组出 v2、v3 → 不会自动换上：qBittorrent 无法把旧文件移到回收站。只在剧集版本标示「有较新版本」。",
       "summary_silent_on": "同字幕组、标题一字不差的重新上传（没写 v2）→ 也自动换上。",
       "summary_silent_off": "同字幕组、标题一字不差的重新上传（没写 v2）→ 不自动换。",
+      "summary_silent_waits": "同字幕组、标题一字不差的重新上传（没写 v2）→ 不自动换，放进版本中心等你决定。",
       "summary_kept": "被换下的旧文件 → 移到季文件夹里的 .versions/ 保留，不会删除，随时可以切回来。",
       "summary_delete": "被换下的旧文件 → 直接永久删除，无法从回收站还原。",
       "summary_qbittorrent_trash": "被换下的旧文件 → qBittorrent 没有回收站，换版会在移除旧文件前停下，什么都不删。",

@@ -57,7 +57,7 @@ describe('version update settings', () => {
     const text = wrapper.get('[data-testid="version-policy"]').text();
 
     expect(text).toContain('自动采用新版（v2、v3…）');
-    expect(text).toContain('同字幕组同名重发也自动换');
+    expect(wrapper.find('[data-testid="vp-silent"]').exists()).toBe(false);
     expect(wrapper.find('[data-testid="vp-replaced"]').exists()).toBe(false);
     expect(text).toContain('有异常被拦下时通知我');
     expect(summaryKeys(wrapper)).toEqual([
@@ -68,6 +68,7 @@ describe('version update settings', () => {
       'notify',
     ]);
     const summary = wrapper.get('[data-testid="vp-summary"]').text();
+    expect(summary).toContain('不自动换，放进版本中心等你决定');
     expect(summary).toContain('.versions/ 保留');
     expect(summary).not.toContain('回收站');
     expect(wrapper.find('[data-testid="vp-qb-warning"]').exists()).toBe(false);
@@ -83,8 +84,9 @@ describe('version update settings', () => {
   });
 
   it('greys out silent reposts while new releases are off', async () => {
-    const wrapper = mountManage();
     const store = useConfigStore();
+    store.config.downloader.type = 'qbittorrent';
+    const wrapper = mountManage();
 
     await wrapper
       .get('[data-testid="vp-release"] [role="switch"]')

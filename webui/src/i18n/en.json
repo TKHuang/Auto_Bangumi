@@ -37,6 +37,7 @@
       "summary_release_blocked": "A group posts v2 or v3 → nothing switches, because qBittorrent cannot move the old file to a trash; the episode shows “Newer version”.",
       "summary_silent_on": "Same group, same title, re-uploaded without v2 → also switches.",
       "summary_silent_off": "Same group, same title, re-uploaded without v2 → does not switch.",
+      "summary_silent_waits": "Same group, same title, re-uploaded without v2 → does not switch; it waits for you in the version center.",
       "summary_kept": "The replaced file → moves to .versions/ in the Season folder. Nothing is deleted, and you can switch back.",
       "summary_delete": "The replaced file → is deleted permanently; it cannot be restored from the trash.",
       "summary_qbittorrent_trash": "The replaced file → qBittorrent has no trash, so a switch stops before it removes the file and deletes nothing.",

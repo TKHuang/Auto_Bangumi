@@ -53,15 +53,19 @@ const replacedOptions: { value: ReplacedFileAction; label: () => string }[] = [
 ];
 
 const silentEnabled = computed(() => manage.value.auto_upgrade_release);
-/** The file ledger keeps every replaced file; `replaced_file_action` is not read. */
-const keepsReplaced = computed(() => downloader.value.type === 'pikpak');
+/**
+ * With PikPak the file ledger keeps every replaced file and leaves every
+ * same-name repost to the owner: it reads neither `replaced_file_action` nor
+ * `auto_upgrade_silent_repost`.
+ */
+const isLedger = computed(() => downloader.value.type === 'pikpak');
 /** No release is replaced on its own: qBittorrent cannot trash the old file. */
 const cannotReplace = computed(
-  () => !keepsReplaced.value && manage.value.replaced_file_action === 'trash'
+  () => !isLedger.value && manage.value.replaced_file_action === 'trash'
 );
 
 function replacedLine(action: ReplacedFileAction) {
-  if (keepsReplaced.value) {
+  if (isLedger.value) {
     return {
       icon: '📁',
       key: 'replaced',
@@ -102,7 +106,13 @@ const summary = computed(() => {
           ),
         },
   ];
-  if (upgrades) {
+  if (upgrades && isLedger.value) {
+    lines.push({
+      icon: '⏸',
+      key: 'silent',
+      text: t('config.manage_set.summary_silent_waits'),
+    });
+  } else if (upgrades) {
     lines.push(
       policy.auto_upgrade_silent_repost
         ? {
@@ -162,6 +172,7 @@ const summary = computed(() => {
         </div>
 
         <fieldset
+          v-if="!isLedger"
           class="vp__fieldset"
           :class="{ 'vp__fieldset--off': !silentEnabled }"
           :disabled="!silentEnabled"
@@ -183,7 +194,7 @@ const summary = computed(() => {
         </fieldset>
 
         <ab-label
-          v-if="!keepsReplaced"
+          v-if="!isLedger"
           :label="$t('config.manage_set.replaced_file_action')"
         >
           <div class="vp__segment" role="radiogroup" data-testid="vp-replaced">
@@ -206,7 +217,7 @@ const summary = computed(() => {
             </label>
           </div>
         </ab-label>
-        <div v-if="!keepsReplaced" class="vp__warn" data-testid="vp-qb-warning">
+        <div v-if="!isLedger" class="vp__warn" data-testid="vp-qb-warning">
           {{ $t('config.manage_set.qbittorrent_no_trash') }}
         </div>
 
