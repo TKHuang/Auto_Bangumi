@@ -57,10 +57,12 @@ RUN set -ex && \
 WORKDIR /app
 
 COPY --from=backend-builder /app/.venv /app/.venv
-COPY backend/src/. ./
-COPY backend/alembic ./alembic
-COPY backend/alembic.ini ./alembic.ini
-COPY --from=webui-builder /webui/dist ./dist
+# The app does not run as root, and COPY keeps the modes of the host: a file
+# only its owner can read (600) would stop the start.
+COPY --chmod=u=rwX,go=rX backend/src/. ./
+COPY --chmod=u=rwX,go=rX backend/alembic ./alembic
+COPY --chmod=u=rwX,go=rX backend/alembic.ini ./alembic.ini
+COPY --chmod=u=rwX,go=rX --from=webui-builder /webui/dist ./dist
 COPY --chmod=755 entrypoint.sh /entrypoint.sh
 
 # Set last, so a new version only rebuilds this layer. Bytecode is compiled
