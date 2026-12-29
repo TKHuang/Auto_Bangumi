@@ -4,6 +4,7 @@ source "$(dirname "$0")/_common.sh"
 check_stop_marker
 check_dev_path
 docker info >/dev/null 2>&1 || die "Docker is not running."
+check_production_stopped
 for p in 7893 5173; do
   owner=$(docker ps --filter "publish=$p" --format '{{.Names}}' | tr '\n' ' ')
   if [ -n "$owner" ] && [[ "$owner" != *"$BACKEND_CTR"* && "$owner" != *"$WEBUI_CTR"* ]]; then

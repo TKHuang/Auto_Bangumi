@@ -68,6 +68,19 @@ if ! docker info > /dev/null 2>&1; then
     exit 1
 fi
 
+# Dev shares production's PikPak account: refuse an unsafe launch, and watch
+# the backend log for a failed login from its first line.
+VERIFY=.claude/skills/verify/scripts
+"$VERIFY/preflight.sh"  # makes the evidence folder too
+EVIDENCE="${AB_VERIFY_EVIDENCE_ROOT:-$SCRIPT_DIR/dev-config/verify-evidence}"
+guard_alive() { kill -0 "$(cat "$EVIDENCE/.guard.pid" 2>/dev/null)" 2>/dev/null; }
+if ! guard_alive; then
+    echo -e "${YELLOW}→ Starting the PikPak login guard (log: $EVIDENCE/guard.log)...${NC}"
+    nohup "$VERIFY/guard.sh" > "$EVIDENCE/guard.log" 2>&1 < /dev/null &
+    for _ in $(seq 1 50); do guard_alive && break; sleep 0.1; done
+    guard_alive || { echo -e "${RED}✗ The login guard did not start; see $EVIDENCE/guard.log${NC}" >&2; exit 1; }
+fi
+
 echo -e "${YELLOW}→ Starting services...${NC}"
 docker compose -f docker-compose.dev.yml up ${DETACH_FLAG} ${BUILD_FLAG}
 

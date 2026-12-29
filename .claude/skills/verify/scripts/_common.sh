@@ -26,15 +26,23 @@ check_stop_marker() {
   fi
 }
 
-# The downloader path must be the dev folder. Production uses the same account.
+# The library and its inbox must be the dev folders. Production uses the same account.
 check_dev_path() {
-  python3 - "$CONFIG" "$REQUIRED_PATH" <<'PY' || die "downloader.path is not '$REQUIRED_PATH' in $CONFIG. Fix it before launch."
+  python3 - "$CONFIG" "$REQUIRED_PATH" <<'PY' || die "downloader.path must be '$REQUIRED_PATH' and inbox_path unset or '$REQUIRED_PATH-inbox' in $CONFIG. Fix it before launch."
 import json, sys
 d = json.load(open(sys.argv[1]))["downloader"]
-ok = d.get("path") == sys.argv[2]
-print(f"downloader.type={d.get('type')} downloader.path={d.get('path')!r} -> {'OK' if ok else 'WRONG'}")
+ok = d.get("path") == sys.argv[2] and d.get("inbox_path") in (None, "", sys.argv[2] + "-inbox")
+print(f"downloader.type={d.get('type')} downloader.path={d.get('path')!r} inbox_path={d.get('inbox_path')!r} -> {'OK' if ok else 'WRONG'}")
 sys.exit(0 if ok else 1)
 PY
+}
+
+# Production and dev share one PikPak session: a dev login logs production out.
+check_production_stopped() {
+  if [ "${AB_VERIFY_ALLOW_LOGIN:-}" != 1 ] && grep -q '"type": *"pikpak"' "$CONFIG" &&
+    [ "$(docker inspect -f '{{.State.Running}}' ab 2>/dev/null)" = true ]; then
+    die "production ('ab') is running on the same PikPak session. Stop it and borrow its token (SKILL.md, Zero-login runs). Only when the user accepts a login that logs production out: AB_VERIFY_ALLOW_LOGIN=1."
+  fi
 }
 
 GUARD_PID_FILE="$EVIDENCE_ROOT/.guard.pid"
