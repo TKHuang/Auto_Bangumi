@@ -53,13 +53,21 @@ const replacedOptions: { value: ReplacedFileAction; label: () => string }[] = [
 ];
 
 const silentEnabled = computed(() => manage.value.auto_upgrade_release);
-const isQbittorrent = computed(() => downloader.value.type === 'qbittorrent');
+/** The file ledger keeps every replaced file; `replaced_file_action` is not read. */
+const keepsReplaced = computed(() => downloader.value.type === 'pikpak');
 /** No release is replaced on its own: qBittorrent cannot trash the old file. */
 const cannotReplace = computed(
-  () => isQbittorrent.value && manage.value.replaced_file_action === 'trash'
+  () => !keepsReplaced.value && manage.value.replaced_file_action === 'trash'
 );
 
 function replacedLine(action: ReplacedFileAction) {
+  if (keepsReplaced.value) {
+    return {
+      icon: '📁',
+      key: 'replaced',
+      text: t('config.manage_set.summary_kept'),
+    };
+  }
   if (action === 'delete') {
     return {
       icon: '⚠️',
@@ -67,17 +75,10 @@ function replacedLine(action: ReplacedFileAction) {
       text: t('config.manage_set.summary_delete'),
     };
   }
-  if (cannotReplace.value) {
-    return {
-      icon: '⛔',
-      key: 'replaced',
-      text: t('config.manage_set.summary_qbittorrent_trash'),
-    };
-  }
   return {
-    icon: '🗑️',
+    icon: '⛔',
     key: 'replaced',
-    text: t('config.manage_set.summary_trash'),
+    text: t('config.manage_set.summary_qbittorrent_trash'),
   };
 }
 
@@ -181,7 +182,10 @@ const summary = computed(() => {
           </div>
         </fieldset>
 
-        <ab-label :label="$t('config.manage_set.replaced_file_action')">
+        <ab-label
+          v-if="!keepsReplaced"
+          :label="$t('config.manage_set.replaced_file_action')"
+        >
           <div class="vp__segment" role="radiogroup" data-testid="vp-replaced">
             <label
               v-for="option in replacedOptions"
@@ -202,7 +206,7 @@ const summary = computed(() => {
             </label>
           </div>
         </ab-label>
-        <div v-if="isQbittorrent" class="vp__warn" data-testid="vp-qb-warning">
+        <div v-if="!keepsReplaced" class="vp__warn" data-testid="vp-qb-warning">
           {{ $t('config.manage_set.qbittorrent_no_trash') }}
         </div>
 

@@ -52,13 +52,13 @@ beforeEach(() => {
 });
 
 describe('version update settings', () => {
-  it('shows the four settings and what they do', () => {
+  it('shows the settings PikPak follows and where it keeps a replaced file', () => {
     const wrapper = mountManage();
     const text = wrapper.get('[data-testid="version-policy"]').text();
 
     expect(text).toContain('自动采用新版（v2、v3…）');
     expect(text).toContain('同字幕组同名重发也自动换');
-    expect(text).toContain('被换下的旧文件');
+    expect(wrapper.find('[data-testid="vp-replaced"]').exists()).toBe(false);
     expect(text).toContain('有异常被拦下时通知我');
     expect(summaryKeys(wrapper)).toEqual([
       'release',
@@ -67,10 +67,19 @@ describe('version update settings', () => {
       'guard',
       'notify',
     ]);
-    expect(wrapper.get('[data-testid="vp-summary"]').text()).toContain(
-      '移到 PikPak 回收站'
-    );
+    const summary = wrapper.get('[data-testid="vp-summary"]').text();
+    expect(summary).toContain('.versions/ 保留');
+    expect(summary).not.toContain('回收站');
     expect(wrapper.find('[data-testid="vp-qb-warning"]').exists()).toBe(false);
+  });
+
+  it('never says PikPak deletes, even after delete was picked for qBittorrent', () => {
+    const store = useConfigStore();
+    store.config.bangumi_manage.replaced_file_action = 'delete';
+    const summary = mountManage().get('[data-testid="vp-summary"]').text();
+
+    expect(summary).toContain('.versions/ 保留');
+    expect(summary).not.toContain('永久删除');
   });
 
   it('greys out silent reposts while new releases are off', async () => {
@@ -119,8 +128,9 @@ describe('version update settings', () => {
       msg_en: '',
       msg_zh: '',
     });
-    const wrapper = mountManage();
     const store = useConfigStore();
+    store.config.downloader.type = 'qbittorrent';
+    const wrapper = mountManage();
 
     await wrapper
       .get('[data-testid="vp-replaced"] input[value="delete"]')
