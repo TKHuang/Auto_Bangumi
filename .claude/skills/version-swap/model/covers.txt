@@ -1,0 +1,13 @@
+backend/src/module/services/version_swap.py
+backend/src/module/services/version_center.py
+backend/src/module/services/episode_slots.py
+backend/src/module/services/renamer.py
+backend/src/module/scheduler/jobs/rename.py
+backend/src/module/repositories/episode_version.py
+backend/src/module/domain/episode_versions.py
+backend/src/module/domain/models/episode_version.py
+backend/src/module/api/v1/bangumi.py
+# retire_file, stage_torrent, inspect_staged, place_file, cleanup_staging.
+backend/src/module/services/downloader/interface.py
+backend/src/module/services/downloader/qbittorrent.py
+backend/src/module/services/downloader/pikpak/adapter.py

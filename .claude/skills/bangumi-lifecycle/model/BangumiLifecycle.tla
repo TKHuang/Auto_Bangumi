@@ -20,7 +20,7 @@
      UserSubscribes   the user subscribes the show on purpose:
                       subscription.mikan_subscribe (the Mikan page),
                       rss_feeds.add_feed (a single feed of it) and
-                      collector._insert_bangumi, and the pending-resolution
+                      collector._insert, and the pending-resolution
                       resolve (services/pending_enrichment.py
                       resolve_with_mikan_url). bangumi_rules
                       revive_for_subscribe turns a tombstone of the show

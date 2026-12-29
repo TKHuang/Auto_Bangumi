@@ -1,0 +1,6 @@
+backend/src/module/services/ledger_executor.py
+backend/src/module/services/ledger_ops.py
+backend/src/module/services/tidy.py
+backend/src/module/services/name_holder.py
+backend/src/module/domain/ledger_plan.py
+backend/src/module/repositories/ledger.py

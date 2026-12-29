@@ -4,6 +4,13 @@
 #   scripts/formal/check.sh                       every model
 #   scripts/formal/check.sh bangumi-lifecycle     one skill's models (model/, model-*/)
 #   scripts/formal/check.sh path/to/model [Rule]  one model dir, optionally one rule
+#   scripts/formal/check.sh --changed [base]      the models your change touches: the
+#                                                 work tree against base (default HEAD)
+#   scripts/formal/check.sh --list [base]         name those models, run nothing
+#
+# Each model dir's covers.txt lists the files it models, one path or glob from
+# the repo root per line; --changed runs a model when one of them, or its .tla,
+# .cfg or .expected files, changed.
 #
 # Each model dir holds one <Name>.tla and one or more configs <Cfg>.cfg
 # (CONSTANTS, INIT/NEXT, optional CONSTRAINT; no INVARIANT lines), each with
@@ -11,6 +18,8 @@
 # TLC runs once per rule and config, so a rule that breaks never hides another.
 # The script exits 0 only when every rule ends as expected. On a difference it
 # prints TLC's trace.
+# Needs Java 11 or later, and TLC opens a local socket. The statechart skill
+# reads a model's chart/*.cfg and view.mjs.
 set -euo pipefail
 
 TLC_VERSION=v1.7.4
@@ -29,6 +38,27 @@ ensure_tlc() {
   if [ -z "${TLA2TOOLS:-}" ]; then
     echo "$TLC_SHA256  $TLC_JAR" | shasum -a 256 -c - >/dev/null
   fi
+}
+
+covered_files() {
+  sed -e 's/#.*//' -e 's/^[[:space:]]*//' -e 's/[[:space:]]*$//' "$1/covers.txt" | grep -v '^$'
+}
+
+# The model dirs that cover a file changed since $1 (tracked or new).
+changed_models() {
+  local changed dir own pattern file
+  changed=$(cd "$ROOT" && git diff --name-only "$1" -- &&
+    git ls-files --others --exclude-standard) || return 1
+  for dir in "$ROOT"/.claude/skills/*/model "$ROOT"/.claude/skills/*/model-*; do
+    [ -d "$dir" ] || continue
+    own=${dir#"$ROOT"/}
+    while IFS= read -r pattern; do
+      while IFS= read -r file; do
+        # shellcheck disable=SC2254  # the pattern is a glob on purpose
+        case $file in $pattern) echo "$dir"; continue 3 ;; esac
+      done <<<"$changed"
+    done < <(covered_files "$dir"; printf '%s\n' "$own/*.tla" "$own/*.cfg" "$own/*.expected")
+  done
 }
 
 check_model() {
@@ -67,6 +97,8 @@ check_model() {
     else
       echo "  $rule: $got, expected $want ${states:+- $states}"
       echo "$out" | sed -n '/is violated/,/^Finished\|states generated/p'
+      echo "  A new failure is a bug until a replay against the real code shows otherwise."
+      echo "  Never weaken a rule; change $cfgname.expected only for a result you replayed."
       status=1
     fi
   done < "$dir/$cfgname.expected"
@@ -74,6 +106,25 @@ check_model() {
   rm -rf "$tmp"
   return $status
 }
+
+case ${1:-} in --changed | --list)
+  models=$(changed_models "${2:-HEAD}")
+  if [ -z "$models" ]; then
+    echo "no model covers a file changed since ${2:-HEAD}"
+    exit 0
+  fi
+  if [ "$1" = --list ]; then
+    echo "$models" | sed "s|^$ROOT/||"
+    exit 0
+  fi
+  ensure_tlc
+  overall=0
+  while IFS= read -r dir; do
+    check_model "$dir" || overall=1
+  done <<<"$models"
+  exit $overall
+  ;;
+esac
 
 ensure_tlc
 

@@ -3,10 +3,10 @@
    the Mikan episode-page cache (mikan_episode_ref.parse_status), the
    pending_torrent_enrichment queue, and the bangumi it binds to.
 
-   Two processes resolve it; they hold different locks, so they interleave:
+   Two processes resolve it; they interleave between the feed's lock turns:
      pipe  = services/pipeline/rss_pipeline.py RssPipeline._process_item
              (each refresh that sees the item; rss lock per feed)
-     drain = scheduler/jobs/enrichment_retry.py drain_pending (its own lock)
+     drain = scheduler/jobs/enrichment_retry.py drain_pending (rss lock per row)
    Resolve   = mikan/resolver.py MikanResolver.resolve: a cached "ok" or
                "non_mikan" answers without a fetch; "failed" or no row fetches;
                a fetch error caches "failed", a page that is not a Mikan

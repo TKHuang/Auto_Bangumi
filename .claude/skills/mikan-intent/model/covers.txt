@@ -1,0 +1,6 @@
+backend/src/module/services/subscription.py
+backend/src/module/services/mikan_account.py
+backend/src/module/mikan/account_client.py
+# Ids are never reused.
+backend/alembic/versions/0017_ids_never_reused.py
+backend/src/module/domain/models/bangumi.py

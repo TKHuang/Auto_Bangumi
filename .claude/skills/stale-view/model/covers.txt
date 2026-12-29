@@ -1,0 +1,26 @@
+backend/src/module/services/shown.py
+backend/src/module/domain/models/versioning.py
+backend/alembic/versions/0017_ids_never_reused.py
+backend/alembic/versions/0018_version_triggers.py
+backend/src/module/services/bangumi_rules.py
+backend/src/module/services/collector.py
+backend/src/module/services/ledger_executor.py
+backend/src/module/services/mikan_catalog.py
+backend/src/module/services/relocate.py
+backend/src/module/services/rss_feeds.py
+backend/src/module/services/subscription.py
+backend/src/module/api/v1/bangumi.py
+backend/src/module/api/v1/mikan.py
+backend/src/module/api/v1/rss.py
+# The requests that send what the page showed.
+webui/src/api/bangumi.ts
+webui/src/api/download.ts
+webui/src/api/mikan.ts
+webui/src/api/rss.ts
+webui/src/store/bangumi.ts
+webui/src/store/rss.ts
+webui/src/pages/index/rss.vue
+webui/src/components/ab-rss-recreate.vue
+webui/src/components/ab-unsubscribe-dialog.vue
+webui/src/components/mikan/mikan-expand.vue
+webui/src/utils/stale-view.ts

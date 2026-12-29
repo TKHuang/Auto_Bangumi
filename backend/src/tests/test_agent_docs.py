@@ -1,14 +1,16 @@
 """The agent instruction files: each CLAUDE.md only imports the AGENTS.md
-beside it, the root AGENTS.md stays small, and every path, Markdown link and
-top-level doc name that an AGENTS.md, a doc under docs/agents/ or a skill
-names exists."""
+beside it, what every session loads (the root AGENTS.md, each skill's
+description) stays small, every path, Markdown link and top-level doc name
+that an AGENTS.md, a doc under docs/agents/ or a skill names exists, and each
+TLA+ model names the files it covers."""
 
 import re
 import subprocess
 from pathlib import Path
 
 REPO = Path(__file__).resolve().parents[3]
-ROOT_BUDGET = 16 * 1024
+ROOT_BUDGET = 6 * 1024
+DESCRIPTION_BUDGET = 400
 PATH = re.compile(r"`([\w.-]+(?:/[\w.*-]+)+/?)`")
 TOP_LEVEL = {"backend", "webui", "docs", ".claude", "scripts", ".scratch"}
 LINK = re.compile(r"\[[^\]]*\]\(([^)\s]+)\)")
@@ -20,7 +22,7 @@ def _tracked(name: str) -> list[Path]:
         ["git", "ls-files", f"*{name}", name],
         cwd=REPO, capture_output=True, text=True, check=True,
     ).stdout
-    return sorted({REPO / line for line in out.splitlines() if line.endswith(name)})
+    return sorted({REPO / line for line in out.splitlines() if line.endswith(name) and (REPO / line).is_file()})
 
 
 def test_each_claude_md_only_imports_the_agents_md_beside_it():
@@ -43,6 +45,48 @@ def test_root_agents_md_stays_small():
         f"AGENTS.md is {size} bytes, over {ROOT_BUDGET}. Every session reads it: "
         "move a rule only one subsystem needs into that subsystem's doc under "
         "docs/agents/ and leave one line that says when to read it."
+    )
+
+
+def _description(skill: Path) -> str:
+    frontmatter = skill.read_text(encoding="utf-8").split("---\n")[1]
+    found = re.search(r"^description:(.*(?:\n[ \t]+.*)*)", frontmatter, re.MULTILINE)
+    return found[1].strip() if found else ""
+
+
+def test_each_skill_description_stays_short():
+    sizes = {path: len(_description(path)) for path in _tracked("SKILL.md")}
+    wrong = [
+        f"{path.relative_to(REPO)}: {size} characters"
+        for path, size in sizes.items()
+        if not 0 < size <= DESCRIPTION_BUDGET
+    ]
+    assert not wrong, (
+        f"Every session loads every skill description: keep it within "
+        f"{DESCRIPTION_BUDGET} characters, what the skill is and when to use it. "
+        "List the code a TLA+ model covers in its covers.txt:\n" + "\n".join(wrong)
+    )
+
+
+def _covers(model: Path) -> list[str]:
+    path = model / "covers.txt"
+    lines = path.read_text(encoding="utf-8").splitlines() if path.is_file() else []
+    return [name for line in lines if (name := line.split("#")[0].strip())]
+
+
+def test_each_model_lists_the_files_it_covers():
+    models = {path.parent for path in _tracked(".tla")}
+    wrong = [f"{model.relative_to(REPO)}: no covers.txt" for model in models if not _covers(model)]
+    wrong += [
+        f"{model.relative_to(REPO)}/covers.txt: {name} matches no file"
+        for model in models
+        for name in _covers(model)
+        if not any(path.is_file() for path in REPO.glob(name))
+    ]
+    assert not wrong, (
+        "scripts/formal/check.sh --changed picks the models to run from each "
+        "model directory's covers.txt (one path or glob from the repo root per "
+        "line). Name the files the model describes:\n" + "\n".join(sorted(wrong))
     )
 
 

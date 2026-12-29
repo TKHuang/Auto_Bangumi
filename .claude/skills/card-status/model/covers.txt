@@ -1,0 +1,14 @@
+backend/src/module/domain/card_completion.py
+backend/src/module/services/card_status.py
+backend/src/module/scheduler/jobs/cloud_status.py
+backend/src/module/repositories/torrent.py
+backend/src/module/repositories/ledger.py
+backend/src/module/services/bangumi_download.py
+backend/src/module/services/bangumi_rules.py
+backend/src/module/services/downloader/*.py
+backend/src/module/services/downloader/pikpak/*.py
+backend/src/module/api/v1/bangumi.py
+backend/src/module/api/v1/program.py
+webui/src/pages/index/bangumi.vue
+webui/src/components/ab-bangumi-torrents.vue
+webui/src/store/bangumi.ts

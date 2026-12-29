@@ -1,0 +1,17 @@
+backend/src/module/services/bangumi_rules.py
+backend/src/module/services/bangumi_merge.py
+backend/src/module/services/bangumi_download.py
+backend/src/module/services/collector.py
+backend/src/module/services/pending_enrichment.py
+backend/src/module/services/relocate.py
+backend/src/module/services/rss_feeds.py
+backend/src/module/services/subscription.py
+backend/src/module/services/pipeline/rss_pipeline.py
+backend/src/module/repositories/bangumi.py
+backend/src/module/repositories/merge_history.py
+backend/src/module/repositories/rss.py
+backend/src/module/repositories/torrent.py
+backend/src/module/domain/models/bangumi.py
+backend/src/module/domain/models/merge_history.py
+backend/src/module/concurrency/mutation.py
+webui/src/store/bangumi.ts

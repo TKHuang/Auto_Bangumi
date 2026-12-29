@@ -1,415 +1,101 @@
 ---
 name: file-ledger
-description: Model-check (TLA+) one download attempt of the file ledger from its submit to a complete inventory (LedgerInventory), with a crash after any step, a send whose outcome is unknown, a drive that leaves files out of a listing it calls complete, a task list that lags, a manifest that may never be fetched, recorded files that leave the folder, the owner dropping files (named like the torrent's) and downloads into the attempt's inbox folder, a task that runs, completes or fails and that one read of the task list may not show, an optional subtitle that arrives last, a finished task's root or folder lost while inventorying, the owner removing a running task while it downloads (task_gone), a partial root that removed task left in the folder, a single-file torrent PikPak saves under its info-hash, and the cleanup that trashes a finished attempt's empty folder. Use before and after changing services/inbox.py (submit, _send, _submit, _record_task, _forget_finished_tasks, recover_submitting, _recover_unsent, _recover_sent, _check_download, _task_seen, _task_unseen, _fail, _root, _task_phase, _inventory, _sole_root, _settle, _wait, confirm_seen_files, check_empty_inbox_folder, clean_inbox_folders), CloudDrive.submit / SubmitRefused, PikPakDrive.submit, services/torrent_manifest.py, domain/file_classify.py match_manifest, domain/ledger_states.py ATTEMPT_NEXT, or repositories/ledger.py set_attempt_folder / finished_attempts_of_hash / record_file / settle_file_kind. Also model-checks one PLACE op (LedgerPlace: moves that land late, a name taken after the check, the owner moving a file away, a crash after any call); use it before and after changing services/ledger_executor.py (run, _step, _check_name, _send, _stop, _verify, _bind_member, _commit, _project_torrent, recover_running_ops), services/tidy.py, or repositories/ledger.py verify_step / advance / open_op / reserve_official_target / settle_official_target. Also model-checks one owner decision (LedgerSwap: REPLACE and SWITCH through prepared/ and recovery/ with the automatic compensation, REJECT, the slot version the page showed, a crash after any call); use it before and after changing services/ledger_ops.py, services/legacy_swaps.py, api/v1/ledger.py, or the executor's _guard_official, _roll_back_after, _compensate, rollback, retry, _member_follows. Also model-checks the owner's legacy-fill (LedgerFill: the approved Season folder renamed, moved or its rule changed, a twin video or an old subtitle dropped, a refused write and the owner's retry); use it before and after changing services/legacy_binding.py fill, domain/legacy_binding.py FillScope / fill_blocks, or the executor's _start, _fill_of, _fill_check and _fill_held. Also model-checks one RELOCATE op of a card edit of title, season, year or offset (LedgerRelocate: two-phase moves through prepared/, a move landing late, onto a taken name or never confirmed, the owner dropping a file or moving one away, the tidy, retry, rollback and the old Season folder's cleanup); use it before and after changing services/relocate.py (RelocateService.start, commit_relocation, restore_relocation, relocating_series, clean_old_folders), domain/relocate.py plan_relocate / relocate_blocks, the executor's RELOCATE branches of _was, _compensate (_compensate_each), _may_roll_back, _commit and _rolled_back, or TidyService's series gate (tidy, _read). Also model-checks the owner's answers to a collection (pack) (LedgerPack: drop, replace and download again, trashing exactly the files the confirmation counted, lists that leave out files or a task that are still there, a crash after any step, the owner touching a download folder, a task still writing); use it before and after changing services/pack_actions.py. Also model-checks when the torrent of a download with several episodes is marked renamed (LedgerDone: never while one of its places or replaces is unfinished, always once the last ended by commit, rollback or reject); use it before and after changing the executor's _project_torrent, _commit or _rolled_back, or repositories/ledger.py placing_unfinished.
+description: "Model-check (TLA+) the file ledger: download attempts in the PikPak inbox, PLACE/REPLACE/SWITCH/REJECT/RELOCATE ops, legacy-fill and answers to a collection (pack). Use before and after changing a file its covers.txt files name: services inbox, tidy, ledger_*, legacy_*, relocate, name_holder, pack_*, torrent_manifest, bangumi_download, PikPakDrive; repositories/ledger.py."
 ---
 
-# File ledger: one attempt's inventory (TLA+)
+# File ledger (TLA+)
 
-An attempt downloads into its own inbox folder `a/<attempt id>`, and the ledger records only the files its hash-checked `.torrent` manifest names. The model checks every order of submit steps, crashes, late task listings, partial listings, owner files and owner downloads against the rules below. `model-place/` (`LedgerPlace`, U4) checks one PLACE op of the executor, the owner's discard of one that stopped (Item 27) and the file that held the name taken as the official video after it (Item 31); `model-swap/` (`LedgerSwap`, U5a) checks one owner decision: REPLACE, SWITCH or REJECT; `model-fill/` (`LedgerFill`, Item 20) checks one owner's `legacy-fill` and its retries; `model-orphan/` (`LedgerOrphan`, Item 27) checks one episode slot whose torrent is deleted and what the version center can do with the next release. `model-relocate/` (`LedgerRelocate`, Wave 2) checks one RELOCATE op that moves a show's placed files when its card's title, season, year or offset changes, and the cleanup of the Season folder it left. `model-pack/` (`LedgerPack`) checks the owner's drop and download-again of a collection (pack) that stopped short.
+Each model directory holds one `.tla`. Its header names the code behind each action; its rules, `.cfg` and `.expected` files say what each run proves. `covers.txt` lists the files whose change must rerun the model.
 
-## Rules
-
-| Rule | Plain sentence | Harm when broken |
-|---|---|---|
-| `CompleteImpliesManifest` | A complete attempt has its manifest, and every required entry (video, unknown) is a ledger file that was really in the folder when it completed. | An episode counts as downloaded with a file missing (#5), or one deleted since it was recorded. |
-| `ForeignNeverLedgered` | A file the owner put in the attempt's folder outside the task's root is never in the ledger, even one named like a file the torrent promises. The model's `Drop` puts owner files beside the root only; one put inside the task's root with the right name and size is taken for the download (accepted, sol R2 P2). | A later tidy or reject moves or trashes the owner's file (#1, #7). |
-| `PartialListingNeverCompletes` | However the drive leaves files out of a listing, and whatever left the folder since, the attempt completes only while every required file is really there and recorded. | Same as the first rule, from PikPak's listing (#5). |
-| `OneAttemptOneTask` | The task an attempt records is one it sent, and neither a crash nor a send of unknown outcome makes it send a second. | The ledger follows another attempt's files (#4), or two tasks download into one folder. |
-| `RecordsOnlyAfterSend` | Recovery takes a task only once the attempt began a send of its own (`next_check_at` is set before every send). | Someone else's download is taken for the attempt's. |
-| `OptionalNeverLost` | While the task runs, or a read of the task list fails or leaves it out, an attempt completes only with every entry, the optional subtitles too, in the folder. | A subtitle that lands after the video is never recorded (U3 round 2, R2-03). |
-| `InventoryEnds` | An inventory that reads the task in `error`, or complete with its root or folder lost, fails the attempt instead of waiting. | The attempt holds the torrent's one live slot (`uq_attempt_live`) for good; the owner cannot retry (R2-03, R2-05). |
-| `DownloadEnds` | A downloading attempt whose task the owner removed, missing from the task list for `TASK_GONE_PATIENCE` (30 min), with a full walk of its folder showing no file and its root not live, fails (`task_gone`) instead of waiting. | The attempt holds `uq_attempt_live` for good with no problem, so it is not under Needs you, cannot be abandoned, and the episode can never be downloaded again (prod attempt 1041, 2026-12-13). |
-| `PartialRootAsks` | A downloading attempt whose task the owner removed, checked once `TASK_GONE_PATIENCE` ran out with its root live in the folder but not ready for inventory (a partial file, a folder short of its manifest), stays under Needs you with `task_gone` (Abandon): the live root never stops the clock with nothing done. | The attempt holds `uq_attempt_live` for good with no problem: not under Needs you, no Abandon, every Download refused 409 (R1 of 2026-12-13). |
-| `WrongRootNeverLedgered` | A root file PikPak saved that is not the entry (not named the attempt's info-hash, such as an unrelated `.mp4`; the `.torrent` itself; another size; a type that is not `video/*`) is never in the ledger, even as the lone root. | The tidy places a `.torrent` or a truncated file as the episode. |
-| `CleanOnlyEmpty` | The cleanup trashes an attempt's folder only when no file is in it, at any depth (empty subfolders are not files: the model holds files only). | A set-aside video, an owner file or an unplaced download goes to the recycle bin. |
-| `NothingLandsInTrash` | No file of the attempt's task arrives in a folder the cleanup trashed. | A task still running (a failed attempt's, or one a send of unknown outcome made) writes the download into the recycle bin. |
-| `NeverComplete`, `NeverRecovered`, `NeverOwnerProblem`, `NeverFailed`, `NeverCompleteUnread`, `NeverFailedInInventory`, `NeverCompleteMisnamed`, `NeverCleaned`, `NeverFailedTaskGone`, `NeverAskedTaskGone`, `NeverAskedPartialRoot`, `NeverReadyAfterGone` | Witnesses: they fail when completion, a recovery, the owner problem, a failed attempt, a completion while the task list lags (every entry here), an inventory that fails the attempt, the completion of a hash-named single file, a trashed folder, a `task_gone` failure, a `task_gone` attempt left to the owner (a folder not proven empty), one left to the owner over a partial root, and an inventory of a root ready in the folder after the task is gone are reachable. `NeverCompleteMisnamed` passing in `OldHashNamed.cfg` is the stuck attempt of prod 1014 and 1015. | A rule that passes only because nothing happens. |
+| Directory | Checks |
+|---|---|
+| `model/` | one download attempt, from its submit to a complete inventory and the cleanup of its folder |
+| `model-place/` | one PLACE or `shelve`, the owner's discard, and the file kept under the name after it |
+| `model-swap/` | one REPLACE, SWITCH or REJECT |
+| `model-fill/` | one `legacy-fill` and its retries |
+| `model-orphan/` | an episode whose torrent is deleted, and its next release |
+| `model-relocate/` | one RELOCATE and the cleanup of the old Season folder |
+| `model-done/` | when the torrent of a download with several episodes is marked renamed |
+| `model-pack/` | the owner's drop, replace and download again of a collection |
 
 ## Run
 
 ```sh
-scripts/formal/check.sh file-ledger
+scripts/formal/check.sh --changed                                    # the models whose covers.txt matches the diff
+scripts/formal/check.sh file-ledger                                  # all eight, about 10 minutes (model-pack about 4)
+scripts/formal/check.sh .claude/skills/file-ledger/model-place       # one
 ```
 
-About ten minutes; it runs `model/`, `model-place/`, `model-swap/`, `model-fill/`, `model-orphan/`, `model-relocate/` (about 40 s), `model-done/` (a few seconds) and `model-pack/` (about 4 min). Configs in `model/`:
+## When a result differs
 
-| Config | What it is | Expected |
-|---|---|---|
-| `Inventory.cfg` | `InboxService` as written: unknown send outcomes, PikPak's lag and partial listings, crashes, files leaving, owner files named like the torrent's, a task that runs, completes or fails and a read of it that may fail, a root lost after the task completes. No assumption that a sent task is listed before the cooldown ends | every rule passes, witnesses fail |
-| `OldTaskRead.cfg` | U3 round 2: a failed or empty read of the task let optional entries stay missing | `OptionalNeverLost` fails |
-| `OldInventoryEnds.cfg` | U3 round 2: once inventorying, a task error or a lost root kept the attempt waiting | `InventoryEnds` fails |
-| `OldDownloadEnds.cfg` | before 2026-12-13 (prod attempt 1041): a downloading attempt whose task the owner removed, with nothing in its folder, waited for good | `DownloadEnds` fails |
-| `OldPartialRoot.cfg` | R1 of 2026-12-13 (`247c123a`): a root read live in the folder stopped the gone task's clock whether or not it was ready for inventory | `PartialRootAsks` fails; `NeverAskedPartialRoot` passes (a partial root never reaches Needs you) |
-| `OwnerTasks.cfg` | the same, and the owner may add a download into `a/<id>/` | `OneAttemptOneTask` fails (known finding 1) |
-| `NoTriedCheck.cfg` | recovery without the "began a send" check | `OneAttemptOneTask`, `RecordsOnlyAfterSend` fail |
-| `OldResend.cfg` | U3 round 1: a send of unknown outcome sent again into its folder (at once after forgetting an old task, or after the cooldown) | `OneAttemptOneTask` fails |
-| `OldEvidence.cfg` | U3 round 1: a recorded file counts though it left the folder | `CompleteImpliesManifest`, `PartialListingNeverCompletes`, `OptionalNeverLost` fail |
-| `NoRootScope.cfg` | the whole folder matched against the manifest, not the task's root | `ForeignNeverLedgered`, both completion rules and `OptionalNeverLost` fail |
-| `OldListing.cfg` | the renamer before U3: one listing is the download | `CompleteImpliesManifest`, `ForeignNeverLedgered`, `PartialListingNeverCompletes`, `OptionalNeverLost` fail |
-| `OldRecover.cfg` | a crashed submit found again by hash (`tasks.file_id_for`) | `OneAttemptOneTask`, `RecordsOnlyAfterSend` fail |
-| `HashNamed.cfg` | one video entry that PikPak may save under its info-hash (`misnamed`), and that file may not be the entry (`wrongRoot`); the lone root pairs by hash name, size and `video/*` type (`_sole_root`) | every rule passes; `NeverCompleteMisnamed` fails (the hash-named file completes) |
-| `OldHashNamed.cfg` | 41680083 on: only paths pair | every rule passes and `NeverCompleteMisnamed` passes: a hash-named attempt never completes (prod 1014, 1015, `unmatched_files` 160 times) |
-| `NoSoleRootChecks.cfg` | a strawman: the lone root pairs without its size and type | `WrongRootNeverLedgered` fails |
-| `NoCleanChecks.cfg` | a strawman cleanup: any finished attempt's folder is trashed | `CleanOnlyEmpty`, `NothingLandsInTrash` fail |
-
-## Known findings (current code)
-
-1. `OwnerTasks.cfg` `OneAttemptOneTask`: a send began (the sentinel is committed; the call may never have run, or raised with the outcome unknown), then the owner adds a download into the attempt's own `a/<id>/` folder before recovery runs. The task list cannot tell that task from the attempt's own, so recovery records it. The other rules still pass in that config: nothing the manifest does not name is recorded, and the attempt completes only on its manifest, so the harm is an attempt following a download the owner started inside AutoBangumi's private inbox folder. Accepted for U3.
-
-Fixed by the model:
-
-- TLC's first `OneAttemptOneTask` trace was a crash after the folder was listed and before any send, then someone else's download in the folder; recovery took it. Recovery now leaves a task to the owner when the attempt began no send (`next_check_at` NULL) or the drive said it made none. Regression: `test_inbox_recovery.py::test_a_task_in_the_folder_before_any_send_is_never_taken`.
-- U3 round 1 relied on `CooldownCoversLag` (a sent task is listed in its folder before the 10 minute cooldown ends). The review showed it false: a slow torrent's root file is not in the folder yet, and a phantom submit was sent again at once after forgetting an old task. A send of unknown outcome is now never repeated into its folder (`OldResend.cfg` shows the old trace); recovery fails the attempt after `SUBMIT_PATIENCE` instead. Regressions: `test_u3_review_round1.py::TestP1_01*`, `TestP1_02*`.
-- U3 round 1 counted a recorded file that had left the folder (`OldEvidence.cfg`); the inventory now needs this run's walk or a `stat` under the root. Regression: `TestP1_05*`.
-- A file named like a manifest entry outside the task's root was claimed (`NoRootScope.cfg`); the inventory now matches only the root's subtree. Regression: `TestP1_07*`.
-- U3 round 2: a read of the task list that failed or left the task out let a running folder complete without its subtitle (`OldTaskRead.cfg`); only a task read `complete` lets optional entries stay missing now. A task in `error` or a finished task's lost root kept an inventorying attempt waiting for good (`OldInventoryEnds.cfg`); `inventorying -> failed` is an edge now and the inventory reads the task first. Regressions: `test_u3_review_round2.py::TestP1_03*`, `TestP1_05*`.
-
-## What the model covers
-
-| Model action | Code (`backend/src/module/services/inbox.py`) |
-|---|---|
-| `MakeFolder` | `submit` / `_make_folder`: `ensure_folder(<inbox>/a)`, `create_child_folder(a, id)`, `set_attempt_folder` |
-| `Send` | `_send`: `next_check_at = now + RESUBMIT_COOLDOWN` and `submit=sending` committed, then `drive.submit` returns a task |
-| `SendUncertain` | `_submit`: `drive.submit` raised a `DriveError` that is not `SubmitRefused` (`submit=uncertain`), or a crash between the sentinel and the call |
-| `SendRefused` | `_submit`: `SubmitRefused('throttled')` of a first call (`submit=not_sent`). `duplicate` forgets only the tasks `_forgettable` accepts and sends once more; that resend refused again (`throttled_after_retry` too) fails the attempt (not modelled: it never sends twice into the folder) |
-| `SendEndsUnsent` | `_send`, the dispatch's or `recover_submitting`'s, where a send may begin: `owner_wants` answers falsy (`withdrawn_before_send`, no call), or `_submit` gets `rejected` or a `duplicate` with nothing to forget (`not_sent`); the attempt fails with no task |
-| `RecordReturned` | `_record_task` with the task the submit returned |
-| `Crash` | any await: what the submit returned is lost |
-| `Recover` | `recover_submitting`: `_recover_unsent` (no send begun or `not_sent`: a listed task or file -> `unmatched_files`; none -> `_send` into an empty folder once `next_check_at` passed) or `_recover_sent` (one task -> recorded; two, or none after `SUBMIT_PATIENCE` -> `failed`). The model fails it at any time, a superset of the patience |
-| `StartInventory` | `_check_download` -> `inventorying` (the code waits for a live complete root file in the folder or a finished task; the model allows it at any time, a superset) |
-| `DeleteTask` | the owner removing the attempt's running offline task in PikPak while it downloads or inventories: the task list never shows it again (`TaskReads` is `unavailable` only, for `Inventory` and `Clean`) and it writes nothing more (`Arrive`, `TaskComplete`, `TaskError` need it) |
-| `Patience` | `TASK_GONE_PATIENCE` (30 minutes) passing after `_check_download` first found the task missing (`task_unseen_since`). The model assumes the task list never leaves a live task out that long (it lags 1–2 minutes) |
-| `CheckDownload` | `_check_download` -> `_task_unseen` once the patience ran out: `walk` of the folder (any part of it, full or not, #5) and `stat` of the root (live or not visible once an entry arrived, else not live). A full walk with no file and a root not live fail the attempt `task_gone` (`_fail`, the task dropped when never proven); otherwise it stays `downloading` with the problem `task_gone` (Needs you, Abandon). A root read live in the folder and ready for inventory (a complete file, or a folder holding every required entry: `_ready`, only once every required entry arrived, and a read may still find it not ready) stops the clock (`_task_seen`) and goes to inventory; a live root not ready (a partial file the removed task never finishes) stays `downloading` with `task_gone` too, the clock kept. With the task gone, `StartInventory` needs every required entry arrived. `OldDownloadEnds`: the code before, which waited for good. `OldPartialRoot`: R1, where any live root stopped the clock |
-| `Inventory` | `_inventory` + `_settle`: `_task_phase` before the walk (`complete`, `error`, `running`, or `unavailable` for a failed or empty read); `error`, or `complete` with the root trashed, gone (after `ROOT_GONE_GRACE`, collapsed in the model) or moved out, or the folder out of `<inbox>/a`, fails it; else `walk`, `_root` (the task's root and its subtree), `match_manifest`, `record_file` only for matched complete files under the root; a recorded file counts from the walk or a `stat` under the root; `complete` only on an exhaustive walk with every required entry counted and a video, and every entry unless the task read `complete` |
-| `TaskComplete`, `TaskError` | PikPak finishing the task once it wrote every entry, or failing it |
-| `LoseRoot` | the owner trashing or deleting a finished task's root or its folder |
-| `Leave` | the owner or another program deletes, trashes or moves out a file that arrived |
-| `Cooled` | `RESUBMIT_COOLDOWN` (10 minutes) passes, with no promise about the task list |
-| `Fetch` | `_ensure_manifest` -> `fetch_manifest` + `save_fetched` |
-| `Inventory`'s `sole` | `_sole_root`: with no path paired, a manifest of exactly one file, a video entry, and the task's root a live file, the only complete file under it, named the attempt's info-hash (any case), of the entry's size and a `video/*` MIME type (never from a name); recorded under the entry's path (`HashNames`, `SoleRootMatch`, `SoleRootChecks`; `wrongRoot` is any root that fails one of these) |
-| `MoveOut` | the tidy (U4) placing the ledger files out of the folder |
-| `Clean` | `clean_inbox_folders` -> `check_empty_inbox_folder` safe -> `CloudDrive.trash` of the folder, read back trashed or gone. Its guard: a complete or failed attempt, every recorded or once seen foreign file (`foreign_ids`) read by its ID elsewhere, no file in the folder (two exhaustive `walk`s of its whole tree with no file at any depth; empty subfolders, such as a multi-file torrent's own folder once its videos are placed, are allowed, and a `walk` that is not exhaustive, `listing_incomplete`, waits), and for a failed one a read of its task that shows it `complete` or `error` (a read that does not show it, `task_not_visible`, waits), or no task possible (`Unsent`: no send began, or `not_sent`, as the note proves it); any other failed attempt with no task is never cleaned (`send_outcome_unknown`), an earlier build's note whose `submit` a failure blanked included (the model's `Unsent` is the truth, so that only takes Clean steps away). The two full empty listings a day apart stand for the folder's real content: the model assumes PikPak never leaves a file out of its listings for a whole day (a ledger file it left out is still caught by its own `stat`) |
-
-Sync commit: the commit of 2026-12-09 on `TKHuang/fix-hash-match-and-inbox-cleanup` that added `HashNames`, `MoveOut` and `Clean` (after it, Item 30 of 2026-12-09 on `fix-empty-subfolder-cleanup` changed only the comment on `Clean`: `check_empty_inbox_folder` reads the folder with a `walk` and allows empty subfolders, which the model, holding files only, already assumed; before it, the U3 round-3 commit `docs(formal): ...` on `TKHuang/feat-file-ledger`, 2026-12-03, a comment only); `git log -1 --format=%h -- .claude/skills/file-ledger/model` names it. The round-3 code changes (`_forgettable`, the lost required file exit, `settle_file_kind` to `other`, `release_inbox_file`) and the round-4 ones (no task-list snapshot before a send, so no `task_born_here`; `missing_files_since` by file ID; `_sightings` releasing a gone file only with proof; MIME essence; the one `confirmed` reader) and the round-5 ones (only a full walk starts a file's gone clock; the failure's own read of the files takes a gone failure back) and the cleanup of 2026-12-04 (no owner exit forgets a task: a duplicate of a task not proven ours only tells the owner to remove it in PikPak, `DUPLICATE_HINT`) are outside the model, listed below. None changes an action of the table: `Send`, `RecordReturned` and `Inventory` never read the task list as proof, and the model's `Leave` still keeps an attempt waiting. The fix of 2026-12-13 on `TKHuang/fix-downloading-deadend` (`task_gone`, prod attempt 1041) added `DeleteTask`, `Patience`, `CheckDownload`, `TaskReads` and `OldDownloadEnds`; a give-up on a walk that hid a file (#5) breaks no rule: the failed attempt's task never reads `complete` or `error` again, so `Clean` never trashes its folder, and the cost is a second download the owner asks for. Outside the model, covered by `test_downloading_deadend.py`: the clock itself (a listed task or a live root in the folder clears it and the `task_gone` problem; a task list that cannot be read never starts it), the owner's Abandon of a `downloading` attempt (`AttemptActions.abandon`: a task never proven its own leaves it for `dropped_task`, never forgotten; the button and the batch answer alike) and the cleanup's `task_not_visible` wait on such a folder.
-
-U6 (legacy binding, `services/legacy_binding.py`) is outside the three models: its audit and confirm write nothing to the cloud and open no op. Its `fill` (the owner puts one waiting release under the official name of an old version with no file ID whose Season folder, read again, shows nothing under that name) opens one PLACE of that one video (`plan_fill`: `prepared/`, then the Season folder) that keeps the Season folder it approved (`ledger_op.season_scope`); the executor reads that folder again before each write of the op (`_fill_held`). `LedgerFill` (`model-fill/`, below) checks that path; `LedgerPlace` with no `.versions/` video and no subtitle still covers the shared read-back. Once that op committed (and only then), the same request shelves the release's other cuts of the episode still waiting in the inbox, one separate `shelve` op each (`LedgerPlace` `Shelve.cfg`); a fill that stops, or commits later through a retry or a restart, leaves them waiting, and the owner shelves them from New. Its tests are `test_legacy_fill.py`. Its changes to modelled files leave every action as it was: `services/tidy.py` audits after the PLACE ran and refuses an automatic upgrade over an `owner_confirmed` video, `api/v1/ledger.py` only adds routes, and `legacy_swaps.py` and `ledger_executor.py` only share two helpers. The season-scope guard (`services/legacy_scope.py`; `ledger_ops._out_of_scope`, the executor's `_guard_scope`, `_left_scope` and `_season_held`) only reads and then stops or skips before a write, and only in an op that holds an `owner_confirmed` file, which no model has; a `left_confirmed_season` stop never rolls the op back by itself, and the same check holds the op's compensating writes and the owner's `rollback` (refused before it starts): the PLACE, REPLACE, SWITCH and REJECT the models check run as before. Its tests are `test_u6_legacy_binding*.py`, `test_u6_fix1_season_scope.py`, `test_u6_fix2_resume_scope.py` and `test_u6_fix3_rollback_scope.py`.
-
-Item 22 (2026-12-05) gave `submit` an optional `still_wanted` and `listed`, which the dispatch (`rss_refresh._submit_to_inbox`) uses to read its row again in the queue turn that creates the attempt. They run before the attempt exists and only return None, as a row with no hash does. Its release fix gave `submit` an optional `owner_wants`, which `_send` reads in the same queue turn that would write the sentinel: when the owner turned the row off, the attempt goes `submitting -> failed` there (`withdrawn_before_send`, no `submit` outcome in the note) and nothing is sent, like a `rejected` refusal without the call; such a failure, and a refusal of a dispatch's send, also set the torrent row back to `downloaded=0` (`_requeue`, a torrent row this model does not hold). The item 22 follow-up (2026-12-05) passes `_owner_wants` from `recover_submitting` too (`_recover`'s new folder, `_recover_unsent`'s empty folder after the cooldown), so recovery's send ends the same ways: `SendEndsUnsent` holds both, wherever `CanSend` holds (`NeverFailedUnsent` is its witness). `_recover_sent` (a send of unknown outcome) never sends and never asks the owner. `MakeFolder`, `Send` once the sentinel is written, `Recover` and every later action are unchanged. Which rows reach `submit`, and the boundary where a send is decided, are `torrent-download-locks`'s `model-inbox/`.
-
-## Does my change touch this?
-
-```sh
-git diff --stat "$(git log -1 --format=%h -- .claude/skills/file-ledger/model)" -- backend/src/module/services/inbox.py backend/src/module/services/torrent_manifest.py \
-  backend/src/module/domain/file_classify.py backend/src/module/repositories/ledger.py
-```
-
-If it lists files, reread the functions in the table and check each action still does what the model says.
-
-## Keeping the model true
-
-- A constant stands for each choice the code made (`OldListing`, `OldRecover`, `ResendUncertain`, `OldEvidence`, `ScopeToRoot`, `RecoverChecksTried`, `OldTaskRead`, `OldInventoryEnds`, `OldDownloadEnds`, `OldPartialRoot`) or an environment it allows (`OwnerTasks`). If your change adds or drops one, add a constant and a config, then rerun.
-- A rule that newly fails is a bug until shown otherwise. Replay the trace against the real code with `FakeDrive` (`tests/inbox_helpers.py`, `crash_after`, `omit`, `stale_tasks`); if the replay does not fail, fix the action, not the rule.
+- A `Never*` line is a witness. If one expected to `fail` passes, the model no longer reaches that case, and the rules may pass only because nothing happens.
+- A rule that newly fails is a bug until shown otherwise. Replay the trace against the real code with `FakeDrive` (`backend/src/tests/fake_drive.py`: `crash_after`, `omit`, `stale_tasks`, `move_lag`). If the replay does not fail, fix the action, not the rule.
+- `StartInventory` and `Recover`'s failure may run at any time in the model, a superset of the code, which waits first.
 - Never weaken a rule to get a pass. Change an `.expected` line only when the code changed on purpose and you replayed the new result.
+- If your change adds or drops a choice the code makes, or something the environment may do, add a constant and a config for it, then rerun.
+
+## Accepted findings
+
+- `OwnerTasks.cfg`, `OneAttemptOneTask`: a send began, then the owner adds a download into the attempt's own `a/<id>/` before recovery runs. The task list cannot tell the two apart, so recovery records the owner's task. Nothing outside the manifest is recorded.
+- An owner's file put inside the task's root with the right name and size is taken for the download.
+- `LastMoment.cfg`: Season folder A may change between a fill's last check and the landing of its move. PikPak has no atomic move. Nothing is overwritten or deleted.
+- A file the owner drops into the old Season folder between the RELOCATE cleanup's walk and its trash goes to the trash with it. PikPak has no conditional trash; the trash is reversible.
+- `LedgerSwap` assumes that, before the op stops, nobody moves a file to exactly where its open write goes. The code cannot check this and takes such a move for the landing.
 
 ## Not covered
 
-One attempt and one manifest; files that U4 moves out on purpose; the owner's "these are all" (`confirm_seen_files`), which keeps the confirmed listing in this attempt's note, never the hash's manifest, takes only the files the page listed (the `fingerprint` of `InventoryNote.listed`, `offered_files`; `test_u5b_fix1.py`) and refuses a folder out of `<inbox>/a` (`test_u3_review_round2.py::TestP1_06*`); the cleanup's timing and limits (`EMPTY_FOLDER_GAP`, `CLEANUP_PER_TICK`, the retries, a folder already removed or moved out ending it; `test_hash_named_root_and_cleanup.py::TestEmptyInboxFoldersAreTrashed`; the `walk` of the folder's whole tree, empty subfolders allowed: `test_empty_subfolder_cleanup.py`), its database checks before any cloud call (`file_in_inbox`, `op_in_flight`, `send_outcome_unknown`, the blank `submit` of an earlier build's failure; `TestAFailureWithNoTaskIsCleanedOnlyWhenNeverSent`), the trash read back under `folder_trashed_at` and never sent twice while it stands (`TestATrashIsReadBackNeverSentAgainBlindly`), and an abandoned attempt (as a failed one; `TestATaskTheListDoesNotShowWaits`); `unmatched_files` that stops checking by itself `UNMATCHED_PATIENCE` after its first check with the task read `complete` (`unmatched_complete_since`; the model's `Inventory` may run at any time, which the owner's Check again keeps true; `TestUnmatchedChecksStop`, `TestUnmatchedChecksCountFromTheCompleteTask`); which task a retry may forget (`_forgettable`: only a `complete` attempt's, or one whose root was read in its folder, `root_verified`, whatever the problem; the task list, which lags and names no folder, never proves a task ours; `TestP1_02*`, round 3 `TestProvenTasksAreForgotten`, `TestOwnTasksThatFailEarly`, round 4 `TestTheTaskListNeverProvesATaskOurs`); a duplicate of a task not proven ours, a dropped one or one a send of unknown outcome may have made, never forgotten and answered with `DUPLICATE_HINT`, a submit after the owner removed it in PikPak downloading (round 4 `TestOnlyAProvenOwnTaskIsEverForgotten`); each recorded required file's own gone clock and the failure taken back when it reads live again (round 4 `TestTheGoneGraceIsPerFile`); only a full walk starting that clock, and the failure taken back when its own read of the files shows the file live or not visible, written on the file's row (round 5 `TestOnlyAFullWalkStartsTheGrace`, `TestTheLastReadDecidesTheGoneFailure`); a failure keeping a file that read gone once (round 4 `TestAFailureKeepsALiveSibling`); a manifest video recorded `unknown` until a `video/*` type (round 4 `TestAManifestVideoWaitsForAVideoType`); a malformed `confirmed` (round 4 `TestAConfirmedManifestIsReadOneWay`); a task in `error` whose root reads `not_visible` (it waits); a recorded required file lost from a complete task's live root (round 3 `TestLostRequiredFiles`: the model's `Leave` keeps such an attempt waiting, the code fails it so the torrent can be sent again, neither completes); files that left the inbox on a failure (`placement='gone'`); `PikPakDrive` sending a submit twice itself (it never does: `test_pikpak_drive_guards.py::TestASubmitSaysWhetherItMadeATask`); a required file whose MIME type is weak (`TestP1_04*`); a folder moved out while downloading, task errors while downloading, a root outside the folder (`TestP1_03*`, `TestP1_04*`, `TestP1_09*` of round 1, `TestP1_05*` of round 2); the task's size while it runs (`TestP1_07*`); the window between the walk and the commit of one inventory (the model's `Inventory` is one atomic step); when the tick runs (every `rename_time`, and early at +30 s and +120 s after the owner's re-download is sent: `scheduler/jobs/rename.py` `wake_ledger_soon`; the model's actions run at any time, so more ticks change no rule; `test_manual_redownload_wake.py::TestARedownloadWakesTheLedgerEarly`).
+What a `.tla` header already says it leaves out is not repeated here. Test files are in `backend/src/tests/test_ledger/` unless a path is given.
 
-# One PLACE op (LedgerPlace, `model-place/`)
+`model/`:
 
-`LedgerExecutor.run` moves the official video V, another version S (to `.versions/`) and a subtitle T, each by file ID into a shared folder, and believes only `stat` of each file. With `SHELVE_ONLY` the op holds S alone: the owner's `shelve` (Item 25, `LedgerOps.shelve` and `plan_shelve`, also run once per other cut right after a `legacy-fill` committed), which puts one release waiting in the inbox on `.versions/` and never touches the official video. The cloud lands a move later, and a move onto a taken name lands as `(1)`; the owner may drop a file under a step's name at any time before the step's file lands (between the check and the move too) and move a file away before it is sent; the executor may crash after any action.
+- `Inventory` is one atomic step: the window between the walk and its commit is not modelled.
+- A `duplicate` refusal that forgets a task and sends once more, and which tasks may be forgotten (`test_u3_review_round3.py`, `test_u3_review_round4.py`).
+- The drive sending one submit twice (`backend/src/tests/test_services/test_pikpak_drive_guards.py`).
+- The owner's `confirm_seen_files` (`test_u3_review_round2.py`, `test_u3_review_round4.py`, `test_u5b_fix1.py`).
+- A required file lost from a complete task's live root: the model keeps the attempt waiting, the code fails it (`test_u3_review_round3.py`).
+- A task in `error` while downloading, whose root reads `not_visible`: the code waits; the model reads the task only in the inventory.
+- Each file's own gone clock, and a failure taken back when the file reads live (`test_u3_review_round4.py`, `test_u3_review_round5.py`).
+- Task size, weak MIME types, a folder moved out or a task error while downloading (`test_u3_review_round1.py`, `test_u3_review_round2.py`).
+- What starts and clears the gone-task clock, and Abandon of a `downloading` attempt (`test_downloading_deadend.py`).
+- `unmatched_files` that stops checking by itself; the cleanup's timing, limits, database checks and trash read-back (`test_hash_named_root_and_cleanup.py`, `test_empty_subfolder_cleanup.py`).
+- Which rows reach `submit`, and the boundary where a send is decided: `model-inbox/` of the `torrent-download-locks` skill.
 
-| Rule | Plain sentence | Harm when broken |
-|---|---|---|
-| `VerifiedIsThere` | A verified step's file is in the target folder under the step's name. | A `(1)` copy or a foreign file under the name counts as placed (#3). |
-| `CommittedHasEveryVideo` | The op is committed only once every required video, the one for `.versions/` too, is verified. | The release is done with a version still in the inbox (#12). |
-| `DoneOnlyCommitted` | The torrent is marked renamed only from a committed op (one op alone; several episodes: `LedgerDone`). | Same, from the torrent's side (#12). |
-| `SlotPlaysVerified` | The slot's active member is a verified official video. | The episode points at a file that is not there. |
-| `ShelveKeepsTheSlot` | The owner's shelve never changes what the episode plays. | Clearing an extra cut swaps or empties the episode in use. |
-| `OnlyVideosStopTheOp` | Only a video's step stops the op for the owner, or a write of any file that may still land (its step still `sent`); a subtitle that fails only fails itself. | A subtitle stops the episode (#13). |
-| `OneWriteInFlight` | At most one write of a file is in flight or under way. | A second write of the file lands after a later step, by file ID. |
-| `NameTakenHasExit` | A PLACE whose video stopped on a name another file holds, with nothing of it landed, can always be discarded. | The owner only has Retry, which stops on the same name for good (prod ops 24–31, Item 27). |
-| `DiscardedNeverPlays` | A discarded op never made its video play or its torrent done. | A discard leaves the episode pointing at a trashed file. |
-| `KeptIsTheHolder` | After a discard on a taken name, the ledger takes the file that held the name as the official video only while a read shows it there. | The episode points at a file the owner trashed, deleted, moved or renamed. |
-| `KeptAfterDiscard` | That file is taken only after the owner's discard, and the download never plays for it. | The ledger guesses an owner's file over a PLACE still waiting, or binds the trashed duplicate. |
-| `KeptHolderHasExit` | After such a discard, a file still under the name can always be taken. | The episode keeps no official video for good: its card counts it missing (prod series 105, 1/10) and its next release stops `name_taken` again (Item 31). |
-| `NeverCommitted`, `NeverNeedsOwner`, `NeverCommittedWithoutSubtitle`, `NeverSuffixed`, `NeverWaitsForLanding`, `NeverDiscarded`, `NeverKept` | Witnesses: a commit, an op for the owner, a commit with a failed subtitle, a `(1)` landing, a stop for a write that never landed, a discard and a kept file taken are reachable. | A rule that passes only because nothing happens. |
+`model-place/`:
 
-| Config | What it is | Expected |
-|---|---|---|
-| `Place.cfg` | `LedgerExecutor` as written | every rule passes, witnesses fail (`NeverWaitsForLanding`: a write that never lands stops the op for the owner) |
-| `TrustName.cfg` | a file read in the target folder is verified whatever its name | `VerifiedIsThere` fails |
-| `DoneAtPlaced.cfg` | the torrent is done once the episode plays | `DoneOnlyCommitted` fails |
-| `SubtitleRequired.cfg` | a subtitle is a required step | `OnlyVideosStopTheOp` fails |
-| `Shelve.cfg` | the owner's shelve as written: S alone into `.versions/` | every rule passes; the witnesses of a commit, a stop, a `(1)` landing and a write that never landed fail |
-| `ShelveTrustName.cfg` | the shelve verifies a file read in `.versions/` whatever its name | `VerifiedIsThere` fails |
-| `NoDiscard.cfg` | before Item 27 (`NO_DISCARD`): a stopped PLACE offers only a retry | `NameTakenHasExit` fails; `NeverKept` passes |
-| `AdoptUnread.cfg` | a strawman (`ADOPT_UNREAD`): after the discard the file the stop read under the name is taken without reading it back | `KeptIsTheHolder` fails |
+- It is a safety subset: it proves that no `(1)` or foreign file is taken as placed and that only videos stop the op, not that every op ends. It places the shelf video before the official one (the code does the reverse), and its cloud never refuses a call.
+- The hop through `prepared/`, partial listings, a file read trashed or gone, the tidy's choice of episodes, the database's guards (`test_rc01_rc13_u4.py`).
+- Refused and unanswered subtitle writes, an inbox folder the owner moved, plan B subtitles (`test_u4_fix1.py`, `test_u4_fix2.py`).
+- Reads of a kept file that cannot tell, and the tick's limit (`test_item31_kept_file.py`).
 
-| Model action | Code (`backend/src/module/services/ledger_executor.py`) |
-|---|---|
-| `Send` | `_step` with the file where the step found it: `_check_name` (full `children` listing; the name or, for an official video, a video of the same `stem_key` taken stops it `name_taken`), then `_send` (step `sent` committed before the call) |
-| `Call`, `Land` | `drive.move`; PikPak's `batchMove` lands 1–2 s later, by file ID wherever the file is, `(1)` on a taken name (FakeDrive `move_lag`, `move_name_policy="auto_suffix"`) |
-| `Unconfirmed` | `_unlanded`: the step's open write (`_Writes.open`, set by `_send` before the call) has not landed after `PASSES_FOR_OWNER` passes; the op `needs_owner` (`write_unconfirmed`), the step still `sent`. While the write is open `Send` sends nothing of the file and `Read` judges only a read of it landed (`_open_write`) |
-| `Read` | the `stat` that opens each pass of `_step`: at the target under the step's name, `_verify` (`verify_step` + `_bind_member`, the op `placed` at the official video); elsewhere or under another name, `_stop` |
-| `Stop` | `_stop`: a required step fails and the op goes `needs_owner`; a subtitle fails `subtitle_failed` |
-| `Commit` | `_commit` + `_project_torrent` |
-| `Crash` | any await: the call `_send` was about to make is lost; the next pass reads the file first |
-| `Discard` | `LedgerOps.discard` (`POST /ledger/answers` `{kind: "op", action: "discard"}`): `LedgerExecutor.rollback(discard=True)` when `discardable` (a PLACE of a video for one episode, no activating step verified, no compensation begun, no write that may still land), whose compensating steps move each file the op moved back to the inbox and whose `_park` binds the files to the episode and sets the members `awaiting_owner` in the same turn, then one REJECT (`plan_reject`) of the op's inbox files. The file under the name is never one of the op's files, so it is never touched |
-| `LoseHolder` | the owner trashes, deletes, moves or renames the file under the official name, at any time |
-| `Adopt` | `services/name_holder.py`: `NameHolders.adopt` right after the discard's REJECT committed, and `NameHolders.run_once` in `ledger_tick` for a discard from before. The holder is the file the failed official step's detail read under the name (`holder_of`); its `stat` must show it live, a complete video, in that Season folder, under that name, and the folder at the Season folder path of the episode's rules (`folder_chain`, `season_rule_paths`); then in one turn, with the episode read again (no official video, no active member, no op, no member of no torrent already, no name another slot holds or reserves, the file in no other row or member), its `cloud_file` is `official` in the slot (`legacy_known`, or its `gone` row), the name `current` in `official_target`, and a member with no torrent (`torrent_id` NULL, migration 0024) the slot's active member. A read that shows it unfit is written on its row (`gone`, `seen` after the REJECT finished) and never read again; one that cannot tell (not visible, still downloading) waits; `run_once` starts each pass after the slot the one before read last |
+`model-swap/`:
 
-Outside the model, covered by `test_rc01_rc13_u4.py`: the hop through `ops/<op>/prepared/` for a file that needs another name, the settle delays and the next pass that reads an open write again and never sends a second, a listing that is not full (waits), a file read trashed or gone, the tidy's choice of episodes and slots, and the database's own guards (`uq_one_official_video`, `official_target`).
+- The step into `prepared/` is only its last move; its hop and rename follow the same write rule in the code.
+- Subtitles, the plan B shelf copy, PURGE, take back, and an official video with no file ID (`test_rc01_rc14_u5a.py`, `test_u5a_fix1.py`, `test_u5a_fix3.py`).
+- Swaps from before the ledger (`test_u5a_legacy_swaps.py`, `test_item25_needs_you.py`).
+- The writes the header leaves out (`test_u5a_fix5.py`, `test_lost_ledger_writes.py`).
+- No model holds an `owner_confirmed` video, so none checks the season-scope guard (`test_u6_fix1_season_scope.py`, `test_u6_fix2_resume_scope.py`, `test_u6_fix3_rollback_scope.py`).
 
-`LedgerPlace` is a safety subset. It orders the steps shelf, official, subtitle, while the code places the official video before the other version; its cloud lands every call late but never refuses one; one run never ends a pass early. It proves no `(1)` or foreign file is taken as placed and that only videos stop the op, not that every op ends. Outside it, covered by `test_u4_fix1.py`: a refused subtitle write fails `subtitle_failed: write_refused` and the op commits (a late landing only waits); a file whose folder the owner moved out of the inbox stops `moved_elsewhere` (`is_under` before the first move from the inbox); only a `PLACE` commit marks the torrent; an attempt that turns `complete` marks its torrent downloaded; a refused submit leaves the torrent for the next refresh; plan B subtitles follow their own cut; `SP 01` takes its own slot; an episode another op holds waits while the release's other episodes are placed. Covered by `test_u4_fix2.py`: only a write the drive answered with a refusal fails a subtitle `write_refused`, one with no answer (`WriteOutcomeUnknown`: a timeout, HTTP 408, 429 or 5xx) waits `sent` and is verified where it lands; the attempt's numbered folder moved out of `<inbox>/a` (`inbox.folder_place`, read before the first move from the inbox) lets go of its files before the op and stops the op `moved_elsewhere` after it; a plan B subtitle in one cut's folder (`TV/Subs/`) is that cut's, never the episode's.
+`model-fill/`:
 
-# One owner decision (LedgerSwap, `model-swap/`)
+- No action touches S or R, so `OnlyThePickedVideoMoves` cannot fail; `test_legacy_fill.py` proves it on the code.
+- A crash mid-op, and the audit, fingerprint and slot version the page showed (`test_legacy_fill.py`).
+- Player behaviour and subtitle pairing.
+- The legacy audit and `confirm`, which write nothing to the cloud (`test_u6_legacy_binding.py`).
+- Rolling back a release means restoring the pre-upgrade binary with its cold database backup, never a downgrade of a live database.
 
-The owner replaces an episode's official video with a release waiting in the inbox (REPLACE), switches to a version on the shelf (SWITCH), or trashes a release (REJECT), from a page that showed the slot at some version. REPLACE and SWITCH prepare the new video into `ops/<op>/prepared/`, set the old one aside into `ops/<op>/recovery/`, place the new one under the official name, and shelve the old one into `.versions/`; a compensation takes the new video back (`unplace`) before the old one returns (`back`). The cloud lands each accepted write later, by file ID wherever the file is then, in any order with any other write, `(1)` on a taken name; nothing assumes PikPak lands one account's writes in order, merges a write sent twice, or drops one whose file left the folder it was sent from (U2 never observed any of that). It may refuse a call outright (HTTP 403); a call goes on the wire once and may never leave (`WriteNotSent`) or be answered 401 (`WriteUnauthorized`); a crash may cut a call off before it reaches the drive. The owner may save another video under the official name at any time, move the new video away while no write of it is in flight, and, once the op stopped for them with a write of it open, put it where that write goes (`OwnerMimicsLanding`); the executor may crash after any action. The executor keeps one write per file open (`open`, `_Writes.open`): recorded before the call, closed only by a refusal, a write that never left or got a 401, or a read that shows it landed while that read is proof (`proof`, `_spent`); while it is open nothing of the file is sent, judged or compensated, and a write that never lands stops the op for the owner (`Unconfirmed`), who may retry (read again) but never roll back. That stop takes the proof away for good: a later read of the file where the write goes may be the owner's move.
+`model-orphan/`:
 
-| Rule | Plain sentence | Harm when broken |
-|---|---|---|
-| `OldNeverTrashed` | The old official video is never in the trash: it waits in `recovery/` and ends on the shelf. | The episode's only good copy is lost when the new one cannot go in (#9, decision 1). |
-| `SlotPlaysVerified` | The slot plays the new video only while it is in the Season folder under the official name, ever after: no write that lands later takes it away. | The episode points at a file that is not there; a late hop took the committed video back into `prepared/` (U5a round 4, Sol R4, Verify R4). |
-| `EndsPlaying` | A REPLACE or SWITCH that ends by itself (committed or rolled back) leaves the slot's video under the official name, for good. | An empty episode with nothing for the owner to do. |
-| `EndsRecorded` | An op that ended by itself has each file recorded where it is (one the owner moved away aside). | The op reads committed while the new video still counts as waiting in `prepared/` and holds its claim (prod op 116, 2026-12-25). |
-| `EndsWithOneVideo` | An op that ended by itself leaves one of its two videos in the Season folder, for good. | A rolled back release lands beside the old video under its seed name (U5a round 4, Sol R4). |
-| `NothingLandsAfterTheEnd` | No write of an op that ended may still land. | Any of the two above, later, with `/ledger/attention` empty. |
-| `OneWriteInFlight` | At most one write of a file is in flight or under way. | Two writes of one file land in either order, by file ID. |
-| `NoSilentGap` | The episode is left with no video under the name only when the owner's file holds it, the drive refused a move, a write has not landed, or the owner took the new video away while it went back; then the old video waits in `recovery/` (or never moved). | The automatic compensation (#9) is missing. |
-| `NoStrandedRefusal` | The op never stays running with nothing it may do: a refused step rolls back (the official move) or stops `needs_owner`, and a write that does not land stops `needs_owner` (`Unconfirmed`, `write_unconfirmed`). | The old video sits in `recovery/` with the op `running`, and `/ledger/attention` never shows it (U5a review, Sol R1 #3; round 3, Verify R3 P1-E). |
-| `NoRollbackWhileEarlierPlacePending` | The op never compensates while a write of the new video's official move may still land, whatever the file reads now: by itself only when the drive refused every write of that step and none is open, and the owner's `rollback` never while a step is `sent` (`writes_may_land`). | The old video comes back under the official name and the new one lands beside it (U5a review round 2, Sol R2 #4; round 4, Sol R4). |
-| `CommittedKeepsOld` | A committed REPLACE or SWITCH plays the new video and keeps the old one on the shelf. | The old version cannot be switched back to. |
-| `OneOfficial` | Never two videos under the official name. | Jellyfin shows two copies of the episode (#10). |
-| `NoStaleAct` | A decision from a page that showed an older slot version never runs (`version_conflict`). | A stale tab replaces or rejects a version the owner never saw (stale-view). |
-| `RejectNeverDone` | A rejected release's torrent is never marked renamed. | The renamer counts a trashed release as the episode (#14). |
-| `NeverCommitted`, `NeverRejected`, `NeverRolledBack`, `NeverNeedsOwner`, `NeverConflict`, `NeverWaitsForLanding`, `NeverOwnerRollsBack`, `NeverCommitsAfterAStop`, `NeverStopsUnrecorded` | Witnesses: each end is reachable, a stop with the new video in place and not recorded too, the stop for the owner while a write may land (`Unconfirmed`) too, the owner's rollback of an op stopped at its official move, and a commit after the owner's retry. | A rule that passes only because nothing happens. |
+- An official video that an op still holds is left to that op (`test_item27_version_center.py`).
 
-| Config | What it is | Expected |
-|---|---|---|
-| `Swap.cfg` | `LedgerOps` and `LedgerExecutor` as written | every rule passes, witnesses fail |
-| `TrashOld.cfg` | the old official video goes to the trash once the new one is placed (`version_swap.py` before the ledger) | `OldNeverTrashed`, `CommittedKeepsOld` fail |
-| `NoCompensate.cfg` | a new video that cannot go in stops the op with the old one in `recovery/` | `NoSilentGap` fails |
-| `IgnoreShown.cfg` | a decision runs whatever version its page showed | `NoStaleAct` fails |
-| `DoneOnReject.cfg` | committing a REJECT marks the torrent renamed | `RejectNeverDone` fails |
-| `RefusedWaits.cfg` | a required step the drive refused waits `sent` (the executor before `_refused_for_good`) | `NoStrandedRefusal` fails |
-| `ResendsWhileOpen.cfg` | a pass that reads the file still where it was sends its write again while the earlier one may land (the executor before round 4) | `OneWriteInFlight`, `NothingLandsAfterTheEnd`, `SlotPlaysVerified`, `EndsPlaying`, `EndsRecorded`, `EndsWithOneVideo`, `CommittedKeepsOld`, `NoSilentGap`, `NoRollbackWhileEarlierPlacePending` fail |
-| `UnlandedWaits.cfg` | a write that never lands leaves the op `running`, nothing to send | `NoStrandedRefusal` fails |
-| `BlindRollback.cfg` | the owner's `rollback` ignores a write that may still land | `NoRollbackWhileEarlierPlacePending` fails; since the op may stop on a lost record in `back`, the new video also ends beside the old one (`EndsWithOneVideo`, `EndsRecorded` fail) |
-| `LostRecordGoesOn.cfg` | a record the database did not keep is taken as saved (`verify_step` and `release_claims` before they counted their rows) | `EndsRecorded` fails |
-| `ProvesAfterStop.cfg` | a read where the write goes closes it after the op stopped for the owner, who may have put the file there (round 4, `resume_landed` and the fix4 docs' manual move; Sol R5, Verify R5) | `SlotPlaysVerified`, `EndsPlaying`, `EndsRecorded`, `EndsWithOneVideo`, `NothingLandsAfterTheEnd`, `OneWriteInFlight`, `NoSilentGap`, `NoRollbackWhileEarlierPlacePending` fail |
-| `TransportResends.cfg` | `PikPakDrive._write` sends an answered write again after a new login, and that attempt never connecting closes it as never sent (round 4; Sol R5, Verify R5) | `SlotPlaysVerified`, `EndsPlaying`, `EndsRecorded`, `EndsWithOneVideo`, `NothingLandsAfterTheEnd`, `OneWriteInFlight`, `NoSilentGap`, `CommittedKeepsOld`, `NoRollbackWhileEarlierPlacePending` fail |
+`model-relocate/`:
 
-| Model action | Code |
-|---|---|
-| `Decide` | `LedgerOps.replace` / `switch` / `reject` (`_slot`: `shown_slot_version` against `slot.version`, `version_conflict`), then `open_op_in_turn` |
-| `Interfere` | any other change of the slot first (a refresh, another tab, an auto upgrade) bumping `episode_slot.version` |
-| `Send` | `_step`: `_guard_official` before the first step and before the move into `recovery/` (another video of the official stem stops it `name_taken`, the old video unmoved), `_check_name` before the official move, then `_send` |
-| `Call`, `Land` | `drive.move` / `drive.trash` accepted (answered, or the answer lost: `WriteOutcomeUnknown`); each lands later by file ID, any order (FakeDrive keeps every `move_lag` landing; `test_u5a_fix4.Moves` lands with or without a source check) |
-| `Refuse`, `Unsent`, `GiveUp` | `_send` answered with a refusal (`DriveError`), `WriteNotSent` (PikPakDrive: no session, or the one request's `httpx.ConnectError` / `ConnectTimeout` / `PoolTimeout`) or `WriteUnauthorized` (HTTP 401, the session repaired apart): `_close` drops `open`. `PikPakDrive._write` puts each call on the wire once (`_once`), never again after a new login (`AnsweredThenUnsent` is the old resend, `TRANSPORT_RESENDS` only). A refusal fails the step at once (`GiveUp`, `_stop` `write_refused`; the official move: `_roll_back_after` when `every_write_refused`); a write that never left is sent again on the next pass. The step's hop and rename into `prepared/` follow the same rule per write; the model's step is its last move |
-| `Read` | the `stat` that opens each pass, then `_open_write`: a write the read proves spent (`_spent`: the file gone, or, while the write is not unproven, `_lands`: in its folder under any name, renamed, trashed, live) is closed for good; while one is open and not spent nothing is judged. The official move's verified branch is `verify_step` + `_bind_member` (the slot follows); the tail's is `_commit` + `_member_follows` + `_project_torrent` (REJECT never marks the torrent) |
-| `LoseRecord` | `verify_step` or `_bind_member` raising `LedgerWriteLost` (an UPDATE changed no row, no error): `_verify` rolls its turn back, keeps the sighting, and `_write_lost` stops the op `needs_owner` (`ledger_write_lost`) with the step still `sent`. `release_claims` in `_commit` does the same with every step verified |
-| `Unconfirmed` | `_unlanded`: `PASSES_FOR_OWNER` passes in a row ended with the open write not landed; the op `needs_owner` (`write_unconfirmed`) with the step still `sent` and its write unproven (`open=?...`; `proof` false) |
-| `CannotPlace` | `_stop` -> `_roll_back_after`: the official step was never sent, every write of it was refused or its file is lost, nothing open, `recovery/` verified, no other step `sent`: `add_compensation` and `rolling_back`; else `needs_owner` |
-| `unplace`, `back` | `_compensate`: the new video back where the op found it first, then the old video from `recovery/` to its old name; a taken name stops it `needs_owner` with the old video in `recovery/` |
-| `OwnerRetry` | `LedgerExecutor.retry`: a failed required step goes back to `sent`, an op stopped `write_unconfirmed` simply runs again; each reads its file first. The tick's `resume_spent` is the same retry, taken only once each open write is spent (`_spent`; after the stop, the file gone for good) |
-| `OwnerRollback` | `LedgerExecutor.rollback` of an op stopped at its official move (`stoppedAt`), the old video in `recovery/`: refused `write_in_flight` while a step is `sent` (`mayLand`, `open`) |
-| `StrangerTakes`, `StealNew` | the owner saving a video under the official name, moving the release out of the inbox or `prepared/` while no write of it is in flight |
-| `OwnerMimicsLanding` | the owner, after a `write_unconfirmed` stop, moving the release in PikPak where its open write goes (`test_u5a_fix5.py`) |
-| `Crash` | any await: the call under way may never reach the drive; the step stays `sent` with its write open; `recover_running_ops` resumes `running`, `placed` and `rolling_back` ops |
+- A crash after every drive call, the old show folder's cleanup, a feed delete while the move runs, and the refusal codes (`test_relocate.py`, `backend/src/tests/test_domain/test_relocate_plan.py`).
 
-Left out of the model, covered by `test_lost_ledger_writes.py`: a lost write that marks a step `sent`, `failed` or open again, the op's stop, its rollback, the claims or the torrent (each stops the op or leaves it where the next pass reads it again; nothing is sent after one), a crash right after one, and one episode of a collection stopping while the others finish.
+`model-done/`:
 
-Left out of the model, covered by `test_u5a_fix5.py`: a read that catches the file where neither its open write nor the folder it was sent from puts it (`_strays`) takes the proof away as the stop does; a step from before writes were kept open (no `open=`, `*`) or before each went out once (no `@`) is unproven from the start; the file gone for good closes an unproven write. The one assumption the model makes and the code cannot check: before the op stops, nobody moves the file to exactly where its open write goes (an op's own `prepared/`, `recovery/` or the official name); such a move is taken for the landing. After the stop no exit exists without proof that PikPak will never run the write (no `task_id` terminal state was probed in U2) but the file gone for good: the op waits `write_unconfirmed` with the file where it reads.
+- A video the owner moves out of the inbox by hand ends without an op, so nothing marks the torrent then.
+- Lost writes, and a later attempt that completes (`test_pack_torrent_done.py`).
 
-Outside the model, covered by `test_rc01_rc14_u5a.py` (a REPLACE crashed after each of its 29 cloud calls, crash points 1 to 40, each rerun to one official video and one `.versions/` copy; SWITCH, REJECT, PURGE, take back and the compensations by scenario), `test_u5a_legacy_swaps.py` and `test_u5a_api.py`: subtitles and the plan B shelf copy (`required=0`), PURGE, take back from the trash, the owner's `retry` and `rollback`, a `legacy` or ID-less official video (refused), the probe and restore of a swap from before the ledger, and the API's answers. `test_u5a_fix1.py` covers the first U5a review round: a PURGE that skips a video moved out of the library (alone or with its Season folder) and never takes its new place for a source, a PURGE that waits on a refused subtitle, a refused official move that rolls back, a SWITCH that moves each cut's own subtitles, a legacy restore from a season only migration 0020 carried over and its guards, and the restore noted by whichever run commits it. `test_u5a_fix3.py` covers the third: `retry-subtitles` judged by the official video now (no other cut's subtitle installed, the official cut's own never shelved, one left in an earlier op's `prepared/` finished, `needs_owner` while one is left), and a refused move after a read-back hop and rename stopping `needs_owner` in `placed` and `rolling_back`. `test_u5a_fix4.py` covers the fourth: the official move and the hop into `prepared/`, each accepted and landing in every order (first, late with a source check, late by file ID only), sent once; a rollback after the `(1)` landing that leaves nothing to land; an accepted write and a lost answer waited for and never sent again; a crash after the send read back; a crash at the send boundary stopping `write_unconfirmed` for a retry only, which the owner's own move no longer closes; a write that never left sent again; the scheduler path through `rename_job`. `test_u5a_fix5.py` covers the fifth: each write one request through the real `PikPakDrive` transport (500 / 503 `unauthenticated`, 408, 401, 403, read timeout, no connection), a read still logging in again; a 500 that took the official move kept open, landing before and after the stop; a 401 sent again on the next pass; the owner's move after the stop and a file caught astray, neither closing the write; a gone file closing it; pre-round-4 and round-4 `sent` steps never closed by a read; another episode going on while one waits.
+`model-pack/`:
 
-Item 25 changes no action of `LedgerSwap`. The owner's `shelve` decision is a PLACE of one video into `.versions/` (`LedgerPlace` `Shelve.cfg`), never a REPLACE or SWITCH: it reads the official video only to find its Season folder (still under the library, `folder_under_root`, and within an `owner_confirmed` video's season scope, `_out_of_scope`) and never moves it. A swap from before the ledger that a later swap of the episode finished, or whose target already plays, is settled (`legacy_swaps.superseded_by`): it leaves `/ledger/attention`, its probe and restore answer `superseded` with nothing read or written, and it no longer blocks the episode's binding (`unsettled_swap_clauses`). The owner's `dismiss` of a leftover writes only `error_code='dismissed_by_owner'` on the swap row, in one queue turn, and is refused while a RESTORE op of it is open. `test_item25_needs_you.py` covers them.
-
-# One owner's fill (LedgerFill, `model-fill/`)
-
-The owner's `legacy-fill` first makes the op's own `prepared/` folder (folder), then puts the one picked video V of a release from its inbox folder through it (hop) into the Season folder A the fill approved (place). The op may start resumed: its folder made, V maybe already in `prepared/`. The other cut S and the old version's record R stay. Before V lands the owner or PikPak may rename A, move it whole or change the season's rule (`scopeOK`), make A unreadable, and drop or remove a video of the official stem (`twin`) or a subtitle of the official name that belongs to another version (`sub`). The drive may refuse a write, and the owner may retry.
-
-| Rule | Plain sentence | Harm when broken |
-|---|---|---|
-| `InApprovedScope` | V lands only while A is at the approved path, with the account and the rule agreeing. | A retry puts the video into a renamed or moved Season folder (Item 20 review #1). |
-| `NoKnownConflictAtLanding` | V never lands beside a twin or an old subtitle that the last check could see. | A player shows another version's subtitle with the new video, or two videos of the episode sit side by side. |
-| `OnlyThePickedVideoMoves` | S stays in the inbox and R stays on record. | The release's other cut or the old version's history is lost. In the model no action touches S or R, so this rule cannot fail. `test_legacy_fill.py` proves it on the code. |
-| `SlotPlaysThePlacedVideo` | The slot switches only to a V that has landed. | The episode points at a file that is not there. |
-| `EveryWriteChecked` | Every new cloud write of the fill, the empty `prepared/` folder included, is sent only while the op keeps an approved scope, A reads in it and no known conflict is there. | A planned fill writes after A changed (Item 20 final review #1), or a fill with no scope moves V at all (#2). |
-| `NeverRetriedToCommit`, `NeverStopsForScope`, `NeverStopsForConflict`, `NeverStopsBeforeTheFolder`, `NeverStopsForNoScope` | Witnesses: a refused write that is retried and commits in the same season, a stop for scope, a stop for a conflict, a stop before the folder is made and a stop for a missing scope are all reachable. | A rule that passes only because nothing happens. |
-
-| Config | What it is | Expected |
-|---|---|---|
-| `Fill.cfg` | the fill as written: scope and known conflicts read before every write, the folder included | every rule passes, witnesses fail |
-| `NoScope.cfg` | a fill of 9c184671 (no `season_scope`) or with an unreadable scope, as written now | every rule passes; it only stops `fill_scope_missing` |
-| `OldNoScopeRecheck.cfg` | 9c184671: the executor never reads A's scope, so a retry goes on into a renamed A | `InApprovedScope` and `EveryWriteChecked` fail |
-| `OldNoSubtitle.cfg` | 9c184671: a subtitle of the official name never blocks | `NoKnownConflictAtLanding` and `EveryWriteChecked` fail |
-| `OldStartBeforeCheck.cfg` | 7271fc3c: a planned fill made its folder before any read | `EveryWriteChecked` fails |
-| `OldNoScope.cfg` | 7271fc3c on a fill of 9c184671: no scope, so it ran as a plain PLACE | `InApprovedScope` and `EveryWriteChecked` fail |
-| `LastMoment.cfg` | the known limit: the world changes after the last check and before the move lands | `InApprovedScope` and `NoKnownConflictAtLanding` fail. This window is not closed. Nothing is overwritten or deleted in it (`test_a_video_dropped_after_the_last_check_is_neither_overwritten_nor_deleted`). |
-
-| Model action | Code |
-|---|---|
-| `Init` | `LegacyBinding.fill`: `_read_season`, `_planned` (`fill_blocks` on the fresh listing; a subtitle is 422 `old_subtitle_present`), then `run_planned` opens the op with `_keep_scope` |
-| `Write` of the folder | `_start`: for a fill (`_fill_of`), `_fill_check` before `ensure_folder`, on `planned` and on a `running` fill the owner retried before its folder was made. A wait leaves the op as it is; a stop takes it `needs_owner` with no folder. A refused `ensure_folder` leaves the op as it is |
-| `Write` of V | `_step` for each hop, rename and move of V: `_check_name` before the place, then `_fill_held` (`children` listed in full, `fill_blocks`, then `folder_chain` and `out_of_scope` of `FillScope`). A read that cannot tell waits. Otherwise the step stops `fill_season_changed`, `name_taken`, `other_video_of_episode` or `old_subtitle_present`, then `_send` |
-| `Land` | the read-back `stat`, `_verify` and `_bind_member` |
-| `Retry` | `LedgerExecutor.retry` (`POST /ledger/ops/{id}/retry`); `recover_running_ops` after a wait or a restart runs the same `_step` |
-| `World` | the owner in PikPak, an edit of the rule (`path_override`, year), or PikPak not answering |
-
-With `SCOPE_KEPT` false and the fix, every `Write` stops `fill_scope_missing` (`_fill_check` on `NO_SCOPE`); a write already sent is still read back (`Land`). `Fill.cfg` treats the last check, the write and its landing as one step. `LastMoment.cfg` splits them.
-
-Outside the model, by design and with no second model: how a fill is told from another PLACE (`_fill_of`: a PLACE the owner started that moves a video under the official name; an owner's `shelve`, which moves a video to `.versions/` only, is not a fill; `test_legacy_fill.py`, `test_item25_needs_you.py` and the subtitle-retry and tidy tests run the other PLACEs unchanged), and migration 0022's downgrade, which refuses while a fill is unfinished and otherwise only forgets finished fills' scopes (`test_0022_op_season_scope.py` runs both on SQLite). Rolling back is restoring the pre-upgrade binary with its cold database backup, never a downgrade of a live database. The rest is outside the model and covered by `test_legacy_fill.py`: write-once and read-back (`LedgerPlace`), a crash mid-op, the stored audit, fingerprint and slot version the page showed, and the API codes. Player behavior and subtitle pairing are not modelled.
-
-# One episode whose torrent is deleted (LedgerOrphan, `model-orphan/`)
-
-Item 27, prod slot 923. The slot plays a release: its member is active and bound to the ledger's official video, which holds the official name in the Season folder. The owner deletes that release's torrent (a card's re-fetch, a rule reset); `slot_member.torrent_id` is `ON DELETE CASCADE`, so the member goes and the slot's active member is NULL. A new release of the episode then arrives: the tidy (`TidyService._occupied`) leaves it waiting while the episode holds an official video or an active member, and otherwise places it with a PLACE that stops `name_taken` when a file holds the name. The owner may also remove the file under the name in PikPak (`Clear`).
-
-| Rule | Plain sentence | Harm when broken |
-|---|---|---|
-| `NoOrphanOfficial` | No official video stays in a slot with no active member. | The tidy holds every new release for the owner while the version center shows "no official video recorded" and refuses Replace. |
-| `NoDeadEnd` | A release waiting for an episode can always be made its video, by Replace or by Place; Reject alone is no answer. | The owner can only throw the new release away. |
-| `NeedsOwnerHasExit` | A PLACE stopped for the owner can always be discarded, or retried once the name is free. | The op sits in Needs you for good. |
-| `NeverStoppedOnTheName`, `NeverWaitingWithoutOfficial` | Witnesses: a stop on the name and a release waiting for an episode with no active member are reachable. | A rule that passes only because nothing happens. |
-
-| Config | What it is | Expected |
-|---|---|---|
-| `Orphan.cfg` | Item 27 as written: the `ledger_member_release` trigger and the owner's place | every rule passes, witnesses fail |
-| `OldCascade.cfg` | before Item 27 (prod slot 923): the cascade leaves the official video, no place | `NoOrphanOfficial`, `NoDeadEnd` fail |
-| `NoTrigger.cfg` | the place alone: the orphan official video still blocks it | `NoOrphanOfficial`, `NoDeadEnd` fail |
-| `NoPlace.cfg` | the trigger alone: a release that waited before the torrent was deleted has no way in | `NoDeadEnd` fails |
-
-| Model action | Code |
-|---|---|
-| `DeleteTorrent` | any delete of a `torrent` row (`TorrentRepository.delete*`, a card's re-fetch or delete, a rule reset); `MEMBER_RELEASE` is the `ledger_member_release` trigger (`domain/models/ledger.py` `MEMBER_RELEASE_TRIGGER`, migration `0023_member_release`): on a member's delete its official video that no op holds (`op_id IS NULL`) turns `placement='gone'` with no slot. The file stays in the cloud under its name; 0023 also lets go of every official video already stranded so (prod slot 923) |
-| `Arrive`, `TidyPlace` | `TidyService.tidy_attempt` and `_occupied`; the PLACE and its `name_taken` stop (`LedgerPlace` `Send`) |
-| `Replace` | `LedgerOps.replace` (Version center: Replace with this), only over an official video |
-| `Place` | `LedgerOps.place` (`/ledger/decisions` `action: "place"`, Version center: Place this): refused `episode_has_official` while the episode has an official video and `torrent_gone` when the torrent is; hands the attempt back to the tidy (`retidy`) with the release's files of the episode held: their waiting members and `slot_id` go only in the turn that opens the PLACE (`TidyService._release`), so a cloud read that cannot tell leaves them waiting (`TestPlaceSurvivesACloudReadThatCannotTell`); with the owner's pick as the official video (`plan_place` `chosen`; the other cuts go to `.versions/`, `TestPlaceTheCutTheOwnerPicked`) |
-| `Reject`, `Discard`, `Retry` | `LedgerOps.reject`, `LedgerOps.discard` (`LedgerPlace` `Discard`), `LedgerExecutor.retry` |
-
-Outside the model: an official video an op still holds is left to that op (`test_a_video_an_op_holds_is_left_to_the_op`). After a discard the file under the name becomes the episode's official video (`LedgerPlace` `Adopt`, Item 31), so its next release waits for the owner instead of stopping `name_taken`; one the owner took away stays unknown to the ledger and the next release stops `name_taken` again. Item 31's tests: `test_item31_kept_file.py` (prod series 105 replayed, the tick's limit, the reads that converge). Tests: `test_item27_version_center.py` (`TestNoOrphanOfficialVideo`, `TestPlaceAnEpisodeWithNoOfficialVideo`, `TestDiscardAStoppedPlace`, `TestEveryStoppedOpHasAWayOut`). The version center's `fill` in a batch (`/ledger/decisions` `action: "fill"`, `TestFillInTheBatch`) calls the same `LegacyBinding.fill` that `LedgerFill` checks.
-
-# One RELOCATE op (LedgerRelocate, `model-relocate/`)
-
-A card edit of title, season, year or offset of a show with placed files (`RelocateService.start`) opens one RELOCATE op of the series (`plan_relocate`). Phase 1 moves every file by file ID from the old Season folder into the op's own `prepared/` under a name of its own (`staging_name`); phase 2 renames each there to its new name and moves it to its new place. A rename in `prepared/` onto a name another file holds there is refused (`write_refused`), so no two files of the op ever share a name there, forward or rolling back. Before a move into the new Season folder (or its `.versions/`) and before the commit, the folder is read up its chain: one the owner moved off its path stops the op `destination_moved`. The rule and every slot key (`_rekey`) flip only in the turn that commits it (`commit_relocation`); a rollback puts every file back and changes nothing (`restore_relocation`). PikPak lands a move late, never confirms one (`write_unconfirmed`), or lands one onto a taken name as "(1)". Before the commit the owner may drop a file under a new name, move one of the show's files out of the library, or move the new Season folder off its path; the tidy may place a new episode. After the commit `clean_old_folders` trashes the old Season folder only when a full walk finds no file in it. The model holds two episodes (V1, V2), or with `SHELF_AND_SUB` one episode's video V1, its subtitle S and a shelved version B in `.versions/`.
-
-| Rule | Plain sentence | Harm when broken |
-|---|---|---|
-| `KeysFlipWithRule`, `RuleNewOnlyCommitted` | The rule and the slots' keys change together, and only when the op commits. | The tidy names a new episode by a season its files are not in, or the version center lists episodes under keys their files do not have. |
-| `CommittedIsWhole` | A committed op left every file at its new place under its new name (but one the owner moved out of the library). | The card says Season 2 while an episode stays in Season 1 or in the inbox. |
-| `NoneLeftBehind` | Once committed, nothing of the show is in the old Season folder or its `.versions/`. | Jellyfin shows the show twice; the cleanup keeps the folder for good. |
-| `RolledBackIsWhole` | A rolled-back op put every file back under its old name, and the rule never changed. | The owner's undo leaves files in `prepared/` or under new names. |
-| `NeverBlockedBySelf` | The op never stops on a name one of its own files holds. | An offset shift inside one folder (E01→E02 while E02→E03) stops for good. |
-| `ForeignUntouched`, `MovedNeverFollowed` | A file the owner dropped is never moved; a file the owner moved away stays where they put it. | The op overwrites or takes the owner's file. |
-| `CleanOnlyEmpty` | The cleanup trashes the old Season folder only when no file is in it. | A tidied episode or a shelved version goes to the trash. |
-| `NothingIntoMovedFolder`, `CommittedInPlace` | No move goes into the new Season folder once it left the path the edit names, and the op never commits with it there. | The files go out of the library with the folder and the card says Season 2 at a path that holds nothing. |
-| `NeverCommitted`, `NeverRolledBack`, `NeverNameTaken`, `NeverMovedElsewhere`, `NeverUnconfirmed`, `NeverCleaned`, `NeverDestinationMoved` | Witnesses: a commit, a rollback, each stop and a trashed old folder are reachable. | A rule that passes only because nothing happens. |
-
-| Config | What it is | Expected |
-|---|---|---|
-| `Relocate.cfg` | a season or title change: the code as written | every rule passes, witnesses fail |
-| `OffsetShift.cfg` | an offset-only edit: one folder, V1's new name is V2's old one | every rule passes, witnesses fail but `NeverCleaned` (no cleanup in one folder: `same_folder`) |
-| `ShelfAndSub.cfg` | a video, its subtitle and a shelved version | every rule passes, witnesses fail |
-| `DirectShift.cfg` | strawman: each file straight to its new place, no evacuation to `prepared/` | `NeverBlockedBySelf` fails |
-| `FlipAtOpen.cfg` | strawman (shape B of the design): the rule flips when the op opens | `RuleNewOnlyCommitted`, `RolledBackIsWhole` fail |
-| `PerFileComp.cfg` | strawman: the other kinds' `_compensate`, one step per file, later file first | `NeverBlockedBySelf` fails (some rollbacks still finish) |
-| `PrepNewNames.cfg` | strawman (before 9582763b): phase 1 names each file its new name in `prepared/`, on an offset shift | `NeverBlockedBySelf` fails and no rollback ever finishes (`NeverRolledBack` passes) |
-| `DestUnchecked.cfg` | strawman (before a810299b): no read of the new folder's path before a move into it or the commit | `NothingIntoMovedFolder`, `CommittedInPlace` fail |
-| `TidyUngated.cfg` | strawman: no series gate in the tidy | `NoneLeftBehind` fails; `CleanOnlyEmpty` still passes (the walk keeps the folder) |
-| `CleanUnwalked.cfg` | strawman: the cleanup trashes without a walk, with the tidy ungated | `CleanOnlyEmpty` fails |
-
-| Model action | Code |
-|---|---|
-| `Open` | `RelocateService.start`: `_survey` (`relocate_blocks`: every 4xx before any write), `_destination` (makes the new Season folder), `_open` (`open_op_in_turn` with every step, reservations and `relocation`) answers 202 |
-| `Work`, `Land`, `Unconfirmed` | `LedgerExecutor.run` / `_step`: `_check_name`, `_send`, the read-back and `_verify`; a file not where its step starts stops `moved_elsewhere`, a name held stops `name_taken`, a rename refused in `prepared/` stops `write_refused`, a move into a destination folder off its path (`_destination_off`, `Relocation.destination`) stops `destination_moved`, a write not read back within `PASSES_FOR_OWNER` stops `write_unconfirmed` |
-| `HoldCommit` | `_steps` → `_destination_held` before `_commit`: `destination_moved`, nothing committed |
-| `Commit` | `_commit` → `commit_relocation` in the same turn: `_rekey`, `_targets`, `_confirmed_scopes`, the rule's columns and `save_path` |
-| `Retry`, `RetryComp` | `LedgerExecutor.retry` (`POST /ledger/ops/{id}/retry`) |
-| `Rollback`, `CompWork`, `RolledBack` | `rollback` → `_may_roll_back` (refused `write_in_flight` while a step is `sent`) → `_compensate_each` (one step per touched step, latest first, every file to `prepared/` before any goes back); `_rolled_back` → `restore_relocation` |
-| `TidyPlace` | `TidyService.tidy` and `_read`: a series in `relocating_series` waits |
-| `Clean` | `clean_old_folders` in `ledger_tick`: `_empty` walks the whole tree; empty, the folder is trashed and read back (`trashed`), else `kept:not_empty`; a walk that cannot tell stays `pending:*` |
-| `Drop`, `MoveAway`, `MoveNew` | the owner in PikPak |
-
-Outside the model, covered by `tests/test_ledger/test_relocate.py`: a crash after every drive call converging (`TestCrashAfterAnyCall`), `owner_confirmed` scopes re-pointed at the new folder, a crash after every drive call of an offset shift's rollback converging, an old video the owner bound rolled back from the new folder the op put it in (and left alone once that folder or the file moved elsewhere), the cleanup's `kept:in_ledger`, `kept:outside_library`, `kept:moved` (an old Season or show folder off its old path), `kept:trash_not_taken`, `pending:trash_sent` kept across reads that tell nothing or a drive error (the trash sent once) and the empty show root, a feed delete that keeps the files refused while the move runs, the refusal codes of `relocate_blocks` and the API (`relocating`, `stale_view` for an edit without both page versions, `op_in_flight`, `folder_taken`, `legacy_unbound`, `unaccounted_downloads`, `episode_below_one`, `episode_key_collision`, `stray_slots`, `offset_shared`, `version_conflict`); the pure plan in `tests/test_domain/test_relocate_plan.py`. The owner dropping a file into the old folder between the cleanup's walk and its trash is not closed (PikPak has no conditional trash); the trash is reversible.
-
-# When a download's torrent is done (LedgerDone, `model-done/`)
-
-A collection's episodes are replaced by one op each, and the turn that ends an op may mark the torrent renamed with the count of its files in the library (`LedgerExecutor._project_torrent`). The model holds three episodes of one download, each waiting, held by an op (running or stopped for any cause), in the library, rejected, or gone with a rollback, and the owner downloading the torrent again. Use it before and after changing `_project_torrent`, `_commit`, `_rolled_back` or `LedgerRepository.placing_unfinished`.
-
-| Rule | Plain sentence | Harm when broken |
-|---|---|---|
-| `DoneMeansEnded` | No episode of a done torrent waits or is held by an op. | A collection reads done while an episode is still stopped for the owner. |
-| `CountIsPlaced` | The count is the videos in the library. | 3 of 4 is recorded for good. |
-| `NeverLeftUndone` | Once every episode ended and one is in the library, the torrent is done, unless it was downloaded again. | A collection whose last op rolled back, or whose last video was rejected, stays undone for good. |
-| `RejectedWholeNeverDone` | A download with nothing in the library is never done. | A trashed release counts as the episode (#14). |
-| `NoMarkOverDownloadAgain` | A reject or a rollback never marks a torrent that downloads again. | The homepage counts an episode that is still downloading. |
-| `NeverDone`, `NeverDoneAfterReject`, `NeverDoneAfterLost` | Witnesses: done is reachable, after a reject and after a rollback that lost its video too. | A rule that passes only because nothing happens. |
-
-| Config | What it is | Expected |
-|---|---|---|
-| `Done.cfg` | the code as written | every rule passes, witnesses fail |
-| `OldEarly.cfg` | `b8d7b459`: only a video still in the inbox holds the torrent | `DoneMeansEnded`, `CountIsPlaced` fail |
-| `CommitOnly.cfg` | strawman: held, but only a commit that placed a video looks at the torrent | `NeverLeftUndone` fails |
-| `MarksOverAgain.cfg` | strawman: a reject or a rollback does not look for a later download | `NoMarkOverDownloadAgain` fails |
-
-| Model action | Code |
-|---|---|
-| `Open`, `Commit` | `LedgerExecutor.open_op`, `_commit` of a PLACE or REPLACE → `_project_torrent(placed_by_op=True)` |
-| `Reject` | `_commit` of a REJECT → `_project_torrent(placed_by_op=False)` |
-| `RollBack`, `RollBackLost` | `_rolled_back` → the same; the new video back in the inbox, or read trashed or gone |
-| `DownloadAgain`, `AgainEnds` | `wait_for_inbox` (`downloaded=False`, `renamed_at=None`) and a later attempt that is live, then failed or abandoned |
-
-Outside the model, covered by `test_pack_torrent_done.py`: the three places a lost write stops an episode, a stopped PLACE the owner discards, a later attempt that completes. A commit still marks a torrent that downloads again, as before. A video the owner moves out of the inbox by hand ends without an op, so nothing marks the torrent then.
-
-# A pack's answers (LedgerPack, `model-pack/`)
-
-A collection's card (`services/pack_view.py`) is answered by `services/pack_actions.py`. The confirmation counts a list of files and the answer trashes no other. Drop reads each unfinished download's own `a/<id>` folder, trashes the counted files proven the download's, each by its ID (never a folder), reads them back, and only then abandons the attempts and excludes the torrent in one turn. A file any listing showed before, the task's root and the task itself are not taken for gone because a list leaves them out: while one may be there the drop stops. Drop without the trash writes nothing to the cloud and waits on no read; only a task read as running refuses it. Replace trashes only the newest download's counted files, each by the file and not by what its episode plays: the second copy of an episode an earlier download of the pack filled goes too. An answer names each counted file it leaves in the inbox and never says done over one. Download again abandons them, lifts the exclusion and queues the row in one turn.
-
-The model holds two attempts (the download the pack has, short or complete, and the one download-again starts), the open confirmation and what may change between it and the press, a crash after any step, a trash that is refused, or taken and never read back, the owner dropping a file into a download folder (beside the root or under it, where a listing may leave it out for good), renaming it or taking the download's file out, a listing that leaves the download's file out, a task list that leaves out a running task, a video of a complete download put into the library, a first download that filled an episode with no video (`filled`) so that the same pack downloaded again brings a second copy of it (`copy`, which the owner may set aside in another tab), and a PikPak task that still writes (an abandoned one too). It does not stop the drop over an owner's file seen once and then left out, as the code does: the rules hold without it. The swap of the picked episodes and each reject are `LedgerSwap` and `LedgerPlace`.
-
-| Rule | Plain sentence | Harm when broken |
-|---|---|---|
-| `OnlyOwnDownloadTrashed` | Only files proven the download's go to the trash: never an owner's file (beside the task's root or under it), a video in use, a folder a task still writes into, or (replace) what the owner kept from an earlier download. | The owner loses a file (#1). |
-| `TrashedIsConfirmed` | Every file trashed is one the confirmation counted. | The owner agrees to 3 files and loses 6. |
-| `ConfirmedTrashedOrSaid` | Every file the confirmation counted leaves the inbox, or the answer says it stayed. | The page counts 3 files, 1 goes and the answer says done. |
-| `DoneMeansTrashed` | Drop with the trash says done only when no download is left in its folder; a task that still writes, or a file or task a list leaves out, is not done. | "Trash failed" reads as success; a file stays in the inbox that no page shows. |
-| `OneLiveAttempt` | Never two live downloads of the pack. | `uq_attempt_live`, two tasks in one folder. |
-| `NeverStuck` | The pack is never left with nothing queued or running, not dropped and nothing left to answer. | It vanishes from the page with no way to answer it again. |
-| `UsedIsWanted` | A pack with a video in the library is never excluded. | The homepage card counts the episode that video plays as never done, for good (11/12 after a dropped pack's kept file filled its episode). |
-| `NeverDroppedClean`, `NeverLeftSomething`, `NeverRequeued`, `NeverDroppedAfterRedownload`, `NeverWaited`, `NeverKeptUnderRoot`, `NeverSparedKept`, `NeverTrashedCopy`, `NeverSaidLeft` | Witnesses: a clean drop, a drop that leaves something, a second download and a drop after it, a drop that waits over a left-out file, one that keeps the owner's file under the root while it takes the download's, a replace that trashes its unused file and leaves an earlier download's, one that trashes the second copy of a filled episode and one that names a counted file it leaves are reachable. | A rule that passes only because nothing happens. |
-
-| Config | What it is | Expected |
-|---|---|---|
-| `Pack.cfg` | the code as written | every rule passes, witnesses fail |
-| `OldOfficial.cfg` | `afbf84d3`: a replace passes over the second copy of an episode the pack already plays, and says done | `ConfirmedTrashedOrSaid` fails |
-| `Unsaid.cfg` | strawman: a counted file set aside in another tab is not named | `ConfirmedTrashedOrSaid` fails |
-| `OldReplace.cfg` | `e4e083d1`: the answer works out for itself what to trash | `OnlyOwnDownloadTrashed`, `TrashedIsConfirmed` fail |
-| `OldRoot.cfg` | `e4e083d1`: the root goes when every listed file is proven | `OnlyOwnDownloadTrashed` fails |
-| `OldUnlisted.cfg` | `e4e083d1`: only a recorded file is read when the listing leaves it out | `DoneMeansTrashed` fails |
-| `OldTaskList.cfg` | `e4e083d1`: a task the list leaves out is taken for ended, so it writes the counted file again after the answer looked | `ConfirmedTrashedOrSaid`, `DoneMeansTrashed` fail |
-| `NoProof.cfg` | strawman: the whole folder of each unfinished download is trashed, a running task's too | `OnlyOwnDownloadTrashed`, `TrashedIsConfirmed`, `ConfirmedTrashedOrSaid`, `DoneMeansTrashed` fail |
-| `WholeRoot.cfg` | `327f8def`: the whole proven root is trashed, whatever is under it (a file that came after the page was read too) | `OnlyOwnDownloadTrashed`, `TrashedIsConfirmed` fail |
-| `Unverified.cfg` | `327f8def`: a file the listing leaves out is taken for not there | `DoneMeansTrashed` fails |
-| `UncheckedTrash.cfg` | strawman: a trash taken for done without reading it back | `ConfirmedTrashedOrSaid`, `DoneMeansTrashed` fail |
-| `AbandonFirst.cfg` | strawman: abandoned in a turn of its own before the trash | `NeverStuck` fails |
-| `TwoTurns.cfg` | strawman: download again abandons and queues in two turns | `NeverStuck` fails |
-| `OldFill.cfg` | `5f8e5abc`: a `legacy-fill` with a dropped pack's kept file leaves the pack excluded | `UsedIsWanted` fails |
-
-The model found one gap before it shipped: an abandoned download whose task still ran, with its folder empty, was neither trashed nor reported, so Drop said done and the task then wrote into the inbox. `_look` reads the task before the folder (`its task still runs`).
-
-| Model action | Code (`services/pack_actions.py`) |
-|---|---|
-| `AskDrop`, `AskReplace` | the page: `Pack.inbox` (`pack_view._inbox`), `trashFiles` in `ledger-pack.ts`; the answer's `files` |
-| `PressDrop` | `_drop`: the pack read in a turn, the newest task running refuses `still_downloading`, then `_look` per unfinished attempt (`folder_place`, the folder's name, `task_writes`, a full walk). Taken: the counted files the ledger recorded, or under the root and named by the info-hash with the size of one entry (`proven_by_hash`); the rest is reported `files_left` |
-| `PressDropWaits` (`VERIFY`, `VERIFY_TASK`) | `_look`, `_left`: a recorded or once seen file (`foreign_ids`), or the root, the walk leaves out and `stat` shows not visible or still under the folder (`file_unlisted`); a task the list leaves out (`task_unlisted`, `InboxService.task_writes`). Nothing changed |
-| `PressKeepFiles` | `_drop` with `files` null: `keep` of each video, then the same last turn; a task list that cannot be read does not stop it (`_runs`) |
-| `PressReplace`, `CommitReplace` (`BY_FILE`) | `_replace`: `_discard` of every episode not picked, only `spare` files |
-| `CountedKept`, `left` (`REPORTS`) | `_outcome`: each counted file the ledger has neither in the trash nor gone is named, `not_trashed` (`files_left` when a drop also left others) |
-| `RedownloadListed`, `OwnerKeepsCopy` | `services/bangumi_download.py` `redownload_torrent`; `LedgerOps.keep` from another tab |
-| `OwnerUses` (`USE_LIFTS`) | `TorrentRepository.lift_exclusion`: `LedgerOps._wanted_again` in the first turn of a `replace`, `switch` or `place`; for a `legacy-fill` `LedgerExecutor._bind_member`, in the turn its video is official, so a fill that is refused or stops leaves the pack excluded and one a crash cut short lifts it when a later run finishes it |
-| `TrashTaken`, `TrashLost` | `_trashed`: `drive.trash` then `stat` of each file (a finished download's: its REJECT op); not read back answers `waiting trash_unconfirmed` with the ledger unchanged |
-| `CommitDrop` | the last turn: `_abandon`, `_release` (recorded rows go to what they were read as, the unrecorded ones into the note's `left_inbox`), `_exclude_unused` |
-| `Omits`, `OwnerDropsUnderRoot`, `OwnerTakes` | the cloud and the owner: no code |
-| `Redownload` | `_redownload`: `_abandon`, lift the exclusion and `wait_for_inbox` in one turn |
-| `Dispatch` | `wake_inbox_dispatch` / the refresh sending a queued row (`torrent-download-locks`) |
+- The code also stops a drop over an owner's file seen once and then left out of a listing. The model does not; its rules hold without it.

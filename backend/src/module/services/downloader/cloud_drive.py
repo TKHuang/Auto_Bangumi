@@ -2,8 +2,7 @@
 
 ``CloudDrive`` is what the ledger executor, the inbox and the legacy audit
 call; ``PikPakDrive`` (``pikpak/drive.py``) is the real one and
-``tests/fake_drive.py`` the one tests run against. Nothing calls it yet: the
-existing ``DownloaderProtocol`` paths are unchanged.
+``tests/fake_drive.py`` the one tests run against.
 
 The contract:
 
