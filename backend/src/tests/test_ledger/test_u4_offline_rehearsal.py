@@ -35,7 +35,8 @@ from tests.inbox_helpers import LIBRARY, torrent_bytes
 
 BACKEND_DIR = Path(__file__).resolve().parent.parent.parent.parent
 SEASON = f"{LIBRARY}/Show/Season 1"
-CONFIG = SimpleNamespace(downloader=SimpleNamespace(type="pikpak", path=LIBRARY, inbox_path=None))
+CONFIG = SimpleNamespace(downloader=SimpleNamespace(type="pikpak", path=LIBRARY, inbox_path=None),
+                         notification=SimpleNamespace(enable=False))
 
 
 def upgrade(db: Path) -> None:

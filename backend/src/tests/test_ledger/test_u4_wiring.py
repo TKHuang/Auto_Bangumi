@@ -20,7 +20,8 @@ from tests.inbox_helpers import LIBRARY, ledger_session
 from tests.tidy_helpers import SEASON, Tidier
 
 EP = "[A] Show - 05 [1080p].mkv"
-CONFIG = SimpleNamespace(downloader=SimpleNamespace(type="pikpak", path=LIBRARY, inbox_path=None))
+CONFIG = SimpleNamespace(downloader=SimpleNamespace(type="pikpak", path=LIBRARY, inbox_path=None),
+                         notification=SimpleNamespace(enable=False))
 
 
 @pytest.fixture

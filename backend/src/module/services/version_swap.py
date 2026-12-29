@@ -1018,10 +1018,14 @@ async def retire_member_file(
     return outcome.value
 
 
+def wants_hold_notices(config: Config) -> bool:
+    return config.notification.enable and config.bangumi_manage.notify_version_conflict
+
+
 async def notify_version_hold(config: Config, title: str, detail: str) -> None:
     """Tell the owner a release was held, when they asked for it and a
     notification channel is set; never fails the caller."""
-    if not config.bangumi_manage.notify_version_conflict or not config.notification.enable:
+    if not wants_hold_notices(config):
         return
     from module.services.notification import send_notification
 

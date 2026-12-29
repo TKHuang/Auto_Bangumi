@@ -46,7 +46,8 @@ from module.services.ledger_runtime import ledger_tick
 from tests.inbox_helpers import INBOX, LIBRARY, ledger_session
 from tests.tidy_helpers import SEASON, Tidier
 
-CONFIG = SimpleNamespace(downloader=SimpleNamespace(type="pikpak", path=LIBRARY, inbox_path=None))
+CONFIG = SimpleNamespace(downloader=SimpleNamespace(type="pikpak", path=LIBRARY, inbox_path=None),
+                         notification=SimpleNamespace(enable=False))
 EP5 = "[Sub] Show - 05 [1080p].mp4"
 EP6 = "[Sub] Show - 06 [1080p].mkv"
 SIZE_1014 = 139425227

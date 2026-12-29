@@ -64,7 +64,9 @@ async def ledger_tick(session: AsyncSession, config: Config, drive: CloudDrive |
     episodes' official videos (``NameHolders.run_once``), then trash a few
     empty inbox folders of finished attempts (``clean_inbox_folders``) and
     the empty Season folders relocates left (``clean_old_folders``). Each
-    part runs even when one before it failed."""
+    part runs even when one before it failed. The owner is told last what
+    this pass left waiting for them (``HoldNotices``)."""
+    from module.services.ledger_holds import HoldNotices
     from module.services.name_holder import NameHolders
     from module.services.relocate import clean_old_folders
 
@@ -72,11 +74,14 @@ async def ledger_tick(session: AsyncSession, config: Config, drive: CloudDrive |
     inbox = inbox_service(session, config, drive)
     tidy = tidy_service(session, config, drive)
     holders = NameHolders(session, drive, library_path=tidy.executor.library)
-    for name, step in (("inbox", inbox.run_once), ("recovery", tidy.executor.recover_running_ops),
+    notices = HoldNotices(session, config, drive.account_key)
+    for name, step in (("waiting items", notices.remember),
+                       ("inbox", inbox.run_once), ("recovery", tidy.executor.recover_running_ops),
                        ("tidy", tidy.run_once), ("kept files", holders.run_once),
                        ("cleanup", inbox.clean_inbox_folders),
                        ("old folders", lambda: clean_old_folders(session, drive,
-                                                                 library_path=config.downloader.path))):
+                                                                 library_path=config.downloader.path)),
+                       ("notices", notices.send_new)):
         try:
             await step()
         except Exception as e:
