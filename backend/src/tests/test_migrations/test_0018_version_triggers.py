@@ -10,6 +10,35 @@ from module.domain.models import Base
 from module.domain.models.versioning import DECIDING_COLUMNS
 from tests.test_migrations.test_0017_ids_never_reused import NOW, _alembic
 
+#: Columns no change decides by: a write of one leaves the open pages current.
+TIMESTAMPS = {"created_at", "updated_at"}
+STATUS_COLUMNS = {
+    "bangumi": TIMESTAMPS | {
+        "id", "version", "dpi", "source", "subtitle", "eps_collect", "added", "rule_name",
+        "global_filter_matches", "observed_groups",
+    },
+    "rssitem": TIMESTAMPS | {"id", "version", "name", "last_update", "last_status", "last_error"},
+    "series": TIMESTAMPS | {
+        "id", "version", "normalized_title", "cour_part", "poster_url", "default_filter",
+        "default_offset", "pending_review",
+    },
+}
+
+
+def test_every_column_either_decides_or_is_a_status():
+    unsorted = [
+        f"{table}.{column}"
+        for table, deciding in DECIDING_COLUMNS.items()
+        for column in Base.metadata.tables[table].columns.keys()
+        if (column in deciding) == (column in STATUS_COLUMNS[table])
+    ]
+    assert not unsorted, (
+        "A column that decides what a delete, rebuild or rebind does goes in "
+        "DECIDING_COLUMNS (domain/models/versioning.py) with a new migration of the "
+        "trigger; one only the refresh writes goes in STATUS_COLUMNS here, so a "
+        "refresh does not make every page stale:\n" + "\n".join(unsorted)
+    )
+
 
 def _triggers(db: Path) -> dict[str, str]:
     with closing(sqlite3.connect(db)) as con:

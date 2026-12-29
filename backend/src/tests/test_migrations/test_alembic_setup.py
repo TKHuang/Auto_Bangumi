@@ -147,3 +147,20 @@ def test_baseline_upgrade_on_empty_db_matches_metadata(tmp_path):
         f"Table parity mismatch.\nOnly in DB: {db_tables - model_tables}\n"
         f"Only in model: {model_tables - db_tables}"
     )
+    columns = {
+        name: (
+            {column["name"] for column in inspector.get_columns(name)},
+            set(table.columns.keys()),
+        )
+        for name, table in Base.metadata.tables.items()
+    }
+    drift = [
+        f"{name}: only in the migrations {sorted(db - model)}, only in the model {sorted(model - db)}"
+        for name, (db, model) in columns.items()
+        if db != model
+    ]
+    assert not drift, (
+        "A model column has no migration (or the reverse). Add a revision, from "
+        'backend/: uv run alembic revision --autogenerate -m "...", and keep only '
+        "your change in it:\n" + "\n".join(drift)
+    )

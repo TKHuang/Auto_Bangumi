@@ -305,6 +305,43 @@ def test_e2e_patches_each_network_and_downloader_name_where_it_is_looked_up():
     )
 
 
+# Routes that still commit themselves. Move the write into a service and
+# delete the entry; never add one.
+ROUTES_THAT_COMMIT = {
+    "bangumi.py reset_all",
+    "bangumi.py retry_rename_conflict",
+    "pending_resolution.py retry_pending",
+    "rss.py disable_many_rss",
+    "rss.py disable_rss",
+    "rss.py enable_many_rss",
+}
+
+
+def _committing_functions(path: Path) -> set[str]:
+    return {
+        f"{path.name} {function.name}"
+        for function in _tree(path).body
+        if isinstance(function, (ast.FunctionDef, ast.AsyncFunctionDef))
+        for node in ast.walk(function)
+        if isinstance(node, ast.Call)
+        and isinstance(node.func, ast.Attribute)
+        and node.func.attr == "commit"
+    }
+
+
+def test_a_route_leaves_the_commit_to_its_service():
+    found = set().union(*(_committing_functions(path) for path in _files("api/**/*")))
+    assert not found - ROUTES_THAT_COMMIT, (
+        "A route parses the request, calls one service function and maps its "
+        "result to the response. Move the write and its commit into services/:\n"
+        + "\n".join(sorted(found - ROUTES_THAT_COMMIT))
+    )
+    assert not ROUTES_THAT_COMMIT - found, (
+        "These routes no longer commit; delete them from ROUTES_THAT_COMMIT:\n"
+        + "\n".join(sorted(ROUTES_THAT_COMMIT - found))
+    )
+
+
 def _is_401(node: ast.AST | None) -> bool:
     return isinstance(node, ast.Constant) and node.value == 401
 
@@ -340,4 +377,141 @@ def test_mikan_answers_never_use_401():
     assert not found, (
         "Answer a Mikan problem with 409 (login) or 502 (unreachable): the "
         "WebUI logs out of AutoBangumi on any 401:\n" + "\n".join(found)
+    )
+
+
+# method -> the only files that may call it, and why.
+ONLY_CALLED_FROM = {
+    "forget_task": (
+        {"services/inbox.py"},
+        "Only InboxService forgets a PikPak task, and only one proven its own "
+        "(_forgettable). No other automatic path and no owner action may: the "
+        "owner removes the task in PikPak",
+    ),
+    "torrents_delete": (
+        {"services/download_removal.py", "services/bangumi_download.py"},
+        "Delete torrents with their files through remove_downloads "
+        "(services/download_removal.py): with PikPak it trashes only files the "
+        "ledger holds, by ID",
+    ),
+}
+
+
+def test_guarded_downloader_calls_stay_in_their_service():
+    found = [
+        f"{_where(path, node)} calls {name}: {ONLY_CALLED_FROM[name][1]}"
+        for path in _files("**/*")
+        for node, name in _calls(path)
+        if name in ONLY_CALLED_FROM
+        and path.relative_to(MODULE).as_posix() not in ONLY_CALLED_FROM[name][0]
+    ]
+    assert not found, "\n".join(found)
+
+
+def test_only_the_owners_bind_records_an_owner_confirmed_file():
+    found = [
+        _where(path, keyword.value)
+        for path in _files("**/*")
+        if path != MODULE / "services" / "legacy_binding.py"
+        for node, _ in _calls(path)
+        for keyword in node.keywords
+        if keyword.arg == "origin" and _name(keyword.value, {}) == "OWNER_CONFIRMED"
+    ]
+    assert not found, (
+        "Bind an old video only on the owner's explicit choice "
+        "(services/legacy_binding.py), never by a match of name, size or "
+        "folder:\n" + "\n".join(found)
+    )
+
+
+# add_feed takes the URL the owner typed; no saved feed can hold a masked one.
+TAKES_A_NEW_URL = {"add_rss"}
+
+
+def test_a_route_that_takes_a_feed_back_restores_its_masked_url():
+    found = []
+    for path in _files("api/**/*"):
+        for route in _tree(path).body:
+            if not isinstance(route, ast.AsyncFunctionDef) or route.name in TAKES_A_NEW_URL:
+                continue
+            takes_feed = any(
+                _name(part, {}) in {"RSSItem", "BangumiCandidate"}
+                for arg in [*route.args.args, *route.args.kwonlyargs]
+                if arg.annotation
+                for part in ast.walk(arg.annotation)
+            )
+            restores = any(
+                isinstance(node, ast.Call) and _name(node.func, {}) == "restore_masked_urls"
+                for node in ast.walk(route)
+            )
+            if takes_feed and not restores:
+                found.append(f"{_where(path, route)} {route.name}")
+    assert not found, (
+        "Pages get feed URLs with the MyBangumi token masked. Restore them with "
+        "rss_feeds.restore_masked_urls and answer 422 when no feed has it:\n"
+        + "\n".join(found)
+    )
+
+
+# DELETE routes that do not say what their page showed: a log, and the gaps
+# the owner accepted (docs/agents/mikan.md I9 and I10). Never add one.
+DELETES_UNSEEN = {"clear_log", "remove_pending_bangumi", "reset_all"}
+
+
+def test_a_delete_route_takes_what_its_page_showed():
+    found = [
+        f"{_where(path, route)} {route.name}"
+        for path in _files("api/**/*")
+        for route in _tree(path).body
+        if isinstance(route, ast.AsyncFunctionDef)
+        and route.name not in DELETES_UNSEEN
+        and any(
+            isinstance(mark, ast.Call) and _name(mark.func, {}) == "delete"
+            for mark in route.decorator_list
+        )
+        and not any(
+            _name(part, {}) == "Shown"
+            for arg in [*route.args.args, *route.args.kwonlyargs]
+            if arg.annotation
+            for part in ast.walk(arg.annotation)
+        )
+    ]
+    assert not found, (
+        "A page may be out of date. Take `shown: Shown | None`, mark the route "
+        "@answers_stale_view, and in the service call shown_check.require in the "
+        "same queue turn as the write (services/shown.py, "
+        "docs/agents/stale-view.md). A card the page did not show is never "
+        "deleted:\n" + "\n".join(found)
+    )
+
+
+def _in_the_shows_turn(path: Path) -> set[tuple[int, int]]:
+    """The calls inside an `async with _one_show(...)` block of the file."""
+    return {
+        (inner.lineno, inner.col_offset)
+        for block in ast.walk(_tree(path))
+        if isinstance(block, ast.AsyncWith)
+        and any(
+            isinstance(item.context_expr, ast.Call)
+            and _name(item.context_expr.func, {}) == "_one_show"
+            for item in block.items
+        )
+        for inner in ast.walk(block)
+        if isinstance(inner, ast.Call)
+    }
+
+
+def test_a_mikan_command_is_sent_in_its_shows_turn():
+    found = [
+        f"{_where(path, node)} {name}"
+        for path in _files("services/**/*")
+        for node, name in _calls(path)
+        if name in {"subscribe_bangumi", "unsubscribe_bangumi"}
+        and (node.lineno, node.col_offset) not in _in_the_shows_turn(path)
+    ]
+    assert not found, (
+        "Send a Mikan subscribe or unsubscribe inside `async with _one_show(...)` "
+        "with its own _Intent (services/subscription.py), and add its action to "
+        "the mikan-intent model: requests of one show otherwise reach Mikan out "
+        "of order:\n" + "\n".join(found)
     )
