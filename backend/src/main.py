@@ -33,7 +33,7 @@ from module.repositories.user import UserRepository
 from module.scheduler.engine import AsyncScheduler
 from module.security.password import hash_password
 
-setup_logger(reset=True)
+setup_logger()
 logger = logging.getLogger(__name__)
 uvicorn_logging_config = {
     "version": 1,

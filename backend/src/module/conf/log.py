@@ -1,11 +1,21 @@
 import logging
 import re
+from logging.handlers import RotatingFileHandler
 from pathlib import Path
 
 from .config import settings
 
 LOG_ROOT = Path("data")
 LOG_PATH = LOG_ROOT / "log.txt"
+# A full log.txt becomes log.txt.1, and so on up to log.txt.19; the oldest is
+# deleted. Together at most about 200 MB.
+LOG_MAX_BYTES = 10 * 1024 * 1024
+LOG_BACKUPS = 19
+
+
+def rotated_logs(path: Path) -> list[Path]:
+    """Where the full logs of ``path`` go, the newest first."""
+    return [path.with_name(f"{path.name}.{n}") for n in range(1, LOG_BACKUPS + 1)]
 
 # Secrets that must never reach a log line: a MyBangumi token, a password
 # (a form field, or a JSON or Python dict value, quoted values may hold
@@ -57,12 +67,9 @@ class SecretMaskFilter(logging.Filter):
         return True
 
 
-def setup_logger(level: int = logging.INFO, reset: bool = False):
+def setup_logger(level: int = logging.INFO):
     level = logging.DEBUG if settings.log.debug_enable else level
     LOG_ROOT.mkdir(exist_ok=True)
-
-    if reset and LOG_PATH.exists():
-        LOG_PATH.unlink(missing_ok=True)
 
     logging.addLevelName(logging.DEBUG, "DEBUG:")
     logging.addLevelName(logging.INFO, "INFO:")
@@ -70,7 +77,7 @@ def setup_logger(level: int = logging.INFO, reset: bool = False):
     LOGGING_FORMAT = "[%(asctime)s] %(levelname)-8s  %(message)s"
     TIME_FORMAT = "%Y-%m-%d %H:%M:%S"
     handlers: list[logging.Handler] = [
-        logging.FileHandler(LOG_PATH, encoding="utf-8"),
+        RotatingFileHandler(LOG_PATH, maxBytes=LOG_MAX_BYTES, backupCount=LOG_BACKUPS, encoding="utf-8"),
         logging.StreamHandler(),
     ]
     for handler in handlers:

@@ -54,6 +54,28 @@ class TestLogEndpoints:
             assert "line149" in response.text
             assert "line0" not in response.text
 
+    def test_get_log_right_after_a_rotation_shows_the_lines_before_it(self, client, tmp_path):
+        log_file = tmp_path / "log.txt"
+        log_file.write_text("new0\nnew1\n")
+        (tmp_path / "log.txt.1").write_text("".join(f"old{i}\n" for i in range(150)))
+
+        with patch("module.api.v1.log.LOG_PATH", log_file):
+            lines = client.get("/log").text.splitlines()
+
+        assert len(lines) == 100
+        assert lines[0] == "old52"
+        assert lines[-3:] == ["old149", "new0", "new1"]
+
+    def test_get_log_survives_a_line_cut_by_a_crash(self, client, tmp_path):
+        log_file = tmp_path / "log.txt"
+        log_file.write_bytes("番组".encode()[:-1] + b"\nafter\n")
+
+        with patch("module.api.v1.log.LOG_PATH", log_file):
+            response = client.get("/log")
+
+        assert response.status_code == 200
+        assert response.text.endswith("after\n")
+
     def test_get_log_file_not_found(self, client, tmp_path):
         nonexistent = tmp_path / "nonexistent.txt"
         
@@ -74,6 +96,17 @@ class TestLogEndpoints:
                 "msg_zh": "日志清除成功。"
             }
             assert log_file.read_text() == ""
+
+    def test_clear_log_deletes_the_rotated_logs_only(self, client, tmp_path):
+        log_file = tmp_path / "log.txt"
+        log_file.write_text("now")
+        for name in ("log.txt.1", "log.txt.19", "log.txt.saved", "bangumi.db"):
+            (tmp_path / name).write_text("x")
+
+        with patch("module.api.v1.log.LOG_PATH", log_file):
+            assert client.delete("/log/clear").status_code == 200
+
+        assert sorted(p.name for p in tmp_path.iterdir()) == ["bangumi.db", "log.txt", "log.txt.saved"]
 
     def test_clear_log_file_not_found(self, client, tmp_path):
         nonexistent = tmp_path / "nonexistent.txt"
