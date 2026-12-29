@@ -90,7 +90,7 @@ describe('version update settings', () => {
     expect(store.config.bangumi_manage.auto_upgrade_silent_repost).toBe(true);
   });
 
-  it('warns that qBittorrent stops a switch when the setting is the trash', async () => {
+  it('says qBittorrent replaces nothing on its own while the setting is the trash', async () => {
     const store = useConfigStore();
     store.config.downloader.type = 'qbittorrent';
     const wrapper = mountManage();
@@ -102,12 +102,16 @@ describe('version update settings', () => {
     const summary = wrapper.get('[data-testid="vp-summary"]').text();
     expect(summary).toContain('换版会在移除旧文件前停下，什么都不删');
     expect(summary).not.toContain('PikPak 回收站');
+    expect(summary).toContain('不会自动换上');
+    expect(summary).not.toContain('自动换上新版');
+    expect(summaryKeys(wrapper)).not.toContain('silent');
 
     store.config.bangumi_manage.replaced_file_action = 'delete';
     await flushPromises();
-    expect(wrapper.get('[data-testid="vp-summary"]').text()).toContain(
-      '直接永久删除'
-    );
+    const deleting = wrapper.get('[data-testid="vp-summary"]').text();
+    expect(deleting).toContain('直接永久删除');
+    expect(deleting).toContain('自动换上新版');
+    expect(summaryKeys(wrapper)).toContain('silent');
   });
 
   it('saves all four fields in bangumi_manage', async () => {

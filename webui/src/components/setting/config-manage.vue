@@ -54,6 +54,10 @@ const replacedOptions: { value: ReplacedFileAction; label: () => string }[] = [
 
 const silentEnabled = computed(() => manage.value.auto_upgrade_release);
 const isQbittorrent = computed(() => downloader.value.type === 'qbittorrent');
+/** No release is replaced on its own: qBittorrent cannot trash the old file. */
+const cannotReplace = computed(
+  () => isQbittorrent.value && manage.value.replaced_file_action === 'trash'
+);
 
 function replacedLine(action: ReplacedFileAction) {
   if (action === 'delete') {
@@ -63,7 +67,7 @@ function replacedLine(action: ReplacedFileAction) {
       text: t('config.manage_set.summary_delete'),
     };
   }
-  if (isQbittorrent.value) {
+  if (cannotReplace.value) {
     return {
       icon: '⛔',
       key: 'replaced',
@@ -79,8 +83,9 @@ function replacedLine(action: ReplacedFileAction) {
 
 const summary = computed(() => {
   const policy = manage.value;
+  const upgrades = policy.auto_upgrade_release && !cannotReplace.value;
   const lines: { icon: string; key: string; text: string }[] = [
-    policy.auto_upgrade_release
+    upgrades
       ? {
           icon: '✅',
           key: 'release',
@@ -89,10 +94,14 @@ const summary = computed(() => {
       : {
           icon: '⏸',
           key: 'release',
-          text: t('config.manage_set.summary_release_off'),
+          text: t(
+            policy.auto_upgrade_release
+              ? 'config.manage_set.summary_release_blocked'
+              : 'config.manage_set.summary_release_off'
+          ),
         },
   ];
-  if (policy.auto_upgrade_release) {
+  if (upgrades) {
     lines.push(
       policy.auto_upgrade_silent_repost
         ? {
