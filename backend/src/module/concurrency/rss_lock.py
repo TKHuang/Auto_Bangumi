@@ -7,7 +7,8 @@ queueing — the caller logs and skips.
 A re-subscribe (``collector.subscribe``) waits for the feed's lock with
 ``hold`` and keeps it until it finishes, so a refresh skips the feed
 meanwhile. The lock lives in memory: a restart can never leave a feed
-marked as being recreated. Take it before any bangumi lock.
+marked as being recreated. Take it before the lane and the queue: ``hold``
+raises inside either, where it could wait for a holder that waits for them.
 """
 from __future__ import annotations
 
@@ -15,6 +16,7 @@ from contextlib import asynccontextmanager
 from typing import AsyncIterator, Optional
 
 from module.concurrency.keyed_locks import KeyedLocks
+from module.concurrency.mutation import lane_held, mutation_held
 
 
 class _HeldFeed:
@@ -47,6 +49,10 @@ class RssLockRegistry:
     @asynccontextmanager
     async def hold(self, rss_id: int) -> AsyncIterator[None]:
         """Wait for the feed's lock and hold it for the ``async with`` body."""
+        if lane_held() or mutation_held():
+            raise RuntimeError(
+                "take a feed's reservation before the downloader lane and the change queue"
+            )
         async with self._locks.hold([rss_id]):
             yield
 

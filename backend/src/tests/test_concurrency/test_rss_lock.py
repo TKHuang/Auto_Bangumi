@@ -3,6 +3,7 @@ import asyncio
 
 import pytest
 
+from module.concurrency.mutation import downloader_lane, mutation
 from module.concurrency.rss_lock import RssLockRegistry
 
 
@@ -66,3 +67,13 @@ class TestRssLockRegistry:
         async with registry.hold(2):
             pass
         assert registry.held_count() == 0
+
+    @pytest.mark.parametrize("held", [mutation, downloader_lane])
+    async def test_hold_refuses_to_wait_inside_the_queue_or_the_lane(self, held):
+        registry = RssLockRegistry()
+        async with held():
+            with pytest.raises(RuntimeError, match="before the downloader lane"):
+                async with registry.hold(1):
+                    pass
+        async with registry.hold(1):
+            assert registry.held_count() == 1
