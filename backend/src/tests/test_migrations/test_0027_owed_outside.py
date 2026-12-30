@@ -1,10 +1,12 @@
 """Migration 0027: what a decision still owes outside is kept. Up changes no
-row but a ``conflict`` nobody is asked about, and freezes a step's scope with
+row but a ``conflict`` nobody is asked about and a folder cleanup that was
+given up, and freezes a step's scope with
 its plan; down refuses while anything is owed, and otherwise puts 0026 back."""
 
 from __future__ import annotations
 
 import hashlib
+import json
 import os
 import re
 import sqlite3
@@ -125,6 +127,29 @@ def test_0027_lets_a_conflict_rest_that_nobody_is_asked_about(tmp_path):
 
     _alembic(tmp_path, "downgrade", BEFORE)
     assert told() == before | {"d": ("pending", None, None)}
+
+
+@pytest.mark.integration
+def test_0027_takes_up_a_folder_whose_trash_was_given_up(tmp_path):
+    db, _ = _seeded(tmp_path)
+    again = {"kept:trash_not_taken": "pending:trash_not_taken",
+             "trashed (old show folder kept:trash_not_taken)": "pending:show_folder"}
+    noted = [*again, "kept:moved", "trashed", None]
+    with closing(_connect(db)) as con, con:
+        ops = [_insert(con, "ledger_op", account_key="a", kind="relocate", trigger="owner", state="committed",
+                       relocation=json.dumps({"cleanup": cleanup, "empty_at": "2026-12-01", "title": "進撃"}))
+               for cleanup in noted]
+        ops.append(_insert(con, "ledger_op", account_key="a", kind="relocate", trigger="owner", state="committed",
+                           relocation="not JSON"))
+
+    _alembic(tmp_path, "upgrade", HEAD)
+
+    with closing(_connect(db)) as con:
+        now = [con.execute("SELECT relocation FROM ledger_op WHERE id = ?", (op,)).fetchone()[0] for op in ops]
+    assert now.pop() == "not JSON"
+    assert [json.loads(text) for text in now] == [
+        {"cleanup": again.get(cleanup, cleanup), "empty_at": None if cleanup in again else "2026-12-01",
+         "title": "進撃"} for cleanup in noted]
 
 
 @pytest.mark.integration

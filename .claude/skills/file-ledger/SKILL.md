@@ -39,7 +39,7 @@ scripts/formal/check.sh .claude/skills/file-ledger/model-place       # one
 - `OwnerTasks.cfg`, `OneAttemptOneTask`: a send began, then the owner adds a download into the attempt's own `a/<id>/` before recovery runs. The task list cannot tell the two apart, so recovery records the owner's task. Nothing outside the manifest is recorded.
 - An owner's file put inside the task's root with the right name and size is taken for the download.
 - `LastMoment.cfg`: Season folder A may change between a fill's last check and the landing of its move. PikPak has no atomic move. Nothing is overwritten or deleted.
-- `LateUnseen.cfg` of `model-relocate/`, `CleanOnlyEmpty`: a file the owner drops into a folder after the first look at it, and that the second listing leaves out, goes to the trash with the folder. So does one dropped between that listing and the trash. This holds for an inbox folder and for a moved show's old folders (`services/empty_folder.py`). No read can show such a file, and PikPak has no conditional trash; the trash is reversible.
+- `LateUnseen.cfg` of `model-relocate/`, `CleanOnlyEmpty`: a file the owner drops into a folder after the first look at it, and that the second listing leaves out, goes to the trash with the folder. So does one dropped between that listing and the trash, or while a trash without an answer is on its way. This holds for an inbox folder and for a moved show's old folders (`services/empty_folder.py`). No read can show such a file, and PikPak has no conditional trash; the trash is reversible.
 - `LedgerSwap` assumes that, before the op stops, nobody moves a file to exactly where its open write goes. The code cannot check this and takes such a move for the landing.
 
 ## Not covered

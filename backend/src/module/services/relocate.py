@@ -594,6 +594,8 @@ CLEANUP_PER_TICK = 5
 """Old Season folders ``clean_old_folders`` looks at in one ledger tick."""
 TRASH_SENT = "pending:trash_sent"
 """The old Season folder's trash was sent, or is about to be: only read it."""
+TRASH_NOT_TAKEN = "pending:trash_not_taken"
+"""It read live on a later pass: it is looked at from the start."""
 SHOW_FOLDER = "pending:show_folder"
 """The old Season folder reads trashed; the old show folder is next."""
 SHOW_TRASH_SENT = "pending:show_trash_sent"
@@ -613,10 +615,11 @@ async def clean_old_folders(session: AsyncSession, drive: CloudDrive, *, library
     subtitle) keeps it for good (``kept:not_empty (...)``); a walk that is
     not full or a read that fails looks again next tick (``pending:...``).
     A folder that no longer reads at its old path (moved or renamed, by its
-    ID up its chain) is the owner's now and kept (``kept:moved``). A trash
-    is sent once: once ``pending:trash_sent`` is written, only reads follow,
-    and a read that cannot tell (not visible, a drive error) keeps that
-    state. When the title or the year changed, the old show folder then goes
+    ID up its chain) is the owner's now and kept (``kept:moved``). Once
+    ``pending:trash_sent`` is written only reads follow, and one that cannot
+    tell (not visible, a drive error) keeps that state. A pass that reads the
+    folder live starts over with the two looks: the trash was not taken, and
+    a day is longer than one without an answer is on its way. When the title or the year changed, the old show folder then goes
     the same way by its own ID, its own states (``pending:show_...``) and its
     own day, and the end tells both: ``trashed (old show folder trashed)``."""
     now = now_fn()
@@ -676,15 +679,15 @@ class _Cleanup:
 
     async def _trash(self, folder: str, path: str, sent: str) -> str:
         """``trashed`` once ``folder`` reads trashed or gone; else why it is
-        kept, or ``pending...``. ``sent`` is noted before its trash is sent,
-        and only reads follow it."""
+        kept, or ``pending...``. ``sent`` is noted before its trash is sent;
+        a later pass that finds the folder live looks at it afresh."""
         found = await self.drive.stat(folder)
         if found.seen is Seen.NOT_VISIBLE:
             return "pending:not_visible"
         if found.seen in (Seen.TRASHED, Seen.CONFIRMED_GONE):
             return "trashed"
         if self.rel.cleanup == sent:
-            return "kept:trash_not_taken"
+            await self.note(SHOW_FOLDER if sent == SHOW_TRASH_SENT else TRASH_NOT_TAKEN, empty_at=None)
         async with serialized(self.session):
             used, known = await self._in_ledger(folder)
             await self.session.commit()

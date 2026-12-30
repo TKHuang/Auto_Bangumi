@@ -16,8 +16,8 @@
    After the commit, the cleanup trashes the old Season folder only when two
    looks a day apart found no file in it (services/empty_folder.py, the rule
    an inbox folder goes by), and notes it trashed only once a read shows
-   it so (the trash may land late or never); the old show folder then goes
-   the same way. The owner may put a file of their own into that folder until
+   it so (the trash may land late or never); one that still reads live is
+   looked at from the start. The old show folder then goes the same way. The owner may put a file of their own into that folder until
    the trash is sent, and one listing PikPak calls complete may leave it out
    (the model assumes PikPak never does so for a whole day). A file that
    arrives after the second look goes with the folder: PikPak has no
@@ -52,6 +52,7 @@ CONSTANTS
     PREP_NEW_NAMES, \* strawman (before 9582763b): phase 1 names each file its new name in prepared/
     IDENTITY_UNHELD, \* strawman (before 2026-12-30): the new identity is neither checked at the open nor held until the end
     CLEAN_UNREAD,  \* strawman (before 2026-12-30, the old show folder): a sent trash is noted as done
+    CLEAN_GIVES_UP, \* strawman (before 2026-12-31): a folder that reads live after its trash is kept for good
     DEST_UNCHECKED  \* strawman (before a810299b): no read of the new Season folder's path before a move into it or the commit
 
 Files == IF SHELF_AND_SUB THEN {"V1", "S", "B"} ELSE {"V1", "V2"}
@@ -346,11 +347,11 @@ DropOld ==
 \* .versions/ too. A file it shows keeps the folder for good; found empty
 \* twice, its trash is noted as sent, then sent once. The first look may leave
 \* out what is there, the second only what came after a first that did not
-\* (LATE_UNSEEN). A read then says how the trash ended: still live, the folder
-\* is kept.
+\* (LATE_UNSEEN). A read then says how the trash ended: still live, the two
+\* looks start over.
 InOld == {g \in All : loc[g][1] \in {Old, OldShelf}}
 Clean ==
-    /\ opState = "committed" /\ cleanup \in {"none", "empty_once"} /\ ~SAME_FOLDER
+    /\ opState = "committed" /\ cleanup \in {"none", "empty_once"} /\ ~SAME_FOLDER /\ old # "gone"
     /\ \E misses \in IF omitted \/ InOld = {} \/ (cleanup = "empty_once" /\ ~LATE_UNSEEN)
                       THEN {FALSE} ELSE BOOLEAN :
         /\ omitted' = (omitted \/ misses)
@@ -368,9 +369,16 @@ LandTrash ==
     /\ UNCHANGED <<loc, inflight>> /\ UNCHANGED ops
     /\ UNCHANGED <<dropped, tidied, away, cleanup, omitted, other, newMoved, intoMoved>>
 
+\* The trash never reached PikPak, or was not taken.
+LoseTrash ==
+    /\ old = "sent"
+    /\ old' = "live"
+    /\ UNCHANGED <<loc, inflight>> /\ UNCHANGED ops
+    /\ UNCHANGED <<dropped, tidied, away, cleanup, omitted, other, binned, newMoved, intoMoved>>
+
 ReadTrash ==
-    /\ cleanup = "sent"
-    /\ cleanup' = IF old = "gone" \/ CLEAN_UNREAD THEN "trashed" ELSE "kept"
+    /\ cleanup = "sent" \/ (cleanup \in {"none", "empty_once"} /\ old = "gone")
+    /\ cleanup' = IF old = "gone" \/ CLEAN_UNREAD THEN "trashed" ELSE IF CLEAN_GIVES_UP THEN "kept" ELSE "none"
     /\ UNCHANGED <<loc, inflight>> /\ UNCHANGED ops
     /\ UNCHANGED <<dropped, tidied, away, omitted, old, other, binned, newMoved, intoMoved>>
 
@@ -387,7 +395,7 @@ Feed ==
 
 Next ==
     \/ Open \/ Start \/ Work \/ Commit \/ HoldCommit \/ Retry \/ Rollback \/ CompWork \/ RetryComp \/ RolledBack
-    \/ Drop \/ MoveAway \/ MoveNew \/ TidyPlace \/ DropOld \/ Clean \/ LandTrash \/ ReadTrash \/ Feed
+    \/ Drop \/ MoveAway \/ MoveNew \/ TidyPlace \/ DropOld \/ Clean \/ LandTrash \/ LoseTrash \/ ReadTrash \/ Feed
     \/ \E f \in Files : Land(f) \/ Unconfirmed(f)
 
 Spec == Init /\ [][Next]_vars
@@ -425,6 +433,9 @@ CleanOnlyEmpty == binned = {}
 \* The owner is told the old folder went to the trash only when it did.
 TrashedReadsSo == cleanup = "trashed" => old = "gone"
 
+\* The cleanup keeps the old Season folder for good only for a file in it.
+KeptForAFile == cleanup = "kept" => InOld # {}
+
 \* A move whose files are all in place can always be saved: no other show has
 \* taken the identity it needs. No two shows ever have one identity.
 CommitCanBeSaved ==
@@ -443,7 +454,7 @@ NeverNameTaken == ~(opState = "needs_owner" /\ stopCode = "name_taken")
 NeverMovedElsewhere == ~(opState = "needs_owner" /\ stopCode = "moved_elsewhere")
 NeverUnconfirmed == ~(opState = "needs_owner" /\ stopCode = "write_unconfirmed")
 NeverCleaned == cleanup # "trashed"
-NeverTrashNotTaken == ~(cleanup = "kept" /\ old = "sent")
+NeverTrashNotTaken == ~(cleanup \in {"none", "empty_once"} /\ old = "sent")
 NeverKeptAtTheSecondLook == ~(cleanup = "kept" /\ omitted)
 NeverOldIdentityFree == ~(opState = "committed" /\ other = "old")
 NeverDestinationMoved == ~(opState = "needs_owner" /\ stopCode = "destination_moved")

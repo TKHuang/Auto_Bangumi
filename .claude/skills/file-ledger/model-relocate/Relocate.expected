@@ -17,6 +17,7 @@ NothingIntoMovedFolder pass
 CommittedInPlace pass
 NeverDestinationMoved fail
 TrashedReadsSo pass
+KeptForAFile pass
 CommitCanBeSaved pass
 OneShowPerIdentity pass
 NeverTrashNotTaken fail

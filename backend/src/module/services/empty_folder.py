@@ -11,8 +11,9 @@ trash: the caller asks the cloud nothing in between.
 
 A file that arrives between that walk and the trash goes with the folder:
 PikPak has no conditional trash. So does one the ledger does not know that came
-after the first look and that the second walk leaves out: no read shows it. Both
-can be restored from the trash. Reads only.
+after the first look and that the second walk leaves out: no read shows it. So
+does one that comes while a trash without an answer is on its way. All can be
+restored from the trash. Reads only.
 """
 
 from __future__ import annotations

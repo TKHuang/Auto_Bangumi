@@ -32,6 +32,10 @@ release is in no question any more becomes that: until now such a row was on no
 page, and "Files not renamed" would show it. ``version_swap.old_subtitles_retired``
 goes: a release leaves with its own subtitles, so there is nothing to remember.
 
+An old folder of a moved show whose trash PikPak did not take
+(``ledger_op.relocation``, ``cleanup``) was kept for good; it is looked at
+again, as one whose trash is not taken from now on.
+
 An edit of a title or season used to pin the folder it moved to in
 ``bangumi.path_override`` (qBittorrent) and left the episode slots with their
 old names. This revision leaves both as they are: what puts them right names
@@ -95,6 +99,17 @@ WHERE rename_status = 'conflict' AND rename_error IS NULL
 """
 
 
+#: What the cleanup of a moved show's old folders noted when it gave up a
+#: trash, and what it goes on from: the Season folder, the old show folder.
+_LOOKS_AGAIN = """
+UPDATE ledger_op SET relocation = json_set(relocation, '$.empty_at', NULL, '$.cleanup',
+  CASE json_extract(relocation, '$.cleanup') WHEN 'kept:trash_not_taken' THEN 'pending:trash_not_taken'
+       ELSE 'pending:show_folder' END)
+WHERE json_valid(relocation) AND json_extract(relocation, '$.cleanup')
+  IN ('kept:trash_not_taken', 'trashed (old show folder kept:trash_not_taken)')
+"""
+
+
 def _atomic() -> None:
     """One SQLite transaction for the whole revision, as in 0020: the driver
     commits each DDL statement on its own otherwise."""
@@ -144,6 +159,7 @@ def upgrade() -> None:
     )
     op.execute("ALTER TABLE version_swap DROP COLUMN old_subtitles_retired")
     op.execute(_STANDS_BY)
+    op.execute(_LOOKS_AGAIN)
 
 
 def downgrade() -> None:

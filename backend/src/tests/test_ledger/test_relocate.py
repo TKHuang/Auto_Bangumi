@@ -804,15 +804,30 @@ class TestOldFolderCleanup:
         ow.drive.mend_listing(ow.folder(SEASON))
         assert await self.clean(ow) == "trashed"
 
-    async def test_a_trash_not_taken_is_never_sent_twice(self, ow):
+    async def test_a_trash_not_taken_is_sent_again_once_two_more_looks_found_it_empty(self, ow):
         await self.moved(ow, season=2)
+        old = ow.folder(SEASON)
         ow.drive.fail_next_write("noop")
 
         assert await self.clean(ow) == "pending:trash_sent"
-        assert await self.clean(ow) == "kept:trash_not_taken"
-        assert len(self.trashes(ow)) == 1 and ow.folder(SEASON) is not None
-        assert await self.clean(ow) == "kept:trash_not_taken"
-        assert len(self.trashes(ow)) == 1
+        rel = await clean_once(ow)
+        assert (rel.cleanup, rel.empty_at) == ("pending:empty_once", ow.clock.at.isoformat())
+        ow.clock.tick(hours=23)
+        await clean_once(ow)
+        assert self.trashes(ow) == [old]
+        ow.clock.tick(hours=1)
+        assert (await clean_once(ow)).cleanup == "trashed"
+        assert self.trashes(ow) == [old, old] and ow.folder(SEASON) is None
+
+    async def test_a_file_that_came_after_a_trash_not_taken_keeps_the_folder(self, ow):
+        await self.moved(ow, season=2)
+        old = ow.folder(SEASON)
+        ow.drive.fail_next_write("noop")
+        assert await self.clean(ow) == "pending:trash_sent"
+
+        ow.drive.put_file(old, "notes.ass", size=3)
+        assert await self.clean(ow) == "kept:not_empty (1 files: notes.ass)"
+        assert self.trashes(ow) == [old] and ow.names(SEASON) == ["notes.ass"]
 
     async def test_a_new_title_also_trashes_the_old_show_folder_once_empty(self, ow):
         await self.moved(ow, official_title="Renamed")
@@ -844,7 +859,7 @@ class TestOldFolderCleanup:
         assert self.trashes(ow) == []
         assert ow.drive._stat(old).seen is Seen.LIVE and ow.drive._stat(show).seen is Seen.LIVE
 
-    async def test_a_sent_trash_is_never_sent_again_while_the_folder_cannot_be_read(self, ow):
+    async def test_a_sent_trash_is_not_sent_again_while_the_folder_cannot_be_read(self, ow):
         await self.moved(ow, season=2)
         old = ow.folder(SEASON)
         ow.drive.fail_next_write("noop")
@@ -854,8 +869,8 @@ class TestOldFolderCleanup:
         assert await self.clean(ow) == "pending:trash_sent"
         assert await self.clean(ow) == "pending:trash_sent"
         assert self.trashes(ow) == [old]
-        assert await self.clean(ow) == "kept:trash_not_taken"
-        assert self.trashes(ow) == [old]
+        assert await self.clean(ow) == "trashed"
+        assert self.trashes(ow) == [old, old]
 
     async def test_a_drive_error_after_the_trash_keeps_it_sent(self, ow, monkeypatch):
         await self.moved(ow, season=2)
@@ -869,8 +884,10 @@ class TestOldFolderCleanup:
         monkeypatch.setattr(ow.drive, "trash", lost_answer)
         ow.drive.fail_next_write("noop")
         assert await self.clean(ow) == "pending:trash_sent"
-        assert await self.clean(ow) == "kept:trash_not_taken"
         assert self.trashes(ow) == [old]
+        monkeypatch.setattr(ow.drive, "trash", trash)
+        assert await self.clean(ow) == "trashed"
+        assert self.trashes(ow) == [old, old]
 
     async def test_an_offset_shift_inside_one_folder_leaves_it_alone(self, ow):
         torrent = await _two_of_one_card(ow)

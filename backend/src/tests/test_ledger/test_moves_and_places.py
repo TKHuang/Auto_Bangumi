@@ -443,8 +443,10 @@ class TestAnOldFolderIsTrashedOnceItReadsSo:
 
         monkeypatch.setattr(ow.drive, "trash", not_the_show)
         assert await self.clean(ow) == "pending:show_trash_sent"
-        assert await self.clean(ow) == "trashed (old show folder kept:trash_not_taken)"
         assert ow.drive._stat(show).seen is Seen.LIVE and self.trashes(ow, show) == 1
+        monkeypatch.setattr(ow.drive, "trash", trash)
+        assert await self.clean(ow) == "trashed (old show folder trashed)"
+        assert ow.drive._stat(show).seen is Seen.TRASHED and self.trashes(ow, show) == 2
 
     @pytest.mark.parametrize("seen", [Seen.LIVE, Seen.NOT_VISIBLE])
     async def test_a_season_trash_seen_late_still_leads_to_the_show_folder(self, ow, seen):
@@ -471,7 +473,7 @@ class TestAnOldFolderIsTrashedOnceItReadsSo:
 
     @pytest.mark.parametrize("mode", ["phantom", "lost", "unsent", "refuse"])
     @pytest.mark.parametrize("which", ["season", "show"])
-    async def test_a_trash_with_no_answer_is_only_read_back(self, ow, monkeypatch, mode, which):
+    async def test_a_trash_with_no_answer_is_read_back_before_another_is_sent(self, ow, monkeypatch, mode, which):
         show, season = await self.renamed(ow), _folder(ow, SEASON)
         target = season if which == "season" else show
         trash = ow.drive.trash
@@ -483,14 +485,12 @@ class TestAnOldFolderIsTrashedOnceItReadsSo:
 
         monkeypatch.setattr(ow.drive, "trash", failing)
         assert (await self.clean(ow)).startswith("pending:")
-        done = await self.clean(ow)
-        assert self.trashes(ow, target) == 1
         landed = ow.drive._stat(target).seen is Seen.TRASHED
-        assert landed is (mode == "phantom")
-        if landed:
-            assert done == "trashed (old show folder trashed)"
-        else:
-            assert "kept:trash_not_taken" in done
+        assert landed is (mode == "phantom") and self.trashes(ow, target) == 1
+        monkeypatch.setattr(ow.drive, "trash", trash)
+        assert await self.clean(ow) == "trashed (old show folder trashed)"
+        assert ow.drive._stat(target).seen is Seen.TRASHED
+        assert self.trashes(ow, target) == (1 if landed else 2)
 
     @pytest.mark.parametrize("crash_at", range(1, 25))
     async def test_a_crash_after_any_call_ends_with_both_folders_trashed(self, tmp_path, monkeypatch, crash_at):
