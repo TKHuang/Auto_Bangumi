@@ -1,7 +1,8 @@
 ---------------------------- MODULE LedgerRelocate ----------------------------
-(* One RELOCATE op of a series (services/relocate.py, the executor's RELOCATE
-   branches): the series' placed files move by file ID from the old Season
-   folder to the new one under new names, every file first into the op's own
+(* One RELOCATE op of a series (services/relocate.py, the executor with the
+   RELOCATE rules of domain/op_kinds.py): the series' placed files move by
+   file ID from the old Season folder to the new one under new names, every
+   file first into the op's own
    prepared/ folder under a name of its own (phase 1), then each to its new
    place under its new name (phase 2), renamed in prepared/ right before it
    leaves; a rename onto a name another file holds in prepared/ is refused
@@ -30,7 +31,7 @@ CONSTANTS
     DIRECT_ORDER,  \* strawman: each file straight to its new place, one after the other (no evacuation to prepared/ first)
     FLIP_AT_OPEN,  \* strawman (shape B): the rule and slot keys change when the op opens, not in its commit turn
     TIDY_GATED,    \* the tidy leaves a series with an unfinished RELOCATE alone (TidyService's series gate)
-    PER_FILE_COMP, \* strawman: the other kinds' _compensate, one step per file from its first step, later file first
+    PER_FILE_COMP, \* strawman: the other kinds' compensations (KindRules), one step per file from its first step, later file first
     CLEAN_UNWALKED, \* strawman: the cleanup trashes the old Season folder without a full walk
     PREP_NEW_NAMES, \* strawman (before 9582763b): phase 1 names each file its new name in prepared/
     DEST_UNCHECKED  \* strawman (before a810299b): no read of the new Season folder's path before a move into it or the commit

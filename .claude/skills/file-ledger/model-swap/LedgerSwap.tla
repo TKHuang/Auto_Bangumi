@@ -60,7 +60,8 @@
    OwnerRetry LedgerExecutor.retry, OwnerRollback LedgerExecutor.rollback
    (owner_refusals; Writes and writes_may_land are in domain/stop_record.py),
    the place branch verify_step with _bind_member, unplace
-   and back _compensate after _roll_back_after, the tail's Read _commit with
+   and back _compensate after _roll_back_after (their order:
+   KindRules.compensations in domain/op_kinds.py), the tail's Read _commit with
    _project_torrent, LoseRecord verify_step or _bind_member raising
    LedgerWriteLost. *)
 EXTENDS Naturals, FiniteSets

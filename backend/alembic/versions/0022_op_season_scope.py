@@ -40,7 +40,7 @@ _UNFINISHED_FILLS = sa.text(
     " ORDER BY o.id"
 )
 """An owner's ``legacy-fill`` not finished: an op with a scope, or a PLACE
-the owner started that moves a video (``ledger_executor._fill_of``)."""
+the owner started that moves a video (``domain/op_kinds.py``)."""
 
 
 def upgrade() -> None:

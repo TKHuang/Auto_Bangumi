@@ -33,7 +33,8 @@
 
    Outside the model: migration 0022's downgrade refusal and the rollback
    contract (test_0022_op_season_scope.py runs them on SQLite), and how a
-   fill is told from another PLACE (_fill_of, test_legacy_fill.py). *)
+   fill is told from another PLACE (domain/op_kinds.py _Place.fill,
+   test_legacy_fill.py). *)
 EXTENDS Naturals
 
 CONSTANTS SCOPE_EACH_WRITE,  \* the fix: A's scope read again before each write

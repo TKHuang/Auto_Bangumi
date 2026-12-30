@@ -1,6 +1,7 @@
 backend/src/module/services/legacy_binding.py
 backend/src/module/services/legacy_scope.py
 backend/src/module/services/ledger_executor.py
+backend/src/module/domain/op_kinds.py
 backend/src/module/domain/stop_record.py
 backend/src/module/domain/legacy_binding.py
 backend/src/module/domain/ledger_plan.py

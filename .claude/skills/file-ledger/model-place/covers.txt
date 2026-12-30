@@ -1,4 +1,5 @@
 backend/src/module/services/ledger_executor.py
+backend/src/module/domain/op_kinds.py
 backend/src/module/domain/stop_record.py
 backend/src/module/services/ledger_ops.py
 backend/src/module/services/tidy.py
