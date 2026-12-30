@@ -1,5 +1,5 @@
-"""qBittorrent removes a replaced file only as one single-file torrent with
-its file, never for "trash", and cannot stage a second copy."""
+"""qBittorrent removes a replaced release only as one torrent with its files,
+never for "trash", and cannot stage a second copy."""
 
 from unittest.mock import MagicMock, patch
 
@@ -78,8 +78,9 @@ async def test_delete_removes_a_matching_single_file_torrent_with_its_file():
     client.torrents_delete.assert_called_once_with(delete_files=True, torrent_hashes=[HASH])
 
 
-async def test_a_multi_file_torrent_is_unsupported():
-    downloader, client = qb({HASH: (SEASON, [(NAME, 10), ("Show S01E06.ass", 1)])})
+@pytest.mark.parametrize("files", [[(NAME, 10), ("Show S01E07.mkv", 10)], [("Show S01E06.ass", 1)]])
+async def test_a_torrent_that_is_not_one_video_is_unsupported(files):
+    downloader, client = qb({HASH: (SEASON, files)})
 
     outcome = await downloader.retire_file(TORRENT, FileIdentity(SEASON, NAME), "delete")
 

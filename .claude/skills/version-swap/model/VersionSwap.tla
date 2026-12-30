@@ -33,6 +33,8 @@
                  StRefused    retire_file answers REFUSED -> failed
                  StGivesUp    qBittorrent accepted the delete and still has
                               A past the time limit -> failed
+                 StCannot     the downloader cannot retire at all -> failed
+                              unsupported, the id stays recorded
                  StDone       the recorded file no longer holds the name ->
                               old_retired
      old_retired OrPlace      place_file B onto the free name (cloud only);
@@ -46,7 +48,10 @@
                  OrLost       B is gone -> failed source_lost
                  OrGivesUp    qBittorrent refused the rename past the time
                               limit -> failed downloader_error
-     placed      Finish       -> done
+                 OrCannot     the downloader cannot rename at all -> failed
+                              unsupported
+     placed      Finish       B's own subtitles take the official name ->
+                              done; a downloader that cannot leaves them
      failed      SettlePlaces the episode has no file in use and B is there:
                               the settle puts it in place
    A failure that finds A gone says so in its own write (_end): active none.
@@ -59,7 +64,10 @@
    the retire moved to the recycle bin (GhostFades: PikPak keeps listing it
    for a moment), the time limit from the record, and again from the retire,
    passes (SettlePasses). ``stubborn``: qBittorrent answers but never does the
-   delete, or the rename.
+   delete, or the rename; or the downloader cannot do the retire, the placing
+   or the naming of subtitles at all (cannot_...). ``subs``: A's torrent has
+   subtitles of its own beside the video, or the owner put one beside B under
+   the official name plus a language.
    The owner edits title, season, year or offset (Edit), so another name is
    the official one and A has the old one until the show's settle names it
    (Settles) or gives up on it (SettleGivesUp); past requested the edit is
@@ -107,20 +115,28 @@ CONSTANTS
                            \* (FALSE: the code before, which waited for ever)
     LimitsRefusals,        \* what qBittorrent refuses past the time limit
                            \* ends the swap (FALSE: the code before)
-    SaysNothingInUse       \* a failure that finds A gone clears the active
+    SaysNothingInUse,      \* a failure that finds A gone clears the active
                            \* member (FALSE: the code before, which left A)
+    RetiresSidecars,       \* one video and its own subtitles are one release
+                           \* (FALSE: the code before, which refused to
+                           \* retire a torrent of more than one file)
+    OnlyItsSubtitles,      \* placed names the subtitles of B's torrent alone
+                           \* (FALSE: the code before, any with a fitting name)
+    EndsUnsupported        \* what the downloader cannot do ends the swap
+                           \* (FALSE: the code before, which tried for ever)
 
 Inflight == {"requested", "staged", "old_retired", "placed"}
 
 VARIABLES step, err, active, recorded, oldFile, newFile, name,
           retires, intruded, timeUp, verifyBad, refuse, shared, pinned, trigger,
-          victim, usurped, strangerTrashed, retiredWith, ghost, settleUp, stubborn,
-          cardGone, went
+          victim, usurped, strangerTrashed, retiredWith, ghost, settleUp,
+          stubborn, subs, cardGone, went
+quirks == <<stubborn, subs>>
 vars == <<step, err, active, recorded, oldFile, newFile, name,
           retires, intruded, timeUp, verifyBad, refuse, shared, pinned, trigger,
-          victim, usurped, strangerTrashed, retiredWith, ghost, settleUp, stubborn,
+          victim, usurped, strangerTrashed, retiredWith, ghost, settleUp, quirks,
           cardGone, went>>
-others == <<victim, usurped, strangerTrashed, retiredWith, ghost, settleUp, stubborn>>
+others == <<victim, usurped, strangerTrashed, retiredWith, ghost, settleUp, quirks>>
 
 Init ==
     /\ step = "none" /\ err = "none" /\ active = "A"
@@ -131,7 +147,8 @@ Init ==
     /\ pinned = FALSE /\ trigger = "none"
     /\ victim = "none" /\ usurped = FALSE /\ strangerTrashed = FALSE
     /\ retiredWith = "none" /\ ghost = FALSE /\ settleUp = FALSE
-    /\ stubborn \in {"no", "retire", "place"}
+    /\ stubborn \in {"no", "retire", "place", "cannot_retire", "cannot_place", "cannot_name"}
+    /\ subs \in {"none", "own", "owners"}
     /\ cardGone = FALSE
     /\ went = {}               \* the releases that went with the card's files
 
@@ -203,7 +220,7 @@ StLost ==
        ELSE recorded' = FALSE /\ victim' = "none"
     /\ UNCHANGED <<oldFile, newFile, name, retires, intruded,
                    timeUp, verifyBad, refuse, shared, pinned, trigger, usurped, strangerTrashed,
-                   retiredWith, ghost, settleUp, stubborn>>
+                   retiredWith, ghost, settleUp, quirks>>
 
 StTimeout ==
     /\ ChecksComplete /\ newFile \in {"downloading", "dead"}
@@ -236,12 +253,14 @@ StRecord ==
     /\ recorded' = TRUE /\ victim' = name
     /\ UNCHANGED <<step, err, active, oldFile, newFile, name,
                    retires, intruded, timeUp, verifyBad, refuse, shared, pinned, trigger,
-                   usurped, strangerTrashed, retiredWith, ghost, settleUp, stubborn>>
+                   usurped, strangerTrashed, retiredWith, ghost, settleUp, quirks>>
+
+Refuses == refuse \/ (subs = "own" /\ ~RetiresSidecars)
 
 \* PikPak keeps listing the file it moved to the recycle bin for a moment.
 StRetire ==
-    /\ step = "staged" /\ recorded /\ name = victim /\ ~refuse /\ NewThere
-    /\ stubborn # "retire"
+    /\ step = "staged" /\ recorded /\ name = victim /\ ~Refuses /\ NewThere
+    /\ stubborn \notin {"retire", "cannot_retire"}
     /\ name' = "free" /\ retires' = retires + 1 /\ retiredWith' = newFile
     /\ ghost' = TRUE
     /\ IF victim = "A"
@@ -249,19 +268,27 @@ StRetire ==
        ELSE strangerTrashed' = TRUE /\ UNCHANGED oldFile
     /\ UNCHANGED <<step, err, active, recorded, newFile,
                    intruded, timeUp, verifyBad, refuse, shared, pinned, trigger, victim, usurped,
-                   settleUp, stubborn>>
+                   settleUp, quirks>>
 
 StRefused ==
-    /\ step = "staged" /\ recorded /\ name = victim /\ refuse
+    /\ step = "staged" /\ recorded /\ name = victim /\ Refuses
     /\ step' = "failed" /\ err' = "refused" /\ recorded' = FALSE /\ victim' = "none"
     /\ UNCHANGED <<active, oldFile, newFile, name, retires, intruded,
                    timeUp, verifyBad, refuse, shared, pinned, trigger, usurped, strangerTrashed,
-                   retiredWith, ghost, settleUp, stubborn>>
+                   retiredWith, ghost, settleUp, quirks>>
 
 StGivesUp ==
     /\ LimitsRefusals /\ step = "staged" /\ recorded /\ name = victim
     /\ stubborn = "retire" /\ settleUp /\ NewThere
     /\ step' = "failed" /\ err' = "refused"
+    /\ UNCHANGED <<active, recorded, oldFile, newFile, name, retires, intruded,
+                   timeUp, verifyBad, refuse, shared, pinned, trigger>>
+    /\ UNCHANGED others
+
+StCannot ==
+    /\ EndsUnsupported /\ step = "staged" /\ recorded /\ name = victim
+    /\ ~Refuses /\ stubborn = "cannot_retire" /\ NewThere
+    /\ step' = "failed" /\ err' = "unsupported"
     /\ UNCHANGED <<active, recorded, oldFile, newFile, name, retires, intruded,
                    timeUp, verifyBad, refuse, shared, pinned, trigger>>
     /\ UNCHANGED others
@@ -276,7 +303,7 @@ StDone ==
     /\ step' = "old_retired" /\ settleUp' = FALSE
     /\ UNCHANGED <<err, active, recorded, oldFile, newFile, name,
                    retires, intruded, timeUp, verifyBad, refuse, shared, pinned, trigger,
-                   victim, usurped, strangerTrashed, retiredWith, ghost, stubborn>>
+                   victim, usurped, strangerTrashed, retiredWith, ghost, quirks>>
 
 StRerunRefused ==
     /\ RerunRefusesNewHolder
@@ -290,7 +317,7 @@ StRerunRefused ==
 
 OrPlace ==
     /\ step = "old_retired" /\ name = "free" /\ ~ghost /\ newFile = "ready"
-    /\ stubborn # "place"
+    /\ stubborn \notin {"place", "cannot_place"}
     /\ name' = "B" /\ newFile' = "official"
     /\ UNCHANGED <<step, err, active, recorded, oldFile, retires,
                    intruded, timeUp, verifyBad, refuse, shared, pinned, trigger>>
@@ -333,6 +360,15 @@ OrGivesUp ==
                    retires, intruded, timeUp, verifyBad, refuse, shared, pinned, trigger>>
     /\ UNCHANGED others
 
+OrCannot ==
+    /\ EndsUnsupported /\ step = "old_retired" /\ stubborn = "cannot_place"
+    /\ name = "free" /\ ~ghost /\ newFile = "ready"
+    /\ step' = "failed" /\ err' = "unsupported"
+    /\ Unused(recorded)
+    /\ UNCHANGED <<recorded, oldFile, newFile, name,
+                   retires, intruded, timeUp, verifyBad, refuse, shared, pinned, trigger>>
+    /\ UNCHANGED others
+
 \* The settle fills an episode that has no file in use, once it can.
 SettlePlaces ==
     /\ step = "failed" /\ active = "none" /\ name = "free" /\ ~ghost
@@ -344,9 +380,11 @@ SettlePlaces ==
 
 Finish ==
     /\ step = "placed" /\ step' = "done"
+    /\ stubborn = "cannot_name" => EndsUnsupported
+    /\ subs' = IF subs = "owners" /\ ~OnlyItsSubtitles THEN "renamed" ELSE subs
     /\ UNCHANGED <<err, active, recorded, oldFile, newFile, name,
-                   retires, intruded, timeUp, verifyBad, refuse, shared, pinned, trigger>>
-    /\ UNCHANGED others
+                   retires, intruded, timeUp, verifyBad, refuse, shared, pinned, trigger,
+                   victim, usurped, strangerTrashed, retiredWith, ghost, settleUp, stubborn>>
 
 (* ---- environment ---- *)
 
@@ -402,14 +440,14 @@ GhostFades ==
     /\ step \in Inflight /\ ghost /\ ghost' = FALSE
     /\ UNCHANGED <<step, err, active, recorded, oldFile, newFile, name,
                    retires, intruded, timeUp, verifyBad, refuse, shared, pinned, trigger,
-                   victim, usurped, strangerTrashed, retiredWith, settleUp, stubborn>>
+                   victim, usurped, strangerTrashed, retiredWith, settleUp, quirks>>
 
 SettlePasses ==
     /\ step = "old_retired" \/ (step = "staged" /\ recorded)
     /\ ~settleUp /\ settleUp' = TRUE
     /\ UNCHANGED <<step, err, active, recorded, oldFile, newFile, name,
                    retires, intruded, timeUp, verifyBad, refuse, shared, pinned, trigger,
-                   victim, usurped, strangerTrashed, retiredWith, ghost, stubborn>>
+                   victim, usurped, strangerTrashed, retiredWith, ghost, quirks>>
 
 Usurp ==
     /\ ~usurped /\ ~recorded /\ name = "A"
@@ -417,7 +455,7 @@ Usurp ==
     /\ name' = "Y" /\ oldFile' = "aside" /\ usurped' = TRUE
     /\ UNCHANGED <<step, err, active, recorded, newFile, retires,
                    intruded, timeUp, verifyBad, refuse, shared, pinned, trigger, victim,
-                   strangerTrashed, retiredWith, ghost, settleUp, stubborn>>
+                   strangerTrashed, retiredWith, ghost, settleUp, quirks>>
 
 \* Another name is the official one; A's file still has the old one.
 Edit ==
@@ -455,8 +493,8 @@ CardGoes ==
 Steps ==
     \/ ReqInSeason \/ ReqUnsettled
     \/ StLost \/ StTimeout \/ StNotOwner \/ StShared \/ StRecord \/ StRetire \/ StRefused \/ StGivesUp
-    \/ StDone \/ StRerunRefused
-    \/ OrPlace \/ OrRecord \/ OrTaken \/ OrLost \/ OrGivesUp \/ Finish
+    \/ StCannot \/ StDone \/ StRerunRefused
+    \/ OrPlace \/ OrRecord \/ OrTaken \/ OrLost \/ OrGivesUp \/ OrCannot \/ Finish
 Time == TimePasses \/ GhostFades \/ SettlePasses
 
 Next ==
@@ -479,7 +517,8 @@ TypeOK ==
     /\ victim \in {"none", "A", "Y"}
     /\ retiredWith \in {"none", "downloading", "ready", "dead", "official", "lost"}
     /\ ghost \in BOOLEAN /\ settleUp \in BOOLEAN /\ cardGone \in BOOLEAN
-    /\ stubborn \in {"no", "retire", "place"}
+    /\ stubborn \in {"no", "retire", "place", "cannot_retire", "cannot_place", "cannot_name"}
+    /\ subs \in {"none", "own", "owners", "renamed"}
 
 \* A swap ended in staged on a listing that still showed the retired A: it
 \* cannot know better, keeps A active with its id, and asks the settle to look
@@ -543,6 +582,13 @@ NoSwapOfAGoneCard == cardGone => step \notin Inflight
 
 \* The release in use is never one whose files went.
 NoneInUseWent == active \notin went
+
+\* A release with subtitles of its own is replaced like any other.
+SidecarsAreNoReason ==
+    err = "refused" => refuse \/ shared \/ usurped \/ stubborn = "retire"
+
+\* A subtitle that is not B's keeps its name.
+LeavesTheOwnersSubtitle == subs # "renamed"
 
 \* name_taken means a file holds the name: never the retired file still
 \* listed for a moment after the retire (only once the settle time passed).

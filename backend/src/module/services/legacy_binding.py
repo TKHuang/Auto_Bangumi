@@ -56,6 +56,7 @@ from module.concurrency.mutation import downloader_lane, serialized
 from module.domain.inbox_paths import clean_cloud_path
 from module.domain.ledger_plan import OpPlan, Refused, SlotTarget, plan_fill
 from module.domain.ledger_states import (
+    LEGACY_ACCOUNT,
     AuditState,
     CloudOrigin,
     FileKind,
@@ -102,9 +103,6 @@ from module.services.legacy_scope import folder_chain, season_rule_paths
 from module.services.legacy_swaps import unsettled_swap_clauses
 
 logger = logging.getLogger(__name__)
-
-LEGACY_ACCOUNT = "legacy"
-"""The account of the files migration 0020 carried over, never confirmed."""
 
 AUDIT = "legacy_audit"
 BIND = "legacy_bind"

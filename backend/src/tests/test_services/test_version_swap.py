@@ -399,7 +399,7 @@ async def test_a_retry_after_name_taken_never_retires_the_file_that_took_the_nam
     retry = await world.swap(retry_id)
     assert retry.step == SwapStep.FAILED and retry.error_code == SwapError.NAME_TAKEN
     assert world.cloud.files[intruder["id"]].state == "live"
-    assert [name for _, name in world.cloud.retired] == [f"{OFFICIAL}.mp4"]
+    assert [name for _, name in world.cloud.retired] == [f"{OFFICIAL}.mp4", f"{OFFICIAL}.chs.ass"]
 
 
 async def test_a_file_under_the_official_name_that_is_not_the_replaced_release_is_kept(world):
@@ -658,14 +658,14 @@ async def test_a_rerun_of_placed_never_retires_the_new_release_subtitles(world):
     service = world.service()
     while (await world.swap(swap_id)).step != SwapStep.PLACED:
         assert await service.advance_swap_step(swap_id)
-    world.cloud.crash_on(2)
+    world.cloud.crash_on(1)
 
     await service.drive(swap_id)
     assert (await world.swap(swap_id)).step == SwapStep.PLACED
     await service.drive(swap_id)
 
     swap = await world.swap(swap_id)
-    assert swap.step == SwapStep.DONE and swap.old_subtitles_retired
+    assert swap.step == SwapStep.DONE
     assert world.cloud.files[new_subtitle].state == "live"
     assert world.cloud.files[new_subtitle].name == f"{OFFICIAL}.chs.ass"
 
@@ -728,7 +728,7 @@ async def test_a_stranger_under_the_official_name_is_never_retired_even_with_a_r
 
 async def test_raw_named_subtitles_of_the_new_release_take_the_official_name(world):
     """Review: ``[Group] Show - 06v2 [1080p].chs.ass`` kept its name; the media parser refused ``.ass``."""
-    subtitle = world.cloud.put(SEASON, f"{V2_NAME}.chs.ass", "0" * 40, size=99)
+    subtitle = world.cloud.put(SEASON, f"{V2_NAME}.chs.ass", V2_HASH, size=99)
     swap_id = await world.start("v2")
 
     await world.service().drive(swap_id)

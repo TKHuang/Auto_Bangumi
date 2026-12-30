@@ -1,4 +1,5 @@
 import type {
+  ApiMessage,
   LeftFiles,
   RenameConflict,
   ResolveResult,
@@ -302,6 +303,22 @@ export const useVersionCenterStore = defineStore('versionCenter', () => {
     }
   }
 
+  /** Give up a file its episode cannot use; what the server answered. */
+  async function letGo(
+    torrentId: number
+  ): Promise<{ ok: boolean; reply: ApiMessage }> {
+    retrying.value = true;
+    try {
+      const reply = await apiEpisodeVersions.letGoOfTorrent(torrentId);
+      return { ok: true, reply };
+    } catch (err) {
+      return { ok: false, reply: toVersionApiError(err) };
+    } finally {
+      await refreshConflicts({ force: true });
+      retrying.value = false;
+    }
+  }
+
   return {
     conflicts,
     renameConflicts,
@@ -325,5 +342,6 @@ export const useVersionCenterStore = defineStore('versionCenter', () => {
     applyDecisions,
     retryRenameConflicts,
     dismissLeftFiles,
+    letGo,
   };
 });

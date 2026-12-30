@@ -81,7 +81,6 @@ from module.domain.models.episode_version import (
 )
 from module.domain.models.ledger import CloudFile, DownloadAttempt, LedgerOp, LedgerStep
 from module.domain.models.torrent import (
-    RenameStatus,
     Torrent,
     TorrentState,
     normalize_hash,
@@ -298,6 +297,7 @@ async def _decide_downloader(
     shared = await TorrentRepository(session).get_hashes_owned_elsewhere([t.hash for t in known], set(card_ids))
     mine = [t for t in known if t.hash not in shared]
     await _owe(session, mine, arrived=arrived)
+    await TorrentRepository(session).nothing_to_settle([t.id for t in mine])
     members = await EpisodeVersionRepository(session).member_ids([t.id for t in mine])
     return (Owed(hashes=tuple(dict.fromkeys(t.hash for t in mine)), other_cards=len(shared)),
             {t.id for t in mine if t.downloaded or t.state is TorrentState.DOWNLOADING}, members)
@@ -357,9 +357,7 @@ async def remove_put_away(session: AsyncSession, torrent: Torrent, *, held: bool
     holding it in this lane, so no fetch can still bring it."""
     owed, _, members = await _decide_downloader(session, [torrent], [torrent.bangumi_id], arrived=held)
     await _files_go(session, members)
-    torrent.rename_status = RenameStatus.DONE
-    torrent.rename_conflict_target = torrent.rename_error = None
-    await session.flush()
+    await TorrentRepository(session).nothing_to_settle([torrent.id])
     return owed
 
 

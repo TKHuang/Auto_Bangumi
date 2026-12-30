@@ -20,8 +20,14 @@ An edit only writes what is wanted and marks the show's rows ``pending``
    ``pending`` and the next step settles them.
 
 So a step may stop anywhere: what a lost answer did is what the next one
-observes. What is left to do is told by ``rename_status`` alone; ``renamed_at``
-is when the episode was first there to watch and is never cleared.
+observes. What is left to do is told by ``rename_status``
+(``TorrentRepository.to_settle``); ``renamed_at`` is when the episode was first
+there to watch and is never cleared. A release another one has the episode of
+is written down as ``standby``, so a tick with nothing to do asks the
+downloader nothing.
+
+A subtitle never stands in the way of its video: with the video in place the
+episode is, and ``subtitle`` only says what is left beside it.
 
 A release is of the episode whose slot it is in, whatever an edit, the owner
 or an older program put it there for; one in no slot yet is read from the
@@ -94,7 +100,7 @@ MOVE_WAIT = 5.0
 _LOOK_EVERY = 0.25
 
 _original_names: dict[str, dict[int, str]] = {}
-"""What the ``.torrent`` of each complete torrent not yet settled lists; an
+"""What the ``.torrent`` of each complete torrent still to settle lists; an
 info-hash names one list of files for ever."""
 
 
@@ -167,6 +173,16 @@ class _Result:
     target: Optional[str] = None
     error: Optional[RenameError] = None
     count: int = 0
+    """How many videos have their name, for one in place."""
+    in_place: bool = False
+    """Its videos are where the rule says, under their names."""
+
+
+_STANDS_BY = _Result(RenameStatus.STANDBY)
+
+
+def _done(count: int) -> _Result:
+    return _Result(RenameStatus.DONE, count=count, in_place=True)
 
 
 def _conflict(target: str) -> _Result:
@@ -218,6 +234,8 @@ class RenamerService:
             await self.torrents.release_shared()
             due = await self.torrents.to_settle()
             await self.session.commit()
+        for info_hash in _original_names.keys() - {row.torrent.hash for row in due}:
+            del _original_names[info_hash]
         if not due:
             return
         held = await downloader.held_hashes(sorted({row.torrent.hash for row in due}))
@@ -456,6 +474,8 @@ class RenamerService:
                 step.results[unit.hash] = _conflict(got.clash)
             elif plan is not None and plan.kind is PlanKind.HOLD:
                 step.results[unit.hash] = _conflict(plan.official_path)
+            elif plan is not None and plan.kind in (PlanKind.STANDBY, PlanKind.SWAP):
+                step.results[unit.hash] = _STANDS_BY
             elif plan is None or plan.kind in (PlanKind.PLACE, PlanKind.ACTIVE):
                 to_name[unit.hash] = (unit, torrent, got)
         current: dict[FileRef, str] = {}
@@ -532,11 +552,11 @@ class RenamerService:
             if result is None:
                 continue
             plan = step.plans.get(unit.release)
-            if result.status is RenameStatus.DONE:
-                _original_names.pop(unit.hash, None)
-                if plan is not None:
-                    await self.planner.record_named(plan)
-            elif result.target is not None and plan is not None and plan.kind is PlanKind.PLACE:
+            if plan is None:
+                continue
+            if result.in_place:
+                await self.planner.record_named(plan)
+            elif result.target is not None and plan.kind is PlanKind.PLACE:
                 await self.planner.record_unmanaged(plan, result.target)
         for row in wanted.shared:
             await self.torrents.record_settled(
@@ -579,7 +599,7 @@ def _judge_gone(unit: _Unit, folders: Mapping[str, _Folder], step: _Step) -> Non
     )
     if in_place:
         step.there.add(unit.hash)
-    step.results[unit.hash] = _Result(RenameStatus.DONE, count=1) if in_place else _told(RenameError.NOT_HELD)
+    step.results[unit.hash] = _done(1) if in_place else _told(RenameError.NOT_HELD)
 
 
 def _judge_refused(
@@ -601,19 +621,30 @@ def _judge_named(
 ) -> Optional[_Result]:
     """What a torrent in place is after the renames; None when it is not
     settled yet."""
-    refs = [(info_hash, index) for index in (*names.videos, *sorted(set(names.names) - set(names.videos)))]
-    for ref in refs:
-        if ref in conflicts:
-            return _conflict(conflicts[ref])
-    for ref in refs:
-        if ref in failed:
-            return failed[ref]
+    stopped = {ref[1]: _conflict(name) for ref, name in conflicts.items() if ref[0] == info_hash}
+    stopped |= {ref[1]: result for ref, result in failed.items() if ref[0] == info_hash}
+    for index in names.videos:
+        if index in stopped:
+            return stopped[index]
     if torrent is None or torrent.moving or not torrent.complete or not same_folder(torrent.folder, path):
         return None
     now = {file.index: file.name for file in torrent.files}
-    if any(now.get(index) != name for index, name in names.names.items()):
+    left = {index for index, name in names.names.items() if now.get(index) != name}
+    if left & set(names.videos):
         return None
-    return _failed(names.error) if names.error is not None else _Result(RenameStatus.DONE, count=names.count)
+    if names.error not in (None, RenameError.SUBTITLE):
+        return _failed(names.error)
+    if left - stopped.keys():
+        return None
+    subtitles = [stopped[index] for index in sorted(left)]
+    if any(result.status is RenameStatus.ERROR for result in subtitles):
+        return _Result(RenameStatus.ERROR, error=RenameError.SUBTITLE, count=names.count, in_place=True)
+    if subtitles or names.error is not None:
+        # Its language cannot be told, or its name is taken: trying again
+        # changes neither.
+        taken = subtitles[0].target if subtitles else None
+        return _Result(RenameStatus.CONFLICT, taken, RenameError.SUBTITLE, names.count, in_place=True)
+    return _done(names.count)
 
 
 def _values(row: _Row, result: Optional[_Result], folder: Optional[str]) -> dict[str, Any]:
@@ -627,7 +658,7 @@ def _values(row: _Row, result: Optional[_Result], folder: Optional[str]) -> dict
     if (result.status, error) != (row.status, row.error):
         values |= {
             "rename_status": result.status, "rename_conflict_target": result.target, "rename_error": error}
-    if result.status is RenameStatus.DONE:
+    if result.in_place:
         values |= {
             "downloaded": True, "renamed_file_count": result.count,
             "renamed_at": func.coalesce(Torrent.renamed_at, datetime.now(timezone.utc)),

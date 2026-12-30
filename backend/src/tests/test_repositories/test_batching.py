@@ -8,11 +8,11 @@ import pytest
 import pytest_asyncio
 from sqlalchemy import event
 
-from module.domain.episode_versions import EpisodeKey
+from module.domain.episode_versions import EpisodeKey, HoldReason
 from module.domain.models.bangumi import Bangumi
 from module.domain.models.episode_version import SwapTrigger
 from module.domain.models.series import Series
-from module.domain.models.torrent import Torrent, TorrentState
+from module.domain.models.torrent import RenameStatus, Torrent, TorrentState
 from module.repositories import batching
 from module.repositories.bangumi import BangumiRepository
 from module.repositories.batching import in_chunks
@@ -60,6 +60,10 @@ async def world(db_session):
             slots[i % 4].id, torrent.id, "", facts(first_seen_at=T0 - timedelta(minutes=i))
         )
     await repo.create_swap(slots[2].id, 1, SwapTrigger.AUTO_UPGRADE)
+    for torrent in torrents[:5]:
+        torrent.rename_status = RenameStatus.CONFLICT
+    [held] = await repo.members_of_torrent(torrents[3].id)
+    await repo.hold_member(held.id, HoldReason.OTHER_GROUP, "", held.version)
     await db_session.commit()
     return series, bangumi, torrents, slots
 
@@ -84,9 +88,7 @@ async def reads(session, world):
         },
         "bangumi": sorted(await BangumiRepository(session).get_by_ids([b.id for b in bangumi])),
         "torrents": sorted(await version_center._Slots(session).torrents(member_list)),
-        "unversioned": await version_center.unversioned_conflict_ids(
-            session, [t.id for t in torrents] + [999]
-        ),
+        "not_renamed": sorted(t.id for t in await version_center.not_renamed(session)),
     }
 
 
@@ -98,7 +100,7 @@ async def test_chunked_reads_match_single_reads(db_session, world, monkeypatch):
     assert list(whole["members_of_slots"]) == [s.id for s in reversed(world[3])]
     assert all(len(v) == 2 for v in whole["members_of_slots"].values())
     assert whole["inflight"] == {world[3][2].id}
-    assert whole["unversioned"] == {999}
+    assert whole["not_renamed"] == sorted(world[2][i].id for i in (0, 1, 2, 4))
     assert [len(v) for v in whole["visible"].values()] == [2, 2, 3]
 
 
@@ -129,9 +131,6 @@ async def test_more_ids_than_sqlite_binds_in_one_statement(db_session, world):
     assert await repo.inflight_slot_ids(HUGE) == {world[3][2].id}
     assert len(await TorrentRepository(db_session).card_episodes(HUGE)) == len(HUGE)
     assert len(await BangumiRepository(db_session).get_by_ids(HUGE)) == 3
-    assert await version_center.unversioned_conflict_ids(db_session, list(HUGE)) == set(HUGE) - {
-        t.id for t in world[2]
-    }
     await repo.delete_members(HUGE)
     assert all(v == [] for v in (await repo.members_of_slots(slot_ids)).values())
 

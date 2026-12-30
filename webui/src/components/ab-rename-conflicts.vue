@@ -8,7 +8,10 @@ const props = defineProps<{
   busy: boolean;
 }>();
 
-const emit = defineEmits<{ (e: 'retry', torrentIds: number[]): void }>();
+const emit = defineEmits<{
+  (e: 'retry', torrentIds: number[]): void;
+  (e: 'letGo', torrentId: number): void;
+}>();
 
 const { t, returnUserLangText } = useMyI18n();
 
@@ -60,11 +63,18 @@ const REASONS = [
   'shared',
 ];
 
-function errorText(conflict: RenameConflict) {
-  return conflict.error && REASONS.includes(conflict.error)
-    ? t(`versions.rename.error.${conflict.error}`)
-    : t('versions.rename.error.unknown');
+function errorText({ status, error }: RenameConflict) {
+  if (!error || !REASONS.includes(error)) {
+    return t('versions.rename.error.unknown');
+  }
+  return error === 'subtitle' && status === 'conflict'
+    ? t('versions.rename.error.subtitle_waits')
+    : t(`versions.rename.error.${error}`);
 }
+
+/** No retry puts it in place: its torrent is gone, or another show's card names it. */
+const isLost = ({ status, error }: RenameConflict) =>
+  status === 'conflict' && (error === 'not_held' || error === 'shared');
 
 const isTakenName = ({ status, error }: RenameConflict) =>
   status === 'conflict' && error === null;
@@ -148,6 +158,10 @@ function runText(run: RenameRetryRun) {
             >
               {{ $t('versions.rename.error_label') }}
               <span class="rc-item__error">{{ errorText(row.conflict) }}</span>
+              <template v-if="row.conflict.conflict_target">
+                {{ $t('versions.rename.target') }}
+                <code>{{ row.conflict.conflict_target }}</code>
+              </template>
             </div>
             <div v-else class="rc-item__target">
               {{ $t('versions.rename.target') }}
@@ -173,6 +187,16 @@ function runText(run: RenameRetryRun) {
             @click="retry([row])"
           >
             {{ $t('versions.rename.retry') }}
+          </button>
+          <button
+            v-if="isLost(row.conflict)"
+            type="button"
+            class="vs-btn vs-btn--ghost vs-btn--small"
+            data-testid="rename-let-go"
+            :disabled="busy"
+            @click="emit('letGo', row.conflict.torrent_id)"
+          >
+            {{ $t('versions.rename.let_go') }}
           </button>
         </li>
       </ul>

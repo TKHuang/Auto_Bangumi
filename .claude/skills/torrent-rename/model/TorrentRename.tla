@@ -19,13 +19,19 @@
                  may be lost whether qBittorrent took it or not
      MoveLands   qBittorrent moves the files, in its own time
      StepNames   _name_folder: torrents_rename_file, only for a complete
-                 torrent in its folder; refused, taken, or the answer lost
+                 torrent in its folder; refused, taken, or the answer lost.
+                 A release whose episode another one has (taken) keeps its
+                 name and stands by
      StepLooks   held() again: _judge_named, _judge_gone, _judge_refused say
                  what is there, never what was asked for
      StepWrites  _record: one turn that finds the versions as StepReads read
                  them, or writes nothing (ChecksVersions)
      Crash       the app stops after any call; nothing was written
+   A tick settles what is Due (repositories/torrent.py to_settle).
    Retry a conflict or error, rename again: ask_to_settle / PENDING.
+   Another release takes the episode while this one never had it (OtherPlaced)
+   and may lose it again: gone from qBittorrent, let go of, or its swap failed
+   (OtherGone).
 
    The title stands for title, season and year: they name the folder and the
    file. The offset counts regular episodes only (domain/episode_naming.py
@@ -37,18 +43,26 @@ CONSTANTS
     Titles, Offsets, MaxEdits,
     ChecksVersions,  \* _record writes only while the show is as it was read
                      \* (FALSE: the write trusts what the step read)
-    OneOffsetRule    \* names count the offset as the slots do (FALSE: the
+    OneOffsetRule,   \* names count the offset as the slots do (FALSE: the
                      \* code before, whose names moved specials too)
+    RecordsStandby,  \* what the settle decided of a release that stands by is
+                     \* written down (FALSE: the code before, which left it
+                     \* pending)
+    WakesStandby     \* one that stands by is due once its episode has no
+                     \* file in use (FALSE: only an edit asks again)
 
 Raw == <<0, 0>>
 Names == {Raw} \cup (Titles \X Offsets)
 
 VARIABLES title, offset, version, special,   \* what is wanted, of what
+          taken,                             \* another release has the episode
           status, renamedAt, wasDone,        \* the torrent row
+          stood,                             \* a step saw it stand by, and
+                                             \* nothing asked again since
           held, complete, folder, moving, file,  \* qBittorrent and the disk
           step, want, seen, out              \* the settle step under way
-wanted == <<title, offset, version, special>>
-row == <<status, renamedAt, wasDone>>
+wanted == <<title, offset, version, special, taken>>
+row == <<status, renamedAt, wasDone, stood>>
 disk == <<held, complete, folder, moving, file>>
 settle == <<step, want, seen, out>>
 vars == <<wanted, row, disk, settle>>
@@ -61,8 +75,8 @@ NameNumber == IF special /\ OneOffsetRule THEN 0 ELSE offset
 
 Init ==
     /\ title \in Titles /\ offset \in Offsets /\ version = 0
-    /\ special \in BOOLEAN
-    /\ status = "pending" /\ renamedAt = FALSE /\ wasDone = FALSE
+    /\ special \in BOOLEAN /\ taken \in BOOLEAN
+    /\ status = "pending" /\ renamedAt = FALSE /\ wasDone = FALSE /\ stood = FALSE
     /\ held = TRUE /\ complete \in BOOLEAN
     /\ folder = title /\ moving = 0 /\ file = Raw
     /\ NoStep
@@ -72,21 +86,32 @@ Init ==
 EditSaves(t, o) ==
     /\ version < MaxEdits /\ <<t, o>> # <<title, offset>>
     /\ title' = t /\ offset' = o /\ version' = version + 1
-    /\ status' = "pending"
-    /\ UNCHANGED <<special, renamedAt, wasDone, disk, settle>>
+    /\ status' = "pending" /\ stood' = FALSE
+    /\ UNCHANGED <<special, taken, renamedAt, wasDone, disk, settle>>
 
 RenameAgain ==
-    /\ status = "done" /\ status' = "pending"
+    /\ status \in {"done", "standby"} /\ status' = "pending" /\ stood' = FALSE
     /\ UNCHANGED <<wanted, renamedAt, wasDone, disk, settle>>
 
 RetryConflict ==
     /\ status \in {"conflict", "error"} /\ status' = "pending"
-    /\ UNCHANGED <<wanted, renamedAt, wasDone, disk, settle>>
+    /\ UNCHANGED <<wanted, renamedAt, wasDone, stood, disk, settle>>
 
 \* The torrent leaves qBittorrent, its files stay on the disk.
 Forgotten ==
     /\ held /\ complete /\ held' = FALSE /\ moving' = 0
     /\ UNCHANGED <<wanted, row, complete, folder, file, settle>>
+
+(* ---- the other releases of the episode ---- *)
+
+\* Placed by a step or a swap of this show, so by no other step under way.
+OtherPlaced ==
+    /\ step = "idle" /\ ~taken /\ ~wasDone /\ taken' = TRUE
+    /\ UNCHANGED <<title, offset, version, special, row, disk, settle>>
+
+OtherGone ==
+    /\ taken /\ taken' = FALSE /\ stood' = FALSE
+    /\ UNCHANGED <<title, offset, version, special, status, renamedAt, wasDone, disk, settle>>
 
 (* ---- qBittorrent ---- *)
 
@@ -102,8 +127,13 @@ MoveLands ==
 
 InPlace == folder = want[1] /\ moving = 0
 
+\* What a tick asks qBittorrent about: with nothing due it asks nothing.
+Due ==
+    \/ status \in {"pending", "error"}
+    \/ WakesStandby /\ status = "standby" /\ ~taken
+
 StepReads ==
-    /\ step = "idle" /\ status \in {"pending", "error"}
+    /\ step = "idle" /\ Due
     /\ held \/ renamedAt
     /\ step' = "read" /\ want' = <<title, NameNumber>> /\ seen' = version /\ out' = "none"
     /\ UNCHANGED <<wanted, row, disk>>
@@ -117,7 +147,9 @@ StepMoves ==
 
 StepNames ==
     /\ step = "moved" /\ step' = "named"
-    /\ IF held /\ InPlace /\ complete /\ file # want
+    /\ IF held /\ InPlace /\ complete /\ taken
+       THEN UNCHANGED file /\ out' = "standby"
+       ELSE IF held /\ InPlace /\ complete /\ file # want
        THEN \/ file' = want /\ out' = "none"
             \/ UNCHANGED file /\ out' \in {"none", "conflict", "error"}
        ELSE /\ UNCHANGED file
@@ -140,9 +172,10 @@ StepEnds == step' = "idle" /\ want' = Raw /\ seen' = 0 /\ out' = "none"
 StepWrites ==
     /\ step = "looked" /\ StepEnds
     /\ IF out # "none" /\ (ChecksVersions => seen = version)
-       THEN /\ status' = out
+       THEN /\ status' = IF out = "standby" /\ ~RecordsStandby THEN status ELSE out
             /\ renamedAt' = (renamedAt \/ out = "done")
             /\ wasDone' = (wasDone \/ out = "done")
+            /\ stood' = (out = "standby" /\ taken)
        ELSE UNCHANGED row
     /\ UNCHANGED <<wanted, disk>>
 
@@ -153,6 +186,7 @@ Crash ==
 Next ==
     \/ \E t \in Titles, o \in Offsets : EditSaves(t, o)
     \/ RenameAgain \/ RetryConflict \/ Forgotten
+    \/ OtherPlaced \/ OtherGone
     \/ Completes \/ MoveLands
     \/ StepReads \/ StepMoves \/ StepNames \/ StepLooks \/ StepWrites \/ Crash
 
@@ -160,11 +194,11 @@ Next ==
 
 TypeOK ==
     /\ title \in Titles /\ offset \in Offsets /\ version \in 0..MaxEdits
-    /\ special \in BOOLEAN
-    /\ status \in {"pending", "done", "conflict", "error"}
+    /\ special \in BOOLEAN /\ taken \in BOOLEAN /\ stood \in BOOLEAN
+    /\ status \in {"pending", "done", "standby", "conflict", "error"}
     /\ folder \in Titles /\ moving \in {0} \cup Titles /\ file \in Names
     /\ step \in {"idle", "read", "moved", "named", "looked"}
-    /\ want \in Names /\ out \in {"none", "done", "conflict", "error"}
+    /\ want \in Names /\ out \in {"none", "done", "standby", "conflict", "error"}
 
 \* A torrent marked done has its files in the show's folder ...
 DoneInTheFolder ==
@@ -178,8 +212,15 @@ DoneNamedForTheRule ==
 \* An episode that could be watched never loses the time it first could.
 WatchableStays == wasDone => renamedAt
 
+\* A release seen to stand by is not looked at again until something asks.
+DecidedOnce == stood => ~Due
+
+\* ... and is not left behind once its episode has no file in use.
+StandbyTakesOver == status = "standby" /\ ~taken => Due
+
 \* Witnesses, expected to fail: each of these states is reachable.
 NeverDone == status # "done"
 NeverDoneAfterTwoEdits == ~(status = "done" /\ wasDone /\ version = 2)
 NeverDoneWithoutTheTorrent == ~(status = "done" /\ ~held /\ version > 0)
+NeverStandsBy == status # "standby"
 =============================================================================

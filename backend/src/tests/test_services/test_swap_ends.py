@@ -10,6 +10,7 @@ from datetime import datetime
 import pytest
 from sqlalchemy import update
 
+from module.conf import settings
 from module.domain.models.episode_version import (
     FINISHED_SWAP_STEPS,
     MemberFileState,
@@ -21,9 +22,14 @@ from module.repositories.episode_version import EpisodeVersionRepository
 from module.repositories.torrent import TorrentRepository
 from module.services import bangumi_rules, version_center
 from module.services.bangumi_merge import merge_and_commit
-from module.services.downloader.interface import DownloaderRefused, RenameOutcome
+from module.services.downloader.interface import (
+    DownloaderRefused,
+    DownloaderUnsupported,
+    RenameOutcome,
+)
 from module.services.shown import Shown
-from tests.show_rig import LIBRARY, Died
+from module.services.version_swap import VersionSwapService, version_policy
+from tests.show_rig import FOREIGN, LIBRARY, Died
 
 V1, V2, V3 = "[Group] Show - 06 [1080P]", "[Group] Show - 06v2 [1080P]", "[Group] Show - 06v3 [1080P]"
 OFFICIAL = "Show/Season 1/Show S01E06.mkv"
@@ -329,6 +335,96 @@ async def test_a_downloader_that_does_not_answer_never_ends_a_swap(rig, monkeypa
         assert (await rig.swaps())[0].step == SwapStep.OLD_RETIRED
     await ticks(rig)
     assert rig.disk() == {OFFICIAL: "v2"}
+
+
+# A step the downloader cannot do at all
+
+
+SEASON = "Show/Season 1"
+
+
+async def test_a_subtitle_of_the_owners_beside_the_new_release_never_locks_the_show(rig):
+    """The swap took a file of no torrent for one of v2's, which qBittorrent
+    cannot rename, and stayed at ``placed``: every edit answered 409."""
+    [card], _ = await first_version(rig)
+    rig.put(f"{LIBRARY}/{SEASON}", f"{V2}.chs.ass")
+    await rig.release(card, V2, minutes=60, label="v2")
+    await ticks(rig)
+
+    assert [(s.step, s.error_code) for s in await rig.swaps()] == [(SwapStep.DONE, None)]
+    assert rig.in_folder(SEASON) == {"Show S01E06.mkv": "v2", f"{V2}.chs.ass": FOREIGN}
+    answer = await rig.edit(card, official_title="New Show")
+    assert answer.status_code == 200, answer.msg_en
+
+
+@pytest.mark.parametrize("calls", [("place_file",), ("retire_file",), ("list_folder",),
+                                   ("list_folder", "retire_file", "place_file")], ids="+".join)
+async def test_what_the_downloader_cannot_do_ends_the_swap(rig, monkeypatch, calls):
+    [card], v1 = await first_version(rig)
+    v2 = await rig.release(card, V2, minutes=60, label="v2")
+
+    def cannot(name):
+        do = getattr(rig.downloader.inner, name)
+
+        async def call(*args, **kwargs):
+            if any(s.step not in (SwapStep.REQUESTED, *FINISHED_SWAP_STEPS) for s in await rig.swaps()):
+                raise DownloaderUnsupported(name)
+            return await do(*args, **kwargs)
+
+        return call
+
+    for name in calls:
+        monkeypatch.setattr(rig.downloader.inner, name, cannot(name))
+    await ticks(rig)
+
+    assert [s.step for s in await rig.swaps() if s.step not in FINISHED_SWAP_STEPS] == []
+    answer = await rig.edit(card, offset=1)
+    assert answer.status_code == 200, answer.msg_en
+    await ticks(rig)
+    found = rig.in_folder(SEASON)
+    in_use = {(await rig.member(t)).id: label for t, label in ((v1, "v1"), (v2, "v2"))}
+    assert found["Show S01E07.mkv"] == in_use[(await rig.slot(v2)).active_member_id]
+
+
+@pytest.mark.parametrize("owners", [False, True])
+async def test_a_release_with_subtitles_is_replaced_as_a_whole(rig, owners):
+    """v1's torrent of a video and its subtitles was refused, so no newer
+    version ever took its place. The owner's own subtitle stays."""
+    [card] = await rig.show()
+    v1 = await rig.release(card, V1, [f"{V1}.mkv", f"{V1}.sc.ass", f"{V1}.tc.ass"], root="v1", label="v1")
+    await rig.tick()
+    assert set(rig.in_folder(SEASON)) == {"Show S01E06.mkv", "Show S01E06.zh.ass", "Show S01E06.zh-tw.ass"}
+    if owners:
+        rig.put(f"{LIBRARY}/{SEASON}", "Show S01E06.en.ass")
+    v2 = await rig.release(card, V2, [f"{V2}.mkv", f"{V2}.zh.ass"], root="v2", minutes=60, label="v2")
+    await ticks(rig)
+
+    assert [(s.step, s.error_code) for s in await rig.swaps()] == [(SwapStep.DONE, None)]
+    assert rig.in_folder(SEASON) == {"Show S01E06.mkv": "v2", "Show S01E06.zh.ass": "v2"} | (
+        {"Show S01E06.en.ass": FOREIGN} if owners else {})
+    assert [(await rig.member(t)).file_state for t in (v1, v2)] == [MemberFileState.TRASHED, MemberFileState.READY]
+
+
+async def test_old_version_names_are_put_right_beside_a_subtitle_of_the_owners(rig):
+    """One name the downloader cannot give stopped the whole pass on every tick."""
+    [card] = await rig.show()
+    folder = f"{LIBRARY}/{SEASON}"
+    for ep, own in ((6, False), (7, True)):
+        name = f"[Group] Show - {ep:02d}v2 [1080P]"
+        await rig.release(card, name, label=f"ep{ep}")
+        await rig.tick()
+        [torrent] = [t for t in rig.client.torrents.values() if t.names == [f"Show S01E{ep:02d}.mkv"]]
+        torrent.names = [f"Show S01E{ep:02d}v2.mkv"]
+        rig.client.disk[f"{folder}/{torrent.names[0]}"] = rig.client.disk.pop(f"{folder}/Show S01E{ep:02d}.mkv")
+        if not own:
+            rig.put(folder, f"Show S01E{ep:02d}v2.chs.ass")
+    async with rig.maker() as s:
+        renamed = await VersionSwapService(
+            s, rig.downloader, version_policy(settings.bangumi_manage)).converge_legacy_names()
+
+    assert sorted(renamed) == ["Show S01E06.mkv", "Show S01E07.mkv"]
+    assert rig.in_folder(SEASON) == {
+        "Show S01E06.mkv": "ep6", "Show S01E07.mkv": "ep7", "Show S01E06v2.chs.ass": FOREIGN}
 
 
 # The file in use is not in its place

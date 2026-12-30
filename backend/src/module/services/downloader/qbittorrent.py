@@ -51,7 +51,13 @@ from qbittorrentapi.exceptions import (
 
 from module.concurrency.mutation import downloader_change, downloader_read
 from module.conf import settings
-from module.domain.show_layout import is_relative, one_form, same_folder
+from module.domain.show_layout import (
+    is_relative,
+    is_subtitle,
+    is_video,
+    one_form,
+    same_folder,
+)
 from module.domain.torrent_manifest import original_paths
 from module.domain.value_objects import folder_below
 
@@ -423,8 +429,9 @@ class QBittorrentDownloader:
         return {str(torrent["hash"]).lower(): str(torrent.get("state", "unknown")) for torrent in torrents}
 
     # qBittorrent removes a file only with its torrent, and knows only the
-    # files of its torrents. So a file is one single-file torrent: its id is
-    # the torrent hash, and retiring it deletes that torrent with its file.
+    # files of its torrents. So the id of a file is its torrent's hash, and a
+    # release, one video with the subtitles that came with it, is retired as
+    # a whole. A torrent with several videos is several releases: never.
 
     async def _files(self, torrent_hash: str) -> list[Any] | None:
         """None when qBittorrent does not hold the torrent."""
@@ -553,25 +560,32 @@ class QBittorrentDownloader:
         if not held:
             return RetireOutcome.ALREADY_GONE, None
         info, files = held[0]
-        if len(files) != 1:
+        release, away = _held_files(files), f"{torrent_hash}.old"
+        videos = [file for file in release if is_video(file.name) or file.name == away]
+        if len(videos) != 1:
             return RetireOutcome.UNSUPPORTED, None
-        [file] = files
-        away = f"{torrent_hash}.old"
-        folder, name = _folder(info), str(file.get("name", ""))
+        [video] = videos
+        folder = _folder(info)
         if (
             not same_folder(folder, target.folder)
-            or name not in (target.name, away)
-            or (target.size is not None and int(file.get("size", 0) or 0) != target.size)
-            or await self._of_others({f"{folder}/{name}"}, {torrent_hash})
+            or video.name not in (target.name, away)
+            or (target.size is not None and video.size != target.size)
+            or await self._of_others({f"{folder}/{file.name}" for file in release}, {torrent_hash})
         ):
             return RetireOutcome.REFUSED, None
-        # Not seen going, the late delete must not find the file that takes
-        # ``target.name`` next. A rerun finds the old one under ``away``.
-        if name != away and await self._names_in(folder) is None:
-            if not await self._rename(torrent_hash, folder, 0, name, away):
-                raise DownloaderRefused(f"qBittorrent did not set {target.name} aside")
-            name = away
-        deleted = await self._delete({torrent_hash: [f"{folder}/{name}"]})
+        names = {file.index: file.name for file in release}
+        # Not seen going, the late delete must not find the files that take
+        # these names next. A rerun finds the old ones set aside.
+        if await self._names_in(folder) is None:
+            for file in release:
+                named = file is video and file.name != away or is_subtitle(file.name) and "/" not in file.name
+                if not named:
+                    continue
+                aside = away if file is video else f"{torrent_hash}-{file.index}.old"
+                if not await self._rename(torrent_hash, folder, file.index, file.name, aside):
+                    raise DownloaderRefused(f"qBittorrent did not set {file.name} aside")
+                names[file.index] = aside
+        deleted = await self._delete({torrent_hash: [f"{folder}/{name}" for name in names.values()]})
         if deleted.held or deleted.there:
             raise DownloaderRefused(f"qBittorrent still has {target.name} after deleting it")
         return RetireOutcome.RETIRED, torrent_hash

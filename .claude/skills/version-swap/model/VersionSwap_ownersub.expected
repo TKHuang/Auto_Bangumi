@@ -1,0 +1,4 @@
+# Before the fix in _placed: a subtitle was taken for the new release's by its
+# name, so one the owner had put there was renamed.
+LeavesTheOwnersSubtitle fail
+AlwaysEnds pass

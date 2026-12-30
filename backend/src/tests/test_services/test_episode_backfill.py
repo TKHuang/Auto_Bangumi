@@ -159,15 +159,29 @@ class TestBackfill:
         assert await _members(db_session) == {}
 
     async def test_blocked_episodes_stay_in_rename_conflicts(self, db_session, prod_like):
-        from module.services.version_center import unversioned_conflict_ids
-
-        ids = {key: prod_like[key].id for key in ("gb04", "gb05", "cw_v2")}
+        from module.services.version_center import not_renamed
         await backfill_episode_slots(db_session, POLICY, rename_method="advance")
         await db_session.commit()
 
-        listed = await unversioned_conflict_ids(db_session, list(ids.values()))
+        assert {row.id for row in await not_renamed(db_session)} == {prod_like[key].id for key in ("gb04", "gb05")}
 
-        assert listed == {ids["gb04"], ids["gb05"]}
+    async def test_a_blocked_release_that_only_stands_by_waits_for_nobody(self, db_session, prod_like):
+        from module.services.version_center import not_renamed
+
+        older = _torrent(await db_session.get(Bangumi, prod_like["gb03"].bangumi_id), GRAND_BLUE.format(ep="03"),
+                         RenameStatus.CONFLICT, minutes=5, mikan_subgroup_id=583)
+        older.rename_conflict_target = "碧蓝之海 第三季 S01E03.mp4"
+        db_session.add(older)
+        await db_session.commit()
+
+        report = await backfill_episode_slots(db_session, POLICY, rename_method="advance")
+        await db_session.commit()
+        await db_session.refresh(older)
+
+        member, slot = (await _members(db_session))[older.id]
+        assert sum(report.standby.values()) == 1 and member.hold_reason is None and slot.active_member_id != member.id
+        assert (older.rename_status, older.rename_conflict_target) == (RenameStatus.STANDBY, None)
+        assert older.id not in {row.id for row in await not_renamed(db_session)}
 
 
 def _snapshot(members):

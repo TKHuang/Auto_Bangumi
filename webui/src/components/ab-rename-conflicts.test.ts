@@ -60,6 +60,48 @@ describe('files not renamed', () => {
     expect(wrapper.findAll('.rc-group__why')).toHaveLength(0);
   });
 
+  it.each(['not_held', 'shared'])(
+    'offers to let a %s file go',
+    async (error) => {
+      const wrapper = mountList([
+        { ...row(13, 'conflict', error), conflict_target: null },
+      ]);
+
+      await wrapper.get('[data-testid="rename-let-go"]').trigger('click');
+
+      expect(wrapper.emitted('letGo')).toEqual([[13]]);
+    }
+  );
+
+  it.each([
+    ['conflict', null],
+    ['conflict', 'subtitle'],
+    ['error', 'move'],
+    ['error', 'downloader'],
+  ] as const)('lets no %s of %s go', (status, error) => {
+    const wrapper = mountList([row(14, status, error)]);
+
+    expect(wrapper.find('[data-testid="rename-let-go"]').exists()).toBe(false);
+  });
+
+  it('says that the video is in place when only a subtitle has no name', () => {
+    const wrapper = mountList([
+      {
+        ...row(15, 'conflict', 'subtitle'),
+        conflict_target: '令和的斑小姐 S01E10.zh.ass',
+      },
+      row(16, 'error', 'subtitle'),
+    ]);
+
+    const waits = wrapper.get('[data-testid="rename-conflict-15"]').text();
+    expect(waits).toContain('视频已经就位，不用处理');
+    expect(waits).toContain('令和的斑小姐 S01E10.zh.ass');
+    expect(waits).not.toContain('会自动再试');
+    expect(wrapper.get('[data-testid="rename-conflict-16"]').text()).toContain(
+      '会自动再试'
+    );
+  });
+
   it('names the taken file for a conflict and explains both kinds in one group', () => {
     const wrapper = mountList([row(10, 'conflict'), row(12, 'error', 'nope')]);
 

@@ -1,0 +1,4 @@
+# Before the fix in qbittorrent.py retire_file: a torrent of a video and its
+# subtitles was refused as more than one file, so that release was never replaced.
+SidecarsAreNoReason fail
+FailedKeepsTheOld pass

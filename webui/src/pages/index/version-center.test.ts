@@ -35,6 +35,7 @@ vi.mock('@/api/episode-versions', () => ({
     retryRenameConflict: vi.fn(),
     listLeftFiles: vi.fn(),
     dismissLeftFiles: vi.fn(),
+    letGoOfTorrent: vi.fn(),
   },
 }));
 vi.mock('@/api/ledger', () => ({
@@ -737,6 +738,36 @@ describe('skipped renames', () => {
     expect(row.text()).toContain('幼女战记 第二季 S01E03.mp4');
     expect(row.find('[data-testid="rename-run"]').exists()).toBe(false);
   });
+
+  it.each([
+    ['success', false],
+    ['warning', true],
+  ] as const)(
+    'lets a lost file go, shows the answer as a %s and reads the list again',
+    async (tone, refused) => {
+      const lost = {
+        ...skippedRenames()[0],
+        conflict_target: null,
+        error: 'not_held',
+      };
+      api.listRenameConflicts.mockResolvedValue([lost]);
+      const answer = { msg_en: 'answer', msg_zh: '回答' };
+      if (refused) api.letGoOfTorrent.mockRejectedValue(answer);
+      else api.letGoOfTorrent.mockResolvedValue(answer);
+      const wrapper = mountPage();
+      await flushPromises();
+      api.listRenameConflicts.mockResolvedValue([]);
+
+      await wrapper.get('[data-testid="rename-let-go"]').trigger('click');
+      await flushPromises();
+
+      expect(api.letGoOfTorrent.mock.calls).toEqual([[11]]);
+      expect(useMessage()[tone]).toHaveBeenCalledWith('回答');
+      expect(wrapper.find('[data-testid="conflicts-empty"]').exists()).toBe(
+        true
+      );
+    }
+  );
 
   it('says once that torrents removed elsewhere are no longer listed', async () => {
     const notFound = { status: 404, msg_en: 'gone', msg_zh: '找不到' };

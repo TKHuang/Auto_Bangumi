@@ -238,22 +238,19 @@ async def list_rename_conflicts(
     bangumi_id: Optional[int] = Query(default=None),
     session: AsyncSession = Depends(get_db_session),
 ):
-    """List torrents that were not renamed: skipped on a name collision
-    (``status`` ``conflict``) or failed (``status`` ``error``, with the reason
-    in ``error``).
+    """List torrents whose files are not in place under their names, less the
+    held releases ``GET /bangumi/version-conflicts`` lists: ``status``
+    ``error`` is tried again on every rename tick, ``conflict`` waits for the
+    owner. ``error`` says why; without one ``conflict_target`` is the name
+    another file has.
 
-    A conflict stays on ``rename_status=CONFLICT`` and the auto-renamer
-    will NOT retry it; an error is retried on every rename tick. The user must either delete one of the duplicates
-    (``DELETE /bangumi/torrent/{torrent_id}``), tweak the bangumi rule so the
-    targets no longer collide, or call
-    ``POST /bangumi/rename-conflicts/{torrent_id}/retry`` to ask the renamer
-    to try again on the next tick.
+    The ways out: move the file that has the name away, then
+    ``POST /bangumi/rename-conflicts/{torrent_id}/retry``; for ``not_held``
+    and ``shared``, ``POST .../{torrent_id}/let-go``, or for ``not_held``
+    ``POST /bangumi/torrent/download``. ``subtitle`` stops nothing.
     """
-    torrent_repo = TorrentRepository(session)
     bangumi_repo = BangumiRepository(session)
-    rows = await torrent_repo.get_rename_conflicts(bangumi_id)
-    unversioned = await version_center.unversioned_conflict_ids(session, [row.id for row in rows])
-    rows = [row for row in rows if row.id in unversioned]
+    rows = await version_center.not_renamed(session, bangumi_id)
 
     bangumi_titles: dict[int, str] = {}
     for row in rows:
@@ -329,6 +326,15 @@ async def list_left_files(session: AsyncSession = Depends(get_db_session)):
 async def dismiss_left_files(info_hash: str, session: AsyncSession = Depends(get_db_session)):
     """The owner needs no more word of these files; nothing is deleted."""
     return u_response(await download_removal.dismiss_left_files(session, info_hash))
+
+
+@router.post(
+    path="/rename-conflicts/{torrent_id}/let-go",
+    dependencies=[Depends(get_current_user)],
+)
+async def let_go_of_torrent(torrent_id: int, session: AsyncSession = Depends(get_db_session)):
+    """The file is lost to its episode: the next complete release takes its place."""
+    return u_response(await version_center.let_go(session, torrent_id))
 
 
 @router.post(

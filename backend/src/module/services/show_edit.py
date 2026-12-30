@@ -8,19 +8,28 @@ after a change of the folder, and every torrent of every card is ``pending``
 until the settle (``services/renamer.py``) read its files back in place. With
 PikPak the same edit opens a RELOCATE op (``services/relocate.py``); both are
 refused for the same reasons, in the same words.
+
+Older programs moved and named the files in the request, pinned the new folder
+on the edited card and left the slots with the old names. ``unpin_shows`` puts
+the rows of such a show where an edit leaves them now.
 """
 
 from __future__ import annotations
 
+import logging
+import re
 from collections import Counter
 from dataclasses import replace
+from typing import Optional
 
 from sqlalchemy import update
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from module.concurrency.mutation import serialized
 from module.domain.models.bangumi import Bangumi
-from module.domain.relocate import SlotFacts, relocate_blocks
-from module.domain.show_layout import name_after_edit
+from module.domain.models.series import Series
+from module.domain.relocate import Block, SlotFacts, relocate_blocks
+from module.domain.show_layout import name_after_edit, same_folder
 from module.domain.value_objects import ResponseModel, gen_root_path
 from module.repositories.bangumi import BangumiPatch, BangumiRepository, SeriesPatch
 from module.repositories.episode_version import EpisodeVersionRepository
@@ -29,6 +38,11 @@ from module.repositories.torrent import TorrentRepository
 from module.services.episode_slots import seat_show
 from module.services.relocate import Edit, RelocateService, _blocked, _changed, _refusal
 
+logger = logging.getLogger(__name__)
+
+_SHOW_FOLDER = re.compile(r"((?:[A-Za-z]:)?[/\\]+[^/\\].*?)[/\\]+Season (\d+)[/\\]*")
+"""``<folder of the show>/Season <n>``: absolute, and with a folder above it."""
+
 
 async def edit_show(
     session: AsyncSession, row: Bangumi, edit: Edit, columns: dict, series_fields: dict, *,
@@ -36,27 +50,13 @@ async def edit_show(
 ) -> ResponseModel | int:
     """Inside the caller's turn: how many downloads the settle has to put in
     place, or the refusal with nothing written. Commits either way."""
-    series, slots = row.series, EpisodeVersionRepository(session)
+    series = row.series
     refusal = await _refused(session, row, edit, library)
     if refusal is not None:
         await session.commit()
         return refusal
-    await seat_show(session, series, method)
-    delta = edit.offset - (row.offset or 0)
-    rows = await slots.list_slots(series.id)
-    cards_of = await slots.member_cards([slot.id for slot in rows])
-    owners = {slot.id: cards_of.get(slot.id, {row.id}) for slot in rows}
-    facts = [SlotFacts(slot.id, slot.season, slot.episode_key, shifts=row.id in owners[slot.id]) for slot in rows]
-    # A slot an earlier season edit left behind takes the season of the show
-    # again, unless another slot has that episode then.
-    targets = Counter(fact.key_after(delta) for fact in facts)
-    blocks = relocate_blocks(
-        [replace(fact, season=series.season) if targets[fact.key_after(delta)] == 1 else fact for fact in facts],
-        series_season=series.season, delta=delta,
-        offset_shared=any(
-            row.id in owners[fact.slot_id] and len(owners[fact.slot_id]) > 1 and fact.key_after(delta) != fact.key
-            for fact in facts),
-    )
+    moves, blocks = await _slots_after(session, series, edit.title, edit.season, method,
+                                       card=row.id, delta=edit.offset - (row.offset or 0))
     if blocks:
         await session.rollback()
         return _blocked(blocks)
@@ -67,26 +67,112 @@ async def edit_show(
         fields["root_path"] = _root(row, edit, library)
         if row.path_override is not None:
             columns = columns | {"path_override": None}
-    moves = []
-    for slot, fact in zip(rows, facts):
-        key = fact.key_after(delta) or slot.episode_key
-        name = name_after_edit(slot.official_name, (slot.season, slot.episode_key), edit.title,
-                               (edit.season, key), method)
-        if (slot.season, slot.episode_key, slot.official_name) != (edit.season, key, name):
-            moves.append((slot.id, edit.season, key, name))
     if not await BangumiRepository(session).update_if_unchanged(
             row, BangumiPatch(**columns), SeriesPatch(**fields)):
         await session.rollback()
         return _changed()
-    if edit.moves_location:
+    waiting = await _hand_to_the_settle(session, series, moves, unpin=edit.moves_location)
+    await session.commit()
+    return waiting
+
+
+async def unpin_shows(session: AsyncSession, method: str) -> None:
+    """On every start with qBittorrent, before anything else acts on a show:
+    the folder an older program pinned becomes the show's own, its slots get
+    the keys and names of the show as it is now, and the settle looks at all
+    its files again, as after an edit. One turn per show, and the pins go in
+    it: what a crash leaves is done on the next start, and what is done has no
+    pin. A show it cannot be done for stays as it was, pinned, with its
+    versions unmanaged.
+
+    The feed goes on finding the show by the title it had: only an edit by the
+    owner changes ``normalized_title``."""
+    for series_id in await SeriesRepository(session).pinned():
+        async with serialized(session):
+            try:
+                kept = await _unpin(session, series_id, method)
+            except Exception:
+                await session.rollback()
+                logger.exception("[Show] The files of show %s keep the folder they are pinned to; "
+                                 "it is tried again on the next start", series_id)
+                continue
+            if kept is None:
+                await session.commit()
+            else:
+                await session.rollback()
+                logger.info("[Show] Show %s keeps the folder it is pinned to: %s", series_id, kept)
+
+
+async def _unpin(session: AsyncSession, series_id: int, method: str) -> Optional[str]:
+    """None once the show is unpinned (not committed), or why it stays."""
+    repo = SeriesRepository(session)
+    cards = [card for card in await BangumiRepository(session).list_by_series(series_id, include_deleted=True)
+             if card.active or not card.deleted]
+    series, folder = cards[0].series, cards[0].save_path
+    if not all(same_folder(card.save_path, folder) for card in cards):
+        return "its cards have more than one folder"
+    found = _SHOW_FOLDER.fullmatch(folder)
+    if found is None or found[2] != str(series.season):
+        return f"{folder} is not the folder of season {series.season} of a show"
+    root = found[1]
+    if await repo.holds_folder(root, series.season, other_than=series.id):
+        return f"another show has {folder}"
+    if await repo.has_ledger_files(series.id):
+        return "PikPak has files of it"
+    if await EpisodeVersionRepository(session).swap_changed_files([series.id]):
+        return "a version of one of its episodes is being switched"
+    moves, blocks = await _slots_after(session, series, series.canonical_title, series.season, method)
+    if blocks:
+        return "; ".join(block.detail for block in blocks)
+    await BangumiRepository(session).update_if_unchanged(cards[0], BangumiPatch(), SeriesPatch(root_path=root))
+    await _hand_to_the_settle(session, series, moves, unpin=True)
+    return None
+
+
+async def _slots_after(
+    session: AsyncSession, series: Series, title: str, season: int, method: str, *,
+    card: Optional[int] = None, delta: int = 0,
+) -> tuple[list[tuple[int, int, str, str]], list[Block]]:
+    """The slots that change once the show is ``title``, ``season``, with the
+    offset of ``card`` changed by ``delta``: ``(slot, season, key, official
+    name)``; or what stands in the way. Each release is first put in the one
+    slot of its episode, which the caller rolls back with everything else."""
+    slots = EpisodeVersionRepository(session)
+    await seat_show(session, series, method)
+    rows = await slots.list_slots(series.id)
+    cards_of = await slots.member_cards([slot.id for slot in rows])
+    owners = {slot.id: cards_of.get(slot.id, {card}) for slot in rows}
+    facts = [SlotFacts(slot.id, slot.season, slot.episode_key, shifts=card in owners[slot.id]) for slot in rows]
+    # A slot an earlier season edit left behind takes the season of the show
+    # again, unless another slot has that episode then.
+    targets = Counter(fact.key_after(delta) for fact in facts)
+    blocks = relocate_blocks(
+        [replace(fact, season=series.season) if targets[fact.key_after(delta)] == 1 else fact for fact in facts],
+        series_season=series.season, delta=delta,
+        offset_shared=any(
+            card in owners[fact.slot_id] and len(owners[fact.slot_id]) > 1 and fact.key_after(delta) != fact.key
+            for fact in facts),
+    )
+    moves = []
+    for slot, fact in zip(rows, facts):
+        key = fact.key_after(delta) or slot.episode_key
+        name = name_after_edit(slot.official_name, (slot.season, slot.episode_key), title, (season, key), method)
+        if (slot.season, slot.episode_key, slot.official_name) != (season, key, name):
+            moves.append((slot.id, season, key, name))
+    return moves, blocks
+
+
+async def _hand_to_the_settle(
+    session: AsyncSession, series: Series, moves: list[tuple[int, int, str, str]], *, unpin: bool
+) -> int:
+    """How many downloads of the show the settle has to put in place."""
+    if unpin:
         await session.execute(
             update(Bangumi).where(Bangumi.series_id == series.id, Bangumi.path_override.is_not(None))
             .values(path_override=None).execution_options(synchronize_session=False))
-    await slots.rekey(moves)
+    await EpisodeVersionRepository(session).rekey(moves)
     cards = await BangumiRepository(session).list_by_series(series.id, include_deleted=True)
-    waiting = await TorrentRepository(session).ask_to_settle([card.id for card in cards])
-    await session.commit()
-    return waiting
+    return await TorrentRepository(session).ask_to_settle([card.id for card in cards])
 
 
 def _root(row: Bangumi, edit: Edit, library: str) -> str:

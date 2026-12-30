@@ -52,6 +52,17 @@ uvicorn_logging_config = {
 scheduler: AsyncScheduler | None = None
 
 
+async def _unpin_shows() -> None:
+    """Shows an older program edited get what an edit writes now. Database
+    only: no downloader call, no file is touched."""
+    from module.services.ledger_runtime import ledger_enabled
+    from module.services.show_edit import unpin_shows
+
+    if not ledger_enabled(settings):
+        async with AsyncSessionLocal() as session:
+            await unpin_shows(session, settings.bangumi_manage.rename_method)
+
+
 async def _backfill_episode_slots() -> None:
     """Fill the episode slots from renamed torrents on the first start after
     the upgrade. Database only: no downloader call, no file is touched."""
@@ -85,6 +96,7 @@ async def lifespan(app: FastAPI):
     await run_migrations()
     logger.info("Database migrations applied")
 
+    await _unpin_shows()
     await _backfill_episode_slots()
 
     async with AsyncSessionLocal() as session:

@@ -13,6 +13,8 @@ DoneRetiresTheOld pass
 KeepsSharedFile pass
 InUseIsThere pass
 AlwaysEnds pass
+SidecarsAreNoReason pass
+LeavesTheOwnersSubtitle pass
 NeverFilledAfterFailure fail
 DeletedCardLeavesTheEpisode pass
 NoSwapOfAGoneCard pass

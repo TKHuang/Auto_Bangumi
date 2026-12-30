@@ -207,9 +207,7 @@ class VersionSwap(Base, TimestampMixin):
     when a release could be downloaded again hold a ``staging_task_id``.
 
     ``retired_action`` is how the replaced file was removed, fixed when its
-    id is recorded. ``old_subtitles_retired`` is set once the replaced
-    release's subtitles are retired in ``placed``, before the new release's
-    subtitles take the official name, so a rerun never retires those.
+    id is recorded.
     """
 
     __tablename__ = "version_swap"
@@ -245,9 +243,6 @@ class VersionSwap(Base, TimestampMixin):
     staging_file_id: Mapped[Optional[str]] = mapped_column(String, nullable=True)
     retired_file_id: Mapped[Optional[str]] = mapped_column(String, nullable=True)
     retired_action: Mapped[Optional[str]] = mapped_column(String, nullable=True)
-    old_subtitles_retired: Mapped[bool] = mapped_column(
-        Boolean, nullable=False, default=False, server_default=text("0")
-    )
     error_code: Mapped[Optional[str]] = mapped_column(String, nullable=True)
     error_detail: Mapped[Optional[str]] = mapped_column(String, nullable=True)
     deadline_at: Mapped[Optional[datetime]] = mapped_column(DateTime, nullable=True)

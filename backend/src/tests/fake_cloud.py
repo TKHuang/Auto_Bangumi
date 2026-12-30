@@ -2,7 +2,8 @@
 
 Folders hold files by name; a file carries the hash of the torrent that
 downloaded it. ``retire_file`` keeps the same guards as qBittorrent's
-(strictly below the base path, one entry with the name, id and size match).
+(strictly below the base path, one entry with the name, id and size match,
+one video in the torrent) and takes the torrent's other files along.
 ``crash_on`` makes the n-th call that changes the cloud raise right after it
 took effect, as a process killed before it could record the result.
 """
@@ -175,11 +176,16 @@ class FakeCloud:
             target.size is not None and match.size != target.size
         ):
             return RetireOutcome.REFUSED, None
-        match.state = "trashed"
-        self.retired.append((match.file_id, match.name))
+        release = [match, *(f for f in self._of(match.torrent_hash) if f is not match)]
+        if sum(f.name.endswith((".mp4", ".mkv")) for f in release) != 1:
+            return RetireOutcome.UNSUPPORTED, None
+        for file in release:
+            file.state = "trashed"
+            self.retired.append((file.file_id, file.name))
         self._changed()
         if action == "delete":
-            match.state = "gone"
+            for file in release:
+                file.state = "gone"
             self._changed()
         return RetireOutcome.RETIRED, match.file_id
 

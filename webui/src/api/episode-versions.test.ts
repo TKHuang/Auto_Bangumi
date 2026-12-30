@@ -129,6 +129,23 @@ describe('apiEpisodeVersions', () => {
     expect(reply).toEqual({ msg_en: 'cleared', msg_zh: '已清除' });
   });
 
+  it('lets go of one torrent', async () => {
+    vi.mocked(axios.post).mockResolvedValue({
+      data: { msg_en: 'let go', msg_zh: '不再管' },
+    });
+
+    const reply = await apiEpisodeVersions.letGoOfTorrent(42);
+
+    expect(vi.mocked(axios.post).mock.calls).toEqual([
+      [
+        'api/v1/bangumi/rename-conflicts/42/let-go',
+        null,
+        { suppressErrorMessage: true },
+      ],
+    ]);
+    expect(reply).toEqual({ msg_en: 'let go', msg_zh: '不再管' });
+  });
+
   const loginPage = '<!DOCTYPE html><title>Sign in</title>';
 
   it('refuses a rename-conflict list that is not one', async () => {

@@ -3,22 +3,29 @@
 Download-Before-Delete. A swap walks ``requested -> fetching -> staged ->
 old_retired -> placed -> done``; it removes the file in use only in
 ``staged``, once the release it switches to is a verified file, and only
-through the downloader's ``retire_file`` (one file, by id). A failure before
+through the downloader's ``retire_file`` (one release, by id). A failure before
 then (release gone, timeout, mismatch, refused removal) only marks the swap
 ``failed``: the file in use stays. A failure after it says in the same turn what
 the episode has left (``_end``).
 
+A release is its video and the other files of its torrent
+(``release_subtitles``): they are retired together and the subtitles named
+together. A subtitle of no torrent, or of another one, is not the swap's,
+whatever it is called: it stays where it is.
+
 Past ``requested`` the show cannot be edited, merged or undone, so each step
-there reads whether its files are still there and ends when they are not, or
-when qBittorrent went on refusing past a time limit. Only a qBittorrent that
-does not answer is waited for without end.
+there reads whether its files are still there and ends when they are not, when
+qBittorrent went on refusing past a time limit, or at once when the downloader
+cannot do the step at all (``_cannot``). Only a qBittorrent that does not
+answer is waited for without end.
 
 Every step reads what the cloud holds now and does only the difference, so
 a step that crashed anywhere is run again from the stored step:
 
 * ``requested``   nothing was touched yet. It waits while the show settles:
                   while the file in use is still to be put in place under the
-                  official name, and while the release switched to is moving,
+                  official name (a subtitle left beside it does not count),
+                  and while the release switched to is moving,
                   or in another folder the settle still moves it from. A file
                   in use the settle gave up on -> failed ``in_use_not_held``
                   (qBittorrent does not have it) or ``in_use_not_in_place``
@@ -60,9 +67,8 @@ a step that crashed anywhere is run again from the stored step:
                   folder, an entry with no id) fails at once. A rename
                   qBittorrent refuses past the time limit -> failed
                   ``downloader_error``.
-* ``placed``      the old version's official subtitles are retired and that
-                  is committed (``old_subtitles_retired``); then the new
-                  release's subtitles take the official name -> done.
+* ``placed``      the new release's subtitles take the official name -> done.
+                  One that cannot keeps its name.
 
 A failure once ``staged`` recorded the file to retire keeps its id
 (``retired_file_id``), so the page can say what became of it. While that file
@@ -130,7 +136,6 @@ from module.domain.models.episode_version import (
     SwapTrigger,
 )
 from module.domain.models.torrent import RenameError, RenameStatus, Torrent
-from module.domain.parser.episode import episode_key_for_name
 from module.domain.show_layout import same_folder
 from module.domain.torrent_manifest import ManifestError
 from module.domain.value_objects import (
@@ -207,14 +212,20 @@ def switch_rules(
         policy or version_policy(manage), manage.rename_method, downloader.capabilities.retire_actions)
 
 
+def _in_place(torrent: Torrent) -> bool:
+    """Its video is under its name; a subtitle beside it may not be."""
+    return torrent.rename_status == RenameStatus.DONE or torrent.rename_error == RenameError.SUBTITLE.value
+
+
 def _settles(torrent: Torrent) -> bool:
     """The settle still puts its file in place; it tries an error again."""
-    return torrent.bangumi_id is not None and torrent.rename_status in (RenameStatus.PENDING, RenameStatus.ERROR)
+    return (torrent.bangumi_id is not None and not _in_place(torrent)
+            and torrent.rename_status in (RenameStatus.PENDING, RenameStatus.ERROR))
 
 
 def _not_in_place(torrent: Torrent) -> Optional[str]:
     """Why its file is not in place and nothing works on it any more."""
-    if torrent.rename_status == RenameStatus.DONE or _settles(torrent):
+    if _in_place(torrent) or _settles(torrent):
         return None
     held = torrent.rename_error != RenameError.NOT_HELD.value
     return SwapError.IN_USE_NOT_IN_PLACE if held else SwapError.IN_USE_NOT_HELD
@@ -243,34 +254,6 @@ def official_media_files(files: list[FileIdentity], official_name: str) -> list[
     return [f for f in files if _is_media(f.name) and posixpath.splitext(f.name)[0] == official_name]
 
 
-def subtitle_suffix(name: str, stem: str) -> Optional[str]:
-    """``.ass`` or ``.zh.ass`` when ``name`` is a subtitle of the media file
-    ``stem`` (its extension, or a language code and its extension, of the
-    same episode); None for any other file, such as ``<stem>.5.zh.ass`` of
-    episode 6.5 or ``<stem>.commentary.en.srt``."""
-    suffix = _subtitle_tail(name, stem)
-    if suffix is None or episode_key_for_name(name) != episode_key_for_name(f"{stem}.mkv"):
-        return None
-    return suffix
-
-
-def official_subtitles(files: list[FileIdentity], official_name: str) -> list[FileIdentity]:
-    """The subtitles named for ``official_name`` (``<name>.<lang>.ass``)."""
-    return [f for f in files if subtitle_suffix(f.name, official_name) is not None]
-
-
-def _subtitle_tail(name: str, stem: str) -> Optional[str]:
-    """``.ass`` or ``.chs.ass`` when ``name`` is ``stem`` plus a subtitle
-    extension and at most a language code; None otherwise."""
-    if not _is_subtitle(name) or not name.startswith(f"{stem}."):
-        return None
-    suffix = name[len(stem):]
-    parts = suffix[1:].split(".")
-    if len(parts) > 2 or (len(parts) == 2 and not _LANGUAGE_RE.fullmatch(parts[0])):
-        return None
-    return suffix
-
-
 def _language_suffix(name: str) -> str:
     """The ``.chs.ass`` (or ``.ass``) end of a subtitle name."""
     rest, extension = posixpath.splitext(name)
@@ -278,24 +261,12 @@ def _language_suffix(name: str) -> str:
     return f".{language}{extension}" if _LANGUAGE_RE.fullmatch(language) else extension
 
 
-def release_subtitles(
-    files: list[FileIdentity], stems: list[str], torrent_hash: Optional[str]
-) -> list[tuple[FileIdentity, str]]:
+def release_subtitles(files: list[FileIdentity], torrent_hash: str) -> list[tuple[FileIdentity, str]]:
     """The subtitles of one release, each with the suffix it keeps under the
-    official name: those named like one of its media names (``stems``: the
-    name its file had before it was switched to, ``<official>vN``) plus a
-    language code, and those the downloader says are its download."""
-    found: list[tuple[FileIdentity, str]] = []
-    owner = (torrent_hash or "").lower()
-    for file in files:
-        if not _is_subtitle(file.name):
-            continue
-        suffix = next((s for s in (_subtitle_tail(file.name, stem) for stem in stems) if s), None)
-        if suffix is None and owner and file.owner_hash == owner:
-            suffix = _language_suffix(file.name)
-        if suffix is not None:
-            found.append((file, suffix))
-    return found
+    official name: those of its torrent, whatever they are called. Any other
+    is the owner's or another release's, and none of a swap's business."""
+    return [(file, _language_suffix(file.name)) for file in files
+            if _is_subtitle(file.name) and file.owner_hash == torrent_hash.lower()]
 
 
 def member_media(
@@ -331,7 +302,6 @@ class _SwapSnapshot:
     staging_file_id: Optional[str]
     retired_file_id: Optional[str]
     retired_action: Optional[str]
-    old_subtitles_retired: bool
     trigger: SwapTrigger
     slot_id: int
     episode_key: str
@@ -347,8 +317,6 @@ class _SwapSnapshot:
     to_file_state: MemberFileState
     to_hash: str
     to_cloud_file_id: Optional[str]
-    to_version_marked: bool
-    to_release_version: int
     to_name: str
     season_folder: Optional[str]
     season: int
@@ -503,8 +471,7 @@ class VersionSwapService:
                 return await handler(ctx)
             except DownloaderUnsupported as e:
                 await self.session.rollback()
-                logger.error(f"[VersionSwap] Swap {swap_id} at {ctx.step.value}: {e}")
-                return False
+                return await self._cannot(swap_id, str(e))
             except Exception as e:
                 await self.session.rollback()
                 logger.warning(f"[VersionSwap] Swap {swap_id} at {ctx.step.value} will retry: {e}")
@@ -551,7 +518,6 @@ class VersionSwapService:
             staging_file_id=swap.staging_file_id,
             retired_file_id=swap.retired_file_id,
             retired_action=swap.retired_action,
-            old_subtitles_retired=bool(swap.old_subtitles_retired),
             slot_id=slot.id,
             episode_key=slot.episode_key,
             official_name=slot.official_name,
@@ -566,8 +532,6 @@ class VersionSwapService:
             to_file_state=MemberFileState(to_member.file_state),
             to_hash=(to_torrent.hash or "").lower() if to_torrent else "",
             to_cloud_file_id=to_member.cloud_file_id,
-            to_version_marked=bool(to_member.version_marked),
-            to_release_version=to_member.release_version,
             to_name=to_torrent.name if to_torrent else "",
             season_folder=None if bangumi is None or bangumi.path_override else bangumi.save_path,
             season=bangumi.season if bangumi else 1,
@@ -615,14 +579,34 @@ class VersionSwapService:
         return await self._advance(
             ctx, SwapStep.FAILED, error_code=code, error_detail=detail[:500], retired_file_id=None, retired_action=None)
 
-    async def _end(self, ctx: _SwapSnapshot, code: str, detail: str, files: list[FileIdentity]) -> bool:
+    async def _cannot(self, swap_id: int, detail: str) -> bool:
+        """The downloader cannot do the step at all, however often it is
+        tried: the swap ends here. In ``placed`` the new video is in place, so
+        that is the switch done, and its subtitles keep their names."""
+        ctx = await self._load(swap_id)
+        if ctx is None:
+            await self.session.commit()
+            return False
+        if ctx.step == SwapStep.PLACED:
+            logger.warning(f"[VersionSwap] Swap {ctx.swap_id}: its subtitles keep their names: {detail}")
+            return await self._advance(ctx, SwapStep.DONE)
+        if _before_retire(ctx):
+            return await self._fail(ctx, SwapError.UNSUPPORTED, detail)
+        return await self._end(ctx, SwapError.UNSUPPORTED, detail, None)
+
+    async def _end(
+        self, ctx: _SwapSnapshot, code: str, detail: str, files: Optional[list[FileIdentity]]
+    ) -> bool:
         """Mark a swap failed whose files may have gone, the old one or the
         one switched to, and write in the same turn what the episode has left.
-        ``files``: the Season folder as the step saw it. A release switched to
-        that is not in it is the reason, whatever else stopped the step."""
+        ``files``: the Season folder as the step saw it; None when it could
+        not look, and the settle finds out. A release switched to that is not
+        in it is the reason, whatever else stopped the step."""
         confirmed = ctx.step == SwapStep.OLD_RETIRED and ctx.retired_file_id is not None
-        kept = not confirmed and any(_is_old(ctx, f) for f in files)
-        lost = ctx.source is None or _checked_file(ctx.source, ctx.source.folder, files) is None
+        kept = not confirmed and ctx.from_member_id is not None and (
+            files is None or any(_is_old(ctx, f) for f in files))
+        lost = ctx.source is None or (
+            files is not None and _checked_file(ctx.source, ctx.source.folder, files) is None)
         if lost:
             code = SwapError.SOURCE_DEAD if kept else SwapError.SOURCE_LOST
             detail = f"{ctx.to_name} is no longer in the show's folder"
@@ -630,24 +614,32 @@ class VersionSwapService:
         moved = await self.repo.advance_swap(
             ctx.swap_id, ctx.step, SwapStep.FAILED, error_code=code, error_detail=detail[:500])
         if moved and lost:
-            await self.repo.set_file_state(ctx.to_member_id, MemberFileState.MISSING)
+            await self._has_no_file(ctx.to_member_id, ctx.to_torrent_id, MemberFileState.MISSING)
         if moved and kept:
             # It may be under the name it was set aside to.
             await self._ask_to_settle(ctx.from_torrent_id)
         elif moved:
             slot = await self.repo.get_slot(ctx.slot_id, fresh=True)
             if ctx.from_member_id is not None:
-                await self.repo.set_file_state(
-                    ctx.from_member_id,
+                await self._has_no_file(
+                    ctx.from_member_id, ctx.from_torrent_id,
                     MemberFileState.MISSING if ctx.retired_file_id is None else MemberFileState.TRASHED)
                 if slot.active_member_id == ctx.from_member_id:
                     await self.repo.clear_active(slot.id)
             if lost and slot.pinned_member_id == ctx.to_member_id:
                 slot = await self.repo.get_slot(slot.id, fresh=True)
                 await self.repo.set_pinned(slot.id, None, slot.version)
-            await self._ask_to_settle(ctx.to_torrent_id)
+            if not lost:
+                await self._ask_to_settle(ctx.to_torrent_id)
         await self.session.commit()
         return moved
+
+    async def _has_no_file(self, member_id: int, torrent_id: Optional[int], state: MemberFileState) -> None:
+        """This release has no file any more: nothing settles it, and nothing
+        is said of a name it did not get."""
+        await self.repo.set_file_state(member_id, state)
+        if torrent_id is not None:
+            await TorrentRepository(self.session).nothing_to_settle([torrent_id])
 
     async def _ask_to_settle(self, torrent_id: Optional[int]) -> None:
         if torrent_id is not None:
@@ -798,7 +790,7 @@ class VersionSwapService:
             moved = await self.repo.advance_swap(
                 ctx.swap_id, SwapStep.STAGED, SwapStep.OLD_RETIRED, deadline_at=self.now() + RETIRED_SETTLE_TIMEOUT)
             if moved:
-                await self.repo.set_file_state(ctx.from_member_id, MemberFileState.TRASHED)
+                await self._has_no_file(ctx.from_member_id, ctx.from_torrent_id, MemberFileState.TRASHED)
             await self.session.commit()
             return moved
         code = SwapError.UNSUPPORTED if outcome == RetireOutcome.UNSUPPORTED else SwapError.RETIRE_REFUSED
@@ -875,61 +867,26 @@ class VersionSwapService:
         return moved
 
     async def _placed(self, ctx: _SwapSnapshot) -> bool:
-        """Retire the old release's official subtitles and record that in
-        its own commit, then give the new release's subtitles the official
-        name: a rerun after that commit never retires those."""
+        """The new video is in place; its subtitles take the official name."""
         if ctx.season_folder is not None:
-            if ctx.from_member_id is not None and not ctx.old_subtitles_retired:
-                await self._retire_old_subtitles(ctx)
-                if not await self._advance(
-                    ctx, SwapStep.PLACED, old_subtitles_retired=True
-                ):
-                    return False
-            await self._name_new_subtitles(ctx)
+            files = await self.downloader.list_folder(ctx.season_folder)
+            for file, suffix in release_subtitles(files, ctx.to_hash):
+                name = f"{ctx.official_name}{suffix}"
+                if file.name == name:
+                    continue
+                outcome = await self.downloader.place_file(file, ctx.season_folder, name)
+                if outcome != RenameOutcome.OK:
+                    logger.warning(f"[VersionSwap] Keeping subtitle {file.name}: {outcome.value}")
         return await self._advance(ctx, SwapStep.DONE)
-
-    async def _retire_old_subtitles(self, ctx: _SwapSnapshot) -> None:
-        files = await self.downloader.list_folder(ctx.season_folder)
-        for subtitle in official_subtitles(files, ctx.official_name):
-            if subtitle.owner_hash and subtitle.owner_hash == ctx.to_hash:
-                continue
-            outcome, _ = await self.downloader.retire_file(
-                TrackedTorrent(hash=ctx.from_hash or "", save_path=ctx.season_folder),
-                subtitle,
-                ctx.retired_action or self.policy.retire_action,
-            )
-            if outcome not in (RetireOutcome.RETIRED, RetireOutcome.ALREADY_GONE):
-                logger.warning(f"[VersionSwap] Keeping subtitle {subtitle.name}: {outcome.value}")
-
-    async def _name_new_subtitles(self, ctx: _SwapSnapshot) -> None:
-        """Give the new release's subtitles in the Season folder the official
-        name: those named like its file before it was switched to (``[Group]
-        Show - 06v2 [1080p].chs.ass``, ``Show S01E06v2.chs.ass``) and those
-        the downloader says are its download (``release_subtitles``)."""
-        source = ctx.source
-        if source is None:
-            return
-        stems = []
-        if same_folder(source.folder, ctx.season_folder):
-            stems.append(posixpath.splitext(source.name)[0])
-        if ctx.to_version_marked:
-            stems.append(f"{ctx.official_name}v{ctx.to_release_version}")
-        stems = [stem for stem in stems if stem != ctx.official_name]
-        files = await self.downloader.list_folder(ctx.season_folder)
-        for file, suffix in release_subtitles(files, stems, ctx.to_hash):
-            if file.name == f"{ctx.official_name}{suffix}":
-                continue
-            outcome = await self.downloader.place_file(file, ctx.season_folder, f"{ctx.official_name}{suffix}")
-            if outcome != RenameOutcome.OK:
-                logger.warning(f"[VersionSwap] Keeping subtitle {file.name}: {outcome.value}")
 
     async def converge_legacy_names(self) -> list[str]:
         """Rename a lone ``<official>v2.mp4`` (named before official names
         dropped vN) to ``<official>.mp4``, its subtitles with it.
 
         Only where no file holds the official name and exactly one ``vN``
-        file does; it renames, never removes. Two names side by side are a
-        ``pre_existing`` swap for the owner to approve. Returns the new names.
+        file does, one of a torrent; it renames, never removes. Two names
+        side by side are a ``pre_existing`` swap for the owner to approve.
+        Returns the new names.
         """
         if self._ledger_owns_files():
             return []
@@ -963,14 +920,10 @@ class VersionSwapService:
         if len(legacy) != 1:
             return []
         source = legacy[0]
-        version = posixpath.splitext(source.name)[0][len(official_name):]
+        if source.owner_hash is None:
+            return []
         moves = [(source, f"{official_name}{posixpath.splitext(source.name)[1]}")]
-        prefix = f"{official_name}{version}."
-        moves += [
-            (f, f"{official_name}.{f.name[len(prefix):]}")
-            for f in files
-            if _is_subtitle(f.name) and f.name.startswith(prefix)
-        ]
+        moves += [(f, f"{official_name}{suffix}") for f, suffix in release_subtitles(files, source.owner_hash)]
         done: list[str] = []
         for file, new_name in moves:
             if await self.downloader.place_file(file, folder, new_name) == RenameOutcome.OK:
@@ -990,7 +943,7 @@ def _checked_file(
     return next(
         (
             f for f in season_files
-            if (f.file_id == source.file_id if source.file_id else f.name == source.name)
+            if (f.file_id == source.file_id and _is_media(f.name) if source.file_id else f.name == source.name)
             and (f.size or 0) > 0
         ),
         None,

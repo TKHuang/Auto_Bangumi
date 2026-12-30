@@ -15,14 +15,15 @@ from typing import Optional
 from sqlalchemy import and_, exists, func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from module.domain.ledger_states import FINISHED_OP_STATES, OpKind
+from module.domain.ledger_states import FINISHED_OP_STATES, LEGACY_ACCOUNT, OpKind
 from module.domain.models.bangumi import Bangumi
 from module.domain.models.episode_version import EpisodeSlot
-from module.domain.models.ledger import DownloadAttempt, LedgerOp
+from module.domain.models.ledger import CloudFile, DownloadAttempt, LedgerOp
 from module.domain.models.series import Series
 from module.domain.models.torrent import Torrent, TorrentState
 from module.domain.relocate import Relocation
 from module.domain.text.normalize import normalize_title
+from module.domain.value_objects import folder_key
 
 Identity = tuple[str, int, Optional[str]]
 """``(normalized_title, season, cour_part)``."""
@@ -79,15 +80,40 @@ class SeriesRepository:
 
     async def holds_folder(self, root_path: str, season: int, *, other_than: int) -> bool:
         """Whether a series other than ``other_than`` saves to
-        ``<root_path>/Season <season>``, or is being moved there."""
-        found = await self.session.scalar(select(exists().where(
-            Series.root_path == root_path,
-            Series.season == season,
-            Series.id != other_than,
-        )))
-        return bool(found) or any(
-            (rel.dst.root_path, rel.dst.season) == (root_path, season)
+        ``<root_path>/Season <season>``, or is being moved there. Its folder
+        is where its cards save to, a pinned card's own included; one whose
+        cards are all buried has its files where they were."""
+        wanted = folder_key(f"{root_path}/Season {season}")
+        rows = await self.session.execute(
+            select(Series.id, Series.root_path, Series.season, Bangumi.path_override,
+                   and_(Bangumi.deleted.is_(True), Bangumi.active.is_(False)))
+            .outerjoin(Bangumi, Bangumi.series_id == Series.id).where(Series.id != other_than))
+        folders: dict[int, dict[bool, set[str]]] = {}
+        for series_id, root, own_season, pin, buried in rows:
+            of = folders.setdefault(series_id, {True: set(), False: set()})
+            of[bool(buried)].add(folder_key(pin or f"{root}/Season {own_season}"))
+        return any(wanted in (of[False] or of[True]) for of in folders.values()) or any(
+            folder_key(f"{rel.dst.root_path}/Season {rel.dst.season}") == wanted
             for series_id, (_, rel) in (await self.moving()).items() if series_id != other_than)
+
+    async def pinned(self) -> list[int]:
+        """The series with a card that has a folder of its own; a buried card
+        does not count."""
+        rows = await self.session.execute(
+            select(Bangumi.series_id).distinct()
+            .where(Bangumi.path_override.is_not(None), or_(Bangumi.deleted.is_(False), Bangumi.active.is_(True)))
+            .order_by(Bangumi.series_id))
+        return list(rows.scalars())
+
+    async def has_ledger_files(self, series_id: int) -> bool:
+        """Whether a PikPak account has a download or a file of the series."""
+        torrents = (select(Torrent.id).join(Bangumi, Bangumi.id == Torrent.bangumi_id)
+                    .where(Bangumi.series_id == series_id))
+        slots = select(EpisodeSlot.id).where(EpisodeSlot.series_id == series_id)
+        return bool(await self.session.scalar(select(or_(
+            exists().where(DownloadAttempt.torrent_id.in_(torrents), DownloadAttempt.account_key != LEGACY_ACCOUNT),
+            exists().where(CloudFile.slot_id.in_(slots), CloudFile.account_key != LEGACY_ACCOUNT),
+        ))))
 
     async def identity_holder(self, series: Series, title: str, season: int) -> Optional[Series]:
         """The other series that has the identity ``series`` would take with

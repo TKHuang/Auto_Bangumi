@@ -1,0 +1,4 @@
+# Before the fix in _record: a release that stood by stayed pending, so every
+# tick settled its show again, and asked qBittorrent about it.
+DecidedOnce fail
+DoneNamedForTheRule pass

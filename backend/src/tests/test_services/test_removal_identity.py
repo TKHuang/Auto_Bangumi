@@ -300,6 +300,18 @@ class TestTheEpisode:
         assert slot.active_member_id is None
         assert [m.file_gone for m in await desk.rows(SlotMember)] == [True, True]
 
+    async def test_no_name_of_a_file_that_went_waits_for_the_owner(self, desk):
+        card = await desk.show(1)
+        waiting = await desk.add(desk.row(card, 1, group="Other"))
+        await desk.refresh()
+        await desk.tick()
+        assert (await desk.one(Torrent, Torrent.id == waiting)).rename_status == RenameStatus.CONFLICT
+
+        assert (await desk.act("disable_rule", card)).status
+
+        async with desk.sessions() as session:
+            assert await version_center.not_renamed(session) == []
+
     async def test_it_is_marked_in_the_turn_that_decides(self, desk, fails):
         card = await desk.show(1)
         fails("torrents_delete", LOST, times=5)

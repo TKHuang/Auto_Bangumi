@@ -451,6 +451,71 @@ async def test_a_retire_that_stopped_after_the_rename_finishes(rig, qb):
     assert rig.disk(season) == {}
 
 
+def with_subtitles() -> Files:
+    return [("Show S01E01.mkv", os.urandom(20000)), ("Show S01E01.zh.ass", os.urandom(20000)),
+            ("Fonts/a.ttf", os.urandom(20000))]
+
+
+async def test_a_release_with_its_own_subtitles_goes_as_a_whole(rig, qb):
+    season = f"{rig.base}/Show/Season 1"
+    old = await rig.hold(with_subtitles(), season, root="Pack")
+    rig.put(season, "Show S01E01.en.ass")
+
+    outcome = await qb.retire_file(TrackedTorrent(old, season), FileIdentity(season, "Show S01E01.mkv", old, 20000),
+                                   "delete")
+
+    assert outcome == (RetireOutcome.RETIRED, old)
+    assert rig.disk(season) == {"Show S01E01.en.ass": FOREIGN}
+    assert await qb.held_hashes([old]) == set()
+
+
+async def test_the_next_releases_files_of_those_names_outlive_it(rig, qb):
+    for number in range(3):
+        season = f"{rig.base}/Show {number}/Season 1"
+        old = await rig.hold(with_subtitles(), season, root="Pack")
+        new = await rig.hold([("v2.mkv", os.urandom(20000)), ("v2.zh.ass", os.urandom(20000))], season, root="v2")
+
+        await qb.retire_file(TrackedTorrent(old, season), FileIdentity(season, "Show S01E01.mkv", old), "delete")
+        for end in (".mkv", ".zh.ass"):
+            renamed = await qb.torrents_rename_file(as_info(new), f"v2{end}", f"Show S01E01{end}")
+            assert renamed is RenameOutcome.OK
+
+        assert rig.disk(season) == {"Show S01E01.mkv": new, "Show S01E01.zh.ass": new}
+
+
+async def test_a_retire_of_several_files_that_stopped_between_renames_finishes(rig, qb):
+    season = f"{rig.base}/Show/Season 1"
+    old = await rig.hold(with_subtitles(), season, root="Pack")
+    await qb.torrents_rename_file(as_info(old), "Show S01E01.mkv", f"{old}.old")
+
+    outcome = await qb.retire_file(TrackedTorrent(old, season), FileIdentity(season, "Show S01E01.mkv", old), "delete")
+
+    assert outcome == (RetireOutcome.RETIRED, old)
+    assert rig.disk(season) == {}
+
+
+@pytest.mark.parametrize("target", ["01.mkv", "01.ass"])
+async def test_a_torrent_with_two_videos_is_never_retired(rig, qb, target):
+    season = f"{rig.base}/Show/Season 1"
+    pack = await rig.hold([(name, os.urandom(20000)) for name in ("01.mkv", "01.ass", "02.mkv")], season, root="Pack")
+
+    outcome = await qb.retire_file(TrackedTorrent(pack, season), FileIdentity(season, target, pack), "delete")
+
+    assert outcome == (RetireOutcome.UNSUPPORTED, None)
+    assert rig.disk(season) == {"01.mkv": pack, "01.ass": pack, "02.mkv": pack}
+
+
+async def test_a_subtitle_alone_never_takes_its_release_along(rig, qb):
+    season = f"{rig.base}/Show/Season 1"
+    old = await rig.hold(with_subtitles(), season, root="Pack")
+
+    outcome = await qb.retire_file(TrackedTorrent(old, season), FileIdentity(season, "Show S01E01.zh.ass", old),
+                                   "delete")
+
+    assert outcome == (RetireOutcome.REFUSED, None)
+    assert len(rig.disk(season)) == 3
+
+
 async def test_the_same_torrent_added_right_after_its_delete_keeps_its_file(rig, qb):
     season = f"{rig.base}/Show/Season 1"
     files = episode()

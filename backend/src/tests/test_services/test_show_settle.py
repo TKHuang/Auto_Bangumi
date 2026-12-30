@@ -455,7 +455,8 @@ async def test_a_refused_rename_is_an_error_that_is_tried_again(rig, monkeypatch
     monkeypatch.setattr(rig.downloader.inner, "torrents_rename_file", refuse)
     await rig.tick()
     assert await rig.status(torrent) == ("error", None, error)
-    assert (await rig.torrent(torrent)).renamed_at is None
+    in_place = "Show S01E01.mkv" in rig.in_folder("Show/Season 1")
+    assert in_place == (error == "subtitle") == ((await rig.torrent(torrent)).renamed_at is not None)
 
     monkeypatch.undo()
     await rig.tick()

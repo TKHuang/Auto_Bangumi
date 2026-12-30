@@ -13,6 +13,10 @@ A switch the settings or a disabled rule stop is not offered: the pages get
 the reason (``SwitchBlock``) with each version, and every write that would
 need the switch answers 422 with it.
 
+A file the settle could not put in place is either a held release
+(``list_conflicts``) or under "Files not renamed" (``not_renamed``), never
+under both and never under neither.
+
 Every write that answers a choice the user made on a page is conditional on
 what the page showed: ``slot_version`` for a slot, the step for a swap. A
 stale page gets 409; a choice the hold does not allow gets 422.
@@ -67,7 +71,7 @@ from module.domain.models.episode_version import (
     SwapTrigger,
     VersionSwap,
 )
-from module.domain.models.torrent import Torrent
+from module.domain.models.torrent import RenameError, RenameStatus, Torrent
 from module.domain.show_layout import is_video, same_folder
 from module.domain.value_objects import EpisodeFile, ResponseModel
 from module.repositories.bangumi import BangumiRepository
@@ -596,6 +600,7 @@ async def switch(
         return _in_flight()
     if member.hold_reason is not None:
         await repo.clear_hold(member.id, member.version)
+        await TorrentRepository(session).stand_by([member.torrent_id])
     swap_id = None
     if member.id != slot.active_member_id:
         swap = await repo.create_swap(slot.id, member.id, trigger, from_member_id=slot.active_member_id)
@@ -882,6 +887,7 @@ async def _assign_episode(session, slot, target, group, reason, episode_key) -> 
         MemberFileState(target.file_state),
     )
     await repo.delete_members([target.id])
+    await TorrentRepository(session).stand_by([target.torrent_id])
     swap = await repo.create_swap(dest.id, moved.id, SwapTrigger.MANUAL_ASSIGN)
     if swap is None:
         await session.rollback()
@@ -1078,6 +1084,7 @@ async def _use_this(session, slot, target, group, reason, episode_key) -> Respon
 async def _keep_both(session, slot, target, group, reason, episode_key) -> ResponseModel:
     repo = EpisodeVersionRepository(session)
     await repo.clear_hold(target.id, target.version)
+    await TorrentRepository(session).stand_by([target.torrent_id])
     await _pin_active_if_same_line(repo, slot.id, reason)
     await session.commit()
     return _reply(200, data={"action": "keep_both", "member_id": target.id},
@@ -1093,13 +1100,56 @@ async def _recheck(session, slot, target, group, reason, episode_key) -> Respons
                   en="Will check again on the next run", zh="下次改名時會重新檢查")
 
 
-async def unversioned_conflict_ids(session: AsyncSession, torrent_ids: list[int]) -> set[int]:
-    """Of ``torrent_ids``, those with no episode slot member: rename conflicts
-    the version center does not list."""
-    with_member: set[int] = set()
-    for chunk in in_chunks(torrent_ids):
-        rows = await session.execute(
-            select(SlotMember.torrent_id).where(SlotMember.torrent_id.in_(chunk))
-        )
-        with_member.update(rows.scalars())
-    return set(torrent_ids) - with_member
+async def not_renamed(session: AsyncSession, bangumi_id: Optional[int] = None) -> list[Torrent]:
+    """The files the settle could not put in place, for "Files not renamed":
+    all but those ``list_conflicts`` asks the owner about. With PikPak the
+    file ledger's page has every release of an episode, so these are the ones
+    of no episode, from before the ledger."""
+    rows = await TorrentRepository(session).get_rename_conflicts(bangumi_id)
+    listed: set[int] = set()
+    for chunk in in_chunks(row.id for row in rows):
+        members = select(SlotMember.torrent_id).where(SlotMember.torrent_id.in_(chunk))
+        if _ledger_owns_versions() is None:
+            members = members.where(SlotMember.hold_reason.is_not(None))
+        listed.update((await session.execute(members)).scalars())
+    return [row for row in rows if row.id not in listed]
+
+
+#: What nothing puts in place any more, whatever the owner does to the file.
+_LOST_TO_THE_EPISODE = (RenameError.NOT_HELD.value, RenameError.SHARED.value)
+
+
+@_one_change
+async def let_go(session: AsyncSession, torrent_id: int) -> ResponseModel:
+    """The owner gives up a file qBittorrent no longer has, or one another
+    show's card names: the episode has no file in use any more and takes the
+    next complete release. No file is touched, and the torrent can still be
+    downloaded again."""
+    refused = _ledger_owns_versions()
+    if refused is not None:
+        return refused
+    torrents, repo = TorrentRepository(session), EpisodeVersionRepository(session)
+    torrent = await torrents.get_by_id(torrent_id, fresh=True)
+    if torrent is None:
+        return _reply(404, error_type="not_found", en="Torrent not found", zh="找不到这个种子")
+    if torrent.rename_status != RenameStatus.CONFLICT or torrent.rename_error not in _LOST_TO_THE_EPISODE:
+        return _reply(409, error_type="version_conflict",
+                      en=f"{torrent.name} does not wait for this any more, so nothing was changed. Reload the page.",
+                      zh=f"{torrent.name} 已经不需要这样处理，所以没有改动任何东西。请刷新页面。")
+    name, members = torrent.name, await repo.members_of_torrent(torrent_id)
+    slots = await repo.get_slots([member.slot_id for member in members])
+    if members and await repo.swap_changed_files({slot.series_id for slot in slots.values()}):
+        return _in_flight()
+    for member in members:
+        await repo.set_file_state(member.id, MemberFileState.MISSING)
+        slot = await repo.get_slot(member.slot_id, fresh=True)
+        if slot.pinned_member_id == member.id:
+            await repo.set_pinned(slot.id, None, slot.version)
+        if slot.active_member_id == member.id:
+            await repo.clear_active(slot.id)
+    await torrents.nothing_to_settle([torrent_id])
+    await session.commit()
+    _wake()
+    return _reply(200, en=f"AutoBangumi let go of {name}. No file was touched. The next complete release of this "
+                          "episode takes its place.",
+                  zh=f"AutoBangumi 不再管 {name}，没有动任何文件。这一集的下一个完整版本会接替它。")

@@ -20,6 +20,7 @@ from module.domain.ledger_states import (
 )
 from module.domain.models.bangumi import Bangumi
 from module.domain.models.episode_version import (
+    GONE_FILE_STATES,
     EpisodeSlot,
     MemberFileState,
     SlotMember,
@@ -729,9 +730,26 @@ class TorrentRepository:
 
     async def to_settle(self, series_id: Optional[int] = None) -> list[ShowTorrent]:
         """What the settle still has to move or name, told by
-        ``rename_status`` alone: a ``conflict`` waits for the owner."""
-        due = Torrent.rename_status.in_([RenameStatus.PENDING, RenameStatus.ERROR])
+        ``rename_status``: a ``conflict`` waits for the owner, and a release
+        that stands by waits until its episode has no file in use."""
+        due = or_(
+            Torrent.rename_status.in_([RenameStatus.PENDING, RenameStatus.ERROR]),
+            and_(Torrent.rename_status == RenameStatus.STANDBY, ~self._stands_by()),
+        )
         return await self._of_shows(due, *([] if series_id is None else [Bangumi.series_id == series_id]))
+
+    @staticmethod
+    def _stands_by():
+        """The torrent's episode has a release in use, or is pinned to
+        another one; or the torrent has no file to put there."""
+        return (
+            select(SlotMember.id).join(EpisodeSlot, EpisodeSlot.id == SlotMember.slot_id)
+            .where(SlotMember.torrent_id == Torrent.id,
+                   or_(EpisodeSlot.active_member_id.is_not(None),
+                       and_(EpisodeSlot.pinned_member_id.is_not(None), EpisodeSlot.pinned_member_id != SlotMember.id),
+                       SlotMember.file_state.in_(GONE_FILE_STATES)))
+            .exists()
+        )
 
     async def blocked_on_a_name(self, series_id: int) -> list[Torrent]:
         """The show's rows that wait for the owner to clear a name."""
@@ -791,7 +809,7 @@ class TorrentRepository:
         Returns how many downloads the settle has to look at."""
         replaced = select(SlotMember.torrent_id).where(
             SlotMember.torrent_id.is_not(None),
-            SlotMember.file_state.in_([MemberFileState.TRASHED, MemberFileState.MISSING]))
+            SlotMember.file_state.in_(GONE_FILE_STATES))
         for chunk in in_chunks(bangumi_ids):
             await self.session.execute(
                 update(Torrent)
@@ -813,7 +831,7 @@ class TorrentRepository:
         result = await self.session.execute(
             update(Torrent)
             .where(self._is_row(row_id, torrent_hash, bangumi_id),
-                   Torrent.rename_status.in_([RenameStatus.PENDING, RenameStatus.ERROR]))
+                   Torrent.rename_status.in_([RenameStatus.PENDING, RenameStatus.ERROR, RenameStatus.STANDBY]))
             .values(**values)
             .execution_options(synchronize_session=False)
         )
@@ -1087,6 +1105,20 @@ class TorrentRepository:
         torrent.rename_conflict_target = None
         torrent.rename_error = None
         await self.session.flush()
+
+    async def nothing_to_settle(self, torrent_ids: Collection[int]) -> None:
+        """These torrents have no file for their episodes any more: replaced,
+        lost, let go of or put away. ``renamed_at`` stays."""
+        await self._update(torrent_ids, rename_status=RenameStatus.DONE, rename_conflict_target=None,
+                           rename_error=None)
+
+    async def stand_by(self, torrent_ids: Collection[int]) -> None:
+        """Another release has the episode and no question about these is
+        open: no name is in their way any more, and their files stay as they
+        are until a switch takes one up."""
+        await self._update(torrent_ids, Torrent.rename_status == RenameStatus.CONFLICT,
+                           Torrent.rename_error.is_(None), rename_status=RenameStatus.STANDBY,
+                           rename_conflict_target=None)
 
     async def get_rename_conflicts(
         self, bangumi_id: Optional[int] = None

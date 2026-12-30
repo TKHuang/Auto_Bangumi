@@ -136,4 +136,14 @@ export const apiEpisodeVersions = {
     );
     return data;
   },
+
+  /** Its episode takes the next complete release; never touches a file. */
+  async letGoOfTorrent(torrentId: number) {
+    const { data } = await axios.post<unknown>(
+      `api/v1/bangumi/rename-conflicts/${torrentId}/let-go`,
+      null,
+      quiet
+    );
+    return parseApiMessage(data);
+  },
 };

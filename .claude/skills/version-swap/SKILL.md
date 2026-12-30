@@ -7,7 +7,7 @@ description: "Model-check (TLA+) one version swap of an episode slot, with a cra
 
 Only qBittorrent runs swaps. It switches only to a release whose file is in the Season folder, and it deletes for good, so the recycle-bin path (`trash`) runs only against the tests' fake cloud today. The code as it is runs in `VersionSwap.cfg`; each other config turns off one rule by one constant and shows what it is for.
 
-Past `requested` a swap locks its show, so `AlwaysEnds` says it can always go on or end; a new wait past `requested` needs its own end there. `InUseIsThere` says an episode never calls a deleted file the one in use.
+Past `requested` a swap locks its show, so `AlwaysEnds` says it can always go on or end; a new wait past `requested` needs its own end there. What the downloader cannot do at all is an answer, not a wait (`VersionSwap_unsupported.cfg`). `InUseIsThere` says an episode never calls a deleted file the one in use.
 
 `model-keep/` (`KeepCurrent.tla`) is the owner's "keep the current one": the turn that puts the other release away and writes its delete, then the finisher. `OldKeep.cfg` is the code that deleted first, `Blind.cfg` the code that did not ask whether the file in use is there.
 
@@ -24,5 +24,6 @@ Past `requested` a swap locks its show, so `AlwaysEnds` says it can always go on
 - A merge or undo during a swap: it is refused past `requested`, as an edit is.
 - A qBittorrent that does not answer: it ends no swap (`test_swap_ends.py`).
 - What an episode uses after its card went with the files, and a card that comes back: `test_removal_identity.py`.
-- Covered by `test_version_swap.py` instead: subtitles, a release gone from the Season folder before the swap starts, rows left `fetching` or `staged` outside the Season folder, a disabled rule of either release, and a file of another extension under the official name.
+- Which files are a release's subtitles: those of its torrent (`release_subtitles`, `test_swap_ends.py`). Here a release has some or none, and the owner has one or none.
+- Covered by `test_version_swap.py` instead: a release gone from the Season folder before the swap starts, rows left `fetching` or `staged` outside the Season folder, a disabled rule of either release, and a file of another extension under the official name.
 - Covered by `test_qbittorrent_single_files.py` instead: the delete-for-good branch of `retire_file`.

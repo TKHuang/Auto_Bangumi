@@ -71,15 +71,23 @@ class RenameStatus(str, enum.Enum):
       * ``PENDING``  — to be named. ``renamed_at`` says whether it was named
                        before: NULL is never; a time is named and playable,
                        but for an older title, season or offset of its rule.
-      * ``DONE``     — rename completed successfully.
+      * ``DONE``     — nothing is left to do: the files are in place under
+                       their names, or the release has none any more (a
+                       newer one replaced it, the owner put it away or let
+                       it go; its slot member says so).
+      * ``STANDBY``  — the file is there under its own name and another
+                       release has the episode. It is decided again only
+                       once a switch, an edit or a new release asks, or the
+                       episode has no file in use.
       * ``CONFLICT`` — at least one file collided with an existing name in
                        the destination folder. ``rename_conflict_target``
                        holds the contested filename so the UI can show it
                        and the user can decide what to do (delete one of
                        the duplicates, rename with a quality suffix, etc.).
                        It is not tried again by itself; the user must act.
-                       With a ``rename_error`` (``NOT_HELD``, ``SHARED``)
-                       and no target it is no name that is in the way.
+                       With a ``rename_error`` it is not the name of the
+                       video that is in the way: ``NOT_HELD``, ``SHARED``,
+                       or ``SUBTITLE`` (the video is in place).
       * ``ERROR``    — the rename failed for another reason; ``rename_error``
                        holds why (``RenameError``). The renamer retries it
                        on every tick, and the WebUI lists it with the
@@ -88,6 +96,7 @@ class RenameStatus(str, enum.Enum):
 
     PENDING = "pending"
     DONE = "done"
+    STANDBY = "standby"
     CONFLICT = "conflict"
     ERROR = "error"
 
@@ -99,7 +108,7 @@ class RenameError(str, enum.Enum):
     UNPARSED = "unparsed"  # no episode number could be read from its names
     DOWNLOADER = "downloader"  # the downloader refused or failed the rename
     MOVE = "move"  # the downloader did not move it to the show's folder
-    SUBTITLE = "subtitle"  # a subtitle could not be parsed or renamed
+    SUBTITLE = "subtitle"  # the video is in place, a subtitle beside it has not got its name
     NOT_HELD = "not_held"  # the downloader has the torrent no more: its file stays where it was
     SHARED = "shared"  # a card of another show has this very torrent and names its files
 

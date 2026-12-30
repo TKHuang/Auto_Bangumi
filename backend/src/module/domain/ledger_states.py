@@ -10,6 +10,10 @@ from __future__ import annotations
 
 from enum import Enum
 
+LEGACY_ACCOUNT = "legacy"
+"""The account of the rows migration 0020 carried over: made for every
+downloader, and never confirmed by a PikPak account."""
+
 
 class FileKind(str, Enum):
     VIDEO = "video"

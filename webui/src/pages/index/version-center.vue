@@ -247,6 +247,13 @@ async function dismissLeft(infoHash: string) {
   }
 }
 
+async function letGo(torrentId: number) {
+  const { ok, reply } = await store.letGo(torrentId);
+  const text = returnUserLangMsg(reply) || t('notify.update_failed');
+  if (ok) message.success(text);
+  else message.warning(text);
+}
+
 function decisionOf(conflict: VersionConflict) {
   return decisions.value[conflictKey(conflict)] ?? null;
 }
@@ -377,6 +384,7 @@ function stepTone(swap: VersionSwapRecord) {
           :runs="renameRuns"
           :busy="retrying"
           @retry="retryRenames"
+          @let-go="letGo"
         />
       </section>
 

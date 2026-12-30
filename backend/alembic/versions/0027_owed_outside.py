@@ -24,20 +24,25 @@ half done (``.scratch/decide-then-do/spec.md``):
 * ``torrent.picked``: the owner chose this very release, so the rule's filter
   does not drop it before it is sent.
 
+``torrent.rename_status`` has a new value, ``standby``: another release has the
+episode and nobody is asked about this one. A ``conflict`` over a name whose
+release is in no question any more becomes that: until now such a row was on no
+page, and "Files not renamed" would show it. ``version_swap.old_subtitles_retired``
+goes: a release leaves with its own subtitles, so there is nothing to remember.
+
 An edit of a title or season used to pin the folder it moved to in
-``bangumi.path_override`` (qBittorrent), which also reads as "the owner's own
-folder" and turned version management off. Where every card of a show has the
-same ``<folder>/Season <season>``, that folder becomes ``series.root_path`` and
-the pins go: each card's save path stays the same. Any other pin stays. No
-other row changes.
+``bangumi.path_override`` (qBittorrent) and left the episode slots with their
+old names. This revision leaves both as they are: what puts them right names
+files by the settings, so the app does it on its next start, before anything
+acts on the show (``services/show_edit.py`` ``unpin_shows``). Until then the
+pin keeps versions of the show unmanaged, as before.
 
 The downgrade refuses while anything is owed: the program of 0026 would
-forget it. It keeps ``root_path`` (the save paths are the same) and drops
-``picked`` (the filter decides again). Rolling back is not downgrading a live
+forget it. It drops ``picked`` (the filter decides again) and makes ``standby``
+``pending``, as that program wrote it. Rolling back is not downgrading a live
 database: stop the service and restore the pre-upgrade binary together with
 its cold database backup.
 """
-from pathlib import PurePosixPath
 from typing import Sequence, Union
 
 import sqlalchemy as sa
@@ -76,30 +81,34 @@ _OWED = {
 }
 
 
+#: A release whose name was taken, of an episode another release has, with no
+#: hold: nobody is asked about it.
+_STANDS_BY = """
+UPDATE torrent SET rename_status = 'standby', rename_conflict_target = NULL
+WHERE rename_status = 'conflict' AND rename_error IS NULL
+  AND EXISTS (SELECT 1 FROM slot_member AS m JOIN episode_slot AS s ON s.id = m.slot_id
+              WHERE m.torrent_id = torrent.id AND s.active_member_id <> m.id)
+  AND NOT EXISTS (SELECT 1 FROM slot_member AS m WHERE m.torrent_id = torrent.id AND m.hold_reason IS NOT NULL)
+"""
+
+
+def _atomic() -> None:
+    """One SQLite transaction for the whole revision, as in 0020: the driver
+    commits each DDL statement on its own otherwise."""
+    if op.get_context().as_sql:
+        return
+    bind = op.get_bind()
+    if not bind.connection.driver_connection.in_transaction:
+        bind.exec_driver_sql("BEGIN IMMEDIATE")
+
+
 def _freeze_edit(scope: str) -> None:
     op.execute("DROP TRIGGER IF EXISTS ledger_step_frozen_edit")
     op.execute(_FROZEN_EDIT.format(scope=scope))
 
 
-def _unpin_shows() -> None:
-    bind = op.get_bind()
-    shows: dict[tuple[int, int, str], list[str | None]] = {}
-    for series_id, season, root_path, pin in bind.execute(sa.text(
-        "SELECT s.id, s.season, s.root_path, b.path_override FROM series AS s JOIN bangumi AS b ON b.series_id = s.id"
-    )):
-        shows.setdefault((series_id, season, root_path), []).append(pin)
-    for (series_id, season, root_path), pins in shows.items():
-        leaf = f"Season {season}"
-        folders = {PurePosixPath(pin) if pin else PurePosixPath(root_path) / leaf for pin in pins}
-        folder = folders.pop()
-        if folders or folder.name != leaf or not any(pins):
-            continue
-        bind.execute(sa.text("UPDATE series SET root_path = :root WHERE id = :id"),
-                     {"root": str(folder.parent), "id": series_id})
-        bind.execute(sa.text("UPDATE bangumi SET path_override = NULL WHERE series_id = :id"), {"id": series_id})
-
-
 def upgrade() -> None:
+    _atomic()
     op.add_column("torrent", sa.Column("picked", sa.Boolean(), nullable=False, server_default=sa.text("0")))
     op.add_column("download_attempt", sa.Column("unwanted", sa.Boolean(), nullable=False, server_default=sa.text("0")))
     op.add_column("ledger_step", sa.Column("scope", sa.String(), nullable=True))
@@ -129,10 +138,12 @@ def upgrade() -> None:
         sa.CheckConstraint("state IN ('asked', 'on_mikan', 'in_force', 'over')", name="mikan_command_state"),
         sqlite_autoincrement=True,
     )
-    _unpin_shows()
+    op.execute("ALTER TABLE version_swap DROP COLUMN old_subtitles_retired")
+    op.execute(_STANDS_BY)
 
 
 def downgrade() -> None:
+    _atomic()
     bind = op.get_bind()
     owed = {what: ids for what, sql in _OWED.items() if (ids := [row[0] for row in bind.execute(sa.text(sql))])}
     if owed:
@@ -141,6 +152,9 @@ def downgrade() -> None:
             "them. Nothing was changed. To roll back, stop the service and restore the pre-upgrade binary "
             "with its cold database backup."
         )
+    op.execute("UPDATE torrent SET rename_status = 'pending' WHERE rename_status = 'standby'")
+    op.add_column("version_swap", sa.Column("old_subtitles_retired", sa.Boolean(), nullable=False,
+                                            server_default=sa.text("0")))
     op.drop_table("mikan_command")
     op.drop_table("downloader_removal")
     op.execute("DROP TRIGGER ledger_step_frozen_edit")

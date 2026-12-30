@@ -10,6 +10,7 @@ const place = (v) => {
 const statusLabel = {
   pending: "待整理",
   done: "已改名",
+  standby: "待命，這一集用別的版本",
   conflict: "等你處理",
   error: "失敗，會自動再試",
 };
@@ -23,6 +24,8 @@ const labels = {
   RenameAgain: "你按重新命名",
   RetryConflict: "你按重試",
   Forgotten: "種子從 qBittorrent 消失",
+  OtherPlaced: "別的版本放進這一集",
+  OtherGone: "這一集沒有使用中的檔案了",
   Completes: "下載完成",
   MoveLands: "檔案搬到",
   StepReads: "整理開始，讀規則",

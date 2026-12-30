@@ -1,0 +1,4 @@
+# Before the fix in advance_swap_step: what the downloader cannot do at all
+# was tried again for ever, and every edit of the show answered 409.
+AlwaysEnds fail
+FailedKeepsTheOld pass

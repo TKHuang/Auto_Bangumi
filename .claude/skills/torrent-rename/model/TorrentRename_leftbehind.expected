@@ -1,0 +1,4 @@
+# Had to_settle taken a standby release only when an edit asks: once the file
+# in use was gone, the episode would have stayed empty beside a file for it.
+StandbyTakesOver fail
+DecidedOnce pass

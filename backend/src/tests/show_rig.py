@@ -7,15 +7,19 @@ a test sees a lost, overwritten or misplaced file at once.
 
 from __future__ import annotations
 
+import asyncio
 import os
-from collections.abc import Awaitable, Callable
-from contextlib import ExitStack
+from collections.abc import AsyncGenerator, Awaitable, Callable
+from contextlib import ExitStack, asynccontextmanager
 from datetime import datetime, timedelta
 from unittest.mock import patch
 
 from sqlalchemy import select
+from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession, async_sessionmaker
 from sqlalchemy.orm import joinedload
 
+from module.concurrency import rename_lock as rename_lock_module
+from module.conf import settings
 from module.domain.models.bangumi import Bangumi
 from module.domain.models.episode_version import EpisodeSlot, SlotMember, VersionSwap
 from module.domain.models.series import Series
@@ -23,6 +27,8 @@ from module.domain.models.torrent import Torrent
 from module.models.bangumi import BangumiRead, BangumiUpdate
 from module.repositories.episode_version import EpisodeVersionRepository
 from module.scheduler.jobs import rename as rename_module
+from module.services import bangumi_rules, renamer
+from module.services import downloader as downloader_package
 from module.services.bangumi_rules import update_rule
 from module.services.downloader.qbittorrent import QBittorrentDownloader
 from tests.fake_qbittorrent import FakeClient
@@ -194,3 +200,23 @@ def installed(stack: ExitStack, maker, downloader) -> None:
     """The rename job runs on ``maker``'s database and ``downloader``."""
     stack.enter_context(patch.object(rename_module, "AsyncSessionLocal", maker))
     stack.enter_context(patch.object(rename_module, "create_downloader", lambda _settings: downloader))
+
+
+@asynccontextmanager
+async def rig_on(engine: AsyncEngine, client: FakeClient, monkeypatch) -> AsyncGenerator[ShowRig]:
+    """The app on the database of ``engine`` and the qBittorrent ``client``,
+    which deletes a file it replaces."""
+    maker = async_sessionmaker(engine, class_=AsyncSession, expire_on_commit=False)
+    downloader = Unsteady(adapter(client))
+    monkeypatch.setattr(settings.downloader, "path", LIBRARY)
+    monkeypatch.setattr(settings.bangumi_manage, "rename_method", "advance")
+    monkeypatch.setattr(settings.bangumi_manage, "replaced_file_action", "delete")
+    monkeypatch.setattr(rename_lock_module, "_rename_lock", asyncio.Lock())
+    monkeypatch.setattr(rename_module, "_legacy_names_converged", True)
+    monkeypatch.setattr(bangumi_rules, "create_downloader", lambda _settings: downloader)
+    monkeypatch.setattr(downloader_package, "create_downloader", lambda _settings: downloader)
+    monkeypatch.setattr(renamer, "MOVE_WAIT", 0.0)
+    with ExitStack() as stack:
+        installed(stack, maker, downloader)
+        yield ShowRig(maker, client, downloader)
+    await engine.dispose()

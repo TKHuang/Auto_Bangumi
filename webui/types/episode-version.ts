@@ -196,7 +196,7 @@ export interface LeftFiles {
   left_at: string | null;
 }
 
-/** A torrent whose files are not named; no episode slot holds it. */
+/** A torrent whose files are not all in place under their names, and no held release of an episode. */
 export interface RenameConflict {
   torrent_id: number;
   bangumi_id: number | null;
@@ -207,8 +207,9 @@ export interface RenameConflict {
   /** `conflict`: waits for the owner; `error`: it failed and is retried every run. */
   status: 'conflict' | 'error';
   /**
-   * Why (backend `RenameError`). A `conflict` has one only when it is not a
-   * taken name: `not_held` or `shared`.
+   * Why (backend `RenameError`). A `conflict` has one only when no other file
+   * has the name of its video: `not_held`, `shared`, or `subtitle` (the video
+   * is in place).
    */
   error: string | null;
 }

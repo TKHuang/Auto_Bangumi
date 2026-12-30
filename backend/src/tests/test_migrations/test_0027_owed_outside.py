@@ -1,17 +1,22 @@
 """Migration 0027: what a decision still owes outside is kept. Up changes no
-row but the folder pins an edit left, and freezes a step's scope with its
-plan; down refuses while anything is owed, and otherwise puts 0026 back."""
+row but a ``conflict`` nobody is asked about, and freezes a step's scope with
+its plan; down refuses while anything is owed, and otherwise puts 0026 back."""
 
 from __future__ import annotations
 
 import hashlib
+import os
+import re
 import sqlite3
+import subprocess
+import sys
 from contextlib import closing
 from pathlib import Path
 
 import pytest
 
 from tests.test_migrations.test_0020_file_ledger import (
+    BACKEND_DIR,
     _alembic,
     _alembic_fails,
     _connect,
@@ -25,13 +30,14 @@ from tests.test_migrations.test_0021_member_kept_current import _tables, _versio
 BEFORE = "0026_jellyfin_titles"
 HEAD = "0027_owed_outside"
 ADDED = {"unwanted", "scope", "picked"}
+DROPPED = {"old_subtitles_retired"}
 
 
-def _rows(path: Path) -> dict[str, str]:
+def _rows(path: Path, leave_out: set[str] = ADDED) -> dict[str, str]:
     with closing(sqlite3.connect(path)) as db:
         out = {}
         for table in _tables(path):
-            columns = [r[1] for r in db.execute(f'PRAGMA table_info("{table}")') if r[1] not in ADDED]
+            columns = sorted(r[1] for r in db.execute(f'PRAGMA table_info("{table}")') if r[1] not in leave_out)
             rows = db.execute(f'SELECT {", ".join(columns)} FROM "{table}" ORDER BY rowid').fetchall()
             out[table] = hashlib.sha256(repr(rows).encode()).hexdigest()
         return out
@@ -64,13 +70,14 @@ def _seeded(tmp_path: Path) -> tuple[Path, dict[str, int]]:
 def test_0027_up_changes_no_row_and_down_puts_0026_back(tmp_path):
     db, _ = _seeded(tmp_path)
     before, triggers = _rows(db), _triggers(db)
+    kept = _rows(db, ADDED | DROPPED)
 
     _alembic(tmp_path, "upgrade", HEAD)
 
     after = _rows(db)
     assert _version(db) == HEAD and _health(db) == ([], [("ok",)])
-    assert {t: after[t] for t in before if t != "alembic_version"} == {
-        t: h for t, h in before.items() if t != "alembic_version"}
+    assert {t: after[t] for t in kept if t != "alembic_version"} == {
+        t: h for t, h in kept.items() if t != "alembic_version"}
     assert set(_triggers(db)) == set(triggers)
     with closing(_connect(db)) as con:
         assert con.execute("SELECT DISTINCT unwanted FROM download_attempt").fetchall() == [(0,)]
@@ -81,33 +88,69 @@ def test_0027_up_changes_no_row_and_down_puts_0026_back(tmp_path):
 
 
 @pytest.mark.integration
-@pytest.mark.parametrize("root, season, pins, root_after, pins_after", [
-    pytest.param("/lib/Old", 1, ["/lib/New/Season 1"], "/lib/New", [None], id="one pinned card"),
-    pytest.param("/lib/Old", 2, ["/lib/New/Season 2", "/lib/New/Season 2/"], "/lib/New", [None, None],
-                 id="two cards pinned to one folder"),
-    pytest.param("/lib/Old", 1, ["/lib/New/Season 1", None], "/lib/Old", ["/lib/New/Season 1", None],
-                 id="the other card is still in the old folder"),
-    pytest.param("/lib/Old", 1, ["/lib/New/Season 1", "/lib/Else/Season 1"], "/lib/Old",
-                 ["/lib/New/Season 1", "/lib/Else/Season 1"], id="two folders"),
-    pytest.param("/lib/Old", 2, ["/lib/New/Season 1"], "/lib/Old", ["/lib/New/Season 1"], id="another season"),
-    pytest.param("/lib/Old", 1, ["/my/own folder"], "/lib/Old", ["/my/own folder"], id="a folder of the owner's"),
-    pytest.param("/lib/Old", 1, [None], "/lib/Old", [None], id="no pin"),
-])
-def test_0027_turns_the_pins_an_edit_left_into_the_shows_folder(
-        tmp_path, root, season, pins, root_after, pins_after):
+def test_0027_lets_a_conflict_rest_that_nobody_is_asked_about(tmp_path):
+    """Until 0027 a blocked release with a slot and no hold was on no page."""
+    db, _ = _seeded(tmp_path)
+    member = {"title_key": "show", "group_key": "g", "shape": "single"}
+    with closing(_connect(db)) as con, con:
+        show = _insert(con, "series", canonical_title="Else", normalized_title="else", season=1)
+        card = _insert(con, "bangumi", series_id=show)
+
+        def blocked(name: str, **columns) -> int:
+            return _insert(con, "torrent", bangumi_id=card, name=name, hash=name * 40, rename_status="conflict",
+                           **columns)
+
+        torrents = {"d": blocked("d", rename_conflict_target="Else S01E01.mkv"),
+                    "e": blocked("e", rename_conflict_target="Else S01E01.mkv"),
+                    "f": blocked("f", rename_conflict_target="Else S01E01.mkv"),
+                    "0": blocked("0", rename_error="not_held"),
+                    "1": blocked("1", rename_conflict_target="Else S01E02.mkv")}
+        slot = _insert(con, "episode_slot", series_id=show, season=1, episode_key="E01", official_name="Else S01E01")
+        ids = {name: _insert(con, "slot_member", slot_id=slot, torrent_id=torrents[name], **member,
+                             **({"hold_reason": "other_group"} if name == "e" else {})) for name in "def0"}
+        con.execute("UPDATE episode_slot SET active_member_id = ? WHERE id = ?", (ids["f"], slot))
+        waiting = _insert(con, "episode_slot", series_id=show, season=1, episode_key="E02",
+                          official_name="Else S01E02")
+        _insert(con, "slot_member", slot_id=waiting, torrent_id=torrents["1"], **member)
+
+    def told() -> dict[str, tuple]:
+        with closing(_connect(db)) as con:
+            return {name: con.execute("SELECT rename_status, rename_conflict_target, rename_error FROM torrent"
+                                      " WHERE id = ?", (row,)).fetchone() for name, row in torrents.items()}
+
+    before = told()
+    _alembic(tmp_path, "upgrade", HEAD)
+    assert told() == before | {"d": ("standby", None, None)}
+
+    _alembic(tmp_path, "downgrade", BEFORE)
+    assert told() == before | {"d": ("pending", None, None)}
+
+
+@pytest.mark.integration
+def test_0027_leaves_no_half_when_it_fails(tmp_path):
     db, _ = _seeded(tmp_path)
     with closing(_connect(db)) as con, con:
-        show = _insert(con, "series", canonical_title="Pinned", normalized_title="pinned", season=season,
-                       root_path=root)
-        for pin in pins:
-            _insert(con, "bangumi", series_id=show, path_override=pin)
+        con.execute("CREATE TABLE mikan_command (id INTEGER)")
+    before = _rows(db, set())
 
+    assert "mikan_command" in _alembic_fails(tmp_path, "upgrade", HEAD)
+
+    assert _version(db) == BEFORE and _rows(db, set()) == before
+
+
+@pytest.mark.integration
+def test_a_new_revision_would_add_and_drop_no_table_and_no_column(tmp_path):
+    """Autogenerate offers to drop the table of a model ``alembic/env.py``
+    does not import."""
+    (tmp_path / "data").mkdir()
     _alembic(tmp_path, "upgrade", HEAD)
+    env = {name: value for name, value in os.environ.items() if name != "AB_ALEMBIC_DB_URL"}
 
-    with closing(_connect(db)) as con:
-        assert con.execute("SELECT root_path FROM series WHERE id = ?", (show,)).fetchone() == (root_after,)
-        assert [row[0] for row in con.execute(
-            "SELECT path_override FROM bangumi WHERE series_id = ? ORDER BY id", (show,))] == pins_after
+    compared = subprocess.run([sys.executable, "-m", "alembic", "-c", str(BACKEND_DIR / "alembic.ini"), "check"],
+                              cwd=tmp_path, env=env, capture_output=True, text=True).stderr
+
+    assert "alembic.autogenerate" in compared
+    assert [line for line in compared.splitlines() if re.search(r"Detected (added|removed) (table|column)", line)] == []
 
 
 @pytest.mark.integration

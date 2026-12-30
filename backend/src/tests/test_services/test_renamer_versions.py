@@ -287,9 +287,9 @@ async def test_a_pin_on_a_replaced_release_holds_v3_until_follow_latest_takes_it
 async def test_a_lone_legacy_v2_name_is_renamed_clean_and_nothing_is_removed(stack):
     [bangumi], season = await stack.series("Show")
     v2 = await stack.release(bangumi, season, "[Group] Show - 06v2 [1080p]", file_name="Show S01E06v2.mp4")
-    stack.cloud.put(season, "Show S01E06v2.chs.ass", "x" * 40, 10)
     async with stack.maker() as s:
         torrent = await s.get(Torrent, v2)
+        stack.cloud.put(season, "Show S01E06v2.chs.ass", torrent.hash, 10)
         torrent.rename_status, torrent.renamed_at = RenameStatus.DONE, T0
         await s.commit()
     from module.domain.episode_versions import VersionPolicy

@@ -14,8 +14,8 @@ episode is skipped (``unreadable``) and logged; the rest still fill.
 An episode whose torrents are all blocked has no release with the official
 name, so no slot is made for it: those torrents stay listed by
 ``GET /bangumi/rename-conflicts``, and its retry hands them to the renamer.
-A member in an empty slot would be listed nowhere: the renamer skips a
-``conflict`` torrent, and nothing in an empty slot is held for the version center.
+A blocked release that only stands by for the one in use waits for nobody any
+more, so it becomes ``standby``.
 
 Not managed: excluded rows, deleted bangumi, bangumi with ``path_override``
 (their folder is not ``<root>/Season N``), and batch torrents (one member per
@@ -60,6 +60,7 @@ from module.domain.models.episode_version import (
 from module.domain.models.torrent import RenameStatus, Torrent, TorrentState
 from module.domain.parser.analyser.bangumi_parser import BangumiParser
 from module.repositories.episode_version import EpisodeVersionRepository, release_facts
+from module.repositories.torrent import TorrentRepository
 from module.services.episode_slots import release_facts_of
 
 _PROBE_SUFFIX = ".mp4"
@@ -260,6 +261,7 @@ async def _fill_slots(
         slots = await repo.slots_by_keys(to_fill)
 
     every_rule = replace(policy, auto_upgrade_release=True, auto_upgrade_silent_repost=True)
+    standing_by: list[int] = []
     for key in to_fill:
         slot = slots[key]
         view = SlotView.of(
@@ -284,5 +286,7 @@ async def _fill_slots(
                 report.holds[decision.reason.value] += 1
             elif isinstance(decision, Standby):
                 report.standby[decision.reason.value] += 1
+                standing_by.append(entry.torrent.id)
             elif isinstance(decision, Place):
                 report.awaiting_place.append(entry.torrent.id)
+    await TorrentRepository(repo.session).stand_by(standing_by)

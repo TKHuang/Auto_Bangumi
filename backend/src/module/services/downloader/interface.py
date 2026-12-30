@@ -333,18 +333,18 @@ class PathDownloaderProtocol(DownloaderProtocol, Protocol):
     async def retire_file(
         self, torrent: TrackedTorrent, target: FileIdentity, action: RetireAction
     ) -> tuple[RetireOutcome, Optional[str]]:
-        """Move the one file ``target`` names to the recycle bin
-        (``action="trash"``) or delete it for good (``"delete"``).
+        """Move the release whose video ``target`` names, that video and the
+        other files of its torrent, to the recycle bin (``action="trash"``)
+        or delete it for good (``"delete"``).
 
         Acts only when ``target.folder`` is strictly below the base path and
-        ``torrent``'s file there is named ``target.name``, with
-        ``target.file_id`` and ``target.size`` when given. Never removes a
-        folder. qBittorrent removes a file only with its torrent: it deletes
-        ``torrent``'s download task together with the file, so it acts only
-        on a single-file torrent and answers ``UNSUPPORTED`` for any other,
-        and for an ``action`` outside ``capabilities``. Returns the outcome
-        and the id of the file it removed. Raises when the downloader cannot
-        answer; a rerun converges from wherever the last one stopped.
+        ``torrent``'s only video is there under ``target.name``, with
+        ``target.file_id`` and ``target.size`` when given. qBittorrent
+        deletes ``torrent``'s download task with it. ``UNSUPPORTED`` for a
+        torrent with several videos or none, and for an ``action`` outside
+        ``capabilities``. Returns the outcome and the id of the file it
+        removed. Raises when the downloader cannot answer; a rerun converges
+        from wherever the last one stopped.
         """
         ...
 

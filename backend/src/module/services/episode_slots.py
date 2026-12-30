@@ -12,7 +12,8 @@ is, and what to do with it before anything is renamed.
               lane, and the swap marks the torrent renamed;
 * ``STANDBY`` it fits but does not replace (older, pinned, paused, a swap in
               flight, or no switch can run, ``SwitchRules``): leave the file
-              as it is;
+              as it is, and decide again only when something asks or the
+              episode has no file in use (``TorrentRepository.to_settle``);
 * ``DEFER``   another new release of an empty slot got its ``PLACE`` this
               tick: leave the file; next tick it is compared with that one;
 * ``HOLD``    held for the owner (``hold_reason``): no rename, no removal;
