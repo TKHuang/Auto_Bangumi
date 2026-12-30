@@ -40,7 +40,6 @@ from ...concurrency.mutation import (
     outside_queue,
     serialized,
 )
-from ...concurrency.registry import build_mikan_limiter_from_settings
 from ...concurrency.rss_lock import shared_rss_locks
 from ...concurrency.seen import NETWORK_TIMEOUT, look, still
 from ...conf import settings
@@ -54,19 +53,16 @@ from ...domain.ledger_states import AttemptState
 from ...domain.models.torrent import Torrent
 from ...domain.parser.title_parser import TitleParser
 from ...domain.value_objects import BangumiParsingError, folder_key
-from ...mikan.client import MikanClient
 from ...mikan.parser import extract_mikan_ids_from_rss
-from ...mikan.resolver import MikanResolver
-from ...network.proxy import proxy_url
 from ...repositories.bangumi import BangumiRepository
 from ...repositories.ledger import LedgerRepository
-from ...repositories.mikan_ref import MikanEpisodeRefRepository
 from ...repositories.rss import RSSRepository
 from ...repositories.torrent import TorrentRepository
 from ...services.download_submit import SubmitResult, submit
 from ...services.downloader import create_downloader
 from ...services.inbox import Listed
 from ...services.ledger_runtime import inbox_service, ledger_enabled
+from ...services.mikan_resolver import open_mikan_resolver
 from ...services.pipeline.rss_pipeline import FeedItem, RssPipeline
 from ...services.rss_engine import RSSEngine
 from .rename import wake_ledger_soon
@@ -560,21 +556,9 @@ async def run_refresh_once(rss_id: int | None = None) -> RefreshRunResult:
     try:
         async with AsyncSessionLocal() as session:
             downloader = create_downloader(settings)
-            limiter = build_mikan_limiter_from_settings()
             lock_registry = shared_rss_locks()
 
-            async with MikanClient(
-                base_url=settings.mikan.base_url,
-                timeout_seconds=settings.mikan.timeout_seconds,
-                proxy=proxy_url(settings.proxy),
-            ) as mikan_client:
-                mikan_ref_repo = MikanEpisodeRefRepository(session)
-                resolver = MikanResolver(
-                    client=mikan_client,
-                    limiter=limiter,
-                    mikan_ref_repo=mikan_ref_repo,
-                )
-
+            async with open_mikan_resolver(session) as resolver:
                 pipeline = RssPipeline(
                     session,
                     lock_registry=lock_registry,

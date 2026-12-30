@@ -1,6 +1,7 @@
 backend/src/module/mikan/resolver.py
 backend/src/module/services/pipeline/rss_pipeline.py
 backend/src/module/services/pending_enrichment.py
+backend/src/module/services/pending_resolve.py
 backend/src/module/scheduler/jobs/enrichment_retry.py
 backend/src/module/api/v1/pending_resolution.py
 backend/src/module/repositories/mikan_ref.py

@@ -396,6 +396,7 @@ async def test_h8_a_feed_disabled_before_its_turn_in_a_scheduled_run_imports_not
     from sqlalchemy.ext.asyncio import async_sessionmaker
 
     from module.mikan.parser import MikanRef
+    from module.mikan.resolver import MikanResolver
     from module.scheduler.jobs import rss_refresh
 
     await _feed(db_session, 1, A, aggregate=True)
@@ -417,7 +418,7 @@ async def test_h8_a_feed_disabled_before_its_turn_in_a_scheduled_run_imports_not
         patch.object(rss_refresh, "create_downloader", return_value=downloader),
         patch.object(rss_refresh.RSSEngine, "parse_rss_feed", side_effect=fetch),
         patch.object(
-            rss_refresh.MikanResolver, "resolve",
+            MikanResolver, "resolve",
             return_value=MikanRef(mikan_bangumi_id=123, mikan_subgroup_id=7, canonical_title="Show"),
         ),
     ):

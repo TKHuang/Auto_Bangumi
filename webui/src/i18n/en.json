@@ -325,6 +325,9 @@
     },
     "retry": "Retry",
     "retrying": "Retrying…",
+    "retry_busy": "This torrent's feed is being refreshed or subscribed again. Retry when that is done.",
+    "retry_gone": "This torrent is no longer waiting, or another feed queued it again. Check the list.",
+    "retry_excluded": "This show's rule is disabled or its filter excludes this torrent, so it was not added.",
     "resolve": {
       "action": "Resolve",
       "title": "Resolve bangumi identity",

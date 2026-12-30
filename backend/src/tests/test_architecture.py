@@ -310,7 +310,6 @@ def test_e2e_patches_each_network_and_downloader_name_where_it_is_looked_up():
 ROUTES_THAT_COMMIT = {
     "bangumi.py reset_all",
     "bangumi.py retry_rename_conflict",
-    "pending_resolution.py retry_pending",
     "rss.py disable_many_rss",
     "rss.py disable_rss",
     "rss.py enable_many_rss",

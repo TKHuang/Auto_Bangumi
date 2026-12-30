@@ -12,7 +12,9 @@ export interface PendingItem {
 
 export interface RetryResult {
   info_hash: string;
+  /** The torrent is stored; `outcome` says why not. */
   resolved: boolean;
+  outcome: 'resolved' | 'excluded' | 'still_pending' | 'gone' | 'busy';
   mikan_bangumi_id?: number;
   mikan_subgroup_id?: number;
   error?: string;

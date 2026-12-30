@@ -6,7 +6,11 @@
    Two processes resolve it; they interleave between the feed's lock turns:
      pipe  = services/pipeline/rss_pipeline.py RssPipeline._process_item
              (each refresh that sees the item; rss lock per feed)
-     drain = scheduler/jobs/enrichment_retry.py drain_pending (rss lock per row)
+     drain = services/pending_resolve.py resolve_pending_row (rss lock per row),
+             run for every queued row by scheduler/jobs/enrichment_retry.py
+             drain_pending and for one by the page's Retry
+             (api/v1/pending_resolution.py retry_pending); the lock keeps
+             the two apart, so one process stands for both
    Resolve   = mikan/resolver.py MikanResolver.resolve: a cached "ok" or
                "non_mikan" answers without a fetch; "failed" or no row fetches;
                a fetch error caches "failed", a page that is not a Mikan
@@ -48,7 +52,7 @@ ItemFiltered(p) == p = "pipe" /\ globallyFiltered
 
 \* Both take the feed's lock (concurrency/rss_lock.py shared_rss_locks()) with
 \* try_acquire and skip when it is held: RssPipeline.run_for_feed for the
-\* whole feed, drain_pending per row through its commit.
+\* whole feed, resolve_pending_row per row through its commit.
 RefreshSeesItem ==
     /\ pipe = "idle" /\ drain = "idle"
     /\ pipe' = "resolving"

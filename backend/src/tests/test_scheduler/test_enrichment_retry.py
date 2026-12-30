@@ -242,3 +242,66 @@ async def test_drain_skips_a_row_whose_feed_the_refresh_is_processing(db_session
 
     assert (during["resolved"], resolver.resolve.await_count, after["resolved"]) == (0, 1, 1)
     assert await svc.list_pending() == []
+
+
+@pytest.mark.integration
+async def test_drain_goes_on_after_a_row_that_cannot_be_stored(db_session, monkeypatch):
+    """The failed row is rolled back and stays queued; the rows after it are
+    resolved in the same run."""
+    await _seed_rss(db_session)
+    from module.repositories.torrent import TorrentRepository
+    from module.services.pending_enrichment import PendingEnrichmentService
+
+    svc = PendingEnrichmentService(db_session)
+    for info_hash in ("h1", "h2"):
+        await svc.enqueue(
+            info_hash=info_hash, raw_name="[G] Show 01", homepage=None,
+            url=f"magnet:?xt=urn:btih:{info_hash}", rss_id=1, published_at=None,
+        )
+    await db_session.commit()
+    resolver = MagicMock()
+    resolver.resolve = AsyncMock(return_value=MikanRef(
+        mikan_bangumi_id=99, mikan_subgroup_id=7,
+        canonical_title="Show", poster_url=None,
+    ))
+    store = TorrentRepository.create_or_ignore
+
+    async def refuse_h1(self, data):
+        if data["hash"] == "h1":
+            raise RuntimeError("disk full")
+        return await store(self, data)
+
+    monkeypatch.setattr(TorrentRepository, "create_or_ignore", refuse_h1)
+
+    summary = await drain_pending(db_session, mikan_resolver=resolver)
+
+    assert summary == {"attempted": 2, "resolved": 1, "still_pending": 1}
+    (left,) = await svc.list_pending()
+    await db_session.refresh(left)
+    assert (left.info_hash, left.attempt_count, left.last_error) == (
+        "h1", 1, "finalize_failed: RuntimeError: disk full",
+    )
+
+
+@pytest.mark.integration
+async def test_drain_counts_a_row_that_went_meanwhile_as_attempted_only(db_session):
+    await _seed_rss(db_session)
+    from module.services.pending_enrichment import PendingEnrichmentService
+
+    svc = PendingEnrichmentService(db_session)
+    await svc.enqueue(
+        info_hash="h", raw_name="[G] Show 01", homepage=None,
+        url="magnet:?xt=urn:btih:h", rss_id=1, published_at=None,
+    )
+    await db_session.commit()
+
+    async def removed(info_hash):
+        await svc.remove(info_hash)
+        await db_session.commit()
+
+    resolver = MagicMock()
+    resolver.resolve = AsyncMock(side_effect=removed)
+
+    summary = await drain_pending(db_session, mikan_resolver=resolver)
+
+    assert summary == {"attempted": 1, "resolved": 0, "still_pending": 0}

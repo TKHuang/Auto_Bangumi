@@ -87,10 +87,7 @@ async def world(tmp_path, monkeypatch):
         monkeypatch.setattr(rss_refresh, "create_downloader", lambda _: MagicMock())
         no_tasks = MagicMock(torrents_info=AsyncMock(return_value=[]))
         monkeypatch.setattr(torrent_status, "create_downloader", lambda _: no_tasks)
-        mikan = MagicMock()
-        mikan.return_value.__aenter__ = AsyncMock(return_value=AsyncMock())
-        mikan.return_value.__aexit__ = AsyncMock(return_value=False)
-        monkeypatch.setattr(rss_refresh, "MikanClient", mikan)
+        monkeypatch.setattr(rss_refresh, "open_mikan_resolver", MagicMock())
         fetch_feed = AsyncMock(side_effect=AssertionError("a re-download needs no feed"))
         monkeypatch.setattr(rss_refresh.RSSEngine, "parse_rss_feed", fetch_feed)
 

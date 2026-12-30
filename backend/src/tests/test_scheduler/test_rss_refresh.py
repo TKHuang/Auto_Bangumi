@@ -97,20 +97,12 @@ class TestRssRefreshJob:
         with (
             patch("module.scheduler.jobs.rss_refresh.AsyncSessionLocal", _mock_async_session_local(mock_session)),
             patch("module.scheduler.jobs.rss_refresh.create_downloader"),
-            patch("module.scheduler.jobs.rss_refresh.build_mikan_limiter_from_settings"),
-            patch("module.scheduler.jobs.rss_refresh.MikanClient") as mock_mikan_cls,
-            patch("module.scheduler.jobs.rss_refresh.MikanResolver"),
-            patch("module.scheduler.jobs.rss_refresh.MikanEpisodeRefRepository"),
+            patch("module.scheduler.jobs.rss_refresh.open_mikan_resolver"),
             patch("module.scheduler.jobs.rss_refresh.RSSRepository") as mock_rss_repo_cls,
             patch("module.scheduler.jobs.rss_refresh.RssPipeline") as mock_pipeline_cls,
             patch("module.scheduler.jobs.rss_refresh.RSSEngine.parse_rss_feed", return_value=[]),
             patch("module.scheduler.jobs.rss_refresh.settings.rss_parser.filter", []),
         ):
-            # Set up context manager for MikanClient
-            mock_mikan_client = AsyncMock()
-            mock_mikan_cls.return_value.__aenter__ = AsyncMock(return_value=mock_mikan_client)
-            mock_mikan_cls.return_value.__aexit__ = AsyncMock(return_value=False)
-
             # Set up RSSRepository
             mock_rss_repo = AsyncMock()
             mock_rss_repo.get_enabled = AsyncMock(return_value=[mock_rss_item])
@@ -178,10 +170,7 @@ class TestRssRefreshJob:
         with (
             patch("module.scheduler.jobs.rss_refresh.AsyncSessionLocal", _mock_async_session_local(mock_session)),
             patch("module.scheduler.jobs.rss_refresh.create_downloader"),
-            patch("module.scheduler.jobs.rss_refresh.build_mikan_limiter_from_settings"),
-            patch("module.scheduler.jobs.rss_refresh.MikanClient") as mock_mikan_cls,
-            patch("module.scheduler.jobs.rss_refresh.MikanResolver"),
-            patch("module.scheduler.jobs.rss_refresh.MikanEpisodeRefRepository"),
+            patch("module.scheduler.jobs.rss_refresh.open_mikan_resolver"),
             patch("module.scheduler.jobs.rss_refresh.RSSRepository") as mock_rss_repo_cls,
             patch("module.scheduler.jobs.rss_refresh.RssPipeline") as mock_pipeline_cls,
             patch(
@@ -194,10 +183,6 @@ class TestRssRefreshJob:
                 return_value=("Anime", 1, None, None),
             ),
         ):
-            mock_mikan_client = AsyncMock()
-            mock_mikan_cls.return_value.__aenter__ = AsyncMock(return_value=mock_mikan_client)
-            mock_mikan_cls.return_value.__aexit__ = AsyncMock(return_value=False)
-
             mock_rss_repo = AsyncMock()
             mock_rss_repo.get_enabled = AsyncMock(return_value=[mock_rss_item])
             mock_rss_repo.update_status = AsyncMock()
@@ -235,10 +220,7 @@ class TestRssRefreshJob:
         with (
             patch("module.scheduler.jobs.rss_refresh.AsyncSessionLocal", _mock_async_session_local(mock_session)),
             patch("module.scheduler.jobs.rss_refresh.create_downloader"),
-            patch("module.scheduler.jobs.rss_refresh.build_mikan_limiter_from_settings"),
-            patch("module.scheduler.jobs.rss_refresh.MikanClient") as mock_mikan_cls,
-            patch("module.scheduler.jobs.rss_refresh.MikanResolver"),
-            patch("module.scheduler.jobs.rss_refresh.MikanEpisodeRefRepository"),
+            patch("module.scheduler.jobs.rss_refresh.open_mikan_resolver"),
             patch("module.scheduler.jobs.rss_refresh.RSSRepository") as mock_rss_repo_cls,
             patch("module.scheduler.jobs.rss_refresh.RssPipeline") as mock_pipeline_cls,
             patch(
@@ -247,10 +229,6 @@ class TestRssRefreshJob:
             ),
             patch("module.scheduler.jobs.rss_refresh.settings.rss_parser.filter", []),
         ):
-            mock_mikan_client = AsyncMock()
-            mock_mikan_cls.return_value.__aenter__ = AsyncMock(return_value=mock_mikan_client)
-            mock_mikan_cls.return_value.__aexit__ = AsyncMock(return_value=False)
-
             mock_rss_repo = AsyncMock()
             mock_rss_repo.get_enabled = AsyncMock(return_value=[mock_rss_item])
             mock_rss_repo.update_status = AsyncMock()
@@ -286,19 +264,12 @@ class TestRssRefreshJob:
         with (
             patch("module.scheduler.jobs.rss_refresh.AsyncSessionLocal", _mock_async_session_local(mock_session)),
             patch("module.scheduler.jobs.rss_refresh.create_downloader"),
-            patch("module.scheduler.jobs.rss_refresh.build_mikan_limiter_from_settings"),
-            patch("module.scheduler.jobs.rss_refresh.MikanClient") as mock_mikan_cls,
-            patch("module.scheduler.jobs.rss_refresh.MikanResolver"),
-            patch("module.scheduler.jobs.rss_refresh.MikanEpisodeRefRepository"),
+            patch("module.scheduler.jobs.rss_refresh.open_mikan_resolver"),
             patch("module.scheduler.jobs.rss_refresh.RSSRepository") as mock_rss_repo_cls,
             patch("module.scheduler.jobs.rss_refresh.RssPipeline") as mock_pipeline_cls,
             patch("module.scheduler.jobs.rss_refresh.RSSEngine.parse_rss_feed", return_value=[]),
             patch("module.scheduler.jobs.rss_refresh.settings.rss_parser.filter", []),
         ):
-            mock_mikan_client = AsyncMock()
-            mock_mikan_cls.return_value.__aenter__ = AsyncMock(return_value=mock_mikan_client)
-            mock_mikan_cls.return_value.__aexit__ = AsyncMock(return_value=False)
-
             mock_rss_repo = AsyncMock()
             mock_rss_repo.get_enabled = AsyncMock(return_value=[mock_rss_item])
             mock_rss_repo.update_status = AsyncMock()
@@ -369,10 +340,7 @@ class TestRssRefreshJob:
         with (
             patch("module.scheduler.jobs.rss_refresh.AsyncSessionLocal", _mock_async_session_local(mock_session)),
             patch("module.scheduler.jobs.rss_refresh.create_downloader") as mock_create_downloader,
-            patch("module.scheduler.jobs.rss_refresh.build_mikan_limiter_from_settings"),
-            patch("module.scheduler.jobs.rss_refresh.MikanClient") as mock_mikan_cls,
-            patch("module.scheduler.jobs.rss_refresh.MikanResolver"),
-            patch("module.scheduler.jobs.rss_refresh.MikanEpisodeRefRepository"),
+            patch("module.scheduler.jobs.rss_refresh.open_mikan_resolver"),
             patch("module.scheduler.jobs.rss_refresh.RSSRepository") as mock_rss_repo_cls,
             patch("module.scheduler.jobs.rss_refresh.BangumiRepository") as mock_bangumi_repo_cls,
             patch("module.scheduler.jobs.rss_refresh.RssPipeline") as mock_pipeline_cls,
@@ -384,14 +352,8 @@ class TestRssRefreshJob:
             mock_create_downloader.return_value = AsyncMock()
 
             mock_settings.rss_parser.filter = []
-            mock_settings.mikan.base_url = "https://mikanani.me"
-            mock_settings.mikan.timeout_seconds = 10
             mock_settings.bangumi_manage.eps_complete = True
             mock_settings.bangumi_manage.eps_complete_from_source = True
-
-            mock_mikan_client = AsyncMock()
-            mock_mikan_cls.return_value.__aenter__ = AsyncMock(return_value=mock_mikan_client)
-            mock_mikan_cls.return_value.__aexit__ = AsyncMock(return_value=False)
 
             mock_rss_repo = AsyncMock()
             mock_rss_repo.get_enabled = AsyncMock(return_value=[mock_rss_item])

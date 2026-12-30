@@ -1,23 +1,28 @@
 """/api/v1/pending-resolution/* — inspect + manually retry the pending queue."""
 from __future__ import annotations
 
-from typing import Any, Optional
+from typing import Literal, Optional
 
 from fastapi import APIRouter, Depends, HTTPException, Query
 from pydantic import BaseModel
-from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from module.api.middleware.auth import get_current_user
-from module.concurrency.mutation import serialized
-from module.conf import settings
 from module.database.engine import get_db_session
-from module.domain.models.pending_enrichment import PendingTorrentEnrichment
 from module.mikan.parser import parse_canonical_bangumi_url
+from module.services.mikan_resolver import open_mikan_resolver
 from module.services.pending_enrichment import (
     PendingChanged,
     PendingEnrichmentService,
     resolve_with_mikan_url,
+)
+from module.services.pending_resolve import (
+    Busy,
+    Gone,
+    QueuedRow,
+    Resolved,
+    StillPending,
+    resolve_pending_row,
 )
 
 router = APIRouter(prefix="/pending-resolution", tags=["pending-resolution"])
@@ -47,7 +52,9 @@ class PendingList(BaseModel):
 
 class RetryResponse(BaseModel):
     info_hash: str
+    #: The torrent is stored; ``outcome`` says why not.
     resolved: bool
+    outcome: Literal["resolved", "excluded", "still_pending", "gone", "busy"]
     mikan_bangumi_id: Optional[int] = None
     mikan_subgroup_id: Optional[int] = None
     error: Optional[str] = None
@@ -69,55 +76,6 @@ class ResolveResponse(BaseModel):
     bangumi_id: int
     mikan_bangumi_url: str
     short_circuited: bool
-
-
-# ---------------------------------------------------------------------------
-# Resolver bootstrap (testable seam via monkeypatch)
-# ---------------------------------------------------------------------------
-
-
-def _build_resolver_for_retry(session: AsyncSession) -> Any:
-    """Return an async context manager that yields a resolver with .resolve(info_hash).
-
-    Tests monkeypatch this name to inject a fake.  Production wires the real
-    MikanResolver + MikanClient the same way enrichment_retry_job does.
-    """
-    return _ResolverContext(session)
-
-
-class _ResolverContext:
-    """Async context manager: MikanClient + MikanResolver per request."""
-
-    def __init__(self, session: AsyncSession) -> None:
-        self._session = session
-        self._client: Any = None
-        self._resolver: Any = None
-
-    async def __aenter__(self) -> Any:
-        from module.concurrency.registry import build_mikan_limiter_from_settings
-        from module.mikan.client import MikanClient
-        from module.mikan.resolver import MikanResolver
-        from module.network.proxy import proxy_url
-        from module.repositories.mikan_ref import MikanEpisodeRefRepository
-
-        limiter = build_mikan_limiter_from_settings()
-        self._client = MikanClient(
-            base_url=settings.mikan.base_url,
-            timeout_seconds=settings.mikan.timeout_seconds,
-            proxy=proxy_url(settings.proxy),
-        )
-        await self._client.__aenter__()
-        mikan_ref_repo = MikanEpisodeRefRepository(self._session)
-        self._resolver = MikanResolver(
-            client=self._client,
-            limiter=limiter,
-            mikan_ref_repo=mikan_ref_repo,
-        )
-        return self._resolver
-
-    async def __aexit__(self, *args: Any) -> None:
-        if self._client is not None:
-            await self._client.__aexit__(*args)
 
 
 # ---------------------------------------------------------------------------
@@ -165,57 +123,36 @@ async def retry_pending(
     info_hash: str,
     session: AsyncSession = Depends(get_db_session),
 ) -> RetryResponse:
-    row = (
-        await session.execute(
-            select(PendingTorrentEnrichment).where(
-                PendingTorrentEnrichment.info_hash == info_hash
-            )
-        )
-    ).scalar_one_or_none()
+    """Resolve one queued torrent now, as the scheduled drain does."""
+    row = await PendingEnrichmentService(session).get(info_hash)
     if row is None:
         raise HTTPException(404, f"pending info_hash {info_hash!r} not found")
-    # The row this retry is for: the attempt is counted on it only, never
-    # on a row another feed queued under the same hash meanwhile.
-    seen = {"rss_id": row.rss_id, "first_seen_at": row.first_seen_at}
-    await session.commit()
-
-    svc = PendingEnrichmentService(session)
-    resolver_ctx = _build_resolver_for_retry(session)
-    try:
-        async with resolver_ctx as resolver:
-            try:
-                ref = await resolver.resolve(info_hash)
-            except Exception as exc:
-                error_msg = f"{type(exc).__name__}: {exc}"
-                async with serialized(session):
-                    await svc.mark_attempted(info_hash, error=error_msg, **seen)
-                    await session.commit()
-                return RetryResponse(info_hash=info_hash, resolved=False, error=error_msg)
-    except HTTPException:
-        raise
-    except Exception as exc:
-        raise HTTPException(500, str(exc)) from exc
-
-    if ref is None:
-        async with serialized(session):
-            await svc.mark_attempted(info_hash, error="resolver returned None", **seen)
-            await session.commit()
-        return RetryResponse(
-            info_hash=info_hash, resolved=False, error="resolver returned None"
-        )
-
-    # Row stays in queue; pipeline integration is a later task.
-    async with serialized(session):
-        await svc.mark_attempted(
-            info_hash, error="(resolved; awaiting pipeline integration)", **seen
-        )
-        await session.commit()
-    return RetryResponse(
-        info_hash=info_hash,
-        resolved=True,
-        mikan_bangumi_id=ref.mikan_bangumi_id,
-        mikan_subgroup_id=ref.mikan_subgroup_id,
-    )
+    async with open_mikan_resolver(session) as resolver:
+        result = await resolve_pending_row(session, QueuedRow.of(row), mikan_resolver=resolver)
+    match result:
+        case Resolved(mikan_bangumi_id, mikan_subgroup_id, stored):
+            return RetryResponse(
+                info_hash=info_hash,
+                resolved=stored,
+                outcome="resolved" if stored else "excluded",
+                mikan_bangumi_id=mikan_bangumi_id,
+                mikan_subgroup_id=mikan_subgroup_id,
+                error=None if stored else "the bangumi's rule is disabled or its filter excludes this torrent",
+            )
+        case StillPending(error):
+            return RetryResponse(
+                info_hash=info_hash, resolved=False, outcome="still_pending", error=error
+            )
+        case Gone():
+            return RetryResponse(
+                info_hash=info_hash, resolved=False, outcome="gone",
+                error="this torrent left the pending list, or another feed queued it again, meanwhile",
+            )
+        case Busy():
+            return RetryResponse(
+                info_hash=info_hash, resolved=False, outcome="busy",
+                error="its feed is being refreshed or re-created; try again when that is done",
+            )
 
 
 @router.post(

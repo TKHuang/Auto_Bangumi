@@ -1,9 +1,10 @@
 <script lang="ts" setup>
-import type { PendingItem } from '@/api/pendingResolution';
+import type { PendingItem, RetryResult } from '@/api/pendingResolution';
 
 definePage({ name: 'PendingResolution' });
 
 const { t } = useMyI18n();
+const message = useMessage();
 
 const items = ref<PendingItem[]>([]);
 const total = ref(0);
@@ -30,11 +31,29 @@ async function refresh() {
 
 const retrying = ref(new Set<string>());
 
+/** What the retry did; a row that left the list before it answers 404. */
+async function retryOutcome(infoHash: string): Promise<RetryResult['outcome']> {
+  try {
+    return (await apiPendingResolution.retry(infoHash)).outcome;
+  } catch (e: unknown) {
+    if ((e as { status?: number } | null)?.status === 404) return 'gone';
+    throw e;
+  }
+}
+
+/** Say why nothing was stored when the list cannot: a row still there shows
+ * its error itself. */
+function warnRetry(outcome: RetryResult['outcome']) {
+  if (outcome === 'busy') message.warning(t('pending.retry_busy'));
+  if (outcome === 'gone') message.warning(t('pending.retry_gone'));
+  if (outcome === 'excluded') message.warning(t('pending.retry_excluded'));
+}
+
 async function retryOne(infoHash: string) {
   if (retrying.value.has(infoHash)) return;
   retrying.value = new Set(retrying.value).add(infoHash);
   try {
-    await apiPendingResolution.retry(infoHash);
+    warnRetry(await retryOutcome(infoHash));
     await refresh();
   } finally {
     const next = new Set(retrying.value);

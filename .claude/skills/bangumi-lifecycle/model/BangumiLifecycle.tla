@@ -12,7 +12,8 @@
    commit between a check and its write (BangumiLifecycleBeforeQueue):
 
      RefreshCreates   services/pipeline/rss_pipeline.py finalize_resolved_item
-                      (the scheduled refresh and enrichment_retry; active=True,
+                      (the scheduled refresh, enrichment_retry and the
+                      pending page's Retry; active=True,
                       pending_review=item.globally_filtered). It attaches to
                       the rule get_by_series_and_subgroup finds, and skips the
                       item when has_disabled_for_series_and_subgroup finds a

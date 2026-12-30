@@ -60,20 +60,11 @@ class PendingEnrichmentService:
         )
         return list(result.scalars().all())
 
-    async def mark_attempted(
-        self, info_hash: str, *, error: str, rss_id: Optional[int] = None,
-        first_seen_at: Optional[datetime] = None,
-    ) -> None:
-        """Count an attempt; with ``rss_id`` / ``first_seen_at`` only on the
-        row read before the attempt (another feed may have queued the hash
-        since)."""
-        stmt = update(PendingTorrentEnrichment).where(PendingTorrentEnrichment.info_hash == info_hash)
-        if rss_id is not None:
-            stmt = stmt.where(PendingTorrentEnrichment.rss_id == rss_id)
-        if first_seen_at is not None:
-            stmt = stmt.where(PendingTorrentEnrichment.first_seen_at == first_seen_at)
+    async def mark_attempted(self, info_hash: str, *, error: str) -> None:
         await self.session.execute(
-            stmt.values(
+            update(PendingTorrentEnrichment)
+            .where(PendingTorrentEnrichment.info_hash == info_hash)
+            .values(
                 attempt_count=PendingTorrentEnrichment.attempt_count + 1,
                 last_error=error,
                 last_attempt_at=datetime.now(timezone.utc),

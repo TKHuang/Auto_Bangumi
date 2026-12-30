@@ -1,15 +1,33 @@
 """/api/v1/pending-resolution/* contract tests."""
 from __future__ import annotations
 
+import asyncio
+import inspect
+from contextlib import asynccontextmanager
 from datetime import datetime, timezone
 from typing import Any
 from unittest.mock import AsyncMock, MagicMock, patch
 
+import httpx
 import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
+from sqlalchemy import delete, func, select
+from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from module.api.v1.pending_resolution import router as pending_router
+from module.concurrency import registry
+from module.concurrency.mutation import checked_entry, serialized
+from module.concurrency.rate_limiter import RateLimiter
+from module.concurrency.rss_lock import shared_rss_locks
+from module.domain.models.bangumi import Bangumi
+from module.domain.models.rss import RSSItem
+from module.domain.models.torrent import Torrent
+from module.mikan.client import MikanClient
+from module.mikan.parser import MikanRef
+from module.repositories.torrent import TorrentRepository
+from module.scheduler.jobs.enrichment_retry import drain_pending
+from module.services.pending_enrichment import PendingEnrichmentService
 
 # ---------------------------------------------------------------------------
 # App fixture — mirrors the pattern used by test_series.py / test_merge.py
@@ -158,177 +176,243 @@ class TestListPending:
 # POST /api/v1/pending-resolution/{info_hash}/retry
 # ---------------------------------------------------------------------------
 
+_HASH = "a" * 40
+_REF = MikanRef(mikan_bangumi_id=99, mikan_subgroup_id=7, canonical_title="Show", poster_url=None)
+
+
+def _feed(rss_id: int) -> RSSItem:
+    return RSSItem(
+        id=rss_id, name=f"feed {rss_id}", aggregate=False, parser="mikan",
+        url=f"https://mikanani.me/RSS/Bangumi?bangumiId=99&subgroupid=7&feed={rss_id}",
+    )
+
+
+async def _queue(session: AsyncSession, rss_id: int = 1, *, info_hash: str = _HASH) -> None:
+    async with serialized(session):
+        await PendingEnrichmentService(session).enqueue(
+            info_hash=info_hash, raw_name="[G] Show 01", homepage=None,
+            url=f"magnet:?xt=urn:btih:{info_hash}", rss_id=rss_id, published_at=None,
+        )
+        await session.commit()
+
+
+def _resolver(resolve) -> MagicMock:
+    """A resolver whose ``resolve`` returns or raises ``resolve``, or awaits
+    it when it is a function."""
+    if inspect.iscoroutinefunction(resolve) or isinstance(resolve, Exception):
+        return MagicMock(resolve=AsyncMock(side_effect=resolve))
+    return MagicMock(resolve=AsyncMock(return_value=resolve))
+
+
+class _RetryWorld:
+    """The route on a real database, each request with its own session."""
+
+    def __init__(self, sessions, client: httpx.AsyncClient, monkeypatch) -> None:
+        self.sessions = sessions
+        self.client = client
+        self._monkeypatch = monkeypatch
+
+    def mikan(self, resolve) -> MagicMock:
+        """Mikan answers ``resolve`` (see ``_resolver``) from now on."""
+        resolver = _resolver(resolve)
+
+        @asynccontextmanager
+        async def opened(_session):
+            yield resolver
+
+        self._monkeypatch.setattr("module.api.v1.pending_resolution.open_mikan_resolver", opened)
+        return resolver
+
+    async def retry(self, info_hash: str = _HASH) -> httpx.Response:
+        with checked_entry("pending: retry"):
+            return await self.client.post(f"/api/v1/pending-resolution/{info_hash}/retry")
+
+    async def queued(self) -> list[tuple[int, int, str | None]]:
+        async with self.sessions() as session:
+            rows = await PendingEnrichmentService(session).list_pending()
+            return [(r.rss_id, r.attempt_count, r.last_error) for r in rows]
+
+    async def stored(self) -> tuple[int, list[str]]:
+        """How many bangumi there are, and the torrents' hashes."""
+        async with self.sessions() as session:
+            bangumi = await session.scalar(select(func.count(Bangumi.id)))
+            return bangumi, list(await session.scalars(select(Torrent.hash)))
+
+
+@pytest.fixture
+async def world(db_session, monkeypatch):
+    from module.api.middleware.auth import get_current_user
+    from module.database.engine import get_db_session
+
+    db_session.add_all([_feed(1), _feed(2)])
+    await db_session.commit()
+    await _queue(db_session)
+    sessions = async_sessionmaker(db_session.bind, expire_on_commit=False)
+
+    async def own_session():
+        async with sessions() as session:
+            yield session
+
+    application = FastAPI()
+    application.include_router(pending_router, prefix="/api/v1")
+    application.dependency_overrides[get_current_user] = lambda: "user"
+    application.dependency_overrides[get_db_session] = own_session
+    transport = httpx.ASGITransport(app=application)
+    async with httpx.AsyncClient(transport=transport, base_url="http://fixture.invalid") as http:
+        yield _RetryWorld(sessions, http, monkeypatch)
+
 
 class TestRetryPending:
-    @pytest.mark.asyncio
-    async def test_unknown_hash_returns_404(self, client: TestClient) -> None:
-        with patch("module.api.v1.pending_resolution.PendingEnrichmentService"):
-            with patch(
-                "module.api.v1.pending_resolution.select",
-                wraps=__import__("sqlalchemy", fromlist=["select"]).select,
-            ):
-                # Easiest: patch the session's execute to return None
-                pass
+    async def test_a_retry_mikan_answers_stores_the_torrent_at_once(self, world, monkeypatch):
+        async def episode_page(_client, _info_hash):
+            return (
+                '<div class="bangumi-title"><a href="/Home/Bangumi/99">Show</a></div>'
+                '<a href="/Home/Bangumi/99#7">sub</a>',
+                200,
+            )
 
-        # Override session so scalar_one_or_none → None
-        from module.api.middleware.auth import get_current_user
-        from module.database.engine import get_db_session
+        monkeypatch.setattr(MikanClient, "fetch_episode_page", episode_page)
+        monkeypatch.setitem(registry._LIMITERS, "mikan", RateLimiter(2, 0))
 
-        application = FastAPI()
-        application.include_router(pending_router, prefix="/api/v1")
+        response = await world.retry()
 
-        async def _no_auth():
-            return "user"
+        assert response.status_code == 200
+        body = response.json()
+        assert (body["resolved"], body["mikan_bangumi_id"], body["mikan_subgroup_id"]) == (True, 99, 7)
+        assert await world.stored() == (1, [_HASH])
+        assert await world.queued() == []
 
-        application.dependency_overrides[get_current_user] = _no_auth
+    async def test_an_unknown_hash_answers_404(self, world):
+        resolver = world.mikan(_REF)
+        assert (await world.retry("b" * 40)).status_code == 404
+        resolver.resolve.assert_not_awaited()
 
-        async def _session_returning_none():
-            session = AsyncMock()
-            # execute().scalar_one_or_none() → None
-            execute_result = MagicMock()
-            execute_result.scalar_one_or_none.return_value = None
-            session.execute = AsyncMock(return_value=execute_result)
-            yield session
+    @pytest.mark.parametrize(
+        ("answer", "error"),
+        [
+            (RuntimeError("fetch failed"), "RuntimeError: fetch failed"),
+            (None, "resolver returned None"),
+        ],
+    )
+    async def test_a_retry_mikan_does_not_answer_counts_an_attempt(self, world, answer, error):
+        world.mikan(answer)
+        body = (await world.retry()).json()
+        assert (body["resolved"], body["outcome"], body["error"]) == (False, "still_pending", error)
+        assert await world.queued() == [(1, 1, error)]
+        assert await world.stored() == (0, [])
 
-        application.dependency_overrides[get_db_session] = _session_returning_none
-        c = TestClient(application)
-        resp = c.post("/api/v1/pending-resolution/nonexistent/retry")
-        assert resp.status_code == 404
+    async def test_a_row_whose_feed_was_deleted_stays_queued(self, world, db_session):
+        await db_session.execute(delete(RSSItem).where(RSSItem.id == 1))
+        await db_session.commit()
+        world.mikan(_REF)
+        body = (await world.retry()).json()
+        assert (body["resolved"], body["error"]) == (False, "rss_id=1 no longer exists")
+        assert await world.queued() == [(1, 1, "rss_id=1 no longer exists")]
+        assert await world.stored() == (0, [])
 
-    @pytest.mark.asyncio
-    async def test_resolver_returns_none_not_resolved(self, client: TestClient) -> None:
-        """When resolver returns None the endpoint reports resolved=False."""
-        from module.api.middleware.auth import get_current_user
-        from module.database.engine import get_db_session
+    async def test_a_torrent_that_cannot_be_stored_stays_queued(self, world, monkeypatch):
+        monkeypatch.setattr(TorrentRepository, "create_or_ignore", AsyncMock(side_effect=RuntimeError("disk full")))
+        world.mikan(_REF)
+        body = (await world.retry()).json()
+        error = "finalize_failed: RuntimeError: disk full"
+        assert (body["resolved"], body["error"]) == (False, error)
+        assert await world.queued() == [(1, 1, error)]
+        assert await world.stored() == (0, [])
 
-        application = FastAPI()
-        application.include_router(pending_router, prefix="/api/v1")
+    async def test_a_torrent_its_rule_filters_out_is_not_reported_as_stored(self, world, db_session):
+        """The bangumi's own filter decides the item: it leaves the queue,
+        and no torrent was made."""
+        await _queue(db_session, info_hash="b" * 40)
+        world.mikan(_REF)
+        assert (await world.retry()).json()["resolved"] is True
+        async with serialized(db_session):
+            (await db_session.scalars(select(Bangumi))).one().filter = "Show"
+            await db_session.commit()
 
-        async def _no_auth():
-            return "user"
+        body = (await world.retry("b" * 40)).json()
 
-        application.dependency_overrides[get_current_user] = _no_auth
+        assert (body["resolved"], body["outcome"]) == (False, "excluded")
+        assert body["error"]
+        assert await world.queued() == []
+        assert await world.stored() == (1, [_HASH])
 
-        async def _session():
-            session = AsyncMock()
-            execute_result = MagicMock()
-            execute_result.scalar_one_or_none.return_value = _mock_pending("hX")
-            session.execute = AsyncMock(return_value=execute_result)
-            yield session
+    async def test_a_row_another_feed_queued_meanwhile_is_left_alone(self, world, db_session):
+        async def replaced(_info_hash):
+            async with serialized(db_session):
+                await PendingEnrichmentService(db_session).remove(_HASH)
+                await db_session.commit()
+            await _queue(db_session, rss_id=2)
+            return _REF
 
-        application.dependency_overrides[get_db_session] = _session
-        c = TestClient(application)
+        world.mikan(replaced)
+        body = (await world.retry()).json()
+        assert (body["resolved"], body["outcome"]) == (False, "gone")
+        assert body["error"]
+        assert await world.queued() == [(2, 0, None)]
+        assert await world.stored() == (0, [])
 
-        with patch("module.api.v1.pending_resolution._build_resolver_for_retry") as mock_bld:
-            mock_bld.return_value = _FakeResolverCtx(resolve_result=None)
-            resp = c.post("/api/v1/pending-resolution/hX/retry")
+    async def test_a_row_removed_meanwhile_stores_nothing(self, world, db_session):
+        async def removed(_info_hash):
+            async with serialized(db_session):
+                await PendingEnrichmentService(db_session).remove(_HASH)
+                await db_session.commit()
+            return _REF
 
-        assert resp.status_code == 200
-        body = resp.json()
-        assert body["resolved"] is False
-        assert body["info_hash"] == "hX"
+        world.mikan(removed)
+        body = (await world.retry()).json()
+        assert (body["resolved"], body["outcome"]) == (False, "gone")
+        assert body["error"]
+        assert await world.stored() == (0, [])
 
-    @pytest.mark.asyncio
-    async def test_resolver_returns_ref_resolved(self, client: TestClient) -> None:
-        """When resolver returns a MikanRef the endpoint reports resolved=True."""
-        from module.api.middleware.auth import get_current_user
-        from module.database.engine import get_db_session
-        from module.mikan.parser import MikanRef
+    async def test_a_feed_being_refreshed_answers_busy_and_counts_nothing(self, world):
+        resolver = world.mikan(_REF)
+        refreshing = await shared_rss_locks().try_acquire(1)
+        try:
+            body = (await world.retry()).json()
+        finally:
+            refreshing.release()
+        assert (body["resolved"], body["outcome"]) == (False, "busy")
+        assert body["error"]
+        resolver.resolve.assert_not_awaited()
+        assert await world.queued() == [(1, 0, None)]
+        assert (await world.retry()).json()["resolved"] is True
 
-        application = FastAPI()
-        application.include_router(pending_router, prefix="/api/v1")
+    @pytest.mark.parametrize("first", ["retry", "drain"])
+    async def test_a_retry_and_the_scheduled_drain_at_once_store_one_torrent(self, world, first):
+        asked, answer = asyncio.Event(), asyncio.Event()
 
-        async def _no_auth():
-            return "user"
+        async def slow(_info_hash):
+            asked.set()
+            await answer.wait()
+            return _REF
 
-        application.dependency_overrides[get_current_user] = _no_auth
+        async def drain(resolver):
+            async with world.sessions() as session:
+                with checked_entry("enrichment_retry"):
+                    return await drain_pending(session, mikan_resolver=resolver)
 
-        async def _session():
-            session = AsyncMock()
-            execute_result = MagicMock()
-            execute_result.scalar_one_or_none.return_value = _mock_pending("hR")
-            session.execute = AsyncMock(return_value=execute_result)
-            yield session
-
-        application.dependency_overrides[get_db_session] = _session
-        c = TestClient(application)
-
-        ref = MikanRef(
-            mikan_bangumi_id=99,
-            mikan_subgroup_id=7,
-            canonical_title="Show Title",
-            poster_url=None,
-        )
-        with patch("module.api.v1.pending_resolution._build_resolver_for_retry") as mock_bld:
-            mock_bld.return_value = _FakeResolverCtx(resolve_result=ref)
-            resp = c.post("/api/v1/pending-resolution/hR/retry")
-
-        assert resp.status_code == 200
-        body = resp.json()
-        assert body["resolved"] is True
-        assert body["mikan_bangumi_id"] == 99
-        assert body["mikan_subgroup_id"] == 7
-
-    @pytest.mark.asyncio
-    async def test_resolver_exception_returns_error(self, client: TestClient) -> None:
-        """When the resolver raises, the endpoint returns resolved=False with error."""
-        from module.api.middleware.auth import get_current_user
-        from module.database.engine import get_db_session
-
-        application = FastAPI()
-        application.include_router(pending_router, prefix="/api/v1")
-
-        async def _no_auth():
-            return "user"
-
-        application.dependency_overrides[get_current_user] = _no_auth
-
-        async def _session():
-            session = AsyncMock()
-            execute_result = MagicMock()
-            execute_result.scalar_one_or_none.return_value = _mock_pending("hE")
-            session.execute = AsyncMock(return_value=execute_result)
-            yield session
-
-        application.dependency_overrides[get_db_session] = _session
-        c = TestClient(application)
-
-        with patch("module.api.v1.pending_resolution._build_resolver_for_retry") as mock_bld:
-            mock_bld.return_value = _FakeResolverCtx(raise_exc=RuntimeError("fetch failed"))
-            resp = c.post("/api/v1/pending-resolution/hE/retry")
-
-        assert resp.status_code == 200
-        body = resp.json()
-        assert body["resolved"] is False
-        assert "RuntimeError" in body["error"]
-
-
-# ---------------------------------------------------------------------------
-# Fake resolver context manager for monkeypatching
-# ---------------------------------------------------------------------------
-
-
-class _FakeResolverCtx:
-    """Fake async context manager that yields an object with .resolve()."""
-
-    def __init__(
-        self,
-        resolve_result: Any = None,
-        raise_exc: Exception | None = None,
-    ) -> None:
-        self._result = resolve_result
-        self._raise = raise_exc
-
-    async def __aenter__(self) -> "_FakeResolverCtx":
-        return self
-
-    async def __aexit__(self, *args: Any) -> None:
-        return None
-
-    async def resolve(self, info_hash: str) -> Any:
-        if self._raise is not None:
-            raise self._raise
-        return self._result
+        slow_resolver, late_resolver = _resolver(slow), _resolver(_REF)
+        async with asyncio.timeout(10):
+            if first == "retry":
+                world.mikan(slow)
+                retrying = asyncio.create_task(world.retry())
+                await asked.wait()
+                summary = await drain(late_resolver)
+                answer.set()
+                body = (await retrying).json()
+                assert body["resolved"] is True
+                assert summary == {"attempted": 1, "resolved": 0, "still_pending": 1}
+            else:
+                draining = asyncio.create_task(drain(slow_resolver))
+                await asked.wait()
+                late_resolver = world.mikan(_REF)
+                body = (await world.retry()).json()
+                answer.set()
+                assert (body["resolved"], body["outcome"]) == (False, "busy")
+                assert await draining == {"attempted": 1, "resolved": 1, "still_pending": 0}
+        late_resolver.resolve.assert_not_awaited()
+        assert await world.stored() == (1, [_HASH])
+        assert await world.queued() == []
 
 
 # ---------------------------------------------------------------------------

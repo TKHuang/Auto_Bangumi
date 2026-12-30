@@ -249,15 +249,12 @@ def _session_local(session):
 
 
 async def _scheduled_refresh(td, downloader) -> None:
-    mikan = MagicMock()
-    mikan.return_value.__aenter__ = AsyncMock(return_value=AsyncMock())
-    mikan.return_value.__aexit__ = AsyncMock(return_value=False)
     if rss_refresh._rss_refresh_lock.locked():
         rss_refresh._rss_refresh_lock.release()
     with (
         patch.object(rss_refresh, "AsyncSessionLocal", _session_local(td.session)),
         patch.object(rss_refresh, "create_downloader", return_value=downloader),
-        patch.object(rss_refresh, "MikanClient", mikan),
+        patch.object(rss_refresh, "open_mikan_resolver"),
         checked_entry("fix1: scheduled refresh"),
     ):
         await rss_refresh.rss_refresh_job()
