@@ -993,7 +993,6 @@
       "discard": "Keep existing file, discard this download",
       "retry": "Retry",
       "rollback": "Put the old video back",
-      "restore": "Put the old video back",
       "recheck": "Check again",
       "abandon": "Give up this download",
       "retry_subtitles": "Retry the subtitles",
@@ -1014,7 +1013,6 @@
       "discard": "Keep the file that already has this name in the season folder. {target} goes back to the inbox and then to the trash (you can take it back under Shelf → Rejected). The existing file is not touched.",
       "retry": "Try {target} again. If the file that holds the name is still there, it stops the same way.",
       "rollback": "Put the old video back from the holding folder; the new one goes back to the inbox.",
-      "restore": "Put the old video back from the holding folder; the new one goes back to the inbox.",
       "recheck": "Check {target} again now. Nothing is moved by the check itself.",
       "abandon": "Give up {target}: the ledger places none of its files; they stay where they are. This cannot be undone.",
       "retry_subtitles": "Move the subtitles of {title} again: {target}."
@@ -1089,7 +1087,6 @@
         "discard": "discard {n}",
         "retry": "retry {n}",
         "rollback": "put back {n}",
-        "restore": "put back {n}",
         "recheck": "check again {n}",
         "abandon": "give up {n}",
         "retry_subtitles": "retry subtitles {n}",

@@ -789,12 +789,8 @@ export function isUnconfirmed(op: { error_code: string | null }) {
   return op.error_code === 'write_unconfirmed';
 }
 
-/** `rollback` and `restore` are one action: the old video back from recovery. */
 export function canPutBack(op: WaitingOp) {
-  return (
-    !isUnconfirmed(op) &&
-    (op.actions.includes('rollback') || op.actions.includes('restore'))
-  );
+  return !isUnconfirmed(op) && op.actions.includes('rollback');
 }
 
 export const KNOWN_CODES: ReadonlySet<string> = new Set([

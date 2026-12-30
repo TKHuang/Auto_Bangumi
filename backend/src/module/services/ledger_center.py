@@ -640,15 +640,14 @@ class AnswerItem:
     action: str
 
 
-OP_ANSWERS = frozenset({"retry", "rollback", "restore", "discard"})
+OP_ANSWERS = frozenset({"retry", "rollback", "discard"})
 ATTEMPT_ANSWERS = frozenset({"recheck", "abandon"})
 
 
 async def answer_many(ops: LedgerOps, attempts: AttemptActions, items: Iterable[AnswerItem]) -> list[Decision]:
     """Each answer on its own, in the order sent, as its own button would
     run it; a drive error answers that item ``waiting`` (``drive_waiting``,
-    as its own button does) and the rest go on. ``restore`` is
-    ``rollback``: the old video back from ``recovery/``."""
+    as its own button does) and the rest go on."""
     answers = []
     for item in items:
         try:
@@ -668,9 +667,7 @@ async def _answer(ops: LedgerOps, attempts: AttemptActions, item: AnswerItem) ->
     if item.kind == "op" and item.action in OP_ANSWERS:
         if item.action == "discard":
             return await ops.discard(item.id)
-        decision = await (ops.retry(item.id) if item.action == "retry" else ops.rollback(item.id))
-        decision.action = item.action
-        return decision
+        return await (ops.retry(item.id) if item.action == "retry" else ops.rollback(item.id))
     if item.kind == "attempt" and item.action in ATTEMPT_ANSWERS:
         return await (attempts.recheck(item.id) if item.action == "recheck" else attempts.abandon(item.id))
     if item.kind == "subtitles" and item.action == "retry_subtitles":

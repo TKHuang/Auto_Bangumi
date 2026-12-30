@@ -92,9 +92,8 @@ class KindRules:
     ``recovery/`` (it was official)."""
     takes_official = False
     """The op moves the official video to ``recovery/``: the Season folder is
-    guarded before the op's first write and before that move, a new video that
-    surely cannot go in rolls the op back by itself, and the owner's rollback
-    is also their ``restore``."""
+    guarded before the op's first write and before that move, and a new video
+    that surely cannot go in rolls the op back by itself."""
     trashed_member = MemberDisposition.RETIRED
     """What a video's member becomes when the op trashes it."""
     projects_at_commit: Optional[bool] = None

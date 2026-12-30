@@ -78,7 +78,7 @@ function seasonStop(overrides: Partial<WaitingOp> = {}): WaitingOp {
         file: incoming,
       },
     ],
-    actions: ['retry', 'rollback', 'restore'],
+    actions: ['retry', 'rollback'],
     ...overrides,
   };
 }

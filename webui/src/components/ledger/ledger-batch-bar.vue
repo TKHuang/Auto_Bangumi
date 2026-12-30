@@ -24,7 +24,6 @@ const ORDER: readonly (LedgerAction | AnswerAction | PackAction)[] = [
   'discard',
   'retry',
   'rollback',
-  'restore',
   'recheck',
   'abandon',
   'retry_subtitles',

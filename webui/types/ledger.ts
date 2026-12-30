@@ -368,7 +368,7 @@ export interface LedgerStep {
   file: LedgerFile;
 }
 
-export type OpAction = 'retry' | 'rollback' | 'restore' | 'discard';
+export type OpAction = 'retry' | 'rollback' | 'discard';
 
 export interface WaitingOp extends LedgerOpSummary {
   slots: number[];

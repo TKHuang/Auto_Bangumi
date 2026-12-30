@@ -441,12 +441,10 @@ def owner_refusals(op: LedgerOp, steps: Collection[LedgerStep],
 
     ``retry``: any op that waits. ``rollback``: where the op's kind allows it
     (``KindRules.rollback_refusal``), with no rollback begun and no write
-    that may still land (``writes_may_land``). ``restore`` is ``rollback``
-    under the name an op with an old video to put back also offers.
-    ``discard`` (``rollback`` with ``discard``): where the kind allows it
-    (``KindRules.discards``), the video not official yet, no rollback begun
-    and no write that may still land."""
-    answers = ("retry", "rollback", "restore", "discard")
+    that may still land (``writes_may_land``). ``discard`` (``rollback`` with
+    ``discard``): where the kind allows it (``KindRules.discards``), the video
+    not official yet, no rollback begun and no write that may still land."""
+    answers = ("retry", "rollback", "discard")
     if OpState(op.state) is not OpState.NEEDS_OWNER:
         return dict.fromkeys(answers, OwnerRefused("op_not_waiting", OpState(op.state).value))
     rows = [Step.of(s) for s in steps]
@@ -463,10 +461,8 @@ def owner_refusals(op: LedgerOp, steps: Collection[LedgerStep],
         rollback = OwnerRefused("write_in_flight", "a move of this op may still land; retry it instead")
     else:
         rollback = None
-    restore = rollback if rules.takes_official else OwnerRefused("cannot_roll_back",
-                                                                 "the op has no old video to put back")
     discardable = rules.discards(rows, kinds) and not placed and not may_land
-    return {"retry": None, "rollback": rollback, "restore": restore,
+    return {"retry": None, "rollback": rollback,
             "discard": None if discardable else OwnerRefused("cannot_discard", rules.kind.value)}
 
 

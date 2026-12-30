@@ -153,9 +153,8 @@ async def test_an_official_move_in_flight_is_sent_once_and_its_rollback_leaves_n
             await job()
         (item,) = await attention(api)
         assert (item["error_code"], item["actions"]) == (WRITE_UNCONFIRMED, ["retry"])
-        for verb in ("rollback", "restore"):
-            denied = await owner_action(api, op_id, verb)
-            assert (denied.status_code, denied.json()["code"]) == (422, "write_in_flight")
+        denied = await owner_action(api, op_id, "rollback")
+        assert (denied.status_code, denied.json()["code"]) == (422, "write_in_flight")
         await moves.land(source_checked=replay == "late_source_check")
         before = len(ow.drive.write_calls)
         retry = await owner_action(api, op_id, "retry")
@@ -343,9 +342,8 @@ async def test_a_crash_at_the_send_boundary_stops_for_a_retry_and_the_owners_own
             assert all(s.compensates is None for s in await restarted.steps(op_id))
             (item,) = await attention(api)
             assert (item["op_id"], item["actions"]) == (op_id, ["retry"])
-            for verb in ("rollback", "restore"):
-                denied = await owner_action(api, op_id, verb)
-                assert (denied.status_code, denied.json()["code"]) == (422, "write_in_flight")
+            denied = await owner_action(api, op_id, "rollback")
+            assert (denied.status_code, denied.json()["code"]) == (422, "write_in_flight")
             before = len(ow.drive.write_calls)
             retry = await owner_action(api, op_id, "retry")
             assert (retry.status_code, retry.json()["code"]) == (202, WRITE_UNCONFIRMED)

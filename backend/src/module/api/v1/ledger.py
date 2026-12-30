@@ -111,7 +111,7 @@ class PackPick(BaseModel):
 class Answer(BaseModel):
     kind: Literal["op", "attempt", "subtitles", "pack"]
     id: int = Field(description="op_id, attempt_id, the subtitles' slot_id, or a pack's torrent_id")
-    action: Literal["retry", "rollback", "restore", "discard", "recheck", "abandon", "retry_subtitles",
+    action: Literal["retry", "rollback", "discard", "recheck", "abandon", "retry_subtitles",
                     "pack_drop", "pack_replace", "pack_redownload"]
     attempt_id: Optional[int] = Field(None, description="pack: the attempt_id the page showed")
     files: Optional[Annotated[list[str], Field(max_length=5000)]] = Field(
@@ -121,7 +121,7 @@ class Answer(BaseModel):
 
     @model_validator(mode="after")
     def _action_of_kind(self):
-        allowed = {"op": {"retry", "rollback", "restore", "discard"}, "attempt": {"recheck", "abandon"},
+        allowed = {"op": {"retry", "rollback", "discard"}, "attempt": {"recheck", "abandon"},
                    "subtitles": {"retry_subtitles"}, "pack": {a.value for a in PackAction}}[self.kind]
         if self.action not in allowed:
             raise ValueError(f"{self.kind} takes {sorted(allowed)}")
@@ -343,11 +343,10 @@ async def attention(session: AsyncSession = Depends(get_db_session)):
 
 
 @router.post("/ops/{op_id}/{action}")
-async def answer_op(op_id: int, action: Literal["retry", "rollback", "restore", "discard"],
+async def answer_op(op_id: int, action: Literal["retry", "rollback", "discard"],
                     session: AsyncSession = Depends(get_db_session)):
-    """``restore`` puts the old official video back from ``recovery/``: the
-    same as ``rollback``. ``discard`` keeps the file that holds the official
-    name and trashes the stopped PLACE's download (``LedgerOps.discard``)."""
+    """``discard`` keeps the file that holds the official name and trashes the
+    stopped PLACE's download (``LedgerOps.discard``)."""
     if action == "discard":
         return await _answer(session, action, lambda ledger: ledger.ops.discard(op_id))
     method = "retry" if action == "retry" else "rollback"

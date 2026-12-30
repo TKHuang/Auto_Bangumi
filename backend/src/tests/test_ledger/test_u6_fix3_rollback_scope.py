@@ -79,8 +79,7 @@ def _in_recovery(lib, run: Resumed) -> bool:
 
 
 @pytest.mark.parametrize("change", ["rename", "move", "rules"])
-@pytest.mark.parametrize("action", ["rollback", "restore"])
-async def test_put_back_outside_the_confirmed_season_sends_nothing(lib, api, change, action):
+async def test_put_back_outside_the_confirmed_season_sends_nothing(lib, api, change):
     run = await _cut_off(lib, api)
     await _drift(lib, run, change)
     await run.tick()
@@ -88,7 +87,7 @@ async def test_put_back_outside_the_confirmed_season_sends_nothing(lib, api, cha
     assert before["error_code"] == LEFT and before["in_recovery"]
     run.mark_now()
 
-    reply = await api.post(f"{LEDGER}/ops/{run.op_id}/{action}")
+    reply = await api.post(f"{LEDGER}/ops/{run.op_id}/rollback")
 
     assert reply.status_code == 422
     assert (reply.json()["result"], reply.json()["code"]) == ("refused", LEFT)

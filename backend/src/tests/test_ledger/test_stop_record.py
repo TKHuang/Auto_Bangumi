@@ -319,7 +319,7 @@ def test_an_op_of_any_build(code, detail, stop):
 # What the owner may do with a stopped op
 
 ONLY_RETRY = ["retry"]
-BACK = ["retry", "rollback", "restore"]
+BACK = ["retry", "rollback"]
 MAY_LAND = "write_refused: refused (may_land=move:D1; open=move:D1; writes_may_land)"
 
 # How the op's last step was left -> (the answers the page offers, the code
@@ -346,7 +346,7 @@ TRASHING = {
     "rolling_back": (ONLY_RETRY, "already_rolling_back", "already_rolling_back"),
 }
 RELOCATE = {
-    **{left: (["retry", "rollback"], None, "cannot_discard") for left in ("failed", "pending", "placed")},
+    **{left: (BACK, None, "cannot_discard") for left in ("failed", "pending", "placed")},
     "sent": (ONLY_RETRY, "write_in_flight", "cannot_discard"),
     "may_land": (ONLY_RETRY, "write_in_flight", "cannot_discard"),
     "rolling_back": (ONLY_RETRY, "already_rolling_back", "already_rolling_back"),

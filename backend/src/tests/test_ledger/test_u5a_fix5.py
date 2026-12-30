@@ -114,9 +114,8 @@ async def _still_stopped(ow, api, job, op_id):
     await job()
     retry = await owner_action(api, op_id, "retry")
     assert (retry.status_code, retry.json()["code"]) == (202, WRITE_UNCONFIRMED)
-    for verb in ("rollback", "restore"):
-        denied = await owner_action(api, op_id, verb)
-        assert (denied.status_code, denied.json()["code"]) == (422, "write_in_flight")
+    denied = await owner_action(api, op_id, "rollback")
+    assert (denied.status_code, denied.json()["code"]) == (422, "write_in_flight")
     assert ow.drive.write_calls[before:] == [], "nothing of the file is sent while its write is unproven"
 
 

@@ -993,7 +993,6 @@
       "discard": "保留现有文件，放弃这次下载",
       "retry": "重试",
       "rollback": "放回旧片",
-      "restore": "放回旧片",
       "recheck": "重新检查",
       "abandon": "放弃这个下载",
       "retry_subtitles": "重新放字幕",
@@ -1014,7 +1013,6 @@
       "discard": "保留季文件夹里已经叫这个名字的文件。{target} 先搬回收件匣，再丢进回收站（之后可在版本架的「已丢掉」拿回来）。现有文件完全不会动。",
       "retry": "重新试一次 {target}。如果占用名字的文件还在，会用同样的原因停下来。",
       "rollback": "把旧片从暂存区放回去，新片搬回收件匣。",
-      "restore": "把旧片从暂存区放回去，新片搬回收件匣。",
       "recheck": "现在重新检查 {target}。检查本身不会搬动任何文件。",
       "abandon": "放弃 {target}：账本不会放置它的任何文件，文件留在原处。这个动作无法复原。",
       "retry_subtitles": "重新搬 {title} 的字幕：{target}。"
@@ -1089,7 +1087,6 @@
         "discard": "放弃下载 {n}",
         "retry": "重试 {n}",
         "rollback": "放回 {n}",
-        "restore": "放回 {n}",
         "recheck": "重新检查 {n}",
         "abandon": "放弃 {n}",
         "retry_subtitles": "重放字幕 {n}",
