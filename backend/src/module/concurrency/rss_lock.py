@@ -37,11 +37,12 @@ class RssLockRegistry:
         self._locks = KeyedLocks()
 
     async def try_acquire(self, rss_id: int) -> Optional[_HeldFeed]:
-        """Return the acquired lock on success, or None if already held.
+        """Return the acquired lock on success, or None if already held or
+        waited for; it never waits.
 
         Caller is responsible for calling `.release()` exactly once.
         """
-        if self._locks.locked(rss_id):
+        if self._locks.in_use(rss_id):
             return None
         await self._locks.acquire(rss_id)
         return _HeldFeed(self._locks, rss_id)

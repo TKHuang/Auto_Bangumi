@@ -20,6 +20,7 @@ from module.concurrency import registry
 from module.concurrency.mutation import checked_entry, serialized
 from module.concurrency.rate_limiter import RateLimiter
 from module.concurrency.rss_lock import shared_rss_locks
+from module.conf import settings
 from module.domain.models.bangumi import Bangumi
 from module.domain.models.rss import RSSItem
 from module.domain.models.torrent import Torrent
@@ -28,6 +29,7 @@ from module.mikan.parser import MikanRef
 from module.repositories.torrent import TorrentRepository
 from module.scheduler.jobs.enrichment_retry import drain_pending
 from module.services.pending_enrichment import PendingEnrichmentService
+from module.services.pending_resolve import QueuedRow, Resolved, resolve_pending_row
 
 # ---------------------------------------------------------------------------
 # App fixture — mirrors the pattern used by test_series.py / test_merge.py
@@ -384,6 +386,40 @@ class TestRetryPending:
             outcomes = [(await reply).json()["outcome"] for reply in (first, second)]
 
         assert outcomes == ["resolved", "resolved"]
+        assert await world.queued() == []
+
+    async def test_a_retry_that_waits_for_another_keeps_no_database_connection(self, world, db_session):
+        await _queue(db_session, info_hash="b" * 40)
+        asked, answer = asyncio.Event(), asyncio.Event()
+
+        async def slow(_info_hash):
+            asked.set()
+            await answer.wait()
+            return _REF
+
+        world.mikan(slow)
+        async with asyncio.timeout(10), world.sessions() as session:
+            first = asyncio.create_task(world.retry())
+            await asked.wait()
+            row = await PendingEnrichmentService(session).get("b" * 40)
+            with checked_entry("pending: retry"):
+                second = asyncio.create_task(
+                    resolve_pending_row(session, QueuedRow.of(row), mikan_resolver=_resolver(_REF)))
+            await asyncio.sleep(0.05)
+            waits_connected = session.in_transaction()
+            answer.set()
+            assert (await first).json()["outcome"] == "resolved"
+            assert isinstance(await second, Resolved)
+        assert not waits_connected
+
+    async def test_a_torrent_the_new_rules_filter_excludes_is_not_reported_as_stored(self, world, monkeypatch):
+        """The global filter, which a new rule takes, grew after it was queued."""
+        monkeypatch.setattr(settings.rss_parser, "filter", ["Show"])
+        world.mikan(_REF)
+
+        body = (await world.retry()).json()
+
+        assert (body["resolved"], body["outcome"]) == (False, "excluded")
         assert await world.queued() == []
 
     async def test_a_row_another_feed_queued_meanwhile_is_left_alone(self, world, db_session):

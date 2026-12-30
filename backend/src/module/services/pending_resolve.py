@@ -88,6 +88,7 @@ async def resolve_pending_row(
     one turn of it, on the row as it is then. A resolve of the same feed in
     flight is waited for; a refresh or re-subscribe of it answers ``Busy``.
     """
+    await session.commit()  # no wait for the feed keeps a database connection
     async with _resolving.hold([queued.rss_id]):
         lock = await shared_rss_locks().try_acquire(queued.rss_id)
         if lock is None:

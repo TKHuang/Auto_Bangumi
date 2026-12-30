@@ -306,4 +306,6 @@ async def _persist_resolved_item(
         "mikan_bangumi_id": mikan_ref.mikan_bangumi_id,
         "mikan_subgroup_id": mikan_ref.mikan_subgroup_id,
     })
-    return True
+    # A rule made just now takes the global filter, which may have grown
+    # since the torrent was queued.
+    return not excludes_by_filter(item.raw_name, bangumi.filter)

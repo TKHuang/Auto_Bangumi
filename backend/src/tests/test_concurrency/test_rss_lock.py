@@ -59,6 +59,25 @@ class TestRssLockRegistry:
         # Exactly one of the five attempts should win.
         assert sum(results) == 1
 
+    async def test_a_released_lock_with_a_waiter_is_not_waited_for(self):
+        registry = RssLockRegistry()
+        first = await registry.try_acquire(rss_id=1)
+        leave = asyncio.Event()
+
+        async def recreate() -> None:
+            async with registry.hold(1):
+                await leave.wait()
+
+        waiting = asyncio.create_task(recreate())
+        await asyncio.sleep(0)
+        first.release()
+        try:
+            async with asyncio.timeout(1):
+                assert await registry.try_acquire(rss_id=1) is None
+        finally:
+            leave.set()
+            await waiting
+
     async def test_a_lock_nobody_holds_or_waits_for_is_dropped(self):
         """An idle feed's lock does not stay behind (bound to its event loop)."""
         registry = RssLockRegistry()

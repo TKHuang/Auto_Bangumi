@@ -39,9 +39,10 @@ class KeyedLocks:
         """Keys held or waited for now."""
         return len(self._entries)
 
-    def locked(self, key) -> bool:
-        entry = self._entries.get(key)
-        return entry is not None and entry.lock.locked()
+    def in_use(self, key) -> bool:
+        """Held or waited for: an ``acquire`` now would wait. A released lock
+        with a waiter reads unlocked until the waiter runs."""
+        return key in self._entries
 
     def _leave(self, key, entry: _Entry) -> None:
         entry.users -= 1
