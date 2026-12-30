@@ -18,6 +18,7 @@ AutoBangumi subscribes to anime RSS feeds (mostly Mikan Project), downloads the 
 
 ## Read before you change
 
+- `GLOSSARY.md`: the domain terms, with the words to avoid. Use them in names, docstrings and WebUI text.
 - `docs/agents/locks.md`: code that writes the database, calls the downloader to change tasks or files, or takes a feed reservation.
 - `docs/agents/stale-view.md`: a route or service that deletes, re-creates, rebinds, collects or unsubscribes, or the WebUI requests that send `shown`.
 - `docs/agents/bangumi-lifecycle.md`: disable, delete, enable, merge undo or revive of a card, the pending resolve, or anything a subscribe creates.

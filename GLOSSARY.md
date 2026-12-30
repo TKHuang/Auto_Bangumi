@@ -1,0 +1,131 @@
+# AutoBangumi
+
+AutoBangumi follows anime feeds, downloads each episode once and keeps one playable video per episode under a name a media library understands.
+
+## Language
+
+### Shows and feeds
+
+**Series**:
+One anime season, whoever releases it.
+_Avoid_: Show, anime
+
+**Bangumi**:
+The owner's subscription to one **Series** from one subgroup. The homepage shows it as a card; its filter and naming settings are its rule.
+_Avoid_: Subscription
+
+**Owner**:
+The person who runs AutoBangumi and answers what it does not decide by itself.
+_Avoid_: User, admin
+
+**Pending torrent**:
+A torrent of a feed whose **Series** is not known yet.
+_Avoid_: Unresolved item, enrichment
+
+### Downloads with PikPak
+
+**Download attempt**:
+One sending of a torrent to PikPak and what came of it. Downloading a torrent again is a new attempt.
+_Avoid_: Task (PikPak's own job), download
+
+**Inbox**:
+The folder beside the library where every **Download attempt** arrives, each in a folder of its own.
+_Avoid_: Staging, temp folder
+
+**Manifest**:
+The files a torrent promises, from its `.torrent` or as the **Owner** confirmed them.
+_Avoid_: File list, listing (what the cloud shows)
+
+**Attempt note**:
+What a **Download attempt** remembers between two looks at it.
+_Avoid_: Problem detail, inventory note
+
+**Refused send**:
+A **Download attempt** PikPak did not accept, so no task exists.
+_Avoid_: Failed download
+
+### Episodes and versions
+
+**Episode slot**:
+The place of one episode in a season. It has one **Official name** and any number of versions.
+_Avoid_: Episode row
+
+**Official name**:
+The one name an episode's playing video has in its Season folder, such as `Title S01E10`.
+_Avoid_: Target name, final name
+
+**Official video**:
+The video that holds an episode's **Official name** and plays.
+_Avoid_: Current file, active file
+
+**Shelf**:
+Where an episode's other versions are kept. Nothing on it is deleted without the **Owner**.
+_Avoid_: Archive, backup
+
+**Cut**:
+One of several videos of the same episode in one release, such as a TV and an uncensored one.
+_Avoid_: Edition, variant
+
+**Waiting release**:
+A release of an episode that already has an **Official video**, kept in the **Inbox** until the **Owner** decides.
+_Avoid_: Conflict, duplicate
+
+**Legacy video**:
+An **Official video** from before the **File ledger**, of which only the name is known.
+_Avoid_: Old file
+
+**Binding**:
+The **Owner** confirming which cloud file a **Legacy video** is.
+_Avoid_: Matching, linking
+
+### Collections
+
+**Collection**:
+One torrent with videos of two or more episodes, shown and answered as one thing. Also called a pack.
+_Avoid_: Batch (several answers sent together), season pack
+
+**Standing**:
+What is known of the video an episode of a **Collection** plays now: none, lost, unsure or found.
+_Avoid_: Status (the **Collection**'s own)
+
+**Held file**:
+A **Collection**'s file of an episode whose **Standing** is lost, or one whose episode cannot be told while another's is lost. It may be the only copy, so no answer trashes it.
+_Avoid_: Protected file, kept file (one the **Owner** chose to keep)
+
+### The file ledger
+
+**File ledger**:
+The record of every PikPak file AutoBangumi put somewhere, and of each change it makes to one.
+_Avoid_: File database, history
+
+**Op**:
+One decision about files, automatic or the **Owner**'s, carried out as a fixed set of **Steps**.
+_Avoid_: Job, task, transaction
+
+**Step**:
+One change to one file within an **Op**. It is done only once a later look shows the file where the step puts it.
+_Avoid_: Action, move
+
+**Placement**:
+Where AutoBangumi put a file and saw it arrive.
+_Avoid_: Location, path
+
+**Sighting**:
+What PikPak last showed of a file. It never changes a **Placement**.
+_Avoid_: State, presence
+
+**Open write**:
+A change sent to PikPak that may still take effect. While a file has one, nothing else is done to it.
+_Avoid_: Pending request, in-flight call
+
+**Stopped op**:
+An **Op** that waits for the **Owner** because what it saw leaves no safe next **Step**.
+_Avoid_: Failed op, stuck op
+
+**Stop record**:
+What a **Stopped op** saw when it stopped, such as who holds a name or where a file was last seen.
+_Avoid_: Error message
+
+**Discard**:
+The **Owner** giving up a download in favour of the file already under the **Official name**.
+_Avoid_: Reject (sending a **Waiting release** to the trash), abandon (giving up a **Download attempt**)
