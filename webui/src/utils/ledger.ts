@@ -10,6 +10,7 @@ import type {
   LedgerMember,
   LedgerPack,
   LedgerResult,
+  OpPurpose,
   PackAnswerItem,
   LedgerShow,
   LedgerStep,
@@ -321,6 +322,8 @@ export interface ChoiceLine extends LineText {
 export interface AnswerLine extends LineText {
   kind: 'answer';
   item: AnswerItem;
+  /** What an answered op was opened for; null for any other item. */
+  purpose: OpPurpose | null;
 }
 
 /** A pick on a pack, sent with `POST /ledger/answers`; one per pack. */
@@ -466,8 +469,10 @@ export function answerLines(
     let title = `#${item.id}`;
     let episode = '';
     let target: string | null = null;
+    let purpose: OpPurpose | null = null;
     if (item.kind === 'op') {
       const op = attention?.ops.find((o) => o.op_id === item.id);
+      purpose = op?.purpose ?? null;
       const file =
         op?.steps.find((s) => s.file.kind === 'video')?.file ??
         op?.steps[0]?.file;
@@ -490,6 +495,7 @@ export function answerLines(
       kind: 'answer' as const,
       key: `answer:${key}`,
       item,
+      purpose,
       title,
       episode,
       official: null,
@@ -745,9 +751,11 @@ export function playableState(op: WaitingOp): Playable {
 }
 
 function recordedPlayable(op: WaitingOp): Playable {
-  if (op.kind === 'reject') return 'unaffected';
-  if (op.kind === 'relocate') return 'relocating';
-  if (op.kind === 'purge') return 'unknown';
+  if (op.purpose === 'reject' || op.purpose === 'take_back') {
+    return 'unaffected';
+  }
+  if (op.purpose === 'relocate') return 'relocating';
+  if (op.purpose === 'purge') return 'unknown';
   const arrived = unrecordedStep(op);
   const videos = op.steps
     .filter((s) => s.file.kind === 'video')
@@ -757,7 +765,7 @@ function recordedPlayable(op: WaitingOp): Playable {
   if (arrived?.file.kind === 'video' && arrived.to_placement === 'official') {
     return 'unrecorded';
   }
-  if (op.kind === 'restore') {
+  if (op.purpose === 'legacy_restore') {
     const restore = videos.find((s) => s.compensates === null);
     if (restore?.state === 'verified') return 'new_verified';
     return restore?.state === 'sent' ? 'restore_unconfirmed' : 'vacant';
@@ -774,7 +782,7 @@ function recordedPlayable(op: WaitingOp): Playable {
   const retire = forward.find((s) => s.to_placement === 'recovery');
   const place = forward.find((s) => s.to_placement === 'official');
   if (!retire) {
-    if (op.kind !== 'place') return 'unknown';
+    if (op.purpose !== 'place') return 'unknown';
     if (place?.state === 'verified') return 'new_verified';
     return place?.state === 'sent' ? 'new_unconfirmed' : 'not_placed';
   }
@@ -782,6 +790,23 @@ function recordedPlayable(op: WaitingOp): Playable {
   if (retire.state !== 'verified') return 'old_in_place';
   if (place?.state === 'sent') return 'new_unconfirmed';
   return place?.state === 'verified' ? 'new_verified' : 'vacant';
+}
+
+/**
+ * Where the release of a stopped take-back was last read: all of its videos
+ * still in the trash, all back in the inbox, or neither for sure.
+ */
+export function takeBackPlace(op: WaitingOp): 'trash' | 'inbox' | 'unsure' {
+  const places = op.steps
+    .filter((s) => s.file.kind === 'video')
+    .map((step) => {
+      const seen = observedPlace(op, step);
+      if (seen.where === 'trash') return 'trash';
+      return 'placement' in seen && seen.placement === 'inbox'
+        ? 'inbox'
+        : 'unsure';
+    });
+  return places.every((place) => place === places[0]) ? places[0] : 'unsure';
 }
 
 /** A write PikPak may still run: only a read is safe. */
@@ -805,6 +830,8 @@ export const KNOWN_CODES: ReadonlySet<string> = new Set([
   'cannot_take_back',
   'changed',
   'destination_moved',
+  'download_folder_cleaned',
+  'download_folder_gone',
   'drive_error',
   'episode_gone',
   'episode_has_official',
@@ -950,7 +977,10 @@ function problemText(t: Translate, code: string) {
 export function explainDecision(
   reply: LedgerDecision,
   t: Translate,
-  { heldInRecovery = false }: { heldInRecovery?: boolean } = {}
+  {
+    heldInRecovery = false,
+    purpose = null,
+  }: { heldInRecovery?: boolean; purpose?: OpPurpose | null } = {}
 ): string {
   const fill = reply.action === 'legacy_fill' || reply.action === 'fill';
   if (reply.action === 'retry' && reply.code === 'write_unconfirmed') {
@@ -996,6 +1026,9 @@ export function explainDecision(
     if (KNOWN_CODES.has(reply.code)) return t(`ledger.code.${reply.code}`);
     if (KNOWN_PROBLEMS.has(reply.code)) return problemText(t, reply.code);
     return t('ledger.code.unknown', { code: reply.code });
+  }
+  if (reply.result === 'rolled_back' && purpose === 'relocate') {
+    return t('ledger.results.explain.relocate_rolled_back');
   }
   return t(`ledger.results.explain.${reply.result}`);
 }

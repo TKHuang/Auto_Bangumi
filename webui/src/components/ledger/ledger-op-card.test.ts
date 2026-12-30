@@ -26,7 +26,7 @@ const incoming = makeFile({
 function seasonStop(overrides: Partial<WaitingOp> = {}): WaitingOp {
   return {
     op_id: 1,
-    kind: 'replace',
+    purpose: 'replace',
     trigger: 'owner',
     state: 'needs_owner',
     attempt_id: 7,
@@ -559,7 +559,7 @@ describe('a stopped relocate on the op card', () => {
 
   function relocateStop(overrides: Partial<WaitingOp> = {}): WaitingOp {
     return seasonStop({
-      kind: 'relocate',
+      purpose: 'relocate',
       error_code: 'name_taken',
       stop: makeStop(2),
       name_taken: 'Show S02E03.mkv',
@@ -645,7 +645,7 @@ describe('a stopped relocate on the op card', () => {
     const error_code = 'destination_moved';
     const move = reasonOf(relocateStop({ error_code }));
     const place = reasonOf(
-      seasonStop({ kind: 'place', error_code, actions: ['retry'] })
+      seasonStop({ purpose: 'place', error_code, actions: ['retry'] })
     );
     expect(move).toContain('把文件搬回原处');
     expect(place).toContain('请把文件夹放回原处，再按“重试”');

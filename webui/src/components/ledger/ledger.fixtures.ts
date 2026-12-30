@@ -74,6 +74,7 @@ export function makeRejected(
   return {
     ...makeLedgerMember(memberId, { disposition: 'rejected' }),
     can_take_back: canTakeBack,
+    folder_gone: false,
   };
 }
 
@@ -206,7 +207,7 @@ export function makeUnconfirmedOp(slotId: number): WaitingOp {
   });
   return {
     op_id: 23,
-    kind: 'replace',
+    purpose: 'replace',
     trigger: 'owner',
     state: 'needs_owner',
     attempt_id: 38,
@@ -249,7 +250,7 @@ export function makeUnconfirmedOp(slotId: number): WaitingOp {
 export function makeStoppedRestore(slotId: number, swapId: number): WaitingOp {
   return {
     op_id: 31,
-    kind: 'restore',
+    purpose: 'legacy_restore',
     trigger: 'owner',
     state: 'needs_owner',
     attempt_id: null,
@@ -288,6 +289,39 @@ export function makeStoppedRestore(slotId: number, swapId: number): WaitingOp {
       }),
     ],
     actions: ['retry'],
+  };
+}
+
+/** A take-back of a rejected release, stopped on a name taken in the inbox. */
+export function makeStoppedTakeBack(
+  overrides: Partial<WaitingOp> = {}
+): WaitingOp {
+  return {
+    ...makeStoppedRestore(27, 2),
+    purpose: 'take_back',
+    attempt_id: 7,
+    legacy_swap_id: null,
+    error_code: 'name_taken',
+    stop: makeStop(1),
+    name_taken: 'Show - 03 [B].mkv',
+    slots: [],
+    steps: [
+      makeStep(1, {
+        action: 'untrash',
+        state: 'failed',
+        to_placement: 'inbox',
+        file: makeFile({
+          file_ref: 55,
+          file_id: 'F000250',
+          name: 'Show - 03 [B].mkv',
+          placement: 'trash',
+          seen: 'trashed',
+          seen_parent_id: 'INBOX',
+          op_id: 31,
+        }),
+      }),
+    ],
+    ...overrides,
   };
 }
 
@@ -475,7 +509,7 @@ export function makeNameTakenOp(opId: number, slotId: number): WaitingOp {
   });
   return {
     op_id: opId,
-    kind: 'place',
+    purpose: 'place',
     trigger: 'auto',
     state: 'needs_owner',
     attempt_id: 900 + opId,

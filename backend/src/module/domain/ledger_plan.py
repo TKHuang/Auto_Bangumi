@@ -596,28 +596,6 @@ def plan_switch(
 
 
 @_refusing
-def plan_restore(
-    target: SlotTarget,
-    previous: LedgerFile,
-    current: Optional[LedgerFile],
-    *,
-    current_label: Optional[str] = None,
-) -> PlanResult:
-    """Put a replaced video back: from ``.versions/`` or from the recovery
-    folder an op left it in. ``current`` (if any) goes to the shelf."""
-    authorized = _authorize([previous] + ([current] if current else []))
-    _require(previous.kind is FileKind.VIDEO and previous.slot_id == target.slot_id,
-             "not_this_episode", str(previous.id))
-    _require(previous.placement in (Placement.SHELF, Placement.RECOVERY), "not_restorable",
-             previous.placement.value)
-    if current is not None:
-        _check_official(current, target)
-    b = _Builder(authorized)
-    _swap_in(b, target, previous, current, current_label)
-    return b.plan(OpKind.RESTORE, OpTrigger.OWNER, None)
-
-
-@_refusing
 def plan_reject(files: Sequence[LedgerFile]) -> PlanResult:
     """The owner does not want a release still in the inbox: its ledger
     files go to the trash. Nothing in a Season folder is touched."""

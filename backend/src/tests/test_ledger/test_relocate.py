@@ -229,8 +229,8 @@ class TestNameTaken:
         assert mine in op.error_detail
         assert (await ow.series()).season == 1
         (item,) = (await ow.attention())["ops"]
-        assert (item["kind"], item["actions"], item["name_taken"]) == ("relocate", ["retry", "rollback"],
-                                                                       "Show S02E03.mkv")
+        assert (item["purpose"], item["actions"], item["name_taken"]) == ("relocate", ["retry", "rollback"],
+                                                                          "Show S02E03.mkv")
         assert (item["relocate"]["to"]["season"], item["relocate"]["total"]) == (2, 2)
         return torrent, op, mine
 

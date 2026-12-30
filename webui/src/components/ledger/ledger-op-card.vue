@@ -15,6 +15,7 @@ import {
   onlyEndMissing,
   playableState,
   seasonFoldersOf,
+  takeBackPlace,
   unrecordedStep,
 } from '@/utils/ledger';
 import { formatFileSize, formatLocalTime } from '@/utils/episode-versions';
@@ -43,7 +44,13 @@ const unlocated = computed(() =>
 );
 const seasons = computed(() => seasonFoldersOf(props.entry?.show));
 const oldHeld = computed(() => oldIsHeld(props.op, seasons.value));
-const historical = computed(() => props.op.kind === 'restore');
+const historical = computed(() => props.op.purpose === 'legacy_restore');
+const takingBack = computed(() => props.op.purpose === 'take_back');
+/** The words of the two ops that move a file out of the trash. */
+const fromTrash = computed(() => {
+  if (takingBack.value) return 'take_back';
+  return historical.value ? 'restore' : null;
+});
 const playable = computed(() => playableState(props.op));
 const running = computed(
   () => props.locked || props.reply?.phase === 'running'
@@ -62,7 +69,7 @@ const heldInRecovery = computed(
 );
 
 const relocate = computed(() =>
-  props.op.kind === 'relocate' ? (props.op.relocate ?? null) : null
+  props.op.purpose === 'relocate' ? (props.op.relocate ?? null) : null
 );
 
 const title = computed(() => {
@@ -133,7 +140,7 @@ const files = computed(() => {
       <h3 class="lg-card__title">
         {{ title }}
         <span class="lg-card__sub">
-          {{ $t(`ledger.op_kind.${op.kind}`) }} ·
+          {{ $t(`ledger.op_purpose.${op.purpose}`) }} ·
           {{ formatLocalTime(op.created_at ?? '') }}
         </span>
       </h3>
@@ -148,16 +155,16 @@ const files = computed(() => {
       <div class="lg-note lg-note--warn" data-testid="unconfirmed-headline">
         <strong>{{
           $t(
-            historical
-              ? 'ledger.unconfirmed.restore_title'
+            fromTrash
+              ? `ledger.unconfirmed.${fromTrash}_title`
               : 'ledger.unconfirmed.title'
           )
         }}</strong>
         <div>
           {{
             $t(
-              historical
-                ? 'ledger.unconfirmed.restore_body'
+              fromTrash
+                ? `ledger.unconfirmed.${fromTrash}_body`
                 : 'ledger.unconfirmed.body'
             )
           }}
@@ -171,14 +178,21 @@ const files = computed(() => {
       data-testid="op-name-taken"
     >
       <strong>{{
-        $t('ledger.op.name_taken.title', { name: nameTaken })
+        $t(
+          takingBack
+            ? 'ledger.op.name_taken.take_back_title'
+            : 'ledger.op.name_taken.title',
+          { name: nameTaken }
+        )
       }}</strong>
       <div>
         {{
           $t(
             relocate
               ? 'ledger.op.name_taken.relocate_body'
-              : 'ledger.op.name_taken.body'
+              : fromTrash
+                ? `ledger.op.name_taken.${fromTrash}_body`
+                : 'ledger.op.name_taken.body'
           )
         }}
       </div>
@@ -209,10 +223,24 @@ const files = computed(() => {
       </div>
     </div>
 
+    <div v-if="takingBack" class="lg-note" data-testid="op-take-back">
+      <div>{{ $t(`ledger.op.take_back.${takeBackPlace(op)}`) }}</div>
+      <div>{{ $t('ledger.op.take_back.shelf') }}</div>
+      <div>
+        {{
+          $t(
+            unconfirmed
+              ? 'ledger.op.take_back.reread'
+              : 'ledger.op.take_back.retry'
+          )
+        }}
+      </div>
+    </div>
+
     <dl class="lg-facts">
       <div>
         <dt>{{ $t('ledger.facts.effect') }}</dt>
-        <dd>{{ $t(`ledger.effect.${op.kind}`) }}</dd>
+        <dd>{{ $t(`ledger.effect.${op.purpose}`) }}</dd>
       </div>
       <div v-if="relocate" data-testid="op-relocate">
         <dt>{{ $t('ledger.facts.relocate') }}</dt>
@@ -281,8 +309,8 @@ const files = computed(() => {
       <div>
         {{
           $t(
-            historical
-              ? 'ledger.unconfirmed.no_put_back_restore'
+            fromTrash
+              ? `ledger.unconfirmed.no_put_back_${fromTrash}`
               : 'ledger.unconfirmed.no_put_back'
           )
         }}
@@ -342,7 +370,11 @@ const files = computed(() => {
         }}
       </span>
     </div>
-    <LedgerReply :reply="reply" :held-in-recovery="heldInRecovery" />
+    <LedgerReply
+      :reply="reply"
+      :held-in-recovery="heldInRecovery"
+      :purpose="op.purpose"
+    />
 
     <details class="lg-details">
       <summary>{{ $t('ledger.diagnostics') }}</summary>

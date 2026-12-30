@@ -1021,7 +1021,8 @@
       "rollback": "Put the old video back from the holding folder; the new one goes back to the inbox.",
       "recheck": "Check {target} again now. Nothing is moved by the check itself.",
       "abandon": "Give up {target}: the ledger places none of its files; they stay where they are. This cannot be undone.",
-      "retry_subtitles": "Move the subtitles of {title} again: {target}."
+      "retry_subtitles": "Move the subtitles of {title} again: {target}.",
+      "rollback_relocate": "Move the files back to the old folder and names. The rule keeps its old title (and its season, year and offset)."
     },
     "state": {
       "busy": "In progress",
@@ -1125,7 +1126,7 @@
         "kept": "Kept",
         "waiting": "Waiting",
         "needs_owner": "Stopped",
-        "rolled_back": "Old one put back",
+        "rolled_back": "Rolled back",
         "conflict": "Not run",
         "refused": "Refused"
       },
@@ -1136,7 +1137,8 @@
         "needs_owner": "The operation stopped before it finished.",
         "rolled_back": "The new version did not go in; the old one is back under the official name.",
         "conflict": "The page was out of date, so this did not run. Pick again.",
-        "refused": "This did not run."
+        "refused": "This did not run.",
+        "relocate_rolled_back": "The files are back in the old folder under their old names, and the rule keeps its old title."
       }
     },
     "reply": {
@@ -1155,7 +1157,7 @@
       "unknown": "Unrecognised state: {code}",
       "already_official": "This version is already the official one.",
       "already_placed": "The new version is already in place, so the old one is not put back. Switch to it from the shelf instead.",
-      "already_rolling_back": "It is already putting the old video back. Use Retry.",
+      "already_rolling_back": "It is already rolling back; press Retry.",
       "awaiting_decision": "Episode set. It already has an official video, so the new one waits under New.",
       "cannot_abandon": "This download cannot be abandoned now.",
       "cannot_reject_official": "The official video is never rejected.",
@@ -1233,7 +1235,9 @@
       "video_of_another_episode": "This video belongs to another episode, so nothing moved.",
       "cannot_discard": "This operation cannot be discarded: its new video is already in place, or it is not a first placement.",
       "episode_has_official": "The episode has an official video now; use “Replace with this”.",
-      "torrent_gone": "This release’s torrent is no longer in a card, so it cannot be placed."
+      "torrent_gone": "This release’s torrent is no longer in a card, so it cannot be placed.",
+      "download_folder_cleaned": "This download's inbox folder has been cleaned up, so it cannot be taken back here; look in PikPak's recycle bin if you need it.",
+      "download_folder_gone": "This download's inbox folder is in the trash or gone, so the release was not taken back. Restore that folder from PikPak's recycle bin, then press Retry."
     },
     "section": {
       "packs": "Collections",
@@ -1245,14 +1249,15 @@
       "old": "Version conflicts from before the upgrade (read only)",
       "legacy": "A new release waits, but the video in use is not bound"
     },
-    "op_kind": {
+    "op_purpose": {
       "place": "First placement",
       "replace": "Replacement",
       "reject": "Rejection",
       "switch": "Switch",
       "purge": "Card file deletion",
-      "restore": "Historical restore",
-      "relocate": "Move season"
+      "relocate": "Move season",
+      "take_back": "Take back",
+      "legacy_restore": "Historical restore"
     },
     "effect": {
       "place": "Put a new download under the official name in the Season folder.",
@@ -1260,8 +1265,9 @@
       "reject": "Move the unwanted version to the trash.",
       "switch": "Make a shelved version official and keep the video in use in .versions/.",
       "purge": "Move the files this card downloaded to the trash.",
-      "restore": "Take back from the trash the official video an old swap removed.",
-      "relocate": "Move every placed file of this show, one by one, to the Season folder its new title, season, year or offset names, renaming each episode. The card switches only after the last file is verified there."
+      "relocate": "Move every placed file of this show, one by one, to the Season folder its new title, season, year or offset names, renaming each episode. The card switches only after the last file is verified there.",
+      "take_back": "Take the rejected release back from the trash into the inbox, where it waits for you again. The episode on the shelf does not change.",
+      "legacy_restore": "Take back from the trash the official video an old swap removed."
     },
     "facts": {
       "effect": "What this does",
@@ -1317,7 +1323,7 @@
       "move": "Move",
       "rename": "Rename",
       "trash": "Trash",
-      "untrash": "Restore from trash"
+      "untrash": "Bring back from trash"
     },
     "step_state": {
       "pending": "not sent",
@@ -1341,14 +1347,17 @@
       "inherited": "This record is from an earlier build: more than one move may be queued.",
       "keep_in_place": "Leave these files where they are. Moving or deleting them in PikPak cannot recover this operation.",
       "no_put_back": "There is no safe way to roll back or send again: a queued move would still run on the file.",
-      "no_put_back_restore": "There is no safe way to finish or undo it, and a second restore cannot be started."
+      "no_put_back_restore": "There is no safe way to finish or undo it, and a second restore cannot be started.",
+      "take_back_title": "This take-back may still be running",
+      "take_back_body": "PikPak accepted the request but its result has not been read, so the system cannot prove it ended.",
+      "no_put_back_take_back": "A take-back has no way to roll back, and it is not sent again while the last request may still run."
     },
     "op": {
       "retry": "Retry",
       "reread": "Check again",
       "reread_hint": "Reads only; moves no file.",
       "put_back": "Put the old video back",
-      "rolling_back": "It stopped while putting the old video back.",
+      "rolling_back": "It stopped while rolling back.",
       "in_recovery": "The old video is safe in the holding folder; it was not deleted.",
       "placed_before_pause": "The new video had already reached the Season folder before the pause; it was only read back, not moved again.",
       "discard": "Keep existing file, discard this download",
@@ -1364,10 +1373,21 @@
         "title": "A file named “{name}” already exists in the season folder.",
         "body": "So this download was not moved in. Nothing was overwritten or deleted.",
         "choose": "Keep the existing file and discard this download, or retry after you dealt with that file in PikPak.",
-        "relocate_body": "So this file was not moved there. Nothing was overwritten or deleted."
+        "relocate_body": "So this file was not moved there. Nothing was overwritten or deleted.",
+        "take_back_title": "A file named “{name}” already exists in the download's inbox folder.",
+        "take_back_body": "So this release was not taken back. Nothing was overwritten or deleted.",
+        "restore_body": "So the old video was not put back. Nothing was overwritten or deleted."
       },
       "relocate_from_to": "{from} → {to} ({done}/{total} steps done)",
-      "move_back": "Move the files back"
+      "move_back": "Move the files back",
+      "take_back": {
+        "trash": "Last read: this release is still in the trash.",
+        "inbox": "This release is already back in the inbox.",
+        "unsure": "It is not certain whether this release is still in the trash or already back in the inbox; where each file was last read is listed below.",
+        "shelf": "Nothing of this episode on the shelf changed.",
+        "retry": "Retry reads the files first: one already back in the inbox is only recorded, one still in the trash is taken back again.",
+        "reread": "Check again reads first: once the release reads back in the inbox it is finished. Nothing is sent again while the last request may still run."
+      }
     },
     "problem": {
       "ambiguous_episode": "The episode of these videos cannot be told. Set it.",

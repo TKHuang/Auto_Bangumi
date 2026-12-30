@@ -85,14 +85,16 @@ const episodes = computed(() => {
 
 function text(line: Exclude<BatchLine, PackLine>) {
   const action = line.item.action;
-  const key =
-    action === 'reject'
-      ? line.fromShelf
-        ? 'reject_shelf'
-        : 'reject'
-      : action === 'keep'
-        ? 'keep_over'
-        : action;
+  let key: string = action;
+  if (action === 'reject' && line.fromShelf) key = 'reject_shelf';
+  else if (action === 'keep') key = 'keep_over';
+  else if (
+    action === 'rollback' &&
+    line.kind === 'answer' &&
+    line.purpose === 'relocate'
+  ) {
+    key = 'rollback_relocate';
+  }
   return t(`ledger.will.${key}`, {
     current: line.current ?? t('ledger.no_video'),
     target: line.target ?? '',

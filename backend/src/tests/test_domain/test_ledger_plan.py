@@ -24,7 +24,6 @@ from module.domain.ledger_plan import (
     plan_purge,
     plan_reject,
     plan_replace,
-    plan_restore,
     plan_switch,
     route_later_release,
     subtitle_suffix,
@@ -287,20 +286,6 @@ def test_switch_takes_only_a_shelved_edition_and_the_official_video(wanted_at, c
         assert_swap_order(result, 1, 2)
     else:
         assert isinstance(result, Refused)
-
-
-@pytest.mark.parametrize("previous_at", list(Placement))
-def test_restore_brings_back_from_the_shelf_or_recovery_never_the_trash(previous_at):
-    result = plan_restore(target(1), video(1, previous_at, slot_id=1), video(2, Placement.OFFICIAL, slot_id=1))
-    if previous_at in (Placement.SHELF, Placement.RECOVERY):
-        assert_swap_order(result, 1, 2)
-    else:
-        assert isinstance(result, Refused)
-
-
-def test_restore_into_an_empty_slot_has_no_recovery_step():
-    plan = plan_restore(target(1), video(1, Placement.RECOVERY, slot_id=1), None)
-    assert [s.to_placement for s in plan.steps] == [Placement.PREPARED, Placement.OFFICIAL]
 
 
 @pytest.mark.parametrize("placement", list(Placement))

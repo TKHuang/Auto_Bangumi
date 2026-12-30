@@ -193,6 +193,7 @@ declare global {
   const subgroupAbState: typeof import('../../src/utils/mikan').subgroupAbState
   const suite: typeof import('vitest').suite
   const swapStage: typeof import('../../src/utils/episode-versions').swapStage
+  const takeBackPlace: typeof import('../../src/utils/ledger').takeBackPlace
   const tally: typeof import('../../src/utils/ledger-pack').tally
   const test: typeof import('vitest').test
   const toDecision: typeof import('../../src/utils/ledger-errors').toDecision

@@ -11,7 +11,7 @@ Each model directory holds one `.tla`. Its header names the code behind each act
 |---|---|
 | `model/` | one download attempt, from its submit to a complete inventory and the cleanup of its folder |
 | `model-place/` | one PLACE or `shelve`, the owner's discard, and the file kept under the name after it |
-| `model-swap/` | one REPLACE, SWITCH or REJECT |
+| `model-swap/` | one REPLACE, SWITCH or REJECT, and the take-back of a rejected release with the inbox cleanup |
 | `model-fill/` | one `legacy-fill` and its retries |
 | `model-orphan/` | an episode whose torrent is deleted, and its next release |
 | `model-relocate/` | one RELOCATE and the cleanup of the old Season folder |
@@ -71,7 +71,8 @@ What a `.tla` header already says it leaves out is not repeated here. Test files
 `model-swap/`:
 
 - The step into `prepared/` is only its last move; its hop and rename follow the same write rule in the code.
-- Subtitles, the plan B shelf copy, PURGE, take back, and an official video with no file ID (`test_rc01_rc14_u5a.py`, `test_u5a_fix1.py`, `test_u5a_fix3.py`).
+- Subtitles, the plan B shelf copy, PURGE, and an official video with no file ID (`test_rc01_rc14_u5a.py`, `test_u5a_fix1.py`, `test_u5a_fix3.py`).
+- A take-back of several files, and the purpose an op is shown with (`test_take_back.py`).
 - Swaps from before the ledger (`test_u5a_legacy_swaps.py`, `test_item25_needs_you.py`).
 - The writes the header leaves out (`test_u5a_fix5.py`, `test_lost_ledger_writes.py`).
 - No model holds an `owner_confirmed` video, so none checks the season-scope guard (`test_u6_fix1_season_scope.py`, `test_u6_fix2_resume_scope.py`, `test_u6_fix3_rollback_scope.py`).

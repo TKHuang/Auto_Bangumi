@@ -160,7 +160,7 @@ class TestVersionCenter:
         assert found["active"]["member_id"] == member.id
         (kept,) = found["shelf"]
         assert kept["file"]["placement"] == "shelf"
-        assert [(o["kind"], o["state"]) for o in found["ops"]][0] == ("replace", "committed")
+        assert [(o["purpose"], o["state"]) for o in found["ops"]][0] == ("replace", "committed")
         assert await ow.run(ledger_center, "episode", ow.session, 999) is None
 
     async def test_a_stopped_op_waits_with_its_actions(self, ow):
@@ -172,7 +172,7 @@ class TestVersionCenter:
         theirs = ow.drive.put_file(ow.folder(SEASON), "Show S01E03.mp4", mime_type="video/mp4")
         assert (await ow.op("replace", slot.id, member.id, slot.version)).result is Result.NEEDS_OWNER
         (item,) = (await attention(ow))["ops"]
-        assert (item["kind"], item["state"], item["error_code"]) == ("replace", "needs_owner", "name_taken")
+        assert (item["purpose"], item["state"], item["error_code"]) == ("replace", "needs_owner", "name_taken")
         assert theirs in item["error_detail"] and "retry" in item["actions"]
         assert item["slots"] == [slot.id] and not item["placed"]
         ow.drive.vanish(theirs)

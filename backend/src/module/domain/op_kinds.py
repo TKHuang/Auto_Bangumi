@@ -14,6 +14,9 @@ A legacy-fill has no entry of its own: it is a PLACE with one more thing to
 read (``_Place.fill``) that answers everything else as any PLACE does, and
 it is told from one by the op's scope, trigger and steps, which its kind
 alone does not give.
+
+What an op is for (``purpose_of``) is told from what the op stores, never
+from its steps: it is the kind, but for RESTORE, which two decisions open.
 """
 
 from __future__ import annotations
@@ -21,6 +24,7 @@ from __future__ import annotations
 import json
 from collections.abc import Collection, Mapping, Sequence
 from dataclasses import dataclass
+from enum import Enum
 from typing import Optional, Union
 
 from module.domain.ledger_states import (
@@ -84,6 +88,21 @@ Refusal = tuple[str, str]
 _UNMOVED = (StepState.PENDING, StepState.SKIPPED)
 
 
+class OpPurpose(str, Enum):
+    """What the owner, or the tidy, opened an op for, as the page names it."""
+
+    PLACE = "place"
+    REPLACE = "replace"
+    SWITCH = "switch"
+    REJECT = "reject"
+    PURGE = "purge"
+    RELOCATE = "relocate"
+    TAKE_BACK = "take_back"
+    """A rejected release comes back from the trash to the inbox."""
+    LEGACY_RESTORE = "legacy_restore"
+    """The old video of a swap from before the ledger is restored."""
+
+
 class KindRules:
     """A kind's answers; these are the ones most kinds share."""
 
@@ -106,6 +125,9 @@ class KindRules:
     """The commit notes the owner's restore on the ``legacy_swap_id`` swap."""
     settles_relocation = False
     """The op's end commits or restores the records its ``relocation`` names."""
+
+    def purpose(self, op: LedgerOp) -> OpPurpose:
+        return OpPurpose(self.kind.value)
 
     def compensations(self, steps: Sequence[Step], lost: Collection[int]) -> list[tuple[Step, Placement]]:
         """The compensations that put the op back, in the order they run,
@@ -240,6 +262,11 @@ class _Restore(_Swap):
     came_from = Placement.SHELF
     restores_legacy_swap = True
 
+    def purpose(self, op: LedgerOp) -> OpPurpose:
+        """A take-back is of one download's files; the old swap's video has
+        no attempt (``legacy_swap_id`` names its swap)."""
+        return OpPurpose.TAKE_BACK if op.attempt_id is not None else OpPurpose.LEGACY_RESTORE
+
 
 class _Reject(KindRules):
     kind = OpKind.REJECT
@@ -305,3 +332,7 @@ _RULES: Mapping[OpKind, KindRules] = {
 def rules_of(op: LedgerOp) -> KindRules:
     """The rules of the op's kind."""
     return _RULES[OpKind(op.kind)]
+
+
+def purpose_of(op: LedgerOp) -> OpPurpose:
+    return rules_of(op).purpose(op)

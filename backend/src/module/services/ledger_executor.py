@@ -80,7 +80,7 @@ where the op found it (a file the owner moved elsewhere stops
 ``moved_elsewhere``). An untrash step (the owner taking a rejected release
 back) is verified only when the file reads live at the step's folder and
 name; a name another file holds there stops it ``name_taken`` before it is
-sent.
+sent, and an inbox folder read trashed or gone ``download_folder_gone``.
 
 An old video the owner bound (``origin='owner_confirmed'``, U6) is touched
 only within the season scope its confirm approved
@@ -249,6 +249,7 @@ from module.domain.relocate import Relocation
 from module.domain.stop_record import (
     ANY_SEGMENT,
     DESTINATION_MOVED,
+    DOWNLOAD_FOLDER_GONE,
     FILE_LOST,
     FILL_LEFT_SEASON,
     FILL_SCOPE_MISSING,
@@ -1579,7 +1580,8 @@ class LedgerExecutor:
         """Take one file back from the trash to the folder and name it left
         (PikPak restores a file where it was); verified once ``stat`` reads
         it live there. A name another file took there meanwhile stops the
-        step ``name_taken`` before it is sent. A refusal stops the step at
+        step ``name_taken`` before it is sent, and a take-back whose inbox
+        folder is trashed or gone ``download_folder_gone``. A refusal stops the step at
         once; an untrash not read landed stays open and is never sent again
         while it is."""
         target = step.to_parent_id
@@ -1616,6 +1618,12 @@ class LedgerExecutor:
                     return _Outcome.WAIT
                 return await self._stop(op_id, step, _Stop(
                     WRITE_REFUSED, f"the untrash was refused ({answer.error}) and it still reads trashed", found))
+            if step.to_placement is Placement.INBOX:
+                # A trashed folder never lists in full: the name check below would wait for ever.
+                folder = await self.drive.stat(target)
+                if folder.seen in (Seen.TRASHED, Seen.CONFIRMED_GONE):
+                    return await self._stop(op_id, step, _Stop(
+                        DOWNLOAD_FOLDER_GONE, f"folder {target} reads {folder.seen.value}", found))
             if step.to_name is not None:
                 checked = await self._check_name(op_id, step, f, target, found)
                 if checked is not None:

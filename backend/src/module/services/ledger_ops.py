@@ -140,6 +140,7 @@ from module.repositories.ledger import LedgerRepository
 from module.repositories.torrent import TorrentRepository
 from module.services.attempt_note import InventoryNote
 from module.services.downloader.cloud_drive import CloudDrive, DriveError
+from module.services.inbox import folder_gone
 from module.services.ledger_executor import (
     LedgerExecutor,
     OpRefused,
@@ -867,10 +868,13 @@ class LedgerOps:
         _, member = found
         if MemberDisposition(member.disposition) is not MemberDisposition.REJECTED or member.file_ref is None:
             return _refused(action, "not_rejected", "this version was not rejected", **ids)
-        op = (await inbox_rejections(self.session, [member.file_ref])).get(member.file_ref)
+        op = (await self.repo.inbox_rejections([member.file_ref])).get(member.file_ref)
         if op is None:
             return _refused(action, "cannot_take_back",
                             "only a release rejected from the inbox comes back; restore it in PikPak", **ids)
+        if await gone_folders(self.session, [op.attempt_id]):
+            return _refused(action, "download_folder_cleaned",
+                            "the inbox folder the release came from is gone; restore it in PikPak", **ids)
         steps = (await self.session.execute(
             select(LedgerStep).where(LedgerStep.op_id == op.id, LedgerStep.action == StepAction.TRASH,
                                      LedgerStep.state == StepState.VERIFIED))).scalars().all()
@@ -1137,21 +1141,12 @@ async def purgeable_files(session: AsyncSession, account_key: str, torrent_ids: 
     return list(result.scalars())
 
 
-async def inbox_rejections(session: AsyncSession, refs: Iterable[Optional[int]]) -> dict[int, LedgerOp]:
-    """The REJECT op of a release in the inbox that trashed each file, when
-    it is the last op that trashed it; a file the owner later took back and
-    then rejected from the shelf has none."""
-    latest: dict[int, LedgerOp] = {}
-    for chunk in in_chunks({r for r in refs if r is not None}):
-        result = await session.execute(
-            select(LedgerStep.file_ref, LedgerOp).join(LedgerOp, LedgerOp.id == LedgerStep.op_id)
-            .where(LedgerStep.file_ref.in_(chunk), LedgerStep.action == StepAction.TRASH,
-                   LedgerStep.state == StepState.VERIFIED)
-            .order_by(LedgerStep.id))
-        for ref, op in result.all():
-            latest[ref] = op
-    return {ref: op for ref, op in latest.items()
-            if OpKind(op.kind) is OpKind.REJECT and op.attempt_id is not None}
+async def gone_folders(session: AsyncSession, attempt_ids: Collection[int]) -> set[int]:
+    """Of ``attempt_ids``, those whose inbox folder is gone
+    (``inbox.folder_gone``): a file taken back would return into the trash."""
+    result = await session.execute(select(DownloadAttempt.id, DownloadAttempt.problem_detail)
+                                   .where(DownloadAttempt.id.in_(set(attempt_ids))))
+    return {attempt_id for attempt_id, note in result.all() if folder_gone(InventoryNote.read(note))}
 
 
 def failed_subtitle_steps(slot_id: int) -> Select:

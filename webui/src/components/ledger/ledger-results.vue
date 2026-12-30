@@ -43,7 +43,10 @@ function subtitleLeft(outcome: LedgerOutcome) {
 
 function explain(outcome: LedgerOutcome) {
   if (subtitleLeft(outcome)) return t('ledger.results.subtitle_left');
-  return explainDecision(outcome.reply, t);
+  const { line } = outcome;
+  return explainDecision(outcome.reply, t, {
+    purpose: line.kind === 'answer' ? line.purpose : null,
+  });
 }
 
 /** Each outcome with what it says: a pack's answer adds its episodes' own. */

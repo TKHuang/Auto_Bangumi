@@ -198,7 +198,9 @@ pass) trashes the folder of a finished attempt only when
 folder tree finds no file at any depth; empty subfolders, such as the
 torrent folder a multi-file download leaves once its videos are placed, do
 not keep it), the folder still in ``<inbox>/a``, no file of
-the attempt ``inbox`` or held by an op and every one read elsewhere, and
+the attempt ``inbox`` or held by an op and every one read elsewhere, no
+rejected release of it that can still be taken back (a take-back returns it
+to the folder it left), and
 for a failed or abandoned attempt its task read ``complete`` or ``error``
 (a task the list does not show waits). One with no task is cleaned only
 when its note proves nothing was sent (``not_sent``, or a message of a
@@ -323,6 +325,12 @@ CLEANUP_WAITS = frozenset({PLACE_UNKNOWN, "listing_incomplete", "file_not_visibl
 """Reasons that say nothing of the folder: look again in ``CLEANUP_RETRY``,
 keeping the first empty listing."""
 CHECKS_STOPPED = "no automatic check until the owner checks again"
+
+
+def folder_gone(note: InventoryNote) -> bool:
+    """Whether the attempt's inbox folder is gone: the cleanup trashed it (or
+    sent the trash and has not read it back), or read it already gone."""
+    return note.folder_trashed_at is not None or note.folder_cleanup in (TRASHED, FOLDER_GONE)
 
 TASK_COMPLETE = "complete"
 TASK_ERROR = "error"
@@ -1976,7 +1984,8 @@ class InboxService:
                                        first_empty_at: Optional[datetime] = None) -> EmptyInboxCheck:
         """Whether the attempt's folder may be cleaned: the attempt is
         finished, no file of it is still ``inbox`` or held by an op, its
-        folder is still in ``<inbox>/a``, a fresh ``stat`` shows every file
+        folder is still in ``<inbox>/a``, no release of it the owner rejected
+        can still be taken back (``keeps_a_rejection``), a fresh ``stat`` shows every file
         of it, and every foreign one an inventory saw there
         (``foreign_ids``), elsewhere, this full listing of the folder is empty at least
         ``EMPTY_FOLDER_GAP`` after the one at ``first_empty_at``, and, for
@@ -1995,6 +2004,7 @@ class InboxService:
             attempt = await self._attempt(attempt_id)
             rows = [] if attempt is None else await self.repo.files_of_attempt(attempt_id)
             files = [(Placement(f.placement), f.file_id, f.op_id) for f in rows]
+            can_come_back = attempt is not None and await self.repo.keeps_a_rejection(attempt_id)
         if attempt is not None and attempt.account_key != self.drive.account_key:
             return EmptyInboxCheck(False, None, "other_account")
         if attempt is None or attempt.inbox_folder_id is None:
@@ -2013,6 +2023,9 @@ class InboxService:
         place = await self._folder_place(folder_id)
         if place != IN_INBOX:
             return EmptyInboxCheck(False, None, place)
+        # After the folder's place: one the owner trashed still ends the cleanup, so the page stops offering.
+        if can_come_back:
+            return EmptyInboxCheck(False, None, "rejection_can_come_back")
         for file_id in [*(file_id for _, file_id, _ in files), *note.foreign_ids]:
             found = await self.drive.stat(file_id)
             if found.seen is Seen.NOT_VISIBLE:

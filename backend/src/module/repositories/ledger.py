@@ -20,7 +20,7 @@ its own account only.
 from __future__ import annotations
 
 from collections import defaultdict
-from collections.abc import AsyncIterator, Collection, Mapping
+from collections.abc import AsyncIterator, Collection, Iterable, Mapping
 from contextlib import asynccontextmanager
 from datetime import datetime, timezone
 from typing import Optional
@@ -43,6 +43,7 @@ from module.domain.ledger_states import (
     CloudOrigin,
     FileKind,
     ManifestSource,
+    MemberDisposition,
     OpKind,
     OpState,
     Placement,
@@ -55,7 +56,7 @@ from module.domain.ledger_states import (
     check_step_move,
 )
 from module.domain.media_types import weak_mime
-from module.domain.models.episode_version import EpisodeSlot
+from module.domain.models.episode_version import EpisodeSlot, SlotMember
 from module.domain.models.ledger import (
     CloudFile,
     DownloadAttempt,
@@ -667,6 +668,31 @@ class LedgerRepository:
         return await self.session.scalar(select(exists().where(
             LedgerOp.attempt_id == attempt_id, LedgerOp.kind.in_([OpKind.PLACE, OpKind.REPLACE]),
             LedgerOp.state.not_in(FINISHED_OP_STATES))))
+
+    async def inbox_rejections(self, refs: Iterable[Optional[int]]) -> dict[int, LedgerOp]:
+        """The REJECT op of a release in the inbox that trashed each file, when
+        it is the last op that trashed it; a file the owner later took back and
+        then rejected from the shelf has none."""
+        latest: dict[int, LedgerOp] = {}
+        for chunk in in_chunks({r for r in refs if r is not None}):
+            result = await self.session.execute(
+                select(LedgerStep.file_ref, LedgerOp).join(LedgerOp, LedgerOp.id == LedgerStep.op_id)
+                .where(LedgerStep.file_ref.in_(chunk), LedgerStep.action == StepAction.TRASH,
+                       LedgerStep.state == StepState.VERIFIED)
+                .order_by(LedgerStep.id))
+            for ref, op in result.all():
+                latest[ref] = op
+        return {ref: op for ref, op in latest.items()
+                if OpKind(op.kind) is OpKind.REJECT and op.attempt_id is not None}
+
+    async def keeps_a_rejection(self, attempt_id: int) -> bool:
+        """Whether a release of the attempt the owner rejected can still be
+        taken back: its trashed files return to the folders they left."""
+        refs = (await self.session.execute(
+            select(CloudFile.id).join(SlotMember, SlotMember.file_ref == CloudFile.id)
+            .where(CloudFile.attempt_id == attempt_id, CloudFile.placement == Placement.TRASH,
+                   SlotMember.disposition == MemberDisposition.REJECTED))).scalars()
+        return bool(await self.inbox_rejections(refs))
 
     async def advance(self, op_id: int, expected: OpState, new: OpState, **values) -> bool:
         """Move an op from ``expected`` to ``new``; a finished op frees its

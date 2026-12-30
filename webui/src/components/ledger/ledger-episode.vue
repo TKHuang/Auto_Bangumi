@@ -500,7 +500,13 @@ const outcome = computed(() => {
           {{ $t('ledger.action.take_back') }}
         </button>
         <span v-else class="lg-file__meta">
-          {{ $t('ledger.no_take_back') }}
+          {{
+            $t(
+              member.folder_gone
+                ? 'ledger.code.download_folder_cleaned'
+                : 'ledger.no_take_back'
+            )
+          }}
         </span>
       </div>
     </div>

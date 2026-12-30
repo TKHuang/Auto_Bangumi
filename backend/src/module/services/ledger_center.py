@@ -65,6 +65,7 @@ from module.domain.models.episode_version import EpisodeSlot, SlotMember, Versio
 from module.domain.models.ledger import CloudFile, DownloadAttempt, LedgerOp, LedgerStep
 from module.domain.models.series import Series
 from module.domain.models.torrent import Torrent
+from module.domain.op_kinds import purpose_of
 from module.domain.relocate import Relocation
 from module.domain.stop_record import read_op, read_step
 from module.repositories.batching import in_chunks
@@ -83,7 +84,7 @@ from module.services.ledger_ops import (
     Decision,
     LedgerOps,
     Result,
-    inbox_rejections,
+    gone_folders,
     pending_subtitles,
 )
 from module.services.legacy_binding import binding_views, old_subtitle_views
@@ -147,8 +148,8 @@ class _View:
         members = [m for ms in members_by_slot.values() for m in ms]
         files = await _rows(self.session, CloudFile, CloudFile.id, (m.file_ref for m in members))
         torrents = await _rows(self.session, Torrent, Torrent.id, (m.torrent_id for m in members))
-        takeable = await self._takeable([m.file_ref for m in members
-                                         if MemberDisposition(m.disposition) is MemberDisposition.REJECTED])
+        takeable, gone = await self._takeable([m.file_ref for m in members
+                                               if MemberDisposition(m.disposition) is MemberDisposition.REJECTED])
         by_id = {m.id: m for m in members}
         unbound = await binding_views(self.session, [
             (s.id, active, files.get(active.file_ref) if active.file_ref else None)
@@ -157,16 +158,21 @@ class _View:
             (s.id, m, m.id == s.active_member_id) for s in slots for m in members_by_slot[s.id]
             if m.file_ref is not None and (row := files.get(m.file_ref)) is not None
             and CloudOrigin(row.origin) is CloudOrigin.OWNER_CONFIRMED])
-        return [dict(self.slot_json(s, members_by_slot[s.id], files, torrents, takeable),
+        return [dict(self.slot_json(s, members_by_slot[s.id], files, torrents, takeable, gone),
                      legacy_binding=unbound.get(s.id), legacy_subtitles=old_subtitles.get(s.id)) for s in slots]
 
-    async def _takeable(self, refs: Iterable[Optional[int]]) -> set[int]:
+    async def _takeable(self, refs: Iterable[Optional[int]]) -> tuple[set[int], set[int]]:
         """The rejected files ``take_back`` brings back: those last trashed by
-        a REJECT of a release in the inbox (never one rejected from the shelf)."""
-        return set(await inbox_rejections(self.session, refs))
+        a REJECT of a release in the inbox (never one rejected from the shelf).
+        Second, those of them whose inbox folder is gone: it refuses them."""
+        rejections = await LedgerRepository(self.session).inbox_rejections(refs)
+        gone = await gone_folders(self.session, [op.attempt_id for op in rejections.values()])
+        lost = {ref for ref, op in rejections.items() if op.attempt_id in gone}
+        return set(rejections) - lost, lost
 
     def slot_json(self, slot: EpisodeSlot, members: list[SlotMember], files: dict[int, CloudFile],
-                  torrents: dict[int, Torrent], takeable: Collection[int] = frozenset()) -> dict[str, Any]:
+                  torrents: dict[int, Torrent], takeable: Collection[int] = frozenset(),
+                  gone: Collection[int] = frozenset()) -> dict[str, Any]:
         labels = member_labels(members)
         active = next((m for m in members if m.id == slot.active_member_id), None)
         active_file = files.get(active.file_ref) if active is not None and active.file_ref else None
@@ -216,16 +222,19 @@ class _View:
             "shelf": [member(m) for m in others if where(m) is Placement.SHELF],
             "awaiting": awaiting,
             "set_aside": [member(m) for m in waiting if m.kept_current_at is not None],
-            "rejected": [{**member(m), "can_take_back": self._can_take_back(m, files, takeable)} for m in others
+            "rejected": [{**member(m), "can_take_back": self._in_trash(m, files, takeable),
+                          "folder_gone": self._in_trash(m, files, gone)} for m in others
                          if MemberDisposition(m.disposition) is MemberDisposition.REJECTED],
             "has_new_version": any(not m["in_pack"] for m in awaiting),
         }
 
 
     @staticmethod
-    def _can_take_back(m: SlotMember, files: dict[int, CloudFile], takeable: Collection[int]) -> bool:
+    def _in_trash(m: SlotMember, files: dict[int, CloudFile], refs: Collection[int]) -> bool:
+        """Whether the member's file is one of ``refs``, still in the trash and
+        held by no op."""
         row = files.get(m.file_ref) if m.file_ref else None
-        return (row is not None and m.file_ref in takeable and Placement(row.placement) is Placement.TRASH
+        return (row is not None and m.file_ref in refs and Placement(row.placement) is Placement.TRASH
                 and row.op_id is None)
 
 
@@ -284,7 +293,7 @@ async def episode(session: AsyncSession, slot_id: int) -> Optional[dict[str, Any
 
 def op_json(op: LedgerOp) -> dict[str, Any]:
     return {
-        "op_id": op.id, "kind": OpKind(op.kind).value, "trigger": op.trigger.value
+        "op_id": op.id, "purpose": purpose_of(op).value, "trigger": op.trigger.value
         if hasattr(op.trigger, "value") else op.trigger, "state": OpState(op.state).value,
         "attempt_id": op.attempt_id, "shown_slot_version": op.shown_slot_version,
         "error_code": op.error_code, "error_detail": op.error_detail, "legacy_swap_id": op.legacy_swap_id,

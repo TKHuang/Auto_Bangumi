@@ -35,8 +35,20 @@ export type FileKind = 'video' | 'subtitle' | 'other' | 'unknown';
 
 export type StepState = 'pending' | 'sent' | 'verified' | 'failed' | 'skipped';
 
-export type OpKind =
-  'place' | 'replace' | 'reject' | 'switch' | 'purge' | 'restore' | 'relocate';
+/**
+ * What an op was opened for. `take_back` brings a rejected release back to
+ * the inbox; `legacy_restore` restores the old video of a swap from before
+ * the ledger.
+ */
+export type OpPurpose =
+  | 'place'
+  | 'replace'
+  | 'reject'
+  | 'switch'
+  | 'purge'
+  | 'relocate'
+  | 'take_back'
+  | 'legacy_restore';
 
 export type OpState =
   | 'planned'
@@ -95,6 +107,8 @@ export interface LedgerMember {
 
 export interface RejectedMember extends LedgerMember {
   can_take_back: boolean;
+  /** It came from the inbox, but its download folder is gone: not offered. */
+  folder_gone: boolean;
 }
 
 export interface LedgerEpisode {
@@ -320,7 +334,7 @@ export interface LedgerPack {
 
 export interface LedgerOpSummary {
   op_id: number;
-  kind: OpKind;
+  purpose: OpPurpose;
   trigger: 'auto' | 'owner';
   state: OpState;
   attempt_id: number | null;

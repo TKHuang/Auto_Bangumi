@@ -32,6 +32,7 @@ Production:
 
 Rules: the module docstring of `backend/src/module/services/inbox.py`. Model: `file-ledger` (`LedgerInventory`).
 
+- A folder holds what `take_back` returns: the cleanup keeps it while `LedgerRepository.keeps_a_rejection`, and a take-back is neither offered nor run once `inbox.folder_gone`.
 - Read an attempt's manifest with `InboxService.manifest_for_attempt`, never with `LedgerRepository.manifest(info_hash)` alone: a manifest the owner confirmed may number the same files differently.
 
 ## The first tidy and the ledger executor

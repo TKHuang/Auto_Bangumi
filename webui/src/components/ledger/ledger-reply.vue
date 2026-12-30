@@ -1,4 +1,5 @@
 <script lang="ts" setup>
+import type { OpPurpose } from '#/ledger';
 import type { ItemReply } from '@/store/ledger';
 import { explainDecision, resultTone } from '@/utils/ledger';
 
@@ -6,6 +7,8 @@ const props = defineProps<{
   reply?: ItemReply;
   /** The op stopped for its season scope with the old video in recovery/. */
   heldInRecovery?: boolean;
+  /** What the answered op was opened for, for an op's card. */
+  purpose?: OpPurpose;
 }>();
 
 const { t, returnUserLangText } = useMyI18n();
@@ -34,7 +37,10 @@ const view = computed(() => {
   return {
     tone: resultTone(reply.result),
     label: t(`ledger.results.result.${reply.result}`),
-    text: explainDecision(reply, t, { heldInRecovery: props.heldInRecovery }),
+    text: explainDecision(reply, t, {
+      heldInRecovery: props.heldInRecovery,
+      purpose: props.purpose,
+    }),
   };
 });
 const detail = computed(() =>

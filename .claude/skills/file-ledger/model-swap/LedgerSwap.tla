@@ -1,7 +1,8 @@
 ----------------------------- MODULE LedgerSwap -----------------------------
 (* One owner decision on an episode slot (U5a): REPLACE (a new release from
    the inbox), SWITCH (a version from .versions/) or REJECT (a release to the
-   trash), as services/ledger_ops.py opens it and LedgerExecutor runs it.
+   trash), as services/ledger_ops.py opens it and LedgerExecutor runs it; and
+   the take-back of the release a REJECT trashed, with the inbox cleanup.
 
    REPLACE and SWITCH: prepare the new video into ops/<op>/prepared/, set the
    old official video aside into ops/<op>/recovery/ (never the trash), place
@@ -13,6 +14,17 @@
    recovery/ (back): rolled_back; if that is blocked too, the old video
    stays in recovery/ for the owner (needs_owner). REJECT trashes the
    release; its torrent is never marked renamed (#14).
+
+   TAKE BACK untrashes the rejected release into the inbox folder it left
+   (folder). That folder is empty once the release is trashed: the cleanup
+   (InboxService.clean_inbox_folders) keeps it while the release can still
+   be taken back (LedgerRepository.keeps_a_rejection). A build before that
+   kept-folder rule may have trashed it ("cleaned_before"): the page then
+   offers no take-back and LedgerOps refuses it (inbox.folder_gone). The
+   owner may trash that folder, and restore it, at any time, which the page
+   does not know: the executor reads it before the untrash and stops for the
+   owner (download_folder_gone). A file untrashed into a trashed folder
+   still reads trashed.
 
    The page sent the slot version it showed; a slot changed since is a
    conflict and nothing runs (stale-view).
@@ -63,7 +75,8 @@
    and back _compensate after _roll_back_after (their order:
    KindRules.compensations in domain/op_kinds.py), the tail's Read _commit with
    _project_torrent, LoseRecord verify_step or _bind_member raising
-   LedgerWriteLost. *)
+   LedgerWriteLost. TakeBack is LedgerOps.take_back (plan_untrash), Cleanup
+   the tick's clean_inbox_folders. *)
 EXTENDS Naturals, FiniteSets
 
 CONSTANTS TRASH_OLD,          \* bug: the old official video goes to the trash (before the ledger, #9)
@@ -76,27 +89,31 @@ CONSTANTS TRASH_OLD,          \* bug: the old official video goes to the trash (
           BLIND_ROLLBACK,     \* bug: the owner rolls back while the official move may still land
           PROVES_AFTER_STOP,  \* bug: a read where the write goes closes it after the op stopped for the owner
           TRANSPORT_RESENDS,  \* bug: the transport sends an answered write again, a failed resend closing it
-          LOST_RECORD_GOES_ON \* bug: a record the database did not keep is taken as saved (prod op 116)
+          LOST_RECORD_GOES_ON, \* bug: a record the database did not keep is taken as saved (prod op 116)
+          CLEANS_TAKEABLE,    \* bug: the cleanup trashes the folder of a rejection that can be taken back
+          OFFERS_GONE_FOLDER, \* bug: a take-back is offered when its folder was already cleaned
+          WAITS_ON_GONE_FOLDER \* bug: a take-back whose folder is trashed waits, running, for ever
 
 Files == {"Old", "New", "Stranger"}
 Ours == {"Old", "New"}
 Kinds == {"replace", "switch", "reject"}
-Terminal == {"committed", "rolled_back", "needs_owner", "conflict", "stranded"}
+Terminal == {"committed", "rolled_back", "taken_back", "needs_owner", "conflict", "stranded"}
+Ended == {"committed", "rolled_back", "taken_back"}
 \* Accepted writes of one file and step at most in flight; only a resend
 \* while one is open (RESENDS_WHILE_OPEN) reaches 2.
 MaxInFlight == 2
 
 VARIABLES kind, loc, nm, inflight, calling, open, pc, st, slot, done, version, stale, refused, allRefused,
-          clean, mayLand, stoppedAt, proof, recorded
+          clean, mayLand, stoppedAt, proof, recorded, folder
 
 vars == <<kind, loc, nm, inflight, calling, open, pc, st, slot, done, version, stale, refused, allRefused,
-          clean, mayLand, stoppedAt, proof, recorded>>
+          clean, mayLand, stoppedAt, proof, recorded, folder>>
 
 NewFrom == IF kind = "switch" THEN "shelf" ELSE "inbox"
 OldShelf == IF TRASH_OLD THEN "trash" ELSE "shelf"
 
-Steps == {"prepare", "aside", "place", "tail", "unplace", "back", "trash"}
-F(s) == IF s \in {"prepare", "place", "unplace", "trash"} THEN "New" ELSE "Old"
+Steps == {"prepare", "aside", "place", "tail", "unplace", "back", "trash", "untrash"}
+F(s) == IF s \in {"prepare", "place", "unplace", "trash", "untrash"} THEN "New" ELSE "Old"
 \* Where the step may find its file (a compensation: wherever the op's
 \* steps of it may have left it).
 Srcs(s) == CASE s = "prepare" -> {NewFrom}
@@ -106,6 +123,7 @@ Srcs(s) == CASE s = "prepare" -> {NewFrom}
              [] s = "unplace" -> {"prepared", "season"}
              [] s = "back" -> {"recovery"}
              [] s = "trash" -> {"inbox"}
+             [] s = "untrash" -> {"trash"}
 Dst(s) == CASE s = "prepare" -> "prepared"
             [] s = "aside" -> "recovery"
             [] s = "place" -> "season"
@@ -113,6 +131,7 @@ Dst(s) == CASE s = "prepare" -> "prepared"
             [] s = "unplace" -> NewFrom
             [] s = "back" -> "season"
             [] s = "trash" -> "trash"
+            [] s = "untrash" -> "inbox"
 
 \* Some file holds the official name in the Season folder.
 NameHeld == \E f \in Files : loc[f] = "season" /\ nm[f] = "ok"
@@ -144,6 +163,7 @@ Init ==
   /\ stoppedAt = "none"
   /\ proof = [f \in Files |-> TRUE]
   /\ recorded = loc
+  /\ folder = "live"
 
 First == IF kind = "reject" THEN "trash" ELSE "prepare"
 
@@ -177,8 +197,11 @@ CannotPlace == IF NO_COMPENSATE THEN Stop ELSE Compensate /\ UNCHANGED mayLand
 Send(s) ==
   /\ pc = s /\ loc[F(s)] \in Srcs(s) /\ calling[F(s)] = "none"
   /\ open[F(s)] = "none" \/ (RESENDS_WHILE_OPEN /\ inflight[F(s)][s] < MaxInFlight)
-  /\ IF s \in {"aside", "place", "back"} /\ StrangerHolds
-       THEN /\ IF s = "place" /\ st = "todo" THEN CannotPlace ELSE Stop
+  /\ IF \/ s \in {"aside", "place", "back"} /\ StrangerHolds
+        \/ s = "untrash" /\ folder # "live"
+       THEN /\ IF s = "place" /\ st = "todo" THEN CannotPlace
+               ELSE IF s = "untrash" /\ WAITS_ON_GONE_FOLDER THEN pc' = "stranded" /\ UNCHANGED <<st, mayLand>>
+               ELSE Stop
             /\ UNCHANGED <<calling, open, allRefused, clean>>
        ELSE /\ st' = "sent"
             /\ calling' = [calling EXCEPT ![F(s)] = s]
@@ -255,8 +278,8 @@ OwnerRollback ==
 \* write in flight, in any order. A file already in the folder stays; a
 \* taken official name gives "(1)".
 Land(f, s) ==
-  /\ inflight[f][s] > 0 /\ loc[f] # "trash"
-  /\ IF loc[f] = Dst(s)
+  /\ inflight[f][s] > 0 /\ (loc[f] # "trash" \/ s = "untrash")
+  /\ IF loc[f] = Dst(s) \/ (s = "untrash" /\ folder # "live")
        THEN UNCHANGED <<loc, nm>>
        ELSE /\ loc' = [loc EXCEPT ![f] = Dst(s)]
             /\ nm' = [nm EXCEPT ![f] = IF Dst(s) = "season" /\ NameHeld THEN "bad" ELSE "ok"]
@@ -272,6 +295,7 @@ GoOn(s) == CASE s = "prepare" -> Go("aside") /\ UNCHANGED <<slot, done>>
              [] s = "unplace" -> Go("back") /\ UNCHANGED <<slot, done>>
              [] s = "back" -> pc' = "rolled_back" /\ UNCHANGED <<st, slot, done>>
              [] s = "trash" -> pc' = "committed" /\ done' = DONE_ON_REJECT /\ UNCHANGED <<st, slot>>
+             [] s = "untrash" -> pc' = "taken_back" /\ UNCHANGED <<st, slot, done>>
 
 \* stat of the step's own file (_open_write first): an open write that the
 \* read shows landed is closed; while one is open and not landed nothing
@@ -349,6 +373,33 @@ Crash ==
   /\ UNCHANGED <<kind, loc, nm, inflight, open, pc, st, slot, done, version, stale, refused, allRefused, clean,
                  mayLand>>
 
+\* The release a REJECT trashed, its inbox folder now empty.
+Rejected == kind = "reject" /\ pc = "committed" /\ loc["New"] = "trash"
+
+\* The owner takes it back: not offered once a cleanup trashed its folder.
+TakeBack ==
+  /\ Rejected /\ (folder \in {"live", "trashed_by_owner"} \/ OFFERS_GONE_FOLDER)
+  /\ pc' = "untrash" /\ st' = "todo"
+  /\ UNCHANGED <<kind, loc, nm, inflight, calling, open, slot, done, version, stale, refused, allRefused, clean,
+                 mayLand, stoppedAt, proof, recorded, folder>>
+
+\* The tick's cleanup of the empty folder, and what a build before the
+\* kept-folder rule had already done.
+Cleanup ==
+  /\ Rejected /\ folder = "live"
+  /\ \/ CLEANS_TAKEABLE /\ folder' = "cleaned"
+     \/ folder' = "cleaned_before"
+  /\ UNCHANGED <<kind, loc, nm, inflight, calling, open, pc, st, slot, done, version, stale, refused, allRefused,
+                 clean, mayLand, stoppedAt, proof, recorded>>
+
+\* The owner trashes the release's folder in PikPak, or restores it.
+OwnerFolder ==
+  /\ Rejected \/ pc = "untrash" \/ stoppedAt = "untrash"
+  /\ \/ folder = "live" /\ folder' = "trashed_by_owner"
+     \/ folder = "trashed_by_owner" /\ folder' = "live"
+  /\ UNCHANGED <<kind, loc, nm, inflight, calling, open, pc, st, slot, done, version, stale, refused, allRefused,
+                 clean, mayLand, stoppedAt, proof, recorded>>
+
 Act ==
   \/ Decide \/ Interfere \/ StrangerTakes \/ StealNew \/ OwnerMimicsLanding \/ Crash \/ OwnerRetry
   \/ OwnerRollback
@@ -358,14 +409,17 @@ Act ==
 \* The step an op stopped at, for the owner's answer. A write sent is
 \* proven (Writes: open with @, no ?); the op stopping for the owner with
 \* a write open takes the proof away for good (_unlanded).
-Next == /\ \/ Act /\ UNCHANGED recorded
-           \/ \E s \in Steps : Read(s) \/ LoseRecord(s)
-        /\ stoppedAt' = IF pc' = "needs_owner" /\ pc # "needs_owner" THEN pc ELSE stoppedAt
-        /\ proof' = [f \in Files |->
-                       IF calling'[f] # "none" /\ calling[f] = "none" THEN TRUE
-                       ELSE IF pc' = "needs_owner" /\ pc # "needs_owner" /\ open'[f] # "none"
-                               /\ ~PROVES_AFTER_STOP THEN FALSE
-                       ELSE proof[f]]
+Writes == /\ \/ Act /\ UNCHANGED recorded
+             \/ \E s \in Steps : Read(s) \/ LoseRecord(s)
+          /\ stoppedAt' = IF pc' = "needs_owner" /\ pc # "needs_owner" THEN pc ELSE stoppedAt
+          /\ proof' = [f \in Files |->
+                         IF calling'[f] # "none" /\ calling[f] = "none" THEN TRUE
+                         ELSE IF pc' = "needs_owner" /\ pc # "needs_owner" /\ open'[f] # "none"
+                                 /\ ~PROVES_AFTER_STOP THEN FALSE
+                         ELSE proof[f]]
+          /\ UNCHANGED folder
+
+Next == Writes \/ TakeBack \/ Cleanup \/ OwnerFolder
 
 Spec == Init /\ [][Next]_vars
 
@@ -379,14 +433,14 @@ EndsPlaying == pc \in {"committed", "rolled_back"} /\ kind # "reject"
                  => loc[slot] = "season" /\ nm[slot] = "ok"
 \* An op that ended by itself has every file recorded where it is; only one
 \* the owner moved away may be elsewhere.
-EndsRecorded == pc \in {"committed", "rolled_back"}
+EndsRecorded == pc \in Ended
                   => \A f \in Ours : loc[f] = "other" \/ recorded[f] = loc[f]
 \* An op that ended by itself leaves one of the two videos in the Season
 \* folder, for good: no write of it lands a second one there later.
-EndsWithOneVideo == pc \in {"committed", "rolled_back"}
+EndsWithOneVideo == pc \in Ended
                       => Cardinality({f \in Ours : loc[f] = "season"}) = 1
 \* No write of an op that ended may still land.
-NothingLandsAfterTheEnd == pc \in {"committed", "rolled_back"}
+NothingLandsAfterTheEnd == pc \in Ended
                              => \A f \in Ours : InFlight(f) = {} /\ calling[f] = "none"
 \* At most one write of a file is in flight or under way.
 OneWriteInFlight == \A f \in Ours :
@@ -415,6 +469,13 @@ NoRollbackWhileEarlierPlacePending == pc \in {"unplace", "back"}
 NoStaleAct == ~stale
 \* #14: a rejected release's torrent is never marked renamed.
 RejectNeverDone == kind = "reject" => ~done
+\* The cleanup never takes away the folder a rejected release returns to.
+NeverCleansUnderATakeBack == folder # "cleaned"
+\* The owner is never offered a take-back that cannot work.
+NeverTakenBackIntoAGoneFolder == (pc = "untrash" \/ stoppedAt = "untrash") => folder \notin {"cleaned", "cleaned_before"}
+\* A finished take-back has the release in the inbox and left the shelf alone.
+TakenBackIsInTheInbox == pc = "taken_back" => loc["New"] = "inbox"
+TakeBackKeepsTheShelf == (pc = "taken_back" \/ stoppedAt = "untrash") => loc["Old"] = "season" /\ slot = "Old"
 
 NeverCommitted == ~(pc = "committed" /\ kind # "reject")
 NeverRejected == ~(pc = "committed" /\ kind = "reject")
@@ -425,4 +486,8 @@ NeverWaitsForLanding == ~(pc = "needs_owner" /\ mayLand)
 NeverStopsUnrecorded == ~(pc = "needs_owner" /\ stoppedAt = "place" /\ Arrived("place") /\ recorded["New"] # "season")
 NeverOwnerRollsBack == ~(pc \in {"unplace", "back"} /\ stoppedAt = "place")
 NeverCommitsAfterAStop == ~(pc = "committed" /\ stoppedAt # "none")
+NeverTakenBack == pc # "taken_back"
+NeverStopsATakeBack == ~(pc = "needs_owner" /\ stoppedAt = "untrash")
+NeverCleanedBefore == folder # "cleaned_before"
+NeverStopsOnAGoneFolder == ~(pc = "needs_owner" /\ stoppedAt = "untrash" /\ folder # "live" /\ open["New"] = "none")
 =============================================================================

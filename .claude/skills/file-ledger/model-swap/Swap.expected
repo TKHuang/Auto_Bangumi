@@ -12,6 +12,10 @@ OneOfficial pass
 NoRollbackWhileEarlierPlacePending pass
 NoStaleAct pass
 RejectNeverDone pass
+NeverCleansUnderATakeBack pass
+NeverTakenBackIntoAGoneFolder pass
+TakenBackIsInTheInbox pass
+TakeBackKeepsTheShelf pass
 NeverCommitted fail
 NeverRejected fail
 NeverRolledBack fail
@@ -21,3 +25,7 @@ NeverWaitsForLanding fail
 NeverOwnerRollsBack fail
 NeverCommitsAfterAStop fail
 NeverStopsUnrecorded fail
+NeverTakenBack fail
+NeverStopsATakeBack fail
+NeverCleanedBefore fail
+NeverStopsOnAGoneFolder fail
