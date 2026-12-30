@@ -1220,7 +1220,7 @@
       "season_folder_outside_library": "季文件夹已经不在媒体库里，不执行还原。",
       "season_folder_unknown": "找不到唯一的季文件夹，不能安全还原。",
       "season_folders_disagree": "这一季的正式视频分在不同文件夹，不能判断要还原到哪里。",
-      "subtitle_failed": "还有字幕没放好。视频已就位，但季文件夹里可能还有旧的同名字幕，请到「需要处理」查看。",
+      "subtitle_failed": "还有字幕没放好，视频已就位。每个字幕没放好的原因列在「需要处理」。",
       "unsupported_action": "目前不支持这个步骤。",
       "version_conflict": "画面上的版本已经过期，这一项没有执行。请重新选择。",
       "waiting_for_files": "目前还没有文件可以放置，系统之后会自动再整理。",

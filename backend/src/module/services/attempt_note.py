@@ -2,8 +2,9 @@
 ``problem_detail``, and what it says of the attempt.
 
 ``InventoryNote`` is the stored JSON. The inbox (``services/inbox.py``)
-writes it, its messages with the words below. Everyone else asks a function
-or a method here, or shows a field to people.
+writes it, its messages with the words below, which facts are read back
+from. Everyone else asks a function or a method here, or shows a field to
+people.
 """
 
 from __future__ import annotations
@@ -192,6 +193,11 @@ class InventoryNote:
     def assign(self, episode: float) -> None:
         """The owner says every video of the attempt is ``episode``."""
         self.assigned_episode = f"{episode:g}"
+
+    def left_to_owner(self, why: str) -> None:
+        """The tidy leaves the files of the complete attempt in the inbox:
+        ``why`` is for people, everything else the note holds stays."""
+        self.message = why
 
     def offer(self) -> Optional[Offer]:
         """The files an attempt with no manifest offers the owner to confirm:

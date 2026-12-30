@@ -452,12 +452,14 @@ async def attention(session: AsyncSession, *, account_key: Optional[str] = None)
         slot = await session.get(EpisodeSlot, slot_id)
         rows = await LedgerRepository(session).files(refs)
         details = dict((await session.execute(
-            select(LedgerStep.file_ref, LedgerStep.detail).where(LedgerStep.file_ref.in_(refs),
-                                                                 LedgerStep.state == StepState.FAILED))).all())
+            select(LedgerStep.file_ref, LedgerStep.detail)
+            .where(LedgerStep.file_ref.in_(refs), LedgerStep.state == StepState.FAILED)
+            .order_by(LedgerStep.id))).all())  # the last failure is why
         subtitles.append({
             "slot_id": slot_id, "episode_key": slot.episode_key if slot else None,
             "official_name": slot.official_name if slot else None,
-            "files": [dict(file_json(r), detail=details.get(r.id),
+            "files": [dict(file_json(r), code=read_step(StepState.FAILED, details.get(r.id)).code,
+                           detail=details.get(r.id),
                            blocked_by=await _blocked_by(session, r.account_key, details.get(r.id))) for r in rows],
             "actions": ["retry_subtitles"],
         })

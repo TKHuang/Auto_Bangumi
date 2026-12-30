@@ -299,6 +299,7 @@ describe('videos from before the ledger', () => {
             files: [
               {
                 ...makeFile({ file_ref: 49, kind: 'subtitle' }),
+                code: 'name_taken',
                 detail: null,
                 blocked_by: {
                   name: '迷宫饭 S01E01.zh.ass',
@@ -320,5 +321,8 @@ describe('videos from before the ledger', () => {
     expect(note).toContain('迷宫饭 S01E01.zh.ass');
     expect(note).toContain('S9');
     expect(note).toContain('不会认领、移动或删除');
+    expect(wrapper.find('[data-testid="subtitle-reason"]').exists()).toBe(
+      false
+    );
   });
 });

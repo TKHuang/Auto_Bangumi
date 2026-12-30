@@ -19,7 +19,12 @@ import LedgerSwapCard from './ledger-swap-card.vue';
 import LedgerUnwanted from './ledger-unwanted.vue';
 import { apiLedger } from '@/api/ledger';
 import { useLedgerBatch } from '@/hooks/useLedgerBatch';
-import { type EpisodeEntry, isUnconfirmed, useAction } from '@/utils/ledger';
+import {
+  type EpisodeEntry,
+  codeText,
+  isUnconfirmed,
+  useAction,
+} from '@/utils/ledger';
 import { lacksNone, standingAt } from '@/utils/ledger-pack';
 
 type Tab = 'new' | 'attention' | 'shelf' | 'legacy' | 'history';
@@ -732,6 +737,13 @@ function renameLine(conflict: RenameConflict) {
                       id: file.blocked_by.file_id,
                     })
                   }}
+                </div>
+                <div
+                  v-else-if="file.code"
+                  class="lg-note"
+                  data-testid="subtitle-reason"
+                >
+                  {{ codeText(t, file.code) }}
                 </div>
                 <details v-if="file.detail" class="lg-details">
                   <summary>{{ $t('ledger.diagnostics') }}</summary>

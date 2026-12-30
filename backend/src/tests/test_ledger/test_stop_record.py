@@ -287,6 +287,17 @@ def test_a_failed_step_of_any_build(detail, subtitle, holder, may_land):
     assert (stop.subtitle_failed, stop.holder, stop.may_land) == (subtitle, holder, may_land)
 
 
+@pytest.mark.parametrize(("state", "detail", "code"), [
+    (StepState.FAILED, "subtitle_failed: name_taken: 'a.ass' (F1) holds the name in D1", "name_taken"),
+    (StepState.FAILED, "subtitle_failed: write_refused: refused", "write_refused"),
+    (StepState.FAILED, "file_lost: read trashed (may_land=none)", "file_lost"),
+    (StepState.FAILED, None, None),
+    (StepState.SENT, "may_land=move:D1; open=move:D1@D0", None),
+])
+def test_why_a_step_failed(state, detail, code):
+    assert read_step(state, detail).code == code
+
+
 UNCONFIRMED = "step 2: its move:D1 may still land and was not read landed in 4 passes"
 
 

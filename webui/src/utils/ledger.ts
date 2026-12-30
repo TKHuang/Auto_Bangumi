@@ -983,6 +983,13 @@ export const KNOWN_PROBLEMS: ReadonlySet<string> = new Set([
 
 type Translate = (key: string, values?: Record<string, unknown>) => string;
 
+/** Why a step or an op stopped, in plain words. */
+export function codeText(t: Translate, code: string) {
+  return KNOWN_CODES.has(code)
+    ? t(`ledger.code.${code}`)
+    : t('ledger.code.unknown', { code });
+}
+
 function problemText(t: Translate, code: string) {
   return KNOWN_PROBLEMS.has(code)
     ? t(`ledger.problem.${code}`)
@@ -1042,9 +1049,9 @@ export function explainDecision(
     return t('ledger.code.left_confirmed_season_held');
   }
   if (reply.code) {
-    if (KNOWN_CODES.has(reply.code)) return t(`ledger.code.${reply.code}`);
-    if (KNOWN_PROBLEMS.has(reply.code)) return problemText(t, reply.code);
-    return t('ledger.code.unknown', { code: reply.code });
+    return KNOWN_PROBLEMS.has(reply.code) && !KNOWN_CODES.has(reply.code)
+      ? problemText(t, reply.code)
+      : codeText(t, reply.code);
   }
   if (reply.result === 'rolled_back' && purpose === 'relocate') {
     return t('ledger.results.explain.relocate_rolled_back');

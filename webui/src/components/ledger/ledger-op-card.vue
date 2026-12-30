@@ -4,8 +4,8 @@ import LedgerReply from './ledger-reply.vue';
 import type { ItemReply } from '@/store/ledger';
 import {
   type EpisodeEntry,
-  KNOWN_CODES,
   canPutBack,
+  codeText,
   currentStep,
   isUnconfirmed,
   isUnlocated,
@@ -97,9 +97,7 @@ const reason = computed(() => {
   if (relocate.value && code === 'destination_moved') {
     return t('ledger.code.destination_moved_relocate');
   }
-  return KNOWN_CODES.has(code)
-    ? t(`ledger.code.${code}`)
-    : t('ledger.code.unknown', { code });
+  return codeText(t, code);
 });
 
 /** Whether the stopped write is left from a build that may have queued more. */

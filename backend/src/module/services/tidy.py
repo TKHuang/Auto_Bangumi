@@ -427,7 +427,7 @@ class TidyService:
             attempt = await self.session.get(DownloadAttempt, context.attempt_id, populate_existing=True)
             if attempt is not None and AttemptState(attempt.state) is AttemptState.COMPLETE:
                 note = InventoryNote.read(attempt.problem_detail)
-                note.message = message
+                note.left_to_owner(message)
                 await self.repo.set_attempt_problem(context.attempt_id, problem, note.text(), None)
         logger.info("[tidy] attempt %s waits for the owner: %s (%s)", context.attempt_id, problem.value, message)
         return TidyResult(problem=problem)

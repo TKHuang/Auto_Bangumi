@@ -1220,7 +1220,7 @@
       "season_folder_outside_library": "The Season folder is no longer in the library; nothing is restored.",
       "season_folder_unknown": "No single Season folder could be found, so it is not safe to restore.",
       "season_folders_disagree": "This season's videos sit in different folders, so the target is unknown.",
-      "subtitle_failed": "A subtitle is still not placed. The video is in place, but an old subtitle of the same name may still be in the Season folder; see Needs you.",
+      "subtitle_failed": "A subtitle is still not placed; the video is in place. Needs you says why for each subtitle.",
       "unsupported_action": "This step is not supported.",
       "version_conflict": "The page showed an older version, so this did not run. Pick again.",
       "waiting_for_files": "No file could be placed yet; the system tidies again later.",

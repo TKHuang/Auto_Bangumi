@@ -268,6 +268,7 @@ def unrecorded_detail(seq: int, parent_id: str, name: str, lost: object) -> str:
 
 _REPR = r"('(?:[^'\\]|\\.)*'|\"(?:[^\"\\]|\\.)*\")"
 """A Python ``repr`` of a str."""
+_CODE = re.compile(r"([a-z_]+): ")
 _HOLDER = re.compile(rf"{NAME_TAKEN}: {_REPR} \(([^()\s]+)\) holds the name in (\S+?)(?: \(|$)")
 _NAMED_FILE = re.compile(rf"{_REPR} \(([^()\s]+)\)")
 _OP_STEP = re.compile(r"step (\d+):")
@@ -307,6 +308,8 @@ class OpenWrite(NamedTuple):
 class StepStop:
     """The facts of one step."""
 
+    code: Optional[str]
+    """Why a failed one stopped (``name_taken``, ``write_refused``, ...)."""
     subtitle_failed: bool
     holder: Optional[HeldName]
     """Of a ``name_taken`` stop that read the file under its name."""
@@ -331,7 +334,8 @@ def read_step(state: StepState, detail: Optional[str]) -> StepStop:
     if writes.open is not None:
         segment, _, target = writes.open.partition(":")
         open_write = OpenWrite(segment, target or None, writes.sent_from or None)
-    return StepStop(subtitle, holder, open_write,
+    code = _CODE.match(body) if state is StepState.FAILED else None
+    return StepStop(None if code is None else code.group(1), subtitle, holder, open_write,
                     state is StepState.SENT or (state is StepState.FAILED and WRITES_MAY_LAND in text))
 
 

@@ -134,6 +134,9 @@ async def test_retry_answers_needs_owner_while_a_subtitle_is_still_left(ow, api,
     old = row_of(await ow.ledger(attempt), "03 [Uncensored].tc.ass").file_id
     original = refusing(ow, monkeypatch, lambda file_id, _: file_id == old)
     slot_id = await switch(api)
+    codes = {f["file_id"]: f["code"] for s in await attention(api, "subtitles") for f in s["files"]}
+    assert codes.pop(old) == "write_refused"
+    assert list(codes.values()) == ["name_taken"]  # the new cut's, held out by it
     monkeypatch.setattr(ow.drive, "move", original)
     shelf = (await episodes(api))["E03"]["shelf"][0]["file"]["name"]
     name = shelf.removesuffix(".mkv") + ".tc.ass"
@@ -144,7 +147,8 @@ async def test_retry_answers_needs_owner_while_a_subtitle_is_still_left(ow, api,
         202, "needs_owner", "committed", "subtitle_failed"), body
     assert "name_taken" in body["detail"]
     assert ow.drive.path_of(owners) == f"{SEASON}/.versions/{name}"
-    assert [f["file_id"] for s in await attention(api, "subtitles") for f in s["files"]] == [old]
+    assert [(f["file_id"], f["code"]) for s in await attention(api, "subtitles") for f in s["files"]] == [
+        (old, "name_taken")]
     ow.drive.vanish(owners)
     answer = await retry_subtitles(api, slot_id)
     assert (answer.status_code, answer.json()["result"]) == (200, "done")

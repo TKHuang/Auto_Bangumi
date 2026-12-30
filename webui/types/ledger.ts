@@ -448,6 +448,8 @@ export interface WaitingSubtitles {
   episode_key: string | null;
   official_name: string | null;
   files: (LedgerFile & {
+    /** Why it was not placed; null when the ledger's record does not say. */
+    code: string | null;
     detail: string | null;
     blocked_by: SubtitleBlocker | null;
   })[];

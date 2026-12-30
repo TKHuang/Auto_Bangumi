@@ -2,7 +2,7 @@
 import type { LegacyProbe, LegacySwap, WaitingOp } from '#/ledger';
 import LedgerReply from './ledger-reply.vue';
 import type { ItemReply } from '@/store/ledger';
-import { type EpisodeEntry, KNOWN_CODES } from '@/utils/ledger';
+import { type EpisodeEntry, codeText } from '@/utils/ledger';
 import { formatLocalTime } from '@/utils/episode-versions';
 
 const props = defineProps<{
@@ -69,10 +69,7 @@ const failure = computed(() => {
 
 const probeText = computed(() => {
   const reason = props.probe?.reason;
-  if (!reason) return '';
-  return KNOWN_CODES.has(reason)
-    ? t(`ledger.code.${reason}`)
-    : t('ledger.code.unknown', { code: reason });
+  return reason ? codeText(t, reason) : '';
 });
 </script>
 
