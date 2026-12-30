@@ -235,7 +235,6 @@ export function makeUnconfirmedOp(slotId: number): WaitingOp {
           segment: 'move',
           target: 'RECOVERY',
           source: 'SEASON',
-          unproven: true,
         },
         to_placement: 'recovery',
         file: old,
@@ -275,7 +274,6 @@ export function makeStoppedRestore(slotId: number, swapId: number): WaitingOp {
           segment: 'untrash',
           target: null,
           source: null,
-          unproven: true,
         },
         file: makeFile({
           file_ref: 54,

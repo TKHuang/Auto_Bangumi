@@ -340,8 +340,6 @@ export interface OpenWrite {
   target: string | null;
   /** The folder the file read in when it was sent. */
   source: string | null;
-  /** A read of the file where it goes is no proof that it landed. */
-  unproven: boolean;
 }
 
 /** What the stop of a waiting op recorded; `detail`s are only shown. */

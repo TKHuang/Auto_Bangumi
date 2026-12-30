@@ -253,6 +253,7 @@ from module.repositories.bangumi import BangumiRepository
 from module.repositories.ledger import LedgerRepository
 from module.repositories.torrent import TorrentRepository
 from module.services.attempt_note import (
+    COMPLETED_TASK,
     DUPLICATE_HINT,
     NOT_SENT,
     SENDING,
@@ -628,7 +629,7 @@ class InboxService:
                              submit=old.submit, sent_at=old.sent_at, foreign_ids=old.foreign_ids,
                              foreign_sizes=old.foreign_sizes,
                              task_ended=old.task_ended or problem in (AttemptProblem.TASK_ERROR, AttemptProblem.TASK_GONE)
-                             or message.startswith("completed_task"))
+                             or message.startswith(COMPLETED_TASK))
         values = {}
         if note.drop_unproven(current.pikpak_task_id, current.root_file_id):
             values = dict(pikpak_task_id=None, root_file_id=None)
@@ -1265,7 +1266,7 @@ class InboxService:
         finished = task is not None and task.phase == "complete"
         if finished and found.seen is Seen.TRASHED:
             return await self._fail(attempt, AttemptProblem.NO_FILES,
-                                    f"completed_task_root_trashed: root file {root} is in the recycle bin",
+                                    f"{COMPLETED_TASK}_root_trashed: root file {root} is in the recycle bin",
                                     container_gone=True)
         if finished and found.seen is Seen.CONFIRMED_GONE:
             return await self._root_gone(attempt, root, folder_id)
@@ -1387,7 +1388,7 @@ class InboxService:
         if not listing.exhaustive or any(e.file_id == root for _, e in listing.entries):
             return attempt
         return await self._fail(attempt, AttemptProblem.NO_FILES,
-                                f"completed_task_root_gone: root file {root} has read gone since {since.isoformat()}",
+                                f"{COMPLETED_TASK}_root_gone: root file {root} has read gone since {since.isoformat()}",
                                 container_gone=True)
 
     async def _folder_ready(self, attempt: _Attempt, root: CloudEntry) -> bool:
@@ -1531,12 +1532,12 @@ class InboxService:
         if phase == TASK_COMPLETE and root.seen is Seen.TRASHED:
             return _state(await self._fail(
                 attempt, AttemptProblem.NO_FILES,
-                f"completed_task_root_trashed: root file {attempt.root_file_id} is in the recycle bin",
+                f"{COMPLETED_TASK}_root_trashed: root file {attempt.root_file_id} is in the recycle bin",
                 container_gone=True))
         if phase == TASK_COMPLETE and root.seen is Seen.LIVE and root.ok is False:
             return _state(await self._fail(
                 attempt, AttemptProblem.UNMATCHED_FILES,
-                f"completed_task_root_relocated: root file {attempt.root_file_id} left the attempt's folder"))
+                f"{COMPLETED_TASK}_root_relocated: root file {attempt.root_file_id} left the attempt's folder"))
         if phase == TASK_COMPLETE and root.seen is Seen.CONFIRMED_GONE:
             after = await self._root_gone(attempt, attempt.root_file_id, folder_id)
             if after is None or after.state is not AttemptState.INVENTORYING:
@@ -1834,10 +1835,10 @@ class InboxService:
             return ", ".join(m.rel_path for index, m in sorted(required.items()) if lost[index][0] is seen)
 
         if any(lost[index][0] is Seen.TRASHED for index in required):
-            return _Ending(AttemptProblem.NO_FILES, f"completed_task_required_file_trashed: {paths(Seen.TRASHED)}")
+            return _Ending(AttemptProblem.NO_FILES, f"{COMPLETED_TASK}_required_file_trashed: {paths(Seen.TRASHED)}")
         if any(lost[index][0] is Seen.LIVE for index in required):
             return _Ending(AttemptProblem.UNMATCHED_FILES,
-                           f"completed_task_required_file_relocated: {paths(Seen.LIVE)} left the task's root")
+                           f"{COMPLETED_TASK}_required_file_relocated: {paths(Seen.LIVE)} left the task's root")
         gone = {lost[index][1]: m for index, m in sorted(required.items()) if lost[index][0] is Seen.CONFIRMED_GONE}
         clocks = {}
         for file_id in gone:
@@ -1850,7 +1851,7 @@ class InboxService:
         due = sorted(file_id for file_id, since in clocks.items() if now - since >= ROOT_GONE_GRACE)
         if not due or not walked:
             return None
-        return _Ending(AttemptProblem.NO_FILES, "completed_task_required_file_gone: " + ", ".join(
+        return _Ending(AttemptProblem.NO_FILES, f"{COMPLETED_TASK}_required_file_gone: " + ", ".join(
             f"{gone[file_id].rel_path} ({file_id}) has read gone since {clocks[file_id].isoformat()}"
             for file_id in due), gone_files=frozenset(due))
 

@@ -39,6 +39,9 @@ DUPLICATE_HINT = (
 )
 TASK_GONE_MARK = "task_gone"
 """How the note's message of a ``task_gone`` attempt begins."""
+COMPLETED_TASK = "completed_task"
+"""How the message of a failure begins whose task had completed: files it
+made left the folder or the drive."""
 TASK_STILL_RUNS = "the task still runs"
 """How the message begins while the inventory waits for a running task."""
 

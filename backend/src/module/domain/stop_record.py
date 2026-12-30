@@ -266,7 +266,6 @@ def unrecorded_detail(seq: int, parent_id: str, name: str, lost: object) -> str:
 
 _REPR = r"('(?:[^'\\]|\\.)*'|\"(?:[^\"\\]|\\.)*\")"
 """A Python ``repr`` of a str."""
-_CODE = re.compile(r"[a-z_]+")
 _HOLDER = re.compile(rf"{NAME_TAKEN}: {_REPR} \(([^()\s]+)\) holds the name in (\S+?)(?: \(|$)")
 _NAMED_FILE = re.compile(rf"{_REPR} \(([^()\s]+)\)")
 _OP_STEP = re.compile(r"step (\d+):")
@@ -300,15 +299,12 @@ class OpenWrite(NamedTuple):
     """The folder it goes to."""
     source: Optional[str]
     """The folder the file read in when it was sent."""
-    unproven: bool
 
 
 @dataclass(frozen=True)
 class StepStop:
     """The facts of one step."""
 
-    code: Optional[str]
-    """The code it stopped or was skipped with."""
     subtitle_failed: bool
     holder: Optional[HeldName]
     """Of a ``name_taken`` stop that read the file under its name."""
@@ -322,7 +318,6 @@ def read_step(state: StepState, detail: Optional[str]) -> StepStop:
     text = detail or ""
     subtitle = text.startswith(f"{SUBTITLE_FAILED}: ")
     body = text.removeprefix(f"{SUBTITLE_FAILED}: ")
-    head, colon, _ = body.partition(": ")
     holder = None
     found = _HOLDER.match(body)
     if found is not None:
@@ -333,8 +328,8 @@ def read_step(state: StepState, detail: Optional[str]) -> StepStop:
     open_write = None
     if writes.open is not None:
         segment, _, target = writes.open.partition(":")
-        open_write = OpenWrite(segment, target or None, writes.sent_from or None, writes.unproven)
-    return StepStop(head if colon and _CODE.fullmatch(head) else None, subtitle, holder, open_write,
+        open_write = OpenWrite(segment, target or None, writes.sent_from or None)
+    return StepStop(subtitle, holder, open_write,
                     state is StepState.SENT or (state is StepState.FAILED and WRITES_MAY_LAND in text))
 
 

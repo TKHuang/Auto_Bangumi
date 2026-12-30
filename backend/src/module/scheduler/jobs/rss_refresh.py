@@ -153,8 +153,6 @@ async def _trigger_downloads(
       own choice of keeping or deleting files; later rows of that bangumi
       get no more submits;
     - a row the user re-downloaded or moved meanwhile is not overwritten;
-    - the next submit of the same hash for another subscription finds where
-      this one was saved;
     - a write that fails (``database is locked``) loses only its own row,
       which stays undownloaded for the next refresh, like a rejected submit.
     """

@@ -32,6 +32,7 @@ from module.domain.stop_record import (
     OpenWrite,
     OpStop,
     Unprovable,
+    Writes,
     read_op,
     read_step,
 )
@@ -189,7 +190,7 @@ async def test_an_unconfirmed_write_reading_live(ow):
 
     assert (item["error_code"], item["stop"], item["actions"]) == ("write_unconfirmed", stop_facts(1), ["retry"])
     assert step_of(item, 1)["open_write"] == {
-        "segment": "move", "target": item["prepared_folder_id"], "source": inbox, "unproven": True}
+        "segment": "move", "target": item["prepared_folder_id"], "source": inbox}
 
 
 async def test_an_unconfirmed_write_reading_trashed_had_already_lost_its_proof(ow):
@@ -212,7 +213,7 @@ async def test_an_unconfirmed_write_an_earlier_build_sent(ow):
     item = await sent_facts(ow)
 
     assert item["stop"] == stop_facts(1, unprovable="earlier_build")
-    assert step_of(item, 1)["open_write"] == {"segment": "move", "target": prepared, "source": None, "unproven": True}
+    assert step_of(item, 1)["open_write"] == {"segment": "move", "target": prepared, "source": None}
 
 
 async def test_a_file_not_visible_under_an_open_write_stops_nothing(ow):
@@ -254,36 +255,36 @@ async def test_a_write_the_database_lost(ow, table, when, read_in_place, in_step
 # Rows of every build
 
 
-@pytest.mark.parametrize(("detail", "open_write"), [
-    ("may_land=move:D2", OpenWrite("*", None, None, True)),
-    ("may_land=*; open=*; waits=2", OpenWrite("*", None, None, True)),
-    ("may_land=move:D2; open=?move:D2@D1; waits=4", OpenWrite("move", "D2", "D1", True)),
-    ("may_land=move:D2; open=move:D2", OpenWrite("move", "D2", None, True)),
-    ("may_land=move:D2; open=move:D2@D1", OpenWrite("move", "D2", "D1", False)),
-    ("may_land=untrash; open=untrash@", OpenWrite("untrash", None, None, False)),
-    ("every_write_refused; open=none", None),
+@pytest.mark.parametrize(("detail", "open_write", "unproven"), [
+    ("may_land=move:D2", OpenWrite("*", None, None), True),
+    ("may_land=*; open=*; waits=2", OpenWrite("*", None, None), True),
+    ("may_land=move:D2; open=?move:D2@D1; waits=4", OpenWrite("move", "D2", "D1"), True),
+    ("may_land=move:D2; open=move:D2", OpenWrite("move", "D2", None), True),
+    ("may_land=move:D2; open=move:D2@D1", OpenWrite("move", "D2", "D1"), False),
+    ("may_land=untrash; open=untrash@", OpenWrite("untrash", None, None), False),
+    ("every_write_refused; open=none", None, False),
     ("owner retry after: write_refused: refused (may_land=move:D2; open=?move:D2@D1)",
-     OpenWrite("move", "D2", "D1", True)),
-    ("owner retry after: name_taken: 'a.mkv' (F1) holds the name in D2 (every_write_refused; open=none)", None),
+     OpenWrite("move", "D2", "D1"), True),
+    ("owner retry after: name_taken: 'a.mkv' (F1) holds the name in D2 (every_write_refused; open=none)", None, False),
 ], ids=["no open=", "open=*", "open=?", "no @", "proven", "untrash", "refused", "retried", "retried refused"])
-def test_a_sent_step_of_any_build(detail, open_write):
+def test_a_sent_step_of_any_build(detail, open_write, unproven):
     stop = read_step(StepState.SENT, detail)
-    assert (stop.open_write, stop.may_land, stop.code, stop.holder) == (open_write, True, None, None)
+    assert (stop.open_write, stop.may_land, stop.holder) == (open_write, True, None)
+    assert Writes.read(StepState.SENT, detail).unproven is unproven
 
 
-@pytest.mark.parametrize(("detail", "code", "subtitle", "holder", "may_land"), [
-    ("name_taken: \"It's S01E01.mkv\" (F1) holds the name in D1", "name_taken", False,
+@pytest.mark.parametrize(("detail", "subtitle", "holder", "may_land"), [
+    ("name_taken: \"It's S01E01.mkv\" (F1) holds the name in D1", False,
      HeldName("It's S01E01.mkv", "F1", "D1"), False),
-    ("subtitle_failed: name_taken: 'a (1).ass' (F1) holds the name in D1", "name_taken", True,
+    ("subtitle_failed: name_taken: 'a (1).ass' (F1) holds the name in D1", True,
      HeldName("a (1).ass", "F1", "D1"), False),
-    ("name_taken: read back as 'x(1).mkv' in D1, not 'x.mkv' (every_write_refused; open=none)", "name_taken",
-     False, None, False),
-    ("write_refused: refused (may_land=move:D2; open=move:D2; writes_may_land)", "write_refused", False, None, True),
-    ("subtitle_failed: write_refused: refused", "write_refused", True, None, False),
+    ("name_taken: read back as 'x(1).mkv' in D1, not 'x.mkv' (every_write_refused; open=none)", False, None, False),
+    ("write_refused: refused (may_land=move:D2; open=move:D2; writes_may_land)", False, None, True),
+    ("subtitle_failed: write_refused: refused", True, None, False),
 ], ids=["quote", "subtitle", "no holder", "may land", "subtitle refused"])
-def test_a_failed_step_of_any_build(detail, code, subtitle, holder, may_land):
+def test_a_failed_step_of_any_build(detail, subtitle, holder, may_land):
     stop = read_step(StepState.FAILED, detail)
-    assert (stop.code, stop.subtitle_failed, stop.holder, stop.may_land) == (code, subtitle, holder, may_land)
+    assert (stop.subtitle_failed, stop.holder, stop.may_land) == (subtitle, holder, may_land)
 
 
 UNCONFIRMED = "step 2: its move:D1 may still land and was not read landed in 4 passes"
