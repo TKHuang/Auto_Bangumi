@@ -17,9 +17,9 @@ from module.concurrency.mutation import checked_entry
 from module.conf import settings
 from module.domain.ledger_states import OpState, Placement, StepState
 from module.domain.models.ledger import LedgerStep
+from module.domain.stop_record import LEFT_SCOPE
 from module.domain.value_objects import gen_save_path
 from module.repositories.bangumi import BangumiRepository
-from module.services.ledger_executor import LEFT_SCOPE
 from module.services.ledger_ops import Result
 from module.services.ledger_runtime import ledger_tick
 from tests.fake_drive import Crash

@@ -128,6 +128,11 @@ from module.domain.media_types import known_extension, subtitle_suffix
 from module.domain.models.episode_version import EpisodeSlot, SlotMember
 from module.domain.models.ledger import CloudFile, DownloadAttempt, LedgerOp, LedgerStep
 from module.domain.models.torrent import Torrent
+from module.domain.stop_record import (
+    LEFT_SCOPE,
+    SUBTITLE_FAILED,
+    detail_says_subtitle_failed,
+)
 from module.repositories.bangumi import BangumiRepository
 from module.repositories.batching import in_chunks
 from module.repositories.episode_version import EpisodeVersionRepository
@@ -136,8 +141,6 @@ from module.repositories.torrent import TorrentRepository
 from module.services.attempt_note import InventoryNote
 from module.services.downloader.cloud_drive import CloudDrive, DriveError
 from module.services.ledger_executor import (
-    LEFT_SCOPE,
-    SUBTITLE_FAILED,
     LedgerExecutor,
     OpRefused,
     OwnerRefused,
@@ -889,7 +892,7 @@ class LedgerOps:
 
     async def discard(self, op_id: int) -> Decision:
         """The owner keeps the file that holds the official name and gives up
-        a stopped PLACE of one episode (``discardable``): the op rolls back,
+        a stopped PLACE of one episode (``owner_refusals``): the op rolls back,
         its files back in the inbox and waiting for the owner, then one
         REJECT trashes them (a reject the owner may take back). ``done``
         only once both finished; a rollback that stopped answers as it
@@ -1159,7 +1162,7 @@ def failed_subtitle_steps(slot_id: int) -> Select:
         select(LedgerStep, CloudFile).join(LedgerOp, LedgerOp.id == LedgerStep.op_id)
         .join(CloudFile, CloudFile.id == LedgerStep.file_ref)
         .where(LedgerStep.target_slot_id == slot_id, LedgerStep.state == StepState.FAILED,
-               LedgerStep.required.is_(False), LedgerStep.detail.like(f"{SUBTITLE_FAILED}%"),
+               LedgerStep.required.is_(False), detail_says_subtitle_failed(),
                LedgerOp.state == OpState.COMMITTED, CloudFile.kind == FileKind.SUBTITLE,
                CloudFile.placement.not_in([Placement.TRASH, Placement.GONE]))
         .order_by(LedgerStep.id).execution_options(populate_existing=True)

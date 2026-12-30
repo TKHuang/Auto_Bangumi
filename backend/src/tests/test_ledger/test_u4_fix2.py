@@ -32,6 +32,12 @@ from module.domain.ledger_states import (
     StepState,
 )
 from module.domain.models.rss import RSSItem
+from module.domain.stop_record import (
+    MOVED_ELSEWHERE,
+    SUBTITLE_FAILED,
+    WRITE_REFUSED,
+    WRITE_UNCONFIRMED,
+)
 from module.scheduler.jobs import rss_refresh
 from module.services.downloader.cloud_drive import (
     DriveError,
@@ -40,13 +46,7 @@ from module.services.downloader.cloud_drive import (
     WriteUnauthorized,
 )
 from module.services.downloader.pikpak.drive import PikPakDrive
-from module.services.ledger_executor import (
-    MOVED_ELSEWHERE,
-    PASSES_FOR_OWNER,
-    SUBTITLE_FAILED,
-    WRITE_REFUSED,
-    WRITE_UNCONFIRMED,
-)
+from module.services.ledger_executor import PASSES_FOR_OWNER
 from tests.inbox_helpers import ledger_session
 from tests.test_ledger.test_u4_fix1 import _scheduled_refresh
 from tests.test_services.test_pikpak_drive import Session, Wire

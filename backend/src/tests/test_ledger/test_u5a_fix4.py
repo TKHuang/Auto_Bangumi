@@ -12,7 +12,7 @@ every write the drive accepted and lands each later by file ID, with or
 without a check of the folder it was sent from; every order ends the same
 now, because there is only ever one.
 
-A write stays open (``_Writes.open``) until the drive refused it, it never
+A write stays open (``Writes.open``) until the drive refused it, it never
 left (``WriteNotSent``), a read shows it landed or the file is gone: an
 accepted write, a lost answer and a crash at the send all wait, sending
 nothing, and after ``PASSES_FOR_OWNER`` passes the op stops for the owner
@@ -31,10 +31,11 @@ from sqlalchemy.ext.asyncio import async_sessionmaker
 
 from module.concurrency.mutation import checked_entry, downloader_lane
 from module.domain.ledger_states import FileKind, StepState
+from module.domain.stop_record import WRITE_UNCONFIRMED
 from module.scheduler.jobs import rename
 from module.services import ledger_runtime
 from module.services.downloader.cloud_drive import DriveError, WriteOutcomeUnknown
-from module.services.ledger_executor import PASSES_FOR_OWNER, WRITE_UNCONFIRMED
+from module.services.ledger_executor import PASSES_FOR_OWNER
 from tests.fake_drive import Crash
 from tests.ledger_ops_helpers import Owner
 from tests.test_ledger import test_u5a_api

@@ -3,7 +3,7 @@ import { createPinia, setActivePinia } from 'pinia';
 import { mount } from '@vue/test-utils';
 import { beforeEach, describe, expect, it } from 'vitest';
 import LedgerOpCard from './ledger-op-card.vue';
-import { makeDecision, makeFile } from './ledger.fixtures';
+import { makeDecision, makeFile, makeStop } from './ledger.fixtures';
 import { useMyI18n } from '@/hooks/useMyI18n';
 import type { WaitingOp } from '#/ledger';
 
@@ -32,8 +32,8 @@ function seasonStop(overrides: Partial<WaitingOp> = {}): WaitingOp {
     attempt_id: 7,
     shown_slot_version: 2,
     error_code: 'left_confirmed_season',
-    error_detail:
-      'step 3: season_folder_moved: the Season folder the confirm of the old video F000004 approved is not where it was; no new write was sent',
+    error_detail: null,
+    stop: makeStop(3),
     legacy_swap_id: null,
     created_at: '2026-12-05T10:00:00',
     finished_at: null,
@@ -50,6 +50,7 @@ function seasonStop(overrides: Partial<WaitingOp> = {}): WaitingOp {
         state: 'verified',
         required: true,
         detail: null,
+        open_write: null,
         to_placement: 'prepared',
         compensates: null,
         file: incoming,
@@ -60,6 +61,7 @@ function seasonStop(overrides: Partial<WaitingOp> = {}): WaitingOp {
         state: 'verified',
         required: true,
         detail: null,
+        open_write: null,
         to_placement: 'recovery',
         compensates: null,
         file: old,
@@ -70,6 +72,7 @@ function seasonStop(overrides: Partial<WaitingOp> = {}): WaitingOp {
         state: 'failed',
         required: true,
         detail: null,
+        open_write: null,
         to_placement: 'official',
         compensates: null,
         file: incoming,
@@ -165,8 +168,7 @@ describe('a refused move of the old video onto the shelf', () => {
     seasonStop({
       op_id: 3,
       error_code: 'write_refused',
-      error_detail:
-        'step 4: the move was refused (HTTP 403 refusing this move) and it still reads in D000029',
+      stop: makeStop(4),
       placed: true,
       in_recovery: [2],
       prepared_folder_id: 'D000029',
@@ -178,8 +180,8 @@ describe('a refused move of the old video onto the shelf', () => {
           action: 'move',
           state: 'failed',
           required: true,
-          detail:
-            'write_refused: the move was refused (may_land=hop:D000029,rename:D000029; open=none)',
+          detail: null,
+          open_write: null,
           to_placement: 'shelf',
           compensates: null,
           file: shelved,
@@ -217,8 +219,7 @@ describe('an op whose record the database did not save', () => {
   const lost = (overrides: Partial<WaitingOp> = {}) => {
     const op = seasonStop({
       error_code: 'ledger_write_lost',
-      error_detail:
-        "step 3: read back in D000008 as 'Show S01E03.mkv', but the official place of file 3 was not saved",
+      stop: makeStop(3, { read_in_place: true }),
       actions: ['retry'],
       ...overrides,
     });
@@ -253,7 +254,7 @@ describe('an op whose record the database did not save', () => {
 
   it('claims no file arrived when only the end of the op was not saved', () => {
     const card = lost({
-      error_detail: 'op 1 freed 1 of the 2 cloud_file rows it holds',
+      stop: makeStop(null),
       placed: true,
       in_recovery: [],
       steps: seasonStop().steps.map((s) => ({
@@ -269,8 +270,7 @@ describe('an op whose record the database did not save', () => {
 
   it('never says the episode plays when the lost write was a move never sent', () => {
     const card = lost({
-      error_detail:
-        'step 3: its move:D000008 was not noted, so it was not sent',
+      stop: makeStop(3),
       steps: seasonStop().steps.map((s) =>
         s.seq === 3 ? { ...s, state: 'pending' as const } : s
       ),
@@ -286,6 +286,7 @@ describe('an op whose record the database did not save', () => {
     state: 'sent',
     required: true,
     detail: null,
+    open_write: null,
     to_placement: 'shelf',
     compensates: null,
     file: old,
@@ -295,8 +296,7 @@ describe('an op whose record the database did not save', () => {
 
   it('does not leave the old video in the holding folder once it was read on the shelf', () => {
     const card = lost({
-      error_detail:
-        "step 4: read back in D000029 as 'Show S01E03 - Previous.mkv', but the shelf place of file 2 was not saved",
+      stop: makeStop(4, { read_in_place: true }),
       placed: true,
       steps: [...verified(), shelfStep],
     });
@@ -308,8 +308,7 @@ describe('an op whose record the database did not save', () => {
 
   it('does not leave the old video in the holding folder once it was read back in the season', () => {
     const card = lost({
-      error_detail:
-        "step 4: read back in D000008 as 'Show S01E03.mkv', but the official place of file 2 was not saved",
+      stop: makeStop(4, { read_in_place: true }),
       rolling_back: true,
       steps: [
         ...seasonStop().steps,
@@ -341,7 +340,7 @@ describe('an op whose record the database did not save', () => {
     'promises no new read when only the end of %s is missing',
     (_, rolling_back, steps) => {
       const card = lost({
-        error_detail: 'op 1 freed 1 of the 2 cloud_file rows it holds',
+        stop: makeStop(null),
         placed: !rolling_back,
         rolling_back,
         in_recovery: [],
@@ -374,6 +373,7 @@ describe('an op whose next write of a file was not noted, so never sent', () => 
     state,
     required: true,
     detail: null,
+    open_write: null,
     to_placement,
     compensates: null,
     file,
@@ -396,73 +396,55 @@ describe('an op whose next write of a file was not noted, so never sent', () => 
     shown.findAll('[data-testid="op-files"] li')[name].text();
   const UNKNOWN = '目前位置无法确认，按「重试」会重新读取';
 
-  const hopped = 'may_land=hop:D000029; open=none';
-  const renamed = 'may_land=hop:D000029,rename:D000029; open=none';
+  it('claims no place for the old video when its next write to the shelf was not noted', () => {
+    const shown = card({
+      stop: makeStop(4),
+      placed: true,
+      steps: [
+        step(1, placed, 'prepared', 'verified'),
+        step(2, held, 'recovery', 'verified'),
+        step(3, placed, 'official', 'verified'),
+        step(4, held, 'shelf', 'sent'),
+      ],
+    });
+    expect(row(shown, 1)).toContain(UNKNOWN);
+    expect(row(shown, 1)).not.toContain('ops/1/');
+    expect(row(shown, 0)).not.toContain(UNKNOWN);
+    expect(shown.text()).not.toContain('旧片安全地留在暂存区');
+    expect(shown.get('[data-testid="op-write-lost"]').text()).not.toContain(
+      '每个文件的位置列在下面'
+    );
+    // The new video is verified and has no write under way.
+    expect(shown.get('[data-testid="op-playable"]').text()).toContain(
+      '账本已核实新版本在正式位置'
+    );
+  });
 
-  it.each([
-    ['rename', 'rename:D000029', hopped],
-    ['last move', 'move:D000040', renamed],
-  ])(
-    'claims no place for the old video when its %s to the shelf was not noted',
-    (_, segment, detail) => {
-      const shown = card({
-        error_detail: `step 4: its ${segment} was not noted, so it was not sent`,
-        placed: true,
-        steps: [
-          step(1, placed, 'prepared', 'verified'),
-          step(2, held, 'recovery', 'verified'),
-          step(3, placed, 'official', 'verified'),
-          step(4, held, 'shelf', 'sent', { detail }),
-        ],
-      });
-      expect(row(shown, 1)).toContain(UNKNOWN);
-      expect(row(shown, 1)).not.toContain('ops/1/');
-      expect(row(shown, 0)).not.toContain(UNKNOWN);
-      expect(shown.text()).not.toContain('旧片安全地留在暂存区');
-      expect(shown.get('[data-testid="op-write-lost"]').text()).not.toContain(
-        '每个文件的位置列在下面'
-      );
-      // The new video is verified and has no write under way.
-      expect(shown.get('[data-testid="op-playable"]').text()).toContain(
-        '账本已核实新版本在正式位置'
-      );
-    }
-  );
-
-  it.each([
-    ['rename', 'rename:D000029', hopped],
-    ['last move', 'move:D000008', renamed],
-  ])(
-    'claims no place for the old video when its %s back was not noted',
-    (_, segment, detail) => {
-      const shown = card({
-        error_detail: `step 4: its ${segment} was not noted, so it was not sent`,
-        rolling_back: true,
-        steps: [
-          step(1, prepared, 'prepared', 'verified'),
-          step(2, held, 'recovery', 'verified'),
-          step(3, prepared, 'official', 'failed'),
-          step(4, held, 'official', 'sent', { detail, compensates: 2 }),
-        ],
-      });
-      expect(row(shown, 1)).toContain(UNKNOWN);
-      expect(shown.text()).not.toContain('旧片安全地留在暂存区');
-      const playable = shown.get('[data-testid="op-playable"]').text();
-      expect(playable).toContain('有视频的位置还没有确认');
-      expect(playable).not.toContain('季文件夹');
-      expect(playable).not.toContain('暂存区');
-    }
-  );
+  it('claims no place for the old video when its next write back was not noted', () => {
+    const shown = card({
+      stop: makeStop(4),
+      rolling_back: true,
+      steps: [
+        step(1, prepared, 'prepared', 'verified'),
+        step(2, held, 'recovery', 'verified'),
+        step(3, prepared, 'official', 'failed'),
+        step(4, held, 'official', 'sent', { compensates: 2 }),
+      ],
+    });
+    expect(row(shown, 1)).toContain(UNKNOWN);
+    expect(shown.text()).not.toContain('旧片安全地留在暂存区');
+    const playable = shown.get('[data-testid="op-playable"]').text();
+    expect(playable).toContain('有视频的位置还没有确认');
+    expect(playable).not.toContain('季文件夹');
+    expect(playable).not.toContain('暂存区');
+  });
 
   it('claims no place for the new video, and keeps the old one in use', () => {
     const shown = card({
-      error_detail:
-        'step 1: its rename:D000029 was not noted, so it was not sent',
+      stop: makeStop(1),
       in_recovery: [],
       steps: [
-        step(1, at(incoming, 'D000020'), 'prepared', 'sent', {
-          detail: 'may_land=move:D000029; open=none',
-        }),
+        step(1, at(incoming, 'D000020'), 'prepared', 'sent'),
         step(
           2,
           at({ ...old, placement: 'official' }, 'D000008'),
@@ -480,12 +462,11 @@ describe('an op whose next write of a file was not noted, so never sent', () => 
 
   it('does not say whether the episode plays from where the new video was last read', () => {
     const shown = card({
-      error_detail:
-        'step 3: its move:D000008 was not noted, so it was not sent',
+      stop: makeStop(3),
       steps: [
         step(1, prepared, 'prepared', 'verified'),
         step(2, held, 'recovery', 'verified'),
-        step(3, prepared, 'official', 'sent', { detail: renamed }),
+        step(3, prepared, 'official', 'sent'),
       ],
     });
     expect(row(shown, 0)).toContain(UNKNOWN);
@@ -498,17 +479,13 @@ describe('an op whose next write of a file was not noted, so never sent', () => 
 
   it('claims no place for the new video on its way back to the inbox', () => {
     const shown = card({
-      error_detail:
-        'step 4: its move:D000020 was not noted, so it was not sent',
+      stop: makeStop(4),
       rolling_back: true,
       steps: [
         step(1, prepared, 'prepared', 'verified'),
         step(2, held, 'recovery', 'verified'),
         step(3, prepared, 'official', 'failed'),
-        step(4, prepared, 'inbox', 'sent', {
-          detail: 'may_land=rename:D000029; open=none',
-          compensates: 1,
-        }),
+        step(4, prepared, 'inbox', 'sent', { compensates: 1 }),
         step(5, held, 'official', 'pending', { compensates: 2 }),
       ],
     });
@@ -522,7 +499,7 @@ describe('an op whose next write of a file was not noted, so never sent', () => 
 
   it('keeps the verified place of a file whose step was never sent', () => {
     const shown = card({
-      error_detail: 'step 4: its hop:D000029 was not noted, so it was not sent',
+      stop: makeStop(4),
       placed: true,
       steps: [
         step(2, held, 'recovery', 'verified'),
@@ -538,13 +515,13 @@ describe('an op whose next write of a file was not noted, so never sent', () => 
 });
 
 describe('an old video read outside the holding folder', () => {
-  const stop = (error_detail: string, file = old) =>
+  const stop = (facts: WaitingOp['stop'], file = old) =>
     mount(LedgerOpCard, {
       global: { plugins: [useMyI18n().i18n] },
       props: {
         op: seasonStop({
           error_code: 'file_lost',
-          error_detail,
+          stop: facts,
           recovery_folder_id: 'D000030',
           steps: seasonStop().steps.map((s) =>
             s.seq === 2 ? { ...s, file } : s
@@ -554,14 +531,14 @@ describe('an old video read outside the holding folder', () => {
     }).text();
 
   it('is not said to be there when the last read found it in the trash', () => {
-    const card = stop('step 2: it reads trashed');
+    const card = stop(makeStop(2, { dead_read: 'trashed' }));
     expect(card).not.toContain('旧片安全地留在暂存区');
     expect(card).not.toContain('旧片在暂存区，没有被删除');
     expect(card).toContain('旧片最后读到的位置');
   });
 
   it('is said to be there when the last read found it there', () => {
-    const card = stop('step 3: the move was refused', {
+    const card = stop(makeStop(3), {
       ...old,
       seen_parent_id: 'D000030',
     });
@@ -584,7 +561,7 @@ describe('a stopped relocate on the op card', () => {
     return seasonStop({
       kind: 'relocate',
       error_code: 'name_taken',
-      error_detail: 'step 2: a file is already named Show S02E03.mkv',
+      stop: makeStop(2),
       name_taken: 'Show S02E03.mkv',
       in_recovery: [],
       steps: [
@@ -594,6 +571,7 @@ describe('a stopped relocate on the op card', () => {
           state: 'failed',
           required: true,
           detail: null,
+          open_write: null,
           to_placement: 'official',
           compensates: null,
           file: placed,
@@ -655,4 +633,30 @@ describe('a stopped relocate on the op card', () => {
     );
     expect(card.find('[data-testid="op-discard"]').exists()).toBe(false);
   });
+});
+
+describe('a write no read could prove before the stop', () => {
+  beforeEach(() => setActivePinia(createPinia()));
+
+  it.each([
+    ['earlier_build', true],
+    ['proof_lost', false],
+    [null, false],
+  ] as const)(
+    'blames an earlier build only for a write of it (%s)',
+    (unprovable, said) => {
+      const card = mount(LedgerOpCard, {
+        global: { plugins: [useMyI18n().i18n] },
+        props: {
+          op: seasonStop({
+            error_code: 'write_unconfirmed',
+            stop: makeStop(3, { unprovable }),
+            actions: ['retry'],
+          }),
+        },
+      });
+      const headline = card.get('[data-testid="unconfirmed-headline"]').text();
+      expect(headline.includes('这是旧版程序留下的记录')).toBe(said);
+    }
+  );
 });

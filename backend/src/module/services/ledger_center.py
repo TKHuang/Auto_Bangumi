@@ -20,7 +20,10 @@ record and what the last audit of its Season folder showed
 failed attempt, a download whose task PikPak no longer lists, ``task_gone``),
 episodes with a new release whose official video is still
 unbound (``legacy_bindings``), subtitles a committed op could not move, and leftover
-version swaps of before the ledger. Each item names the actions it takes.
+version swaps of before the ledger. Each item names the actions it takes,
+and a stopped op the facts of its stop (``stop``, each step's
+``open_write``; ``domain/stop_record.py``), so no reader takes its sentences
+apart.
 
 ``AttemptActions`` answers an attempt: confirm its files (no manifest,
 ``InboxService.confirm_seen_files``, #5), check again, assign the episode
@@ -31,10 +34,8 @@ where they are).
 
 from __future__ import annotations
 
-import ast
 import logging
 import posixpath
-import re
 from collections import defaultdict
 from collections.abc import AsyncIterator, Collection, Iterable
 from contextlib import asynccontextmanager
@@ -65,6 +66,7 @@ from module.domain.models.ledger import CloudFile, DownloadAttempt, LedgerOp, Le
 from module.domain.models.series import Series
 from module.domain.models.torrent import Torrent
 from module.domain.relocate import Relocation
+from module.domain.stop_record import read_op, read_step
 from module.repositories.batching import in_chunks
 from module.repositories.ledger import LedgerRepository
 from module.services import pack_view
@@ -76,7 +78,7 @@ from module.services.attempt_note import (
 )
 from module.services.downloader.cloud_drive import DriveError
 from module.services.inbox import InboxService
-from module.services.ledger_executor import ROLLBACK_KINDS, discardable, writes_may_land
+from module.services.ledger_executor import new_video_placed, owner_refusals
 from module.services.ledger_ops import (
     Decision,
     LedgerOps,
@@ -90,17 +92,6 @@ from module.services.relocate import progress
 from module.services.version_center import episode_label, member_labels
 
 logger = logging.getLogger(__name__)
-
-_HOLDS_THE_NAME = re.compile(r"name_taken: ('(?:[^'\\]|\\.)*'|\"(?:[^\"\\]|\\.)*\") \(([^()\s]+)\) holds the name")
-_HOLDS_NAME = re.compile(r"('(?:[^'\\]|\\.)*'|\"(?:[^\"\\]|\\.)*\") \(([^()\s]+)\)")
-"""The file an op's ``name_taken`` stop read under the name it wanted."""
-
-
-def _literal(quoted: str) -> Optional[str]:
-    try:
-        return ast.literal_eval(quoted)
-    except (ValueError, SyntaxError):
-        return None
 
 ATTENTION_STATES = (AttemptState.DOWNLOADING, AttemptState.INVENTORYING, AttemptState.COMPLETE, AttemptState.FAILED)
 """Attempts in these states with a problem wait for the owner. A
@@ -305,32 +296,26 @@ async def _waiting_op(session: AsyncSession, op: LedgerOp) -> dict[str, Any]:
     steps = list((await session.execute(
         select(LedgerStep).where(LedgerStep.op_id == op.id).order_by(LedgerStep.seq))).scalars())
     files = await _rows(session, CloudFile, CloudFile.id, (s.file_ref for s in steps))
-    rolling = any(s.compensates is not None for s in steps)
-    placed = any(s.compensates is None and s.target_slot_id is not None
-                 and Placement(s.to_placement) is Placement.OFFICIAL and StepState(s.state) is StepState.VERIFIED
-                 and FileKind(files[s.file_ref].kind) is FileKind.VIDEO for s in steps)
-    recovery = any(s.compensates is None and Placement(s.to_placement) is Placement.RECOVERY for s in steps)
-    actions = ["retry"]
-    if not rolling and not placed and recovery and OpKind(op.kind) in ROLLBACK_KINDS and not writes_may_land(steps):
-        actions += ["rollback", "restore"]
+    kinds = {f.id: FileKind(f.kind) for f in files.values()}
     rel = Relocation.read(op.relocation) if OpKind(op.kind) is OpKind.RELOCATE else None
-    if rel is not None and not rolling and not writes_may_land(steps):
-        actions.append("rollback")
-    if discardable(op, steps, {f.id: FileKind(f.kind) for f in files.values()}):
-        actions.append("discard")
-    taken = _HOLDS_NAME.search(op.error_detail or "") if op.error_code == "name_taken" else None
+    stop = read_op(op.error_code, op.error_detail)
+    writes = {s.id: read_step(StepState(s.state), s.detail).open_write for s in steps}
     item = op_json(op)
     item.update(
         slots=sorted({s.target_slot_id for s in steps if s.target_slot_id is not None}),
-        rolling_back=rolling, placed=placed,
-        name_taken=None if taken is None else _literal(taken.group(1)),
+        rolling_back=any(s.compensates is not None for s in steps), placed=new_video_placed(steps, kinds),
+        name_taken=stop.holder_name,
+        stop={"step": stop.step, "dead_read": stop.dead_read.value if stop.dead_read else None,
+              "read_in_place": stop.read_in_place,
+              "unprovable": stop.unprovable.value if stop.unprovable else None},
         in_recovery=[f.id for f in files.values() if Placement(f.placement) is Placement.RECOVERY],
         prepared_folder_id=op.prepared_folder_id, recovery_folder_id=op.recovery_folder_id,
         steps=[{"seq": s.seq, "action": s.action.value if hasattr(s.action, "value") else s.action,
                 "state": StepState(s.state).value, "required": bool(s.required), "detail": s.detail,
+                "open_write": writes[s.id]._asdict() if writes[s.id] else None,
                 "to_placement": Placement(s.to_placement).value, "compensates": s.compensates,
                 "file": file_json(files.get(s.file_ref))} for s in steps],
-        actions=actions,
+        actions=[answer for answer, refused in owner_refusals(op, steps, kinds).items() if refused is None],
     )
     if rel is not None:
         item["relocate"] = progress(op, rel, steps)
@@ -400,15 +385,11 @@ async def _blocked_by(session: AsyncSession, account_key: str, detail: Optional[
     """The file a subtitle's failed step read under its name (``name_taken``),
     and whether the ledger knows it: one it does not (an old subtitle from
     before the ledger) is never moved, and stays beside the new video."""
-    found = _HOLDS_THE_NAME.search(detail or "")
-    if found is None:
+    holder = read_step(StepState.FAILED, detail).holder
+    if holder is None:
         return None
-    try:
-        name = ast.literal_eval(found.group(1))
-    except (ValueError, SyntaxError):
-        return None
-    known = await LedgerRepository(session).file_by_cloud_id(account_key, found.group(2))
-    return {"name": name, "file_id": found.group(2), "in_ledger": known is not None}
+    known = await LedgerRepository(session).file_by_cloud_id(account_key, holder.file_id)
+    return {"name": holder.name, "file_id": holder.file_id, "in_ledger": known is not None}
 
 
 async def _legacy_bindings(session: AsyncSession, in_pack: Collection[int]) -> list[dict[str, Any]]:

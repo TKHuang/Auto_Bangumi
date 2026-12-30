@@ -2,11 +2,10 @@
 
 Paths are under `backend/src/module/`. How a bangumi card counts its episodes is in `docs/agents/card-status.md`.
 
-With qBittorrent, `services/renamer.py`, `services/episode_slots.py` and `services/version_swap.py` name and replace files (skills `torrent-rename` and `version-swap`). With PikPak only the file ledger does (skill `file-ledger`). The rules are in the docstrings of those files, `services/ledger_executor.py`, `services/ledger_ops.py` and `services/legacy_binding.py`.
+With qBittorrent, `services/renamer.py`, `services/episode_slots.py` and `services/version_swap.py` name and replace files (skills `torrent-rename` and `version-swap`). With PikPak only the file ledger does (skill `file-ledger`). The rules are in the docstrings of those files, `services/ledger_executor.py`, `services/ledger_ops.py`, `services/legacy_binding.py` and `domain/stop_record.py` (why an op stopped, as stored and as read back).
 
 ## The WebUI's stopped ops
 
-- `lastDeadRead` in `webui/src/utils/ledger.ts` parses the English `error_detail` of a stopped op (`step N: ... it reads trashed`, `not_visible` or `confirmed_gone`). Keep the wording in `LedgerExecutor._unlanded` in step with it.
 - The WebUI never tells the owner to move or delete a file to unstick an op. Two exceptions: remove or rename the old subtitle of `old_subtitle_present`, and put back a Season folder, file or rule they changed.
 
 ## PikPak and Jellyfin facts

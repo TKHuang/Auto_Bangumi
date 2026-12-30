@@ -32,7 +32,7 @@
    (OwnerMimicsLanding). inflight counts, per file and step, the writes the
    drive accepted that have not landed.
 
-   The executor keeps one write per file open (open: _Writes.open), recorded
+   The executor keeps one write per file open (open: Writes.open), recorded
    before the call and closed only by a refusal, a write that never left,
    or a read that shows it landed while that read is proof (proof: the
    write is not unproven); while it is open nothing of the file is sent,
@@ -58,7 +58,8 @@
    with _open_write (_spent), GiveUp
    _stop after a refusal, Unconfirmed _unlanded after PASSES_FOR_OWNER,
    OwnerRetry LedgerExecutor.retry, OwnerRollback LedgerExecutor.rollback
-   (writes_may_land), the place branch verify_step with _bind_member, unplace
+   (owner_refusals; Writes and writes_may_land are in domain/stop_record.py),
+   the place branch verify_step with _bind_member, unplace
    and back _compensate after _roll_back_after, the tail's Read _commit with
    _project_torrent, LoseRecord verify_step or _bind_member raising
    LedgerWriteLost. *)
@@ -354,7 +355,7 @@ Act ==
   \/ \E f \in Ours : Call(f) \/ Refuse(f) \/ Unsent(f) \/ AnsweredThenUnsent(f) \/ \E s \in Steps : Land(f, s)
 
 \* The step an op stopped at, for the owner's answer. A write sent is
-\* proven (_Writes: open with @, no ?); the op stopping for the owner with
+\* proven (Writes: open with @, no ?); the op stopping for the owner with
 \* a write open takes the proof away for good (_unlanded).
 Next == /\ \/ Act /\ UNCHANGED recorded
            \/ \E s \in Steps : Read(s) \/ LoseRecord(s)

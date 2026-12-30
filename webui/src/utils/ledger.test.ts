@@ -165,8 +165,6 @@ describe('reading a stopped operation', () => {
         makeStep(4, {
           state: 'failed',
           to_placement: 'shelf',
-          detail:
-            'write_refused: the move was refused (may_land=hop:D000029,rename:D000029; open=none)',
           file: old,
         }),
       ];

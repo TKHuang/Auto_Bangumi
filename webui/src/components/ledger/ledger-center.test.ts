@@ -390,7 +390,7 @@ describe('ledger version center', () => {
           files: [
             {
               ...makeFile({ file_ref: 49, kind: 'subtitle' }),
-              detail: 'subtitle_failed: write_refused',
+              detail: null,
               blocked_by: null,
             },
           ],

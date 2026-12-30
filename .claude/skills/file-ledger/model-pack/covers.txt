@@ -3,6 +3,7 @@ backend/src/module/services/pack_view.py
 backend/src/module/services/ledger_center.py
 backend/src/module/services/ledger_ops.py
 backend/src/module/services/ledger_executor.py
+backend/src/module/domain/stop_record.py
 backend/src/module/services/inbox.py
 backend/src/module/services/attempt_note.py
 backend/src/module/services/bangumi_download.py

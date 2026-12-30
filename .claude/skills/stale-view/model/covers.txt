@@ -5,6 +5,7 @@ backend/alembic/versions/0018_version_triggers.py
 backend/src/module/services/bangumi_rules.py
 backend/src/module/services/collector.py
 backend/src/module/services/ledger_executor.py
+backend/src/module/domain/stop_record.py
 backend/src/module/services/mikan_catalog.py
 backend/src/module/services/relocate.py
 backend/src/module/services/rss_feeds.py

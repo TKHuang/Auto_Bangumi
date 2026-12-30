@@ -22,7 +22,7 @@ taken name ``name(1).ext`` (``u2-pikpak-contract.md``), so:
   accepted writes and moves by file ID, so a write sent again while
   an earlier one may land could land after a later step and take the file
   out of where the ledger put it. Each file has at most one write open
-  (``_Writes.open``), recorded before the call, and each call goes on the
+  (``Writes.open``), recorded before the call, and each call goes on the
   wire once (``CloudDrive``). It closes only on proof that it can move the
   file no more (``_spent``): the drive refused it, it never left
   (``WriteNotSent``), the drive answered 401 (``WriteUnauthorized``), the
@@ -173,13 +173,16 @@ landed, and its write stays open until a read shows it landed, so a rerun
 never sends a file's write twice. An op ``needs_owner`` waits for the
 owner, but one stopped ``write_unconfirmed`` goes on once its write is
 spent.
+
+The text of a step's ``detail`` and an op's ``error_detail``, and every
+stop code, are ``domain/stop_record.py``'s: it writes them and reads them
+back.
 """
 
 from __future__ import annotations
 
 import asyncio
 import logging
-import re
 from collections.abc import (
     AsyncIterator,
     Awaitable,
@@ -232,6 +235,33 @@ from module.domain.models.episode_version import (
 from module.domain.models.ledger import CloudFile, DownloadAttempt, LedgerOp, LedgerStep
 from module.domain.models.torrent import Torrent
 from module.domain.relocate import Relocation
+from module.domain.stop_record import (
+    ANY_SEGMENT,
+    DESTINATION_MOVED,
+    FILE_LOST,
+    FILL_LEFT_SEASON,
+    FILL_SCOPE_MISSING,
+    LEDGER_REFUSED,
+    LEDGER_WRITE_LOST,
+    LEFT_LIBRARY,
+    LEFT_SCOPE,
+    MOVED_ELSEWHERE,
+    NAME_TAKEN,
+    UNSUPPORTED,
+    WRITE_REFUSED,
+    WRITE_UNCONFIRMED,
+    Writes,
+    failed_detail,
+    held_in_season,
+    holds_name,
+    holds_official_name,
+    op_detail,
+    retried_detail,
+    skipped_detail,
+    unconfirmed_detail,
+    unrecorded_detail,
+    writes_may_land,
+)
 from module.repositories.episode_version import EpisodeVersionRepository
 from module.repositories.ledger import LedgerRepository, LedgerWriteLost, Position
 from module.repositories.torrent import TorrentRepository
@@ -258,62 +288,14 @@ SETTLE_DELAYS: tuple[float, ...] = (1.0, 2.0, 4.0)
 """Seconds between the reads of a file after a move or rename was sent:
 PikPak's ``batchMove`` takes effect 1–2 s after it answers."""
 
-NAME_TAKEN = "name_taken"
-SUBTITLE_FAILED = "subtitle_failed"
-FILE_LOST = "file_lost"
-MOVED_ELSEWHERE = "moved_elsewhere"
-LEFT_LIBRARY = "left_library"
-LEDGER_REFUSED = "ledger_refused"
-LEDGER_WRITE_LOST = "ledger_write_lost"
-"""The ``error_code`` of an op stopped because the database did not keep a
-write (``LedgerWriteLost``, or ``StaleDataError`` of a row the session
-flushed): the files are where the last read found them, only their record
-is missing. A step it stopped in stays ``sent``, so the op is only retried."""
-UNSUPPORTED = "unsupported_action"
-WRITE_REFUSED = "write_refused"
 NOT_ROLLED_BACK = "not_rolled_back"
 RESTORED_BY_OWNER = "restored_by_owner"
 """The ``error_code`` of a version swap from before the ledger whose
 retired file the owner's RESTORE op (``legacy_swap_id``) put back."""
-EVERY_WRITE_REFUSED = "every_write_refused"
-"""In a step's detail while the drive refused every write of it so far
-(``_Writes``). It stays through a stop and the owner's retry; only then may
-the step's official move compensate."""
-WRITES_MAY_LAND = "writes_may_land"
-"""In a failed step's detail when it stopped with a write of it open
-(``_Writes.open``): a step of an op from before writes were kept open. The
-owner may retry the op, never roll it back."""
-WRITE_UNCONFIRMED = "write_unconfirmed"
-"""The ``error_code`` of an op stopped for the owner after
-``PASSES_FOR_OWNER`` passes in a row read the file of a step whose open
-write (``_Writes.open``) had not landed: the step stays ``sent``, so the op
-is only retried (read again), never rolled back; its write is ``unproven``
-from then on."""
-LEFT_SCOPE = "left_confirmed_season"
-"""A step's stop code: the old video the owner bound is no longer in the
-Season folder its confirm approved, at that path, or the season's rules
-changed; no new write was sent."""
-FILL_LEFT_SEASON = "fill_season_changed"
-"""A step's stop code in an owner's ``legacy-fill``: the Season folder the
-fill approved (``ledger_op.season_scope``), read by its ID up its chain, is
-no longer at the approved path, or the account or the season's rules
-changed; no new write was sent and the video stays where the op last put it
-(the inbox or its ``prepared/``)."""
-FILL_SCOPE_MISSING = "fill_scope_missing"
-"""A step's stop code in an owner's ``legacy-fill`` that keeps no readable
-approved Season folder (``ledger_op.season_scope`` empty or unreadable: an
-op of the unreleased 9c184671): no new write is ever sent for it, a retry
-stops the same way, and nothing guesses the scope from the folder now."""
 SEASON_UNREADABLE = "season_unreadable"
 """The owner's ``rollback`` refused: the Season folder an old video the
 owner bound was confirmed in cannot be read now; nothing was sent, the op
 waits as it was."""
-DESTINATION_MOVED = "destination_moved"
-"""A RELOCATE's stop code: a folder the op puts files in (the new Season
-folder or its ``.versions/``), read by its ID up its chain, is no longer at
-the path the edit names (``Relocation.destination``). No file is moved into
-it and the op does not commit; the owner puts the folder back and retries,
-or rolls the op back."""
 PASSES_FOR_OWNER = 4
 """Passes in a row (a tick, an owner's action) that end with a step's open
 write not landed after every settle read, after which the op stops for the
@@ -322,24 +304,6 @@ land: it only shows the op to the owner."""
 
 ROLLBACK_KINDS: frozenset[OpKind] = frozenset({OpKind.REPLACE, OpKind.SWITCH, OpKind.RESTORE})
 """Ops that move the official video to ``recovery/`` and may roll back."""
-
-
-def discardable(op: LedgerOp, steps: Collection[LedgerStep], kinds: Mapping[int, FileKind]) -> bool:
-    """Whether the owner may discard a stopped op (``LedgerExecutor.rollback``
-    with ``discard``): a PLACE that moves a video (the tidy's, an owner's
-    ``legacy-fill`` or shelve: every file of it came from the inbox; never
-    ``retry-subtitles``, which moves subtitles alone) for one episode, whose
-    video is not official yet, with no rollback begun and no write that may
-    still land."""
-    if OpKind(op.kind) is not OpKind.PLACE:
-        return False
-    rows = [_Step.of(s) for s in steps]
-    slots = {s.target_slot_id for s in rows if s.target_slot_id is not None}
-    return (len(slots) == 1 and any(kinds[s.file_ref] is FileKind.VIDEO for s in rows)
-            and not any(not s.original for s in rows)
-            and not any(s.activates(kinds[s.file_ref]) and s.state is StepState.VERIFIED for s in rows)
-            and not writes_may_land(steps))
-
 
 _RUNNABLE: frozenset[OpState] = frozenset({OpState.RUNNING, OpState.PLACED, OpState.ROLLING_BACK})
 _IN_LIBRARY: frozenset[Placement] = frozenset({Placement.OFFICIAL, Placement.SHELF})
@@ -384,102 +348,13 @@ class OpRefused(Exception):
     caller rolls its turn back."""
 
 
-_MAY_LAND = re.compile(r"may_land=([^\s;()]*)")
-_OPEN = re.compile(r"open=(\??)([^\s;()@]*)(@[^\s;()]*)?")
-_WAITS = re.compile(r"waits=(\d+)")
-_NONE = "none"
-_ANY = "*"
-_UNPROVEN = "?"
-
-
-@dataclass(frozen=True)
-class _Writes:
-    """What a step's detail says of its writes so far, kept across passes,
-    crashes, a stop and the owner's retry. A step sends up to three
-    segments of writes, each read back before the next is sent: a hop into
-    ``prepared/``, a rename there, the move to its folder (``hop:<folder>``,
-    ``rename:<folder>``, ``move:<folder>``; ``trash``, ``untrash``).
-
-    ``open``: the one write of the file that may still land. It is recorded
-    before the call, and closed only by proof that it cannot land any more
-    (``_spent``). A write the drive accepted, one it never answered
-    (``WriteOutcomeUnknown``) and one a crash cut off stay open, whatever a
-    read before it lands shows and however long it takes. No write of the
-    file is sent while one is open (``_open_write``): PikPak moves by file ID
-    in the background with no promise of order, so a second write could
-    land after a later step and move the file out of where the ledger put
-    it. ``sent_from`` (``open=<segment>@<folder>``): the folder the file
-    read in when the write was sent (empty for an untrash); written only
-    since each write goes on the wire once. ``unproven`` (``open=?...``):
-    a read of the file where the write goes is no proof that it landed,
-    for good: the write is from before ``@`` (``*``: from before writes
-    were kept open, any number of them may be queued; no ``@``: one the
-    transport may have sent again after a new login), its op stopped for
-    the owner with it open, or a read caught the file where neither the
-    write nor ``sent_from`` explains (``_strays``).
-
-    ``may_land``: the segments with a write the drive did not refuse (it
-    may have landed or may still land); empty while the drive refused every
-    write (``EVERY_WRITE_REFUSED``). ``waits``: passes in a row that ended
-    with ``open`` not landed."""
-
-    may_land: frozenset[str] = frozenset()
-    open: Optional[str] = None
-    waits: int = 0
-    sent_from: Optional[str] = None
-    unproven: bool = False
-
-    @classmethod
-    def read(cls, state: StepState, detail: Optional[str]) -> "_Writes":
-        if state in (StepState.PENDING, StepState.VERIFIED, StepState.SKIPPED):
-            return cls()
-        text = detail or ""
-        found = _MAY_LAND.search(text)
-        if found is not None:
-            may_land = frozenset(s for s in found.group(1).split(",") if s)
-        elif EVERY_WRITE_REFUSED in text:
-            may_land = frozenset()
-        else:
-            may_land = frozenset({_ANY})
-        opened = _OPEN.search(text)
-        sent_from: Optional[str] = None
-        if opened is not None:
-            open_write = None if opened.group(2) in ("", _NONE) else opened.group(2)
-            if opened.group(3) is not None:
-                sent_from = opened.group(3)[1:]
-            unproven = open_write is not None and (opened.group(1) == _UNPROVEN or sent_from is None)
-        else:
-            open_write = _ANY if state is StepState.SENT and may_land else None
-            unproven = open_write is not None
-        count = _WAITS.search(text)
-        return cls(may_land, open_write, int(count.group(1)) if count else 0,
-                   sent_from if open_write is not None else None, unproven)
-
-    @property
-    def every_write_refused(self) -> bool:
-        return not self.may_land
-
-    def text(self) -> str:
-        head = EVERY_WRITE_REFUSED if self.every_write_refused else "may_land=" + ",".join(sorted(self.may_land))
-        if self.open is None:
-            opened = _NONE
-        else:
-            sent = f"@{self.sent_from}" if self.sent_from is not None else ""
-            opened = f"{_UNPROVEN if self.unproven else ''}{self.open}{sent}"
-        text = f"{head}; open={opened}"
-        return f"{text}; waits={self.waits}" if self.waits else text
-
-    def closed(self) -> "_Writes":
-        return _Writes(self.may_land)
-
-
 def _lands(segment: str, found: FileStat, step: "_Step") -> bool:
     """Whether ``found`` shows what the write ``segment`` of ``step`` does
     done: a move or hop, the file in its folder under any name, ``(1)``
     included; a rename, under the step's name; a trash, trashed; an
     untrash, live in the step's folder. Never for ``*``: no segment known."""
     action, _, to = segment.partition(":")
-    if segment == _ANY:
+    if segment == ANY_SEGMENT:
         return False
     if action == "trash":
         return found.seen is Seen.TRASHED
@@ -493,7 +368,7 @@ def _lands(segment: str, found: FileStat, step: "_Step") -> bool:
     return parent == to
 
 
-def _spent(writes: _Writes, found: FileStat, step: "_Step") -> bool:
+def _spent(writes: Writes, found: FileStat, step: "_Step") -> bool:
     """Whether the read ``found`` proves the open write of ``writes`` can
     move the file no more: the file is gone for good, or the write is not
     ``unproven`` and ``found`` shows it landed (it went on the wire once
@@ -504,7 +379,7 @@ def _spent(writes: _Writes, found: FileStat, step: "_Step") -> bool:
     return not writes.unproven and _lands(writes.open, found, step)
 
 
-def _strays(writes: _Writes, found: FileStat, step: "_Step") -> bool:
+def _strays(writes: Writes, found: FileStat, step: "_Step") -> bool:
     """Whether ``found`` shows the file where neither its open write nor
     the place it was sent from (``sent_from``) puts it: someone else moved
     it while the write may still land. A trash or untrash: live anywhere
@@ -628,13 +503,58 @@ class OwnerRefused(Exception):
         self.detail = detail
 
 
-def writes_may_land(steps: Collection[LedgerStep]) -> bool:
-    """Whether a write of an op's steps may still land: a step ``sent``, or
-    one that stopped for the owner with ``WRITES_MAY_LAND``. The owner may
-    then retry the op, never roll it back."""
-    return any(StepState(s.state) is StepState.SENT
-               or (StepState(s.state) is StepState.FAILED and WRITES_MAY_LAND in (s.detail or ""))
-               for s in steps)
+def new_video_placed(steps: Collection[LedgerStep], kinds: Mapping[int, FileKind]) -> bool:
+    """Whether an op put its new video official in a slot."""
+    return any(s.activates(kinds[s.file_ref]) and s.state is StepState.VERIFIED for s in map(_Step.of, steps))
+
+
+def owner_refusals(op: LedgerOp, steps: Collection[LedgerStep],
+                   kinds: Mapping[int, FileKind]) -> dict[str, Optional[OwnerRefused]]:
+    """What the owner may do with a stopped op: per answer, None when it is
+    allowed, else why not. The version center offers the allowed ones and
+    ``LedgerExecutor`` refuses the others.
+
+    ``retry``: any op that waits. ``rollback``: a REPLACE, SWITCH or RESTORE
+    that moved the official video to ``recovery/`` and whose new video is not
+    official yet, or a RELOCATE whose ``relocation`` can be read; no rollback
+    begun and no write that may still land (``writes_may_land``).
+    ``restore`` is ``rollback`` under the name an op with an old video to put
+    back also offers, so never a RELOCATE's. ``discard`` (``rollback`` with
+    ``discard``): a PLACE that moves a video (the tidy's, an owner's
+    ``legacy-fill`` or shelve: every file of it came from the inbox; never
+    ``retry-subtitles``, which moves subtitles alone) for one episode, whose
+    video is not official yet, with no rollback begun and no write that may
+    still land."""
+    answers = ("retry", "rollback", "restore", "discard")
+    if OpState(op.state) is not OpState.NEEDS_OWNER:
+        return dict.fromkeys(answers, OwnerRefused("op_not_waiting", OpState(op.state).value))
+    rows = [_Step.of(s) for s in steps]
+    if not all(s.original for s in rows):
+        begun = OwnerRefused("already_rolling_back", "retry it instead")
+        return {**dict.fromkeys(answers, begun), "retry": None}
+    kind = OpKind(op.kind)
+    placed = new_video_placed(steps, kinds)
+    may_land = writes_may_land(steps)
+    in_flight = OwnerRefused("write_in_flight", "a move of this op may still land; retry it instead")
+    if kind is OpKind.RELOCATE:
+        refused = None if Relocation.read(op.relocation) is not None else OwnerRefused(
+            "cannot_roll_back", "the op keeps no relocation it can read")
+    elif kind not in ROLLBACK_KINDS:
+        refused = OwnerRefused("cannot_roll_back", kind.value)
+    elif not any(s.to_placement is Placement.RECOVERY for s in rows):
+        refused = OwnerRefused("cannot_roll_back", "the op never moved an official video")
+    elif placed:
+        refused = OwnerRefused("already_placed", "switch back to the old version instead")
+    else:
+        refused = None
+    rollback = refused or (in_flight if may_land else None)
+    restore = rollback if kind in ROLLBACK_KINDS else OwnerRefused("cannot_roll_back",
+                                                                   "the op has no old video to put back")
+    slots = {s.target_slot_id for s in rows if s.target_slot_id is not None}
+    discardable = (kind is OpKind.PLACE and len(slots) == 1
+                   and any(kinds[s.file_ref] is FileKind.VIDEO for s in rows) and not placed and not may_land)
+    return {"retry": None, "rollback": rollback, "restore": restore,
+            "discard": None if discardable else OwnerRefused("cannot_discard", kind.value)}
 
 
 async def folder_under_root(drive: CloudDrive, folder_id: Optional[str], root: str) -> Optional[bool]:
@@ -768,7 +688,7 @@ class LedgerExecutor:
                         or OpState(op.state) is not OpState.NEEDS_OWNER or op.error_code != WRITE_UNCONFIRMED):
                     return None if op is None else OpState(op.state)
                 rows = await self.repo.steps(op_id)
-                opened = [(_Step.of(r), _Writes.read(StepState.SENT, r.detail)) for r in rows
+                opened = [(_Step.of(r), Writes.read(StepState.SENT, r.detail)) for r in rows
                           if StepState(r.state) is StepState.SENT]
                 files = {f.id: f.file_id for f in await self.repo.files({s.file_ref for s, _ in opened})}
             for step, writes in opened:
@@ -841,7 +761,7 @@ class LedgerExecutor:
                         if StepState(row.state) is StepState.FAILED and row.required and (
                                 (row.compensates is not None) is rolling):
                             if not await self.repo.advance_step(row.id, StepState.FAILED, StepState.SENT,
-                                                                detail=f"owner retry after: {row.detail or ''}"):
+                                                                detail=retried_detail(row.detail)):
                                 raise LedgerWriteLost(f"step {row.seq} was not opened again")
                     if not await self.repo.advance(op_id, OpState.NEEDS_OWNER,
                                                    OpState.ROLLING_BACK if rolling else OpState.RUNNING,
@@ -865,7 +785,7 @@ class LedgerExecutor:
         when it does not, ``season_unreadable`` when it cannot be read now,
         nothing sent and the op left as it was.
 
-        ``discard``: the owner gives up a stopped PLACE (``discardable``):
+        ``discard``: the owner gives up a stopped PLACE (``owner_refusals``):
         its files go back to the inbox the same way, and in the turn that
         starts the rollback each is bound to its episode and each video's
         member waits for the owner again (``_park``), so no tidy places them
@@ -899,33 +819,15 @@ class LedgerExecutor:
         op = await self.repo.get_op(op_id)
         if op is None or op.account_key != self.drive.account_key:
             raise OwnerRefused("op_not_found", str(op_id))
-        if OpState(op.state) is not OpState.NEEDS_OWNER:
-            raise OwnerRefused("op_not_waiting", OpState(op.state).value)
         rows = await self.repo.steps(op_id)
-        if any(r.compensates is not None for r in rows):
-            raise OwnerRefused("already_rolling_back", "retry it instead")
         found = await self.repo.files({r.file_ref for r in rows})
         kinds = {f.id: FileKind(f.kind) for f in found}
+        refused = owner_refusals(op, rows, kinds)["discard" if discard else "rollback"]
+        if refused is not None:
+            raise refused
         lost = {f.id for f in found if Seen(f.seen) in (Seen.TRASHED, Seen.CONFIRMED_GONE)}
-        steps = [_Step.of(r) for r in rows]
         bound = [(f.id, f.file_id) for f in found if CloudOrigin(f.origin) is CloudOrigin.OWNER_CONFIRMED]
-        if discard:
-            if not discardable(op, rows, kinds):
-                raise OwnerRefused("cannot_discard", OpKind(op.kind).value)
-            return OpKind(op.kind), steps, lost, bound
-        if OpKind(op.kind) is OpKind.RELOCATE:
-            if writes_may_land(rows):
-                raise OwnerRefused("write_in_flight", "a move of this op may still land; retry it instead")
-            return OpKind.RELOCATE, steps, lost, bound
-        if OpKind(op.kind) not in ROLLBACK_KINDS:
-            raise OwnerRefused("cannot_roll_back", OpKind(op.kind).value)
-        if not any(s.original and s.to_placement is Placement.RECOVERY for s in steps):
-            raise OwnerRefused("cannot_roll_back", "the op never moved an official video")
-        if any(s.activates(kinds[s.file_ref]) and s.state is StepState.VERIFIED for s in steps):
-            raise OwnerRefused("already_placed", "switch back to the old version instead")
-        if writes_may_land(rows):
-            raise OwnerRefused("write_in_flight", "a move of this op may still land; retry it instead")
-        return OpKind(op.kind), steps, lost, bound
+        return OpKind(op.kind), [_Step.of(r) for r in rows], lost, bound
 
     async def _park(self, steps: list[_Step]) -> None:
         """Inside the turn that starts a discard's rollback: each file of the
@@ -1199,8 +1101,7 @@ class LedgerExecutor:
                         stem_key(entry.name) == key
                         and file_kind(entry.name, entry.mime_type) in (FileKind.VIDEO, FileKind.UNKNOWN)):
                     return await self._stop(op_id, act, _Stop(
-                        NAME_TAKEN, f"{entry.name!r} ({entry.file_id}) holds the official name in "
-                                    f"{act.to_parent_id}; nothing of the Season folder was moved"))
+                        NAME_TAKEN, holds_official_name(entry.name, entry.file_id, act.to_parent_id)))
         return None
 
     async def _guard_scope(self, op_id: int, kind: OpKind, steps: list[_Step],
@@ -1308,13 +1209,12 @@ class LedgerExecutor:
             blocked = fill_blocks(expected, files, name=scope.official_name, own_file_id=own_file_id)
             if blocked is not None:
                 block, held = blocked
-                names = ", ".join(f"{h.name!r} ({h.file_id})" for h in held)
                 what = {FillBlock.NAME_TAKEN: "holds the official name",
                         FillBlock.OTHER_VIDEO: "is another video of this episode",
                         FillBlock.OLD_SUBTITLE: ("is a subtitle of the official name the ledger does not "
                                                  "move; a player would show it with the new video")}[block]
-                return _Stop(block.value, f"{names} in the Season folder {scope.season_folder_id} {what}; "
-                                          "nothing was sent and it was left alone")
+                return _Stop(block.value, held_in_season([(h.name, h.file_id) for h in held],
+                                                         scope.season_folder_id, what))
         chain = await folder_chain(self.drive, scope.season_folder_id)
         reason = (OutOfScope.SCOPE_UNKNOWN if slot is None
                   else out_of_scope(scope.season, account_key=self.drive.account_key, rule_paths=rules,
@@ -1579,7 +1479,7 @@ class LedgerExecutor:
                 skipped = False
             else:
                 skipped = await self.repo.advance_step(step.id, StepState(row.state), StepState.SKIPPED,
-                                                       detail=f"{stop.code}: {stop.detail}; left to the owner")
+                                                       detail=skipped_detail(stop.code, stop.detail))
         if not skipped:
             return await self._stop(op_id, step, stop)
         logger.warning("[ledger] op %s step %s skipped: %s", op_id, step.seq, stop.detail)
@@ -1587,7 +1487,7 @@ class LedgerExecutor:
 
     async def _send(self, step: _Step, segment: str, sent_from: str,
                     call: Callable[[], Awaitable[None]]) -> _Sent:
-        """Mark the step sent with ``segment`` its open write (``_Writes``),
+        """Mark the step sent with ``segment`` its open write (``Writes``),
         sent from the folder ``sent_from`` (``""``: the trash), committed
         before the call, then make the call, which goes on the wire once.
         Only a refusal, a write that never left or a 401 closes it again;
@@ -1597,10 +1497,10 @@ class LedgerExecutor:
         async with self._turn():
             row = await self.session.get(LedgerStep, step.id, populate_existing=True)
             state = StepState(row.state)
-            before = _Writes.read(state, row.detail)
+            before = Writes.read(state, row.detail)
             if before.open is not None:
                 raise DriveError(f"step {step.id} still has the write {before.open} open")
-            detail = _Writes(before.may_land | {segment}, segment, sent_from=sent_from).text()
+            detail = Writes(before.may_land | {segment}, segment, sent_from=sent_from).text()
             if state is not StepState.SENT:
                 noted = await self.repo.advance_step(step.id, state, StepState.SENT, detail=detail)
             else:
@@ -1627,7 +1527,7 @@ class LedgerExecutor:
         """The step's open write can land no more: a refusal, a write that
         never left or a 401 (``may_land`` as before it was sent)."""
         async with self._turn():
-            await self.repo.set_sent_step_detail(step.id, _Writes(may_land).text())
+            await self.repo.set_sent_step_detail(step.id, Writes(may_land).text())
 
     async def _open_write(self, step: _Step, found: FileStat) -> Optional[tuple[_Step, str]]:
         """The write of the file that may still land, as of the read
@@ -1644,7 +1544,7 @@ class LedgerExecutor:
                 select(LedgerStep).where(LedgerStep.file_ref == step.file_ref, LedgerStep.state == StepState.SENT)
                 .order_by(LedgerStep.id).execution_options(populate_existing=True))).scalars().all()
             for row in rows:
-                writes = _Writes.read(StepState.SENT, row.detail)
+                writes = Writes.read(StepState.SENT, row.detail)
                 if writes.open is None:
                     continue
                 sender = _Step.of(row)
@@ -1675,10 +1575,9 @@ class LedgerExecutor:
         it again; nothing rolls it back."""
         step, segment = pending
         position = found.position if found.seen is Seen.LIVE and found.entry is not None else None
-        where = f"it reads in {position[0]} as {position[1]!r}" if position else f"it reads {found.seen.value}"
         async with self._turn():
             row = await self.session.get(LedgerStep, step.id, populate_existing=True)
-            writes = _Writes.read(StepState(row.state), row.detail)
+            writes = Writes.read(StepState(row.state), row.detail)
             waits = writes.waits + 1
             if waits < PASSES_FOR_OWNER:
                 await self.repo.set_sent_step_detail(step.id, replace(writes, waits=waits).text())
@@ -1691,21 +1590,9 @@ class LedgerExecutor:
                 await self.repo.set_sent_step_detail(step.id, replace(writes, waits=waits).text())
                 return _Outcome.WAIT
             await self.repo.set_sent_step_detail(step.id, replace(writes, waits=waits, unproven=True).text())
-            if not writes.unproven:
-                why = ""
-            elif writes.sent_from is None:
-                why = "it was sent before each write went out once, so more than one may be queued"
-            else:
-                why = ("an earlier stop, or a read that found the file where neither the write nor the folder "
-                       "it was sent from puts it, already took away the proof a read would give")
             await self.repo.advance(op_id, state, OpState.NEEDS_OWNER, error_code=WRITE_UNCONFIRMED,
-                                    error_detail=f"step {step.seq}: its {segment} may still land and was not "
-                                                 f"read landed in {waits} passes{f' ({why})' if why else ''}; "
-                                                 f"{where}. PikPak moves the file by its ID whenever it runs "
-                                                 "the write and nothing it answers shows the write dropped, so "
-                                                 "nothing of this file is sent, judged or rolled back any more "
-                                                 "and a read of it where the write goes is no proof: retry only "
-                                                 "reads it again. Do not move the file yourself")
+                                    error_detail=unconfirmed_detail(step.seq, segment, writes, waits,
+                                                                    found.seen, position))
         logger.warning("[ledger] op %s step %s: its %s has not landed in %s passes; waiting for the owner",
                        op_id, step.seq, segment, waits)
         return _Outcome.OWNER
@@ -1730,7 +1617,7 @@ class LedgerExecutor:
             )
             if clash:
                 return await self._stop(op_id, step, _Stop(
-                    NAME_TAKEN, f"{entry.name!r} ({entry.file_id}) holds the name in {target}", found))
+                    NAME_TAKEN, holds_name(entry.name, entry.file_id, target), found))
         return None
 
     async def _trash(self, op_id: int, step: _Step, steps: list[_Step], f: _File,
@@ -1857,13 +1744,10 @@ class LedgerExecutor:
         folder and no move of it is in flight; never for a season scope a
         bound old video left (``left_confirmed_season``): the rollback would
         put it back where its confirm no longer holds. A required step's detail
-        keeps what ``_Writes`` knew, through the owner's retry. Raises
+        keeps what ``Writes`` knew, through the owner's retry. Raises
         ``LedgerWriteLost`` with nothing written when the failure or the stop
         was not saved: a run passes over a failed step of an op not stopped,
         and tries a step not failed again at once."""
-        detail = f"{stop.code}: {stop.detail}"
-        if not step.required:
-            detail = f"{SUBTITLE_FAILED}: {detail}"
         rolled = False
         async with self._turn():
             if stop.found is not None:
@@ -1871,16 +1755,15 @@ class LedgerExecutor:
                 await self.repo.record_seen(step.file_ref, stop.found.seen, parent_id=parent, name=name)
             row = await self.session.get(LedgerStep, step.id, populate_existing=True)
             never_sent = StepState(row.state) is StepState.PENDING
-            writes = _Writes.read(StepState(row.state), row.detail)
+            writes = Writes.read(StepState(row.state), row.detail)
             landing = writes.open is not None
-            if step.required:
-                detail = f"{detail} ({writes.text()}{'; ' + WRITES_MAY_LAND if landing else ''})"
+            detail = failed_detail(stop.code, stop.detail, writes, required=step.required)
             if not await self.repo.advance_step(step.id, StepState(row.state), StepState.FAILED, detail=detail):
                 raise LedgerWriteLost(f"step {step.seq}: {stop.code}, and its failure was not noted")
             if step.required:
                 op = await self.repo.get_op(op_id)
                 state, kind = OpState(op.state), OpKind(op.kind)
-                error = dict(error_code=stop.code, error_detail=f"step {step.seq}: {stop.detail}")
+                error = dict(error_code=stop.code, error_detail=op_detail(step.seq, stop.detail))
                 if state is OpState.RUNNING and kind in ROLLBACK_KINDS and step.original and not landing and (
                         stop.code != LEFT_SCOPE) and (
                         never_sent or stop.code == FILE_LOST
@@ -1927,7 +1810,7 @@ class LedgerExecutor:
         except (LedgerWriteLost, StaleDataError) as lost:
             async with self._turn():
                 await self.repo.record_seen(step.file_ref, found.seen, parent_id=parent, name=name)
-            raise LedgerWriteLost(f"step {step.seq}: read back in {parent} as {name!r}, but {lost}") from lost
+            raise LedgerWriteLost(unrecorded_detail(step.seq, parent, name, lost)) from lost
         return _Outcome.DONE
 
     async def _member_follows(self, op_id: int, step: _Step, f: _File) -> None:

@@ -22,10 +22,9 @@ holds the name (``official_target`` current), and a member of no torrent
 discarded download keeps its own member, ``rejected``, and can still be
 taken back.
 
-Where the holder comes from: the stop's step detail (``name_taken: 'name'
-(file ID) holds the name in folder``, the name a Python ``repr`` read back
-with ``ast.literal_eval``); the op's own error is cleared when it rolls
-back. Nothing is guessed: a slot with an official video, an active member,
+Where the holder comes from: the stop's step detail
+(``domain/stop_record.holder_of``); the op's own error is cleared when it
+rolls back. Nothing is guessed: a slot with an official video, an active member,
 an op, a member of no torrent already, a name another slot holds or
 reserves, no Season folder path of its rules, or a holder the ledger holds
 elsewhere or a member names, is left alone without a read.
@@ -44,9 +43,7 @@ is never read again.
 
 from __future__ import annotations
 
-import ast
 import logging
-import re
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 from dataclasses import dataclass
@@ -80,6 +77,7 @@ from module.domain.models.episode_version import (
     SlotMember,
 )
 from module.domain.models.ledger import CloudFile, LedgerOp, LedgerStep, OfficialTarget
+from module.domain.stop_record import detail_says_name_taken, holder_of
 from module.repositories.ledger import LedgerRepository
 from module.services.downloader.cloud_drive import (
     CloudDrive,
@@ -87,7 +85,6 @@ from module.services.downloader.cloud_drive import (
     DriveError,
     FileStat,
 )
-from module.services.ledger_executor import NAME_TAKEN
 from module.services.legacy_scope import folder_chain, season_rule_paths
 
 logger = logging.getLogger(__name__)
@@ -97,32 +94,6 @@ ADOPT_PER_PASS = 20
 
 _read_after: dict[str, int] = {}
 """Per account, the slot the last pass of ``run_once`` read last."""
-
-_STOP = re.compile(
-    rf"^{NAME_TAKEN}: ('(?:[^'\\]|\\.)*'|\"(?:[^\"\\]|\\.)*\") \(([^()\s]+)\) holds the name in (\S+?)(?: \(|$)")
-"""A required step's ``name_taken`` stop: the name read, its file ID and the
-folder (``LedgerExecutor._check_name``, then ``_stop``'s ``(writes)``)."""
-
-
-def _literal(quoted: str) -> Optional[str]:
-    """The Python ``repr`` of a str back to the str; None for anything else."""
-    try:
-        value = ast.literal_eval(quoted)
-    except (ValueError, SyntaxError):
-        return None
-    return value if isinstance(value, str) else None
-
-
-def holder_of(detail: Optional[str]) -> Optional[tuple[str, str, str]]:
-    """``(name, file ID, folder ID)`` of the file a ``name_taken`` step read
-    under its name; None for any other detail."""
-    found = _STOP.match(detail or "")
-    if found is None:
-        return None
-    name = _literal(found.group(1))
-    if name is None:
-        return None
-    return name, found.group(2), found.group(3)
 
 
 class Outcome(str, Enum):
@@ -282,7 +253,7 @@ class NameHolders:
             .where(LedgerOp.account_key == account, LedgerOp.kind == OpKind.PLACE,
                    LedgerOp.state == OpState.ROLLED_BACK, LedgerStep.to_placement == Placement.OFFICIAL,
                    LedgerStep.state == StepState.FAILED, LedgerStep.compensates.is_(None),
-                   LedgerStep.detail.startswith(f"{NAME_TAKEN}: ", autoescape=True),
+                   detail_says_name_taken(),
                    EpisodeSlot.active_member_id.is_(None), EpisodeSlot.op_id.is_(None))
             .order_by(LedgerStep.target_slot_id, LedgerOp.id.desc())
         )
@@ -301,7 +272,7 @@ class NameHolders:
     async def _holder(self, step: LedgerStep, op_id: int) -> Optional[Holder]:
         account, slot_id = self.drive.account_key, step.target_slot_id
         read = holder_of(step.detail)
-        if read is None or read[2] != step.to_parent_id or not step.to_name:
+        if read is None or read.folder_id != step.to_parent_id or not step.to_name:
             return None
         name, file_id, season_id = read
         video = await self.session.get(CloudFile, step.file_ref, populate_existing=True)

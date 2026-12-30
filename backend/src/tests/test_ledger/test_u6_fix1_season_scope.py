@@ -21,7 +21,7 @@ from module.domain.legacy_binding import (
 from module.domain.models.bangumi import Bangumi
 from module.domain.models.ledger import CloudFile, LedgerStep
 from module.domain.models.torrent import Torrent
-from module.services.ledger_executor import LEFT_SCOPE
+from module.domain.stop_record import LEFT_SCOPE
 from module.services.ledger_ops import Result
 from tests.fake_drive import Crash
 from tests.inbox_helpers import LIBRARY, ledger_session, torrent_bytes

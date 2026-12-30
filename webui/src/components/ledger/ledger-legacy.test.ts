@@ -299,8 +299,7 @@ describe('videos from before the ledger', () => {
             files: [
               {
                 ...makeFile({ file_ref: 49, kind: 'subtitle' }),
-                detail:
-                  "subtitle_failed: name_taken: '迷宫饭 S01E01.zh.ass' (S9) holds the name in SEASON",
+                detail: null,
                 blocked_by: {
                   name: '迷宫饭 S01E01.zh.ass',
                   file_id: 'S9',

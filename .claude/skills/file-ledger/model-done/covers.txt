@@ -1,3 +1,4 @@
 backend/src/module/services/ledger_executor.py
+backend/src/module/domain/stop_record.py
 backend/src/module/services/bangumi_download.py
 backend/src/module/repositories/ledger.py

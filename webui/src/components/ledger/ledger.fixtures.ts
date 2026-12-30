@@ -11,6 +11,7 @@ import type {
   PackFile,
   LedgerStep,
   LegacySwap,
+  OpStop,
   RejectedMember,
   WaitingOp,
 } from '#/ledger';
@@ -165,8 +166,23 @@ export function makeStep(
     state: 'pending',
     required: true,
     detail: null,
+    open_write: null,
     to_placement: 'official',
     compensates: null,
+    ...overrides,
+  };
+}
+
+/** The facts of a stop in step `step`. */
+export function makeStop(
+  step: number | null,
+  overrides: Partial<OpStop> = {}
+): OpStop {
+  return {
+    step,
+    dead_read: null,
+    read_in_place: false,
+    unprovable: null,
     ...overrides,
   };
 }
@@ -196,7 +212,8 @@ export function makeUnconfirmedOp(slotId: number): WaitingOp {
     attempt_id: 38,
     shown_slot_version: 2,
     error_code: 'write_unconfirmed',
-    error_detail: 'step 2: its move:RECOVERY may still land',
+    error_detail: null,
+    stop: makeStop(2),
     legacy_swap_id: null,
     created_at: '2026-12-04T20:15:40',
     finished_at: null,
@@ -214,7 +231,12 @@ export function makeUnconfirmedOp(slotId: number): WaitingOp {
       }),
       makeStep(2, {
         state: 'sent',
-        detail: 'may_land=move:RECOVERY; open=?move:RECOVERY@SEASON; waits=4',
+        open_write: {
+          segment: 'move',
+          target: 'RECOVERY',
+          source: 'SEASON',
+          unproven: true,
+        },
         to_placement: 'recovery',
         file: old,
       }),
@@ -234,8 +256,8 @@ export function makeStoppedRestore(slotId: number, swapId: number): WaitingOp {
     attempt_id: null,
     shown_slot_version: null,
     error_code: 'write_unconfirmed',
-    error_detail:
-      'step 1: its untrash may still land and was not read landed in 4 passes; it reads trashed. Do not move the file yourself',
+    error_detail: null,
+    stop: makeStop(1, { dead_read: 'trashed' }),
     legacy_swap_id: swapId,
     created_at: '2026-12-04T20:15:40',
     finished_at: null,
@@ -249,7 +271,12 @@ export function makeStoppedRestore(slotId: number, swapId: number): WaitingOp {
       makeStep(1, {
         action: 'untrash',
         state: 'sent',
-        detail: 'may_land=untrash; open=?untrash@; waits=4',
+        open_write: {
+          segment: 'untrash',
+          target: null,
+          source: null,
+          unproven: true,
+        },
         file: makeFile({
           file_ref: 54,
           file_id: 'F000249',
@@ -457,6 +484,7 @@ export function makeNameTakenOp(opId: number, slotId: number): WaitingOp {
     shown_slot_version: null,
     error_code: 'name_taken',
     error_detail: `step 2: '${name}' (VPtheirs${opId}) holds the name in VPseason`,
+    stop: makeStop(2),
     legacy_swap_id: null,
     created_at: '2026-12-05T20:15:40',
     finished_at: null,

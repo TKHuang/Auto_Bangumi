@@ -41,9 +41,9 @@ from module.domain.models.episode_version import (
     VersionSwap,
 )
 from module.domain.models.ledger import CloudFile
+from module.domain.stop_record import WRITE_REFUSED
 from module.services import bangumi_rules, download_removal
 from module.services.downloader.cloud_drive import DriveError, WriteOutcomeUnknown
-from module.services.ledger_executor import WRITE_REFUSED
 from module.services.legacy_swaps import RESTORED
 from tests.fake_drive import Crash
 from tests.inbox_helpers import LIBRARY

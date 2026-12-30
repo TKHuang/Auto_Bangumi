@@ -525,20 +525,6 @@ export function resultTone(result: LedgerResult): ResultTone {
   }
 }
 
-export interface OpenWrite {
-  segment: string;
-  target: string | null;
-  source: string | null;
-}
-
-/** The write of a `sent` step that may still land, from its stored detail. */
-export function openWrite(detail: string | null): OpenWrite | null {
-  const found = /open=\??([^\s;()@]*)(?:@([^\s;()]*))?/.exec(detail ?? '');
-  if (!found || !found[1] || found[1] === 'none') return null;
-  const [segment, target] = found[1].split(':');
-  return { segment, target: target || null, source: found[2] || null };
-}
-
 /** An op that stopped because the database did not keep one of its writes. */
 export function isWriteLost(op: { error_code: string | null }) {
   return op.error_code === 'ledger_write_lost';
@@ -550,9 +536,8 @@ export function isWriteLost(op: { error_code: string | null }) {
  * lost write came with no read (the op's end, or a move never sent).
  */
 export function unrecordedStep(op: WaitingOp): LedgerStep | null {
-  if (!isWriteLost(op)) return null;
-  const found = /^step (\d+): read back in /.exec(op.error_detail ?? '');
-  return op.steps.find((s) => s.seq === Number(found?.[1])) ?? null;
+  if (!op.stop.read_in_place) return null;
+  return op.steps.find((s) => s.seq === op.stop.step) ?? null;
 }
 
 /**
@@ -607,18 +592,15 @@ function opFolderOf(
 /**
  * A stopped write's last read that found no live file. The API leaves the
  * file's `seen` as it was before such a read (a restore's file still says
- * `live` while it reads trashed); only the op's `error_detail` has it.
+ * `live` while it reads trashed); only the op's `stop` has it.
  */
 function lastDeadRead(op: WaitingOp, fileRef: number): Observed | null {
-  const found =
-    /^step (\d+):[\s\S]*it reads (trashed|not_visible|confirmed_gone)\b/.exec(
-      op.error_detail ?? ''
-    );
-  if (!found) return null;
-  const step = op.steps.find((s) => s.seq === Number(found[1]));
+  const read = op.stop.dead_read;
+  if (!read) return null;
+  const step = op.steps.find((s) => s.seq === op.stop.step);
   if (step?.file.file_ref !== fileRef) return null;
-  if (found[2] === 'trashed') return { where: 'trash' };
-  return { where: found[2] === 'not_visible' ? 'unreadable' : 'gone' };
+  if (read === 'trashed') return { where: 'trash' };
+  return { where: read === 'not_visible' ? 'unreadable' : 'gone' };
 }
 
 /**
@@ -650,7 +632,7 @@ export function observedPlace(
   const sent = op.steps.find(
     (s) => s.state === 'sent' && s.file.file_ref === file.file_ref
   );
-  const write = sent ? openWrite(sent.detail) : null;
+  const write = sent?.open_write;
   if (sent && write) {
     if (write.target === file.seen_parent_id) {
       if (write.segment === 'hop') {

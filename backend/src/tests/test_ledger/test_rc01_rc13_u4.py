@@ -46,8 +46,8 @@ from module.domain.models.episode_version import (
 )
 from module.domain.models.ledger import CloudFile, DownloadAttempt
 from module.domain.models.torrent import RenameStatus
+from module.domain.stop_record import SUBTITLE_FAILED
 from module.services.downloader.cloud_drive import Walk
-from module.services.ledger_executor import SUBTITLE_FAILED
 from tests.fake_drive import Crash
 from tests.inbox_helpers import INBOX, ledger_session
 from tests.tidy_helpers import SEASON, Tidier

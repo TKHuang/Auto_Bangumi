@@ -29,6 +29,7 @@ from sqlalchemy import update
 from module.concurrency.mutation import checked_entry, downloader_lane, serialized
 from module.domain.ledger_states import StepState
 from module.domain.models.ledger import LedgerStep
+from module.domain.stop_record import WRITE_UNCONFIRMED
 from module.services.downloader.cloud_drive import (
     DriveError,
     WriteNotSent,
@@ -36,7 +37,7 @@ from module.services.downloader.cloud_drive import (
     WriteUnauthorized,
 )
 from module.services.downloader.pikpak.drive import PikPakDrive
-from module.services.ledger_executor import PASSES_FOR_OWNER, WRITE_UNCONFIRMED
+from module.services.ledger_executor import PASSES_FOR_OWNER
 from tests.test_ledger.test_rc01_rc14_u5a import official_of
 from tests.test_ledger.test_u5a_api import episodes, two_waiting
 from tests.test_ledger.test_u5a_fix1 import act

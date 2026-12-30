@@ -12,7 +12,7 @@
    in flight. The executor may crash after any action: the call it was
    about to make is lost, the database and the cloud stay.
 
-   The executor keeps one write per file open (_Writes.open) from before
+   The executor keeps one write per file open (Writes.open) from before
    the call until a read shows it landed: while it is open it sends nothing
    of the file and judges nothing; a write that does not land stops the op
    for the owner (Unconfirmed, write_unconfirmed). One target per file
@@ -41,7 +41,8 @@
    is marked sent with its write open, committed before the call), Read is
    the stat that opens every pass of _step with _open_write, its verified
    branch is verify_step with _bind_member, Stop is _stop, Unconfirmed is
-   _unlanded, Commit is _commit with _project_torrent. *)
+   _unlanded, Commit is _commit with _project_torrent. Writes is in
+   domain/stop_record.py. *)
 EXTENDS Naturals
 
 CONSTANTS TRUST_ANY_NAME,   \* bug: verify a file read in the folder whatever its name

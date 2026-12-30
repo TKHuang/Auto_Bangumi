@@ -332,12 +332,39 @@ export interface LedgerOpSummary {
   finished_at: string | null;
 }
 
+/** The one write of a step's file that may still land. */
+export interface OpenWrite {
+  /** `hop`, `rename`, `move`, `trash`, `untrash`, or `*`: not known. */
+  segment: string;
+  /** The folder it goes to. */
+  target: string | null;
+  /** The folder the file read in when it was sent. */
+  source: string | null;
+  /** A read of the file where it goes is no proof that it landed. */
+  unproven: boolean;
+}
+
+/** What the stop of a waiting op recorded; `detail`s are only shown. */
+export interface OpStop {
+  /** The `seq` of the step it stopped in. */
+  step: number | null;
+  /** What the last read of that step's open write showed, when it found no
+   * live file; the file's `seen` still says what it was before. */
+  dead_read: Exclude<Seen, 'live'> | null;
+  /** That step read its file where it puts it; only the record is missing. */
+  read_in_place: boolean;
+  /** Why no read could prove the stopped write even before the stop: it was
+   * sent by an earlier build, or its proof was already lost. */
+  unprovable: 'earlier_build' | 'proof_lost' | null;
+}
+
 export interface LedgerStep {
   seq: number;
   action: 'move' | 'rename' | 'trash' | 'untrash';
   state: StepState;
   required: boolean;
   detail: string | null;
+  open_write: OpenWrite | null;
   to_placement: Placement;
   compensates: number | null;
   file: LedgerFile;
@@ -355,6 +382,7 @@ export interface WaitingOp extends LedgerOpSummary {
   recovery_folder_id: string | null;
   steps: LedgerStep[];
   actions: OpAction[];
+  stop: OpStop;
   /** The file a `name_taken` stop read under the name the op wanted. */
   name_taken?: string | null;
   /** A `relocate`: where the show moves from and to, and how far it got. */

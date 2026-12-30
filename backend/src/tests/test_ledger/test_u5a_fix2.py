@@ -17,16 +17,13 @@ from sqlalchemy import update
 
 from module.domain.ledger_states import FileKind, Placement, Seen, StepState
 from module.domain.models.ledger import LedgerStep
+from module.domain.stop_record import EVERY_WRITE_REFUSED, WRITE_UNCONFIRMED
 from module.services.downloader.cloud_drive import (
     DriveError,
     FileStat,
     WriteOutcomeUnknown,
 )
-from module.services.ledger_executor import (
-    EVERY_WRITE_REFUSED,
-    PASSES_FOR_OWNER,
-    WRITE_UNCONFIRMED,
-)
+from module.services.ledger_executor import PASSES_FOR_OWNER
 from tests.ledger_ops_helpers import MKV
 from tests.test_ledger import test_u5a_api
 from tests.test_ledger.test_rc01_rc14_u5a import (

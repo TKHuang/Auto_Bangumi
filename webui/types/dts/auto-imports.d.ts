@@ -156,7 +156,6 @@ declare global {
   const onWatcherCleanup: typeof import('vue').onWatcherCleanup
   const onlyEndMissing: typeof import('../../src/utils/ledger').onlyEndMissing
   const openEscapeLayers: typeof import('../../src/hooks/useEscapeLayer').openEscapeLayers
-  const openWrite: typeof import('../../src/utils/ledger').openWrite
   const orderedActions: typeof import('../../src/utils/episode-versions').orderedActions
   const packAnswer: typeof import('../../src/utils/ledger-pack').packAnswer
   const parseApiMessage: typeof import('../../src/utils/rename-conflicts').parseApiMessage
@@ -296,7 +295,7 @@ declare global {
   export type { PackChoice } from '../../src/utils/ledger-pack'
   import('../../src/utils/ledger-pack')
   // @ts-ignore
-  export type { MemberAction, BlockReason, OfficialNote, FillBlock, EpisodePick, Selection, EpisodeEntry, ChoiceLine, AnswerLine, PackLine, BatchLine, Answers, ResultTone, OpenWrite, Observed, Playable } from '../../src/utils/ledger'
+  export type { MemberAction, BlockReason, OfficialNote, FillBlock, EpisodePick, Selection, EpisodeEntry, ChoiceLine, AnswerLine, PackLine, BatchLine, Answers, ResultTone, Observed, Playable } from '../../src/utils/ledger'
   import('../../src/utils/ledger')
   // @ts-ignore
   export type { AbState, CardState, CatalogFilter, ErrorRemedy } from '../../src/utils/mikan'

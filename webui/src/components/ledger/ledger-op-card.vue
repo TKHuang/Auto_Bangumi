@@ -92,10 +92,8 @@ const reason = computed(() => {
     : t('ledger.code.unknown', { code });
 });
 
-/** Whether the stopped write was already unprovable when it stopped. */
-const inherited = computed(() =>
-  (props.op.error_detail ?? '').includes('before each write went out once')
-);
+/** Whether the stopped write is left from a build that may have queued more. */
+const inherited = computed(() => props.op.stop.unprovable === 'earlier_build');
 
 const files = computed(() => {
   const arrived = unrecordedStep(props.op);

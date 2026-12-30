@@ -39,10 +39,11 @@ from module.domain.models.episode_version import (
     SlotMember,
 )
 from module.domain.models.ledger import CloudFile, LedgerStep
+from module.domain.stop_record import holder_of
 from module.repositories.torrent import TorrentRepository
 from module.services import card_status, name_holder
 from module.services.ledger_runtime import ledger_tick
-from module.services.name_holder import NameHolders, Outcome, holder_of
+from module.services.name_holder import NameHolders, Outcome
 from tests.test_ledger import test_item27_version_center as item27
 from tests.tidy_helpers import SEASON
 
