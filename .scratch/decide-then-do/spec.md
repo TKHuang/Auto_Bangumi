@@ -31,14 +31,29 @@ What the owner decided lives only inside one HTTP request. The request changes t
 
 ### A. The show's folder and names with qBittorrent (P6-P11, P15, P18, items 5 and 6)
 
-- The rule is what is wanted. `series.root_path`, title and season, and the card's offset are written by the edit in one queue turn, with no downloader call, lane or rename lock. A title or year edit writes `series.root_path` (as RELOCATE does) and clears `path_override`. Nothing writes `path_override` any more. A stored pin that equals the derived folder of its card is turned into `root_path`; any other stays as it is.
-- The series is the unit: the edit marks every torrent of every card of the series `rename_status = stale` when it was named (`renamed_at` stays: the episode is still there to watch) and `pending` when it was not. Merge and undo do the same for the rows they move between series.
-- The edit re-keys the episode slots in the same turn (season, offset), keeping active, pinned, held and lineage members. It is refused 409 while a version swap of the series is past `requested`; a `requested` one is cancelled (reconcile starts it again).
-- One settle step per show, in the lane, owns every move and rename: observe the torrents and their files, move those in another folder, wait while `moving`, rename those in place, observe again, and record `done` only for what reads as wanted. A torrent the downloader does not hold has nothing to settle and is recorded `done` when it was named before.
-- Never rename onto a name any other torrent holds in that folder, whatever its category: the settle orders the renames so a name is free before it is taken (an offset shift), and what stays taken by a file that is not moving is a `conflict`.
-- Episode numbers come from the torrent's own file names (`torrents_export`, by index).
-- A version swap waits while its slot's active file is `stale`, and while the release it switches to is held in another folder.
-- One verdict says whether a rule's versions are managed; `can_switch` and the swap both ask it.
+**The edit**
+
+- The rule is what is wanted. Title, `normalized_title`, year, season, `series.root_path` and the card's offset are written by the edit in one queue turn, with no downloader call, lane or rename lock. An edit of title, year or season writes `series.root_path` (as RELOCATE does) and clears `path_override` of every card of the series. Nothing writes `path_override` any more. Migration 0027 turns the pins earlier edits left into `root_path` where that changes no card's save path; any other pin stays the owner's own folder until the next such edit.
+- With either downloader an edit of title, year, season or offset must send the versions the page showed (`version`, `series_version`), else 409 `stale_view`.
+- Refused in that turn, as `relocate_blocks` refuses today and with the same words: another show has that folder or that identity, two cards of the series share a slot and only one card's offset changes, a slot of another season is in the way, an episode would be 0 or below, two slots would get one key. Also 409 while a version swap of the series is past `requested`. A `requested` swap has touched nothing and just waits.
+- The series is the unit: the edit sets `rename_status = pending` on every torrent of every card of the series and keeps `renamed_at` (the episode is still there to watch), and re-keys the episode slots, keeping active, pinned, held and lineage members.
+- Merge and undo do the same for the rows they move between series: they are refused while a swap of either series is past `requested`, and a slot member leaves a slot whose series is no longer its torrent's.
+
+**The settle**
+
+- One settle step per show, in the lane, owns every move and rename: read what is wanted, observe the torrents and their files, move those in another folder, wait while `moving`, name those in place, observe again.
+- It writes `done` in a turn that reads the series and card versions again and finds them as they were when it read what is wanted. Otherwise the row stays `pending` and the next step settles it. So an edit in the middle of a move is never covered by the older one.
+- What is still to settle is told by `rename_status` (`pending`, `error`), never by `renamed_at`.
+- One plan of names for the whole folder, with subtitles and packs in it. A name is freed before it is taken (an offset shift); a circle goes through a name of its own (hash and file index). A name held by a file that is not moving, of any torrent whatever its category, is a `conflict`.
+- A torrent still downloading is moved, and named once it is complete. A move that was refused for a taken name is a `conflict`. A torrent that does not move and is not where it was sent is an `error`, tried again.
+- One hash held by cards of two series is settled by one of them, always the same; the other row says so (`conflict`) and moves nothing.
+- A torrent the downloader no longer holds cannot be moved by it. When the wanted name is on disk (5.0 and later list folders) the row is `done`. Otherwise the page says that qBittorrent no longer has the torrent and that its file stays where it was. It is not asked again every tick.
+- Episode numbers come from the torrent's own file names (`torrents_export`, by index), in the renamer, the slot plan and the swap's check alike. A name that is not UTF-8 is read with its unreadable bytes replaced. Only a torrent without metadata has to wait.
+
+**Version swaps**
+
+- A swap waits while the torrent of its slot's active file is not `done`, and while the release it switches to is held in another folder or moving. It checks this again in the turn that leaves `requested`.
+- One verdict says whether a rule's versions are managed (no own folder, a series, a naming method) and whether a switch can run (both rules enabled, and the downloader can retire a file the way the setting says when there is one to retire). `can_switch`, the slot plan, the backfill, the conflict actions and the swap all ask it. qBittorrent has no recycle bin, so the version pages never speak of one; only the history of swaps made with PikPak does.
 
 ### B. Removing downloads (C1-C4, P3-P5, P13)
 
@@ -48,7 +63,7 @@ What the owner decided lives only inside one HTTP request. The request changes t
   - What the op may touch is frozen when it opens: `ledger_step.scope` keeps, for a file the owner once confirmed, the season scope it was confirmed in and the paths of its rules (`approved_scope` reads rows the delete takes away). For any other file the frozen `from_parent_id` is the place, and its folder must be under the library or the inbox. The executor reads neither the file's placement now nor the slot to decide this.
   - A claimed file keeps its placement when its slot or member goes (`ledger_slot_release` as `ledger_member_release` does). When the op commits, a file it skipped and whose member is gone is released (`gone`, no slot), so no episode stays occupied by a file nobody owns.
   - An attempt that is still live is taken off its torrent in the same turn: `torrent_id = NULL`, `unwanted = true`. So a row that is wanted again gets an attempt of its own, and the old one can neither answer for it nor block it. An unwanted attempt that was surely never sent is `abandoned` at once. Any other goes on as usual until its task has stopped writing; the turn that ends it (`complete`, `failed`, `abandoned`) opens a PURGE for the files it recorded. An unwanted attempt that never ends is listed under Needs you.
-- **qBittorrent.** The removal is a `downloader_removal` row per hash no other card holds. The finisher deletes the torrent with its files, reads back that both are gone, then drops the row. It runs before the same hash is looked up or submitted again.
+- **qBittorrent.** The removal is a `downloader_removal` row per hash no other card holds. The finisher deletes the torrent with its files, reads back that both are gone, then drops the row. It runs before the same hash is looked up or submitted again. "Keep the current file" in the version center (P17) is such a removal: one turn clears the hold and writes the row, so a lost answer never wedges it.
 - Disabling with files queues again (`downloaded`, `renamed_at` and the rename status reset) only the rows whose files this removal takes. A release the owner rejected, deselected or held, a refused collection and a release another one replaced stay as they are.
 
 ### C. A download speaks only for itself (C10, C11, item 7)
@@ -75,9 +90,9 @@ What the owner decided lives only inside one HTTP request. The request changes t
 
 ### F. Pending torrents and submits (P5, P12, P14, P16, items 4 and 8)
 
-- Storing a resolved torrent answers which of these happened: stored, held for review, excluded by the filter, rule disabled, deselected by the owner. Retry says so.
+- Storing a resolved torrent answers which of these happened: stored, held for review, excluded by the filter, rule disabled (deleted or not active), deselected by the owner. Retry says so.
 - One builder makes a feed item from a torrent name; a queued torrent keeps its subtitle group.
-- Rows first, then submits, for every way to download (subscribe, activate, collect, re-download). An owner's pick is on the row (`queued`), so the filter does not drop it later. A torrent is downloaded once the downloader holds it, not once it took the URL. An answer never counts a card whose torrents were not accepted as done.
+- Rows first, then submits, for every way to download (subscribe, activate, collect, re-download). An owner's pick is on the row (`torrent.picked`, its own column: `queued` already means "a refused collection waits for the owner"), so no filter drops it later. It is written before the feed is fetched, on rows already stored, and cleared when the owner removes the card's files or deselects it. A torrent is downloaded once the downloader holds it, not once it took the URL. An answer never counts a card whose torrents were not accepted as done.
 
 ### G. Mikan (C7, C8)
 

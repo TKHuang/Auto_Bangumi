@@ -68,8 +68,9 @@ class RenameStatus(str, enum.Enum):
     Distinct from ``state`` (lifecycle) and ``renamed_at`` (timestamp). The
     renamer transitions through these:
 
-      * ``PENDING``  — never tried, or just had its rename status cleared
-                       (e.g. when the user changes title/season).
+      * ``PENDING``  — to be named. ``renamed_at`` says whether it was named
+                       before: NULL is never; a time is named and playable,
+                       but for an older title, season or offset of its rule.
       * ``DONE``     — rename completed successfully.
       * ``CONFLICT`` — at least one file collided with an existing name in
                        the destination folder. ``rename_conflict_target``
@@ -81,14 +82,10 @@ class RenameStatus(str, enum.Enum):
                        holds why (``RenameError``). The renamer retries it
                        on every tick, and the WebUI lists it with the
                        reason until a rename succeeds.
-      * ``OUTDATED`` — named and playable (``renamed_at`` stays), but for an
-                       older title, season or offset of its rule: the settle
-                       step moves and names it again (qBittorrent).
     """
 
     PENDING = "pending"
     DONE = "done"
-    OUTDATED = "outdated"
     CONFLICT = "conflict"
     ERROR = "error"
 
@@ -147,6 +144,10 @@ class Torrent(Base, TimestampMixin, VersionMixin):
         server_default=TorrentState.PENDING.value,
     )
     downloaded: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
+    picked: Mapped[bool] = mapped_column(
+        Boolean, nullable=False, default=False, server_default=text("0")
+    )
+    """The owner chose this very release, so its rule's filter does not drop it."""
     renamed_at: Mapped[Optional[datetime]] = mapped_column(DateTime, nullable=True)
     renamed_file_count: Mapped[Optional[int]] = mapped_column(Integer, nullable=True)
     rename_status: Mapped[RenameStatus] = mapped_column(

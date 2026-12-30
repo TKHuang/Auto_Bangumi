@@ -1,6 +1,6 @@
 """Migration 0027: what a decision still owes outside is kept. Up changes no
-row and freezes a step's scope with its plan; down refuses while anything is
-owed, and otherwise puts 0026 back."""
+row but the folder pins an edit left, and freezes a step's scope with its
+plan; down refuses while anything is owed, and otherwise puts 0026 back."""
 
 from __future__ import annotations
 
@@ -16,6 +16,7 @@ from tests.test_migrations.test_0020_file_ledger import (
     _alembic_fails,
     _connect,
     _health,
+    _insert,
     _raises,
     _seed,
 )
@@ -23,7 +24,7 @@ from tests.test_migrations.test_0021_member_kept_current import _tables, _versio
 
 BEFORE = "0026_jellyfin_titles"
 HEAD = "0027_owed_outside"
-ADDED = {"unwanted", "scope"}
+ADDED = {"unwanted", "scope", "picked"}
 
 
 def _rows(path: Path) -> dict[str, str]:
@@ -77,6 +78,36 @@ def test_0027_up_changes_no_row_and_down_puts_0026_back(tmp_path):
     _alembic(tmp_path, "downgrade", BEFORE)
 
     assert _version(db) == BEFORE and _rows(db) == before and _triggers(db) == triggers
+
+
+@pytest.mark.integration
+@pytest.mark.parametrize("root, season, pins, root_after, pins_after", [
+    pytest.param("/lib/Old", 1, ["/lib/New/Season 1"], "/lib/New", [None], id="one pinned card"),
+    pytest.param("/lib/Old", 2, ["/lib/New/Season 2", "/lib/New/Season 2/"], "/lib/New", [None, None],
+                 id="two cards pinned to one folder"),
+    pytest.param("/lib/Old", 1, ["/lib/New/Season 1", None], "/lib/Old", ["/lib/New/Season 1", None],
+                 id="the other card is still in the old folder"),
+    pytest.param("/lib/Old", 1, ["/lib/New/Season 1", "/lib/Else/Season 1"], "/lib/Old",
+                 ["/lib/New/Season 1", "/lib/Else/Season 1"], id="two folders"),
+    pytest.param("/lib/Old", 2, ["/lib/New/Season 1"], "/lib/Old", ["/lib/New/Season 1"], id="another season"),
+    pytest.param("/lib/Old", 1, ["/my/own folder"], "/lib/Old", ["/my/own folder"], id="a folder of the owner's"),
+    pytest.param("/lib/Old", 1, [None], "/lib/Old", [None], id="no pin"),
+])
+def test_0027_turns_the_pins_an_edit_left_into_the_shows_folder(
+        tmp_path, root, season, pins, root_after, pins_after):
+    db, _ = _seeded(tmp_path)
+    with closing(_connect(db)) as con, con:
+        show = _insert(con, "series", canonical_title="Pinned", normalized_title="pinned", season=season,
+                       root_path=root)
+        for pin in pins:
+            _insert(con, "bangumi", series_id=show, path_override=pin)
+
+    _alembic(tmp_path, "upgrade", HEAD)
+
+    with closing(_connect(db)) as con:
+        assert con.execute("SELECT root_path FROM series WHERE id = ?", (show,)).fetchone() == (root_after,)
+        assert [row[0] for row in con.execute(
+            "SELECT path_override FROM bangumi WHERE series_id = ? ORDER BY id", (show,))] == pins_after
 
 
 @pytest.mark.integration

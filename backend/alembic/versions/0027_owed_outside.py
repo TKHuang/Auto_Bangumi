@@ -19,12 +19,23 @@ half done (``.scratch/decide-then-do/spec.md``):
   files.
 * ``mikan_command``: a subscribe or unsubscribe sent, or about to be sent, to
   Mikan, with the local half it still owes.
+* ``torrent.picked``: the owner chose this very release, so the rule's filter
+  does not drop it before it is sent.
 
-No row changes. The downgrade refuses while anything is owed: the program of
-0026 would forget it. Rolling back is not downgrading a live database: stop
-the service and restore the pre-upgrade binary together with its cold
-database backup.
+An edit of a title or season used to pin the folder it moved to in
+``bangumi.path_override`` (qBittorrent), which also reads as "the owner's own
+folder" and turned version management off. Where every card of a show has the
+same ``<folder>/Season <season>``, that folder becomes ``series.root_path`` and
+the pins go: each card's save path stays the same. Any other pin stays. No
+other row changes.
+
+The downgrade refuses while anything is owed: the program of 0026 would
+forget it. It keeps ``root_path`` (the save paths are the same) and drops
+``picked`` (the filter decides again). Rolling back is not downgrading a live
+database: stop the service and restore the pre-upgrade binary together with
+its cold database backup.
 """
+from pathlib import PurePosixPath
 from typing import Sequence, Union
 
 import sqlalchemy as sa
@@ -68,7 +79,26 @@ def _freeze_edit(scope: str) -> None:
     op.execute(_FROZEN_EDIT.format(scope=scope))
 
 
+def _unpin_shows() -> None:
+    bind = op.get_bind()
+    shows: dict[tuple[int, int, str], list[str | None]] = {}
+    for series_id, season, root_path, pin in bind.execute(sa.text(
+        "SELECT s.id, s.season, s.root_path, b.path_override FROM series AS s JOIN bangumi AS b ON b.series_id = s.id"
+    )):
+        shows.setdefault((series_id, season, root_path), []).append(pin)
+    for (series_id, season, root_path), pins in shows.items():
+        leaf = f"Season {season}"
+        folders = {PurePosixPath(pin) if pin else PurePosixPath(root_path) / leaf for pin in pins}
+        folder = folders.pop()
+        if folders or folder.name != leaf or not any(pins):
+            continue
+        bind.execute(sa.text("UPDATE series SET root_path = :root WHERE id = :id"),
+                     {"root": str(folder.parent), "id": series_id})
+        bind.execute(sa.text("UPDATE bangumi SET path_override = NULL WHERE series_id = :id"), {"id": series_id})
+
+
 def upgrade() -> None:
+    op.add_column("torrent", sa.Column("picked", sa.Boolean(), nullable=False, server_default=sa.text("0")))
     op.add_column("download_attempt", sa.Column("unwanted", sa.Boolean(), nullable=False, server_default=sa.text("0")))
     op.add_column("ledger_step", sa.Column("scope", sa.String(), nullable=True))
     _freeze_edit(" OR NEW.scope IS NOT OLD.scope")
@@ -91,6 +121,7 @@ def upgrade() -> None:
         sa.CheckConstraint("wanted IN ('subscribed', 'unsubscribed')", name="mikan_wanted"),
         sqlite_autoincrement=True,
     )
+    _unpin_shows()
 
 
 def downgrade() -> None:
@@ -108,3 +139,4 @@ def downgrade() -> None:
     op.execute("ALTER TABLE ledger_step DROP COLUMN scope")
     _freeze_edit("")
     op.execute("ALTER TABLE download_attempt DROP COLUMN unwanted")
+    op.execute("ALTER TABLE torrent DROP COLUMN picked")
