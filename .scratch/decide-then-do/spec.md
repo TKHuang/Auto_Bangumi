@@ -78,6 +78,7 @@ What the owner decided lives only inside one HTTP request. The request changes t
 - One turn writes the whole decision about a stopped collection: it checks the pack against what the owner saw, abandons its attempts, then opens the PURGE of the files to trash. The episodes of the pack that keep REJECT semantics get their op in that turn too.
 - Files the ledger had not recorded are recorded first, and only those proven to be the download's own (`Pack.holds`). Any other file is shown as the owner's and no later PURGE takes it.
 - What stays is `inbox` under an `abandoned` attempt. The version center lists every such file (last known name, size, folder, show, episode) and offers to trash it. No new table.
+- "Download again" of a collection is the owner's pick like that of one episode (section F): a filter neither refuses it nor drops it later.
 
 ### E. Ledger (C5, C6, C12, C14, C15, items 2 and 3)
 
@@ -120,6 +121,6 @@ What the owner decided lives only inside one HTTP request. The request changes t
 
 ## Not in scope
 
-- The Mikan gaps I1-I10 the owner accepted.
+- The Mikan gaps the owner accepted (`docs/agents/mikan.md`). I3 and I5 were closed by section G.
 - The PikPak drive's own accepted gap: a task PikPak resumes after it read as stopped.
 - qBittorrent 4.x cannot list a folder, so a file the owner put there by hand under an official name is not seen; a rename onto it overwrites it. 5.0 and later are safe.
