@@ -82,6 +82,7 @@ from module.domain.show_layout import (
     name_unseen,
     plan_names,
     same_folder,
+    title_in,
 )
 from module.domain.torrent_manifest import ManifestError
 from module.repositories.bangumi import BangumiRepository
@@ -161,6 +162,9 @@ class _Unit:
     """The key of the episode slot it is in; its names tell while it is in
     none."""
     official_name: Optional[str]
+    title: Optional[str]
+    """The title of that name, when a switch put the release under it: the
+    name is the episode's, and no other release's title changes it."""
 
     @property
     def name(self) -> str:
@@ -306,6 +310,10 @@ class RenamerService:
         releases = [row.torrent.id for row in settlers.values()]
         known = await self.slots.slot_keys(releases, series_id, cards[0].season) if cards else {}
         officials = await self.slots.official_names(releases)
+        titles = {
+            release: title_in(name, (cards[0].season, known[release]))
+            for release, name in (await self.slots.names_taken_over(releases)).items() if release in known
+        }
         rows: dict[str, list[_Row]] = defaultdict(list)
         shared: list[_Row] = []
         for t in due:
@@ -320,7 +328,7 @@ class RenamerService:
         units = tuple(
             _Unit(info_hash, by_id[settlers[info_hash].torrent.bangumi_id], settlers[info_hash].torrent.id,
                   tuple(waiting), known.get(settlers[info_hash].torrent.id),
-                  officials.get(settlers[info_hash].torrent.id))
+                  officials.get(settlers[info_hash].torrent.id), titles.get(settlers[info_hash].torrent.id))
             for info_hash, waiting in rows.items()
         )
         blocked = {t.hash: by_id[t.bangumi_id].folder for t in await self.torrents.blocked_on_a_name(series_id)}
@@ -488,7 +496,8 @@ class RenamerService:
                         logger.warning("[Settle] The names in the torrent of %s cannot be read: %s", unit.name, e)
                         names[unit.hash] = TorrentNames(error=RenameError.UNPARSED)
                         continue
-                names[unit.hash] = name_files(_original_names[unit.hash], unit.name, unit.card.rule, unit.episode)
+                names[unit.hash] = name_files(
+                    _original_names[unit.hash], unit.name, unit.card.rule, unit.episode, unit.title)
         return names
 
     async def _plan_versions(

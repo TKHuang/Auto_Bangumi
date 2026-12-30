@@ -22,7 +22,7 @@ from module.domain.models.episode_version import (
 )
 from module.domain.models.torrent import RenameStatus, Torrent
 from module.repositories.episode_version import EpisodeVersionRepository
-from module.services import version_center
+from module.services import bangumi_rules, version_center
 from module.services.downloader.interface import RenameOutcome
 from module.services.renamer import RenamerService
 from module.services.show_edit import unpin_shows
@@ -370,6 +370,45 @@ async def test_subtitles_get_the_names_they_get_without_a_switch(rig):
     await is_in_use(rig, v2)
     assert set(rig.in_folder(SEASON)) == {"Show S01E06.mkv", "Show S01E06.zh.ass", "Show S01E06.zh-tw.ass"}
     assert await rig.status(v2) == ("done", None, None)
+
+
+async def test_a_release_switched_to_takes_over_the_name_of_the_episode(rig, monkeypatch):
+    """With ``pn`` the title is the release group's. The page said that the
+    file gets the name of the episode; the settle then gave it its own."""
+    monkeypatch.setattr(settings.bangumi_manage, "rename_method", "pn")
+    monkeypatch.setattr(settings.bangumi_manage, "auto_upgrade_release", False)
+    [card] = await rig.show()
+    await rig.release(card, "[Group] Raw Title - 06 [1080P]", label="one")
+    await rig.tick()
+    other = "[Group] Another Title - 06 [1080P]"
+    two = await rig.release(card, other, [f"{other}.mkv", f"{other}.sc.ass"], root="two", minutes=60, label="two")
+    await rig.tick()
+
+    await switch_to(rig, two)
+    await ticks(rig)
+
+    assert rig.in_folder(SEASON) == {"Raw Title S01E06.mkv": "two", "Raw Title S01E06.zh.ass": "two"}
+    assert await rig.status(two) == ("done", None, None)
+
+    assert (await rig.edit(card, season=2)).status_code == 200
+    await ticks(rig)
+    assert rig.in_folder("Show/Season 2") == {"Raw Title S02E06.mkv": "two", "Raw Title S02E06.zh.ass": "two"}
+
+
+async def test_a_release_nothing_was_switched_to_has_the_title_of_its_group(rig, monkeypatch):
+    """Also after the owner chose ``pn`` for files named by another method."""
+    [card] = await rig.show()
+    one = await rig.release(card, "[Group] Raw Title - 06 [1080P]", label="one")
+    await rig.tick()
+    assert set(rig.in_folder(SEASON)) == {"Show S01E06.mkv"}
+
+    monkeypatch.setattr(settings.bangumi_manage, "rename_method", "pn")
+    async with rig.maker() as s:
+        assert (await bangumi_rules.retrigger_rename(s, card)).status_code == 200
+    await ticks(rig)
+
+    assert set(rig.in_folder(SEASON)) == {"Raw Title S01E06.mkv"}
+    assert (await rig.slot(one)).official_name == "Raw Title S01E06"
 
 
 @pytest.mark.parametrize("taken", [False, True])

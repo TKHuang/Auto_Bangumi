@@ -3720,6 +3720,7 @@ class TestRealWorldFormats:
         result = parser.parse("[ANi] Title - 01v2 [1080P][WEB-DL][AAC AVC][CHT]")
         assert result.group == "ANi"
         assert result.episode == 1.0  # v2 should be stripped
+        assert result.title == "Title"
         assert result.resolution == "1080P"
 
     def test_decimal_episode(self, parser: BangumiParser):

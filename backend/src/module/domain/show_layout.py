@@ -121,12 +121,13 @@ def _edition(path: str) -> Optional[str]:
 
 
 def name_files(files: Mapping[int, str], torrent_name: Optional[str], rule: NamingRule,
-               known: Optional[str] = None) -> TorrentNames:
+               known: Optional[str] = None, title: Optional[str] = None) -> TorrentNames:
     """The names of a torrent whose ``.torrent`` lists ``files`` (index ->
     path). An only video whose own name tells no episode is read by the name
     of the torrent's folder, then by ``torrent_name``, its name in the feed.
     ``known``: the slot key of the episode its only video is already known to
-    be, whatever its names read as. The videos in folders below that one are
+    be, whatever its names read as; ``title``: the one that episode's name
+    has already, for ``pn``. The videos in folders below that one are
     menus and extras of it (``_extras``) and keep their names, with all that is
     beside them."""
     videos = tuple(i for i in sorted(files) if is_video(files[i]))
@@ -139,7 +140,7 @@ def name_files(files: Mapping[int, str], torrent_name: Optional[str], rule: Nami
         return TorrentNames(videos=videos, error=error)
     names: dict[int, str] = {}
     episode = None
-    known = known if len(videos) == 1 else None
+    known, title = (known, title) if len(videos) == 1 else (None, None)
     # An episode that is known has the offset in it already.
     reading = replace(rule, offset=0) if known else rule
     root = next(iter(files.values())).split("/")[0] if files else None
@@ -149,6 +150,8 @@ def name_files(files: Mapping[int, str], torrent_name: Optional[str], rule: Nami
             return TorrentNames(videos=videos, error=RenameError.UNPARSED)
         if known:
             episode = with_slot_key(episode, known)
+        if title:
+            episode = episode.model_copy(update={"title": title})
         names[videos[0]] = rename_path(episode, rule.title, rule.method)
     elif videos:
         pack, clash = _name_pack({i: files[i] for i in videos}, root, rule)
@@ -163,6 +166,8 @@ def name_files(files: Mapping[int, str], torrent_name: Optional[str], rule: Nami
         read = _read(files[index], reading, subtitle=True)
         if read is not None and known:
             read = with_slot_key(read, known)
+        if read is not None and title:
+            read = read.model_copy(update={"title": title})
         if read is None:
             error = error or RenameError.SUBTITLE
         else:
@@ -192,14 +197,21 @@ def name_unseen(torrent_name: str, rule: NamingRule) -> Optional[str]:
     return official_stem(episode, rule.title, rule.method) if episode is not None else None
 
 
+def title_in(name: str, place: tuple[int, str]) -> Optional[str]:
+    """The title in the official name of the episode at ``place``, its
+    ``(season, slot key)``; None when the name is not of that place."""
+    ending = slot_name("x", *place)[1:]
+    return name[:len(name) - len(ending)] if name.endswith(ending) else None
+
+
 def name_after_edit(name: str, old: tuple[int, str], title: str, new: tuple[int, str], method: str) -> str:
     """The official name of an episode once its show is called ``title`` and
     its ``(season, slot key)`` went from ``old`` to ``new``. ``pn`` keeps the
     title the release group gave."""
     if method != "pn":
         return slot_name(title, *new)
-    before, after = (slot_name("x", *place)[1:] for place in (old, new))
-    return name[:len(name) - len(before)] + after if name.endswith(before) else name
+    given = title_in(name, old)
+    return name if given is None else given + slot_name("x", *new)[1:]
 
 
 def _name_pack(videos: Mapping[int, str], root: Optional[str], rule: NamingRule

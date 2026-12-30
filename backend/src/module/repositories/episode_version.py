@@ -707,6 +707,20 @@ class EpisodeVersionRepository:
             found.update((torrent_id, name) for torrent_id, name in result.all())
         return found
 
+    async def names_taken_over(self, torrent_ids: Collection[int]) -> dict[int, str]:
+        """The official name of the episode of each of these torrents that is
+        in use since a switch: it has the name of the release before it."""
+        found: dict[int, str] = {}
+        for chunk in in_chunks(torrent_ids):
+            result = await self.session.execute(
+                select(SlotMember.torrent_id, EpisodeSlot.official_name)
+                .join(EpisodeSlot, EpisodeSlot.active_member_id == SlotMember.id)
+                .join(VersionSwap, VersionSwap.to_member_id == SlotMember.id)
+                .where(SlotMember.torrent_id.in_(chunk), VersionSwap.step == SwapStep.DONE)
+            )
+            found.update((torrent_id, name) for torrent_id, name in result.all())
+        return found
+
     async def swap_changed_files(self, series_ids: Collection[int]) -> bool:
         """A version swap of these shows is past ``requested``: it may have
         removed or renamed files by the names and keys of now."""
