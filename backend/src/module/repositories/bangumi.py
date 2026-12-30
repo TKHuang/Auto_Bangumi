@@ -585,15 +585,6 @@ class BangumiRepository:
                 )
         return True
 
-    async def record_location(self, id: int, path: str) -> None:
-        """Set the save path the files were moved to, whatever else changed."""
-        await self.session.execute(
-            update(Bangumi)
-            .where(Bangumi.id == id)
-            .values(path_override=path, version=Bangumi.version + 1)
-            .execution_options(synchronize_session=False)
-        )
-
     async def get_by_series_and_subgroup(
         self, series_id: int, mikan_subgroup_id: int
     ) -> Optional[Bangumi]:

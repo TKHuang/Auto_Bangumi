@@ -269,8 +269,6 @@ class TestDeleteRSS:
             dl.torrents_delete.assert_awaited_once()
             args, kwargs = dl.torrents_delete.call_args
             assert list(args[0]) == hashes
-            assert args[1] is mock_t.tracked_with_ownership.return_value
-            mock_t.tracked_with_ownership.assert_awaited_once_with(hashes)
             assert kwargs.get("delete_files") is True
             mock_repo.cascade_delete.assert_awaited_once_with(1, only=set())
 
@@ -1084,10 +1082,5 @@ class TestDeleteRSSFilesOwnership:
         downloader = await self._delete_rss_2(db_session)
 
         downloader.torrents_delete.assert_awaited_once()
-        hashes, tracked = downloader.torrents_delete.await_args.args
+        [hashes] = downloader.torrents_delete.await_args.args
         assert list(hashes) == [self.HASH_OWN]
-        assert [
-            (t.hash, t.save_path, await tracked.owns_folder(t)) for t in tracked.torrents
-        ] == [
-            (self.HASH_OWN, self.FOLDER, False)
-        ]

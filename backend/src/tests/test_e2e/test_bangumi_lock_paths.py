@@ -59,16 +59,16 @@ class FakeTasks:
                 self.tasks[url_hash(url)] = save_path
             return True
 
-        async def delete(hashes, tracked, delete_files):
+        async def delete(hashes, delete_files):
             for torrent_hash in hashes:
                 self.tasks.pop(torrent_hash.lower(), None)
             return True
 
-        async def move(hashes, tracked, path):
-            moved = [h for h in hashes if h.lower() in self.tasks]
-            for torrent_hash in moved:
-                self.tasks[torrent_hash.lower()] = path
-            return moved
+        async def move(hashes, path):
+            for torrent_hash in hashes:
+                if torrent_hash.lower() in self.tasks:
+                    self.tasks[torrent_hash.lower()] = path
+            return True
 
         async def info(tracked=(), status_filter=None, **_kwargs):
             return [

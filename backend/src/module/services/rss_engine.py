@@ -30,7 +30,6 @@ class BackfillResult:
     count: int = 0
     all_filtered: bool = False
     added: list[str] = field(default_factory=list)
-    save_path: str = ""
 
 
 _CHANGED = BackfillResult(
@@ -353,9 +352,7 @@ class RSSEngine:
                 f"[Engine] download_bangumi {bangumi_id}: the bangumi changed while the "
                 "downloader answered; removing what this call added"
             )
-            await undo_submitted(
-                session, downloader, dict.fromkeys(result.added, result.save_path), {bangumi_id},
-            )
+            await undo_submitted(session, downloader, result.added, {bangumi_id})
             return _CHANGED
         try:
             inserted_count = await torrent_repo.add_all_or_ignore(new_torrents)
@@ -368,10 +365,7 @@ class RSSEngine:
                 f"[Engine] download_bangumi {bangumi_id}: saving the submitted "
                 f"torrents failed, removing them from the downloader: {e}"
             )
-            await undo_submitted(
-                session, downloader, dict.fromkeys(result.added, result.save_path),
-                {bangumi_id},
-            )
+            await undo_submitted(session, downloader, result.added, {bangumi_id})
             raise
 
         return BackfillResult(
@@ -379,5 +373,4 @@ class RSSEngine:
             message=f"Downloaded {len(new_torrents)} torrents",
             count=len(new_torrents),
             added=result.added,
-            save_path=result.save_path,
         )

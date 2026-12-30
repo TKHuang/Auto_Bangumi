@@ -339,7 +339,7 @@ async def test_n7_a_rollback_delete_in_flight_keeps_the_task_another_card_submit
 
     downloader.torrents_delete.side_effect = delete
     downloader.add_torrents.side_effect = add
-    cleanup = asyncio.create_task(download_submit.undo_submitted(db_session, downloader, {h: "/a"}, {10}))
+    cleanup = asyncio.create_task(download_submit.undo_submitted(db_session, downloader, [h], {10}))
     await asyncio.wait_for(started.wait(), 2)
 
     async def submit_for_11():
@@ -376,7 +376,7 @@ async def test_n7_a_rollback_after_another_card_recorded_the_hash_keeps_its_task
         await download_submit.mark_submitted(other, 11, result)
         await other.commit()
 
-    await download_submit.undo_submitted(db_session, downloader, {h: "/a"}, {10})
+    await download_submit.undo_submitted(db_session, downloader, [h], {10})
 
     downloader.torrents_delete.assert_not_awaited()
 

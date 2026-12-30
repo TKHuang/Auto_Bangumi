@@ -12,11 +12,10 @@ from module.domain.models.bangumi import Bangumi
 from module.domain.models.rss import RSSItem
 from module.domain.models.series import Series
 from module.domain.models.torrent import Torrent, TorrentState
-from module.domain.value_objects import OwnedTorrents, ResponseModel, TrackedTorrent
+from module.domain.value_objects import ResponseModel
 from module.models import BangumiCandidate
 from module.repositories.rss import RSSRepository
 from module.services.collector import SeasonCollectorService
-from module.services.download_submit import tracked_for_rollback
 from module.services.downloader.interface import TorrentInfo
 from module.services.rss_engine import BackfillResult
 
@@ -793,37 +792,6 @@ class TestSubscribeBatch:
         assert excluded[0].state == TorrentState.EXCLUDED
 
 
-@pytest.mark.asyncio
-async def test_rollback_paths_fall_back_to_none_when_the_transaction_refuses_reads():
-    """The downloader rollback still runs, only without folder cleanup."""
-    repo = AsyncMock()
-    repo.tracked_with_ownership.side_effect = RuntimeError("transaction is inactive")
-
-    tracked = await tracked_for_rollback(repo, {"h1": "/new/Season 1"})
-
-    assert tracked.torrents == [TrackedTorrent("h1", "/new/Season 1")]
-    assert await tracked.owns_folder(TrackedTorrent("h1", "/any/Season 1")) is False
-
-
-@pytest.mark.asyncio
-async def test_rollback_paths_are_where_this_call_submitted_not_the_stored_rows():
-    """A stored row may still name an old folder; the task this call added
-    sits where it was submitted, and the downloader only deletes tasks in the
-    tracked folder."""
-    repo = AsyncMock()
-
-    async def owns(_torrent):
-        return False
-
-    repo.tracked_with_ownership.return_value = OwnedTorrents(
-        torrents=[TrackedTorrent("h1", "/old/Season 1")], owns_folder=owns
-    )
-
-    tracked = await tracked_for_rollback(repo, {"h1": "/new/Season 1"})
-
-    assert tracked.torrents == [TrackedTorrent("h1", "/new/Season 1")]
-
-
 # ---------------------------------------------------------------------------
 # Issue 10: rollback deletes only what this call sent to the downloader
 # ---------------------------------------------------------------------------
@@ -1197,33 +1165,8 @@ class TestRecreateRemovesOldTasks:
         assert mock_downloader.torrents_delete.await_args.kwargs["delete_files"] is True
 
 
-class _ExpiredTaskCloud:
-    """PikPak-like downloader whose offline tasks expired but whose folders remain.
-
-    With no task left for a hash, PikPak can only trash the files through the
-    hash's tracked save path, and only when ``owns_folder`` says so right then.
-    """
-
-    def __init__(self, *folders: str):
-        self.folders = set(folders)
-        self.deleted: list[list[str]] = []
-        self.trashed: list[str] = []
-
-    async def torrents_delete(self, hashes, tracked, delete_files=True):
-        self.deleted.append(list(hashes))
-        by_hash = {t.hash: t for t in tracked.torrents}
-        for torrent_hash in hashes:
-            torrent = by_hash.get(torrent_hash.lower())
-            if not (delete_files and torrent and torrent.save_path in self.folders):
-                continue
-            if await tracked.owns_folder(torrent):
-                self.folders.discard(torrent.save_path)
-                self.trashed.append(torrent.save_path)
-        return True
-
-
-class TestRecreateCleansExpiredTaskFiles:
-    """Issue 13 B1: the save paths come from the old rows before they are deleted."""
+class TestRecreateDeletesInTheLane:
+    """A recreate removes the old tasks while it holds the downloader lane."""
 
     FOLDER = "/mnt/Anime_Comp/Season 1"
 
@@ -1250,102 +1193,19 @@ class TestRecreateCleansExpiredTaskFiles:
             })
         return old
 
-    async def _recreate(self, session, series, rss, cloud):
+    async def _recreate(self, session, series, rss, downloader):
         with patch(
             "module.services.rss_engine.RSSEngine.download_bangumi",
             return_value=BackfillResult(ok=True, message="ok"),
         ):
             await SeasonCollectorService.subscribe_season(
-                session, cloud, _dto(series, rss.url, rss.id), delete_files=True,
+                session, downloader, _dto(series, rss.url, rss.id), delete_files=True,
                 shown=await season_shown(session, _dto(series, rss.url, rss.id)),
             )
 
     @pytest.mark.asyncio
-    async def test_trashes_the_folder_only_the_old_bangumi_used(self, async_session):
-        series = await _add_series(async_session, "Anime Comp")
-        rss = await _rss(async_session, "https://example.com/rss/comp")
-        await self._old_bangumi(async_session, series, rss, "a", "b")
-        await async_session.commit()
-        cloud = _ExpiredTaskCloud(self.FOLDER)
-
-        await self._recreate(async_session, series, rss, cloud)
-
-        assert cloud.trashed == [self.FOLDER]
-
-    @pytest.mark.asyncio
-    @pytest.mark.parametrize("other_path", [FOLDER, None])
-    async def test_keeps_a_folder_another_bangumi_of_the_series_can_use(
-        self, async_session, other_path
-    ):
-        from module.repositories.bangumi import BangumiRepository
-        from module.repositories.torrent import TorrentRepository
-
-        series = await _add_series(async_session, "Anime Comp")
-        other_rss = await _rss(async_session, "https://example.com/rss/other")
-        rss = await _rss(async_session, "https://example.com/rss/comp")
-        other = await BangumiRepository(async_session).create({
-            "series_id": series.id,
-            "group_name": "OtherGroup",
-            "rss_link": other_rss.url,
-            "rss_id": other_rss.id,
-            "filter": "",
-        })
-        await TorrentRepository(async_session).create({
-            "name": "[OtherGroup] Anime Comp o",
-            "url": "https://example.com/o.torrent",
-            "hash": "o",
-            "bangumi_id": other.id,
-            "rss_id": other_rss.id,
-            "downloaded": True,
-            "pikpak_cloud_path": other_path,
-        })
-        await self._old_bangumi(async_session, series, rss, "a")
-        await async_session.commit()
-        cloud = _ExpiredTaskCloud(self.FOLDER)
-
-        await self._recreate(async_session, series, rss, cloud)
-
-        assert cloud.trashed == []
-
-    @pytest.mark.asyncio
-    @pytest.mark.parametrize("override", [FOLDER, FOLDER + "/", FOLDER + "/Extra"])
-    async def test_keeps_a_folder_another_series_saves_into_by_hand(
-        self, async_session, override
-    ):
-        from module.repositories.bangumi import BangumiRepository
-        from module.repositories.torrent import TorrentRepository
-
-        series = await _add_series(async_session, "Anime Comp")
-        other_series = await _add_series(async_session, "Anime Other")
-        other_rss = await _rss(async_session, "https://example.com/rss/other")
-        rss = await _rss(async_session, "https://example.com/rss/comp")
-        other = await BangumiRepository(async_session).create({
-            "series_id": other_series.id,
-            "group_name": "OtherGroup",
-            "rss_link": other_rss.url,
-            "rss_id": other_rss.id,
-            "filter": "",
-            "path_override": override,
-        })
-        await TorrentRepository(async_session).create({
-            "name": "[OtherGroup] Anime Other x",
-            "url": "https://example.com/x.torrent",
-            "hash": "x",
-            "bangumi_id": other.id,
-            "rss_id": other_rss.id,
-            "downloaded": False,
-        })
-        await self._old_bangumi(async_session, series, rss, "a")
-        await async_session.commit()
-        cloud = _ExpiredTaskCloud(self.FOLDER)
-
-        await self._recreate(async_session, series, rss, cloud)
-
-        assert cloud.trashed == []
-
-    @pytest.mark.asyncio
     async def test_a_refresh_submit_started_during_the_recreate_waits_for_its_delete(
-        self, db_session
+        self, db_session, mock_downloader
     ):
         """A refresh that wants to record hash ``a`` for the new bangumi
         while the recreate removes the old bangumi's tasks waits in the
@@ -1363,8 +1223,6 @@ class TestRecreateCleansExpiredTaskFiles:
         rss = await _rss(db_session, "https://example.com/rss/comp")
         await self._old_bangumi(db_session, series, rss, "a")
         await db_session.commit()
-        cloud = _ExpiredTaskCloud(self.FOLDER)
-        real_delete = cloud.torrents_delete
         refreshes: list[asyncio.Task] = []
 
         async def refresh():
@@ -1382,17 +1240,17 @@ class TestRecreateCleansExpiredTaskFiles:
                     })
                     await other.commit()
 
-        async def delete_while_a_refresh_waits(hashes, tracked, delete_files=True):
+        async def delete_while_a_refresh_waits(hashes, delete_files=True):
             refreshes.append(asyncio.create_task(refresh()))
             await asyncio.sleep(0.05)
             assert not refreshes[0].done()
-            return await real_delete(hashes, tracked, delete_files)
+            return True
 
-        cloud.torrents_delete = delete_while_a_refresh_waits
-        await self._recreate(db_session, series, rss, cloud)
+        mock_downloader.torrents_delete.side_effect = delete_while_a_refresh_waits
+        await self._recreate(db_session, series, rss, mock_downloader)
         await refreshes[0]
 
-        assert cloud.deleted == [["a"]]
+        assert _deleted_hashes(mock_downloader) == [["a"]]
         [new] = await BangumiRepository(db_session).get_by_rss(rss.id)
         rows = await TorrentRepository(db_session).get_by_bangumi(new.id, fresh=True)
         assert [t.hash for t in rows] == ["a"]

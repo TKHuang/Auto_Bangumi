@@ -457,10 +457,7 @@ class TestDeleteManyBangumi:
             response = client.request("DELETE", "/api/v1/bangumi/delete/2", params={"file": True}, json={"shown": {}})
 
         assert response.status_code == 200, response.json()
-        dl.torrents_delete.assert_awaited_once_with(
-            ["own1111"], mock_t.tracked_with_ownership.return_value, delete_files=True
-        )
-        mock_t.tracked_with_ownership.assert_awaited_once_with(["own1111"])
+        dl.torrents_delete.assert_awaited_once_with(["own1111"], delete_files=True)
         # read once, inside the change queue
         assert [c.args for c in mock_t.get_hashes_owned_elsewhere.await_args_list] == [
             (["own1111", "shared2222"], {2}),
@@ -693,7 +690,6 @@ class TestDownloadTorrent:
                         if expect_delete_args:
                             dl.torrents_delete.assert_called_once_with(
                                 expect_delete_args[0],
-                                mock_t.tracked_with_ownership.return_value,
                                 delete_files=True,
                             )
                         else:

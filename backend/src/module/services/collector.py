@@ -12,7 +12,7 @@ from module.concurrency.rss_lock import shared_rss_locks
 from module.concurrency.seen import NETWORK_TIMEOUT, Seen, look, still
 from module.conf import settings
 from module.domain.models.torrent import Torrent
-from module.domain.value_objects import ResponseModel, TrackedTorrent, gen_save_path
+from module.domain.value_objects import ResponseModel, gen_save_path
 from module.mikan.parser import extract_mikan_ids_from_rss
 from module.models import BangumiCandidate
 from module.models.bangumi import BangumiRead
@@ -156,7 +156,7 @@ class _OldCards:
     """A feed's cards before a recreate and the tasks it removes."""
 
     choice: FeedChoice
-    tasks: list[tuple[list[str], str, list[TrackedTorrent], int]]
+    tasks: list[tuple[list[str], str]]
 
 
 async def _read_old_cards(
@@ -179,7 +179,7 @@ async def _read_old_cards(
         shared = await torrent_repo.get_hashes_owned_elsewhere(hashes, old_ids)
         mine = [h for h in hashes if TorrentRepository._norm(h) not in shared]
         if mine:
-            tasks.append((mine, bangumi.title, TorrentRepository.tracked(rows), bangumi.series_id))
+            tasks.append((mine, bangumi.title))
     await session.commit()
     return _OldCards(choice, tasks)
 
@@ -192,13 +192,10 @@ async def _delete_old_tasks(
 ) -> None:
     """Step 2 of a recreate, in the lane and outside the queue: anything but
     a confirmed delete stops the recreate before a row is deleted."""
-    torrent_repo = TorrentRepository(session)
-    for hashes, title, tracked, series_id in old.tasks:
+    for hashes, title in old.tasks:
         try:
             done = await remove_downloads(
-                session, downloader, hashes,
-                torrent_repo.deleted_with_ownership(hashes, tracked, series_id),
-                delete_files=delete_files,
+                session, downloader, hashes, delete_files=delete_files,
             )
         except (TimeoutError, DownloaderRefused) as e:
             logger.warning(f"[Collector] Removing the old downloads of {title} failed: {e!r}")
@@ -607,7 +604,7 @@ class SeasonCollectorService:
             await undo_submitted(
                 session,
                 downloader,
-                dict.fromkeys(successfully_added_hashes, save_path),
+                successfully_added_hashes,
                 {bangumi.id} if bangumi.id else set(),
             )
             if isinstance(e, _CardChanged):
@@ -652,7 +649,7 @@ class SeasonCollectorService:
         submitted are removed again, the RSS is marked Error, and the error
         is raised.
         """
-        submitted: dict[str, str] = {}
+        submitted: list[str] = []
         created_ids: set[int] = set()
 
         async with shared_rss_locks().hold(rss_id):
@@ -677,7 +674,7 @@ class SeasonCollectorService:
                             included_hashes=item.included_hashes,
                             pending_filter=item.data.filter or "",
                         )
-                        submitted.update(dict.fromkeys(result.added, result.save_path))
+                        submitted.extend(result.added)
                         outcomes[index] = replace(outcome, download=result)
                     except Exception as e:
                         if not partial:

@@ -36,7 +36,7 @@ if TYPE_CHECKING:
 
     from qbittorrentapi.torrents import TorrentDictionary
 
-    from module.domain.value_objects import OwnedTorrents, TrackedTorrent
+    from module.domain.value_objects import TrackedTorrent
 
 logger = logging.getLogger(__name__)
 
@@ -243,7 +243,6 @@ class QBittorrentDownloader:
     async def torrents_delete(
         self,
         hashes: list[str],
-        tracked: OwnedTorrents,
         delete_files: bool = True,
     ) -> bool:
         """Delete torrents from qBittorrent."""
@@ -255,23 +254,14 @@ class QBittorrentDownloader:
         return True
 
     @downloader_change
-    async def move_torrent(
-        self,
-        hashes: list[str],
-        tracked: OwnedTorrents,
-        new_location: str,
-    ) -> list[str] | None:
-        """Move torrent to a new location.
-
-        qBittorrent tracks its own paths, so there is nothing for the caller
-        to record: return no hashes.
-        """
+    async def move_torrent(self, hashes: list[str], new_location: str) -> bool:
+        """Move torrent to a new location. A failed move raises."""
         await asyncio.to_thread(
             self._client.torrents_set_location,
             new_location,
             hashes,
         )
-        return []
+        return True
 
     @downloader_read
     async def held_hashes(self, hashes: Sequence[str]) -> set[str]:

@@ -207,7 +207,7 @@ def _update_payload(row: dict, **changes) -> dict:
 @asynccontextmanager
 async def _patched_update_route():
     downloader = MagicMock()
-    downloader.move_torrent = AsyncMock(return_value=[])
+    downloader.move_torrent = AsyncMock(return_value=True)
     renamer = MagicMock()
     renamer.return_value.rename_bangumi = AsyncMock(return_value=[])
     with patch("module.services.bangumi_rules.create_downloader", return_value=downloader), \
@@ -243,7 +243,7 @@ async def test_update_writes_series_and_path_override(client):
         "data": saved,
     })
     downloader.move_torrent.assert_awaited_once()
-    assert downloader.move_torrent.await_args.args[2] == (
+    assert downloader.move_torrent.await_args.args[1] == (
         "/downloads/Sousou no Frieren (2024)/Season 3"
     )
     renamer.return_value.rename_bangumi.assert_awaited_once_with(downloader, 1)

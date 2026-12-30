@@ -24,7 +24,6 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from module.concurrency.mutation import outside_queue
 from module.domain.models.torrent import Torrent
-from module.domain.value_objects import OwnedTorrents
 from module.services.downloader.factory import path_downloader
 from module.services.downloader.interface import DownloaderProtocol
 from module.services.ledger_runtime import ledger_drive, ledger_enabled
@@ -40,7 +39,6 @@ async def remove_downloads(
     session: AsyncSession,
     downloader: DownloaderProtocol,
     hashes: Sequence[str],
-    tracked: OwnedTorrents,
     *,
     delete_files: bool,
     timeout: Optional[float] = None,
@@ -56,7 +54,7 @@ async def remove_downloads(
         return True
     if not ledger_enabled(settings):
         async with outside_queue(session, **({} if timeout is None else {"timeout": timeout})):
-            return await path_downloader(downloader).torrents_delete(hashes, tracked, delete_files=delete_files)
+            return await path_downloader(downloader).torrents_delete(hashes, delete_files=delete_files)
     if not delete_files:
         return True
     ids = list((await session.execute(select(Torrent.id).where(Torrent.hash.in_(hashes)))).scalars())

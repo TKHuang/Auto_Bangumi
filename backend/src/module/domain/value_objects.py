@@ -4,7 +4,6 @@ This module contains all pure data classes (Pydantic models, dataclasses, enums,
 that represent immutable domain concepts without database coupling.
 """
 
-from collections.abc import Awaitable, Callable, Sequence
 from dataclasses import dataclass, field
 from enum import Enum
 from typing import Optional
@@ -181,21 +180,6 @@ class TrackedTorrent:
 
     hash: str
     save_path: str
-
-
-@dataclass(frozen=True)
-class OwnedTorrents:
-    """The torrents one delete or move acts on, and where they were saved.
-
-    ``owns_folder(torrent)`` is True when no torrent outside this delete or
-    move can have files in ``torrent.save_path``. Only then may the downloader
-    act on the whole folder. It answers when awaited, so ask it right before
-    trashing or moving a folder: another subscription can save into the same
-    folder while the downloader works.
-    """
-
-    torrents: Sequence[TrackedTorrent]
-    owns_folder: Callable[[TrackedTorrent], Awaitable[bool]]
 
 
 def folder_key(path: str) -> str:

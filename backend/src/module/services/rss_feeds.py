@@ -225,11 +225,10 @@ async def _cascade_delete_files(
     hashes = await rss_repo.collect_cascade_hashes(rss_id, only=only)
     if not hashes:
         return
-    tracked = await TorrentRepository(session).tracked_with_ownership(hashes)
     await session.commit()
     downloader = create_downloader(settings)
     try:
-        done = await remove_downloads(session, downloader, hashes, tracked, delete_files=True)
+        done = await remove_downloads(session, downloader, hashes, delete_files=True)
     except TimeoutError as e:
         raise DownloaderRefused(f"The downloader did not answer the delete of {len(hashes)} torrent(s)") from e
     if not done:

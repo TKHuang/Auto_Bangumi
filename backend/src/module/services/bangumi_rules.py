@@ -171,8 +171,7 @@ async def delete_owned_tasks(
     hash_list = await owned_hashes(torrent_repo, bangumi, owner_ids)
     if not hash_list:
         return False
-    tracked = await torrent_repo.tracked_with_ownership(hash_list)
-    deleted = await remove_downloads(torrent_repo.session, downloader, hash_list, tracked, delete_files=True)
+    deleted = await remove_downloads(torrent_repo.session, downloader, hash_list, delete_files=True)
     if not deleted:
         raise DownloaderRefused(f"The downloader refused to delete {len(hash_list)} torrent(s)")
     return True
@@ -318,41 +317,25 @@ async def _update_rule(
 
         downloader = path_downloader(create_downloader(settings))
 
-        moved = None
         if "path_override" in columns:
             match_list = await owned_hashes(torrent_repo, old_data)
             if match_list:
-                tracked = await torrent_repo.tracked_with_ownership(match_list)
                 try:
                     async with outside_queue(session):
                         moved = await downloader.move_torrent(
-                            match_list, tracked, columns["path_override"],
+                            match_list, columns["path_override"],
                         )
                 except TimeoutError:
-                    moved = None
-                if moved is None:
+                    moved = False
+                if not moved:
                     # Nothing is written, so the same save names a new
                     # folder again and retries the move.
                     return _move_failed(old_data.save_path, columns["path_override"])
-                if moved:
-                    await torrent_repo.record_moved(moved, columns["path_override"])
 
         # The file move can take long; a write that landed meanwhile wins.
         if (columns or series_fields) and not await bangumi_repo.update_if_unchanged(
             old_data, BangumiPatch(**columns), SeriesPatch(**series_fields)
         ):
-            if moved and "path_override" in columns:
-                # The files are in the new folder already; record it so the
-                # rule keeps pointing at them.
-                await bangumi_repo.record_location(bangumi_id, columns["path_override"])
-                await session.commit()
-                return _version_conflict(
-                    "This bangumi was changed elsewhere while saving. Its files "
-                    f"were moved to {columns['path_override']}; the other changes "
-                    "were not saved. Reload the page and edit again.",
-                    "保存时该番剧已在别处被修改。文件已移动到 "
-                    f"{columns['path_override']}，其他修改未保存，请重新加载页面后再编辑。",
-                )
             await session.commit()
             return _version_conflict(
                 "This bangumi was changed elsewhere while saving; nothing was "

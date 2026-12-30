@@ -1120,7 +1120,7 @@ class TestRenameBangumi:
             )
         ]
         downloader.torrents_rename_file = AsyncMock(return_value=RenameOutcome.OK)
-        downloader.move_torrent = AsyncMock(return_value=["abc123"])
+        downloader.move_torrent = AsyncMock(return_value=True)
         return downloader
 
     @pytest.fixture
@@ -1309,9 +1309,7 @@ class TestRenameBangumi:
         mock_downloader.move_torrent.assert_called_once()
         call_args = mock_downloader.move_torrent.call_args[0]
         assert "abc123" in call_args[0]
-        assert call_args[2] == "/data/Bangumi/New Title/Season 2"
-        await db_session.refresh(torrent)
-        assert torrent.pikpak_cloud_path == "/data/Bangumi/New Title/Season 2"
+        assert call_args[1] == "/data/Bangumi/New Title/Season 2"
 
 
     @pytest.mark.asyncio

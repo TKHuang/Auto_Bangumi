@@ -527,10 +527,10 @@ class TestUpdateVersionRaces:
 
         entered, release = Event(), Event()
 
-        async def slow_move(hashes, tracked, path):
+        async def slow_move(hashes, path):
             entered.set()
             assert await asyncio.to_thread(release.wait, 8)
-            return list(hashes)
+            return True
 
         mock_dl.move_torrent.side_effect = slow_move
         bangumi_id = url.rsplit("/", 1)[1]
@@ -571,22 +571,11 @@ class TestUpdateVersionRaces:
         assert refresh.status_code == 200, refresh.text
         assert save.status_code == 200, save.text
         mock_dl.move_torrent.assert_awaited_once()
-        new_path = mock_dl.move_torrent.await_args.args[2]
+        new_path = mock_dl.move_torrent.await_args.args[1]
         after = client.get(f"/api/v1/bangumi/get/{bangumi_id}").json()
         assert after["poster_link"] == "posters/refresh.jpg"
         assert (after["official_title"], after["filter"]) == ("Moved Title", "slow")
         assert after["save_path"] == new_path
-        from sqlalchemy import select
-        from sqlalchemy.orm import Session
-
-        from module.database.engine import sync_engine
-        from module.domain.models.torrent import Torrent
-
-        with Session(sync_engine) as session:
-            paths = session.scalars(
-                select(Torrent.pikpak_cloud_path).where(Torrent.bangumi_id == bangumi_id)
-            ).all()
-        assert paths and set(paths) == {new_path}
 
     def test_filter_save_keeps_a_poster_refresh_made_before_it(
         self, authed_client
@@ -650,7 +639,7 @@ class TestUpdateMoveFailure:
 
         mock_dl.move_torrent.reset_mock()
         mock_dl.move_torrent.side_effect = None
-        mock_dl.move_torrent.return_value = None
+        mock_dl.move_torrent.return_value = False
         failed = client.patch(url, json=payload)
 
         assert failed.status_code == 502, failed.text
@@ -661,21 +650,17 @@ class TestUpdateMoveFailure:
         )
         assert _torrent_paths(bangumi_id) == old_paths
 
-        async def move(hashes, tracked, path):
-            return list(hashes)
-
-        mock_dl.move_torrent.side_effect = move
+        mock_dl.move_torrent.return_value = True
         retried = client.patch(url, json=payload)
 
         assert retried.status_code == 200, retried.text
         assert mock_dl.move_torrent.await_count == 2
-        new_path = mock_dl.move_torrent.await_args.args[2]
+        new_path = mock_dl.move_torrent.await_args.args[1]
         assert new_path != loaded["save_path"]
         after = client.get(f"/api/v1/bangumi/get/{bangumi_id}").json()
         assert (after["official_title"], after["save_path"], after["filter"]) == (
             "Moved Title", new_path, "kept",
         )
-        assert _torrent_paths(bangumi_id) == {new_path}
 
 
 @pytest.mark.e2e
@@ -692,14 +677,17 @@ class TestUpdateMoveKeepsNewFolder:
         loaded = get_all_bangumi(client).json()[0]
         bangumi_id = loaded["id"]
 
-        async def move(hashes, tracked, path):
-            return list(hashes)
+        folders: dict[str, str] = {}  # where the move put each task
+
+        async def move(hashes, path):
+            folders.update({h.lower(): path for h in hashes})
+            return True
 
         async def info(tracked, status_filter=None, **kwargs):
             return [
                 TorrentInfo(
                     hash=t.hash, name=t.hash, state="completed", progress=1.0,
-                    save_path=t.save_path, size=1, files=[],
+                    save_path=folders.get(t.hash, t.save_path), size=1, files=[],
                 )
                 for t in tracked
             ]
@@ -715,8 +703,8 @@ class TestUpdateMoveKeepsNewFolder:
         assert saved.status_code == 200, saved.text
         new_path = client.get(f"/api/v1/bangumi/get/{bangumi_id}").json()["save_path"]
         assert new_path != loaded["save_path"]
-        assert [c.args[2] for c in mock_dl.move_torrent.await_args_list] == [new_path]
-        assert _torrent_paths(bangumi_id) == {new_path}
+        assert [c.args[1] for c in mock_dl.move_torrent.await_args_list] == [new_path]
+        assert set(folders.values()) == {new_path}
 
 
 @pytest.mark.e2e
@@ -1167,10 +1155,10 @@ class TestUpdateVersionOnlyMovesOnChange:
         bangumi_id = loaded["id"]
         entered, release = Event(), Event()
 
-        async def slow_move(hashes, tracked, path):
+        async def slow_move(hashes, path):
             entered.set()
             assert await asyncio.to_thread(release.wait, 8)
-            return list(hashes)
+            return True
 
         mock_dl.move_torrent.side_effect = slow_move
         file = "true" if delete_files else "false"

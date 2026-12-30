@@ -117,11 +117,10 @@ async def _redownload_locked(
                 f"另一部番剧也有 {torrent_name}，删除它的文件会连带影响那部番剧，"
                 "所以没有重新下载。请在下载器里处理这个任务。",
             )
-        tracked = await torrent_repo.tracked_with_ownership([torrent_hash])
         await session.commit()
         try:
             async with outside_queue(session):
-                deleted = await downloader.torrents_delete([torrent_hash], tracked, delete_files=True)
+                deleted = await downloader.torrents_delete([torrent_hash], delete_files=True)
         except Exception as exc:
             logger.warning(f"[Redownload] Deleting the old task of {torrent_name} failed: {exc}")
             deleted = False

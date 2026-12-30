@@ -9,7 +9,7 @@ from dataclasses import dataclass, field
 from enum import Enum
 from typing import Literal, Optional, Protocol
 
-from module.domain.value_objects import OwnedTorrents, TrackedTorrent
+from module.domain.value_objects import TrackedTorrent
 
 RetireAction = Literal["trash", "delete"]
 
@@ -231,15 +231,12 @@ class PathDownloaderProtocol(DownloaderProtocol, Protocol):
     async def torrents_delete(
         self,
         hashes: list[str],
-        tracked: OwnedTorrents,
         delete_files: bool = True,
     ) -> bool:
         """Delete torrents from the downloader.
 
         Args:
             hashes: List of torrent hashes to delete.
-            tracked: Where the database says those torrents' files are, and
-                whether a torrent's whole folder may be trashed with it.
             delete_files: If True, also delete downloaded files.
 
         Returns:
@@ -247,24 +244,15 @@ class PathDownloaderProtocol(DownloaderProtocol, Protocol):
         """
         ...
 
-    async def move_torrent(
-        self,
-        hashes: list[str],
-        tracked: OwnedTorrents,
-        new_location: str,
-    ) -> list[str] | None:
+    async def move_torrent(self, hashes: list[str], new_location: str) -> bool:
         """Move torrent to a new location.
 
         Args:
             hashes: List of torrent hashes to move.
-            tracked: Where the database says those torrents' files are, and
-                whether a torrent's whole folder may be moved with it.
             new_location: New save path for the torrents.
 
         Returns:
-            The hashes whose tracked save path is now ``new_location``, so the
-            caller can record it. A downloader that tracks its own paths
-            (qBittorrent) returns []. None if the move failed.
+            True if the torrents were moved, False otherwise.
         """
         ...
 
@@ -284,11 +272,14 @@ class PathDownloaderProtocol(DownloaderProtocol, Protocol):
         (``action="trash"``) or delete it for good (``"delete"``).
 
         Acts only when ``target.folder`` is strictly below the base path and
-        holds exactly one entry named ``target.name``, a file, with
+        ``torrent``'s file there is named ``target.name``, with
         ``target.file_id`` and ``target.size`` when given. Never removes a
-        folder or a download task. Returns the outcome and the id of the file
-        it removed. Raises when the downloader cannot answer; a rerun
-        converges from wherever the last one stopped.
+        folder. qBittorrent removes a file only with its torrent: it deletes
+        ``torrent``'s download task together with the file, so it acts only
+        on a single-file torrent and answers ``UNSUPPORTED`` for any other,
+        and for an ``action`` outside ``capabilities``. Returns the outcome
+        and the id of the file it removed. Raises when the downloader cannot
+        answer; a rerun converges from wherever the last one stopped.
         """
         ...
 

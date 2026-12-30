@@ -149,14 +149,14 @@ class TestRedownloadTorrent:
 
 
 class TestUpdateRule:
-    async def test_title_change_moves_files_records_path_and_clears_rename(self, db_session):
+    async def test_title_change_moves_files_pins_the_folder_and_clears_rename(self, db_session):
         from module.api.v1 import bangumi as bangumi_api
         from module.conf import settings
         from module.models.bangumi import BangumiUpdate
 
         await _seed(db_session)
         downloader = AsyncMock()
-        downloader.move_torrent.return_value = ["aaa"]
+        downloader.move_torrent.return_value = True
         downloader.torrents_info.return_value = []
         data = BangumiUpdate(
             official_title="New Show", season=1, title_raw="Old Show",
@@ -178,11 +178,10 @@ class TestUpdateRule:
             "New Show", "/dl/New Show/Season 1",
         )
         assert downloader.method_calls[0][0] == "move_torrent"
-        hashes, _owned, path = downloader.move_torrent.await_args.args
+        hashes, path = downloader.move_torrent.await_args.args
         assert (hashes, path) == (["aaa"], "/dl/New Show/Season 1")
         db_session.expire_all()
         row = await db_session.get(Torrent, 1)
-        assert row.pikpak_cloud_path == "/dl/New Show/Season 1"
         assert row.renamed_at is None
         assert (await db_session.get(Bangumi, 1)).path_override == "/dl/New Show/Season 1"
         assert (await db_session.get(Series, 1)).canonical_title == "New Show"

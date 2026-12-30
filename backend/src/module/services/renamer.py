@@ -131,9 +131,9 @@ class RenamerService:
     ) -> list[dict[str, Any]]:
         """Rename one bangumi's torrents: READ them (``retrigger`` first
         clears their rename status), move them to the bangumi's current
-        season folder and commit where they went, then ``_rename``. No
-        write is pending while the downloader answers. In the downloader
-        lane, handing the queue back for each downloader call."""
+        season folder, then ``_rename``. No write is pending while the
+        downloader answers. In the downloader lane, handing the queue back
+        for each downloader call."""
         async with downloader_lane(cards=[bangumi_id]), serialized(self.session):
             return await self._rename_bangumi(yielding(downloader, self.session), bangumi_id, retrigger)
 
@@ -193,17 +193,12 @@ class RenamerService:
             logger.info(
                 f"[Renamer] Moving {len(hashes_to_move)} torrents to '{target_save_path}'"
             )
-            moved = await downloader.move_torrent(
-                hashes_to_move,
-                await self.torrent_repo.tracked_with_ownership(hashes_to_move),
-                target_save_path,
-            )
-            if moved is None:
+            moved = await downloader.move_torrent(hashes_to_move, target_save_path)
+            if not moved:
                 logger.error(
                     f"[Renamer] Failed to move torrents to '{target_save_path}'"
                 )
             else:
-                await self.torrent_repo.record_moved(moved, target_save_path)
                 await self.session.commit()
                 logger.info(
                     f"[Renamer] Successfully moved {len(hashes_to_move)} torrents"

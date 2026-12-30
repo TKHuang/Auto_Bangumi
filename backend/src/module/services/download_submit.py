@@ -20,7 +20,7 @@ others (RSS refresh, re-download) skip it and get ``added=[]``.
 """
 
 import logging
-from collections.abc import Sequence
+from collections.abc import Collection, Sequence
 from dataclasses import dataclass
 
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -34,7 +34,6 @@ from module.concurrency.mutation import (
 )
 from module.conf import settings
 from module.domain.models.torrent import Torrent
-from module.domain.value_objects import OwnedTorrents, TrackedTorrent
 from module.repositories.torrent import TorrentRepository
 from module.services.download_removal import remove_downloads
 from module.services.downloader.factory import path_downloader
@@ -124,34 +123,6 @@ async def mark_submitted(
         )
 
 
-async def tracked_for_rollback(
-    torrent_repo: TorrentRepository, submitted: dict[str, str]
-) -> OwnedTorrents:
-    """Where the torrents being rolled back were submitted, ``{hash: save_path}``.
-
-    The folder comes from the submit, not from stored rows: a row may still
-    name an older folder, and the downloader deletes only tasks in the
-    tracked folder. The failed transaction can refuse reads; the torrents
-    are still removed then, only without the whole-folder cleanup.
-    """
-    torrents = [
-        TrackedTorrent(hash=TorrentRepository._norm(h), save_path=path)
-        for h, path in submitted.items()
-    ]
-    try:
-        owns_folder = (
-            await torrent_repo.tracked_with_ownership(list(submitted))
-        ).owns_folder
-    except Exception as e:
-        logger.warning(f"[Submit] Could not read folder owners for rollback: {e}")
-        owns_folder = _owns_no_folder
-    return OwnedTorrents(torrents=torrents, owns_folder=owns_folder)
-
-
-async def _owns_no_folder(_torrent: TrackedTorrent) -> bool:
-    return False
-
-
 async def undo_submitted(
     session: AsyncSession,
     downloader: DownloaderProtocol,
@@ -169,31 +140,28 @@ async def undo_submitted(
     await session.rollback()
     if not submitted:
         return
+    hashes = list(dict.fromkeys(submitted))
     torrent_repo = TorrentRepository(session)
     # In the downloader lane, which every submit holds: a submit of one of
     # these hashes for another bangumi lands before this delete (and is
     # seen here as that bangumi's) or after it (and adds the task again).
     async with downloader_lane(), serialized(session):
         try:
-            shared = await torrent_repo.get_hashes_owned_elsewhere(list(submitted), owner_ids)
+            shared = await torrent_repo.get_hashes_owned_elsewhere(hashes, owner_ids)
         except Exception as e:
             logger.error(
                 f"[Submit] Could not read torrent owners, leaving "
-                f"{len(submitted)} submitted torrents in the downloader: {e}"
+                f"{len(hashes)} submitted torrents in the downloader: {e}"
             )
             return
-        owned = {
-            h: path for h, path in submitted.items()
-            if TorrentRepository._norm(h) not in shared
-        }
+        owned = [h for h in hashes if TorrentRepository._norm(h) not in shared]
         if not owned:
             return
         logger.warning(
             f"[Submit] Rolling back - removing {len(owned)} torrents from downloader"
         )
-        tracked = await tracked_for_rollback(torrent_repo, owned)
         try:
-            removed = await remove_downloads(session, downloader, list(owned), tracked, delete_files=True)
+            removed = await remove_downloads(session, downloader, owned, delete_files=True)
             if not removed:
                 logger.error("[Submit] The downloader refused to remove the rolled-back torrents")
         except Exception as cleanup_error:

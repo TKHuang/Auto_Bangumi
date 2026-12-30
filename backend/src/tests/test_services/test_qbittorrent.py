@@ -236,7 +236,6 @@ class TestQBittorrentTorrents:
         mock_qb_client.torrents_delete.return_value = None
         result = await downloader.torrents_delete(
             hashes=["abc123", "def456"],
-            tracked=[],
             delete_files=True,
         )
         assert result is True
@@ -251,7 +250,6 @@ class TestQBittorrentTorrents:
         mock_qb_client.torrents_delete.return_value = None
         result = await downloader.torrents_delete(
             hashes=["abc123"],
-            tracked=[],
             delete_files=False,
         )
         assert result is True
@@ -262,18 +260,13 @@ class TestQBittorrentTorrents:
 
     @pytest.mark.asyncio
     async def test_move_torrent(self, downloader, mock_qb_client):
-        """move_torrent sets new location and reports no path for the DB to record.
-
-        qBittorrent tracks its own paths; recording its local folder in
-        pikpak_cloud_path would send a later PikPak delete to the wrong folder.
-        """
+        """move_torrent sets new location."""
         mock_qb_client.torrents_set_location.return_value = None
         result = await downloader.move_torrent(
             hashes=["abc123"],
-            tracked=[],
             new_location="/new/path",
         )
-        assert result == []
+        assert result is True
         mock_qb_client.torrents_set_location.assert_called_once_with(
             "/new/path",
             ["abc123"],

@@ -118,7 +118,7 @@ def test_downloaders_never_touch_the_database():
     assert not found, (
         "A downloader never reads or writes the database. Take each torrent's "
         "save path from the caller as a TrackedTorrent built by TorrentRepository "
-        "(tracked, tracked_by_hashes, tracked_with_ownership):\n" + "\n".join(found)
+        "(tracked, tracked_by_hashes):\n" + "\n".join(found)
     )
 
 

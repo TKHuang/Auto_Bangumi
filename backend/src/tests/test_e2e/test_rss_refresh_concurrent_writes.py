@@ -63,16 +63,16 @@ def fake_downloader_tasks(dl):
             tasks[url.split("/")[-1].removesuffix(".torrent").lower()] = save_path
         return True
 
-    async def delete(hashes, tracked, delete_files):
+    async def delete(hashes, delete_files):
         for torrent_hash in hashes:
             tasks.pop(torrent_hash, None)
         return True
 
-    async def move(hashes, tracked, path):
-        moved = [h for h in hashes if h in tasks]
-        for torrent_hash in moved:
-            tasks[torrent_hash] = path
-        return moved
+    async def move(hashes, path):
+        for torrent_hash in hashes:
+            if torrent_hash in tasks:
+                tasks[torrent_hash] = path
+        return True
 
     dl.add_torrents.side_effect = add
     dl.torrents_delete.side_effect = delete
@@ -103,7 +103,7 @@ def test_stop_with_files_while_refresh_submits_leaves_no_task(authed_client, sto
 
 
 @pytest.mark.parametrize("redownload_first", [False, True])
-def test_move_while_refresh_submits_keeps_db_paths_equal_to_downloader(
+def test_move_while_refresh_submits_leaves_every_task_in_the_new_folder(
     authed_client, redownload_first
 ):
     client, dl, _ = authed_client
@@ -120,9 +120,10 @@ def test_move_while_refresh_submits_keeps_db_paths_equal_to_downloader(
 
     assert resp.status_code == 200
     with closing(sqlite3.connect(DB_PATH)) as db:
-        rows = db.execute("select hash, pikpak_cloud_path from torrent").fetchall()
+        rows = db.execute("select hash from torrent").fetchall()
     assert len(tasks) == len(rows) == downloaded_rows()
-    assert {h: path for h, path in rows if h in tasks} == tasks
+    new_path = client.get("/api/v1/bangumi/get/1").json()["save_path"]
+    assert set(tasks.values()) == {new_path}
 
 
 def test_one_locked_write_loses_only_its_row(authed_client):
