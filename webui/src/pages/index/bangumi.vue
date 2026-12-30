@@ -21,7 +21,6 @@ const {
   toggleSelect,
   selectAll,
   isSelected,
-  isRenaming,
   batchManage,
 } = store;
 
@@ -141,7 +140,6 @@ onBeforeRouteLeave(() => {
       <ab-edit-rule
         v-model:show="editRule.show"
         v-model:rule="editRule.item"
-        :rename-in-progress="isRenaming(editRule.item.id)"
         :ledger="ledger.mode === 'ledger'"
         :busy="ruleBusy"
         :refusal="editRule.refusal"

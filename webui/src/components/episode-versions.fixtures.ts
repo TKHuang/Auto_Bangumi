@@ -1,6 +1,7 @@
 import type {
   EpisodeDetail,
   EpisodeSlot,
+  HeldMember,
   SlotMember,
   VersionConflict,
   VersionSwap,
@@ -49,8 +50,13 @@ export function makeMember(overrides: Partial<SlotMember> = {}): SlotMember {
     hold_kind: null,
     hold_detail: null,
     can_switch: true,
+    switch_block: null,
     ...overrides,
   };
+}
+
+export function makeHeld(overrides: Partial<HeldMember> = {}): HeldMember {
+  return { ...makeMember(overrides), blocked_actions: {}, ...overrides };
 }
 
 export function makeSwap(overrides: Partial<VersionSwap> = {}): VersionSwap {
@@ -126,7 +132,7 @@ export function makeConflict(
       can_switch: false,
     }),
     held: [
-      makeMember({
+      makeHeld({
         member_id: 11,
         label: '修正版 #2',
         group_name: 'ANi',
@@ -136,7 +142,7 @@ export function makeConflict(
         file_state: 'ready',
         can_switch: false,
       }),
-      makeMember({
+      makeHeld({
         member_id: 12,
         label: '修正版 #3',
         group_name: 'ANi',
@@ -174,7 +180,7 @@ export function makeOtherLineConflict(
       can_switch: false,
     }),
     held: [
-      makeMember({
+      makeHeld({
         member_id: 21,
         label: '初版 #1',
         group_name: '弗里吉亚宫内厅字幕组&LoliHouse',

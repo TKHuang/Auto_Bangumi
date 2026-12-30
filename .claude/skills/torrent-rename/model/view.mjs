@@ -1,25 +1,33 @@
-const fileLabel = (v) => {
+const place = (v) => {
+  if (v.moving !== 0) return "搬移中";
+  if (v.folder !== v.title) return "還在舊資料夾";
   if (v.file[1] === 0) return "原始檔名";
-  if (v.file[1] !== v.title) return "舊標題的檔名";
-  if (v.file[2] !== v.offset) return "舊集數的檔名";
-  return "檔名符合規則";
+  if (v.file[1] !== v.title || v.file[2] !== v.offset) return "舊規則的檔名";
+  return "資料夾和檔名都符合規則";
 };
-const statusLabel = { pending: "待改名", done: "已改名", conflict: "名稱衝突，等你處理" };
+const statusLabel = {
+  pending: "待整理",
+  done: "已改名",
+  conflict: "等你處理",
+  error: "失敗，會自動再試",
+};
 
-export const title = "一顆已下載 torrent 的改名狀態";
+export const title = "一顆 torrent 的檔案位置、檔名和改名狀態";
 
-export const state = (v) => `${statusLabel[v.status]}／${fileLabel(v)}`;
+export const state = (v) => `${statusLabel[v.status]}／${place(v)}`;
 
 const labels = {
-  JobStarts: "排程改名開始",
-  JobRenames: "下載器改檔名",
-  JobCommits: "改名結果存檔",
   EditSaves: "你改規則並存檔",
-  Retrigger: "你按重新改名",
-  UserReads: "下載器改檔名",
-  UserRenames: "下載器改檔名",
-  UserCommits: "改名結果存檔",
-  UserReleases: "改名結果存檔",
-  RetryConflict: "你按重試衝突",
+  RenameAgain: "你按重新命名",
+  RetryConflict: "你按重試",
+  Forgotten: "種子從 qBittorrent 消失",
+  Completes: "下載完成",
+  MoveLands: "檔案搬到",
+  StepReads: "整理開始，讀規則",
+  StepMoves: "要求 qBittorrent 搬移",
+  StepNames: "要求 qBittorrent 改檔名",
+  StepLooks: "讀回實際狀況",
+  StepWrites: "結果存檔",
+  Crash: "程式中斷",
 };
 export const step = (action) => labels[action] ?? action;

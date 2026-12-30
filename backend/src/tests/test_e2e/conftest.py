@@ -19,6 +19,7 @@ from module.database.engine import DB_PATH as _DB_PATH
 from module.database.engine import engine as _async_engine
 from module.database.engine import sync_engine as _sync_engine
 from module.searcher.searcher import SearchTorrent
+from module.services.downloader.interface import DownloaderCapabilities
 
 FIXTURES_DIR = Path(__file__).parent.parent / "fixtures"
 
@@ -202,6 +203,7 @@ class FixtureSearchTorrent(MockRequestContent, SearchTorrent):
 def mock_downloader():
     """Create a fully-mocked DownloaderProtocol."""
     dl = AsyncMock()
+    dl.capabilities = DownloaderCapabilities(retire_actions=frozenset({"delete"}))
     dl.auth.return_value = True
     dl.check_host.return_value = True
     dl.add_torrents.return_value = True
@@ -210,6 +212,8 @@ def mock_downloader():
     dl.torrents_delete.return_value = True
     dl.move_torrent.return_value = True
     dl.held_hashes.return_value = set()
+    dl.held.return_value = {}
+    dl.list_folder.return_value = []
     dl.get_hash_status_map.return_value = {}
     return dl
 

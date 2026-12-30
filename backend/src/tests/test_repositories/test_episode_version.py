@@ -155,12 +155,3 @@ class TestSwaps:
         assert retry is not None
         assert [s.id for s in await repo.inflight_swaps()] == [retry.id]
         assert [s.id for s in await repo.swaps_of_slot(slot.id)] == [retry.id, swap.id]
-
-    async def test_recent_swaps_by_trigger(self, repo, db_session, world):
-        series, _, _, torrents = world
-        slot, (first, second) = await _slot_with_members(repo, series, torrents)
-        auto = await repo.create_swap(slot.id, second.id, SwapTrigger.AUTO_UPGRADE)
-        await repo.advance_swap(auto.id, SwapStep.REQUESTED, SwapStep.DONE)
-        manual = await repo.create_swap(slot.id, first.id, SwapTrigger.MANUAL_SWITCH)
-        assert [s.id for s in await repo.recent_swaps()] == [manual.id, auto.id]
-        assert [s.id for s in await repo.recent_swaps(triggers=[SwapTrigger.AUTO_UPGRADE])] == [auto.id]

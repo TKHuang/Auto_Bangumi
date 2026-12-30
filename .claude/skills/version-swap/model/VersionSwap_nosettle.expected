@@ -1,0 +1,5 @@
+# Before the fix in _requested: after an edit of the title, season or offset
+# the old file still had its old name, so the swap found nothing to retire,
+# put the new file beside it and called itself done.
+DoneRetiresTheOld fail
+KeepsSharedFile pass

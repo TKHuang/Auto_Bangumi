@@ -4,7 +4,7 @@ import { describe, expect, it } from 'vitest';
 import AbVersionConflict from './ab-version-conflict.vue';
 import {
   makeConflict,
-  makeMember,
+  makeHeld,
   makeOtherLineConflict,
 } from './episode-versions.fixtures';
 import { useMyI18n } from '@/hooks/useMyI18n';
@@ -19,7 +19,6 @@ const FILE_REMOVING = ['keep_current', 'use_this'];
 function mountConflict(
   conflict: VersionConflict,
   options: {
-    replacedAction?: 'trash' | 'delete';
     decision?: ConflictDecision | null;
     run?: ConflictRun | null;
     locked?: boolean;
@@ -28,7 +27,6 @@ function mountConflict(
   return mount(AbVersionConflict, {
     props: {
       conflict,
-      replacedAction: options.replacedAction ?? 'trash',
       decision: options.decision ?? null,
       run: options.run ?? null,
       locked: options.locked ?? false,
@@ -135,7 +133,7 @@ describe('a release of another line', () => {
     expect(left.text()).toContain('目前使用中 · 左侧');
     expect(left.text()).toContain('LoliHouse · 初版 #1');
     expect(left.get('[data-action="keep_current"]').text()).toBe(
-      '保留左侧这份（右侧移到回收站）'
+      '保留左侧这份（永久删除右侧）'
     );
     expect(left.find('[data-action="use_this"]').exists()).toBe(false);
 
@@ -151,17 +149,54 @@ describe('a release of another line', () => {
     expect(wrapper.text()).not.toContain('这类异常不提供删档按钮');
   });
 
-  it('says the right side is deleted for good under the delete setting', () => {
+  it('says a picked keep-Left deletes the right side for good', () => {
     const wrapper = mountConflict(makeOtherLineConflict(), {
-      replacedAction: 'delete',
       decision: { kind: 'keep_current' },
     });
 
-    expect(wrapper.get('[data-action="keep_current"]').text()).toContain(
-      '保留左侧这份（永久删除右侧）'
-    );
     expect(wrapper.get('[data-testid="conflict-picked"]').text()).toBe(
       '✓ 已选：保留左侧（永久删除右侧）'
+    );
+  });
+
+  it('offers no choice that must remove a file while the setting is the trash, and names the setting', () => {
+    const [held] = makeOtherLineConflict().held;
+    const blocked_actions = {
+      keep_current: 'retire_action',
+      use_this: 'retire_action',
+    } as const;
+    const wrapper = mountConflict(
+      makeOtherLineConflict({ held: [{ ...held, blocked_actions }] })
+    );
+
+    expect(actionsShown(wrapper)).toEqual(['keep_both']);
+    const why = wrapper.findAll('[data-testid="conflict-blocked"]');
+    expect(why).toHaveLength(1);
+    expect(why[0].text()).toContain(
+      '设置里「被换下的旧文件」是「移到回收站」，但 qBittorrent 没有回收站'
+    );
+  });
+
+  it('keeps the switch to the release nothing stops', () => {
+    const wrapper = mountConflict(
+      makeOtherLineConflict({
+        held: [
+          makeHeld({
+            member_id: 31,
+            blocked_actions: { use_this: 'rule_disabled' },
+          }),
+          makeHeld({ member_id: 32 }),
+        ],
+      })
+    );
+
+    expect(
+      wrapper
+        .findAll('[data-action="use_this"]')
+        .map((b) => b.attributes('data-member'))
+    ).toEqual(['32']);
+    expect(wrapper.get('[data-testid="conflict-blocked"]').text()).toContain(
+      '规则已停用'
     );
   });
 
@@ -201,7 +236,7 @@ describe('a release of another line', () => {
       wrapper.get('[data-action="use_this"]').attributes('aria-pressed')
     ).toBe('true');
     expect(wrapper.get('[data-testid="conflict-picked"]').text()).toBe(
-      '✓ 已选：改用右侧「弗里吉亚宫内厅字幕组&LoliHouse · 初版 #1」（左侧移到回收站）'
+      '✓ 已选：改用右侧「弗里吉亚宫内厅字幕组&LoliHouse · 初版 #1」（永久删除左侧）'
     );
   });
 
@@ -211,8 +246,8 @@ describe('a release of another line', () => {
         reason: 'pre_existing',
         hold_kind: 'same_line',
         held: [
-          makeMember({ member_id: 31, label: 'v2', file_state: 'ready' }),
-          makeMember({ member_id: 32, label: 'v3', file_state: 'pending' }),
+          makeHeld({ member_id: 31, label: 'v2', file_state: 'ready' }),
+          makeHeld({ member_id: 32, label: 'v3', file_state: 'pending' }),
         ],
       })
     );
@@ -221,7 +256,7 @@ describe('a release of another line', () => {
       '较新版本 · 右侧'
     );
     expect(wrapper.get('[data-action="keep_current"]').text()).toBe(
-      '保留左侧这份（右侧 2 份都移到回收站）'
+      '保留左侧这份（永久删除右侧 2 份）'
     );
     expect(wrapper.get('[data-action="keep_both"]').text()).toBe('全部都保留');
     await wrapper

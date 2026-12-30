@@ -33,7 +33,14 @@ from module.services.downloader.interface import (
     TorrentInfo,
 )
 from module.services.downloader.qbittorrent import QBittorrentDownloader
-from tests.fake_qbittorrent import MAGNET, VERSIONS, FakeClient, Files, make_torrent
+from tests.fake_qbittorrent import (
+    MAGNET,
+    VERSIONS,
+    FakeClient,
+    Files,
+    make_torrent,
+    shown,
+)
 
 FOREIGN = "foreign"
 REAL = dict((entry.split("=")[0], entry.split("=")[1:]) for entry in
@@ -110,7 +117,7 @@ class RealRig:
     async def hold(self, files: Files, folder: str, root: str | None = None) -> str:
         data, info_hash = make_torrent(files, root)
         for name, content in files:
-            self._write(folder, name, content, info_hash)
+            self._write(folder, shown(name), content, info_hash)
         self.client.torrents_add(torrent_files=[data], save_path=folder, category="Bangumi", is_paused=False,
                                  use_auto_torrent_management=False, content_layout="NoSubfolder")
         for _ in range(200):
@@ -322,6 +329,15 @@ async def test_the_release_groups_names_survive_renames_and_padding(rig, qb):
     now = {f.index: f.name for f in (await qb.held([pack]))[pack].files}
     assert names == {0: "Pack/[G] Show - 01.mkv", 1: "Pack/[G] Show - 02.mkv"}
     assert now == {0: "[G] Show - 01.mkv", 1: "Show S01E02.mkv"}
+
+
+async def test_a_name_that_is_no_utf8_still_tells_its_episode(rig, qb):
+    """qBittorrent swallows the 0 of 第01话 and lists ``__1__.mkv``."""
+    pack = await rig.hold([("第01话.mkv".encode("gbk"), os.urandom(20000)),
+                           ("[G] Show - 02.mkv", os.urandom(20000))], f"{rig.base}/Show/Season 1", root="Pack")
+
+    assert (await qb.held([pack]))[pack].files[0].name == "__1__.mkv"
+    assert await qb.original_names(pack) == {0: "Pack/\ufffd\ufffd01\ufffd\ufffd.mkv", 1: "Pack/[G] Show - 02.mkv"}
 
 
 async def test_a_retired_file_is_gone_when_it_answers(rig, qb):

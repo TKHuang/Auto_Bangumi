@@ -444,6 +444,10 @@ async def test_a_same_named_file_that_is_not_the_release_download_is_never_switc
     swap_id = await world.start("v2")
 
     await world.service().drive(swap_id)
+    assert (await world.swap(swap_id)).step == SwapStep.REQUESTED, "the settle still brings v2 back"
+    (await world.session.get(Torrent, world.torrents["v2"].id)).rename_status = RenameStatus.CONFLICT
+    await world.session.commit()
+    await world.service().drive(swap_id)
 
     swap = await world.swap(swap_id)
     assert swap.step == SwapStep.FAILED and swap.error_code == SwapError.UNSUPPORTED
@@ -545,34 +549,6 @@ async def test_keep_current_retires_the_release_own_download(world):
     assert world.cloud.retired == [(world.cloud.retired[0][0], f"{V2_NAME}.mp4")]
 
 
-async def test_qbittorrent_keeps_the_old_file_while_the_new_one_downloads_again(world):
-    """Review: a rechecked v2 at 0% still reported its full size, and v1 was deleted."""
-    from tests.test_services.test_qbittorrent_single_files import stateful_qb
-
-    def entry(torrent_hash, name, file_name, progress):
-        return {"hash": torrent_hash, "name": name, "state": "uploading" if progress == 1 else "downloading",
-                "progress": progress, "save_path": SEASON, "size": 1000,
-                "files": [{"name": file_name, "size": 1000, "progress": progress}]}
-
-    state = {V1_HASH: entry(V1_HASH, V1_NAME, f"{OFFICIAL}.mp4", 1),
-             V2_HASH: entry(V2_HASH, V2_NAME, f"{V2_NAME}.mp4", 1)}
-    service = VersionSwapService(
-        world.session, stateful_qb(state), VersionPolicy(True, True, "delete"), now=lambda: world.clock
-    )
-    [swap_id] = await service.reconcile_slots()
-    await service.advance_swap_step(swap_id)
-    state[V2_HASH] = entry(V2_HASH, V2_NAME, f"{V2_NAME}.mp4", 0)
-
-    await service.drive(swap_id)
-
-    assert (await world.swap(swap_id)).step == SwapStep.STAGED and V1_HASH in state
-
-    state[V2_HASH] = entry(V2_HASH, V2_NAME, f"{V2_NAME}.mp4", 1)
-    await service.drive(swap_id)
-
-    assert (await world.swap(swap_id)).step == SwapStep.DONE and list(state) == [V2_HASH]
-
-
 async def test_a_release_still_downloading_in_the_season_folder_is_waited_for(world):
     world.cloud.live(SEASON)[f"{V2_NAME}.mp4"].complete = False
     swap_id = await world.start("v2")
@@ -584,7 +560,8 @@ async def test_a_release_still_downloading_in_the_season_folder_is_waited_for(wo
 
 async def test_use_this_still_checks_the_file_reads_as_this_episode(world):
     """Review: "use this one" put an episode 7 file under episode 6 and retired episode 6."""
-    world.cloud.live(SEASON)[f"{V2_NAME}.mp4"].name = "[Group] Show - 07 [1080p].mp4"
+    file = world.cloud.live(SEASON)[f"{V2_NAME}.mp4"]
+    file.name = file.first_name = "[Group] Show - 07 [1080p].mp4"
     swap_id = await world.start("v2", SwapTrigger.CONFLICT_RESOLVE)
 
     await world.service().drive(swap_id)
@@ -594,8 +571,73 @@ async def test_use_this_still_checks_the_file_reads_as_this_episode(world):
     assert world.cloud.retired == [] and world.cloud.live(SEASON)[f"{OFFICIAL}.mp4"].torrent_hash == V1_HASH
 
 
+async def test_a_file_named_with_an_older_offset_is_read_by_its_groups_name(world):
+    """The offset was added to the number of the file's own official name."""
+    bangumi = await world.session.get(Bangumi, world.torrents["v2"].bangumi_id)
+    bangumi.offset = 2
+    await world.session.commit()
+    slot = await world.slot()
+    slot.episode_key, slot.official_name = "E08", "Show S01E08"
+    await world.session.commit()
+    world.cloud.live(SEASON)[f"{OFFICIAL}.mp4"].name = "Show S01E08.mp4"
+    world.cloud.live(SEASON)[f"{V2_NAME}.mp4"].name = "Show S01E08v2.mp4"
+
+    swap_id = await world.start("v2")
+    await world.service().drive(swap_id)
+
+    swap = await world.swap(swap_id)
+    assert (swap.step, swap.error_code) == (SwapStep.DONE, None)
+    assert world.cloud.live(SEASON)["Show S01E08.mp4"].torrent_hash == V2_HASH
+
+
+async def test_a_torrent_another_card_has_too_is_never_removed(world):
+    """P15: qBittorrent holds one torrent for both cards; the other one's
+    episode went with it."""
+    other = Series(canonical_title="Other", normalized_title="other", season=1, root_path="Bangumi/Other")
+    world.session.add(other)
+    await world.session.flush()
+    card = Bangumi(series_id=other.id, group_name="Group")
+    world.session.add(card)
+    await world.session.flush()
+    world.session.add(Torrent(bangumi_id=card.id, name=V1_NAME, hash=V1_HASH, url="u", downloaded=True))
+    await world.session.commit()
+    swap_id = await world.start("v2")
+
+    await world.service().drive(swap_id)
+
+    swap = await world.swap(swap_id)
+    assert (swap.step, swap.error_code) == (SwapStep.FAILED, SwapError.RETIRE_REFUSED)
+    assert world.cloud.retired == []
+    assert await retire_member_file(world.session, world.cloud, POLICY, world.members["v1"]) == "refused"
+    assert world.cloud.retired == []
+
+
+async def test_an_edit_between_the_check_and_the_write_leaves_the_swap_requested(world):
+    """The step read the show, then an edit marked it: the turn that leaves
+    ``requested`` sees that and waits for the settle."""
+    swap_id = await world.start("v2")
+    listed = world.cloud.original_names
+
+    async def edited_meanwhile(torrent_hash):
+        names = await listed(torrent_hash)
+        (await world.session.get(Torrent, world.torrents["v1"].id)).rename_status = RenameStatus.PENDING
+        await world.session.commit()
+        return names
+
+    world.cloud.original_names = edited_meanwhile
+    await world.service().drive(swap_id)
+    assert (await world.swap(swap_id)).step == SwapStep.REQUESTED and world.cloud.retired == []
+
+    world.cloud.original_names = listed
+    (await world.session.get(Torrent, world.torrents["v1"].id)).rename_status = RenameStatus.DONE
+    await world.session.commit()
+    await world.service().drive(swap_id)
+    assert (await world.swap(swap_id)).step == SwapStep.DONE
+
+
 async def test_an_assigned_episode_is_not_read_again(world):
-    world.cloud.live(SEASON)[f"{V2_NAME}.mp4"].name = "[Group] Show - 07 [1080p].mp4"
+    file = world.cloud.live(SEASON)[f"{V2_NAME}.mp4"]
+    file.name = file.first_name = "[Group] Show - 07 [1080p].mp4"
     swap_id = await world.start("v2", SwapTrigger.MANUAL_ASSIGN)
 
     await world.service().drive(swap_id)

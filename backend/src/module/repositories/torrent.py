@@ -19,10 +19,16 @@ from module.domain.ledger_states import (
     speaks_for_row,
 )
 from module.domain.models.bangumi import Bangumi
-from module.domain.models.episode_version import EpisodeSlot, SlotMember
+from module.domain.models.episode_version import (
+    EpisodeSlot,
+    MemberFileState,
+    SlotMember,
+)
 from module.domain.models.ledger import CloudFile, DownloadAttempt
+from module.domain.models.owed import DownloaderRemoval
 from module.domain.models.series import Series
 from module.domain.models.torrent import (
+    RenameError,
     RenameStatus,
     Torrent,
     TorrentState,
@@ -83,6 +89,13 @@ class _Official(NamedTuple):
     attempt_id: Optional[int]
     task_id: Optional[str]
     root_file_id: Optional[str]
+
+
+class ShowTorrent(NamedTuple):
+    """A torrent row with the show its card is of."""
+
+    torrent: Torrent
+    series_id: int
 
 
 class TorrentRepository:
@@ -620,29 +633,123 @@ class TorrentRepository:
         result = await self.session.execute(stmt)
         return list(result.scalars().all())
 
-    def _unrenamed_base_stmt(self):
-        # Conflicts are user-actionable (see RenameStatus.CONFLICT) — they MUST
-        # NOT be retried automatically, otherwise the renamer keeps hammering
-        # the downloader for a name collision the user hasn't resolved yet and
-        # the conflict status flips back to "unrenamed" forever.
-        from module.domain.models.bangumi import Bangumi
-        return (
-            select(Torrent)
-            .join(Bangumi, Bangumi.id == Torrent.bangumi_id)
-            .where(
-                and_(
-                    Torrent.renamed_at.is_(None),
-                    Torrent.state != TorrentState.EXCLUDED,
-                    Torrent.rename_status != RenameStatus.CONFLICT,
-                    Bangumi.active,
-                    ~Bangumi.deleted,
-                )
-            )
+    @staticmethod
+    def _followed(torrent, bangumi):
+        """The rows whose files the settle keeps in their show's folder under
+        their names: those of an enabled card, and those named before (the
+        episodes of a disabled card are still there to watch). Never a
+        torrent that is to be deleted."""
+        return and_(
+            torrent.hash.is_not(None),
+            torrent.state != TorrentState.EXCLUDED,
+            or_(and_(bangumi.active, ~bangumi.deleted), torrent.renamed_at.is_not(None)),
+            torrent.hash.not_in(select(DownloaderRemoval.info_hash)),
         )
 
-    async def get_unrenamed(self) -> list[Torrent]:
-        result = await self.session.execute(self._unrenamed_base_stmt())
-        return list(result.scalars().all())
+    async def _of_shows(self, *conditions) -> list[ShowTorrent]:
+        result = await self.session.execute(
+            select(Torrent, Bangumi.series_id)
+            .join(Bangumi, Bangumi.id == Torrent.bangumi_id)
+            .where(self._followed(Torrent, Bangumi), *conditions)
+            .order_by(Torrent.id)
+        )
+        return [ShowTorrent(torrent, series_id) for torrent, series_id in result.all()]
+
+    async def to_settle(self, series_id: Optional[int] = None) -> list[ShowTorrent]:
+        """What the settle still has to move or name, told by
+        ``rename_status`` alone: a ``conflict`` waits for the owner."""
+        due = Torrent.rename_status.in_([RenameStatus.PENDING, RenameStatus.ERROR])
+        return await self._of_shows(due, *([] if series_id is None else [Bangumi.series_id == series_id]))
+
+    async def blocked_on_a_name(self, series_id: int) -> list[Torrent]:
+        """The show's rows that wait for the owner to clear a name."""
+        return [row.torrent for row in await self._of_shows(
+            Bangumi.series_id == series_id, Torrent.rename_status == RenameStatus.CONFLICT,
+            Torrent.rename_conflict_target.is_not(None))]
+
+    async def settlers(self, hashes: Collection[str]) -> dict[str, ShowTorrent]:
+        """The one row that settles each torrent, of all the cards that have
+        it: the one that named it before, else the one it was sent for, else
+        the first. A row told ``shared`` never takes it back by itself."""
+        found: dict[str, ShowTorrent] = {}
+
+        def rank(row: ShowTorrent) -> tuple:
+            t = row.torrent
+            return (t.rename_error == RenameError.SHARED.value, t.renamed_at is None, not t.downloaded, t.id)
+
+        for chunk in in_chunks(hashes):
+            for row in await self._of_shows(Torrent.hash.in_(chunk)):
+                known = found.get(row.torrent.hash)
+                if known is None or rank(row) < rank(known):
+                    found[row.torrent.hash] = row
+        return found
+
+    async def release_shared(self) -> None:
+        """Rows told ``shared`` whose torrent no other card settles any more
+        are to settle again."""
+        other, card = aliased(Torrent), aliased(Bangumi)
+        settled_elsewhere = (
+            select(other.id).join(card, card.id == other.bangumi_id)
+            .where(other.hash == Torrent.hash, other.id != Torrent.id, self._followed(other, card),
+                   or_(other.rename_error.is_(None), other.rename_error != RenameError.SHARED.value))
+            .exists()
+        )
+        await self.session.execute(
+            update(Torrent)
+            .where(Torrent.rename_status == RenameStatus.CONFLICT,
+                   Torrent.rename_error == RenameError.SHARED.value, ~settled_elsewhere)
+            .values(**self._TO_SETTLE)
+            .execution_options(synchronize_session=False)
+        )
+
+    _TO_SETTLE = {
+        "rename_status": RenameStatus.PENDING, "rename_conflict_target": None, "rename_error": None,
+    }
+
+    async def ask_to_settle(self, bangumi_ids: Collection[int]) -> int:
+        """The files of these cards are to be put in place and named by the
+        rule as it is now. ``renamed_at`` stays: a file named before is there
+        to watch all along. The releases a newer one replaced have no file.
+        Returns how many downloads the settle has to look at."""
+        replaced = select(SlotMember.torrent_id).where(
+            SlotMember.torrent_id.is_not(None),
+            SlotMember.file_state.in_([MemberFileState.TRASHED, MemberFileState.MISSING]))
+        for chunk in in_chunks(bangumi_ids):
+            await self.session.execute(
+                update(Torrent)
+                .where(Torrent.bangumi_id.in_(chunk), Torrent.state != TorrentState.EXCLUDED,
+                       Torrent.id.not_in(replaced))
+                .values(**self._TO_SETTLE)
+                .execution_options(synchronize_session=False)
+            )
+        due = 0
+        for chunk in in_chunks(bangumi_ids):
+            due += len(await self._of_shows(
+                Torrent.bangumi_id.in_(chunk), Torrent.rename_status == RenameStatus.PENDING,
+                Torrent.downloaded.is_(True)))
+        return due
+
+    async def record_settled(self, row_id: int, bangumi_id: int, torrent_hash: str, **values) -> bool:
+        """Write what the settle read back, while the row is still the one it
+        settled and still waits for it."""
+        result = await self.session.execute(
+            update(Torrent)
+            .where(self._is_row(row_id, torrent_hash, bangumi_id),
+                   Torrent.rename_status.in_([RenameStatus.PENDING, RenameStatus.ERROR]))
+            .values(**values)
+            .execution_options(synchronize_session=False)
+        )
+        return result.rowcount == 1
+
+    async def download_again(self, torrent: Torrent) -> None:
+        """``torrent`` starts over: not downloaded, never named. No commit."""
+        torrent.downloaded = False
+        torrent.renamed_at = None
+        torrent.renamed_file_count = None
+        torrent.rename_status = RenameStatus.PENDING
+        torrent.rename_conflict_target = None
+        torrent.rename_error = None
+        await self.session.flush()
 
     async def get_downloadable(self) -> list[Torrent]:
         """Torrents to send to the downloader now.
@@ -832,13 +939,15 @@ class TorrentRepository:
         )
 
     async def mark_renamed(
-        self, id: int, file_count: int, cloud_path: Optional[str] = None
+        self, id: int, file_count: int, cloud_path: Optional[str] = None, *, keep_time: bool = False
     ) -> Torrent:
+        """``keep_time``: a file named before was there to watch since then."""
         torrent = await self.session.get(Torrent, id)
         if not torrent:
             raise ValueError(f"Torrent with id {id} not found")
 
-        torrent.renamed_at = datetime.now(timezone.utc)
+        if torrent.renamed_at is None or not keep_time:
+            torrent.renamed_at = datetime.now(timezone.utc)
         torrent.renamed_file_count = file_count
         torrent.rename_status = RenameStatus.DONE
         torrent.rename_conflict_target = None
@@ -849,25 +958,6 @@ class TorrentRepository:
         await self.session.flush()
         await self.session.refresh(torrent)
         return torrent
-
-    async def mark_rename_conflict(
-        self, id: int, conflict_target: str
-    ) -> None:
-        """Record that the rename hit a name collision against ``conflict_target``.
-
-        Leaves ``renamed_at`` NULL on purpose so the row doesn't pretend the
-        physical file is named correctly. Sets ``rename_status=CONFLICT`` so
-        ``_unrenamed_base_stmt`` skips it on the next cron tick — manual
-        intervention is required (delete one of the duplicates, change the
-        offset/title, then call ``clear_rename_conflict``).
-        """
-        torrent = await self.session.get(Torrent, id)
-        if not torrent:
-            raise ValueError(f"Torrent with id {id} not found")
-        torrent.rename_status = RenameStatus.CONFLICT
-        torrent.rename_conflict_target = conflict_target
-        torrent.rename_error = None
-        await self.session.flush()
 
     async def clear_rename_conflict(self, id: int) -> None:
         """Move a CONFLICT or ERROR row back to PENDING so the next rename
@@ -920,30 +1010,6 @@ class TorrentRepository:
         
         return new_hashes
 
-    async def clear_rename_status(self, bangumi_id: int) -> None:
-        # Resetting rename_status back to PENDING here is important: if a row
-        # was stuck on CONFLICT because the user had two torrents producing
-        # the same SxxExx, and the user then changed title/season/offset,
-        # the new target paths probably don't collide anymore — let the
-        # renamer retry instead of leaving the row in CONFLICT forever.
-        values: dict = {
-            "renamed_at": None,
-            "renamed_file_count": None,
-            "rename_status": RenameStatus.PENDING,
-            "rename_conflict_target": None,
-            "rename_error": None,
-        }
-        stmt = (
-            update(Torrent)
-            .where(
-                Torrent.bangumi_id == bangumi_id,
-                Torrent.state != TorrentState.EXCLUDED,
-            )
-            .values(**values)
-        )
-        await self.session.execute(stmt)
-        await self.session.flush()
-
     async def mark_downloaded(self, id: int) -> None:
         torrent = await self.session.get(Torrent, id)
         if not torrent:
@@ -974,11 +1040,6 @@ class TorrentRepository:
         )
         result = await self.session.execute(stmt)
         return result.scalars().first()
-
-    async def get_unrenamed_hashes(self) -> set[str]:
-        result = await self.session.execute(self._unrenamed_base_stmt())
-        torrents = result.scalars().all()
-        return {t.hash.lower() for t in torrents if t.hash}
 
     async def mark_downloaded_by_hash(self, hash: str, bangumi_id: int, save_path: Optional[str] = None) -> int:
         normalized = self._norm(hash)

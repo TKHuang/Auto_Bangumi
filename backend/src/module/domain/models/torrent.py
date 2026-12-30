@@ -77,7 +77,9 @@ class RenameStatus(str, enum.Enum):
                        holds the contested filename so the UI can show it
                        and the user can decide what to do (delete one of
                        the duplicates, rename with a quality suffix, etc.).
-                       The renamer will not auto-retry; the user must act.
+                       It is not tried again by itself; the user must act.
+                       With a ``rename_error`` (``NOT_HELD``, ``SHARED``)
+                       and no target it is no name that is in the way.
       * ``ERROR``    — the rename failed for another reason; ``rename_error``
                        holds why (``RenameError``). The renamer retries it
                        on every tick, and the WebUI lists it with the
@@ -96,7 +98,10 @@ class RenameError(str, enum.Enum):
     NO_MEDIA = "no_media"  # the downloader lists no video file for it
     UNPARSED = "unparsed"  # no episode number could be read from its names
     DOWNLOADER = "downloader"  # the downloader refused or failed the rename
+    MOVE = "move"  # the downloader did not move it to the show's folder
     SUBTITLE = "subtitle"  # a subtitle could not be parsed or renamed
+    NOT_HELD = "not_held"  # the downloader has the torrent no more: its file stays where it was
+    SHARED = "shared"  # a card of another show has this very torrent and names its files
 
 
 class Torrent(Base, TimestampMixin, VersionMixin):

@@ -13,14 +13,16 @@ from sqlalchemy import bindparam, delete, desc, func, select, update
 from sqlalchemy.dialects.sqlite import insert as sqlite_insert
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
-from sqlalchemy.orm import joinedload
+from sqlalchemy.orm import aliased, joinedload
 
 from module.domain.episode_versions import (
     EpisodeKey,
     HoldReason,
     ReleaseFacts,
+    RuleState,
     SlotView,
 )
+from module.domain.models.bangumi import Bangumi
 from module.domain.models.episode_version import (
     FINISHED_SWAP_STEPS,
     EpisodeSlot,
@@ -30,7 +32,7 @@ from module.domain.models.episode_version import (
     SwapTrigger,
     VersionSwap,
 )
-from module.domain.models.torrent import Torrent
+from module.domain.models.torrent import Torrent, TorrentState
 from module.repositories.batching import in_chunks
 
 _INSERT_CHUNK = 500
@@ -562,8 +564,6 @@ class EpisodeVersionRepository:
         """Slots whose active release has a vN mark, with their Season
         folder and the bangumi of their members: where a legacy ``S01E06v2``
         name can be. Rules with ``path_override`` are left out."""
-        from module.domain.models.bangumi import Bangumi
-
         result = await self.session.execute(
             select(EpisodeSlot.id, EpisodeSlot.official_name, Bangumi)
             .join(SlotMember, SlotMember.id == EpisodeSlot.active_member_id)
@@ -579,17 +579,156 @@ class EpisodeVersionRepository:
             )
         return rows
 
-    async def members_of_disabled_rules(self) -> set[int]:
-        """Members whose torrent belongs to a disabled (``deleted``) bangumi."""
-        from module.domain.models.bangumi import Bangumi
+    async def rule_states(self, torrent_ids: Collection[int]) -> dict[int, RuleState]:
+        """What the rule of each torrent says of its versions; a torrent with
+        no rule any more is absent."""
+        found: dict[int, RuleState] = {}
+        for chunk in in_chunks(torrent_ids):
+            result = await self.session.execute(
+                select(Torrent.id, Bangumi.deleted, Bangumi.path_override)
+                .join(Bangumi, Bangumi.id == Torrent.bangumi_id)
+                .where(Torrent.id.in_(chunk))
+            )
+            found.update((torrent_id, RuleState(deleted, bool(own))) for torrent_id, deleted, own in result.all())
+        return found
 
+    async def torrent_of_member(self, member_id: int) -> Optional[Torrent]:
         result = await self.session.execute(
-            select(SlotMember.id)
-            .join(Torrent, Torrent.id == SlotMember.torrent_id)
-            .join(Bangumi, Bangumi.id == Torrent.bangumi_id)
-            .where(Bangumi.deleted.is_(True))
+            select(Torrent).join(SlotMember, SlotMember.torrent_id == Torrent.id)
+            .where(SlotMember.id == member_id).execution_options(populate_existing=True))
+        return result.scalar_one_or_none()
+
+    async def others_have(self, member_id: int) -> bool:
+        """Another card has the torrent of this member too: they share one
+        download and its files."""
+        other = aliased(Torrent)
+        result = await self.session.execute(
+            select(other.id)
+            .join(Torrent, Torrent.hash == other.hash)
+            .join(SlotMember, SlotMember.torrent_id == Torrent.id)
+            .where(SlotMember.id == member_id, other.id != Torrent.id, other.bangumi_id.is_not(None),
+                   other.state != TorrentState.EXCLUDED)
+            .limit(1))
+        return result.first() is not None
+
+    async def assigned_keys(self, torrent_ids: Collection[int]) -> dict[int, str]:
+        """The episode the owner said each torrent is, for those they put in
+        its slot themselves: its names read as another one."""
+        found: dict[int, str] = {}
+        for chunk in in_chunks(torrent_ids):
+            result = await self.session.execute(
+                select(SlotMember.torrent_id, EpisodeSlot.episode_key)
+                .join(EpisodeSlot, EpisodeSlot.id == SlotMember.slot_id)
+                .join(VersionSwap, VersionSwap.to_member_id == SlotMember.id)
+                .where(SlotMember.torrent_id.in_(chunk), VersionSwap.trigger == SwapTrigger.MANUAL_ASSIGN)
+            )
+            found.update((torrent_id, key) for torrent_id, key in result.all())
+        return found
+
+    async def official_names(self, torrent_ids: Collection[int]) -> dict[int, str]:
+        """The official name (no extension) each torrent's file has or gets,
+        for those that are the active release of their episode."""
+        found: dict[int, str] = {}
+        for chunk in in_chunks(torrent_ids):
+            result = await self.session.execute(
+                select(SlotMember.torrent_id, EpisodeSlot.official_name)
+                .join(EpisodeSlot, EpisodeSlot.active_member_id == SlotMember.id)
+                .where(SlotMember.torrent_id.in_(chunk))
+            )
+            found.update((torrent_id, name) for torrent_id, name in result.all())
+        return found
+
+    async def swap_changed_files(self, series_ids: Collection[int]) -> bool:
+        """A version swap of these shows is past ``requested``: it may have
+        removed or renamed files by the names and keys of now."""
+        result = await self.session.execute(
+            select(VersionSwap.id)
+            .join(EpisodeSlot, EpisodeSlot.id == VersionSwap.slot_id)
+            .where(EpisodeSlot.series_id.in_(list(series_ids)),
+                   VersionSwap.step.not_in([SwapStep.REQUESTED, *FINISHED_SWAP_STEPS]))
+            .limit(1)
         )
-        return set(result.scalars().all())
+        return result.first() is not None
+
+    async def member_cards(self, slot_ids: Collection[int]) -> dict[int, set[int]]:
+        """The cards whose releases each slot has; a slot with none is absent."""
+        found: dict[int, set[int]] = {}
+        for chunk in in_chunks(slot_ids):
+            result = await self.session.execute(
+                select(SlotMember.slot_id, Torrent.bangumi_id)
+                .join(Torrent, Torrent.id == SlotMember.torrent_id)
+                .where(SlotMember.slot_id.in_(chunk), Torrent.bangumi_id.is_not(None),
+                       Torrent.state != TorrentState.EXCLUDED)
+                .distinct()
+            )
+            for slot_id, card in result.all():
+                found.setdefault(slot_id, set()).add(card)
+        return found
+
+    async def rekey(self, moves: Collection[tuple[int, int, str, str]]) -> None:
+        """Give each slot of ``(slot_id, season, episode_key, official_name)``
+        its new key and name; its members stay what they are in it. In two
+        writes, so a shift never meets a key another slot still has."""
+        for slot_id, *_ in moves:
+            await self.session.execute(
+                update(EpisodeSlot).where(EpisodeSlot.id == slot_id).values(episode_key=f"~{slot_id}")
+                .execution_options(synchronize_session=False))
+        for slot_id, season, key, name in moves:
+            await self.session.execute(
+                update(EpisodeSlot).where(EpisodeSlot.id == slot_id)
+                .values(season=season, episode_key=key, official_name=name, version=EpisodeSlot.version + 1,
+                        updated_at=datetime.now(timezone.utc))
+                .execution_options(synchronize_session=False))
+
+    async def leave_slots(self, torrent_ids: Collection[int]) -> None:
+        """These torrents are of another show, or count their episodes
+        another way: they leave the episodes they were releases of."""
+        for chunk in in_chunks(torrent_ids):
+            await self._take_out(list((await self.session.execute(
+                select(SlotMember.id).where(SlotMember.torrent_id.in_(chunk)))).scalars()))
+
+    async def leave_former_slots(self, series_id: int) -> None:
+        """A release is of one episode. Edits before slots were re-keyed put
+        it in a new slot and left it in the old one too: it leaves those."""
+        rows = await self.session.execute(
+            select(SlotMember.id, SlotMember.torrent_id)
+            .join(EpisodeSlot, EpisodeSlot.id == SlotMember.slot_id)
+            .where(EpisodeSlot.series_id == series_id, SlotMember.torrent_id.is_not(None),
+                   SlotMember.file_path == "")
+            .order_by(SlotMember.id)
+        )
+        latest: dict[int, int] = {}
+        former: list[int] = []
+        for member_id, torrent_id in rows.all():
+            if torrent_id in latest:
+                former.append(latest[torrent_id])
+            latest[torrent_id] = member_id
+        await self._take_out(former)
+
+    async def _take_out(self, member_ids: list[int]) -> None:
+        """Delete members with the swaps to them, and each slot left without
+        any member."""
+        plain = {"synchronize_session": False}
+        for leaving in in_chunks(member_ids):
+            slot_ids = set((await self.session.execute(
+                select(SlotMember.slot_id).where(SlotMember.id.in_(leaving)))).scalars())
+            for column in ("active_member_id", "lineage_member_id", "pinned_member_id"):
+                await self.session.execute(
+                    update(EpisodeSlot).where(getattr(EpisodeSlot, column).in_(leaving))
+                    .values(**{column: None}, version=EpisodeSlot.version + 1).execution_options(**plain))
+            await self.session.execute(
+                delete(VersionSwap).where(VersionSwap.to_member_id.in_(leaving)).execution_options(**plain))
+            await self.session.execute(
+                update(VersionSwap).where(VersionSwap.from_member_id.in_(leaving)).values(from_member_id=None)
+                .execution_options(**plain))
+            await self.delete_members(leaving)
+            has_release = select(SlotMember.id).where(SlotMember.slot_id == EpisodeSlot.id).exists()
+            empty = list((await self.session.execute(
+                select(EpisodeSlot.id).where(EpisodeSlot.id.in_(slot_ids), ~has_release))).scalars())
+            await self.session.execute(
+                delete(VersionSwap).where(VersionSwap.slot_id.in_(empty)).execution_options(**plain))
+            await self.session.execute(
+                delete(EpisodeSlot).where(EpisodeSlot.id.in_(empty)).execution_options(**plain))
 
     async def bangumi_ids_of_slot(self, slot_id: int) -> list[int]:
         """Every bangumi a member of the slot belongs to: the locks a swap takes."""
@@ -647,13 +786,4 @@ class EpisodeVersionRepository:
         result = await self.session.execute(
             stmt.order_by(desc(VersionSwap.id)).limit(limit).execution_options(populate_existing=True)
         )
-        return list(result.scalars().all())
-
-    async def recent_swaps(
-        self, limit: int = 20, triggers: Optional[Collection[SwapTrigger]] = None
-    ) -> list[VersionSwap]:
-        stmt = select(VersionSwap)
-        if triggers:
-            stmt = stmt.where(VersionSwap.trigger.in_(list(triggers)))
-        result = await self.session.execute(stmt.order_by(desc(VersionSwap.id)).limit(limit))
         return list(result.scalars().all())

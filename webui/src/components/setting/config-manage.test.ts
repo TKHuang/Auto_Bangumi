@@ -108,10 +108,10 @@ describe('version update settings', () => {
     await flushPromises();
 
     expect(wrapper.get('[data-testid="vp-qb-warning"]').text()).toContain(
-      '要让换版完成，请选「直接永久删除」'
+      '也不能手动换版；要换版，请选「直接永久删除」'
     );
     const summary = wrapper.get('[data-testid="vp-summary"]').text();
-    expect(summary).toContain('换版会在移除旧文件前停下，什么都不删');
+    expect(summary).toContain('所以不会换版，什么都不删');
     expect(summary).not.toContain('PikPak 回收站');
     expect(summary).toContain('不会自动换上');
     expect(summary).not.toContain('自动换上新版');

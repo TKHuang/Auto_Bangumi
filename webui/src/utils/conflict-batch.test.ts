@@ -5,16 +5,13 @@ import {
   runBySlot,
   sameDecision,
 } from './conflict-batch';
-import {
-  makeConflict,
-  makeMember,
-} from '@/components/episode-versions.fixtures';
+import { makeConflict, makeHeld } from '@/components/episode-versions.fixtures';
 
 const twoHeld = makeConflict({
   reason: 'pre_existing',
   hold_kind: 'same_line',
   removes_files: true,
-  held: [makeMember({ member_id: 21 }), makeMember({ member_id: 22 })],
+  held: [makeHeld({ member_id: 21 }), makeHeld({ member_id: 22 })],
   actions: ['keep_both', 'keep_current', 'use_this'],
 });
 
@@ -58,6 +55,28 @@ describe('isOffered', () => {
     expect(isOffered(makeConflict(), { kind: 'keep_current' })).toBe(false);
     expect(isOffered(twoHeld, { kind: 'use_this', memberId: 99 })).toBe(false);
     expect(isOffered(twoHeld, { kind: 'use_this', memberId: 21 })).toBe(true);
+  });
+
+  it('refuses what the settings or a disabled rule stop, for that release only', () => {
+    const blocked = makeConflict({
+      ...twoHeld,
+      held: [
+        makeHeld({
+          member_id: 21,
+          blocked_actions: {
+            keep_current: 'rule_disabled',
+            use_this: 'rule_disabled',
+          },
+        }),
+        makeHeld({ member_id: 22 }),
+      ],
+    });
+
+    expect(isOffered(blocked, { kind: 'use_this', memberId: 21 })).toBe(false);
+    expect(isOffered(blocked, { kind: 'use_this', memberId: 22 })).toBe(true);
+    // It answers every held release, so one that is stopped stops it.
+    expect(isOffered(blocked, { kind: 'keep_current' })).toBe(false);
+    expect(isOffered(blocked, { kind: 'keep_both' })).toBe(true);
   });
 });
 

@@ -49,6 +49,7 @@ from module.domain.episode_versions import (
     Standby,
     VersionPolicy,
     decide,
+    unmanaged,
 )
 from module.domain.models.bangumi import Bangumi
 from module.domain.models.episode_version import (
@@ -61,7 +62,6 @@ from module.domain.parser.analyser.bangumi_parser import BangumiParser
 from module.repositories.episode_version import EpisodeVersionRepository, release_facts
 from module.services.episode_slots import release_facts_of
 
-_NAMING_METHODS = ("advance", "pn")
 _PROBE_SUFFIX = ".mp4"
 
 
@@ -129,7 +129,7 @@ async def backfill_episode_slots(
 ) -> BackfillReport:
     """Create the slots and members for every renamed or blocked torrent; flushes, does not commit."""
     report = BackfillReport()
-    if rename_method not in _NAMING_METHODS:
+    if unmanaged(rename_method, own_folder=False):
         report.skipped["rename_method"] += 1
         return report
 
@@ -149,7 +149,7 @@ async def backfill_episode_slots(
             report.skipped["excluded"] += 1
         elif bangumi.deleted:
             report.skipped["deleted_bangumi"] += 1
-        elif bangumi.path_override:
+        elif unmanaged(rename_method, own_folder=bool(bangumi.path_override)):
             report.skipped["path_override"] += 1
         elif not torrent.name:
             report.skipped["no_name"] += 1

@@ -42,9 +42,6 @@ vi.mock('@/api/ledger', () => ({
     })),
   },
 }));
-vi.mock('@/api/config', () => ({
-  apiConfig: { getConfig: vi.fn(() => new Promise(() => undefined)) },
-}));
 vi.mock('@/hooks/useMessage', () => {
   const message = {
     success: vi.fn(),
@@ -187,7 +184,7 @@ describe('switching a version', () => {
     const dialog = wrapper.get('[data-testid="switch-confirm"]').text();
     expect(dialog).toContain('第 6 集目前用的是「修正版 #2」');
     expect(dialog).toContain('等「初版 #1」下载完成');
-    expect(dialog).toContain('移到 PikPak 回收站');
+    expect(dialog).toContain('才依设置把「修正版 #2」永久删除');
     expect(dialog).toContain('改名为 女友的朋友 S01E06');
     expect(dialog).toContain('什么都不删');
     expect(api.switchVersion).not.toHaveBeenCalled();
@@ -310,11 +307,35 @@ describe('switching a version', () => {
     const dialog = wrapper.get('[data-testid="switch-confirm"]').text();
     expect(dialog).toContain('文件还在文件夹里，不用重新下载');
     expect(dialog).toContain(
-      '确认「v2」的文件没问题后，才把「初版 #1」移到 PikPak 回收站'
+      '确认「v2」的文件没问题后，才依设置把「初版 #1」永久删除'
     );
-    expect(dialog).toContain('任何一步失败：什么都不删，继续用「初版 #1」');
+    expect(dialog).toContain('文件没通过确认：什么都不删，继续用「初版 #1」');
     expect(dialog).not.toContain('下载完成');
     expect(dialog).not.toContain('下载失败');
+  });
+
+  it('says which setting is in the way of a switch it does not offer', async () => {
+    const slot = makeSlot();
+    api.listEpisodes.mockResolvedValue([slot]);
+    api.getEpisode.mockResolvedValue({
+      slot,
+      members: [
+        makeMember({
+          file_state: 'ready',
+          can_switch: false,
+          switch_block: 'retire_action',
+        }),
+      ],
+      swaps: [],
+    });
+    const wrapper = mountPanel();
+    await expandFirst(wrapper);
+
+    const member = wrapper.get('[data-testid="member-1"]');
+    expect(member.find('[data-testid="member-switch"]').exists()).toBe(false);
+    expect(member.get('[data-testid="member-blocked"]').text()).toContain(
+      '要换版，请改选「直接永久删除」'
+    );
   });
 
   it('reloads the episode when the page was stale (409)', async () => {
@@ -400,7 +421,8 @@ describe('switching a version', () => {
         makeSwap({
           step: 'failed',
           error_code: 'name_taken',
-          retired_file_id: 'VN-file-9',
+          retired_file_id: 'hash:0',
+          retired_action: 'delete',
         }),
       ])
     );
@@ -414,8 +436,8 @@ describe('switching a version', () => {
 
     const panel = wrapper.get('[data-testid="swap-failed"]').text();
     expect(panel).toContain('上一次切换没有完成');
-    expect(panel).toContain('VN-file-9');
-    expect(panel).toContain('旧文件没有被永久删除');
+    expect(panel).toContain('旧文件已经永久删除');
+    expect(panel).not.toContain('没有删除任何文件');
 
     await wrapper.get('[data-testid="swap-retry"]').trigger('click');
     await flushPromises();
@@ -444,7 +466,7 @@ describe('switching a version', () => {
     await expandFirst(wrapper);
 
     const panel = wrapper.get('[data-testid="swap-failed"]').text();
-    expect(panel).toContain('目前的下载器不支持这种切换');
+    expect(panel).toContain('没办法做这次切换');
     expect(panel).toContain('没有删除任何文件');
   });
 
@@ -524,6 +546,32 @@ describe('switching a version', () => {
       '已恢复自动追踪最新；目前的下载器无法重新下载最新的版本，暂不切换'
     );
     expect(message.success).not.toHaveBeenCalledWith('已恢复自动追踪最新');
+  });
+
+  it('says what stops the switch when following the latest changes nothing yet', async () => {
+    const pinned = makeSlot({
+      slot_version: 6,
+      state: 'pinned',
+      pinned_member_id: 2,
+      newer_available: true,
+    });
+    api.listEpisodes.mockResolvedValue([pinned]);
+    api.getEpisode.mockResolvedValue(makeDetail(pinned));
+    api.followLatest.mockResolvedValue({
+      msg_en: '',
+      msg_zh: '',
+      data: { swap_id: null, slot_version: 7, switch_block: 'rule_disabled' },
+    });
+    const wrapper = mountPanel();
+    await expandFirst(wrapper);
+
+    await wrapper.get('[data-testid="follow-latest"]').trigger('click');
+    await flushPromises();
+
+    expect(message.warning).toHaveBeenCalledWith(
+      '已恢复自动追踪最新，但现在不会换上。这个版本或使用中版本的规则已停用。'
+    );
+    expect(message.success).not.toHaveBeenCalled();
   });
 
   it('opens the confirm for the old version when asked to switch back', async () => {

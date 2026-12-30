@@ -1,24 +1,25 @@
-"""The renamer's view of episode slots: which release a just-downloaded file
+"""The settle's view of episode slots: which release the file of a torrent
 is, and what to do with it before anything is renamed.
 
-``SlotPlanner.plan`` turns each renamable single-file torrent into a plan:
+``SlotPlanner.plan`` turns each torrent of one episode into a plan:
 
 * ``PLACE``   the slot is empty: rename to the official name, then record it
               active with its file's id (``record_named``);
-* ``ACTIVE``  it already is the slot's active release: rename as before;
+* ``ACTIVE``  it already is the slot's active release: it gets the name the
+              slot has now;
 * ``SWAP``    a newer release of the active one: a ``version_swap`` was
-              started; the rename job runs it once the renamer let go of
-              the bangumi locks, and the swap marks the torrent renamed;
+              started; the rename job runs it once the settle let go of the
+              lane, and the swap marks the torrent renamed;
 * ``STANDBY`` it fits but does not replace (older, pinned, paused, a swap in
-              flight, a downloader that cannot remove the old file the way
-              the settings ask): leave the file as it is;
+              flight, or no switch can run, ``SwitchRules``): leave the file
+              as it is;
 * ``DEFER``   another new release of an empty slot got its ``PLACE`` this
               tick: leave the file; next tick it is compared with that one;
 * ``HOLD``    held for the owner (``hold_reason``): no rename, no removal;
               the torrent is marked as a rename conflict so it stops retrying.
 
-Only releases the renamer names cleanly are managed: a rule without
-``path_override``, one media file, not a batch, ``advance`` or ``pn`` naming.
+Only the versions ``SwitchRules.unmanaged`` lets through are managed, and of
+those a torrent with one video that is no batch.
 """
 
 from __future__ import annotations
@@ -27,6 +28,7 @@ import enum
 import logging
 import posixpath
 from collections import defaultdict
+from collections.abc import Mapping
 from dataclasses import dataclass, field, replace
 from typing import TYPE_CHECKING, Optional
 
@@ -41,7 +43,8 @@ from module.domain.episode_versions import (
     ReleaseFacts,
     Replace,
     Standby,
-    VersionPolicy,
+    SwitchBlock,
+    SwitchRules,
     decide,
     hold_kind,
     release_group_key,
@@ -53,16 +56,14 @@ from module.domain.models.episode_version import (
     SlotMember,
     SwapTrigger,
 )
+from module.domain.models.torrent import Torrent
 from module.domain.parser.analyser.bangumi_parser import BangumiParser
 from module.repositories.episode_version import EpisodeVersionRepository, release_facts
 
 if TYPE_CHECKING:
     from module.domain.models.bangumi import Bangumi
-    from module.domain.models.torrent import Torrent
 
 logger = logging.getLogger(__name__)
-
-NAMING_METHODS = ("advance", "pn")
 
 
 class PlanKind(str, enum.Enum):
@@ -76,7 +77,7 @@ class PlanKind(str, enum.Enum):
 
 @dataclass(frozen=True)
 class Candidate:
-    """A completed single-file torrent the renamer is about to name ``official_path``."""
+    """A complete torrent of one video the settle is about to name ``official_path``."""
 
     torrent_id: int
     key: EpisodeKey
@@ -148,19 +149,16 @@ def release_facts_of(
 
 
 class SlotPlanner:
-    def __init__(self, session: AsyncSession, policy: VersionPolicy, can_switch: bool = True):
+    def __init__(self, session: AsyncSession, rules: SwitchRules):
         self.session = session
-        self.policy = policy
-        self.can_switch = can_switch
+        self.rules = rules
         self.repo = EpisodeVersionRepository(session)
 
-    async def plan(
-        self, candidates: list[Candidate], active_sizes: dict[EpisodeKey, int]
-    ) -> PlanResult:
+    async def plan(self, candidates: list[Candidate], sizes: Mapping[str, int]) -> PlanResult:
         """Decide every candidate and write members, holds and swaps; commits.
 
-        ``active_sizes`` is the size of the file each slot's official name
-        holds now, read from the downloader before this write.
+        ``sizes`` is the size of the video of each torrent (by info-hash) in
+        the show's folder, read from the downloader before this write.
         """
         result = PlanResult()
         groups: dict[EpisodeKey, list[Candidate]] = defaultdict(list)
@@ -173,7 +171,7 @@ class SlotPlanner:
         for key, group in groups.items():
             slot = existing.get(key)
             await self._plan_slot(
-                key, group, active_sizes.get(key), result,
+                key, group, sizes, result,
                 slot, members[slot.id] if slot is not None else None,
             )
         await self.session.commit()
@@ -183,7 +181,7 @@ class SlotPlanner:
         self,
         key: EpisodeKey,
         group: list[Candidate],
-        active_size: Optional[int],
+        sizes: Mapping[str, int],
         result: PlanResult,
         slot: Optional[EpisodeSlot] = None,
         slot_members: Optional[list[SlotMember]] = None,
@@ -202,19 +200,22 @@ class SlotPlanner:
             ):
                 undecided.append(candidate)
                 continue
-            self._plan_known(slot, member, candidate, result)
+            await self._plan_known(slot, member, candidate, result)
         if not undecided:
             return
         if slot.active_member_id is None:
             await self._fill_empty(slot, undecided, result)
         else:
-            if active_size and slot.active_member_id:
-                await self.repo.set_file_state(
-                    slot.active_member_id, MemberFileState.READY, active_size
-                )
+            in_use = next((m.torrent_id for m in slot_members if m.id == slot.active_member_id), None)
+            torrent = await self.session.get(Torrent, in_use) if in_use is not None else None
+            if torrent is not None and (size := sizes.get(torrent.hash or "")):
+                await self.repo.set_file_state(slot.active_member_id, MemberFileState.READY, size)
             await self._decide_against_active(slot, undecided, result)
 
-    def _plan_known(self, slot, member: SlotMember, candidate: Candidate, result: PlanResult) -> None:
+    async def _plan_known(self, slot, member: SlotMember, candidate: Candidate, result: PlanResult) -> None:
+        if member.file_gone:
+            # A release a newer one replaced was downloaded again.
+            await self.repo.set_file_state(member.id, MemberFileState.READY, candidate.facts.file_size)
         if member.id == slot.active_member_id:
             kind = PlanKind.ACTIVE
         elif member.hold_reason is not None:
@@ -244,7 +245,7 @@ class SlotPlanner:
                 continue
             member = await self._member(slot.id, candidate)
             facts = replace(candidate.facts, member_id=member.id)
-            decision = decide(view, facts, [], self.policy)
+            decision = decide(view, facts, [], self.rules.policy)
             if isinstance(decision, Place):
                 placed = VersionPlan(
                     PlanKind.PLACE, slot.id, member.id, candidate.official_path, file_id=candidate.file_id
@@ -276,14 +277,14 @@ class SlotPlanner:
         for candidate in undecided:
             member = await self.repo.get_member(members[candidate.torrent_id].id, fresh=True)
             if member.hold_reason is not None:
-                self._plan_known(slot, member, candidate, result)
+                await self._plan_known(slot, member, candidate, result)
                 continue
             facts = new_facts[candidate.torrent_id]
             pending = [
                 f for tid, f in new_facts.items()
                 if tid != candidate.torrent_id and f.member_id not in decided
             ] + [f for f in held_parse if f.member_id != facts.member_id]
-            decision = decide(view, facts, pending, self.policy)
+            decision = decide(view, facts, pending, self.rules.policy)
             decided.add(facts.member_id)
             await self._apply(slot.id, candidate, member, decision, result)
             view = await self.repo.slot_view(slot)
@@ -297,8 +298,8 @@ class SlotPlanner:
                     await self.repo.hold_member(held.id, decision.reason, decision.detail, held.version)
             plan = replace(plan, kind=PlanKind.HOLD, detail=decision.detail)
             result.holds.append((candidate.title, f"{decision.reason.value}：{decision.detail}"))
-        elif isinstance(decision, Replace) and not self.can_switch:
-            logger.info(f"[Versions] Torrent {candidate.torrent_id} stands by: the downloader cannot switch")
+        elif isinstance(decision, Replace) and (block := await self._switch_block(candidate, decision)):
+            logger.info(f"[Versions] Torrent {candidate.torrent_id} stands by: no switch can run ({block.value})")
         elif isinstance(decision, Replace):
             swap = await self.repo.create_swap(
                 slot_id, decision.to_member_id, SwapTrigger.AUTO_UPGRADE,
@@ -310,6 +311,12 @@ class SlotPlanner:
         elif isinstance(decision, Standby):
             logger.info(f"[Versions] Torrent {candidate.torrent_id} stands by ({decision.reason.value})")
         result.plans[candidate.torrent_id] = plan
+
+    async def _switch_block(self, candidate: Candidate, decision: Replace) -> Optional[SwitchBlock]:
+        active = await self.repo.get_member(decision.from_member_id, fresh=True)
+        active_torrent = active.torrent_id if active is not None else None
+        states = await self.repo.rule_states([t for t in (candidate.torrent_id, active_torrent) if t is not None])
+        return self.rules.block(states.get(candidate.torrent_id), states.get(active_torrent), replaces=True)
 
     async def record_named(self, plan: VersionPlan) -> None:
         """The file of ``plan`` now holds the official name: make it active,

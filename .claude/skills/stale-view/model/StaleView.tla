@@ -18,6 +18,8 @@
 (* With `ScopeLocked` it deletes only the cards it checked (`only=`);      *)
 (* without it, the cards the feed holds when it deletes.                   *)
 (*                                                                         *)
+(* With qBittorrent such an edit is one queue turn with the same checks    *)
+(* (`services/show_edit.py`) and no move that holds the card.              *)
 (* With the file ledger a card edit of title, season, year or offset moves *)
 (* the show's files (a RELOCATE op, Wave 2): `OpenEdit` is the edit popup  *)
 (* reading card 1 and its version, `EditLocation` its Apply. A request may *)

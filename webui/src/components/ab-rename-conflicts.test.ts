@@ -47,6 +47,19 @@ describe('files not renamed', () => {
     expect(wrapper.emitted('retry')).toEqual([[[11]]]);
   });
 
+  it.each([
+    ['not_held', '下载器里已经没有这个种子'],
+    ['shared', '另一部番的卡片也有同一个种子'],
+  ])('says why a %s file waits, and speaks of no taken name', (error, text) => {
+    const wrapper = mountList([
+      { ...row(13, 'conflict', error), conflict_target: null },
+    ]);
+
+    expect(wrapper.get('[data-testid="rename-error"]').text()).toContain(text);
+    expect(wrapper.text()).not.toContain('撞到的文件名');
+    expect(wrapper.findAll('.rc-group__why')).toHaveLength(0);
+  });
+
   it('names the taken file for a conflict and explains both kinds in one group', () => {
     const wrapper = mountList([row(10, 'conflict'), row(12, 'error', 'nope')]);
 

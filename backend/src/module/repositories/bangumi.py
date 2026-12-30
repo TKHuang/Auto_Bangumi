@@ -775,10 +775,14 @@ class BangumiRepository:
         result = await self.session.execute(stmt)
         return result.scalar_one_or_none()
 
-    async def list_by_series(self, series_id: int, fresh: bool = False) -> list[Bangumi]:
+    async def list_by_series(
+        self, series_id: int, fresh: bool = False, include_deleted: bool = False
+    ) -> list[Bangumi]:
         stmt = select(Bangumi).options(_WITH_SERIES).where(
-            and_(Bangumi.series_id == series_id, Bangumi.deleted == False)
-        ).execution_options(populate_existing=fresh)
+            Bangumi.series_id == series_id
+        ).order_by(Bangumi.id).execution_options(populate_existing=fresh)
+        if not include_deleted:
+            stmt = stmt.where(Bangumi.deleted == False)
         result = await self.session.execute(stmt)
         return list(result.scalars().all())
 

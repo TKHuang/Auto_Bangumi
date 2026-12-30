@@ -1,0 +1,5 @@
+# An edit during a settle step takes no lock. Without the version check in
+# the turn that writes done, the step marks the old folder and name as right.
+DoneInTheFolder fail
+DoneNamedForTheRule fail
+WatchableStays pass

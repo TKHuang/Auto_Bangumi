@@ -41,7 +41,7 @@ from qbittorrentapi.exceptions import (
 
 from module.concurrency.mutation import downloader_change, downloader_read
 from module.conf import settings
-from module.domain.torrent_manifest import parse_manifest
+from module.domain.torrent_manifest import original_paths
 from module.domain.value_objects import folder_below, folder_key
 
 from .interface import (
@@ -345,7 +345,7 @@ class QBittorrentDownloader:
     async def original_names(self, torrent_hash: str) -> dict[int, str]:
         data = await asyncio.to_thread(self._client.torrents_export, torrent_hash=torrent_hash)
         # qBittorrent counts the files it lists: no padding file has an index.
-        return dict(enumerate(f.rel_path for f in parse_manifest(data, torrent_hash).files))
+        return dict(enumerate(original_paths(data, torrent_hash)))
 
     @downloader_read
     async def get_hash_status_map(

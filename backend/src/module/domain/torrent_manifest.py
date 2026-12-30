@@ -177,27 +177,63 @@ def _is_padding(entry: dict, parts: list[str]) -> bool:
     return (isinstance(attr, bytes) and b"p" in attr) or parts[-1].startswith(_LEGACY_PADDING)
 
 
-def parse_manifest(data: bytes, expected_hash: str) -> Manifest:
-    """The files of the ``.torrent`` in ``data``, whose info-hash must be
-    ``expected_hash``. Raises ``ManifestError`` otherwise."""
+def _checked_info(data: bytes, expected_hash: str) -> tuple[dict, str]:
     want = normalize_info_hash(expected_hash)
     info, raw_info = _decode_torrent(data)
     digest = hashlib.sha1(raw_info).hexdigest()
     if digest != want:
         raise ManifestError(f"info-hash {digest} is not {want}")
-    root = _component(info.get(b"name.utf-8", info.get(b"name")))
+    return info, digest
+
+
+def _name(info: dict) -> object:
+    return info.get(b"name.utf-8", info.get(b"name"))
+
+
+def _entries(info: dict) -> list[tuple[dict, list]]:
+    """The entry and the raw path of each file of a folder torrent."""
+    entries = info[b"files"]
+    if not isinstance(entries, list) or not entries:
+        raise ManifestError("files is not a non-empty list")
+    found = []
+    for entry in entries:
+        if not isinstance(entry, dict):
+            raise ManifestError("file entry is not a dictionary")
+        path = entry.get(b"path.utf-8", entry.get(b"path"))
+        if not isinstance(path, list) or not path:
+            raise ManifestError("file path is not a non-empty list")
+        found.append((entry, path))
+    return found
+
+
+def original_paths(data: bytes, expected_hash: str) -> list[str]:
+    """The path of each file of the ``.torrent`` in ``data``, padding files
+    left out, to read an episode from. Never a path to write: bytes that are
+    no UTF-8 are replaced, and two paths may then read the same. Raises
+    ``ManifestError`` for another torrent or one that lists no files."""
+    info, _ = _checked_info(data, expected_hash)
+
+    def text(part: object) -> str:
+        if not isinstance(part, bytes):
+            raise ManifestError("path component is not a string")
+        return part.decode("utf-8", "replace")
+
+    root = text(_name(info))
+    if b"files" not in info:
+        return [root]
+    paths = [(entry, [text(part) for part in path]) for entry, path in _entries(info)]
+    return ["/".join([root, *parts]) for entry, parts in paths if not _is_padding(entry, parts)]
+
+
+def parse_manifest(data: bytes, expected_hash: str) -> Manifest:
+    """The files of the ``.torrent`` in ``data``, whose info-hash must be
+    ``expected_hash``. Raises ``ManifestError`` otherwise."""
+    info, digest = _checked_info(data, expected_hash)
+    root = _component(_name(info))
     files: list[ManifestFile] = []
     if b"files" in info:
-        entries = info[b"files"]
-        if not isinstance(entries, list) or not entries:
-            raise ManifestError("files is not a non-empty list")
         seen_paths: set[str] = set()
-        for index, entry in enumerate(entries):
-            if not isinstance(entry, dict):
-                raise ManifestError("file entry is not a dictionary")
-            raw_parts = entry.get(b"path.utf-8", entry.get(b"path"))
-            if not isinstance(raw_parts, list) or not raw_parts:
-                raise ManifestError("file path is not a non-empty list")
+        for index, (entry, raw_parts) in enumerate(_entries(info)):
             parts = [_component(part) for part in raw_parts]
             if _is_padding(entry, parts):
                 continue

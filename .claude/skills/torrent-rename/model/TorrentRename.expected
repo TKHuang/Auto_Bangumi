@@ -1,3 +1,7 @@
 TypeOK pass
-DoneNamedForTitle pass
-DoneNamedForEpisode pass
+DoneInTheFolder pass
+DoneNamedForTheRule pass
+WatchableStays pass
+NeverDone fail
+NeverDoneAfterTwoEdits fail
+NeverDoneWithoutTheTorrent fail

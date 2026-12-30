@@ -71,6 +71,10 @@ export type ResolveAction =
 
 export type ReplacedFileAction = 'trash' | 'delete';
 
+/** What stops a switch: the rule's own folder, the rename method, a disabled rule, or a trash the downloader does not have. */
+export type SwitchBlock =
+  'own_folder' | 'naming_method' | 'rule_disabled' | 'retire_action';
+
 export interface SlotSwapSummary {
   swap_id: number;
   step: SwapStep;
@@ -118,6 +122,13 @@ export interface SlotMember {
   hold_kind: HoldKind | null;
   hold_detail: string | null;
   can_switch: boolean;
+  /** Why a version that would else be offered is not. */
+  switch_block: SwitchBlock | null;
+}
+
+/** A held release, with the answers to it that something stops. */
+export interface HeldMember extends SlotMember {
+  blocked_actions: Partial<Record<ResolveAction, SwitchBlock>>;
 }
 
 export interface VersionSwap {
@@ -165,11 +176,11 @@ export interface VersionConflict {
   detail: string | null;
   removes_files: boolean;
   active: SlotMember | null;
-  held: SlotMember[];
+  held: HeldMember[];
   actions: ResolveAction[];
 }
 
-/** A torrent the renamer skipped because its official name was taken; no episode slot holds it. */
+/** A torrent whose files are not named; no episode slot holds it. */
 export interface RenameConflict {
   torrent_id: number;
   bangumi_id: number | null;
@@ -177,9 +188,12 @@ export interface RenameConflict {
   torrent_name: string;
   torrent_hash: string | null;
   conflict_target: string | null;
-  /** `conflict`: skipped on a taken name; `error`: the rename failed and is retried every run. */
+  /** `conflict`: waits for the owner; `error`: it failed and is retried every run. */
   status: 'conflict' | 'error';
-  /** Why an `error` row failed: `no_media`, `unparsed`, `downloader` or `subtitle`. */
+  /**
+   * Why (backend `RenameError`). A `conflict` has one only when it is not a
+   * taken name: `not_held` or `shared`.
+   */
   error: string | null;
 }
 
@@ -193,6 +207,8 @@ export interface SwitchResult {
   slot_version: number;
   /** follow-latest: the newest version is not in the Season folder and the downloader cannot download it again. */
   cannot_stage?: boolean;
+  /** follow-latest: what stops the switch to the newest version. */
+  switch_block?: SwitchBlock;
 }
 
 export interface ReparsedTorrent {

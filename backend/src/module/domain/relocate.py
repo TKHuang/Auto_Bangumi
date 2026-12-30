@@ -205,6 +205,13 @@ class SlotFacts:
     loose: int = 0
     """Other versions from before the ledger that may sit in the library
     with no ledger file (a member with a file ID the ledger never took)."""
+    shifts: bool = True
+    """False: only other cards have releases of it, so an offset change of
+    the edited card leaves it alone (qBittorrent; the ledger refuses one
+    while another card has downloads)."""
+
+    def key_after(self, delta: int) -> Optional[str]:
+        return shift_key(self.key, delta if self.shifts else 0)
 
 
 @dataclass(frozen=True)
@@ -257,7 +264,7 @@ def relocate_blocks(slots: Sequence[SlotFacts], *, series_season: int, delta: in
         blocks.append(Block("offset_shared", 422, "another card of this show has downloads; the episode offset "
                                                   "is shared by every card's files",
                             "多个字幕组共用这部番，不能只改其中一个的偏移"))
-    below = [s.key for s in slots if shift_key(s.key, delta) is None]
+    below = [s.key for s in slots if s.key_after(delta) is None]
     if below:
         blocks.append(Block("episode_below_one", 422,
                             f"the offset change {delta:+d} puts {', '.join(below)} at episode 0 or below",
@@ -265,7 +272,7 @@ def relocate_blocks(slots: Sequence[SlotFacts], *, series_season: int, delta: in
     seen: dict[str, str] = {}
     clashes: list[str] = []
     for s in slots:
-        to = shift_key(s.key, delta)
+        to = s.key_after(delta)
         if to is None:
             continue
         if to in seen:

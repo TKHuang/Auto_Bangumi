@@ -22,6 +22,9 @@ SINGLE_SHAPE = "single"
 SILENT_REPOST_MAX_SIZE_CHANGE = 0.10
 UNKNOWN_GROUP = "unknown"
 """The group name a rule gets when none was read (``Bangumi.group_name`` default)."""
+NAMING_METHODS = ("advance", "pn")
+"""The rename methods that give a file a name of its own. With any other the
+files keep the names they have, so no two releases compete for one."""
 _TAG_NOT_GROUP = re.compile(
     r"\d{3,4}[pi]|\d{3,4}x\d{3,4}|[248]k|[fu]?hd|web-?(?:dl|rip)|bd(?:rip)?|hevc|avc|x26[45]|aac|mp4|mkv",
     re.IGNORECASE,
@@ -135,6 +138,70 @@ class VersionPolicy:
     auto_upgrade_release: bool
     auto_upgrade_silent_repost: bool
     retire_action: Literal["trash", "delete"]
+
+
+class SwitchBlock(str, Enum):
+    """Why AutoBangumi does not switch between the versions of an episode."""
+
+    OWN_FOLDER = "own_folder"
+    NAMING_METHOD = "naming_method"
+    RULE_DISABLED = "rule_disabled"
+    RETIRE_ACTION = "retire_action"
+    """The settings ask for the recycle bin, and the downloader has none."""
+
+
+class RuleState(NamedTuple):
+    """What the rule of a release says of switching to or from it."""
+
+    disabled: bool
+    own_folder: bool
+
+
+def unmanaged(method: str, own_folder: bool) -> Optional[SwitchBlock]:
+    """Why AutoBangumi keeps no versions of an episode of this rule, or None."""
+    if own_folder:
+        return SwitchBlock.OWN_FOLDER
+    return None if method in NAMING_METHODS else SwitchBlock.NAMING_METHOD
+
+
+@dataclass(frozen=True)
+class SwitchRules:
+    """The one verdict on switching the versions of an episode. The slot
+    plan, the version center and the swap all ask it; the first fill of the
+    slots asks ``unmanaged`` alone."""
+
+    policy: VersionPolicy
+    method: str
+    retire_actions: frozenset[str]
+    """How the downloader can remove one file (``DownloaderCapabilities``)."""
+
+    def unmanaged(self, own_folder: bool) -> Optional[SwitchBlock]:
+        return unmanaged(self.method, own_folder)
+
+    def cannot_retire(self) -> Optional[SwitchBlock]:
+        return None if self.policy.retire_action in self.retire_actions else SwitchBlock.RETIRE_ACTION
+
+    def block(self, to: Optional[RuleState], active: Optional[RuleState], *, replaces: bool) -> Optional[SwitchBlock]:
+        """What stops a switch to a release of the rule ``to`` (None: it has
+        none any more), or None. ``replaces``: a release of the rule
+        ``active`` holds the episode's name and is removed for it."""
+        if to is None or to.disabled or (active is not None and active.disabled):
+            return SwitchBlock.RULE_DISABLED
+        return self.unmanaged(to.own_folder) or (self.cannot_retire() if replaces else None)
+
+    def action_block(
+        self, action: ConflictAction, held: Optional[RuleState], active: Optional[RuleState], *, replaces: bool
+    ) -> Optional[SwitchBlock]:
+        """What stops this answer to a held release of the rule ``held``."""
+        if action is ConflictAction.USE_THIS:
+            return self.block(held, active, replaces=replaces)
+        if action is ConflictAction.ASSIGN_EPISODE:
+            return self.block(held, None, replaces=False)
+        if action is ConflictAction.KEEP_CURRENT:
+            if held is None:
+                return SwitchBlock.RULE_DISABLED
+            return SwitchBlock.OWN_FOLDER if held.own_folder else self.cannot_retire()
+        return None
 
 
 class SlotPointers(Protocol):

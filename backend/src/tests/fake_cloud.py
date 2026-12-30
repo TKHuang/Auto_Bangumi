@@ -18,6 +18,8 @@ from module.domain.value_objects import folder_below, folder_key
 from module.services.downloader.interface import (
     DownloaderCapabilities,
     FileIdentity,
+    HeldFile,
+    HeldTorrent,
     RenameOutcome,
     RetireOutcome,
     TorrentFile,
@@ -36,6 +38,8 @@ class CloudFile:
     name: str
     size: int
     torrent_hash: str
+    first_name: str
+    """What the ``.torrent`` calls it."""
     state: str = "live"
     complete: bool = True
 
@@ -51,10 +55,15 @@ class FakeCloud:
         self.crash_at: Optional[int] = None
         self._next = 0
 
-    def put(self, folder: str, name: str, torrent_hash: str, size: int = 1000) -> str:
+    def put(
+        self, folder: str, name: str, torrent_hash: str, size: int = 1000, *, first_name: Optional[str] = None
+    ) -> str:
+        """``first_name``: the name the release group gave a file that was
+        renamed since."""
         self._next += 1
         file_id = f"f{self._next}"
-        self.files[file_id] = CloudFile(file_id, folder_key(folder), name, size, torrent_hash.lower())
+        self.files[file_id] = CloudFile(
+            file_id, folder_key(folder), name, size, torrent_hash.lower(), first_name or name)
         return file_id
 
     def live(self, folder: str) -> dict[str, CloudFile]:
@@ -87,6 +96,44 @@ class FakeCloud:
                     files=[TorrentFile(name=f.name, size=f.size, path=f.name) for f in files],
                 ))
         return infos
+
+    def _of(self, torrent_hash: str) -> list[CloudFile]:
+        """The files of one torrent, in the order they were put."""
+        return [f for f in self.files.values() if f.state == "live" and f.torrent_hash == torrent_hash.lower()]
+
+    @downloader_read
+    async def held(self, hashes):
+        found = {}
+        for torrent_hash in {h.lower() for h in hashes}:
+            files = self._of(torrent_hash)
+            if files:
+                found[torrent_hash] = HeldTorrent(
+                    hash=torrent_hash, folder=files[0].folder, complete=all(f.complete for f in files),
+                    moving=False,
+                    files=tuple(HeldFile(i, f.name, f.size) for i, f in enumerate(files)),
+                )
+        return found
+
+    @downloader_read
+    async def held_hashes(self, hashes):
+        return {h.lower() for h in hashes if self._of(h)}
+
+    @downloader_read
+    async def original_names(self, torrent_hash):
+        return {i: f.first_name for i, f in enumerate(self._of(torrent_hash))}
+
+    @downloader_change
+    async def move_torrent(self, hashes, new_location):
+        moved = True
+        for torrent_hash in hashes:
+            files = self._of(torrent_hash)
+            if {f.name for f in files if f.folder != folder_key(new_location)} & set(self.live(new_location)):
+                moved = False
+                continue
+            for file in files:
+                file.folder = folder_key(new_location)
+        self._changed()
+        return moved
 
     @downloader_change
     async def torrents_rename_file(self, torrent, old_path, new_path):

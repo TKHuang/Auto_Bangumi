@@ -5,7 +5,6 @@ import type {
   VersionConflict,
   VersionSwapRecord,
 } from '#/episode-version';
-import { initConfig } from '#/config';
 import LedgerCenter from '@/components/ledger/ledger-center.vue';
 import {
   type ConflictDecision,
@@ -13,7 +12,7 @@ import {
   conflictKey,
   decisionRemovesFiles,
 } from '@/utils/conflict-batch';
-import { formatLocalTime } from '@/utils/episode-versions';
+import { formatLocalTime, oldFileKey } from '@/utils/episode-versions';
 import type { PickedConflict } from '@/store/versionCenter';
 
 definePage({ name: 'Version Center' });
@@ -37,15 +36,10 @@ const {
   retrying,
   selected,
 } = storeToRefs(store);
-const configStore = useConfigStore();
-const { config } = storeToRefs(configStore);
 // PikPak keeps versions in the file ledger; qBittorrent in version swaps.
 const ledger = useLedgerStore();
 const { mode, loading: ledgerLoading } = storeToRefs(ledger);
 
-const replacedAction = computed(
-  () => config.value.bangumi_manage.replaced_file_action ?? 'trash'
-);
 const deletedCount = computed(
   () =>
     swaps.value.filter(
@@ -78,9 +72,6 @@ async function load(force = false) {
     checkingMode.value = false;
   }
   if (mode.value !== 'swap') return;
-  if (toRaw(config.value) === initConfig) {
-    configStore.getConfig().catch(() => undefined);
-  }
   store.refresh({ force });
 }
 
@@ -120,9 +111,8 @@ function ruleText(swap: VersionSwapRecord) {
 
 function outcomeText(swap: VersionSwapRecord) {
   if (swap.step === 'failed') {
-    return t(`versions.failed.${swap.error_code ?? 'unknown'}`, {
-      id: swap.retired_file_id ?? '—',
-    });
+    const why = t(`versions.failed.${swap.error_code ?? 'unknown'}`);
+    return `${why} ${t(oldFileKey(swap), { id: swap.retired_file_id ?? '' })}`;
   }
   if (swap.retired_action && swap.retired_file_id) {
     return t(`versions.retired.${swap.retired_action}`);
@@ -157,17 +147,16 @@ function memberName(member: SlotMember | null) {
 }
 
 function confirmLine(conflict: VersionConflict, decision: ConflictDecision) {
-  const action = replacedAction.value;
   switch (decision.kind) {
     case 'keep_current':
-      return t(`versions.batch.line.keep_current_${action}`, {
+      return t('versions.batch.line.keep_current', {
         keep: memberName(conflict.active),
         other: conflict.held.map(memberName).join('、'),
       });
     case 'use_this': {
       const target =
         conflict.held.find((m) => m.member_id === decision.memberId) ?? null;
-      const line = t(`versions.batch.line.use_this_${action}`, {
+      const line = t('versions.batch.line.use_this', {
         to: memberName(target),
         from: memberName(conflict.active),
       });
@@ -301,9 +290,6 @@ function stepTone(swap: VersionSwapRecord) {
           <div class="vc-stat__num vc-stat__num--ok">{{ deletedCount }}</div>
           <div class="vc-stat__label">
             {{ $t('versions.center.stat_deleted') }}
-            <span v-if="deletedCount === 0">
-              {{ $t('versions.center.stat_deleted_hint') }}
-            </span>
           </div>
         </div>
         <button
@@ -335,7 +321,6 @@ function stepTone(swap: VersionSwapRecord) {
             v-for="conflict in conflicts"
             :key="conflictKey(conflict)"
             :conflict="conflict"
-            :replaced-action="replacedAction"
             :decision="decisionOf(conflict)"
             :run="runOf(conflict)"
             :locked="applying"
@@ -519,11 +504,8 @@ function stepTone(swap: VersionSwapRecord) {
             → {{ confirmLine(item.conflict, item.decision) }}
           </li>
         </ol>
-        <p
-          class="vc-confirm__note"
-          :class="{ 'vc-confirm__note--warn': replacedAction === 'delete' }"
-        >
-          {{ $t(`versions.batch.confirm_note_${replacedAction}`) }}
+        <p class="vc-confirm__note vc-confirm__note--warn">
+          {{ $t('versions.batch.confirm_note') }}
         </p>
         <div class="vc-confirm__actions">
           <button
@@ -535,10 +517,7 @@ function stepTone(swap: VersionSwapRecord) {
           </button>
           <button
             type="button"
-            class="vs-btn"
-            :class="
-              replacedAction === 'delete' ? 'vs-btn--warn' : 'vs-btn--primary'
-            "
+            class="vs-btn vs-btn--warn"
             data-testid="batch-confirm-submit"
             @click="apply(confirmItems)"
           >

@@ -1,157 +1,174 @@
 ----------------------------- MODULE TorrentRename -----------------------------
-(* One downloaded torrent's file name and its rename_status / renamed_at, while
-   the rename job runs and the user edits the rule, retries a conflict, or
-   re-renames by hand.
+(* Where one torrent's files are and what they are called, and its
+   rename_status / renamed_at, while the settle runs and the owner edits the
+   show at any moment. An edit only writes what is wanted; the settle alone
+   moves and names files, and writes done only for what it read back.
 
-   Rename job: scheduler/jobs/rename.py rename_job -> RenamerService.rename_all
-     JobStarts   try_acquire_rename_lock(), skip when held; read the rows
-                 _unrenamed_base_stmt returns (renamed_at NULL, not CONFLICT)
-                 and their bangumi's title/season/offset
-     JobRenames  downloader.torrents_rename_file -> RenameOutcome OK/CONFLICT/ERROR
-     JobCommits  services/renamer.py _rename: OK -> DONE + renamed_at;
-                 CONFLICT -> CONFLICT; ERROR -> ERROR + rename_error (a row
-                 with renamed_at set is never renamed, so never marked)
-   Edit rule: services/bangumi_rules.py _update_rule
-     EditSaves   rename_lock_guard() (409 when held), update_if_unchanged; when
-                 title, season or offset changed: clear_rename_status
-                 (PENDING, renamed_at NULL) + commit, then rename_bangumi
-                 right away (OffsetEditClears = TRUE).
-     then UserReads / UserRenames / UserCommits = RenamerService.rename_bangumi
-   Re-rename: services/bangumi_rules.py retrigger_rename (rename lock, clears
-     and renames).
-   Retry conflict or error: api/v1/bangumi.py retry_rename_conflict ->
-     clear_rename_conflict (PENDING)
+   Edit: services/show_edit.py edit_show, one database turn, no lock and no
+   downloader
+     EditSaves   title, season, year or offset change, the versions of the
+                 series and the card go up, ask_to_settle marks its rows
+                 PENDING and leaves renamed_at
+     A merge or undo that moves the row to a card of another show
+     (services/bangumi_merge.py _rehouse) is an edit here: the write asks for
+     the card it read too (record_settled).
+   Settle: scheduler/jobs/rename.py -> services/renamer.py settle_series, one
+   step of one show; steps run one after another in the downloader lane
+     StepReads   _read: the rows to settle, their rule and the versions
+     StepMoves   _move: one move_torrent; it may be refused, and its answer
+                 may be lost whether qBittorrent took it or not
+     MoveLands   qBittorrent moves the files, in its own time
+     StepNames   _name_folder: torrents_rename_file, only for a complete
+                 torrent in its folder; refused, taken, or the answer lost
+     StepLooks   held() again: _judge_named, _judge_gone, _judge_refused say
+                 what is there, never what was asked for
+     StepWrites  _record: one turn that finds the versions as StepReads read
+                 them, or writes nothing (ChecksVersions)
+     Crash       the app stops after any call; nothing was written
+   Retry a conflict or error, rename again: ask_to_settle / PENDING.
 
-   The title stands for title and season: both name the file the same way. *)
+   The title stands for title, season and year: they name the folder and the
+   file. *)
 EXTENDS Naturals
 
 CONSTANTS
-    Titles, Offsets,
-    EditTakesRenameLock,   \* bangumi_rules._update_rule rename_lock_guard
-    OffsetEditClears       \* rename_fields_changed includes the offset
+    Titles, Offsets, MaxEdits,
+    ChecksVersions   \* _record writes only while the show is as it was read
+                     \* (FALSE: the write trusts what the step read)
 
 Raw == <<0, 0>>
 Names == {Raw} \cup (Titles \X Offsets)
 
-VARIABLES title, offset, file, status, renamedAt, lock,
-          job, jobIncl, jobRule, jobOut, user, userRule, userOut
-vars == <<title, offset, file, status, renamedAt, lock,
-          job, jobIncl, jobRule, jobOut, user, userRule, userOut>>
+VARIABLES title, offset, version,            \* what is wanted
+          status, renamedAt, wasDone,        \* the torrent row
+          held, complete, folder, moving, file,  \* qBittorrent and the disk
+          step, want, seen, out              \* the settle step under way
+wanted == <<title, offset, version>>
+row == <<status, renamedAt, wasDone>>
+disk == <<held, complete, folder, moving, file>>
+settle == <<step, want, seen, out>>
+vars == <<wanted, row, disk, settle>>
+
+NoStep == step = "idle" /\ want = Raw /\ seen = 0 /\ out = "none"
 
 Init ==
-    /\ title \in Titles /\ offset \in Offsets
-    /\ file = Raw /\ status = "pending" /\ renamedAt = FALSE
-    /\ lock = "free"
-    /\ job = "idle" /\ jobIncl = FALSE /\ jobRule = Raw /\ jobOut = "none"
-    /\ user = "idle" /\ userRule = Raw /\ userOut = "none"
+    /\ title \in Titles /\ offset \in Offsets /\ version = 0
+    /\ status = "pending" /\ renamedAt = FALSE /\ wasDone = FALSE
+    /\ held = TRUE /\ complete \in BOOLEAN
+    /\ folder = title /\ moving = 0 /\ file = Raw
+    /\ NoStep
 
-Outcomes == {"ok", "conflict", "error"}
-
-Written(out, rule) ==
-    CASE out = "ok" -> /\ status' = "done" /\ renamedAt' = TRUE
-      [] out = "conflict" -> /\ status' = "conflict" /\ UNCHANGED renamedAt
-      [] OTHER -> /\ status' = IF renamedAt THEN status ELSE "error"
-                  /\ UNCHANGED renamedAt
-
-JobStarts ==
-    /\ job = "idle" /\ lock = "free"
-    /\ lock' = "job"
-    /\ job' = "read"
-    /\ jobIncl' = (~renamedAt /\ status # "conflict")
-    /\ jobRule' = <<title, offset>>
-    /\ UNCHANGED <<title, offset, file, status, renamedAt, jobOut, user, userRule, userOut>>
-
-JobRenames ==
-    /\ job = "read" /\ jobIncl
-    /\ \E out \in Outcomes :
-         /\ jobOut' = out
-         /\ file' = IF out = "ok" THEN jobRule ELSE file
-    /\ job' = "renamed"
-    /\ UNCHANGED <<title, offset, status, renamedAt, lock, jobIncl, jobRule, user, userRule, userOut>>
-
-JobCommits ==
-    /\ \/ job = "renamed"
-       \/ job = "read" /\ ~jobIncl
-    /\ IF job = "renamed" THEN Written(jobOut, jobRule) ELSE UNCHANGED <<status, renamedAt>>
-    /\ lock' = IF lock = "job" THEN "free" ELSE lock
-    /\ job' = "idle" /\ jobIncl' = FALSE /\ jobRule' = Raw /\ jobOut' = "none"
-    /\ UNCHANGED <<title, offset, file, user, userRule, userOut>>
-
-UserLock == /\ EditTakesRenameLock => lock = "free"
-            /\ lock' = IF EditTakesRenameLock THEN "user" ELSE lock
-
-Clear == status' = "pending" /\ renamedAt' = FALSE
+(* ---- the owner ---- *)
 
 EditSaves(t, o) ==
-    /\ user = "idle"
-    /\ <<t, o>> # <<title, offset>>
-    /\ UserLock
-    /\ title' = t /\ offset' = o
-    /\ IF t # title \/ (o # offset /\ OffsetEditClears)
-       THEN Clear /\ user' = "saved"
-       ELSE UNCHANGED <<status, renamedAt>> /\ user' = "done"
-    /\ UNCHANGED <<file, job, jobIncl, jobRule, jobOut, userRule, userOut>>
+    /\ version < MaxEdits /\ <<t, o>> # <<title, offset>>
+    /\ title' = t /\ offset' = o /\ version' = version + 1
+    /\ status' = "pending"
+    /\ UNCHANGED <<renamedAt, wasDone, disk, settle>>
 
-Retrigger ==
-    /\ user = "idle"
-    /\ UserLock
-    /\ Clear
-    /\ user' = "saved"
-    /\ UNCHANGED <<title, offset, file, job, jobIncl, jobRule, jobOut, userRule, userOut>>
-
-UserReads ==
-    /\ user = "saved"
-    /\ userRule' = <<title, offset>>
-    /\ user' = "read"
-    /\ UNCHANGED <<title, offset, file, status, renamedAt, lock, job, jobIncl, jobRule, jobOut, userOut>>
-
-UserRenames ==
-    /\ user = "read"
-    /\ \E out \in Outcomes :
-         /\ userOut' = out
-         /\ file' = IF out = "ok" THEN userRule ELSE file
-    /\ user' = "renamed"
-    /\ UNCHANGED <<title, offset, status, renamedAt, lock, job, jobIncl, jobRule, jobOut, userRule>>
-
-UserCommits ==
-    /\ user = "renamed"
-    /\ Written(userOut, userRule)
-    /\ user' = "done"
-    /\ UNCHANGED <<title, offset, file, lock, job, jobIncl, jobRule, jobOut, userRule, userOut>>
-
-UserReleases ==
-    /\ user = "done"
-    /\ lock' = IF lock = "user" THEN "free" ELSE lock
-    /\ user' = "idle" /\ userRule' = Raw /\ userOut' = "none"
-    /\ UNCHANGED <<title, offset, file, status, renamedAt, job, jobIncl, jobRule, jobOut>>
+RenameAgain ==
+    /\ status = "done" /\ status' = "pending"
+    /\ UNCHANGED <<wanted, renamedAt, wasDone, disk, settle>>
 
 RetryConflict ==
-    /\ status \in {"conflict", "error"}
-    /\ status' = "pending"
-    /\ UNCHANGED <<title, offset, file, renamedAt, lock, job, jobIncl, jobRule, jobOut,
-                   user, userRule, userOut>>
+    /\ status \in {"conflict", "error"} /\ status' = "pending"
+    /\ UNCHANGED <<wanted, renamedAt, wasDone, disk, settle>>
+
+\* The torrent leaves qBittorrent, its files stay on the disk.
+Forgotten ==
+    /\ held /\ complete /\ held' = FALSE /\ moving' = 0
+    /\ UNCHANGED <<wanted, row, complete, folder, file, settle>>
+
+(* ---- qBittorrent ---- *)
+
+Completes ==
+    /\ held /\ ~complete /\ complete' = TRUE
+    /\ UNCHANGED <<wanted, row, held, folder, moving, file, settle>>
+
+MoveLands ==
+    /\ moving # 0 /\ folder' = moving /\ moving' = 0
+    /\ UNCHANGED <<wanted, row, held, complete, file, settle>>
+
+(* ---- one settle step ---- *)
+
+InPlace == folder = want[1] /\ moving = 0
+
+StepReads ==
+    /\ step = "idle" /\ status \in {"pending", "error"}
+    /\ held \/ renamedAt
+    /\ step' = "read" /\ want' = <<title, offset>> /\ seen' = version /\ out' = "none"
+    /\ UNCHANGED <<wanted, row, disk>>
+
+StepMoves ==
+    /\ step = "read" /\ step' = "moved"
+    /\ IF held /\ folder # want[1] /\ moving = 0
+       THEN moving' \in {0, want[1]}
+       ELSE UNCHANGED moving
+    /\ UNCHANGED <<wanted, row, held, complete, folder, file, want, seen, out>>
+
+StepNames ==
+    /\ step = "moved" /\ step' = "named"
+    /\ IF held /\ InPlace /\ complete /\ file # want
+       THEN \/ file' = want /\ out' = "none"
+            \/ UNCHANGED file /\ out' \in {"none", "conflict", "error"}
+       ELSE /\ UNCHANGED file
+            /\ IF held /\ moving = 0 /\ folder # want[1]
+               THEN out' \in {"conflict", "error"}
+               ELSE out' = "none"
+    /\ UNCHANGED <<wanted, row, held, complete, folder, moving, want, seen>>
+
+StepLooks ==
+    /\ step = "named" /\ step' = "looked"
+    /\ out' = CASE out # "none" -> out
+                [] held /\ InPlace /\ complete /\ file = want -> "done"
+                [] ~held /\ renamedAt ->
+                       IF folder = want[1] /\ file = want THEN "done" ELSE "conflict"
+                [] OTHER -> "none"
+    /\ UNCHANGED <<wanted, row, disk, want, seen>>
+
+StepEnds == step' = "idle" /\ want' = Raw /\ seen' = 0 /\ out' = "none"
+
+StepWrites ==
+    /\ step = "looked" /\ StepEnds
+    /\ IF out # "none" /\ (ChecksVersions => seen = version)
+       THEN /\ status' = out
+            /\ renamedAt' = (renamedAt \/ out = "done")
+            /\ wasDone' = (wasDone \/ out = "done")
+       ELSE UNCHANGED row
+    /\ UNCHANGED <<wanted, disk>>
+
+Crash ==
+    /\ step # "idle" /\ StepEnds
+    /\ UNCHANGED <<wanted, row, disk>>
 
 Next ==
-    \/ JobStarts \/ JobRenames \/ JobCommits
     \/ \E t \in Titles, o \in Offsets : EditSaves(t, o)
-    \/ Retrigger \/ UserReads \/ UserRenames \/ UserCommits \/ UserReleases
-    \/ RetryConflict
+    \/ RenameAgain \/ RetryConflict \/ Forgotten
+    \/ Completes \/ MoveLands
+    \/ StepReads \/ StepMoves \/ StepNames \/ StepLooks \/ StepWrites \/ Crash
+
+(* ---- rules ---- *)
 
 TypeOK ==
-    /\ file \in Names
+    /\ title \in Titles /\ offset \in Offsets /\ version \in 0..MaxEdits
     /\ status \in {"pending", "done", "conflict", "error"}
-    /\ lock \in {"free", "job", "user"}
+    /\ folder \in Titles /\ moving \in {0} \cup Titles /\ file \in Names
+    /\ step \in {"idle", "read", "moved", "named", "looked"}
+    /\ want \in Names /\ out \in {"none", "done", "conflict", "error"}
 
-Idle == job = "idle" /\ user = "idle"
+\* A torrent marked done has its files in the show's folder ...
+DoneInTheFolder ==
+    status = "done" => folder = title /\ moving = 0
 
-(* Rules *)
+\* ... under the name the title, season and offset give, at every moment.
+DoneNamedForTheRule ==
+    status = "done" => file = <<title, offset>>
 
-\* A torrent marked renamed has its file named for the current title and season.
-DoneNamedForTitle ==
-    (Idle /\ status = "done") => (file # Raw /\ file[1] = title)
+\* An episode that could be watched never loses the time it first could.
+WatchableStays == wasDone => renamedAt
 
-\* A torrent marked renamed has its file named with the current episode offset.
-DoneNamedForEpisode ==
-    (Idle /\ status = "done") => (file # Raw /\ file[2] = offset)
-
+\* Witnesses, expected to fail: each of these states is reachable.
+NeverDone == status # "done"
+NeverDoneAfterTwoEdits == ~(status = "done" /\ wasDone /\ version = 2)
+NeverDoneWithoutTheTorrent == ~(status = "done" /\ ~held /\ version > 0)
 =============================================================================

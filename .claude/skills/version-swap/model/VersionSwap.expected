@@ -9,3 +9,5 @@ NameTakenOnlyWhenTaken pass
 NeverDone fail
 NeverNameTaken fail
 NeverLostAfterRetire fail
+DoneRetiresTheOld pass
+KeepsSharedFile pass

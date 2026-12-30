@@ -1,0 +1,4 @@
+# Without the refusal in show_edit.py (swap_in_flight): an edit past
+# requested changes the name the swap looks for its recorded file under.
+DoneRetiresTheOld fail
+KeepsSharedFile pass

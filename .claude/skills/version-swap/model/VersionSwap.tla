@@ -10,7 +10,11 @@
    cloud change and before its write is the next action not happening; the
    rerun is the same step action enabled again from the state left behind.
 
-     requested   ReqInSeason  B, in the Season folder, is verified -> staged
+     requested   (waits)      the settle has not named A for the show as it
+                              is now, or still moves B (services/renamer.py)
+                 ReqInSeason  B, in the Season folder, is verified -> staged,
+                              in the turn that finds the show as it was
+                              checked: an edit meanwhile waits again
      staged      (waits)      B is downloading again (a qBittorrent recheck)
                  StTimeout    ... past the time limit, nothing recorded ->
                               failed timeout, nothing retired
@@ -20,6 +24,7 @@
                               retired and still listed)
                  StNotOwner   the file holding the name is not A's download
                               -> failed retire_refused, nothing retired
+                 StShared     another card has A's torrent too -> the same
                  StRecord     write the id of the file holding the name
                  StRetire     retire_file on that id (cloud only)
                  StRefused    retire_file answers REFUSED -> failed
@@ -41,7 +46,11 @@
    or after A is retired (Vanish), the owner moves A aside and puts a file of
    their own, Y, under the name (Usurp), the listing stops showing the file
    the retire moved to the recycle bin (GhostFades: PikPak keeps listing it
-   for a moment), the settle time after the retire passes (SettlePasses). *)
+   for a moment), the settle time after the retire passes (SettlePasses).
+   The owner edits title, season, year or offset (Edit), so another name is
+   the official one and A has the old one until the show's settle names it
+   (Settles); past requested the edit is refused (show_edit.py, 409
+   swap_in_flight). An edit after the swap ended is not of this model. *)
 EXTENDS Naturals
 
 CONSTANTS
@@ -58,17 +67,22 @@ CONSTANTS
     WaitsOutGhost,         \* old_retired waits while only the retired
                            \* file's id still lists under the name (FALSE:
                            \* the code before, which failed name_taken)
-    LostKeepsRecordedId    \* staged keeps the recorded id on source_dead
+    LostKeepsRecordedId,   \* staged keeps the recorded id on source_dead
                            \* (FALSE: the code before, which kept it only
                            \* when the listing no longer showed that file)
+    WaitsForSettle,        \* requested waits until the show is settled
+                           \* (FALSE: the code before)
+    EditWaitsForSwap,      \* an edit past requested is refused
+    ChecksSharers          \* staged refuses to retire a file whose torrent
+                           \* another card has too (FALSE: the code before)
 
 Inflight == {"requested", "staged", "old_retired", "placed"}
 
 VARIABLES step, err, active, recorded, oldFile, newFile, name,
-          retires, intruded, timeUp, verifyBad, refuse, pinned, trigger,
+          retires, intruded, timeUp, verifyBad, refuse, shared, pinned, trigger,
           victim, usurped, strangerTrashed, retiredWith, ghost, settleUp
 vars == <<step, err, active, recorded, oldFile, newFile, name,
-          retires, intruded, timeUp, verifyBad, refuse, pinned, trigger,
+          retires, intruded, timeUp, verifyBad, refuse, shared, pinned, trigger,
           victim, usurped, strangerTrashed, retiredWith, ghost, settleUp>>
 others == <<victim, usurped, strangerTrashed, retiredWith, ghost, settleUp>>
 
@@ -77,7 +91,7 @@ Init ==
     /\ recorded = FALSE
     /\ oldFile = "official" /\ name = "A" /\ newFile = "ready"
     /\ retires = 0 /\ intruded = FALSE /\ timeUp = FALSE
-    /\ verifyBad \in BOOLEAN /\ refuse \in BOOLEAN
+    /\ verifyBad \in BOOLEAN /\ refuse \in BOOLEAN /\ shared \in BOOLEAN
     /\ pinned = FALSE /\ trigger = "none"
     /\ victim = "none" /\ usurped = FALSE /\ strangerTrashed = FALSE
     /\ retiredWith = "none" /\ ghost = FALSE /\ settleUp = FALSE
@@ -90,7 +104,7 @@ AutoStart ==
     /\ step = "none" /\ ~pinned
     /\ step' = "requested" /\ trigger' = "auto"
     /\ UNCHANGED <<err, active, recorded, oldFile, newFile, name,
-                   retires, intruded, timeUp, verifyBad, refuse, pinned>>
+                   retires, intruded, timeUp, verifyBad, refuse, shared, pinned>>
     /\ UNCHANGED others
 
 \* POST /episodes/{slot}/switch keeping the active member: 409 while a swap
@@ -99,7 +113,7 @@ Pin ==
     /\ step \notin Inflight /\ ~pinned
     /\ pinned' = TRUE
     /\ UNCHANGED <<step, err, active, recorded, oldFile, newFile, name,
-                   retires, intruded, timeUp, verifyBad, refuse, trigger>>
+                   retires, intruded, timeUp, verifyBad, refuse, shared, trigger>>
     /\ UNCHANGED others
 
 (* ---- requested ---- *)
@@ -107,11 +121,12 @@ Pin ==
 ReqInSeason ==
     /\ step = "requested"
     /\ ChecksComplete => newFile = "ready"
+    /\ WaitsForSettle => oldFile # "stale"
     /\ IF verifyBad
        THEN step' = "failed" /\ err' = "verify"
        ELSE step' = "staged" /\ err' = err
     /\ UNCHANGED <<active, recorded, oldFile, newFile, name,
-                   retires, intruded, timeUp, verifyBad, refuse, pinned, trigger>>
+                   retires, intruded, timeUp, verifyBad, refuse, shared, pinned, trigger>>
     /\ UNCHANGED others
 
 (* ---- staged: record the file in use, then retire it by that id ---- *)
@@ -137,7 +152,7 @@ StLost ==
        THEN UNCHANGED <<recorded, victim>>
        ELSE recorded' = FALSE /\ victim' = "none"
     /\ UNCHANGED <<active, oldFile, newFile, name, retires, intruded,
-                   timeUp, verifyBad, refuse, pinned, trigger, usurped, strangerTrashed,
+                   timeUp, verifyBad, refuse, shared, pinned, trigger, usurped, strangerTrashed,
                    retiredWith, ghost, settleUp>>
 
 StTimeout ==
@@ -145,7 +160,7 @@ StTimeout ==
     /\ step = "staged" /\ ~recorded /\ timeUp /\ newFile \in {"downloading", "dead"}
     /\ step' = "failed" /\ err' = "timeout"
     /\ UNCHANGED <<active, recorded, oldFile, newFile, name, retires,
-                   intruded, timeUp, verifyBad, refuse, pinned, trigger>>
+                   intruded, timeUp, verifyBad, refuse, shared, pinned, trigger>>
     /\ UNCHANGED others
 
 StNotOwner ==
@@ -153,13 +168,21 @@ StNotOwner ==
     /\ step = "staged" /\ ~recorded /\ name = "Y" /\ NewThere
     /\ step' = "failed" /\ err' = "refused"
     /\ UNCHANGED <<active, recorded, oldFile, newFile, name, retires, intruded,
-                   timeUp, verifyBad, refuse, pinned, trigger, others>>
+                   timeUp, verifyBad, refuse, shared, pinned, trigger, others>>
+
+StShared ==
+    /\ ChecksSharers /\ shared
+    /\ step = "staged" /\ ~recorded /\ name \in Holders /\ NewThere
+    /\ step' = "failed" /\ err' = "refused"
+    /\ UNCHANGED <<active, recorded, oldFile, newFile, name, retires, intruded,
+                   timeUp, verifyBad, refuse, shared, pinned, trigger, others>>
 
 StRecord ==
+    /\ ChecksSharers => ~shared
     /\ step = "staged" /\ ~recorded /\ name \in Holders /\ NewThere
     /\ recorded' = TRUE /\ victim' = name
     /\ UNCHANGED <<step, err, active, oldFile, newFile, name,
-                   retires, intruded, timeUp, verifyBad, refuse, pinned, trigger,
+                   retires, intruded, timeUp, verifyBad, refuse, shared, pinned, trigger,
                    usurped, strangerTrashed, retiredWith, ghost, settleUp>>
 
 \* PikPak keeps listing the file it moved to the recycle bin for a moment.
@@ -171,14 +194,14 @@ StRetire ==
        THEN oldFile' = "trash" /\ UNCHANGED strangerTrashed
        ELSE strangerTrashed' = TRUE /\ UNCHANGED oldFile
     /\ UNCHANGED <<step, err, active, recorded, newFile,
-                   intruded, timeUp, verifyBad, refuse, pinned, trigger, victim, usurped,
+                   intruded, timeUp, verifyBad, refuse, shared, pinned, trigger, victim, usurped,
                    settleUp>>
 
 StRefused ==
     /\ step = "staged" /\ recorded /\ name = victim /\ refuse
     /\ step' = "failed" /\ err' = "refused" /\ recorded' = FALSE /\ victim' = "none"
     /\ UNCHANGED <<active, oldFile, newFile, name, retires, intruded,
-                   timeUp, verifyBad, refuse, pinned, trigger, usurped, strangerTrashed,
+                   timeUp, verifyBad, refuse, shared, pinned, trigger, usurped, strangerTrashed,
                    retiredWith, ghost, settleUp>>
 
 \* No file held the name (nothing to retire), or the recorded one is gone,
@@ -190,7 +213,7 @@ StDone ==
     /\ RerunRefusesNewHolder => name # "X"
     /\ step' = "old_retired"
     /\ UNCHANGED <<err, active, recorded, oldFile, newFile, name,
-                   retires, intruded, timeUp, verifyBad, refuse, pinned, trigger>>
+                   retires, intruded, timeUp, verifyBad, refuse, shared, pinned, trigger>>
     /\ UNCHANGED others
 
 StRerunRefused ==
@@ -198,7 +221,7 @@ StRerunRefused ==
     /\ step = "staged" /\ recorded /\ name = "X"
     /\ step' = "failed" /\ err' = "refused" /\ recorded' = FALSE
     /\ UNCHANGED <<active, oldFile, newFile, name, retires,
-                   intruded, timeUp, verifyBad, refuse, pinned, trigger>>
+                   intruded, timeUp, verifyBad, refuse, shared, pinned, trigger>>
     /\ UNCHANGED others
 
 (* ---- old_retired: place B, then record it ---- *)
@@ -207,14 +230,14 @@ OrPlace ==
     /\ step = "old_retired" /\ name = "free" /\ ~ghost /\ newFile = "ready"
     /\ name' = "B" /\ newFile' = "official"
     /\ UNCHANGED <<step, err, active, recorded, oldFile, retires,
-                   intruded, timeUp, verifyBad, refuse, pinned, trigger>>
+                   intruded, timeUp, verifyBad, refuse, shared, pinned, trigger>>
     /\ UNCHANGED others
 
 OrRecord ==
     /\ step = "old_retired" /\ name = "B"
     /\ step' = "placed" /\ active' = "B"
     /\ UNCHANGED <<err, recorded, oldFile, newFile, name, retires,
-                   intruded, timeUp, verifyBad, refuse, pinned, trigger>>
+                   intruded, timeUp, verifyBad, refuse, shared, pinned, trigger>>
     /\ UNCHANGED others
 
 \* Another file under the name fails at once. A name held only by the retired
@@ -225,13 +248,13 @@ OrTaken ==
        \/ ghost /\ (settleUp \/ ~WaitsOutGhost)
     /\ step' = "failed" /\ err' = "name_taken"
     /\ UNCHANGED <<active, recorded, oldFile, newFile, name,
-                   retires, intruded, timeUp, verifyBad, refuse, pinned, trigger>>
+                   retires, intruded, timeUp, verifyBad, refuse, shared, pinned, trigger>>
     /\ UNCHANGED others
 
 Finish ==
     /\ step = "placed" /\ step' = "done"
     /\ UNCHANGED <<err, active, recorded, oldFile, newFile, name,
-                   retires, intruded, timeUp, verifyBad, refuse, pinned, trigger>>
+                   retires, intruded, timeUp, verifyBad, refuse, shared, pinned, trigger>>
     /\ UNCHANGED others
 
 (* ---- environment ---- *)
@@ -239,58 +262,58 @@ Finish ==
 DownloadDone ==
     /\ newFile = "downloading" /\ newFile' = "ready"
     /\ UNCHANGED <<step, err, active, recorded, oldFile, name,
-                   retires, intruded, timeUp, verifyBad, refuse, pinned, trigger>>
+                   retires, intruded, timeUp, verifyBad, refuse, shared, pinned, trigger>>
     /\ UNCHANGED others
 
 DownloadDies ==
     /\ newFile = "downloading" /\ newFile' = "dead"
     /\ UNCHANGED <<step, err, active, recorded, oldFile, name,
-                   retires, intruded, timeUp, verifyBad, refuse, pinned, trigger>>
+                   retires, intruded, timeUp, verifyBad, refuse, shared, pinned, trigger>>
     /\ UNCHANGED others
 
 TimePasses ==
     /\ ~timeUp /\ step \in {"requested", "staged"} /\ timeUp' = TRUE
     /\ UNCHANGED <<step, err, active, recorded, oldFile, newFile, name,
-                   retires, intruded, verifyBad, refuse, pinned, trigger>>
+                   retires, intruded, verifyBad, refuse, shared, pinned, trigger>>
     /\ UNCHANGED others
 
 Cancel ==
     /\ step = "requested" /\ step' = "cancelled"
     /\ UNCHANGED <<err, active, recorded, oldFile, newFile, name,
-                   retires, intruded, timeUp, verifyBad, refuse, pinned, trigger>>
+                   retires, intruded, timeUp, verifyBad, refuse, shared, pinned, trigger>>
     /\ UNCHANGED others
 
 Intrude ==
     /\ AllowIntruder /\ ~intruded /\ name = "free"
     /\ name' = "X" /\ intruded' = TRUE
     /\ UNCHANGED <<step, err, active, recorded, oldFile, newFile,
-                   retires, timeUp, verifyBad, refuse, pinned, trigger>>
+                   retires, timeUp, verifyBad, refuse, shared, pinned, trigger>>
     /\ UNCHANGED others
 
 Vanish ==
     /\ step = "staged" /\ newFile \in {"ready", "downloading"}
     /\ newFile' = "lost"
     /\ UNCHANGED <<step, err, active, recorded, oldFile, name,
-                   retires, intruded, timeUp, verifyBad, refuse, pinned, trigger, others>>
+                   retires, intruded, timeUp, verifyBad, refuse, shared, pinned, trigger, others>>
 
 \* A qBittorrent recheck: B in the Season folder downloads again.
 Recheck ==
     /\ step \in {"requested", "staged"} /\ newFile = "ready"
     /\ newFile' = "downloading"
     /\ UNCHANGED <<step, err, active, recorded, oldFile, name,
-                   retires, intruded, timeUp, verifyBad, refuse, pinned, trigger>>
+                   retires, intruded, timeUp, verifyBad, refuse, shared, pinned, trigger>>
     /\ UNCHANGED others
 
 GhostFades ==
     /\ ghost /\ ghost' = FALSE
     /\ UNCHANGED <<step, err, active, recorded, oldFile, newFile, name,
-                   retires, intruded, timeUp, verifyBad, refuse, pinned, trigger,
+                   retires, intruded, timeUp, verifyBad, refuse, shared, pinned, trigger,
                    victim, usurped, strangerTrashed, retiredWith, settleUp>>
 
 SettlePasses ==
     /\ step = "old_retired" /\ ~settleUp /\ settleUp' = TRUE
     /\ UNCHANGED <<step, err, active, recorded, oldFile, newFile, name,
-                   retires, intruded, timeUp, verifyBad, refuse, pinned, trigger,
+                   retires, intruded, timeUp, verifyBad, refuse, shared, pinned, trigger,
                    victim, usurped, strangerTrashed, retiredWith, ghost>>
 
 Usurp ==
@@ -298,13 +321,29 @@ Usurp ==
     /\ step \in {"none", "requested", "staged"}
     /\ name' = "Y" /\ oldFile' = "aside" /\ usurped' = TRUE
     /\ UNCHANGED <<step, err, active, recorded, newFile, retires,
-                   intruded, timeUp, verifyBad, refuse, pinned, trigger, victim,
+                   intruded, timeUp, verifyBad, refuse, shared, pinned, trigger, victim,
                    strangerTrashed, retiredWith, ghost, settleUp>>
 
+\* Another name is the official one; A's file still has the old one.
+Edit ==
+    /\ name = "A"
+    /\ step \in {"none", "requested"} \/ (~EditWaitsForSwap /\ step = "staged")
+    /\ name' = "free" /\ oldFile' = "stale"
+    /\ UNCHANGED <<step, err, active, recorded, newFile, retires,
+                   intruded, timeUp, verifyBad, refuse, shared, pinned, trigger>>
+    /\ UNCHANGED others
+
+Settles ==
+    /\ oldFile = "stale" /\ name = "free"
+    /\ name' = "A" /\ oldFile' = "official"
+    /\ UNCHANGED <<step, err, active, recorded, newFile, retires,
+                   intruded, timeUp, verifyBad, refuse, shared, pinned, trigger>>
+    /\ UNCHANGED others
+
 Next ==
-    \/ AutoStart \/ Pin
+    \/ AutoStart \/ Pin \/ Edit \/ Settles
     \/ ReqInSeason
-    \/ StLost \/ StTimeout \/ StNotOwner \/ StRecord \/ StRetire \/ StRefused \/ StDone \/ StRerunRefused
+    \/ StLost \/ StTimeout \/ StNotOwner \/ StShared \/ StRecord \/ StRetire \/ StRefused \/ StDone \/ StRerunRefused
     \/ OrPlace \/ OrRecord \/ OrTaken \/ Finish
     \/ DownloadDone \/ DownloadDies \/ TimePasses \/ Cancel \/ Intrude \/ Vanish \/ Recheck
     \/ Usurp \/ GhostFades \/ SettlePasses
@@ -315,7 +354,7 @@ TypeOK ==
     /\ step \in Inflight \cup {"none", "done", "failed", "cancelled"}
     /\ active \in {"A", "B"}
     /\ name \in {"A", "B", "X", "Y", "free"}
-    /\ oldFile \in {"official", "trash", "aside"}
+    /\ oldFile \in {"official", "stale", "trash", "aside"}
     /\ newFile \in {"downloading", "ready", "dead", "official", "lost"}
     /\ victim \in {"none", "A", "Y"}
     /\ retiredWith \in {"none", "downloading", "ready", "dead", "official", "lost"}
@@ -325,11 +364,12 @@ TypeOK ==
 \* and source_dead when B vanished after the retire.
 KeptRetiredId == err = "name_taken" \/ (err = "source_dead" /\ ARetired)
 
-\* I1: one active member, and with no swap in flight its file holds the
-\* official name (a failure after the retire aside, see I9; and unless the
-\* owner put a file of their own there).
+\* I1: one active member, and with no swap in flight and the show settled its
+\* file holds the official name (a failure after the retire aside, see I9;
+\* and unless the owner put a file of their own there).
 OneActiveNamed ==
-    (step \in {"none", "done", "failed", "cancelled"} /\ ~KeptRetiredId /\ ~usurped)
+    (/\ step \in {"none", "done", "failed", "cancelled"}
+     /\ ~KeptRetiredId /\ ~usurped /\ oldFile # "stale")
         => name = active
 
 \* I3: the file in use is retired only while B is a verified file, whole on
@@ -346,7 +386,7 @@ RerunAddsNothing == retires <= 1
 
 \* I9: a failed swap leaves A active and its file where it was (under the
 \* name, or where the owner moved it), except the two failures after the
-\* retire, which keep A's id to restore it from the recycle bin.
+\* retire, which keep A's id: the page says what became of it.
 FailedKeepsTheOld ==
     step = "failed" =>
         /\ active = "A"
@@ -355,6 +395,12 @@ FailedKeepsTheOld ==
 \* Only A's own download is ever retired, never a file the owner put under
 \* the name.
 RetiresOnlyTheOld == ~strangerTrashed
+
+\* A swap that is done left no second file of the episode behind.
+DoneRetiresTheOld == step = "done" => oldFile = "trash"
+
+\* A file another card has too is never retired.
+KeepsSharedFile == shared => oldFile # "trash"
 
 \* name_taken means a file holds the name: never the retired file still
 \* listed for a moment after the retire (only once the settle time passed).

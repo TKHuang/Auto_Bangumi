@@ -289,7 +289,8 @@ async def test_h6_a_collect_whose_card_was_renamed_and_filtered_during_the_searc
         async with _other_session(db_session) as other:
             current = await BangumiRepository(other).get_by_id(1)
             answer = await bangumi_rules.update_rule(
-                other, 1, BangumiUpdate(official_title="New title", filter="release", version=current.version),
+                other, 1, BangumiUpdate(official_title="New title", filter="release", version=current.version,
+                                        series_version=current.series.version),
             )
             assert answer.status, answer
         release.set()

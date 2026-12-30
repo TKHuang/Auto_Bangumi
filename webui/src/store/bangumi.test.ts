@@ -66,37 +66,29 @@ describe('bangumi store updateRule', () => {
     expect(useMessage().error).toHaveBeenCalledWith('notify.version_conflict');
   });
 
-  it('still reports a busy rename as a busy rename', async () => {
-    vi.mocked(apiBangumi.updateRule).mockRejectedValue({
-      status: 409,
-      msg_en: 'Rename is already in progress.',
-      msg_zh: '',
-    });
-    const store = useBangumiStore();
+  it.each([
+    ['relocating', 'The files of card 1 are being moved to a new folder.'],
+    ['swap_in_flight', 'A version of an episode is being switched right now.'],
+    ['identity_taken', 'Another show already has this title and season.'],
+  ])(
+    'says why a %s edit was refused, and keeps the popup open',
+    async (error_type, msg_en) => {
+      vi.mocked(apiBangumi.updateRule).mockRejectedValue({
+        status: 409,
+        error_type,
+        msg_en,
+        msg_zh: '',
+      });
+      const store = useBangumiStore();
+      store.editRule.show = true;
 
-    await store.updateRule(1, { ...ruleTemplate, id: 1 });
+      await store.updateRule(1, { ...ruleTemplate, id: 1, season: 2 });
 
-    expect(useMessage().error).toHaveBeenCalledWith('notify.rename_busy');
-  });
-
-  it('says the show is being moved, and keeps the popup open', async () => {
-    vi.mocked(apiBangumi.updateRule).mockRejectedValue({
-      status: 409,
-      error_type: 'relocating',
-      msg_en: 'The files of card 1 are being moved to a new folder.',
-      msg_zh: '',
-    });
-    const store = useBangumiStore();
-    store.editRule.show = true;
-
-    await store.updateRule(1, { ...ruleTemplate, id: 1, season: 2 });
-
-    expect(useMessage().error).toHaveBeenCalledWith(
-      'The files of card 1 are being moved to a new folder.'
-    );
-    expect(store.editRule.show).toBe(true);
-    expect(store.editRule.refusal).toBeNull();
-  });
+      expect(useMessage().error).toHaveBeenCalledWith(msg_en);
+      expect(store.editRule.show).toBe(true);
+      expect(store.editRule.refusal).toBeNull();
+    }
+  );
 
   it('keeps a 422 refusal in the popup so it can say what to do first', async () => {
     // utils/axios.ts rejects a 422 with the answer's body as it is.
@@ -211,17 +203,20 @@ describe('bangumi store updateRule', () => {
     expect(useMessage().error).toHaveBeenCalledWith('Bangumi 1 not found.');
   });
 
-  it('shows the server message when a re-rename finds no bangumi', async () => {
-    vi.mocked(apiBangumi.retriggerRename).mockRejectedValue({
-      status: 404,
-      msg_en: 'Bangumi 1 not found.',
+  it('says what a re-rename started and closes the popup', async () => {
+    vi.mocked(apiBangumi.retriggerRename).mockResolvedValue({
+      msg_en: '3 download(s) of Show are being checked and renamed',
       msg_zh: '',
     });
     const store = useBangumiStore();
+    store.editRule.show = true;
 
     await store.retriggerRename(1);
 
-    expect(useMessage().error).toHaveBeenCalledWith('Bangumi 1 not found.');
+    expect(useMessage().success).toHaveBeenCalledWith(
+      '3 download(s) of Show are being checked and renamed'
+    );
+    expect(store.editRule.show).toBe(false);
   });
 
   it('holds the saved row before the list reload answers', async () => {
@@ -263,24 +258,6 @@ describe('bangumi store updateRule', () => {
     });
     store.openEditPopup(store.bangumi![0]);
     expect(store.editRule.item.version).toBe(2);
-  });
-
-  it('shows the server message when a failed file move saved nothing', async () => {
-    vi.mocked(apiBangumi.updateRule).mockRejectedValue({
-      status: 502,
-      msg_en:
-        'Files are still in /old/Season 1. Nothing was saved; save again.',
-      msg_zh: '',
-    });
-    const store = useBangumiStore();
-    store.editRule.show = true;
-
-    await store.updateRule(1, { ...ruleTemplate, id: 1 });
-
-    expect(useMessage().error).toHaveBeenCalledWith(
-      'Files are still in /old/Season 1. Nothing was saved; save again.'
-    );
-    expect(store.editRule.show).toBe(true);
   });
 
   it('says the update failed when a server error carries no message', async () => {

@@ -145,7 +145,7 @@ class TestTheOldExecutorNeverRunsWithPikPak:
         assert await swaps.drive(swap_id) is False
         assert await swaps.converge_legacy_names() == []
         rename._wake_pending = False
-        rename.wake_version_swaps()
+        rename.wake_settle()
         assert rename._wake_pending is False
         slot = await ow.session.get(EpisodeSlot, slot_id, populate_existing=True)
         for answer in (

@@ -2,7 +2,7 @@
 
 import asyncio
 from contextlib import asynccontextmanager
-from unittest.mock import ANY, AsyncMock, MagicMock, patch
+from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 
@@ -39,7 +39,7 @@ class TestRenameJob:
         """Test successful rename job execution."""
         mock_session = AsyncMock()
         mock_renamer = AsyncMock()
-        mock_renamer.rename_all = AsyncMock()
+        mock_renamer.settle_due = AsyncMock()
         mock_downloader = AsyncMock()
 
         mock_session_local = self._make_session_cm(mock_session)
@@ -58,7 +58,7 @@ class TestRenameJob:
 
                     mock_renamer_class.assert_called_once()
                     mock_create_downloader.assert_called_once()
-                    mock_renamer.rename_all.assert_called_once_with(mock_downloader)
+                    mock_renamer.settle_due.assert_called_once_with(mock_downloader)
 
     @pytest.mark.asyncio
     async def test_rename_job_skips_when_locked(self):
@@ -86,12 +86,12 @@ class TestRenameJob:
 
         With ``async with AsyncSessionLocal() as session`` the session is
         automatically closed when the context exits, even on exception.
-        We verify that rename_all was called (and raised) without the
+        We verify that settle_due was called (and raised) without the
         job re-raising the exception.
         """
         mock_session = AsyncMock()
         mock_renamer = AsyncMock()
-        mock_renamer.rename_all = AsyncMock(side_effect=exc)
+        mock_renamer.settle_due = AsyncMock(side_effect=exc)
         mock_downloader = AsyncMock()
 
         mock_session_local = self._make_session_cm(mock_session)
@@ -109,14 +109,14 @@ class TestRenameJob:
                     # Should not raise — errors are caught and logged
                     await rename_job()
 
-                    mock_renamer.rename_all.assert_called_once()
+                    mock_renamer.settle_due.assert_called_once()
 
     @pytest.mark.asyncio
     async def test_rename_job_uses_configured_rename_method(self):
         """Test that rename job uses configured rename method."""
         mock_session = AsyncMock()
         mock_renamer = AsyncMock()
-        mock_renamer.rename_all = AsyncMock()
+        mock_renamer.settle_due = AsyncMock()
         mock_downloader = AsyncMock()
 
         mock_session_local = self._make_session_cm(mock_session)
@@ -135,9 +135,8 @@ class TestRenameJob:
 
                         await rename_job()
 
-                        mock_renamer_class.assert_called_once_with(
-                            mock_session, rename_method="pn", policy=ANY
-                        )
+                        [(session, rules)] = [c.args for c in mock_renamer_class.call_args_list]
+                        assert (session, rules.method) == (mock_session, "pn")
 
     @pytest.mark.asyncio
     async def test_rename_job_lock_prevents_concurrent_execution(self):
@@ -145,7 +144,7 @@ class TestRenameJob:
         call_count = 0
         execution_times = []
 
-        async def slow_rename_all(downloader):
+        async def slow_settle_due(downloader):
             nonlocal call_count
             call_count += 1
             execution_times.append(("start", call_count))
@@ -154,7 +153,7 @@ class TestRenameJob:
 
         mock_session = AsyncMock()
         mock_renamer = AsyncMock()
-        mock_renamer.rename_all = slow_rename_all
+        mock_renamer.settle_due = slow_settle_due
         mock_downloader = AsyncMock()
 
         @asynccontextmanager
@@ -195,7 +194,7 @@ class TestRenameJob:
         """Test that lock is released after job completes."""
         mock_session = AsyncMock()
         mock_renamer = AsyncMock()
-        mock_renamer.rename_all = AsyncMock()
+        mock_renamer.settle_due = AsyncMock()
         mock_downloader = AsyncMock()
 
         @asynccontextmanager
@@ -223,4 +222,4 @@ class TestRenameJob:
 
                     await rename_job()
 
-                    assert mock_renamer.rename_all.call_count == 2
+                    assert mock_renamer.settle_due.call_count == 2

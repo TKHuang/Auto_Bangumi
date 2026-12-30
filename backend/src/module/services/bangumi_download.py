@@ -141,9 +141,8 @@ async def _redownload_locked(
         )
 
     if result.ok:
+        await torrent_repo.download_again(torrent)
         torrent.downloaded = True
-        torrent.renamed_at = None
-        torrent.renamed_file_count = None
         torrent.pikpak_cloud_path = result.save_path
         torrent.bangumi_id = bangumi.id
         await session.commit()

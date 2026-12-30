@@ -3,7 +3,7 @@ import { createPinia, setActivePinia } from 'pinia';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { apiEpisodeVersions } from '@/api/episode-versions';
 import {
-  makeMember,
+  makeHeld,
   makeOtherLineConflict,
   makeSwap,
 } from '@/components/episode-versions.fixtures';
@@ -38,7 +38,7 @@ const REFUSED = {
 function heldBy(...memberIds: number[]): VersionConflict {
   return makeOtherLineConflict({
     held: memberIds.map((member_id) =>
-      makeMember({
+      makeHeld({
         member_id,
         hold_reason: 'other_group',
         hold_kind: 'other_line',

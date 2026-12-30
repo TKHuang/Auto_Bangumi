@@ -1,8 +1,12 @@
 backend/src/module/services/renamer.py
+backend/src/module/services/show_edit.py
 backend/src/module/services/bangumi_rules.py
+backend/src/module/services/bangumi_merge.py
+backend/src/module/services/bangumi_download.py
 backend/src/module/services/episode_slots.py
 backend/src/module/services/version_center.py
 backend/src/module/services/version_swap.py
+backend/src/module/domain/show_layout.py
 backend/src/module/scheduler/jobs/rename.py
 backend/src/module/concurrency/rename_lock.py
 backend/src/module/repositories/torrent.py

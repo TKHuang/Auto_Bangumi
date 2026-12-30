@@ -7,8 +7,8 @@ byte-for-byte what the API returned before the Bangumi type boundary change
 keys added on purpose for stale-edit detection (ticket 13 item 16).
 """
 import json
-from contextlib import asynccontextmanager
-from unittest.mock import AsyncMock, MagicMock, patch
+from contextlib import contextmanager
+from unittest.mock import AsyncMock, patch
 
 import httpx
 import pytest
@@ -204,27 +204,25 @@ def _update_payload(row: dict, **changes) -> dict:
     return payload
 
 
-@asynccontextmanager
-async def _patched_update_route():
-    downloader = MagicMock()
-    downloader.move_torrent = AsyncMock(return_value=True)
-    renamer = MagicMock()
-    renamer.return_value.rename_bangumi = AsyncMock(return_value=[])
-    with patch("module.services.bangumi_rules.create_downloader", return_value=downloader), \
-         patch("module.services.bangumi_rules.RenamerService", renamer), \
+@contextmanager
+def _update_route():
+    """Yields what wakes the settle. An edit calls no downloader."""
+    no_downloader = AssertionError("an edit calls no downloader")
+    with patch("module.services.bangumi_rules.create_downloader", side_effect=no_downloader), \
+         patch("module.api.v1.bangumi.wake_after_edit") as wake, \
          patch("module.services.bangumi_rules.settings") as settings:
         settings.downloader.path = "/downloads"
         settings.bangumi_manage.rename_method = "pn"
-        yield downloader, renamer
+        yield wake
 
 
-async def test_update_writes_series_and_path_override(client):
+async def test_update_writes_the_series_and_its_folder(client):
     payload = _update_payload(
         FRIEREN, official_title="Sousou no Frieren", season=3, year="2024",
         poster_link=None, title_raw="ignored", season_raw="S3",
         group_name="SweetSub", offset=1, rule_name=None, rss_id=None,
     )
-    async with _patched_update_route() as (downloader, renamer):
+    with _update_route() as wake:
         resp = await client.patch("/api/v1/bangumi/update/1", json=payload)
     assert resp.status_code == 200
     saved = {
@@ -233,20 +231,15 @@ async def test_update_writes_series_and_path_override(client):
         "season": 3, "group_name": "SweetSub", "offset": 1,
         "poster_link": None, "rule_name": None,
         "save_path": "/downloads/Sousou no Frieren (2024)/Season 3",
-        "version": 2, "series_version": 2, "custom_save_path": True,
+        "version": 2, "series_version": 2, "custom_save_path": False,
     }
-    # The message reads the title after the update: old_data is the same
-    # identity-map row the repository just wrote. ``data`` is that row.
+    # The message reads the title after the update; ``data`` is the row then.
     assert resp.content == _body({
         "msg_en": "Update rule for Sousou no Frieren",
         "msg_zh": "更新 Sousou no Frieren 规則",
         "data": saved,
     })
-    downloader.move_torrent.assert_awaited_once()
-    assert downloader.move_torrent.await_args.args[1] == (
-        "/downloads/Sousou no Frieren (2024)/Season 3"
-    )
-    renamer.return_value.rename_bangumi.assert_awaited_once_with(downloader, 1)
+    wake.assert_not_called()  # it has no download
 
     after = await client.get("/api/v1/bangumi/get/1")
     assert after.content == _body(saved)
@@ -254,21 +247,20 @@ async def test_update_writes_series_and_path_override(client):
 
 async def test_update_with_null_year_clears_series_year(client):
     payload = _update_payload(FRIEREN, year=None, filter="1080")
-    async with _patched_update_route() as (downloader, renamer):
+    with _update_route():
         resp = await client.patch("/api/v1/bangumi/update/1", json=payload)
     assert resp.status_code == 200
-    renamer.return_value.rename_bangumi.assert_not_awaited()
 
     after = await client.get("/api/v1/bangumi/get/1")
     assert after.content == _body({
         **FRIEREN, "filter": "1080", "year": None,
         "save_path": "/downloads/Frieren/Season 2",
-        "version": 2, "series_version": 2, "custom_save_path": True,
+        "version": 2, "series_version": 2, "custom_save_path": False,
     })
 
 
 async def test_update_from_a_stale_version_is_409(client):
-    async with _patched_update_route() as (downloader, renamer):
+    with _update_route() as wake:
         resp = await client.patch(
             "/api/v1/bangumi/update/1",
             json=_update_payload(FRIEREN, official_title="Stale", series_version=0),
@@ -279,13 +271,13 @@ async def test_update_from_a_stale_version_is_409(client):
         "msg_zh": "该番剧已在别处被修改，请重新加载页面后再编辑。",
         "error_type": "version_conflict",
     })
-    downloader.move_torrent.assert_not_awaited()
+    wake.assert_not_called()
     after = await client.get("/api/v1/bangumi/get/1")
     assert after.content == _body(FRIEREN)
 
 
 async def test_update_missing_is_404(client):
-    async with _patched_update_route():
+    with _update_route():
         resp = await client.patch(
             "/api/v1/bangumi/update/99", json=_update_payload(FRIEREN)
         )

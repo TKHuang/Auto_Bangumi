@@ -21,7 +21,9 @@ from module.database.engine import DB_PATH, AsyncSessionLocal, engine
 from module.domain.models.bangumi import Bangumi
 from module.domain.models.rss import RSSItem
 from module.domain.models.torrent import Torrent
+from module.scheduler.jobs.rename import rename_job
 from module.scheduler.jobs.rss_refresh import rss_refresh_job, run_refresh_once
+from module.services.downloader.interface import HeldTorrent
 from module.services.downloader.qbittorrent import QBittorrentDownloader
 from module.services.rss_engine import RSSEngine
 from tests.shown_helpers import delete_card, disable_card
@@ -74,9 +76,20 @@ def fake_downloader_tasks(dl):
                 tasks[torrent_hash] = path
         return True
 
+    async def held(hashes):
+        return {
+            h: HeldTorrent(hash=h, folder=tasks[h], complete=False, moving=False, files=())
+            for h in hashes if h in tasks
+        }
+
+    async def held_hashes(hashes):
+        return {h for h in hashes if h in tasks}
+
     dl.add_torrents.side_effect = add
     dl.torrents_delete.side_effect = delete
     dl.move_torrent.side_effect = move
+    dl.held.side_effect = held
+    dl.held_hashes.side_effect = held_hashes
     return tasks, second_add_in_flight
 
 
@@ -113,12 +126,14 @@ def test_move_while_refresh_submits_leaves_every_task_in_the_new_folder(
     def redownload_then_move():
         if redownload_first:
             assert client.post("/api/v1/bangumi/torrent/download?torrent_id=1").status_code == 200
-        version = client.get("/api/v1/bangumi/get/1").json()["version"]
-        return client.patch("/api/v1/bangumi/update/1", json={"year": "2028", "version": version})
+        card = client.get("/api/v1/bangumi/get/1").json()
+        return client.patch("/api/v1/bangumi/update/1", json={
+            "year": "2028", "version": card["version"], "series_version": card["series_version"]})
 
     resp = during_second_add(client, in_flight, redownload_then_move)
+    client.portal.call(rename_job)
 
-    assert resp.status_code == 200
+    assert resp.status_code == 200, resp.text
     with closing(sqlite3.connect(DB_PATH)) as db:
         rows = db.execute("select hash from torrent").fetchall()
     assert len(tasks) == len(rows) == downloaded_rows()

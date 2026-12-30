@@ -1,13 +1,11 @@
 <script lang="ts" setup>
-import type {
-  ReplacedFileAction,
-  SlotMember,
-  VersionConflict,
-} from '#/episode-version';
-import type {
-  ConflictDecision,
-  ConflictDecisionKind,
-  ConflictRun,
+import type { SlotMember, VersionConflict } from '#/episode-version';
+import {
+  type ConflictDecision,
+  type ConflictDecisionKind,
+  type ConflictRun,
+  allows,
+  conflictBlocks,
 } from '@/utils/conflict-batch';
 import {
   formatFileSize,
@@ -17,7 +15,6 @@ import {
 
 const props = defineProps<{
   conflict: VersionConflict;
-  replacedAction: ReplacedFileAction;
   decision: ConflictDecision | null;
   run: ConflictRun | null;
   locked: boolean;
@@ -48,11 +45,20 @@ const assignTouched = ref(false);
 
 const parseReason = computed(() => props.conflict.hold_kind === 'parse');
 const many = computed(() => props.conflict.held.length > 1);
-function offers(kind: ConflictDecisionKind) {
-  return props.conflict.actions.includes(kind);
-}
-
-const footerKinds = computed(() => FOOTER_ORDER.filter(offers));
+/** The releases an episode can be assigned to. */
+const assignable = computed(() =>
+  props.conflict.held.filter((m) =>
+    allows(props.conflict, 'assign_episode', [m])
+  )
+);
+const footerKinds = computed(() =>
+  FOOTER_ORDER.filter((kind) =>
+    kind === 'assign_episode'
+      ? assignable.value.length > 0
+      : allows(props.conflict, kind)
+  )
+);
+const blocks = computed(() => conflictBlocks(props.conflict));
 const assignKey = computed(() => normalizeEpisodeKey(assignInput.value));
 
 const summary = computed(() =>
@@ -80,12 +86,9 @@ function memberName(member: SlotMember | null) {
 }
 
 const keepLeftLabel = computed(() =>
-  t(
-    `versions.action.keep_left_${props.replacedAction}${
-      many.value ? '_many' : ''
-    }`,
-    { count: props.conflict.held.length }
-  )
+  t(`versions.action.keep_left${many.value ? '_many' : ''}`, {
+    count: props.conflict.held.length,
+  })
 );
 
 function footerLabel(kind: FooterKind) {
@@ -111,9 +114,9 @@ const pickedText = computed(() => {
   if (!decision) return '';
   switch (decision.kind) {
     case 'keep_current':
-      return t(`versions.picked.keep_current_${props.replacedAction}`);
+      return t('versions.picked.keep_current');
     case 'use_this':
-      return t(`versions.picked.use_this_${props.replacedAction}`, {
+      return t('versions.picked.use_this', {
         name: memberName(
           props.conflict.held.find((m) => m.member_id === decision.memberId) ??
             null
@@ -169,7 +172,7 @@ function pickFooter(kind: FooterKind) {
         emit('decide', props.decision);
         return;
       }
-      assignMemberId.value = props.conflict.held[0]?.member_id ?? null;
+      assignMemberId.value = assignable.value[0]?.member_id ?? null;
       assignInput.value = '';
       assignTouched.value = false;
       showAssign.value = !showAssign.value;
@@ -274,7 +277,7 @@ function submitAssign() {
           {{ $t('versions.center.current_none') }}
         </div>
         <button
-          v-if="offers('keep_current')"
+          v-if="allows(conflict, 'keep_current')"
           type="button"
           class="vs-btn vs-btn--small vs-side__pick"
           :class="keepsLeft ? 'vs-btn--primary' : 'vs-btn--ghost'"
@@ -303,7 +306,7 @@ function submitAssign() {
           {{ formatFileSize(member.file_size) }}
         </div>
         <button
-          v-if="offers('use_this')"
+          v-if="allows(conflict, 'use_this', [member])"
           type="button"
           class="vs-btn vs-btn--small vs-side__pick"
           :class="picksRight(member) ? 'vs-btn--primary' : 'vs-btn--ghost'"
@@ -320,6 +323,15 @@ function submitAssign() {
         </button>
       </div>
     </div>
+
+    <p
+      v-for="block in blocks"
+      :key="block"
+      class="vs-conflict__blocked"
+      data-testid="conflict-blocked"
+    >
+      ⛔ {{ $t(`versions.blocked.${block}`) }}
+    </p>
 
     <div class="vs-conflict__footer">
       <button
@@ -365,7 +377,7 @@ function submitAssign() {
       <div v-if="many" class="vs-assign__choices">
         <span class="vs-assign__label">{{ $t('versions.assign.file') }}</span>
         <label
-          v-for="member in conflict.held"
+          v-for="member in assignable"
           :key="member.member_id"
           class="vs-assign__choice"
         >
@@ -469,6 +481,12 @@ function submitAssign() {
   font-size: 12px;
   line-height: 1.7;
   color: #3f3b50;
+}
+
+.vs-conflict__blocked {
+  font-size: 12px;
+  line-height: 1.6;
+  color: #a76e18;
 }
 
 .vs-conflict__toggle {

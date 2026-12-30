@@ -10,6 +10,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from module.api.middleware.auth import get_current_user
 from module.database.engine import get_db_session
 from module.repositories.merge_history import BangumiMergeHistoryRepository
+from module.scheduler.jobs.rename import wake_after_edit
 from module.services.bangumi_merge import merge_and_commit, undo_and_commit
 
 router = APIRouter(tags=["merge"])
@@ -23,7 +24,7 @@ def _status_for_merge_error(exc: ValueError) -> int:
     msg = str(exc).lower()
     if "not found" in msg or "missing" in msg:
         return 404
-    if "participant was deleted" in msg or "undo unavailable" in msg or "relocating" in msg:
+    if any(why in msg for why in ("participant was deleted", "undo unavailable", "relocating", "swap in flight")):
         return 409
     return 400
 
@@ -88,6 +89,7 @@ async def merge_bangumi(
         )
     except ValueError as exc:
         raise HTTPException(status_code=_status_for_merge_error(exc), detail=str(exc))
+    wake_after_edit()
     return MergeResponse(
         history_id=history.id,
         winner_id=body.winner_id,
@@ -137,4 +139,5 @@ async def undo_merge(
         await undo_and_commit(session, history_id=history_id, undone_by="api")
     except ValueError as exc:
         raise HTTPException(status_code=_status_for_merge_error(exc), detail=str(exc))
+    wake_after_edit()
     return {"undone": True, "history_id": history_id}

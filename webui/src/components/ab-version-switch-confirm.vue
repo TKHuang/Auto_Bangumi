@@ -1,5 +1,4 @@
 <script lang="ts" setup>
-import type { ReplacedFileAction } from '#/episode-version';
 import { formatFileSize } from '@/utils/episode-versions';
 
 const props = withDefaults(
@@ -10,7 +9,6 @@ const props = withDefaults(
     toLabel: string;
     toSize: number | null;
     needsDownload: boolean;
-    replacedAction: ReplacedFileAction;
     busy?: boolean;
   }>(),
   { busy: false }
@@ -25,7 +23,7 @@ const { t } = useMyI18n();
 const step2Text = computed(() => {
   if (props.fromLabel === null) return t('versions.confirm.step2_empty');
   const ready = props.needsDownload ? '' : '_ready';
-  return t(`versions.confirm.step2_${props.replacedAction}${ready}`, {
+  return t(`versions.confirm.step2_delete${ready}`, {
     from: props.fromLabel,
     to: props.toLabel,
   });
@@ -93,7 +91,7 @@ const guaranteeText = computed(() => {
             </div>
             <div
               class="vs-confirm__hint"
-              :class="{ 'vs-confirm__hint--warn': replacedAction === 'delete' }"
+              :class="{ 'vs-confirm__hint--warn': fromLabel !== null }"
             >
               {{ step2Text }}
             </div>

@@ -17,6 +17,7 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_asyn
 
 from module.concurrency import rename_lock as rename_lock_module
 from module.conf import settings
+from module.domain import show_layout
 from module.domain.episode_versions import HoldReason
 from module.domain.models.bangumi import Bangumi
 from module.domain.models.base import Base
@@ -31,8 +32,9 @@ from module.domain.models.series import Series
 from module.domain.models.torrent import RenameStatus, Torrent
 from module.repositories.episode_version import EpisodeVersionRepository
 from module.scheduler.jobs import rename as rename_module
+from module.services import downloader as downloader_package
+from module.services import renamer as renamer_module
 from module.services import version_center
-from module.services.renamer import RenamerService
 from tests.fake_cloud import FakeCloud
 
 T0 = datetime(2026, 11, 9, 2, 23)
@@ -115,9 +117,10 @@ async def stack(tmp_path, monkeypatch):
     monkeypatch.setattr(settings.bangumi_manage, "rename_method", "advance")
     monkeypatch.setattr(rename_lock_module, "_rename_lock", asyncio.Lock())
     monkeypatch.setattr(rename_module, "_legacy_names_converged", False)
+    monkeypatch.setattr(renamer_module, "_original_names", {})
     with patch.object(rename_module, "AsyncSessionLocal", maker), patch.object(
         rename_module, "create_downloader", lambda _settings: cloud
-    ):
+    ), patch.object(downloader_package, "create_downloader", lambda _settings: cloud):
         yield Stack(maker, cloud)
     await engine.dispose()
 
@@ -194,15 +197,15 @@ async def grand_blue_more(stack, season, ids):
 async def test_grand_blue_misread_as_episode_3_is_held_and_nothing_is_retired(stack, monkeypatch):
     ids, season = await grand_blue(stack, ["01", "02", "03"])
     await stack.tick()
-    original = RenamerService._parse_episode
+    original = show_layout.read_episode
 
-    def misread(self, torrent_info, media_path, source_name, bangumi):
-        ep = original(self, torrent_info, media_path, source_name, bangumi)
+    def misread(*args, **kwargs):
+        ep = original(*args, **kwargs)
         if ep is not None and ep.episode and ep.episode > 3:
             ep.episode = 3
         return ep
 
-    monkeypatch.setattr(RenamerService, "_parse_episode", misread)
+    monkeypatch.setattr(show_layout, "read_episode", misread)
     later, _ = await grand_blue_more(stack, season, ids)
     await stack.tick()
     await stack.tick()
@@ -320,7 +323,7 @@ async def test_a_wake_runs_a_new_switch_without_waiting_for_the_next_tick(stack)
     assert await stack.swaps() == []
     await pin(v2)
 
-    rename_module.wake_version_swaps()
+    rename_module.wake_settle()
     await asyncio.gather(*rename_module._wake_tasks)
 
     manual = (await stack.swaps())[-1]
@@ -468,24 +471,6 @@ async def test_assign_episode_places_a_misread_release_under_the_chosen_episode(
     assert stack.cloud.live(season)["Show S01E07.mp4"].torrent_hash == (await stack.torrent(torrent_id)).hash
     assert (await stack.slot_of(torrent_id)).episode_key == "E07"
     assert (await stack.torrent(torrent_id)).rename_status == RenameStatus.DONE
-
-
-async def test_the_renamer_never_waits_for_the_change_queue_its_caller_holds(stack):
-    """Review: an update of the rule renamed under its own lock and drove the swap inside it.
-    The caller holds the downloader lane and the queue, as every rule update that renames does."""
-    from module.concurrency.mutation import downloader_lane, mutation
-
-    [bangumi], season = await stack.series("Show")
-    await stack.release(bangumi, season, "[Group] Show - 06 [1080p]")
-    await stack.tick()
-    await stack.release(bangumi, season, "[Group] Show - 06v2 [1080p]", minutes=60)
-
-    async with downloader_lane(), mutation(), stack.maker() as s:
-        renamer = RenamerService(s, rename_method="advance")
-        await asyncio.wait_for(renamer.rename_bangumi(stack.cloud, bangumi), timeout=5)
-
-    [swap] = await stack.swaps()
-    assert swap.step == SwapStep.REQUESTED and stack.cloud.retired == []
 
 
 async def test_use_this_never_puts_an_episode_7_file_under_episode_6(stack, monkeypatch):

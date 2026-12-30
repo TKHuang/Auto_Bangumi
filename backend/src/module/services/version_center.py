@@ -7,6 +7,10 @@ itself runs in the rename job (``services/version_swap.py``). The one
 exception is ``keep_current``, which retires the other file by its id under
 the slot's bangumi locks, the same way a swap does.
 
+A switch the settings or a disabled rule stop is not offered: the pages get
+the reason (``SwitchBlock``) with each version, and every write that would
+need the switch answers 422 with it.
+
 Every write that answers a choice the user made on a page is conditional on
 what the page showed: ``slot_version`` for a slot, the step for a swap. A
 stale page gets 409; a choice the hold does not allow gets 422.
@@ -39,7 +43,10 @@ from module.domain.episode_versions import (
     EpisodeKey,
     HoldKind,
     HoldReason,
+    RuleState,
     SlotView,
+    SwitchBlock,
+    SwitchRules,
     action_removes_files,
     allowed_actions_for_hold_reason,
     derive_slot_display_state,
@@ -47,6 +54,7 @@ from module.domain.episode_versions import (
     group_label,
     hold_kind,
 )
+from module.domain.models.bangumi import Bangumi
 from module.domain.models.episode_version import (
     FINISHED_SWAP_STEPS,
     EpisodeSlot,
@@ -118,6 +126,27 @@ def _in_flight() -> ResponseModel:
                   en="A switch of this episode is still running", zh="這一集還在換版中")
 
 
+_BLOCKED = {
+    SwitchBlock.RULE_DISABLED: (
+        "The rule of one of these versions is disabled", "其中一個版本的規則已停用"),
+    SwitchBlock.OWN_FOLDER: (
+        "This rule keeps its files in a folder of its own, where versions are not switched",
+        "這條規則用自己的資料夾，不換版"),
+    SwitchBlock.NAMING_METHOD: (
+        "The rename method in the settings gives files no official name, so versions are not switched",
+        "設定裡的重新命名方式不會產生正式檔名，所以不換版"),
+    SwitchBlock.RETIRE_ACTION: (
+        "The settings move replaced files to the trash and qBittorrent has none; "
+        "choose “Delete permanently” there to switch versions",
+        "設定要把換下的檔案移到回收站，但 qBittorrent 沒有回收站；要換版請在設定選「直接永久刪除」"),
+}
+
+
+def _blocked(block: SwitchBlock) -> ResponseModel:
+    en, zh = _BLOCKED[block]
+    return _reply(422, error_type="cannot_switch", data={"switch_block": block.value}, en=en, zh=zh)
+
+
 def _iso(value: Optional[datetime]) -> Optional[str]:
     return value.isoformat() if value else None
 
@@ -163,6 +192,30 @@ class _Slots:
         self.session = session
         self.repo = EpisodeVersionRepository(session)
         self._auto_paused: dict[int, bool] = {}
+        self._rules = _rules()
+        self._states: dict[int, RuleState] = {}
+
+    async def read_rules(self, torrents: dict[int, Torrent]) -> dict[int, Bangumi]:
+        """The cards of these releases, by id; ``block`` goes by their rules."""
+        cards = await BangumiRepository(self.session).get_by_ids(
+            {t.bangumi_id for t in torrents.values() if t.bangumi_id is not None})
+        self._states |= {
+            t.id: RuleState(cards[t.bangumi_id].deleted, bool(cards[t.bangumi_id].path_override))
+            for t in torrents.values() if t.bangumi_id in cards
+        }
+        return cards
+
+    def block(
+        self, member: SlotMember, active: Optional[SlotMember], action: ConflictAction = ConflictAction.USE_THIS
+    ) -> Optional[SwitchBlock]:
+        """What the settings and the rules of ``member`` and of ``active``,
+        the release in use, say against ``action``. With PikPak the file
+        ledger answers instead (``_ledger_owns_versions``)."""
+        if self._rules is None:
+            return None
+        return self._rules.action_block(
+            action, self._states.get(member.torrent_id), self._states.get(active.torrent_id) if active else None,
+            replaces=active is not None)
 
     async def auto_paused(self, series_id: int) -> bool:
         """``series_has_multi_candidates``, asked once per series per request."""
@@ -185,14 +238,14 @@ class _Slots:
             auto_paused=await self.auto_paused(slot.series_id),
         )
 
-    @staticmethod
-    def can_switch(
-        slot: EpisodeSlot, member: SlotMember, torrent: Optional[Torrent], inflight: bool
+    def switchable(
+        self, slot: EpisodeSlot, member: SlotMember, torrent: Optional[Torrent], inflight: bool
     ) -> bool:
-        """Whether a swap to ``member`` can run: not held for a misread or
-        unmanaged name, and its file in the Season folder or still expected
-        there. No downloader downloads again a release whose file is gone."""
-        if inflight or member.id == slot.active_member_id:
+        """Whether ``member`` is a version to switch to, whatever the settings
+        say (``block``): not held for a misread or unmanaged name, and its
+        file in the Season folder or still expected there. No downloader
+        downloads again a release whose file is gone."""
+        if self._rules is None or inflight or member.id == slot.active_member_id:
             return False
         if member.hold_reason is not None and hold_kind(member.hold_reason) in (
             HoldKind.PARSE, HoldKind.UNMANAGED
@@ -204,7 +257,9 @@ class _Slots:
             return False
         return bool(torrent and torrent.hash)
 
-    def member_dict(self, slot, member, labels, torrent, inflight) -> dict[str, Any]:
+    def member_dict(self, slot, member, active, labels, torrent, inflight) -> dict[str, Any]:
+        switchable = self.switchable(slot, member, torrent, inflight)
+        block = self.block(member, active) if switchable else None
         return {
             "member_id": member.id,
             "torrent_id": member.torrent_id,
@@ -223,7 +278,8 @@ class _Slots:
             "hold_reason": member.hold_reason.value if member.hold_reason else None,
             "hold_kind": hold_kind(member.hold_reason).value if member.hold_reason else None,
             "hold_detail": member.hold_detail,
-            "can_switch": self.can_switch(slot, member, torrent, inflight),
+            "can_switch": switchable and block is None,
+            "switch_block": block.value if block else None,
         }
 
     @staticmethod
@@ -297,10 +353,24 @@ def _policy():
     return version_policy(settings.bangumi_manage)
 
 
-def _wake() -> None:
-    from module.scheduler.jobs.rename import wake_version_swaps
+def _rules() -> Optional[SwitchRules]:
+    """The verdict on switching as the settings have it, without a call to
+    the downloader; None with PikPak, whose versions the file ledger keeps."""
+    from module.conf import settings
+    from module.services.downloader import create_downloader
+    from module.services.downloader.factory import path_downloader
+    from module.services.ledger_runtime import ledger_enabled
+    from module.services.version_swap import switch_rules
 
-    wake_version_swaps()
+    if ledger_enabled(settings):
+        return None
+    return switch_rules(settings, path_downloader(create_downloader(settings)))
+
+
+def _wake() -> None:
+    from module.scheduler.jobs.rename import wake_settle
+
+    wake_settle()
 
 
 async def list_episodes(session: AsyncSession, bangumi_id: int) -> Optional[list[dict]]:
@@ -332,11 +402,13 @@ async def episode_detail(session: AsyncSession, slot_id: int) -> Optional[dict]:
     inflight = latest is not None and latest.step not in FINISHED_SWAP_STEPS
     labels = member_labels(members)
     torrents = await slots.torrents(members)
+    await slots.read_rules(torrents)
     by_id = {m.id: m for m in members}
+    active = by_id.get(slot.active_member_id)
     return {
         "slot": await slots.slot_dict(slot, members, latest, _policy()),
         "members": [
-            slots.member_dict(slot, m, labels, torrents.get(m.torrent_id), inflight) for m in members
+            slots.member_dict(slot, m, active, labels, torrents.get(m.torrent_id), inflight) for m in members
         ],
         "swaps": [slots.swap_dict(s, labels, by_id) for s in swaps],
     }
@@ -348,12 +420,6 @@ async def _slot_ids_of_bangumi(session: AsyncSession, bangumi_id: int) -> Option
         return None
     slots = await EpisodeVersionRepository(session).list_slots(bangumi.series_id, bangumi.season)
     return {slot.id for slot in slots}
-
-
-async def _bangumi_titles(session: AsyncSession, torrents: dict[int, Torrent]) -> dict[int, str]:
-    ids = {t.bangumi_id for t in torrents.values() if t.bangumi_id is not None}
-    rows = await BangumiRepository(session).get_by_ids(ids)
-    return {bangumi_id: rows[bangumi_id].title if bangumi_id in rows else "" for bangumi_id in ids}
 
 
 async def list_swaps(
@@ -378,7 +444,7 @@ async def list_swaps(
         for swap in swaps
     }
     torrents = await slots.torrents([m for m in to_members.values() if m is not None])
-    titles = await _bangumi_titles(session, torrents)
+    cards = await slots.read_rules(torrents)
     items = []
     for swap in swaps:
         slot = slot_rows.get(swap.slot_id)
@@ -390,7 +456,7 @@ async def list_swaps(
         item = slots.swap_dict(swap, labels, by_id)
         item.update(
             bangumi_id=torrent.bangumi_id if torrent else None,
-            bangumi_title=titles.get(torrent.bangumi_id, "") if torrent else "",
+            bangumi_title=cards[torrent.bangumi_id].title if torrent and torrent.bangumi_id in cards else "",
             episode_key=slot.episode_key if slot else None,
             episode_label=episode_label(slot.episode_key) if slot else "",
         )
@@ -399,7 +465,9 @@ async def list_swaps(
 
 
 async def list_conflicts(session: AsyncSession, bangumi_id: Optional[int]) -> ResponseModel:
-    """Held releases grouped by slot and reason, with the choices each allows."""
+    """Held releases grouped by slot and reason, with the choices each allows.
+    ``blocked_actions`` of a held release names those the settings or a
+    disabled rule stop, each with the reason (``SwitchBlock``)."""
     slot_ids = None
     if bangumi_id is not None:
         slot_ids = await _slot_ids_of_bangumi(session, bangumi_id)
@@ -415,7 +483,7 @@ async def list_conflicts(session: AsyncSession, bangumi_id: Optional[int]) -> Re
         groups[(slot.id, member.hold_reason)].append(member)
     members_by_slot = await slots.repo.members_of_slots(slot_rows)
     torrents = await slots.torrents([m for ms in members_by_slot.values() for m in ms])
-    titles = await _bangumi_titles(session, torrents)
+    cards = await slots.read_rules(torrents)
     inflight_ids = await slots.repo.inflight_slot_ids(slot_rows)
     items = []
     for (slot_id, reason), held in groups.items():
@@ -425,25 +493,33 @@ async def list_conflicts(session: AsyncSession, bangumi_id: Optional[int]) -> Re
         inflight = slot_id in inflight_ids
         active = next((m for m in members if m.id == slot.active_member_id), None)
         first_torrent = torrents.get(held[0].torrent_id)
-        actions = sorted(a.value for a in allowed_actions_for_hold_reason(reason))
+        first_card = cards.get(first_torrent.bangumi_id) if first_torrent else None
+        allowed = allowed_actions_for_hold_reason(reason)
+        offered = []
+        for m in held:
+            blocks = {action.value: slots.block(m, active, action) for action in allowed}
+            offered.append({
+                **slots.member_dict(slot, m, active, labels, torrents.get(m.torrent_id), inflight),
+                "blocked_actions": {action: block.value for action, block in blocks.items() if block},
+            })
         items.append({
             "slot_id": slot_id,
             "slot_version": slot.version,
             "bangumi_id": first_torrent.bangumi_id if first_torrent else None,
-            "bangumi_title": titles.get(first_torrent.bangumi_id, "") if first_torrent else "",
+            "bangumi_title": first_card.title if first_card else "",
             "episode_key": slot.episode_key,
             "episode_label": episode_label(slot.episode_key),
             "official_name": slot.official_name,
             "reason": reason.value,
             "hold_kind": hold_kind(reason).value,
             "detail": held[0].hold_detail,
-            "removes_files": any(action_removes_files(ConflictAction(a)) for a in actions),
+            "removes_files": any(action_removes_files(a) for a in allowed),
             "active": (
-                slots.member_dict(slot, active, labels, torrents.get(active.torrent_id), inflight)
+                slots.member_dict(slot, active, active, labels, torrents.get(active.torrent_id), inflight)
                 if active else None
             ),
-            "held": [slots.member_dict(slot, m, labels, torrents.get(m.torrent_id), inflight) for m in held],
-            "actions": actions,
+            "held": offered,
+            "actions": sorted(a.value for a in allowed),
         })
     return _reply(200, data={"conflicts": items})
 
@@ -471,10 +547,13 @@ async def switch(
         return _stale()
     if await repo.inflight_swap(slot.id) is not None:
         return _in_flight()
-    torrent = await session.get(Torrent, member.torrent_id)
-    if member.id != slot.active_member_id and not _Slots.can_switch(slot, member, torrent, False):
-        return _reply(422, error_type="cannot_switch",
-                      en="This version cannot be switched to", zh="這個版本不能切換")
+    if member.id != slot.active_member_id:
+        slots = _Slots(session)
+        if not slots.switchable(slot, member, await session.get(Torrent, member.torrent_id), False):
+            return _reply(422, error_type="cannot_switch",
+                          en="This version cannot be switched to", zh="這個版本不能切換")
+        if block := await _switch_block(slots, slot, member):
+            return _blocked(block)
     if not await repo.set_pinned(slot.id, member.id, slot_version):
         await session.rollback()
         return _stale()
@@ -501,9 +580,18 @@ async def switch(
                   en="Pinned the version in use", zh="已鎖定使用中的版本")
 
 
+async def _switch_block(
+    slots: _Slots, slot: EpisodeSlot, member: SlotMember, action: ConflictAction = ConflictAction.USE_THIS
+) -> Optional[SwitchBlock]:
+    active = await slots.repo.get_member(slot.active_member_id, fresh=True) if slot.active_member_id else None
+    await slots.read_rules(await slots.torrents([m for m in (member, active) if m is not None]))
+    return slots.block(member, active, action)
+
+
 @_one_change
 async def follow_latest(session: AsyncSession, slot_id: int, slot_version: int) -> ResponseModel:
-    """Unpin, then request a swap when the newest of the line is not active."""
+    """Unpin, then request a swap when the newest of the line is not active
+    and a switch to it can run; else say what stops it."""
     refused = _ledger_owns_versions()
     if refused is not None:
         return refused
@@ -523,13 +611,16 @@ async def follow_latest(session: AsyncSession, slot_id: int, slot_version: int) 
         return _in_flight()
     slot = await repo.get_slot(slot.id, fresh=True)
     members = await repo.members_of(slot.id)
-    view = await _Slots(session).view(slot, members, False)
+    slots = _Slots(session)
+    view = await slots.view(slot, members, False)
     desired = desired_member(view, [release_facts(m) for m in members], _policy())
-    target = next((m for m in members if m.id == desired), None)
+    target = next((m for m in members if m.id == desired and m.id != slot.active_member_id), None)
     unreachable = target is not None and target.file_gone
+    block = await _switch_block(slots, slot, target) if target is not None and not unreachable else None
     swap_id = None
-    if desired is not None and desired != slot.active_member_id and not unreachable:
-        swap = await repo.create_swap(slot.id, desired, SwapTrigger.FOLLOW_LATEST, from_member_id=slot.active_member_id)
+    if target is not None and not unreachable and block is None:
+        swap = await repo.create_swap(
+            slot.id, target.id, SwapTrigger.FOLLOW_LATEST, from_member_id=slot.active_member_id)
         if swap is None:
             await session.rollback()
             return _in_flight()
@@ -538,10 +629,15 @@ async def follow_latest(session: AsyncSession, slot_id: int, slot_version: int) 
     await session.commit()
     if swap_id is not None:
         _wake()
-    if unreachable and desired != slot.active_member_id:
+    if unreachable:
         return _reply(200, data={"swap_id": None, "slot_version": slot.version, "cannot_stage": True},
                       en="Following the latest version; the downloader cannot download the newest one again",
                       zh="已恢復自動追蹤最新；目前的下載器無法重新下載最新的版本，暫不切換")
+    if block is not None:
+        en, zh = _BLOCKED[block]
+        return _reply(200, data={"swap_id": None, "slot_version": slot.version, "switch_block": block.value},
+                      en=f"Following the latest version, but it is not switched to now. {en}",
+                      zh=f"已恢復自動追蹤最新，但現在不會換上。{zh}")
     return _reply(200, data={"swap_id": swap_id, "slot_version": slot.version},
                   en="Following the latest version", zh="已恢復自動追蹤最新")
 
@@ -564,6 +660,8 @@ async def retry_swap(session: AsyncSession, swap_id: int) -> ResponseModel:
         return _reply(422, error_type="cannot_switch",
                       en="The downloader cannot download this version again",
                       zh="目前的下載器無法重新下載這個版本")
+    if target is not None and (block := await _switch_block(_Slots(session), slot, target)):
+        return _blocked(block)
     retried = await repo.create_swap(
         swap.slot_id, swap.to_member_id, SwapTrigger(swap.trigger), from_member_id=slot.active_member_id
     )
@@ -656,6 +754,8 @@ async def _resolve_conflict(
             return _reply(422, error_type="member_required",
                           en="Name the version to act on", zh="請指定要處理的版本")
         target = group[0]
+    if block := await _switch_block(_Slots(session), slot, target, choice):
+        return _blocked(block)
     handler = {
         ConflictAction.REPARSE: _reparse,
         ConflictAction.DISMISS: _dismiss,
@@ -706,7 +806,7 @@ async def _dismiss(session, slot, target, group, reason, episode_key) -> Respons
     await EpisodeVersionRepository(session).delete_members([m.id for m in group])
     torrent_repo = TorrentRepository(session)
     for torrent_id in {m.torrent_id for m in group}:
-        await torrent_repo.mark_renamed(torrent_id, 0)
+        await torrent_repo.mark_renamed(torrent_id, 0, keep_time=True)
     await session.commit()
     return _reply(200, data={"action": "dismiss", "member_ids": [m.id for m in group]},
                   en="Left as it is", zh="先不處理，檔案保持原樣")

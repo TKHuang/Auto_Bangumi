@@ -10,9 +10,16 @@ then (release gone, timeout, mismatch, refused removal) only marks the swap
 Every step reads what the cloud holds now and does only the difference, so
 a step that crashed anywhere is run again from the stored step:
 
-* ``requested``   the release is in the Season folder -> staged (it waits
-                  while that file is still downloading); else failed
+* ``requested``   nothing was touched yet. It waits while the show settles:
+                  until the torrent of the file in use is ``done`` (its file
+                  is in place under the official name), and while the release
+                  switched to is moving, or in another folder the settle
+                  still moves it from. Then that
+                  release is in the Season folder -> staged (it waits while
+                  that file is still downloading); else failed
                   ``unsupported``: no downloader downloads a release again.
+                  The turn that leaves ``requested`` reads the show again and
+                  goes on only when it is what the step checked.
 * ``fetching``    a download no downloader runs -> failed ``unsupported``.
 * ``staged``      the release switched to must still be in the Season folder
                   (else failed ``source_dead``) and complete on disk (else
@@ -44,19 +51,22 @@ a step that crashed anywhere is run again from the stored step:
                   release's subtitles take the official name -> done.
 
 Two failures can come after the old file was retired, and both keep its id
-(``retired_file_id``) so the owner can restore it: ``name_taken``, and
-``source_dead`` when the release switched to vanished after the retire.
+(``retired_file_id``), so the page can say what became of it: ``name_taken``,
+and ``source_dead`` when the release switched to vanished after the retire.
 ``source_dead`` keeps any id ``staged`` recorded: a listing cannot tell the
 file still in place from the retired one PikPak still lists.
 
-A swap fails ``rule_disabled`` before it removes anything when the rule of
-the release switched to, or of the release it replaces, is disabled. It is
+A swap fails before it removes anything when ``SwitchRules`` says no switch
+can run: ``rule_disabled`` when the rule of the release switched to, or of the
+release it replaces, is disabled, else ``unsupported``. A torrent another
+card has too is never removed (``retire_refused``). It is
 cancelled before it removes anything when the slot is pinned to
 another release (the user chose it after the swap was requested): checked
 when the step starts and again in the write that records the file to retire.
 Only a release the user assigned to an episode (``manual_assign``) is not read again
 for its episode: the parser misread it, which is why the user chose. "Use
-this one" (``conflict_resolve``) is checked like any other swap.
+this one" (``conflict_resolve``) is checked like any other swap. The episode
+is read from the name in the ``.torrent``, as the settle reads it.
 
 This is qBittorrent's executor only. With PikPak the file ledger owns every
 file (``ledger_runtime.ledger_enabled``): this service never runs, so no
@@ -67,8 +77,7 @@ file back only when the owner asks.
 
 Each step reads, commits, calls the downloader with no write pending, then
 writes its move with ``advance_swap`` (from the step it read) and commits.
-The caller holds the rename lock; each step holds the locks of every bangumi
-with a member in the slot.
+The caller holds the rename lock; each step holds the downloader lane.
 """
 
 from __future__ import annotations
@@ -89,17 +98,23 @@ from module.conf import settings
 from module.domain.episode_naming import read_episode, slot_key_of
 from module.domain.episode_versions import (
     SlotView,
+    SwitchBlock,
+    SwitchRules,
     VersionPolicy,
     desired_member,
 )
 from module.domain.models.episode_version import (
     FINISHED_SWAP_STEPS,
+    EpisodeSlot,
     MemberFileState,
+    SlotMember,
     SwapStep,
     SwapTrigger,
 )
-from module.domain.models.torrent import Torrent
+from module.domain.models.torrent import RenameStatus, Torrent
 from module.domain.parser.episode import episode_key_for_name
+from module.domain.show_layout import same_folder
+from module.domain.torrent_manifest import ManifestError
 from module.domain.value_objects import (
     MEDIA_EXTENSIONS,
     SUBTITLE_EXTENSIONS,
@@ -141,6 +156,13 @@ class SwapError:
 
 
 _NO_DOWNLOAD_AGAIN = "the downloader cannot download the release again"
+_WHY_BLOCKED = {
+    SwitchBlock.RULE_DISABLED: (SwapError.RULE_DISABLED, "the rule is disabled"),
+    SwitchBlock.OWN_FOLDER: (SwapError.UNSUPPORTED, "rule uses a custom path"),
+    SwitchBlock.NAMING_METHOD: (SwapError.UNSUPPORTED, "the rename method gives files no name of their own"),
+    SwitchBlock.RETIRE_ACTION: (
+        SwapError.UNSUPPORTED, "the settings ask for the recycle bin and the downloader has none"),
+}
 _LANGUAGE_RE = re.compile(r"[A-Za-z]{2,3}(?:[-_][A-Za-z]{2,4})?")
 _GONE = (MemberFileState.TRASHED, MemberFileState.MISSING)
 
@@ -152,6 +174,15 @@ def version_policy(manage: BangumiManage) -> VersionPolicy:
         auto_upgrade_silent_repost=manage.auto_upgrade_silent_repost,
         retire_action=manage.replaced_file_action,
     )
+
+
+def switch_rules(
+    config: Config, downloader: PathDownloaderProtocol, policy: Optional[VersionPolicy] = None
+) -> SwitchRules:
+    """The verdict on versions as the settings and ``downloader`` have it."""
+    manage = config.bangumi_manage
+    return SwitchRules(
+        policy or version_policy(manage), manage.rename_method, downloader.capabilities.retire_actions)
 
 
 def _utcnow() -> datetime:
@@ -283,11 +314,14 @@ class _SwapSnapshot:
     to_version_marked: bool
     to_release_version: int
     to_name: str
-    to_cloud_path: Optional[str]
     season_folder: Optional[str]
     season: int
     offset: int
-    rule_disabled: bool
+    block: Optional[SwitchBlock]
+    in_use_settled: bool
+    """The torrent of the slot's active file is ``done``, or no file is active."""
+    to_settles: bool
+    """The settle still moves the release switched to."""
 
     @property
     def source(self) -> Optional[FileIdentity]:
@@ -327,12 +361,10 @@ class VersionSwapService:
 
         Skips a slot with a swap in flight, and one whose last swap to the
         same member failed or was cancelled: that waits for the user's retry,
-        so a dead source is not tried again every tick. Skips a slot whose
-        active or desired release belongs to a disabled rule, one whose
-        desired release is no longer in the Season folder, and every slot
-        with a release in use when the downloader cannot remove a file the
-        way the settings ask. One queue turn from the reads through the
-        commit.
+        so a dead source is not tried again every tick. Skips a slot where
+        no switch can run (``SwitchRules``) and one whose desired release is
+        no longer in the Season folder. One queue turn from the reads through
+        the commit.
         """
         if self._ledger_owns_files():
             return []
@@ -340,16 +372,13 @@ class VersionSwapService:
             return await self._reconcile_slots()
 
     async def _reconcile_slots(self) -> list[int]:
+        rules = switch_rules(settings, self.downloader, self.policy)
         latest = await self.repo.latest_swaps()
         paused = await self.repo.series_with_multi_candidates()
-        disabled = await self.repo.members_of_disabled_rules()
-        can_retire = self.policy.retire_action in self.downloader.capabilities.retire_actions
-        created: list[int] = []
+        due: list[tuple[EpisodeSlot, SlotMember, Optional[SlotMember]]] = []
         for slot, members in await self.repo.all_slots_with_members():
             last = latest.get(slot.id)
             if last is not None and last.step not in FINISHED_SWAP_STEPS:
-                continue
-            if slot.active_member_id is not None and not can_retire:
                 continue
             by_id = {member.id: release_facts(member) for member in members}
             view = SlotView.of(
@@ -358,22 +387,26 @@ class VersionSwapService:
             desired = desired_member(view, list(by_id.values()), self.policy)
             if desired is None or desired == slot.active_member_id:
                 continue
-            if desired in disabled or slot.active_member_id in disabled:
-                continue
             target = next(m for m in members if m.id == desired)
-            if target.file_gone:
-                continue
-            if (
+            if target.file_gone or (
                 last is not None
                 and last.to_member_id == desired
                 and last.step in (SwapStep.FAILED, SwapStep.CANCELLED)
             ):
                 continue
+            due.append((slot, target, next((m for m in members if m.id == slot.active_member_id), None)))
+        states = await self.repo.rule_states(
+            {m.torrent_id for _, *pair in due for m in pair if m is not None and m.torrent_id is not None})
+        created: list[int] = []
+        for slot, target, in_use in due:
+            if rules.block(states.get(target.torrent_id), states.get(in_use.torrent_id) if in_use else None,
+                           replaces=in_use is not None):
+                continue
             trigger = (
                 SwapTrigger.MANUAL_SWITCH if slot.pinned_member_id is not None else SwapTrigger.AUTO_UPGRADE
             )
             swap = await self.repo.create_swap(
-                slot.id, desired, trigger, from_member_id=slot.active_member_id, honor_pin=True
+                slot.id, target.id, trigger, from_member_id=slot.active_member_id, honor_pin=True
             )
             if swap is not None:
                 await self.session.flush()
@@ -416,8 +449,9 @@ class VersionSwapService:
             await self.session.commit()
             if ctx is None:
                 return False
-            if ctx.rule_disabled and _before_retire(ctx):
-                return await self._fail(ctx, SwapError.RULE_DISABLED, "the rule is disabled")
+            if ctx.block is not None and _before_retire(ctx):
+                code, detail = _WHY_BLOCKED[ctx.block]
+                return await self._fail(ctx, code, detail)
             if _pinned_elsewhere(ctx) and _before_retire(ctx):
                 return await self._cancel(ctx)
             handler = {
@@ -449,8 +483,7 @@ class VersionSwapService:
         to_torrent = await self.session.get(Torrent, to_member.torrent_id, populate_existing=True)
         trigger = SwapTrigger(swap.trigger)
         bangumi_repo = BangumiRepository(self.session)
-        from_hash = from_cloud_file_id = None
-        from_rule_disabled = False
+        from_hash = from_cloud_file_id = from_torrent = None
         if swap.from_member_id is not None:
             from_member = await self.repo.get_member(swap.from_member_id, fresh=True)
             if from_member is not None:
@@ -459,12 +492,17 @@ class VersionSwapService:
                     Torrent, from_member.torrent_id, populate_existing=True
                 )
                 from_hash = from_torrent.hash if from_torrent else None
-                if from_torrent is not None and from_torrent.bangumi_id is not None:
-                    from_bangumi = await bangumi_repo.get_by_id(from_torrent.bangumi_id, fresh=True)
-                    from_rule_disabled = from_bangumi is not None and from_bangumi.deleted
+        in_use = None
+        if slot.active_member_id is not None:
+            in_use = await self.repo.torrent_of_member(slot.active_member_id)
         bangumi = None
         if to_torrent is not None and to_torrent.bangumi_id is not None:
             bangumi = await bangumi_repo.get_by_id(to_torrent.bangumi_id, fresh=True)
+        states = await self.repo.rule_states([t.id for t in (to_torrent, from_torrent) if t is not None])
+        block = switch_rules(settings, self.downloader, self.policy).block(
+            states.get(to_torrent.id) if to_torrent is not None else None,
+            states.get(from_torrent.id) if from_torrent is not None else None,
+            replaces=swap.from_member_id is not None)
         return _SwapSnapshot(
             swap_id=swap.id,
             step=SwapStep(swap.step),
@@ -492,11 +530,13 @@ class VersionSwapService:
             to_version_marked=bool(to_member.version_marked),
             to_release_version=to_member.release_version,
             to_name=to_torrent.name if to_torrent else "",
-            to_cloud_path=to_torrent.pikpak_cloud_path if to_torrent else None,
             season_folder=None if bangumi is None or bangumi.path_override else bangumi.save_path,
             season=bangumi.season if bangumi else 1,
             offset=(bangumi.offset or 0) if bangumi else 0,
-            rule_disabled=bangumi is None or bangumi.deleted or from_rule_disabled,
+            block=block,
+            in_use_settled=in_use is None or in_use.rename_status == RenameStatus.DONE,
+            to_settles=to_torrent is not None
+            and to_torrent.rename_status in (RenameStatus.PENDING, RenameStatus.ERROR),
         )
 
     async def _advance(self, ctx: _SwapSnapshot, new_step: SwapStep, **values) -> bool:
@@ -533,8 +573,8 @@ class VersionSwapService:
     async def _fail(
         self, ctx: _SwapSnapshot, code: str, detail: str, retired: bool = False
     ) -> bool:
-        """Mark the swap failed. ``retired``: the old file is already in the
-        recycle bin, so its id stays recorded (``name_taken`` always)."""
+        """Mark the swap failed. ``retired``: the old file is already gone
+        from the folder, so its id stays recorded (``name_taken`` always)."""
         values: dict = {"error_code": code, "error_detail": detail[:500]}
         if code != SwapError.NAME_TAKEN and not retired:
             values["retired_file_id"] = None
@@ -546,35 +586,46 @@ class VersionSwapService:
         deadline = ctx.deadline_at or (ctx.created_at + SWAP_FETCH_TIMEOUT)
         return self.now() > deadline
 
-    def _verify(self, ctx: _SwapSnapshot, file: FileIdentity) -> Optional[str]:
+    async def _verify(self, ctx: _SwapSnapshot, file: FileIdentity) -> Optional[str]:
         """Why ``file`` is not this slot's episode, or None. Only a release
         the user assigned to this episode (``manual_assign``) is checked as a
         media file only: the parser misread it, which is why they assigned
-        it. Every other swap, "use this one" too, must read as this episode."""
+        it. Every other swap, "use this one" too, must read as this episode,
+        by the name the release group gave the file: AutoBangumi may have
+        named it before, with another offset."""
         if not _is_media(file.name):
             return f"{file.name} is not a media file"
         if not file.size or file.size <= 0:
             return f"{file.name} is empty"
         if ctx.trigger is SwapTrigger.MANUAL_ASSIGN:
             return None
-        key = slot_key_of_file(file.name, ctx.to_name, ctx.season, ctx.offset)
+        try:
+            names = await self.downloader.original_names(ctx.to_hash)
+        except ManifestError as e:
+            return f"the names in the torrent of {file.name} cannot be read: {e}"
+        name = next((path for path in names.values() if _is_media(path)), file.name)
+        key = slot_key_of_file(name, ctx.to_name, ctx.season, ctx.offset)
         if key != ctx.episode_key:
-            return f"{file.name} reads as {key}, not {ctx.episode_key}"
+            return f"{name} reads as {key}, not {ctx.episode_key}"
         return None
 
     async def _requested(self, ctx: _SwapSnapshot) -> bool:
         if ctx.active_member_id == ctx.to_member_id:
             return await self._advance(ctx, SwapStep.DONE)
-        if ctx.season_folder is None:
-            return await self._fail(ctx, SwapError.UNSUPPORTED, "rule uses a custom path")
-        if self._expired(ctx):
-            return await self._fail(ctx, SwapError.TIMEOUT, "not started within the time limit")
+        if not ctx.in_use_settled:
+            return False
+        held = (await self.downloader.held([ctx.to_hash])).get(ctx.to_hash) if ctx.to_hash else None
+        if held is not None and (
+                held.moving or (ctx.to_settles and not same_folder(held.folder, ctx.season_folder))):
+            return False
         source = await self._source_in_season(ctx)
         if source is None:
             return await self._fail(ctx, SwapError.UNSUPPORTED, _NO_DOWNLOAD_AGAIN)
         if not source.complete:
+            if self._expired(ctx):
+                return await self._fail(ctx, SwapError.TIMEOUT, "not downloaded within the time limit")
             return False
-        mismatch = self._verify(ctx, source)
+        mismatch = await self._verify(ctx, source)
         if mismatch:
             return await self._fail(ctx, SwapError.VERIFY_MISMATCH, mismatch)
         return await self._stage_done(ctx, source)
@@ -591,6 +642,11 @@ class VersionSwapService:
         return owned[0] if len(owned) == 1 else None
 
     async def _stage_done(self, ctx: _SwapSnapshot, file: FileIdentity) -> bool:
+        """Leave ``requested``, in the turn that finds the show as the step
+        checked it: an edit since then waits for its settle again."""
+        if await self._load(ctx.swap_id) != ctx:
+            await self.session.commit()
+            return False
         moved = await self.repo.advance_swap(
             ctx.swap_id,
             ctx.step,
@@ -645,6 +701,9 @@ class VersionSwapService:
                     ctx, SwapError.RETIRE_REFUSED,
                     f"{target.name} is not the download of the release it replaces",
                 )
+            if await self.repo.others_have(ctx.from_member_id):
+                return await self._fail(
+                    ctx, SwapError.RETIRE_REFUSED, f"another card has the torrent of {target.name} too")
             action = self.policy.retire_action
             recorded = await self._leave_before_retire(
                 ctx, SwapStep.STAGED,
@@ -720,7 +779,7 @@ class VersionSwapService:
                 ctx.to_member_id, MemberFileState.READY, cloud_file_id=source.file_id
             )
             if ctx.to_torrent_id is not None:
-                torrent = await TorrentRepository(self.session).mark_renamed(ctx.to_torrent_id, 1)
+                torrent = await TorrentRepository(self.session).mark_renamed(ctx.to_torrent_id, 1, keep_time=True)
                 torrent.downloaded = True
         await self.session.commit()
         return moved
@@ -903,6 +962,8 @@ async def retire_member_file(
     await session.commit()
     if bangumi is None or bangumi.path_override or not torrent.hash:
         return RetireOutcome.UNSUPPORTED.value
+    if await repo.others_have(member_id):
+        return RetireOutcome.REFUSED.value
     season = bangumi.save_path
     owned = member_media(await downloader.list_folder(season), torrent.hash, member.cloud_file_id)
     if len(owned) != 1:

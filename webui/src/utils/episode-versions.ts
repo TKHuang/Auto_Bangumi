@@ -3,6 +3,7 @@ import type {
   ResolveAction,
   SwapStep,
   VersionApiError,
+  VersionSwap,
 } from '#/episode-version';
 
 const ZONE_SUFFIX = /(Z|[+-]\d{2}:?\d{2})$/i;
@@ -93,6 +94,19 @@ export function swapStage(step: SwapStep): SwapStage {
       return _exhaustive;
     }
   }
+}
+
+/**
+ * The line that says what became of the old file of a failed switch. Its id
+ * is written before the delete, so only `name_taken`, which comes after the
+ * delete was confirmed, says for sure that the file is gone.
+ */
+export function oldFileKey(swap: VersionSwap) {
+  if (swap.retired_file_id === null) return 'versions.failed.safe';
+  if (swap.retired_action === 'trash') return 'versions.failed.old_in_trash';
+  return swap.error_code === 'name_taken'
+    ? 'versions.failed.old_deleted'
+    : 'versions.failed.old_maybe_deleted';
 }
 
 const ACTION_ORDER: readonly ResolveAction[] = [

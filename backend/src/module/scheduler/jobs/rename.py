@@ -1,16 +1,18 @@
 """Rename scheduled job.
 
-Periodically renames completed torrents at configured interval, and in the
-same tick advances version swaps: the unfinished ones first, then the
-renamer (which starts automatic upgrades), then ``reconcile_slots`` and the
-swaps it started. Uses the shared rename lock to prevent concurrent runs.
+With qBittorrent a tick advances the version swaps, settles every show with
+files that are not where its rule says or not named by it
+(``services/renamer.py``, which also starts automatic upgrades), then runs
+``reconcile_slots`` and the swaps it started. Uses the shared rename lock to
+prevent concurrent runs.
 
-``wake_version_swaps`` lets an API call that started a swap (manual switch,
-follow latest, retry) run it right away instead of at the next tick.
+``wake_settle`` lets an API call that changed what is wanted (a card edit, a
+merge, a manual switch, a retry) run that right away instead of at the next
+tick.
 
 With PikPak the tick is the file ledger's instead (``ledger_tick``): the
 inbox, the ops a crash left, then the first tidy of complete downloads. The
-renamer and version swaps never touch PikPak files (U5 brings replace,
+settle and version swaps never touch PikPak files (U5 brings replace,
 switch and restore to the ledger).
 
 ``wake_ledger_soon`` runs that tick early, ``LEDGER_WAKE_DELAYS`` after the
@@ -32,7 +34,11 @@ from module.services.downloader import create_downloader
 from module.services.downloader.factory import path_downloader
 from module.services.ledger_runtime import ledger_enabled, ledger_tick
 from module.services.renamer import RenamerService
-from module.services.version_swap import VersionSwapService, version_policy
+from module.services.version_swap import (
+    VersionSwapService,
+    switch_rules,
+    version_policy,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -70,15 +76,26 @@ async def _converge_legacy_names(session, downloader) -> None:
         logger.exception(f"Error converging legacy version names: {e}")
 
 
+async def _settle(session, downloader) -> None:
+    """Every show, then the swaps: a swap waits for the files of its episode
+    to be in place."""
+    try:
+        await RenamerService(session, switch_rules(settings, downloader)).settle_due(downloader)
+    except Exception as e:
+        await session.rollback()
+        logger.exception(f"Error settling the shows' files: {e}")
+    await _swaps(session, downloader, reconcile=True)
+
+
 async def _drain_wakes(session, downloader) -> None:
     global _wake_pending
     while _wake_pending:
         _wake_pending = False
-        await _swaps(session, downloader, reconcile=True)
+        await _settle(session, downloader)
 
 
 async def rename_job() -> None:
-    """Rename all completed torrents and advance version swaps.
+    """Settle every show's files and advance version swaps.
 
     Registered with scheduler at settings.program.rename_time interval (default 60s).
     Errors are logged but don't crash the scheduler.
@@ -95,14 +112,9 @@ async def rename_job() -> None:
                 await ledger_tick(session, settings)
                 logger.info("Ledger tick completed")
                 return
-            rename_method = settings.bangumi_manage.rename_method
             downloader = path_downloader(create_downloader(settings))
-            policy = version_policy(settings.bangumi_manage)
-
             await _swaps(session, downloader, reconcile=False)
-            renamer = RenamerService(session, rename_method=rename_method, policy=policy)
-            await renamer.rename_all(downloader)
-            await _swaps(session, downloader, reconcile=True)
+            await _settle(session, downloader)
             await _converge_legacy_names(session, downloader)
             await _drain_wakes(session, downloader)
 
@@ -115,8 +127,8 @@ async def rename_job() -> None:
         lock.release()
 
 
-def wake_version_swaps() -> None:
-    """Run reconcile and the pending swaps now, in the background.
+def wake_settle() -> None:
+    """Settle every show and run the pending swaps now, in the background.
 
     When a rename tick holds the lock, it drains the wake before it lets go;
     otherwise a background task takes the lock and runs them.
@@ -129,12 +141,12 @@ def wake_version_swaps() -> None:
         loop = asyncio.get_running_loop()
     except RuntimeError:
         return
-    task = loop.create_task(_run_woken_swaps())
+    task = loop.create_task(_run_woken_settle())
     _wake_tasks.add(task)
     task.add_done_callback(_wake_tasks.discard)
 
 
-async def _run_woken_swaps() -> None:
+async def _run_woken_settle() -> None:
     lock = await try_acquire_rename_lock()
     if lock is None:
         return
@@ -142,7 +154,7 @@ async def _run_woken_swaps() -> None:
         async with AsyncSessionLocal() as session:
             await _drain_wakes(session, path_downloader(create_downloader(settings)))
     except Exception as e:
-        logger.exception(f"Error running woken version swaps: {e}")
+        logger.exception(f"Error running a woken settle: {e}")
     finally:
         lock.release()
 
@@ -178,6 +190,15 @@ def wake_ledger_for_relocate() -> None:
         return
     for delay in RELOCATE_WAKE_DELAYS:
         scheduler.wake_later("rename", delay, _relocating)
+
+
+def wake_after_edit() -> None:
+    """Move and name the files of a card just edited, instead of at the next
+    tick."""
+    if ledger_enabled(settings):
+        wake_ledger_for_relocate()
+    else:
+        wake_settle()
 
 
 async def _relocating() -> bool:

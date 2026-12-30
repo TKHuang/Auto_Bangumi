@@ -295,6 +295,28 @@ class TestUndoMerge:
         assert body["history_id"] == 5
 
     @pytest.mark.asyncio
+    async def test_a_running_swap_is_409_for_both_and_wakes_nothing(self, client):
+        why = ValueError("swap in flight: a version of an episode of these shows is being switched right now")
+        with patch("module.api.v1.merge.merge_and_commit", side_effect=why), \
+             patch("module.api.v1.merge.undo_and_commit", side_effect=why), \
+             patch("module.api.v1.merge.wake_after_edit") as wake:
+            merged = client.post("/api/v1/bangumi/merge", json={"winner_id": 1, "loser_id": 2})
+            undone = client.post("/api/v1/merge-history/5/undo")
+
+        assert (merged.status_code, undone.status_code) == (409, 409)
+        wake.assert_not_called()
+
+    @pytest.mark.asyncio
+    async def test_a_merge_and_an_undo_have_the_files_settled_soon(self, client):
+        with patch("module.api.v1.merge.merge_and_commit", return_value=_mock_history()), \
+             patch("module.api.v1.merge.undo_and_commit"), \
+             patch("module.api.v1.merge.wake_after_edit") as wake:
+            assert client.post("/api/v1/bangumi/merge", json={"winner_id": 1, "loser_id": 2}).status_code == 200
+            assert client.post("/api/v1/merge-history/5/undo").status_code == 200
+
+        assert wake.call_count == 2
+
+    @pytest.mark.asyncio
     async def test_undo_deleted_participant_returns_409(self, client):
         with patch("module.api.v1.merge.undo_and_commit") as undo:
             undo.side_effect = ValueError("merge participant was deleted")

@@ -230,39 +230,6 @@ def page_shown():
 class TestUpdateBangumi:
 
     @pytest.mark.asyncio
-    async def test_update_success(self, client):
-        update_data = {
-            "official_title": "Updated Bangumi", "title_raw": "[Group] Updated - 01",
-            "season": 2, "season_raw": "S02", "group_name": "Group",
-            "dpi": "1080p", "source": "WEB-DL", "subtitle": "CHT",
-            "filter": "1080p", "rss_link": "https://example.com/new",
-            "poster_link": "", "year": "2024", "added": False, "deleted": False,
-            "eps_collect": False, "offset": 0, "rule_name": "Updated Bangumi",
-            "save_path": "/downloads", "rss_id": 1, "version": 1,
-        }
-        with patch("module.services.bangumi_rules.BangumiRepository") as mock_b_cls:
-            with patch("module.services.bangumi_rules.TorrentRepository") as mock_t_cls:
-                with patch("module.services.bangumi_rules.create_downloader") as mock_dl:
-                    with patch("module.services.bangumi_rules.RenamerService") as mock_renamer_cls:
-                        mock_b = AsyncMock()
-                        mock_b_cls.return_value = mock_b
-                        mock_b.get_by_id.return_value = _orm_bangumi()
-                        mock_t = AsyncMock()
-                        mock_t_cls.return_value = mock_t
-                        mock_dl.return_value = AsyncMock()
-                        mock_dl.return_value.move_torrent = AsyncMock()
-                        mock_dl.return_value.torrents_info = AsyncMock(return_value=[])
-                        mock_renamer = AsyncMock()
-                        mock_renamer_cls.return_value = mock_renamer
-                        mock_renamer.rename_bangumi.return_value = [{"torrent_id": 1, "file_count": 2}]
-                        with patch("module.services.bangumi_rules.settings"):
-                            response = client.patch("/api/v1/bangumi/update/1", json=update_data)
-                        assert response.status_code == 200
-                        data = response.json()
-                        assert "msg_en" in data
-                        mock_renamer.rename_bangumi.assert_called_once()
-
-    @pytest.mark.asyncio
     async def test_update_not_found(self, client):
         update_data = {
             "official_title": "Updated Bangumi", "title_raw": "[Group] Updated - 01",
@@ -282,29 +249,6 @@ class TestUpdateBangumi:
                     with patch("module.services.bangumi_rules.settings"):
                         response = client.patch("/api/v1/bangumi/update/999", json=update_data)
                     assert response.status_code == 404
-
-    @pytest.mark.asyncio
-    async def test_update_returns_409_when_rename_lock_held(self, client):
-        update_data = {
-            "official_title": "Updated Bangumi", "title_raw": "[Group] Updated - 01",
-            "season": 2, "season_raw": "S02", "group_name": "Group",
-            "dpi": "1080p", "source": "WEB-DL", "subtitle": "CHT",
-            "filter": "1080p", "rss_link": "https://example.com/new",
-            "poster_link": "", "year": "2024", "added": False, "deleted": False,
-            "eps_collect": False, "offset": 0, "rule_name": "Updated Bangumi",
-            "save_path": "/downloads", "rss_id": 1, "version": 1,
-        }
-        with patch("module.services.bangumi_rules.BangumiRepository") as mock_b_cls:
-            with patch("module.concurrency.rename_lock.try_acquire_rename_lock", new=AsyncMock(return_value=None)):
-                mock_b = AsyncMock()
-                mock_b_cls.return_value = mock_b
-                mock_b.get_by_id.return_value = _mock_bangumi_obj(version=1)
-
-                response = client.patch("/api/v1/bangumi/update/1", json=update_data)
-
-                assert response.status_code == 409
-                body = response.json()
-                assert body["msg_en"] == "Rename is already in progress. Please try Apply again shortly."
 
 
 @pytest.mark.usefixtures("page_shown")
@@ -775,41 +719,6 @@ class TestActivatePendingBangumi:
             # conflict the WebUI words, not a bad request.
             assert response.status_code == 409
             assert "msg_en" in response.json()
-
-
-class TestRetriggerRename:
-
-    @pytest.mark.parametrize(
-        "rename_result,expected_substr",
-        [
-            ([{"torrent_id": 1, "file_count": 3}], "3"),
-            ([], "0"),
-        ],
-        ids=["success", "no_files"],
-    )
-    @pytest.mark.asyncio
-    async def test_retrigger_rename_variants(self, client, rename_result, expected_substr):
-        with patch("module.services.bangumi_rules.create_downloader") as mock_dl:
-            with patch("module.services.bangumi_rules.RenamerService") as mock_renamer_cls:
-                dl = AsyncMock()
-                mock_dl.return_value = dl
-                mock_renamer = AsyncMock()
-                mock_renamer_cls.return_value = mock_renamer
-                mock_renamer.rename_bangumi = AsyncMock(return_value=rename_result)
-                with patch("module.services.bangumi_rules.settings"):
-                    response = client.post("/api/v1/bangumi/1/retrigger-rename")
-                assert response.status_code == 200
-                data = response.json()
-                assert "msg_en" in data
-                assert expected_substr in data["msg_en"]
-
-    @pytest.mark.asyncio
-    async def test_retrigger_rename_returns_409_when_lock_held(self, client):
-        with patch("module.concurrency.rename_lock.try_acquire_rename_lock", new=AsyncMock(return_value=None)):
-            response = client.post("/api/v1/bangumi/1/retrigger-rename")
-            assert response.status_code == 409
-            data = response.json()
-            assert data["msg_en"] == "Rename is already in progress. Please try again shortly."
 
 
 class TestBackfillSource:

@@ -2,7 +2,6 @@
 import type {
   EpisodeDetail,
   EpisodeSlot,
-  ReplacedFileAction,
   SlotMember,
   VersionSwap,
 } from '#/episode-version';
@@ -10,12 +9,12 @@ import {
   formatFileSize,
   formatLocalTime,
   isCancellableStep,
+  oldFileKey,
 } from '@/utils/episode-versions';
 
 const props = withDefaults(
   defineProps<{
     episode: EpisodeSlot;
-    replacedAction: ReplacedFileAction;
     autoSwitchMemberId?: number | null;
   }>(),
   { autoSwitchMemberId: null }
@@ -164,6 +163,12 @@ async function followLatest() {
     watchedSwapId = reply.data.swap_id;
     if (reply.data.cannot_stage) {
       message.warning(t('versions.follow_latest_cannot_stage'));
+    } else if (reply.data.switch_block) {
+      message.warning(
+        t('versions.follow_latest_blocked', {
+          why: t(`versions.blocked.${reply.data.switch_block}`),
+        })
+      );
     } else {
       message.success(t('versions.follow_latest_done'));
     }
@@ -205,16 +210,9 @@ async function retrySwap() {
   }
 }
 
-const failureText = computed(() => {
-  const code = slot.value.swap?.error_code ?? null;
-  if (code === null) return t('versions.failed.unknown');
-  if (code === 'name_taken') {
-    return t('versions.failed.name_taken', {
-      id: currentSwap.value?.retired_file_id ?? '—',
-    });
-  }
-  return t(`versions.failed.${code}`);
-});
+const failureText = computed(() =>
+  t(`versions.failed.${slot.value.swap?.error_code ?? 'unknown'}`)
+);
 
 function memberChip(member: SlotMember): { tone: string; text: string } {
   if (member.is_active)
@@ -325,11 +323,12 @@ onBeforeUnmount(() => {
     >
       <div class="vs-slot__notice-title">{{ $t('versions.failed.title') }}</div>
       <div>{{ failureText }}</div>
-      <div class="vs-slot__notice-safe">
+      <div
+        v-if="currentSwap"
+        :class="{ 'vs-slot__notice-safe': !currentSwap.retired_file_id }"
+      >
         {{
-          slot.swap?.error_code === 'name_taken'
-            ? $t('versions.failed.name_taken_safe')
-            : $t('versions.failed.safe')
+          $t(oldFileKey(currentSwap), { id: currentSwap.retired_file_id ?? '' })
         }}
       </div>
       <button
@@ -416,6 +415,13 @@ onBeforeUnmount(() => {
             >
               {{ $t('versions.member.switch') }}
             </button>
+            <span
+              v-else-if="member.switch_block"
+              class="vs-members__blocked"
+              data-testid="member-blocked"
+            >
+              {{ $t(`versions.blocked.${member.switch_block}`) }}
+            </span>
             <span v-else class="vs-members__none">—</span>
           </td>
         </tr>
@@ -432,7 +438,6 @@ onBeforeUnmount(() => {
       :to-label="confirmMember.label"
       :to-size="confirmMember.file_size"
       :needs-download="confirmMember.file_state !== 'ready'"
-      :replaced-action="replacedAction"
       :busy="busy"
       @confirm="confirmSwitch"
     />
@@ -607,6 +612,14 @@ onBeforeUnmount(() => {
 
 .vs-members__none {
   color: #b5b3c2;
+}
+
+.vs-members__blocked {
+  display: inline-block;
+  max-width: 240px;
+  font-size: 12px;
+  line-height: 1.5;
+  color: #a76e18;
 }
 
 .vs-slot__loading {

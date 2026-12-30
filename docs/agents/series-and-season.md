@@ -12,4 +12,12 @@ Paths are under `backend/src/module/`.
 - A series without a Mikan id is unique by its identity (normalized title, season, cour). An edit writes the normalized title and cour with the title, and is refused 409 `identity_taken` when another such series has the new identity.
 - While a RELOCATE moves a show, it has its old and its new identity. Find a series by identity only through `SeriesRepository.get_by_fallback`, and check an edit with `identity_holder` in the turn that writes or opens it. Never read the `series` row alone.
 
-With the file ledger, a card edit of title, season, year or offset is a RELOCATE op: `docs/agents/episode-versions.md` and the docstring of `services/relocate.py`.
+## An edit of title, season, year or offset
+
+- With the file ledger it is a RELOCATE op: `docs/agents/episode-versions.md` and the docstring of `services/relocate.py`.
+- With qBittorrent it writes what is wanted in one queue turn and calls no downloader: the docstring of `services/show_edit.py` has the rules and the refusals. The settle (`services/renamer.py`) moves and names the files right after, and again at each rename tick. Skill: `torrent-rename`.
+- With either downloader it must send the `version` and `series_version` the page showed, else 409 `stale_view`.
+- The show is the unit, not the card: an edit of title, season or year marks the files of every card of the series.
+- `rename_status` says whether a torrent's files are where the rule says and called what it says. `renamed_at` says since when the episode can be watched, and an edit keeps it. Choose what to settle by `rename_status`, never by `renamed_at`.
+- Such an edit clears `path_override` on every card of the series, and nothing writes it any more. A pin that is left is a folder of the owner's own from before.
+- The offset is the card's, the episode slots are the show's: an edit is refused (`offset_shared`) when an episode it would shift also has a release of another card.

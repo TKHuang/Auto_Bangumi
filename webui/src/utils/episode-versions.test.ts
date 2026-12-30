@@ -4,11 +4,13 @@ import {
   formatLocalTime,
   isSlotSwapping,
   normalizeEpisodeKey,
+  oldFileKey,
   orderedActions,
   parseUtcIso,
   swapStage,
   toVersionApiError,
 } from './episode-versions';
+import { makeSwap } from '@/components/episode-versions.fixtures';
 import type { EpisodeSlot } from '#/episode-version';
 
 const slot: EpisodeSlot = {
@@ -101,6 +103,27 @@ describe('helpers', () => {
     expect(swapStage('old_retired')).toBe(3);
     expect(swapStage('placed')).toBe(3);
   });
+
+  it.each([
+    ['timeout', null, null, 'safe'],
+    ['name_taken', 'a:0', 'delete', 'old_deleted'],
+    ['source_dead', 'a:0', 'delete', 'old_maybe_deleted'],
+    ['name_taken', 'VN1', 'trash', 'old_in_trash'],
+  ] as const)(
+    'says what became of the old file after %s with %s %s',
+    (error_code, retired_file_id, retired_action, key) => {
+      expect(
+        oldFileKey(
+          makeSwap({
+            step: 'failed',
+            error_code,
+            retired_file_id,
+            retired_action,
+          })
+        )
+      ).toBe(`versions.failed.${key}`);
+    }
+  );
 
   it('treats a slot with an unfinished swap as swapping', () => {
     expect(isSlotSwapping(slot)).toBe(false);

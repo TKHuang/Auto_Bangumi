@@ -1,7 +1,6 @@
 <script lang="ts" setup>
 import { Down, Right } from '@icon-park/vue-next';
 import type { EpisodeSlot } from '#/episode-version';
-import { initConfig } from '#/config';
 import LedgerCardPanel from '@/components/ledger/ledger-card-panel.vue';
 import { isSlotSwapping } from '@/utils/episode-versions';
 
@@ -27,8 +26,6 @@ const props = withDefaults(
 const show = defineModel<boolean>('show', { default: false });
 
 const { t } = useMyI18n();
-const configStore = useConfigStore();
-const { config } = storeToRefs(configStore);
 const ledger = useLedgerStore();
 const router = useRouter();
 const isLedger = computed(() => ledger.mode === 'ledger');
@@ -38,9 +35,6 @@ const loading = ref(false);
 const loadFailed = ref(false);
 const expanded = ref<Set<number>>(new Set());
 
-const replacedAction = computed(
-  () => config.value.bangumi_manage.replaced_file_action ?? 'trash'
-);
 const pinnedCount = computed(
   () => slots.value.filter((s) => s.pinned_member_id !== null).length
 );
@@ -67,9 +61,6 @@ async function open() {
   if (isLedger.value) return;
   expanded.value =
     props.focusSlotId === null ? new Set() : new Set([props.focusSlotId]);
-  if (toRaw(config.value) === initConfig) {
-    configStore.getConfig().catch(() => undefined);
-  }
   await load();
   if (props.focusSlotId !== null) {
     await nextTick();
@@ -263,7 +254,6 @@ function openAttention() {
           <ab-episode-slot
             v-if="expanded.has(slot.slot_id)"
             :episode="slot"
-            :replaced-action="replacedAction"
             :auto-switch-member-id="autoSwitchFor(slot.slot_id)"
             @update="replaceSlot"
           />

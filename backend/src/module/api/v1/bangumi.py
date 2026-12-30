@@ -15,7 +15,7 @@ from module.models.bangumi import BangumiRead, BangumiUpdate
 from module.models.episode_version import FollowLatest, ResolveConflict, SwitchVersion
 from module.repositories.bangumi import BangumiRepository
 from module.repositories.torrent import TorrentRepository
-from module.scheduler.jobs.rename import wake_ledger_for_relocate
+from module.scheduler.jobs.rename import wake_after_edit
 from module.services import (
     bangumi_download,
     bangumi_rules,
@@ -73,8 +73,7 @@ async def update_rule(
     data: BangumiUpdate,
     session: AsyncSession = Depends(get_db_session),
 ):
-    return u_response(await bangumi_rules.update_rule(
-        session, bangumi_id, data, on_relocate=wake_ledger_for_relocate))
+    return u_response(await bangumi_rules.update_rule(session, bangumi_id, data, wake=wake_after_edit))
 
 
 @router.delete(
@@ -227,7 +226,7 @@ async def activate_pending_bangumi(
     dependencies=[Depends(get_current_user)],
 )
 async def retrigger_rename(bangumi_id: int, session: AsyncSession = Depends(get_db_session)):
-    return u_response(await bangumi_rules.retrigger_rename(session, bangumi_id))
+    return u_response(await bangumi_rules.retrigger_rename(session, bangumi_id, wake=wake_after_edit))
 
 
 @router.get(

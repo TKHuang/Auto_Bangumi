@@ -49,8 +49,16 @@ function retry(rows: readonly RenameRow[]) {
   );
 }
 
-// The reasons the renamer writes (backend RenameError).
-const REASONS = ['no_media', 'unparsed', 'downloader', 'subtitle'];
+// The reasons the settle writes (backend RenameError).
+const REASONS = [
+  'no_media',
+  'unparsed',
+  'downloader',
+  'subtitle',
+  'move',
+  'not_held',
+  'shared',
+];
 
 function errorText(conflict: RenameConflict) {
   return conflict.error && REASONS.includes(conflict.error)
@@ -58,8 +66,8 @@ function errorText(conflict: RenameConflict) {
     : t('versions.rename.error.unknown');
 }
 
-const hasStatus = (group: BangumiGroup, status: RenameConflict['status']) =>
-  group.rows.some((row) => row.conflict.status === status);
+const isTakenName = ({ status, error }: RenameConflict) =>
+  status === 'conflict' && error === null;
 
 function inFlight(run: RenameRetryRun | null) {
   return run?.phase === 'queued' || run?.phase === 'running';
@@ -112,10 +120,16 @@ function runText(run: RenameRetryRun) {
           {{ $t('versions.rename.retry_group', { count: group.rows.length }) }}
         </button>
       </div>
-      <p v-if="hasStatus(group, 'conflict')" class="rc-group__why">
+      <p
+        v-if="group.rows.some((row) => isTakenName(row.conflict))"
+        class="rc-group__why"
+      >
         {{ $t('versions.rename.explain') }}
       </p>
-      <p v-if="hasStatus(group, 'error')" class="rc-group__why">
+      <p
+        v-if="group.rows.some((row) => row.conflict.status === 'error')"
+        class="rc-group__why"
+      >
         {{ $t('versions.rename.explain_error') }}
       </p>
       <ul class="rc-list">
@@ -128,7 +142,7 @@ function runText(run: RenameRetryRun) {
           <div class="rc-item__main">
             <div class="rc-item__name">{{ row.conflict.torrent_name }}</div>
             <div
-              v-if="row.conflict.status === 'error'"
+              v-if="!isTakenName(row.conflict)"
               class="rc-item__target"
               data-testid="rename-error"
             >

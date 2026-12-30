@@ -199,9 +199,7 @@ export const apiBangumi = {
    */
   async retriggerRename(bangumiId: number) {
     const { data } = await axios.post<ApiSuccess>(
-      `api/v1/bangumi/${bangumiId}/retrigger-rename`,
-      null,
-      { suppressErrorMessage: true } as any
+      `api/v1/bangumi/${bangumiId}/retrigger-rename`
     );
     return data;
   },

@@ -29,6 +29,7 @@ declare global {
   const acceptHMRUpdate: typeof import('pinia').acceptHMRUpdate
   const afterAll: typeof import('vitest').afterAll
   const afterEach: typeof import('vitest').afterEach
+  const allows: typeof import('../../src/utils/conflict-batch').allows
   const announceStaleView: typeof import('../../src/utils/stale-view').announceStaleView
   const answerKey: typeof import('../../src/utils/ledger').answerKey
   const answerLines: typeof import('../../src/utils/ledger').answerLines
@@ -63,6 +64,7 @@ declare global {
   const choiceLines: typeof import('../../src/utils/ledger').choiceLines
   const codeText: typeof import('../../src/utils/ledger').codeText
   const computed: typeof import('vue').computed
+  const conflictBlocks: typeof import('../../src/utils/conflict-batch').conflictBlocks
   const conflictKey: typeof import('../../src/utils/conflict-batch').conflictKey
   const copyText: typeof import('../../src/utils/mikan').copyText
   const createApp: typeof import('vue').createApp
@@ -136,6 +138,7 @@ declare global {
   const offeredAnswers: typeof import('../../src/utils/ledger').offeredAnswers
   const offers: typeof import('../../src/utils/ledger-pack').offers
   const officialNote: typeof import('../../src/utils/ledger').officialNote
+  const oldFileKey: typeof import('../../src/utils/episode-versions').oldFileKey
   const oldIsHeld: typeof import('../../src/utils/ledger').oldIsHeld
   const omit: typeof import('../../src/utils/omit').omit
   const onActivated: typeof import('vue').onActivated

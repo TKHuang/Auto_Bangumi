@@ -1,0 +1,4 @@
+# Before the fix in _staged: the old file was deleted although another card
+# has the same torrent.
+KeepsSharedFile fail
+DoneRetiresTheOld pass

@@ -11,6 +11,7 @@ import pytest
 from sqlalchemy import select, update
 from sqlalchemy.orm import Session
 
+from module.conf import settings
 from module.database.engine import sync_engine
 from module.domain.episode_versions import HoldReason
 from module.domain.models.bangumi import Bangumi
@@ -35,9 +36,15 @@ SEASON = "Bangumi/Show/Season 1"
 
 
 @pytest.fixture
-def wake():
+def deletes(monkeypatch):
+    """Replaced files are deleted: qBittorrent has no trash to move them to."""
+    monkeypatch.setattr(settings.bangumi_manage, "replaced_file_action", "delete")
+
+
+@pytest.fixture
+def wake(deletes):
     woken = MagicMock()
-    with patch("module.scheduler.jobs.rename.wake_version_swaps", woken):
+    with patch("module.scheduler.jobs.rename.wake_settle", woken):
         yield woken
 
 
@@ -138,7 +145,7 @@ class TestEpisodes:
         client, _, _ = authed_client
         assert client.get("/api/v1/bangumi/999/episodes").status_code == 404
 
-    def test_one_episode_lists_its_versions(self, authed_client):
+    def test_one_episode_lists_its_versions(self, authed_client, deletes):
         client, _, _ = authed_client
         ids = seed()
 
@@ -257,6 +264,112 @@ class TestSwitch:
                            json={"slot_version": slot_row(ids["slot"]).version})
 
         assert resp.status_code == 200 and resp.json()["data"]["swap_id"] is None
+
+
+def _disable_the_rule(ids) -> None:
+    with Session(sync_engine) as s:
+        s.get(Bangumi, ids["bangumi"]).deleted = True
+        s.commit()
+
+
+def _own_folder(ids) -> None:
+    with Session(sync_engine) as s:
+        s.get(Bangumi, ids["bangumi"]).path_override = "Bangumi/Elsewhere"
+        s.commit()
+
+
+@pytest.mark.e2e
+class TestWhatStopsASwitch:
+    """The page offers no switch that would fail, says what is in the way,
+    and the server answers the same."""
+
+    def _refused(self, client, ids, why):
+        detail = client.get(f"/api/v1/bangumi/episodes/{ids['slot']}").json()
+        shown = {m["member_id"]: (m["can_switch"], m["switch_block"]) for m in detail["members"]}
+        assert shown == {ids["m_v1"]: (False, None), ids["m_v2"]: (False, why)}
+        resp = client.post(f"/api/v1/bangumi/episodes/{ids['slot']}/switch",
+                           json={"member_id": ids["m_v2"], "slot_version": slot_row(ids["slot"]).version})
+        assert (resp.status_code, resp.json()["error_type"]) == (422, "cannot_switch")
+        assert resp.json()["data"]["switch_block"] == why
+        assert swaps() == [] and slot_row(ids["slot"]).pinned_member_id is None
+
+    def test_the_default_trash_setting_with_qbittorrent(self, authed_client):
+        client, _, _ = authed_client
+        assert settings.bangumi_manage.replaced_file_action == "trash"
+        self._refused(client, seed(), "retire_action")
+
+    def test_a_disabled_rule(self, authed_client, wake):
+        client, _, _ = authed_client
+        ids = seed()
+        _disable_the_rule(ids)
+        self._refused(client, ids, "rule_disabled")
+
+    def test_a_folder_of_the_rules_own(self, authed_client, wake):
+        client, _, _ = authed_client
+        ids = seed()
+        _own_folder(ids)
+        self._refused(client, ids, "own_folder")
+
+    def test_a_rename_method_that_names_nothing(self, authed_client, wake, monkeypatch):
+        client, _, _ = authed_client
+        monkeypatch.setattr(settings.bangumi_manage, "rename_method", "none")
+        self._refused(client, seed(), "naming_method")
+
+    def test_an_empty_episode_needs_no_file_removed(self, authed_client):
+        client, _, _ = authed_client
+        ids = seed()
+        with Session(sync_engine) as s:
+            s.get(EpisodeSlot, ids["slot"]).active_member_id = None
+            s.commit()
+        detail = client.get(f"/api/v1/bangumi/episodes/{ids['slot']}").json()
+        assert {m["member_id"]: m["can_switch"] for m in detail["members"]}[ids["m_v2"]] is True
+
+    def test_follow_latest_unpins_and_says_what_stops_the_switch(self, authed_client, wake, monkeypatch):
+        client, _, _ = authed_client
+        monkeypatch.setattr(settings.bangumi_manage, "replaced_file_action", "trash")
+        ids = seed()
+        with Session(sync_engine) as s:
+            s.get(EpisodeSlot, ids["slot"]).pinned_member_id = ids["m_v1"]
+            s.commit()
+
+        resp = client.post(f"/api/v1/bangumi/episodes/{ids['slot']}/follow-latest",
+                           json={"slot_version": slot_row(ids["slot"]).version})
+
+        assert resp.status_code == 200 and swaps() == []
+        assert (resp.json()["data"]["swap_id"], resp.json()["data"]["switch_block"]) == (None, "retire_action")
+        assert slot_row(ids["slot"]).pinned_member_id is None
+        wake.assert_not_called()
+
+    def test_a_failed_switch_is_not_retried(self, authed_client):
+        client, _, _ = authed_client
+        ids = seed()
+        with Session(sync_engine) as s:
+            swap = VersionSwap(slot_id=ids["slot"], from_member_id=ids["m_v1"], to_member_id=ids["m_v2"],
+                               trigger=SwapTrigger.MANUAL_SWITCH, step=SwapStep.FAILED, error_code="unsupported")
+            s.add(swap)
+            s.commit()
+            swap_id = swap.id
+
+        resp = client.post(f"/api/v1/bangumi/version-swaps/{swap_id}/retry")
+
+        assert resp.status_code == 422 and resp.json()["data"]["switch_block"] == "retire_action"
+        assert len(swaps()) == 1
+
+    def test_a_held_release_says_which_answers_are_stopped(self, authed_client):
+        client, mock_dl, _ = authed_client
+        ids = seed(held(HoldReason.OTHER_GROUP, group="mikan:9|Other"))
+
+        [conflict] = client.get("/api/v1/bangumi/version-conflicts").json()["conflicts"]
+        assert conflict["held"][0]["blocked_actions"] == {
+            "keep_current": "retire_action", "use_this": "retire_action"}
+
+        for action in ("keep_current", "use_this"):
+            resp = client.post(f"/api/v1/bangumi/version-conflicts/{ids['slot']}/resolve",
+                               json={"action": action, "member_id": ids["held0"]})
+            assert (resp.status_code, resp.json()["data"]["switch_block"]) == (422, "retire_action")
+        mock_dl.retire_file.assert_not_called()
+        assert client.post(f"/api/v1/bangumi/version-conflicts/{ids['slot']}/resolve",
+                           json={"action": "keep_both", "member_id": ids["held0"]}).status_code == 200
 
 
 def _trash_v2_and_pin_v1(ids) -> None:
@@ -526,7 +639,7 @@ class TestConflicts:
         assert swap.to_member_id == ids["held0"] and swap.trigger == SwapTrigger.CONFLICT_RESOLVE
         assert slot_row(ids["slot"]).pinned_member_id == ids["held0"]
 
-    def test_keep_current_retires_only_the_held_file_by_its_id(self, authed_client):
+    def test_keep_current_retires_only_the_held_file_by_its_id(self, authed_client, deletes):
         client, mock_dl, _ = authed_client
         ids = seed(held(HoldReason.OTHER_GROUP, group="mikan:9|Other"))
         held_hash = "5" * 40
@@ -542,13 +655,13 @@ class TestConflicts:
 
         assert resp.status_code == 200 and resp.json()["data"]["retired"] == "retired"
         [(torrent, target, action)] = [c.args for c in mock_dl.retire_file.call_args_list]
-        assert target == FileIdentity(SEASON, raw, "theirs", 900) and action == "trash"
+        assert target == FileIdentity(SEASON, raw, "theirs", 900) and action == "delete"
         mock_dl.torrents_delete.assert_not_called()
         with Session(sync_engine) as s:
             member = s.get(SlotMember, ids["held0"])
             assert member.file_state == MemberFileState.TRASHED and member.hold_reason is None
 
-    def test_card_counts_the_episode_once_after_keep_current(self, authed_client):
+    def test_card_counts_the_episode_once_after_keep_current(self, authed_client, deletes):
         """Three releases of E06 (v1 active, v2, a held one retired by "keep
         current") make one episode on the card, downloaded through v1."""
         client, mock_dl, _ = authed_client
@@ -575,7 +688,7 @@ class TestConflicts:
         [tracked] = mock_dl.get_hash_status_map.await_args.args
         assert [t.hash for t in tracked] == ["1" * 40]
 
-    def test_keep_current_refused_by_the_downloader_is_409(self, authed_client):
+    def test_keep_current_refused_by_the_downloader_is_409(self, authed_client, deletes):
         client, mock_dl, _ = authed_client
         ids = seed(held(HoldReason.OTHER_GROUP, group="mikan:9|Other"))
         raw = "[Other] Show - 06 [1080p].mp4"

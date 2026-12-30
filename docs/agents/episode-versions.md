@@ -4,6 +4,13 @@ Paths are under `backend/src/module/`. How a bangumi card counts its episodes is
 
 With qBittorrent, `services/renamer.py`, `services/episode_slots.py` and `services/version_swap.py` name and replace files (skills `torrent-rename` and `version-swap`). With PikPak only the file ledger does (skill `file-ledger`). The rules are in the docstrings of those files, `services/ledger_executor.py`, `services/ledger_ops.py`, `services/legacy_binding.py`, `domain/op_kinds.py` (what each kind of op does differently) and `domain/stop_record.py` (why an op stopped, as stored and as read back).
 
+## Versions with qBittorrent
+
+- `SwitchRules` in `domain/episode_versions.py` is the one place that says whether a version can be switched to, and what stops it (`SwitchBlock`). The slot plan, the backfill, `can_switch`, the conflict actions and the swap all ask it; do not check a setting or a flag beside it. The WebUI shows the reason (`versions.blocked.*`).
+- qBittorrent has no recycle bin. `replaced_file_action` is `trash` by default, so no switch that must remove a file is offered until the owner chooses `delete`. Only the history of swaps PikPak made speaks of a recycle bin.
+- A `requested` swap has touched nothing: it waits, with no time limit, until the show is settled. Past `requested` it works by the names it read, so an edit of title, season, year or offset, a merge and an undo are refused (409).
+- An edit, a merge or an undo that changes which episode a release is of moves or takes its slot member in the same turn. Never leave that to the settle.
+
 ## The WebUI's stopped ops
 
 - The WebUI never tells the owner to move or delete a file to unstick an op. Two exceptions: remove or rename the old subtitle of `old_subtitle_present`, and put back a Season folder, file or rule they changed.

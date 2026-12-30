@@ -10,7 +10,7 @@ from __future__ import annotations
 import logging
 import posixpath
 import re
-from collections.abc import Callable, Sequence
+from collections.abc import Sequence
 from typing import Optional, TypeVar
 
 from module.domain.episode_versions import MOVIE_KEY, episode_slot_key
@@ -60,7 +60,6 @@ def read_episode(
     torrent_names: Sequence[Optional[str]],
     season: int,
     offset: int,
-    parse: Callable[..., Optional[EpisodeFile]] = torrent_parser,
 ) -> Optional[EpisodeFile]:
     """The episode ``media_path`` names, read with the first torrent name and,
     when that reads no episode, with the next; then shifted by ``offset``.
@@ -70,7 +69,7 @@ def read_episode(
     ep = None
     for name in [first, *(name for name in rest if name)]:
         try:
-            found = parse(torrent_path=media_path, torrent_name=name, season=season)
+            found = torrent_parser(torrent_path=media_path, torrent_name=name, season=season)
         except ValueError as e:
             logger.warning(f"[Naming] Cannot parse {media_path!r}: {e}")
             continue

@@ -11,10 +11,11 @@ from datetime import datetime
 from unittest.mock import AsyncMock, patch
 
 import pytest
+from sqlalchemy import select, update
 
 from module.domain.models.bangumi import Bangumi
 from module.domain.models.series import Series
-from module.domain.models.torrent import Torrent
+from module.domain.models.torrent import RenameStatus, Torrent
 
 pytestmark = pytest.mark.asyncio
 
@@ -149,57 +150,60 @@ class TestRedownloadTorrent:
 
 
 class TestUpdateRule:
-    async def test_title_change_moves_files_pins_the_folder_and_clears_rename(self, db_session):
+    async def test_title_change_says_where_the_files_go_and_moves_none(self, db_session):
         from module.api.v1 import bangumi as bangumi_api
         from module.conf import settings
         from module.models.bangumi import BangumiUpdate
 
         await _seed(db_session)
+        await db_session.execute(update(Torrent).values(downloaded=True, rename_status=RenameStatus.DONE))
+        await db_session.execute(update(Bangumi).values(path_override="/mine"))
+        await db_session.commit()
         downloader = AsyncMock()
-        downloader.move_torrent.return_value = True
-        downloader.torrents_info.return_value = []
         data = BangumiUpdate(
             official_title="New Show", season=1, title_raw="Old Show",
             group_name="G", filter="", rss_link="", eps_collect=False, offset=0,
-            added=False, deleted=False, version=1,
+            added=False, deleted=False, version=await db_session.scalar(select(Bangumi.version)), series_version=1,
         )
         with ExitStack() as stack:
             _patch_downloader(stack, downloader)
             stack.enter_context(patch.object(settings.downloader, "path", "/dl"))
+            wake = stack.enter_context(patch.object(bangumi_api, "wake_after_edit"))
             response = await bangumi_api.update_rule(1, data, session=db_session)
 
         assert response.status_code == 200
         body = json.loads(response.body)
         assert (body["msg_en"], body["msg_zh"]) == (
-            "Update rule for New Show", "更新 New Show 规則",
+            "Update rule for New Show. 1 download(s) of the show are being moved and named.",
+            "更新 New Show 规則，正在搬移并重命名这部番的 1 个下载。",
         )
         assert set(body) == {"msg_en", "msg_zh", "data"}
         assert (body["data"]["official_title"], body["data"]["save_path"]) == (
             "New Show", "/dl/New Show/Season 1",
         )
-        assert downloader.method_calls[0][0] == "move_torrent"
-        hashes, path = downloader.move_torrent.await_args.args
-        assert (hashes, path) == (["aaa"], "/dl/New Show/Season 1")
+        assert downloader.method_calls == []
+        wake.assert_called_once_with()
         db_session.expire_all()
         row = await db_session.get(Torrent, 1)
-        assert row.renamed_at is None
-        assert (await db_session.get(Bangumi, 1)).path_override == "/dl/New Show/Season 1"
-        assert (await db_session.get(Series, 1)).canonical_title == "New Show"
+        assert (row.rename_status, row.renamed_at) == (RenameStatus.PENDING, datetime(2026, 1, 1))
+        assert (await db_session.get(Bangumi, 1)).path_override is None
+        series = await db_session.get(Series, 1)
+        assert (series.canonical_title, series.root_path) == ("New Show", "/dl/New Show")
 
-    async def test_offset_change_clears_rename_and_moves_nothing(self, db_session):
-        """The renamer shifts episode numbers by the offset, so a new offset
-        renames the files again; the folder stays."""
+    async def test_offset_change_marks_the_files_and_keeps_the_folder(self, db_session):
+        """The offset shifts the episode numbers in the names."""
         from module.api.v1 import bangumi as bangumi_api
         from module.conf import settings
         from module.models.bangumi import BangumiUpdate
 
         await _seed(db_session)
+        await db_session.execute(update(Torrent).values(rename_status=RenameStatus.DONE))
+        await db_session.commit()
         downloader = AsyncMock()
-        downloader.torrents_info.return_value = []
         data = BangumiUpdate(
             official_title="Old Show", season=1, title_raw="Old Show",
             group_name="G", filter="", rss_link="", eps_collect=False, offset=12,
-            added=False, deleted=False,
+            added=False, deleted=False, version=1, series_version=1,
         )
         with ExitStack() as stack:
             _patch_downloader(stack, downloader)
@@ -209,8 +213,32 @@ class TestUpdateRule:
         db_session.expire_all()
         row = await db_session.get(Torrent, 1)
         bangumi = await db_session.get(Bangumi, 1)
-        assert (response.status_code, bangumi.offset, row.renamed_at) == (200, 12, None)
-        assert downloader.move_torrent.await_count == 0
+        assert (response.status_code, bangumi.offset) == (200, 12)
+        assert (row.rename_status, row.renamed_at) == (RenameStatus.PENDING, datetime(2026, 1, 1))
+        assert downloader.method_calls == []
+
+    async def test_a_re_download_starts_the_episode_over(self, db_session):
+        """The row kept its old ``done`` or ``conflict``, so the new file was
+        never named and the page went on telling the old story."""
+        from module.api.v1 import bangumi as bangumi_api
+
+        await _seed(db_session)
+        await db_session.execute(update(Torrent).values(
+            rename_status=RenameStatus.CONFLICT, rename_conflict_target="Old Show S01E01.mkv", rename_error="not_held"))
+        await db_session.commit()
+        downloader = AsyncMock()
+        downloader.torrents_delete.return_value = True
+        downloader.add_torrents.return_value = True
+        downloader.held_hashes.return_value = set()
+        with ExitStack() as stack:
+            _patch_downloader(stack, downloader)
+            response = await bangumi_api.download_torrent(torrent_id=1, session=db_session)
+
+        assert response.status_code == 200, response.body
+        db_session.expire_all()
+        row = await db_session.get(Torrent, 1)
+        assert (row.downloaded, row.renamed_at, row.renamed_file_count) == (True, None, None)
+        assert (row.rename_status, row.rename_conflict_target, row.rename_error) == (RenameStatus.PENDING, None, None)
 
 
 class TestDisablePendingRule:

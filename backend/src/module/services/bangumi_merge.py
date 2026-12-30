@@ -7,9 +7,12 @@ single chokepoint that:
   1. Verifies the (winner, loser) pair is not blacklisted (spec §11.4).
   2. Moves every torrent on `loser_id` to `winner_id`, dropping any that
      would violate the (hash, bangumi_id) UNIQUE on the winner side.
-  3. Unions the loser's observed_groups into the winner's.
-  4. Soft-deletes the loser (deleted=True, active=False).
-  5. Writes a bangumi_merge_history row capturing full snapshots.
+  3. With qBittorrent, has the settle put the files of the moved torrents
+     where the winner wants them (``_rehouse``); refused while a version
+     swap of either show already changed files.
+  4. Unions the loser's observed_groups into the winner's.
+  5. Soft-deletes the loser (deleted=True, active=False).
+  6. Writes a bangumi_merge_history row capturing full snapshots.
 
 All work happens in the calling AsyncSession's existing transaction; the
 caller decides when to commit.
@@ -23,12 +26,15 @@ from typing import Optional
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from module.concurrency.mutation import downloader_lane, serialized
+from module.conf import settings
 from module.domain.models.bangumi import Bangumi
 from module.domain.models.merge_history import BangumiMergeHistory
 from module.domain.models.torrent import Torrent, TorrentState
 from module.repositories.bangumi import BangumiRepository
+from module.repositories.episode_version import EpisodeVersionRepository
 from module.repositories.merge_history import BangumiMergeHistoryRepository
 from module.repositories.torrent import TorrentRepository
+from module.services.ledger_runtime import ledger_enabled
 from module.services.relocate import relocating_cards_of
 
 
@@ -145,6 +151,28 @@ class BangumiMergeService:
         self._bangumi_repo = BangumiRepository(session)
         self._torrent_repo = TorrentRepository(session)
         self._history_repo = BangumiMergeHistoryRepository(session)
+        self._slots = EpisodeVersionRepository(session)
+
+    async def _refuse_running_swap(self, *cards: Bangumi) -> None:
+        """A swap past ``requested`` renames and deletes files by the names
+        and keys its episode had."""
+        if not ledger_enabled(settings) and await self._slots.swap_changed_files({c.series_id for c in cards}):
+            raise ValueError(
+                "swap in flight: a version of an episode of these shows is being switched right now; "
+                "try again once it is done"
+            )
+
+    async def _rehouse(self, torrent_ids: list[int], old: Bangumi, new: Bangumi) -> None:
+        """These torrents went from card ``old`` to ``new``: their episodes
+        are those of its show, counted its way, and the settle moves and
+        names their files. PikPak files stay where the ledger has them."""
+        if ledger_enabled(settings) or not torrent_ids:
+            return
+        if (old.series_id, old.offset or 0) != (new.series_id, new.offset or 0):
+            await self._slots.leave_slots(torrent_ids)
+        elif old.save_path == new.save_path:
+            return
+        await self._torrent_repo.ask_to_settle([new.id])
 
     async def merge(
         self,
@@ -175,6 +203,7 @@ class BangumiMergeService:
         loser = await self._bangumi_repo.get_by_id(loser_id)
         if loser is None:
             raise ValueError(f"loser bangumi id={loser_id} not found")
+        await self._refuse_running_swap(winner, loser)
 
         # --- Compute: snapshot + classify torrents ---
         loser_snapshot = _serialize_bangumi(loser)
@@ -191,12 +220,15 @@ class BangumiMergeService:
         for t in loser_torrents:
             if t.hash is not None and t.hash in winner_hashes:
                 dropped.append(_serialize_torrent(t))
+                if not ledger_enabled(settings):
+                    await self._slots.leave_slots([t.id])
                 await self.session.delete(t)
             else:
                 t.bangumi_id = winner_id
                 moved.append(t.id)
 
         await self.session.flush()
+        await self._rehouse(moved, loser, winner)
 
         # Union observed_groups then soft-delete the loser.
         winner.observed_groups = _union_groups(
@@ -257,6 +289,9 @@ class BangumiMergeService:
         if loser is None:
             raise ValueError(f"loser bangumi id={history.loser_bangumi_id} missing")
         winner = await self._bangumi_repo.get_by_id(history.winner_bangumi_id, fresh=True)
+        if winner is None:
+            raise ValueError(f"winner bangumi id={history.winner_bangumi_id} missing")
+        await self._refuse_running_swap(winner, loser)
 
         # One card per show: a card added for the loser's show after the
         # merge (enabled or disabled, not buried or merged away) would stand
@@ -273,12 +308,16 @@ class BangumiMergeService:
         # its record write lost: name the winner's folder on it, and the
         # loser's refresh asks the downloader before submitting it again.
         moved_ids: list[int] = json.loads(history.moved_torrent_ids or "[]")
+        back: list[int] = []
         for tid in moved_ids:
             t = await self._torrent_repo.get_by_id(tid, fresh=True)
             if t is not None and t.bangumi_id == history.winner_bangumi_id:
                 t.bangumi_id = history.loser_bangumi_id
-                if winner is not None and not t.downloaded and t.pikpak_cloud_path is None:
+                back.append(t.id)
+                if not t.downloaded and t.pikpak_cloud_path is None:
                     t.pikpak_cloud_path = winner.save_path
+        await self.session.flush()
+        await self._rehouse(back, winner, loser)
 
         # Recreate torrents that were dropped (hash-conflict duplicates).
         dropped: list[dict] = json.loads(history.dropped_torrents or "[]")

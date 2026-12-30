@@ -7,6 +7,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 import VersionCenter from './version-center.vue';
 import {
   makeConflict,
+  makeHeld,
   makeMember,
   makeOtherLineConflict,
   makeSwap,
@@ -46,9 +47,6 @@ vi.mock('@/api/ledger', () => ({
       legacy_bindings: [],
     })),
   },
-}));
-vi.mock('@/api/config', () => ({
-  apiConfig: { getConfig: vi.fn(() => new Promise(() => undefined)) },
 }));
 vi.mock('@/hooks/useMessage', () => {
   const message = { success: vi.fn(), error: vi.fn(), warning: vi.fn() };
@@ -156,6 +154,8 @@ describe('version center', () => {
     const failed = wrapper.get('[data-testid="swap-2"]').text();
     expect(failed).toContain('失败');
     expect(failed).toContain('种子已失效');
+    expect(failed).toContain('没有删除任何文件');
+    expect(wrapper.get('.vc-stats').text()).not.toContain('回收站');
     expect(
       wrapper
         .find('[data-testid="swap-2"] [data-testid="swap-switch-back"]')
@@ -207,7 +207,7 @@ function fourConflicts(): VersionConflict[] {
         file_state: 'ready',
       }),
       held: [
-        makeMember({
+        makeHeld({
           member_id: 41,
           group_name: 'ANi',
           label: '初版 #1',
@@ -220,7 +220,7 @@ function fourConflicts(): VersionConflict[] {
       bangumi_title: '纯洁庞克',
       reason: 'pre_existing',
       hold_kind: 'same_line',
-      held: [makeMember({ member_id: 51, label: 'v2', file_state: 'ready' })],
+      held: [makeHeld({ member_id: 51, label: 'v2', file_state: 'ready' })],
     }),
     makeConflict({ slot_id: 11 }),
   ];
@@ -314,9 +314,9 @@ describe('picking decisions and applying them together', () => {
       .findAll('[data-testid="batch-confirm"] li')
       .map((li) => li.text());
     expect(lines).toEqual([
-      '悲劇 BOSS 第二季 第 1 集 → 保留左侧「LoliHouse · 初版 #1」，右侧「弗里吉亚宫内厅字幕组&LoliHouse · 初版 #1」移到 PikPak 回收站',
-      'Re:Zero 第三季 第 1 集 → 改用右侧「ANi · 初版 #1」并锁定；新文件确认没问题后，左侧「DHR动研字幕组&LoliHouse · 初版 #1」才移到 PikPak 回收站（会先重新下载）',
-      '纯洁庞克 第 1 集 → 保留左侧「LoliHouse · 初版 #1」，右侧「今晚月色真美 · v2」移到 PikPak 回收站',
+      '悲劇 BOSS 第二季 第 1 集 → 保留左侧「LoliHouse · 初版 #1」，右侧「弗里吉亚宫内厅字幕组&LoliHouse · 初版 #1」永久删除',
+      'Re:Zero 第三季 第 1 集 → 改用右侧「ANi · 初版 #1」并锁定；新文件确认没问题后，左侧「DHR动研字幕组&LoliHouse · 初版 #1」才永久删除（会先等它下载完）',
+      '纯洁庞克 第 1 集 → 保留左侧「LoliHouse · 初版 #1」，右侧「今晚月色真美 · v2」永久删除',
       '碧藍之海 第三季 第 3 集 → 重新解析，不删档',
     ]);
     const loadsBefore = api.listConflicts.mock.calls.length;
@@ -376,7 +376,7 @@ describe('picking decisions and applying them together', () => {
       ...slot8,
       held: [
         ...slot8.held,
-        makeMember({
+        makeHeld({
           member_id: 23,
           group_name: '后来才出现',
           hold_reason: 'other_group',

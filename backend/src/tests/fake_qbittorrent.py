@@ -32,7 +32,25 @@ DELETE_LAG = 0.3
 RENAME_LAG = 0.02
 RENAME_COOLS = 1.5
 
-Files = list[tuple[str, bytes]]
+Files = list[tuple[str | bytes, bytes]]
+"""Path and content of each file; a path of ``bytes`` is no UTF-8."""
+
+
+def shown(path: str | bytes) -> str:
+    """The name qBittorrent gives a file: each character that is no UTF-8 is
+    a ``_``, and takes the bytes its first one announced."""
+    if isinstance(path, str):
+        return path
+    name, at = "", 0
+    while at < len(path):
+        first = path[at]
+        size = 2 if 0xC0 <= first < 0xE0 else 3 if 0xE0 <= first < 0xF0 else 4 if 0xF0 <= first < 0xF8 else 1
+        try:
+            name += path[at:at + size].decode()
+        except UnicodeDecodeError:
+            name += "_"
+        at += size
+    return name
 
 
 def _encode(value) -> bytes:
@@ -52,7 +70,7 @@ def make_torrent(files: Files, root: str | None = None) -> tuple[bytes, str]:
     files, each but the last padded to a whole piece as qBittorrent makes them."""
     blob, entries = b"", []
     for number, (path, data) in enumerate(files, 1):
-        entries.append({"length": len(data), "path": path.split("/")})
+        entries.append({"length": len(data), "path": [path] if isinstance(path, bytes) else path.split("/")})
         blob += data
         padding = -len(blob) % PIECE
         if root and padding and number < len(files):
@@ -118,7 +136,7 @@ class FakeClient:
     def serve(self, url: str, files: Files, root: str | None = None) -> str:
         """``url`` gives this torrent from now on; its info-hash."""
         data, info_hash = make_torrent(files, root)
-        self.served[url] = _Served(info_hash, data, root, [(name, len(content)) for name, content in files])
+        self.served[url] = _Served(info_hash, data, root, [(shown(name), len(content)) for name, content in files])
         return info_hash
 
     def hold(self, url: str, folder: str, *, progress: float = 1.0, category: str = "Bangumi",

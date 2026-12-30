@@ -1,6 +1,7 @@
 import type {
-  ResolveAction,
+  HeldMember,
   ResolveRequest,
+  SwitchBlock,
   VersionApiError,
   VersionConflict,
 } from '#/episode-version';
@@ -60,17 +61,37 @@ export function sameDecision(a: ConflictDecision, b: ConflictDecision) {
   }
 }
 
+/** Whether the API allows this answer for each of these held releases. */
+export function allows(
+  conflict: VersionConflict,
+  kind: ConflictDecisionKind,
+  held: readonly HeldMember[] = conflict.held
+) {
+  return (
+    conflict.actions.includes(kind) &&
+    held.every((member) => !member.blocked_actions[kind])
+  );
+}
+
+/** What stops answers to the conflict, each reason once. */
+export function conflictBlocks(conflict: VersionConflict): SwitchBlock[] {
+  return [
+    ...new Set(conflict.held.flatMap((m) => Object.values(m.blocked_actions))),
+  ];
+}
+
 /** Whether the API offered this choice for the conflict and its release is held. */
 export function isOffered(
   conflict: VersionConflict,
   decision: ConflictDecision
 ) {
-  const action: ResolveAction = decision.kind;
-  if (!conflict.actions.includes(action)) return false;
   if (decision.kind === 'use_this' || decision.kind === 'assign_episode') {
-    return conflict.held.some((m) => m.member_id === decision.memberId);
+    const picked = conflict.held.filter(
+      (m) => m.member_id === decision.memberId
+    );
+    return picked.length > 0 && allows(conflict, decision.kind, picked);
   }
-  return true;
+  return allows(conflict, decision.kind);
 }
 
 /** The resolve calls a decision makes, in order, all for `conflict.slot_id`. */

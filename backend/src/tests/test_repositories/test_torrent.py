@@ -350,36 +350,6 @@ class TestTorrentRepository:
         assert len(torrents) == 1
         assert torrents[0].name == "Torrent 1"
 
-    async def test_get_unrenamed_returns_completed_without_renamed_at(self, async_session):
-        repo = TorrentRepository(async_session)
-
-        async with async_session.begin():
-            bangumi_id = await _create_series_and_bangumi(async_session)
-            await repo.create({
-                "name": "Unrenamed",
-                "url": "https://example.com/t1",
-                "hash": "hash1",
-                "bangumi_id": bangumi_id,
-                "state": TorrentState.COMPLETED,
-                "downloaded": True,
-                "renamed_at": None,
-            })
-            t2 = await repo.create({
-                "name": "Renamed",
-                "url": "https://example.com/t2",
-                "hash": "hash2",
-                "bangumi_id": bangumi_id,
-                "state": TorrentState.COMPLETED,
-                "downloaded": True,
-            })
-            await repo.mark_renamed(t2.id, 1)
-
-        async with async_session.begin():
-            unrenamed = await repo.get_unrenamed()
-
-        assert len(unrenamed) == 1
-        assert unrenamed[0].name == "Unrenamed"
-
     async def test_mark_renamed_sets_fields(self, async_session):
         repo = TorrentRepository(async_session)
         
@@ -455,38 +425,6 @@ class TestTorrentRepository:
         
         assert None in new_hashes
         assert "hash1" in new_hashes
-
-    async def test_clear_rename_status_clears_fields(self, async_session):
-        repo = TorrentRepository(async_session)
-        
-        async with async_session.begin():
-            t1 = await repo.create({
-                "name": "Bangumi 1 Torrent",
-                "url": "https://example.com/t1",
-                "hash": "hash1",
-                "bangumi_id": 1,
-            })
-            t2 = await repo.create({
-                "name": "Bangumi 2 Torrent",
-                "url": "https://example.com/t2",
-                "hash": "hash2",
-                "bangumi_id": 2,
-            })
-            await repo.mark_renamed(t1.id, 2, "/path1")
-            await repo.mark_renamed(t2.id, 3, "/path2")
-            
-            await repo.clear_rename_status(bangumi_id=1)
-        
-        async with async_session.begin():
-            t1_cleared = await repo.get_by_hash("hash1")
-            t2_unchanged = await repo.get_by_hash("hash2")
-        
-        assert t1_cleared.renamed_at is None
-        assert t1_cleared.renamed_file_count is None
-        assert t1_cleared.pikpak_cloud_path == "/path1"
-        
-        assert t2_unchanged.renamed_at is not None
-        assert t2_unchanged.renamed_file_count == 3
 
     async def test_get_by_id_returns_torrent(self, async_session):
         repo = TorrentRepository(async_session)
@@ -592,65 +530,6 @@ class TestTorrentRepository:
             found = await repo.get_by_bangumi_with_homepage(1)
         
         assert found is None
-
-    async def test_get_unrenamed_hashes_returns_set_of_hashes(self, async_session):
-        repo = TorrentRepository(async_session)
-
-        async with async_session.begin():
-            bangumi_id = await _create_series_and_bangumi(async_session)
-            await repo.create({
-                "name": "Unrenamed 1",
-                "url": "https://example.com/t1",
-                "hash": "HASH1",
-                "bangumi_id": bangumi_id,
-                "renamed_at": None,
-            })
-            await repo.create({
-                "name": "Unrenamed 2",
-                "url": "https://example.com/t2",
-                "hash": "HASH2",
-                "bangumi_id": bangumi_id,
-                "renamed_at": None,
-            })
-            t3 = await repo.create({
-                "name": "Renamed",
-                "url": "https://example.com/t3",
-                "hash": "HASH3",
-                "bangumi_id": bangumi_id,
-            })
-            await repo.mark_renamed(t3.id, 1)
-
-        async with async_session.begin():
-            hashes = await repo.get_unrenamed_hashes()
-
-        assert len(hashes) == 2
-        assert "hash1" in hashes
-        assert "hash2" in hashes
-        assert "hash3" not in hashes
-
-    async def test_get_unrenamed_hashes_excludes_null_hashes(self, async_session):
-        repo = TorrentRepository(async_session)
-
-        async with async_session.begin():
-            bangumi_id = await _create_series_and_bangumi(async_session)
-            await repo.create({
-                "name": "No Hash",
-                "url": "https://example.com/t1",
-                "hash": None,
-                "bangumi_id": bangumi_id,
-            })
-            await repo.create({
-                "name": "Has Hash",
-                "url": "https://example.com/t2",
-                "hash": "hash1",
-                "bangumi_id": bangumi_id,
-            })
-        
-        async with async_session.begin():
-            hashes = await repo.get_unrenamed_hashes()
-        
-        assert len(hashes) == 1
-        assert "hash1" in hashes
 
     async def test_mark_downloaded_by_hash_marks_torrent_downloaded(self, async_session):
         repo = TorrentRepository(async_session)
@@ -899,68 +778,6 @@ class TestTorrentRepository:
         assert by_hash["hash_missing"].state == TorrentState.EXCLUDED
         assert by_hash["hash_missing"].downloaded is True
         assert by_hash["hash_missing"].name == ""
-
-    async def test_get_unrenamed_excludes_excluded_state(self, async_session):
-        repo = TorrentRepository(async_session)
-
-        async with async_session.begin():
-            bangumi_id = await _create_series_and_bangumi(async_session)
-            await repo.create({
-                "name": "Unrenamed Torrent",
-                "url": "https://example.com/t1",
-                "hash": "hash_unrenamed",
-                "bangumi_id": bangumi_id,
-                "downloaded": True,
-            })
-            await repo.create({
-                "name": "",
-                "url": "",
-                "hash": "hash_excluded",
-                "bangumi_id": bangumi_id,
-                "downloaded": True,
-                "state": TorrentState.EXCLUDED,
-            })
-
-        async with async_session.begin():
-            unrenamed = await repo.get_unrenamed()
-            unrenamed_hashes = await repo.get_unrenamed_hashes()
-
-        assert len(unrenamed) == 1
-        assert unrenamed[0].hash == "hash_unrenamed"
-        assert "hash_excluded" not in unrenamed_hashes
-        assert "hash_unrenamed" in unrenamed_hashes
-
-    async def test_clear_rename_status_skips_excluded(self, async_session):
-        repo = TorrentRepository(async_session)
-        from datetime import datetime, timezone
-
-        async with async_session.begin():
-            await repo.create({
-                "name": "Normal Torrent",
-                "url": "https://example.com/t1",
-                "hash": "hash_normal",
-                "bangumi_id": 1,
-                "renamed_at": datetime.now(timezone.utc),
-                "renamed_file_count": 3,
-            })
-            await repo.create({
-                "name": "",
-                "url": "",
-                "hash": "hash_excluded",
-                "bangumi_id": 1,
-                "downloaded": True,
-                "state": TorrentState.EXCLUDED,
-            })
-
-        async with async_session.begin():
-            await repo.clear_rename_status(1)
-
-        async with async_session.begin():
-            normal = await repo.get_by_hash("hash_normal")
-            excluded = await repo.get_by_hash("hash_excluded")
-
-        assert normal.renamed_at is None
-        assert excluded.state == TorrentState.EXCLUDED
 
     async def test_dedup_still_works_with_excluded(self, async_session):
         repo = TorrentRepository(async_session)

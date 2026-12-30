@@ -1,15 +1,8 @@
 import type { BangumiRule } from '#/bangumi';
 import { ruleTemplate } from '#/bangumi';
+import type { ApiError } from '#/api';
 import type { Shown } from '#/shown';
 import { cardsShown, isStaleView, onStaleView } from '@/utils/stale-view';
-
-/** The 409s of a card edit whose message the owner reads as it is. */
-const UPDATE_CONFLICTS = new Set([
-  'version_conflict',
-  'folder_taken',
-  'relocating',
-  'op_in_flight',
-]);
 
 /** How long a read of the list answers for a return to the page. */
 const LIST_TTL = 10_000;
@@ -18,7 +11,6 @@ export const useBangumiStore = defineStore('bangumi', () => {
   const message = useMessage();
   const { t, returnUserLangMsg } = useMyI18n();
   const bangumi = ref<BangumiRule[]>();
-  const renamingIds = ref<Set<number>>(new Set());
   const editRule = reactive<{
     show: boolean;
     item: BangumiRule;
@@ -64,10 +56,6 @@ export const useBangumiStore = defineStore('bangumi', () => {
 
   function isSelected(id: number) {
     return selectedIds.value.has(id);
-  }
-
-  function isRenaming(id: number) {
-    return renamingIds.value.has(id);
   }
 
   let listSeq = 0;
@@ -117,41 +105,29 @@ export const useBangumiStore = defineStore('bangumi', () => {
     );
   }
 
-  function showRenameBusy(error: any) {
-    if (error?.status === 409) {
-      message.error(t('notify.rename_busy'));
-    } else if (error?.status === 404) {
-      message.error(returnUserLangMsg(error) || t('notify.update_failed'));
-    }
-  }
-
-  function showUpdateConflict(error: any) {
+  // axios hands a 422 back as the answer's body, with no status.
+  function showUpdateConflict(
+    error: Omit<ApiError, 'status'> & Partial<Pick<ApiError, 'status'>>
+  ) {
     // axios said the page was out of date and the list reloads.
     if (isStaleView(error)) return;
-    if (error?.status === 409) {
-      if (UPDATE_CONFLICTS.has(error?.error_type)) {
-        // The server says what was kept, e.g. where the files were moved,
-        // that the show's files are being moved, or which show already has
-        // the folder. The popup stays open so the owner can put the old
-        // values back.
-        message.error(returnUserLangMsg(error) || t('notify.version_conflict'));
-        return;
-      }
-      showRenameBusy(error);
+    if (error.status === 409) {
+      // The server says why nothing was saved, e.g. which show already has
+      // the folder. The popup stays open so the owner can put the old values
+      // back.
+      message.error(returnUserLangMsg(error) || t('notify.version_conflict'));
       return;
     }
-    // axios hands a 422 back as the answer's body, with no status.
-    if (error?.status === undefined && error?.error_type) {
-      // A move of the show's files the ledger cannot make yet: nothing was
-      // saved, and the popup says what to do first.
+    if (error.status === undefined && error.error_type) {
+      // The show's files cannot follow this change: nothing was saved, and
+      // the popup says what to do first.
       const text = returnUserLangMsg(error) || t('notify.update_failed');
       editRule.refusal = { code: error.error_type, message: text };
       message.error(text);
       return;
     }
     // updateRule suppresses the axios toast; it still shows these itself.
-    if ([401, 406].includes(error?.status)) return;
-    // A failed file move saved nothing and says where the files still are.
+    if (error.status === 401 || error.status === 406) return;
     message.error(returnUserLangMsg(error) || t('notify.update_failed'));
   }
 
@@ -178,41 +154,22 @@ export const useBangumiStore = defineStore('bangumi', () => {
   const enable = useApi(apiBangumi.enableRule, opts);
   const disable = useApi(apiBangumi.disableRule, opts);
   const remove = useApi(apiBangumi.deleteRule, opts);
+  const rename = useApi(apiBangumi.retriggerRename, opts);
   const updateRule = update.execute;
   const enableRule = enable.execute;
   const disableRule = disable.execute;
   const deleteRule = remove.execute;
+  const retriggerRename = rename.execute;
   // A change may wait for another one in the backend's queue (a refresh
   // submit, a slow downloader); its buttons show that and take no second
   // click meanwhile.
   const ruleBusy = computed(() =>
-    [update, enable, disable, remove, batchRemove, batchStop].some(
+    [update, enable, disable, remove, rename, batchRemove, batchStop].some(
       (call) => call.isLoading.value
     )
   );
   const { execute: refreshPoster } = useApi(apiBangumi.refreshPoster, opts);
   const { execute: backfillSource } = useApi(apiBangumi.backfillSource, opts);
-
-  async function retriggerRename(id: number) {
-    if (renamingIds.value.has(id)) return;
-
-    const next = new Set(renamingIds.value);
-    next.add(id);
-    renamingIds.value = next;
-
-    try {
-      const res = await apiBangumi.retriggerRename(id);
-      refreshData();
-      const msg = returnUserLangMsg(res);
-      if (msg) message.success(msg);
-    } catch (error) {
-      showRenameBusy(error);
-    } finally {
-      const done = new Set(renamingIds.value);
-      done.delete(id);
-      renamingIds.value = done;
-    }
-  }
 
   const batchOpts = {
     showMessage: true,
@@ -289,7 +246,6 @@ export const useBangumiStore = defineStore('bangumi', () => {
   return {
     bangumi,
     editRule,
-    renamingIds,
     ruleBusy,
     selectMode,
     selectedIds,
@@ -310,7 +266,6 @@ export const useBangumiStore = defineStore('bangumi', () => {
     toggleSelect,
     selectAll,
     isSelected,
-    isRenaming,
     batchDelete,
     batchDisable,
     batchManage,
