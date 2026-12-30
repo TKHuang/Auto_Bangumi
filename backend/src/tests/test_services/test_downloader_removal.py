@@ -21,9 +21,15 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_asyn
 
 from module.concurrency.mutation import checked_entry, serialized
 from module.conf import settings
+from module.domain.episode_versions import HoldReason
 from module.domain.models.bangumi import Bangumi
 from module.domain.models.base import Base
-from module.domain.models.episode_version import MemberFileState, SlotMember
+from module.domain.models.episode_version import (
+    EpisodeSlot,
+    MemberFileState,
+    SlotMember,
+    VersionSwap,
+)
 from module.domain.models.owed import DownloaderRemoval
 from module.domain.models.rss import RSSItem
 from module.domain.models.series import Series
@@ -36,6 +42,7 @@ from module.services import (
     download_removal,
     download_submit,
     rss_feeds,
+    version_center,
 )
 from module.services.collector import SeasonCollectorService
 from module.services.downloader import qbittorrent
@@ -146,6 +153,15 @@ class Desk:
         async with self.sessions() as session:
             with checked_entry("api: download"):
                 return await bangumi_download.redownload_torrent(session, torrent_id)
+
+    async def keep_current(self, slot: int, member: int):
+        async with self.sessions() as session:
+            with checked_entry("api: keep current"):
+                return await version_center.resolve_conflict(session, slot, "keep_current", member)
+
+    async def conflicts(self) -> list[dict]:
+        async with self.sessions() as session:
+            return (await version_center.list_conflicts(session, None)).data["conflicts"]
 
     async def rows(self, model, *where) -> list:
         async with self.sessions() as session:
@@ -573,3 +589,194 @@ class TestASubmitTakenBack:
             await session.commit()
         await desk.tick()
         await desk.agree()
+
+
+KEPT = "Show S01E01.mkv"
+RIVAL = "[Other] Show - 01 [1080p].mkv"
+
+
+class TestKeepCurrent:
+    """P17: "keep the current one" deleted the file first. With the answer
+    lost it said nothing was removed, and every later press was refused."""
+
+    @pytest.fixture(autouse=True)
+    def deletes(self, monkeypatch):
+        monkeypatch.setattr(settings.bangumi_manage, "replaced_file_action", "delete")
+
+    async def held(self, desk) -> tuple[int, SlotMember]:
+        """An episode in use, and another group's release of it that waits
+        for the owner; the card and that release."""
+        card = await desk.show(1)
+        await desk.add(desk.row(card, 1, group="Other"))
+        await desk.refresh()
+        qbittorrent._last_rename = float("-inf")
+        await desk.tick()
+        member = await desk.one(SlotMember, SlotMember.hold_reason == HoldReason.OTHER_GROUP)
+        assert desk.files() == [KEPT, RIVAL]
+        return card, member
+
+    async def settled(self, desk, member: SlotMember) -> None:
+        """Only the release put away is gone, nothing is owed, nothing waits."""
+        assert desk.files() == [KEPT]
+        assert await desk.rows(DownloaderRemoval) == [] and await desk.conflicts() == []
+        now = await desk.one(SlotMember, SlotMember.id == member.id)
+        assert now.hold_reason is None and now.file_gone
+        slot = await desk.one(EpisodeSlot)
+        assert slot.active_member_id not in (None, member.id)
+        assert await desk.rows(VersionSwap) == []
+
+    async def test_only_the_release_that_waited_goes(self, desk):
+        _, member = await self.held(desk)
+        answer = await desk.keep_current(member.slot_id, member.id)
+        assert answer.status_code == 200 and answer.data["removal"] == "done"
+        assert RIVAL in answer.msg_en and RIVAL in answer.msg_zh
+        await self.settled(desk, member)
+
+    async def test_a_lost_answer_is_finished_by_the_ticks(self, desk, fails):
+        _, member = await self.held(desk)
+        fails("torrents_delete", LOST, landed=True)
+        answer = await desk.keep_current(member.slot_id, member.id)
+        assert answer.status_code == 200 and answer.data["removal"] == "pending"
+        assert "nothing was removed" not in answer.msg_en
+        assert "has not confirmed yet" in answer.msg_en and "还没有确认" in answer.msg_zh
+        assert await desk.conflicts() == []
+        await desk.tick()
+        await desk.tick()
+        await self.settled(desk, member)
+
+    async def test_an_answer_that_takes_too_long_is_finished_by_the_ticks(self, desk, slow):
+        _, member = await self.held(desk)
+        slow("torrents_delete")
+        answer = await desk.keep_current(member.slot_id, member.id)
+        assert answer.status_code == 200 and answer.data["removal"] == "pending"
+        await asyncio.sleep(0.6)
+        await desk.tick()
+        await desk.tick()
+        await self.settled(desk, member)
+
+    @pytest.mark.parametrize("moment", [
+        dict(method="torrents_delete"),
+        dict(method="torrents_delete", landed=True),
+        dict(method="torrents_info", after="torrents_delete"),
+    ], ids=["the delete is sent", "the delete took effect", "the delete is read back"])
+    async def test_a_process_that_dies_after_the_turn_is_finished_by_the_ticks(self, desk, fails, moment):
+        _, member = await self.held(desk)
+        fails(error=Died(), **moment)
+        with pytest.raises(Died):
+            await desk.keep_current(member.slot_id, member.id)
+        await desk.tick()
+        await desk.tick()
+        await self.settled(desk, member)
+
+    @pytest.mark.parametrize("error", [LOST, Died()], ids=["no answer", "dies"])
+    async def test_before_the_turn_nothing_is_changed_and_it_can_be_pressed_again(self, desk, fails, error):
+        _, member = await self.held(desk)
+        fails("torrents_info", error)
+        if isinstance(error, Died):
+            with pytest.raises(Died):
+                await desk.keep_current(member.slot_id, member.id)
+        else:
+            answer = await desk.keep_current(member.slot_id, member.id)
+            assert answer.status_code == 502 and "nothing was changed" in answer.msg_en
+        assert len(await desk.conflicts()) == 1 and desk.files() == [KEPT, RIVAL]
+        assert await desk.rows(DownloaderRemoval) == []
+        assert (await desk.keep_current(member.slot_id, member.id)).status_code == 200
+        await self.settled(desk, member)
+
+    async def test_pressing_it_again_is_harmless(self, desk, fails):
+        _, member = await self.held(desk)
+        fails("torrents_delete", LOST, landed=True)
+        assert (await desk.keep_current(member.slot_id, member.id)).data["removal"] == "pending"
+        again = await desk.keep_current(member.slot_id, member.id)
+        assert again.status_code == 200 and again.data["removal"] == "done"
+        await self.settled(desk, member)
+        assert (await desk.keep_current(member.slot_id, member.id)).status_code == 200
+        await self.settled(desk, member)
+
+    async def test_a_file_an_older_press_already_deleted_no_longer_blocks_it(self, desk):
+        """What P17 left behind: the file gone, the hold still there."""
+        _, member = await self.held(desk)
+        torrent = await desk.one(Torrent, Torrent.id == member.torrent_id)
+        desk.client.torrents_delete(delete_files=True, torrent_hashes=[torrent.hash])
+        desk.files()
+        async with desk.sessions() as session, serialized(session):
+            await session.execute(update(Torrent).values(updated_at=datetime(2026, 1, 1)))
+            await session.commit()
+        answer = await desk.keep_current(member.slot_id, member.id)
+        assert answer.status_code == 200 and answer.data["removal"] == "absent"
+        await self.settled(desk, member)
+
+    async def test_what_another_card_has_too_is_not_deleted(self, desk):
+        _, member = await self.held(desk)
+        mine = await desk.one(Torrent, Torrent.id == member.torrent_id)
+        other = await desk.show(title="Else")
+        await desk.add(Torrent(bangumi_id=other, name=mine.name, url=mine.url, hash=mine.hash, downloaded=True,
+                               rename_status=RenameStatus.CONFLICT, rename_error="shared"))
+        answer = await desk.keep_current(member.slot_id, member.id)
+        assert answer.status_code == 200 and answer.data["removal"] == "shared"
+        assert "Another card" in answer.msg_en and "另一张卡片" in answer.msg_zh
+        assert await desk.conflicts() == [] and await desk.rows(DownloaderRemoval) == []
+        await desk.tick()
+        assert mine.hash in desk.client.torrents and RIVAL in desk.files()
+
+    async def test_a_release_whose_file_is_the_episode_in_use_is_kept(self, desk):
+        """Up to 5.1 a rename onto a taken name left two torrents with one
+        file: deleting either takes the episode."""
+        _, member = await self.held(desk)
+        torrent = await desk.one(Torrent, Torrent.id == member.torrent_id)
+        desk.client.torrents[torrent.hash].names = [KEPT]
+        answer = await desk.keep_current(member.slot_id, member.id)
+        assert answer.status_code == 409 and answer.error_type == "retire_refused"
+        assert "nothing was changed" in answer.msg_en and "没有改动" in answer.msg_zh
+        assert KEPT in desk.files() and len(await desk.conflicts()) == 1
+        assert await desk.rows(DownloaderRemoval) == []
+
+    async def test_a_download_with_other_episodes_in_it_is_kept(self, desk):
+        _, member = await self.held(desk)
+        torrent = await desk.one(Torrent, Torrent.id == member.torrent_id)
+        held = desk.client.torrents[torrent.hash]
+        held.names, held.sizes = [RIVAL, "[Other] Show - 02 [1080p].mkv"], [1, 1]
+        answer = await desk.keep_current(member.slot_id, member.id)
+        assert answer.status_code == 409 and answer.error_type == "retire_refused"
+        assert torrent.hash in desk.client.torrents and len(await desk.conflicts()) == 1
+
+    async def test_an_answer_given_meanwhile_wins(self, desk, monkeypatch):
+        """Between the look at qBittorrent and the turn the owner kept both."""
+        _, member = await self.held(desk)
+        look = desk.qb.held
+
+        async def and_keeps_both(hashes):
+            found = await look(hashes)
+            async with desk.sessions() as session:
+                await version_center.resolve_conflict(session, member.slot_id, "keep_both", member.id)
+            return found
+        monkeypatch.setattr(desk.qb, "held", and_keeps_both)
+        assert (await desk.keep_current(member.slot_id, member.id)).status_code == 422
+        assert desk.files() == [KEPT, RIVAL] and await desk.rows(DownloaderRemoval) == []
+
+    @pytest.mark.parametrize("status", [RenameStatus.PENDING, RenameStatus.ERROR, RenameStatus.CONFLICT])
+    async def test_the_settle_and_a_swap_leave_what_is_on_its_way_out_alone(self, desk, fails, status):
+        """The newest release of the line in use, put away while qBittorrent
+        does not delete: nothing renames it or switches to it."""
+        card = await desk.show(1)
+        await desk.add(desk.row(card, 1, version="v2"))
+        await desk.refresh()
+        fails("torrents_delete", LOST, times=3)
+        async with desk.sessions() as session, serialized(session):
+            in_use = (await session.execute(select(SlotMember))).scalar_one()
+            row = (await session.execute(select(Torrent).where(Torrent.id != in_use.torrent_id))).scalar_one()
+            row.rename_status = status
+            member = SlotMember(
+                slot_id=in_use.slot_id, torrent_id=row.id, file_path="", release_version=2, version_marked=True,
+                title_key=in_use.title_key, episode_token=in_use.episode_token, group_key=in_use.group_key,
+                shape=in_use.shape, file_state=MemberFileState.READY, hold_reason=HoldReason.SIZE_ANOMALY,
+                first_seen_at=datetime(2026, 1, 2))
+            session.add(member)
+            await session.commit()
+        assert (await desk.keep_current(member.slot_id, member.id)).data["removal"] == "pending"
+        await desk.tick()
+        assert len(await desk.rows(DownloaderRemoval)) == 1
+        assert desk.files() == [KEPT, "[G] Show - 01v2 [1080p].mkv"] and await desk.rows(VersionSwap) == []
+        await desk.tick()
+        await desk.tick()
+        await self.settled(desk, member)

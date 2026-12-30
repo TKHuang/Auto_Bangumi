@@ -113,6 +113,8 @@ export interface SlotMember {
   first_seen_at: string | null;
   file_size: number | null;
   file_state: MemberFileState;
+  /** qBittorrent still has to delete its torrent and files. */
+  removing: boolean;
   release_version: number;
   version_marked: boolean;
   is_active: boolean;
@@ -230,6 +232,13 @@ export interface ResolveResult {
   msg_zh: string;
   data?: {
     action?: ResolveAction;
+    /**
+     * keep_current: what became of the other release. `pending`: it is put
+     * away and qBittorrent has not confirmed the delete; `absent`:
+     * qBittorrent did not have it; `shared`: another card has it too, so it
+     * stays.
+     */
+    removal?: 'done' | 'pending' | 'absent' | 'shared';
     torrents?: ReparsedTorrent[];
     swap_id?: number;
     slot_id?: number;

@@ -3,9 +3,11 @@ choices it sends back.
 
 Reads never touch the downloader. A switch only records the intent (the
 pin and a requested ``version_swap``) and wakes the swap worker; the swap
-itself runs in the rename job (``services/version_swap.py``). The one
-exception is ``keep_current``, which retires the other file by its id under
-the slot's bangumi locks, the same way a swap does.
+itself runs in the rename job (``services/version_swap.py``).
+``keep_current`` looks at the other release in qBittorrent first, then puts
+it away in one turn, which writes what qBittorrent has to delete
+(``remove_put_away``, ``services/download_removal.py``); that runs right
+after it, or on a tick, and the answer says how far it got.
 
 A switch the settings or a disabled rule stop is not offered: the pages get
 the reason (``SwitchBlock``) with each version, and every write that would
@@ -20,15 +22,16 @@ from __future__ import annotations
 
 import functools
 import logging
+import posixpath
 from collections import defaultdict
-from dataclasses import replace
+from dataclasses import dataclass, replace
 from datetime import datetime
 from typing import Any, Optional
 
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from module.concurrency.mutation import downloader_lane, lane_if, serialized, yielding
+from module.concurrency.mutation import downloader_lane, outside_queue, serialized
 from module.domain.episode_naming import (
     is_slot_key,
     official_stem,
@@ -65,11 +68,21 @@ from module.domain.models.episode_version import (
     VersionSwap,
 )
 from module.domain.models.torrent import Torrent
+from module.domain.show_layout import is_video, same_folder
 from module.domain.value_objects import EpisodeFile, ResponseModel
 from module.repositories.bangumi import BangumiRepository
 from module.repositories.batching import in_chunks
 from module.repositories.episode_version import EpisodeVersionRepository, release_facts
 from module.repositories.torrent import TorrentRepository
+from module.services.download_removal import (
+    FINISH_NOW,
+    NOTHING,
+    Owed,
+    finish_removal,
+    remove_put_away,
+    still_owed,
+)
+from module.services.downloader.interface import HeldTorrent
 
 logger = logging.getLogger(__name__)
 
@@ -194,6 +207,11 @@ class _Slots:
         self._auto_paused: dict[int, bool] = {}
         self._rules = _rules()
         self._states: dict[int, RuleState] = {}
+        self._removing: set[str] = set()
+
+    async def read_removals(self, torrents: dict[int, Torrent]) -> None:
+        """Which of these qBittorrent still has to delete (``removing``)."""
+        self._removing = await still_owed(self.session, [t.hash for t in torrents.values() if t.hash])
 
     async def read_rules(self, torrents: dict[int, Torrent]) -> dict[int, Bangumi]:
         """The cards of these releases, by id; ``block`` goes by their rules."""
@@ -270,6 +288,7 @@ class _Slots:
             "first_seen_at": _iso(member.first_seen_at),
             "file_size": member.file_size,
             "file_state": MemberFileState(member.file_state).value,
+            "removing": bool(torrent and torrent.hash in self._removing),
             "release_version": member.release_version,
             "version_marked": member.version_marked,
             "is_active": member.id == slot.active_member_id,
@@ -367,6 +386,13 @@ def _rules() -> Optional[SwitchRules]:
     return switch_rules(settings, path_downloader(create_downloader(settings)))
 
 
+def _downloader():
+    from module.conf import settings
+    from module.services.downloader import create_downloader
+
+    return create_downloader(settings)
+
+
 def _wake() -> None:
     from module.scheduler.jobs.rename import wake_settle
 
@@ -403,6 +429,7 @@ async def episode_detail(session: AsyncSession, slot_id: int) -> Optional[dict]:
     labels = member_labels(members)
     torrents = await slots.torrents(members)
     await slots.read_rules(torrents)
+    await slots.read_removals(torrents)
     by_id = {m.id: m for m in members}
     active = by_id.get(slot.active_member_id)
     return {
@@ -697,6 +724,18 @@ async def cancel_swap(session: AsyncSession, swap_id: int) -> ResponseModel:
                   en="Switch cancelled", zh="已取消換版")
 
 
+@dataclass(frozen=True)
+class _Answered:
+    """A choice for a held release, checked against the rows as they are."""
+
+    slot: EpisodeSlot
+    choice: ConflictAction
+    target: SlotMember
+    group: list[SlotMember]
+    """Every release of the slot held for the same reason."""
+    reason: HoldReason
+
+
 async def resolve_conflict(
     session: AsyncSession,
     slot_id: int,
@@ -704,20 +743,30 @@ async def resolve_conflict(
     member_id: Optional[int] = None,
     episode_key: Optional[str] = None,
 ) -> ResponseModel:
-    """Answer a held release with one of the choices its reason allows.
-    One queue turn; ``keep_current`` removes a file, so it runs in the
-    downloader lane and hands the queue back while the file is removed."""
-    async with lane_if(action == ConflictAction.KEEP_CURRENT.value), serialized(session):
-        return await _resolve_conflict(session, slot_id, action, member_id, episode_key)
+    """Answer a held release with one of the choices its reason allows, in
+    one queue turn (``keep_current``: ``_keep_current``)."""
+    if action == ConflictAction.KEEP_CURRENT.value:
+        return await _keep_current(session, slot_id, member_id)
+    async with serialized(session):
+        answered = await _check_answer(session, slot_id, action, member_id)
+        if isinstance(answered, ResponseModel):
+            return answered
+        handler = {
+            ConflictAction.REPARSE: _reparse,
+            ConflictAction.DISMISS: _dismiss,
+            ConflictAction.ASSIGN_EPISODE: _assign_episode,
+            ConflictAction.USE_THIS: _use_this,
+            ConflictAction.KEEP_BOTH: _keep_both,
+            ConflictAction.RECHECK: _recheck,
+        }[answered.choice]
+        return await handler(
+            session, answered.slot, answered.target, answered.group, answered.reason, episode_key)
 
 
-async def _resolve_conflict(
-    session: AsyncSession,
-    slot_id: int,
-    action: str,
-    member_id: Optional[int],
-    episode_key: Optional[str],
-) -> ResponseModel:
+async def _check_answer(
+    session: AsyncSession, slot_id: int, action: str, member_id: Optional[int]
+) -> _Answered | ResponseModel:
+    """Inside a turn: what the choice is for, or the answer that refuses it."""
     repo = EpisodeVersionRepository(session)
     slot = await repo.get_slot(slot_id, fresh=True)
     if slot is None:
@@ -756,16 +805,7 @@ async def _resolve_conflict(
         target = group[0]
     if block := await _switch_block(_Slots(session), slot, target, choice):
         return _blocked(block)
-    handler = {
-        ConflictAction.REPARSE: _reparse,
-        ConflictAction.DISMISS: _dismiss,
-        ConflictAction.ASSIGN_EPISODE: _assign_episode,
-        ConflictAction.KEEP_CURRENT: _keep_current,
-        ConflictAction.USE_THIS: _use_this,
-        ConflictAction.KEEP_BOTH: _keep_both,
-        ConflictAction.RECHECK: _recheck,
-    }[choice]
-    return await handler(session, slot, target, group, reason, episode_key)
+    return _Answered(slot, choice, target, group, reason)
 
 
 async def _reparse(session, slot, target, group, reason, episode_key) -> ResponseModel:
@@ -865,37 +905,138 @@ async def _pin_active_if_same_line(repo: EpisodeVersionRepository, slot_id: int,
         await repo.set_pinned(slot.id, slot.active_member_id, slot.version)
 
 
-async def _keep_current(session, slot, target, group, reason, episode_key) -> ResponseModel:
-    from module.conf import settings
-    from module.services.downloader import create_downloader
-    from module.services.downloader.factory import path_downloader
-    from module.services.version_swap import retire_member_file
+@dataclass(frozen=True)
+class _Pair:
+    """The release to put away and the one in use, by info-hash."""
 
-    repo = EpisodeVersionRepository(session)
-    member_id, slot_id = target.id, slot.id
-    async with downloader_lane(), serialized(session):
-        if await repo.inflight_swap(slot_id) is not None:
-            return _in_flight()
-        try:
-            downloader = yielding(path_downloader(create_downloader(settings)), session)
-            outcome = await retire_member_file(session, downloader, _policy(), member_id)
-        except Exception as e:
-            await session.rollback()
-            logger.warning(f"[VersionCenter] keep_current on slot {slot_id} failed: {e}")
-            return _reply(502, error_type="downloader_error",
-                          en="The downloader did not answer; nothing was removed",
-                          zh="下載器沒有回應，沒有移除任何檔案")
-        if outcome not in ("retired", "already_gone"):
-            return _reply(409, error_type="retire_refused",
-                          en=f"The file was not removed ({outcome})", zh=f"檔案沒有被移除（{outcome}）")
-        member = await repo.get_member(member_id, fresh=True)
-        if member is not None:
-            await repo.clear_hold(member.id, member.version)
-            await repo.set_file_state(member.id, MemberFileState.TRASHED)
-        await _pin_active_if_same_line(repo, slot_id, reason)
+    away: Optional[str]
+    in_use: Optional[str]
+
+
+async def _pair(repo: EpisodeVersionRepository, answered: _Answered) -> _Pair:
+    away = await repo.torrent_of_member(answered.target.id)
+    active_id = answered.slot.active_member_id
+    in_use = await repo.torrent_of_member(active_id) if active_id is not None else None
+    return _Pair(away.hash if away else None, in_use.hash if in_use else None)
+
+
+async def _keep_current(session: AsyncSession, slot_id: int, member_id: Optional[int]) -> ResponseModel:
+    """Keep the release in use and put the held one away. In the downloader
+    lane: look at both in qBittorrent, then decide in one turn, which finds
+    the rows as before the look. Without that look nothing is decided: the
+    held torrent may be the one whose file is the episode in use."""
+    downloader = _downloader()
+    async with serialized(session):
+        before = await _put_away_before(session, slot_id, member_id)
         await session.commit()
-    return _reply(200, data={"action": "keep_current", "retired": outcome},
-                  en="Kept the current version", zh="已保留現有版本，另一份已移除")
+    if before is not None:
+        name, owed = before
+        left = await finish_removal(session, downloader, owed)
+        return left.added_to(_kept("pending" if left.torrents else "done", f"{name} was put away before.",
+                                   f"{name} 之前就已弃用。"))
+    async with downloader_lane():
+        async with serialized(session):
+            answered = await _check_answer(session, slot_id, ConflictAction.KEEP_CURRENT.value, member_id)
+            if isinstance(answered, ResponseModel):
+                return answered
+            pair = await _pair(EpisodeVersionRepository(session), answered)
+            await session.commit()
+        try:
+            async with outside_queue(session, timeout=FINISH_NOW):
+                held = await downloader.held([h for h in (pair.away, pair.in_use) if h])
+        except Exception as e:
+            logger.warning("[VersionCenter] keep_current on slot %s: no answer to the look: %r", slot_id, e)
+            return _reply(502, error_type="downloader_error",
+                          en="qBittorrent did not answer, so nothing was changed. Try again.",
+                          zh="qBittorrent 没有回应，所以没有改动任何东西。请再试一次。")
+        async with serialized(session):
+            decided = await _put_away(session, slot_id, member_id, pair, held)
+            if isinstance(decided, ResponseModel):
+                return decided
+            name, owed = decided
+            await session.commit()
+    if owed == NOTHING:
+        return _kept("shared", f"Another card has {name} too, so its torrent and files stay.",
+                     f"另一张卡片也有 {name}，所以它的种子和文件都留着。")
+    left = await finish_removal(session, downloader, owed)
+    if left.torrents:
+        return left.added_to(_kept("pending", f"{name} is put away.", f"{name} 已弃用。"))
+    if pair.away not in held:
+        return _kept("absent", f"qBittorrent does not have {name}, so no file was deleted.",
+                     f"qBittorrent 里没有 {name}，所以没有删除文件。")
+    return _kept("done", f"{name} and its files are deleted.", f"{name} 和它的文件已删除。")
+
+
+def _kept(removal: str, en: str, zh: str) -> ResponseModel:
+    return _reply(200, data={"action": ConflictAction.KEEP_CURRENT.value, "removal": removal},
+                  en=f"Kept the version in use. {en}", zh=f"已保留使用中的版本。{zh}")
+
+
+async def _put_away_before(
+    session: AsyncSession, slot_id: int, member_id: Optional[int]
+) -> Optional[tuple[str, Owed]]:
+    """The name of a release that was put away already, with what may still
+    be owed for it: the owner pressed again."""
+    if member_id is None or _ledger_owns_versions() is not None:
+        return None
+    repo = EpisodeVersionRepository(session)
+    member = await repo.get_member(member_id, fresh=True)
+    if member is None or member.slot_id != slot_id or member.hold_reason is not None or not member.file_gone:
+        return None
+    torrent = await repo.torrent_of_member(member_id)
+    return (torrent.name, Owed(hashes=(torrent.hash,))) if torrent is not None and torrent.hash else None
+
+
+async def _put_away(
+    session: AsyncSession, slot_id: int, member_id: Optional[int], seen: _Pair, held: dict[str, HeldTorrent]
+) -> tuple[str, Owed] | ResponseModel:
+    """The turn of ``_keep_current``; the caller commits."""
+    answered = await _check_answer(session, slot_id, ConflictAction.KEEP_CURRENT.value, member_id)
+    if isinstance(answered, ResponseModel):
+        return answered
+    repo = EpisodeVersionRepository(session)
+    if await repo.inflight_swap(slot_id) is not None:
+        return _in_flight()
+    if await _pair(repo, answered) != seen:
+        return _stale()
+    target, slot = answered.target, answered.slot
+    torrent = await repo.torrent_of_member(target.id)
+    card = await BangumiRepository(session).get_by_id(torrent.bangumi_id, fresh=True)
+    if refused := await _not_its_own(repo, torrent, slot, card.save_path, seen, held):
+        return refused
+    owed = await remove_put_away(session, target, torrent, held=seen.away in held)
+    await repo.clear_hold(target.id, (await repo.get_member(target.id, fresh=True)).version)
+    await _pin_active_if_same_line(repo, slot_id, answered.reason)
+    return torrent.name, owed
+
+
+async def _not_its_own(
+    repo: EpisodeVersionRepository, torrent: Torrent, slot: EpisodeSlot, season_folder: str,
+    seen: _Pair, held: dict[str, HeldTorrent],
+) -> Optional[ResponseModel]:
+    """The refusal when deleting ``torrent`` with its files takes more than
+    the one release: a file an episode uses, or other episodes."""
+    def refuse(en: str, zh: str) -> ResponseModel:
+        return _reply(409, error_type="retire_refused", en=f"{en}, so nothing was changed.",
+                      zh=f"{zh}，所以没有改动任何东西。")
+
+    if not torrent.hash:
+        return refuse(f"AutoBangumi does not know which torrent {torrent.name} is",
+                      f"AutoBangumi 不知道 {torrent.name} 是哪个种子")
+    release, in_use = held.get(seen.away), held.get(seen.in_use)
+    names = {f.name for f in release.files} if release is not None else set()
+    videos = [name for name in names if is_video(name)]
+    official = release is not None and same_folder(release.folder, season_folder) and any(
+        posixpath.splitext(name)[0] == slot.official_name for name in videos)
+    one_file = release is not None and in_use is not None and same_folder(release.folder, in_use.folder) and (
+        not names.isdisjoint(f.name for f in in_use.files))
+    if official or one_file or await repo.official_names([torrent.id]):
+        return refuse(f"The file of {torrent.name} in qBittorrent is the one an episode uses",
+                      f"{torrent.name} 在 qBittorrent 里的文件正是某一集在用的文件")
+    if len(videos) > 1:
+        return refuse(f"{torrent.name} has the videos of other episodes too",
+                      f"{torrent.name} 里还有其他集的视频")
+    return None
 
 
 async def _use_this(session, slot, target, group, reason, episode_key) -> ResponseModel:

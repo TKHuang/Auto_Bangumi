@@ -1,0 +1,7 @@
+# Before the fix (P17): the request deleted the file first. With the answer
+# lost it said nothing was removed, the hold stayed and no press ended it.
+DecidedBeforeGone fail
+TwoTicksFinish fail
+TrueAnswer fail
+KeepsTheOneInUse pass
+KeepsSharedTorrent pass

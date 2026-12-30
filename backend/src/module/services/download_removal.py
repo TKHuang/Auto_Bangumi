@@ -28,6 +28,9 @@ and so does every path that looks up or submits the same hash again, first.
 
 A disable with files queues the torrents whose files go to be downloaded
 again, for the day the card is enabled (``_wanted_back``).
+
+"Keep the current one" in the version center puts one release of an episode
+away the same way (``remove_put_away``).
 """
 
 from __future__ import annotations
@@ -67,7 +70,7 @@ from module.domain.models.episode_version import (
 )
 from module.domain.models.ledger import DownloadAttempt
 from module.domain.models.owed import DownloaderRemoval
-from module.domain.models.torrent import Torrent, normalize_hash
+from module.domain.models.torrent import RenameStatus, Torrent, normalize_hash
 from module.domain.value_objects import ResponseModel
 from module.repositories.episode_version import EpisodeVersionRepository
 from module.repositories.ledger import LedgerRepository
@@ -226,15 +229,16 @@ def _ledger_ops(session: AsyncSession) -> LedgerOps:
 
 
 async def _decide_downloader(
-    session: AsyncSession, torrents: Sequence[Torrent], card_ids: Collection[int]
+    session: AsyncSession, torrents: Sequence[Torrent], card_ids: Collection[int], *, arrived: bool = False
 ) -> tuple[Owed, set[int]]:
+    """``arrived``: none of them is still being fetched."""
     hashes = {t.id: t.hash for t in torrents if t.hash}
     shared = await TorrentRepository(session).get_hashes_owned_elsewhere(list(hashes.values()), set(card_ids))
     mine = [t for t in torrents if t.id in hashes and hashes[t.id] not in shared]
     # A row's last change is never before its torrent was sent.
     sent: dict[str, datetime] = {}
     for t in mine:
-        changed_at = t.updated_at.replace(tzinfo=None)
+        changed_at = _now() - FETCH_GRACE if arrived else t.updated_at.replace(tzinfo=None)
         sent[hashes[t.id]] = max(changed_at, sent.get(hashes[t.id], changed_at))
     await _owe(session, sent)
     return Owed(hashes=tuple(sent)), {t.id for t in mine if t.downloaded}
@@ -293,6 +297,23 @@ async def remove_to_download_again(session: AsyncSession, torrent: Torrent) -> N
             select(SlotMember).where(SlotMember.torrent_id == torrent.id))).scalars().all():
         if member.file_gone:
             await versions.set_file_state(member.id, MemberFileState.PENDING)
+
+
+async def remove_put_away(session: AsyncSession, member: SlotMember, torrent: Torrent, *, held: bool) -> Owed:
+    """Inside a turn that holds the downloader lane, with qBittorrent: the
+    owner keeps the file in use over ``member``, whose ``torrent`` goes with
+    its files; no settle and no swap takes it up any more. ``NOTHING``, and
+    nothing written, when another card has the torrent too. ``held``:
+    qBittorrent was seen holding it in this lane, so no fetch can still bring
+    it."""
+    owed, _ = await _decide_downloader(session, [torrent], [torrent.bangumi_id], arrived=held)
+    if owed == NOTHING:
+        return owed
+    await EpisodeVersionRepository(session).set_file_state(member.id, MemberFileState.TRASHED)
+    torrent.rename_status = RenameStatus.DONE
+    torrent.rename_conflict_target = torrent.rename_error = None
+    await session.flush()
+    return owed
 
 
 def _normalized(hashes: Iterable[str]) -> list[str]:
@@ -410,10 +431,15 @@ async def _left(session: AsyncSession, owed: Owed) -> Left:
 
 async def _still_owed(session: AsyncSession, hashes: Sequence[str]) -> int:
     async with serialized(session):
-        count = await session.scalar(select(func.count()).select_from(DownloaderRemoval)
-                                     .where(DownloaderRemoval.info_hash.in_(hashes)))
+        count = len(await still_owed(session, hashes))
         await session.commit()
-    return count or 0
+    return count
+
+
+async def still_owed(session: AsyncSession, hashes: Collection[str]) -> set[str]:
+    """Those of ``hashes`` qBittorrent still has to delete."""
+    return set((await session.execute(
+        select(DownloaderRemoval.info_hash).where(DownloaderRemoval.info_hash.in_(hashes)))).scalars())
 
 
 async def finish_downloader_removals(

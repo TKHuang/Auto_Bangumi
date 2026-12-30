@@ -13,7 +13,7 @@ An edit writes what is wanted and takes no lock. The settle moves and names the 
 
 - A new field that changes the folder or the file name needs its own variable, and raises the series' or the card's version.
 - A new downloader call inside a step needs its own action, so a crash and an edit can fall between.
-- After a change, check every write of `rename_status` or `renamed_at`: only `record_settled` writes `done` for a qBittorrent file, or a swap that placed it.
+- After a change, check every write of `rename_status` or `renamed_at`: only `record_settled` writes `done` for a qBittorrent file, or a swap that placed it. `remove_put_away` writes it on a release whose file goes: nothing is left to settle.
 - A rule that newly fails is a bug until shown otherwise: replay the path with `ShowRig` (`backend/src/tests/show_rig.py`) and `backend/src/tests/fake_qbittorrent.py`.
 
 ## Not covered

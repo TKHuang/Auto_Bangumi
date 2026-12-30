@@ -314,6 +314,28 @@ describe('switching a version', () => {
     expect(dialog).not.toContain('下载失败');
   });
 
+  it('does not say a file is removed while qBittorrent still has to delete it', async () => {
+    const slot = makeSlot();
+    const putAway = makeMember({ file_state: 'trashed', can_switch: false });
+    api.listEpisodes.mockResolvedValue([slot]);
+    api.getEpisode.mockResolvedValue({
+      slot,
+      members: [
+        { ...putAway, member_id: 1, removing: true },
+        { ...putAway, member_id: 3 },
+      ],
+      swaps: [],
+    });
+    const wrapper = mountPanel();
+    await expandFirst(wrapper);
+
+    const text = (id: number) =>
+      wrapper.get(`[data-testid="member-${id}"]`).text();
+    expect(text(1)).toContain('文件还在删除中');
+    expect(text(1)).not.toContain('文件已移除');
+    expect(text(3)).toContain('文件已移除');
+  });
+
   it('says which setting is in the way of a switch it does not offer', async () => {
     const slot = makeSlot();
     api.listEpisodes.mockResolvedValue([slot]);

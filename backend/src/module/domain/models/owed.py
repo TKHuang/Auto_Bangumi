@@ -21,10 +21,10 @@ _NOW = text("(strftime('%Y-%m-%d %H:%M:%f','now'))")
 
 class DownloaderRemoval(Base):
     """A torrent qBittorrent still has to delete with its files. Done before
-    the same hash is looked up or submitted again. ``created_at`` is never
-    before the torrent was sent: for some minutes after it, a torrent
-    qBittorrent does not hold may still arrive (``FETCH_GRACE``,
-    ``services/download_removal.py``)."""
+    the same hash is looked up or submitted again. For some minutes after
+    ``created_at`` a torrent qBittorrent does not hold may still arrive
+    (``FETCH_GRACE``, ``services/download_removal.py``): it is never before
+    the torrent was sent, unless qBittorrent was seen holding it."""
 
     __tablename__ = "downloader_removal"
 

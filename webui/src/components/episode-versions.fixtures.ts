@@ -41,6 +41,7 @@ export function makeMember(overrides: Partial<SlotMember> = {}): SlotMember {
     first_seen_at: '2026-11-09T02:23:00',
     file_size: 129_793_802,
     file_state: 'pending',
+    removing: false,
     release_version: 1,
     version_marked: false,
     is_active: false,

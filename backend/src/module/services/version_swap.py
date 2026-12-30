@@ -941,40 +941,6 @@ def _recorded_retire_target(ctx: _SwapSnapshot, holders: list[FileIdentity]) -> 
     )
 
 
-async def retire_member_file(
-    session: AsyncSession, downloader: PathDownloaderProtocol, policy: VersionPolicy, member_id: int
-) -> str:
-    """Retire the one file of a held member (the version center's
-    ``keep_current``), through ``retire_file`` by its id: the one media file
-    directly in its Season folder that is its file (``member_media``). Never
-    the file under its slot's official name; ``refused`` when that file
-    cannot be found that way. Returns the ``RetireOutcome`` value. The
-    caller holds the slot's bangumi locks; no write is pending here."""
-    repo = EpisodeVersionRepository(session)
-    member = await repo.get_member(member_id, fresh=True)
-    if member is None or member.file_state in _GONE:
-        return RetireOutcome.ALREADY_GONE.value
-    slot = await repo.get_slot(member.slot_id, fresh=True)
-    torrent = await session.get(Torrent, member.torrent_id, populate_existing=True)
-    bangumi = None
-    if torrent is not None and torrent.bangumi_id is not None:
-        bangumi = await BangumiRepository(session).get_by_id(torrent.bangumi_id, fresh=True)
-    await session.commit()
-    if bangumi is None or bangumi.path_override or not torrent.hash:
-        return RetireOutcome.UNSUPPORTED.value
-    if await repo.others_have(member_id):
-        return RetireOutcome.REFUSED.value
-    season = bangumi.save_path
-    owned = member_media(await downloader.list_folder(season), torrent.hash, member.cloud_file_id)
-    if len(owned) != 1:
-        return RetireOutcome.REFUSED.value
-    if slot is not None and posixpath.splitext(owned[0].name)[0] == slot.official_name:
-        return RetireOutcome.REFUSED.value
-    tracked = TrackedTorrent(hash=torrent.hash.lower(), save_path=season)
-    outcome, _ = await downloader.retire_file(tracked, owned[0], policy.retire_action)
-    return outcome.value
-
-
 def wants_hold_notices(config: Config) -> bool:
     return config.notification.enable and config.bangumi_manage.notify_version_conflict
 

@@ -47,7 +47,6 @@ from module.services.version_swap import (
     SWAP_FETCH_TIMEOUT,
     SwapError,
     VersionSwapService,
-    retire_member_file,
     slot_key_of_file,
     version_policy,
 )
@@ -531,24 +530,6 @@ async def test_reconcile_skips_a_downloader_that_cannot_retire_that_way(world, m
     assert await world.service(VersionPolicy(True, True, "delete")).reconcile_slots() != []
 
 
-async def test_keep_current_refuses_a_release_it_cannot_find_in_the_season_folder(world):
-    """Review: a release inside a subfolder read as already gone and was marked trashed."""
-    v2_file = world.cloud.live(SEASON)[f"{V2_NAME}.mp4"]
-    v2_file.folder = f"{SEASON}/[Group] Show - 06v2"
-
-    outcome = await retire_member_file(world.session, world.cloud, POLICY, world.members["v2"])
-
-    assert outcome == RetireOutcome.REFUSED.value
-    assert v2_file.state == "live" and world.cloud.retired == []
-
-
-async def test_keep_current_retires_the_release_own_download(world):
-    outcome = await retire_member_file(world.session, world.cloud, POLICY, world.members["v2"])
-
-    assert outcome == RetireOutcome.RETIRED.value
-    assert world.cloud.retired == [(world.cloud.retired[0][0], f"{V2_NAME}.mp4")]
-
-
 async def test_a_release_still_downloading_in_the_season_folder_is_waited_for(world):
     world.cloud.live(SEASON)[f"{V2_NAME}.mp4"].complete = False
     swap_id = await world.start("v2")
@@ -607,8 +588,6 @@ async def test_a_torrent_another_card_has_too_is_never_removed(world):
 
     swap = await world.swap(swap_id)
     assert (swap.step, swap.error_code) == (SwapStep.FAILED, SwapError.RETIRE_REFUSED)
-    assert world.cloud.retired == []
-    assert await retire_member_file(world.session, world.cloud, POLICY, world.members["v1"]) == "refused"
     assert world.cloud.retired == []
 
 

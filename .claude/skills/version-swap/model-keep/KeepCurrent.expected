@@ -1,0 +1,10 @@
+TypeOK pass
+DecidedBeforeGone pass
+TwoTicksFinish pass
+TrueAnswer pass
+KeepsTheOneInUse pass
+KeepsSharedTorrent pass
+NotPickedUp pass
+NeverDone fail
+NeverPending fail
+NeverFinishedByATick fail

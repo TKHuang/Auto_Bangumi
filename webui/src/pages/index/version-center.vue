@@ -17,7 +17,7 @@ import type { PickedConflict } from '@/store/versionCenter';
 
 definePage({ name: 'Version Center' });
 
-const { t } = useMyI18n();
+const { t, returnUserLangMsg } = useMyI18n();
 const message = useMessage();
 const store = useVersionCenterStore();
 const {
@@ -193,6 +193,8 @@ function describeReply(reply: ResolveResult) {
       .join('、');
     return t('versions.reparsed', { list });
   }
+  const removal = reply.data?.removal;
+  if (removal && removal !== 'done') return returnUserLangMsg(reply);
   return '';
 }
 

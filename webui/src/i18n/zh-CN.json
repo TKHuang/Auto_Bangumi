@@ -456,6 +456,7 @@
       "active": "使用中",
       "target": "切换目标",
       "held": "被拦下",
+      "removing": "已弃用 · 文件还在删除中",
       "trashed": "已换下 · 文件已移除",
       "missing": "文件不见了",
       "pending": "下载中",

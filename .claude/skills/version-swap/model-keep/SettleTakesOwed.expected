@@ -1,0 +1,3 @@
+# Without the downloader_removal check in TorrentRepository._followed.
+NotPickedUp fail
+KeepsTheOneInUse pass

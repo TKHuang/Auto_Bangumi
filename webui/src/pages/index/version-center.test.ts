@@ -356,6 +356,30 @@ describe('picking decisions and applying them together', () => {
     });
   });
 
+  it('says what of a release that was put away is still open', async () => {
+    api.listConflicts.mockResolvedValue(fourConflicts());
+    api.resolveConflict.mockResolvedValue({
+      msg_en: 'Kept the version in use. It is put away.',
+      msg_zh: '已保留使用中的版本。qBittorrent 还没有确认删除。',
+      data: { action: 'keep_current', removal: 'pending' },
+    });
+    const wrapper = mountPage();
+    await flushPromises();
+
+    await wrapper
+      .get(
+        '[data-testid="conflict-8-other_group"] [data-action="keep_current"]'
+      )
+      .trigger('click');
+    await wrapper.get('[data-testid="batch-apply"]').trigger('click');
+    await wrapper.get('[data-testid="batch-confirm-submit"]').trigger('click');
+    await flushPromises();
+
+    expect(useMessage().success).toHaveBeenCalledWith(
+      '已保留使用中的版本。qBittorrent 还没有确认删除。'
+    );
+  });
+
   it('sends exactly what the confirm dialog listed, even if the conflicts were read again meanwhile', async () => {
     api.listConflicts.mockResolvedValue(fourConflicts());
     api.resolveConflict.mockResolvedValue(OK);

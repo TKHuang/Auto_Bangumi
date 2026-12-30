@@ -229,7 +229,9 @@ function memberChip(member: SlotMember): { tone: string; text: string } {
     return { tone: 'pinned', text: t('versions.member.target') };
   switch (member.file_state) {
     case 'trashed':
-      return { tone: 'muted', text: t('versions.member.trashed') };
+      return member.removing
+        ? { tone: 'swapping', text: t('versions.member.removing') }
+        : { tone: 'muted', text: t('versions.member.trashed') };
     case 'missing':
       return { tone: 'warn', text: t('versions.member.missing') };
     case 'pending':

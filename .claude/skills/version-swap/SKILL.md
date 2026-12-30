@@ -1,11 +1,13 @@
 ---
 name: version-swap
-description: "Model-check (TLA+) one version swap of an episode slot, from request to placed or failed, with a crash between any cloud change and the write that records it, a file still being checked, a pinned slot and files that vanish or take the official name. Use before and after changing a file in its model/covers.txt."
+description: "Model-check (TLA+) one version swap of an episode slot, with a crash between any cloud change and the write that records it, a pinned slot and files that vanish or take the official name; and (model-keep) \"keep the current one\", which puts the other release away. Use before and after changing a file in either covers.txt."
 ---
 
 # Version swap (TLA+)
 
 Only qBittorrent runs swaps. It switches only to a release whose file is in the Season folder, and it deletes for good, so the recycle-bin path (`trash`) runs only against the tests' fake cloud today. The code as it is runs in `VersionSwap.cfg`; each other config turns off one rule by one constant and shows what it is for.
+
+`model-keep/` (`KeepCurrent.tla`) is the owner's "keep the current one": the turn that puts the other release away and writes its delete, then the finisher. `OldKeep.cfg` is the code that deleted first.
 
 ## Keeping the model true
 

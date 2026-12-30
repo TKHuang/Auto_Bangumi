@@ -9,6 +9,7 @@ With qBittorrent, `services/renamer.py`, `services/episode_slots.py` and `servic
 - `SwitchRules` in `domain/episode_versions.py` is the one place that says whether a version can be switched to, and what stops it (`SwitchBlock`). The slot plan, the backfill, `can_switch`, the conflict actions and the swap all ask it; do not check a setting or a flag beside it. The WebUI shows the reason (`versions.blocked.*`).
 - qBittorrent has no recycle bin. `replaced_file_action` is `trash` by default, so no switch that must remove a file is offered until the owner chooses `delete`. Only the history of swaps PikPak made speaks of a recycle bin.
 - A `requested` swap has touched nothing: it waits, with no time limit, until the show is settled. Past `requested` it works by the names it read, so an edit of title, season, year or offset, a merge and an undo are refused (409).
+- "Keep the current one" deletes the other release's whole torrent. `_not_its_own` in `services/version_center.py` refuses first when that takes more than the one release: the file of the episode in use (up to 5.1 a rename onto a taken name left two torrents with one file), or other episodes.
 - An edit, a merge or an undo that changes which episode a release is of moves or takes its slot member in the same turn. Never leave that to the settle.
 
 ## The WebUI's stopped ops

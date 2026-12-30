@@ -1,0 +1,3 @@
+# Without the check in _decide_downloader: another card loses its episode.
+KeepsSharedTorrent fail
+KeepsTheOneInUse pass

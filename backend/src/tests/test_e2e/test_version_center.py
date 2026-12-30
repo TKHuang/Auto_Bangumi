@@ -23,13 +23,11 @@ from module.domain.models.episode_version import (
     SwapTrigger,
     VersionSwap,
 )
+from module.domain.models.owed import DownloaderRemoval
 from module.domain.models.series import Series
 from module.domain.models.torrent import RenameStatus, Torrent
 from module.scheduler.jobs.cloud_status import cloud_status_job
-from module.services.downloader.interface import (
-    FileIdentity,
-    RetireOutcome,
-)
+from module.services.downloader.interface import HeldFile, HeldTorrent
 
 T0 = datetime(2026, 11, 9, 2, 23)
 SEASON = "Bangumi/Show/Season 1"
@@ -112,6 +110,18 @@ def held(kind: HoldReason, count=1, group="mikan:1|Group", token="3 - 04"):
             ids[f"held{n}"] = member.id
             ids[f"held_t{n}"] = torrent.id
     return add
+
+
+def holds(mock_dl, info_hash: str, name: str, folder: str = SEASON) -> None:
+    """qBittorrent has this torrent, with one video, until it deletes it."""
+    video = HeldFile(index=0, name=name, size=900)
+    mock_dl.held.return_value = {info_hash: HeldTorrent(info_hash, folder, True, False, (video,))}
+    mock_dl.held_hashes.return_value = {info_hash}
+
+
+def _no_file_touched(mock_dl) -> None:
+    mock_dl.retire_file.assert_not_called()
+    mock_dl.torrents_delete.assert_not_called()
 
 
 def slot_row(slot_id) -> EpisodeSlot:
@@ -367,7 +377,7 @@ class TestWhatStopsASwitch:
             resp = client.post(f"/api/v1/bangumi/version-conflicts/{ids['slot']}/resolve",
                                json={"action": action, "member_id": ids["held0"]})
             assert (resp.status_code, resp.json()["data"]["switch_block"]) == (422, "retire_action")
-        mock_dl.retire_file.assert_not_called()
+        _no_file_touched(mock_dl)
         assert client.post(f"/api/v1/bangumi/version-conflicts/{ids['slot']}/resolve",
                            json={"action": "keep_both", "member_id": ids["held0"]}).status_code == 200
 
@@ -543,7 +553,7 @@ class TestConflicts:
             assert resp.status_code == 422 and resp.json()["error_type"] == "action_not_allowed"
         assert client.post(f"/api/v1/bangumi/version-conflicts/{ids['slot']}/resolve",
                            json={"action": "explode"}).status_code == 422
-        mock_dl.retire_file.assert_not_called()
+        _no_file_touched(mock_dl)
 
     def test_dismiss_takes_the_held_versions_out_and_touches_no_file(self, authed_client):
         client, mock_dl, _ = authed_client
@@ -553,7 +563,7 @@ class TestConflicts:
 
         assert resp.status_code == 200
         assert client.get("/api/v1/bangumi/version-conflicts").json()["conflicts"] == []
-        mock_dl.retire_file.assert_not_called()
+        _no_file_touched(mock_dl)
 
     def test_a_dismissed_conflict_does_not_come_back_as_a_rename_conflict(self, authed_client):
         """Review: dismissed releases came straight back to /rename-conflicts."""
@@ -616,7 +626,7 @@ class TestConflicts:
 
         assert resp.status_code == 200
         assert client.get("/api/v1/bangumi/version-conflicts").json()["conflicts"] == []
-        mock_dl.retire_file.assert_not_called()
+        _no_file_touched(mock_dl)
 
     def test_keep_both_on_a_newer_release_of_the_line_pins_the_current_one(self, authed_client):
         client, _, _ = authed_client
@@ -642,36 +652,25 @@ class TestConflicts:
     def test_keep_current_retires_only_the_held_file_by_its_id(self, authed_client, deletes):
         client, mock_dl, _ = authed_client
         ids = seed(held(HoldReason.OTHER_GROUP, group="mikan:9|Other"))
-        held_hash = "5" * 40
-        raw = "[Other] Show - 06 [1080p].mp4"
-        mock_dl.list_folder.return_value = [
-            FileIdentity(SEASON, "Show S01E06.mp4", "official", 1000, owner_hash="1" * 40),
-            FileIdentity(SEASON, raw, "theirs", 900, owner_hash=held_hash),
-        ]
-        mock_dl.retire_file.return_value = (RetireOutcome.RETIRED, "theirs")
+        holds(mock_dl, "5" * 40, "[Other] Show - 06 [1080p].mp4")
 
         resp = client.post(f"/api/v1/bangumi/version-conflicts/{ids['slot']}/resolve",
                            json={"action": "keep_current", "member_id": ids["held0"]})
 
-        assert resp.status_code == 200 and resp.json()["data"]["retired"] == "retired"
-        [(torrent, target, action)] = [c.args for c in mock_dl.retire_file.call_args_list]
-        assert target == FileIdentity(SEASON, raw, "theirs", 900) and action == "delete"
-        mock_dl.torrents_delete.assert_not_called()
+        assert resp.status_code == 200 and resp.json()["data"]["removal"] == "done"
+        [sent] = mock_dl.torrents_delete.call_args_list
+        assert (sent.args, sent.kwargs) == ((["5" * 40],), {"delete_files": True})
         with Session(sync_engine) as s:
             member = s.get(SlotMember, ids["held0"])
             assert member.file_state == MemberFileState.TRASHED and member.hold_reason is None
+            assert s.scalars(select(DownloaderRemoval)).all() == []
 
     def test_card_counts_the_episode_once_after_keep_current(self, authed_client, deletes):
         """Three releases of E06 (v1 active, v2, a held one retired by "keep
         current") make one episode on the card, downloaded through v1."""
         client, mock_dl, _ = authed_client
         ids = seed(held(HoldReason.OTHER_GROUP, group="mikan:9|Other"))
-        raw = "[Other] Show - 06 [1080p].mp4"
-        mock_dl.list_folder.return_value = [
-            FileIdentity(SEASON, "Show S01E06.mp4", "official", 1000, owner_hash="1" * 40),
-            FileIdentity(SEASON, raw, "theirs", 900, owner_hash="5" * 40),
-        ]
-        mock_dl.retire_file.return_value = (RetireOutcome.RETIRED, "theirs")
+        holds(mock_dl, "5" * 40, "[Other] Show - 06 [1080p].mp4")
         assert client.post(f"/api/v1/bangumi/version-conflicts/{ids['slot']}/resolve",
                            json={"action": "keep_current", "member_id": ids["held0"]}).status_code == 200
         mock_dl.get_hash_status_map.reset_mock()
@@ -688,19 +687,22 @@ class TestConflicts:
         [tracked] = mock_dl.get_hash_status_map.await_args.args
         assert [t.hash for t in tracked] == ["1" * 40]
 
-    def test_keep_current_refused_by_the_downloader_is_409(self, authed_client, deletes):
+    def test_a_delete_qbittorrent_does_not_confirm_is_said_and_stays_owed(self, authed_client, deletes):
         client, mock_dl, _ = authed_client
         ids = seed(held(HoldReason.OTHER_GROUP, group="mikan:9|Other"))
-        raw = "[Other] Show - 06 [1080p].mp4"
-        mock_dl.list_folder.return_value = [FileIdentity(SEASON, raw, "theirs", 900, owner_hash="5" * 40)]
-        mock_dl.retire_file.return_value = (RetireOutcome.REFUSED, None)
+        holds(mock_dl, "5" * 40, "[Other] Show - 06 [1080p].mp4")
+        mock_dl.torrents_delete.return_value = False
 
         resp = client.post(f"/api/v1/bangumi/version-conflicts/{ids['slot']}/resolve",
                            json={"action": "keep_current", "member_id": ids["held0"]})
 
-        assert resp.status_code == 409 and resp.json()["error_type"] == "retire_refused"
+        assert resp.status_code == 200 and resp.json()["data"]["removal"] == "pending"
+        assert "has not confirmed yet" in resp.json()["msg_en"]
+        assert client.get("/api/v1/bangumi/version-conflicts").json()["conflicts"] == []
+        shown = client.get(f"/api/v1/bangumi/episodes/{ids['slot']}").json()["members"]
+        assert {m["member_id"] for m in shown if m["removing"]} == {ids["held0"]}
         with Session(sync_engine) as s:
-            assert s.get(SlotMember, ids["held0"]).hold_reason == HoldReason.OTHER_GROUP
+            assert [r.info_hash for r in s.scalars(select(DownloaderRemoval))] == ["5" * 40]
 
     def test_rename_conflicts_list_only_the_conflicts_without_a_version(self, authed_client):
         client, _, _ = authed_client
