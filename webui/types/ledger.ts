@@ -203,6 +203,13 @@ export interface LedgerOverview {
 export type PackStatus =
   'incomplete' | 'mismatched' | 'downloading' | 'waiting' | 'unwanted';
 
+/**
+ * What is known of the video an episode of a pack plays now, as the server
+ * decides it (`Standing` in `services/pack_view.py`). Only `found` promises
+ * that no episode is lost; a file of a `lost` one is never trashed.
+ */
+export type Standing = 'none' | 'lost' | 'unsure' | 'found';
+
 /** What plays now in one episode of a pack. */
 export interface PackCurrent {
   name: string | null;
@@ -243,6 +250,9 @@ export interface PackEpisode {
   /** Why the last look found no file to bind for an unbound old video
    * (`not_audited`: not read yet; `no_file`: none under the official name). */
   bind_skip: string | null;
+  standing: Standing;
+  /** The pack still holds a video for it that a replace may take. */
+  replaceable: boolean;
   pack: { codec: string | null; size: number | null };
 }
 
@@ -280,6 +290,8 @@ export interface LedgerPack {
   season: number;
   title: string;
   status: PackStatus;
+  /** The answers it takes now. */
+  answers: PackAction[];
   /** The newest download: sent back with every answer. */
   attempt_id: number;
   attempt_state: string;
@@ -293,6 +305,8 @@ export interface LedgerPack {
   manifest: { path: string; size: number }[];
   /** Every file a drop with the trash takes, of every download. */
   inbox: PackFile[];
+  /** Files in the inbox that no answer trashes: shown as staying. */
+  held: PackFile[];
   history: PackDownload[];
   hash: string;
   message: string;

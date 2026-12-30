@@ -293,7 +293,7 @@ declare global {
   export type { LedgerError } from '../../src/utils/ledger-errors'
   import('../../src/utils/ledger-errors')
   // @ts-ignore
-  export type { PackChoice, Standing } from '../../src/utils/ledger-pack'
+  export type { PackChoice } from '../../src/utils/ledger-pack'
   import('../../src/utils/ledger-pack')
   // @ts-ignore
   export type { MemberAction, BlockReason, OfficialNote, FillBlock, EpisodePick, Selection, EpisodeEntry, ChoiceLine, AnswerLine, PackLine, BatchLine, Answers, ResultTone, OpenWrite, Observed, Playable } from '../../src/utils/ledger'

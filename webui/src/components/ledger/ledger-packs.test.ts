@@ -9,6 +9,7 @@ import {
   makeDecision,
   makeEpisode,
   makeLedgerMember,
+  makeLostPackEpisode,
   makeOldPackEpisode,
   makePack,
   makePackEpisode,
@@ -246,6 +247,7 @@ describe('a waiting pack', () => {
       makePackEpisode(1, {
         current: { ...makePackEpisode(1).current!, bound: false },
         bind_skip: 'not_audited',
+        standing: 'unsure',
       }),
       makePackEpisode(2),
     ];
@@ -265,6 +267,7 @@ describe('a waiting pack', () => {
         makePackEpisode(2),
         makePackEpisode(3, {
           state: 'official',
+          replaceable: false,
           current: { ...makePackEpisode(3).current!, from_pack: true },
         }),
       ];
@@ -360,6 +363,7 @@ describe('a waiting pack', () => {
   it('asks only about the rest when missing episodes were filled', async () => {
     const filled = makePackEpisode(3, {
       state: 'official',
+      replaceable: false,
       member_id: null,
       current: { ...makePackEpisode(3).current!, from_pack: true },
     });
@@ -387,12 +391,14 @@ describe('a pack PikPak cut short', () => {
   function short(overrides: Partial<LedgerPack> = {}) {
     return makePack({
       status: 'incomplete',
+      answers: ['pack_drop', 'pack_redownload'],
       attempt_state: 'inventorying',
       received: 1,
       promised: 3,
       episodes: [1, 2, 3].map((n) =>
         makePackEpisode(n, {
           state: 'none',
+          replaceable: false,
           member_id: null,
           received: n === 2,
           guessed: n === 2,
@@ -438,7 +444,7 @@ describe('a pack PikPak cut short', () => {
 
   it('suggests downloading again when an episode would stay missing', async () => {
     const episodes = short().episodes;
-    episodes[0] = { ...episodes[0], current: null };
+    episodes[0] = { ...episodes[0], current: null, standing: 'none' };
     serve([short({ episodes })]);
     const wrapper = await open('attention');
 
@@ -610,9 +616,19 @@ describe('an episode whose video in use is not found', () => {
   }
   const episodes = () => [
     makeOldPackEpisode(1, null),
-    makeOldPackEpisode(2, 'no_file'),
+    makeLostPackEpisode(2),
     makeOldPackEpisode(3, null),
   ];
+  /** A waiting pack as the server sends it: the file of E02 is held. */
+  function lostPack(overrides: Partial<LedgerPack> = {}) {
+    const [e01, e02, e03] = overrides.episodes ?? episodes();
+    return makePack({
+      episodes: [e01, e02, e03],
+      inbox: makePackFiles([e01, e03]),
+      held: makePackFiles([e02]),
+      ...overrides,
+    });
+  }
   const trashLabel = (wrapper: VueWrapper) =>
     wrapper
       .get('[data-testid="pack-trash"]')
@@ -628,7 +644,7 @@ describe('an episode whose video in use is not found', () => {
   }
 
   it('is not promised, and giving the whole pack up keeps its file', async () => {
-    serve([makePack({ episodes: episodes() })]);
+    serve([lostPack()]);
     const wrapper = await open();
 
     const card = text(wrapper, 'pack-9');
@@ -660,17 +676,14 @@ describe('an episode whose video in use is not found', () => {
 
   it('keeps its pack out of the answer for packs that lose no episode', async () => {
     const found = [1, 2, 3].map((n) => makeOldPackEpisode(n, null));
-    serve([
-      makePack({ episodes: episodes() }),
-      makePack({ torrent_id: 8, attempt_id: 41, episodes: episodes() }),
-    ]);
+    serve([lostPack(), lostPack({ torrent_id: 8, attempt_id: 41 })]);
     const wrapper = await open();
     expect(wrapper.find('[data-testid="bulk-drop-packs"]').exists()).toBe(
       false
     );
 
     serve([
-      makePack({ episodes: episodes() }),
+      lostPack(),
       makePack({ torrent_id: 7, attempt_id: 42, episodes: found }),
       makePack({ torrent_id: 8, attempt_id: 41, episodes: found }),
     ]);
@@ -687,7 +700,7 @@ describe('an episode whose video in use is not found', () => {
   ])(
     'is left out of a replace, its file kept: $name',
     async ({ ticks, slots, files }) => {
-      serve([makePack({ episodes: episodes() })]);
+      serve([lostPack()]);
       const wrapper = await open();
       expect(wrapper.find('[data-testid="pack-tick-E02"]').exists()).toBe(
         false
@@ -718,10 +731,16 @@ describe('an episode whose video in use is not found', () => {
     const own = (n: number) =>
       makePackEpisode(n, {
         state: 'official',
+        replaceable: false,
         member_id: null,
         current: { ...makePackEpisode(n).current!, from_pack: true },
       });
-    serve([makePack({ episodes: [own(1), episodes()[1], own(3)] })]);
+    serve([
+      lostPack({
+        episodes: [own(1), episodes()[1], own(3)],
+        answers: ['pack_drop'],
+      }),
+    ]);
     const wrapper = await open();
 
     const card = text(wrapper, 'pack-9');
@@ -741,14 +760,15 @@ describe('an episode whose video in use is not found', () => {
 
   it('is not taken for filled when the pack itself played it before the ledger', async () => {
     const own = [1, 2, 3].map((n) => {
-      const old = makeOldPackEpisode(n, n === 2 ? 'no_file' : null);
+      const old =
+        n === 2 ? makeLostPackEpisode(n) : makeOldPackEpisode(n, null);
       return {
         ...old,
         bind: null,
         current: { ...old.current!, from_pack: true },
       };
     });
-    serve([makePack({ episodes: own })]);
+    serve([lostPack({ episodes: own })]);
     const wrapper = await open();
 
     const card = text(wrapper, 'pack-9');
@@ -771,17 +791,23 @@ describe('an episode whose video in use is not found', () => {
       goes: false,
       spare: false,
     });
-    const none = { state: 'none', member_id: null } as const;
+    const none = {
+      state: 'none',
+      replaceable: false,
+      member_id: null,
+    } as const;
     serve([
       makePack({
         status: 'incomplete',
+        answers: ['pack_drop', 'pack_redownload'],
         received: 2,
         episodes: [
           makeOldPackEpisode(1, null, none),
-          makeOldPackEpisode(2, 'no_file', none),
+          makeLostPackEpisode(2, none),
           makeOldPackEpisode(3, null, { ...none, received: false }),
         ],
-        inbox: [file(1), file(2)],
+        inbox: [file(1)],
+        held: [file(2)],
       }),
     ]);
     const wrapper = await open('attention');
@@ -812,13 +838,23 @@ describe('an episode whose video in use is not found', () => {
   });
 
   describe('is told from one nobody looked at and one that was found', () => {
-    const stopped = (skip: string | null, id = 9) =>
+    const stopped = (
+      skip: string | null,
+      standing: 'unsure' | 'found',
+      id = 9
+    ) =>
       makePack({
         torrent_id: id,
         status: 'incomplete',
+        answers: ['pack_drop', 'pack_redownload'],
         received: 1,
         episodes: [1, 2, 3].map((n) =>
-          makeOldPackEpisode(n, skip, { state: 'none', member_id: null })
+          makeOldPackEpisode(n, skip, {
+            state: 'none',
+            standing,
+            replaceable: false,
+            member_id: null,
+          })
         ),
         inbox: [],
       });
@@ -826,7 +862,7 @@ describe('an episode whose video in use is not found', () => {
     it.each(['not_audited', 'read_failed', 'season_folder_missing'])(
       'promises nothing while the folder is not read (%s)',
       async (skip) => {
-        serve([stopped(skip)]);
+        serve([stopped(skip, 'unsure')]);
         const wrapper = await open('attention');
         const card = text(wrapper, 'pack-9');
         promisesNothing(card);
@@ -840,7 +876,7 @@ describe('an episode whose video in use is not found', () => {
         await click(wrapper, 'ledger-confirm-send');
         expect(text(wrapper, 'result-pack:9')).not.toContain('3 集没有变动');
 
-        serve([stopped(skip), stopped(skip, 8)]);
+        serve([stopped(skip, 'unsure'), stopped(skip, 'unsure', 8)]);
         await click(wrapper, 'ledger-refresh');
         promisesNothing(text(wrapper, 'ledger-center'));
         await click(wrapper, 'bulk-drop-packs');
@@ -851,7 +887,7 @@ describe('an episode whose video in use is not found', () => {
     it.each([null, 'ambiguous', 'size_mismatch'])(
       'promises what a look found (%s)',
       async (skip) => {
-        serve([stopped(skip)]);
+        serve([stopped(skip, 'found')]);
         const wrapper = await open('attention');
         const card = text(wrapper, 'pack-9');
         expect(card).toContain('第 1～3 集都已有正式视频。');
@@ -870,10 +906,12 @@ describe('a dropped pack', () => {
     serve([
       makePack({
         status: 'unwanted',
+        answers: ['pack_redownload'],
         excluded_at: '2026-12-25T05:05:00',
         episodes: [makePackEpisode(1), makePackEpisode(2)].map((e) => ({
           ...e,
           state: 'rejected' as const,
+          replaceable: false,
         })),
       }),
     ]);

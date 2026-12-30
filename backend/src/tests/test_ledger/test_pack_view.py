@@ -8,6 +8,7 @@ import pytest
 
 from module.domain.models.episode_version import SlotMember
 from module.services import ledger_center
+from module.services.pack_view import PackEpisode
 from tests.inbox_helpers import ledger_session
 from tests.ledger_ops_helpers import MKV
 from tests.pack_helpers import SIZES, Packs, episode_file
@@ -116,6 +117,63 @@ async def test_a_stopped_packs_file_says_which_episode_it_is_of(ow, named):
     (file,) = (await ow.the_pack()).inbox
     assert file.slot_id == old[2 if named else 3].slot_id
     assert (file.member_id, file.goes, file.spare) == (None, False, False)
+
+
+@pytest.mark.parametrize("skip, standing", [
+    (None, "found"), ("ambiguous", "found"), ("blocked", "found"), ("size_mismatch", "found"),
+    ("id_mismatch", "found"), ("no_file", "lost"), ("not_audited", "unsure"), ("read_failed", "unsure"),
+    ("listing_incomplete", "unsure"), ("season_folder_not_visible", "unsure"), ("season_folder_unknown", "unsure"),
+    ("season_folders_disagree", "unsure"), ("season_folder_missing", "unsure"), ("season_folder_moved", "unsure"),
+    ("season_folder_outside_library", "unsure")])
+def test_what_is_known_of_the_video_an_episode_plays(skip, standing):
+    episode = PackEpisode("E01", "E01", 1, None, [0], bind_skip=skip)
+    assert episode.json()["standing"] == "none"
+
+    episode.current = {"bound": False}
+    assert episode.json()["standing"] == standing
+
+    episode.current = {"bound": True}
+    assert episode.json()["standing"] == "found"
+
+
+async def test_the_page_is_told_which_file_is_held_and_which_episodes_a_replace_takes(ow):
+    old = await ow.old_season()
+    ow.drive.vanish(old[2].file_id)
+    await ow.full(await ow.pack())
+
+    shown = (await ow.the_pack()).json()
+
+    assert [(e["number"], e["standing"], e["replaceable"]) for e in shown["episodes"]] == [
+        (1, "found", True), (2, "lost", False), (3, "found", True), (4, "found", True)]
+    assert [f["name"] for f in shown["inbox"]] == [episode_file(n) for n in (1, 3, 4)]
+    assert [f["name"] for f in shown["held"]] == [episode_file(2)]
+    assert shown["answers"] == ["pack_drop", "pack_replace"]
+
+
+async def test_a_pack_left_with_a_held_file_alone_takes_no_replace(ow):
+    old = await ow.old_season()
+    ow.drive.vanish(old[2].file_id)
+    await ow.full(await ow.pack())
+    pack = await ow.the_pack()
+    await ow.one("replace", pack, episodes=ow.picks(pack, (1, 3, 4)), trash=False)
+    member = next(e.member_id for e in pack.episodes if e.number == 2)
+    await ow.op("reject", old[2].slot_id, member, None)
+    await ow.op("take_back", old[2].slot_id, member, None)
+
+    left = await ow.the_pack()
+
+    assert (left.status, left.json()["answers"]) == ("waiting", ["pack_drop"])
+
+
+async def test_a_stopped_pack_can_be_dropped_or_downloaded_again(ow):
+    await ow.old_season()
+    await ow.partial(await ow.pack())
+
+    assert (await ow.the_pack()).json()["answers"] == ["pack_drop", "pack_redownload"]
+
+    await ow.one("drop", await ow.the_pack())
+
+    assert (await ow.the_pack()).json()["answers"] == ["pack_redownload"]
 
 
 async def test_a_single_file_torrent_is_no_pack(ow):

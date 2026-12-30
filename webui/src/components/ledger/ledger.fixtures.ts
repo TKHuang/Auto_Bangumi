@@ -336,6 +336,8 @@ export function makePackEpisode(
     },
     bind: null,
     bind_skip: null,
+    standing: 'found',
+    replaceable: true,
     pack: { codec: 'HEVC 10-bit', size: 111_000_000 },
     ...overrides,
   };
@@ -368,6 +370,18 @@ export function makeOldPackEpisode(
   };
 }
 
+/** Episode `n` whose video from before the ledger the last look did not find. */
+export function makeLostPackEpisode(
+  n: number,
+  overrides: Partial<PackEpisode> = {}
+): PackEpisode {
+  return makeOldPackEpisode(n, 'no_file', {
+    standing: 'lost',
+    replaceable: false,
+    ...overrides,
+  });
+}
+
 /** The files in the inbox of these episodes' waiting videos. */
 export function makePackFiles(episodes: readonly PackEpisode[]): PackFile[] {
   return episodes
@@ -396,6 +410,7 @@ export function makePack(overrides: Partial<LedgerPack> = {}): LedgerPack {
     season: 1,
     title: '迷宫饭',
     status: 'waiting',
+    answers: ['pack_drop', 'pack_replace'],
     attempt_id: 40,
     attempt_state: 'complete',
     group_name: '字幕组',
@@ -406,6 +421,7 @@ export function makePack(overrides: Partial<LedgerPack> = {}): LedgerPack {
     received_files: [],
     manifest: [],
     inbox: makePackFiles(episodes),
+    held: [],
     history: [],
     hash: 'aaaa',
     message: '',

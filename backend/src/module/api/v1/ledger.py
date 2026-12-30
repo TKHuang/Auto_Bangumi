@@ -57,10 +57,10 @@ from module.services.legacy_swaps import LegacySwaps, list_swaps
 from module.services.pack_actions import (
     Bind,
     EpisodePick,
-    PackAction,
     PackActions,
     PackItem,
 )
+from module.services.pack_view import PackAction
 
 logger = logging.getLogger(__name__)
 

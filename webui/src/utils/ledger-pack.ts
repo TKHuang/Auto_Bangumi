@@ -9,6 +9,7 @@ import type {
   PackAnswerItem,
   PackEpisode,
   PackFile,
+  Standing,
 } from '#/ledger';
 import { KNOWN_CODES, LEGACY_CODES, explainDecision } from '@/utils/ledger';
 
@@ -27,38 +28,11 @@ export function defaultChoice(pack: LedgerPack): PackChoice {
   return { action: null, trash: true, chosen: [], shown: pack.attempt_id };
 }
 
-/** Looks that did find a video under the official name, though not one to bind. */
-const FOUND: ReadonlySet<string> = new Set([
-  'ambiguous',
-  'blocked',
-  'size_mismatch',
-  'id_mismatch',
-]);
-
-/**
- * What is known of the video an episode plays now. Every promise that no
- * episode is lost rests on `found`.
- *
- * - `none`: the ledger has no official video.
- * - `lost`: the ledger has one, but the last look found no video under its
- *   name; it may be deleted, renamed or moved. The pack's file of it may be
- *   the only one, so no answer trashes it.
- * - `unsure`: nobody looked, or the folder could not be read.
- */
-export type Standing = 'none' | 'lost' | 'unsure' | 'found';
-
-export function standing(episode: PackEpisode): Standing {
-  if (!episode.current) return 'none';
-  if (episode.current.bound || episode.bind_skip === null) return 'found';
-  if (episode.bind_skip === 'no_file') return 'lost';
-  return FOUND.has(episode.bind_skip) ? 'found' : 'unsure';
-}
-
 export function standingAt(
   pack: LedgerPack,
   ...at: readonly Standing[]
 ): PackEpisode[] {
-  return pack.episodes.filter((e) => at.includes(standing(e)));
+  return pack.episodes.filter((e) => at.includes(e.standing));
 }
 
 /** Not-found episodes whose file of the pack the shelf can fill in later. */
@@ -66,19 +40,8 @@ export function fillableLater(pack: LedgerPack): PackEpisode[] {
   return standingAt(pack, 'lost').filter((e) => e.member_id !== null);
 }
 
-/**
- * Episodes the pack still holds a video for, waiting for a decision. One
- * whose old video is not found has nothing to replace: its file is kept.
- */
 export function replaceable(pack: LedgerPack): PackEpisode[] {
-  return pack.episodes.filter(
-    (e) =>
-      (e.state === 'waiting' || e.state === 'kept') &&
-      e.member_id !== null &&
-      e.slot_id !== null &&
-      !e.busy &&
-      standing(e) !== 'lost'
-  );
+  return pack.episodes.filter((e) => e.replaceable);
 }
 
 /** The episodes a replace takes: the ticked ones, else every one. */
@@ -102,16 +65,6 @@ export function canReplace(episode: PackEpisode): boolean {
   return !needsBind(episode) || episode.bind !== null;
 }
 
-export function offers(pack: LedgerPack, action: PackAction): boolean {
-  if (action === 'pack_replace') {
-    return pack.status === 'waiting' && replaceable(pack).length > 0;
-  }
-  if (action === 'pack_drop') {
-    return ['incomplete', 'mismatched', 'waiting'].includes(pack.status);
-  }
-  return ['incomplete', 'mismatched', 'unwanted'].includes(pack.status);
-}
-
 /** How many episodes a replace changes and how many stay as they are. */
 export function replaceCounts(pack: LedgerPack, chosen: readonly number[]) {
   const swapped = pickedEpisodes(pack, chosen).filter(canReplace).length;
@@ -120,21 +73,16 @@ export function replaceCounts(pack: LedgerPack, chosen: readonly number[]) {
 
 /**
  * The files an answer puts in the trash. The card and the confirm count this
- * list, and the answer sends it: nothing else is trashed. A file of an
- * episode whose old video is not found never is.
+ * list, and the answer sends it: nothing else is trashed.
  */
 export function trashFiles(
   pack: LedgerPack,
   action: PackAction,
   chosen: readonly number[]
 ): PackFile[] {
-  const lost = new Set(standingAt(pack, 'lost').map((e) => e.slot_id));
-  const inbox = pack.inbox.filter(
-    (f) => f.slot_id === null || !lost.has(f.slot_id)
-  );
-  if (action === 'pack_drop') return inbox;
+  if (action === 'pack_drop') return pack.inbox;
   const picked = new Set(pickedEpisodes(pack, chosen).map((e) => e.slot_id));
-  return inbox.filter((f) => f.spare && !picked.has(f.slot_id));
+  return pack.inbox.filter((f) => f.spare && !picked.has(f.slot_id));
 }
 
 export function tally(files: readonly PackFile[]) {
@@ -268,6 +216,14 @@ export function explainPack(
   };
 }
 
+/** The `bind_skip` reasons with words of their own. */
+const NAMED_SKIPS: Readonly<Record<string, true>> = {
+  ambiguous: true,
+  blocked: true,
+  size_mismatch: true,
+  id_mismatch: true,
+};
+
 /** The words for why an old video cannot be bound (`PackEpisode.bind_skip`). */
 export function skipKey(reason: string | null): string {
   if (!reason) return 'other';
@@ -279,7 +235,7 @@ export function skipKey(reason: string | null): string {
     return 'unread';
   }
   if (reason.startsWith('season_folder')) return 'folder';
-  return FOUND.has(reason) ? reason : 'other';
+  return NAMED_SKIPS[reason] ? reason : 'other';
 }
 
 /** `[first, last]` when every episode is a regular one; else null. */
@@ -298,7 +254,7 @@ export function lacksNone(pack: LedgerPack): boolean {
 
 export function filledByPack(pack: LedgerPack): PackEpisode[] {
   return pack.episodes.filter(
-    (e) => e.current?.from_pack && standing(e) !== 'lost'
+    (e) => e.current?.from_pack && e.standing !== 'lost'
   );
 }
 
@@ -374,7 +330,7 @@ export function prunePacks(
     if (
       same &&
       (!choice.action ||
-        (offers(pack, choice.action) &&
+        (pack.answers.includes(choice.action) &&
           !(choice.action === 'pack_replace' && lost)))
     ) {
       next[Number(id)] = { ...choice, chosen };

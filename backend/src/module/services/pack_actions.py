@@ -3,10 +3,11 @@ own; ``api/v1/ledger.py`` sends them as ``/answers`` items of kind ``pack``.
 
 An answer that trashes names the files its confirmation counted (``files``:
 the ``id`` of ``Pack.inbox`` entries; None leaves every file where it is).
-Only those go, each by its own cloud ID, never a download's folder: a folder
-may hold what no listing showed. An empty folder may stay behind. A counted
-file the answer left where it is is named (``not_trashed``), never ``done``;
-one the owner had already taken out of the inbox is neither.
+Only those go (``Pack.trashes``, which leaves out a held one), each by its own
+cloud ID, never a download's folder: a folder may hold what no listing showed.
+An empty folder may stay behind. A counted file the answer left where it is is
+named (``not_trashed``), never ``done``; one the owner had already taken out of
+the inbox is neither.
 
 * ``pack_drop`` (keep what plays, not this pack): its waiting videos are rejected
   or set aside; a pack that stopped short has its downloads given up
@@ -55,7 +56,6 @@ from collections.abc import (
 )
 from contextlib import asynccontextmanager
 from dataclasses import dataclass, field
-from enum import Enum
 from typing import Optional
 
 from sqlalchemy import select
@@ -88,7 +88,9 @@ from module.services.ledger_executor import SETTLE_DELAYS
 from module.services.ledger_ops import Decision, LedgerOps, Result
 from module.services.legacy_binding import LegacyBinding
 from module.services.pack_view import (
+    ANSWERS,
     Pack,
+    PackAction,
     PackEpisode,
     PackFile,
     packs,
@@ -101,12 +103,6 @@ logger = logging.getLogger(__name__)
 _FINE = (Result.DONE, Result.KEPT)
 _IN_USE = (Placement.OFFICIAL, Placement.SHELF, Placement.PREPARED, Placement.RECOVERY)
 _GONE = (Seen.TRASHED, Seen.CONFIRMED_GONE)
-
-
-class PackAction(str, Enum):
-    DROP = "pack_drop"
-    REPLACE = "pack_replace"
-    REDOWNLOAD = "pack_redownload"
 
 
 @dataclass(frozen=True)
@@ -164,7 +160,8 @@ class _Download:
     trashed: int = 0
     """Confirmed files a read already shows in the trash."""
     settled: set[str] = field(default_factory=set)
-    """The ``PackFile.id`` of each file trashed here or read out of the folder."""
+    """The ``PackFile.id`` of each file trashed here, read out of the folder
+    or named in ``left``."""
     left_inbox: list[str] = field(default_factory=list)
     """Paths of files the ledger has no row of, trashed or read out of the
     folder (``InventoryNote.left_inbox``)."""
@@ -240,7 +237,7 @@ class PackActions:
             live = AttemptState(attempt.state) in (AttemptState.DOWNLOADING, AttemptState.INVENTORYING)
             if stopped and live and await self._runs(attempt, item):
                 raise _Refused(Result.REFUSED, "still_downloading")
-        files = [f for f in pack.inbox if f.id in counted]
+        files = pack.trashes(counted)
         downloads: list[_Download] = []
         if item.files is not None:
             sizes = [e.size for e in pack.manifest]
@@ -395,8 +392,8 @@ class PackActions:
                     continue
                 found.settled |= {file_id, PackFile(attempt.id, path, e.size, None).id}
         if kept:
-            found.left.append(f"kept {', '.join(sorted(kept))}: not counted in the confirmation, "
-                              "or not proven to be part of the download")
+            found.left.append(f"kept {', '.join(sorted(kept))}: not counted in the confirmation, of an episode "
+                              "whose old video is not found, or not proven to be part of the download")
         return found
 
     async def _left(self, attempt: DownloadAttempt, file: PackFile, place: str) -> FileStat:
@@ -470,15 +467,15 @@ class PackActions:
     # Replace
 
     async def _replace(self, item: PackItem, pack: Pack) -> Decision:
-        if pack.status != "waiting":
+        if PackAction.REPLACE not in ANSWERS[pack.status]:
             raise _Refused(Result.CONFLICT, "changed", f"the pack is {pack.status} now")
         picks = {p.slot_id: p for p in item.episodes}
         if not picks:
             raise _Refused(Result.REFUSED, "nothing_picked")
         episodes = _by_slot(pack)
+        files = pack.trashes(item.files or (), picks)
         results = [await self._replace_one(e, picks[slot_id]) for slot_id, e in episodes.items() if slot_id in picks]
         others = {slot_id: e for slot_id, e in episodes.items() if slot_id not in picks}
-        files = [f for f in pack.inbox if f.spare and f.slot_id not in picks and f.id in (item.files or ())]
         discarded = await self._discard(others, files)
         trashed, stays = await self._outcome(item, pack)
         result, code = _summary(results + [d for d in discarded if d.result not in _FINE])
@@ -521,7 +518,7 @@ class PackActions:
             pack = await self._pack(item)
             if pack.status == "downloading" and AttemptState(pack.attempt.state) is AttemptState.ABANDONED:
                 return _reply(item, Result.DONE, "already_queued")
-            if pack.status not in ("incomplete", "mismatched", "unwanted"):
+            if PackAction.REDOWNLOAD not in ANSWERS[pack.status]:
                 raise _Refused(Result.REFUSED, "not_stopped", f"the pack is {pack.status}")
             await self._abandon(pack.attempts)
             torrent = await self.session.get(Torrent, pack.torrent.id, populate_existing=True)

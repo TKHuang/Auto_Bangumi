@@ -10,7 +10,6 @@ import {
   fillableLater,
   filledByPack,
   needsBind,
-  offers,
   pickedEpisodes,
   replaceable,
   skipKey,
@@ -287,7 +286,7 @@ const options = computed<(Option & { best: boolean })[]>(() => {
     ? [replaceOption.value, dropOption.value]
     : [dropOption.value, replaceOption.value];
   return list
-    .filter((o) => offers(props.pack, o.action))
+    .filter((o) => props.pack.answers.includes(o.action))
     .map((o, i) => ({
       ...o,
       best: !ticked && lost.value.length === 0 && i === 0,
@@ -309,7 +308,7 @@ const restOptions = computed(() => {
   return [
     { action: 'pack_drop' as const, button: drop },
     { action: 'pack_replace' as const, button: replace },
-  ].filter((o) => offers(props.pack, o.action));
+  ].filter((o) => props.pack.answers.includes(o.action));
 });
 
 const guessed = computed(() => props.pack.episodes.filter((e) => e.guessed));

@@ -15,11 +15,10 @@ from module.services.ledger_ops import Decision
 from module.services.pack_actions import (
     Bind,
     EpisodePick,
-    PackAction,
     PackActions,
     PackItem,
 )
-from module.services.pack_view import Pack, packs
+from module.services.pack_view import Pack, PackAction, packs
 from tests.inbox_helpers import torrent_bytes
 from tests.ledger_ops_helpers import MKV
 from tests.legacy_binding_helpers import Librarian, Old
@@ -83,13 +82,11 @@ class Packs(Librarian):
         return reply
 
     def confirmed(self, pack: Pack, action: str, episodes=()) -> frozenset[str]:
-        """The files the confirm dialog counts for the trash
-        (``webui/src/utils/ledger-pack.ts`` ``trashFiles``)."""
-        kept = {e.slot.id for e in pack.episodes if e.slot is not None and e.bind_skip == "no_file"}
-        if action == "replace":
-            kept |= {p.slot_id for p in episodes}
+        """The files the confirm dialog counts for the trash, of those the
+        page is sent (``webui/src/utils/ledger-pack.ts`` ``trashFiles``)."""
+        picked = {p.slot_id for p in episodes}
         return frozenset(f.id for f in pack.inbox
-                         if f.slot_id not in kept and (action == "drop" or f.spare))
+                         if not f.held and (action == "drop" or (f.spare and f.slot_id not in picked)))
 
     def picks(self, pack: Pack, numbers, *, bind: bool = True) -> list[EpisodePick]:
         """The confirm dialog's picks of the episodes ``numbers``."""

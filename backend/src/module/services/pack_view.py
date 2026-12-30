@@ -17,14 +17,20 @@ two or more episodes of its rule. Each shows one ``status``:
 A pack with none of these is left to the episode views. ``services/ledger_center``
 hides a pack's attempt and its waiting releases from those views, and
 ``services/pack_actions`` acts on them.
+
+Which answers a pack takes (``ANSWERS``), what is known of the video an episode
+plays now (``Standing``) and which files no answer trashes (``PackFile.held``)
+are decided here alone and sent in ``json``. The page counts files for its
+confirmation; ``Pack.trashes`` decides which of the counted ones go.
 """
 
 from __future__ import annotations
 
 import posixpath
 from collections import defaultdict
-from collections.abc import Iterable
+from collections.abc import Collection, Iterable
 from dataclasses import dataclass, field, replace
+from enum import Enum
 from typing import Any, Optional
 
 from sqlalchemy import func, select
@@ -39,7 +45,12 @@ from module.domain.collection import (
 )
 from module.domain.editions import EditionKind, pick_official
 from module.domain.episode_versions import episode_slot_key
-from module.domain.file_classify import AttemptFile, Episode, Special
+from module.domain.file_classify import (
+    AttemptFile,
+    Episode,
+    Special,
+    attempt_classifier,
+)
 from module.domain.ledger_plan import subtitle_stem, video_stem
 from module.domain.ledger_states import (
     AttemptState,
@@ -64,6 +75,44 @@ from module.services.version_center import episode_label
 _VIDEOS = (FileKind.VIDEO, FileKind.UNKNOWN)
 _LIBRARY = (Placement.OFFICIAL, Placement.SHELF)
 TASK_STILL_RUNS = "the task still runs"
+
+
+class PackAction(str, Enum):
+    DROP = "pack_drop"
+    REPLACE = "pack_replace"
+    REDOWNLOAD = "pack_redownload"
+
+
+ANSWERS: dict[str, tuple[PackAction, ...]] = {
+    "incomplete": (PackAction.DROP, PackAction.REDOWNLOAD),
+    "mismatched": (PackAction.DROP, PackAction.REDOWNLOAD),
+    "downloading": (),
+    "waiting": (PackAction.DROP, PackAction.REPLACE),
+    "unwanted": (PackAction.REDOWNLOAD,),
+}
+"""The answers a pack of each status takes."""
+
+
+class Standing(str, Enum):
+    """What is known of the video an episode plays now. Every promise that no
+    episode is lost rests on ``found``.
+
+    * ``none``: the ledger has no official video.
+    * ``lost``: the ledger has one, but the last look found no video under its
+      name; it may be deleted, renamed or moved. The pack's file of it may be
+      the only one, so no answer trashes it.
+    * ``unsure``: nobody looked, or the folder could not be read.
+    """
+
+    NONE = "none"
+    LOST = "lost"
+    UNSURE = "unsure"
+    FOUND = "found"
+
+
+_SAW_A_VIDEO = ("ambiguous", "blocked", "size_mismatch", "id_mismatch")
+"""The ``bind_skip`` of a look that did find a video under the official name,
+though not one to bind."""
 
 
 @dataclass
@@ -94,6 +143,23 @@ class PackEpisode:
     unbound old version (``no_file``: no video under the official name)."""
     pack: dict[str, Any] = field(default_factory=dict)
 
+    @property
+    def standing(self) -> Standing:
+        if self.current is None:
+            return Standing.NONE
+        if self.current["bound"] or self.bind_skip is None:
+            return Standing.FOUND
+        if self.bind_skip == "no_file":
+            return Standing.LOST
+        return Standing.FOUND if self.bind_skip in _SAW_A_VIDEO else Standing.UNSURE
+
+    @property
+    def replaceable(self) -> bool:
+        """The pack still holds a video for it, waiting for a decision. One
+        whose old video is not found has nothing to replace: its file is kept."""
+        return (self.state in ("waiting", "kept") and self.member_id is not None
+                and self.slot is not None and self.slot.op_id is None and self.standing is not Standing.LOST)
+
     def json(self) -> dict[str, Any]:
         return {
             "key": self.key, "label": self.label, "number": self.number, "special": self.special,
@@ -102,14 +168,15 @@ class PackEpisode:
             "slot_version": self.slot.version if self.slot else None,
             "busy": self.slot is not None and self.slot.op_id is not None,
             "member_id": self.member_id, "current": self.current, "bind": self.bind,
-            "bind_skip": self.bind_skip, "pack": self.pack,
+            "bind_skip": self.bind_skip, "standing": self.standing.value, "replaceable": self.replaceable,
+            "pack": self.pack,
         }
 
 
 @dataclass(frozen=True)
 class PackFile:
-    """One file a pack's answer may trash from the inbox. The page counts
-    these, and nothing else, and sends back the ``id`` of each one its
+    """One file of a pack in the inbox. The page counts those not ``held``,
+    and nothing else, for the trash and sends back the ``id`` of each one its
     confirmation counted: ``services/pack_actions.py`` trashes no other."""
 
     attempt_id: int
@@ -118,7 +185,7 @@ class PackFile:
     file_id: Optional[str]
     """None where an older note holds the path alone."""
     slot_id: Optional[int] = None
-    """The episode it is of; None for one no manifest video tells."""
+    """The episode it is of; None for one no manifest entry tells."""
     member_id: Optional[int] = None
     """The waiting video; a subtitle that goes with one has none."""
     goes: bool = False
@@ -126,6 +193,9 @@ class PackFile:
     spare: bool = False
     """A replace that leaves its episode out may trash it: the newest
     download brought it and the owner has not kept it."""
+    held: bool = False
+    """It is of a ``lost`` episode (``Standing``), a subtitle included: no
+    answer trashes it, whatever the confirmation counted."""
 
     @property
     def id(self) -> str:
@@ -149,7 +219,8 @@ class Pack:
     manifest: list[ManifestEntry]
     received_files: list[dict[str, Any]]
     inbox: list[PackFile]
-    """Every file a drop with the trash takes, of every download."""
+    """Every file known in the inbox, of every download, the held ones too: an
+    answer names one that a page read before it was held counted."""
     history: list[dict[str, Any]]
 
     @property
@@ -160,6 +231,20 @@ class Pack:
     @property
     def inbox_files(self) -> int:
         return len(self.inbox)
+
+    @property
+    def answers(self) -> list[PackAction]:
+        """The answers it takes now: a replace only while an episode is replaceable."""
+        return [a for a in ANSWERS[self.status]
+                if a is not PackAction.REPLACE or any(e.replaceable for e in self.episodes)]
+
+    def trashes(self, counted: Collection[str], picked: Optional[Collection[int]] = None) -> list[PackFile]:
+        """The files an answer puts in the trash, of the ones its confirmation
+        counted (``PackFile.id``): a drop every one, a replace of the episodes
+        ``picked`` (slot IDs) only the ``spare`` ones of the others. A held one
+        never goes."""
+        return [f for f in self.inbox if f.id in counted and not f.held
+                and (picked is None or (f.spare and f.slot_id not in picked))]
 
     def waiting_members(self) -> set[int]:
         """Every waiting or kept video of a waiting pack."""
@@ -175,7 +260,8 @@ class Pack:
             "torrent_id": self.torrent.id, "torrent_name": self.torrent.name,
             "bangumi_id": self.bangumi.id, "series_id": self.series.id, "season": self.bangumi.season,
             "title": self.series.canonical_title or self.bangumi.title,
-            "status": self.status, "attempt_id": self.attempt.id, "attempt_state": state.value,
+            "status": self.status, "answers": [a.value for a in self.answers],
+            "attempt_id": self.attempt.id, "attempt_state": state.value,
             "group_name": BangumiParser().parse(self.torrent.name).group or self.bangumi.group_name,
             "codec": codec_label(self.torrent.name, *(e.rel_path for e in self.manifest)),
             "received": self.received, "promised": self.promised,
@@ -183,7 +269,8 @@ class Pack:
             "episodes": [e.json() for e in self.episodes],
             "received_files": self.received_files,
             "manifest": [{"path": e.rel_path, "size": e.size} for e in self.manifest],
-            "inbox": [f.json() for f in self.inbox],
+            "inbox": [f.json() for f in self.inbox if not f.held],
+            "held": [f.json() for f in self.inbox if f.held],
             "history": self.history, "hash": self.attempt.info_hash, "message": note.message,
             # Who sends a refused download again: the owner, or the next refresh.
             "refused": None if not _refused(self.attempt) else "owner" if self.torrent.downloaded else "auto",
@@ -359,7 +446,7 @@ async def packs(session: AsyncSession) -> list[Pack]:
             [{"name": f.seen_name or posixpath.basename(f.source_rel_path or ""), "size": f.size}
              for f in ([] if queued else files[newest.id]) if FileKind(f.kind) in _VIDEOS]
             + [{"name": path, "size": size} for path, size in (() if complete else unmatched)],
-            _inbox(rows, files, episodes, members, member_files, entries),
+            _inbox(rows, files, episodes, members, member_files, entries, torrent.name, bangumi.season),
             [{"number": n, "attempt_id": a.id, "state": AttemptState(a.state).value,
               "sent_at": InventoryNote.read(a.problem_detail).sent_at
               or (a.created_at.isoformat() if a.created_at else None),
@@ -393,16 +480,31 @@ def proven_by_hash(attempt: DownloadAttempt, file: PackFile, sizes: list[int]) -
             and hash_named(posixpath.basename(file.path), file.size, attempt.info_hash, sizes))
 
 
+def _slots_by_entry(episodes: list[PackEpisode], entries: list[ManifestEntry], title: str,
+                    season: Optional[int]) -> dict[int, int]:
+    """The slot of each manifest entry that names an episode of the pack: a
+    subtitle's is the one of its episode's videos."""
+    slots = {i: e.slot.id for e in episodes if e.slot is not None for i in e.indexes}
+    if all(FileKind(e.kind) is not FileKind.SUBTITLE for e in entries):
+        return slots
+    verdicts = attempt_classifier([AttemptFile(e.file_index, e.rel_path, e.size, FileKind(e.kind)) for e in entries],
+                                  title, season=season)({}).verdicts
+    by_episode = {v.episode: slots[v.file_ref] for v in verdicts if v.file_ref in slots}
+    return slots | {v.file_ref: by_episode[v.episode] for v in verdicts
+                    if v.kind is FileKind.SUBTITLE and v.episode in by_episode}
+
+
 def _inbox(attempts: list[DownloadAttempt], files: dict[int, list[CloudFile]], episodes: list[PackEpisode],
            members: dict[int, list[SlotMember]], member_files: dict[int, CloudFile],
-           entries: list[ManifestEntry]) -> list[PackFile]:
-    """The files a drop with the trash would put there, as far as the ledger
-    knows: of an unfinished download every file it recorded in the inbox and
-    those the info-hash proves; of a finished one each waiting or kept video,
-    with the subtitles its reject takes (``LedgerOps.reject``)."""
+           entries: list[ManifestEntry], title: str, season: Optional[int]) -> list[PackFile]:
+    """The pack's files in the inbox, as far as the ledger knows: of an
+    unfinished download every file it recorded there and those the info-hash
+    proves; of a finished one each waiting or kept video, with the subtitles
+    its reject takes (``LedgerOps.reject``)."""
     found: list[PackFile] = []
     sizes = [e.size for e in entries]
-    slots = {i: e.slot.id for e in episodes if e.slot is not None for i in e.indexes}
+    unfinished = any(AttemptState(a.state) is not AttemptState.COMPLETE for a in attempts)
+    slots = _slots_by_entry(episodes, entries, title, season) if unfinished else {}
     for attempt in attempts:
         if AttemptState(attempt.state) is not AttemptState.COMPLETE:
             recorded = {f.file_id: f.manifest_index for f in files[attempt.id]}
@@ -437,7 +539,8 @@ def _inbox(attempts: list[DownloadAttempt], files: dict[int, list[CloudFile]], e
                 # One named after no cut goes to the trash with the last of them.
                 found.append(PackFile(attempt_id, sub.source_rel_path, sub.size, sub.file_id, slot_id, None,
                                       taken and bool(named), all(spare[i] for i in named or spare)))
-    return found
+    lost = {e.slot.id for e in episodes if e.slot is not None and e.standing is Standing.LOST}
+    return [replace(f, held=f.slot_id in lost) for f in found]
 
 
 async def _slots(session: AsyncSession, seasons: set[tuple[int, int]]) -> dict[tuple[int, int, str], EpisodeSlot]:

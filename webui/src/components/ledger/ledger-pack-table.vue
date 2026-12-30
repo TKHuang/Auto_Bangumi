@@ -1,7 +1,6 @@
 <script lang="ts" setup>
 import type { LedgerPack, PackEpisode } from '#/ledger';
 import { formatFileSize } from '@/utils/episode-versions';
-import { replaceable, standing } from '@/utils/ledger-pack';
 
 const props = defineProps<{
   pack: LedgerPack;
@@ -13,9 +12,6 @@ const props = defineProps<{
 
 const emit = defineEmits<{ (e: 'tick', slotId: number): void }>();
 
-const open = computed(
-  () => new Set(replaceable(props.pack).map((e) => e.slot_id))
-);
 /** Ticking picks episodes of a waiting pack. */
 const picking = computed(() => props.pack.status === 'waiting');
 const stopped = computed(
@@ -74,7 +70,7 @@ function arrival(episode: PackEpisode) {
             v-for="episode in half"
             :key="episode.key"
             :class="{
-              'lg-pack__gap': ['none', 'lost'].includes(standing(episode)),
+              'lg-pack__gap': ['none', 'lost'].includes(episode.standing),
               'lg-pack__sel':
                 episode.slot_id !== null && chosen.includes(episode.slot_id),
             }"
@@ -82,7 +78,7 @@ function arrival(episode: PackEpisode) {
           >
             <td v-if="picking" class="lg-pack__tick">
               <input
-                v-if="episode.slot_id !== null && open.has(episode.slot_id)"
+                v-if="episode.slot_id !== null && episode.replaceable"
                 type="checkbox"
                 :checked="chosen.includes(episode.slot_id)"
                 :disabled="locked"
@@ -97,7 +93,7 @@ function arrival(episode: PackEpisode) {
                 {{ $t('ledger.pack.no_episode') }}
               </span>
               <span
-                v-else-if="standing(episode) === 'lost'"
+                v-else-if="episode.standing === 'lost'"
                 class="vs-chip vs-chip--warn"
               >
                 {{ $t('ledger.pack.not_found') }}

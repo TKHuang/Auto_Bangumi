@@ -22,7 +22,8 @@ from module.scheduler.jobs import rss_refresh
 from module.services import torrent_status
 from module.services.bangumi_download import redownload_torrent
 from module.services.downloader.cloud_drive import DriveError
-from module.services.pack_actions import PackAction, PackItem
+from module.services.pack_actions import PackItem
+from module.services.pack_view import PackAction
 from tests.fake_drive import Crash
 from tests.inbox_helpers import INBOX, LIBRARY, ledger_session
 from tests.ledger_ops_helpers import MKV
@@ -1316,3 +1317,134 @@ async def test_a_stopped_pack_dropped_keeps_its_file_of_an_episode_whose_old_vid
     assert ow.drive.nodes[ids[old[1].slot_id]].trashed
     assert not ow.drive.nodes[ids[old[2].slot_id]].trashed
     assert episode_file(2) in reply.detail
+
+
+# The file of an episode whose old video is not found, counted by the answer
+
+
+def _counting_all(pack, action: PackAction = PackAction.DROP) -> PackItem:
+    """An answer that counts every file of the pack in the inbox, held or not."""
+    return PackItem(pack.torrent.id, pack.attempt.id, action, frozenset(f.id for f in pack.inbox))
+
+
+@pytest.mark.parametrize("status, extra", [("incomplete", {}), ("mismatched", {"x.mkv": (7, MKV), "y.mkv": (8, MKV)})])
+async def test_a_stopped_pack_keeps_the_counted_file_of_an_episode_whose_old_video_went(ow, status, extra):
+    old = await ow.old_season()
+    ow.drive.vanish(old[2].file_id)
+    torrent = await ow.pack()
+    await ow.partial(torrent, ow.arrived((1, 2)) | extra, root_name=torrent.name)
+    await ow.audit(old[2].slot_id)
+    pack = await ow.the_pack()
+    assert pack.status == status
+    ids = {f.slot_id: f.file_id for f in pack.inbox}
+
+    (reply,) = await ow.decide(_counting_all(pack))
+
+    assert (reply.result.value, reply.code, reply.trashed) == ("needs_owner", "files_left", 1)
+    assert episode_file(2) in reply.detail and episode_file(1) not in reply.detail
+    assert (await ow.drive.stat(ids[old[1].slot_id])).seen is Seen.TRASHED
+    assert (await ow.drive.stat(ids[old[2].slot_id])).seen is Seen.LIVE
+
+
+async def test_a_waiting_pack_sets_aside_the_counted_file_of_an_episode_whose_old_video_went(ow):
+    old = await ow.old_season()
+    ow.drive.vanish(old[2].file_id)
+    torrent = await ow.pack()
+    await ow.full(torrent)
+    pack = await ow.the_pack()
+    (e02,) = [f for f in pack.inbox if f.slot_id == old[2].slot_id]
+
+    (reply,) = await ow.decide(_counting_all(pack))
+
+    assert (reply.result.value, reply.code, reply.trashed) == ("needs_owner", "not_trashed", 3)
+    assert episode_file(2) in reply.detail and episode_file(1) not in reply.detail
+    assert (await ow.drive.stat(e02.file_id)).seen is Seen.LIVE
+    shown = await ow.view(old[2].slot_id)
+    assert ([m["member_id"] for m in shown["set_aside"]], shown["rejected"]) == ([e02.member_id], [])
+
+
+async def test_a_replace_keeps_the_counted_spare_file_of_an_episode_whose_old_video_went(ow):
+    old = await ow.old_season()
+    ow.drive.vanish(old[2].file_id)
+    torrent = await ow.pack()
+    await ow.full(torrent)
+    pack = await ow.the_pack()
+    (e02,) = [f for f in pack.inbox if f.slot_id == old[2].slot_id]
+    assert e02.spare
+    picks = ow.picks(pack, (1,))
+    counted = ow.confirmed(pack, "replace", picks) | {e02.id}
+
+    (reply,) = await ow.decide(PackItem(torrent.id, pack.attempt.id, PackAction.REPLACE, counted, tuple(picks)))
+
+    assert (reply.result.value, reply.code, reply.trashed) == ("needs_owner", "not_trashed", 2)
+    assert episode_file(2) in reply.detail and episode_file(3) not in reply.detail
+    assert (await ow.drive.stat(e02.file_id)).seen is Seen.LIVE
+
+
+@pytest.mark.parametrize("whole", [True, False], ids=["waiting", "stopped"])
+async def test_the_subtitle_of_an_episode_whose_old_video_went_stays_with_its_video(ow, whole):
+    old = await ow.old_season()
+    ow.drive.vanish(old[2].file_id)
+    files = ow.arrived((1, 2, 3, 4)) | {
+        episode_file(n).replace(".mkv", ".eng.srt"): (20 + n, SRT) for n in (1, 2, 3, 4)}
+    torrent = await ow.torrent(NAME, {path: size for path, (size, _) in files.items()}, group="P")
+    if whole:
+        attempt_id = await _arrives(ow, torrent, files)
+    else:
+        some = {path: file for path, file in files.items() if "- 01 " in path or "- 02 " in path}
+        attempt_id = await ow.partial(torrent, some, root_name=torrent.name)
+        await ow.audit(old[2].slot_id)
+    names = {f.file_id: f.seen_name for f in await ow.ledger(attempt_id)}
+
+    (reply,) = await ow.decide(_counting_all(await ow.the_pack()))
+
+    live = {name for file_id, name in names.items() if (await ow.drive.stat(file_id)).seen is Seen.LIVE}
+    assert live == {episode_file(2), episode_file(2).replace(".mkv", ".eng.srt")}
+    assert reply.result.value == "needs_owner"
+    assert all(name in reply.detail for name in live)
+
+
+@pytest.mark.parametrize("whole", [True, False], ids=["waiting", "stopped"])
+async def test_a_second_drop_still_names_the_file_the_first_one_kept(ow, whole):
+    old = await ow.old_season()
+    ow.drive.vanish(old[2].file_id)
+    torrent = await ow.pack()
+    if whole:
+        await ow.full(torrent)
+    else:
+        await ow.partial(torrent, ow.arrived((1, 2)), root_name=torrent.name)
+        await ow.audit(old[2].slot_id)
+    item = _counting_all(await ow.the_pack())
+    await ow.decide(item)
+    assert (await ow.the_pack()).status == "unwanted"
+
+    (reply,) = await ow.decide(item)
+
+    assert (reply.result.value, reply.code, reply.trashed) == ("needs_owner", "not_trashed", 0)
+    assert episode_file(2) in reply.detail and episode_file(1) not in reply.detail
+
+
+@pytest.mark.parametrize("action, numbers, trashed", [("drop", (), 3), ("replace", (1,), 2)])
+async def test_an_old_video_that_went_after_the_page_was_read_keeps_the_packs_file(ow, action, numbers, trashed):
+    old = await ow.old_season()
+    torrent = await ow.pack()
+    await ow.full(torrent)
+    pack = await ow.the_pack()
+    (e02,) = [f for f in pack.inbox if f.slot_id == old[2].slot_id]
+    ow.drive.vanish(old[2].file_id)
+    await ow.audit(old[2].slot_id)
+
+    reply = await ow.one(action, pack, episodes=ow.picks(pack, numbers))
+
+    assert (reply.result.value, reply.code, reply.trashed) == ("needs_owner", "not_trashed", trashed)
+    assert episode_file(2) in reply.detail
+    assert (await ow.drive.stat(e02.file_id)).seen is Seen.LIVE
+
+
+async def test_a_waiting_pack_is_not_downloaded_again(ow, woken):
+    await ow.old_season()
+    await ow.full(await ow.pack())
+
+    reply = await ow.one("redownload", await ow.the_pack())
+
+    assert (reply.result.value, reply.code, woken) == ("refused", "not_stopped", [])

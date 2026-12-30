@@ -99,3 +99,4 @@ What a `.tla` header already says it leaves out is not repeated here. Test files
 `model-pack/`:
 
 - The code also stops a drop over an owner's file seen once and then left out of a listing. The model does not; its rules hold without it.
+- A file held for an episode whose old video is not found: no answer trashes it, even one that counted it (`Pack.trashes` in `services/pack_view.py`, `test_pack_actions.py`). The model counts and trashes every file alike.

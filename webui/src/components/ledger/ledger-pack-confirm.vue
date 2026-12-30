@@ -35,13 +35,14 @@ const stays = computed(() => {
       ? swapped.value.map((e) => e.slot_id)
       : []
   );
-  return tally(
-    pack.value.inbox.filter(
+  return tally([
+    ...pack.value.held,
+    ...pack.value.inbox.filter(
       (f) =>
         !props.line.item.files?.includes(f.id) &&
         !(f.goes && taken.has(f.slot_id))
-    )
-  );
+    ),
+  ]);
 });
 
 /** Old videos not found: the pack's file of each stays for the shelf. */
