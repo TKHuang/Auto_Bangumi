@@ -143,20 +143,6 @@ class RSSRepository:
         )
         return list(result.scalars().all())
 
-    async def collect_cascade_hashes(self, id: int) -> list[str]:
-        """The hashes a delete of this RSS with its files removes from the
-        downloader, not those a bangumi outside it also owns: they share one
-        downloader task and its files. The EXCLUDED sentinels name none."""
-        from module.repositories.torrent import TorrentRepository
-
-        cards = set(await self.cascade_bangumi_ids(id))
-        hashes = list(dict.fromkeys(
-            t.hash for t in await self.cascade_torrents([id], cards)
-            if t.hash and not TorrentRepository.is_excluded(t)
-        ))
-        shared = await TorrentRepository(self.session).get_hashes_owned_elsewhere(hashes, cards)
-        return [h for h in hashes if h not in shared]
-
     async def cascade_delete(self, id: int) -> bool:
         """Delete the feed with its bangumi and their torrents."""
         from module.domain.models.bangumi import Bangumi

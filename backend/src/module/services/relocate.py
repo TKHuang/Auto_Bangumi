@@ -18,8 +18,9 @@ from __future__ import annotations
 
 import logging
 import posixpath
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass, replace
+from datetime import datetime, timezone
 from typing import Any, Optional
 
 from sqlalchemy import delete, exists, or_, select, update
@@ -71,9 +72,14 @@ from module.repositories.bangumi import BangumiPatch, BangumiRepository, SeriesP
 from module.repositories.ledger import LedgerRepository, LedgerWriteLost
 from module.repositories.series import SeriesRepository, identity_with
 from module.services.downloader.cloud_drive import CloudDrive, DriveError
+from module.services.empty_folder import EMPTY_TWICE, gap_over, look
 from module.services.legacy_scope import folder_chain
 
 logger = logging.getLogger(__name__)
+
+
+def _now() -> datetime:
+    return datetime.now(timezone.utc)
 
 
 async def open_relocations(session: AsyncSession) -> dict[int, tuple[LedgerOp, Relocation]]:
@@ -166,11 +172,10 @@ async def commit_relocation(session: AsyncSession, op: LedgerOp, rel: Relocation
                      "cour_part": cour, "year": rel.dst.year, "root_path": rel.dst.root_path}
     await session.execute(update(Series).where(Series.id == rel.series_id).values(**series_values)
                           .execution_options(synchronize_session=False))
-    card_values: dict = {"offset": rel.dst.offset}
-    if rel.clears_path_override:
-        card_values["path_override"] = None
-    await session.execute(update(Bangumi).where(Bangumi.id == rel.bangumi_id).values(**card_values)
+    await session.execute(update(Bangumi).where(Bangumi.id == rel.bangumi_id).values(offset=rel.dst.offset)
                           .execution_options(synchronize_session=False))
+    if rel.clears_path_override:
+        await BangumiRepository(session).clear_path_overrides(rel.series_id)
     await _confirmed_scopes(session, rel)
     cards = select(Bangumi.id).where(Bangumi.series_id == rel.series_id)
     await session.execute(
@@ -468,10 +473,12 @@ class RelocateService:
             fields["normalized_title"], _, fields["cour_part"] = identity_with(row.series, edit.title, edit.season)
         if {"canonical_title", "year"} & set(fields) and survey.dst_root != row.series.root_path:
             fields["root_path"] = survey.dst_root
-        if not await BangumiRepository(self.session).update_if_unchanged(
-                row, BangumiPatch(**columns), SeriesPatch(**fields)):
+        cards = BangumiRepository(self.session)
+        if not await cards.update_if_unchanged(row, BangumiPatch(**columns), SeriesPatch(**fields)):
             await self.session.commit()
             return _changed()
+        if edit.moves_location:
+            await cards.clear_path_overrides(row.series_id)
         await _rekey(self.session, survey.moves, edit.season, to=True)
         await self.session.commit()
         return ResponseModel(status=True, status_code=200, msg_en=f"Update rule for {edit.title}",
@@ -538,7 +545,7 @@ class RelocateService:
             fresh.series_id, fresh.id, src,
             Place(edit.title, edit.season, edit.year, edit.offset, survey.dst_root, survey.dst_season_path,
                   dst.season_folder_id, dst.versions_folder_id),
-            survey.moves, edit.moves_location and fresh.path_override is not None)
+            survey.moves, edit.moves_location)
         others = {k: v for k, v in columns.items() if k != "offset"}
         other_series = {k: v for k, v in series_fields.items() if k not in _LOCATION_SERIES}
         if (others or other_series) and not await BangumiRepository(self.session).update_if_unchanged(
@@ -596,12 +603,13 @@ _REACHED = frozenset({TRASH_SENT, SHOW_FOLDER, SHOW_TRASH_SENT})
 
 
 async def clean_old_folders(session: AsyncSession, drive: CloudDrive, *, library_path: str,
-                            limit: int = CLEANUP_PER_TICK) -> None:
+                            limit: int = CLEANUP_PER_TICK, now_fn: Callable[[], datetime] = _now) -> None:
     """The last step of the ledger tick: the Season folder each committed
-    RELOCATE of this account left behind goes to PikPak's trash once a full
-    walk shows no file in it at any depth and the ledger places no file in
-    it (empty subfolders, its ``.versions/``, are fine), then a read shows
-    it trashed or gone (``trashed``). A file in it (the owner's old
+    RELOCATE of this account left behind goes to PikPak's trash once it is
+    empty by the rule an inbox folder goes by (``services/empty_folder.py``:
+    found so twice, a day apart, ``pending:empty_once`` between) and the
+    ledger does not use it, then a read shows it trashed or gone
+    (``trashed``). A file in it (the owner's old
     subtitle) keeps it for good (``kept:not_empty (...)``); a walk that is
     not full or a read that fails looks again next tick (``pending:...``).
     A folder that no longer reads at its old path (moved or renamed, by its
@@ -609,19 +617,21 @@ async def clean_old_folders(session: AsyncSession, drive: CloudDrive, *, library
     is sent once: once ``pending:trash_sent`` is written, only reads follow,
     and a read that cannot tell (not visible, a drive error) keeps that
     state. When the title or the year changed, the old show folder then goes
-    the same way by its own ID and its own states (``pending:show_...``),
-    and the end tells both: ``trashed (old show folder trashed)``."""
+    the same way by its own ID, its own states (``pending:show_...``) and its
+    own day, and the end tells both: ``trashed (old show folder trashed)``."""
+    now = now_fn()
     async with serialized(session):
         rows = (await session.execute(
             select(LedgerOp).where(LedgerOp.kind == OpKind.RELOCATE, LedgerOp.state == OpState.COMMITTED,
                                    LedgerOp.account_key == drive.account_key)
             .order_by(LedgerOp.id))).scalars().all()
         due = [(op.id, rel) for op in rows if (rel := Relocation.read(op.relocation)) is not None
-               and rel.cleanup is not None and rel.cleanup.startswith("pending")][:limit]
+               and rel.cleanup is not None and rel.cleanup.startswith("pending")
+               and (rel.empty_at is None or gap_over(datetime.fromisoformat(rel.empty_at), now))][:limit]
         await session.commit()
     library = clean_cloud_path(library_path)
     for op_id, rel in due:
-        cleanup = _Cleanup(session, drive, library, op_id, rel)
+        cleanup = _Cleanup(session, drive, library, op_id, rel, now)
         async with downloader_lane():
             try:
                 outcome = await cleanup.run()
@@ -637,12 +647,14 @@ class _Cleanup:
     op's relocation as it is stored: each state is written before the call it
     allows, so a pass after a crash goes on from there."""
 
-    def __init__(self, session: AsyncSession, drive: CloudDrive, library: str, op_id: int, rel: Relocation):
+    def __init__(self, session: AsyncSession, drive: CloudDrive, library: str, op_id: int, rel: Relocation,
+                 now: datetime):
         self.session = session
         self.drive = drive
         self.library = library
         self.op_id = op_id
         self.rel = rel
+        self.now = now
 
     async def note(self, cleanup: str, **values: Any) -> None:
         self.rel = replace(self.rel, cleanup=cleanup, **values)
@@ -658,7 +670,7 @@ class _Cleanup:
             season = await self._trash(src.season_folder_id, src.season_path, TRASH_SENT)
             if season != "trashed" or self.rel.show_folder_id is None:
                 return season
-            await self.note(SHOW_FOLDER)
+            await self.note(SHOW_FOLDER, empty_at=None)
         show = await self._trash(self.rel.show_folder_id, src.root_path, SHOW_TRASH_SENT)
         return show if show.startswith("pending") else f"trashed (old show folder {show})"
 
@@ -674,15 +686,26 @@ class _Cleanup:
         if self.rel.cleanup == sent:
             return "kept:trash_not_taken"
         async with serialized(self.session):
-            held = await self.session.scalar(select(CloudFile.id).where(
-                CloudFile.seen_parent_id == folder,
-                CloudFile.placement.in_([Placement.OFFICIAL, Placement.SHELF])).limit(1))
+            used, known = await self._in_ledger(folder)
             await self.session.commit()
-        if held is not None:
+        if used:
             return "kept:in_ledger"
-        verdict = await _empty(self.drive, self.library, folder, path)
-        if verdict is not None:
-            return verdict
+        chain = await folder_chain(self.drive, folder)
+        if chain is None:
+            return "pending:not_visible"
+        if chain.broken or not folder_below(self.library, chain.path):
+            return "kept:outside_library"
+        if not chain.is_at(path):
+            return "kept:moved"
+        first = None if self.rel.empty_at is None else datetime.fromisoformat(self.rel.empty_at)
+        seen = await look(self.drive, folder, known, first_empty_at=first, now=self.now)
+        if seen.files:
+            shown = ", ".join(seen.files[:3]) + (", ..." if len(seen.files) > 3 else "")
+            return f"kept:not_empty ({len(seen.files)} files: {shown})"
+        if seen.empty_at is not None:
+            await self.note(self.rel.cleanup, empty_at=seen.empty_at.isoformat())
+        if seen.reason != EMPTY_TWICE:
+            return f"pending:{seen.reason}"
         noted = {}
         if sent == TRASH_SENT and clean_cloud_path(self.rel.src.root_path) != clean_cloud_path(
                 self.rel.dst.root_path):
@@ -692,23 +715,24 @@ class _Cleanup:
         after = await self.drive.stat(folder)
         return "trashed" if after.seen in (Seen.TRASHED, Seen.CONFIRMED_GONE) else sent
 
-
-async def _empty(drive: CloudDrive, library: str, folder: str, path: str) -> Optional[str]:
-    """None when ``folder`` reads at ``path`` (by its ID up its chain), a
-    folder strictly in the library, and a full walk shows no file at any
-    depth; else the cleanup's next state."""
-    chain = await folder_chain(drive, folder)
-    if chain is None:
-        return "pending:not_visible"
-    if chain.broken or not folder_below(library, chain.path):
-        return "kept:outside_library"
-    if not chain.is_at(path):
-        return "kept:moved"
-    walk = await drive.walk(folder)
-    if not walk.exhaustive:
-        return "pending:listing_incomplete"
-    files = [name for name, _ in walk.files()]
-    if files:
-        shown = ", ".join(files[:3]) + (", ..." if len(files) > 3 else "")
-        return f"kept:not_empty ({len(files)} files: {shown})"
-    return None
+    async def _in_ledger(self, folder: str) -> tuple[bool, list[str]]:
+        """Inside a turn: whether the ledger uses the folder (it places a file
+        there, holds an official name there, or an unfinished RELOCATE moves a
+        show there: the owner may have edited this one back since), and the
+        cloud ID of every other file it last read there."""
+        placed = CloudFile.placement.in_([Placement.OFFICIAL, Placement.SHELF])
+        if folder == self.rel.show_folder_id:
+            inside, root = {folder}, self.rel.src.root_path
+            moving = await SeriesRepository(self.session).moving()
+            used = any(rel.dst.root_path == root for _, rel in moving.values()) or await self.session.scalar(select(
+                exists().where(CloudFile.slot_id == EpisodeSlot.id, EpisodeSlot.series_id == Series.id,
+                               Series.root_path == root, placed)))
+        else:
+            inside = {folder, self.rel.src.versions_folder_id} - {None}
+            used = await self.session.scalar(select(or_(
+                exists().where(CloudFile.seen_parent_id.in_(inside), placed),
+                exists().where(OfficialTarget.season_folder_id == folder))))
+        known = (await self.session.execute(
+            select(CloudFile.file_id).where(CloudFile.seen_parent_id.in_(inside), ~placed)
+            .order_by(CloudFile.id))).scalars()
+        return bool(used), list(known)

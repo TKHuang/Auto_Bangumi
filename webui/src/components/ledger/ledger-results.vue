@@ -1,6 +1,11 @@
 <script lang="ts" setup>
 import type { LedgerOutcome } from '@/hooks/useLedgerBatch';
-import { explainDecision, resultTone, wordsKey } from '@/utils/ledger';
+import {
+  explainDecision,
+  leftLines,
+  resultTone,
+  wordsKey,
+} from '@/utils/ledger';
 import type { LedgerError } from '@/utils/ledger-errors';
 import { explainPack } from '@/utils/ledger-pack';
 
@@ -49,13 +54,16 @@ function explain(outcome: LedgerOutcome) {
   });
 }
 
-/** Each outcome with what it says: a pack's answer adds its episodes' own. */
+/**
+ * Each outcome with what it says and, line by line, what is left to read: a
+ * pack's episodes, or the files a given-up deletion left.
+ */
 const said = computed(() =>
   ordered.value.map((outcome) => ({
     outcome,
     ...(outcome.line.kind === 'pack'
       ? explainPack(outcome.reply, outcome.line.pack, t)
-      : { text: explain(outcome), problems: [] as string[] }),
+      : { text: explain(outcome), problems: leftLines(outcome.reply, t) }),
   }))
 );
 

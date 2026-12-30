@@ -122,19 +122,6 @@ def _bangumi_changes(row, data: BangumiUpdate) -> dict:
     return {k: v for k, v in columns.items() if getattr(row, k) != v}
 
 
-async def owned_hashes(torrent_repo: TorrentRepository, bangumi) -> list[str]:
-    # Match by DB ownership only. Bangumi of the same series from other
-    # subtitle groups share save_path, so a save_path match
-    # would delete or move their torrents too. Hashes that another bangumi
-    # also owns are skipped: they share one downloader task.
-    if not bangumi.id:
-        return []
-    db_torrents = await torrent_repo.get_visible_by_bangumi(bangumi.id)
-    hashes = [t.hash for t in db_torrents if t.hash]
-    shared = await torrent_repo.get_hashes_owned_elsewhere(hashes, {bangumi.id})
-    return [h for h in hashes if h not in shared]
-
-
 async def _finished(session: AsyncSession, answer: ResponseModel, owed: Owed) -> ResponseModel:
     """After the turn that decided ``answer``: remove what it owes outside,
     as far as that goes now, and add what is left to it."""

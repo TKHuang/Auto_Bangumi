@@ -16,6 +16,8 @@ NeverFailedUnsent fail
 WrongRootNeverLedgered pass
 CleanOnlyEmpty pass
 NothingLandsInTrash pass
+CleanWaitsForTask pass
+NeverCleanedUnlisted fail
 NeverCleaned fail
 DownloadEnds pass
 NeverFailedTaskGone fail

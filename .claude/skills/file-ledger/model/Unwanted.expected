@@ -7,6 +7,10 @@ CleanOnlyEmpty pass
 NothingLandsInTrash pass
 RemovedDownloadLeavesNothing pass
 RemovalSparesOwnersFiles pass
+RemovalWaitsForTask pass
+CleanWaitsForTask pass
+NeverRemovedUnlisted fail
+NeverCleanedUnlisted fail
 NeverRemovedWhileRunning fail
 NeverRemovedBeforeSend fail
 NeverPurged fail

@@ -76,19 +76,25 @@
    hash name, exact size and video MIME type (_sole_root); FALSE:
    41680083, only paths pair. SoleRootChecks FALSE: a strawman that pairs
    the lone root without its name, size and type.
+   Stopped (InventoryNote.task_stopped): the one rule for "the task writes
+   no more". A read shows it complete or in error; an earlier read did (the
+   model lets any read that misses a task that ended count so); or the list
+   has left it out TASK_GONE_PATIENCE long. A read that misses it proves
+   nothing else.
+
    Clean (clean_inbox_folders): the folder of a finished attempt is
    trashed once two full listings a day apart found it empty, every ledger
-   file left (MoveOut: the tidy placed them) and, for a failed attempt, a
-   read of its task shows it complete or in error (a read that does not
-   show the task waits), or, with no task, its note proves no task can
+   file left (MoveOut: the tidy placed them) and its task has Stopped, or,
+   with no task, its note proves no task can
    exist (Unsent: no send began, or the drive said it made none; an older
    note whose submit a failure blanked proves nothing and is never
    cleaned, which only takes Clean steps away). The two listings stand
    for the folder's real content: the model assumes PikPak never leaves a
    file out of its listings for a whole day (a ledger file it leaves out
-   is caught by its own stat). The model holds files only, never
+   is caught by its own stat), nor one that came between the two out of the
+   second (LATE_UNSEEN of LedgerRelocate). The model holds files only, never
    subfolders: empty is no file at any depth of the folder's tree, which
-   check_empty_inbox_folder reads with an exhaustive walk (the empty folder
+   empty_folder.look reads with an exhaustive walk (the empty folder
    a multi-file torrent leaves once its videos are placed does not keep it;
    a walk that is not exhaustive waits). CleanChecks FALSE: a strawman that
    trashes any finished attempt's folder.
@@ -116,9 +122,8 @@
    OldPartialRoot TRUE: R1 of 2026-12-13, a root read live in the folder
    stopped the clock whether ready or not, so a partial root left by a
    removed task kept the attempt downloading with no problem for good. A
-   give-up on a walk that hid a file loses nothing: the failed attempt's
-   task never reads complete or error again, so the cleanup never trashes
-   its folder.
+   give-up on a walk that hid a file loses nothing: the cleanup trashes the
+   folder only once it is really empty.
 
    Unwant (Unwants TRUE): the owner takes the torrent away with its files
    (services/download_removal.py _decide_ledger). An attempt surely never
@@ -127,7 +132,17 @@
    it, however it ends, opens the PURGE of the files it recorded
    (LedgerRepository.advance_attempt; purged), which PurgeRuns trashes.
    PurgesAtOnce TRUE: a strawman that opens the PURGE when the owner asks
-   and nothing at the end. *)
+   and nothing at the end. AsksTask FALSE: until 2026-12-30 an unwanted
+   download completed, and was purged, as soon as its files covered the
+   manifest, its task still running, and the cleanup of a complete one asked
+   no task.
+
+   SelfConfirm (advance, proven_offer): an unwanted download whose manifest
+   was never fetched confirms its files by itself, but only the one file
+   the task names as its root, by ID. A folder proves nothing of the files
+   in it, so there the attempt waits for the owner (confirm_files, abandon:
+   not modelled). ConfirmsBySize TRUE: until 2026-12-30 any files whose sizes
+   added up to the task's were taken, one the owner had swapped in too. *)
 EXTENDS Naturals, FiniteSets
 
 CONSTANTS
@@ -152,7 +167,9 @@ CONSTANTS
     OldDownloadEnds,    \* TRUE: a downloading attempt whose task is gone waits for good
     OldPartialRoot,     \* TRUE: a live root stops the gone task's clock even when not ready
     Unwants,            \* TRUE: the owner may take the torrent away with its files
-    PurgesAtOnce        \* TRUE: the PURGE takes what was recorded when the owner asked
+    PurgesAtOnce,       \* TRUE: the PURGE takes what was recorded when the owner asked
+    AsksTask,           \* FALSE: a removed download ends, and a complete one is cleaned, whatever its task does
+    ConfirmsBySize      \* TRUE: a removed download with no manifest takes any files of its size
 
 None == 0
 OldTask == 100          \* a finished attempt's task of the same hash
@@ -247,6 +264,10 @@ Listed == InFolder \cap visible
 \* What one read of the task list can show of the attempt's task: never
 \* complete or error once the owner removed it.
 TaskReads == IF vanished THEN {"unavailable"} ELSE {phase, "unavailable"}
+\* Whether this read, with those before it, proves the task writes no more.
+Stopped(read) ==
+    \/ read \in {"complete", "error"}
+    \/ read = "unavailable" /\ (phase # "running" \/ unseenLong)
 
 MakeFolder ==
     /\ state = "submitting" /\ ~folder
@@ -375,6 +396,7 @@ Inventory ==
             done == IF OldListing THEN exhaustive /\ new \cap Videos # {}
                     ELSE /\ manifest /\ exhaustive /\ Required \subseteq counted /\ counted \cap Videos # {}
                          /\ (relaxed \/ Entries \subseteq counted)
+                         /\ (unwanted /\ AsksTask => Stopped(read))
             lost == read = "complete" /\ rootLost
             ends == ~OldInventoryEnds /\ (read = "error" \/ lost)
         IN /\ lastRead' = IF lost THEN "lost" ELSE read
@@ -387,6 +409,21 @@ Inventory ==
                       ELSE UNCHANGED <<state, completedOn>>
     /\ UNCHANGED <<folder, mine, visible, stranger, returned, recorded, cooled, problem,
                    arrived, gone, dropped, manifest, recovered, tried, notSent, phase, rootLost>>
+
+\* An unwanted download with no manifest: the files listed add up to what the
+\* complete task says it brought.
+SelfConfirm ==
+    /\ state = "inventorying" /\ unwanted /\ ~manifest /\ "complete" \in TaskReads
+    /\ \E seen \in SUBSET (arrived \cup dropped) :
+        /\ Cardinality(seen) = Cardinality(Entries)
+        /\ ConfirmsBySize \/ (Cardinality(Entries) = 1 /\ seen = Entries)
+        /\ ledger' = ledger \cup seen
+        /\ completedOn' = seen \cap Entries
+    /\ manifest' = TRUE
+    /\ state' = "complete"
+    /\ lastRead' = "complete"
+    /\ UNCHANGED <<folder, mine, visible, stranger, returned, recorded, cooled, problem, arrived, gone,
+                   dropped, recovered, tried, notSent, phase, rootLost>>
 
 Arrive ==
     /\ InFolder # {} /\ phase = "running" /\ ~vanished
@@ -461,14 +498,13 @@ MoveOut ==
                    cleanVars>>
 
 \* clean_inbox_folders: check_empty_inbox_folder found it safe, then trash.
-\* A failed attempt's task is read once: only a read that shows it complete
-\* or in error lets the folder go; one that does not show it waits.
+\* The task is read once: only a read that proves it Stopped lets the folder go.
 Clean ==
     /\ folder /\ ~trashed /\ state \in Ended
     /\ CleanChecks => /\ arrived \cup dropped = {}
-                      /\ state # "complete" =>
+                      /\ state # "complete" \/ AsksTask =>
                             IF recorded # None
-                            THEN \E read \in TaskReads : read \in {"complete", "error"}
+                            THEN \E read \in TaskReads : Stopped(read)
                             ELSE Unsent
     /\ trashed' = TRUE
     /\ trashedWith' = arrived \cup dropped
@@ -546,7 +582,7 @@ EndingPurges ==
 Attempt ==
     \/ /\ \/ MakeFolder \/ Send \/ SendUncertain \/ SendRefused \/ SendEndsUnsent \/ RecordReturned \/ Crash
           \/ Recover
-          \/ StartInventory \/ Inventory
+          \/ StartInventory \/ Inventory \/ SelfConfirm
           \/ Arrive \/ Leave \/ (Drop /\ ~trashed) \/ Stranger \/ Visible \/ Cooled \/ Fetch
           \/ TaskComplete \/ TaskError \/ LoseRoot
        /\ UNCHANGED cleanVars
@@ -635,10 +671,18 @@ RemovedDownloadLeavesNothing ==
 \* A file the owner put into the download's folder is never trashed with it.
 RemovalSparesOwnersFiles == purged \cap Foreign = {}
 
+\* The files of a download the owner took away, and the folder of any
+\* finished one, go only once its task can write nothing more.
+TaskOver == recorded = None \/ phase # "running" \/ vanished
+RemovalWaitsForTask == unwanted /\ state \in Ended => TaskOver
+CleanWaitsForTask == trashed => TaskOver
+
 \* Witnesses: each fails when the normal path is reachable.
 NeverRemovedWhileRunning == ~(unwanted /\ state = "complete")
 NeverRemovedBeforeSend == state # "abandoned"
 NeverPurged == ~(purged # {} /\ purged \subseteq gone)
+NeverRemovedUnlisted == ~(unwanted /\ state = "complete" /\ lastRead = "unavailable" /\ vanished)
+NeverCleanedUnlisted == ~(trashed /\ vanished)
 NeverComplete == state # "complete"
 NeverRecovered == ~recovered
 NeverOwnerProblem == ~problem

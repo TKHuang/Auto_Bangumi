@@ -825,7 +825,7 @@
       "shared_confirm": "我了解以上 {n} 部都会失去这条 RSS",
       "keep_title": "保留番剧卡片与已下载文件",
       "keep_on": "开启：保留卡片与视频，卡片改为停用，不再追新集。",
-      "keep_off": "关闭：一并删除番剧卡片与已下载文件！",
+      "keep_off": "关闭：一并删除番剧卡片；AutoBangumi 没有它的已下载文件可删。",
       "keep_off_files": "关闭：一并删除番剧卡片与 {n} 个种子的已下载文件！",
       "keep_off_shared": "关闭：一并删除这 {n} 部番的卡片与文件！",
       "need_login": "在 Mikan 退订需要先登录 Mikan。",
@@ -1029,6 +1029,7 @@
       "rollback_relocate": "把文件搬回原处",
       "discard_take_back": "放弃拿回",
       "discard_legacy_restore": "放弃还原",
+      "discard_purge": "放弃删除，留下剩余文件",
       "retry_subtitles": "重新放字幕",
       "pack_drop": "不要这包",
       "pack_replace": "用合集取代",
@@ -1053,7 +1054,8 @@
       "retry_subtitles": "重新搬 {title} 的字幕：{target}。",
       "rollback_relocate": "把文件搬回原来的文件夹、改回原来的文件名。规则保留原来的标题（季度、年份、偏移也不改）。",
       "discard_take_back": "放弃拿回 {target}：不搬任何文件。还在回收站的留在回收站，已经回到收件匣的留在收件匣，版本架上的这一集不变。",
-      "discard_legacy_restore": "放弃还原 {target}：不搬任何文件，它留在回收站。之后仍可以再次还原。"
+      "discard_legacy_restore": "放弃还原 {target}：不搬任何文件，它留在回收站。之后仍可以再次还原。",
+      "discard_purge": "放弃这次文件删除（{target}）：还没进回收站的文件留在原处，之后归你自己处理，AutoBangumi 不再搬动或删除它们。结果里会列出这些文件在哪里。"
     },
     "state": {
       "busy": "处理中",
@@ -1246,12 +1248,13 @@
       "season_folder_outside_library": "季文件夹已经不在媒体库里，不执行还原。",
       "season_folder_unknown": "找不到唯一的季文件夹，不能安全还原。",
       "season_folders_disagree": "这一季的正式视频分在不同文件夹，不能判断要还原到哪里。",
+      "still_downloading": "PikPak 还在下载它，这次没有放弃。请等它结束，或在 PikPak 删除它的任务，大约半小时后再到这里放弃。",
       "subtitle_failed": "还有字幕没放好，视频已就位。每个字幕没放好的原因列在「需要处理」。",
       "unsupported_action": "目前不支持这个步骤。",
       "version_conflict": "画面上的版本已经过期，这一项没有执行。请重新选择。",
       "waiting_for_files": "目前还没有文件可以放置，系统之后会自动再整理。",
       "write_in_flight": "不能放回旧片：先前送出的搬移可能还会执行，现在放回可能让季文件夹出现两支视频，或一支都没有。请用「重新检查」。",
-      "write_refused": "PikPak 明确拒绝了这次搬移。",
+      "write_refused": "PikPak 明确拒绝了这次更改。",
       "write_unconfirmed": "云端操作结果仍无法确认。",
       "listing_changed": "文件在这个画面读取之后变了，所以没有确认任何文件。请看更新后的清单，再重新检查。",
       "left_confirmed_season": "这支旧片已不在你确认时的季文件夹里（文件或整个季文件夹被改名、移走，或规则已改），系统没有动它。请把它放回原处或恢复规则后再操作。",
@@ -1266,6 +1269,7 @@
       "video_of_another_episode": "这支视频属于另一集，没有移动任何文件。",
       "cannot_discard": "这笔操作目前不能放弃：视频已经放好、上一次请求还可能执行，或者这种操作不能放弃。",
       "episode_has_official": "这一集现在已有正式视频，请用「换成这版」。",
+      "task_unlisted": "PikPak 的任务列表里看不到这个下载，还不能确认它停了没有，这次没有放弃。请过半小时再试。",
       "torrent_gone": "这个版本的种子已经不在任何卡片里，无法放置。",
       "download_folder_cleaned": "这个下载在收件匣里的文件夹已经清掉了，这里拿不回来；需要的话请到 PikPak 回收站找。",
       "download_folder_gone": "这个下载在收件匣里的文件夹已经在回收站或不见了，版本还没拿回来。请到 PikPak 回收站还原那个文件夹，再按「重试」。"
@@ -1342,7 +1346,7 @@
       "gone": "PikPak 确认已不存在",
       "unreadable": "这次读不到（不代表文件不见了）",
       "elsewhere": "文件读得到，但这份记录无法判断它在哪个文件夹",
-      "source": "仍在送出搬移时的文件夹（{place}）",
+      "source": "仍在送出时的文件夹（{place}）",
       "target": "已出现在这次搬移的目的地（{place}），但操作仍未确认",
       "recorded": "和账本最后核实的位置相同（{place}）",
       "season": "在本季其他正式视频所在的文件夹（季文件夹）",
@@ -1381,7 +1385,10 @@
       "no_put_back_restore": "目前没有安全的收尾或退回方式，也不能再开第二次还原。",
       "take_back_title": "这次拿回可能还在进行",
       "take_back_body": "PikPak 接受了请求，但还没读到结果，系统无法证明它已经结束。",
-      "no_put_back_take_back": "拿回没有「退回」这一步，上一次请求还可能执行时也不会再送。"
+      "no_put_back_take_back": "拿回没有「退回」这一步，上一次请求还可能执行时也不会再送。",
+      "purge_title": "还不能确认这些文件进了回收站",
+      "purge_body": "PikPak 接受了请求，但还看不到文件在回收站里，它之后仍可能把文件丢进去。",
+      "no_put_back_purge": "PikPak 已经丢进回收站的文件，可以在 PikPak 的回收站还原。"
     },
     "op": {
       "retry": "重试",
@@ -1413,7 +1420,8 @@
       "move_back": "把文件搬回原处",
       "give_up": {
         "take_back": "拿不回来的话，可以按「放弃拿回」结束这笔操作：这个版本留在回收站，仍列在版本架的「已丢掉」。",
-        "restore": "不还原了的话，可以按「放弃还原」结束这笔操作：旧片留在回收站，之后仍可以再次还原。"
+        "restore": "不还原了的话，可以按「放弃还原」结束这笔操作：旧片留在回收站，之后仍可以再次还原。",
+        "purge": "PikPak 一直删不掉的话，可以按「放弃删除，留下剩余文件」结束这笔操作：还没进回收站的文件留在原处，归你自己处理。在它结束之前，这些文件所属的卡片不能修改。"
       },
       "take_back": {
         "trash": "最后一次读到：这个版本还在回收站里。",
@@ -1444,11 +1452,12 @@
       "assign_label": "这些视频是第几集",
       "assign": "指定集数",
       "confirm_files": "这 {count} 个文件就是全部",
+      "confirm_files_unwanted": "这 {count} 个文件都是它的，丢进回收站",
       "recheck": "重新检查",
       "abandon": "放弃这个下载",
       "really": "确定",
       "ask_confirm_files": "确认后，系统会把上面列出的 {count} 个文件（共 {size}）当成完整下载并开始整理。如果文件在这个画面读取之后变了，系统不会确认任何文件。",
-      "ask_abandon": "放弃后账本不再放置这些文件，文件留在原处。这个动作不能撤回。",
+      "ask_confirm_files_unwanted": "确认后，上面列出的 {count} 个文件（共 {size}）会丢进 PikPak 的回收站。如果文件在这个画面读取之后变了，什么都不会丢。",
       "candidates": "两次读到相同的 {count} 个文件，共 {size}。",
       "no_candidates": "还没有两次读到相同的文件清单，暂时没有可以确认的内容。请重新检查。",
       "expected_files": "种子文件清单应有",
@@ -1456,7 +1465,9 @@
       "bytes": "{n} 字节",
       "size_unknown": "大小未知",
       "unwanted": "你已经移除这个下载的卡片，或连同文件禁用了它，但下载没有自己结束。它结束后，文件会移到回收站。",
-      "unwanted_hint": "如果不想再等，请先在 PikPak 删除它的任务，再到这里放弃这个下载。",
+      "unwanted_hint": "如果不想再等，请先在 PikPak 删除它的任务，大约半小时后再到这里放弃这个下载：那时才能确定它已经停了。",
+      "unwanted_unproven": "你已经移除这个下载的卡片，或连同文件禁用了它。下载已经结束，但无法证明下面这些文件都是它的，所以没有丢进回收站。",
+      "unwanted_unproven_hint": "如果全都是，可以在这里丢进回收站；如果有你自己的文件，请放弃这个下载：它们留在原处，「版本架」的「留在收件匣的文件」会列出来。",
       "task_gone_failed": "它的文件夹里没有任何文件落地，所以系统已结束这次下载，没有删除任何东西。要取得这一集，请到种子列表在该行按“下载”。“放弃”只会清掉这则提示。",
       "task_gone_waiting": "它的文件夹里仍有文件，或无法完整读取，所以系统不会自行结束。如果你已在 PikPak 删除了这个任务，请放弃这个下载（文件留在原处），再到种子列表在该行按“下载”。",
       "unmatched_hint": "文件名或大小对不上，系统无法确定这些就是清单里的文件，所以一个都不会放置。请比对大小和文件名：如果 PikPak 里的文件就是对的、而且大小一样，请在 PikPak 把它改成清单里的名字再按“重新检查”；如果大小不同或不是那个文件，请放弃这个下载并重新下载。",
@@ -1790,12 +1801,20 @@
         "unsendable": "这包现在无法送出下载（请检查种子链接和设置）。"
       }
     },
+    "left": {
+      "title": "这次删除已结束。留下、之后归你处理的文件：{n} 个。",
+      "read": "{name}：在 {folder}。",
+      "last_seen": "{name}：最后看到在 {folder}，这次 PikPak 没有显示它。",
+      "nowhere": "{name}：PikPak 没有显示它在哪里。",
+      "may_go": "PikPak 之后仍可能把它丢进回收站。"
+    },
     "leftover": {
       "title": "留在收件匣的文件",
       "note": "这些文件来自已放弃的下载，或卡片已删除的下载。AutoBangumi 不会自己丢掉它们。这里显示的是最后一次看到的样子，之后你可能在 PikPak 里改过。",
       "seen": "最后看到：{time}",
       "held": "可能是唯一一份",
       "yours": "无法证明属于这次下载，留给你在 PikPak 里处理。",
+      "given_up": "你放弃了对它的删除，留给你在 PikPak 里处理。",
       "trash": "丢进回收站",
       "trash_named": "把 {name} 丢进回收站",
       "trash_all": "全部 {n} 个丢进回收站",

@@ -129,6 +129,10 @@ class KindRules:
     discard_trashes = False
     """Giving a stopped op up (``discards``) also trashes the release it was
     placing, which waits in the inbox meanwhile."""
+    discard_skips = False
+    """Giving a stopped op up leaves each file it did not put away to the
+    owner and ends the op there, a write that may still land included: its
+    kind writes a file once, so no later write of it can cross that one."""
     releases_skipped = False
     """The commit lets go of each file the op skipped and left to the owner:
     it holds no episode any more."""
@@ -180,7 +184,8 @@ class KindRules:
 
     def discards(self, steps: Sequence[Step], kinds: Mapping[int, FileKind]) -> bool:
         """Whether the owner may give a stopped op up (``discard``), so long
-        as no video of it is official and no write of it may still land."""
+        as no video of it is official and no write of it may still land (but
+        see ``discard_skips``)."""
         return False
 
     def leaves_to_owner(self, step: Step) -> bool:
@@ -298,7 +303,14 @@ class _Reject(KindRules):
 
 class _Purge(KindRules):
     kind = OpKind.PURGE
+    discard_skips = True
     releases_skipped = True
+
+    def discards(self, steps: Sequence[Step], kinds: Mapping[int, FileKind]) -> bool:
+        """What its files belonged to is gone or disabled already, and
+        whatever still wants them waits for its end: the owner may always
+        end it."""
+        return True
 
     def leaves_to_owner(self, step: Step) -> bool:
         return step.action is StepAction.TRASH

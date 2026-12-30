@@ -47,6 +47,7 @@ The others run the same way, each ending with its own `ALL ... PASSED` line:
 | `--item27` | `probe_item27.py PORT OUT` | `probe_item27_ui.sh` |
 | `--item31` | `probe_item31.py PORT OUT`, and again on a fresh server with `--gone 27` | `probe_item31_ui.sh` |
 | `--unmatched` | none | `probe_unmatched_ui.sh` |
+| `--removals` | none | `probe_removals_ui.sh` |
 | `--relocate` | none, see below | none, see below |
 
 The confined browser is `agent-browser --session <fresh> --allowed-domains 127.0.0.1 --executable-path <Brave> --args ...` (Microsoft Edge, `/Applications/Microsoft Edge.app/Contents/MacOS/Microsoft Edge`, works the same; a path with spaces needs a wrapper script as `BROWSER`, since the probes split it on spaces) with `AGENT_BROWSER_SOCKET_DIR` in the scratch directory and no `--profile` (agent-browser refuses `--allowed-domains` with a profile; without one it starts a fresh profile). It needs local unix sockets (Brave binds its `SingletonSocket` under `/var/folders/.../T`): add `(allow network* (local unix-socket)) (allow network* (remote unix-socket))` and deny `/private/var/run/mDNSResponder`, pass `--args '--no-sandbox,--disable-background-networking'`, and restart the session's daemon (`<socket dir>/<session>.pid`) after a profile change, since it launches the browser. On mobile the tab bar scrolls sideways: scroll a tab into view before clicking it.

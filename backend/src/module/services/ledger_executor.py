@@ -81,8 +81,10 @@ where the op found it (a file the owner moved elsewhere stops
 that takes the card away, so what it may touch of each file is frozen on its
 step (``PurgeScope``) and never read again from the file's place, slot or
 rules, which may be gone by then. Its commit lets go of each file it
-skipped that no downloaded torrent holds any more (``_let_go``): such a file
-is in no episode. An untrash step (the owner taking a rejected release
+skipped (``_let_go``): such a file is in no episode. A PURGE that stopped
+holds its files and their episodes, which blocks every later change of the
+card, so the owner may always end it (``give_up``): what it did not trash is
+skipped and stays where it is. An untrash step (the owner taking a rejected release
 back) is verified only when the file reads live at the step's folder and
 name; a name another file holds there stops it ``name_taken`` before it is
 sent, and an inbox folder read trashed or gone ``download_folder_gone``.
@@ -224,7 +226,6 @@ from module.concurrency.mutation import downloader_lane, serialized
 from module.domain.inbox_paths import clean_cloud_path, inbox_path
 from module.domain.ledger_plan import OpPlan
 from module.domain.ledger_states import (
-    AttemptState,
     CloudOrigin,
     FileKind,
     MemberDisposition,
@@ -251,7 +252,6 @@ from module.domain.models.episode_version import (
     VersionSwap,
 )
 from module.domain.models.ledger import CloudFile, DownloadAttempt, LedgerOp, LedgerStep
-from module.domain.models.torrent import Torrent
 from module.domain.op_kinds import Fill, KindRules, NoScope, Step, rules_of
 from module.domain.relocate import Relocation
 from module.domain.stop_record import (
@@ -261,6 +261,7 @@ from module.domain.stop_record import (
     FILE_LOST,
     FILL_LEFT_SEASON,
     FILL_SCOPE_MISSING,
+    GIVEN_UP,
     LEDGER_REFUSED,
     LEDGER_WRITE_LOST,
     LEFT_LIBRARY,
@@ -276,6 +277,7 @@ from module.domain.stop_record import (
     holds_name,
     holds_official_name,
     op_detail,
+    read_step,
     retried_detail,
     skipped_detail,
     unconfirmed_detail,
@@ -286,6 +288,7 @@ from module.repositories.episode_version import EpisodeVersionRepository
 from module.repositories.ledger import LedgerRepository, LedgerWriteLost, Position
 from module.repositories.torrent import TorrentRepository
 from module.services.downloader.cloud_drive import (
+    NOT_VISIBLE,
     CloudDrive,
     DriveError,
     FileStat,
@@ -438,6 +441,19 @@ class _Stop:
 Prepare = Callable[[LedgerRepository, int], Awaitable[bool]]
 
 
+@dataclass(frozen=True)
+class LeftFile:
+    """A file a PURGE the owner gave up did not put in the trash."""
+
+    name: str
+    folder: Optional[str]
+    """The path of the folder it is in; None when that could not be read."""
+    read: bool
+    """This read showed it there; else it is where it was last seen."""
+    may_go: bool
+    """Its trash was sent and may still land."""
+
+
 class OwnerRefused(Exception):
     """An owner action (``retry``, ``rollback``) the op's state does not allow."""
 
@@ -461,8 +477,10 @@ def owner_refusals(op: LedgerOp, steps: Collection[LedgerStep],
     ``retry``: any op that waits. ``rollback``: where the op's kind allows it
     (``KindRules.rollback_refusal``), with no rollback begun and no write
     that may still land (``writes_may_land``). ``discard`` (``rollback`` with
-    ``discard``): where the kind allows it (``KindRules.discards``), the video
-    not official yet, no rollback begun and no write that may still land."""
+    ``discard``, ``give_up`` for a PURGE): where the kind allows it
+    (``KindRules.discards``), the video not official yet, no rollback begun
+    and no write that may still land, but where giving up leaves the files as
+    they are (``discard_skips``)."""
     answers = ("retry", "rollback", "discard")
     if OpState(op.state) is not OpState.NEEDS_OWNER:
         return dict.fromkeys(answers, OwnerRefused("op_not_waiting", OpState(op.state).value))
@@ -480,7 +498,7 @@ def owner_refusals(op: LedgerOp, steps: Collection[LedgerStep],
         rollback = OwnerRefused("write_in_flight", "a move of this op may still land; retry it instead")
     else:
         rollback = None
-    discardable = rules.discards(rows, kinds) and not placed and not may_land
+    discardable = rules.discards(rows, kinds) and not placed and (rules.discard_skips or not may_land)
     return {"retry": None, "rollback": rollback,
             "discard": None if discardable else OwnerRefused("cannot_discard", rules.kind.value)}
 
@@ -758,6 +776,70 @@ class LedgerExecutor:
         bound = [(f.id, f.file_id) for f in found if CloudOrigin(f.origin) is CloudOrigin.OWNER_CONFIRMED]
         return rules_of(op), [Step.of(r) for r in rows], lost, bound
 
+    async def give_up(self, op_id: int) -> tuple[Optional[OpState], list[LeftFile]]:
+        """The owner ends a stopped op of a kind that leaves its files where
+        they are (``KindRules.discard_skips``: a PURGE): each file it did not
+        put in the trash is skipped and theirs from then on; the op's state
+        after and those files, but one that now reads trashed or gone. Each is
+        read first; one no read shows stays noted where it was last seen. The
+        skips and the op's way on are one turn, so a crash, or a write the
+        database did not keep, leaves the op stopped as it was, or for the
+        tick to end. Raises ``OwnerRefused`` where ``owner_refusals`` does."""
+        async with downloader_lane():
+            async with self._turn():
+                unfinished = await self._not_put_away(op_id)
+            found = {row.id: await self._where(file) for row, file in unfinished}
+            left = []
+            try:
+                async with self._turn():
+                    for row, file in await self._not_put_away(op_id):
+                        read, folder = found[row.id]
+                        if read.seen is not Seen.NOT_VISIBLE:
+                            parent, name = read.position
+                            await self.repo.record_seen(file.id, read.seen, parent_id=parent, name=name)
+                        name = (read.entry.name if read.entry is not None else file.seen_name) or file.file_id
+                        if read.seen not in (Seen.TRASHED, Seen.CONFIRMED_GONE):
+                            left.append(LeftFile(name, folder, read.seen is Seen.LIVE,
+                                                 read_step(StepState(row.state), row.detail).may_land))
+                        what = f"{name!r} reads {read.seen.value} in {folder or file.seen_parent_id}"
+                        if not await self.repo.advance_step(row.id, StepState(row.state), StepState.SKIPPED,
+                                                            detail=skipped_detail(GIVEN_UP, what)):
+                            raise LedgerWriteLost(f"step {row.seq} was not skipped")
+                    if not await self.repo.advance(op_id, OpState.NEEDS_OWNER, OpState.RUNNING,
+                                                   error_code=None, error_detail=None):
+                        raise LedgerWriteLost("the op did not go on")
+            except LedgerWriteLost as lost:
+                logger.error("[ledger] op %s stays stopped, giving it up was not saved: %s", op_id, lost)
+                return OpState.NEEDS_OWNER, []
+            logger.info("[ledger] op %s: the owner gives it up; %d files stay", op_id, len(left))
+            return await self.run(op_id), left
+
+    async def _not_put_away(self, op_id: int) -> list[tuple[LedgerStep, CloudFile]]:
+        """Inside a turn: the unfinished steps of an op the owner may give up
+        now, with their files; raises ``OwnerRefused`` otherwise."""
+        op = await self.repo.get_op(op_id)
+        if op is None or op.account_key != self.drive.account_key:
+            raise OwnerRefused("op_not_found", str(op_id))
+        rows = await self.repo.steps(op_id)
+        files = {f.id: f for f in await self.repo.files({r.file_ref for r in rows})}
+        refused = owner_refusals(op, rows, {i: FileKind(f.kind) for i, f in files.items()})["discard"]
+        if refused is not None:
+            raise refused
+        return [(r, files[r.file_ref]) for r in rows
+                if StepState(r.state) not in (StepState.VERIFIED, StepState.SKIPPED)]
+
+    async def _where(self, file: CloudFile) -> tuple[FileStat, Optional[str]]:
+        """Out of the queue: a read of the file and the path of its folder, or
+        of the one it was last seen in; None for a path no read shows."""
+        try:
+            read = await self.drive.stat(file.file_id)
+            folder = read.entry.parent_id if read.entry is not None else file.seen_parent_id
+            chain = None if folder is None else await folder_chain(self.drive, folder)
+        except DriveError as e:
+            logger.info("[ledger] file #%s is given up unread: %s", file.id, e)
+            return NOT_VISIBLE, None
+        return read, None if chain is None or chain.broken else chain.path
+
     async def _park(self, steps: list[Step]) -> None:
         """Inside the turn that starts a discard's rollback: each file of the
         op is bound to the one episode it was for (``cloud_file.slot_id``,
@@ -917,26 +999,16 @@ class LedgerExecutor:
 
     async def _let_go(self, op_id: int) -> None:
         """Inside the turn that commits a PURGE: each file it left to the
-        owner is AutoBangumi's no longer, unless a torrent that is still
-        downloaded has it (a download that was given up is not how it has
-        it). A version whose torrent waits to be downloaded again (a card
-        disabled with its files) lost its file: its episode is free for the
-        new one."""
+        owner is AutoBangumi's no longer, whatever its torrent says of the
+        download: a skip means the owner took the file out of the place the
+        ledger knew it in, or gave the PURGE up. The version of an episode
+        that had it lost its file: the episode is free for the next one."""
         for step in await self.repo.steps(op_id):
             if StepState(step.state) is not StepState.SKIPPED:
                 continue
-            file = await self.session.get(CloudFile, step.file_ref, populate_existing=True)
             member = (await self.session.execute(
-                select(SlotMember).where(SlotMember.file_ref == file.id))).scalar_one_or_none()
-            attempt = None if file.attempt_id is None else await self.session.get(
-                DownloadAttempt, file.attempt_id, populate_existing=True)
-            if attempt is not None and AttemptState(attempt.state) is AttemptState.ABANDONED:
-                attempt = None
-            holders = {row.torrent_id for row in (member, attempt) if row is not None}
-            if await self.session.scalar(
-                    select(Torrent.id).where(Torrent.id.in_(holders), Torrent.downloaded.is_(True)).limit(1)):
-                continue
-            await self.repo.let_go_of_file(file.id)
+                select(SlotMember).where(SlotMember.file_ref == step.file_ref))).scalar_one_or_none()
+            await self.repo.let_go_of_file(step.file_ref)
             if member is not None:
                 await self._member_lost(member, MemberDisposition.RETIRED, MemberFileState.MISSING)
 

@@ -1,0 +1,3 @@
+# known finding: no read shows such a file before the trash (SKILL.md); replayed on FakeDrive, the folder goes with it
+CleanOnlyEmpty fail
+TrashedReadsSo pass

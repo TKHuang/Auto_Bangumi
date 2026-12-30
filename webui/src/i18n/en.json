@@ -825,7 +825,7 @@
       "shared_confirm": "I understand all {n} shows lose this feed",
       "keep_title": "Keep the card and downloaded files",
       "keep_on": "On: the card and its videos stay; the card is disabled and gets no new episodes.",
-      "keep_off": "Off: the card and its downloaded files are deleted!",
+      "keep_off": "Off: the card is deleted. AutoBangumi has no downloaded files of it to delete.",
       "keep_off_files": "Off: the card and the files of {n} torrent are deleted! | Off: the card and the files of {n} torrents are deleted!",
       "keep_off_shared": "Off: the cards and files of all {n} shows are deleted!",
       "need_login": "Unsubscribing on Mikan needs a Mikan login.",
@@ -1029,6 +1029,7 @@
       "rollback_relocate": "Move the files back",
       "discard_take_back": "Stop taking it back",
       "discard_legacy_restore": "Stop restoring it",
+      "discard_purge": "Stop deleting, keep what is left",
       "retry_subtitles": "Retry the subtitles",
       "pack_drop": "Drop the pack",
       "pack_replace": "Replace with the pack",
@@ -1053,7 +1054,8 @@
       "retry_subtitles": "Move the subtitles of {title} again: {target}.",
       "rollback_relocate": "Move the files back to the old folder and names. The rule keeps its old title (and its season, year and offset).",
       "discard_take_back": "Stop taking back {target}: no file is moved. What is still in the trash stays there, what is already back in the inbox stays in the inbox, and the episode on the shelf does not change.",
-      "discard_legacy_restore": "Stop restoring {target}: no file is moved and it stays in the trash. You can restore it again later."
+      "discard_legacy_restore": "Stop restoring {target}: no file is moved and it stays in the trash. You can restore it again later.",
+      "discard_purge": "Stop this file deletion ({target}): files that are not in the trash yet stay where they are and are yours from then on; AutoBangumi no longer moves or deletes them. The result lists where they are."
     },
     "state": {
       "busy": "In progress",
@@ -1246,12 +1248,13 @@
       "season_folder_outside_library": "The Season folder is no longer in the library; nothing is restored.",
       "season_folder_unknown": "No single Season folder could be found, so it is not safe to restore.",
       "season_folders_disagree": "This season's videos sit in different folders, so the target is unknown.",
+      "still_downloading": "PikPak still downloads it, so nothing was given up. Let it end, or remove its task in PikPak and give it up here about half an hour later.",
       "subtitle_failed": "A subtitle is still not placed; the video is in place. Needs you says why for each subtitle.",
       "unsupported_action": "This step is not supported.",
       "version_conflict": "The page showed an older version, so this did not run. Pick again.",
       "waiting_for_files": "No file could be placed yet; the system tidies again later.",
       "write_in_flight": "The old video cannot be put back: a move sent earlier may still run, and could then leave the Season folder with two videos or none. Use Check again.",
-      "write_refused": "PikPak refused this move.",
+      "write_refused": "PikPak refused this change.",
       "write_unconfirmed": "The outcome of the cloud operation is still unconfirmed.",
       "listing_changed": "The files changed after this page read them, so nothing was confirmed. Look at the new list and check again.",
       "left_confirmed_season": "This old video is no longer in the Season folder you confirmed it in (the file or the whole Season folder was renamed or moved, or the rule changed), so it was left alone. Put it back or restore the rule, then try again.",
@@ -1266,6 +1269,7 @@
       "video_of_another_episode": "This video belongs to another episode, so nothing moved.",
       "cannot_discard": "This operation cannot be given up now: its video is already in place, its last request may still run, or it is not one that can be given up.",
       "episode_has_official": "The episode has an official video now; use “Replace with this”.",
+      "task_unlisted": "PikPak's task list does not show this download, and whether it stopped cannot be confirmed yet, so nothing was given up. Try again in half an hour.",
       "torrent_gone": "This release’s torrent is no longer in a card, so it cannot be placed.",
       "download_folder_cleaned": "This download's inbox folder has been cleaned up, so it cannot be taken back here; look in PikPak's recycle bin if you need it.",
       "download_folder_gone": "This download's inbox folder is in the trash or gone, so the release was not taken back. Restore that folder from PikPak's recycle bin, then press Retry."
@@ -1342,7 +1346,7 @@
       "gone": "PikPak confirms it no longer exists",
       "unreadable": "could not be read (that does not mean it is gone)",
       "elsewhere": "readable, but the record cannot tell which folder it is in",
-      "source": "still in the folder the move was sent from ({place})",
+      "source": "still in the folder it was sent from ({place})",
       "target": "showing where this move goes ({place}), but the operation is unconfirmed",
       "recorded": "where the ledger last verified it ({place})",
       "season": "in the folder of this season's other videos",
@@ -1381,7 +1385,10 @@
       "no_put_back_restore": "There is no safe way to finish or undo it, and a second restore cannot be started.",
       "take_back_title": "This take-back may still be running",
       "take_back_body": "PikPak accepted the request but its result has not been read, so the system cannot prove it ended.",
-      "no_put_back_take_back": "A take-back has no way to roll back, and it is not sent again while the last request may still run."
+      "no_put_back_take_back": "A take-back has no way to roll back, and it is not sent again while the last request may still run.",
+      "purge_title": "It is not confirmed that these files are in the trash",
+      "purge_body": "PikPak accepted the request but does not show the files in the trash, so it may still put them there.",
+      "no_put_back_purge": "What PikPak already put in its trash can be restored there."
     },
     "op": {
       "retry": "Retry",
@@ -1413,7 +1420,8 @@
       "move_back": "Move the files back",
       "give_up": {
         "take_back": "If it cannot come back, press Stop taking it back to end this operation: the release stays in the trash and stays listed under Shelf → Rejected.",
-        "restore": "If you no longer want it back, press Stop restoring it to end this operation: the old video stays in the trash, and you can restore it again later."
+        "restore": "If you no longer want it back, press Stop restoring it to end this operation: the old video stays in the trash, and you can restore it again later.",
+        "purge": "If PikPak does not delete them, press Stop deleting, keep what is left to end this operation: files that are not in the trash yet stay where they are and are yours. Until it ends, a card whose files these are cannot be changed."
       },
       "take_back": {
         "trash": "Last read: this release is still in the trash.",
@@ -1444,11 +1452,12 @@
       "assign_label": "Which episode are these videos",
       "assign": "Set episode",
       "confirm_files": "These {count} files are all of it",
+      "confirm_files_unwanted": "All {count} files are its own: trash them",
       "recheck": "Check again",
       "abandon": "Abandon this download",
       "really": "Confirm",
       "ask_confirm_files": "The {count} files listed above ({size}) will be treated as the complete download and tidied. If they changed since this page read them, nothing is confirmed.",
-      "ask_abandon": "The ledger will place none of these files; they stay where they are. This cannot be undone.",
+      "ask_confirm_files_unwanted": "The {count} files listed above ({size}) go to PikPak's trash. If they changed since this page read them, nothing is trashed.",
       "candidates": "Read twice the same: {count} files, {size} in total.",
       "no_candidates": "No file list has been read twice the same yet, so there is nothing to confirm. Check again.",
       "expected_files": "The torrent's file list promises",
@@ -1456,7 +1465,9 @@
       "bytes": "{n} bytes",
       "size_unknown": "size unknown",
       "unwanted": "You removed the card of this download, or disabled it with its files, but the download has not ended by itself. Its files go to the trash once it does.",
-      "unwanted_hint": "If you do not want to wait, remove its task in PikPak, then give up this download here.",
+      "unwanted_hint": "If you do not want to wait, remove its task in PikPak, then give up this download here about half an hour later: only then is it certain that it stopped.",
+      "unwanted_unproven": "You removed the card of this download, or disabled it with its files. The download has ended, but nothing proves that the files below are its own, so they were not trashed.",
+      "unwanted_unproven_hint": "If they all are, trash them here. If one is yours, abandon this download: they stay where they are, and the Shelf lists them under “Left in the inbox”.",
       "task_gone_failed": "Nothing of it reached its folder, so the system ended this download; nothing was deleted. To get the episode, press Download on its row in the Torrents list. Abandon only clears this notice.",
       "task_gone_waiting": "Its folder still holds files, or could not be read in full, so the system does not end it by itself. If you removed the task in PikPak, abandon this download (its files stay where they are), then press Download on its row in the Torrents list.",
       "unmatched_hint": "The names or sizes differ, so the system cannot tell these are the promised files and places none of them. Compare the sizes and names: if a file in PikPak is the right one and its size is the same, rename it there to the promised name and press Check again; if its size differs or it is not the right file, abandon this download and download again.",
@@ -1790,12 +1801,20 @@
         "unsendable": "This pack cannot be sent now (check its link and the settings)."
       }
     },
+    "left": {
+      "title": "The deletion ended. Files that stay and are yours now: {n}.",
+      "read": "{name}: in {folder}.",
+      "last_seen": "{name}: last seen in {folder}; PikPak did not show it now.",
+      "nowhere": "{name}: PikPak did not show where it is.",
+      "may_go": "PikPak may still put it in the trash."
+    },
     "leftover": {
       "title": "Left in the inbox",
       "note": "Files of downloads that were given up or whose card was deleted. AutoBangumi trashes none of them by itself. This is how it last saw them; you may have changed them in PikPak since.",
       "seen": "last seen {time}",
       "held": "May be the only copy",
       "yours": "Not proven part of this download, so it is left to you in PikPak.",
+      "given_up": "You stopped its deletion, so it is left to you in PikPak.",
       "trash": "Move to trash",
       "trash_named": "Move {name} to the trash",
       "trash_all": "Move all {n} to the trash",

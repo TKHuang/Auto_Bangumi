@@ -65,6 +65,7 @@ from module.domain.ledger_states import (
     StepAction,
     StepState,
 )
+from module.domain.legacy_binding import PurgeScope
 from module.domain.models.bangumi import Bangumi
 from module.domain.models.episode_version import EpisodeSlot, SlotMember, VersionSwap
 from module.domain.models.ledger import CloudFile, DownloadAttempt, LedgerOp, LedgerStep
@@ -80,12 +81,14 @@ from module.services.attempt_note import (
     InventoryNote,
     confirm_offer,
     listing_offer,
+    name_in_folder,
     owner_manifest,
     unwanted_needs_owner,
 )
+from module.services.download_removal import finish_ops
 from module.services.downloader.cloud_drive import DriveError
 from module.services.inbox import InboxService
-from module.services.inbox_leftovers import leftovers
+from module.services.inbox_leftovers import leftovers, outcome
 from module.services.ledger_executor import new_video_placed, owner_refusals
 from module.services.ledger_ops import (
     Decision,
@@ -135,6 +138,16 @@ def file_json(row: Optional[CloudFile]) -> Optional[dict[str, Any]]:
         if hasattr(row.seen, "value") else row.seen, "seen_parent_id": row.seen_parent_id,
         "attempt_id": row.attempt_id, "op_id": row.op_id,
     }
+
+
+def _step_file_json(step: LedgerStep, row: Optional[CloudFile]) -> Optional[dict[str, Any]]:
+    """The step's file. One a deletion has not trashed yet is still where the
+    ledger had it when the op opened (``PurgeScope``): its row reads ``gone``
+    once its episode went with the card."""
+    shown, scope = file_json(row), PurgeScope.read(step.scope)
+    if shown is not None and scope is not None and Placement(row.placement) is Placement.GONE:
+        shown["placement"] = scope.placement.value
+    return shown
 
 
 class _View:
@@ -335,8 +348,8 @@ async def _waiting_op(session: AsyncSession, op: LedgerOp) -> dict[str, Any]:
         steps=[{"seq": s.seq, "action": s.action.value if hasattr(s.action, "value") else s.action,
                 "state": StepState(s.state).value, "required": bool(s.required), "detail": s.detail,
                 "open_write": writes[s.id]._asdict() if writes[s.id] else None,
-                "to_placement": Placement(s.to_placement).value, "compensates": s.compensates,
-                "file": file_json(files.get(s.file_ref))} for s in steps],
+                "from_parent_id": s.from_parent_id, "to_placement": Placement(s.to_placement).value,
+                "compensates": s.compensates, "file": _step_file_json(s, files.get(s.file_ref))} for s in steps],
         actions=[answer for answer, refused in owner_refusals(op, steps, kinds).items() if refused is None],
     )
     if rel is not None:
@@ -376,7 +389,7 @@ async def _attempt_json(session: AsyncSession, attempt: DownloadAttempt,
     problem = AttemptProblem(attempt.problem) if attempt.problem else None
     state = AttemptState(attempt.state)
     actions = list(_ATTEMPT_ACTIONS.get(problem, _ANY_PROBLEM))
-    offer = None if attempt.unwanted else confirm_offer(attempt)
+    offer = confirm_offer(attempt)
     if offer is not None:
         actions.insert(0, "confirm_files")
     if state in (AttemptState.FAILED, AttemptState.DOWNLOADING, AttemptState.SUBMITTING):
@@ -384,8 +397,9 @@ async def _attempt_json(session: AsyncSession, attempt: DownloadAttempt,
     files = await LedgerRepository(session).files_of_attempt(attempt.id)
     torrent = torrents.get(attempt.torrent_id)
     name = torrent.name if torrent else ""
-    if attempt.unwanted and (known := await LedgerRepository(session).manifest(attempt.info_hash)) is not None:
-        name = known[1].root_name
+    if attempt.unwanted:
+        known = await LedgerRepository(session).manifest(attempt.info_hash)
+        name = known[1].root_name if known is not None else name_in_folder(attempt)
     unmatched = await _unmatched(session, attempt, note) if problem is AttemptProblem.UNMATCHED_FILES else {
         "expected_files": [], "seen_files": [], "checks_stopped": False}
     return {
@@ -561,17 +575,30 @@ class AttemptActions:
 
     async def _settled(self, action: str, attempt_id: int, state: Optional[AttemptState]) -> Decision:
         """Where an attempt stands after the owner's confirm or check again:
-        once complete, what its tidy did; still inventorying, 202 ``waiting``
-        with the problem it waits on; failed, 202 ``needs_owner``."""
-        if state is AttemptState.COMPLETE:
-            return await self._tidied(action, await self.tidy.tidy(attempt_id))
+        once complete, what its tidy did, or how far the files of an unwanted
+        one got to the trash; still inventorying, 202 ``waiting`` with the
+        problem it waits on; failed, 202 ``needs_owner``."""
         async with self._turn():
             attempt = await self._attempt(attempt_id)
             problem = attempt.problem.value if attempt is not None and attempt.problem else ""
+        if state is AttemptState.COMPLETE:
+            if attempt is not None and attempt.unwanted:
+                return await self._put_away(action, attempt)
+            return await self._tidied(action, await self.tidy.tidy(attempt_id))
         if state is AttemptState.FAILED:
             return Decision(action, Result.NEEDS_OWNER, code="attempt_failed", detail=problem)
         return Decision(action, Result.WAITING, code="still_inventorying",
                         detail=problem or (state.value if state else ""))
+
+    async def _put_away(self, action: str, attempt: DownloadAttempt) -> Decision:
+        """An unwanted attempt ended, and the turn that ended it opened the
+        PURGE of what it recorded: run it now, as a removal does."""
+        async with self._turn():
+            rows = [(f.file_id, f.op_id) for f in await self.repo.files_of_attempt(attempt.id)]
+        await finish_ops(self.session, self.tidy.executor, sorted({op_id for _, op_id in rows if op_id is not None}))
+        async with self._turn():
+            told = await outcome(self.session, attempt.account_key, [file_id for file_id, _ in rows])
+        return told.answer(action)
 
     async def _tidied(self, action: str, result) -> Decision:
         """What one tidy of a complete attempt did: 200 ``done`` only once
@@ -634,9 +661,26 @@ class AttemptActions:
         ``downloading`` one too (its task gone from PikPak, or stuck): a task
         it never proved its own leaves it for the note
         (``InventoryNote.drop_unproven``), as a failure does, and is
-        never forgotten. Its torrent can be downloaded again."""
+        never forgotten. Its torrent can be downloaded again.
+
+        Giving up an ``unwanted`` one trashes what it recorded, so while it is
+        live its task must have stopped (``InboxService.task_writes``):
+        refused ``still_downloading`` while the task list shows it running,
+        ``waiting`` (``task_unlisted``) while nothing proves it stopped."""
         async with self._turn():
-            return await self.abandon_in_turn(attempt_id)
+            attempt = await self._attempt(attempt_id)
+            unwanted = attempt is not None and attempt.unwanted
+            live = unwanted and AttemptState(attempt.state) in LIVE_ATTEMPT_STATES
+        if live and (writes := await self.inbox.task_writes(attempt_id)) is not False:
+            if writes:
+                return Decision("abandon", Result.REFUSED, code="still_downloading")
+            return Decision("abandon", Result.WAITING, code="task_unlisted",
+                            detail=f"the task list leaves out task {attempt.pikpak_task_id}, which may still run")
+        async with self._turn():
+            decision = await self.abandon_in_turn(attempt_id)
+        if unwanted and decision.result is Result.DONE:
+            return await self._put_away(decision.action, attempt)
+        return decision
 
     async def abandon_in_turn(self, attempt_id: int) -> Decision:
         """``abandon`` inside a turn the caller holds."""

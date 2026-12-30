@@ -124,13 +124,14 @@ from module.repositories.bangumi import BangumiRepository
 from module.repositories.mikan_command import MikanCommandRepository, OpenCommand
 from module.repositories.rss import RSSRepository
 from module.repositories.series import SeriesRepository
-from module.repositories.torrent import TorrentRepository
 from module.services import shown as shown_check
-from module.services.bangumi_rules import bury_cards, owned_hashes, revivable, revive
+from module.services.bangumi_rules import bury_cards, revivable, revive
 from module.services.download_removal import (
     NOTHING,
     CardsHeld,
     Owed,
+    count_cards_downloads,
+    count_removal,
     held_answer,
     removing,
 )
@@ -249,14 +250,12 @@ async def describe_source(session: AsyncSession, bangumi_id: int) -> Optional[Su
     """The source of one bangumi, or None when it does not exist."""
     bangumi_repo = BangumiRepository(session)
     rss_repo = RSSRepository(session)
-    torrent_repo = TorrentRepository(session)
     bangumi = await bangumi_repo.get_by_id(bangumi_id)
     if bangumi is None:
         return None
     feed = await _feed_of(session, bangumi.rss_id, bangumi.rss_link)
-    sibling_ids: list[int] = []
-    if feed is not None and not feed.aggregate:
-        sibling_ids = [i for i in await rss_repo.cascade_bangumi_ids(feed.id) if i != bangumi.id]
+    fed_ids = [] if feed is None or feed.aggregate else await rss_repo.cascade_bangumi_ids(feed.id)
+    sibling_ids = [i for i in fed_ids if i != bangumi.id]
     kind = classify_feed(feed.aggregate if feed else None, feed.url if feed else None, len(sibling_ids))
 
     siblings = await bangumi_repo.get_by_ids(sibling_ids) if sibling_ids else {}
@@ -265,9 +264,9 @@ async def describe_source(session: AsyncSession, bangumi_id: int) -> Optional[Su
     ) if kind == SourceKind.SHARED_RSS else []
 
     if kind in (SourceKind.SINGLE_RSS, SourceKind.SHARED_RSS):
-        owned = len(await rss_repo.collect_cascade_hashes(feed.id))
+        owned = await count_removal(session, await rss_repo.cascade_torrents([feed.id], fed_ids), fed_ids)
     else:
-        owned = len(await owned_hashes(torrent_repo, bangumi))
+        owned = await count_cards_downloads(session, [bangumi.id])
 
     mikan_bangumi_id, mikan_subgroup_id, ids_from = await _mikan_ids(session, bangumi)
     return SubscriptionSource(
@@ -1108,6 +1107,21 @@ async def mikan_unsubscribe_cards(
     return [row.bangumi_id for row in await _mikan_unsubscribe_rows(session, mikan_bangumi_id, subgroup_id)]
 
 
+def _cards_of_account(rows: Iterable, account_rss_url: Optional[str]) -> list[int]:
+    """Of ``_mikan_unsubscribe_rows``, the cards an unsubscribe by the
+    account with this MyBangumi feed acts on."""
+    return [row.bangumi_id for row in rows if same_my_bangumi_account(row.rss_url, account_rss_url)]
+
+
+async def mikan_unsubscribe_downloads(
+    session: AsyncSession, account: MikanAccountClient, mikan_bangumi_id: int, subgroup_id: Optional[int]
+) -> int:
+    """How many downloads ``mikan_unsubscribe`` of this show and subgroup by
+    the saved login takes away when it keeps no card."""
+    rows = await _mikan_unsubscribe_rows(session, mikan_bangumi_id, subgroup_id)
+    return await count_cards_downloads(session, _cards_of_account(rows, account.snapshot().my_bangumi_rss_url))
+
+
 async def mikan_unsubscribe(
     session: AsyncSession,
     account: MikanAccountClient,
@@ -1127,7 +1141,7 @@ async def mikan_unsubscribe(
         rows = await _mikan_unsubscribe_rows(session, mikan_bangumi_id, subgroup_id)
         await shown_check.require(session, shown, cards=[row.bangumi_id for row in rows])
         login_id, rss_url = _login_of(account)
-        targets = [row.bangumi_id for row in rows if same_my_bangumi_account(row.rss_url, rss_url)]
+        targets = _cards_of_account(rows, rss_url)
         if not keep_bangumi and (held := await held_answer(session, targets)):
             raise _held(held)
         command = await _ask_unsubscribe(

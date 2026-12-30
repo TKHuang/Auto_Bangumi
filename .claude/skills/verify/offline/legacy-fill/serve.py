@@ -7,6 +7,7 @@ the network sandbox (``features/legacy-fill.md``), from a fresh empty
 working directory, with ``PYTHONPATH=<checkout>/backend/src``.
 
     serve.py PORT [--ui DIST] [--qb] [--item25] [--item27] [--unmatched] [--item31] [--card-status] [--relocate]
+             [--removals]
              [--packs incomplete|complete|gap|two|lost|lost-two|lost-incomplete|held]
 
 ``--ui`` serves a built WebUI (``webui/dist``); ``--qb`` sets the downloader
@@ -59,6 +60,13 @@ so each ``/__verify/recover/0`` is one ledger pass that moves it on.
 under ``Show S02E<n>.mkv`` in ``Show/Season 2``, so the move of E<n> stops
 ``name_taken`` and the op waits under Needs you.
 
+``--removals`` seeds only one card with a feed of its own (E03 and E04
+placed, a 2160p of E03 waiting in the inbox), and a download with no file
+list whose card was deleted with its files: it ended, the owner had moved its
+E06 out and put a file of the same size in, so nothing proves which files are
+its own and it waits under Needs you. ``/__verify/refuse-trash/0`` makes
+PikPak refuse the next file it is asked to trash.
+
 ``--packs`` seeds only one show of twelve episodes playing since before the
 ledger (AVC 8-bit) and a collection (HEVC 10-bit) of the whole season:
 ``incomplete`` PikPak handed over one hash-named file the size of E07 (the
@@ -106,6 +114,7 @@ parser.add_argument("--unmatched", action="store_true")
 parser.add_argument("--item31", action="store_true")
 parser.add_argument("--card-status", action="store_true")
 parser.add_argument("--relocate", action="store_true")
+parser.add_argument("--removals", action="store_true")
 parser.add_argument("--packs", choices=("incomplete", "complete", "gap", "two", "lost", "lost-two",
                                         "lost-incomplete", "held"))
 args = parser.parse_args()
@@ -177,11 +186,12 @@ adapter.PikPakDownloader.__init__ = refuse_real
 pikpak_session.PikPakSession.__init__ = refuse_real
 
 from main import app  # noqa: E402
-from module.concurrency.mutation import serialized  # noqa: E402
+from module.concurrency.mutation import checked_entry, serialized  # noqa: E402
 from module.api import static  # noqa: E402
 from module.api.v1 import ledger, program  # noqa: E402
 from module.database.engine import AsyncSessionLocal  # noqa: E402
 from module.database.migrate import run_migrations  # noqa: E402
+from module.domain.models.bangumi import Bangumi  # noqa: E402
 from module.domain.models.episode_version import (  # noqa: E402
     EpisodeSlot,
     SlotMember,
@@ -196,6 +206,7 @@ from module.domain.models.ledger import (  # noqa: E402
     LedgerStep,
     LegacyBindCandidate,
 )
+from module.domain.models.rss import RSSItem  # noqa: E402
 from module.domain.models.torrent import Torrent  # noqa: E402
 from module.repositories.ledger import LedgerRepository  # noqa: E402
 from module.repositories.user import UserRepository  # noqa: E402
@@ -212,6 +223,7 @@ from module.services import (  # noqa: E402
 from module.services.inbox import InboxService  # noqa: E402
 from module.services.ledger_runtime import ledger_tick  # noqa: E402
 from module.services.name_holder import NameHolders, Outcome  # noqa: E402
+from module.services.shown import shown_now  # noqa: E402
 
 for loaded in tuple(sys.modules.values()):
     if loaded is not None and getattr(loaded, "__name__", "").startswith("module."):
@@ -234,7 +246,8 @@ async def fixture_lifespan(_app):
         await UserRepository(session).create({"username": "admin", "password": hash_password("adminadmin")})
         await session.commit()
         lib = Librarian(session, drive=drive)
-        for number in () if args.card_status or args.relocate or args.packs else range(1, 13 if args.item25 else 12):
+        alone = args.card_status or args.relocate or args.packs or args.removals
+        for number in () if alone else range(1, 13 if args.item25 else 12):
             old = await lib.old_episode(number=number)
             if number != BOUND:
                 drive.vanish(old.file_id)
@@ -267,6 +280,8 @@ async def fixture_lifespan(_app):
             await relocate(session, lib)
         if args.packs:
             await packs_show(session, args.packs)
+        if args.removals:
+            await removals(session, lib)
     drive.calls.clear()
     drive.write_calls.clear()
     scheduler = AsyncScheduler()
@@ -488,6 +503,38 @@ async def relocate(session, lib):
         episodes[number] = {"torrent": torrent.id, "bangumi": first.bangumi_id, "attempt": later}
 
 
+async def removals(session, lib):
+    """A card to unsubscribe with its files, and a removed download whose
+    files nothing proves its own."""
+    first, _ = await lib.placed("[A] Show - 03 [1080p].mkv", salt="removal")
+    for name, size in (("[A] Show - 04 [1080p].mkv", 710), ("[A] Show - 03 [2160p].mkv", 720)):
+        _, attempt = await lib.later(first, name, size=size)
+        await lib.tidy_attempt(attempt)
+    feed = RSSItem(url="https://feed.invalid/rss?show", name="Show feed")
+    session.add(feed)
+    await session.flush()
+    await session.execute(update(Bangumi).where(Bangumi.id == first.bangumi_id).values(rss_id=feed.id))
+    await session.commit()
+
+    lib.fail_fetch = True
+    torrent = await lib.torrent("[P] Show [05-06]", {"a/[P] Show - 05.mkv": 700, "a/[P] Show - 06.mkv": 701}, group="P")
+    attempt = await lib.attempt(await lib.call("submit", torrent.id))
+    root = drive.finish_task(attempt.pikpak_task_id, {"[P] Show - 05.mkv": (700, MKV), "[P] Show - 06.mkv": (701, MKV)},
+                             root_name="[P] Show [05-06]")
+    own = {drive.nodes[file_id].name: file_id for file_id in drive.nodes if drive.nodes[file_id].parent_id == root}
+    drive.nodes[own["[P] Show - 06.mkv"]].parent_id = lib.make("Personal")
+    mine = drive.put_file(root, "home video.mkv", size=701, mime_type=MKV)
+    shown = await shown_now(session, cards=[torrent.bangumi_id])
+    await session.commit()
+    with checked_entry("serve: delete a card"):
+        assert (await bangumi_rules.delete_rule(session, torrent.bangumi_id, True, shown)).status
+    for _ in range(4):
+        await lib.call("run_once")
+        lib.clock.tick(minutes=16)
+    lib.fail_fetch = False
+    episodes[5] = {"attempt": attempt.id, "own": own["[P] Show - 05.mkv"], "mine": mine}
+
+
 app.router.lifespan_context = fixture_lifespan
 
 
@@ -629,6 +676,12 @@ async def control(action: str, number: int):
                 drive.on_call = None
                 drive.fail_next_write("rejected")
         drive.on_call = refuse_next_send
+    elif action == "refuse-trash":
+        def refuse_next_trash(name, call):
+            if name == "trash":
+                drive.on_call = None
+                drive.fail_next_write("refuse")
+        drive.on_call = refuse_next_trash
     elif action == "refuse-folder":
         def refuse_folder_once(name, call):
             if name == "ensure_folder":

@@ -26,6 +26,8 @@ fill() {
     apply
 }
 confirm() { send; }
+# The results show an answer before the page has read its card again.
+reason() { b wait --fn "document.querySelector('[data-testid=op-reason]')?.innerText.includes('$1')" > /dev/null; }
 retry() {
     b find nth 0 '[data-testid=op-retry]' click > /dev/null
     apply
@@ -73,7 +75,7 @@ b click '[data-testid=tab-attention]' > /dev/null
 b wait '[data-testid=op-retry]' > /dev/null
 b scrollintoview '[data-testid=op-retry]' > /dev/null
 retry
-b wait --text 'Filling the empty official place is paused' > /dev/null
+reason 'Filling the empty official place is paused'
 must "$(text '[data-testid=op-reason]')" 'renamed, moved, or the rule changed' 'E04 retry after the rename says why it paused'
 shot desktop-04-retry-paused-season-changed
 
@@ -143,7 +145,7 @@ b wait '[data-testid=tab-attention]' > /dev/null
 b click '[data-testid=tab-attention]' > /dev/null
 b wait '[data-testid=op-retry]' > /dev/null
 retry
-b wait --text 'stopped for good' > /dev/null
+reason 'stopped for good'
 b scrollintoview '[data-testid=op-reason]' > /dev/null
 must "$(text '[data-testid=op-reason]')" 'did not keep the Season folder' 'E11 a fill with no approved scope says it stopped for good'
 shot desktop-07-fill-scope-missing

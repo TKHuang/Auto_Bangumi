@@ -28,7 +28,7 @@ from module.services import ledger_center
 from module.services.attempt_note import InventoryNote
 from module.services.attempt_note import moment as _moment
 from module.services.downloader.cloud_drive import DriveError
-from module.services.inbox import TASK_GONE_PATIENCE, TASK_NOT_VISIBLE
+from module.services.inbox import TASK_GONE_PATIENCE
 from module.services.ledger_center import AnswerItem, AttemptActions, answer_many
 from module.services.ledger_ops import Result
 from tests.inbox_helpers import Inbox, ledger_session
@@ -375,19 +375,27 @@ class TestTheOwnerMayAbandonADownload:
         assert (decision.result, decision.code) == (Result.REFUSED, "cannot_abandon")
 
 
-class TestTheCleanupKeepsTheFolder:
-    async def test_a_task_gone_folder_is_never_trashed(self, ib):
-        """Item 29's guard: the dropped task never reads ``complete`` or
-        ``error`` again, so the folder waits (``task_not_visible``) for
-        good instead of being trashed while a task may still write."""
+class TestTheCleanupOfItsFolder:
+    async def test_a_task_gone_folder_goes_once_it_was_empty_for_a_day(self, ib):
+        """What ended the attempt (its task missing for the whole patience)
+        also proves to the cleanup that nothing writes there any more."""
         _, attempt = await downloading(ib)
         await task_gone_long(ib, attempt)
         assert await advance(ib, attempt.id) is AttemptState.FAILED
 
-        outcomes = []
-        for _ in range(4):
-            outcomes.append((await ib.call("clean_inbox_folders")).get(attempt.id))
-            ib.clock.tick(seconds=timedelta(days=1).total_seconds())
+        assert (await ib.call("clean_inbox_folders")).get(attempt.id) == "empty_once"
+        assert not calls(ib, "trash")
+        ib.clock.tick(seconds=timedelta(days=1).total_seconds())
+        assert (await ib.call("clean_inbox_folders")).get(attempt.id) == "trashed"
+        assert len(calls(ib, "trash")) == 1
 
-        assert TASK_NOT_VISIBLE in outcomes
+    async def test_a_file_that_came_after_all_keeps_it(self, ib):
+        _, attempt = await downloading(ib)
+        await task_gone_long(ib, attempt)
+        assert await advance(ib, attempt.id) is AttemptState.FAILED
+        assert (await ib.call("clean_inbox_folders")).get(attempt.id) == "empty_once"
+        folder = (await ib.attempt(attempt.id)).inbox_folder_id
+        ib.drive.put_file(folder, "late.mkv", size=700)
+        ib.clock.tick(seconds=timedelta(days=1).total_seconds())
+        assert (await ib.call("clean_inbox_folders")).get(attempt.id) == "not_empty"
         assert not calls(ib, "trash")

@@ -522,10 +522,16 @@ class TestATaskTheListDoesNotShowWaits:
         assert not [name for name, _ in td.drive.write_calls if name == "trash"]
         td.clock.tick(minutes=59)
         assert await clean(td) == {}
-        td.clock.tick(minutes=1)
-        assert await clean(td) == {attempt.id: "task_not_visible"}
-        task.phase = "error"
         td.drive.tasks[attempt.pikpak_task_id] = task
+        task.phase = "running"
+        td.clock.tick(minutes=1)
+        assert await clean(td) == {attempt.id: "task_running"}
+        td.drive.tasks.pop(attempt.pikpak_task_id)
+        td.clock.tick(days=1)
+        assert await clean(td) == {attempt.id: "empty_once"}
+        td.clock.tick(days=1)
+        assert await clean(td) == {attempt.id: "task_not_visible"}
+        assert not [name for name, _ in td.drive.write_calls if name == "trash"]
         td.clock.tick(hours=1)
         assert await clean(td) == {attempt.id: "trashed"}
 

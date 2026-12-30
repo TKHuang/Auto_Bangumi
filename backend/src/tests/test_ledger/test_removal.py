@@ -109,7 +109,8 @@ async def file_row(ow, file_id: str) -> CloudFile:
 
 
 def trashed(ow, file_id: str) -> bool:
-    return ow.drive.nodes[file_id].trashed
+    """Itself, or with a folder it is in."""
+    return ow.drive._trashed(ow.drive.nodes[file_id])
 
 
 async def two_episodes(ow) -> tuple[Torrent, Torrent, list[str]]:
@@ -190,6 +191,10 @@ class TestTheAnswerIsTheDecision:
         assert await ow.session.get(Bangumi, torrent.bangumi_id) is None
         (op,) = await purges(ow)
         assert op.state is OpState.NEEDS_OWNER
+        (shown,) = (await ledger_center.attention(ow.session))["ops"]
+        assert {(s["state"], s["file"]["placement"]) for s in shown["steps"]} == {
+            ("failed", "official"), ("pending", "official")}
+        assert all(s["from_parent_id"] == s["file"]["seen_parent_id"] for s in shown["steps"])
         assert (await ow.op("retry", op.id)).op_state == "committed"
 
     @pytest.mark.parametrize("name", ["delete_rule", "disable_rule"])

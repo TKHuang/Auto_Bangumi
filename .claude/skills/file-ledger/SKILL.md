@@ -13,7 +13,7 @@ Each model directory holds one `.tla`. Its header names the code behind each act
 | `model-place/` | one PLACE or `shelve`, the owner's discard, and the file kept under the name after it |
 | `model-swap/` | one REPLACE, SWITCH or REJECT, and the take-back of a rejected release with the inbox cleanup |
 | `model-fill/` | one `legacy-fill` and its retries |
-| `model-orphan/` | an episode whose torrent is deleted, with or without its files, and its next release |
+| `model-orphan/` | an episode whose torrent is deleted, with or without its files (a PURGE that stops and is given up, too), and its next release |
 | `model-relocate/` | one RELOCATE and the cleanup of the old Season folder |
 | `model-done/` | when the torrent of a download with several episodes is marked renamed |
 | `model-pack/` | the owner's drop, replace and download again of a collection, and the trash of what a given-up download left in the inbox |
@@ -39,7 +39,7 @@ scripts/formal/check.sh .claude/skills/file-ledger/model-place       # one
 - `OwnerTasks.cfg`, `OneAttemptOneTask`: a send began, then the owner adds a download into the attempt's own `a/<id>/` before recovery runs. The task list cannot tell the two apart, so recovery records the owner's task. Nothing outside the manifest is recorded.
 - An owner's file put inside the task's root with the right name and size is taken for the download.
 - `LastMoment.cfg`: Season folder A may change between a fill's last check and the landing of its move. PikPak has no atomic move. Nothing is overwritten or deleted.
-- A file the owner drops into the old Season folder between the RELOCATE cleanup's walk and its trash goes to the trash with it. PikPak has no conditional trash; the trash is reversible.
+- `LateUnseen.cfg` of `model-relocate/`, `CleanOnlyEmpty`: a file the owner drops into a folder after the first look at it, and that the second listing leaves out, goes to the trash with the folder. So does one dropped between that listing and the trash. This holds for an inbox folder and for a moved show's old folders (`services/empty_folder.py`). No read can show such a file, and PikPak has no conditional trash; the trash is reversible.
 - `LedgerSwap` assumes that, before the op stops, nobody moves a file to exactly where its open write goes. The code cannot check this and takes such a move for the landing.
 
 ## Not covered
@@ -51,12 +51,12 @@ What a `.tla` header already says it leaves out is not repeated here. Test files
 - `Inventory` is one atomic step: the window between the walk and its commit is not modelled.
 - A `duplicate` refusal that forgets a task and sends once more, and which tasks may be forgotten (`test_u3_review_round3.py`, `test_u3_review_round4.py`).
 - The drive sending one submit twice (`backend/src/tests/test_services/test_pikpak_drive_guards.py`).
-- The owner's `confirm_seen_files`, and the one an unwanted attempt makes by itself (`test_removal.py`) (`test_u3_review_round2.py`, `test_u3_review_round4.py`, `test_u5b_fix1.py`).
+- The owner's `confirm_seen_files` (`test_u3_review_round2.py`, `test_u3_review_round4.py`, `test_u5b_fix1.py`), also of an unwanted attempt's folder, and giving such an attempt up (`test_ledger_ends.py`).
 - A required file lost from a complete task's live root: the model keeps the attempt waiting, the code fails it (`test_u3_review_round3.py`).
 - A task in `error` while downloading, whose root reads `not_visible`: the code waits; the model reads the task only in the inventory.
 - Each file's own gone clock, and a failure taken back when the file reads live (`test_u3_review_round4.py`, `test_u3_review_round5.py`).
 - Task size, weak MIME types, a folder moved out or a task error while downloading (`test_u3_review_round1.py`, `test_u3_review_round2.py`).
-- What starts and clears the gone-task clock, and Abandon of a `downloading` attempt (`test_downloading_deadend.py`).
+- What starts and clears the gone-task clock, and Abandon of a `downloading` attempt (`test_downloading_deadend.py`, `test_ledger_ends.py`).
 - `unmatched_files` that stops checking by itself; the cleanup's timing, limits, database checks and trash read-back (`test_hash_named_root_and_cleanup.py`, `test_empty_subfolder_cleanup.py`).
 - Which rows reach `submit`, and the boundary where a send is decided: `model-inbox/` of the `torrent-download-locks` skill.
 
@@ -89,6 +89,7 @@ What a `.tla` header already says it leaves out is not repeated here. Test files
 
 - An official video that an op still holds is left to that op (`test_item27_version_center.py`).
 - The PURGE's own steps, where it may trash, what stops it, and a card disabled with its files, whose torrent and version stay (`test_removal.py`, `test_u5a_purge_wiring.py`).
+- What the answer to a given-up PURGE says of each file, and a crash on the way (`test_ledger_ends.py`).
 
 `model-relocate/`:
 

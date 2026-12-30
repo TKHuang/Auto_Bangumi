@@ -1,0 +1,4 @@
+# A removed download is purged, and a folder trashed, while the task still writes there.
+TypeOK pass
+RemovalWaitsForTask fail
+CleanWaitsForTask fail

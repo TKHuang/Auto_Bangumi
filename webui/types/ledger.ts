@@ -235,8 +235,10 @@ export interface InboxLeftover {
   seen_at: string | null;
   /** It may be the only copy of its episode. */
   held: boolean;
-  /** Not proven part of the download: the owner's, never trashed from here. */
+  /** The owner's, never trashed from here: not proven part of the download, */
   yours: boolean;
+  /** or its deletion was given up. */
+  given_up: boolean;
   can_trash: boolean;
 }
 
@@ -403,6 +405,8 @@ export interface LedgerStep {
   required: boolean;
   detail: string | null;
   open_write: OpenWrite | null;
+  /** The folder it takes the file from, when the op knows one. */
+  from_parent_id: string | null;
   to_placement: Placement;
   compensates: number | null;
   file: LedgerFile;
@@ -559,6 +563,18 @@ export interface LedgerDecision {
   leaving?: number;
   /** and how many PikPak did not trash, so their op waits under Needs you. */
   stopped?: number;
+  /** The files a file deletion the owner gave up did not trash. */
+  left?: LeftFile[];
+}
+
+export interface LeftFile {
+  name: string;
+  /** Null when no read shows it. */
+  folder: string | null;
+  /** Whether it was read there just now, or only last seen there. */
+  read: boolean;
+  /** PikPak may still put it in the trash: a request was not answered. */
+  may_go: boolean;
 }
 
 export interface BatchItem {

@@ -356,6 +356,11 @@ TRASHING = {
        for left in ("failed", "pending", "placed", "sent", "may_land")},
     "rolling_back": (ONLY_RETRY, "already_rolling_back", "already_rolling_back"),
 }
+PURGE = {
+    **{left: (["retry", "discard"], "cannot_roll_back", None)
+       for left in ("failed", "pending", "placed", "sent", "may_land")},
+    "rolling_back": (ONLY_RETRY, "already_rolling_back", "already_rolling_back"),
+}
 RELOCATE = {
     **{left: (BACK, None, "cannot_discard") for left in ("failed", "pending", "placed")},
     "sent": (ONLY_RETRY, "write_in_flight", "cannot_discard"),
@@ -368,7 +373,7 @@ ANSWERS = {
     OpKind.SWITCH: SWAP,
     OpKind.RESTORE: PLACE,
     OpKind.REJECT: TRASHING,
-    OpKind.PURGE: TRASHING,
+    OpKind.PURGE: PURGE,
     OpKind.RELOCATE: RELOCATE,
 }
 
@@ -452,9 +457,11 @@ class Stopped:
             listed = {o["op_id"]: o for o in (await attention(self.ow.session))["ops"]}
             await self.ow.session.commit()
             assert listed[op_id]["actions"] == offered
+            method, how = ("retry", {}) if verb == "retry" else ("rollback", {"discard": verb == "discard"})
+            if verb == "discard" and kind is OpKind.PURGE:
+                method, how = "give_up", {}
             try:
-                await self.ow.run(self.ow.executor, "retry" if verb == "retry" else "rollback", op_id,
-                                  **({"discard": True} if verb == "discard" else {}))
+                await self.ow.run(self.ow.executor, method, op_id, **how)
                 refused = None
             except OwnerRefused as error:
                 refused = error.code

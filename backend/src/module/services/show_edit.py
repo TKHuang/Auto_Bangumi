@@ -22,7 +22,6 @@ from collections import Counter
 from dataclasses import replace
 from typing import Optional
 
-from sqlalchemy import update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from module.concurrency.mutation import serialized
@@ -167,9 +166,7 @@ async def _hand_to_the_settle(
 ) -> int:
     """How many downloads of the show the settle has to put in place."""
     if unpin:
-        await session.execute(
-            update(Bangumi).where(Bangumi.series_id == series.id, Bangumi.path_override.is_not(None))
-            .values(path_override=None).execution_options(synchronize_session=False))
+        await BangumiRepository(session).clear_path_overrides(series.id)
     await EpisodeVersionRepository(session).rekey(moves)
     cards = await BangumiRepository(session).list_by_series(series.id, include_deleted=True)
     return await TorrentRepository(session).ask_to_settle([card.id for card in cards])

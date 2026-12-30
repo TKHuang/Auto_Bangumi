@@ -340,7 +340,9 @@ export function wordsKey(line: BatchLine): string {
   }
   if (
     action === 'discard' &&
-    (purpose === 'take_back' || purpose === 'legacy_restore')
+    (purpose === 'take_back' ||
+      purpose === 'legacy_restore' ||
+      purpose === 'purge')
   ) {
     return `discard_${purpose}`;
   }
@@ -444,7 +446,9 @@ export function offeredAnswers(
     const op = attention.ops.find((o) => o.op_id === id);
     if (!op) return [];
     return isUnconfirmed(op)
-      ? op.actions.filter((a) => a === 'retry')
+      ? op.actions.filter(
+          (a) => a === 'retry' || (a === 'discard' && canGiveUp(op))
+        )
       : op.actions;
   }
   if (kind === 'attempt') {
@@ -691,6 +695,9 @@ export function observedPlace(
   if (!unsettled && file.placement !== 'gone') {
     return { where: 'recorded', placement: file.placement };
   }
+  if (step.from_parent_id === file.seen_parent_id) {
+    return { where: 'source', placement: file.placement };
+  }
   return { where: 'elsewhere' };
 }
 
@@ -818,24 +825,36 @@ function recordedPlayable(op: WaitingOp): Playable {
 
 /**
  * Where the release of a stopped take-back was last read: all of its videos
- * still in the trash, all back in the inbox, or neither for sure.
+ * (all of its files when it has none) still in the trash, all back in the
+ * inbox, or neither for sure.
  */
 export function takeBackPlace(op: WaitingOp): 'trash' | 'inbox' | 'unsure' {
-  const places = op.steps
-    .filter((s) => s.file.kind === 'video')
-    .map((step) => {
-      const seen = observedPlace(op, step);
-      if (seen.where === 'trash') return 'trash';
-      return 'placement' in seen && seen.placement === 'inbox'
-        ? 'inbox'
-        : 'unsure';
-    });
-  return places.every((place) => place === places[0]) ? places[0] : 'unsure';
+  const videos = op.steps.filter((s) => s.file.kind === 'video');
+  const places = (videos.length > 0 ? videos : op.steps).map((step) => {
+    const seen = observedPlace(op, step);
+    if (seen.where === 'trash') return 'trash';
+    return 'placement' in seen && seen.placement === 'inbox'
+      ? 'inbox'
+      : 'unsure';
+  });
+  const [first = 'unsure'] = places;
+  return places.every((place) => place === first) ? first : 'unsure';
 }
 
 /** A write PikPak may still run: only a read is safe. */
 export function isUnconfirmed(op: { error_code: string | null }) {
   return op.error_code === 'write_unconfirmed';
+}
+
+/**
+ * Whether a stopped op can be given up now. A file deletion can even while a
+ * request may still run: it asks for each file once and moves none again.
+ */
+export function canGiveUp(op: WaitingOp) {
+  return (
+    op.actions.includes('discard') &&
+    (!isUnconfirmed(op) || op.purpose === 'purge')
+  );
 }
 
 export function canPutBack(op: WaitingOp) {
@@ -914,8 +933,10 @@ export const KNOWN_CODES: ReadonlySet<string> = new Set([
   'season_folder_unknown',
   'season_folders_disagree',
   'season_unreadable',
+  'still_downloading',
   'subtitle_failed',
   'superseded',
+  'task_unlisted',
   'torrent_gone',
   'unsupported_action',
   'version_conflict',
@@ -1013,7 +1034,10 @@ function problemText(t: Translate, code: string) {
     : t('ledger.problem.unknown', { code: code || '—' });
 }
 
-/** What the trash of inbox leftovers did. */
+/**
+ * What an answer did to the files it put in the trash: chosen inbox leftovers,
+ * or what a download the owner removed already had brought.
+ */
 function explainTrash(reply: LedgerDecision, t: Translate): string {
   const code = reply.code ?? '';
   const said = [
@@ -1032,6 +1056,18 @@ function explainTrash(reply: LedgerDecision, t: Translate): string {
   return said.join(' ') || t('ledger.leftover.done.left');
 }
 
+/** The files a given-up file deletion left to the owner, each with its place. */
+export function leftLines(reply: LedgerDecision, t: Translate): string[] {
+  return (reply.left ?? []).map((file) => {
+    const place = !file.folder ? 'nowhere' : file.read ? 'read' : 'last_seen';
+    const line = t(`ledger.left.${place}`, {
+      name: file.name,
+      folder: file.folder,
+    });
+    return file.may_go ? `${line} ${t('ledger.left.may_go')}` : line;
+  });
+}
+
 /**
  * What one decision answered, in plain words: the same text whether it came
  * back to a card's own button or in the batch's results.
@@ -1044,7 +1080,15 @@ export function explainDecision(
     purpose = null,
   }: { heldInRecovery?: boolean; purpose?: OpPurpose | null } = {}
 ): string {
-  if (reply.action === 'trash') return explainTrash(reply, t);
+  if (
+    reply.action === 'trash' ||
+    reply.trashed ||
+    reply.leaving ||
+    reply.stopped
+  ) {
+    return explainTrash(reply, t);
+  }
+  if (reply.left) return t('ledger.left.title', { n: reply.left.length });
   const fill = reply.action === 'legacy_fill' || reply.action === 'fill';
   if (reply.action === 'retry' && reply.code === 'write_unconfirmed') {
     return t('ledger.reply.still_unconfirmed');

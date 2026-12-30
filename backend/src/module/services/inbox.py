@@ -15,13 +15,22 @@ sends the torrent again, and a re-download the owner asks for later starts
 a new attempt. Whatever an attempt writes on its row, it writes only while
 it speaks for it (``TorrentRepository.row_of_attempt``).
 
+Whether a task writes no more is one rule for every end that rests on it (an
+unwanted download's end, an answer that trashes, the cleanup of a folder):
+``InventoryNote.task_stopped``. The task list says so itself (``complete``,
+``error``), an earlier read of it did, or it has left the task out for
+``TASK_GONE_PATIENCE``. A list that cannot be read proves nothing.
+
 An attempt nobody wants any more (``unwanted``: its card went with its
 files, ``services/download_removal.py``) has no torrent and goes on until its
-task stopped writing, however it ends; the turn that ends it opens the PURGE
-of the files it recorded (``LedgerRepository.advance_attempt``). It waits
-for no owner on the way: no video, or a file of a kind the cloud does not
-name, ends it all the same, and with no manifest it confirms its own listing
-(``confirm_seen_files``, whose size check never takes a file someone added).
+task stopped writing, however many files are there before; the turn that ends
+it opens the PURGE of the files it recorded
+(``LedgerRepository.advance_attempt``). No video, or a file of a kind the
+cloud does not name, ends it all the same. With no manifest it confirms by
+itself only the one file the task names as its root (``proven_offer``): of a
+folder nothing says which files the task wrote, so the owner confirms them
+(``AttemptActions.confirm_files``) or gives the download up, and then they
+stay and are listed (``services/inbox_leftovers.py``).
 While one of a hash goes on, no new attempt of that hash is sent: PikPak
 would answer it with the same task. One surely never sent, and any other
 whose torrent is gone before a send, is ``abandoned``.
@@ -118,7 +127,7 @@ attempt: PikPak handed back a task that is not this one. A task in
 ``error`` fails it, but while its root was never read in the folder and
 now reads ``not_visible`` (or its place is not known) it waits for a clear
 read. The inventory reads the task first (``complete``, ``error``,
-``running`` or ``unavailable``) and ends the same ways: ``error``, and once
+``running``, ``unlisted`` or ``unreadable``) and ends the same ways: ``error``, and once
 complete a root trashed, gone or moved out; and once complete with the
 root live, a recorded required file trashed or moved out of the root, or
 gone ``ROOT_GONE_GRACE`` long (that same file, ``missing_files_since`` by
@@ -205,20 +214,17 @@ again.
 
 ``clean_inbox_folders`` (the tick, at most ``CLEANUP_PER_TICK`` folders a
 pass) trashes the folder of a finished attempt only when
-``check_empty_inbox_folder`` found it safe: two full empty listings
-``EMPTY_FOLDER_GAP`` apart (empty: an exhaustive ``walk`` of the whole
-folder tree finds no file at any depth; empty subfolders, such as the
-torrent folder a multi-file download leaves once its videos are placed, do
-not keep it), the folder still in ``<inbox>/a``, no file of
-the attempt ``inbox`` or held by an op and every one read elsewhere, no
+``check_empty_inbox_folder`` found it safe: empty by the rule every folder of
+ours goes by (``services/empty_folder.py``: the known files read elsewhere and
+a full walk finds none, twice a day apart, the second right before the trash),
+still in ``<inbox>/a``, no file of the attempt ``inbox`` or held by an op, no
 rejected release of it that can still be taken back (a take-back returns it
-to the folder it left), and
-for a failed or abandoned attempt its task read ``complete`` or ``error``
-(a task the list does not show waits). One with no task is cleaned only
-when its note proves nothing was sent (``not_sent``, or a message of a
-failure before the send); any other, an empty ``submit`` of an older note
-included, is never cleaned. It marks ``folder_trashed_at`` before the
-trash and reads the folder back trashed or gone before the note says
+to the folder it left), and its task writes no more
+(``InventoryNote.task_stopped``). A failed or abandoned one with no
+task is cleaned only when its note proves nothing was sent (``not_sent``, or
+a message of a failure before the send); any other, an empty ``submit`` of an
+older note included, is never cleaned. It marks ``folder_trashed_at`` before
+the trash and reads the folder back trashed or gone before the note says
 ``folder_cleanup``; until then a pass only reads it again. A folder the
 owner already trashed or deleted, or moved out of ``<inbox>/a``, ends the
 cleanup too, untouched. Each attempt's progress (``folder_empty_at``,
@@ -273,8 +279,14 @@ from module.services.attempt_note import (
     SENDING,
     SUBMIT_OUTCOME_UNKNOWN,
     SUBMIT_REFUSED,
+    TASK_COMPLETE,
+    TASK_ERROR,
     TASK_GONE_MARK,
+    TASK_GONE_PATIENCE,
+    TASK_RUNNING,
     TASK_STILL_RUNS,
+    TASK_UNLISTED,
+    TASK_UNREADABLE,
     THROTTLED_AFTER_RETRY,
     UNCERTAIN,
     InventoryNote,
@@ -284,6 +296,7 @@ from module.services.attempt_note import (
     manifest_text,
     moment,
     owner_manifest,
+    proven_offer,
     proven_own,
     surely_unsent,
     utc,
@@ -299,6 +312,14 @@ from module.services.downloader.cloud_drive import (
     TaskState,
     Walk,
 )
+from module.services.empty_folder import (
+    EMPTY_FOLDER_GAP,
+    EMPTY_TWICE,
+    FILE_NOT_VISIBLE,
+    LISTING_INCOMPLETE,
+    gap_over,
+    look,
+)
 from module.services.torrent_manifest import (
     FETCH_TIMEOUT,
     Fetcher,
@@ -313,10 +334,6 @@ LISTING_PATIENCE = timedelta(minutes=30)
 RESUBMIT_COOLDOWN = timedelta(minutes=10)
 SUBMIT_PATIENCE = timedelta(minutes=30)
 ROOT_GONE_GRACE = timedelta(minutes=10)
-TASK_GONE_PATIENCE = LISTING_PATIENCE
-"""How long a ``downloading`` attempt's task may be missing from the task
-list (which lags 1–2 minutes) before the attempt stops waiting for it."""
-EMPTY_FOLDER_GAP = timedelta(hours=24)
 UNMATCHED_PATIENCE = timedelta(hours=1)
 CLEANUP_PER_TICK = 5
 CLEANUP_RETRY = timedelta(hours=1)
@@ -333,8 +350,9 @@ SEND_UNKNOWN = "send_outcome_unknown"
 was never sent (``InventoryNote.never_sent``): a task PikPak may still run
 could write into its folder, so it is never cleaned."""
 TASK_NOT_VISIBLE = "task_not_visible"
+TASK_WRITES = "task_running"
 CLEANUP_ENDS = frozenset({TRASHED, FOLDER_GONE, FOLDER_RELOCATED, SEND_UNKNOWN})
-CLEANUP_WAITS = frozenset({PLACE_UNKNOWN, "listing_incomplete", "file_not_visible", TASK_NOT_VISIBLE})
+CLEANUP_WAITS = frozenset({PLACE_UNKNOWN, LISTING_INCOMPLETE, FILE_NOT_VISIBLE, TASK_NOT_VISIBLE})
 """Reasons that say nothing of the folder: look again in ``CLEANUP_RETRY``,
 keeping the first empty listing."""
 CHECKS_STOPPED = "no automatic check until the owner checks again"
@@ -344,14 +362,6 @@ def folder_gone(note: InventoryNote) -> bool:
     """Whether the attempt's inbox folder is gone: the cleanup trashed it (or
     sent the trash and has not read it back), or read it already gone."""
     return note.folder_trashed_at is not None or note.folder_cleanup in (TRASHED, FOLDER_GONE)
-
-TASK_COMPLETE = "complete"
-TASK_ERROR = "error"
-TASK_RUNNING = "running"
-TASK_UNAVAILABLE = "unavailable"
-"""What one read of the task list said of the attempt's task: ``complete``,
-``error``, ``running`` (pending or running) or ``unavailable`` (the read
-failed or did not list it)."""
 
 
 def _now() -> datetime:
@@ -467,12 +477,11 @@ class _Ending:
 @dataclass(frozen=True)
 class EmptyInboxCheck:
     """Whether an attempt's inbox folder may be cleaned. Nothing is ever
-    deleted here: ``safe`` only says all three conditions hold."""
+    deleted here: ``safe`` only says every condition holds."""
 
     safe: bool
     empty_at: Optional[datetime]
-    """When this check listed the folder in full and empty; None otherwise.
-    The caller keeps the first one and hands it back as ``first_empty_at``."""
+    """``empty_once``: when it was first found empty (``empty_folder.Look``)."""
     reason: str
 
 
@@ -541,6 +550,13 @@ def _under_in_walk(listing: Walk, file_id: str, root_id: str, folder_id: str) ->
         seen.add(current)
         current = parents.get(current)
     return False
+
+
+def _phase(task: Optional[TaskState]) -> str:
+    """What a task list that was read says of a task."""
+    if task is None:
+        return TASK_UNLISTED
+    return task.phase if task.phase in (TASK_COMPLETE, TASK_ERROR) else TASK_RUNNING
 
 
 _KEEP = object()
@@ -707,29 +723,25 @@ class InboxService:
         return await folder_place(self.drive, self.inbox, folder_id)
 
     async def task_writes(self, attempt_id: int) -> Optional[bool]:
-        """Whether the attempt's task may still write into its folder, for a
-        pack's drop. The task list may leave a task out: one it does not show
-        has ended only when an earlier read showed it ended, or once it has
-        been missing ``TASK_GONE_PATIENCE`` (the first such read starts the
-        clock); None until then."""
+        """Whether the attempt's task may still write into its folder, before
+        an answer or a cleanup that takes files or the folder away
+        (``InventoryNote.task_stopped``); None while nothing proves it stopped.
+        An attempt with no task has nothing that writes. A ``DriveError`` of
+        the task list is raised."""
         attempt = await self._read(attempt_id)
-        if attempt is None or not attempt.pikpak_task_id:
+        return False if attempt is None else await self._writes(attempt, attempt.pikpak_task_id)
+
+    async def _writes(self, attempt: _Attempt, task_id: Optional[str]) -> Optional[bool]:
+        """``task_writes`` of one of the attempt's tasks. What the read said is
+        kept in the note: it starts and ends the missing task's clock."""
+        if not task_id:
             return False
-        task = await self.drive.task(attempt.pikpak_task_id)
+        phase, now = _phase(await self.drive.task(task_id)), self._now()
         note = InventoryNote.read(attempt.problem_detail)
-        since = moment(note.task_unseen_since)
-        if task is not None:
-            if since is not None:
-                note.task_unseen_since = None
-                await self._note(attempt.id, attempt.state, attempt.problem, note)
-            return task.phase in ("pending", "running")
-        if note.task_ended or note.unmatched_complete_since is not None:
-            return False
-        if since is None:
-            note.task_unseen_since = self._now().isoformat()
+        if note.saw_task(phase, now):
             await self._note(attempt.id, attempt.state, attempt.problem, note)
-            return None
-        return None if self._now() - since < TASK_GONE_PATIENCE else False
+        stopped = note.task_stopped(phase, now)
+        return None if stopped is None else not stopped
 
     # Submit
 
@@ -1198,7 +1210,7 @@ class InboxService:
             return state
         waiting = await self._read(attempt_id)
         offer = confirm_offer(waiting) if waiting is not None and waiting.unwanted else None
-        if offer is not None:
+        if offer is not None and proven_offer(offer, waiting.root_file_id):
             await self.confirm_seen_files(attempt_id, offer.fingerprint)
             waiting = await self._read(attempt_id)
         return _state(waiting)
@@ -1502,19 +1514,13 @@ class InboxService:
     async def _task_phase(self, attempt: _Attempt) -> tuple[str, Optional[TaskState]]:
         """The attempt's task as one read of the task list shows it."""
         if not attempt.pikpak_task_id:
-            return TASK_UNAVAILABLE, None
+            return TASK_UNLISTED, None
         try:
             task = await self.drive.task(attempt.pikpak_task_id)
         except DriveError as e:
             logger.info("[inbox] attempt %s: task list unreadable: %s", attempt.id, e)
-            return TASK_UNAVAILABLE, None
-        if task is None:
-            return TASK_UNAVAILABLE, None
-        if task.phase == "complete":
-            return TASK_COMPLETE, task
-        if task.phase == "error":
-            return TASK_ERROR, task
-        return TASK_RUNNING, task
+            return TASK_UNREADABLE, None
+        return _phase(task), task
 
     async def _inventory(self, attempt: _Attempt) -> Optional[AttemptState]:
         """Inventory the folder, after the checks that end the attempt: its
@@ -1619,7 +1625,9 @@ class InboxService:
                 continue
             settled[f.id] = (mime, kind)
         to_record: list[tuple[str, CloudEntry, ManifestFile, Optional[str], str]] = []
-        if manifest is not None:
+        if manifest is None:
+            foreign = [path for path, e in listing.files() if e.file_id not in mine]
+        else:
             match = match_manifest(manifest, [SeenFile(p, e.size, e.file_id) for p, e in complete
                                               if e.file_id not in others])
             named = dict(match.matched)
@@ -1773,10 +1781,7 @@ class InboxService:
         after the turn. A note whose ``confirmed`` manifest is malformed
         (``manifest`` None) never completes and is never offered to confirm."""
         now = self._now()
-        if phase != TASK_UNAVAILABLE:
-            note.task_unseen_since, note.task_ended = None, phase == TASK_COMPLETE
-        elif moment(note.task_unseen_since) is None:
-            note.task_unseen_since = now.isoformat()
+        note.saw_task(phase, now)
         if manifest is None:
             if note.confirmed is not None:
                 note.confirmable, note.fingerprint, note.listed, note.missing = False, None, "", []
@@ -1828,10 +1833,16 @@ class InboxService:
                 note.message = "the task list does not show the task: waiting for every file the manifest names"
                 return await self._wait(attempt, AttemptProblem.WAITING_LISTING, note, now,
                                         escalate_to=AttemptProblem.INCOMPLETE_LISTING,
-                                        escalate_from=moment(note.task_unseen_since))
+                                        escalate_from=min(filter(None, (moment(note.task_unseen_since),
+                                                                        moment(note.task_unread_since)))))
         if not attempt.unwanted and not any(kind is FileKind.VIDEO for _, kind in files):
             problem = _no_video_problem(files)
             return await self._wait(attempt, problem, note, now)
+        if attempt.unwanted and attempt.pikpak_task_id and not note.task_stopped(phase, now):
+            # Its end opens the PURGE: a task that still writes would fill the folder again behind it.
+            note.message = f"{TASK_STILL_RUNS}: its files go to the trash once it has stopped" if (
+                phase == TASK_RUNNING) else "nothing shows yet that the task stopped"
+            return await self._wait(attempt, AttemptProblem.WAITING_LISTING, note, now)
         kept = InventoryNote(foreign=note.foreign, foreign_ids=note.foreign_ids, confirmed=note.confirmed)
         detail = kept.text() if note.foreign_ids or note.confirmed is not None else None
         torrents = TorrentRepository(self.session)
@@ -2001,21 +2012,16 @@ class InboxService:
         """Whether the attempt's folder may be cleaned: the attempt is
         finished, no file of it is still ``inbox`` or held by an op, its
         folder is still in ``<inbox>/a``, no release of it the owner rejected
-        can still be taken back (``keeps_a_rejection``), a fresh ``stat`` shows every file
-        of it, and every foreign one an inventory saw there
-        (``foreign_ids``), elsewhere, this full listing of the folder is empty at least
-        ``EMPTY_FOLDER_GAP`` after the one at ``first_empty_at``, and, for
-        an attempt that did not complete, its task (kept or dropped) reads
-        ``complete`` or ``error`` (a task the list does not show waits:
-        ``task_not_visible``); one with no task is safe only when its note
-        proves it was never sent (``InventoryNote.never_sent``), else never
-        (``send_outcome_unknown``). Empty means the whole folder tree holds
-        no file at any depth, read by an exhaustive ``walk``: empty
-        subfolders (a multi-file torrent's own folder, its videos placed)
-        are allowed; any file, complete or not, keeps it (``not_empty``) and
-        a walk that is not exhaustive (a read failed, a page or the depth
-        limit) waits (``listing_incomplete``). The database is read before
-        the cloud. Reads only: it never trashes or deletes."""
+        can still be taken back (``keeps_a_rejection``), its task, kept or
+        dropped, writes no more (``_writes``, read once the folder may go: one
+        nothing proves stopped waits, ``task_not_visible``) and it is empty
+        (``empty_folder.look``, last: the files known to have been in it are
+        the attempt's and every foreign one an inventory saw there,
+        ``foreign_ids``).
+        An attempt that did not complete and holds no task is safe only when
+        its note proves it was never sent (``InventoryNote.never_sent``), else
+        never (``send_outcome_unknown``). The database is read before the
+        cloud. It never trashes or deletes."""
         async with self._turn():
             attempt = await self._attempt(attempt_id)
             rows = [] if attempt is None else await self.repo.files_of_attempt(attempt_id)
@@ -2028,7 +2034,7 @@ class InboxService:
         if attempt.state not in FINISHED_STATES:
             return EmptyInboxCheck(False, None, "attempt_not_finished")
         note = InventoryNote.read(attempt.problem_detail)
-        task_id = None if attempt.state is AttemptState.COMPLETE else (attempt.pikpak_task_id or note.dropped_task)
+        task_id = attempt.pikpak_task_id or note.dropped_task
         if attempt.state is not AttemptState.COMPLETE and task_id is None and not note.never_sent():
             return EmptyInboxCheck(False, None, SEND_UNKNOWN)
         if any(placement is Placement.INBOX for placement, _, _ in files):
@@ -2042,30 +2048,12 @@ class InboxService:
         # After the folder's place: one the owner trashed still ends the cleanup, so the page stops offering.
         if can_come_back:
             return EmptyInboxCheck(False, None, "rejection_can_come_back")
-        for file_id in [*(file_id for _, file_id, _ in files), *note.foreign_ids]:
-            found = await self.drive.stat(file_id)
-            if found.seen is Seen.NOT_VISIBLE:
-                return EmptyInboxCheck(False, None, "file_not_visible")
-            if found.seen is Seen.LIVE and found.entry is not None and (
-                    found.entry.parent_id == folder_id
-                    or await self.drive.is_under(file_id, folder_id) is not False):
-                return EmptyInboxCheck(False, None, "file_still_in_folder")
-        listing = await self.drive.walk(folder_id)
-        if not listing.exhaustive:
-            return EmptyInboxCheck(False, None, "listing_incomplete")
-        if listing.files():
-            return EmptyInboxCheck(False, None, "not_empty")
-        now = self._now()
-        first = utc(first_empty_at)
-        if first is None or now - first < EMPTY_FOLDER_GAP:
-            return EmptyInboxCheck(False, now if first is None else first, "empty_once")
-        if task_id is not None:
-            task = await self.drive.task(task_id)
-            if task is None:
-                return EmptyInboxCheck(False, None, TASK_NOT_VISIBLE)
-            if task.phase not in (TASK_COMPLETE, TASK_ERROR):
-                return EmptyInboxCheck(False, None, "task_running")
-        return EmptyInboxCheck(True, now, "empty_twice")
+        first, now = utc(first_empty_at), self._now()
+        if gap_over(first, now) and (writes := await self._writes(attempt, task_id)) is not False:
+            return EmptyInboxCheck(False, None, TASK_NOT_VISIBLE if writes is None else TASK_WRITES)
+        found = await look(self.drive, folder_id, [*(file_id for _, file_id, _ in files), *note.foreign_ids],
+                           first_empty_at=first, now=now)
+        return EmptyInboxCheck(found.reason == EMPTY_TWICE, found.empty_at, found.reason)
 
     async def clean_inbox_folders(self, limit: int = CLEANUP_PER_TICK) -> dict[int, str]:
         """Trash the inbox folders of finished attempts that are safe to

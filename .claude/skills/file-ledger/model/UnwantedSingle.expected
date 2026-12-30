@@ -1,0 +1,9 @@
+TypeOK pass
+CompleteImpliesManifest pass
+RemovedDownloadLeavesNothing pass
+RemovalSparesOwnersFiles pass
+RemovalWaitsForTask pass
+CleanWaitsForTask pass
+CleanOnlyEmpty pass
+NeverRemovedWhileRunning fail
+NeverPurged fail

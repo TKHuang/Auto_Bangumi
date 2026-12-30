@@ -193,13 +193,14 @@ STEP_NEXT: dict[StepState, frozenset[StepState]] = {
     StepState.PENDING: frozenset(
         {StepState.SENT, StepState.VERIFIED, StepState.FAILED, StepState.SKIPPED}
     ),
-    StepState.SENT: frozenset({StepState.VERIFIED, StepState.FAILED}),
+    StepState.SENT: frozenset({StepState.VERIFIED, StepState.FAILED, StepState.SKIPPED}),
     StepState.FAILED: frozenset({StepState.SENT, StepState.SKIPPED}),
     StepState.VERIFIED: frozenset(),
     StepState.SKIPPED: frozenset(),
 }
 """``pending -> verified`` is a rerun that finds the file already where the
-step puts it; ``failed -> sent`` is the owner's retry."""
+step puts it; ``failed -> sent`` is the owner's retry; ``sent -> skipped`` is
+the owner giving up a PURGE whose trash may still land."""
 
 FINISHED_OP_STATES: frozenset[OpState] = frozenset(
     state for state, following in OP_NEXT.items() if not following

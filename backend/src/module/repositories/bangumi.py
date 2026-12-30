@@ -763,6 +763,13 @@ class BangumiRepository:
         result = await self.session.execute(stmt)
         return result.scalar_one_or_none()
 
+    async def clear_path_overrides(self, series_id: int) -> None:
+        """A new title, season or year moves the whole show: every card of it
+        follows, so none keeps a folder of its own."""
+        await self.session.execute(
+            update(Bangumi).where(Bangumi.series_id == series_id, Bangumi.path_override.is_not(None))
+            .values(path_override=None).execution_options(synchronize_session=False))
+
     async def list_by_series(
         self, series_id: int, fresh: bool = False, include_deleted: bool = False
     ) -> list[Bangumi]:

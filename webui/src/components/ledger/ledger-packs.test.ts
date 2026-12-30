@@ -971,6 +971,7 @@ describe('what given-up downloads left in the inbox', () => {
       seen_at: '2026-12-25T05:05:00',
       held: false,
       yours: false,
+      given_up: false,
       can_trash: true,
       ...overrides,
     };

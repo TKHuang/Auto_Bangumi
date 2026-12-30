@@ -15,8 +15,6 @@ from module.domain.ledger_states import OpState, Placement, Seen
 from module.domain.models.bangumi import Bangumi
 from module.domain.models.series import Series
 from module.domain.models.torrent import Torrent
-from module.domain.relocate import Relocation
-from module.services import relocate
 from module.services.downloader.cloud_drive import WriteOutcomeUnknown
 from module.services.identity_resolver import resolve_series_for_rss
 from module.services.ledger_ops import Result
@@ -24,7 +22,13 @@ from module.services.relocate import RelocateService
 from tests.fake_drive import Crash
 from tests.inbox_helpers import LIBRARY, ledger_session
 from tests.ledger_ops_helpers import MKV
-from tests.test_ledger.test_relocate import SEASON_2, Mover, _mover, _stopped_on_a_name
+from tests.test_ledger.test_relocate import (
+    SEASON_2,
+    Mover,
+    _mover,
+    _stopped_on_a_name,
+    clean_old_folder,
+)
 from tests.tidy_helpers import SEASON
 
 EP3 = "[A] Show - 03 [1080p].mkv"
@@ -422,13 +426,7 @@ class TestAnOldFolderIsTrashedOnceItReadsSo:
         assert (await ow.relocates())[0].state is OpState.COMMITTED
         return _folder(ow, TestAnOldFolderIsTrashedOnceItReadsSo.SHOW)
 
-    @staticmethod
-    async def clean(ow: Mover) -> str:
-        await ow.run(relocate, "clean_old_folders", ow.session, ow.drive, library_path=LIBRARY)
-        (op,) = await ow.relocates()
-        rel = Relocation.read(op.relocation)
-        assert rel is not None and rel.cleanup is not None
-        return rel.cleanup
+    clean = staticmethod(clean_old_folder)
 
     @staticmethod
     def trashes(ow: Mover, folder: str) -> int:

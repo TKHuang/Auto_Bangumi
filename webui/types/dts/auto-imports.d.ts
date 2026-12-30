@@ -55,6 +55,7 @@ declare global {
   const blockReason: typeof import('../../src/utils/ledger').blockReason
   const bucketOf: typeof import('../../src/utils/ledger').bucketOf
   const byDownload: typeof import('../../src/utils/ledger-pack').byDownload
+  const canGiveUp: typeof import('../../src/utils/ledger').canGiveUp
   const canPutBack: typeof import('../../src/utils/ledger').canPutBack
   const canReplace: typeof import('../../src/utils/ledger-pack').canReplace
   const canWriteMikan: typeof import('../../src/utils/mikan').canWriteMikan
@@ -120,6 +121,7 @@ declare global {
   const keptOver: typeof import('../../src/utils/ledger').keptOver
   const lacksNone: typeof import('../../src/utils/ledger-pack').lacksNone
   const languageKey: typeof import('../../src/utils/mikan').languageKey
+  const leftLines: typeof import('../../src/utils/ledger').leftLines
   const mapActions: typeof import('pinia').mapActions
   const mapGetters: typeof import('pinia').mapGetters
   const mapState: typeof import('pinia').mapState

@@ -80,6 +80,8 @@ class Relocation:
     dst: Place
     slots: tuple[SlotMove, ...]
     clears_path_override: bool
+    """The title, season or year changes: every card of the show follows, so
+    no pinned folder stays."""
     cleanup: Optional[str] = None
     """None until the commit; then ``pending...`` while an old folder is
     still to be looked at or read back (``services/relocate.py``
@@ -89,6 +91,9 @@ class Relocation:
     """The old show folder, by its ID, when the title or the year changed:
     noted before the Season folder in it goes to the trash, which is the last
     read that tells it."""
+    empty_at: Optional[str] = None
+    """When the old folder the cleanup is at was first found empty (ISO, UTC);
+    None before that and for the next folder."""
 
     @property
     def moves_folder(self) -> bool:
@@ -129,6 +134,7 @@ class Relocation:
                 clears_path_override=bool(raw["clears_path_override"]),
                 cleanup=None if raw.get("cleanup") is None else str(raw["cleanup"]),
                 show_folder_id=None if raw.get("show_folder_id") is None else str(raw["show_folder_id"]),
+                empty_at=None if raw.get("empty_at") is None else str(raw["empty_at"]),
             )
         except (ValueError, KeyError, TypeError, AttributeError):
             return None

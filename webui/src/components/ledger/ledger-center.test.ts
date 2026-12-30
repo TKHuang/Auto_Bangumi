@@ -423,7 +423,7 @@ describe('ledger version center', () => {
     await click(wrapper, 'results-attention');
     expect(wrapper.find('[data-testid="retry-subtitles"]').exists()).toBe(true);
     expect(wrapper.get('[data-testid="subtitle-reason"]').text()).toBe(
-      'PikPak 明确拒绝了这次搬移。'
+      'PikPak 明确拒绝了这次更改。'
     );
   });
 });

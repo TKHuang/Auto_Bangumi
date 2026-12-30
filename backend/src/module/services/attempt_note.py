@@ -54,6 +54,18 @@ made left the folder or the drive."""
 TASK_STILL_RUNS = "the task still runs"
 """How the message begins while the inventory waits for a running task."""
 
+TASK_COMPLETE = "complete"
+TASK_ERROR = "error"
+TASK_RUNNING = "running"
+TASK_UNLISTED = "unlisted"
+TASK_UNREADABLE = "unreadable"
+"""What one read of the task list said of an attempt's task: ``complete``,
+``error``, ``running`` (pending or running), ``unlisted`` (the list was read
+and leaves it out) or ``unreadable`` (the list could not be read)."""
+TASK_GONE_PATIENCE = timedelta(minutes=30)
+"""How long a task may be missing from the task list (which lags 1–2 minutes)
+before it counts as stopped."""
+
 
 def utc(moment: Optional[datetime]) -> Optional[datetime]:
     """SQLite gives datetimes back naive; they are UTC."""
@@ -97,10 +109,12 @@ def _is_text_list(value: object) -> bool:
 @dataclass(frozen=True)
 class Offer:
     """The files the owner may confirm are all of a download, ``(path, size)``
-    each, and the fingerprint of the listing that showed them."""
+    each, their cloud file IDs, and the fingerprint of the listing that showed
+    them."""
 
     fingerprint: str
     files: list[tuple[str, int]]
+    file_ids: tuple[str, ...]
 
 
 @dataclass
@@ -157,10 +171,12 @@ class InventoryNote:
     """By cloud file ID: when each recorded required file of the complete
     task first read gone, since it last read otherwise."""
     task_unseen_since: Optional[str] = None
-    """When the inventory first found the task list without the task (or
-    unreadable), since it last listed it; while ``downloading``, when the
-    task list first left the task out while its root was not live in the
-    folder, since it last listed the task or the root read live there."""
+    """When a read of the task list first left the task out, since it last
+    listed it; while ``downloading``, since it last listed the task or its
+    root read ready in the folder."""
+    task_unread_since: Optional[str] = None
+    """When the task list first could not be read, since it last listed the
+    task: it proves nothing of the task."""
     left_inbox: list[str] = field(default_factory=list)
     """``foreign`` paths a later look found no longer in the inbox
     (``services/inbox_survey.py``)."""
@@ -192,6 +208,34 @@ class InventoryNote:
     trashed or gone: the next pass only reads it again, never trashes it
     again blindly."""
 
+    def saw_task(self, phase: str, now: datetime) -> bool:
+        """Keep what one read of the task list (``phase``) said of the task;
+        whether the note changed."""
+        before = (self.task_unseen_since, self.task_unread_since, self.task_ended)
+        if phase == TASK_UNLISTED:
+            if moment(self.task_unseen_since) is None:
+                self.task_unseen_since = now.isoformat()
+        elif phase == TASK_UNREADABLE:
+            if moment(self.task_unread_since) is None:
+                self.task_unread_since = now.isoformat()
+        else:
+            self.task_unseen_since = self.task_unread_since = None
+            self.task_ended = phase != TASK_RUNNING
+        return before != (self.task_unseen_since, self.task_unread_since, self.task_ended)
+
+    def task_stopped(self, phase: str, now: datetime) -> Optional[bool]:
+        """Whether the task writes no more, by the last read of the task list
+        (``phase``, which ``saw_task`` kept): the one rule for every end that
+        rests on it. A listed task says it itself. One the list leaves out has
+        stopped when an earlier read showed it ended, or once it has been
+        missing ``TASK_GONE_PATIENCE``. None: nothing proves it yet."""
+        if phase == TASK_RUNNING:
+            return False
+        if phase in (TASK_COMPLETE, TASK_ERROR) or self.task_ended or self.unmatched_complete_since is not None:
+            return True
+        since = moment(self.task_unseen_since)
+        return True if phase == TASK_UNLISTED and since is not None and now - since >= TASK_GONE_PATIENCE else None
+
     def assigned(self) -> Optional[float]:
         """``assigned_episode`` as a number above 0; None when unset or not one."""
         try:
@@ -222,13 +266,14 @@ class InventoryNote:
             rows = json.loads(self.listed)
         except ValueError:
             return None
-        offered = []
+        offered, ids = [], []
         for row in rows if isinstance(rows, list) else ():
             if not (isinstance(row, list) and len(row) == 4 and isinstance(row[0], str)
                     and type(row[2]) is int and row[3] is True):
                 return None
             offered.append((row[0], row[2]))
-        return Offer(self.fingerprint, offered) if offered else None
+            ids.append(row[1])
+        return Offer(self.fingerprint, offered, tuple(ids)) if offered else None
 
     def foreign_files(self) -> list[tuple[str, Optional[int]]]:
         """``(path, size)`` of each file the last inventory saw in the folder
@@ -397,15 +442,18 @@ def withdrawn_note(why: str) -> InventoryNote:
 
 def unwanted_needs_owner(attempt: DownloadAttempt, now: datetime) -> bool:
     """Whether a download nobody wants any more (``unwanted``) waits for the
-    owner: it cannot end by itself (a problem no later check settles, or it
-    goes on longer than ``UNWANTED_PATIENCE``), or it ended with files it
-    could not tell are its own, which stay."""
+    owner: it cannot end by itself (a problem no later check settles, files
+    nothing proves its own, or it goes on longer than ``UNWANTED_PATIENCE``),
+    or it ended with files it could not tell are its own, which stay."""
     state = AttemptState(attempt.state)
     if state is AttemptState.FAILED:
         return attempt.problem == AttemptProblem.UNMATCHED_FILES
     if state not in LIVE_ATTEMPT_STATES:
         return False
     if attempt.problem not in (None, AttemptProblem.WAITING_LISTING, AttemptProblem.MANIFEST_MISSING):
+        return True
+    offer = confirm_offer(attempt)
+    if offer is not None and not proven_offer(offer, attempt.root_file_id):
         return True
     return now - utc(attempt.created_at) > UNWANTED_PATIENCE
 
@@ -448,6 +496,21 @@ def confirm_offer(attempt: _Waiting) -> Optional[Offer]:
     if attempt.problem != AttemptProblem.MANIFEST_MISSING:
         return None
     return listing_offer(attempt)
+
+
+def proven_offer(offer: Offer, root_file_id: Optional[str]) -> bool:
+    """Whether the task itself proves the offered files the download's: it is
+    one file, the very one the task names as its root, by ID. Of a folder the
+    task names the folder alone, and a file someone put in it reads the same
+    as one the task wrote; the sizes adding up proves nothing of it."""
+    return offer.file_ids == (root_file_id,)
+
+
+def name_in_folder(attempt: DownloadAttempt) -> str:
+    """What the download's files say it is called, where no manifest names
+    it: the one entry at the top of its folder; "" for none or several."""
+    tops = {path.split("/", 1)[0] for path, _, _ in inbox_foreign(attempt)}
+    return tops.pop() if len(tops) == 1 else ""
 
 
 def inbox_foreign(attempt: DownloadAttempt) -> list[tuple[str, Optional[int], Optional[str]]]:

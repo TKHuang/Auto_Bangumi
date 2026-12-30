@@ -13,10 +13,17 @@
    may place a new episode; the owner may move the new Season folder out of
    its path (a move into it and the commit first read it up its chain:
    destination_moved); the owner may retry or roll back a stopped op.
-   After the commit, the cleanup trashes the old Season folder only when a
-   full walk finds no file in it, and notes it trashed only once a read shows
+   After the commit, the cleanup trashes the old Season folder only when two
+   looks a day apart found no file in it (services/empty_folder.py, the rule
+   an inbox folder goes by), and notes it trashed only once a read shows
    it so (the trash may land late or never); the old show folder then goes
-   the same way. A series without a Mikan id is unique by its identity
+   the same way. The owner may put a file of their own into that folder until
+   the trash is sent, and one listing PikPak calls complete may leave it out
+   (the model assumes PikPak never does so for a whole day). A file that
+   arrives after the second look goes with the folder: PikPak has no
+   conditional trash. So does one that arrived after the first look and that
+   the second leaves out (LATE_UNSEEN TRUE, an accepted finding): no read
+   shows it before the trash. A series without a Mikan id is unique by its identity
    (normalized title, season, cour): the series' row has the old one until
    the commit, and the op's relocation holds the new one (series.py
    get_by_fallback, identity_holder), so a feed item of either (Feed) finds
@@ -27,8 +34,9 @@
    Not modelled (tests/test_ledger/test_relocate.py covers them): an old
    video the owner bound (its confirmed season scope, and the rollback of one
    the op put in the new folder), the cleanup's path check of the old folder
-   (kept:moved) and its pending:trash_sent mark kept across reads that tell
-   nothing. *)
+   (kept:moved), its pending:trash_sent mark kept across reads that tell
+   nothing, the read by its ID of each file the ledger knew there, and an old
+   folder the show is edited back to (kept:in_ledger). *)
 EXTENDS Naturals, Sequences, FiniteSets
 
 CONSTANTS
@@ -39,6 +47,8 @@ CONSTANTS
     TIDY_GATED,    \* the tidy leaves a series with an unfinished RELOCATE alone (TidyService's series gate)
     PER_FILE_COMP, \* strawman: the other kinds' compensations (KindRules), one step per file from its first step, later file first
     CLEAN_UNWALKED, \* strawman: the cleanup trashes the old Season folder without a full walk
+    CLEAN_ONE_LOOK, \* strawman (before 2026-12-30): one empty listing is enough
+    LATE_UNSEEN,   \* TRUE: the second listing, too, may leave out a file, one that arrived after the first look
     PREP_NEW_NAMES, \* strawman (before 9582763b): phase 1 names each file its new name in prepared/
     IDENTITY_UNHELD, \* strawman (before 2026-12-30): the new identity is neither checked at the open nor held until the end
     CLEAN_UNREAD,  \* strawman (before 2026-12-30, the old show folder): a sent trash is noted as done
@@ -76,7 +86,7 @@ Forward ==
 N == Len(Forward)
 
 VARIABLES
-    loc,        \* each file's place in the cloud; "X" the owner's file, "T" the tidy's new episode
+    loc,        \* each file's place in the cloud; "X" the owner's file, "T" the tidy's new episode, "O" the owner's in the old folder
     inflight,   \* a write PikPak accepted and has not landed: the place it goes, or <<>>
     step,       \* forward step states
     comp,       \* compensation steps (a sequence of [f, from, to, st])
@@ -88,7 +98,8 @@ VARIABLES
     dropped,    \* the owner dropped a file
     tidied,     \* the tidy placed the new episode
     away,       \* the series' file the owner moved out of the library, or ""
-    cleanup,    \* what is noted of the old Season folder: "none" "sent" "kept" "trashed"
+    cleanup,    \* what is noted of the old Season folder: "none" "empty_once" "sent" "kept" "trashed"
+    omitted,    \* a listing PikPak called complete left a file out
     old,        \* that folder in the cloud: "live", "sent" (its trash is accepted), "gone"
     other,      \* the identity another series was made with: "none" "old" "new"
     binned,     \* the files that were in the old Season folder when it was trashed
@@ -96,11 +107,11 @@ VARIABLES
     intoMoved   \* a move into the new Season folder was sent after it left its path
 
 vars == <<loc, inflight, step, comp, opState, stopCode, stopHolder, rule, keys, dropped, tidied, away,
-          cleanup, old, other, binned, newMoved, intoMoved>>
+          cleanup, omitted, old, other, binned, newMoved, intoMoved>>
 ops == <<step, comp, opState, stopCode, stopHolder, rule, keys>>
-world == <<dropped, tidied, away, cleanup, old, other, binned, newMoved, intoMoved>>
+world == <<dropped, tidied, away, cleanup, omitted, old, other, binned, newMoved, intoMoved>>
 
-All == Files \cup {"X", "T"}
+All == Files \cup {"X", "T", "O"}
 Absent == <<"", "">>
 
 Init ==
@@ -112,7 +123,7 @@ Init ==
     /\ stopCode = "" /\ stopHolder = ""
     /\ rule = "old" /\ keys = "old"
     /\ dropped = FALSE /\ tidied = FALSE /\ away = ""
-    /\ cleanup = "none" /\ old = "live" /\ other = "none" /\ binned = {}
+    /\ cleanup = "none" /\ omitted = FALSE /\ old = "live" /\ other = "none" /\ binned = {}
     /\ newMoved = FALSE /\ intoMoved = FALSE
 
 HolderOf(p, f) == {g \in All \ {f} : loc[g] = p}
@@ -177,7 +188,8 @@ Work ==
             /\ UNCHANGED <<opState, stopCode, stopHolder>>
     /\ intoMoved' = (intoMoved \/ (step'[Next1] = "sent" /\ step[Next1] = "pending" /\ newMoved
                                    /\ IntoNew(Forward[Next1].to)))
-    /\ UNCHANGED <<loc, comp, rule, keys>> /\ UNCHANGED <<dropped, tidied, away, cleanup, old, other, binned, newMoved>>
+    /\ UNCHANGED <<loc, comp, rule, keys>>
+    /\ UNCHANGED <<dropped, tidied, away, cleanup, omitted, old, other, binned, newMoved>>
 
 \* PikPak runs an accepted move; onto a taken name it lands as "(1)".
 Land(f) ==
@@ -288,7 +300,8 @@ Drop ==
     /\ ~dropped /\ opState \in {"planned", "running", "needs_owner"}
     /\ \E f \in Files : HolderOf(NewPos(f), "X") = {} /\ loc' = [loc EXCEPT !["X"] = NewPos(f)]
     /\ dropped' = TRUE
-    /\ UNCHANGED <<inflight>> /\ UNCHANGED ops /\ UNCHANGED <<tidied, away, cleanup, old, other, binned, newMoved, intoMoved>>
+    /\ UNCHANGED <<inflight>> /\ UNCHANGED ops
+    /\ UNCHANGED <<tidied, away, cleanup, omitted, old, other, binned, newMoved, intoMoved>>
 
 \* The owner moves one of the series' files out of the library before the
 \* commit (no move of it in flight: PikPak would then land that move after).
@@ -298,7 +311,8 @@ MoveAway ==
         /\ inflight[f] = <<>>
         /\ loc' = [loc EXCEPT ![f] = AwayPos(f)]
         /\ away' = f
-    /\ UNCHANGED <<inflight>> /\ UNCHANGED ops /\ UNCHANGED <<dropped, tidied, cleanup, old, other, binned, newMoved, intoMoved>>
+    /\ UNCHANGED <<inflight>> /\ UNCHANGED ops
+    /\ UNCHANGED <<dropped, tidied, cleanup, omitted, old, other, binned, newMoved, intoMoved>>
 
 \* The owner moves the new Season folder, files and all, out of the path the
 \* edit names before the commit (no move into it in flight).
@@ -306,7 +320,8 @@ MoveNew ==
     /\ ~newMoved /\ Unfinished
     /\ \A f \in Files : ~IntoNew(inflight[f])
     /\ newMoved' = TRUE
-    /\ UNCHANGED <<loc, inflight, intoMoved>> /\ UNCHANGED ops /\ UNCHANGED <<dropped, tidied, away, cleanup, old, other, binned>>
+    /\ UNCHANGED <<loc, inflight, intoMoved>> /\ UNCHANGED ops
+    /\ UNCHANGED <<dropped, tidied, away, cleanup, omitted, old, other, binned>>
 
 \* The tidy places a new episode into the Season folder the rule names now.
 TidyPlace ==
@@ -316,17 +331,34 @@ TidyPlace ==
        /\ HolderOf(p, "T") = {}
        /\ loc' = [loc EXCEPT !["T"] = p]
     /\ tidied' = TRUE
-    /\ UNCHANGED <<inflight>> /\ UNCHANGED ops /\ UNCHANGED <<dropped, away, cleanup, old, other, binned, newMoved, intoMoved>>
+    /\ UNCHANGED <<inflight>> /\ UNCHANGED ops
+    /\ UNCHANGED <<dropped, away, cleanup, omitted, old, other, binned, newMoved, intoMoved>>
 
-\* After the commit (clean_old_folders): a full walk of the old Season folder,
-\* .versions/ too; empty, its trash is noted as sent, then sent once; else it
-\* is kept for good. A read then says how it ended: still live, it is kept.
+\* The owner puts a file of their own into the old Season folder, or had one
+\* there: any time until its trash is sent.
+DropOld ==
+    /\ opState = "committed" /\ ~SAME_FOLDER /\ old = "live" /\ cleanup \in {"none", "empty_once"}
+    /\ loc["O"] = Absent
+    /\ loc' = [loc EXCEPT !["O"] = <<Old, "mine">>]
+    /\ UNCHANGED <<inflight>> /\ UNCHANGED ops /\ UNCHANGED world
+
+\* After the commit (clean_old_folders): one look at the old Season folder,
+\* .versions/ too. A file it shows keeps the folder for good; found empty
+\* twice, its trash is noted as sent, then sent once. The first look may leave
+\* out what is there, the second only what came after a first that did not
+\* (LATE_UNSEEN). A read then says how the trash ended: still live, the folder
+\* is kept.
 InOld == {g \in All : loc[g][1] \in {Old, OldShelf}}
 Clean ==
-    /\ opState = "committed" /\ cleanup = "none" /\ ~SAME_FOLDER
-    /\ IF CLEAN_UNWALKED \/ InOld = {}
-       THEN cleanup' = "sent" /\ old' = "sent"
-       ELSE cleanup' = "kept" /\ UNCHANGED old
+    /\ opState = "committed" /\ cleanup \in {"none", "empty_once"} /\ ~SAME_FOLDER
+    /\ \E misses \in IF omitted \/ InOld = {} \/ (cleanup = "empty_once" /\ ~LATE_UNSEEN)
+                      THEN {FALSE} ELSE BOOLEAN :
+        /\ omitted' = (omitted \/ misses)
+        /\ IF ~CLEAN_UNWALKED /\ ~misses /\ InOld # {}
+           THEN cleanup' = "kept" /\ UNCHANGED old
+           ELSE IF CLEAN_UNWALKED \/ CLEAN_ONE_LOOK \/ cleanup = "empty_once"
+           THEN cleanup' = "sent" /\ old' = "sent"
+           ELSE cleanup' = "empty_once" /\ UNCHANGED old
     /\ UNCHANGED <<loc, inflight>> /\ UNCHANGED ops
     /\ UNCHANGED <<dropped, tidied, away, other, binned, newMoved, intoMoved>>
 
@@ -334,13 +366,13 @@ LandTrash ==
     /\ old = "sent"
     /\ old' = "gone" /\ binned' = InOld
     /\ UNCHANGED <<loc, inflight>> /\ UNCHANGED ops
-    /\ UNCHANGED <<dropped, tidied, away, cleanup, other, newMoved, intoMoved>>
+    /\ UNCHANGED <<dropped, tidied, away, cleanup, omitted, other, newMoved, intoMoved>>
 
 ReadTrash ==
     /\ cleanup = "sent"
     /\ cleanup' = IF old = "gone" \/ CLEAN_UNREAD THEN "trashed" ELSE "kept"
     /\ UNCHANGED <<loc, inflight>> /\ UNCHANGED ops
-    /\ UNCHANGED <<dropped, tidied, away, old, other, binned, newMoved, intoMoved>>
+    /\ UNCHANGED <<dropped, tidied, away, omitted, old, other, binned, newMoved, intoMoved>>
 
 \* A feed item of an identity (resolve_series_for_rss): the series that has
 \* it, or is being moved to it, is found; else another series is made. An
@@ -351,11 +383,11 @@ Feed ==
         /\ IDENTITY_UNHELD \/ ~Unfinished
         /\ other' = id
     /\ UNCHANGED <<loc, inflight>> /\ UNCHANGED ops
-    /\ UNCHANGED <<dropped, tidied, away, cleanup, old, binned, newMoved, intoMoved>>
+    /\ UNCHANGED <<dropped, tidied, away, cleanup, omitted, old, binned, newMoved, intoMoved>>
 
 Next ==
     \/ Open \/ Start \/ Work \/ Commit \/ HoldCommit \/ Retry \/ Rollback \/ CompWork \/ RetryComp \/ RolledBack
-    \/ Drop \/ MoveAway \/ MoveNew \/ TidyPlace \/ Clean \/ LandTrash \/ ReadTrash \/ Feed
+    \/ Drop \/ MoveAway \/ MoveNew \/ TidyPlace \/ DropOld \/ Clean \/ LandTrash \/ ReadTrash \/ Feed
     \/ \E f \in Files : Land(f) \/ Unconfirmed(f)
 
 Spec == Init /\ [][Next]_vars
@@ -412,6 +444,7 @@ NeverMovedElsewhere == ~(opState = "needs_owner" /\ stopCode = "moved_elsewhere"
 NeverUnconfirmed == ~(opState = "needs_owner" /\ stopCode = "write_unconfirmed")
 NeverCleaned == cleanup # "trashed"
 NeverTrashNotTaken == ~(cleanup = "kept" /\ old = "sent")
+NeverKeptAtTheSecondLook == ~(cleanup = "kept" /\ omitted)
 NeverOldIdentityFree == ~(opState = "committed" /\ other = "old")
 NeverDestinationMoved == ~(opState = "needs_owner" /\ stopCode = "destination_moved")
 

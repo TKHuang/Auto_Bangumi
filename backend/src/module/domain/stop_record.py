@@ -14,7 +14,8 @@ A step:
   subtitle, which is not required, is ``subtitle_failed: <code>: <what>``;
 * sent: ``<writes>`` (``Writes``), or ``owner retry after: <detail>`` until
   its next write or stop;
-* skipped: ``<code>: <what>; left to the owner``.
+* skipped: ``<code>: <what>; left to the owner`` (``given_up``: the owner gave
+  the op up, ``detail_says_given_up``).
 
 An op: ``step <seq>: <what>``; for a write the database did not keep after
 the step read its file in place,
@@ -51,6 +52,8 @@ LEDGER_WRITE_LOST = "ledger_write_lost"
 write (``LedgerWriteLost``, or ``StaleDataError`` of a row the session
 flushed): the files are where the last read found them, only their record
 is missing. A step it stopped in stays ``sent``, so the op is only retried."""
+GIVEN_UP = "given_up"
+"""A step's skip code: the owner gave up the PURGE that was to trash its file."""
 UNSUPPORTED = "unsupported_action"
 WRITE_REFUSED = "write_refused"
 EVERY_WRITE_REFUSED = "every_write_refused"
@@ -392,6 +395,11 @@ def read_op(error_code: Optional[str], error_detail: Optional[str]) -> OpStop:
 def detail_says_name_taken() -> ColumnElement[bool]:
     """A required step that stopped ``name_taken``."""
     return LedgerStep.detail.startswith(f"{NAME_TAKEN}: ", autoescape=True)
+
+
+def detail_says_given_up() -> ColumnElement[bool]:
+    """A skipped step whose file the owner's ``discard`` left to them."""
+    return LedgerStep.detail.startswith(f"{GIVEN_UP}: ", autoescape=True)
 
 
 def detail_says_subtitle_failed() -> ColumnElement[bool]:

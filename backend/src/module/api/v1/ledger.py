@@ -25,7 +25,11 @@ answer per pack with each replaced episode's in ``followups``,
 download, ``services/inbox_leftovers.py``). The last two say how many of
 the files they named are in the trash (``trashed``), decided and on their
 way (``leaving``, finished by a tick) and refused (``stopped``, under Needs
-you); a count of 0 is left out. Never 401 but for the login.
+you); a count of 0 is left out. So do ``confirm-files``, ``recheck`` and
+``abandon`` of a download whose card went with its files. ``discard`` of a
+stopped deletion names the files that stay (``left``: ``name``, ``folder``,
+``read``, ``may_go``; ``LeftFile`` in ``services/ledger_executor.py``).
+Never 401 but for the login.
 """
 
 from __future__ import annotations
@@ -360,8 +364,9 @@ async def attention(session: AsyncSession = Depends(get_db_session)):
 @router.post("/ops/{op_id}/{action}")
 async def answer_op(op_id: int, action: Literal["retry", "rollback", "discard"],
                     session: AsyncSession = Depends(get_db_session)):
-    """``discard`` keeps the file that holds the official name and trashes the
-    stopped PLACE's download (``LedgerOps.discard``)."""
+    """``discard`` ends a stopped op the owner gives up: of a PLACE, the file
+    that holds the official name is kept and the download trashed; of a
+    PURGE, what is not in the trash yet stays (``LedgerOps.discard``)."""
     if action == "discard":
         return await _answer(session, action, lambda ledger: ledger.ops.discard(op_id))
     method = "retry" if action == "retry" else "rollback"

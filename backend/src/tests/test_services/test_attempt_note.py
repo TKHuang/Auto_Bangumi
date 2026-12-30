@@ -92,7 +92,7 @@ def test_still_running(state, problem, detail, running):
 
 LISTED = json.dumps([["Show/01.mkv", "F1", 700, True]])
 CONFIRMABLE = {"confirmable": True, "listed": LISTED, "fingerprint": hashlib.sha256(LISTED.encode()).hexdigest()}
-OFFER = Offer(CONFIRMABLE["fingerprint"], [("Show/01.mkv", 700)])
+OFFER = Offer(CONFIRMABLE["fingerprint"], [("Show/01.mkv", 700)], ("F1",))
 PARTIAL = json.dumps([["Show/01.mkv", "F1", 700, False]])
 
 

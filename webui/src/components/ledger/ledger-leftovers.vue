@@ -113,7 +113,13 @@ function about(file: InboxLeftover) {
               {{ $t('ledger.leftover.held') }}
             </span>
             <span v-if="file.yours" class="lg-file__meta">
-              {{ $t('ledger.leftover.yours') }}
+              {{
+                $t(
+                  file.given_up
+                    ? 'ledger.leftover.given_up'
+                    : 'ledger.leftover.yours'
+                )
+              }}
             </span>
           </div>
           <button

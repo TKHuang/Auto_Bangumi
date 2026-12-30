@@ -252,6 +252,23 @@ async def _files_go(session: AsyncSession, member_ids: Collection[int]) -> None:
             if m.torrent_id is not None and m.hold_reason is None and not m.file_gone])
 
 
+async def count_cards_downloads(session: AsyncSession, card_ids: Collection[int]) -> int:
+    """``count_removal`` of every torrent of these cards."""
+    return await count_removal(session, await _torrents_of(session, card_ids), card_ids)
+
+
+async def count_removal(session: AsyncSession, torrents: Sequence[Torrent], card_ids: Collection[int]) -> int:
+    """How many downloads ``decide_removal`` of the same would take away now:
+    the number the owner sees before they decide. A download given up before
+    PikPak heard of it has no files and is not counted."""
+    shown = [t for t in torrents if not TorrentRepository.is_excluded(t)]
+    if not ledger_enabled(settings):
+        mine, _ = await _downloader_share(session, shown, card_ids)
+        return len({t.hash for t in mine})
+    live, _, of, _ = await _ledger_share(session, [t.id for t in torrents], [t.id for t in shown])
+    return len({a.torrent_id for a in live if not surely_unsent(a)} | (of & {t.id for t in shown}))
+
+
 async def _decide_ledger(
     session: AsyncSession, torrent_ids: Sequence[int], shown: Sequence[int]
 ) -> tuple[Owed, set[int], list[int]]:
@@ -260,8 +277,8 @@ async def _decide_ledger(
     only a download of it that still runs is given up."""
     repo = LedgerRepository(session)
     running: list[int] = []
-    taken: set[Optional[int]] = set()
-    for attempt in await repo.live_attempts(torrent_ids):
+    live, files, taken, members = await _ledger_share(session, torrent_ids, shown)
+    for attempt in live:
         taken.add(attempt.torrent_id)
         if surely_unsent(attempt):
             await repo.advance_attempt(
@@ -271,16 +288,23 @@ async def _decide_ledger(
         else:
             await repo.unwant(attempt.id)
             running.append(attempt.id)
-    ops = _ledger_ops(session)
-    files = await purgeable_files(session, ops.drive.account_key, shown)
-    taken |= set((await session.execute(
+    op_id = await _ledger_ops(session).purge_in_turn(files)
+    return Owed(op_id=op_id, attempts=tuple(running)), {t for t in shown if t in taken}, members
+
+
+async def _ledger_share(
+    session: AsyncSession, torrent_ids: Sequence[int], shown: Sequence[int]
+) -> tuple[list[DownloadAttempt], list[CloudFile], set[Optional[int]], list[int]]:
+    """What goes of these torrents with PikPak: their live downloads, the
+    ledger's files of the ``shown`` ones, and the torrents and versions those
+    files are of."""
+    live = await LedgerRepository(session).live_attempts(torrent_ids)
+    files = await purgeable_files(session, ledger_drive(settings).account_key, shown)
+    of = set((await session.execute(
         select(DownloadAttempt.torrent_id).where(DownloadAttempt.id.in_({f.attempt_id for f in files})))).scalars())
     bound = (await session.execute(
         select(SlotMember.id, SlotMember.torrent_id).where(SlotMember.file_ref.in_({f.id for f in files})))).all()
-    taken |= {torrent_id for _, torrent_id in bound}
-    op_id = await ops.purge_in_turn(files)
-    return (Owed(op_id=op_id, attempts=tuple(running)), {t for t in shown if t in taken},
-            [member_id for member_id, _ in bound])
+    return live, files, of | {torrent_id for _, torrent_id in bound}, [member_id for member_id, _ in bound]
 
 
 def _ledger_ops(session: AsyncSession) -> LedgerOps:
@@ -293,14 +317,22 @@ async def _decide_downloader(
 ) -> tuple[Owed, set[int], list[int]]:
     """What is owed, the torrents that were sent and whose files go, and the
     versions they are. ``arrived``: qBittorrent was just seen holding them."""
-    known = [t for t in torrents if t.hash]
-    shared = await TorrentRepository(session).get_hashes_owned_elsewhere([t.hash for t in known], set(card_ids))
-    mine = [t for t in known if t.hash not in shared]
+    mine, shared = await _downloader_share(session, torrents, card_ids)
     await _owe(session, mine, arrived=arrived)
     await TorrentRepository(session).nothing_to_settle([t.id for t in mine])
     members = await EpisodeVersionRepository(session).member_ids([t.id for t in mine])
     return (Owed(hashes=tuple(dict.fromkeys(t.hash for t in mine)), other_cards=len(shared)),
             {t.id for t in mine if t.downloaded or t.state is TorrentState.DOWNLOADING}, members)
+
+
+async def _downloader_share(
+    session: AsyncSession, torrents: Sequence[Torrent], card_ids: Collection[int]
+) -> tuple[list[Torrent], set[str]]:
+    """Of these torrents those that go with qBittorrent, and the hashes that
+    stay because a card outside ``card_ids`` has them too."""
+    known = [t for t in torrents if t.hash]
+    shared = await TorrentRepository(session).get_hashes_owned_elsewhere([t.hash for t in known], set(card_ids))
+    return [t for t in known if t.hash not in shared], shared
 
 
 async def _owe(session: AsyncSession, torrents: Sequence[Torrent], *, arrived: bool = False) -> None:

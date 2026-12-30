@@ -122,6 +122,7 @@ export interface MikanSubgroup {
   ab_source_type: SourceKind;
   ab_active: boolean;
   ab_unsubscribed: boolean;
+  /** Downloads an unsubscribe of this subgroup that keeps no card takes away. */
   ab_owned_torrent_count: number;
   /** What an unsubscribe of this subgroup acts on, as this page shows it. */
   ab_shown: Shown;
@@ -140,7 +141,7 @@ export interface MikanDetail {
   mikan_url: string;
   rss_url: string;
   mikan_subscribed: boolean;
-  ab_rules: (AbRule & { owned_torrent_count: number })[];
+  ab_rules: AbRule[];
   subgroups: MikanSubgroup[];
 }
 
@@ -199,7 +200,7 @@ export interface SubscriptionSource {
   shared_bangumis: SharedBangumi[];
   /** The card and feed as this answer shows them: send it with the unsubscribe. */
   shown: Shown;
-  /** Torrents whose files go when the card is not kept. */
+  /** Downloads taken away with their files when the card is not kept. */
   owned_torrent_count: number;
   deleted: boolean;
   pending_review: boolean;

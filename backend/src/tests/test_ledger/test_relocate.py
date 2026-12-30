@@ -33,6 +33,7 @@ from module.services.collector import (
     SeasonCollectorService,
 )
 from module.services.download_removal import CardsHeld, removing
+from module.services.empty_folder import gap_over
 from module.services.ledger_executor import LedgerExecutor
 from module.services.ledger_ops import Result
 from module.services.legacy_scope import approved_scope
@@ -725,6 +726,26 @@ class TestWhileItMoves:
         assert {s.season for s in (await ow.slots()).values()} == {2}
 
 
+async def clean_once(ow: Mover) -> Relocation:
+    """One pass of the old folders' cleanup, by the test's clock."""
+    await ow.run(relocate, "clean_old_folders", ow.session, ow.drive, library_path=LIBRARY, now_fn=ow.clock)
+    (op,) = await ow.relocates()
+    rel = Relocation.read(op.relocation)
+    assert rel is not None and rel.cleanup is not None
+    return rel
+
+
+async def clean_old_folder(ow: Mover) -> str:
+    """Passes until the cleanup waits for something else than the day between
+    its two looks at an empty folder."""
+    while True:
+        rel = await clean_once(ow)
+        if (not rel.cleanup.startswith("pending") or rel.empty_at is None
+                or gap_over(datetime.fromisoformat(rel.empty_at), ow.clock.at)):
+            return rel.cleanup
+        ow.clock.tick(hours=24)
+
+
 class TestOldFolderCleanup:
     @staticmethod
     async def moved(ow: Mover, **changes) -> LedgerOp:
@@ -735,11 +756,7 @@ class TestOldFolderCleanup:
         assert op.state is OpState.COMMITTED
         return op
 
-    @staticmethod
-    async def clean(ow: Mover) -> str:
-        await ow.run(relocate, "clean_old_folders", ow.session, ow.drive, library_path=LIBRARY)
-        (op,) = await ow.relocates()
-        return Relocation.read(op.relocation).cleanup
+    clean = staticmethod(clean_old_folder)
 
     @staticmethod
     def trashes(ow: Mover) -> list:
@@ -753,6 +770,19 @@ class TestOldFolderCleanup:
         assert ow.drive._stat(old).seen is Seen.TRASHED
         assert ow.folder(SEASON) is None and self.trashes(ow) == [old]
         assert await self.clean(ow) == "trashed"
+        assert self.trashes(ow) == [old]
+
+    async def test_a_folder_found_empty_is_looked_at_again_a_day_later_only(self, ow):
+        await self.moved(ow, season=2)
+        old = ow.folder(SEASON)
+        rel = await clean_once(ow)
+        assert (rel.cleanup, rel.empty_at) == ("pending:empty_once", ow.clock.at.isoformat())
+        ow.clock.tick(hours=23)
+        before = len(ow.drive.calls)
+        assert (await clean_once(ow)).cleanup == "pending:empty_once"
+        assert ow.drive.calls[before:] == [] and self.trashes(ow) == []
+        ow.clock.tick(hours=1)
+        assert (await clean_once(ow)).cleanup == "trashed"
         assert self.trashes(ow) == [old]
 
     async def test_a_file_of_the_owner_keeps_it_for_good(self, ow):

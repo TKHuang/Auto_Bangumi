@@ -4,3 +4,5 @@ NeedsOwnerHasExit pass
 NeverStoppedOnTheName fail
 NeverWaitingWithoutOfficial fail
 NeverRemoved fail
+StoppedPurgeHasExit pass
+NeverPlacedAfterGivenUp fail

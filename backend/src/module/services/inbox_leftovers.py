@@ -9,7 +9,9 @@ account, from the database alone, so each is as it was last seen
 (``seen_at``): also after a newer download came, the torrent was excluded or
 the card went. A release that still waits under its episode is shown there. The
 files in such a download's folder that are not the download's are listed as the
-owner's (``yours``): AutoBangumi trashes none of them.
+owner's (``yours``), and so is a file whose PURGE the owner gave up while it was
+in the inbox (``given_up``, ``LedgerExecutor.give_up``), until the folder is
+gone: AutoBangumi trashes none of them.
 
 ``InboxLeftovers.trash`` puts chosen leftovers of one download in the trash: one
 turn opens their PURGE, by file ID, and the op runs now and on every tick
@@ -29,7 +31,7 @@ from contextlib import asynccontextmanager
 from dataclasses import dataclass, field
 from typing import Any, Optional, Union
 
-from sqlalchemy import and_, exists, or_, select
+from sqlalchemy import ColumnElement, and_, exists, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from module.concurrency.mutation import downloader_lane, serialized
@@ -42,21 +44,25 @@ from module.domain.ledger_states import (
     OpState,
     Placement,
     Seen,
+    StepState,
 )
+from module.domain.legacy_binding import PurgeScope
 from module.domain.models.bangumi import Bangumi
 from module.domain.models.episode_version import EpisodeSlot, SlotMember
 from module.domain.models.ledger import (
     CloudFile,
     DownloadAttempt,
     LedgerOp,
+    LedgerStep,
     ManifestEntry,
     TorrentManifest,
 )
 from module.domain.models.series import Series
 from module.domain.models.torrent import Torrent
+from module.domain.stop_record import detail_says_given_up
 from module.repositories.batching import in_chunks
 from module.repositories.ledger import LedgerWriteLost
-from module.services.attempt_note import InventoryNote
+from module.services.attempt_note import InventoryNote, name_in_folder
 from module.services.download_removal import finish_ops
 from module.services.downloader.cloud_drive import DriveError
 from module.services.inbox import InboxService, folder_gone
@@ -116,9 +122,10 @@ async def leftovers(session: AsyncSession, *, account_key: Optional[str], inbox_
     for chunk in in_chunks({f.file_id for _, f in unrecorded if f.file_id is not None}):
         known |= set((await session.execute(select(CloudFile.file_id).where(CloudFile.file_id.in_(chunk)))).scalars())
     unrecorded = [(attempt, file) for attempt, file in unrecorded if file.file_id not in known]
-    if not rows and not unrecorded:
+    let_go = await _given_up(session, *mine)
+    if not rows and not unrecorded and not let_go:
         return []
-    attempts = {a.id: a for a in [*(a for _, a in rows), *(a for a, _ in unrecorded)]}
+    attempts = {a.id: a for a in [*(a for _, a in [*rows, *let_go]), *(a for a, _ in unrecorded)]}
     hashes = {a.info_hash for a in attempts.values()}
     manifests = await _manifests(session, hashes)
     names: dict[str, str] = {}
@@ -132,12 +139,12 @@ async def leftovers(session: AsyncSession, *, account_key: Optional[str], inbox_
     slots = await _by_id(session, EpisodeSlot, (f.slot_id for f, _ in rows))
 
     def item(attempt: DownloadAttempt, file: PackFile, *, own: bool, entry: Optional[ManifestEntry],
-             slot: Optional[EpisodeSlot] = None, seen_at=None) -> dict[str, Any]:
+             slot: Optional[EpisodeSlot] = None, seen_at=None, given_up: bool = False) -> dict[str, Any]:
         torrent = torrents.get(attempt.torrent_id)
         card = cards.get(torrent.bangumi_id) if torrent is not None else None
         show = shows.get(card.series_id) if card is not None else None
         # With its card gone, the release's name is what is left to tell the show by.
-        release = torrent.name if torrent is not None else names.get(attempt.info_hash, "")
+        release = torrent.name if torrent is not None else names.get(attempt.info_hash) or name_in_folder(attempt)
         return {
             "attempt_id": attempt.id, "file_id": file.file_id, "name": posixpath.basename(file.path),
             "size": file.size,
@@ -147,20 +154,40 @@ async def leftovers(session: AsyncSession, *, account_key: Optional[str], inbox_
             "episode": episode_label(slot.episode_key) if slot is not None
             else _episode(entry, release, (card.offset or 0) if card is not None else 0),
             "seen_at": seen_at.isoformat() if seen_at else None,
-            "held": file.file_id in held, "yours": not own, "can_trash": own and file.file_id is not None,
+            "held": file.file_id in held, "yours": not own or given_up, "given_up": given_up,
+            "can_trash": own and not given_up and file.file_id is not None,
         }
 
     found = []
-    for row, attempt in rows:
+    ended = {row.id for row, _ in let_go}
+    for row, attempt in [*rows, *let_go]:
         entries = manifests[attempt.info_hash]
         file = PackFile(attempt.id, row.source_rel_path or row.seen_name or "", row.size, row.file_id)
         entry = (next((e for e in entries if e.file_index == row.manifest_index), None)
                  or proven_by_hash(attempt, file, entries))
-        found.append(item(attempt, file, own=True, entry=entry, slot=slots.get(row.slot_id), seen_at=row.seen_at))
+        found.append(item(attempt, file, own=True, entry=entry, slot=slots.get(row.slot_id), seen_at=row.seen_at,
+                          given_up=row.id in ended))
     for attempt, file in unrecorded:
         entry = proven_by_hash(attempt, file, manifests[attempt.info_hash])
         found.append(item(attempt, file, own=entry is not None, entry=entry))
     return sorted(found, key=lambda f: (-f["attempt_id"], f["yours"], f["folder"], f["name"]))
+
+
+async def _given_up(session: AsyncSession, *where: ColumnElement[bool]) -> list[tuple[CloudFile, DownloadAttempt]]:
+    """The inbox files whose PURGE the owner gave up, each with its attempt:
+    those last read in the folder the PURGE found them in, not where the owner
+    took them since; none once the attempt's folder is gone."""
+    rows = await session.execute(
+        select(CloudFile, DownloadAttempt, LedgerStep.scope)
+        .join(DownloadAttempt, DownloadAttempt.id == CloudFile.attempt_id)
+        .join(LedgerStep, LedgerStep.file_ref == CloudFile.id)
+        .where(LedgerStep.state == StepState.SKIPPED, detail_says_given_up(),
+               LedgerStep.from_parent_id == CloudFile.seen_parent_id,
+               CloudFile.seen.in_([Seen.LIVE, Seen.NOT_VISIBLE]), *where)
+        .execution_options(populate_existing=True))
+    return [(row, attempt) for row, attempt, scope in rows.all()
+            if (frozen := PurgeScope.read(scope)) is not None and frozen.placement is Placement.INBOX
+            and not folder_gone(InventoryNote.read(attempt.problem_detail))]
 
 
 def _unrecorded(attempt: DownloadAttempt) -> list[PackFile]:
@@ -193,6 +220,13 @@ class Outcome:
     """By cloud ID: the path of each one nothing takes away."""
     unknown: set[str] = field(default_factory=set)
     """Those the ledger does not hold."""
+
+    def answer(self, action: str, op_id: Optional[int] = None) -> Decision:
+        """``done`` once all are decided; ``needs_owner`` (``trash_stopped``)
+        when an op of theirs waits for the owner."""
+        result, code = (Result.NEEDS_OWNER, "trash_stopped") if self.stopped else (Result.DONE, None)
+        return Decision(action, result, code=code, op_id=op_id, trashed=self.trashed, leaving=self.leaving,
+                        stopped=self.stopped)
 
 
 async def outcome(session: AsyncSession, account_key: str, file_ids: Collection[str]) -> Outcome:
@@ -259,9 +293,7 @@ class InboxLeftovers:
                 await finish_ops(self.session, self.ops.executor, [op_id])
             async with self._turn():
                 told = await outcome(self.session, self.account_key, file_ids)
-        result = (Result.NEEDS_OWNER, "trash_stopped") if told.stopped else (Result.DONE, None)
-        return Decision(ACTION, result[0], code=result[1], op_id=op_id, trashed=told.trashed, leaving=told.leaving,
-                        stopped=told.stopped)
+        return told.answer(ACTION, op_id)
 
     async def _decide(self, attempt_id: int, file_ids: Collection[str]) -> Union[Decision, Optional[int]]:
         """The PURGE of the chosen files still there, None when none is; or
@@ -270,10 +302,12 @@ class InboxLeftovers:
             attempt = await self.session.get(DownloadAttempt, attempt_id, populate_existing=True)
             if attempt is None or attempt.account_key != self.account_key:
                 return Decision(ACTION, Result.REFUSED, code="not_found")
+            theirs = {row.file_id for row, _ in await _given_up(self.session, DownloadAttempt.id == attempt_id)}
             missing = (await outcome(self.session, self.account_key, file_ids)).unknown
             known = [f for f in _unrecorded(attempt) if f.file_id in missing]
             manifest = (await _manifests(self.session, [attempt.info_hash]))[attempt.info_hash]
-        if missing - {f.file_id for f in known if proven_by_hash(attempt, f, manifest) is not None}:
+        if theirs & set(file_ids) or missing - {
+                f.file_id for f in known if proven_by_hash(attempt, f, manifest) is not None}:
             return Decision(ACTION, Result.REFUSED, code="not_ours",
                             detail="only a file the download itself brought is trashed from here")
         if missing and AttemptState(attempt.state) is not AttemptState.ABANDONED:

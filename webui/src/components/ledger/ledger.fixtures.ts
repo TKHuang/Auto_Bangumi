@@ -169,6 +169,7 @@ export function makeStep(
     required: true,
     detail: null,
     open_write: null,
+    from_parent_id: null,
     to_placement: 'official',
     compensates: null,
     ...overrides,

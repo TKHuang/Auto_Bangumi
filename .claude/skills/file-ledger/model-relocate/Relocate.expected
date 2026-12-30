@@ -21,3 +21,4 @@ CommitCanBeSaved pass
 OneShowPerIdentity pass
 NeverTrashNotTaken fail
 NeverOldIdentityFree fail
+NeverKeptAtTheSecondLook fail

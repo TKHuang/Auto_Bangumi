@@ -13,7 +13,6 @@ from sqlalchemy import select
 from sqlalchemy.exc import OperationalError
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from module.concurrency.rss_lock import shared_rss_locks
 from module.domain.models.bangumi import Bangumi
 from module.domain.models.merge_history import BangumiMergeHistory
 from module.domain.models.series import Series
@@ -253,14 +252,14 @@ async def test_a_card_moved_to_another_feed_while_mikan_answers_is_left_alone(db
 # ------------------------------------------- P1: the confirmed feed members
 
 
-async def test_a_sibling_added_while_waiting_for_the_feed_is_not_deleted(db_session, account, site, downloader):
+async def test_a_sibling_added_while_waiting_for_the_turn_is_not_deleted(
+    db_session, account, site, downloader, monkeypatch
+):
     await _feed(db_session, 3, SINGLE, aggregate=False)
     await _rule(db_session, 12, rss_id=3, hashes=("c" * 40,))
+    stop_feed = subscription._stop_feed
 
-    async with shared_rss_locks().hold(3):
-        task = asyncio.create_task(subscription.unsubscribe_card(db_session, account, 12, keep_bangumi=False, shown=await unsub_shown(db_session, 12)))
-        for _ in range(50):
-            await asyncio.sleep(0)
+    async def after_the_refresh(*args):
         async with _other_session(db_session) as other:
             other.add(Series(id=13, mikan_bangumi_id=13, canonical_title="sib", normalized_title="sib",
                              season=1, root_path="/b/sib"))
@@ -269,16 +268,14 @@ async def test_a_sibling_added_while_waiting_for_the_feed_is_not_deleted(db_sess
                               group_name="ANi", filter=""))
             other.add(Torrent(bangumi_id=13, rss_id=3, name="sib", url="u", hash="d" * 40))
             await other.commit()
+        return await stop_feed(*args)
 
+    monkeypatch.setattr(subscription, "_stop_feed", after_the_refresh)
     with pytest.raises(ServiceError) as err:
-        await task
-    # The sibling is written outside the change queue here, so it may land
-    # between the confirmation check and the page check of the same turn:
-    # either refusal keeps everything.
-    assert err.value.status_code == 409
-    assert err.value.error_code in ("shared_rss_confirm_required", "stale_view")
-    if err.value.error_code == "shared_rss_confirm_required":
-        assert [b["id"] for b in err.value.data["shared_bangumis"]] == [12, 13]
+        await subscription.unsubscribe_card(
+            db_session, account, 12, keep_bangumi=False, shown=await unsub_shown(db_session, 12))
+    assert (err.value.status_code, err.value.error_code) == (409, "shared_rss_confirm_required")
+    assert [b["id"] for b in err.value.data["shared_bangumis"]] == [12, 13]
     assert await _feed_exists(db_session, 3)
     assert await _bangumi(db_session, 13) is not None
     downloader.torrents_delete.assert_not_called()

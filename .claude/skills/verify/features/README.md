@@ -14,7 +14,7 @@ Use the matching feature file as the recipe. Launch, evidence, and cleanup rules
 | Merge history and undo (never driven live) | [merge-history.md](merge-history.md) |
 | Homepage card `X/Y` (offline, FakeDrive) | [home-card-status.md](home-card-status.md) |
 | Collections (packs) in the version center (offline, FakeDrive) | [collections.md](collections.md) |
-| Version center answers: fill, place, discard, a card edit that moves files (offline, FakeDrive) | [legacy-fill.md](legacy-fill.md) |
+| Version center answers: fill, place, discard, a removal that stops, a card edit that moves files (offline, FakeDrive) | [legacy-fill.md](legacy-fill.md) |
 
 Not mapped: Pending Resolution, Config, Log, Auth, program control, health checks, player/downloader/calendar pages.
 

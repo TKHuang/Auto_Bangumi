@@ -5,8 +5,9 @@ Parsed Mikan pages are cached in memory for a few minutes, keyed on the
 account client's ``generation``, which a login, a logout, a cookie refresh,
 a subscribe or an unsubscribe bumps. The local
 status is never cached: each answer reads it again with a fixed number of
-queries (``BangumiRepository.mikan_rules``, ``count_by_rss_ids``,
-``TorrentRepository.visible_counts_of``), however many cards it holds.
+queries (``BangumiRepository.mikan_rules``, ``count_by_rss_ids``), however many
+cards it holds; one bangumi's details also read what an unsubscribe of each of
+its subgroups would act on.
 """
 from __future__ import annotations
 
@@ -34,13 +35,13 @@ from module.mikan.catalog_parser import (
     parse_search_cards,
 )
 from module.repositories.bangumi import BangumiRepository, MikanRuleRow
-from module.repositories.torrent import TorrentRepository
 from module.services.mikan_errors import ServiceError, remote_error
 from module.services.shown import shown_now
 from module.services.subscription import (
     SourceKind,
     classify_feed,
     mikan_unsubscribe_cards,
+    mikan_unsubscribe_downloads,
 )
 
 CATALOG_TTL = 600.0
@@ -134,14 +135,14 @@ def _rule_json(row: MikanRuleRow, rss_counts: dict[int, int]) -> dict[str, Any]:
     }
 
 
-async def _local_rules(session: AsyncSession, mikan_ids: list[int]) -> tuple[dict[int, list[dict[str, Any]]], list[MikanRuleRow]]:
+async def _local_rules(session: AsyncSession, mikan_ids: list[int]) -> dict[int, list[dict[str, Any]]]:
     repo = BangumiRepository(session)
     rows = await repo.mikan_rules(mikan_ids) if mikan_ids else []
     rss_counts = await repo.count_by_rss_ids({r.rss_id for r in rows if r.rss_id is not None}) if rows else {}
     by_show: dict[int, list[dict[str, Any]]] = {}
     for row in rows:
         by_show.setdefault(row.mikan_bangumi_id, []).append(_rule_json(row, rss_counts))
-    return by_show, rows
+    return by_show
 
 
 def _card_json(card: CatalogCard, rules: dict[int, list[dict[str, Any]]]) -> dict[str, Any]:
@@ -194,7 +195,7 @@ async def catalog(
             )
             page = CatalogPage(year=year, season=normalized, seasons=home.seasons, groups=page.groups)
     mikan_ids = sorted({card.bangumi_id for group in page.groups for card in group.cards})
-    rules, _ = await _local_rules(session, mikan_ids)
+    rules = await _local_rules(session, mikan_ids)
     return {
         "year": page.year,
         "season": page.season,
@@ -228,7 +229,7 @@ async def search(session: AsyncSession, account: MikanAccountClient, query: str)
         ("search", query), SEARCH_TTL,
         lambda: _search(account, query),
     )
-    rules, _ = await _local_rules(session, [card.bangumi_id for card in cards])
+    rules = await _local_rules(session, [card.bangumi_id for card in cards])
     return {"query": query, "results": [_card_json(card, rules) for card in cards]}
 
 
@@ -312,9 +313,7 @@ async def detail(
         lambda: _detail_pages(account, mikan_bangumi_id, full_episodes),
     )
     base = account.base_url()
-    rules, rows = await _local_rules(session, [mikan_bangumi_id])
-    show_rules = rules.get(mikan_bangumi_id, [])
-    counts = await TorrentRepository(session).visible_counts_of([r["bangumi_id"] for r in show_rules])
+    show_rules = (await _local_rules(session, [mikan_bangumi_id])).get(mikan_bangumi_id, [])
     by_subgroup: dict[int, dict[str, Any]] = {}
     for rule in show_rules:
         current = by_subgroup.get(rule["subgroup_id"])
@@ -327,6 +326,10 @@ async def detail(
             session, cards=await mikan_unsubscribe_cards(session, mikan_bangumi_id, sub.subgroup_id),
         )).model_dump(mode="json")
         for sub in subgroups
+    }
+    going = {
+        subgroup_id: await mikan_unsubscribe_downloads(session, account, mikan_bangumi_id, subgroup_id)
+        for subgroup_id in by_subgroup
     }
     return {
         "bangumi_id": mikan_bangumi_id,
@@ -341,10 +344,12 @@ async def detail(
         "mikan_url": f"{base}/Home/Bangumi/{mikan_bangumi_id}",
         "rss_url": f"{base}/RSS/Bangumi?bangumiId={mikan_bangumi_id}",
         "mikan_subscribed": any(s.mikan_subscribed for s in subgroups),
-        "ab_rules": [{**rule, "owned_torrent_count": counts.get(rule["bangumi_id"], 0)} for rule in show_rules],
+        "ab_rules": show_rules,
         "subgroups": [
             {
-                **_subgroup_json(sub, mikan_bangumi_id, base, by_subgroup.get(sub.subgroup_id), counts),
+                **_subgroup_json(sub, mikan_bangumi_id, base, by_subgroup.get(sub.subgroup_id)),
+                # Downloads an unsubscribe that keeps no card takes away.
+                "ab_owned_torrent_count": going.get(sub.subgroup_id, 0),
                 # What an unsubscribe of this subgroup acts on: send it back.
                 "ab_shown": shown_of[sub.subgroup_id],
             }
@@ -360,8 +365,7 @@ def _rank(rule: dict[str, Any]) -> tuple[bool, bool, bool]:
 
 
 def _subgroup_json(
-    sub: SubgroupInfo, mikan_bangumi_id: int, base: str,
-    rule: Optional[dict[str, Any]], counts: dict[int, int],
+    sub: SubgroupInfo, mikan_bangumi_id: int, base: str, rule: Optional[dict[str, Any]],
 ) -> dict[str, Any]:
     return {
         "subgroup_id": sub.subgroup_id,
@@ -377,7 +381,6 @@ def _subgroup_json(
         "ab_source_type": rule["source_type"] if rule else SourceKind.NONE.value,
         "ab_active": bool(rule and rule["active"]),
         "ab_unsubscribed": bool(rule and rule["unsubscribed"]),
-        "ab_owned_torrent_count": counts.get(rule["bangumi_id"], 0) if rule else 0,
     }
 
 

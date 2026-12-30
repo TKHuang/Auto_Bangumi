@@ -4,6 +4,7 @@ import LedgerReply from './ledger-reply.vue';
 import type { ItemReply } from '@/store/ledger';
 import {
   type EpisodeEntry,
+  canGiveUp,
   canPutBack,
   codeText,
   currentStep,
@@ -46,10 +47,12 @@ const seasons = computed(() => seasonFoldersOf(props.entry?.show));
 const oldHeld = computed(() => oldIsHeld(props.op, seasons.value));
 const historical = computed(() => props.op.purpose === 'legacy_restore');
 const takingBack = computed(() => props.op.purpose === 'take_back');
-/** The words of the two ops that move a file out of the trash. */
-const fromTrash = computed(() => {
+const deleting = computed(() => props.op.purpose === 'purge');
+/** The words of the ops that put nothing in an episode's place. */
+const ownWords = computed(() => {
   if (takingBack.value) return 'take_back';
-  return historical.value ? 'restore' : null;
+  if (historical.value) return 'restore';
+  return deleting.value ? 'purge' : null;
 });
 const playable = computed(() => playableState(props.op));
 const running = computed(
@@ -153,16 +156,16 @@ const files = computed(() => {
       <div class="lg-note lg-note--warn" data-testid="unconfirmed-headline">
         <strong>{{
           $t(
-            fromTrash
-              ? `ledger.unconfirmed.${fromTrash}_title`
+            ownWords
+              ? `ledger.unconfirmed.${ownWords}_title`
               : 'ledger.unconfirmed.title'
           )
         }}</strong>
         <div>
           {{
             $t(
-              fromTrash
-                ? `ledger.unconfirmed.${fromTrash}_body`
+              ownWords
+                ? `ledger.unconfirmed.${ownWords}_body`
                 : 'ledger.unconfirmed.body'
             )
           }}
@@ -188,13 +191,13 @@ const files = computed(() => {
           $t(
             relocate
               ? 'ledger.op.name_taken.relocate_body'
-              : fromTrash
-                ? `ledger.op.name_taken.${fromTrash}_body`
+              : ownWords
+                ? `ledger.op.name_taken.${ownWords}_body`
                 : 'ledger.op.name_taken.body'
           )
         }}
       </div>
-      <div v-if="op.actions.includes('discard') && !fromTrash">
+      <div v-if="canGiveUp(op) && !ownWords">
         {{ $t('ledger.op.name_taken.choose') }}
       </div>
     </div>
@@ -236,11 +239,11 @@ const files = computed(() => {
     </div>
 
     <div
-      v-if="fromTrash && op.actions.includes('discard')"
+      v-if="ownWords && canGiveUp(op)"
       class="lg-note"
       data-testid="op-give-up"
     >
-      {{ $t(`ledger.op.give_up.${fromTrash}`) }}
+      {{ $t(`ledger.op.give_up.${ownWords}`) }}
     </div>
 
     <dl class="lg-facts">
@@ -261,7 +264,7 @@ const files = computed(() => {
           }}
         </dd>
       </div>
-      <div data-testid="op-playable">
+      <div v-if="!deleting" data-testid="op-playable">
         <dt>{{ $t('ledger.facts.playable') }}</dt>
         <dd>{{ playableText }}</dd>
       </div>
@@ -311,12 +314,12 @@ const files = computed(() => {
     </ul>
 
     <div v-if="unconfirmed" class="lg-note" data-testid="unconfirmed-advice">
-      <div>{{ $t('ledger.unconfirmed.keep_in_place') }}</div>
+      <div v-if="!deleting">{{ $t('ledger.unconfirmed.keep_in_place') }}</div>
       <div>
         {{
           $t(
-            fromTrash
-              ? `ledger.unconfirmed.no_put_back_${fromTrash}`
+            ownWords
+              ? `ledger.unconfirmed.no_put_back_${ownWords}`
               : 'ledger.unconfirmed.no_put_back'
           )
         }}
@@ -325,11 +328,11 @@ const files = computed(() => {
 
     <div class="lg-card__actions">
       <button
-        v-if="op.actions.includes('discard') && !unconfirmed"
+        v-if="canGiveUp(op)"
         type="button"
         class="lg-choice"
         :class="{
-          'lg-choice--danger': !fromTrash,
+          'lg-choice--danger': !ownWords,
           'lg-choice--on': picked === 'discard',
         }"
         :aria-pressed="picked === 'discard'"
@@ -339,7 +342,7 @@ const files = computed(() => {
       >
         {{
           $t(
-            fromTrash
+            ownWords
               ? `ledger.action.discard_${op.purpose}`
               : 'ledger.op.discard'
           )

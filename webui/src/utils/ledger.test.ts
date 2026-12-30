@@ -7,8 +7,10 @@ import {
   makeShow,
   makeStep,
   makeStoppedRestore,
+  makeStoppedTakeBack,
   makeUnconfirmedOp,
 } from '@/components/ledger/ledger.fixtures';
+import type { LedgerFile } from '#/ledger';
 import {
   blockReason,
   canPutBack,
@@ -19,6 +21,7 @@ import {
   playableState,
   pruneSelection,
   resultTone,
+  takeBackPlace,
   toggleKeep,
   toggleMember,
 } from '@/utils/ledger';
@@ -223,6 +226,36 @@ describe('reading a stopped operation', () => {
     expect(resultTone('needs_owner')).toBe('warn');
     expect(resultTone('rolled_back')).toBe('warn');
     expect(resultTone('done')).toBe('ok');
+  });
+});
+
+describe('where a stopped take-back left its release', () => {
+  const inTrash = makeFile({
+    placement: 'trash',
+    seen: 'trashed',
+    kind: 'subtitle',
+  });
+  const inInbox = makeFile({ placement: 'inbox', kind: 'subtitle' });
+  const stopped = (...files: LedgerFile[]) =>
+    makeStoppedTakeBack({
+      steps: files.map((file, i) =>
+        makeStep(i + 1, { state: 'verified', file: { ...file, file_ref: i } })
+      ),
+    });
+
+  it('goes by every file when none is a video', () => {
+    expect(takeBackPlace(stopped(inTrash))).toBe('trash');
+    expect(takeBackPlace(stopped(inInbox, inInbox))).toBe('inbox');
+    expect(takeBackPlace(stopped(inInbox, inTrash))).toBe('unsure');
+  });
+
+  it('goes by the videos when there is one', () => {
+    const video = makeFile({ placement: 'inbox', kind: 'video' });
+    expect(takeBackPlace(stopped(video, inTrash))).toBe('inbox');
+  });
+
+  it('is unsure with nothing to go by', () => {
+    expect(takeBackPlace(stopped())).toBe('unsure');
   });
 });
 

@@ -93,7 +93,7 @@ A **Collection**'s file that may be of an episode whose **Standing** is lost, al
 _Avoid_: Protected file, kept file (one the **Owner** chose to keep)
 
 **Inbox leftover**:
-A file that stays in the **Inbox** after its **Download attempt** was given up or its card was deleted, listed as it was last seen until the **Owner** trashes it. A **Waiting release** shown with its episode is not one.
+A file that stays in the **Inbox** after its **Download attempt** was given up, its card was deleted or its **Removal** was given up, listed as it was last seen until it is trashed. A **Waiting release** shown with its episode is not one.
 _Avoid_: Kept file (one the **Owner** chose to keep), orphan
 
 ### The file ledger
@@ -131,7 +131,7 @@ What a **Stopped op** saw when it stopped, such as who holds a name or where a f
 _Avoid_: Error message
 
 **Removal**:
-Downloads the **Owner** took away with their files. The decision is made at once; the files may follow a little later. It takes only what AutoBangumi put there.
+Downloads the **Owner** took away with their files. The decision is made at once; the files follow once the download has stopped, unless the **Owner** gives that up. It takes only what AutoBangumi put there.
 _Avoid_: Purge (the **Op** that does it with PikPak), cleanup
 
 **Left file**:
@@ -139,5 +139,5 @@ A file of a **Removal** that is still on the disk although qBittorrent has let i
 _Avoid_: Orphan, leftover
 
 **Discard**:
-The **Owner** giving up a download in favour of the file already under the **Official name**.
+The **Owner** ending a **Stopped op** instead of finishing it, for example a download given up in favour of the file already under the **Official name**, or a **Removal** whose remaining files stay where they are.
 _Avoid_: Reject (sending a **Waiting release** to the trash), abandon (giving up a **Download attempt**)

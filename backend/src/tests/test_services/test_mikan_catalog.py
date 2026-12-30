@@ -134,6 +134,7 @@ async def test_search(db_session, account):
 
 async def test_detail_three_columns_with_local_status(db_session, account, site):
     await _seed_4031(db_session)
+    site.subscriptions[(4031, 583)] = 0
     await account.login("owner", "s3cret")
 
     result = await mikan_catalog.detail(db_session, account, 4031)
@@ -160,7 +161,6 @@ async def test_detail_three_columns_with_local_status(db_session, account, site)
     assert episode["magnet"].startswith("magnet:?xt=urn:btih:")
     assert ("GET", "/Home/ExpandEpisodeTable") in site.calls
     assert all(s["episodes_truncated"] is False for s in result["subgroups"])
-    assert [r["owned_torrent_count"] for r in result["ab_rules"]] == [2, 0]
 
 
 async def test_detail_without_full_episodes_skips_the_tables(db_session, account, site):
@@ -198,10 +198,7 @@ async def test_local_join_is_a_fixed_number_of_statements(db_session, shows):
     ids = await _seed_many(db_session, shows)
 
     with count_sql(db_session) as statements:
-        rules, rows = await mikan_catalog._local_rules(db_session, ids)
-        from module.repositories.torrent import TorrentRepository
-
-        await TorrentRepository(db_session).visible_counts_of([r.bangumi_id for r in rows])
+        rules = await mikan_catalog._local_rules(db_session, ids)
 
     assert len(rules) == shows
-    assert len(statements) == 3
+    assert len(statements) == 2

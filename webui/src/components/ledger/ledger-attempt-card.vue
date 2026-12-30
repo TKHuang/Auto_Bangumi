@@ -87,6 +87,16 @@ const buttons = computed(() =>
   )
 );
 
+/** The files of a download the owner removed go to the trash once confirmed. */
+function confirmWords(words: string) {
+  return `ledger.attempt.${words}${props.attempt.unwanted ? '_unwanted' : ''}`;
+}
+
+/** Still on its way, or ended with files the owner has to decide about. */
+const unwantedWords = computed(() =>
+  candidates.value ? 'unwanted_unproven' : 'unwanted'
+);
+
 const counts = computed(() => ({
   count: candidates.value?.count ?? 0,
   size: formatFileSize(candidates.value?.total_size ?? 0),
@@ -119,10 +129,10 @@ const unmatched = computed(
     </header>
     <template v-if="attempt.unwanted">
       <div class="lg-note lg-note--warn" data-testid="unwanted">
-        {{ $t('ledger.attempt.unwanted') }}
+        {{ $t(`ledger.attempt.${unwantedWords}`) }}
       </div>
-      <div class="lg-note lg-note--guide">
-        {{ $t('ledger.attempt.unwanted_hint') }}
+      <div class="lg-note lg-note--guide" data-testid="unwanted-hint">
+        {{ $t(`ledger.attempt.${unwantedWords}_hint`) }}
       </div>
     </template>
     <div
@@ -259,7 +269,7 @@ const unmatched = computed(
     </form>
 
     <div v-if="asking" class="lg-note lg-note--warn" data-testid="asking">
-      {{ $t(`ledger.attempt.ask_${asking}`, counts) }}
+      {{ $t(confirmWords(`ask_${asking}`), counts) }}
     </div>
     <div class="lg-card__actions">
       <button
@@ -287,7 +297,12 @@ const unmatched = computed(
         {{
           asking === action
             ? $t('ledger.attempt.really')
-            : $t(`ledger.attempt.${action}`, counts)
+            : $t(
+                action === 'confirm_files'
+                  ? confirmWords(action)
+                  : `ledger.attempt.${action}`,
+                counts
+              )
         }}
       </button>
       <button

@@ -24,14 +24,21 @@
    opens a PURGE that holds the video and the episode, so the trigger leaves
    the video to it. The PURGE trashes the file, or skips it because it is no
    longer where or what it was (the owner's then) and lets go of it in the
-   ledger (LETS_GO, LedgerExecutor._let_go). Until it ends the tidy leaves a
-   new release for its next pass. An unfinished PLACE refuses the delete
-   (409 op_in_flight).
+   ledger (LETS_GO, LedgerExecutor._let_go). It may stop for the owner
+   (stopped: PikPak refused the trash, or never showed that it ran), who
+   retries it, which PikPak may refuse for ever, or gives it up
+   (GIVES_UP, LedgerExecutor.give_up): the file stays under the name and the
+   ledger lets go of it. Its trash may still land then, by the file's ID, as
+   when the owner clears the name (Clear). Until the PURGE ends the tidy
+   leaves a new release for its next pass, and nothing else of the episode
+   can be changed. An unfinished PLACE refuses the delete (409
+   op_in_flight).
 
    The owner may also remove the file under the name in PikPak (Clear). *)
 EXTENDS Naturals
 
-CONSTANTS MEMBER_RELEASE, PLACE_ACTION, LETS_GO
+CONSTANTS MEMBER_RELEASE, PLACE_ACTION, LETS_GO,
+          GIVES_UP  \* FALSE (before 2026-12-30): a stopped PURGE can only be retried
 
 VARIABLES member, active, official, named, waiting, arrived, op, purge
 
@@ -41,6 +48,9 @@ Init ==
   /\ member = TRUE /\ active = TRUE /\ official = TRUE /\ named = TRUE
   /\ waiting = FALSE /\ arrived = FALSE /\ op = "none" /\ purge = "none"
 
+\* The PURGE still holds the video and the episode.
+Purging == purge \in {"running", "stopped"}
+
 \* The torrent row goes; its member goes with it, and the slot's active member.
 DeleteTorrent ==
   /\ member
@@ -49,7 +59,7 @@ DeleteTorrent ==
   /\ UNCHANGED <<named, waiting, arrived, op, purge>>
 
 DeleteWithFiles ==
-  /\ member /\ purge # "running" /\ op # "needs_owner"
+  /\ member /\ ~Purging /\ op # "needs_owner"
   /\ member' = FALSE /\ active' = FALSE /\ purge' = "running"
   /\ UNCHANGED <<official, named, waiting, arrived, op>>
 
@@ -64,6 +74,22 @@ PurgeSkips ==
   /\ official' = IF LETS_GO THEN FALSE ELSE official
   /\ UNCHANGED <<member, active, named, waiting, arrived, op>>
 
+PurgeStops ==
+  /\ purge = "running"
+  /\ purge' = "stopped"
+  /\ UNCHANGED <<member, active, official, named, waiting, arrived, op>>
+
+PurgeRetry ==
+  /\ purge = "stopped"
+  /\ purge' = "running"
+  /\ UNCHANGED <<member, active, official, named, waiting, arrived, op>>
+
+PurgeGivenUp ==
+  /\ GIVES_UP /\ purge = "stopped"
+  /\ purge' = "done"
+  /\ official' = IF LETS_GO THEN FALSE ELSE official
+  /\ UNCHANGED <<member, active, named, waiting, arrived, op>>
+
 \* The tidy's PLACE: the name is free, or it stops name_taken for the owner.
 TidyPlace ==
   IF named
@@ -71,7 +97,7 @@ TidyPlace ==
     ELSE /\ op' = "committed" /\ member' = TRUE /\ active' = TRUE /\ official' = TRUE /\ named' = TRUE
 
 Arrive ==
-  /\ ~arrived /\ op = "none" /\ purge # "running"
+  /\ ~arrived /\ op = "none" /\ ~Purging
   /\ arrived' = TRUE
   /\ IF active \/ official
        THEN /\ waiting' = TRUE /\ UNCHANGED <<member, active, official, named, op>>
@@ -86,7 +112,7 @@ Replace ==
 
 \* LedgerOps.place: an episode with no official video at all.
 Place ==
-  /\ PLACE_ACTION /\ waiting /\ ~active /\ ~official /\ purge # "running"
+  /\ PLACE_ACTION /\ waiting /\ ~active /\ ~official /\ ~Purging
   /\ waiting' = FALSE
   /\ TidyPlace
   /\ UNCHANGED <<arrived, purge>>
@@ -113,22 +139,27 @@ Clear ==
   /\ named' = FALSE
   /\ UNCHANGED <<member, active, official, waiting, arrived, op, purge>>
 
-Next == DeleteTorrent \/ DeleteWithFiles \/ PurgeTrashes \/ PurgeSkips \/ Arrive \/ Replace \/ Place \/ Reject \/ Discard \/ Retry \/ Clear
+Next == \/ DeleteTorrent \/ DeleteWithFiles \/ PurgeTrashes \/ PurgeSkips \/ PurgeStops \/ PurgeRetry \/ PurgeGivenUp
+        \/ Arrive \/ Replace \/ Place \/ Reject \/ Discard \/ Retry \/ Clear
 
 Spec == Init /\ [][Next]_vars
 
 \* No official video stays in a slot with no active member (the orphan),
 \* unless a PURGE that is not done yet takes it away.
-NoOrphanOfficial == official => active \/ purge = "running"
+NoOrphanOfficial == official => active \/ Purging
 \* A waiting release can always be made the episode's video, by replace or
-\* by place, once a removal of the old one is done; reject alone is no
+\* by place, once a removal of the old one is done, and a removal that
+\* stopped can be ended without PikPak doing anything; reject alone is no
 \* answer to "use this one".
-NoDeadEnd == waiting /\ purge # "running" => ENABLED Replace \/ ENABLED Place
+NoDeadEnd == waiting /\ purge # "running" => ENABLED Replace \/ ENABLED Place \/ ENABLED PurgeGivenUp
+\* A PURGE stopped for the owner always has an exit PikPak cannot refuse.
+StoppedPurgeHasExit == purge = "stopped" => ENABLED PurgeGivenUp
 \* A PLACE stopped for the owner always has an exit.
 NeedsOwnerHasExit == op = "needs_owner" => ENABLED Discard \/ ENABLED Retry
 
 \* Witness: a release is deleted with its files.
 NeverRemoved == purge = "none"
+NeverPlacedAfterGivenUp == ~(purge = "done" /\ named /\ op = "needs_owner")
 NeverStoppedOnTheName == op # "needs_owner"
 NeverWaitingWithoutOfficial == ~(waiting /\ ~active)
 =============================================================================

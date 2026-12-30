@@ -39,6 +39,8 @@ Every decision is one ledger op (``domain/ledger_plan.py`` plans it,
   as downloaded and its next release waits for the owner. ``discard`` of a
   stopped take-back, or of the restore of an old swap, only ends it: what
   did not come back stays in the trash and may be asked for again.
+  ``discard`` of a stopped PURGE ends it too: a file it did not trash stays
+  where it is, the owner's from then on (``LedgerExecutor.give_up``).
 * ``place``: a release waiting for an episode that has no official video
   at all (its official video's release was deleted, or trashed with a card)
   goes back to the tidy, which places it the safe way: a PLACE that stops
@@ -82,7 +84,7 @@ from collections.abc import (
     Sequence,
 )
 from contextlib import asynccontextmanager
-from dataclasses import dataclass, field, replace
+from dataclasses import asdict, dataclass, field, replace
 from datetime import datetime, timezone
 from enum import Enum
 from typing import Any, Optional, Union
@@ -145,6 +147,7 @@ from module.services.downloader.cloud_drive import CloudDrive, DriveError
 from module.services.inbox import folder_gone
 from module.services.ledger_executor import (
     LedgerExecutor,
+    LeftFile,
     OpRefused,
     OwnerRefused,
     Prepare,
@@ -203,6 +206,8 @@ class Decision:
     """How many of them are decided and still on their way there."""
     stopped: int = 0
     """How many of them PikPak did not trash: their op waits for the owner."""
+    left: list[LeftFile] = field(default_factory=list)
+    """The files a PURGE the owner gave up did not trash."""
 
     def json(self) -> dict[str, Any]:
         found = {
@@ -215,6 +220,8 @@ class Decision:
         for name in ("trashed", "leaving", "stopped"):
             if count := getattr(self, name):
                 found[name] = count
+        if self.left:
+            found["left"] = [asdict(f) for f in self.left]
         return found
 
 
@@ -911,10 +918,19 @@ class LedgerOps:
         then one REJECT trashes them (a reject the owner may take back).
         ``done`` only once both finished; a rollback that stopped answers as
         it stopped, and its files stay waiting in New, never placed again. A
-        take-back or the restore of an old swap just ends, nothing moved."""
+        take-back or the restore of an old swap just ends, nothing moved. A
+        PURGE ends too: what it did not trash stays, and the answer names it
+        (``left``)."""
         action = "discard"
         async with downloader_lane():
+            async with self._turn():
+                op = await self.repo.get_op(op_id)
             try:
+                if op is not None and rules_of(op).discard_skips:
+                    state, left = await self.executor.give_up(op_id)
+                    decision = await self.answer(action, op_id, state)
+                    decision.left = left
+                    return decision
                 state = await self.executor.rollback(op_id, discard=True)
             except OwnerRefused as refused:
                 return Decision(action, Result.REFUSED, op_id=op_id, code=refused.code, detail=refused.detail)
