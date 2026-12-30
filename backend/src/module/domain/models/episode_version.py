@@ -59,6 +59,10 @@ class SwapStep(str, enum.Enum):
 
 GONE_FILE_STATES = (MemberFileState.TRASHED, MemberFileState.MISSING)
 FINISHED_SWAP_STEPS = (SwapStep.DONE, SwapStep.FAILED, SwapStep.CANCELLED)
+WITHDRAWN = "withdrawn"
+"""The ``error_code`` of a ``cancelled`` swap that touched nothing and that
+the app itself took back: what it was asked for had changed. The planner may
+ask for the same switch again; one the owner cancelled waits for the owner."""
 _INFLIGHT_WHERE = "step NOT IN ('done', 'failed', 'cancelled')"
 
 

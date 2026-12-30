@@ -701,8 +701,12 @@ async def retry_swap(session: AsyncSession, swap_id: int) -> ResponseModel:
                       zh="這個版本的檔案已經不在了，請先重新下載它")
     if target is not None and (block := await _switch_block(_Slots(session), slot, target)):
         return _blocked(block)
+    # Whoever asked for it first, now the owner does.
+    trigger = SwapTrigger(swap.trigger)
     retried = await repo.create_swap(
-        swap.slot_id, swap.to_member_id, SwapTrigger(swap.trigger), from_member_id=slot.active_member_id
+        swap.slot_id, swap.to_member_id,
+        SwapTrigger.MANUAL_SWITCH if trigger is SwapTrigger.AUTO_UPGRADE else trigger,
+        from_member_id=slot.active_member_id,
     )
     if retried is None:
         await session.rollback()

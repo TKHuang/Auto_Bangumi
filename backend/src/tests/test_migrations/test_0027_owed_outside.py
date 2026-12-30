@@ -130,6 +130,39 @@ def test_0027_lets_a_conflict_rest_that_nobody_is_asked_about(tmp_path):
 
 
 @pytest.mark.integration
+@pytest.mark.parametrize("second, told", [
+    ("in use there", "conflict"), ("no file in use there", "conflict"), ("another in use there", "standby")])
+def test_0027_lets_no_release_stand_by_that_an_episode_may_still_need(tmp_path, second, told):
+    """An older program left a release in two episodes. In one another release
+    is in use; the other one says whether it stands by."""
+    (tmp_path / "data").mkdir()
+    _alembic(tmp_path, "upgrade", BEFORE)
+    db = tmp_path / "data" / "bangumi.db"
+    with closing(_connect(db)) as con, con:
+        show = _insert(con, "series", canonical_title="Show", normalized_title="show", season=1)
+        card = _insert(con, "bangumi", series_id=show)
+        ours, theirs = (
+            _insert(con, "torrent", bangumi_id=card, name=f"Show - 0{n}", hash=str(n) * 40, downloaded=1,
+                    rename_status=status, rename_conflict_target=target)
+            for n, status, target in ((1, "conflict", "Show S01E02.mkv"), (2, "done", None)))
+        for n, used in ((1, {"in use there": ours, "another in use there": theirs}.get(second)), (2, theirs)):
+            slot = _insert(con, "episode_slot", series_id=show, season=1, episode_key=f"E0{n}",
+                           official_name=f"Show S01E0{n}")
+            members = {torrent: _insert(con, "slot_member", slot_id=slot, torrent_id=torrent, group_key="g",
+                                        title_key="show", shape="single", file_path="", file_state="ready")
+                       for torrent in (ours, theirs)}
+            con.execute("UPDATE episode_slot SET active_member_id = ? WHERE id = ?", (members.get(used), slot))
+
+    _alembic(tmp_path, "upgrade", HEAD)
+
+    assert _health(db) == ([], [("ok",)])
+    with closing(_connect(db)) as con:
+        rows = dict(con.execute("SELECT id, rename_status || coalesce(' ' || rename_conflict_target, '')"
+                                " FROM torrent").fetchall())
+    assert rows == {ours: "conflict Show S01E02.mkv" if told == "conflict" else "standby", theirs: "done"}
+
+
+@pytest.mark.integration
 def test_0027_takes_up_a_folder_whose_trash_was_given_up(tmp_path):
     db, _ = _seeded(tmp_path)
     again = {"kept:trash_not_taken": "pending:trash_not_taken",

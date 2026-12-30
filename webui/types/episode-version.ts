@@ -63,7 +63,9 @@ export type SwapErrorCode =
   | 'downloader_error'
   | 'cannot_see_disk'
   | 'unsupported'
-  | 'rule_disabled';
+  | 'rule_disabled'
+  /** Of a `cancelled` switch: AutoBangumi took it back itself. */
+  | 'withdrawn';
 
 export type ResolveAction =
   | 'reparse'

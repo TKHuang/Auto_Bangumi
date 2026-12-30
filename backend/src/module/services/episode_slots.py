@@ -29,7 +29,7 @@ import enum
 import logging
 import posixpath
 from collections import defaultdict
-from collections.abc import Mapping
+from collections.abc import Callable, Collection, Mapping
 from dataclasses import dataclass, field, replace
 from typing import TYPE_CHECKING, Optional
 
@@ -37,6 +37,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from module.domain.episode_naming import read_episode, slot_key_of
 from module.domain.episode_versions import (
+    MOVIE_KEY,
     EpisodeKey,
     Hold,
     HoldKind,
@@ -153,13 +154,12 @@ def release_facts_of(
     )
 
 
-async def seat_show(session: AsyncSession, series: Series, method: str) -> bool:
-    """Inside a turn: put each release of the show in the one slot of its
-    episode (``domain/release_seats.py``), as its card says now. Whether
-    anything changed. No commit."""
-    repo = EpisodeVersionRepository(session)
-    before = await repo.seated_slots(series.id)
-    torrents = {seat.torrent_id for slot in before for seat in slot.seats}
+async def _reader(
+    repo: EpisodeVersionRepository, series: Series, torrents: Collection[int]
+) -> Callable[[int], Optional[str]]:
+    """The slot key each of these releases is of: the one the owner put it
+    in, else the one its name reads as with the offset of its card. None for
+    a name that does not tell."""
     said = await repo.assigned_keys(torrents)
     names = await repo.names_and_offsets(torrents)
     reads: dict[int, Optional[str]] = {}
@@ -173,15 +173,45 @@ async def seat_show(session: AsyncSession, series: Series, method: str) -> bool:
             reads[torrent_id] = slot_key_of(episode) if episode is not None else None
         return reads[torrent_id]
 
+    return read
+
+
+async def misnumbered(session: AsyncSession, series: Series) -> Optional[str]:
+    """A release with a file in an episode its name and the offset of its
+    card contradict, in words; None when there is none. Which of the two is
+    right no row tells, and the next version would go by the name. Not one
+    whose number the owner is asked about already."""
+    repo = EpisodeVersionRepository(session)
+    slots = await repo.seated_slots(series.id)
+    torrents = {seat.torrent_id for slot in slots for seat in slot.seats}
+    read = await _reader(repo, series, torrents)
+    for slot in slots:
+        for seat in slot.seats:
+            if seat.gone or (seat.hold is not None and hold_kind(seat.hold) is HoldKind.PARSE):
+                continue
+            key = read(seat.torrent_id)
+            if key not in (None, MOVIE_KEY, slot.key):
+                name, offset = (await repo.names_and_offsets([seat.torrent_id]))[seat.torrent_id]
+                return f"{name} is in {slot.key}, and reads as {key} with the offset {offset} of its card"
+    return None
+
+
+async def seat_show(session: AsyncSession, series: Series, method: str, *, by_offset: bool = False) -> bool:
+    """Inside a turn: put each release of the show in the one slot of its
+    episode (``domain/release_seats.py``, also for ``by_offset``), as its card
+    says now. Whether anything changed. No commit."""
+    repo = EpisodeVersionRepository(session)
+    before = await repo.seated_slots(series.id)
+    read = await _reader(repo, series, {seat.torrent_id for slot in before for seat in slot.seats})
     old = {slot.slot_id: slot for slot in before}
     after = [
         slot if slot.place == old[slot.slot_id].place else replace(slot, name=name_after_edit(
             slot.name, old[slot.slot_id].place, series.canonical_title, slot.place, method))
-        for slot in seat_releases(before, series.season, read)
+        for slot in seat_releases(before, series.season, read, by_offset=by_offset)
     ]
     if {slot.slot_id: slot for slot in after} == old:
         return False
-    await repo.reseat(before, after)
+    await repo.reseat(series.id, before, after)
     logger.info("[Versions] Show %s: its releases were put in the episode each is of", series.id)
     return True
 

@@ -34,7 +34,7 @@ from module.repositories.bangumi import BangumiPatch, BangumiRepository, SeriesP
 from module.repositories.episode_version import EpisodeVersionRepository
 from module.repositories.series import SeriesRepository, identity_with
 from module.repositories.torrent import TorrentRepository
-from module.services.episode_slots import seat_show
+from module.services.episode_slots import misnumbered, seat_show
 from module.services.relocate import Edit, RelocateService, _blocked, _changed, _refusal
 
 logger = logging.getLogger(__name__)
@@ -54,8 +54,11 @@ async def edit_show(
     if refusal is not None:
         await session.commit()
         return refusal
+    # Nothing kept the slots of a pinned show in step with its offsets.
+    pinned = any(card.path_override is not None for card in await BangumiRepository(session).list_by_series(
+        series.id, include_deleted=True))
     moves, blocks = await _slots_after(session, series, edit.title, edit.season, method,
-                                       card=row.id, delta=edit.offset - (row.offset or 0))
+                                       card=row.id, delta=edit.offset - (row.offset or 0), by_offset=pinned)
     if blocks:
         await session.rollback()
         return _blocked(blocks)
@@ -123,6 +126,11 @@ async def _unpin(session: AsyncSession, series_id: int, method: str) -> Optional
     moves, blocks = await _slots_after(session, series, series.canonical_title, series.season, method)
     if blocks:
         return "; ".join(block.detail for block in blocks)
+    # An offset an older program saved and did not carry out: with its versions
+    # managed, the next one would open a second slot of the same episode. An
+    # edit by the owner says which number is right.
+    if contradiction := await misnumbered(session, series):
+        return contradiction
     await BangumiRepository(session).update_if_unchanged(cards[0], BangumiPatch(), SeriesPatch(root_path=root))
     await _hand_to_the_settle(session, series, moves, unpin=True)
     return None
@@ -130,14 +138,14 @@ async def _unpin(session: AsyncSession, series_id: int, method: str) -> Optional
 
 async def _slots_after(
     session: AsyncSession, series: Series, title: str, season: int, method: str, *,
-    card: Optional[int] = None, delta: int = 0,
+    card: Optional[int] = None, delta: int = 0, by_offset: bool = False,
 ) -> tuple[list[tuple[int, int, str, str]], list[Block]]:
     """The slots that change once the show is ``title``, ``season``, with the
     offset of ``card`` changed by ``delta``: ``(slot, season, key, official
     name)``; or what stands in the way. Each release is first put in the one
     slot of its episode, which the caller rolls back with everything else."""
     slots = EpisodeVersionRepository(session)
-    await seat_show(session, series, method)
+    await seat_show(session, series, method, by_offset=by_offset)
     rows = await slots.list_slots(series.id)
     cards_of = await slots.member_cards([slot.id for slot in rows])
     owners = {slot.id: cards_of.get(slot.id, {card}) for slot in rows}

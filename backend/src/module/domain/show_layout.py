@@ -20,6 +20,7 @@ from module.domain.episode_naming import (
     official_stem,
     read_episode,
     rename_path,
+    slot_key_of,
     with_slot_key,
 )
 from module.domain.episode_versions import NAMING_METHODS
@@ -124,8 +125,14 @@ def name_files(files: Mapping[int, str], torrent_name: Optional[str], rule: Nami
     path). An only video whose own name tells no episode is read by the name
     of the torrent's folder, then by ``torrent_name``, its name in the feed.
     ``known``: the slot key of the episode its only video is already known to
-    be, whatever its names read as."""
+    be, whatever its names read as. The videos in folders below that one are
+    menus and extras of it (``_extras``) and keep their names, with all that is
+    beside them."""
     videos = tuple(i for i in sorted(files) if is_video(files[i]))
+    extras: set[str] = set()
+    if known and len(videos) > 1 and (below := _extras(files, videos, rule, known)):
+        extras = {posixpath.dirname(files[i]) for i in below}
+        videos = tuple(i for i in videos if i not in below)
     error = None if videos else RenameError.NO_MEDIA
     if rule.method not in NAMING_METHODS:
         return TorrentNames(videos=videos, error=error)
@@ -150,7 +157,7 @@ def name_files(files: Mapping[int, str], torrent_name: Optional[str], rule: Nami
             return TorrentNames(videos=videos, error=RenameError.UNPARSED)
         names |= pack
     for index in sorted(files):
-        if not is_subtitle(files[index]):
+        if not is_subtitle(files[index]) or posixpath.dirname(files[index]) in extras:
             continue
         read = _read(files[index], reading, subtitle=True)
         if read is not None and known:
@@ -160,6 +167,18 @@ def name_files(files: Mapping[int, str], torrent_name: Optional[str], rule: Nami
         else:
             names[index] = rename_path(read, rule.title, f"subtitle_{rule.method}")
     return TorrentNames(names, videos, episode, error)
+
+
+def _extras(files: Mapping[int, str], videos: Collection[int], rule: NamingRule, known: str) -> set[int]:
+    """The videos of a release of the one episode ``known`` that lie in
+    folders below its video. None when several lie side by side at the top, or
+    when one below reads as that episode: then nothing tells which it is."""
+    depth = min(files[i].count("/") for i in videos)
+    below = {i for i in videos if files[i].count("/") > depth}
+    if len(videos) - len(below) != 1:
+        return set()
+    reads = (read_episode(posixpath.basename(files[i]), (None,), rule.season, rule.offset) for i in below)
+    return set() if any(read is not None and slot_key_of(read) == known for read in reads) else below
 
 
 def name_unseen(torrent_name: str, rule: NamingRule) -> Optional[str]:

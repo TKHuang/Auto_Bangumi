@@ -492,6 +492,7 @@
       "cancelled": "已取消换版，没有动任何文件",
       "done": "切换完成：{episode}现在是「{label}」"
     },
+    "withdrawn": "情况已经改变，所以 AutoBangumi 在动任何文件之前收回了这次换版。",
     "failed": {
       "title": "上一次切换没有完成",
       "safe": "没有删除任何文件，这一集维持原样。",

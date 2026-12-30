@@ -111,6 +111,7 @@ function ruleText(swap: VersionSwapRecord) {
 }
 
 function outcomeText(swap: VersionSwapRecord) {
+  if (swap.error_code === 'withdrawn') return t('versions.withdrawn');
   if (swap.step === 'failed') {
     const why = t(`versions.failed.${swap.error_code ?? 'unknown'}`);
     return `${why} ${t(oldFileKey(swap), { id: swap.retired_file_id ?? '' })}`;

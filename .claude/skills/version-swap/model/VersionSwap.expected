@@ -23,3 +23,6 @@ WritesWhatIsThere pass
 NoPinOnTheLost pass
 NeverRefusedUnseen fail
 NeverLostInPlace fail
+AskedKeepsTheFile pass
+NothingLeftUnsaid pass
+NeverSaidWhatIsLeft fail

@@ -5,8 +5,8 @@ owes the downloader (``finish_downloader_removals``), reads back which of the
 torrents sent are held (``confirm_sent``) and advances the version swaps.
 Then it settles every show with files that are not where its rule says or not
 named by it (``services/renamer.py``, which also starts automatic upgrades),
-and runs ``reconcile_slots`` and the swaps it started. Uses the
-shared rename lock to prevent concurrent runs.
+runs ``reconcile_slots`` and the swaps it started, and settles what those left.
+Uses the shared rename lock to prevent concurrent runs.
 
 ``wake_settle`` lets an API call that changed what is wanted (a card edit, a
 merge, a manual switch, a retry) run that right away instead of at the next
@@ -56,15 +56,17 @@ early: PikPak finishes an instant transfer within seconds, and its task list
 lags 1-2 minutes. The scheduled tick (``rename_time``) is left as it is."""
 
 
-async def _swaps(session, downloader, *, reconcile: bool) -> None:
+async def _swaps(session, downloader, *, reconcile: bool) -> bool:
+    """Whether a swap got on, so that files may be left to settle."""
     try:
         swaps = VersionSwapService(session, downloader, version_policy(settings.bangumi_manage))
         if reconcile:
             await swaps.reconcile_slots()
-        await swaps.run_pending_swaps()
+        return bool(await swaps.run_pending_swaps())
     except Exception as e:
         await session.rollback()
         logger.exception(f"Error advancing version swaps: {e}")
+        return False
 
 
 async def _converge_legacy_names(session, downloader) -> None:
@@ -80,15 +82,21 @@ async def _converge_legacy_names(session, downloader) -> None:
         logger.exception(f"Error converging legacy version names: {e}")
 
 
-async def _settle(session, downloader) -> None:
-    """Every show, then the swaps: a swap waits for the files of its episode
-    to be in place."""
+async def _settle_shows(session, downloader) -> None:
     try:
         await RenamerService(session, switch_rules(settings, downloader)).settle_due(downloader)
     except Exception as e:
         await session.rollback()
         logger.exception(f"Error settling the shows' files: {e}")
-    await _swaps(session, downloader, reconcile=True)
+
+
+async def _settle(session, downloader) -> None:
+    """Every show, then the swaps: a swap waits for the files of its episode
+    to be in place. One that is done leaves the settle the other files of its
+    torrent."""
+    await _settle_shows(session, downloader)
+    if await _swaps(session, downloader, reconcile=True):
+        await _settle_shows(session, downloader)
 
 
 async def _drain_wakes(session, downloader) -> None:

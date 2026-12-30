@@ -2,19 +2,23 @@
 program left are put right. Pure: no session, no downloader.
 
 A release is of one episode: the one its names read as, with its card's
-offset. Older programs broke that in two ways, and an edit repairs both before
+offset. Older programs broke that in three ways, and an edit repairs them before
 it changes anything:
 
 * an edit gave a release a new slot and left it in the old one too, where it
   is in use and pinned, while the new slot, still held by the next episode's
   release, holds it as ``token_mismatch``;
-* an offset was added to the number of a special.
+* an offset was added to the number of a special;
+* an offset was saved for a show pinned to its folder, and the episodes were
+  left where they were. The rows do not tell which of the two is right, so only
+  an edit of such a show, whose page showed the offset, goes by it
+  (``by_offset``).
 
 A slot follows the release in use in it, so its pin, its line and its other
-versions stay together. When two episodes turn out to be one, a pin that cannot
-hold any more is a question for the owner (``PINNED_BEFORE``). An older program
-wrote whether a file is there in one of the two only: where they disagree the rows
-cannot tell, and the settle looks."""
+versions stay together. When two episodes turn out to be one, the pin beside the
+file in use holds; any other is a question for the owner (``PINNED_BEFORE``). An
+older program wrote whether a file is there in one of the two only: where they
+disagree the rows cannot tell, and the settle looks."""
 
 from __future__ import annotations
 
@@ -74,12 +78,14 @@ def _kind(key: str) -> str:
 
 
 def seat_releases(
-    slots: Sequence[SeatedSlot], season: int, read: Callable[[int], Optional[str]]
+    slots: Sequence[SeatedSlot], season: int, read: Callable[[int], Optional[str]], *, by_offset: bool = False
 ) -> list[SeatedSlot]:
     """The slots of a show, now of ``season``, with every release in the one
     slot it belongs in. ``read`` is the key of the slot a torrent reads as,
-    None when its name does not tell. Names stay as they are. A slot that is
-    not returned has no release any more."""
+    None when its name does not tell. ``by_offset``: also a regular episode
+    whose release is in one slot goes by that; without it nothing is known to
+    be wrong there. Names stay as they are. A slot that is not returned has no
+    release any more."""
     places: dict[int, list[SeatedSlot]] = defaultdict(list)
     for slot in slots:
         for seat in slot.seats:
@@ -87,9 +93,8 @@ def seat_releases(
 
     def right_place(slot: SeatedSlot) -> tuple[int, str]:
         in_use = slot.in_use()
-        # Nothing is known to be wrong with a regular episode whose release
-        # is in one slot.
-        if in_use is None or (_kind(slot.key) == "E" and len(places[in_use.torrent_id]) == 1):
+        if in_use is None or (
+                not by_offset and _kind(slot.key) == "E" and len(places[in_use.torrent_id]) == 1):
             return slot.place
         key = read(in_use.torrent_id)
         return slot.place if key is None or _kind(key) != _kind(slot.key) else (season, key)
@@ -148,10 +153,12 @@ def _one_slot(
     def first(members: Sequence[Optional[int]]) -> Optional[int]:
         return next((m for m in members if m is not None), None)
 
-    active = first([seated(s.active) for s in order if there(s.active)] + [seated(s.active) for s in order])
+    used = next((s for s in order if there(s.active)), None) or next(
+        (s for s in order if seated(s.active) is not None), base)
+    active = seated(used.active)
     # A pin that came from another slot than the file in use would have that
     # file replaced, and deleted, by an edit nobody made for it.
-    pinned = seated(base.pinned) if there(base.pinned) or len(group) == 1 else None
+    pinned = seated(used.pinned) if there(used.pinned) or len(group) == 1 else None
     if pinned is None:
         pinned = first([p for s in order if (p := seated(s.pinned)) is not None and active in (None, p)])
     left_open = {seated(s.pinned) for s in order if s.pinned in releases and not gone[releases[s.pinned]]} - {pinned}

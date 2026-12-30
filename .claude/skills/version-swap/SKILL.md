@@ -13,6 +13,8 @@ Whether the new file is there is what the disk shows: qBittorrent goes on listin
 
 `model-keep/` (`KeepCurrent.tla`) is the owner's "keep the current one": the turn that puts the other release away and writes its delete, then the finisher. `OldKeep.cfg` is the code that deleted first, `Blind.cfg` the code that did not ask whether the file in use is there, `TorrentsWord.cfg` the code that asked its torrent and not the disk.
 
+A switch nobody asked for is only a plan until the id of the old file is written: `VersionSwap_asked.cfg` is the code that looked at the pin alone, and deleted a file the owner was being asked about. `VersionSwap_unsaid.cfg` is the code that named the subtitles itself and wrote one it could not name to the log only.
+
 ## Keeping the model true
 
 - A new step, or a new cloud call inside a step, needs its own action: one per cloud change and one per database write, so a crash can fall between them.
@@ -26,7 +28,9 @@ Whether the new file is there is what the disk shows: qBittorrent goes on listin
 - A merge or undo during a swap: it is refused past `requested`, as an edit is.
 - A qBittorrent that does not answer: it ends no swap (`test_swap_ends.py`).
 - What an episode uses after its card went with the files, and a card that comes back: `test_removal_identity.py`.
-- Which files are a release's subtitles: those of its torrent (`release_subtitles`, `test_swap_ends.py`). Here a release has some or none, and the owner has one or none.
+- Which files are a release's subtitles: those of its torrent (`test_swap_ends.py`). Here a release has some or none, and the owner has one or none. How the settle names them after a swap: `test_slot_decisions.py`; here it is one step, `SettleNames`.
+- Which question stops which switch (`SlotView.auto_paused`, a hold on the release itself): here one question stops every automatic one. That an edit which makes two episodes one keeps a switch the owner asked for: `test_slot_decisions.py`.
+- A setting turned off before a planned switch began: `test_slot_decisions.py`.
 - A file in use that is gone from the disk before the swap retires it: `test_lost_on_disk.py`. So is the moment between the adapter's last look and the delete it sends, which nothing can close.
 - Covered by `test_version_swap.py` instead: a release gone from the Season folder before the swap starts, rows left `fetching` or `staged` outside the Season folder, a disabled rule of either release, and a file of another extension under the official name.
 - Covered by `test_qbittorrent_single_files.py` instead: the delete-for-good branch of `retire_file`.

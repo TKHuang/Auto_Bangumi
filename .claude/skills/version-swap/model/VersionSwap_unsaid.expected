@@ -1,0 +1,4 @@
+# Before the fix in _placed: a subtitle whose name another file had kept its
+# own, only the log said so, and the release was marked done.
+NothingLeftUnsaid fail
+LeavesTheOwnersSubtitle pass

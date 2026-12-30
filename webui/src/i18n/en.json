@@ -492,6 +492,7 @@
       "cancelled": "Switch cancelled; no file was touched",
       "done": "Done: {episode} now uses “{label}”"
     },
+    "withdrawn": "What it was planned for had changed, so AutoBangumi called this switch off before it changed any file.",
     "failed": {
       "title": "The last switch did not finish",
       "safe": "No file was deleted; this episode stays as it was.",

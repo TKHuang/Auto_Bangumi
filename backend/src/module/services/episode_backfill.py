@@ -262,6 +262,7 @@ async def _fill_slots(
 
     every_rule = replace(policy, auto_upgrade_release=True, auto_upgrade_silent_repost=True)
     standing_by: list[int] = []
+    holds: list[tuple[int, HoldReason, str, int]] = []
     for key in to_fill:
         slot = slots[key]
         view = SlotView.of(
@@ -273,20 +274,17 @@ async def _fill_slots(
         for entry, member in new_members[key].values():
             decision = decide(view, release_facts(member), [], every_rule)
             if isinstance(decision, Replace):
-                await repo.hold_member(
-                    member.id,
-                    HoldReason.PRE_EXISTING,
-                    "上線前就存在的新版本，等你批准後才換",
-                    member.version,
-                )
+                holds.append(
+                    (member.id, HoldReason.PRE_EXISTING, "上線前就存在的新版本，等你批准後才換", member.version))
                 report.pre_existing.append(entry.torrent.id)
                 report.holds[HoldReason.PRE_EXISTING.value] += 1
             elif isinstance(decision, Hold):
-                await repo.hold_member(member.id, decision.reason, decision.detail, member.version)
+                holds.append((member.id, decision.reason, decision.detail, member.version))
                 report.holds[decision.reason.value] += 1
             elif isinstance(decision, Standby):
                 report.standby[decision.reason.value] += 1
                 standing_by.append(entry.torrent.id)
             elif isinstance(decision, Place):
                 report.awaiting_place.append(entry.torrent.id)
+    await repo.hold_members(holds)
     await TorrentRepository(repo.session).stand_by(standing_by)

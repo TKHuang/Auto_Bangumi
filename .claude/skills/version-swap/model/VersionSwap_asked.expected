@@ -1,0 +1,4 @@
+# Before the fix in advance_swap_step and hold_members: an edit asked the owner
+# which of two files to keep, and the switch planned before it deleted one.
+AskedKeepsTheFile fail
+PinnedNeverAuto pass

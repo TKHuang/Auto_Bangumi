@@ -1,7 +1,8 @@
 """The settle: puts the files of each show in the folder its rule names, under
 their names, with a downloader that moves and renames by torrent
-(qBittorrent). Nothing else moves or names them, but a version swap the files
-of its episode.
+(qBittorrent). Nothing else moves or names them, but a version swap the video
+of its episode: once that is in use, the other files of its torrent are due
+here.
 
 An edit only writes what is wanted and marks the show's rows ``pending``
 (``services/bangumi_rules.py``). One settle step of a show then

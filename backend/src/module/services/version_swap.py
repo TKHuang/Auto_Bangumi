@@ -15,10 +15,12 @@ the official name after the last change. Whatever step finds the release
 switched to gone writes it down as missing, with no pin on it, in the turn
 that ends the swap.
 
-A release is its video and the other files of its torrent
-(``release_subtitles``): they are retired together and the subtitles named
-together. A subtitle of no torrent, or of another one, is not the swap's,
-whatever it is called: it stays where it is.
+A release is its video and the other files of its torrent: they are retired
+together. A swap names the video alone. What else came with it is the settle's
+(``services/renamer.py``), which the turn that ends the swap asks: that names
+subtitles and says which one could not have its name. The episode has its file
+in use meanwhile. A subtitle of no torrent, or of another one, stays where it
+is, whatever it is called.
 
 Past ``requested`` the show cannot be edited, merged or undone, so each step
 there reads whether its files are still there and ends when they are not, when
@@ -42,7 +44,9 @@ a step that crashed anywhere is run again from the stored step:
                   ``unsupported``: no downloader downloads a release again.
                   The turn that leaves ``requested`` reads the show again and
                   goes on only when it is what the step checked. A release
-                  switched to that is gone -> failed ``source_dead``.
+                  switched to that is gone -> failed ``source_dead``. A swap
+                  nobody asked for goes on only while the planner would still
+                  ask for it (``_SwapSnapshot.wanted``).
 * ``fetching``    a download no downloader runs -> failed ``unsupported``.
 * ``staged``      the release switched to must still be in the Season folder
                   (else failed: ``source_dead`` while the file in use is
@@ -82,10 +86,9 @@ a step that crashed anywhere is run again from the stored step:
                   folder, an entry with no id) fails at once. A rename
                   qBittorrent refuses past the time limit -> failed
                   ``downloader_error``.
-* ``placed``      the new release's subtitles take the official name; one that
-                  cannot keeps its name. The video still there under the
-                  official name, looked at after them -> done; gone -> failed
-                  ``source_lost``; under another name -> failed
+* ``placed``      the video still there under the official name -> done, and
+                  the settle is asked for the rest of its torrent; gone ->
+                  failed ``source_lost``; under another name -> failed
                   ``downloader_error``.
 
 A failure once ``staged`` recorded the file to retire keeps its id
@@ -103,6 +106,12 @@ card has too is never removed (``retire_refused``). It is
 cancelled before it removes anything when the slot is pinned to
 another release (the user chose it after the swap was requested): checked
 when the step starts and again in the write that records the file to retire.
+An automatic one is taken back (``WITHDRAWN``) before it removes anything when
+the planner would not ask for it any more: its episode or show waits for the
+owner's answer, the release is held, the setting is off. The turn that writes
+a hold ends it already (``EpisodeVersionRepository.hold_members``, ``reseat``);
+the planner asks again once nothing speaks against it. One the owner asked for,
+a retry too, goes on.
 Only a release the user assigned to an episode (``manual_assign``) is not read again
 for its episode: the parser misread it, which is why the user chose. "Use
 this one" (``conflict_resolve``) is checked like any other swap. The episode
@@ -142,16 +151,18 @@ from module.domain.episode_versions import (
     SwitchBlock,
     SwitchRules,
     VersionPolicy,
-    desired_member,
+    switches_by_itself,
 )
 from module.domain.models.episode_version import (
     FINISHED_SWAP_STEPS,
     GONE_FILE_STATES,
+    WITHDRAWN,
     EpisodeSlot,
     MemberFileState,
     SlotMember,
     SwapStep,
     SwapTrigger,
+    VersionSwap,
 )
 from module.domain.models.torrent import RenameError, RenameStatus, Torrent
 from module.domain.show_layout import same_folder
@@ -352,6 +363,8 @@ class _SwapSnapshot:
     """Why that file is not in place, once the settle gave up on it."""
     to_settles: bool
     """The settle still moves the release switched to."""
+    wanted: bool
+    """The owner asked for this switch, or the planner still would."""
 
     @property
     def source(self) -> Optional[FileIdentity]:
@@ -390,11 +403,10 @@ class VersionSwapService:
         Never with PikPak (the file ledger owns its files).
 
         Skips a slot with a swap in flight, and one whose last swap to the
-        same member failed or was cancelled: that waits for the user's retry,
-        so a dead source is not tried again every tick. Skips a slot where
-        no switch can run (``SwitchRules``) and one whose desired release is
-        no longer in the Season folder. One queue turn from the reads through
-        the commit.
+        same member failed or was cancelled by the owner: that waits for the
+        user's retry, so a dead source is not tried again every tick. Skips a
+        slot where no switch can run (``SwitchRules``). One queue turn from
+        the reads through the commit.
         """
         if self._ledger_owns_files():
             return []
@@ -410,18 +422,12 @@ class VersionSwapService:
             last = latest.get(slot.id)
             if last is not None and last.step not in FINISHED_SWAP_STEPS:
                 continue
-            by_id = {member.id: release_facts(member) for member in members}
-            view = SlotView.of(
-                slot, by_id, swap_in_flight=False, auto_paused=slot.series_id in paused
-            )
-            desired = desired_member(view, list(by_id.values()), self.policy)
-            if desired is None or desired == slot.active_member_id:
-                continue
-            target = next(m for m in members if m.id == desired)
-            if target.file_gone or (
+            target = self._planned(slot, members, slot.series_id in paused)
+            if target is None or (
                 last is not None
-                and last.to_member_id == desired
+                and last.to_member_id == target.id
                 and last.step in (SwapStep.FAILED, SwapStep.CANCELLED)
+                and last.error_code != WITHDRAWN
             ):
                 continue
             due.append((slot, target, next((m for m in members if m.id == slot.active_member_id), None)))
@@ -443,6 +449,29 @@ class VersionSwapService:
                 created.append(swap.id)
         await self.session.commit()
         return created
+
+    def _planned(self, slot: EpisodeSlot, members: list[SlotMember], paused: bool) -> Optional[SlotMember]:
+        """The release the planner switches this slot to by itself, as the
+        slot, its members and the settings are now."""
+        facts = {member.id: release_facts(member) for member in members}
+        view = SlotView.of(slot, facts, swap_in_flight=False, auto_paused=paused)
+        found = switches_by_itself(view, [facts[m.id] for m in members if not m.file_gone], self.policy)
+        return next((member for member in members if member.id == found), None)
+
+    async def _wanted(self, swap: VersionSwap, slot: EpisodeSlot, target: SlotMember) -> bool:
+        """The owner asked for this swap, or the planner still would. A
+        version that came after its release replaces that in its turn. A swap
+        that is past the point, or whose release is in use already or gone,
+        ends as its step says."""
+        if (swap.trigger != SwapTrigger.AUTO_UPGRADE or not _before_retire(swap)
+                or target.id == slot.active_member_id or target.file_gone):
+            return True
+        members = await self.repo.members_of(slot.id)
+        paused = await self.repo.series_has_multi_candidates(slot.series_id)
+        until_then = [member for member in members if member.id <= target.id]
+        return swap.from_member_id == slot.active_member_id and any(
+            planned is not None and planned.id == target.id
+            for planned in (self._planned(slot, among, paused) for among in (members, until_then)))
 
     async def run_pending_swaps(self) -> list[int]:
         """Advance every unfinished swap as far as it goes now. Returns the
@@ -485,6 +514,10 @@ class VersionSwapService:
                 return await self._fail(ctx, code, detail)
             if _pinned_elsewhere(ctx) and _before_retire(ctx):
                 return await self._cancel(ctx)
+            if not ctx.wanted:
+                logger.info(f"[VersionSwap] Swap {swap_id} taken back: the planner would not ask for it now")
+                return await self._advance(ctx, SwapStep.CANCELLED, error_code=WITHDRAWN,
+                                           error_detail="the switch is not asked for any more")
             handler = {
                 SwapStep.REQUESTED: self._requested,
                 SwapStep.FETCHING: self._fetching,
@@ -565,6 +598,7 @@ class VersionSwapService:
             in_use_settles=in_use is not None and _settles(in_use),
             in_use_error=None if in_use is None else _not_in_place(in_use),
             to_settles=to_torrent is not None and _settles(to_torrent),
+            wanted=await self._wanted(swap, slot, to_member),
         )
 
     async def _advance(self, ctx: _SwapSnapshot, new_step: SwapStep, **values) -> bool:
@@ -960,30 +994,22 @@ class VersionSwapService:
         return moved
 
     async def _placed(self, ctx: _SwapSnapshot) -> bool:
-        """The new video is in place; its subtitles take the official name,
-        and a look after them says that the video still is."""
+        """The new video is in place and in use, and a last look says that it
+        still is. The turn that ends the swap hands its torrent back to the
+        settle, which has the other files of it to finish."""
         source = ctx.source
-        folder = source.folder
-        files = await self.downloader.list_folder(folder)
-        to_name = [(file, name) for file, suffix in release_subtitles(files, ctx.to_hash)
-                   if file.name != (name := f"{ctx.official_name}{suffix}")]
-        for file, name in to_name:
-            try:
-                outcome = await self.downloader.place_file(file, folder, name)
-            except DownloaderUnsupported as e:
-                logger.warning(f"[VersionSwap] Keeping subtitle {file.name}: {e}")
-                continue
-            if outcome != RenameOutcome.OK:
-                logger.warning(f"[VersionSwap] Keeping subtitle {file.name}: {outcome.value}")
-        if to_name:
-            files = await self.downloader.list_folder(folder)
-        current = _checked_file(source, folder, files)
+        files = await self.downloader.list_folder(source.folder)
+        current = _checked_file(source, source.folder, files)
         if current is None or current.presence is Presence.COMING:
             return await self._not_whole(ctx, current, files)
         if not official_media_files([current], ctx.official_name):
             return await self._end(
                 ctx, SwapError.DOWNLOADER_ERROR, f"{current.name} does not have the official name any more", files)
-        return await self._advance(ctx, SwapStep.DONE)
+        moved = await self.repo.advance_swap(ctx.swap_id, ctx.step, SwapStep.DONE)
+        if moved:
+            await self._ask_to_settle(ctx.to_torrent_id)
+        await self.session.commit()
+        return moved
 
     async def converge_legacy_names(self) -> list[str]:
         """Rename a lone ``<official>v2.mp4`` (named before official names
@@ -1066,9 +1092,9 @@ def _holders(ctx: _SwapSnapshot, source: FileIdentity, files: list[FileIdentity]
     ]
 
 
-def _before_retire(ctx: _SwapSnapshot) -> bool:
-    return ctx.step in (SwapStep.REQUESTED, SwapStep.FETCHING) or (
-        ctx.step == SwapStep.STAGED and ctx.retired_file_id is None
+def _before_retire(swap: _SwapSnapshot | VersionSwap) -> bool:
+    return swap.step in (SwapStep.REQUESTED, SwapStep.FETCHING) or (
+        swap.step == SwapStep.STAGED and swap.retired_file_id is None
     )
 
 

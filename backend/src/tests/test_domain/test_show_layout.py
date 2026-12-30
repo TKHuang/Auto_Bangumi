@@ -154,6 +154,24 @@ def test_the_episode_it_is_known_to_be_wins_over_its_names(offset):
     assert named.names == {0: "Show S01E05.mkv", 1: "Show S01E05.zh.ass"}
 
 
+def test_a_menu_below_the_episode_it_came_with_is_no_episode():
+    files = {0: "P/Extras/[G] Show - 01 Menu.mkv", 1: "P/Extras/[G] Show - 01 Menu.sc.ass",
+             2: "P/[G] Show - 06v2.mkv", 3: "P/Subs/[G] Show - 06v2.sc.ass"}
+    named = name_files(files, None, RULE, known="E06")
+    assert named.names == {2: "Show S01E06.mkv", 3: "Show S01E06.zh.ass"}
+    assert (named.videos, named.count) == ((2,), 1)
+
+
+def test_a_video_below_that_reads_as_the_episode_is_no_extra():
+    files = {0: "P/Main/[G] Show - 06v2.mkv", 1: "P/[G] Show - 09.mkv"}
+    assert name_files(files, None, RULE, known="E06").names == {0: "Show S01E06.mkv", 1: "Show S01E09.mkv"}
+
+
+def test_two_videos_side_by_side_are_both_episodes():
+    files = {0: "P/[G] Show - 12.mkv", 1: "P/[G] Show - SP01.mkv"}
+    assert name_files(files, None, RULE, known="E12").names == {0: "Show S01E12.mkv", 1: "Show SP 01.mkv"}
+
+
 def test_a_name_read_without_the_files():
     rule = NamingRule("Show", 2, 1, "advance")
     assert name_unseen("[G] Show - 01 [1080P]", rule) == "Show S02E02"

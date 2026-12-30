@@ -88,13 +88,17 @@ _OWED = {
 }
 
 
-#: A release whose name was taken, of an episode another release has, with no
-#: hold: nobody is asked about it.
+#: A release whose name was taken, with no hold, and with another release in
+#: use in every episode it is in: nobody is asked about it. An older program
+#: left some in two episodes. One that is in use in either, or in one that has
+#: no file in use, does not stand by.
 _STANDS_BY = """
 UPDATE torrent SET rename_status = 'standby', rename_conflict_target = NULL
 WHERE rename_status = 'conflict' AND rename_error IS NULL
-  AND EXISTS (SELECT 1 FROM slot_member AS m JOIN episode_slot AS s ON s.id = m.slot_id
-              WHERE m.torrent_id = torrent.id AND s.active_member_id <> m.id)
+  AND EXISTS (SELECT 1 FROM slot_member AS m WHERE m.torrent_id = torrent.id)
+  AND NOT EXISTS (SELECT 1 FROM slot_member AS m JOIN episode_slot AS s ON s.id = m.slot_id
+                  LEFT JOIN slot_member AS used ON used.id = s.active_member_id
+                  WHERE m.torrent_id = torrent.id AND (used.id IS NULL OR used.torrent_id = torrent.id))
   AND NOT EXISTS (SELECT 1 FROM slot_member AS m WHERE m.torrent_id = torrent.id AND m.hold_reason IS NOT NULL)
 """
 

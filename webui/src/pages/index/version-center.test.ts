@@ -167,6 +167,26 @@ describe('version center', () => {
     ).toBe(false);
   });
 
+  it('says why a switch the owner never cancelled was called off', async () => {
+    api.listConflicts.mockResolvedValue([]);
+    const cancelled = {
+      step: 'cancelled' as const,
+      retired_file_id: null,
+      retired_action: null,
+    };
+    api.listSwaps.mockResolvedValue([
+      record({ ...cancelled, error_code: 'withdrawn' }),
+      record({ ...cancelled, swap_id: 2, error_code: null }),
+    ]);
+    const wrapper = mountPage();
+    await flushPromises();
+
+    const calledOff = wrapper.get('[data-testid="swap-1"]').text();
+    expect(calledOff).toContain('已取消');
+    expect(calledOff).toContain('AutoBangumi 在动任何文件之前收回了这次换版');
+    expect(wrapper.get('[data-testid="swap-2"]').text()).not.toContain('收回');
+  });
+
   it('opens the episode panel at that episode, ready to switch back', async () => {
     api.listConflicts.mockResolvedValue([]);
     api.listSwaps.mockResolvedValue([record()]);

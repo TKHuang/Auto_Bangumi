@@ -543,6 +543,18 @@ def desired_member(
     return best.member_id
 
 
+def switches_by_itself(
+    slot: SlotView, there: Sequence[ReleaseFacts], policy: VersionPolicy
+) -> Optional[int]:
+    """The member the slot is switched to without the owner asking for this
+    very switch, or None. ``there``: its members whose file is not gone."""
+    active = slot.active.member_id if slot.active is not None else None
+    desired = desired_member(slot, there, policy)
+    if desired == active or all(member.member_id != desired for member in there):
+        return None
+    return desired
+
+
 def derive_slot_display_state(
     slot: SlotView, members: Sequence[ReleaseFacts]
 ) -> SlotDisplayState:

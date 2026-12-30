@@ -219,6 +219,9 @@ async def pin_back_to_v1(world: World) -> int:
     """v2 is active and v1's file is in the recycle bin; the user pins v1."""
     swap_id = await world.start("v2")
     await world.service().drive(swap_id)
+    # What the settle says of v2 once it finished the rest of its torrent.
+    v2 = await world.session.get(Torrent, world.torrents["v2"].id, populate_existing=True)
+    v2.rename_status = RenameStatus.DONE
     slot = await world.slot()
     await world.repo.set_pinned(world.slot_id, world.members["v1"], slot.version)
     await world.session.commit()
@@ -466,23 +469,9 @@ async def test_only_the_replaced_episodes_own_subtitles_are_retired(world):
     assert sorted(name for _, name in world.cloud.retired) == [f"{OFFICIAL}.chs.ass", f"{OFFICIAL}.mp4"]
 
 
-async def test_the_new_release_subtitles_take_the_official_name(world):
-    """Review: an approved pre-existing S01E06v2 kept its subtitle under the v2 name."""
-    world.cloud.live(SEASON)[f"{V2_NAME}.mp4"].name = f"{OFFICIAL}v2.mp4"
-    world.cloud.put(SEASON, f"{OFFICIAL}v2.chs.ass", V2_HASH, size=10)
-
-    swap_id = await world.start("v2", SwapTrigger.CONFLICT_RESOLVE)
-    await world.service().drive(swap_id)
-
-    live = world.cloud.live(SEASON)
-    assert (await world.swap(swap_id)).step == SwapStep.DONE
-    assert live[f"{OFFICIAL}.mp4"].torrent_hash == V2_HASH
-    assert live[f"{OFFICIAL}.chs.ass"].torrent_hash == V2_HASH
-    assert f"{OFFICIAL}v2.chs.ass" not in live
-
-
-async def test_a_swap_marks_the_release_switched_to_renamed(world):
-    """Review: a release switched to by use_this stayed a rename conflict."""
+async def test_a_swap_hands_the_release_switched_to_back_to_the_settle(world):
+    """Review: a release switched to by use_this stayed a rename conflict. Its
+    video is there to watch, the other files of its torrent are still to settle."""
     v2 = await world.session.get(Torrent, world.torrents["v2"].id)
     v2.rename_status = RenameStatus.CONFLICT
     v2.rename_conflict_target = f"{OFFICIAL}.mp4"
@@ -492,7 +481,7 @@ async def test_a_swap_marks_the_release_switched_to_renamed(world):
     await world.service().drive(await world.start("v2", SwapTrigger.CONFLICT_RESOLVE))
 
     v2 = await world.session.get(Torrent, world.torrents["v2"].id, populate_existing=True)
-    assert v2.rename_status == RenameStatus.DONE and v2.renamed_at is not None
+    assert v2.rename_status == RenameStatus.PENDING and v2.renamed_at is not None
     assert v2.rename_conflict_target is None and v2.downloaded
 
 
@@ -655,53 +644,6 @@ async def test_disabling_the_replaced_release_rule_stops_a_staged_swap(world):
     assert world.cloud.retired == []
 
 
-async def test_a_rerun_of_placed_never_retires_the_new_release_subtitles(world):
-    """Review: a crash after the v2 subtitle took the official name, then the rerun retired it."""
-    world.cloud.live(SEASON)[f"{V2_NAME}.mp4"].name = f"{OFFICIAL}v2.mp4"
-    new_subtitle = world.cloud.put(SEASON, f"{OFFICIAL}v2.chs.ass", V2_HASH, size=99)
-    swap_id = await world.start("v2")
-    service = world.service()
-    while (await world.swap(swap_id)).step != SwapStep.PLACED:
-        assert await service.advance_swap_step(swap_id)
-    world.cloud.crash_on(1)
-
-    await service.drive(swap_id)
-    assert (await world.swap(swap_id)).step == SwapStep.PLACED
-    await service.drive(swap_id)
-
-    swap = await world.swap(swap_id)
-    assert swap.step == SwapStep.DONE
-    assert world.cloud.files[new_subtitle].state == "live"
-    assert world.cloud.files[new_subtitle].name == f"{OFFICIAL}.chs.ass"
-
-
-async def test_a_failing_subtitle_rename_then_a_rerun_keeps_every_new_subtitle(world, monkeypatch):
-    """Review (Thermo M1): the second subtitle's rename failed once; the rerun retired the first."""
-    world.cloud.live(SEASON)[f"{V2_NAME}.mp4"].name = f"{OFFICIAL}v2.mp4"
-    chs = world.cloud.put(SEASON, f"{OFFICIAL}v2.chs.ass", V2_HASH, size=10)
-    cht = world.cloud.put(SEASON, f"{OFFICIAL}v2.cht.ass", V2_HASH, size=10)
-    real = world.cloud.place_file
-    calls = {"subtitles": 0}
-
-    async def flaky(source, dest_folder, dest_name):
-        if dest_name.endswith(".ass"):
-            calls["subtitles"] += 1
-            if calls["subtitles"] == 2:
-                raise RuntimeError("transient PikPak error")
-        return await real(source, dest_folder, dest_name)
-
-    monkeypatch.setattr(world.cloud, "place_file", flaky)
-    swap_id = await world.start("v2", SwapTrigger.CONFLICT_RESOLVE)
-    await world.service().drive(swap_id)
-    assert (await world.swap(swap_id)).step == SwapStep.PLACED
-
-    await world.service().drive(swap_id)
-
-    assert (await world.swap(swap_id)).step == SwapStep.DONE
-    assert [world.cloud.files[f].state for f in (chs, cht)] == ["live", "live"]
-    assert sorted(world.cloud.files[f].name for f in (chs, cht)) == [f"{OFFICIAL}.chs.ass", f"{OFFICIAL}.cht.ass"]
-
-
 async def test_a_resumed_retire_keeps_the_action_it_recorded(world):
     """Review: the settings changed from trash to delete mid-swap; the old file was deleted for good."""
     swap_id = await world.start("v2")
@@ -729,27 +671,6 @@ async def test_a_stranger_under_the_official_name_is_never_retired_even_with_a_r
     swap = await world.swap(swap_id)
     assert swap.step == SwapStep.FAILED and swap.error_code == SwapError.RETIRE_REFUSED
     assert world.cloud.retired == []
-
-
-async def test_raw_named_subtitles_of_the_new_release_take_the_official_name(world):
-    """Review: ``[Group] Show - 06v2 [1080p].chs.ass`` kept its name; the media parser refused ``.ass``."""
-    subtitle = world.cloud.put(SEASON, f"{V2_NAME}.chs.ass", V2_HASH, size=99)
-    swap_id = await world.start("v2")
-
-    await world.service().drive(swap_id)
-
-    assert (await world.swap(swap_id)).step == SwapStep.DONE
-    assert world.cloud.files[subtitle].name == f"{OFFICIAL}.chs.ass"
-    assert world.cloud.names(SEASON) == [f"{OFFICIAL}.chs.ass", f"{OFFICIAL}.mp4", "Show S01E07.mp4"]
-
-
-async def test_a_subtitle_of_the_new_release_download_takes_the_official_name(world):
-    subtitle = world.cloud.put(SEASON, "subs-from-the-torrent.cht.ass", V2_HASH, size=99)
-    swap_id = await world.start("v2")
-
-    await world.service().drive(swap_id)
-
-    assert world.cloud.files[subtitle].name == f"{OFFICIAL}.cht.ass"
 
 
 async def test_an_assigned_episode_never_lands_beside_a_file_of_another_extension(world):

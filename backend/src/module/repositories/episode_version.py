@@ -5,12 +5,12 @@ change only at the slot version the caller read, and a swap moves only from
 the step the caller saw. A False return means someone else changed it first.
 """
 
-from collections.abc import Collection
+from collections.abc import Collection, Sequence
 from dataclasses import replace
 from datetime import datetime, timezone
 from typing import Optional
 
-from sqlalchemy import bindparam, delete, desc, func, select, update
+from sqlalchemy import Select, bindparam, delete, desc, func, select, update
 from sqlalchemy.dialects.sqlite import insert as sqlite_insert
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -27,6 +27,7 @@ from module.domain.models.bangumi import Bangumi
 from module.domain.models.episode_version import (
     FINISHED_SWAP_STEPS,
     GONE_FILE_STATES,
+    WITHDRAWN,
     EpisodeSlot,
     MemberFileState,
     SlotMember,
@@ -423,9 +424,44 @@ class EpisodeVersionRepository:
     async def hold_member(
         self, member_id: int, reason: HoldReason, detail: str, expected_version: int
     ) -> bool:
-        return await self._update_member(
-            member_id, expected_version, hold_reason=reason, hold_detail=detail
-        )
+        """Ask the owner about this release; False when it changed since."""
+        return await self.hold_members([(member_id, reason, detail, expected_version)]) == [member_id]
+
+    async def hold_members(self, holds: Sequence[tuple[int, HoldReason, str, int]]) -> list[int]:
+        """Ask the owner about these releases (member, reason, detail,
+        expected version), and end what the questions stop
+        (``_withdraw_held_back``) in the same turn. The members held."""
+        held = [
+            member_id for member_id, reason, detail, version in holds
+            if await self._update_member(member_id, version, hold_reason=reason, hold_detail=detail)
+        ]
+        asked = aliased(EpisodeSlot)
+        for chunk in in_chunks(held):
+            await self._withdraw_held_back(
+                select(asked.series_id).join(SlotMember, SlotMember.slot_id == asked.id)
+                .where(SlotMember.id.in_(chunk)))
+        return held
+
+    async def _withdraw_held_back(self, shows: Select[tuple[int]] | list[int]) -> None:
+        """Holds were written for these shows: the automatic switches they
+        keep from starting do not run either, while they changed no file yet.
+        A switch the owner asked for stays."""
+        asked = (await self.session.execute(
+            select(VersionSwap.id, VersionSwap.to_member_id, EpisodeSlot)
+            .join(EpisodeSlot, EpisodeSlot.id == VersionSwap.slot_id)
+            .where(EpisodeSlot.series_id.in_(shows), VersionSwap.step == SwapStep.REQUESTED,
+                   VersionSwap.trigger == SwapTrigger.AUTO_UPGRADE))).all()
+        for swap_id, to_member_id, slot in asked:
+            target = await self.get_member(to_member_id, fresh=True)
+            if target.hold_reason is not None or (await self.slot_view(slot)).auto_paused:
+                await self._withdraw(swap_id, "a version of the show waits for the owner's answer")
+
+    async def _withdraw(self, swap_id: int, why: str) -> None:
+        await self.session.execute(
+            update(VersionSwap).where(VersionSwap.id == swap_id)
+            .values(step=SwapStep.CANCELLED, error_code=WITHDRAWN, error_detail=why,
+                    finished_at=datetime.now(timezone.utc))
+            .execution_options(synchronize_session=False))
 
     async def clear_hold(self, member_id: int, expected_version: int) -> bool:
         return await self._update_member(
@@ -695,7 +731,8 @@ class EpisodeVersionRepository:
                 update(VersionSwap)
                 .where(VersionSwap.step == SwapStep.REQUESTED,
                        VersionSwap.to_member_id.in_(chunk) | VersionSwap.from_member_id.in_(chunk))
-                .values(step=SwapStep.CANCELLED, finished_at=datetime.now(timezone.utc))
+                .values(step=SwapStep.CANCELLED, error_code=WITHDRAWN, error_detail="the files of a version go",
+                        finished_at=datetime.now(timezone.utc))
                 .execution_options(synchronize_session=False))
 
     async def files_go(self, member_ids: Collection[int]) -> set[int]:
@@ -779,22 +816,33 @@ class EpisodeVersionRepository:
                 member.id, member.torrent_id, member.hold_reason, member.file_state in GONE_FILE_STATES))
         return [SeatedSlot(*slot, seats=tuple(seats.get(slot.id, ()))) for slot in slots]
 
-    async def reseat(self, before: list[SeatedSlot], after: list[SeatedSlot]) -> None:
-        """Turn the slots ``before`` into ``after`` (``seat_releases``). A
-        slot of ``before`` that is not in ``after`` goes, and its past
-        switches go on with the slot its releases moved to."""
+    async def reseat(self, series_id: int, before: list[SeatedSlot], after: list[SeatedSlot]) -> None:
+        """Turn the slots ``before`` of a show into ``after``
+        (``seat_releases``). A slot of ``before`` that is not in ``after``
+        goes, and its switches go with its releases: those of the past, and
+        the one that did not begin, when it is still a switch from the file
+        in use and no pin or new question says otherwise."""
         plain = {"synchronize_session": False}
         was = {seat.member_id: slot.slot_id for slot in before for seat in slot.seats}
         kept = {seat.member_id: (slot.slot_id, seat) for slot in after for seat in slot.seats}
         old = {slot.slot_id: slot for slot in before}
         sat = {seat.member_id: seat for slot in before for seat in slot.seats}
         joins = {was[member]: slot for member, (slot, _) in kept.items() if was[member] != slot}
+        now = {slot.slot_id: slot for slot in after}
+        # Nothing was touched yet: a switch past that refuses the edit.
+        going_on: set[int] = set()
+        waiting = (await self.session.execute(
+            select(VersionSwap.id, VersionSwap.slot_id, VersionSwap.from_member_id, VersionSwap.to_member_id)
+            .where(VersionSwap.slot_id.in_(old), VersionSwap.step.not_in(FINISHED_SWAP_STEPS)))).all()
+        for swap in sorted(waiting, key=lambda s: (s.slot_id in joins, s.id)):
+            slot = now.get(joins.get(swap.slot_id, swap.slot_id))
+            if (slot is not None and slot.slot_id not in going_on and swap.from_member_id == slot.active
+                    and slot.pinned in (None, swap.to_member_id)
+                    and any(seat.member_id == swap.to_member_id for seat in slot.seats)):
+                going_on.add(slot.slot_id)
+            else:
+                await self._withdraw(swap.id, "the releases of the episode were put together anew")
         for slot_id, into in joins.items():
-            # Nothing was touched yet: a switch past that refuses the edit.
-            await self.session.execute(
-                update(VersionSwap)
-                .where(VersionSwap.slot_id == slot_id, VersionSwap.step.not_in(FINISHED_SWAP_STEPS))
-                .values(step=SwapStep.CANCELLED, finished_at=datetime.now(timezone.utc)).execution_options(**plain))
             await self.session.execute(
                 update(VersionSwap).where(VersionSwap.slot_id == slot_id).values(slot_id=into)
                 .execution_options(**plain))
@@ -824,6 +872,7 @@ class EpisodeVersionRepository:
         await self.rekey([
             (slot.slot_id, slot.season, slot.key, slot.name)
             for slot in after if slot.place != old[slot.slot_id].place])
+        await self._withdraw_held_back([series_id])
 
     async def _take_out(self, member_ids: list[int]) -> None:
         """``_drop``, and each slot left without any member."""

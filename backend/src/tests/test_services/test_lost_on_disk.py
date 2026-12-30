@@ -260,25 +260,45 @@ async def test_a_switch_never_calls_a_file_in_use_that_went_right_after_it_was_p
     await is_in_use(rig, v3)
 
 
+def after_it_was_written_in_use(rig, do) -> None:
+    """``do`` once the switch saw its new file in place, before its last look."""
+    async def placed():
+        rig.downloader.meanwhile["list_folder"] = do
+
+    rig.downloader.meanwhile["place_file"] = placed
+
+
 @pytest.mark.parametrize("gone", ["from the disk", "from qBittorrent"])
-async def test_nor_one_that_went_while_its_subtitles_were_named(rig, gone):
+async def test_nor_one_that_went_right_after_it_was_seen_in_place(rig, gone):
     card, _ = await first_version(rig)
-    v2 = await rig.release(card, V2, [f"{V2}.mkv", f"{V2}.sc.ass"], root="v2", minutes=60, label="v2")
+    v2 = await rig.release(card, V2, minutes=60, label="v2")
 
-    async def video_placed():
-        async def lost():
-            if gone == "from the disk":
-                await rig.lose(v2, ".mkv")
-            else:
-                rig.client.torrents_delete(True, [(await rig.torrent(v2)).hash])
+    async def lost():
+        if gone == "from the disk":
+            await rig.lose(v2)
+        else:
+            rig.client.torrents_delete(True, [(await rig.torrent(v2)).hash])
 
-        rig.downloader.meanwhile["place_file"] = lost
-
-    rig.downloader.meanwhile["place_file"] = video_placed
+    after_it_was_written_in_use(rig, lost)
     await ticks(rig)
 
     [swap] = await rig.swaps()
     assert (swap.step, swap.error_code) == (SwapStep.FAILED, "source_lost")
+    await has_no_file(rig, v2)
+
+
+async def test_nor_one_that_went_while_its_subtitles_were_named(rig):
+    """The switch is over then, and the settle says it."""
+    card, _ = await first_version(rig)
+    v2 = await rig.release(card, V2, [f"{V2}.mkv", f"{V2}.sc.ass"], root="v2", minutes=60, label="v2")
+
+    async def lost():
+        await rig.lose(v2, ".mkv")
+
+    rig.downloader.meanwhile["torrents_rename_file"] = lost
+    await ticks(rig)
+
+    assert (await rig.swaps())[0].step == SwapStep.DONE and await rig.status(v2) == LOST
     await has_no_file(rig, v2)
 
 
@@ -319,15 +339,12 @@ async def test_a_new_file_renamed_before_the_switch_was_done_gets_its_name_back(
     card, _ = await first_version(rig)
     v2 = await rig.release(card, V2, [f"{V2}.mkv", f"{V2}.zh.ass"], root="v2", minutes=60, label="v2")
 
-    async def video_placed():
-        async def renamed():
-            rig.client.settle()
-            rig.client.torrents_rename_file((await rig.torrent(v2)).hash, "Show S01E06.mkv", "mine.mkv")
-            rig.client.settle()
+    async def renamed():
+        rig.client.settle()
+        rig.client.torrents_rename_file((await rig.torrent(v2)).hash, "Show S01E06.mkv", "mine.mkv")
+        rig.client.settle()
 
-        rig.downloader.meanwhile["place_file"] = renamed
-
-    rig.downloader.meanwhile["place_file"] = video_placed
+    after_it_was_written_in_use(rig, renamed)
     await ticks(rig)
 
     assert [(s.step, s.error_code) for s in await rig.swaps()] == [(SwapStep.FAILED, "downloader_error")]

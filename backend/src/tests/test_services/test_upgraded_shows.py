@@ -282,6 +282,10 @@ def _pinned_to(folder: str):
     return change
 
 
+def _with_an_offset_no_file_follows(con, _series: int, card: int) -> None:
+    con.execute("UPDATE bangumi SET offset = 1 WHERE id = ?", (card,))
+
+
 def _with_a_pikpak_download(con, _series: int, card: int) -> None:
     torrent = _insert(con, "torrent", bangumi_id=card, hash="d" * 40, name="other", downloaded=1)
     _insert(con, "download_attempt", torrent_id=torrent, info_hash="d" * 40, account_key="pikpak:a",
@@ -299,6 +303,7 @@ def _with_a_pikpak_download(con, _series: int, card: int) -> None:
     pytest.param(_pinned_to("/Season 2"), id="no folder above it"),
     pytest.param(_pinned_to("D:/Season 2"), id="no folder above it on a drive"),
     pytest.param(_with_a_pikpak_download, id="PikPak has files of it"),
+    pytest.param(_with_an_offset_no_file_follows, id="an episode is not the one its name and offset give"),
 ])
 async def test_a_show_it_cannot_be_done_for_stays_as_it_was(rig, upgraded, change):
     [card] = await rig.show()

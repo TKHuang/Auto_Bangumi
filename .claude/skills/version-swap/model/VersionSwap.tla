@@ -10,7 +10,13 @@
    cloud change and before its write is the next action not happening; the
    rerun is the same step action enabled again from the state left behind.
 
-     requested   (waits)      the settle has not named A for the show as it
+     none        AutoStart    the planner asks for the switch, unless the owner
+                              has a question to answer (asked)
+     requested   Withdraw     nobody asked for it but the planner, which would
+                              not any more -> taken back; the planner may ask
+                              again (here: none). Also in staged, before the id
+                              of the old file is written
+                 (waits)      the settle has not named A for the show as it
                               is now, or still moves B (services/renamer.py)
                  ReqUnsettled the settle gave up on A (qBittorrent does not
                               have it, or its name is taken) -> failed
@@ -57,10 +63,11 @@
                               limit -> failed downloader_error
                  OrCannot     the downloader cannot rename at all -> failed
                               unsupported
-     placed      Finish       B's own subtitles take the official name (a
-                              downloader that cannot leaves them), and a look
-                              after that shows B still there -> done
+     placed      Finish       a look shows B still there -> done, and B's torrent
+                              is the settle's again (rest)
                  PlLost       B is gone -> failed source_lost
+     done        SettleNames  the settle names B's own subtitles, or says on the
+                              page which one it could not (services/renamer.py)
      failed      SettlePlaces the episode has no file in use and B is there:
                               the settle puts it in place
    A failure that finds A gone says so in its own write (_end): active none.
@@ -88,6 +95,12 @@
    refused (show_edit.py, 409 swap_in_flight), and so are a merge and an undo:
    every swap must end (AlwaysEnds). An edit after the swap ended is not of
    this model, nor is a qBittorrent that does not answer: it ends nothing.
+   A question to the owner opens (QuestionOpens: a hold written by the settle,
+   or by an edit that finds two episodes to be one) and is answered. The turn
+   that writes it ends an automatic switch that is only requested
+   (repositories/episode_version.py hold_members, reseat). One opened after the
+   old file's id was written is not of this model: an edit is refused then, and
+   the settle's own questions are of the numbers of other episodes.
    The owner takes a card away (CardGoes): with its files the releases it
    brought go, A, B or both; without, only the card, its episodes and their
    swaps. The turn ends a requested swap and leaves no release that went in
@@ -145,6 +158,13 @@ CONSTANTS
     LooksAfterChange,      \* in use and done are written from a look after the
                            \* last change (FALSE: the code before, which wrote
                            \* them once place_file had answered OK)
+    AsksThePlanner,        \* a switch nobody asked for begins and removes only
+                           \* while the planner would still ask for it (FALSE:
+                           \* the code before, which looked at the pin alone)
+    HandsTheRestOver,      \* the turn that says done gives the other files of
+                           \* B's torrent to the settle (FALSE: the code before,
+                           \* which named the subtitles itself and wrote one it
+                           \* could not name to the log only)
     LetsGoOfTheLost        \* whatever step finds B gone leaves no pin on it
                            \* (FALSE: the code before, requested and staged
                            \* did not)
@@ -159,13 +179,17 @@ VARIABLES step, err, active, recorded, oldFile, newFile, name,
           sees,    \* the downloader can list what is on the disk
           answered,\* place_file said that B has the name
           blind,   \* in use or done was written while B was not there
-          pinB     \* the owner chose B
+          pinB,    \* the owner chose B
+          asked,   \* a question to the owner forbids automatic switches
+          rest     \* B's own subtitle: none | own (raw name) | due (for the
+                   \* settle) | named | said (on the page) | unsaid
+aside == <<asked, rest>>
 looks == <<told, sees, answered, blind>>
 quirks == <<stubborn, subs, looks, pinB>>
 vars == <<step, err, active, recorded, oldFile, newFile, name,
           retires, intruded, timeUp, verifyBad, refuse, shared, pinned, trigger,
           victim, usurped, strangerTrashed, retiredWith, ghost, settleUp, quirks,
-          cardGone, went>>
+          cardGone, went, aside>>
 others == <<victim, usurped, strangerTrashed, retiredWith, ghost, settleUp, quirks>>
 
 Init ==
@@ -183,6 +207,7 @@ Init ==
     /\ went = {}               \* the releases that went with the card's files
     /\ told = TRUE /\ sees \in BOOLEAN
     /\ answered = FALSE /\ blind = FALSE /\ pinB = FALSE
+    /\ asked = FALSE /\ rest \in {"none", "own"}
 
 \* B's file is gone, and all there is to go by says that it is whole.
 WordOnly == newFile = "lost" /\ told /\ ~(ReadsDisk /\ sees)
@@ -193,7 +218,7 @@ Gone == newFile = "lost" /\ ~WordOnly
 \* renamer decide -> Replace, or reconcile_slots: desired_member is the
 \* pinned member first, so an automatic swap starts only on an unpinned slot.
 AutoStart ==
-    /\ step = "none" /\ ~pinned
+    /\ step = "none" /\ ~pinned /\ ~asked
     /\ step' = "requested" /\ trigger' = "auto"
     /\ UNCHANGED <<err, active, recorded, oldFile, newFile, name,
                    retires, intruded, timeUp, verifyBad, refuse, shared, pinned>>
@@ -218,6 +243,16 @@ Pin ==
     /\ UNCHANGED <<victim, usurped, strangerTrashed, retiredWith, ghost, settleUp,
                    stubborn, subs, looks>>
 
+\* The planner would not ask for this switch any more.
+Unwanted == AsksThePlanner /\ trigger = "auto" /\ asked
+
+Withdraw ==
+    /\ Unwanted /\ (step = "requested" \/ (step = "staged" /\ ~recorded))
+    /\ step' = "none" /\ trigger' = "none"
+    /\ UNCHANGED <<err, active, recorded, oldFile, newFile, name,
+                   retires, intruded, timeUp, verifyBad, refuse, shared, pinned>>
+    /\ UNCHANGED others
+
 (* ---- requested ---- *)
 
 ReqLost ==
@@ -231,7 +266,7 @@ ReqLost ==
                    stubborn, subs, looks>>
 
 ReqInSeason ==
-    /\ step = "requested" /\ ~Gone
+    /\ step = "requested" /\ ~Gone /\ ~Unwanted
     /\ ChecksComplete => newFile = "ready" \/ WordOnly
     /\ WaitsForSettle => oldFile \notin {"stale", "unsettled"}
     /\ IF verifyBad
@@ -316,6 +351,7 @@ StRecord ==
     /\ ChecksSharers => ~shared
     /\ RefusesUnseen => sees
     /\ step = "staged" /\ ~recorded /\ name \in Holders /\ NewThere
+    /\ ~Unwanted
     /\ recorded' = TRUE /\ victim' = name
     /\ UNCHANGED <<step, err, active, oldFile, newFile, name,
                    retires, intruded, timeUp, verifyBad, refuse, shared, pinned, trigger,
@@ -472,12 +508,42 @@ SettlePlaces ==
 Finish ==
     /\ step = "placed" /\ step' = "done" /\ Writes
     /\ LooksAfterChange => InItsPlace
-    /\ stubborn = "cannot_name" => EndsUnsupported
+    /\ (stubborn = "cannot_name" /\ ~HandsTheRestOver) => EndsUnsupported
+    /\ rest' = CASE rest = "none" -> "none"
+                 [] HandsTheRestOver -> "due"
+                 [] subs = "owners" \/ stubborn = "cannot_name" -> "unsaid"
+                 [] OTHER -> "named"
     /\ subs' = IF subs = "owners" /\ ~OnlyItsSubtitles THEN "renamed" ELSE subs
     /\ UNCHANGED <<err, active, recorded, oldFile, newFile, name,
                    retires, intruded, timeUp, verifyBad, refuse, shared, pinned, trigger,
                    victim, usurped, strangerTrashed, retiredWith, ghost, settleUp, stubborn,
                    told, sees, answered, pinB>>
+
+\* Another file has the name, or the downloader does not give it.
+SettleNames ==
+    /\ step = "done" /\ rest = "due"
+    /\ rest' = IF subs = "owners" \/ stubborn = "cannot_name" THEN "said" ELSE "named"
+    /\ UNCHANGED <<step, err, active, recorded, oldFile, newFile, name,
+                   retires, intruded, timeUp, verifyBad, refuse, shared, pinned, trigger>>
+    /\ UNCHANGED others
+
+(* ---- the owner's question ---- *)
+
+QuestionOpens ==
+    /\ ~asked /\ ~recorded /\ step \in {"none", "requested", "staged"}
+    /\ asked' = TRUE
+    /\ IF AsksThePlanner /\ trigger = "auto" /\ step = "requested"
+       THEN step' = "none" /\ trigger' = "none"
+       ELSE UNCHANGED <<step, trigger>>
+    /\ UNCHANGED <<err, active, recorded, oldFile, newFile, name,
+                   retires, intruded, timeUp, verifyBad, refuse, shared, pinned>>
+    /\ UNCHANGED others
+
+QuestionAnswered ==
+    /\ asked /\ asked' = FALSE
+    /\ UNCHANGED <<step, err, active, recorded, oldFile, newFile, name,
+                   retires, intruded, timeUp, verifyBad, refuse, shared, pinned, trigger>>
+    /\ UNCHANGED others
 
 (* ---- environment ---- *)
 
@@ -588,17 +654,21 @@ CardGoes ==
     /\ UNCHANGED others
 
 Steps ==
-    \/ ReqInSeason \/ ReqUnsettled \/ ReqLost
+    \/ Withdraw \/ ReqInSeason \/ ReqUnsettled \/ ReqLost
     \/ StLost \/ StTimeout \/ StNotOwner \/ StShared \/ StBlind \/ StRecord \/ StRetire \/ StRefused
     \/ StGivesUp \/ StCannot \/ StDone \/ StRerunRefused
     \/ OrPlace \/ OrRecord \/ OrTaken \/ OrLost \/ OrGivesUp \/ OrCannot
-    \/ NewTimeout \/ Finish \/ PlLost
+    \/ NewTimeout \/ PlLost
 Time == TimePasses \/ GhostFades \/ SettlePasses
 
 Next ==
     /\ ~cardGone
-    /\ \/ CardGoes
-       \/ /\ UNCHANGED <<cardGone, went>>
+    /\ \/ CardGoes /\ UNCHANGED aside
+       \/ /\ UNCHANGED <<cardGone, went, asked>>
+          /\ Finish \/ SettleNames
+       \/ /\ UNCHANGED <<cardGone, went, rest>>
+          /\ QuestionOpens \/ QuestionAnswered
+       \/ /\ UNCHANGED <<cardGone, went, aside>>
           /\ \/ AutoStart \/ ManualStart \/ Pin \/ Edit \/ Settles \/ SettleGivesUp \/ SettlePlaces
              \/ Steps \/ Time
              \/ DownloadDone \/ DownloadDies \/ Cancel \/ Intrude \/ Vanish \/ Recheck
@@ -617,7 +687,8 @@ TypeOK ==
     /\ ghost \in BOOLEAN /\ settleUp \in BOOLEAN /\ cardGone \in BOOLEAN
     /\ stubborn \in {"no", "retire", "place", "cannot_retire", "cannot_place", "cannot_name"}
     /\ subs \in {"none", "own", "owners", "renamed"}
-    /\ {told, sees, answered, blind, pinB} \subseteq BOOLEAN
+    /\ {told, sees, answered, blind, pinB, asked} \subseteq BOOLEAN
+    /\ rest \in {"none", "own", "due", "named", "said", "unsaid"}
 
 \* A swap ended in staged on a listing that still showed the retired A: it
 \* cannot know better, keeps A active with its id, and asks the settle to look
@@ -639,7 +710,7 @@ InUseIsThere ==
 \* Past requested the show is locked: a swap can always go on or end, at the
 \* latest when its time limit passes, and in requested once the show settled.
 AlwaysEnds ==
-    step \in Inflight => ENABLED (Steps \/ Time \/ Settles \/ SettleGivesUp)
+    step \in Inflight => ENABLED (Steps \/ Finish \/ Time \/ Settles \/ SettleGivesUp)
 
 \* I3: the file in use is retired only while B is a verified file, whole on
 \* disk.
@@ -703,6 +774,14 @@ LeavesTheOwnersSubtitle == subs # "renamed"
 NameTakenOnlyWhenTaken ==
     (err = "name_taken" /\ name = "free") => settleUp
 
+\* While the owner has a question to answer, no switch they did not ask for
+\* takes a file away.
+AskedKeepsTheFile ==
+    (asked /\ trigger = "auto") => ~recorded /\ oldFile # "trash"
+
+\* A subtitle a switch leaves without its name is on the page.
+NothingLeftUnsaid == rest # "unsaid"
+
 \* Witnesses, expected to fail: each of these states is reachable.
 NeverDone == step # "done"
 NeverNameTaken == err # "name_taken"
@@ -710,4 +789,5 @@ NeverLostAfterRetire == err # "source_lost"
 NeverFilledAfterFailure == ~(step = "failed" /\ active = "B")
 NeverRefusedUnseen == err # "cannot_see"
 NeverLostInPlace == ~(step = "failed" /\ err = "source_lost" /\ answered)
+NeverSaidWhatIsLeft == rest # "said"
 =============================================================================
