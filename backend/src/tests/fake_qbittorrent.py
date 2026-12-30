@@ -15,8 +15,18 @@ so the fake cannot drift from them unseen. What tests must know:
   on after the torrent lists the new name. ``settle`` lands all of it;
 * from 5.2 on a delete within ``RENAME_COOLS`` of a rename leaves that file;
 * deleting a torrent with its files takes a file another torrent names too;
+* two torrents may name one file: both are taken, the one added last reads 0 %,
+  and a delete, a rename or a move of the one takes the file from the other;
 * a file that goes from the disk (``lose``) changes nothing in what its
   torrent says: it stays listed, and complete;
+* a folder stays once it was there, also with nothing in it; one that never
+  was reads 404;
+* a disk that is ``away`` changes nothing in the torrents either: its folder
+  reads 404, or empty with a mount point left. A move or a rename is taken and
+  changes only the torrent, and what is written there is hidden once the disk
+  is ``back``. After a ``restart`` that does not find the files of a torrent
+  that was whole it reads ``missingFiles`` and 0 %, until a recheck, a move or
+  the next ``restart`` finds them;
 * a folder is listed only by its absolute path, an add into a relative one
   goes below ``default_folder``, and on ``windows`` every folder is answered
   with backslashes.
@@ -35,7 +45,7 @@ from qbittorrentapi.exceptions import (
     NotFound404Error,
 )
 
-from module.services.downloader.interface import CATEGORY, Deleted, HeldTorrent
+from module.services.downloader.interface import NOWHERE, Deleted, HeldTorrent
 
 PIECE = 16384
 VERSIONS = ("4.6.7", "5.1.4", "5.3.2")
@@ -113,8 +123,8 @@ def holds(downloader, hashes: Collection[str] | None = None) -> None:
         gone.update(files)
         return Deleted()
 
-    downloader.held.side_effect = lambda asked: {
-        h: HeldTorrent(h, "/downloads", True, False, (), CATEGORY)
+    downloader.held.side_effect = lambda asked, put_in=NOWHERE: {
+        h: HeldTorrent(h, "/downloads", True, False, (), ours=True)
         for h in asked if h not in gone and (hashes is None or h in hashes)
     }
     downloader.torrents_delete.side_effect = delete
@@ -144,6 +154,9 @@ class _Torrent:
     progress: float = 1.0
     moving_to: str | None = None
     renamed: dict[str, float] = field(default_factory=dict)
+    was_whole: bool = False
+    missing: bool = False
+    """Its files were not there when qBittorrent started."""
 
 
 @dataclass
@@ -171,11 +184,18 @@ class FakeClient:
     """The disk is ``D:/...``, kept as ``/D:/...``."""
     stuck: set[str] = field(default_factory=set)
     """Paths no delete takes: a file that is open, or a read-only disk."""
+    folders: set[str] = field(default_factory=set)
+    """The folders that were made, with or without something in them."""
     _late: list[tuple[float, Callable[[], None]]] = field(default_factory=list)
+    _unmounted: tuple[str, dict[str, str], set[str]] | None = None
 
     @property
     def _new(self) -> bool:
         return tuple(map(int, self.version.split("."))) >= (5, 2)
+
+    @property
+    def _lists_folders(self) -> bool:
+        return not self.version.startswith("4.")
 
     def _folder(self, asked: str) -> str:
         """Where a folder asked for is on the disk."""
@@ -202,13 +222,71 @@ class FakeClient:
         names = [prefix + name for name, _ in served.files]
         self.torrents[served.hash] = _Torrent(
             served.hash, served.data, folder, names, [size for _, size in served.files], category, progress)
-        self.disk.update((f"{folder}/{name}", served.hash) for name in names)
+        self._make(folder)
+        if progress > 0:
+            self.disk.update((f"{folder}/{name}", served.hash) for name in names)
+        self._note()
         return served.hash
 
     def lose(self, path: str) -> None:
         """Somebody deletes this file on the disk, and not in qBittorrent."""
         self.settle()
+        self._note()
         del self.disk[self._folder(path)]
+
+    def away(self, folder: str, *, mount_point: bool = True) -> None:
+        """The disk that is mounted at ``folder`` goes."""
+        self.settle()
+        self._note()
+        self._unmounted = (folder, *self._take(folder))
+        if mount_point:
+            self._make(folder)
+
+    def back(self) -> None:
+        """It is mounted again."""
+        self.settle()
+        folder, disk, folders = self._unmounted
+        self._take(folder)
+        self.disk |= disk
+        self.folders |= folders
+        self._unmounted = None
+
+    def _take(self, folder: str) -> tuple[dict[str, str], set[str]]:
+        """All there is at ``folder``, which is gone then."""
+        self._note()
+        below = f"{folder}/"
+        disk = {path: self.disk.pop(path) for path in [*self.disk] if path.startswith(below)}
+        folders = {path for path in self.folders if path == folder or path.startswith(below)}
+        self.folders -= folders
+        return disk, folders
+
+    def restart(self) -> None:
+        """qBittorrent starts again and looks for the files of what was whole."""
+        self.settle()
+        self._note()
+        for torrent in self.torrents.values():
+            torrent.missing = torrent.progress >= 1 and not self._has_files(torrent)
+
+    def torrents_recheck(self, torrent_hashes: list[str]) -> None:
+        self._call()
+        for torrent in map(self._held, torrent_hashes):
+            torrent.missing = torrent.missing and not self._has_files(torrent)
+
+    def _has_files(self, torrent: _Torrent) -> bool:
+        return all(f"{torrent.folder}/{name}" in self.disk for name in torrent.names)
+
+    def _note(self) -> None:
+        """What was there by now: the folders of each file, and the torrents
+        that were whole."""
+        for path in self.disk:
+            self._make(path.rpartition("/")[0])
+        for torrent in self.torrents.values():
+            torrent.was_whole |= torrent.progress >= 1
+
+    def _make(self, folder: str) -> None:
+        while folder and folder not in self.folders:
+            self.folders.add(folder)
+            folder = folder.rpartition("/")[0]
 
     def settle(self) -> None:
         """Every delete and rename answered so far is on disk."""
@@ -223,6 +301,7 @@ class FakeClient:
         for due, land in late:
             if due <= now:
                 land()
+        self._note()
 
     def finish_moves(self) -> None:
         for torrent in self.torrents.values():
@@ -238,6 +317,8 @@ class FakeClient:
             elif source in self.disk:
                 self.disk[target] = self.disk.pop(source)
         torrent.folder = folder
+        self._make(folder)
+        torrent.missing = torrent.missing and not self._has_files(torrent)
 
     # What the adapter calls
 
@@ -252,17 +333,16 @@ class FakeClient:
 
     def app_get_directory_content(self, directory_path: str, mode: str = "all") -> list[str] | None:
         self._call()
-        if self.version.startswith("4."):
+        if not self._lists_folders:
             return None
-        if self._folder(directory_path) != _clean(directory_path):
+        folder = _clean(directory_path)
+        if self._folder(directory_path) != folder:
             raise InvalidRequest400Error("Invalid directory path")
-        inside = [path for path in self.disk if path.startswith(f"{_clean(directory_path)}/")]
-        if not inside:
+        if folder != "/" and folder not in self.folders:
             raise NotFound404Error("Directory does not exist")
-        depth = _clean(directory_path).count("/") + 1
-        found = {"/".join(path.split("/")[:depth + 1]) for path in inside}
+        found = [*self.disk, *(self.folders if mode == "all" else ())]
         return sorted(path.removeprefix("/") if self.windows else path
-                      for path in found if mode == "all" or path in self.disk)
+                      for path in found if path.rpartition("/")[0] == folder.rstrip("/"))
 
     def torrents_add(self, urls: list[str], save_path: str, category: str = "",
                      content_layout: str = "Original", **_options):
@@ -283,7 +363,10 @@ class FakeClient:
             else:
                 added.append(info_hash)
             if served is not None:
-                self.hold(url, save_path, category=category, content_layout=content_layout)
+                others = {f"{t.folder}/{name}" for t in self.torrents.values() for name in t.names} & self.disk.keys()
+                taken = any(f"{self._folder(save_path)}/{name}" in others for name, _ in served.files)
+                self.hold(url, save_path, category=category, content_layout=content_layout,
+                          progress=0.0 if taken else 1.0)
             else:
                 self.torrents[info_hash] = _Torrent(info_hash, None, self._folder(save_path), [], [], category, 0.0)
         if not self._new:
@@ -300,8 +383,11 @@ class FakeClient:
         return [
             {"hash": t.hash, "name": t.names[0] if t.names else t.hash, "save_path": self._told(t.folder),
              "content_path": self._told(f"{t.folder}/{t.names[0]}" if len(t.names) == 1 else t.folder),
-             "progress": t.progress, "size": sum(t.sizes), "category": t.category,
-             "state": "moving" if t.moving_to else "stalledUP" if t.progress >= 1 else "stalledDL"}
+             "progress": 0.0 if t.missing else t.progress, "size": sum(t.sizes), "category": t.category,
+             "downloaded": round(t.progress * sum(t.sizes)),
+             "completion_on": 1 if t.was_whole else -1 if self._lists_folders else 0,
+             "state": "moving" if t.moving_to else "missingFiles" if t.missing
+             else "stalledUP" if t.progress >= 1 else "stalledDL"}
             for t in self.torrents.values()
             if (wanted is None or t.hash in wanted)
             and (status_filter != "completed" or t.progress >= 1)
@@ -317,7 +403,8 @@ class FakeClient:
     def torrents_files(self, torrent_hash: str) -> list[dict]:
         self._call()
         torrent = self._held(torrent_hash)
-        return [{"index": i, "name": name, "size": size, "progress": torrent.progress}
+        return [{"index": i, "name": name, "size": size, "priority": 1,
+                 "progress": 0.0 if torrent.missing else torrent.progress}
                 for i, (name, size) in enumerate(zip(torrent.names, torrent.sizes))]
 
     def torrents_export(self, torrent_hash: str) -> bytes:

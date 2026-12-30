@@ -6,7 +6,8 @@
 #
 # Each version runs in its own throwaway container (abqbt-<pid>-<version>) on
 # loopback, without DHT, PeX or LSD, with its downloads in a temporary folder.
-# All of it is removed when the script ends, whatever the result. The tests:
+# All of it is removed when the script ends, whatever the result. A test starts
+# them again, so each has a port of its own that stays. The tests:
 # backend/src/tests/test_services/test_qbittorrent_contract.py. Needs Docker.
 set -euo pipefail
 
@@ -43,11 +44,12 @@ WebUI\HostHeaderValidation=false
 WebUI\CSRFProtection=false
 CONF
   NAMES+=("$name")
+  port=$(python3 -c 'import socket; s = socket.socket(); s.bind(("127.0.0.1", 0)); print(s.getsockname()[1])')
   docker run -d --name "$name" -e QBT_LEGAL_NOTICE=confirm -e QBT_WEBUI_PORT=8080 \
     -e PUID="$(id -u)" -e PGID="$(id -g)" --add-host host.docker.internal:host-gateway \
-    -p 127.0.0.1::8080 -v "$dir/config:/config" -v "$dir/downloads:/downloads" \
+    -p "127.0.0.1:$port:8080" -v "$dir/config:/config" -v "$dir/downloads:/downloads" \
     "qbittorrentofficial/qbittorrent-nox:$version-1" >/dev/null
-  url="http://$(docker port "$name" 8080/tcp | head -1)"
+  url="http://127.0.0.1:$port"
   answer=
   for _ in $(seq 60); do
     answer=$(curl -s -m 2 "$url/api/v2/app/version" || true)
@@ -55,7 +57,7 @@ CONF
     sleep 1
   done
   [ "$answer" = "v$version" ] || { echo "qBittorrent $version did not start: '$answer'" >&2; docker logs "$name" >&2; exit 1; }
-  targets+=("$version=$url=$dir/downloads")
+  targets+=("$version=$url=$dir/downloads=$name")
 done
 
 cd "$ROOT/backend"

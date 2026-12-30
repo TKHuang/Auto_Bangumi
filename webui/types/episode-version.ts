@@ -58,6 +58,7 @@ export type SwapErrorCode =
   | 'in_use_not_in_place'
   | 'timeout'
   | 'verify_mismatch'
+  | 'same_file'
   | 'retire_refused'
   | 'name_taken'
   | 'downloader_error'
@@ -212,8 +213,8 @@ export interface RenameConflict {
   status: 'conflict' | 'error';
   /**
    * Why (backend `RenameError`). A `conflict` has one only when no other file
-   * has the name of its video: `not_held`, `file_gone`, `shared`, or
-   * `subtitle` (the video is in place).
+   * has the name of its video: `not_held`, `owners`, `file_gone`, `shared`,
+   * or `subtitle` (the video is in place).
    */
   error: string | null;
 }

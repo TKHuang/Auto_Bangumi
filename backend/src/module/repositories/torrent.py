@@ -7,7 +7,7 @@ from typing import NamedTuple, Optional
 from sqlalchemy import and_, case, delete, func, or_, select, update
 from sqlalchemy.dialects.sqlite import insert as sqlite_insert
 from sqlalchemy.ext.asyncio import AsyncSession
-from sqlalchemy.orm import aliased
+from sqlalchemy.orm import aliased, joinedload
 
 from module.domain.card_completion import KNOWN_LONG_AGO, EpisodeFacts, done_since
 from module.domain.filters import excludes_by_filter
@@ -100,6 +100,15 @@ class ShowTorrent(NamedTuple):
 
     torrent: Torrent
     series_id: int
+
+
+def folders_named(torrent: Torrent, card: Optional[Bangumi]) -> tuple[str, ...]:
+    """The folders AutoBangumi named for this torrent: where it was sent or
+    last seen, where the settle was to have it moved, and where the files of
+    its card go. In one of them the torrent is AutoBangumi's; one that is not
+    in its category either is the owner's own (``HeldTorrent.ours``)."""
+    folders = (torrent.pikpak_cloud_path, torrent.moving_to, card.save_path if card is not None else None)
+    return tuple(dict.fromkeys(filter(None, folders)))
 
 
 class TorrentRepository:
@@ -295,7 +304,8 @@ class TorrentRepository:
             return {"state": TorrentState.PENDING, **cls._NO_FILE}
         return {
             "state": TorrentState.PENDING if torrent.downloaded else TorrentState.DOWNLOADING,
-            "downloaded": torrent.downloaded, "pikpak_cloud_path": torrent.pikpak_cloud_path,
+            "downloaded": torrent.downloaded,
+            "pikpak_cloud_path": torrent.pikpak_cloud_path, "moving_to": torrent.moving_to,
             "renamed_at": torrent.renamed_at, "renamed_file_count": torrent.renamed_file_count, **cls._TO_SETTLE}
 
     @classmethod
@@ -873,6 +883,42 @@ class TorrentRepository:
                     found[row.torrent.hash] = row
         return found
 
+    async def put_in(self, series_id: int) -> dict[str, set[str]]:
+        """By info-hash, the ``folders_named`` for each torrent of the show,
+        by every card that has it."""
+        own = select(Torrent.hash).join(Bangumi, Bangumi.id == Torrent.bangumi_id).where(
+            Bangumi.series_id == series_id, Torrent.hash.is_not(None))
+        rows = await self.session.execute(
+            select(Torrent, Bangumi).join(Bangumi, Bangumi.id == Torrent.bangumi_id)
+            .options(joinedload(Bangumi.series, innerjoin=True))
+            .where(Torrent.hash.in_(own), Torrent.state != TorrentState.EXCLUDED))
+        named: dict[str, set[str]] = defaultdict(set)
+        for torrent, card in rows:
+            named[torrent.hash].update(folders_named(torrent, card))
+        return dict(named)
+
+    async def moves_to(self, torrent_id: int, there: Optional[str], to: str) -> None:
+        """Before the downloader is asked to move this one from ``there`` to
+        ``to``: both are written, so the torrent is in a folder its row names
+        whatever becomes of the answer and whoever edits the card next."""
+        await self._update([torrent_id], pikpak_cloud_path=there, moving_to=to)
+
+    async def name_folders(self) -> int:
+        """Downloads of older programs whose row names no folder are in the
+        one of their card, which moved them on each edit: written down, so the
+        next edit or merge does not lose it. How many there were."""
+        rows = (await self.session.execute(
+            select(Torrent.id, Bangumi).join(Bangumi, Bangumi.id == Torrent.bangumi_id)
+            .options(joinedload(Bangumi.series, innerjoin=True))
+            .where(Torrent.downloaded.is_(True), Torrent.pikpak_cloud_path.is_(None),
+                   Torrent.state != TorrentState.EXCLUDED))).all()
+        by_folder: dict[str, list[int]] = defaultdict(list)
+        for torrent_id, card in rows:
+            by_folder[card.save_path].append(torrent_id)
+        for folder, torrent_ids in by_folder.items():
+            await self._update(torrent_ids, pikpak_cloud_path=folder)
+        return len(rows)
+
     async def release_shared(self) -> None:
         """Rows told ``shared`` whose torrent no other card settles any more
         are to settle again."""
@@ -988,7 +1034,8 @@ class TorrentRepository:
         """Before a send: these rows, wanted in this very turn
         (``to_send``), are on their way to ``save_path``. What an earlier add
         may still bring of them stays known (``DownloaderRemovalRepository``)."""
-        await self._begin(torrent_ids, state=TorrentState.DOWNLOADING, pikpak_cloud_path=save_path)
+        await self._begin(torrent_ids, state=TorrentState.DOWNLOADING, pikpak_cloud_path=save_path,
+                          moving_to=None)
 
     async def mark_held(self, torrent_ids: Collection[int], save_path: Optional[str] = None) -> None:
         """Inside a turn in the downloader lane: the downloader holds these

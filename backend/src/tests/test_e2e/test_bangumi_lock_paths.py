@@ -20,9 +20,10 @@ from module.database.engine import DB_PATH, AsyncSessionLocal
 from module.domain.models.bangumi import Bangumi
 from module.scheduler.jobs.rss_refresh import _trigger_downloads
 from module.services.downloader.interface import (
-    CATEGORY,
+    NOWHERE,
     Deleted,
     HeldTorrent,
+    RenameOutcome,
     TorrentInfo,
 )
 from tests.shown_helpers import disable_card
@@ -68,11 +69,10 @@ class FakeTasks:
                 self.tasks.pop(torrent_hash.lower(), None)
             return Deleted()
 
-        async def move(hashes, path):
-            for torrent_hash in hashes:
-                if torrent_hash.lower() in self.tasks:
-                    self.tasks[torrent_hash.lower()] = path
-            return True
+        async def move(hashes, path, put_in=NOWHERE):
+            found = [h for h in hashes if h.lower() in self.tasks]
+            self.tasks.update((h.lower(), path) for h in found)
+            return dict.fromkeys(found, RenameOutcome.OK)
 
         async def info(tracked=(), status_filter=None, **_kwargs):
             return [
@@ -86,9 +86,9 @@ class FakeTasks:
         async def held_hashes(hashes):
             return {h for h in hashes if h.lower() in self.tasks}
 
-        async def held(hashes):
+        async def held(hashes, put_in=NOWHERE):
             return {
-                h: HeldTorrent(h, self.tasks[h.lower()], False, False, (), CATEGORY)
+                h: HeldTorrent(h, self.tasks[h.lower()], False, False, (), ours=True)
                 for h in hashes if h.lower() in self.tasks
             }
 

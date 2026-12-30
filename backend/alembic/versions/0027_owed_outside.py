@@ -23,6 +23,8 @@ half done (``.scratch/decide-then-do/spec.md``):
   arrive there.
 * ``torrent.picked``: the owner chose this very release, so the rule's filter
   does not drop it before it is sent.
+* ``torrent.moving_to``: the folder qBittorrent is asked to move this torrent
+  to, until it is seen there. Its folders say that a torrent is AutoBangumi's.
 * ``bangumi.read_owed``: the card was subscribed or activated and its own feed
   was not read since. A card from before owes nothing.
 
@@ -44,8 +46,9 @@ acts on the show (``services/show_edit.py`` ``unpin_shows``). Until then the
 pin keeps versions of the show unmanaged, as before.
 
 The downgrade refuses while anything is owed: the program of 0026 would
-forget it. It drops ``picked`` (the filter decides again) and makes ``standby``
-``pending``, as that program wrote it. Rolling back is not downgrading a live
+forget it. It drops ``picked`` (the filter decides again) and ``moving_to``
+(that program looks for nothing by it), and makes ``standby`` ``pending``, as
+that program wrote it. Rolling back is not downgrading a live
 database: stop the service and restore the pre-upgrade binary together with
 its cold database backup.
 """
@@ -132,6 +135,7 @@ def _freeze_edit(scope: str) -> None:
 def upgrade() -> None:
     _atomic()
     op.add_column("torrent", sa.Column("picked", sa.Boolean(), nullable=False, server_default=sa.text("0")))
+    op.add_column("torrent", sa.Column("moving_to", sa.String(), nullable=True))
     op.add_column("bangumi", sa.Column("read_owed", sa.String(), nullable=True))
     op.add_column("download_attempt", sa.Column("unwanted", sa.Boolean(), nullable=False, server_default=sa.text("0")))
     op.add_column("ledger_step", sa.Column("scope", sa.String(), nullable=True))
@@ -186,4 +190,5 @@ def downgrade() -> None:
     _freeze_edit("")
     op.execute("ALTER TABLE download_attempt DROP COLUMN unwanted")
     op.execute("ALTER TABLE torrent DROP COLUMN picked")
+    op.execute("ALTER TABLE torrent DROP COLUMN moving_to")
     op.execute("ALTER TABLE bangumi DROP COLUMN read_owed")

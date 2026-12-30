@@ -372,8 +372,8 @@ async def test_a_refused_subtitle_is_said_and_tried_again_with_the_video_in_use(
     v2 = await with_subtitles(rig, "sc.ass")
     rename = rig.downloader.inner.torrents_rename_file
 
-    async def refuse(info, old, new):
-        return RenameOutcome.ERROR if old.endswith("ass") else await rename(info, old, new)
+    async def refuse(info, old, new, put_in):
+        return RenameOutcome.ERROR if old.endswith("ass") else await rename(info, old, new, put_in)
 
     with monkeypatch.context() as patched:
         patched.setattr(rig.downloader.inner, "torrents_rename_file", refuse)

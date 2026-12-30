@@ -210,7 +210,8 @@ def mock_downloader():
     dl.torrents_info.return_value = []
     dl.torrents_rename_file.return_value = True
     dl.torrents_delete.return_value = Deleted()
-    dl.move_torrent.return_value = True
+    dl.move_torrent.return_value = {}
+    dl.whole_folders.side_effect = lambda folders: {folder: folder for folder in folders}
     dl.held_hashes.return_value = set()
     dl.held.return_value = {}
     dl.list_folder.return_value = []

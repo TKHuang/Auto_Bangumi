@@ -31,7 +31,7 @@ from tests.test_migrations.test_0021_member_kept_current import _tables, _versio
 
 BEFORE = "0026_jellyfin_titles"
 HEAD = "0027_owed_outside"
-ADDED = {"unwanted", "scope", "picked", "read_owed"}
+ADDED = {"unwanted", "scope", "picked", "read_owed", "moving_to"}
 DROPPED = {"old_subtitles_retired"}
 
 

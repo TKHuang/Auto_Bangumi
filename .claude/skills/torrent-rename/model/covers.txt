@@ -12,3 +12,4 @@ backend/src/module/scheduler/jobs/rename.py
 backend/src/module/concurrency/rename_lock.py
 backend/src/module/repositories/torrent.py
 backend/src/module/api/v1/bangumi.py
+backend/src/module/services/downloader/qbittorrent.py

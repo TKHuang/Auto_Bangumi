@@ -52,14 +52,15 @@ def one_form(path: str) -> str:
 
 def is_relative(path: str) -> bool:
     """Whether qBittorrent reads this path from its own default folder."""
-    first = one_form(path).split("/")[0]
-    return bool(first) and ":" not in first
+    form = one_form(path)
+    return not form.startswith("/") and ":" not in form.split("/")[0]
 
 
-def same_folder(reported: str, wanted: str) -> bool:
-    """Whether the folder qBittorrent reports is the one asked for."""
-    there, here = folder_key(one_form(reported)), folder_key(one_form(wanted))
-    return there == here or (is_relative(wanted) and there.endswith(f"/{here}"))
+def same_folder(one: str, other: str) -> bool:
+    """Whether two folders are one. qBittorrent reports them from the root;
+    one the settings give relative to its default folder is made whole first
+    (``whole_folders`` of the downloader)."""
+    return folder_key(one_form(one)) == folder_key(one_form(other))
 
 
 def is_video(path: str) -> bool:

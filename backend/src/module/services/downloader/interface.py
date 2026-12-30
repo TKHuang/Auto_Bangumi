@@ -7,6 +7,7 @@ using Protocol for structural subtyping.
 from collections.abc import Collection, Mapping, Sequence
 from dataclasses import dataclass, field
 from enum import Enum
+from types import MappingProxyType
 from typing import Literal, Optional, Protocol
 
 from module.domain.show_layout import is_video
@@ -17,10 +18,27 @@ RetireAction = Literal["trash", "delete"]
 CATEGORY = "Bangumi"
 """The category every torrent AutoBangumi adds gets."""
 
+PutIn = Mapping[str, Collection[str]]
+"""By lowercase info-hash, the folders AutoBangumi named for that torrent
+(``TorrentRepository.put_in``): with ``CATEGORY`` this says whose a torrent is
+(``HeldTorrent.ours``)."""
+NOWHERE: PutIn = MappingProxyType({})
+
 
 class DownloaderRefused(RuntimeError):
     """A change did not happen, or not all of it (of a retire, the file may be
     gone). The caller keeps its rows and tries again."""
+
+
+class LibraryAway(DownloaderRefused):
+    """Files are not found, and the folder they belong in cannot be seen: its
+    disk may not be mounted. That says nothing about the files, so the read
+    has no answer and the change was not made. The caller writes nothing and
+    asks again later."""
+
+    def __init__(self, folder: str):
+        super().__init__(f"qBittorrent shows nothing in {folder}; its disk may be away")
+        self.folder = folder
 
 
 class RenameOutcome(str, Enum):
@@ -32,15 +50,19 @@ class RenameOutcome(str, Enum):
     they were still sitting under their raw filenames in PikPak — silent data
     loss for any media-library scraper.
 
-    A three-state outcome lets:
+    The outcomes, of a rename and of a move:
       * ``OK``       — renamer marks ``renamed_at`` and bumps the file count.
       * ``CONFLICT`` — renamer keeps the torrent unrenamed AND records the
                        collision so a UI can show it. Will not auto-retry.
+      * ``SHARED``   — another torrent that may have written there names the
+                       same file: nobody can tell whose content it is, and it
+                       would be taken from both. Nothing was touched.
       * ``ERROR``    — transient/unknown failure; renamer retries next tick.
     """
 
     OK = "ok"
     CONFLICT = "conflict"
+    SHARED = "shared"
     ERROR = "error"
 
 
@@ -80,11 +102,15 @@ class Presence(str, Enum):
 
     * ``THERE``  on the disk, and complete.
     * ``COMING`` its torrent still downloads it (or again after a recheck), or
-                 moves it: nothing is said of the disk.
-    * ``GONE``   complete for its torrent, and not on the disk.
-    * ``UNSEEN`` complete for its torrent, and the downloader cannot list a
-                 folder (qBittorrent before 5.0). Good enough to move or name
-                 the file; never enough to delete another one for it.
+                 moves it, or found a file missing when qBittorrent started
+                 and was not rechecked since: whether it is whole is not known.
+    * ``GONE``   its torrent had it, and it is not on the disk. Said only
+                 while the folder it belongs in is seen: a disk that is not
+                 mounted raises ``LibraryAway`` instead.
+    * ``UNSEEN`` complete for its torrent, and not looked for: the downloader
+                 cannot list a folder (qBittorrent before 5.0), or the torrent
+                 is not AutoBangumi's. Good enough to move or name the file;
+                 never enough to delete another one for it.
     """
 
     THERE = "there"
@@ -112,14 +138,17 @@ class HeldTorrent:
     hash: str
     folder: str
     complete: bool
-    """It downloaded all it was to. Whether a file is still there is that
-    file's ``presence``."""
+    """It downloaded all it was to, or all of it is gone. Whether a file is
+    still there is that file's ``presence``."""
     moving: bool
     """A move was accepted and has not landed: ``folder`` is still the old
     one."""
     files: tuple[HeldFile, ...]
     """Empty until a magnet's metadata arrived."""
-    category: str = ""
+    ours: bool
+    """AutoBangumi put it there: it is in its category, or in a folder it
+    named for this very torrent. Else it is the owner's own, whatever its
+    hash: nothing moves, renames, replaces or deletes it."""
 
     @property
     def paths(self) -> tuple[str, ...]:
@@ -152,6 +181,8 @@ class FileIdentity:
     acts on the file only when the file at ``folder/name`` still matches them.
     ``owner_hash`` is the torrent whose download this file is, when the
     downloader can tell (``list_folder`` sets it); None when it cannot.
+    ``shared``: another torrent in the folder may have written this very file
+    too, so nobody can tell whose content it is.
     While ``presence`` is ``COMING`` the size is only what the torrent
     announced, not what is on disk.
     """
@@ -162,6 +193,7 @@ class FileIdentity:
     size: Optional[int] = None
     owner_hash: Optional[str] = field(default=None, compare=False)
     presence: Presence = field(default=Presence.UNSEEN, compare=False)
+    shared: bool = field(default=False, compare=False)
 
 
 @dataclass(frozen=True)
@@ -261,9 +293,19 @@ class DownloaderProtocol(Protocol):
 class PathDownloaderProtocol(DownloaderProtocol, Protocol):
     """A downloader the app drives by torrent hash and file path: qBittorrent
     only (``factory.path_downloader``).
+
+    Every call that reads whether files are there, or changes some, raises
+    ``LibraryAway`` when the folder they belong in cannot be seen.
+    ``put_in`` says which torrents without AutoBangumi's category are its own.
     """
 
     capabilities: DownloaderCapabilities
+
+    async def whole_folders(self, folders: Collection[str]) -> dict[str, str]:
+        """Each of ``folders`` as the downloader names it: from its root, for
+        one the settings give relative to the downloader's own default folder.
+        Two folders are one only when these are equal (``same_folder``)."""
+        ...
 
     async def add_torrent(self, url: str, save_path: str) -> bool:
         """Ask the downloader to download ``url`` (a magnet or a ``.torrent``
@@ -276,10 +318,11 @@ class PathDownloaderProtocol(DownloaderProtocol, Protocol):
         """
         ...
 
-    async def held(self, hashes: Sequence[str]) -> dict[str, HeldTorrent]:
+    async def held(self, hashes: Sequence[str], put_in: PutIn = NOWHERE) -> dict[str, HeldTorrent]:
         """Those of ``hashes`` the downloader holds, in any state or
-        category, by lowercase hash, each with its files and whether each is
-        there. Raises when the downloader cannot answer.
+        category, by lowercase hash, each with its files, whether each is
+        there and whether the torrent is AutoBangumi's. Raises when the
+        downloader cannot answer.
         """
         ...
 
@@ -301,7 +344,7 @@ class PathDownloaderProtocol(DownloaderProtocol, Protocol):
         ...
 
     async def torrents_rename_file(
-        self, torrent: TorrentInfo, old_path: str, new_path: str
+        self, torrent: TorrentInfo, old_path: str, new_path: str, put_in: PutIn = NOWHERE
     ) -> RenameOutcome:
         """Rename a file within a torrent.
 
@@ -309,13 +352,17 @@ class PathDownloaderProtocol(DownloaderProtocol, Protocol):
             torrent: The torrent, as ``torrents_info`` returned it.
             old_path: Current file path within the torrent.
             new_path: New file path.
+            put_in: The folders named for the torrents that may still have
+                the name of a file that is gone.
 
         Returns:
             ``RenameOutcome.OK`` on success (or no-op when already named),
             ``RenameOutcome.CONFLICT`` when ``new_path`` is already taken by
-            another file in the destination folder, or ``RenameOutcome.ERROR``
-            for any other failure, a file that is gone included. A name only
-            a file that is gone still has in its torrent is free.
+            another file in the destination folder, ``RenameOutcome.SHARED``
+            when another torrent may have written the file, or
+            ``RenameOutcome.ERROR`` for any other failure, a file that is gone
+            included. A name only a file that is gone still has in a torrent
+            of AutoBangumi's is free.
         """
         ...
 
@@ -334,13 +381,18 @@ class PathDownloaderProtocol(DownloaderProtocol, Protocol):
         """
         ...
 
-    async def move_torrent(self, hashes: list[str], new_location: str) -> bool:
-        """Move the torrents of ``hashes`` to the folder ``new_location``.
+    async def move_torrent(
+        self, hashes: list[str], new_location: str, put_in: PutIn = NOWHERE
+    ) -> dict[str, RenameOutcome]:
+        """Move the torrents of ``hashes`` to the folder ``new_location``, and
+        say what became of each the downloader holds, by lowercase hash.
 
-        False when one was left where it is because another file has the name
-        of one of its files there. The others are on their way: the
-        downloader answers before it moves them, and ``held`` says where they
-        are. Raises when the downloader refused or cannot answer.
+        ``OK``: it is there or on its way; the downloader answers before it
+        moves them, and ``held`` says where they are. ``CONFLICT``: another
+        file has the name of one of its files there. ``SHARED``: another
+        torrent may have written one of its files. ``ERROR``: it is not
+        AutoBangumi's. These stay where they are. Raises when the downloader
+        refused or cannot answer.
         """
         ...
 
@@ -362,7 +414,8 @@ class PathDownloaderProtocol(DownloaderProtocol, Protocol):
         """Move the release whose video ``target`` names, that video and the
         other files of its torrent, to the recycle bin (``action="trash"``)
         or delete it for good (``"delete"``), while ``instead``, the video
-        that takes its place, is ``THERE``: looked at right before.
+        that takes its place, is ``THERE`` and no other torrent's too: looked
+        at right before.
 
         Acts only when ``target.folder`` is strictly below the base path and
         ``torrent``'s only video is there under ``target.name``, with
@@ -377,12 +430,13 @@ class PathDownloaderProtocol(DownloaderProtocol, Protocol):
         ...
 
     async def place_file(
-        self, source: FileIdentity, dest_folder: str, dest_name: str
+        self, source: FileIdentity, dest_folder: str, dest_name: str, put_in: PutIn = NOWHERE
     ) -> RenameOutcome:
         """Move ``source`` into ``dest_folder`` and name it ``dest_name``.
 
         ``OK`` also when it is already there under that name; ``CONFLICT``
-        when another entry holds ``dest_name`` (nothing moved); ``ERROR`` when
+        when another entry holds ``dest_name``, ``SHARED`` when another
+        torrent may have written ``source`` (nothing moved); ``ERROR`` when
         ``source`` cannot be found or the call failed.
         """
         ...

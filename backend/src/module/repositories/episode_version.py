@@ -8,7 +8,7 @@ the step the caller saw. A False return means someone else changed it first.
 from collections.abc import Collection, Sequence
 from dataclasses import replace
 from datetime import datetime, timezone
-from typing import Optional
+from typing import NamedTuple, Optional
 
 from sqlalchemy import Select, bindparam, delete, desc, func, select, update
 from sqlalchemy.dialects.sqlite import insert as sqlite_insert
@@ -44,6 +44,15 @@ _INSERT_CHUNK = 500
 
 class _PinnedElsewhere(Exception):
     """Rolls back the savepoint of a swap whose slot is pinned to another member."""
+
+
+class MarkedRelease(NamedTuple):
+    """A release in use whose own name has a vN mark."""
+
+    official_name: str
+    folder: str
+    torrent_id: int
+    info_hash: str
 
 
 def _chunks(rows: list[dict]) -> list[list[dict]]:
@@ -614,24 +623,19 @@ class EpisodeVersionRepository:
         )
         return set(result.scalars().all())
 
-    async def active_marked_slots(self) -> list[tuple[int, str, str, list[int]]]:
-        """Slots whose active release has a vN mark, with their Season
-        folder and the bangumi of their members: where a legacy ``S01E06v2``
-        name can be. Rules with ``path_override`` are left out."""
+    async def marked_in_use(self) -> list[MarkedRelease]:
+        """The releases in use with a vN mark: whose file can have a legacy
+        ``S01E06v2`` name. Rules with ``path_override`` are left out."""
         result = await self.session.execute(
-            select(EpisodeSlot.id, EpisodeSlot.official_name, Bangumi)
+            select(EpisodeSlot.official_name, Torrent.id, Torrent.hash, Bangumi)
             .join(SlotMember, SlotMember.id == EpisodeSlot.active_member_id)
             .join(Torrent, Torrent.id == SlotMember.torrent_id)
             .join(Bangumi, Bangumi.id == Torrent.bangumi_id)
             .options(joinedload(Bangumi.series, innerjoin=True))
             .where(SlotMember.version_marked.is_(True), Bangumi.path_override.is_(None))
         )
-        rows = []
-        for slot_id, official_name, bangumi in result.all():
-            rows.append(
-                (slot_id, official_name, bangumi.save_path, await self.bangumi_ids_of_slot(slot_id))
-            )
-        return rows
+        return [MarkedRelease(official_name, bangumi.save_path, torrent_id, info_hash or "")
+                for official_name, torrent_id, info_hash, bangumi in result.all()]
 
     async def rule_states(self, torrent_ids: Collection[int]) -> dict[int, RuleState]:
         """What the rule of each torrent says of its versions; a torrent with
@@ -903,16 +907,6 @@ class EpisodeVersionRepository:
                 update(VersionSwap).where(VersionSwap.from_member_id.in_(leaving)).values(from_member_id=None)
                 .execution_options(**plain))
             await self.delete_members(leaving)
-
-    async def bangumi_ids_of_slot(self, slot_id: int) -> list[int]:
-        """Every bangumi a member of the slot belongs to: the locks a swap takes."""
-        result = await self.session.execute(
-            select(Torrent.bangumi_id)
-            .join(SlotMember, SlotMember.torrent_id == Torrent.id)
-            .where(SlotMember.slot_id == slot_id, Torrent.bangumi_id.is_not(None))
-            .distinct()
-        )
-        return sorted(result.scalars().all())
 
     async def advance_swap(
         self, swap_id: int, expected_step: SwapStep, new_step: SwapStep, **values

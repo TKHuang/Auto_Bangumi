@@ -39,11 +39,14 @@ def qb(torrents: dict[str, tuple[str, list[tuple[str, int]]]], *, sees: bool = T
     torrents[NEW_HASH] = (NEW.folder, [(NEW.name, 10)])
 
     def in_folder(folder, mode):
+        if folder == BASE:
+            return [f"{BASE}/Show"] if mode == "all" else []
         return [f"{folder}/{n}" for where, files in torrents.values() if where == folder for n, _ in files]
 
     def info(torrent_hashes=None, **_):
         wanted = torrent_hashes or list(torrents)
-        return [{"hash": h, "save_path": torrents[h][0], "progress": 1.0} for h in wanted if h in torrents]
+        return [{"hash": h, "save_path": torrents[h][0], "progress": 1.0, "category": "Bangumi"}
+                for h in wanted if h in torrents]
 
     client.torrents_info = MagicMock(side_effect=info)
 

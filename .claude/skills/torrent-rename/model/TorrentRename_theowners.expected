@@ -1,0 +1,4 @@
+# Before the fix in _move and torrents_rename_file: the settle went by the
+# info-hash, and moved and named a torrent the owner had added for themselves.
+LeavesTheOwners fail
+OursStaysOurs pass

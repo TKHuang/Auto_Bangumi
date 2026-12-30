@@ -26,13 +26,15 @@ recorded (``services/inbox.py``). One surely never sent is ``abandoned`` at
 once. The ledger tick runs both.
 
 With qBittorrent it is one ``downloader_removal`` row per hash no other card
-has. ``finish_downloader_removals`` takes only what AutoBangumi put there (its
-category, or the folder the row names); a torrent of that hash the owner has
-elsewhere stays. It writes the files of the torrent into the row, then deletes
-it, and drops the row once torrent and files read gone. Files that stay on the
-disk after qBittorrent let the torrent go wait for the owner
-(``left_files``). The rename tick runs it, and so does every path that looks
-up or submits the same hash again, first.
+has. ``finish_downloader_removals`` takes only what AutoBangumi put there
+(``HeldTorrent.ours``, by the folders the row names); a torrent of that hash
+the owner has elsewhere stays. It writes the files of the torrent into the
+row, then deletes it, and drops the row once torrent and files read gone. On a
+disk that is away nothing reads gone: such a removal waits for it, and keeps
+back none of another disk (``_reachable``). Files that stay on the disk after
+qBittorrent let the torrent go wait for the owner (``left_files``). The rename
+tick runs it, and so does every path that looks up or submits the same hash
+again, first.
 
 A disable with files queues the torrents whose files go to be downloaded
 again, for the day the card is enabled (``_wanted_back``).
@@ -53,7 +55,7 @@ import logging
 import posixpath
 import time
 from collections import defaultdict
-from collections.abc import Collection, Iterable, Mapping, Sequence
+from collections.abc import Awaitable, Callable, Collection, Iterable, Mapping, Sequence
 from dataclasses import dataclass, replace
 from datetime import datetime, timedelta, timezone
 from typing import Optional
@@ -89,7 +91,6 @@ from module.domain.models.torrent import (
     TorrentState,
     normalize_hash,
 )
-from module.domain.show_layout import same_folder
 from module.domain.value_objects import ResponseModel
 from module.repositories.bangumi import BangumiRepository
 from module.repositories.downloader_removal import (
@@ -98,14 +99,13 @@ from module.repositories.downloader_removal import (
 )
 from module.repositories.episode_version import EpisodeVersionRepository
 from module.repositories.ledger import LedgerRepository
-from module.repositories.torrent import TorrentRepository
+from module.repositories.torrent import TorrentRepository, folders_named
 from module.services.attempt_note import surely_unsent, withdrawn_note
 from module.services.downloader.factory import path_downloader
 from module.services.downloader.interface import (
-    CATEGORY,
     Deleted,
     DownloaderProtocol,
-    HeldTorrent,
+    LibraryAway,
     PathDownloaderProtocol,
 )
 from module.services.ledger_executor import LedgerExecutor
@@ -361,10 +361,9 @@ async def _owe(session: AsyncSession, torrents: Sequence[Torrent], *, arrived: b
         {t.bangumi_id for t in torrents if t.bangumi_id is not None})
     removals = []
     for t in torrents:
-        folders = [t.pikpak_cloud_path, cards[t.bangumi_id].save_path if t.bangumi_id in cards else None]
         on_its_way = not arrived and not t.downloaded and t.state is TorrentState.DOWNLOADING
         removals.append(Removal(
-            t.hash, t.name or t.hash, tuple(dict.fromkeys(filter(None, folders))),
+            t.hash, t.name or t.hash, folders_named(t, cards.get(t.bangumi_id)),
             t.updated_at.replace(tzinfo=None) + FETCH_GRACE if on_its_way else None))
     await DownloaderRemovalRepository(session).decide(removals)
 
@@ -459,6 +458,9 @@ class Came(enum.Enum):
 class Fate:
     came: Came
     files: tuple[str, ...] = ()
+    away: bool = False
+    """``UNCONFIRMED`` because its folder cannot be seen: nothing was
+    deleted, and a tick goes on once it can."""
 
 
 @dataclass(frozen=True)
@@ -470,6 +472,7 @@ class Left:
     refused: int = 0
     moved: int = 0
     torrents: int = 0
+    away: int = 0
     arriving: int = 0
     owners: int = 0
     shared: int = 0
@@ -481,8 +484,9 @@ class Left:
     @classmethod
     def of(cls, owed: Owed, fates: Mapping[str, Fate]) -> "Left":
         came = [fates[h].came for h in owed.hashes if h in fates]
+        away = sum(fates[h].away for h in owed.hashes if h in fates)
         return cls(
-            torrents=came.count(Came.UNCONFIRMED), arriving=came.count(Came.ARRIVING),
+            torrents=came.count(Came.UNCONFIRMED) - away, away=away, arriving=came.count(Came.ARRIVING),
             owners=came.count(Came.OWNERS), shared=came.count(Came.SHARED), other_cards=owed.other_cards,
             stayed=tuple(sorted(f for h in owed.hashes if h in fates for f in fates[h].files)),
             unseen=len(owed.hashes) - len(came))
@@ -490,7 +494,7 @@ class Left:
     @property
     def goes_on(self) -> bool:
         """AutoBangumi still has something to delete here."""
-        return bool(self.torrents or self.arriving)
+        return bool(self.torrents or self.away or self.arriving)
 
     def told(self, answer: ResponseModel) -> ResponseModel:
         """``answer`` of a removal, with how far it got added to its message."""
@@ -529,6 +533,15 @@ class Left:
              "qBittorrent has not confirmed yet that {n} torrents and their files are gone; "
              "AutoBangumi goes on until it has.",
              "qBittorrent 还没有确认 {n} 个种子及其文件已删除，AutoBangumi 会继续删到确认为止。"),
+            (self.away,
+             "1 torrent is not deleted yet: qBittorrent sees no files in its folder, so the disk may not be "
+             "connected. AutoBangumi deletes it once the folder is seen again. If you emptied that folder "
+             "yourself, remove the torrent in qBittorrent.",
+             "{n} torrents are not deleted yet: qBittorrent sees no files in their folder, so the disk may not be "
+             "connected. AutoBangumi deletes them once the folder is seen again. If you emptied that folder "
+             "yourself, remove the torrents in qBittorrent.",
+             "还没有删除 {n} 个种子：qBittorrent 在它们的文件夹里看不到任何文件，硬盘可能没有连接。"
+             "等能看到那个文件夹后，AutoBangumi 会删除它们。如果是你自己清空了文件夹，请在 qBittorrent 里移除这些种子。"),
             (self.arriving,
              "1 torrent is not in qBittorrent yet; if it still arrives in the next minutes, it is deleted "
              "with its files.",
@@ -661,9 +674,14 @@ async def finish_downloader_removals(
                 stayed = await repo.left() if asked is None else []
                 await session.commit()
             qb = path_downloader(downloader)
-            fates = await _delete_owed(session, qb, owed, deadline) if owed else {}
-            if stayed:
-                await _look_again(session, qb, stayed, deadline)
+            fates: dict[str, Fate] = {}
+
+            async def delete(rows: Sequence[Removal]) -> None:
+                fates.update(await _delete_owed(session, qb, rows, deadline))
+
+            for row in await _reachable(session, owed, delete):
+                fates[row.info_hash] = Fate(Came.UNCONFIRMED, away=True)
+            await _reachable(session, stayed, lambda rows: _look_again(session, qb, rows, deadline))
             return fates
     except Exception as exc:
         await session.rollback()
@@ -678,9 +696,33 @@ def _asking(session: AsyncSession, deadline: float):
     return outside_queue(session, timeout=max(0.0, deadline - time.monotonic()))
 
 
-def _put_there(row: Removal, torrent: HeldTorrent) -> bool:
-    """AutoBangumi put this torrent there; else it is the owner's own."""
-    return torrent.category == CATEGORY or any(same_folder(torrent.folder, folder) for folder in row.folders)
+async def _reachable(
+    session: AsyncSession, rows: Sequence[Removal], run: Callable[[Sequence[Removal]], Awaitable[None]]
+) -> list[Removal]:
+    """``run`` for ``rows`` in one go; when a disk of one of them is away, for
+    those of each folder alone, so that one keeps back nothing of another.
+    Returns the rows that wait for their disk."""
+    if not rows:
+        return []
+    try:
+        await run(rows)
+        return []
+    except LibraryAway as e:
+        await session.rollback()
+        logger.warning("[removal] %s; what waits there goes on once it is seen", e)
+    by_folder: dict[tuple[str, ...], list[Removal]] = defaultdict(list)
+    for row in rows:
+        by_folder[row.folders].append(row)
+    if len(by_folder) == 1:
+        return list(rows)
+    waiting: list[Removal] = []
+    for part in by_folder.values():
+        try:
+            await run(part)
+        except LibraryAway:
+            await session.rollback()
+            waiting += part
+    return waiting
 
 
 async def _delete_owed(
@@ -694,10 +736,10 @@ async def _delete_owed(
     asked_at = _now()
     rows = {row.info_hash: row for row in owed}
     async with _asking(session, deadline):
-        held = await downloader.held(list(rows))
+        held = await downloader.held(list(rows), {h: row.folders for h, row in rows.items()})
     # The files of one on its way to another folder are between the two.
     moving = {h for h, torrent in held.items() if torrent.moving}
-    ours = [h for h in rows if h in held and h not in moving and _put_there(rows[h], held[h])]
+    ours = [h for h in rows if h in held and h not in moving and held[h].ours]
     rows |= {h: replace(rows[h], may_arrive_until=None).with_files(held[h].paths) for h in ours}
     async with serialized(session):
         await repo.save([rows[h] for h in ours])

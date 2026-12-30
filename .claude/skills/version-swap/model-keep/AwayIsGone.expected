@@ -1,0 +1,4 @@
+# Before the fix in _must_see: the delete was sent while the disk was away. The
+# torrent went, its file read as gone, and came back with the disk in no list.
+NoFileForgotten fail
+NeverTheOnlyFile pass

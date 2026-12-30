@@ -20,6 +20,7 @@ from module.domain.models.episode_version import (
 from module.domain.models.torrent import RenameStatus, Torrent
 from module.repositories.episode_version import EpisodeVersionRepository
 from module.repositories.torrent import TorrentRepository
+from module.scheduler.jobs import rename as rename_module
 from module.services import bangumi_rules, version_center
 from module.services.bangumi_merge import merge_and_commit
 from module.services.downloader.interface import (
@@ -28,7 +29,6 @@ from module.services.downloader.interface import (
     RenameOutcome,
 )
 from module.services.shown import Shown
-from module.services.version_swap import VersionSwapService, version_policy
 from tests.show_rig import FOREIGN, LIBRARY, Died
 
 V1, V2, V3 = "[Group] Show - 06 [1080P]", "[Group] Show - 06v2 [1080P]", "[Group] Show - 06v3 [1080P]"
@@ -406,7 +406,7 @@ async def test_a_release_with_subtitles_is_replaced_as_a_whole(rig, owners):
     assert [(await rig.member(t)).file_state for t in (v1, v2)] == [MemberFileState.TRASHED, MemberFileState.READY]
 
 
-async def test_old_version_names_are_put_right_beside_a_subtitle_of_the_owners(rig):
+async def test_old_version_names_are_put_right_beside_a_subtitle_of_the_owners(rig, monkeypatch):
     """One name the downloader cannot give stopped the whole pass on every tick."""
     [card] = await rig.show()
     folder = f"{LIBRARY}/{SEASON}"
@@ -419,11 +419,9 @@ async def test_old_version_names_are_put_right_beside_a_subtitle_of_the_owners(r
         rig.client.disk[f"{folder}/{torrent.names[0]}"] = rig.client.disk.pop(f"{folder}/Show S01E{ep:02d}.mkv")
         if not own:
             rig.put(folder, f"Show S01E{ep:02d}v2.chs.ass")
-    async with rig.maker() as s:
-        renamed = await VersionSwapService(
-            s, rig.downloader, version_policy(settings.bangumi_manage)).converge_legacy_names()
+    monkeypatch.setattr(rename_module, "_legacy_names_converged", False)
+    await rig.tick()
 
-    assert sorted(renamed) == ["Show S01E06.mkv", "Show S01E07.mkv"]
     assert rig.in_folder(SEASON) == {
         "Show S01E06.mkv": "ep6", "Show S01E07.mkv": "ep7", "Show S01E06v2.chs.ass": FOREIGN}
 

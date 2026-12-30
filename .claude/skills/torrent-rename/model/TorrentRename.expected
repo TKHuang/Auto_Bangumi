@@ -5,8 +5,13 @@ WatchableStays pass
 DoneOfAFileThere pass
 DecidedOnce pass
 StandbyTakesOver pass
+LeavesTheOwners pass
+OursStaysOurs pass
+LeavesTheOthersFile pass
+GoneIsGone pass
 NeverStandsBy fail
 NeverDone fail
 NeverDoneAfterTwoEdits fail
 NeverDoneWithoutTheTorrent fail
 NeverDoneThenLost fail
+NeverTheOwners fail

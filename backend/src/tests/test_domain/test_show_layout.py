@@ -195,7 +195,7 @@ def test_a_method_that_names_nothing_leaves_every_file():
 @pytest.mark.parametrize("reported, wanted, same", [
     ("/downloads/Show/Season 1/", "/downloads/Show/Season 1", True),
     ("D:\\Anime\\Show\\Season 1", "D:\\Anime/Show/Season 1", True),
-    ("/downloads/Bangumi/Show", "Bangumi/Show", True),
+    ("/downloads/Bangumi/Show", "Bangumi/Show", False),
     ("/x/downloads/Show", "/downloads/Show", False),
     ("/downloads/Show/Season 1", "/downloads/Show/Season 2", False),
 ])

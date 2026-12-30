@@ -164,9 +164,11 @@ async def _sent_again(session: AsyncSession, torrent_id: int, torrent_name: str,
         return _response(
             200,
             f"qBittorrent already has {torrent_name} as a torrent of your own, outside AutoBangumi's category and "
-            "folder. Nothing was deleted or downloaded again; this show uses that one.",
+            "folder. Nothing was deleted or downloaded again, and AutoBangumi leaves that torrent alone. The version "
+            "center lists it under “Files not renamed”, with how to hand it over or let it go.",
             f"qBittorrent 里已有你自己添加的 {torrent_name}，它不在 AutoBangumi 的分类和文件夹中。"
-            "所以没有删除，也没有重新下载；这部番会使用它。",
+            "所以没有删除，也没有重新下载，AutoBangumi 不会动那个种子。版本中心的「未改名的文件」会列出它，"
+            "并说明怎样交给 AutoBangumi，或者不再管它。",
         )
     if torrent_id in stand.held:
         return _response(

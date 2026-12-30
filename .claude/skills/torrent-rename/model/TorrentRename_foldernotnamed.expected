@@ -1,0 +1,5 @@
+# Had the settle written only the folder it read back: with the answer of a
+# move lost and the show edited again, a torrent whose category the owner took
+# away is in a folder no row names, and is taken for the owner's own.
+OursStaysOurs fail
+LeavesTheOwners pass

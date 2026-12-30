@@ -757,11 +757,11 @@ def conflict_once(world: World, monkeypatch, listed: list[FileIdentity]) -> None
     place, list_folder = world.cloud.place_file, world.cloud.list_folder
     state = {"fired": False, "pending": []}
 
-    async def place_file(source, dest_folder, dest_name):
+    async def place_file(source, dest_folder, dest_name, put_in):
         if not state["fired"]:
             state.update(fired=True, pending=listed)
             return RenameOutcome.CONFLICT
-        return await place(source, dest_folder, dest_name)
+        return await place(source, dest_folder, dest_name, put_in)
 
     async def listing(folder):
         extra, state["pending"] = state["pending"], []
@@ -872,7 +872,7 @@ async def test_with_no_retired_file_recorded_a_holder_fails_at_once(world, monke
     await world.repo.advance_swap(swap_id, SwapStep.OLD_RETIRED, SwapStep.OLD_RETIRED, retired_file_id=None)
     await world.session.commit()
     if conflict:
-        async def place_file(source, dest_folder, dest_name):
+        async def place_file(source, dest_folder, dest_name, put_in):
             return RenameOutcome.CONFLICT
 
         monkeypatch.setattr(world.cloud, "place_file", place_file)

@@ -3,6 +3,7 @@
 With qBittorrent a tick first deletes what a deleted or disabled card still
 owes the downloader (``finish_downloader_removals``), reads back which of the
 torrents sent are held (``confirm_sent``) and advances the version swaps.
+The first tick after a start hands the settle the names an older program gave.
 Then it settles every show with files that are not where its rule says or not
 named by it (``services/renamer.py``, which also starts automatic upgrades),
 runs ``reconcile_slots`` and the swaps it started, and settles what those left.
@@ -70,13 +71,14 @@ async def _swaps(session, downloader, *, reconcile: bool) -> bool:
 
 
 async def _converge_legacy_names(session, downloader) -> None:
+    """Once after each start: names from before official names dropped vN are
+    the settle's to put right, which runs next."""
     global _legacy_names_converged
     if _legacy_names_converged:
         return
     try:
         swaps = VersionSwapService(session, downloader, version_policy(settings.bangumi_manage))
-        await swaps.converge_legacy_names()
-        _legacy_names_converged = True
+        _legacy_names_converged = await swaps.hand_over_legacy_names()
     except Exception as e:
         await session.rollback()
         logger.exception(f"Error converging legacy version names: {e}")
@@ -128,8 +130,8 @@ async def rename_job() -> None:
             await finish_downloader_removals(session, downloader)
             await confirm_sent(session, downloader)
             await _swaps(session, downloader, reconcile=False)
-            await _settle(session, downloader)
             await _converge_legacy_names(session, downloader)
+            await _settle(session, downloader)
             await _drain_wakes(session, downloader)
 
             logger.info("Rename job completed successfully")

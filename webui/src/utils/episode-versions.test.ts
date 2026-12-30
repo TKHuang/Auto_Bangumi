@@ -111,6 +111,7 @@ describe('helpers', () => {
     ['source_lost', 'a:0', 'delete', 'old_deleted'],
     ['downloader_error', 'a:0', 'delete', 'old_deleted'],
     ['in_use_not_held', null, null, 'safe'],
+    ['same_file', null, null, 'safe'],
     ['source_lost', null, null, 'none_deleted'],
     ['cannot_see_disk', 'a:0', 'delete', 'safe'],
     ['name_taken', 'VN1', 'trash', 'old_in_trash'],

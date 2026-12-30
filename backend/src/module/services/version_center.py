@@ -86,7 +86,7 @@ from module.services.download_removal import (
     finish_removal,
     remove_put_away,
 )
-from module.services.downloader.interface import HeldTorrent, Presence
+from module.services.downloader.interface import HeldTorrent, LibraryAway, Presence
 
 logger = logging.getLogger(__name__)
 
@@ -924,17 +924,20 @@ async def _pin_active_if_same_line(repo: EpisodeVersionRepository, slot_id: int,
 
 @dataclass(frozen=True)
 class _Pair:
-    """The release to put away and the one in use, by info-hash."""
+    """The release to put away and the one in use, by info-hash, and the
+    folder of the show."""
 
     away: Optional[str]
     in_use: Optional[str]
+    folder: str
 
 
 async def _pair(repo: EpisodeVersionRepository, answered: _Answered) -> _Pair:
     away = await repo.torrent_of_member(answered.target.id)
     active_id = answered.slot.active_member_id
     in_use = await repo.torrent_of_member(active_id) if active_id is not None else None
-    return _Pair(away.hash if away else None, in_use.hash if in_use else None)
+    card = await BangumiRepository(repo.session).get_by_id(away.bangumi_id, fresh=True) if away else None
+    return _Pair(away.hash if away else None, in_use.hash if in_use else None, card.save_path if card else "")
 
 
 async def _keep_current(session: AsyncSession, slot_id: int, member_id: Optional[int]) -> ResponseModel:
@@ -956,17 +959,23 @@ async def _keep_current(session: AsyncSession, slot_id: int, member_id: Optional
             if isinstance(answered, ResponseModel):
                 return answered
             pair = await _pair(EpisodeVersionRepository(session), answered)
+            put_in = await TorrentRepository(session).put_in(answered.slot.series_id)
             await session.commit()
         try:
             async with outside_queue(session, timeout=FINISH_NOW):
-                held = await downloader.held([h for h in (pair.away, pair.in_use) if h])
+                season = (await downloader.whole_folders([pair.folder]))[pair.folder]
+                held = await downloader.held([h for h in (pair.away, pair.in_use) if h], put_in)
+        except LibraryAway as e:
+            logger.warning("[VersionCenter] keep_current on slot %s: %s", slot_id, e)
+            return _nothing_changed("qBittorrent sees no files in the show's folder right now (its disk may not be "
+                                    "connected)", "qBittorrent 现在在这部番的文件夹里看不到任何文件（硬盘可能没有连接）")
         except Exception as e:
             logger.warning("[VersionCenter] keep_current on slot %s: no answer to the look: %r", slot_id, e)
             return _reply(502, error_type="downloader_error",
                           en="qBittorrent did not answer, so nothing was changed. Try again.",
                           zh="qBittorrent 没有回应，所以没有改动任何东西。请再试一次。")
         async with serialized(session):
-            decided = await _put_away(session, slot_id, member_id, pair, held)
+            decided = await _put_away(session, slot_id, member_id, pair, season, held)
             if isinstance(decided, ResponseModel):
                 return decided
             name, owed = decided
@@ -1012,9 +1021,11 @@ async def _put_away_before(
 
 
 async def _put_away(
-    session: AsyncSession, slot_id: int, member_id: Optional[int], seen: _Pair, held: dict[str, HeldTorrent]
+    session: AsyncSession, slot_id: int, member_id: Optional[int], seen: _Pair, season: str,
+    held: dict[str, HeldTorrent],
 ) -> tuple[str, Owed] | ResponseModel:
-    """The turn of ``_keep_current``; the caller commits."""
+    """The turn of ``_keep_current``; the caller commits. ``season``: the
+    folder of the show as the downloader names it."""
     answered = await _check_answer(session, slot_id, ConflictAction.KEEP_CURRENT.value, member_id)
     if isinstance(answered, ResponseModel):
         return answered
@@ -1027,8 +1038,7 @@ async def _put_away(
     torrent = await repo.torrent_of_member(target.id)
     if refused := _in_use_is_not_there(slot, seen, held):
         return refused
-    card = await BangumiRepository(session).get_by_id(torrent.bangumi_id, fresh=True)
-    if refused := await _not_its_own(repo, torrent, slot, card.save_path, seen, held):
+    if refused := await _not_its_own(repo, torrent, slot, season, seen, held):
         return refused
     owed = await remove_put_away(session, torrent, held=seen.away in held)
     await repo.clear_hold(target.id, (await repo.get_member(target.id, fresh=True)).version)
@@ -1051,6 +1061,9 @@ def _in_use_is_not_there(
     in_use = held.get(seen.in_use) if seen.in_use else None
     if in_use is None:
         return _nothing_changed("qBittorrent does not have the version in use", "qBittorrent 里没有使用中的版本")
+    if not in_use.ours:
+        return _nothing_changed("The version in use is a torrent of your own in qBittorrent",
+                                "使用中的版本在 qBittorrent 里是你自己的种子")
     there = {file.presence for file in in_use.videos} or {Presence.GONE}
     if Presence.GONE in there:
         return _nothing_changed("The file of the version in use is no longer on the disk",
@@ -1128,16 +1141,17 @@ async def not_renamed(session: AsyncSession, bangumi_id: Optional[int] = None) -
     return [row for row in rows if row.id not in listed]
 
 
-#: What nothing puts in place any more, whatever the owner does to the file.
-_LOST_TO_THE_EPISODE = (RenameError.NOT_HELD.value, RenameError.FILE_GONE.value, RenameError.SHARED.value)
+#: What nothing puts in place any more by itself.
+_LOST_TO_THE_EPISODE = (RenameError.NOT_HELD.value, RenameError.OWNERS.value, RenameError.FILE_GONE.value,
+                        RenameError.SHARED.value)
 
 
 @_one_change
 async def let_go(session: AsyncSession, torrent_id: int) -> ResponseModel:
-    """The owner gives up a file qBittorrent no longer has, one that is gone
-    from the disk, or one another show's card names: the episode takes the
-    next complete release. No file is touched, and the torrent can still be
-    downloaded again."""
+    """The owner gives up a file qBittorrent no longer has or has as the
+    owner's own, one that is gone from the disk, or one another show's card
+    names: the episode takes the next complete release. No file is touched,
+    and the torrent can still be downloaded again."""
     refused = _ledger_owns_versions()
     if refused is not None:
         return refused

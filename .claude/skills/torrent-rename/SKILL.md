@@ -11,6 +11,8 @@ An edit writes what is wanted and takes no lock. The settle moves and names the 
 
 A release whose episode another one has is written down as `standby`, so a tick with nothing to do asks qBittorrent nothing (`TorrentRename_unrecorded.cfg` is the code that left it `pending`), and it is due again by itself once the episode has no file in use (`TorrentRename_leftbehind.cfg` is a settle that would forget it).
 
+The settle asks whose a torrent is before it changes anything: AutoBangumi's category, or a folder AutoBangumi named for it. `TorrentRename_theowners.cfg` is the code that went by the info-hash, `TorrentRename_foldernotnamed.cfg` a move whose folder is not written down first. A file another torrent may have written is left alone (`TorrentRename_sharedfile.cfg` took it). A disk that is away ends the step with nothing written (`TorrentRename_diskaway.cfg` called its files gone).
+
 ## Keeping the model true
 
 - A new field that changes the folder or the file name needs its own variable, and raises the series' or the card's version.
@@ -24,5 +26,6 @@ A release whose episode another one has is written down as `standby`, so a tick 
 - Which episode slot a release is in after an older program left it in two: `domain/release_seats.py`, `test_show_numbers.py`.
 - Which release an episode has: here it is one fact (`taken`). `HOLD` and `DEFER` mark no row DONE before its file holds the name, so the rules are unchanged. The swap is the `version-swap` model.
 - A delete, a re-download or a swap during a step: they wait for the downloader lane the step holds.
-- A move qBittorrent takes only after its request timed out.
+- A move qBittorrent takes only after its request timed out, and a disk that goes away while qBittorrent moves files to or from it.
+- How the adapter tells a disk that is away from a library that is empty (`_must_see`): `test_library_away.py` and `test_qbittorrent_contract.py`.
 - A disabled card: only the files named before are settled, the same way.

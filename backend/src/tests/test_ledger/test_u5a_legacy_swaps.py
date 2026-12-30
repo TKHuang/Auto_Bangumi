@@ -143,7 +143,7 @@ class TestTheOldExecutorNeverRunsWithPikPak:
         assert await swaps.run_pending_swaps() == []
         assert await swaps.reconcile_slots() == []
         assert await swaps.drive(swap_id) is False
-        assert await swaps.converge_legacy_names() == []
+        assert await swaps.hand_over_legacy_names() is True
         rename._wake_pending = False
         rename.wake_settle()
         assert rename._wake_pending is False

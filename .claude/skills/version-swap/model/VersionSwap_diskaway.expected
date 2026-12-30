@@ -1,0 +1,4 @@
+# Before the fix in _must_see: with the disk of the library away the new file
+# read as gone. The swap ended for it, in placed too, and gave up the episode.
+LostMeansLost fail
+DownloadBeforeDelete pass

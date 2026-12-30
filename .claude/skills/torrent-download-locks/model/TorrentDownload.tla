@@ -60,8 +60,10 @@
                      downloader did not hold is dropped only once a fetch can
                      no longer bring it (FETCH_GRACE), or by the turn that
                      finds it there for a row. A torrent in neither AutoBangumi's
-                     category nor a folder the row names (_put_there) is the
-                     owner's: it stays and its row is dropped
+                     category nor a folder the row names (HeldTorrent.ours) is
+                     the owner's: it stays and its row is dropped. With the
+                     disk away nothing is deleted and all stays owed, as after
+                     RemovalStops (version-swap/model-keep has it)
      LateLands       a delete nobody waited for (a timeout) takes effect.
                      The adapter keeps the lane until its thread ended
                      (downloader/qbittorrent.py _change); ChangeHoldsLane =

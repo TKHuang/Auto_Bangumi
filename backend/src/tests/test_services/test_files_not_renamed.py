@@ -246,8 +246,8 @@ SEASON = "Show/Season 1"
 async def test_a_subtitle_qbittorrent_does_not_rename_leaves_the_episode_in_place(rig, monkeypatch):
     rename = rig.downloader.inner.torrents_rename_file
 
-    async def refuse(info, old, new):
-        return RenameOutcome.ERROR if new.endswith(".ass") else await rename(info, old, new)
+    async def refuse(info, old, new, put_in):
+        return RenameOutcome.ERROR if new.endswith(".ass") else await rename(info, old, new, put_in)
 
     monkeypatch.setattr(rig.downloader.inner, "torrents_rename_file", refuse)
     name = NAME.format(ep=1)

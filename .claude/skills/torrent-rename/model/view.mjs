@@ -26,6 +26,13 @@ const labels = {
   RetryConflict: "你按重試",
   Forgotten: "種子從 qBittorrent 消失",
   DiskLoses: "檔案從硬碟上消失",
+  OwnerTakes: "你把種子收回自己用",
+  HandsOver: "你把種子交給 AutoBangumi",
+  Uncategorised: "你拿掉種子的分類",
+  OtherNames: "另一個種子也用同一個檔案",
+  OtherLeaves: "那個種子不在了",
+  DiskGoes: "媒體庫的硬碟斷線",
+  DiskComes: "硬碟接回來",
   OtherPlaced: "別的版本放進這一集",
   OtherGone: "這一集沒有使用中的檔案了",
   Completes: "下載完成",
@@ -35,6 +42,7 @@ const labels = {
   StepNames: "要求 qBittorrent 改檔名",
   StepLooks: "讀回實際狀況",
   StepWrites: "結果存檔",
+  Raises: "看不到硬碟，這一輪先不動",
   Crash: "程式中斷",
 };
 export const step = (action) => labels[action] ?? action;

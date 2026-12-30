@@ -49,6 +49,7 @@ describe('files not renamed', () => {
 
   it.each([
     ['not_held', '下载器里已经没有这个种子'],
+    ['owners', '你自己添加的种子'],
     ['file_gone', '硬盘上已经没有它的视频文件'],
     ['shared', '另一部番的卡片也有同一个种子'],
   ])('says why a %s file waits, and speaks of no taken name', (error, text) => {
@@ -61,7 +62,7 @@ describe('files not renamed', () => {
     expect(wrapper.findAll('.rc-group__why')).toHaveLength(0);
   });
 
-  it.each(['not_held', 'file_gone', 'shared'])(
+  it.each(['not_held', 'owners', 'file_gone', 'shared'])(
     'offers to let a %s file go',
     async (error) => {
       const wrapper = mountList([
@@ -79,10 +80,19 @@ describe('files not renamed', () => {
     ['conflict', 'subtitle'],
     ['error', 'move'],
     ['error', 'downloader'],
+    ['error', 'same_file'],
   ] as const)('lets no %s of %s go', (status, error) => {
     const wrapper = mountList([row(14, status, error)]);
 
     expect(wrapper.find('[data-testid="rename-let-go"]').exists()).toBe(false);
+  });
+
+  it('says what ends the wait of a file two torrents name', () => {
+    const wrapper = mountList([row(17, 'error', 'same_file')]);
+
+    const text = wrapper.get('[data-testid="rename-error"]').text();
+    expect(text).toContain('还有另一个种子用的是同一个文件');
+    expect(text).toContain('重新校验');
   });
 
   it('says that the video is in place when only a subtitle has no name', () => {

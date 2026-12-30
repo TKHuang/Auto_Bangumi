@@ -9,9 +9,9 @@ Only qBittorrent runs swaps. It switches only to a release whose file is in the 
 
 Past `requested` a swap locks its show, so `AlwaysEnds` says it can always go on or end; a new wait past `requested` needs its own end there. What the downloader cannot do at all is an answer, not a wait (`VersionSwap_unsupported.cfg`). `InUseIsThere` says an episode never calls a deleted file the one in use.
 
-Whether the new file is there is what the disk shows: qBittorrent goes on listing one it lost as whole. `VersionSwap_torrentsword.cfg` is the code that believed it and deleted the last copy, `VersionSwap_unseen.cfg` what believing a qBittorrent that cannot list a folder would do, and `VersionSwap_nolastlook.cfg` the code that wrote in use without a look after the rename.
+Whether the new file is there is what the disk shows: qBittorrent goes on listing one it lost as whole. `VersionSwap_torrentsword.cfg` is the code that believed it and deleted the last copy, `VersionSwap_unseen.cfg` what believing a qBittorrent that cannot list a folder would do, and `VersionSwap_nolastlook.cfg` the code that wrote in use without a look after the rename. A disk that is away is no such answer: every step waits for it, past its time limit too (`VersionSwap_diskaway.cfg` ended the swap). A new file another torrent may have written as well fails the swap while the old file is there (`same_file`; `VersionSwap_sharedfile.cfg` deleted the old one).
 
-`model-keep/` (`KeepCurrent.tla`) is the owner's "keep the current one": the turn that puts the other release away and writes its delete, then the finisher. `OldKeep.cfg` is the code that deleted first, `Blind.cfg` the code that did not ask whether the file in use is there, `TorrentsWord.cfg` the code that asked its torrent and not the disk.
+`model-keep/` (`KeepCurrent.tla`) is the owner's "keep the current one": the turn that puts the other release away and writes its delete, then the finisher. `OldKeep.cfg` is the code that deleted first, `Blind.cfg` the code that did not ask whether the file in use is there, `TorrentsWord.cfg` the code that asked its torrent and not the disk, `AwayIsGone.cfg` the code that sent a delete to a qBittorrent whose disk was away and forgot the file.
 
 A switch nobody asked for is only a plan until the id of the old file is written: `VersionSwap_asked.cfg` is the code that looked at the pin alone, and deleted a file the owner was being asked about. `VersionSwap_unsaid.cfg` is the code that named the subtitles itself and wrote one it could not name to the log only.
 
@@ -26,6 +26,7 @@ A switch nobody asked for is only a plan until the id of the old file is written
 - The retry of a failed swap: it is a new swap, which `StNotOwner` covers.
 - How the settle moves and names the files after an edit (`torrent-rename`); here it is one step, `Settles`.
 - A merge or undo during a swap: it is refused past `requested`, as an edit is.
+- A release switched to whose torrent the owner took over: it counts as gone (`_held`, `test_whose_torrent.py`).
 - A qBittorrent that does not answer: it ends no swap (`test_swap_ends.py`).
 - What an episode uses after its card went with the files, and a card that comes back: `test_removal_identity.py`.
 - Which files are a release's subtitles: those of its torrent (`test_swap_ends.py`). Here a release has some or none, and the owner has one or none. How the settle names them after a swap: `test_slot_decisions.py`; here it is one step, `SettleNames`.

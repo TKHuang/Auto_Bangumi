@@ -59,7 +59,9 @@ const REASONS = [
   'downloader',
   'subtitle',
   'move',
+  'same_file',
   'not_held',
+  'owners',
   'file_gone',
   'shared',
 ];
@@ -73,9 +75,12 @@ function errorText({ status, error }: RenameConflict) {
     : t(`versions.rename.error.${error}`);
 }
 
-const LOST = ['not_held', 'file_gone', 'shared'];
+const LOST = ['not_held', 'owners', 'file_gone', 'shared'];
 
-/** No retry puts it in place: it is gone, or another show's card names it. */
+/**
+ * No retry puts it in place by itself: it is gone, it is a torrent of the
+ * owner's own, or another show's card names it.
+ */
 const isLost = ({ status, error }: RenameConflict) =>
   status === 'conflict' && error !== null && LOST.includes(error);
 

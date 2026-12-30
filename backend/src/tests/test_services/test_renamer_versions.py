@@ -300,7 +300,7 @@ async def test_a_lone_legacy_v2_name_is_renamed_clean_and_nothing_is_removed(sta
         await s.commit()
     await stack.tick()
 
-    assert stack.cloud.names(season) == ["Show S01E06.chs.ass", "Show S01E06.mp4"]
+    assert stack.cloud.names(season) == ["Show S01E06.mp4", "Show S01E06.zh.ass"]
     assert stack.cloud.retired == []
 
 

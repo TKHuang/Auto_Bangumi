@@ -21,8 +21,10 @@ NoSwapOfAGoneCard pass
 NoneInUseWent pass
 WritesWhatIsThere pass
 NoPinOnTheLost pass
+LostMeansLost pass
 NeverRefusedUnseen fail
 NeverLostInPlace fail
 AskedKeepsTheFile pass
 NothingLeftUnsaid pass
 NeverSaidWhatIsLeft fail
+NeverSameFile fail

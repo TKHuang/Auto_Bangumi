@@ -77,6 +77,7 @@ def _serialize_torrent(t: Torrent) -> dict:
         "state": t.state.value if t.state is not None else None,
         "picked": t.picked,
         "pikpak_cloud_path": t.pikpak_cloud_path,
+        "moving_to": t.moving_to,
         "renamed_at": t.renamed_at,
         "renamed_file_count": t.renamed_file_count,
     }
@@ -90,11 +91,11 @@ def _read_back(column: str, value):
 
 
 _RESTORED = ("rss_id", "name", "url", "hash", "homepage", "downloaded", "picked", "state", "pikpak_cloud_path",
-             "renamed_at", "renamed_file_count")
+             "moving_to", "renamed_at", "renamed_file_count")
 """What the entry of a dropped torrent gives its row back. The settle names its
 files anew."""
 
-_DOWNLOAD = ("state", "downloaded", "pikpak_cloud_path", "renamed_at", "renamed_file_count")
+_DOWNLOAD = ("state", "downloaded", "pikpak_cloud_path", "moving_to", "renamed_at", "renamed_file_count")
 
 _KEPT = "kept"
 """In a dropped torrent's entry: the winner's row that stands for it, the

@@ -122,7 +122,7 @@ def holds(mock_dl, info_hash: str, name: str, folder: str = SEASON) -> None:
     beside v1, whose file is the one in use."""
     videos = {info_hash: name, "1" * 40: "Show S01E06.mp4"}
     mock_dl.held.return_value = {
-        held: HeldTorrent(held, folder, True, False, (HeldFile(0, video, 900, Presence.THERE),))
+        held: HeldTorrent(held, folder, True, False, (HeldFile(0, video, 900, Presence.THERE),), ours=True)
         for held, video in videos.items()}
     mock_dl.held_hashes.return_value = {info_hash}
 

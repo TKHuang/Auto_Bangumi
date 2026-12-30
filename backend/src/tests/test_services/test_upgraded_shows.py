@@ -125,6 +125,7 @@ async def upgraded(rig, at_0026, tmp_path, monkeypatch):
 
 async def start() -> None:
     """What the app does before its first job."""
+    await program._name_folders()
     await program._unpin_shows()
     await program._backfill_episode_slots()
 
@@ -253,7 +254,8 @@ async def test_a_release_that_came_while_the_show_was_pinned_takes_its_place(rig
 
 
 def _two_slots_of_one_episode(con, series: int, card: int) -> None:
-    torrent = _insert(con, "torrent", bangumi_id=card, hash="e" * 40, name=V2, downloaded=1, rename_status="done")
+    torrent = _insert(con, "torrent", bangumi_id=card, hash="e" * 40, name=V2, downloaded=1, rename_status="done",
+                      pikpak_cloud_path=f"{LIBRARY}/Show/Season 2")
     slot = _insert(con, "episode_slot", series_id=series, season=2, episode_key="E01", official_name="Show S02E01")
     member = _insert(con, "slot_member", slot_id=slot, torrent_id=torrent, title_key="show", group_key="g",
                      shape="single", file_path="")
@@ -287,7 +289,8 @@ def _with_an_offset_no_file_follows(con, _series: int, card: int) -> None:
 
 
 def _with_a_pikpak_download(con, _series: int, card: int) -> None:
-    torrent = _insert(con, "torrent", bangumi_id=card, hash="d" * 40, name="other", downloaded=1)
+    torrent = _insert(con, "torrent", bangumi_id=card, hash="d" * 40, name="other", downloaded=1,
+                      pikpak_cloud_path=f"{LIBRARY}/Show/Season 2")
     _insert(con, "download_attempt", torrent_id=torrent, info_hash="d" * 40, account_key="pikpak:a",
             state="complete")
 

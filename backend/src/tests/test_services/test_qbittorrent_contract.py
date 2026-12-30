@@ -3,7 +3,7 @@
 Every test runs on ``FakeClient`` as each version in ``VERSIONS``.
 ``scripts/qbittorrent/check.sh`` starts the real ones and runs the same tests
 on them, given in ``AB_QBITTORRENT``: ``version=url=downloads folder on this
-machine``, comma-separated.
+machine=container``, comma-separated.
 """
 
 from __future__ import annotations
@@ -12,16 +12,23 @@ import asyncio
 import hashlib
 import http.server
 import os
+import shutil
+import subprocess
 import threading
 import time
 import uuid
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
+from contextlib import suppress
 from pathlib import Path
 from unittest.mock import patch
 
 import pytest
 from qbittorrentapi import Client
-from qbittorrentapi.exceptions import Conflict409Error
+from qbittorrentapi.exceptions import (
+    APIConnectionError,
+    Conflict409Error,
+    NotFound404Error,
+)
 
 from module.conf import settings
 from module.domain.value_objects import TrackedTorrent
@@ -30,6 +37,7 @@ from module.services.downloader.interface import (
     DownloaderRefused,
     FileIdentity,
     HeldTorrent,
+    LibraryAway,
     Presence,
     RenameOutcome,
     RetireOutcome,
@@ -62,9 +70,27 @@ class FakeRig:
         url = f"https://example.test/{uuid.uuid4().hex}.torrent"
         return url, self.client.serve(url, files, root)
 
-    async def hold(self, files: Files, folder: str, root: str | None = None) -> str:
+    async def hold(self, files: Files, folder: str, root: str | None = None, category: str = "Bangumi") -> str:
         url, _ = self.publish(files, root)
-        return self.client.hold(url, folder)
+        return self.client.hold(url, folder, category=category)
+
+    def away(self, *, mount_point: bool) -> None:
+        """The disk of the library goes."""
+        self.client.away(self.base, mount_point=mount_point)
+
+    def back(self) -> None:
+        self.client.back()
+
+    async def restart(self) -> None:
+        """qBittorrent starts again."""
+        self.client.restart()
+
+    async def recheck(self, info_hash: str) -> None:
+        self.client.torrents_recheck(torrent_hashes=[info_hash])
+
+    def hand_over(self, info_hash: str) -> None:
+        """The owner gives a torrent AutoBangumi's category."""
+        self.client.torrents[info_hash].category = "Bangumi"
 
     def put(self, folder: str, name: str) -> None:
         self.client.disk[f"{folder}/{name}"] = FOREIGN
@@ -85,8 +111,8 @@ class FakeRig:
 
 
 class RealRig:
-    def __init__(self, version: str, url: str, downloads: str):
-        self.version = version
+    def __init__(self, version: str, url: str, downloads: str, container: str):
+        self.version, self.container = version, container
         self.client = Client(host=url, REQUESTS_ARGS={"timeout": (3, 20)})
         self.base = f"/downloads/{uuid.uuid4().hex}"
         self.downloads = Path(downloads)
@@ -121,18 +147,71 @@ class RealRig:
         self.served[f"/{info_hash}.torrent"] = data
         return f"http://host.docker.internal:{self.server.server_port}/{info_hash}.torrent", info_hash
 
-    async def hold(self, files: Files, folder: str, root: str | None = None) -> str:
+    async def hold(self, files: Files, folder: str, root: str | None = None, category: str = "Bangumi") -> str:
         data, info_hash = make_torrent(files, root)
         for name, content in files:
             self._write(folder, shown(name), content, info_hash)
-        self.client.torrents_add(torrent_files=[data], save_path=folder, category="Bangumi", is_paused=False,
+        self.client.torrents_add(torrent_files=[data], save_path=folder, category=category, is_paused=False,
                                  use_auto_torrent_management=False, content_layout="NoSubfolder")
+        await self._whole(info_hash)
+        return info_hash
+
+    async def _whole(self, info_hash: str) -> None:
         for _ in range(200):
             [*held] = self.client.torrents_info(torrent_hashes=info_hash)
             if held and held[0].progress >= 1 and "check" not in held[0].state.lower():
-                return info_hash
+                return
             await asyncio.sleep(0.1)
-        raise AssertionError(f"{self.version} did not take the seeded torrent")
+        raise AssertionError(f"{self.version} does not read {info_hash} as whole")
+
+    def away(self, *, mount_point: bool) -> None:
+        library = self._path(self.base)
+        library.rename(library.with_suffix(".away"))
+        if mount_point:
+            library.mkdir()
+        self._until_listed(lambda entries: not entries)
+
+    def back(self) -> None:
+        library = self._path(self.base)
+        if library.exists():
+            shutil.rmtree(library)
+        library.with_suffix(".away").rename(library)
+        self._until_listed(bool)
+
+    def _until_listed(self, right: Callable[[list[str]], bool]) -> None:
+        """A container sees a rename on this machine a moment later."""
+        for _ in range(100):
+            try:
+                entries = self.client.app_get_directory_content(self.base, mode="all")
+            except NotFound404Error:
+                entries = []
+            if entries is None:  # qBittorrent 4 cannot say.
+                time.sleep(3)
+                return
+            if right(entries):
+                return
+            time.sleep(0.1)
+        raise AssertionError(f"{self.version} does not see the change of {self.base}")
+
+    async def restart(self) -> None:
+        subprocess.run(["docker", "restart", "-t", "30", self.container], check=True, capture_output=True)
+        for _ in range(120):
+            with suppress(APIConnectionError):
+                states = [torrent.state.lower() for torrent in self.client.torrents_info()]
+                if states and not any("check" in state for state in states):
+                    return
+            await asyncio.sleep(0.5)
+        raise AssertionError(f"{self.version} did not start again")
+
+    async def recheck(self, info_hash: str) -> None:
+        self.client.torrents_recheck(torrent_hashes=info_hash)
+        await asyncio.sleep(1)
+        await self._whole(info_hash)
+
+    def hand_over(self, info_hash: str) -> None:
+        with suppress(Conflict409Error):  # It is there already.
+            self.client.torrents_create_category(name="Bangumi")
+        self.client.torrents_set_category(category="Bangumi", torrent_hashes=info_hash)
 
     def put(self, folder: str, name: str) -> None:
         self._write(folder, name, os.urandom(500), FOREIGN)
@@ -186,9 +265,10 @@ async def retire(rig, qb: QBittorrentDownloader, info_hash: str, folder: str, na
     """Retire a release for one that is there, as a switch does."""
     if not sees_the_disk(rig):
         pytest.skip("nothing is retired by a qBittorrent that cannot list a folder")
-    instead = await rig.hold(episode("new.mkv"), f"{rig.base}/Instead")
+    beside = f"{rig.base}/Instead {uuid.uuid4().hex}"
+    instead = await rig.hold(episode("new.mkv"), beside)
     return await qb.retire_file(TrackedTorrent(info_hash, folder), FileIdentity(folder, name, info_hash, size),
-                                "delete", FileIdentity(f"{rig.base}/Instead", "new.mkv", instead))
+                                "delete", FileIdentity(beside, "new.mkv", instead))
 
 
 async def delete(qb: QBittorrentDownloader, *hashes: str) -> Deleted:
@@ -287,7 +367,7 @@ async def test_from_5_0_on_the_owners_own_file_is_seen_and_kept(rig, qb):
     moved = await qb.move_torrent([elsewhere], season)
 
     assert {(f.name, f.owner_hash) for f in listed} == {("[G] Show - 01.mkv", info_hash), ("Show S01E01.mkv", None)}
-    assert (renamed, moved) == (RenameOutcome.CONFLICT, False)
+    assert (renamed, moved) == (RenameOutcome.CONFLICT, {elsewhere: RenameOutcome.CONFLICT})
     assert rig.disk(season) == {"[G] Show - 01.mkv": info_hash, "Show S01E01.mkv": FOREIGN}
 
 
@@ -309,7 +389,7 @@ async def test_a_move_lands_with_the_same_file_names(rig, qb):
     old, new = f"{rig.base}/Show/Season 1", f"{rig.base}/New Show/Season 1"
     info_hash = await rig.hold(episode("Show S01E01.mkv"), old)
 
-    assert await qb.move_torrent([info_hash], new) is True
+    assert await qb.move_torrent([info_hash], new) == {info_hash: RenameOutcome.OK}
 
     held = await landed(qb, info_hash, new)
     assert [f.name for f in held.files] == ["Show S01E01.mkv"]
@@ -322,7 +402,8 @@ async def test_a_move_leaves_a_torrent_whose_name_is_taken_there(rig, qb):
     blocked = await rig.hold(episode("Show S01E01.mkv"), old)
     free = await rig.hold(episode("Show S01E02.mkv"), old)
 
-    assert await qb.move_torrent([blocked, free], new) is False
+    assert await qb.move_torrent([blocked, free], new) == {
+        blocked: RenameOutcome.CONFLICT, free: RenameOutcome.OK}
 
     await landed(qb, free, new)
     assert (await qb.held([blocked]))[blocked].folder == old
@@ -335,7 +416,10 @@ async def test_of_two_moved_torrents_with_one_name_only_the_first_moves(rig, qb)
     first = await rig.hold(episode("Show S01E01.mkv"), f"{rig.base}/A")
     second = await rig.hold(episode("Show S01E01.mkv"), f"{rig.base}/B")
 
-    assert await qb.move_torrent([first, second], new) is False
+    moved = await qb.move_torrent([first, second], new)
+
+    assert sorted(moved) == sorted([first, second])
+    assert sorted(moved.values()) == [RenameOutcome.CONFLICT, RenameOutcome.OK]
 
     on_disk = {h for f in (new, f"{rig.base}/A", f"{rig.base}/B") for h in rig.disk(f).values()}
     assert on_disk == {first, second}
@@ -476,7 +560,7 @@ async def test_a_move_into_a_folder_where_a_file_of_that_name_is_gone_lands(rig,
     moved = await rig.hold(episode("Show S01E01.mkv"), old)
     rig.lose(new, "Show S01E01.mkv")
 
-    assert await qb.move_torrent([moved], new) is True
+    assert await qb.move_torrent([moved], new) == {moved: RenameOutcome.OK}
 
     await landed(qb, moved, new)
     assert rig.disk(new) == {"Show S01E01.mkv": moved}
@@ -488,7 +572,7 @@ async def test_a_torrent_whose_file_is_gone_moves_and_stays_gone(rig, qb):
     info_hash = await rig.hold(episode("Show S01E01.mkv"), old)
     rig.lose(old, "Show S01E01.mkv")
 
-    assert await qb.move_torrent([info_hash], new) is True
+    assert await qb.move_torrent([info_hash], new) == {info_hash: RenameOutcome.OK}
 
     held = await landed(qb, info_hash, new)
     assert held.complete
@@ -591,6 +675,152 @@ async def test_the_files_left_are_those_on_the_disk_no_torrent_has(rig, qb):
     assert left == (None if rig.version.startswith("4.") else {paths[1]})
 
 
+# Whose torrent, and whose file
+
+
+async def test_a_folder_is_compared_whole(rig, qb, monkeypatch):
+    """One that only ends like the library is another one."""
+    library = rig.base.removeprefix("/downloads/")
+    monkeypatch.setattr(settings.downloader, "path", library)
+    asked = [library, f"{library}/./Show//Season 1", "", f"{rig.base}/Show/../Else/", "/private/x"]
+    assert await qb.whole_folders(asked) == dict(zip(asked, [
+        rig.base, f"{rig.base}/Show/Season 1", "/downloads", f"{rig.base}/Else", "/private/x"]))
+
+    season, like_it = f"{library}/Show/Season 1", f"{rig.base}/private/{library}/Show/Season 1"
+    mine = await rig.hold(episode(), like_it, category="Mine")
+    ours = await rig.hold(episode("Show S01E02.mkv"), f"/downloads/{season}", category="")
+    put_in = {mine: {season}, ours: {season}}
+
+    held = await qb.held([mine, ours], put_in)
+    assert (held[mine].ours, held[ours].ours) == (False, True)
+    assert [f.owner_hash for f in await qb.list_folder(season)] == [ours]
+    moved = await qb.move_torrent([mine, ours], f"{library}/New Show/Season 1", put_in)
+    assert moved == {mine: RenameOutcome.ERROR, ours: RenameOutcome.OK}
+    await landed(qb, ours, f"{rig.base}/New Show/Season 1")
+    assert rig.disk(like_it) == {"[G] Show - 01.mkv": mine}
+
+
+@pytest.mark.parametrize("category", ["Mine", ""], ids=["in a category", "in none"])
+async def test_the_owners_own_torrent_is_neither_renamed_nor_moved(rig, qb, category):
+    season = f"{rig.base}/Show/Season 1"
+    mine = await rig.hold(episode(), f"{rig.base}/Mine", category=category)
+    put_in = {mine: {season}}
+
+    held = (await qb.held([mine], put_in))[mine]
+    assert not held.ours and [f.presence for f in held.files] == [Presence.UNSEEN]
+    assert await qb.torrents_rename_file(
+        as_info(mine), "[G] Show - 01.mkv", "Show S01E01.mkv", put_in) is RenameOutcome.ERROR
+    assert await qb.move_torrent([mine], season, put_in) == {mine: RenameOutcome.ERROR}
+    assert rig.disk(f"{rig.base}/Mine") == {"[G] Show - 01.mkv": mine}
+
+    rig.hand_over(mine)
+    assert await qb.move_torrent([mine], season, put_in) == {mine: RenameOutcome.OK}
+    await landed(qb, mine, season)
+    assert rig.disk(season) == {"[G] Show - 01.mkv": mine}
+
+
+async def test_a_file_two_torrents_wrote_is_neither_renamed_nor_moved(rig, qb):
+    """qBittorrent does both, and the other torrent has no file any more."""
+    season, name = f"{rig.base}/Show/Season 1", "01.mkv"
+    first = await rig.hold(episode(name), season)
+    second = await rig.hold(episode(name), season)
+
+    assert {(f.name, f.shared) for f in await qb.list_folder(season)} == {(name, True)}
+    for info_hash in (first, second):
+        assert await qb.torrents_rename_file(as_info(info_hash), name, "Show S01E01.mkv") is RenameOutcome.SHARED
+        assert await qb.move_torrent([info_hash], f"{rig.base}/New") == {info_hash: RenameOutcome.SHARED}
+    assert rig.disk(season) == {name: second}
+
+    # What the page tells the owner to do.
+    rig.client.torrents_delete(delete_files=False, torrent_hashes=[first])
+    assert await qb.torrents_rename_file(as_info(second), name, "Show S01E01.mkv") is RenameOutcome.OK
+    assert rig.disk(season) == {"Show S01E01.mkv": second}
+
+
+async def test_one_that_has_nothing_yet_leaves_the_file_to_the_first(rig, qb):
+    season, name = f"{rig.base}/Show/Season 1", "01.mkv"
+    first = await rig.hold(episode(name), season)
+    url, second = rig.publish(episode(name))
+    assert await qb.add_torrent(url, season) is True
+    assert not (await landed(qb, second)).complete
+
+    assert not any(f.shared for f in await qb.list_folder(season) if f.owner_hash == first)
+    assert await qb.torrents_rename_file(as_info(first), name, "Show S01E01.mkv") is RenameOutcome.OK
+    assert rig.disk(season)["Show S01E01.mkv"] == first
+    held = (await qb.held([first, second]))
+    assert ([f.name for f in held[first].files], [f.name for f in held[second].files]) == (["Show S01E01.mkv"], [name])
+
+
+# The disk of the library goes and comes back
+
+
+@pytest.mark.parametrize("mount_point", [True, False], ids=["an empty mount point", "no folder"])
+async def test_nothing_is_said_or_done_while_the_disk_of_the_library_is_away(rig, qb, mount_point):
+    season, name = f"{rig.base}/Show/Season 1", "[G] Show - 01.mkv"
+    info_hash = await rig.hold(episode(), season)
+    path = f"{season}/{name}"
+    rig.away(mount_point=mount_point)
+
+    if not sees_the_disk(rig):
+        assert [f.presence for f in (await qb.held([info_hash]))[info_hash].files] == [Presence.UNSEEN]
+        rig.back()
+        return
+    for call in (
+        lambda: qb.held([info_hash]), lambda: qb.list_folder(season),
+        lambda: qb.torrents_rename_file(as_info(info_hash), name, "Show S01E01.mkv"),
+        lambda: qb.move_torrent([info_hash], f"{rig.base}/New/Season 1"),
+        lambda: qb.torrents_delete({info_hash: [path]}), lambda: qb.files_left([path], going=False),
+        lambda: qb.retire_file(TrackedTorrent(info_hash, season), FileIdentity(season, name, info_hash), "delete",
+                               FileIdentity(season, name, info_hash)),
+    ):
+        with pytest.raises(LibraryAway):
+            await call()
+    rig.back()
+
+    held = (await qb.held([info_hash]))[info_hash]
+    assert (held.folder, [(f.name, f.presence) for f in held.files]) == (season, [(name, Presence.THERE)])
+    assert rig.disk(season) == {name: info_hash}
+    assert await qb.torrents_rename_file(as_info(info_hash), name, "Show S01E01.mkv") is RenameOutcome.OK
+    assert await qb.move_torrent([info_hash], f"{rig.base}/New/Season 1") == {info_hash: RenameOutcome.OK}
+    await landed(qb, info_hash, f"{rig.base}/New/Season 1")
+    assert rig.disk(f"{rig.base}/New/Season 1") == {"Show S01E01.mkv": info_hash}
+    assert await delete(qb, info_hash) == Deleted()
+
+
+async def test_a_qbittorrent_started_without_the_disk_reads_its_files_as_coming(rig, qb):
+    """``missingFiles`` and 0 %, also once the disk is back, until a recheck."""
+    season, name = f"{rig.base}/Show/Season 1", "[G] Show - 01.mkv"
+    info_hash = await rig.hold(episode(), season)
+    rig.away(mount_point=True)
+    await rig.restart()
+    [torrent] = rig.client.torrents_info(torrent_hashes=[info_hash])
+    assert (torrent["state"], torrent["progress"]) == ("missingFiles", 0)
+    if sees_the_disk(rig):
+        with pytest.raises(LibraryAway):
+            await qb.held([info_hash])
+    rig.back()
+
+    held = (await qb.held([info_hash]))[info_hash]
+    assert (held.complete, [f.presence for f in held.files]) == (False, [Presence.COMING])
+    await rig.recheck(info_hash)
+    held = (await qb.held([info_hash]))[info_hash]
+    assert held.complete
+    assert [f.presence for f in held.files] == [Presence.THERE if sees_the_disk(rig) else Presence.UNSEEN]
+    assert rig.disk(season) == {name: info_hash}
+
+
+async def test_a_library_whose_last_torrent_went_is_empty_and_not_away(rig, qb):
+    season = f"{rig.base}/Show/Season 1"
+    assert await qb.list_folder(season) == []
+    info_hash = await rig.hold(episode(), season)
+    path = f"{season}/[G] Show - 01.mkv"
+
+    assert await delete(qb, info_hash) == Deleted()
+
+    assert await qb.list_folder(season) == [] and await qb.held([info_hash]) == {}
+    assert await qb.files_left([path], going=False) == (set() if sees_the_disk(rig) else None)
+
+
 async def test_a_folder_below_the_default_one_is_read_by_its_relative_path(rig, qb):
     season = f"{rig.base}/Show/Season 1"
     info_hash = await rig.hold(episode("Show S01E01.mkv"), season)
@@ -672,7 +902,7 @@ async def test_a_move_reads_as_moving_from_the_old_folder_until_it_lands():
         qb = QBittorrentDownloader("http://qb", "u", "p", False)
     info_hash = await rig.hold(episode(), "/downloads/Old")
 
-    assert await qb.move_torrent([info_hash], "/downloads/New") is True
+    assert await qb.move_torrent([info_hash], "/downloads/New") == {info_hash: RenameOutcome.OK}
 
     moving = (await qb.held([info_hash]))[info_hash]
     assert (moving.folder, moving.moving) == ("/downloads/Old", True)

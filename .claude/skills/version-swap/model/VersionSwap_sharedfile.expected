@@ -1,0 +1,4 @@
+# Before the fix in _staged and _is_there: another torrent had written the file
+# of the new release, and the old file was deleted for it.
+DownloadBeforeDelete fail
+FailedKeepsTheOld pass

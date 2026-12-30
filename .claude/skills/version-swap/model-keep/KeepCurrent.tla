@@ -38,8 +38,12 @@
    database-only change, so it can land between Look and Decide), B's torrent
    not there yet and coming late or never (Arrives, NeverComes), a file no
    delete takes (stuck: open on Windows, or a read-only disk) until the owner
-   deletes it (OwnerDeletes), and Calm: qBittorrent answers from then on, and
-   Tick counts the rename ticks.
+   deletes it (OwnerDeletes), the disk of the library that is away for a while
+   (DiskGoes, DiskComes; a qBittorrent before 5.0 cannot tell, so there it
+   stays), and Calm: qBittorrent answers and sees the disk from then on, and
+   Tick counts the rename ticks. While the disk is away every look raises
+   (LibraryAway): the press answers "nothing was changed" (LookAway), nothing
+   is sent, and what was sent stays owed (RecordAway).
 
    With DecidesFirst = FALSE the code before: OldDelete sent the delete from
    the request, and OldRecord wrote the rows once it was answered.
@@ -63,8 +67,10 @@ CONSTANTS
     TellsWhatIsOwed,  \* the answer goes by what is still owed; FALSE: a
                       \* torrent not seen at the look was told as "no file
                       \* was deleted", though it could still come
-    ReadsDisk         \* the look sees A only on the disk; FALSE: the code
+    ReadsDisk,        \* the look sees A only on the disk; FALSE: the code
                       \* before, which took its torrent's word
+    WaitsForDisk      \* a disk that is away says nothing; FALSE: the code
+                      \* before, which read what is on it as gone
 
 VARIABLES pc, fin, hold, member, owed, torrentB, fileA, sameFile, shared,
           answer, calm, ticks, fileB, coming, stuck, left, seen, taken,
@@ -72,12 +78,13 @@ VARIABLES pc, fin, hold, member, owed, torrentB, fileA, sameFile, shared,
                    \* alone, or "away"
           sees,    \* qBittorrent can list what is on the disk
           sawA,    \* the last look saw A whole
-          wasA     \* it was there then
+          wasA,    \* it was there then
+          away     \* the disk of the library is
 new == <<fileB, coming, stuck, left, seen, taken>>
 rest == <<pc, fin, hold, member, owed, torrentB, fileA, sameFile, shared,
           answer, calm, ticks, new>>
 inUse == <<placeA, sees, sawA, wasA>>
-vars == <<rest, inUse>>
+vars == <<rest, inUse, away>>
 
 Init ==
     /\ pc = "idle" /\ fin = "idle"
@@ -93,16 +100,25 @@ Init ==
     /\ left = FALSE                        \* listed for the owner
     /\ seen = TRUE                         \* B was there at the last look
     /\ taken = FALSE                       \* a delete took B's torrent
+    /\ away = FALSE
+
+Answers == ~(away /\ WaitsForDisk)
 
 (* ---- the request ---- *)
 
 Look ==
-    /\ DecidesFirst /\ pc = "idle" /\ fin = "idle" /\ hold
+    /\ DecidesFirst /\ pc = "idle" /\ fin = "idle" /\ hold /\ Answers
     /\ pc' = "looked" /\ answer' = "none" /\ seen' = torrentB
-    /\ sawA' = IF ReadsDisk THEN sees /\ placeA = "there" ELSE placeA # "away"
+    /\ sawA' = IF ReadsDisk THEN sees /\ placeA = "there" /\ ~away ELSE placeA # "away"
     /\ wasA' = (placeA = "there")
     /\ UNCHANGED <<fin, hold, member, owed, torrentB, fileA, sameFile, shared, calm, ticks,
                    fileB, coming, stuck, left, taken, placeA, sees>>
+
+LookAway ==
+    /\ DecidesFirst /\ pc = "idle" /\ fin = "idle" /\ hold /\ ~Answers
+    /\ answer' = "unchanged"
+    /\ UNCHANGED <<pc, fin, hold, member, owed, torrentB, fileA, sameFile, shared, calm, ticks>>
+    /\ UNCHANGED new
 
 LookFails ==
     /\ pc = "looked" /\ ~calm
@@ -144,12 +160,12 @@ Answer ==
 Deleted ==
     /\ torrentB' = FALSE
     /\ fileA' = (fileA /\ ~(torrentB /\ sameFile /\ ~SparesSharedFile))
-    /\ fileB' = (fileB /\ (stuck \/ ~torrentB))
+    /\ fileB' = (fileB /\ (stuck \/ away \/ ~torrentB))
     /\ taken' = (taken \/ torrentB)
     /\ UNCHANGED <<coming, stuck, seen>>
 
 Send ==
-    /\ owed /\ fin = "idle" /\ pc = "decided"
+    /\ owed /\ fin = "idle" /\ pc = "decided" /\ Answers
     /\ fin' = "sent" /\ Deleted
     /\ UNCHANGED <<pc, hold, member, owed, sameFile, shared, answer, calm, ticks, left>>
 
@@ -157,18 +173,24 @@ Tick ==
     /\ fin = "idle" /\ pc # "looked" /\ pc # "deleting"
     /\ calm => ticks < 2
     /\ ticks' = IF calm THEN ticks + 1 ELSE ticks
-    /\ IF owed THEN fin' = "sent" /\ Deleted
+    /\ IF owed /\ Answers THEN fin' = "sent" /\ Deleted
        ELSE UNCHANGED <<fin, torrentB, fileA, fileB, coming, stuck, seen, taken>>
-    /\ left' = (left /\ fileB)               \* a file that is gone by now
+    \* a file that is gone by now
+    /\ left' = IF Answers THEN left /\ fileB /\ ~away ELSE left
     /\ UNCHANGED <<pc, hold, member, owed, sameFile, shared, answer, calm>>
 
 \* A torrent that came after the delete was sent is seen by the next run.
 Record ==
-    /\ fin = "sent" /\ fin' = "idle"
+    /\ fin = "sent" /\ Answers /\ fin' = "idle"
     /\ owed' = (coming \/ torrentB)
-    /\ left' = (KeepsFilesInMind /\ ~coming /\ ~torrentB /\ fileB)
+    /\ left' = (KeepsFilesInMind /\ ~coming /\ ~torrentB /\ fileB /\ ~away)
     /\ UNCHANGED <<pc, hold, member, torrentB, fileA, sameFile, shared, answer, calm, ticks,
                    fileB, coming, stuck, seen, taken>>
+
+RecordAway ==
+    /\ fin = "sent" /\ ~Answers /\ fin' = "idle"
+    /\ UNCHANGED <<pc, hold, member, owed, torrentB, fileA, sameFile, shared, answer, calm, ticks>>
+    /\ UNCHANGED new
 
 Lost ==
     /\ fin = "sent" /\ ~calm /\ fin' = "idle"
@@ -235,7 +257,7 @@ Crash ==
     /\ UNCHANGED new
 
 Calm ==
-    /\ ~calm /\ ~coming /\ calm' = TRUE
+    /\ ~calm /\ ~coming /\ ~away /\ calm' = TRUE
     /\ UNCHANGED <<pc, fin, hold, member, owed, torrentB, fileA, sameFile, shared, answer, ticks>>
     /\ UNCHANGED new
 
@@ -244,21 +266,26 @@ LosesA ==
        \/ placeA = "told" /\ placeA' = "away"
     /\ UNCHANGED <<rest, sees, sawA, wasA>>
 
+DiskGoes == sees /\ ~calm /\ ~away /\ away' = TRUE
+DiskComes == away /\ away' = FALSE
+
 Others ==
-    \/ LookFails \/ Decide \/ Again \/ Answer
+    \/ LookAway \/ RecordAway \/ LookFails \/ Decide \/ Again \/ Answer
     \/ Send \/ Tick \/ Record \/ Lost
     \/ OldDelete \/ OldRecord \/ OldLost
     \/ Settle \/ KeepBoth \/ Crash \/ Calm
     \/ Arrives \/ NeverComes \/ OwnerDeletes
 
-Next == Look \/ LosesA \/ (Others /\ UNCHANGED inUse)
+Next ==
+    \/ UNCHANGED away /\ (Look \/ LosesA \/ (Others /\ UNCHANGED inUse))
+    \/ (DiskGoes \/ DiskComes) /\ UNCHANGED <<rest, inUse>>
 
 (* ---- rules ---- *)
 
 TypeOK ==
     /\ pc \in {"idle", "looked", "decided", "deleting"} /\ fin \in {"idle", "sent"}
     /\ member \in {"ready", "trashed"}
-    /\ {hold, owed, torrentB, fileA, sameFile, shared, calm, sees, sawA, wasA} \subseteq BOOLEAN
+    /\ {hold, owed, torrentB, fileA, sameFile, shared, calm, sees, sawA, wasA, away} \subseteq BOOLEAN
     /\ placeA \in {"there", "told", "away"}
     /\ {fileB, coming, stuck, left, seen, taken} \subseteq BOOLEAN
     /\ answer \in {"none", "unchanged", "refused", "shared", "pending", "absent", "stays", "done"}

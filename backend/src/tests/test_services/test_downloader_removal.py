@@ -743,8 +743,8 @@ class TestKeepCurrent:
         _, member = await self.held(desk)
         look = desk.qb.held
 
-        async def and_keeps_both(hashes):
-            found = await look(hashes)
+        async def and_keeps_both(hashes, put_in):
+            found = await look(hashes, put_in)
             async with desk.sessions() as session:
                 await version_center.resolve_conflict(session, member.slot_id, "keep_both", member.id)
             return found

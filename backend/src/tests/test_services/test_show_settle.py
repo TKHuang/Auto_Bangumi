@@ -449,8 +449,8 @@ async def test_a_refused_rename_is_an_error_that_is_tried_again(rig, monkeypatch
     [torrent] = (await rig.episodes(card, 1, subtitles=True)).values()
     rename = rig.downloader.inner.torrents_rename_file
 
-    async def refuse(info, old, new):
-        return RenameOutcome.ERROR if old.endswith(end) else await rename(info, old, new)
+    async def refuse(info, old, new, put_in):
+        return RenameOutcome.ERROR if old.endswith(end) else await rename(info, old, new, put_in)
 
     monkeypatch.setattr(rig.downloader.inner, "torrents_rename_file", refuse)
     await rig.tick()

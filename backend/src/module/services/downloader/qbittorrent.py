@@ -19,13 +19,24 @@ runs ``tests/test_services/test_qbittorrent_contract.py`` against all three):
   rename a delete leaves the renamed file behind, wherever it is in the
   torrent. So a rename reads the disk back, and a delete waits until
   ``RENAME_COOLS``;
-* a delete takes every file of the torrent, one another torrent names too. So
-  a torrent that shares a file goes without its files;
+* two torrents may name one file: both are accepted, one reads complete, and
+  the other writes over it as it downloads. A delete, a rename or a move of
+  the one takes the file from the other without a word. So a torrent that
+  shares a file goes without its files, and a file that two torrents may have
+  written is neither renamed nor moved (``_claims``, ``RenameOutcome.SHARED``);
 * a file somebody deletes on the disk stays in its torrent, complete, until
   qBittorrent looks at it again. So whether a file is there is read from the
   disk, in one place (``_look``), and every read answers with that
   (``Presence``). The name such a file still has in its torrent is given to
-  the next file that needs it (``_set_aside``).
+  the next file that needs it (``_set_aside``);
+* a disk that is away changes nothing in what the torrents say either, its
+  folders list as not there or as empty (an empty mount point), and a move or
+  a rename is accepted: the torrent then names a place its file is not in, and
+  the file comes back in the old one. Started without the disk qBittorrent
+  reads its torrents as ``missingFiles`` and 0 %, also once the disk is back,
+  until they are rechecked. So a file that is not found is gone only while
+  the place it belongs in is seen (``_must_see``); else the call raises
+  ``LibraryAway`` before it changes anything.
 
 Before 5.0 qBittorrent cannot list a folder. There a file that belongs to no
 torrent is not seen, and a delete waits ``DELETE_GRACE``. Whether a file is
@@ -36,7 +47,13 @@ delete the old file, and "keep the current one", tell the owner so instead.
 A path has one form on this side: with ``/``, whatever qBittorrent on Windows
 answers or the owner typed. A folder below qBittorrent's own default one may
 be asked for by its relative path, which qBittorrent takes for a torrent and
-refuses for a listing. ``same_folder`` says whether two are one.
+refuses for a listing. It is made whole here, at the edge (``_whole``), as
+qBittorrent does it, and folders are compared whole.
+
+A torrent is AutoBangumi's when it is in ``CATEGORY`` or in a folder
+AutoBangumi named for it (``_ours``, the one place that says so). Any other
+with the hash of a release is the owner's own: nothing here changes it, and
+its files are not looked for.
 """
 
 from __future__ import annotations
@@ -44,8 +61,9 @@ from __future__ import annotations
 import asyncio
 import logging
 import posixpath
+import re
 import time
-from collections import defaultdict
+from collections import Counter, defaultdict
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any
 
@@ -66,10 +84,11 @@ from module.domain.show_layout import (
     same_folder,
 )
 from module.domain.torrent_manifest import original_paths
-from module.domain.value_objects import folder_below
+from module.domain.value_objects import folder_below, folder_contains
 
 from .interface import (
     CATEGORY,
+    NOWHERE,
     Deleted,
     DownloaderCapabilities,
     DownloaderRefused,
@@ -77,7 +96,9 @@ from .interface import (
     FileIdentity,
     HeldFile,
     HeldTorrent,
+    LibraryAway,
     Presence,
+    PutIn,
     RenameOutcome,
     RetireAction,
     RetireOutcome,
@@ -112,6 +133,7 @@ RENAME_LANDS = 1.0
 """Seconds after a rename in which the torrent and the disk may name its file
 differently (0.3 at most when measured)."""
 _READ_BACK_EVERY = 0.05
+_SEASON = re.compile(r"Season \d+")
 
 _last_rename = float("-inf")
 
@@ -159,6 +181,23 @@ def _progress(item: Any, missing: float) -> float:
         return 0.0
 
 
+def _lacks_files(torrent: Any) -> bool:
+    """qBittorrent did not find its files when it started: it reads 0 % until
+    it is rechecked, whatever is on the disk by now."""
+    return torrent.get("state") == "missingFiles"
+
+
+def _was_whole(torrent: Any) -> bool:
+    """It had files on the disk once, all of them."""
+    return _progress(torrent, 0.0) >= 1.0 or _lacks_files(torrent) or int(torrent.get("completion_on") or 0) > 0
+
+
+def _wrote(torrent: Any) -> bool:
+    """It may have written into the files it names. One that never received
+    anything has not: its files are another torrent's, or not there."""
+    return _progress(torrent, 0.0) > 0 or int(torrent.get("downloaded") or 0) > 0 or _was_whole(torrent)
+
+
 @dataclass(frozen=True)
 class _Listed:
     """One file as its torrent lists it: nothing about the disk."""
@@ -167,6 +206,8 @@ class _Listed:
     name: str
     size: int
     complete: bool
+    wanted: bool
+    """Not deselected in qBittorrent."""
 
 
 @dataclass
@@ -177,18 +218,26 @@ class _Names:
     """Whose file each is: the hash of its torrent, None for a file of no
     torrent."""
     lost: dict[str, list[tuple[str, int]]] = field(default_factory=lambda: defaultdict(list))
-    """Those only files that are gone still have: the hash of each torrent and
-    the index of the file in it."""
+    """Those only files of AutoBangumi's torrents that are gone still have:
+    the hash of each torrent and the index of the file in it."""
 
 
-def _presence(torrent: Any, file: _Listed, on_disk: set[str] | None) -> Presence:
+def _presence(torrent: Any, file: _Listed, on_disk: Collection[str] | None) -> Presence:
     """The one place that says whether a torrent's file is there. ``on_disk``:
     the paths a look at the disk found, None when it cannot be looked at."""
-    if torrent.get("state") == "moving" or _progress(torrent, 0.0) < 1.0 or not file.complete:
+    lacks = _lacks_files(torrent) and file.wanted
+    if torrent.get("state") == "moving" or not lacks and (_progress(torrent, 0.0) < 1.0 or not file.complete):
         return Presence.COMING
     if on_disk is None:
-        return Presence.UNSEEN
-    return Presence.THERE if f"{_folder(torrent)}/{file.name}" in on_disk else Presence.GONE
+        return Presence.COMING if lacks else Presence.UNSEEN
+    if f"{_folder(torrent)}/{file.name}" not in on_disk:
+        return Presence.GONE
+    return Presence.COMING if lacks else Presence.THERE
+
+
+def _expected(torrent: Any, file: _Listed) -> bool:
+    """The disk is to have it: when it does not, the file is gone."""
+    return _presence(torrent, file, ()) is Presence.GONE
 
 
 class QBittorrentDownloader:
@@ -303,15 +352,36 @@ class QBittorrentDownloader:
             )
         return result
 
+    async def _whole(self, folder: str) -> str:
+        """``folder`` as qBittorrent reports it: a relative one, or none, from
+        its default folder, with no ``.``, ``..`` or empty part."""
+        folder = one_form(folder)
+        if is_relative(folder):
+            if self._default_folder is None:
+                self._default_folder = one_form(await asyncio.to_thread(self._client.app_default_save_path))
+            folder = posixpath.join(self._default_folder, folder)
+        return posixpath.normpath(folder)
+
+    @downloader_read
+    async def whole_folders(self, folders: Collection[str]) -> dict[str, str]:
+        return {folder: await self._whole(folder) for folder in folders}
+
+    async def _ours(self, torrent: Any, put_in: PutIn) -> bool:
+        """The one place that says whose a torrent is (``HeldTorrent.ours``)."""
+        if str(torrent.get("category", "")) == CATEGORY:
+            return True
+        named = [await self._whole(folder) for folder in put_in.get(_hash(torrent), ())]
+        return any(same_folder(_folder(torrent), folder) for folder in named)
+
     @downloader_change
     async def torrents_rename_file(
-        self, torrent: TorrentInfo, old_path: str, new_path: str
+        self, torrent: TorrentInfo, old_path: str, new_path: str, put_in: PutIn = NOWHERE
     ) -> RenameOutcome:
         """Rename a file within a torrent, ``OK`` once it reads back.
 
         ``CONFLICT`` when another file has ``new_path`` in the torrent's
-        folder; every other refusal is ``ERROR``, and the next try reads the
-        folder again.
+        folder, ``SHARED`` when the file may be another torrent's too; every
+        other refusal is ``ERROR``, and the next try reads the folder again.
         """
         torrent_hash = torrent.hash.lower()
         try:
@@ -320,12 +390,15 @@ class QBittorrentDownloader:
                 logger.warning("[qBittorrent] rename: %s is not held", torrent_hash[:12])
                 return RenameOutcome.ERROR
             info, files = found[0]
+            if not await self._ours(info, put_in):
+                logger.warning("[qBittorrent] rename: %s is the owner's own", torrent_hash[:12])
+                return RenameOutcome.ERROR
             folder = _folder(info)
             index_of = {file.name: file.index for file in files if file.presence is not Presence.GONE}
             index = index_of.get(old_path)
             if index is None or old_path == new_path:
                 return RenameOutcome.OK if new_path in index_of else RenameOutcome.ERROR
-            names = await self._names(folder)
+            names = await self._names(folder, put_in)
             if new_path in index_of or names.owners.get(new_path, torrent_hash) != torrent_hash:
                 logger.warning(
                     "[qBittorrent] Rename conflict: '%s' already exists, skipping rename of '%s'",
@@ -333,11 +406,16 @@ class QBittorrentDownloader:
                     old_path,
                 )
                 return RenameOutcome.CONFLICT
+            if await self._written_by_others({f"{folder}/{old_path}"}, torrent_hash):
+                logger.warning("[qBittorrent] '%s' may be another torrent's too, not renaming it", old_path)
+                return RenameOutcome.SHARED
             await self._set_aside(folder, [new_path], names)
             if await self._rename(torrent_hash, folder, index, old_path, new_path):
                 return RenameOutcome.OK
             logger.warning("[qBittorrent] '%s' still does not read as '%s'", old_path, new_path)
             return RenameOutcome.ERROR
+        except LibraryAway:
+            raise
         except Exception as exc:  # noqa: BLE001 — adapter boundary
             logger.error(
                 "[qBittorrent] rename failed: '%s' -> '%s': %s",
@@ -357,13 +435,15 @@ class QBittorrentDownloader:
         await asyncio.sleep(max(0.0, _last_rename + RENAME_COOLS - time.monotonic()))
 
     async def _delete(self, files: Mapping[str, Collection[str]]) -> Deleted:
-        shared = await self._of_others({path for paths in files.values() for path in paths}, files)
+        """Files that cannot be seen are not deleted with their torrent: they
+        would come back with their disk, and no torrent would name them."""
+        shared = set(await self._claims({path for paths in files.values() for path in paths}, but=files))
         whole = {h: paths for h, paths in files.items() if shared.isdisjoint(paths)}
         bare = [h for h in files if h not in whole]
         going = {path for paths in whole.values() for path in paths}
         if going:
             await self._cooled()
-        before = await self._on_disk(going)
+        before = await self._surely_on_disk(going)
         for hashes, with_files in ((list(whole), True), (bare, False)):
             if hashes:
                 await _change(self._client.torrents_delete, delete_files=with_files, torrent_hashes=hashes)
@@ -377,7 +457,7 @@ class QBittorrentDownloader:
             # Not all of it is seen going, and what takes such a name before
             # the delete lands would go with it.
             await asyncio.sleep(DELETE_GRACE)
-        there = await self._on_disk(going | kept)
+        there = await self._surely_on_disk(going | kept)
         return Deleted(held, frozenset(shared), frozenset(kept if there is None else there))
 
     @downloader_read
@@ -391,47 +471,78 @@ class QBittorrentDownloader:
             return None
         if going:
             await _settled(gone)
-        there = await self._on_disk(paths) or set()
-        return there - await self._of_others(there)
+        there = await self._surely_on_disk(paths) or set()
+        return there - set(await self._claims(there))
 
-    async def _of_others(self, paths: Collection[str], but: Collection[str] = ()) -> set[str]:
-        """Those of ``paths`` a torrent other than ``but`` has. Only the files
-        of one whose content is there are read."""
-        found: set[str] = set()
+    async def _claims(self, paths: Collection[str], but: Collection[str] = (),
+                      known: Iterable[tuple[Any, Sequence[_Listed]]] = ()) -> dict[str, dict[str, bool]]:
+        """Which torrents other than ``but`` name each of ``paths``, by hash,
+        and whether each may have written it. Only the files of one whose
+        content is there are read, and not again of those ``known``."""
+        found: dict[str, dict[str, bool]] = defaultdict(dict)
         if not paths:
             return found
+        read = {_hash(torrent): files for torrent, files in known}
         torrents: Any = await asyncio.to_thread(self._client.torrents_info)
         for torrent in torrents:
+            torrent_hash = _hash(torrent)
             content = one_form(str(torrent.get("content_path") or _folder(torrent))).rstrip("/")
-            if _hash(torrent) in but or not any(p == content or p.startswith(f"{content}/") for p in paths):
+            if torrent_hash in but or not any(p == content or p.startswith(f"{content}/") for p in paths):
                 continue
-            found.update(f"{_folder(torrent)}/{file.name}"
-                         for file in await self._files(_hash(torrent)) or ())
-        return found & set(paths)
+            files = read[torrent_hash] if torrent_hash in read else await self._files(torrent_hash)
+            for file in files or ():
+                path = f"{_folder(torrent)}/{file.name}"
+                if path in paths:
+                    found[path][torrent_hash] = _wrote(torrent)
+        return found
+
+    async def _written_by_others(self, paths: Collection[str], torrent_hash: str) -> bool:
+        """Another torrent may have written one of these files."""
+        return any(wrote for claims in (await self._claims(paths, but=(torrent_hash,))).values()
+                   for wrote in claims.values())
 
     @downloader_change
-    async def move_torrent(self, hashes: list[str], new_location: str) -> bool:
+    async def move_torrent(
+        self, hashes: list[str], new_location: str, put_in: PutIn = NOWHERE
+    ) -> dict[str, RenameOutcome]:
         """A folder qBittorrent cannot make raises."""
-        there = await self._names(new_location)
-        free: list[str] = []
-        refused = False
+        new_location = await self._whole(new_location)
+        outcomes: dict[str, RenameOutcome] = {}
+        away: list[tuple[Any, list[_Listed]]] = []
         for torrent, files in await self._with_files(hashes):
-            torrent_hash = _hash(torrent)
             if same_folder(_folder(torrent), new_location):
-                continue
+                outcomes[_hash(torrent)] = RenameOutcome.OK
+            elif await self._ours(torrent, put_in):
+                away.append((torrent, files))
+            else:
+                outcomes[_hash(torrent)] = RenameOutcome.ERROR
+        if not away:
+            return outcomes
+        await self._must_see({new_location, *(_folder(torrent) for torrent, _ in away)})
+        paths = {_hash(torrent): {f"{_folder(torrent)}/{file.name}" for file in files} for torrent, files in away}
+        claims = await self._claims(set().union(*paths.values()), known=away)
+        there = await self._names(new_location, put_in)
+        free: list[str] = []
+        for torrent, files in away:
+            torrent_hash = _hash(torrent)
             names = [file.name for file in files]
             taken = next((name for name in names if there.owners.get(name, torrent_hash) != torrent_hash), None)
-            if taken is not None:
+            if any(wrote for path in paths[torrent_hash]
+                   for other, wrote in claims[path].items() if other != torrent_hash):
+                logger.warning("[qBittorrent] a file of %s may be another torrent's too, not moving it",
+                               torrent_hash[:12])
+                outcomes[torrent_hash] = RenameOutcome.SHARED
+            elif taken is not None:
                 logger.warning("[qBittorrent] '%s' already exists in '%s', not moving %s",
                                taken, new_location, torrent_hash[:12])
-                refused = True
-                continue
-            await self._set_aside(new_location, names, there)
-            there.owners.update(dict.fromkeys(names, torrent_hash))
-            free.append(torrent_hash)
+                outcomes[torrent_hash] = RenameOutcome.CONFLICT
+            else:
+                await self._set_aside(new_location, names, there)
+                there.owners.update(dict.fromkeys(names, torrent_hash))
+                free.append(torrent_hash)
         if free:
             await _change(self._client.torrents_set_location, new_location, free)
-        return not refused
+        return outcomes | dict.fromkeys(free, RenameOutcome.OK)
 
     @downloader_read
     async def held_hashes(self, hashes: Sequence[str]) -> set[str]:
@@ -443,18 +554,19 @@ class QBittorrentDownloader:
         return {_hash(torrent) for torrent in torrents}
 
     @downloader_read
-    async def held(self, hashes: Sequence[str]) -> dict[str, HeldTorrent]:
+    async def held(self, hashes: Sequence[str], put_in: PutIn = NOWHERE) -> dict[str, HeldTorrent]:
         if not hashes:
             return {}
         held: dict[str, HeldTorrent] = {}
-        for torrent, files in await self._look(list(hashes)):
+        for torrent, files in await self._look(list(hashes), put_in=put_in):
             held[_hash(torrent)] = HeldTorrent(
                 hash=_hash(torrent),
                 folder=_folder(torrent),
-                complete=_progress(torrent, 0.0) >= 1.0,
+                complete=_progress(torrent, 0.0) >= 1.0
+                or bool(files) and all(file.presence is Presence.GONE for file in files),
                 moving=torrent.get("state") == "moving",
                 files=files,
-                category=str(torrent.get("category", "")),
+                ours=await self._ours(torrent, put_in),
             )
         return held
 
@@ -480,7 +592,8 @@ class QBittorrentDownloader:
     # qBittorrent removes a file only with its torrent, and knows only the
     # files of its torrents. So the id of a file is its torrent's hash, and a
     # release, one video with the subtitles that came with it, is retired as
-    # a whole. A torrent with several videos is several releases: never.
+    # a whole. A torrent with several videos is several releases: never. One
+    # is retired only in the show's own folder, so it is AutoBangumi's.
 
     async def _files(self, torrent_hash: str) -> list[_Listed] | None:
         """None when qBittorrent does not hold the torrent."""
@@ -490,28 +603,56 @@ class QBittorrentDownloader:
             return None
         return [
             _Listed(int(file.get("index", place)), str(file["name"]), int(file.get("size", 0) or 0),
-                    _progress(file, 1.0) >= 1.0)
+                    _progress(file, 1.0) >= 1.0, file.get("priority", 1) != 0)
             for place, file in enumerate(files)
         ]
 
-    async def _names_in(self, folder: str) -> list[str] | None:
-        """The names of the files directly in ``folder``; None before 5.0,
-        which cannot say."""
-        folder = one_form(folder)
-        if is_relative(folder):
-            if self._default_folder is None:
-                self._default_folder = one_form(await asyncio.to_thread(self._client.app_default_save_path))
-            folder = posixpath.join(self._default_folder, folder)
+    async def _names_in(self, folder: str, mode: str = "files") -> list[str] | None:
+        """The names of the files directly in ``folder``, or with ``all`` of
+        its folders too; None before 5.0, which cannot say. One that is empty
+        and one that is not there read the same: what is not in it may be on a
+        disk that is away (``_must_see``)."""
         try:
             paths: Any = await asyncio.to_thread(
-                self._client.app_get_directory_content, folder, mode="files"
+                self._client.app_get_directory_content, folder, mode=mode
             )
         except NotFound404Error:
             return []
         return None if paths is None else [posixpath.basename(one_form(str(path))) for path in paths]
 
+    async def _must_see(self, folders: Iterable[str]) -> None:
+        """The one place that says whether a file that was not found is gone.
+        It is, while the library its folder is in is there: it lists something,
+        or qBittorrent has no torrent there that ever was whole, so there is
+        nothing to miss. Raises for a disk that is away. Before 5.0 nothing is
+        seen, and nothing is said of the disk."""
+        for library in {await self._library_of(folder) for folder in folders}:
+            entries = await self._names_in(library, "all")
+            if entries is None or entries:
+                continue
+            torrents: Any = await asyncio.to_thread(self._client.torrents_info)
+            if any(_was_whole(torrent) and folder_contains(library, _folder(torrent)) for torrent in torrents):
+                raise LibraryAway(library)
+
+    async def _library_of(self, folder: str) -> str:
+        """The folder whose shows ``folder`` is one of: the library of the
+        settings, or for a card with its files elsewhere the folder above that
+        of its show."""
+        library = await self._whole(settings.downloader.path)
+        if folder_contains(library, folder):
+            return library
+        above, name = posixpath.split(folder)
+        return posixpath.dirname(above) if _SEASON.fullmatch(name) else above
+
+    async def _surely_on_disk(self, paths: Collection[str]) -> set[str] | None:
+        """``_on_disk``, where those left out are gone and not away."""
+        there = await self._on_disk(paths)
+        if there is not None:
+            await self._must_see({posixpath.dirname(path) for path in set(paths) - there})
+        return there
+
     async def _on_disk(self, paths: Collection[str]) -> set[str] | None:
-        """Those of ``paths`` that are there; None before 5.0."""
+        """Those of ``paths`` that are seen; None before 5.0."""
         names: dict[str, set[str]] = defaultdict(set)
         for path in paths:
             folder, name = posixpath.split(path)
@@ -551,11 +692,12 @@ class QBittorrentDownloader:
             # Also when no answer came: the rename may have landed.
             _last_rename = time.monotonic()
 
-    async def _names(self, folder: str) -> _Names:
+    async def _names(self, folder: str, put_in: PutIn) -> _Names:
         names = _Names(dict.fromkeys(await self._names_in(folder) or ()))
         for torrent, files in await self._look(folder=folder):
+            ours = await self._ours(torrent, put_in)
             for file in files:
-                if file.presence is Presence.GONE:
+                if file.presence is Presence.GONE and ours:
                     names.lost[file.name].append((_hash(torrent), file.index))
                 else:
                     names.owners[file.name] = _hash(torrent)
@@ -574,26 +716,35 @@ class QBittorrentDownloader:
             await asyncio.sleep(RENAME_LANDS)
 
     async def _look(
-        self, hashes: list[str] | None = None, folder: str | None = None
+        self, hashes: list[str] | None = None, folder: str | None = None, put_in: PutIn | None = None
     ) -> list[tuple[Any, tuple[HeldFile, ...]]]:
         """``_with_files``, each file with whether it is there. The torrents
         and the disk are two reads, and a rename or a move may land between
         them: a file is gone when a second look, after any rename landed,
-        does not find it either."""
-        seen = await self._look_once(hashes, folder)
-        if any(file.presence is Presence.GONE for _, files in seen for file in files):
+        does not find it either, and its folder is seen. With ``put_in`` the
+        files of a torrent that is not AutoBangumi's are not looked for."""
+        def gone(looked: list[tuple[Any, tuple[HeldFile, ...]]]) -> set[str]:
+            return {_folder(torrent) for torrent, files in looked if any(f.presence is Presence.GONE for f in files)}
+
+        seen = await self._look_once(hashes, folder, put_in)
+        if gone(seen):
             await asyncio.sleep(max(0.0, _last_rename + RENAME_LANDS - time.monotonic()))
-            seen = await self._look_once(hashes, folder)
+            seen = await self._look_once(hashes, folder, put_in)
+            await self._must_see(gone(seen))
         return seen
 
     async def _look_once(
-        self, hashes: list[str] | None, folder: str | None
+        self, hashes: list[str] | None, folder: str | None, put_in: PutIn | None
     ) -> list[tuple[Any, tuple[HeldFile, ...]]]:
         found = await self._with_files(hashes, folder)
-        on_disk = await self._on_disk({f"{_folder(torrent)}/{file.name}" for torrent, files in found for file in files})
+        theirs = set() if put_in is None else {
+            _hash(torrent) for torrent, _ in found if not await self._ours(torrent, put_in)}
+        on_disk = await self._on_disk({
+            f"{_folder(torrent)}/{file.name}" for torrent, files in found if _hash(torrent) not in theirs
+            for file in files if _expected(torrent, file)})
         return [
-            (torrent, tuple(HeldFile(file.index, file.name, file.size, _presence(torrent, file, on_disk))
-                            for file in files))
+            (torrent, tuple(HeldFile(file.index, file.name, file.size, Presence.UNSEEN if _hash(torrent) in theirs
+                                     else _presence(torrent, file, on_disk)) for file in files))
             for torrent, files in found
         ]
 
@@ -618,15 +769,21 @@ class QBittorrentDownloader:
         """The files of the torrents saved in ``folder``, then the files
         there of no torrent. A rechecked torrent downloading again still
         reports the full size of its file, which is ``COMING`` then."""
+        folder = await self._whole(folder)
+        looked = await self._look(folder=folder)
+        names = await self._names_in(folder)
+        if not names:
+            await self._must_see([folder])
+        wrote = Counter(file.name for torrent, files in looked if _wrote(torrent) for file in files)
         found = [
-            FileIdentity(folder, file.name, _hash(torrent), file.size, _hash(torrent), file.presence)
-            for torrent, files in await self._look(folder=folder)
+            FileIdentity(folder, file.name, _hash(torrent), file.size, _hash(torrent), file.presence,
+                         shared=wrote[file.name] > _wrote(torrent))
+            for torrent, files in looked
             for file in files if "/" not in file.name and file.presence is not Presence.GONE
         ]
         owned = {file.name for file in found}
         return found + [
-            FileIdentity(folder, name, presence=Presence.THERE)
-            for name in await self._names_in(folder) or () if name not in owned
+            FileIdentity(folder, name, presence=Presence.THERE) for name in names or () if name not in owned
         ]
 
     @downloader_change
@@ -635,7 +792,8 @@ class QBittorrentDownloader:
     ) -> tuple[RetireOutcome, str | None]:
         if action != "delete":
             return RetireOutcome.UNSUPPORTED, None
-        if not folder_below(one_form(settings.downloader.path), one_form(target.folder)):
+        season = await self._whole(target.folder)
+        if not folder_below(await self._whole(settings.downloader.path), season):
             return RetireOutcome.REFUSED, None
         torrent_hash = torrent.hash.lower()
         if target.file_id is not None and target.file_id.lower() != torrent_hash:
@@ -650,10 +808,10 @@ class QBittorrentDownloader:
         [video] = videos
         folder = _folder(info)
         if (
-            not same_folder(folder, target.folder)
+            not same_folder(folder, season)
             or video.name != target.name
             or (target.size is not None and video.size != target.size)
-            or await self._of_others({f"{folder}/{file.name}" for file in release}, {torrent_hash})
+            or await self._claims({f"{folder}/{file.name}" for file in release}, but=(torrent_hash,))
         ):
             return RetireOutcome.REFUSED, None
         # Looked at after the wait, so only the delete itself comes later.
@@ -666,21 +824,24 @@ class QBittorrentDownloader:
         return RetireOutcome.RETIRED, torrent_hash
 
     async def _is_there(self, file: FileIdentity) -> bool:
-        return any(
+        """Whole on the disk, and no other torrent's too."""
+        folder = await self._whole(file.folder)
+        there = any(
             held.name == file.name and held.presence is Presence.THERE
-            for _, files in await self._look([file.file_id] if file.file_id else None, file.folder)
+            for _, files in await self._look([file.file_id] if file.file_id else None, folder)
             for held in files
         )
+        return there and not await self._written_by_others({f"{folder}/{file.name}"}, (file.file_id or "").lower())
 
     @downloader_change
     async def place_file(
-        self, source: FileIdentity, dest_folder: str, dest_name: str
+        self, source: FileIdentity, dest_folder: str, dest_name: str, put_in: PutIn = NOWHERE
     ) -> RenameOutcome:
         """Rename a single-file torrent's file in its own folder."""
-        if not same_folder(source.folder, dest_folder) or not source.file_id:
+        if not same_folder(await self._whole(source.folder), await self._whole(dest_folder)) or not source.file_id:
             raise DownloaderUnsupported("qBittorrent renames a file only inside its torrent")
         info = TorrentInfo(
             hash=source.file_id, name="", state="", progress=1.0,
             save_path=dest_folder, size=0, files=[],
         )
-        return await self.torrents_rename_file(info, source.name, dest_name)
+        return await self.torrents_rename_file(info, source.name, dest_name, put_in)

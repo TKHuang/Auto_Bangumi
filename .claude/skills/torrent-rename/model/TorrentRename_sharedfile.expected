@@ -1,0 +1,4 @@
+# Before the fix in _names and torrents_rename_file: with two torrents that
+# name one file, the settle named or moved it, and the other one lost it.
+LeavesTheOthersFile fail
+DoneNamedForTheRule pass

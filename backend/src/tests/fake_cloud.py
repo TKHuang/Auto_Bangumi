@@ -17,6 +17,7 @@ from module.concurrency.mutation import downloader_change, downloader_read
 from module.conf import settings
 from module.domain.value_objects import folder_below, folder_key
 from module.services.downloader.interface import (
+    NOWHERE,
     DownloaderCapabilities,
     DownloaderRefused,
     FileIdentity,
@@ -109,7 +110,11 @@ class FakeCloud:
         return [f for f in self.files.values() if f.state == "live" and f.torrent_hash == torrent_hash.lower()]
 
     @downloader_read
-    async def held(self, hashes):
+    async def whole_folders(self, folders):
+        return {folder: folder for folder in folders}
+
+    @downloader_read
+    async def held(self, hashes, put_in=NOWHERE):
         found = {}
         for torrent_hash in {h.lower() for h in hashes}:
             files = self._of(torrent_hash)
@@ -118,6 +123,7 @@ class FakeCloud:
                     hash=torrent_hash, folder=files[0].folder, complete=all(f.complete for f in files),
                     moving=False,
                     files=tuple(HeldFile(i, f.name, f.size, f.presence) for i, f in enumerate(files)),
+                    ours=True,
                 )
         return found
 
@@ -130,20 +136,21 @@ class FakeCloud:
         return {i: f.first_name for i, f in enumerate(self._of(torrent_hash))}
 
     @downloader_change
-    async def move_torrent(self, hashes, new_location):
-        moved = True
+    async def move_torrent(self, hashes, new_location, put_in=NOWHERE):
+        moved = {}
         for torrent_hash in hashes:
             files = self._of(torrent_hash)
             if {f.name for f in files if f.folder != folder_key(new_location)} & set(self.live(new_location)):
-                moved = False
+                moved[torrent_hash] = RenameOutcome.CONFLICT
                 continue
             for file in files:
                 file.folder = folder_key(new_location)
+            moved[torrent_hash] = RenameOutcome.OK
         self._changed()
         return moved
 
     @downloader_change
-    async def torrents_rename_file(self, torrent, old_path, new_path):
+    async def torrents_rename_file(self, torrent, old_path, new_path, put_in=NOWHERE):
         files = self.live(torrent.save_path)
         source = files.get(old_path)
         if source is None:
@@ -199,7 +206,7 @@ class FakeCloud:
         return RetireOutcome.RETIRED, match.file_id
 
     @downloader_change
-    async def place_file(self, source, dest_folder, dest_name):
+    async def place_file(self, source, dest_folder, dest_name, put_in=NOWHERE):
         file = self.files.get(source.file_id) if source.file_id else self.live(source.folder).get(source.name)
         if file is None or file.state != "live":
             return RenameOutcome.ERROR

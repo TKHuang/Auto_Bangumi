@@ -86,7 +86,7 @@ class RenameStatus(str, enum.Enum):
                        the duplicates, rename with a quality suffix, etc.).
                        It is not tried again by itself; the user must act.
                        With a ``rename_error`` it is not the name of the
-                       video that is in the way: ``NOT_HELD``,
+                       video that is in the way: ``NOT_HELD``, ``OWNERS``,
                        ``FILE_GONE``, ``SHARED``, or ``SUBTITLE`` (the video
                        is in place).
       * ``ERROR``    — the rename failed for another reason; ``rename_error``
@@ -111,6 +111,8 @@ class RenameError(str, enum.Enum):
     MOVE = "move"  # the downloader did not move it to the show's folder
     SUBTITLE = "subtitle"  # the video is in place, a subtitle beside it has not got its name
     NOT_HELD = "not_held"  # the downloader has the torrent no more: its file stays where it was
+    OWNERS = "owners"  # the downloader has it as a torrent of the owner's own, which nothing touches
+    SAME_FILE = "same_file"  # another torrent may have written the same file: nobody can tell whose content it is
     FILE_GONE = "file_gone"  # the downloader has the torrent, and a video of it is not on the disk any more
     SHARED = "shared"  # a card of another show has this very torrent and names its files
 
@@ -177,6 +179,10 @@ class Torrent(Base, TimestampMixin, VersionMixin):
     )
     rename_error: Mapped[Optional[str]] = mapped_column(String, nullable=True)
     pikpak_cloud_path: Mapped[Optional[str]] = mapped_column(String, nullable=True)
+    """The folder it was sent to, then the one it was last seen in."""
+    moving_to: Mapped[Optional[str]] = mapped_column(String, nullable=True)
+    """qBittorrent: the folder the settle is about to have it moved to, until
+    it is seen there. Both name where AutoBangumi put the torrent."""
     pikpak_task_id: Mapped[Optional[str]] = mapped_column(String, nullable=True)
     mikan_bangumi_id: Mapped[Optional[int]] = mapped_column(Integer, nullable=True)
     mikan_subgroup_id: Mapped[Optional[int]] = mapped_column(Integer, nullable=True)

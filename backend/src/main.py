@@ -52,6 +52,22 @@ uvicorn_logging_config = {
 scheduler: AsyncScheduler | None = None
 
 
+async def _name_folders() -> None:
+    """Every download names the folder it is in, before anything changes the
+    folder of a card: that is how a torrent in qBittorrent is known as
+    AutoBangumi's. Database only: no downloader call, no file is touched."""
+    from module.concurrency.mutation import serialized
+    from module.repositories.torrent import TorrentRepository
+    from module.services.ledger_runtime import ledger_enabled
+
+    if ledger_enabled(settings):
+        return
+    async with AsyncSessionLocal() as session, serialized(session):
+        if named := await TorrentRepository(session).name_folders():
+            logger.info("%s downloads name the folder of their card now", named)
+        await session.commit()
+
+
 async def _unpin_shows() -> None:
     """Shows an older program edited get what an edit writes now. Database
     only: no downloader call, no file is touched."""
@@ -96,6 +112,7 @@ async def lifespan(app: FastAPI):
     await run_migrations()
     logger.info("Database migrations applied")
 
+    await _name_folders()
     await _unpin_shows()
     await _backfill_episode_slots()
 
