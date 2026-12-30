@@ -11,21 +11,27 @@ from module.api.middleware.auth import get_current_user
 from module.database.engine import get_db_session
 from module.mikan.parser import parse_canonical_bangumi_url
 from module.services.mikan_resolver import open_mikan_resolver
-from module.services.pending_enrichment import (
-    PendingChanged,
-    PendingEnrichmentService,
-    resolve_with_mikan_url,
-)
+from module.services.pending_enrichment import PendingEnrichmentService
 from module.services.pending_resolve import (
     Busy,
     Gone,
+    PendingChanged,
     QueuedRow,
     Resolved,
     StillPending,
     resolve_pending_row,
+    resolve_with_mikan_url,
 )
+from module.services.pipeline.rss_pipeline import StoreOutcome
 
 router = APIRouter(prefix="/pending-resolution", tags=["pending-resolution"])
+
+_WHY_NOT_DOWNLOADED = {
+    StoreOutcome.HELD_FOR_REVIEW: "the bangumi waits for review; it downloads once you activate it",
+    StoreOutcome.EXCLUDED_BY_FILTER: "the bangumi's filter excludes this torrent",
+    StoreOutcome.RULE_DISABLED: "the bangumi's rule is disabled",
+    StoreOutcome.DESELECTED: "you deselected or dropped this torrent before",
+}
 
 
 # ---------------------------------------------------------------------------
@@ -52,9 +58,10 @@ class PendingList(BaseModel):
 
 class RetryResponse(BaseModel):
     info_hash: str
-    #: The torrent is stored; ``outcome`` says why not.
+    #: The torrent is stored under its bangumi; ``outcome`` says whether it
+    #: downloads, or why it is not stored.
     resolved: bool
-    outcome: Literal["resolved", "excluded", "still_pending", "gone", "busy"]
+    outcome: StoreOutcome | Literal["still_pending", "gone", "busy"]
     mikan_bangumi_id: Optional[int] = None
     mikan_subgroup_id: Optional[int] = None
     error: Optional[str] = None
@@ -76,6 +83,7 @@ class ResolveResponse(BaseModel):
     bangumi_id: int
     mikan_bangumi_url: str
     short_circuited: bool
+    outcome: StoreOutcome
 
 
 # ---------------------------------------------------------------------------
@@ -130,14 +138,14 @@ async def retry_pending(
     async with open_mikan_resolver(session) as resolver:
         result = await resolve_pending_row(session, QueuedRow.of(row), mikan_resolver=resolver)
     match result:
-        case Resolved(mikan_bangumi_id, mikan_subgroup_id, stored):
+        case Resolved(mikan_bangumi_id, mikan_subgroup_id, outcome):
             return RetryResponse(
                 info_hash=info_hash,
-                resolved=stored,
-                outcome="resolved" if stored else "excluded",
+                resolved=outcome in (StoreOutcome.STORED, StoreOutcome.HELD_FOR_REVIEW),
+                outcome=outcome,
                 mikan_bangumi_id=mikan_bangumi_id,
                 mikan_subgroup_id=mikan_subgroup_id,
-                error=None if stored else "the bangumi's rule is disabled or its filter excludes this torrent",
+                error=_WHY_NOT_DOWNLOADED.get(outcome),
             )
         case StillPending(error):
             return RetryResponse(
@@ -171,12 +179,9 @@ async def resolve_pending(
     - Operator pastes the canonical Mikan bangumi-page URL
       (``https://mikanani.me/Home/Bangumi/<bid>#<sid>``) and a title override.
     - The show's card (the one bound to the URL, its enabled card, its
-      tombstone brought back on, or a new one) is stamped with
-      ``mikan_bangumi_url`` so future RSS items with the same Mikan page
-      short-circuit the parser path (``resolve_with_mikan_url``).
-    - The pending row is removed on success; the torrent itself is *not*
-      built here — RSSEngine will re-ingest it on the next refresh and bind
-      automatically via the short-circuit.
+      tombstone brought back on, or a new one) takes the torrent, and the
+      pending row goes (``resolve_with_mikan_url``). ``outcome`` says what
+      became of the torrent, as a retry does.
     """
     if parse_canonical_bangumi_url(body.mikan_bangumi_url) is None:
         raise HTTPException(
@@ -209,4 +214,5 @@ async def resolve_pending(
         bangumi_id=result.bangumi_id,
         mikan_bangumi_url=result.mikan_bangumi_url,
         short_circuited=result.short_circuited,
+        outcome=result.outcome,
     )

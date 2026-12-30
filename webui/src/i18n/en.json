@@ -325,9 +325,15 @@
     },
     "retry": "Retry",
     "retrying": "Retrying…",
-    "retry_busy": "This torrent's feed is being refreshed or subscribed again. Retry when that is done.",
-    "retry_gone": "This torrent is no longer waiting, or another feed queued it again. Check the list.",
-    "retry_excluded": "This show's rule is disabled or its filter excludes this torrent, so it was not added.",
+    "outcome": {
+      "stored": "Added to its show. If it was never downloaded, the next RSS refresh downloads it.",
+      "held_for_review": "Added, but this show still waits for your review and downloads only once you activate it. Open Pending review at the top of the page.",
+      "excluded_by_filter": "This show's filter excludes this torrent, so it was not added and will not download. To get it, edit the show's filter on the homepage; the next refresh adds it while the feed still lists it.",
+      "rule_disabled": "This show's rule is disabled, so the torrent was not added and will not download. To get it, enable the show on the homepage, or subscribe again if it is not there; the next refresh adds it while the feed still lists it.",
+      "deselected": "You left this torrent out before, or dropped it, so it will not download. To get it, select it again with Recreate in the RSS manager; a pack you dropped can be downloaded again under Packs you dropped in Versions.",
+      "busy": "This torrent's feed is being refreshed or subscribed again. Retry when that is done.",
+      "gone": "This torrent is no longer waiting, or another feed queued it again. Check the list."
+    },
     "resolve": {
       "action": "Resolve",
       "title": "Resolve bangumi identity",

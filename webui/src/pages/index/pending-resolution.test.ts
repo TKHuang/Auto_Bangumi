@@ -19,7 +19,7 @@ vi.mock('@/hooks/useMessage', () => {
 });
 
 const api = vi.mocked(apiPendingResolution);
-const { warning } = useMessage();
+const { success, warning } = useMessage();
 
 const row: PendingItem = {
   info_hash: 'a'.repeat(40),
@@ -36,7 +36,7 @@ const row: PendingItem = {
 function answer(outcome: RetryResult['outcome']): RetryResult {
   return {
     info_hash: row.info_hash,
-    resolved: outcome === 'resolved',
+    resolved: outcome === 'stored' || outcome === 'held_for_review',
     outcome,
   };
 }
@@ -60,8 +60,9 @@ beforeEach(() => {
 
 describe('retry on the pending page', () => {
   it('drops a stored torrent from the list without a warning', async () => {
-    api.retry.mockResolvedValue(answer('resolved'));
+    api.retry.mockResolvedValue(answer('stored'));
     expect(await retry([])).not.toContain(row.raw_name);
+    expect(success).toHaveBeenCalledWith(expect.stringContaining('已加入番剧'));
     expect(warning).not.toHaveBeenCalled();
   });
 
@@ -69,20 +70,28 @@ describe('retry on the pending page', () => {
     api.retry.mockResolvedValue(answer('still_pending'));
     const text = await retry([{ ...row, last_error: 'HTTP 503' }]);
     expect(text).toContain('HTTP 503');
+    expect(success).not.toHaveBeenCalled();
     expect(warning).not.toHaveBeenCalled();
   });
 
   it.each([
     ['busy', '正在刷新或重新订阅'],
     ['gone', '已不在待解析列表'],
-    ['excluded', '没有加入'],
+    ['held_for_review', '待审核订阅'],
+    ['excluded_by_filter', '编辑这部番剧的过滤规则'],
+    ['rule_disabled', '启用这部番剧'],
+    ['deselected', '重新勾选'],
   ] as const)(
     'tells the owner when the retry was %s',
     async (outcome, words) => {
       api.retry.mockResolvedValue(answer(outcome));
       await retry(outcome === 'busy' ? [row] : []);
       expect(warning).toHaveBeenCalledOnce();
-      expect(warning).toHaveBeenCalledWith(expect.stringContaining(words));
+      expect(warning).toHaveBeenCalledWith(
+        expect.stringContaining(words),
+        expect.anything()
+      );
+      expect(success).not.toHaveBeenCalled();
     }
   );
 
@@ -90,7 +99,39 @@ describe('retry on the pending page', () => {
     api.retry.mockRejectedValue({ status: 404 });
     expect(await retry([])).not.toContain(row.raw_name);
     expect(warning).toHaveBeenCalledWith(
-      expect.stringContaining('已不在待解析列表')
+      expect.stringContaining('已不在待解析列表'),
+      expect.anything()
     );
   });
+});
+
+describe('naming the show on the pending page', () => {
+  it.each([
+    ['stored', success, '已加入番剧'],
+    ['deselected', warning, '重新勾选'],
+  ] as const)(
+    'says what became of a torrent that was %s',
+    async (outcome, toast, words) => {
+      api.list.mockResolvedValue({ items: [row], total: 1 });
+      api.resolve.mockResolvedValue({
+        info_hash: row.info_hash,
+        bangumi_id: 1,
+        mikan_bangumi_url: '',
+        short_circuited: false,
+        outcome,
+      });
+      const page = mount(PendingResolution);
+      await flushPromises();
+      await page.findAll('.actions button')[1].trigger('click');
+      const [url, title] = page.findAll('.modal input');
+      await url.setValue('https://mikanani.me/Home/Bangumi/99#7');
+      await title.setValue('Show');
+      await page.get('.modal .btn-primary').trigger('click');
+      await flushPromises();
+      expect(page.find('.modal').exists()).toBe(false);
+      page.unmount();
+      expect(toast).toHaveBeenCalledOnce();
+      expect(vi.mocked(toast).mock.calls[0][0]).toContain(words);
+    }
+  );
 });

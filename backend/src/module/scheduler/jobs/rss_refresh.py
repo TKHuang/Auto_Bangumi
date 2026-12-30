@@ -4,13 +4,13 @@ Periodically refreshes all enabled RSS feeds at configured interval.
 
 Flow per RSS feed:
   1. Fetch raw torrent items from the RSS URL.
-  2. Apply global filter (exclusion patterns from settings.rss_parser.filter).
-  3. Parse each torrent name via TitleParser to build FeedItem dataclasses.
-  4. Delegate to RssPipeline.run_for_feed — which handles:
+  2. Build a FeedItem from each torrent's name (feed_item: the title parser
+     and the global filter, settings.rss_parser.filter).
+  3. Delegate to RssPipeline.run_for_feed — which handles:
        - per-RSS concurrency lock (skip-if-held)
        - Mikan enrichment (resolve → create bangumi + torrent)
        - pending queue for unresolvable items
-  5. After all feeds, trigger downloader for any un-downloaded torrents.
+  4. After all feeds, trigger downloader for any un-downloaded torrents.
      With PikPak (the inbox) this runs once more after the feeds, whether
      any feed was read or not: a re-download the owner queued is sent even
      while the only feed is disabled or cannot be read.
@@ -44,15 +44,10 @@ from ...concurrency.rss_lock import shared_rss_locks
 from ...concurrency.seen import NETWORK_TIMEOUT, look, still
 from ...conf import settings
 from ...database.engine import AsyncSessionLocal
-from ...domain.filters import (
-    excludes_by_filter,
-    matching_global_filters,
-)
+from ...domain.filters import excludes_by_filter
 from ...domain.inbox_paths import InboxPathError
 from ...domain.ledger_states import AttemptState
-from ...domain.models.torrent import Torrent
-from ...domain.parser.title_parser import TitleParser
-from ...domain.value_objects import BangumiParsingError, folder_key
+from ...domain.value_objects import folder_key
 from ...mikan.parser import extract_mikan_ids_from_rss
 from ...repositories.bangumi import BangumiRepository
 from ...repositories.ledger import LedgerRepository
@@ -64,66 +59,11 @@ from ...services.downloader.factory import path_downloader
 from ...services.inbox import Listed
 from ...services.ledger_runtime import inbox_service, ledger_enabled
 from ...services.mikan_resolver import open_mikan_resolver
-from ...services.pipeline.rss_pipeline import FeedItem, RssPipeline
+from ...services.pipeline.rss_pipeline import FeedItem, RssPipeline, feed_item
 from ...services.rss_engine import RSSEngine
 from .rename import wake_ledger_soon
 
 logger = logging.getLogger(__name__)
-
-
-
-def _build_feed_item(
-    torrent: Torrent,
-    rss_id: int,
-    rss_url: str,
-    parsed_title: str,
-    parsed_season: int,
-    parsed_poster: Optional[str],
-    parsed_group_name: Optional[str] = None,
-    globally_filtered: bool = False,
-    global_filter_matches: tuple[str, ...] = (),
-) -> FeedItem:
-    """Convert a raw Torrent + parse result into a FeedItem for the pipeline."""
-    return FeedItem(
-        info_hash=torrent.hash or "",
-        raw_name=torrent.name,
-        homepage=torrent.homepage,
-        url=torrent.url,
-        rss_id=rss_id,
-        published_at=None,  # parse_rss_feed does not expose publish time
-        rss_link=rss_url,
-        parsed_title=parsed_title,
-        parsed_season=parsed_season,
-        parsed_poster=parsed_poster,
-        parsed_group_name=parsed_group_name,
-        globally_filtered=globally_filtered,
-        global_filter_matches=global_filter_matches,
-    )
-
-
-def _parse_torrent_title(
-    torrent_name: str,
-) -> tuple[str, int, Optional[str], Optional[str]]:
-    """Parse torrent name and extract title, season, poster, group_name fields.
-
-    Returns (parsed_title, parsed_season, parsed_poster, parsed_group_name).
-    Falls back to the raw name as title and season=1 on parse failure.
-    """
-    try:
-        parser = TitleParser()
-        bangumi_data = parser.raw_parser(torrent_name)
-        if bangumi_data:
-            return (
-                bangumi_data.official_title or torrent_name,
-                bangumi_data.season or 1,
-                getattr(bangumi_data, "poster_link", None),
-                getattr(bangumi_data, "group_name", None) or None,
-            )
-    except BangumiParsingError:
-        pass
-    except Exception:
-        pass
-    return torrent_name, 1, None, None
 
 
 def feed_error_text(exc: BaseException) -> str:
@@ -573,8 +513,6 @@ async def run_refresh_once(rss_id: int | None = None) -> RefreshRunResult:
                     rss_rows = [one] if one else []
                 rss_items = [_Feed.of(row) for row in rss_rows]
 
-                global_filter_rules = settings.rss_parser.filter
-
                 for rss in rss_items:
                     # The feed as it is before its fetch: what the fetch and
                     # every item resolved from it rely on (concurrency/seen.py).
@@ -609,29 +547,15 @@ async def run_refresh_once(rss_id: int | None = None) -> RefreshRunResult:
                             )
                             continue
 
-                        global_filter_matches = matching_global_filters(
-                            torrent.name, global_filter_rules
-                        )
-                        globally_filtered = bool(global_filter_matches)
-                        if globally_filtered:
-                            logger.debug(
-                                "[rss_refresh] global-filtered candidate: %s", torrent.name
-                            )
-
-                        parsed_title, parsed_season, parsed_poster, parsed_group_name = (
-                            await asyncio.to_thread(_parse_torrent_title, torrent.name)
-                        )
                         feed_items.append(
-                            _build_feed_item(
-                                torrent=torrent,
+                            await asyncio.to_thread(
+                                feed_item,
+                                info_hash=torrent.hash,
+                                raw_name=torrent.name,
+                                homepage=torrent.homepage,
+                                url=torrent.url,
                                 rss_id=rss.id,
-                                rss_url=rss.url,
-                                parsed_title=parsed_title,
-                                parsed_season=parsed_season,
-                                parsed_poster=parsed_poster,
-                                parsed_group_name=parsed_group_name,
-                                globally_filtered=globally_filtered,
-                                global_filter_matches=global_filter_matches,
+                                rss_link=rss.url,
                             )
                         )
 

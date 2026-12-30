@@ -41,19 +41,24 @@ async function retryOutcome(infoHash: string): Promise<RetryResult['outcome']> {
   }
 }
 
-/** Say why nothing was stored when the list cannot: a row still there shows
- * its error itself. */
-function warnRetry(outcome: RetryResult['outcome']) {
-  if (outcome === 'busy') message.warning(t('pending.retry_busy'));
-  if (outcome === 'gone') message.warning(t('pending.retry_gone'));
-  if (outcome === 'excluded') message.warning(t('pending.retry_excluded'));
+/** Say what became of the torrent, and what the owner can do when it will not
+ * download. Long enough to read; a row still in the list shows its error
+ * itself. */
+function sayOutcome(outcome: RetryResult['outcome']) {
+  if (outcome === 'still_pending') return;
+  if (outcome === 'stored') message.success(t('pending.outcome.stored'));
+  else
+    message.warning(t(`pending.outcome.${outcome}`), {
+      duration: 12_000,
+      closable: true,
+    });
 }
 
 async function retryOne(infoHash: string) {
   if (retrying.value.has(infoHash)) return;
   retrying.value = new Set(retrying.value).add(infoHash);
   try {
-    warnRetry(await retryOutcome(infoHash));
+    sayOutcome(await retryOutcome(infoHash));
     await refresh();
   } finally {
     const next = new Set(retrying.value);
@@ -97,14 +102,18 @@ async function submitResolve() {
   resolveSubmitting.value = true;
   resolveError.value = null;
   try {
-    await apiPendingResolution.resolve(resolveTarget.value.info_hash, {
-      mikan_bangumi_url: resolveUrl.value.trim(),
-      title: resolveTitle.value.trim(),
-      season: resolveSeason.value,
-      rss_id: resolveTarget.value.rss_id,
-      first_seen_at: resolveTarget.value.first_seen_at,
-    });
+    const { outcome } = await apiPendingResolution.resolve(
+      resolveTarget.value.info_hash,
+      {
+        mikan_bangumi_url: resolveUrl.value.trim(),
+        title: resolveTitle.value.trim(),
+        season: resolveSeason.value,
+        rss_id: resolveTarget.value.rss_id,
+        first_seen_at: resolveTarget.value.first_seen_at,
+      }
+    );
     closeResolve();
+    sayOutcome(outcome);
     await refresh();
   } catch (e: unknown) {
     resolveError.value = resolveErrorText(e);

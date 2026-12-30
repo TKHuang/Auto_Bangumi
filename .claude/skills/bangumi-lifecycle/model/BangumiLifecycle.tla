@@ -22,7 +22,7 @@
                       subscription.mikan_subscribe (the Mikan page),
                       rss_feeds.add_feed (a single feed of it) and
                       collector._insert, and the pending-resolution
-                      resolve (services/pending_enrichment.py
+                      resolve (services/pending_resolve.py
                       resolve_with_mikan_url). bangumi_rules
                       revive_for_subscribe turns a tombstone of the show
                       (disabled or buried) back on instead of a rule beside

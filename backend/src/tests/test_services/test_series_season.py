@@ -15,9 +15,12 @@ from module.mikan.parser import MikanRef
 from module.models import RSSItem as RSSItemModel
 from module.models import Torrent as TorrentModel
 from module.rss.analyser import RSSAnalyser
-from module.scheduler.jobs.rss_refresh import _parse_torrent_title
 from module.services.collector import SubscribeItem, _insert
-from module.services.pipeline.rss_pipeline import FeedItem, finalize_resolved_item
+from module.services.pipeline.rss_pipeline import (
+    FeedItem,
+    feed_item,
+    finalize_resolved_item,
+)
 
 ANI = "[1080P][Baha][WEB-DL][AAC AVC][CHT][MP4]"
 
@@ -46,19 +49,13 @@ CASES = [
 
 
 def _feed_item(raw_name: str, info_hash: str = "h1") -> FeedItem:
-    title, season, poster, group = _parse_torrent_title(raw_name)
-    return FeedItem(
+    return feed_item(
         info_hash=info_hash,
         raw_name=raw_name,
         homepage=f"https://mikanani.me/Home/Episode/{info_hash}",
         url=f"magnet:?xt=urn:btih:{info_hash}",
         rss_id=1,
-        published_at=None,
         rss_link="https://mikanani.me/RSS/MyBangumi?token=x",
-        parsed_title=title,
-        parsed_season=season,
-        parsed_poster=poster,
-        parsed_group_name=group,
     )
 
 

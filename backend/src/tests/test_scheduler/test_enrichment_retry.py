@@ -30,7 +30,7 @@ async def test_drain_with_empty_queue_is_noop(db_session):
 
     summary = await drain_pending(db_session, mikan_resolver=resolver)
 
-    assert summary == {"attempted": 0, "resolved": 0, "still_pending": 0}
+    assert set(summary.values()) == {0}
     resolver.resolve.assert_not_called()
 
 
@@ -51,7 +51,7 @@ async def test_drain_calls_resolver_per_pending_item(db_session):
     summary = await drain_pending(db_session, mikan_resolver=resolver)
 
     assert summary["attempted"] == 2
-    assert summary["resolved"] == 0
+    assert summary["stored"] == 0
     assert summary["still_pending"] == 2
     assert resolver.resolve.await_count == 2
 
@@ -96,7 +96,7 @@ async def test_drain_resolved_creates_bangumi_and_removes_row(db_session):
 
     summary = await drain_pending(db_session, mikan_resolver=resolver)
 
-    assert summary["resolved"] == 1
+    assert summary["stored"] == 1
     assert summary["still_pending"] == 0
     # Pending row was deleted on success.
     assert await svc.list_pending() == []
@@ -135,7 +135,7 @@ async def test_drain_resolved_reuses_existing_bangumi(db_session):
 
     summary = await drain_pending(db_session, mikan_resolver=resolver)
 
-    assert summary["resolved"] == 2
+    assert summary["stored"] == 2
     assert await svc.list_pending() == []
 
     from module.domain.models.bangumi import Bangumi
@@ -240,7 +240,7 @@ async def test_drain_skips_a_row_whose_feed_the_refresh_is_processing(db_session
         refreshing.release()
     after = await drain_pending(db_session, mikan_resolver=resolver)
 
-    assert (during["resolved"], resolver.resolve.await_count, after["resolved"]) == (0, 1, 1)
+    assert (during["stored"], resolver.resolve.await_count, after["stored"]) == (0, 1, 1)
     assert await svc.list_pending() == []
 
 
@@ -275,7 +275,7 @@ async def test_drain_goes_on_after_a_row_that_cannot_be_stored(db_session, monke
 
     summary = await drain_pending(db_session, mikan_resolver=resolver)
 
-    assert summary == {"attempted": 2, "resolved": 1, "still_pending": 1}
+    assert (summary["attempted"], summary["stored"], summary["still_pending"]) == (2, 1, 1)
     (left,) = await svc.list_pending()
     await db_session.refresh(left)
     assert (left.info_hash, left.attempt_count, left.last_error) == (
@@ -304,4 +304,4 @@ async def test_drain_counts_a_row_that_went_meanwhile_as_attempted_only(db_sessi
 
     summary = await drain_pending(db_session, mikan_resolver=resolver)
 
-    assert summary == {"attempted": 1, "resolved": 0, "still_pending": 0}
+    assert {name: n for name, n in summary.items() if n} == {"attempted": 1}

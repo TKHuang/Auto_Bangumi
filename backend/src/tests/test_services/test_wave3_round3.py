@@ -25,11 +25,8 @@ from module.repositories.bangumi import BangumiRepository
 from module.services import bangumi_rules, download_submit, subscription
 from module.services.bangumi_merge import undo_and_commit
 from module.services.mikan_errors import ServiceError
-from module.services.pending_enrichment import (
-    PendingChanged,
-    PendingEnrichmentService,
-    resolve_with_mikan_url,
-)
+from module.services.pending_enrichment import PendingEnrichmentService
+from module.services.pending_resolve import PendingChanged, resolve_with_mikan_url
 from module.services.rss_feeds import update_feed
 from tests.fake_mikan import IDENTITY
 from tests.pending_helpers import resolve_as_seen

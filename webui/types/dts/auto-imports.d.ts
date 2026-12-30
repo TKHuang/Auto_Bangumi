@@ -262,7 +262,7 @@ declare global {
   export type { MergeHistoryItem } from '../../src/api/merge'
   import('../../src/api/merge')
   // @ts-ignore
-  export type { PendingItem, RetryResult, ResolveRequest, ResolveResult } from '../../src/api/pendingResolution'
+  export type { PendingItem, StoreOutcome, RetryResult, ResolveRequest, ResolveResult } from '../../src/api/pendingResolution'
   import('../../src/api/pendingResolution')
   // @ts-ignore
   export type { QueueWarning } from '../../src/api/program'

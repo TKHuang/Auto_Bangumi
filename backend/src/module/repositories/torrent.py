@@ -278,6 +278,14 @@ class TorrentRepository:
         result = await self.session.execute(stmt)
         return list(result.scalars().all())
 
+    async def state_in_bangumi(self, hash: str, bangumi_id: int) -> Optional[TorrentState]:
+        """The state of the bangumi's own row of this torrent, EXCLUDED ones
+        included; None when it has none."""
+        stmt = select(Torrent.state).where(
+            Torrent.hash == self._norm(hash), Torrent.bangumi_id == bangumi_id
+        )
+        return (await self.session.execute(stmt)).scalar_one_or_none()
+
     async def has_rows_of(self, bangumi_id: int) -> bool:
         stmt = select(Torrent.id).where(Torrent.bangumi_id == bangumi_id).limit(1)
         return (await self.session.execute(stmt)).first() is not None

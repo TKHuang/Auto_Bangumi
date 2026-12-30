@@ -5,4 +5,5 @@ backend/src/module/services/pending_resolve.py
 backend/src/module/scheduler/jobs/enrichment_retry.py
 backend/src/module/api/v1/pending_resolution.py
 backend/src/module/repositories/mikan_ref.py
+backend/src/module/repositories/torrent.py
 backend/src/module/concurrency/rss_lock.py

@@ -219,8 +219,6 @@ async def _pending(db_session, info_hash="h" * 40, rss_id=1):
 
 
 async def test_resolving_a_pending_torrent_brings_back_the_shows_tombstone(db_session):
-    from module.services.pending_enrichment import resolve_with_mikan_url
-
     db_session.add(Series(id=1, mikan_bangumi_id=3901, canonical_title="Show", normalized_title="show",
                           season=1, root_path="/b/Show"))
     await db_session.flush()
@@ -241,8 +239,6 @@ async def test_resolving_a_pending_torrent_brings_back_the_shows_tombstone(db_se
 
 
 async def test_resolving_a_pending_torrent_of_a_show_with_an_enabled_card_uses_it(db_session):
-    from module.services.pending_enrichment import resolve_with_mikan_url
-
     db_session.add(Series(id=1, mikan_bangumi_id=3901, canonical_title="Show", normalized_title="show",
                           season=1, root_path="/b/Show"))
     await db_session.flush()

@@ -20,7 +20,8 @@ from __future__ import annotations
 import logging
 from dataclasses import dataclass
 from datetime import datetime
-from typing import Optional
+from enum import StrEnum
+from typing import Any, Optional
 
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -28,11 +29,15 @@ from module.concurrency.mutation import serialized
 from module.concurrency.rss_lock import RssLockRegistry
 from module.concurrency.seen import Seen, look, still
 from module.conf import settings
-from module.domain.filters import excludes_by_filter
+from module.domain.filters import excludes_by_filter, matching_global_filters
+from module.domain.models.bangumi import Bangumi
+from module.domain.models.torrent import TorrentState
 from module.domain.parser.season import season_from_title
+from module.domain.parser.title_parser import TitleParser
 from module.mikan.parser import MikanRef, build_season_rss_url
 from module.mikan.resolver import MikanResolver
 from module.repositories.bangumi import BangumiRepository
+from module.repositories.mikan_ref import MikanEpisodeRefRepository
 from module.repositories.torrent import TorrentRepository
 from module.services.identity_resolver import resolve_series_for_rss
 from module.services.pending_enrichment import PendingEnrichmentService
@@ -55,8 +60,65 @@ class FeedItem:
     parsed_season: int
     parsed_poster: Optional[str]
     parsed_group_name: Optional[str] = None
+    parsed_dpi: Optional[str] = None
+    parsed_source: Optional[str] = None
+    parsed_subtitle: Optional[str] = None
     globally_filtered: bool = False
     global_filter_matches: tuple[str, ...] = ()
+
+
+def feed_item(
+    *,
+    info_hash: str,
+    raw_name: str,
+    homepage: Optional[str],
+    url: str,
+    rss_id: int,
+    rss_link: str,
+    published_at: Optional[datetime] = None,
+) -> FeedItem:
+    """The item of a torrent, from its name and the global filter: the one
+    builder, for the feed and for the pending queue. A name that does not
+    parse is its own title, season 1. It takes about a millisecond of CPU
+    time: build a whole feed's items in a thread."""
+    try:
+        parsed = TitleParser.raw_parser(raw_name)
+    except Exception:
+        parsed = None
+    matches = matching_global_filters(raw_name, settings.rss_parser.filter)
+    return FeedItem(
+        info_hash=info_hash,
+        raw_name=raw_name,
+        homepage=homepage,
+        url=url,
+        rss_id=rss_id,
+        published_at=published_at,
+        rss_link=rss_link,
+        parsed_title=(parsed and parsed.official_title) or raw_name,
+        parsed_season=(parsed and parsed.season) or 1,
+        parsed_poster=parsed.poster_link if parsed else None,
+        parsed_group_name=(parsed and parsed.group_name) or None,
+        parsed_dpi=parsed.dpi if parsed else None,
+        parsed_source=parsed.source if parsed else None,
+        parsed_subtitle=parsed.subtitle if parsed else None,
+        globally_filtered=bool(matches),
+        global_filter_matches=matches,
+    )
+
+
+class StoreOutcome(StrEnum):
+    """What became of a torrent whose show is known. Only a ``STORED`` one is
+    downloaded."""
+
+    STORED = "stored"
+    #: Stored under a card that waits for the owner's review.
+    HELD_FOR_REVIEW = "held_for_review"
+    #: The card's own filter rejects its name; no row is made.
+    EXCLUDED_BY_FILTER = "excluded_by_filter"
+    #: The show's rule is disabled or was unsubscribed; no row is made.
+    RULE_DISABLED = "rule_disabled"
+    #: The owner left this torrent out of the card, or dropped it.
+    DESELECTED = "deselected"
 
 
 @dataclass
@@ -164,6 +226,8 @@ class RssPipeline:
                     item.rss_id, item.info_hash,
                 )
                 raise _Stale
+            # The owner may have named the show while Mikan was asked.
+            mikan_ref = await MikanEpisodeRefRepository(self.session).named_by_owner(item.info_hash) or mikan_ref
             if mikan_ref is None:
                 await self._pending.enqueue(
                     info_hash=item.info_hash,
@@ -188,30 +252,27 @@ async def finalize_resolved_item(
     *,
     item: FeedItem,
     mikan_ref: MikanRef,
-) -> bool:
+) -> StoreOutcome:
     """Persist the Series → Bangumi → Torrent chain for a resolved feed item.
 
-    Shared by ``RssPipeline._process_item`` (live RSS refresh) and the
-    enrichment_retry drain job. The caller-supplied ``mikan_ref`` (from the
+    Shared by ``RssPipeline._process_item`` (live RSS refresh) and
+    ``resolve_pending_row``. The caller-supplied ``mikan_ref`` (from the
     Mikan episode page) wins over whatever could be parsed from ``rss_link``
-    query parameters (review H-2). Every outcome it decides (a new or matched
-    torrent, one the bangumi's filter excludes, a new bangumi held for review)
-    removes the matching pending_enrichment row; an exception keeps it queued.
-
-    Returns whether the torrent is stored under the show's rule: False when
-    the rule is disabled or its filter excludes the torrent.
+    query parameters (review H-2). Every outcome removes the matching
+    pending_enrichment row; an exception keeps it queued.
     """
-    stored = await _persist_resolved_item(session, item=item, mikan_ref=mikan_ref)
+    card = await _card_of(session, item=item, mikan_ref=mikan_ref)
+    if card is None:
+        outcome = StoreOutcome.RULE_DISABLED
+    else:
+        outcome = await store_in_card(session, card, item=item, mikan_ref=mikan_ref)
     await PendingEnrichmentService(session).remove(item.info_hash)
-    return stored
+    return outcome
 
 
-async def _persist_resolved_item(
-    session: AsyncSession,
-    *,
-    item: FeedItem,
-    mikan_ref: MikanRef,
-) -> bool:
+async def _card_of(session: AsyncSession, *, item: FeedItem, mikan_ref: MikanRef) -> Optional[Bangumi]:
+    """The card of the item's show and subgroup as it is now, a new one when
+    there is none; None when its rule is disabled."""
     # A Mikan show page is one season: its title's marker wins over the
     # torrent name's. Only a new series takes it; a known one keeps its season.
     title_season = season_from_title(mikan_ref.canonical_title)
@@ -224,88 +285,70 @@ async def _persist_resolved_item(
         mikan_ref=mikan_ref,
     )
 
-    bangumi_repo = BangumiRepository(session)
-    torrent_repo = TorrentRepository(session)
-
-    bangumi = await bangumi_repo.get_by_series_and_subgroup(
-        resolved.series.id, mikan_ref.mikan_subgroup_id
+    repo = BangumiRepository(session)
+    subgroup_id = mikan_ref.mikan_subgroup_id
+    card = await repo.get_by_series_and_subgroup(resolved.series.id, subgroup_id)
+    if card is not None:
+        # A long-lived session may have read it before the owner changed it.
+        await session.refresh(card, ["active", "pending_review", "filter"])
+        return card
+    if await repo.has_disabled_for_series_and_subgroup(resolved.series.id, subgroup_id):
+        return None
+    return await create_card(
+        session, resolved.series.id, item=item, mikan_ref=mikan_ref,
+        pending_review=item.globally_filtered,
+        global_filter_matches=",".join(item.global_filter_matches) or None,
     )
-    if bangumi is None and await bangumi_repo.has_disabled_for_series_and_subgroup(
-        resolved.series.id, mikan_ref.mikan_subgroup_id
-    ):
-        logger.debug(
-            "[pipeline] skip item of a disabled rule: hash=%s series=%s subgroup=%s",
-            item.info_hash,
-            resolved.series.id,
-            mikan_ref.mikan_subgroup_id,
-        )
-        return False
-    authoritative_rss_link = build_season_rss_url(
-        mikan_ref.mikan_bangumi_id,
-        mikan_ref.mikan_subgroup_id,
-    )
-    if bangumi is None:
-        filter_value = ",".join(settings.rss_parser.filter)
-        matched_filter_value = ",".join(item.global_filter_matches)
-        bangumi = await bangumi_repo.create({
-            "series_id": resolved.series.id,
-            "mikan_subgroup_id": mikan_ref.mikan_subgroup_id,
-            "rss_id": item.rss_id,
-            "rss_link": authoritative_rss_link,
-            "group_name": item.parsed_group_name or "Unknown",
-            "filter": filter_value,
-            "active": True,
-            "pending_review": item.globally_filtered,
-            "global_filter_matches": matched_filter_value if item.globally_filtered else None,
-        })
-        if item.globally_filtered:
-            await torrent_repo.create_or_ignore({
-                "bangumi_id": bangumi.id,
-                "rss_id": item.rss_id,
-                "name": item.raw_name,
-                "url": item.url,
-                "hash": item.info_hash,
-                "homepage": item.homepage,
-                "mikan_bangumi_id": mikan_ref.mikan_bangumi_id,
-                "mikan_subgroup_id": mikan_ref.mikan_subgroup_id,
-            })
-            logger.debug(
-                "[pipeline] created pending review for globally filtered item: hash=%s bangumi=%s filter=%s",
-                item.info_hash,
-                bangumi.id,
-                filter_value,
-            )
-            return True
-    elif excludes_by_filter(item.raw_name, bangumi.filter):
-        if bangumi.pending_review:
-            await torrent_repo.create_or_ignore({
-                "bangumi_id": bangumi.id,
-                "rss_id": item.rss_id,
-                "name": item.raw_name,
-                "url": item.url,
-                "hash": item.info_hash,
-                "homepage": item.homepage,
-                "mikan_bangumi_id": mikan_ref.mikan_bangumi_id,
-                "mikan_subgroup_id": mikan_ref.mikan_subgroup_id,
-            })
-        logger.debug(
-            "[pipeline] skip torrent excluded by bangumi filter: hash=%s bangumi=%s filter=%s",
-            item.info_hash,
-            bangumi.id,
-            bangumi.filter,
-        )
-        return bangumi.pending_review
 
-    await torrent_repo.create_or_ignore({
-        "bangumi_id": bangumi.id,
-        "rss_id": item.rss_id,
-        "name": item.raw_name,
-        "url": item.url,
-        "hash": item.info_hash,
-        "homepage": item.homepage,
-        "mikan_bangumi_id": mikan_ref.mikan_bangumi_id,
+
+async def create_card(
+    session: AsyncSession, series_id: int, *, item: FeedItem, mikan_ref: MikanRef, **columns: Any
+) -> Bangumi:
+    """A new card of the series and the reference's subgroup, described by the
+    item's name and fed by its feed. ``columns``: what the caller decides."""
+    return await BangumiRepository(session).create({
+        "series_id": series_id,
         "mikan_subgroup_id": mikan_ref.mikan_subgroup_id,
+        "rss_id": item.rss_id,
+        "rss_link": build_season_rss_url(mikan_ref.mikan_bangumi_id, mikan_ref.mikan_subgroup_id),
+        "group_name": item.parsed_group_name or "Unknown",
+        "dpi": item.parsed_dpi,
+        "source": item.parsed_source,
+        "subtitle": item.parsed_subtitle,
+        "filter": ",".join(settings.rss_parser.filter),
+        "active": True,
+        **columns,
     })
-    # A rule made just now takes the global filter, which may have grown
-    # since the torrent was queued.
-    return not excludes_by_filter(item.raw_name, bangumi.filter)
+
+
+async def store_in_card(
+    session: AsyncSession, card: Bangumi, *, item: FeedItem, mikan_ref: MikanRef
+) -> StoreOutcome:
+    """Store the item's torrent under ``card`` and say what became of it: the
+    one answer every way to resolve a torrent gives."""
+    torrents = TorrentRepository(session)
+    state = await torrents.state_in_bangumi(item.info_hash, card.id)
+    if not card.active:
+        outcome = StoreOutcome.RULE_DISABLED
+    elif state is TorrentState.EXCLUDED:
+        outcome = StoreOutcome.DESELECTED
+    elif card.pending_review:
+        # The review lists what the filter would leave out too.
+        outcome = StoreOutcome.HELD_FOR_REVIEW
+    elif excludes_by_filter(item.raw_name, card.filter):
+        outcome = StoreOutcome.EXCLUDED_BY_FILTER
+    else:
+        outcome = StoreOutcome.STORED
+    if state is None and outcome in (StoreOutcome.STORED, StoreOutcome.HELD_FOR_REVIEW):
+        await torrents.create_or_ignore({
+            "bangumi_id": card.id,
+            "rss_id": item.rss_id,
+            "name": item.raw_name,
+            "url": item.url,
+            "hash": item.info_hash,
+            "homepage": item.homepage,
+            "mikan_bangumi_id": mikan_ref.mikan_bangumi_id,
+            "mikan_subgroup_id": mikan_ref.mikan_subgroup_id,
+        })
+    logger.debug("[pipeline] hash=%s bangumi=%s: %s", item.info_hash, card.id, outcome)
+    return outcome

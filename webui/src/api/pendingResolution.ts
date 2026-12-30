@@ -10,11 +10,19 @@ export interface PendingItem {
   last_attempt_at: string | null;
 }
 
+/** What became of a torrent whose show is known; only `stored` downloads. */
+export type StoreOutcome =
+  | 'stored'
+  | 'held_for_review'
+  | 'excluded_by_filter'
+  | 'rule_disabled'
+  | 'deselected';
+
 export interface RetryResult {
   info_hash: string;
-  /** The torrent is stored; `outcome` says why not. */
+  /** The torrent is stored under its bangumi; `outcome` says the rest. */
   resolved: boolean;
-  outcome: 'resolved' | 'excluded' | 'still_pending' | 'gone' | 'busy';
+  outcome: StoreOutcome | 'still_pending' | 'gone' | 'busy';
   mikan_bangumi_id?: number;
   mikan_subgroup_id?: number;
   error?: string;
@@ -34,6 +42,7 @@ export interface ResolveResult {
   bangumi_id: number;
   mikan_bangumi_url: string;
   short_circuited: boolean;
+  outcome: StoreOutcome;
 }
 
 export const apiPendingResolution = {

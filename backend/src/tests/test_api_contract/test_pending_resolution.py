@@ -29,7 +29,14 @@ from module.mikan.parser import MikanRef
 from module.repositories.torrent import TorrentRepository
 from module.scheduler.jobs.enrichment_retry import drain_pending
 from module.services.pending_enrichment import PendingEnrichmentService
-from module.services.pending_resolve import QueuedRow, Resolved, resolve_pending_row
+from module.services.pending_resolve import (
+    PendingChanged,
+    QueuedRow,
+    Resolved,
+    ResolvedPending,
+    resolve_pending_row,
+)
+from module.services.pipeline.rss_pipeline import StoreOutcome
 
 # ---------------------------------------------------------------------------
 # App fixture — mirrors the pattern used by test_series.py / test_merge.py
@@ -180,6 +187,10 @@ class TestListPending:
 
 _HASH = "a" * 40
 _REF = MikanRef(mikan_bangumi_id=99, mikan_subgroup_id=7, canonical_title="Show", poster_url=None)
+
+
+def _counted(summary: dict[str, int]) -> dict[str, int]:
+    return {name: n for name, n in summary.items() if n}
 
 
 def _feed(rss_id: int) -> RSSItem:
@@ -333,7 +344,7 @@ class TestRetryPending:
 
         body = (await world.retry("b" * 40)).json()
 
-        assert (body["resolved"], body["outcome"]) == (False, "excluded")
+        assert (body["resolved"], body["outcome"]) == (False, "excluded_by_filter")
         assert body["error"]
         assert await world.queued() == []
         assert await world.stored() == (1, [_HASH])
@@ -354,7 +365,7 @@ class TestRetryPending:
 
         body = (await world.retry("b" * 40)).json()
 
-        assert (body["resolved"], body["outcome"]) == (False, "excluded")
+        assert (body["resolved"], body["outcome"]) == (False, "excluded_by_filter")
 
     async def test_a_torrent_stored_now_is_reported_beside_an_older_row_of_no_rule(self, world, db_session):
         async with serialized(db_session):
@@ -364,7 +375,7 @@ class TestRetryPending:
 
         body = (await world.retry()).json()
 
-        assert (body["resolved"], body["outcome"]) == (True, "resolved")
+        assert (body["resolved"], body["outcome"]) == (True, "stored")
         assert await world.stored() == (1, [_HASH, _HASH])
 
     async def test_two_retries_of_one_feed_at_once_both_resolve(self, world, db_session):
@@ -385,7 +396,7 @@ class TestRetryPending:
             answer.set()
             outcomes = [(await reply).json()["outcome"] for reply in (first, second)]
 
-        assert outcomes == ["resolved", "resolved"]
+        assert outcomes == ["stored", "stored"]
         assert await world.queued() == []
 
     async def test_a_retry_that_waits_for_another_keeps_no_database_connection(self, world, db_session):
@@ -408,18 +419,18 @@ class TestRetryPending:
             await asyncio.sleep(0.05)
             waits_connected = session.in_transaction()
             answer.set()
-            assert (await first).json()["outcome"] == "resolved"
+            assert (await first).json()["outcome"] == "stored"
             assert isinstance(await second, Resolved)
         assert not waits_connected
 
-    async def test_a_torrent_the_new_rules_filter_excludes_is_not_reported_as_stored(self, world, monkeypatch):
+    async def test_a_torrent_the_new_rules_filter_excludes_is_held_for_review(self, world, monkeypatch):
         """The global filter, which a new rule takes, grew after it was queued."""
         monkeypatch.setattr(settings.rss_parser, "filter", ["Show"])
         world.mikan(_REF)
 
         body = (await world.retry()).json()
 
-        assert (body["resolved"], body["outcome"]) == (False, "excluded")
+        assert (body["resolved"], body["outcome"]) == (True, "held_for_review")
         assert await world.queued() == []
 
     async def test_a_row_another_feed_queued_meanwhile_is_left_alone(self, world, db_session):
@@ -488,7 +499,7 @@ class TestRetryPending:
                 answer.set()
                 body = (await retrying).json()
                 assert body["resolved"] is True
-                assert await draining == {"attempted": 1, "resolved": 0, "still_pending": 0}
+                assert _counted(await draining) == {"attempted": 1}
             else:
                 draining = asyncio.create_task(drain(slow_resolver))
                 await asked.wait()
@@ -498,7 +509,7 @@ class TestRetryPending:
                 answer.set()
                 body = (await retrying).json()
                 assert (body["resolved"], body["outcome"]) == (False, "gone")
-                assert await draining == {"attempted": 1, "resolved": 1, "still_pending": 0}
+                assert _counted(await draining) == {"attempted": 1, "stored": 1}
         late_resolver.resolve.assert_not_awaited()
         assert await world.stored() == (1, [_HASH])
         assert await world.queued() == []
@@ -547,9 +558,7 @@ class TestResolvePending:
     @pytest.mark.asyncio
     @pytest.mark.parametrize("short_circuited", [True, False])
     async def test_returns_the_card_the_service_resolved(self, client: TestClient, short_circuited: bool) -> None:
-        from module.services.pending_enrichment import ResolvedPending
-
-        resolve = AsyncMock(return_value=ResolvedPending(42, self._URL, short_circuited))
+        resolve = AsyncMock(return_value=ResolvedPending(42, self._URL, short_circuited, StoreOutcome.STORED))
         with patch("module.api.v1.pending_resolution.resolve_with_mikan_url", resolve):
             resp = client.post(
                 "/api/v1/pending-resolution/h1/resolve",
@@ -559,7 +568,7 @@ class TestResolvePending:
         assert resp.status_code == 200
         assert resp.json() == {
             "info_hash": "h1", "bangumi_id": 42, "mikan_bangumi_url": self._URL,
-            "short_circuited": short_circuited,
+            "short_circuited": short_circuited, "outcome": "stored",
         }
         assert resolve.await_args.args[1:] == ("h1", self._URL, "Test Anime", 2)
         assert resolve.await_args.kwargs == {"expect_rss_id": 3, "expect_first_seen_at": "2026-12-01T00:00:00"}
@@ -579,8 +588,6 @@ class TestResolvePending:
 
     @pytest.mark.asyncio
     async def test_another_queued_row_under_the_hash_answers_409(self, client: TestClient) -> None:
-        from module.services.pending_enrichment import PendingChanged
-
         seen = "2024-01-01T00:00:00+00:00"
         resolve = AsyncMock(return_value=PendingChanged(2, "2024-02-01T00:00:00+00:00"))
         with patch("module.api.v1.pending_resolution.resolve_with_mikan_url", resolve):

@@ -4,6 +4,7 @@
 Flow per resolve(info_hash):
   1. Check mikan_episode_ref cache
      - parse_status='ok'        → return MikanRef from row (no network)
+     - parse_status='owner'     → the same: the owner named the show
      - parse_status='non_mikan' → return None (no network, never retry)
      - parse_status='failed'    → retry path (fall through to fetch)
      - cache miss               → fetch path
@@ -45,7 +46,7 @@ class MikanResolver:
         page or the fetch failed. All outcomes persist to mikan_episode_ref."""
         cached = await self._repo.get(info_hash)
         if cached is not None:
-            if cached.parse_status == "ok":
+            if cached.parse_status in ("ok", "owner"):
                 return MikanRef(
                     mikan_bangumi_id=cached.mikan_bangumi_id,
                     mikan_subgroup_id=cached.mikan_subgroup_id,

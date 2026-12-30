@@ -1,10 +1,7 @@
 """Resolve a queued torrent the way the WebUI does: naming the queued row
 it showed (``rss_id`` and ``first_seen_at``)."""
-from module.services.pending_enrichment import (
-    PendingEnrichmentService,
-    resolve_with_mikan_url,
-    seen_pending,
-)
+from module.services.pending_enrichment import PendingEnrichmentService
+from module.services.pending_resolve import resolve_with_mikan_url, seen_pending
 
 
 async def resolve_as_seen(session, info_hash, mikan_bangumi_url, title, season=1):

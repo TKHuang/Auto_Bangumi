@@ -25,7 +25,7 @@ from module.mikan.account_client import (
 from module.mikan.parser import build_canonical_bangumi_url
 from module.services import download_submit, subscription
 from module.services.mikan_errors import ServiceError
-from module.services.pending_enrichment import resolve_with_mikan_url
+from module.services.pending_resolve import resolve_with_mikan_url
 from tests.pending_helpers import resolve_as_seen
 from tests.shown_helpers import unsub_shown
 from tests.test_services import test_subscription_safety as _safety

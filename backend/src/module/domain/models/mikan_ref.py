@@ -7,6 +7,8 @@ parse_status values:
   - 'ok'         : parser extracted a MikanRef; mikan_bangumi_id is non-null
   - 'failed'     : Mikan fetch or parse failed; retry on next resolver pass
   - 'non_mikan'  : homepage URL is not a Mikan episode URL; never retry
+  - 'owner'      : the owner named the show on the pending page; it stands
+                   over anything Mikan answers, and Mikan is not asked again
 """
 from datetime import datetime
 from typing import Optional

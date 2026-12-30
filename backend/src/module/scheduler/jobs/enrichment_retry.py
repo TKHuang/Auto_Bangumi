@@ -18,6 +18,7 @@ from module.services.pending_resolve import (
     Resolved,
     resolve_pending_row,
 )
+from module.services.pipeline.rss_pipeline import StoreOutcome
 
 logger = logging.getLogger(__name__)
 
@@ -34,19 +35,20 @@ async def drain_pending(
         mikan_resolver: Any object with ``resolve(info_hash: str)`` coroutine.
 
     Returns:
-        Summary dict with keys: attempted, resolved, still_pending. A row
-        whose feed is busy is still pending and waits for the next tick; one
-        that went meanwhile counts as attempted only.
+        Summary dict with keys: attempted, still_pending, and what became of
+        the resolved torrents, one per ``StoreOutcome``. A row whose feed is
+        busy is still pending and waits for the next tick; one that went
+        meanwhile counts as attempted only.
     """
     pending = [QueuedRow.of(row) for row in await PendingEnrichmentService(session).list_pending()]
-    summary: dict[str, int] = {"attempted": 0, "resolved": 0, "still_pending": 0}
+    summary = {"attempted": 0, "still_pending": 0, **{outcome.value: 0 for outcome in StoreOutcome}}
 
     for queued in pending:
         summary["attempted"] += 1
-        outcome = await resolve_pending_row(session, queued, mikan_resolver=mikan_resolver)
-        if isinstance(outcome, Resolved):
-            summary["resolved"] += 1
-        elif not isinstance(outcome, Gone):
+        result = await resolve_pending_row(session, queued, mikan_resolver=mikan_resolver)
+        if isinstance(result, Resolved):
+            summary[result.outcome] += 1
+        elif not isinstance(result, Gone):
             summary["still_pending"] += 1
 
     logger.info("[enrichment_retry] %s", summary)

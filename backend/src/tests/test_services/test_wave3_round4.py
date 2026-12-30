@@ -23,14 +23,11 @@ from module.domain.models.rss import RSSItem
 from module.domain.models.torrent import Torrent
 from module.mikan.parser import MikanRef, build_canonical_bangumi_url
 from module.models.rss import RSSUpdate
-from module.scheduler.jobs.rss_refresh import _build_feed_item
 from module.services import bangumi_rules, mikan_account, subscription
 from module.services.mikan_errors import ServiceError
-from module.services.pending_enrichment import (
-    PendingEnrichmentService,
-    resolve_with_mikan_url,
-)
-from module.services.pipeline.rss_pipeline import RssPipeline
+from module.services.pending_enrichment import PendingEnrichmentService
+from module.services.pending_resolve import resolve_with_mikan_url
+from module.services.pipeline.rss_pipeline import RssPipeline, feed_item
 from module.services.rss_engine import RSSEngine
 from module.services.rss_feeds import update_feed
 from tests.shown_helpers import (
@@ -231,7 +228,7 @@ async def test_g5_a_refresh_drops_items_of_a_feed_moved_to_another_url(db_sessio
     pipeline = RssPipeline(
         db_session, lock_registry=shared_rss_locks(), mikan_resolver=SimpleNamespace(resolve=resolve),
     )
-    item = _build_feed_item(Torrent(name="Old", hash="c" * 40, url="u"), 1, MY_BANGUMI, "Old", 1, None)
+    item = feed_item(info_hash="c" * 40, raw_name="Old", homepage=None, url="u", rss_id=1, rss_link=MY_BANGUMI)
     async with _other_session(db_session) as other:
         task = asyncio.create_task(pipeline.run_for_feed(1, [item]))
         await asyncio.wait_for(resolving.wait(), 2)
@@ -460,7 +457,7 @@ async def test_g7_a_recreate_the_downloader_refused_keeps_the_old_cards(db_sessi
 
 
 async def test_g8_a_resolve_of_a_row_replaced_by_another_feed_changes_nothing(db_session):
-    from module.services.pending_enrichment import PendingChanged
+    from module.services.pending_resolve import PendingChanged
 
     await _feed(db_session, 1, SINGLE, aggregate=False)
     await _feed(db_session, 2, OTHER_ACCOUNT, aggregate=True)

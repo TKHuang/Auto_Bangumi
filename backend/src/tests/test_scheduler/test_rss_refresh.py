@@ -8,7 +8,6 @@ import pytest
 
 import module.scheduler.jobs.rss_refresh as _rss_refresh_module
 from module.scheduler.jobs.rss_refresh import (
-    _parse_torrent_title,
     _trigger_downloads,
     rss_refresh_job,
 )
@@ -178,10 +177,6 @@ class TestRssRefreshJob:
                 return_value=[torrent_720, torrent_1080],
             ),
             patch("module.scheduler.jobs.rss_refresh.settings.rss_parser.filter", rules),
-            patch(
-                "module.scheduler.jobs.rss_refresh._parse_torrent_title",
-                return_value=("Anime", 1, None, None),
-            ),
         ):
             mock_rss_repo = AsyncMock()
             mock_rss_repo.get_enabled = AsyncMock(return_value=[mock_rss_item])
