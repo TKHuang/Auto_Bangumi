@@ -322,6 +322,12 @@ def _evidence(f: AttemptFile, title: str, parse: Parse) -> list[tuple[str, set[i
     return out
 
 
+def named_episodes(f: AttemptFile, torrent_title: str) -> set[Episode]:
+    """Every episode a source names for the file, also when they disagree or
+    the classifier cannot tell its copies apart."""
+    return {episode for _, _, episode in _evidence(f, torrent_title, _default_parse) if episode is not None}
+
+
 def _verdict(
     f: AttemptFile, title: str, parse: Parse, slots: Mapping[Episode, int], season: Optional[int]
 ) -> EpisodeVerdict:

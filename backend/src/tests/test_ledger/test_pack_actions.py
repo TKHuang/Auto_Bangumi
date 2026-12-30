@@ -1346,8 +1346,52 @@ async def test_a_stopped_pack_keeps_the_counted_file_of_an_episode_whose_old_vid
     assert (await ow.drive.stat(ids[old[2].slot_id])).seen is Seen.LIVE
 
 
-@pytest.mark.parametrize("name", [episode_file(2), "x.mkv"], ids=["another order", "no entry"])
-async def test_the_file_of_a_lost_episode_is_kept_when_the_owner_confirmed_the_listing(ow, monkeypatch, name):
+async def _stopped_after_e02_went(ow, *more: str):
+    """A stopped pack of E01, E03, E04 and ``more`` that E04 never arrived of,
+    and nothing under the name of the old E02. Answers it and its file IDs."""
+    old = await ow.old_season()
+    ow.drive.vanish(old[2].file_id)
+    sizes = {name: 1000 + i for i, name in enumerate([*(episode_file(n) for n in (1, 3, 4)), *more])}
+    torrent = await ow.torrent(NAME, sizes, group="P")
+    await ow.partial(torrent, {name: (size, MKV) for name, size in sizes.items() if name != episode_file(4)},
+                     root_name=torrent.name)
+    await ow.audit(old[2].slot_id)
+    ids = {name: next(i for i in ow.drive.nodes if ow.drive.path_of(i).endswith(f"/{NAME}/{name}"))
+           for name in sizes if name != episode_file(4)}
+    return await ow.the_pack(), ids
+
+
+@pytest.mark.parametrize("copies", [
+    [episode_file(2), "[A] Show - 02v2 [1080P HEVC-10bit].mkv"],
+    [episode_file(2), f"alt/{episode_file(2)}"],
+    ["Show S02E02.mkv"],
+    [episode_file(2), "Subs/02.ass", "Subs/Show_02_chs.ass"],
+], ids=["two versions", "two folders", "another season", "subtitles of no episode"])
+async def test_a_dropped_pack_keeps_every_file_that_may_be_of_a_lost_episode(ow, copies):
+    pack, ids = await _stopped_after_e02_went(ow, *copies)
+    assert sorted(f["name"] for f in pack.json()["inbox"]) == [episode_file(1), episode_file(3)]
+
+    (reply,) = await ow.decide(_counting_all(pack))
+
+    assert (reply.result.value, reply.code, reply.trashed) == ("needs_owner", "files_left", 2)
+    assert {(await ow.drive.stat(ids[name])).seen for name in copies} == {Seen.LIVE}
+
+
+async def test_a_dropped_pack_with_a_lost_episode_trashes_what_cannot_be_of_it(ow):
+    others = ["[A] Show - 03v2 [1080P HEVC-10bit].mkv", "[A] Show NCOP [1080P HEVC-10bit].mkv", "Fonts/a.ttf"]
+    pack, ids = await _stopped_after_e02_went(ow, episode_file(2), *others)
+
+    (reply,) = await ow.decide(_counting_all(pack))
+
+    assert {(await ow.drive.stat(ids[name])).seen for name in others} == {Seen.TRASHED}
+    assert (await ow.drive.stat(ids[episode_file(2)])).seen is Seen.LIVE
+    assert reply.trashed == 5
+
+
+@pytest.mark.parametrize("name, trashed", [(episode_file(2), 0), ("x.mkv", 0), ("x.ttf", 1)],
+                         ids=["another order", "no entry", "an attachment"])
+async def test_the_file_of_a_lost_episode_is_kept_when_the_owner_confirmed_the_listing(
+        ow, monkeypatch, name, trashed):
     """The owner confirmed the download's files before its ``.torrent`` could
     be read, which numbers them otherwise; a listing then leaves one out."""
     old = await ow.old_season()
@@ -1372,8 +1416,8 @@ async def test_the_file_of_a_lost_episode_is_kept_when_the_owner_confirmed_the_l
 
     (reply,) = await ow.decide(_counting_all(pack))
 
-    assert reply.trashed == 0 and name in reply.detail
-    assert (await ow.drive.stat(ids[name])).seen is Seen.LIVE
+    assert (reply.trashed, name in reply.detail) == (trashed, not trashed)
+    assert (await ow.drive.stat(ids[name])).seen is (Seen.TRASHED if trashed else Seen.LIVE)
 
 
 async def test_a_file_of_a_lost_episode_that_took_the_path_of_a_counted_one_is_kept(ow):
