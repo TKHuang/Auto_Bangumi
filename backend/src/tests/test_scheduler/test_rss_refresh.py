@@ -13,6 +13,7 @@ from module.scheduler.jobs.rss_refresh import (
 )
 from module.services.pipeline.rss_pipeline import FeedItem, PipelineResult
 from module.services.rss_engine import BackfillResult
+from tests.feed_rows import save_feeds
 
 
 def _mock_async_session_local(session):
@@ -382,6 +383,7 @@ class TestTriggerDownloads:
         from module.domain.models.torrent import Torrent
         from module.repositories.torrent import TorrentRepository
 
+        await save_feeds(db_session, 15)
         series = Series(
             canonical_title="能帮我弄干净吗？",
             normalized_title="能帮我弄干净吗",

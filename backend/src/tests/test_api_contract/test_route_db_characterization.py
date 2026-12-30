@@ -36,7 +36,9 @@ async def _seed(session, *, bangumi_id_on_torrent=True):
         id=1, canonical_title="Old Show", normalized_title="old show",
         season=1, root_path="/dl/Old Show",
     ))
+    await session.flush()
     session.add(Bangumi(id=1, series_id=1, rss_id=None, filter=""))
+    await session.flush()
     session.add(Torrent(
         id=1, bangumi_id=1 if bangumi_id_on_torrent else None, hash="aaa",
         name="[G] Old Show - 01.mkv", url="https://example.com/1.torrent",

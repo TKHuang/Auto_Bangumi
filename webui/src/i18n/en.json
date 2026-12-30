@@ -466,7 +466,7 @@
       "ready": "In folder",
       "switch": "Use this version"
     },
-    "paused_notice": "Some episodes of this show look misread, so auto switching is paused. Settle them in the version center.",
+    "paused_notice": "A version waits for your decision, so auto switching is paused. Settle it in the version center.",
     "pinned_notice": "This episode is pinned to “{label}”; a newer release will not switch it.",
     "newer_notice": "A newer version exists. Follow the latest to switch to it.",
     "follow_latest": "Follow the latest",
@@ -561,7 +561,8 @@
     "side": {
       "current": "In use (Left)",
       "other": "Candidate (Right)",
-      "newer": "Newer version (Right)"
+      "newer": "Newer version (Right)",
+      "pinned_before": "Pinned by you before (Right)"
     },
     "reason": {
       "multi_candidates": "Episode looks misread · auto switching paused",
@@ -571,6 +572,7 @@
       "title_mismatch": "Different title",
       "shape_mismatch": "Different shape",
       "size_anomaly": "Same-name repost, very different size",
+      "pinned_before": "You had pinned another file",
       "pre_existing": "Newer release from before the update",
       "unmanaged_name": "Official name taken"
     },
@@ -582,6 +584,7 @@
       "title_mismatch": "Another file of the same episode, with a different title from the one in use.",
       "shape_mismatch": "The other one has another shape (single episode or batch, file count).",
       "size_anomaly": "The same group reposted it under the same name, but the size is very different.",
+      "pinned_before": "This episode has two files: the one in use and the one you had pinned. They used to be taken for different episodes.",
       "pre_existing": "Before the update, the folder already held both the old and the new release. Approve the switch with one click.",
       "unmanaged_name": "A file AutoBangumi does not know holds the official name {name}."
     },
@@ -591,6 +594,7 @@
       "title_mismatch": "With another title it does not look like a newer release of the same line, so neither was touched.",
       "shape_mismatch": "With another shape it does not look like a newer release of the same line, so neither was touched.",
       "size_anomaly": "The size differs a lot; it may be another source or encode, so it did not switch on its own.",
+      "pinned_before": "An episode has one official file. Until you decide, neither of the two is replaced or deleted.",
       "pre_existing": "To delete nothing at update time, it waits for you. Watch history of the old item in the media library does not carry over.",
       "unmanaged_name": "That file is never touched. Remove it yourself, then press “Check again”."
     },

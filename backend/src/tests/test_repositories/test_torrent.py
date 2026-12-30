@@ -6,20 +6,7 @@ from module.domain.models.bangumi import Bangumi
 from module.domain.models.series import Series
 from module.domain.value_objects import TrackedTorrent
 from module.repositories.torrent import TorrentRepository
-
-
-async def _create_series_and_bangumi(session) -> int:
-    """Create a minimal Series + Bangumi row and return bangumi.id."""
-    s = Series(
-        canonical_title="Test", normalized_title="test", season=1,
-        root_path="/test", pending_review=False,
-    )
-    session.add(s)
-    await session.flush()
-    b = Bangumi(group_name="G", rss_link="", series_id=s.id, active=True)
-    session.add(b)
-    await session.flush()
-    return b.id
+from tests.feed_rows import save_feeds
 
 
 async def _torrent_seq(session) -> int:
@@ -31,6 +18,20 @@ async def _torrent_seq(session) -> int:
 
 @pytest.mark.anyio
 class TestTorrentRepository:
+    @pytest.fixture(autouse=True)
+    async def owners(self, async_session):
+        """Feeds and cards 1 and 2."""
+        async with async_session.begin():
+            await save_feeds(async_session, 1, 2)
+            async_session.add(Series(
+                id=1, canonical_title="Test", normalized_title="test", season=1,
+                root_path="/test", pending_review=False,
+            ))
+            await async_session.flush()
+            async_session.add_all(
+                Bangumi(id=card, group_name=f"G{card}", rss_link="", series_id=1, active=True)
+                for card in (1, 2))
+
     async def test_create_torrent_success(self, async_session):
         repo = TorrentRepository(async_session)
         

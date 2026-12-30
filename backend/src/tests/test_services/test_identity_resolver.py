@@ -8,6 +8,7 @@ from module.domain.value_objects import gen_save_path
 from module.mikan.parser import MikanRef
 from module.repositories.series import SeriesRepository
 from module.services.identity_resolver import IdentityResolver, ResolvedIdentity
+from tests.feed_rows import save_feeds
 
 
 @pytest.mark.integration
@@ -215,6 +216,7 @@ class TestFindConflictingMikanSubscription:
     async def _seed(self, db_session, rss_id=7):
         from module.repositories.bangumi import BangumiRepository
 
+        await save_feeds(db_session, rss_id)
         series = await SeriesRepository(db_session).create({
             "mikan_bangumi_id": 100, "canonical_title": "Show A",
             "normalized_title": "show a", "season": 1, "root_path": "/downloads/Show A",
@@ -281,6 +283,7 @@ class TestFindConflictingMikanSubscription:
             find_conflicting_mikan_subscription,
         )
 
+        await save_feeds(db_session, 7)
         series = await SeriesRepository(db_session).create({
             "mikan_bangumi_id": 100, "canonical_title": "Show A",
             "normalized_title": "show a", "season": 1, "root_path": "/downloads/Show A",
@@ -310,6 +313,7 @@ class TestFindConflictingMikanSubscription:
             find_conflicting_mikan_subscription,
         )
 
+        await save_feeds(db_session, 1, 2)
         series = await SeriesRepository(db_session).create({
             "mikan_bangumi_id": 100, "canonical_title": "Show A",
             "normalized_title": "show a", "season": 1, "root_path": "/downloads/Show A",

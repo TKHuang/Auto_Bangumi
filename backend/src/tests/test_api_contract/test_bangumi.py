@@ -263,7 +263,9 @@ async def rows_client(app, db_session):
     from module.database.engine import get_db_session
 
     db_session.add(Series(id=1, canonical_title="Test", normalized_title="test", root_path="/downloads/Bangumi/Test"))
+    await db_session.flush()
     db_session.add_all([OrmBangumi(id=i, series_id=1, mikan_subgroup_id=i) for i in (1, 2)])
+    await db_session.flush()
     db_session.add_all([_torrent(1, h) for h in "abc"])
     await db_session.commit()
 

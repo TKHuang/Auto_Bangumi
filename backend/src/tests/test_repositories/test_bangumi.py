@@ -7,6 +7,7 @@ from module.domain.models import Bangumi
 from module.domain.models.series import Series
 from module.repositories.bangumi import BangumiPatch, BangumiRepository, SeriesPatch
 from module.repositories.exceptions import ConcurrentModificationError
+from tests.feed_rows import save_feeds
 
 # ---------------------------------------------------------------------------
 # Shared helpers: all helpers flush within the caller's transaction context
@@ -212,6 +213,7 @@ class TestBangumiRepository:
 
     async def test_get_pending_review_filters_by_rss_id(self, db_session):
         repo = BangumiRepository(db_session)
+        await save_feeds(db_session, 1, 2)
         s1 = await _add_series(db_session, suffix="1")
         s2 = await _add_series(db_session, suffix="2")
 
@@ -225,6 +227,7 @@ class TestBangumiRepository:
 
     async def test_get_by_rss_returns_bangumi_for_rss(self, db_session):
         repo = BangumiRepository(db_session)
+        await save_feeds(db_session, 1, 2)
         s1 = await _add_series(db_session, suffix="1")
         s2 = await _add_series(db_session, suffix="2")
 
@@ -358,6 +361,7 @@ class TestBangumiRepository:
 
     async def test_count_pending_by_rss_id_returns_count(self, db_session):
         repo = BangumiRepository(db_session)
+        await save_feeds(db_session, 1)
         s1 = await _add_series(db_session, suffix="1")
         s2 = await _add_series(db_session, suffix="2")
         s3 = await _add_series(db_session, suffix="3")
@@ -372,6 +376,7 @@ class TestBangumiRepository:
 
     async def test_count_active_by_rss_id_returns_count(self, db_session):
         repo = BangumiRepository(db_session)
+        await save_feeds(db_session, 1)
         s1 = await _add_series(db_session, suffix="1")
         s2 = await _add_series(db_session, suffix="2")
         s3 = await _add_series(db_session, suffix="3")

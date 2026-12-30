@@ -462,6 +462,7 @@ class TestVersionCenterActions:
             HoldReason.SHAPE_MISMATCH,
             HoldReason.SIZE_ANOMALY,
             HoldReason.PRE_EXISTING,
+            HoldReason.PINNED_BEFORE,
         ],
     )
     def test_other_lines_offer_keep_use_or_both(self, reason):

@@ -45,15 +45,17 @@ class HoldReason(str, Enum):
     MULTI_CANDIDATES = "multi_candidates"
     PARSE_DISAGREE = "parse_disagree"
     SIZE_ANOMALY = "size_anomaly"
+    PINNED_BEFORE = "pinned_before"
     UNMANAGED_NAME = "unmanaged_name"
     PRE_EXISTING = "pre_existing"
 
 
 class HoldKind(str, Enum):
     """What a hold asks the owner: ``parse`` the episode may be misread,
-    ``same_line`` a newer release of the active one waits for approval,
-    ``other_line`` a release unlike the active one, ``unmanaged`` a file
-    AutoBangumi does not know holds the official name."""
+    ``same_line`` a newer release of the active one, or the one the owner had
+    pinned (``release_seats.py``), waits for approval, ``other_line`` a release
+    unlike the active one, ``unmanaged`` a file AutoBangumi does not know holds
+    the official name."""
 
     PARSE = "parse"
     SAME_LINE = "same_line"
@@ -66,6 +68,7 @@ _HOLD_KINDS: dict[HoldReason, HoldKind] = {
     HoldReason.PARSE_DISAGREE: HoldKind.PARSE,
     HoldReason.TOKEN_MISMATCH: HoldKind.PARSE,
     HoldReason.SIZE_ANOMALY: HoldKind.SAME_LINE,
+    HoldReason.PINNED_BEFORE: HoldKind.SAME_LINE,
     HoldReason.PRE_EXISTING: HoldKind.SAME_LINE,
     HoldReason.OTHER_GROUP: HoldKind.OTHER_LINE,
     HoldReason.TITLE_MISMATCH: HoldKind.OTHER_LINE,
@@ -217,7 +220,9 @@ class SlotView:
 
     ``auto_paused`` is True while the slot's bangumi has an unresolved
     ``multi_candidates`` hold: a parser misreading one name likely misreads
-    its neighbours, so no slot of it switches on its own meanwhile.
+    its neighbours, so no slot of it switches on its own meanwhile. A slot
+    also stays as it is while the owner has to say which file they want
+    (``pinned_before``).
     """
 
     slot_id: int
@@ -242,7 +247,8 @@ class SlotView:
             lineage=facts_by_id.get(slot.lineage_member_id) if slot.lineage_member_id else None,
             pinned_member_id=slot.pinned_member_id,
             swap_in_flight=swap_in_flight,
-            auto_paused=auto_paused,
+            auto_paused=auto_paused or any(
+                facts.hold_reason is HoldReason.PINNED_BEFORE for facts in facts_by_id.values()),
         )
 
 

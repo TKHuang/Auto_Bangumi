@@ -126,11 +126,13 @@ async def _seed(session, bangumi: int = BANGUMI) -> None:
             id=i, canonical_title=f"Show {i}", normalized_title=f"show {i}",
             season=1, root_path=f"/dl/Show {i}",
         ))
+        await session.flush()
         rss_id = None if i % 9 == 0 else (i % 6) + 1
         session.add(Bangumi(
             id=i, series_id=i, rss_id=rss_id, filter="",
             pending_review=i % 5 == 0, deleted=i % 7 == 0,
         ))
+        await session.flush()
         for n in range(i % 4):
             torrent_id += 1
             state = TorrentState.EXCLUDED if n == 2 else TorrentState.PENDING

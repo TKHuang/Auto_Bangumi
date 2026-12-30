@@ -20,6 +20,7 @@ from module.services.collector import SeasonCollectorService
 from module.services.downloader.interface import Deleted
 from module.services.rss_engine import BackfillResult
 from tests.fake_qbittorrent import deleted_by, holds
+from tests.feed_rows import save_feeds
 
 
 @pytest.fixture
@@ -64,6 +65,9 @@ async def _add_series(session, title: str = "Test Anime", season: int = 1) -> Se
 
 
 class TestCollectSeason:
+    @pytest.fixture(autouse=True)
+    async def feed(self, async_session):
+        await save_feeds(async_session, 1)
 
     @pytest.mark.asyncio
     async def test_collect_season_success(

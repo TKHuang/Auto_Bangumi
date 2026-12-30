@@ -215,8 +215,10 @@ async def rows_client(app, db_session):
 
     db_session.add_all([RSSItem(id=i, url=f"https://example.org/{i}") for i in (1, 2, 3)])
     db_session.add(Series(id=1, canonical_title="S", normalized_title="s", root_path="/S"))
+    await db_session.flush()
     db_session.add_all([Bangumi(id=i, series_id=1, rss_id=feed, mikan_subgroup_id=i)
                         for i, feed in ((1, 1), (2, 1), (3, 2))])
+    await db_session.flush()
     db_session.add_all([Torrent(bangumi_id=card, rss_id=feed, hash=h * 40, name=h, url=h, downloaded=True)
                         for card, feed, h in ((1, 1, "a"), (1, 1, "b"), (2, 1, "c"), (3, 2, "d"))])
     await db_session.commit()
@@ -963,9 +965,11 @@ class TestDeleteRSSFilesOwnership:
 
         session.add_all([RSSItem(id=i, url=f"https://example.org/{i}") for i in (1, 2)])
         session.add(Series(id=1, canonical_title="Old", normalized_title="old", root_path="/Old"))
+        await session.flush()
         session.add_all([
             Bangumi(id=i, series_id=1, rss_id=i, mikan_subgroup_id=i) for i in (1, 2)
         ])
+        await session.flush()
         session.add(Torrent(
             id=1, bangumi_id=1, rss_id=1, hash=self.HASH_SHARED,
             name="[A] Old - 01.mkv", downloaded=True, pikpak_cloud_path=self.FOLDER,

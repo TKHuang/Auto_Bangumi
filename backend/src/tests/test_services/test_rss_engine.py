@@ -10,6 +10,7 @@ from module.domain.models.series import Series
 from module.domain.models.torrent import Torrent, TorrentState
 from module.services.rss_engine import RSSEngine
 from tests.fake_qbittorrent import holds_what_it_takes
+from tests.feed_rows import save_feeds
 
 
 @pytest.fixture
@@ -538,6 +539,7 @@ class TestDownloadBangumi:
         """Manual keep should download an existing preview candidate row."""
         from module.repositories import BangumiRepository, TorrentRepository
 
+        await save_feeds(async_session, 1)
         bangumi_repo = BangumiRepository(async_session)
         torrent_repo = TorrentRepository(async_session)
 

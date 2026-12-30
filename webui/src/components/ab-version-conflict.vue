@@ -73,11 +73,16 @@ const why = computed(() =>
     ? t('versions.reason_why.parse')
     : t(`versions.reason_why.${props.conflict.reason}`)
 );
-const rightChip = computed(() =>
-  props.conflict.reason === 'pre_existing'
-    ? t('versions.side.newer')
-    : t('versions.side.other')
-);
+const rightChip = computed(() => {
+  switch (props.conflict.reason) {
+    case 'pre_existing':
+      return t('versions.side.newer');
+    case 'pinned_before':
+      return t('versions.side.pinned_before');
+    default:
+      return t('versions.side.other');
+  }
+});
 
 function memberName(member: SlotMember | null) {
   return member

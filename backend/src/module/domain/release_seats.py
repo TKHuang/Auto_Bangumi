@@ -11,7 +11,10 @@ it changes anything:
 * an offset was added to the number of a special.
 
 A slot follows the release in use in it, so its pin, its line and its other
-versions stay together."""
+versions stay together. When two episodes turn out to be one, a pin that cannot
+hold any more is a question for the owner (``PINNED_BEFORE``). An older program
+wrote whether a file is there in one of the two only: where they disagree the rows
+cannot tell, and the settle looks."""
 
 from __future__ import annotations
 
@@ -26,6 +29,8 @@ from module.domain.episode_versions import HoldReason
 _DOUBTS = frozenset({HoldReason.TOKEN_MISMATCH, HoldReason.MULTI_CANDIDATES})
 """The holds that compare a release with the others of its slot."""
 
+PINNED_BEFORE_DETAIL = "它原本被當成另一集，並且鎖定在它；其實是同一集，而這一集現在用的是另一個檔案"
+
 
 @dataclass(frozen=True)
 class Seat:
@@ -34,8 +39,8 @@ class Seat:
     member_id: int
     torrent_id: int
     hold: Optional[HoldReason]
-    gone: bool
-    """Its file is no longer there."""
+    gone: Optional[bool]
+    """Its file is no longer there; None: its rows disagree."""
 
 
 @dataclass(frozen=True)
@@ -90,7 +95,11 @@ def seat_releases(
         return slot.place if key is None or _kind(key) != _kind(slot.key) else (season, key)
 
     right = {slot.slot_id: right_place(slot) for slot in slots}
-    gone = {seat.torrent_id for slot in slots for seat in slot.seats if seat.gone}
+    said: dict[int, set[Optional[bool]]] = defaultdict(set)
+    for slot in slots:
+        for seat in slot.seats:
+            said[seat.torrent_id].add(seat.gone)
+    gone = {torrent: next(iter(told)) if len(told) == 1 else None for torrent, told in said.items()}
 
     def stays(slot: SeatedSlot, seat: Seat) -> bool:
         among = places[seat.torrent_id]
@@ -116,23 +125,22 @@ def _claim(slot: SeatedSlot, seat: Seat) -> tuple:
 
 
 def _one_slot(
-    place: tuple[int, str], group: list[SeatedSlot], gone: set[int], read: Callable[[int], Optional[str]]
+    place: tuple[int, str], group: list[SeatedSlot], gone: dict[int, Optional[bool]],
+    read: Callable[[int], Optional[str]],
 ) -> SeatedSlot:
     """The slots of one episode as one: the one that has its key already, with
     the release in use there, takes in the others."""
     releases = {seat.member_id: seat.torrent_id for slot in group for seat in slot.seats}
 
     def there(member: Optional[int]) -> bool:
-        return member in releases and releases[member] not in gone
+        return member in releases and gone[releases[member]] is False
 
     base = max(group, key=lambda s: (s.place == place, there(s.active), s.slot_id))
     order = [base, *(slot for slot in group if slot is not base)]
     seats: dict[int, Seat] = {}
     for slot in order:
         for seat in slot.seats:
-            known = seats.get(seat.torrent_id)
-            if known is None or (seat.gone and not known.gone):
-                seats[seat.torrent_id] = seat
+            seats.setdefault(seat.torrent_id, seat)
 
     def seated(member: Optional[int]) -> Optional[int]:
         return seats[releases[member]].member_id if member in releases else None
@@ -146,13 +154,19 @@ def _one_slot(
     pinned = seated(base.pinned) if there(base.pinned) or len(group) == 1 else None
     if pinned is None:
         pinned = first([p for s in order if (p := seated(s.pinned)) is not None and active in (None, p)])
+    left_open = {seated(s.pinned) for s in order if s.pinned in releases and not gone[releases[s.pinned]]} - {pinned}
 
     def cleared(seat: Seat) -> bool:
         """The hold compared the release with one that is not in use here."""
         alone = active is None and read(seat.torrent_id) in (None, place[1])
         return seat.hold in _DOUBTS and (alone or seat.member_id == active)
 
+    def hold(seat: Seat) -> Optional[HoldReason]:
+        if seat.member_id in left_open:
+            return HoldReason.PINNED_BEFORE
+        return None if cleared(seat) else seat.hold
+
     return SeatedSlot(
         base.slot_id, *place, active, pinned, first([seated(s.lineage) for s in order]), base.name,
-        tuple(replace(seat, hold=None) if cleared(seat) else seat for seat in seats.values()),
+        tuple(replace(seat, hold=hold(seat), gone=gone[seat.torrent_id]) for seat in seats.values()),
     )

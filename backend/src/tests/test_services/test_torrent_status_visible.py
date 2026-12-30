@@ -39,7 +39,9 @@ async def _seed(session) -> None:
     session.add(Series(
         id=1, canonical_title="Show", normalized_title="show", season=1, root_path="/dl/Show",
     ))
+    await session.flush()
     session.add(Bangumi(id=1, series_id=1, rss_id=1, filter=""))
+    await session.flush()
     session.add_all([
         Torrent(id=1, bangumi_id=1, rss_id=1, hash="a" * 40, name="[G] Show - 01.mkv", url="u1"),
         Torrent(
@@ -92,7 +94,9 @@ async def test_a_pikpak_torrent_its_task_list_does_not_show(
     monkeypatch.setattr(settings.downloader, "type", "pikpak")
     db_session.add(RSSItem(id=1, name="feed", url="https://example.com/rss", aggregate=False))
     db_session.add(Series(id=1, canonical_title="Show", normalized_title="show", season=1, root_path="/dl/Show"))
+    await db_session.flush()
     db_session.add(Bangumi(id=1, series_id=1, rss_id=1, filter="", active=card_active))
+    await db_session.flush()
     db_session.add(Torrent(id=1, bangumi_id=1, rss_id=1, hash="a" * 40, name="[G] Show - 01.mkv", url="u1",
                            downloaded=downloaded))
     await db_session.flush()
@@ -131,6 +135,7 @@ async def test_an_episode_whose_official_video_is_a_kept_file_counts_once(db_ses
     torrent with no download yet."""
     db_session.add(Series(id=1, canonical_title="Show", normalized_title="show", season=1, root_path="/dl/Show"))
     db_session.add(Bangumi(id=1, series_id=1, filter=""))
+    await db_session.flush()
     now = datetime(2026, 12, 6)
     db_session.add_all([
         Torrent(id=n, bangumi_id=1, hash=f"{n:040x}", name=f"[G] Show - {n:02d}.mkv", url=f"u{n}",

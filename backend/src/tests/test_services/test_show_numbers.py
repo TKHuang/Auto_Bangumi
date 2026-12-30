@@ -5,6 +5,8 @@ number. A library an older program numbered otherwise stays as it is until the
 owner edits the show, and that edit puts it right without losing a file, a pin
 or an episode."""
 
+import asyncio
+
 import pytest
 from sqlalchemy import select, update
 
@@ -18,7 +20,8 @@ from module.domain.models.episode_version import (
 )
 from module.domain.models.series import Series
 from module.repositories.episode_version import EpisodeVersionRepository, release_facts
-from module.services import bangumi_rules
+from module.scheduler.jobs import rename
+from module.services import bangumi_rules, version_center
 from tests.show_rig import NAME
 
 DONE = ("done", None, None)
@@ -159,6 +162,75 @@ async def test_two_files_of_one_special_meet_in_one_episode_and_both_stay(rig):
     assert rig.in_folder("New Show/Season 1")["New Show SP 01.mkv"] == "newer"
 
 
+async def two_files_of_one_special(rig) -> tuple[int, int, int]:
+    """The card, the special the owner pinned in what an older program called
+    SP02, and the newer version of it named SP01 beside it; then an edit."""
+    card, first, _ = await named_by_an_older_program(rig)
+    newer = await rig.release(card, "[Group] Show - SP01 V2 [1080P]", minutes=90, label="newer")
+    await rig.tick()
+    assert (await rig.edit(card, official_title="New Show")).status_code == 200
+    await ticks(rig)
+    return card, first, newer
+
+
+async def test_the_owner_is_asked_which_file_of_the_special_to_use(rig):
+    """The pin went without a word, and the next version replaced files the
+    owner had chosen between."""
+    card, first, newer = await two_files_of_one_special(rig)
+
+    async with rig.maker() as s:
+        [conflict] = (await version_center.list_conflicts(s, card)).data["conflicts"]
+    assert (conflict["reason"], conflict["episode_key"]) == ("pinned_before", "SP01")
+    assert {"keep_current", "use_this", "keep_both"} == set(conflict["actions"])
+    assert [m["torrent_id"] for m in conflict["held"]] == [first] and conflict["active"]["torrent_id"] == newer
+
+    # Nothing replaces either file meanwhile, and the other episodes go on.
+    await rig.release(card, "[Group] Show - SP01 V3 [1080P]", minutes=120, label="third")
+    await rig.release(card, NAME.format(ep=1), label="ep1")
+    await rig.tick()
+    await rig.release(card, NAME.format(ep=1).replace(" [1080P]", " V2 [1080P]"), minutes=120, label="ep1-v2")
+    await ticks(rig, 6)
+    assert sorted(rig.disk().values()) == ["ep1-v2", "first", "newer", "repost", "third"]
+
+    # A second edit leaves the question as it is.
+    assert (await rig.edit(card, official_title="Newer Show")).status_code == 200
+    await ticks(rig)
+    assert await held(rig) == [HoldReason.PINNED_BEFORE]
+    assert "first" in rig.disk().values() and rig.in_folder("Newer Show/Season 1")["Newer Show SP 01.mkv"] == "newer"
+
+
+@pytest.mark.parametrize("answer, stay", [("use_this", ["first", "repost"]), ("keep_current", ["newer", "repost"]),
+                                          ("keep_both", ["first", "newer", "repost"])])
+async def test_the_owner_says_which_file_of_the_special_to_use(rig, answer, stay):
+    card, first, newer = await two_files_of_one_special(rig)
+    slot, member = await rig.slot(first), await rig.member(first)
+
+    async with rig.maker() as s:
+        said = await version_center.resolve_conflict(s, slot.id, answer, member.id)
+    assert said.status_code < 300, said.msg_en
+    await asyncio.gather(*rename._wake_tasks)
+    await ticks(rig, 6)
+
+    used = first if answer == "use_this" else newer
+    assert sorted(rig.disk().values()) == stay and await held(rig) == []
+    assert rig.in_folder("New Show/Season 1")["New Show SP 01.mkv"] == ("first" if answer == "use_this" else "newer")
+    slot, member = await rig.slot(used), await rig.member(used)
+    assert (slot.active_member_id, slot.pinned_member_id) == (member.id, member.id)
+
+
+async def test_a_pinned_file_that_is_gone_asks_nothing(rig):
+    card, first, _ = await named_by_an_older_program(rig)
+    await rig.release(card, "[Group] Show - SP01 V2 [1080P]", minutes=90, label="newer")
+    await rig.tick()
+    async with rig.maker() as s:
+        await EpisodeVersionRepository(s).set_file_state((await rig.member(first)).id, MemberFileState.MISSING)
+        await s.commit()
+
+    assert (await rig.edit(card, official_title="New Show")).status_code == 200
+
+    assert await held(rig) == []
+
+
 async def test_the_episode_the_owner_said_a_special_is_stays(rig):
     [card] = await rig.show()
     special = await rig.release(card, SPECIAL.format(ep=1), label="sp1")
@@ -231,6 +303,65 @@ async def test_an_edit_frees_the_episodes_an_old_offset_edit_left_held(rig, chan
         assert (slot.episode_key, slot.active_member_id) == (f"E{ep + shift:02d}", member.id)
         assert slot.pinned_member_id == (member.id if ep in (2, 5) else None)
         assert await rig.status(torrent) == DONE
+
+
+async def gone_in_one(rig, torrent: int, other: str, state: MemberFileState) -> None:
+    """The release is in the slot ``other`` too, where its file is gone."""
+    await beside(rig, torrent, other)
+    async with rig.maker() as s:
+        repo = EpisodeVersionRepository(s)
+        _, second = await repo.members_of_torrent(torrent)
+        await repo.set_file_state(second.id, state)
+        await s.commit()
+
+
+@pytest.mark.parametrize("other", ["E01", "E03"])
+@pytest.mark.parametrize("state", [MemberFileState.TRASHED, MemberFileState.MISSING])
+async def test_a_release_an_older_program_saw_gone_in_one_of_two_episodes(rig, other, state):
+    """The episode in use was emptied for a moment, went for that, and the
+    release had nowhere to go: the edit answered 500, every time. The file was
+    downloaded again since, which only the other episode says."""
+    [card] = await rig.show()
+    torrent = await rig.release(card, NAME.format(ep=2), label="ep2")
+    await rig.tick()
+    await gone_in_one(rig, torrent, other, state)
+
+    answer = await rig.edit(card, official_title="New Show")
+
+    assert answer.status_code == 200, answer.msg_en
+    await ticks(rig)
+    assert rig.disk() == {"New Show/Season 1/New Show S01E02.mkv": "ep2"}
+    [(_, _, key, name)] = await rig.slots()
+    slot, member = await rig.slot(torrent), await rig.member(torrent)
+    assert (key, name, slot.active_member_id) == ("E02", "New Show S01E02", member.id)
+    assert member.file_state is MemberFileState.READY and await rig.status(torrent) == DONE
+
+
+async def test_a_release_that_is_gone_after_all_never_passes_for_the_one_in_use(rig):
+    """Its file went when a newer version replaced it; the other episode an
+    older program left it in still has it in use."""
+    [card] = await rig.show()
+    old = await rig.release(card, NAME.format(ep=2), label="old")
+    await rig.tick()
+    await beside(rig, old, "E01", active=True)
+    info_hash = (await rig.torrent(old)).hash
+    new = await rig.release(card, NAME.format(ep=2).replace(" [1080P]", " V2 [1080P]"), minutes=60, label="new")
+    async with rig.maker() as s:
+        repo = EpisodeVersionRepository(s)
+        first, _ = await repo.members_of_torrent(old)
+        placed, _ = await repo.add_member(first.slot_id, new, "", release_facts(first), MemberFileState.READY)
+        await repo.set_active(first.slot_id, placed.id)
+        await repo.set_file_state(first.id, MemberFileState.TRASHED)
+        await s.commit()
+    torrent = rig.client.torrents.pop(info_hash)
+    rig.client.disk.pop(f"{torrent.folder}/{torrent.names[0]}")
+
+    assert (await rig.edit(card, official_title="New Show")).status_code == 200
+    await ticks(rig)
+
+    assert rig.disk() == {"New Show/Season 1/New Show S01E02.mkv": "new"} and len(await rig.slots()) == 1
+    assert (await rig.slot(new)).active_member_id == (await rig.member(new)).id
+    assert await rig.status(old) == ("conflict", None, "not_held")
 
 
 async def test_a_release_whose_name_says_no_episode_keeps_the_one_in_use(rig):

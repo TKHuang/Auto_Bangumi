@@ -251,8 +251,9 @@ class SlotPlanner:
             await self._decide_against_active(slot, undecided, result)
 
     async def _plan_known(self, slot, member: SlotMember, candidate: Candidate, result: PlanResult) -> None:
-        if member.file_gone:
-            # A release a newer one replaced was downloaded again.
+        if member.file_state is not MemberFileState.READY:
+            # Seen here complete: it was downloaded again, or the rows an
+            # older program left did not agree.
             await self.repo.set_file_state(member.id, MemberFileState.READY, candidate.facts.file_size)
         if member.id == slot.active_member_id:
             kind = PlanKind.ACTIVE

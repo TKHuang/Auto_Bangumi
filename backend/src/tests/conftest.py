@@ -9,6 +9,8 @@ from typing import AsyncGenerator
 
 import pytest
 import pytest_asyncio
+from sqlalchemy import event
+from sqlalchemy.engine import Engine
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_async_engine
 from sqlalchemy.pool import StaticPool
 
@@ -41,6 +43,16 @@ from tests.no_real_mikan import no_real_mikan, pytest_sessionfinish  # noqa: F40
 # items or the merge history outside mutation() fails the test.
 os.environ.setdefault("AB_STRICT_MUTATIONS", "1")
 install_mutation_guard()
+
+
+@event.listens_for(Engine, "connect")
+def foreign_keys_as_in_the_app(connection, _record):
+    """SQLite checks no foreign key unless asked. The app asks
+    (``database/engine.py``), so every engine a test makes does too: a write
+    production refuses fails here first."""
+    cursor = connection.cursor()
+    cursor.execute("PRAGMA foreign_keys=ON")
+    cursor.close()
 
 
 @pytest.fixture(autouse=True)

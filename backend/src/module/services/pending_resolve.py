@@ -156,8 +156,6 @@ async def _finalize(
 ) -> Resolved | StillPending:
     info_hash = row.info_hash
     item = await _feed_item(session, row)
-    if item is None:
-        return StillPending(f"rss_id={row.rss_id} no longer exists")
     try:
         outcome = await finalize_resolved_item(session, item=item, mikan_ref=ref)
     except Exception as exc:
@@ -168,11 +166,10 @@ async def _finalize(
     return Resolved(ref.mikan_bangumi_id, ref.mikan_subgroup_id, outcome)
 
 
-async def _feed_item(session: AsyncSession, row: PendingTorrentEnrichment) -> Optional[FeedItem]:
-    """The feed item ``row`` was queued from; None when its feed is gone."""
+async def _feed_item(session: AsyncSession, row: PendingTorrentEnrichment) -> FeedItem:
+    """The feed item ``row`` was queued from. Its feed is there: a feed takes
+    its queued rows with it."""
     rss = await RSSRepository(session).get_by_id(row.rss_id)
-    if rss is None:
-        return None
     return feed_item(
         info_hash=row.info_hash,
         raw_name=row.raw_name,
@@ -247,11 +244,6 @@ async def resolve_with_mikan_url(
         if row.rss_id != expect_rss_id or _seen_at(row) != expect_first_seen_at:
             return PendingChanged(row.rss_id, _seen_at(row))
         item = await _feed_item(session, row)
-        if item is None:
-            # The feed was deleted; its queue goes with it.
-            await queue.remove(info_hash)
-            await session.commit()
-            return None
         card, was_there = await _card_for_owner(session, item, ref, season)
         outcome = await store_in_card(session, card, item=item, mikan_ref=ref)
         await MikanEpisodeRefRepository(session).upsert(

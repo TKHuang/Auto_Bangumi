@@ -265,6 +265,25 @@ describe('a release of another line', () => {
     expect(decided(wrapper)).toEqual([{ kind: 'use_this', memberId: 32 }]);
   });
 
+  it('says which file the owner had pinned', () => {
+    const wrapper = mountConflict(
+      makeOtherLineConflict({
+        reason: 'pinned_before',
+        hold_kind: 'same_line',
+        held: [makeHeld({ member_id: 31, file_state: 'ready' })],
+      })
+    );
+
+    expect(wrapper.get('.vs-conflict__summary').text()).toBe(
+      '这一集有两个文件：目前使用的，和你之前锁定的。以前它们被当成了不同的集。'
+    );
+    expect(wrapper.get('[data-testid="held-31"]').text()).toContain(
+      '你之前锁定的 · 右侧'
+    );
+    for (const action of ['keep_current', 'use_this', 'keep_both'])
+      expect(wrapper.find(`[data-action="${action}"]`).exists()).toBe(true);
+  });
+
   it('shows the progress of a batch and disables picking meanwhile', () => {
     const wrapper = mountConflict(makeOtherLineConflict(), {
       decision: { kind: 'keep_current' },

@@ -42,6 +42,7 @@ export type HoldReason =
   | 'title_mismatch'
   | 'shape_mismatch'
   | 'size_anomaly'
+  | 'pinned_before'
   | 'pre_existing'
   | 'unmanaged_name';
 

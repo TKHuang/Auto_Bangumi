@@ -314,13 +314,16 @@ class TestRetryPending:
         assert await world.queued() == [(1, 1, error)]
         assert await world.stored() == (0, [])
 
-    async def test_a_row_whose_feed_was_deleted_stays_queued(self, world, db_session):
-        await db_session.execute(delete(RSSItem).where(RSSItem.id == 1))
-        await db_session.commit()
-        world.mikan(_REF)
+    async def test_a_feed_deleted_while_mikan_is_asked_takes_its_queue_with_it(self, world):
+        async def deletes_the_feed(_info_hash):
+            async with world.sessions() as session, serialized(session):
+                await session.execute(delete(RSSItem).where(RSSItem.id == 1))
+                await session.commit()
+            return _REF
+        world.mikan(deletes_the_feed)
         body = (await world.retry()).json()
-        assert (body["resolved"], body["error"]) == (False, "rss_id=1 no longer exists")
-        assert await world.queued() == [(1, 1, "rss_id=1 no longer exists")]
+        assert (body["resolved"], body["outcome"]) == (False, "gone")
+        assert await world.queued() == []
         assert await world.stored() == (0, [])
 
     async def test_a_torrent_that_cannot_be_stored_stays_queued(self, world, monkeypatch):

@@ -35,7 +35,7 @@ from module.domain.models.episode_version import (
     VersionSwap,
 )
 from module.domain.models.torrent import Torrent, TorrentState
-from module.domain.release_seats import Seat, SeatedSlot
+from module.domain.release_seats import PINNED_BEFORE_DETAIL, Seat, SeatedSlot
 from module.repositories.batching import in_chunks
 
 _INSERT_CHUNK = 500
@@ -789,7 +789,7 @@ class EpisodeVersionRepository:
         was = {seat.member_id: slot.slot_id for slot in before for seat in slot.seats}
         kept = {seat.member_id: (slot.slot_id, seat) for slot in after for seat in slot.seats}
         old = {slot.slot_id: slot for slot in before}
-        holds = {seat.member_id: seat.hold for slot in before for seat in slot.seats}
+        sat = {seat.member_id: seat for slot in before for seat in slot.seats}
         joins = {was[member]: slot for member, (slot, _) in kept.items() if was[member] != slot}
         for slot_id, into in joins.items():
             # Nothing was touched yet: a switch past that refuses the edit.
@@ -800,15 +800,19 @@ class EpisodeVersionRepository:
             await self.session.execute(
                 update(VersionSwap).where(VersionSwap.slot_id == slot_id).values(slot_id=into)
                 .execution_options(**plain))
-        await self._take_out([member for member in was if member not in kept])
+        # A slot may be empty until the release that belongs in it moved there:
+        # slots go last, and only those that take none.
+        await self._drop([member for member in was if member not in kept])
         for member, (slot_id, seat) in kept.items():
-            if was[member] != slot_id or holds[member] != seat.hold:
-                await self.session.execute(
-                    update(SlotMember).where(SlotMember.id == member)
-                    .values(slot_id=slot_id, hold_reason=seat.hold,
-                            **({} if seat.hold is not None else {"hold_detail": None}),
-                            version=SlotMember.version + 1)
-                    .execution_options(**plain))
+            if (was[member], sat[member]) == (slot_id, seat):
+                continue
+            values: dict = {"slot_id": slot_id, "version": SlotMember.version + 1}
+            if seat.hold != sat[member].hold:
+                values |= {"hold_reason": seat.hold, "hold_detail": seat.hold and PINNED_BEFORE_DETAIL}
+            if seat.gone is None:
+                values["file_state"] = MemberFileState.PENDING
+            await self.session.execute(
+                update(SlotMember).where(SlotMember.id == member).values(**values).execution_options(**plain))
         gone = [slot_id for slot_id in old if all(slot.slot_id != slot_id for slot in after)]
         await self.session.execute(delete(VersionSwap).where(VersionSwap.slot_id.in_(gone)).execution_options(**plain))
         await self.session.execute(delete(EpisodeSlot).where(EpisodeSlot.id.in_(gone)).execution_options(**plain))
@@ -824,12 +828,24 @@ class EpisodeVersionRepository:
             for slot in after if slot.place != old[slot.slot_id].place])
 
     async def _take_out(self, member_ids: list[int]) -> None:
-        """Delete members with the swaps to them, and each slot left without
-        any member."""
+        """``_drop``, and each slot left without any member."""
         plain = {"synchronize_session": False}
         for leaving in in_chunks(member_ids):
             slot_ids = set((await self.session.execute(
                 select(SlotMember.slot_id).where(SlotMember.id.in_(leaving)))).scalars())
+            await self._drop(leaving)
+            has_release = select(SlotMember.id).where(SlotMember.slot_id == EpisodeSlot.id).exists()
+            empty = list((await self.session.execute(
+                select(EpisodeSlot.id).where(EpisodeSlot.id.in_(slot_ids), ~has_release))).scalars())
+            await self.session.execute(
+                delete(VersionSwap).where(VersionSwap.slot_id.in_(empty)).execution_options(**plain))
+            await self.session.execute(
+                delete(EpisodeSlot).where(EpisodeSlot.id.in_(empty)).execution_options(**plain))
+
+    async def _drop(self, member_ids: Collection[int]) -> None:
+        """Delete members with the swaps to them; their slots stay."""
+        plain = {"synchronize_session": False}
+        for leaving in in_chunks(member_ids):
             for column in ("active_member_id", "lineage_member_id", "pinned_member_id"):
                 await self.session.execute(
                     update(EpisodeSlot).where(getattr(EpisodeSlot, column).in_(leaving))
@@ -840,13 +856,6 @@ class EpisodeVersionRepository:
                 update(VersionSwap).where(VersionSwap.from_member_id.in_(leaving)).values(from_member_id=None)
                 .execution_options(**plain))
             await self.delete_members(leaving)
-            has_release = select(SlotMember.id).where(SlotMember.slot_id == EpisodeSlot.id).exists()
-            empty = list((await self.session.execute(
-                select(EpisodeSlot.id).where(EpisodeSlot.id.in_(slot_ids), ~has_release))).scalars())
-            await self.session.execute(
-                delete(VersionSwap).where(VersionSwap.slot_id.in_(empty)).execution_options(**plain))
-            await self.session.execute(
-                delete(EpisodeSlot).where(EpisodeSlot.id.in_(empty)).execution_options(**plain))
 
     async def bangumi_ids_of_slot(self, slot_id: int) -> list[int]:
         """Every bangumi a member of the slot belongs to: the locks a swap takes."""
