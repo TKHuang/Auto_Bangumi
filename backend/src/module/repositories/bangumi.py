@@ -61,6 +61,8 @@ class SeriesPatch(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     canonical_title: Optional[str] = None
+    normalized_title: Optional[str] = None
+    cour_part: Optional[str] = None
     season: Optional[int] = None
     year: Optional[int] = None
     poster_url: Optional[str] = None

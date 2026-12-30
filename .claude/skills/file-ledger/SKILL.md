@@ -63,6 +63,7 @@ What a `.tla` header already says it leaves out is not repeated here. Test files
 `model-place/`:
 
 - It is a safety subset: it proves that no `(1)` or foreign file is taken as placed and that only videos stop the op, not that every op ends. It places the shelf video before the official one (the code does the reverse), and its cloud never refuses a call.
+- A Season folder whose path cannot be read, the retry once the owner put the folder back, and a torrent moved to another card while the tidy reads (`test_moves_and_places.py`).
 - The hop through `prepared/`, partial listings, a file read trashed or gone, the tidy's choice of episodes, the database's guards (`test_rc01_rc13_u4.py`).
 - Refused and unanswered subtitle writes, an inbox folder the owner moved, plan B subtitles (`test_u4_fix1.py`, `test_u4_fix2.py`).
 - Reads of a kept file that cannot tell, and the tick's limit (`test_item31_kept_file.py`).
@@ -89,7 +90,8 @@ What a `.tla` header already says it leaves out is not repeated here. Test files
 
 `model-relocate/`:
 
-- A crash after every drive call, the old show folder's cleanup, a feed delete while the move runs, and the refusal codes (`test_relocate.py`, `backend/src/tests/test_domain/test_relocate_plan.py`).
+- A crash after every drive call, a feed delete while the move runs, and the refusal codes (`test_relocate.py`, `backend/src/tests/test_domain/test_relocate_plan.py`).
+- The old show folder's own cleanup, which goes the Season folder's way; cours; a series with a Mikan id, which has no such identity; and an op opened before its identity was held (`test_moves_and_places.py`).
 
 `model-done/`:
 

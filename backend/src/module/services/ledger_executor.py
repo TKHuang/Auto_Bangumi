@@ -134,6 +134,14 @@ again: before each new write it stops ``fill_scope_missing``, nothing sent,
 every time; the scope is never guessed from the folder as it is now. A
 write already sent is still read back and may land and commit.
 
+A tidy's PLACE keeps the paths of its Season folder and its ``.versions/``
+(``season_scope``, ``KindRules.destination``). It reads the folder by its ID
+up its chain right before a file goes in, and again before the step is
+verified, since a move may land after the owner moved or renamed the folder:
+then the step stops ``destination_moved`` and no video there is official. A
+chain that cannot be read waits. The owner puts the folder back and retries,
+or discards the download.
+
 A REPLACE, SWITCH or RESTORE (an op that moves the official video to its
 ``recovery/`` folder) first lists the Season folder: a video of the
 official name's stem that is neither the op's outgoing nor its incoming
@@ -824,7 +832,7 @@ class LedgerExecutor:
             if step is None:
                 if rolling:
                     return await self._rolled_back(op_id)
-                if places:
+                if places and rules.settles_relocation:
                     held = await self._destination_held(op_id, places)
                     if held is not None:
                         async with self._turn():
@@ -1137,10 +1145,13 @@ class LedgerExecutor:
         after the step's other reads and right before the write is sent. In
         an owner's ``legacy-fill`` (``fill``) each write also waits for the
         Season folder the fill approved to read as approved (``_fill_held``).
-        A RELOCATE's ``places`` (``Relocation.destination``): a file moves
-        into one of them only while it reads at its path, last before the
-        write; and a bound old video the op itself put there goes back from
-        it on a rollback while it does, without its confirmed folder's scope."""
+        ``places`` (``KindRules.destination``): a file moves into one of them
+        only while it reads at its path, last before the write. A PLACE reads
+        it again before it verifies a file there, which makes a video
+        official: the move may have landed after the owner moved the folder.
+        A RELOCATE does so once, before its commit. A bound old video a
+        RELOCATE itself put there goes back from it on a rollback while it
+        reads at its path, without its confirmed folder's scope."""
         if step.action is StepAction.TRASH:
             return await self._trash(op_id, step, steps, f, folders, rules)
         if step.action is StepAction.UNTRASH:
@@ -1178,6 +1189,10 @@ class LedgerExecutor:
             parent, name = found.position
             named = step.to_name is None or name == step.to_name
             if parent == target and named:
+                if step.original and target in places and not rules.settles_relocation:
+                    off = await self._off_its_place(op_id, step, target, places[target], found)
+                    if off is not None:
+                        return off
                 return await self._verify(op_id, step, f, found)
             if parent == target and shared:
                 return await self._stop(op_id, step, _Stop(
@@ -1203,11 +1218,7 @@ class LedgerExecutor:
             if needed == "move" and shared:
                 checked = await self._check_name(op_id, step, f, target, found)
                 if checked is _Outcome.WAIT and step.original and to in places:
-                    off = await self._destination_off(to, places[to])
-                    if isinstance(off, str):
-                        return await self._stop(op_id, step, _Stop(
-                            DESTINATION_MOVED, f"the folder {to} reads at {off}, not {places[to]}; the file "
-                                               "stays in the op's prepared folder", found))
+                    return await self._off_its_place(op_id, step, to, places[to], found) or checked
                 if checked is not None:
                     return checked
             unchecked = bound
@@ -1229,19 +1240,26 @@ class LedgerExecutor:
                 if held is not None:
                     return held
             if needed == "move" and step.original and to in places:
-                off = await self._destination_off(to, places[to])
-                if off is _Outcome.WAIT:
-                    return _Outcome.WAIT
+                off = await self._off_its_place(op_id, step, to, places[to], found)
                 if off is not None:
-                    return await self._stop(op_id, step, _Stop(
-                        DESTINATION_MOVED, f"the folder {to} reads at {off}, not {places[to]}; the file stays "
-                                           "in the op's prepared folder", found))
+                    return off
             if needed == "rename":
                 answer = await self._send(step, f"rename:{to}", parent,
                                           lambda: self.drive.rename(f.file_id, step.to_name))
             else:
                 answer = await self._send(step, f"{needed}:{to}", parent, lambda: self.drive.move(f.file_id, to))
             last, delays = needed, iter(self.settle_delays)
+
+    async def _off_its_place(self, op_id: int, step: Step, folder: str, path: str,
+                             found: FileStat) -> Optional[_Outcome]:
+        """Out of the queue: None while ``folder`` reads at ``path``; waits
+        when it cannot be read, else the step stops ``destination_moved``."""
+        off = await self._destination_off(folder, path)
+        if off is None or off is _Outcome.WAIT:
+            return off
+        return await self._stop(op_id, step, _Stop(
+            DESTINATION_MOVED, f"the folder {folder} reads at {off}, not {path}; the file stays in "
+                               f"{found.position[0]}", found))
 
     async def _destination_off(self, folder: str, path: str) -> Union[None, _Outcome, str]:
         """Out of the queue: None while ``folder`` reads at ``path`` by its

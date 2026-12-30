@@ -301,8 +301,9 @@ class LedgerOp(Base):
     error_detail: Mapped[Optional[str]] = mapped_column(String)
     legacy_swap_id: Mapped[Optional[int]] = mapped_column(Integer)
     season_scope: Mapped[Optional[str]] = mapped_column(String)
-    """A ``legacy-fill``'s approved Season folder (``FillScope`` JSON):
-    every write of the op first reads it again; None for any other op."""
+    """The Season folder a PLACE may put files in, read again before it does:
+    a ``legacy-fill``'s (``FillScope`` JSON), or a tidy's (each folder's ID
+    to its path, ``op_kinds.folders_text``); None for any other op."""
     relocation: Mapped[Optional[str]] = mapped_column(String)
     """A ``relocate``'s from and to (``Relocation`` JSON, ``domain/relocate.py``);
     None for any other op."""

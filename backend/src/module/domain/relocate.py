@@ -76,9 +76,14 @@ class Relocation:
     slots: tuple[SlotMove, ...]
     clears_path_override: bool
     cleanup: Optional[str] = None
-    """None until the commit; then ``pending`` (``pending:<reason>`` after a
-    read that told nothing), ``trashed``, ``kept:<reason>`` or ``same_folder``.
-    The one field written after the commit."""
+    """None until the commit; then ``pending...`` while an old folder is
+    still to be looked at or read back (``services/relocate.py``
+    ``clean_old_folders``), ``trashed``, ``kept:<reason>`` or
+    ``same_folder``. Written after the commit, as ``show_folder_id``."""
+    show_folder_id: Optional[str] = None
+    """The old show folder, by its ID, when the title or the year changed:
+    noted before the Season folder in it goes to the trash, which is the last
+    read that tells it."""
 
     @property
     def moves_folder(self) -> bool:
@@ -118,6 +123,7 @@ class Relocation:
                             for s in raw["slots"]),
                 clears_path_override=bool(raw["clears_path_override"]),
                 cleanup=None if raw.get("cleanup") is None else str(raw["cleanup"]),
+                show_folder_id=None if raw.get("show_folder_id") is None else str(raw["show_folder_id"]),
             )
         except (ValueError, KeyError, TypeError, AttributeError):
             return None

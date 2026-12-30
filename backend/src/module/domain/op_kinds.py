@@ -18,6 +18,7 @@ alone does not give.
 
 from __future__ import annotations
 
+import json
 from collections.abc import Collection, Mapping, Sequence
 from dataclasses import dataclass
 from typing import Optional, Union
@@ -131,7 +132,9 @@ class KindRules:
 
     def destination(self, op: LedgerOp) -> Mapping[str, str]:
         """The folders, by ID, that must read at their path before a file
-        goes into one and before the op commits."""
+        goes into one and before the op counts it there: at its commit when
+        that is what makes its files count (``settles_relocation``), else at
+        each file's own step."""
         return {}
 
     def fill(self, op: LedgerOp, steps: Collection[Step], kinds: Mapping[int, FileKind]) -> Optional[Fill]:
@@ -164,10 +167,25 @@ class KindRules:
                 if s.activates(kinds[s.file_ref]) and s.state is not StepState.VERIFIED and s.to_parent_id]
 
 
+def folders_text(folders: Mapping[str, str]) -> str:
+    """The folders a tidy's PLACE puts files in, by ID, and their paths, as
+    its op keeps them (``ledger_op.season_scope``)."""
+    return json.dumps(dict(folders), ensure_ascii=False, sort_keys=True)
+
+
 class _Place(KindRules):
     kind = OpKind.PLACE
     projects_at_commit = True
     projects_at_rollback = True
+
+    def destination(self, op: LedgerOp) -> Mapping[str, str]:
+        """A tidy's Season folder and its ``.versions/``. None for an owner's
+        PLACE: a fill has its own check (``fill``), and the others put files
+        beside the official video, wherever its folder is. None either for a
+        tidy's op opened before it kept them."""
+        if OpTrigger(op.trigger) is not OpTrigger.AUTO or op.season_scope is None:
+            return {}
+        return json.loads(op.season_scope)
 
     def fill(self, op: LedgerOp, steps: Collection[Step], kinds: Mapping[int, FileKind]) -> Optional[Fill]:
         """A fill is a PLACE the owner started that moves a video under the
@@ -175,11 +193,12 @@ class _Place(KindRules):
         alone (``plan_subtitles``) or a video to ``.versions/`` only
         (``plan_shelve``), and a tidy's PLACE is ``auto``, before 9c184671 as
         now, so a fill of 9c184671 without ``season_scope`` is still told."""
+        if OpTrigger(op.trigger) is not OpTrigger.OWNER:
+            return None
         if op.season_scope is not None:
             return FillScope.read(op.season_scope) or NO_SCOPE
-        if OpTrigger(op.trigger) is OpTrigger.OWNER and any(
-                s.original and kinds.get(s.file_ref) is FileKind.VIDEO and s.to_placement is Placement.OFFICIAL
-                for s in steps):
+        if any(s.original and kinds.get(s.file_ref) is FileKind.VIDEO and s.to_placement is Placement.OFFICIAL
+               for s in steps):
             return NO_SCOPE
         return None
 

@@ -5,7 +5,8 @@ Tier 1 (mikan): MikanRef.mikan_bangumi_id → Series.mikan_bangumi_id
   - Miss → create new Series from MikanRef data
 
 Tier 2 (fallback): (normalized_title, season, cour_part) → Series
-  - Hit  → return existing (used when no MikanRef is available)
+  - Hit  → return existing (used when no MikanRef is available); a series
+    whose files are being moved is hit by its old and its new identity
 
 Tier 3 (pending_review): no match in tiers 1/2
   - Create new Series with pending_review=True

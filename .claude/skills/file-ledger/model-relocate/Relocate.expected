@@ -16,3 +16,8 @@ NeverCleaned fail
 NothingIntoMovedFolder pass
 CommittedInPlace pass
 NeverDestinationMoved fail
+TrashedReadsSo pass
+CommitCanBeSaved pass
+OneShowPerIdentity pass
+NeverTrashNotTaken fail
+NeverOldIdentityFree fail

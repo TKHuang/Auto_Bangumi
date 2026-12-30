@@ -1,0 +1,4 @@
+# Before 2026-12-30 an edit could move every file and then never be saved:
+# another show without a Mikan id had, or took meanwhile, the new identity.
+CommitCanBeSaved fail
+OneShowPerIdentity pass

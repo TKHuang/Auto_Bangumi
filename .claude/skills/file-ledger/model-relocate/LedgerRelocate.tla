@@ -14,7 +14,13 @@
    its path (a move into it and the commit first read it up its chain:
    destination_moved); the owner may retry or roll back a stopped op.
    After the commit, the cleanup trashes the old Season folder only when a
-   full walk finds no file in it. The executor keeps no memory between
+   full walk finds no file in it, and notes it trashed only once a read shows
+   it so (the trash may land late or never); the old show folder then goes
+   the same way. A series without a Mikan id is unique by its identity
+   (normalized title, season, cour): the series' row has the old one until
+   the commit, and the op's relocation holds the new one (series.py
+   get_by_fallback, identity_holder), so a feed item of either (Feed) finds
+   this series and never makes another. The executor keeps no memory between
    actions (a crash anywhere is a no-op): every decision reads the database
    (step states) and the cloud (loc).
 
@@ -34,6 +40,8 @@ CONSTANTS
     PER_FILE_COMP, \* strawman: the other kinds' compensations (KindRules), one step per file from its first step, later file first
     CLEAN_UNWALKED, \* strawman: the cleanup trashes the old Season folder without a full walk
     PREP_NEW_NAMES, \* strawman (before 9582763b): phase 1 names each file its new name in prepared/
+    IDENTITY_UNHELD, \* strawman (before 2026-12-30): the new identity is neither checked at the open nor held until the end
+    CLEAN_UNREAD,  \* strawman (before 2026-12-30, the old show folder): a sent trash is noted as done
     DEST_UNCHECKED  \* strawman (before a810299b): no read of the new Season folder's path before a move into it or the commit
 
 Files == IF SHELF_AND_SUB THEN {"V1", "S", "B"} ELSE {"V1", "V2"}
@@ -80,15 +88,17 @@ VARIABLES
     dropped,    \* the owner dropped a file
     tidied,     \* the tidy placed the new episode
     away,       \* the series' file the owner moved out of the library, or ""
-    cleanup,    \* the old Season folder: "none" "kept" "trashed"
+    cleanup,    \* what is noted of the old Season folder: "none" "sent" "kept" "trashed"
+    old,        \* that folder in the cloud: "live", "sent" (its trash is accepted), "gone"
+    other,      \* the identity another series was made with: "none" "old" "new"
     binned,     \* the files that were in the old Season folder when it was trashed
     newMoved,   \* the owner moved the new Season folder out of its path (by its ID, files and all)
     intoMoved   \* a move into the new Season folder was sent after it left its path
 
 vars == <<loc, inflight, step, comp, opState, stopCode, stopHolder, rule, keys, dropped, tidied, away,
-          cleanup, binned, newMoved, intoMoved>>
+          cleanup, old, other, binned, newMoved, intoMoved>>
 ops == <<step, comp, opState, stopCode, stopHolder, rule, keys>>
-world == <<dropped, tidied, away, cleanup, binned, newMoved, intoMoved>>
+world == <<dropped, tidied, away, cleanup, old, other, binned, newMoved, intoMoved>>
 
 All == Files \cup {"X", "T"}
 Absent == <<"", "">>
@@ -102,7 +112,7 @@ Init ==
     /\ stopCode = "" /\ stopHolder = ""
     /\ rule = "old" /\ keys = "old"
     /\ dropped = FALSE /\ tidied = FALSE /\ away = ""
-    /\ cleanup = "none" /\ binned = {}
+    /\ cleanup = "none" /\ old = "live" /\ other = "none" /\ binned = {}
     /\ newMoved = FALSE /\ intoMoved = FALSE
 
 HolderOf(p, f) == {g \in All \ {f} : loc[g] = p}
@@ -116,6 +126,7 @@ Unfinished == opState \in {"planned", "running", "needs_owner", "rolling_back"}
 \* The edit: preflight passed, op written with every step and its claims.
 Open ==
     /\ opState = "none"
+    /\ IDENTITY_UNHELD \/ other # "new"        \* 409 identity_taken
     /\ opState' = "planned"
     /\ IF FLIP_AT_OPEN THEN rule' = "new" /\ keys' = "new" ELSE UNCHANGED <<rule, keys>>
     /\ UNCHANGED <<loc, inflight, step, comp, stopCode, stopHolder>> /\ UNCHANGED world
@@ -166,7 +177,7 @@ Work ==
             /\ UNCHANGED <<opState, stopCode, stopHolder>>
     /\ intoMoved' = (intoMoved \/ (step'[Next1] = "sent" /\ step[Next1] = "pending" /\ newMoved
                                    /\ IntoNew(Forward[Next1].to)))
-    /\ UNCHANGED <<loc, comp, rule, keys>> /\ UNCHANGED <<dropped, tidied, away, cleanup, binned, newMoved>>
+    /\ UNCHANGED <<loc, comp, rule, keys>> /\ UNCHANGED <<dropped, tidied, away, cleanup, old, other, binned, newMoved>>
 
 \* PikPak runs an accepted move; onto a taken name it lands as "(1)".
 Land(f) ==
@@ -184,11 +195,13 @@ Unconfirmed(f) ==
     /\ Stop("write_unconfirmed", "")
     /\ UNCHANGED <<loc, inflight, step, comp, rule, keys>> /\ UNCHANGED world
 
-\* The commit turn: every step verified; the rule and every slot key flip together.
+\* The commit turn: every step verified; the rule and every slot key flip
+\* together. The database refuses an identity another series has.
 Commit ==
     /\ opState = "running"
     /\ \A i \in 1..N : step[i] = "verified"
     /\ DEST_UNCHECKED \/ ~newMoved
+    /\ other # "new"
     /\ opState' = "committed"
     /\ rule' = "new" /\ keys' = "new"
     /\ UNCHANGED <<loc, inflight, step, comp, stopCode, stopHolder>> /\ UNCHANGED world
@@ -275,7 +288,7 @@ Drop ==
     /\ ~dropped /\ opState \in {"planned", "running", "needs_owner"}
     /\ \E f \in Files : HolderOf(NewPos(f), "X") = {} /\ loc' = [loc EXCEPT !["X"] = NewPos(f)]
     /\ dropped' = TRUE
-    /\ UNCHANGED <<inflight>> /\ UNCHANGED ops /\ UNCHANGED <<tidied, away, cleanup, binned, newMoved, intoMoved>>
+    /\ UNCHANGED <<inflight>> /\ UNCHANGED ops /\ UNCHANGED <<tidied, away, cleanup, old, other, binned, newMoved, intoMoved>>
 
 \* The owner moves one of the series' files out of the library before the
 \* commit (no move of it in flight: PikPak would then land that move after).
@@ -285,7 +298,7 @@ MoveAway ==
         /\ inflight[f] = <<>>
         /\ loc' = [loc EXCEPT ![f] = AwayPos(f)]
         /\ away' = f
-    /\ UNCHANGED <<inflight>> /\ UNCHANGED ops /\ UNCHANGED <<dropped, tidied, cleanup, binned, newMoved, intoMoved>>
+    /\ UNCHANGED <<inflight>> /\ UNCHANGED ops /\ UNCHANGED <<dropped, tidied, cleanup, old, other, binned, newMoved, intoMoved>>
 
 \* The owner moves the new Season folder, files and all, out of the path the
 \* edit names before the commit (no move into it in flight).
@@ -293,7 +306,7 @@ MoveNew ==
     /\ ~newMoved /\ Unfinished
     /\ \A f \in Files : ~IntoNew(inflight[f])
     /\ newMoved' = TRUE
-    /\ UNCHANGED <<loc, inflight, intoMoved>> /\ UNCHANGED ops /\ UNCHANGED <<dropped, tidied, away, cleanup, binned>>
+    /\ UNCHANGED <<loc, inflight, intoMoved>> /\ UNCHANGED ops /\ UNCHANGED <<dropped, tidied, away, cleanup, old, other, binned>>
 
 \* The tidy places a new episode into the Season folder the rule names now.
 TidyPlace ==
@@ -303,21 +316,46 @@ TidyPlace ==
        /\ HolderOf(p, "T") = {}
        /\ loc' = [loc EXCEPT !["T"] = p]
     /\ tidied' = TRUE
-    /\ UNCHANGED <<inflight>> /\ UNCHANGED ops /\ UNCHANGED <<dropped, away, cleanup, binned, newMoved, intoMoved>>
+    /\ UNCHANGED <<inflight>> /\ UNCHANGED ops /\ UNCHANGED <<dropped, away, cleanup, old, other, binned, newMoved, intoMoved>>
 
 \* After the commit (clean_old_folders): a full walk of the old Season folder,
-\* .versions/ too; empty, it goes to the trash, else it is kept for good.
+\* .versions/ too; empty, its trash is noted as sent, then sent once; else it
+\* is kept for good. A read then says how it ended: still live, it is kept.
 InOld == {g \in All : loc[g][1] \in {Old, OldShelf}}
 Clean ==
     /\ opState = "committed" /\ cleanup = "none" /\ ~SAME_FOLDER
     /\ IF CLEAN_UNWALKED \/ InOld = {}
-       THEN cleanup' = "trashed" /\ binned' = InOld
-       ELSE cleanup' = "kept" /\ UNCHANGED binned
-    /\ UNCHANGED <<loc, inflight>> /\ UNCHANGED ops /\ UNCHANGED <<dropped, tidied, away, newMoved, intoMoved>>
+       THEN cleanup' = "sent" /\ old' = "sent"
+       ELSE cleanup' = "kept" /\ UNCHANGED old
+    /\ UNCHANGED <<loc, inflight>> /\ UNCHANGED ops
+    /\ UNCHANGED <<dropped, tidied, away, other, binned, newMoved, intoMoved>>
+
+LandTrash ==
+    /\ old = "sent"
+    /\ old' = "gone" /\ binned' = InOld
+    /\ UNCHANGED <<loc, inflight>> /\ UNCHANGED ops
+    /\ UNCHANGED <<dropped, tidied, away, cleanup, other, newMoved, intoMoved>>
+
+ReadTrash ==
+    /\ cleanup = "sent"
+    /\ cleanup' = IF old = "gone" \/ CLEAN_UNREAD THEN "trashed" ELSE "kept"
+    /\ UNCHANGED <<loc, inflight>> /\ UNCHANGED ops
+    /\ UNCHANGED <<dropped, tidied, away, old, other, binned, newMoved, intoMoved>>
+
+\* A feed item of an identity (resolve_series_for_rss): the series that has
+\* it, or is being moved to it, is found; else another series is made. An
+\* offset edit leaves the identity as it is.
+Feed ==
+    /\ other = "none" /\ ~SAME_FOLDER
+    /\ \E id \in {"old", "new"} \ {rule} :
+        /\ IDENTITY_UNHELD \/ ~Unfinished
+        /\ other' = id
+    /\ UNCHANGED <<loc, inflight>> /\ UNCHANGED ops
+    /\ UNCHANGED <<dropped, tidied, away, cleanup, old, binned, newMoved, intoMoved>>
 
 Next ==
     \/ Open \/ Start \/ Work \/ Commit \/ HoldCommit \/ Retry \/ Rollback \/ CompWork \/ RetryComp \/ RolledBack
-    \/ Drop \/ MoveAway \/ MoveNew \/ TidyPlace \/ Clean
+    \/ Drop \/ MoveAway \/ MoveNew \/ TidyPlace \/ Clean \/ LandTrash \/ ReadTrash \/ Feed
     \/ \E f \in Files : Land(f) \/ Unconfirmed(f)
 
 Spec == Init /\ [][Next]_vars
@@ -352,6 +390,15 @@ MovedNeverFollowed == away # "" => loc[away] = AwayPos(away)
 \* The cleanup trashes the old Season folder only when no file is in it.
 CleanOnlyEmpty == binned = {}
 
+\* The owner is told the old folder went to the trash only when it did.
+TrashedReadsSo == cleanup = "trashed" => old = "gone"
+
+\* A move whose files are all in place can always be saved: no other show has
+\* taken the identity it needs. No two shows ever have one identity.
+CommitCanBeSaved ==
+    ~(opState = "running" /\ (\A i \in 1..N : step[i] = "verified") /\ other = "new")
+OneShowPerIdentity == other # rule
+
 \* No move goes into the new Season folder once it left the path the edit
 \* names, and the op never commits with it there.
 NothingIntoMovedFolder == ~intoMoved
@@ -364,6 +411,8 @@ NeverNameTaken == ~(opState = "needs_owner" /\ stopCode = "name_taken")
 NeverMovedElsewhere == ~(opState = "needs_owner" /\ stopCode = "moved_elsewhere")
 NeverUnconfirmed == ~(opState = "needs_owner" /\ stopCode = "write_unconfirmed")
 NeverCleaned == cleanup # "trashed"
+NeverTrashNotTaken == ~(cleanup = "kept" /\ old = "sent")
+NeverOldIdentityFree == ~(opState = "committed" /\ other = "old")
 NeverDestinationMoved == ~(opState = "needs_owner" /\ stopCode = "destination_moved")
 
 =============================================================================

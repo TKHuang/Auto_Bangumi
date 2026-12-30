@@ -38,6 +38,7 @@ Rules: the module docstring of `backend/src/module/services/inbox.py`. Model: `f
 
 Rules: the module docstrings of `backend/src/module/services/tidy.py` and `backend/src/module/services/ledger_executor.py`. Models: `file-ledger` (`LedgerPlace`, `LedgerDone`).
 
+- The tidy makes episode slots and opens the PLACE in one turn, after it read the attempt and its rule again there. Never create or name a slot from values read in an earlier turn.
 - While an op waits `write_unconfirmed`, never move its files in PikPak and never put the old video back by hand. The queued write may still run: it can take a file out of the Season folder later, or land a second video beside the one put back.
 - Accepted gap: such an op stays stopped until its file reads gone for good. Closing it any other way needs proof that PikPak will never run the write: a terminal state of `batchMove`'s `task_id`, or that PikPak drops a move whose file left its source folder. Neither was probed.
 - Accepted gap: before that stop, a file someone moves to exactly where its open write goes is taken for the landing.

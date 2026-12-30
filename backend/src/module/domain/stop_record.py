@@ -82,11 +82,12 @@ approved Season folder (``ledger_op.season_scope`` empty or unreadable: an
 op of the unreleased 9c184671): no new write is ever sent for it, a retry
 stops the same way, and nothing guesses the scope from the folder now."""
 DESTINATION_MOVED = "destination_moved"
-"""A RELOCATE's stop code: a folder the op puts files in (the new Season
-folder or its ``.versions/``), read by its ID up its chain, is no longer at
-the path the edit names (``Relocation.destination``). No file is moved into
-it and the op does not commit; the owner puts the folder back and retries,
-or rolls the op back."""
+"""A RELOCATE's or a tidy's PLACE's stop code: a folder the op puts files in
+(the Season folder or its ``.versions/``), read by its ID up its chain, is no
+longer at the path it was chosen by (``KindRules.destination``). No file is
+moved into it. One that landed there meanwhile does not count: the RELOCATE
+does not commit, the PLACE's step is not verified. The owner puts the folder
+back and retries, or rolls the RELOCATE back, or discards the PLACE."""
 
 # The writes of a step
 

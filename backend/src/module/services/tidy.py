@@ -42,9 +42,15 @@ video left to place is done.
    episode one video takes the official name (uncensored first), the
    release's other videos go to ``.versions/<official> - <label><ext>``,
    each with its own member; the official video's subtitles follow, never
-   required. The op, its members and its official names are written in
-   one turn (``LedgerExecutor.open_op``), then ``LedgerExecutor.run`` moves
-   the files.
+   required. The slots, the op, its members and its official names are
+   written in one turn, then ``LedgerExecutor.run`` moves the files.
+
+That turn first reads the attempt and its rule again, as the tidy does
+before it makes a folder: when anything of them is not what the plan was
+made from (the owner edited the title, season, year or offset, the torrent
+went to another card), nothing is written and the next pass starts over.
+The op keeps its Season folder's path, which the executor reads again before
+a file goes in and before it counts there.
 
 A file is tidied only while it is still under its attempt's inbox folder:
 the owner may move the download's folder, with its files, out of the inbox
@@ -64,6 +70,7 @@ from __future__ import annotations
 
 import logging
 import posixpath
+from collections import Counter
 from collections.abc import AsyncIterator, Collection, Mapping
 from contextlib import asynccontextmanager
 from dataclasses import dataclass, field
@@ -120,8 +127,14 @@ from module.domain.models.episode_version import (
     MemberFileState,
     SlotMember,
 )
-from module.domain.models.ledger import CloudFile, DownloadAttempt, OfficialTarget
+from module.domain.models.ledger import (
+    CloudFile,
+    DownloadAttempt,
+    LedgerOp,
+    OfficialTarget,
+)
 from module.domain.models.torrent import Torrent
+from module.domain.op_kinds import folders_text
 from module.domain.value_objects import EpisodeFile, EpisodeType, folder_contains
 from module.repositories.bangumi import BangumiRepository
 from module.repositories.episode_version import EpisodeVersionRepository, release_facts
@@ -308,28 +321,27 @@ class TidyService:
         if any(not isinstance(n, Special) and n + context.offset <= 0 for n in numbers):
             return await self._problem(context, episodes, AttemptProblem.AMBIGUOUS_EPISODE,
                                        f"the rule's offset {context.offset} puts an episode at or below 0")
-        async with self._turn():
-            if context.series_id in await relocating_series(self.session):
-                return None
-            slots = await self._slots(context, numbers)
-        classification = classify(slots)
-        if classification.problem is not None:
-            return await self._problem(context, classification)
         async with downloader_lane():
-            season_id = await self.drive.ensure_folder(clean_cloud_path(context.save_path))
-            versions_id, shelf_taken = await self._versions(context, classification, slots)
             async with self._turn():
-                result = await self._open(context, classification, slots, season_id, versions_id, shelf_taken,
+                if await self._read(attempt_id, context.held) != context:
+                    return None
+            season_id = await self.drive.ensure_folder(clean_cloud_path(context.save_path))
+            versions_id, shelf_taken = await self._versions(context, episodes)
+            async with self._turn():
+                if await self._read(attempt_id, context.held) != context:
+                    return None
+                classification = classify(await self._slots(context, numbers))
+                result = await self._open(context, classification, season_id, versions_id, shelf_taken,
                                           chosen, collection=collection)
-            if result is not None and result.op_id is not None:
+            if result.op_id is not None:
                 result.op_state = await self.executor.run(result.op_id)
-            for slot_id, member_id in (result.upgrades if result is not None else []):
+            for slot_id, member_id in result.upgrades:
                 decision = await self.ops.replace(slot_id, member_id, None, trigger=OpTrigger.AUTO,
                                                   classification=classification)
                 result.upgraded[slot_id] = decision
                 logger.info("[tidy] attempt %s: slot %s upgrades by itself: %s %s", attempt_id, slot_id,
                             decision.result.value, decision.code or "")
-        if result is not None and result.waiting_slots:
+        if result.waiting_slots:
             await self.legacy.audit_arrivals(result.waiting_slots)
         return result
 
@@ -436,11 +448,11 @@ class TidyService:
             slots[number] = slot.id
         return slots
 
-    async def _versions(self, context: _Context, classification: Classification,
-                        slots: dict) -> tuple[str, frozenset[str]]:
+    async def _versions(self, context: _Context, episodes: Classification) -> tuple[str, frozenset[str]]:
         """The ``.versions/`` folder and the names in it, when an episode of
         the attempt has more than one video; else no folder."""
-        if not any(len(classification.videos_of(slot_id)) > 1 for slot_id in slots.values()):
+        videos = Counter(v.episode for v in episodes.verdicts if v.kind is FileKind.VIDEO)
+        if max(videos.values()) < 2:
             return "", frozenset()
         folder = await self.drive.ensure_folder(f"{clean_cloud_path(context.save_path)}/{VERSIONS_FOLDER}")
         listing = await self.drive.children(folder)
@@ -448,14 +460,11 @@ class TidyService:
             raise DriveError(f"{folder} is not listed in full")
         return folder, frozenset(entry.name for _, entry in listing.entries)
 
-    async def _open(self, context: _Context, classification: Classification, slots: dict, season_id: str,
+    async def _open(self, context: _Context, classification: Classification, season_id: str,
                     versions_id: str, shelf_taken: frozenset[str],
-                    chosen: Optional[Mapping[int, int]] = None, *, collection: bool = False) -> Optional[TidyResult]:
-        """Inside one turn: what each episode is now, the waiting files'
-        members, then the PLACE op with its members and names."""
-        fresh = await self._read(context.attempt_id, context.held)
-        if fresh is None or {f.id for f in fresh.files} != {f.id for f in context.files}:
-            return None
+                    chosen: Optional[Mapping[int, int]] = None, *, collection: bool = False) -> TidyResult:
+        """Inside the turn that made the slots: what each episode is now, the
+        waiting files' members, then the PLACE op with its members and names."""
         by_slot: dict[int, list[EpisodeVerdict]] = {}
         for v in classification.verdicts:
             if v.slot_id is not None:
@@ -466,9 +475,7 @@ class TidyService:
         for slot_id in sorted(by_slot):
             if not any(v.kind is FileKind.VIDEO for v in by_slot[slot_id]):
                 continue
-            slot = await self.session.get(EpisodeSlot, slot_id, populate_existing=True)
-            if slot is None:
-                return None
+            slot = await self.session.get_one(EpisodeSlot, slot_id, populate_existing=True)
             if slot.op_id is not None:
                 logger.info("[tidy] attempt %s: op %s is changing slot %s; its files wait for the next pass",
                             context.attempt_id, slot.op_id, slot_id)
@@ -497,8 +504,16 @@ class TidyService:
         if any(s.to_parent == "" for s in plan.steps):
             raise DriveError(f"attempt {context.attempt_id}: a step needs a .versions folder that was not made")
 
-        async def members(_repo: LedgerRepository, _op_id: int) -> bool:
+        season_path = clean_cloud_path(context.save_path)
+        folders = {season_id: season_path}
+        if versions_id:
+            folders[versions_id] = f"{season_path}/{VERSIONS_FOLDER}"
+
+        async def members(_repo: LedgerRepository, op_id: int) -> bool:
             await self._members(context, plan, classification)
+            await self.session.execute(
+                update(LedgerOp).where(LedgerOp.id == op_id).values(season_scope=folders_text(folders))
+                .execution_options(synchronize_session=False))
             return True
 
         try:

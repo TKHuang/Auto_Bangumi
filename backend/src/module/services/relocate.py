@@ -7,7 +7,12 @@ once (``domain/relocate.py``, ``docs/agents/series-and-season.md``).
 Until that turn every reader (the version center, the season scope of an
 old video the owner bound, the card's counts) sees the show as it was; from
 it, as the edit made it. A rollback never changed the rule, so it only puts
-the slots' official names and targets back."""
+the slots' official names and targets back.
+
+From the turn that opens the op to the one that ends it, the show has its old
+identity (its row) and the new one (the op's ``relocation``): an edit of
+another show to either is refused, and a feed item of either finds this show
+(``SeriesRepository.get_by_fallback``)."""
 
 from __future__ import annotations
 
@@ -63,14 +68,12 @@ from module.domain.relocate import (
 )
 from module.domain.value_objects import ResponseModel, folder_below, gen_root_path
 from module.repositories.bangumi import BangumiPatch, BangumiRepository, SeriesPatch
-from module.repositories.ledger import LedgerRepository
-from module.repositories.series import SeriesRepository
+from module.repositories.ledger import LedgerRepository, LedgerWriteLost
+from module.repositories.series import SeriesRepository, identity_with
 from module.services.downloader.cloud_drive import CloudDrive, DriveError
 from module.services.legacy_scope import folder_chain
 
 logger = logging.getLogger(__name__)
-
-_OPEN = (OpState.PLANNED, OpState.RUNNING, OpState.PLACED, OpState.NEEDS_OWNER, OpState.ROLLING_BACK)
 
 
 async def open_relocations(session: AsyncSession) -> dict[int, tuple[LedgerOp, Relocation]]:
@@ -79,17 +82,7 @@ async def open_relocations(session: AsyncSession) -> dict[int, tuple[LedgerOp, R
     from module.conf import settings
     from module.services.ledger_runtime import ledger_enabled
 
-    if not ledger_enabled(settings):
-        return {}
-    ops = (await session.execute(
-        select(LedgerOp).where(LedgerOp.kind == OpKind.RELOCATE, LedgerOp.state.in_(_OPEN))
-        .order_by(LedgerOp.id))).scalars()
-    found: dict[int, tuple[LedgerOp, Relocation]] = {}
-    for op in ops:
-        rel = Relocation.read(op.relocation)
-        if rel is not None:
-            found[rel.series_id] = (op, rel)
-    return found
+    return await SeriesRepository(session).moving() if ledger_enabled(settings) else {}
 
 
 async def relocating_series(session: AsyncSession) -> frozenset[int]:
@@ -174,11 +167,19 @@ async def commit_relocation(session: AsyncSession, op: LedgerOp, rel: Relocation
     """Inside the turn that commits the op (it is ``committed`` already):
     the slots take their new keys and names, the series and the card the
     edit, and every record that names the old Season folder the new one.
-    Each write is derived from ``rel``, so a rerun writes the same."""
+    Each write is derived from ``rel``, so a rerun writes the same. An op
+    opened before its new identity was held for it may find it another
+    show's: that write can never be made, so the op stops for the owner, who
+    rolls it back."""
+    series = await session.get_one(Series, rel.series_id, populate_existing=True)
+    holder = await SeriesRepository(session).identity_holder(series, rel.dst.title, rel.dst.season)
+    if holder is not None:
+        raise LedgerWriteLost(f"series {holder.id} already is {rel.dst.title!r} season {rel.dst.season}")
+    normalized, season, cour = identity_with(series, rel.dst.title, rel.dst.season)
     await _rekey(session, rel.slots, rel.dst.season, to=True)
     await _targets(session, op.account_key, rel, to=True)
-    series_values = {"canonical_title": rel.dst.title, "season": rel.dst.season, "year": rel.dst.year,
-                     "root_path": rel.dst.root_path}
+    series_values = {"canonical_title": rel.dst.title, "normalized_title": normalized, "season": season,
+                     "cour_part": cour, "year": rel.dst.year, "root_path": rel.dst.root_path}
     await session.execute(update(Series).where(Series.id == rel.series_id).values(**series_values)
                           .execution_options(synchronize_session=False))
     card_values: dict = {"offset": rel.dst.offset}
@@ -339,8 +340,11 @@ class RelocateService:
         except (DriveError, TimeoutError) as e:
             logger.warning("[relocate] bangumi %s: the new folder could not be made or read: %s", row.id, e)
             return _refusal("drive_error", 502,
-                            f"PikPak could not be read or written now ({e}); nothing was changed. Apply again.",
-                            "云端暂时无法读写，什么都没有改，请再按一次。")
+                            f"PikPak could not be read or written now ({e}); nothing was saved and no file was "
+                            "moved. An empty new Season folder may be left in PikPak; the next Apply uses it. "
+                            "Apply again.",
+                            "云端暂时无法读写，修改未保存，也没有搬动任何文件。云端可能留下一个新的空文件夹，"
+                            "再次保存时会用到它。请再保存一次。")
         if isinstance(dst, ResponseModel):
             return dst
         return await self._open(row, edit, survey, dst, columns, series_fields)
@@ -393,7 +397,17 @@ class RelocateService:
         if edit.title != series.canonical_title or edit.year != series.year:
             dst_root = gen_root_path(self.library_path, edit.title, edit.year)
         if edit.moves_location:
-            if await SeriesRepository(self.session).holds_folder(dst_root, edit.season, other_than=series.id):
+            repo = SeriesRepository(self.session)
+            holder = await repo.identity_holder(series, edit.title, edit.season)
+            if holder is not None:
+                return _refusal(
+                    "identity_taken", 409,
+                    f"Another show (now saved to {holder.root_path}) already has the title {edit.title} and season "
+                    f"{edit.season}, or is being moved to them, so {row.title} was not saved. Pick another title "
+                    "or season.",
+                    f"另一部番剧（目前保存在 {holder.root_path}）已经使用标题 {edit.title} 和第 {edit.season} 季，"
+                    f"或正在改成它们，因此 {row.title} 的修改未保存。请换一个标题或季度。")
+            if await repo.holds_folder(dst_root, edit.season, other_than=series.id):
                 return self._folder_taken(row, f"{dst_root}/Season {edit.season}")
             dst_season_path = clean_cloud_path(f"{dst_root}/Season {edit.season}")
         else:
@@ -466,6 +480,8 @@ class RelocateService:
         """No file of the show is in the library: the rule, the series and
         the slots' keys and names change in this turn, nothing in the cloud."""
         fields = dict(series_fields)
+        if "canonical_title" in fields:
+            fields["normalized_title"], _, fields["cour_part"] = identity_with(row.series, edit.title, edit.season)
         if {"canonical_title", "year"} & set(fields) and survey.dst_root != row.series.root_path:
             fields["root_path"] = survey.dst_root
         if not await BangumiRepository(self.session).update_if_unchanged(
@@ -586,6 +602,13 @@ class RelocateService:
 CLEANUP_PER_TICK = 5
 """Old Season folders ``clean_old_folders`` looks at in one ledger tick."""
 TRASH_SENT = "pending:trash_sent"
+"""The old Season folder's trash was sent, or is about to be: only read it."""
+SHOW_FOLDER = "pending:show_folder"
+"""The old Season folder reads trashed; the old show folder is next."""
+SHOW_TRASH_SENT = "pending:show_trash_sent"
+"""``TRASH_SENT`` of the old show folder."""
+_REACHED = frozenset({TRASH_SENT, SHOW_FOLDER, SHOW_TRASH_SENT})
+"""How far a cleanup got: a pass that could tell nothing leaves it there."""
 
 
 async def clean_old_folders(session: AsyncSession, drive: CloudDrive, *, library_path: str,
@@ -601,8 +624,9 @@ async def clean_old_folders(session: AsyncSession, drive: CloudDrive, *, library
     ID up its chain) is the owner's now and kept (``kept:moved``). A trash
     is sent once: once ``pending:trash_sent`` is written, only reads follow,
     and a read that cannot tell (not visible, a drive error) keeps that
-    state. When the title or the year changed, the old show folder goes the
-    same way once it is empty and still reads at the old show path."""
+    state. When the title or the year changed, the old show folder then goes
+    the same way by its own ID and its own states (``pending:show_...``),
+    and the end tells both: ``trashed (old show folder trashed)``."""
     async with serialized(session):
         rows = (await session.execute(
             select(LedgerOp).where(LedgerOp.kind == OpKind.RELOCATE, LedgerOp.state == OpState.COMMITTED,
@@ -613,51 +637,76 @@ async def clean_old_folders(session: AsyncSession, drive: CloudDrive, *, library
         await session.commit()
     library = clean_cloud_path(library_path)
     for op_id, rel in due:
-        try:
-            async with downloader_lane():
-                outcome = await _clean(session, drive, library, op_id, rel)
-        except DriveError as e:
-            outcome = f"pending:drive_error ({e})"
-        async with serialized(session):
-            op = await session.get(LedgerOp, op_id, populate_existing=True)
-            now = Relocation.read(op.relocation) if op is not None else None
-            if now is not None and now.cleanup in (rel.cleanup, TRASH_SENT):
-                if now.cleanup == TRASH_SENT and outcome.startswith("pending"):
-                    outcome = TRASH_SENT
-                op.relocation = now.with_cleanup(outcome).text()
-            await session.commit()
-        logger.info("[relocate] op %s: the old folder %s: %s", op_id, rel.src.season_path, outcome)
+        cleanup = _Cleanup(session, drive, library, op_id, rel)
+        async with downloader_lane():
+            try:
+                outcome = await cleanup.run()
+            except DriveError as e:
+                outcome = f"pending:drive_error ({e})"
+            if not outcome.startswith("pending") or cleanup.rel.cleanup not in _REACHED:
+                await cleanup.note(outcome)
+        logger.info("[relocate] op %s: the old folder %s: %s", op_id, rel.src.season_path, cleanup.rel.cleanup)
 
 
-async def _clean(session: AsyncSession, drive: CloudDrive, library: str, op_id: int, rel: Relocation) -> str:
-    folder = rel.src.season_folder_id
-    found = await drive.stat(folder)
-    if found.seen is Seen.NOT_VISIBLE:
-        return "pending:not_visible"
-    if found.seen in (Seen.TRASHED, Seen.CONFIRMED_GONE):
-        return "trashed" + await _clean_root(drive, library, rel, None)
-    if rel.cleanup == TRASH_SENT:
-        return "kept:trash_not_taken"
-    parent = found.entry.parent_id if found.entry is not None else None
-    async with serialized(session):
-        held = await session.scalar(select(CloudFile.id).where(
-            CloudFile.seen_parent_id == folder,
-            CloudFile.placement.in_([Placement.OFFICIAL, Placement.SHELF])).limit(1))
-        await session.commit()
-    if held is not None:
-        return "kept:in_ledger"
-    verdict = await _empty(drive, library, folder, rel.src.season_path)
-    if verdict is not None:
-        return verdict
-    async with serialized(session):
-        op = await session.get(LedgerOp, op_id, populate_existing=True)
-        op.relocation = rel.with_cleanup(TRASH_SENT).text()
-        await session.commit()
-    await drive.trash(folder)
-    after = await drive.stat(folder)
-    if after.seen not in (Seen.TRASHED, Seen.CONFIRMED_GONE):
-        return TRASH_SENT
-    return "trashed" + await _clean_root(drive, library, rel, parent)
+class _Cleanup:
+    """The cleanup after one RELOCATE, in the downloader lane. ``rel`` is the
+    op's relocation as it is stored: each state is written before the call it
+    allows, so a pass after a crash goes on from there."""
+
+    def __init__(self, session: AsyncSession, drive: CloudDrive, library: str, op_id: int, rel: Relocation):
+        self.session = session
+        self.drive = drive
+        self.library = library
+        self.op_id = op_id
+        self.rel = rel
+
+    async def note(self, cleanup: str, **values: Any) -> None:
+        self.rel = replace(self.rel, cleanup=cleanup, **values)
+        async with serialized(self.session):
+            await self.session.execute(update(LedgerOp).where(LedgerOp.id == self.op_id)
+                                       .values(relocation=self.rel.text())
+                                       .execution_options(synchronize_session=False))
+            await self.session.commit()
+
+    async def run(self) -> str:
+        src = self.rel.src
+        if self.rel.cleanup not in (SHOW_FOLDER, SHOW_TRASH_SENT):
+            season = await self._trash(src.season_folder_id, src.season_path, TRASH_SENT)
+            if season != "trashed" or self.rel.show_folder_id is None:
+                return season
+            await self.note(SHOW_FOLDER)
+        show = await self._trash(self.rel.show_folder_id, src.root_path, SHOW_TRASH_SENT)
+        return show if show.startswith("pending") else f"trashed (old show folder {show})"
+
+    async def _trash(self, folder: str, path: str, sent: str) -> str:
+        """``trashed`` once ``folder`` reads trashed or gone; else why it is
+        kept, or ``pending...``. ``sent`` is noted before its trash is sent,
+        and only reads follow it."""
+        found = await self.drive.stat(folder)
+        if found.seen is Seen.NOT_VISIBLE:
+            return "pending:not_visible"
+        if found.seen in (Seen.TRASHED, Seen.CONFIRMED_GONE):
+            return "trashed"
+        if self.rel.cleanup == sent:
+            return "kept:trash_not_taken"
+        async with serialized(self.session):
+            held = await self.session.scalar(select(CloudFile.id).where(
+                CloudFile.seen_parent_id == folder,
+                CloudFile.placement.in_([Placement.OFFICIAL, Placement.SHELF])).limit(1))
+            await self.session.commit()
+        if held is not None:
+            return "kept:in_ledger"
+        verdict = await _empty(self.drive, self.library, folder, path)
+        if verdict is not None:
+            return verdict
+        noted = {}
+        if sent == TRASH_SENT and clean_cloud_path(self.rel.src.root_path) != clean_cloud_path(
+                self.rel.dst.root_path):
+            noted["show_folder_id"] = found.entry.parent_id
+        await self.note(sent, **noted)
+        await self.drive.trash(folder)
+        after = await self.drive.stat(folder)
+        return "trashed" if after.seen in (Seen.TRASHED, Seen.CONFIRMED_GONE) else sent
 
 
 async def _empty(drive: CloudDrive, library: str, folder: str, path: str) -> Optional[str]:
@@ -679,14 +728,3 @@ async def _empty(drive: CloudDrive, library: str, folder: str, path: str) -> Opt
         shown = ", ".join(files[:3]) + (", ..." if len(files) > 3 else "")
         return f"kept:not_empty ({len(files)} files: {shown})"
     return None
-
-
-async def _clean_root(drive: CloudDrive, library: str, rel: Relocation, parent: Optional[str]) -> str:
-    """When the show's folder changed too: its old folder, once empty."""
-    if parent is None or clean_cloud_path(rel.src.root_path) == clean_cloud_path(rel.dst.root_path):
-        return ""
-    verdict = await _empty(drive, library, parent, rel.src.root_path)
-    if verdict is not None:
-        return f" (old show folder {verdict})"
-    await drive.trash(parent)
-    return " (old show folder trashed)"

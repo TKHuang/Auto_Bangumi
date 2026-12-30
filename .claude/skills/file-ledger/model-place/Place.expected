@@ -17,3 +17,7 @@ KeptIsTheHolder pass
 KeptAfterDiscard pass
 KeptHolderHasExit pass
 NeverKept fail
+NamedByTheRuleAsItIs pass
+NothingCountsInAMovedFolder pass
+NeverEdited fail
+NeverLandedInAMovedFolder fail

@@ -633,6 +633,24 @@ describe('a stopped relocate on the op card', () => {
     );
     expect(card.find('[data-testid="op-discard"]').exists()).toBe(false);
   });
+
+  it('says of a moved Season folder only what this operation can answer', () => {
+    const reasonOf = (op: WaitingOp) =>
+      mount(LedgerOpCard, {
+        global: { plugins: [useMyI18n().i18n] },
+        props: { op },
+      })
+        .get('[data-testid="op-reason"]')
+        .text();
+    const error_code = 'destination_moved';
+    const move = reasonOf(relocateStop({ error_code }));
+    const place = reasonOf(
+      seasonStop({ kind: 'place', error_code, actions: ['retry'] })
+    );
+    expect(move).toContain('把文件搬回原处');
+    expect(place).toContain('请把文件夹放回原处，再按“重试”');
+    expect(place).not.toContain('搬回');
+  });
 });
 
 describe('a write no read could prove before the stop', () => {

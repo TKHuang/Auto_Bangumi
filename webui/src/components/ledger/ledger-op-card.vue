@@ -87,6 +87,9 @@ const reason = computed(() => {
   const code = props.op.error_code;
   if (!code) return t('ledger.code.unknown', { code: '—' });
   if (heldInRecovery.value) return t('ledger.code.left_confirmed_season_held');
+  if (relocate.value && code === 'destination_moved') {
+    return t('ledger.code.destination_moved_relocate');
+  }
   return KNOWN_CODES.has(code)
     ? t(`ledger.code.${code}`)
     : t('ledger.code.unknown', { code });
