@@ -58,7 +58,7 @@ def _slow_downloader(in_flight: asyncio.Event):
         await asyncio.sleep(DELAY)
         return True
 
-    dl.add_torrents.side_effect = add
+    dl.add_torrent.side_effect = add
     dl.held_hashes.return_value = set()
     dl.torrents_info.return_value = []
     return dl
@@ -116,7 +116,7 @@ async def test_the_webui_never_waits_for_a_slow_downloader(db_session):
         await ui
 
     assert result.ok
-    assert dl.add_torrents.await_count == FEEDS
+    assert dl.add_torrent.await_count == FEEDS
     summary = ", ".join(
         f"{name} max {max(times) * 1000:.0f} ms over {len(times)}" for name, times in waits.items()
     )

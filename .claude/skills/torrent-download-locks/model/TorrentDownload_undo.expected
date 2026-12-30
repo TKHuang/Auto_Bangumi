@@ -1,5 +1,6 @@
 TypeOK pass
 RemovedOrStillOwed pass
+EarlierAddIsKnown pass
 DownloadedMeansInDownloader pass
 RemovalSparesNewDownload pass
 TaskRecordedWhereItIs pass

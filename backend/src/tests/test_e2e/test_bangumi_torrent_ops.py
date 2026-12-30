@@ -86,7 +86,7 @@ class TestReDownload:
 
             resp = client.post(f"/api/v1/bangumi/torrent/download?torrent_id={torrent_id}")
             assert resp.status_code == 200
-            mock_dl.add_torrents.assert_called()
+            mock_dl.add_torrent.assert_called()
         else:
             pytest.skip("No torrent records created by RSS")
 
@@ -168,8 +168,8 @@ class TestReDownload:
 
         resp = client.post(f"/api/v1/bangumi/torrent/download?torrent_id={torrent_id}")
         assert resp.status_code == 200
-        mock_dl.add_torrents.assert_called()
-        assert "Path Drift Test Title" in mock_dl.add_torrents.call_args.kwargs["save_path"]
+        mock_dl.add_torrent.assert_called()
+        assert "Path Drift Test Title" in mock_dl.add_torrent.call_args.kwargs["save_path"]
 
 
 # ---------------------------------------------------------------------------

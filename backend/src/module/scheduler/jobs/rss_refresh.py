@@ -85,7 +85,8 @@ async def _trigger_downloads(
     for at most one send, and the rest of the run sees what the WebUI wrote
     meanwhile: a disable or delete of the bangumi stops the later rows, and a
     write that fails (``database is locked``) loses only its own row, which
-    the next refresh reads back.
+    the next refresh reads back. The first send with no answer is the last: the
+    others wait for the next refresh.
     """
     await identify(session)
     await confirm_sent(session, downloader)
@@ -96,10 +97,14 @@ async def _trigger_downloads(
     await session.commit()
     for torrent_id in waiting:
         try:
-            await send(session, downloader, [torrent_id])
+            stand = await send(session, downloader, [torrent_id])
         except Exception as exc:
             await session.rollback()
             logger.error("[rss_refresh] download failed for torrent %s: %s", torrent_id, exc)
+            continue
+        if stand.silent:
+            logger.warning("[rss_refresh] the downloader does not answer; what waits is sent by the next refresh")
+            return
 
 
 async def _submit_to_inbox(

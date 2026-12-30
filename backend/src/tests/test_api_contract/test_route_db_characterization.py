@@ -54,7 +54,7 @@ class TestRedownloadTorrent:
 
         await _seed(db_session)
         downloader = AsyncMock()
-        downloader.add_torrents.return_value = True
+        downloader.add_torrent.return_value = True
         holds(downloader)
         holds_what_it_takes(downloader)
         with ExitStack() as stack:
@@ -68,9 +68,9 @@ class TestRedownloadTorrent:
         )
         # What the removal deletes, what is there before the add, and after.
         assert [c[0] for c in downloader.method_calls] == [
-            "held", "torrents_delete", "held_hashes", "add_torrents", "held_hashes"]
+            "held", "torrents_delete", "held_hashes", "add_torrent", "held_hashes"]
         assert deleted_by(downloader) == [["aaa"]]
-        assert downloader.add_torrents.await_args.kwargs["save_path"] == "/dl/Old Show/Season 1"
+        assert downloader.add_torrent.await_args.kwargs["save_path"] == "/dl/Old Show/Season 1"
         db_session.expire_all()
         row = await db_session.get(Torrent, 1)
         assert (row.downloaded, row.renamed_at, row.renamed_file_count) == (True, None, None)
@@ -97,7 +97,7 @@ class TestRedownloadTorrent:
         await _seed(db_session, bangumi_id_on_torrent=False)
         downloader = AsyncMock()
         holds(downloader)
-        downloader.add_torrents.return_value = True
+        downloader.add_torrent.return_value = True
         with ExitStack() as stack:
             _patch_downloader(stack, downloader)
             response = await bangumi_api.download_torrent(torrent_id=1, session=db_session)
@@ -111,7 +111,7 @@ class TestRedownloadTorrent:
 
         await _seed(db_session)
         downloader = AsyncMock()
-        downloader.add_torrents.return_value = False
+        downloader.add_torrent.return_value = False
         with ExitStack() as stack:
             _patch_downloader(stack, downloader)
             response = await bangumi_api.download_torrent(torrent_id=1, session=db_session)
@@ -135,13 +135,13 @@ class TestRedownloadTorrent:
         downloader = AsyncMock()
         holds(downloader)
         downloader.torrents_delete.side_effect = RuntimeError("gone")
-        downloader.add_torrents.return_value = True
+        downloader.add_torrent.return_value = True
         with ExitStack() as stack:
             _patch_downloader(stack, downloader)
             response = await bangumi_api.download_torrent(torrent_id=1, session=db_session)
 
         assert response.status_code == 502
-        downloader.add_torrents.assert_not_awaited()
+        downloader.add_torrent.assert_not_awaited()
 
     async def test_hash_the_matched_bangumi_already_has_leaves_downloader_alone(
         self, db_session
@@ -156,7 +156,7 @@ class TestRedownloadTorrent:
         ))
         await db_session.commit()
         downloader = AsyncMock()
-        downloader.add_torrents.return_value = True
+        downloader.add_torrent.return_value = True
         with ExitStack() as stack:
             _patch_downloader(stack, downloader)
             response = await bangumi_api.download_torrent(torrent_id=1, session=db_session)
@@ -249,7 +249,7 @@ class TestUpdateRule:
             rename_status=RenameStatus.CONFLICT, rename_conflict_target="Old Show S01E01.mkv", rename_error="not_held"))
         await db_session.commit()
         downloader = AsyncMock()
-        downloader.add_torrents.return_value = True
+        downloader.add_torrent.return_value = True
         holds(downloader)
         holds_what_it_takes(downloader)
         with ExitStack() as stack:
@@ -328,7 +328,7 @@ class TestAddRss:
         from sqlalchemy import select
 
         downloader = AsyncMock()
-        downloader.add_torrents.return_value = True
+        downloader.add_torrent.return_value = True
         holds_what_it_takes(downloader)
         feed = [{"name": "Feed Show - 01 [1080p]", "url": "https://example.com/1", "hash": "h1"}]
         response = await self._add(db_session, self._candidate(""), downloader, feed)
@@ -340,7 +340,7 @@ class TestAddRss:
         assert (bangumi.pending_review, bangumi.active, bangumi.rss_id) == (False, True, 1)
         row = (await db_session.execute(select(Torrent))).scalar_one()
         assert (row.hash, row.downloaded, row.bangumi_id) == ("h1", True, bangumi.id)
-        downloader.add_torrents.assert_awaited_once()
+        downloader.add_torrent.assert_awaited_once()
 
     async def test_all_filtered_sets_pending_review(self, db_session):
         from sqlalchemy import select
@@ -353,7 +353,7 @@ class TestAddRss:
         db_session.expire_all()
         bangumi = (await db_session.execute(select(Bangumi))).scalar_one()
         assert (bangumi.pending_review, bangumi.filter) == (True, "720")
-        downloader.add_torrents.assert_not_awaited()
+        downloader.add_torrent.assert_not_awaited()
 
     async def test_skip_bangumi_returns_rss_id(self, db_session):
         from sqlalchemy import select

@@ -124,13 +124,13 @@ class TestEnableBangumi:
         bangumi_id = get_all_bangumi(client).json()[0]["id"]
 
         # Reset call count before disable/enable cycle
-        mock_dl.add_torrents.reset_mock()
+        mock_dl.add_torrent.reset_mock()
 
         disable_card(client, bangumi_id)
         client.patch(f"/api/v1/bangumi/enable/{bangumi_id}")
 
-        # Enable does NOT call add_torrents
-        mock_dl.add_torrents.assert_not_called()
+        # Enable does NOT call add_torrent
+        mock_dl.add_torrent.assert_not_called()
 
 
 # ---------------------------------------------------------------------------

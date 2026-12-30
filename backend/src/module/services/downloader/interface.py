@@ -265,16 +265,13 @@ class PathDownloaderProtocol(DownloaderProtocol, Protocol):
 
     capabilities: DownloaderCapabilities
 
-    async def add_torrents(
-        self,
-        urls: list[str],
-        save_path: str,
-    ) -> bool:
-        """Ask the downloader to download ``urls`` (magnets or ``.torrent``
-        links) into ``save_path``.
+    async def add_torrent(self, url: str, save_path: str) -> bool:
+        """Ask the downloader to download ``url`` (a magnet or a ``.torrent``
+        link) into ``save_path``. One at a time: for several, qBittorrent does
+        not say which it refused.
 
-        False when it refused one (a magnet it already holds, a link that is
-        none). True says only that it took them: it fetches a ``.torrent``
+        False when it refused it (a magnet it already holds, a link that is
+        none). True says only that it took it: it fetches a ``.torrent``
         afterwards, and that can fail. ``held_hashes`` says what is there.
         """
         ...

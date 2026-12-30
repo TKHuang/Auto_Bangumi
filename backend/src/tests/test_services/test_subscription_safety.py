@@ -45,7 +45,7 @@ OTHER_ACCOUNT = "https://mikanani.me/RSS/MyBangumi?token=ffffffffffffffff9999"
 def downloader():
     dl = AsyncMock()
     holds(dl)
-    dl.add_torrents.return_value = True
+    dl.add_torrent.return_value = True
     with patch("module.services.bangumi_rules.create_downloader", return_value=dl), \
             patch("module.services.rss_feeds.create_downloader", return_value=dl):
         yield dl
@@ -429,7 +429,7 @@ async def test_a_submit_of_the_same_hash_waits_for_the_delete(db_session, accoun
     holds(downloader, held)
     downloader.held_hashes.side_effect = lambda hashes: held & set(hashes)
     downloader.torrents_delete.side_effect = slow_delete
-    downloader.add_torrents.side_effect = add
+    downloader.add_torrent.side_effect = add
     bury = asyncio.create_task(subscription.unsubscribe_card(db_session, account, 10, keep_bangumi=False, shown=await unsub_shown(db_session, 10)))
     while "delete-start" not in order:
         await asyncio.sleep(0)

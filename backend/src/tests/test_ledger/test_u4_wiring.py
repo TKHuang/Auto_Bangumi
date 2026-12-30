@@ -91,21 +91,21 @@ class TestOtherSubmitsWaitForTheRefresh:
     async def test_pikpak_submit_sends_nothing_and_marks_nothing(self, td, pikpak):
         torrent = await td.torrent(EP, length=700)
         downloader = MagicMock()
-        downloader.add_torrents = AsyncMock(return_value=True)
+        downloader.add_torrent = AsyncMock(return_value=True)
         result = await download_submit.send(td.session, downloader, [torrent.id])
         assert result.waiting == {torrent.id}
-        downloader.add_torrents.assert_not_awaited()
+        downloader.add_torrent.assert_not_awaited()
         assert not (await td.torrent_row(torrent.id)).downloaded
 
     async def test_qbittorrent_submit_still_adds_torrents(self, td, monkeypatch):
         monkeypatch.setattr(settings.downloader, "type", "qbittorrent")
         torrent = await td.torrent(EP, length=700)
         downloader = MagicMock()
-        downloader.add_torrents = AsyncMock(return_value=True)
+        downloader.add_torrent = AsyncMock(return_value=True)
         downloader.held_hashes = AsyncMock(return_value=set())
         result = await download_submit.send(td.session, downloader, [torrent.id])
         assert result.waiting == set()
-        downloader.add_torrents.assert_awaited_once()
+        downloader.add_torrent.assert_awaited_once()
 
     @pytest.mark.parametrize("calls, state", [
         *((calls, AttemptState.DOWNLOADING) for calls in range(4)),

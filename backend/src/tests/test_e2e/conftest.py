@@ -206,7 +206,7 @@ def mock_downloader():
     dl.capabilities = DownloaderCapabilities(retire_actions=frozenset({"delete"}))
     dl.auth.return_value = True
     dl.check_host.return_value = True
-    dl.add_torrents.return_value = True
+    dl.add_torrent.return_value = True
     dl.torrents_info.return_value = []
     dl.torrents_rename_file.return_value = True
     dl.torrents_delete.return_value = Deleted()

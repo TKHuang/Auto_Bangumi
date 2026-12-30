@@ -279,13 +279,13 @@ async def _undo_then_refresh(db_session, *, held: bool | None):
         downloader.held_hashes.side_effect = RuntimeError("qBittorrent is off")
     else:
         downloader.held_hashes.side_effect = (
-            lambda _hashes: {"h1"} if held or downloader.add_torrents.await_count else set()
+            lambda _hashes: {"h1"} if held or downloader.add_torrent.await_count else set()
         )
-    downloader.add_torrents.return_value = True
+    downloader.add_torrent.return_value = True
     await _trigger_downloads(db_session, downloader)
 
     await db_session.refresh(torrent)
-    added_to = [c.kwargs["save_path"] for c in downloader.add_torrents.await_args_list]
+    added_to = [c.kwargs["save_path"] for c in downloader.add_torrent.await_args_list]
     return (torrent.downloaded, torrent.pikpak_cloud_path), added_to
 
 

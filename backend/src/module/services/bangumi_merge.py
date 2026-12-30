@@ -7,8 +7,10 @@ single chokepoint that:
   1. Verifies the (winner, loser) pair is not blacklisted (spec §11.4).
   2. Moves every torrent on `loser_id` to `winner_id`, dropping any that
      would violate the (hash, bangumi_id) UNIQUE on the winner side: the
-     winner's own row takes over the owner's pick
-     (`TorrentRepository.take_over`).
+     winner's own row takes over the owner's pick and, with qBittorrent, the
+     download that was sent or is there (`TorrentRepository.take_over`). Of a
+     release the owner left out of the winner, what is on its way is to be
+     removed: no card has it any more.
   3. With qBittorrent, has the settle put the files of the moved torrents
      where the winner wants them (``_rehouse``); refused while a version
      swap of either show already changed files.
@@ -36,7 +38,7 @@ from module.repositories.bangumi import BangumiRepository
 from module.repositories.episode_version import EpisodeVersionRepository
 from module.repositories.merge_history import BangumiMergeHistoryRepository
 from module.repositories.torrent import TorrentRepository
-from module.services.download_removal import CardsHeld, refuse_held
+from module.services.download_removal import CardsHeld, decide_removal, refuse_held
 from module.services.ledger_runtime import ledger_enabled
 
 
@@ -61,6 +63,8 @@ def _serialize_bangumi(b: Bangumi) -> dict:
 
 
 def _serialize_torrent(t: Torrent) -> dict:
+    """What an undo needs to make the row again, before anything of it is
+    taken over."""
     return {
         "id": t.id,
         "bangumi_id": t.bangumi_id,
@@ -72,12 +76,31 @@ def _serialize_torrent(t: Torrent) -> dict:
         "downloaded": t.downloaded,
         "state": t.state.value if t.state is not None else None,
         "picked": t.picked,
+        "pikpak_cloud_path": t.pikpak_cloud_path,
+        "renamed_at": t.renamed_at,
+        "renamed_file_count": t.renamed_file_count,
     }
 
 
+def _read_back(column: str, value):
+    """A column of a torrent as the history (JSON) has it."""
+    if column == "state":
+        return TorrentState(value)
+    return datetime.fromisoformat(value) if column == "renamed_at" and value else value
+
+
+_RESTORED = ("rss_id", "name", "url", "hash", "homepage", "downloaded", "picked", "state", "pikpak_cloud_path",
+             "renamed_at", "renamed_file_count")
+"""What the entry of a dropped torrent gives its row back. The settle names its
+files anew."""
+
+_DOWNLOAD = ("state", "downloaded", "pikpak_cloud_path", "renamed_at", "renamed_file_count")
+
 _KEPT = "kept"
-"""In a dropped torrent's entry: the winner's row that stands for it, and the
-columns of that row the merge changed, each ``[before, after]``."""
+"""In a dropped torrent's entry: the winner's row that stands for it, the
+columns of that row the merge changed, each ``[before, after]``, and whether
+the download went over with them (``moved``; an entry from before that was
+done has none)."""
 
 
 def _union_groups(winner_json: Optional[str], loser_json: Optional[str]) -> str:
@@ -222,10 +245,17 @@ class BangumiMergeService:
         # --- Execute: move or drop each loser torrent ---
         for t in loser_torrents:
             if t.hash is not None and (kept := winner_torrents.get(t.hash)) is not None:
-                changed = self._torrent_repo.take_over(kept, t)
-                dropped.append(_serialize_torrent(t) | {_KEPT: {"id": kept.id, "changed": changed}})
-                if not ledger_enabled(settings):
+                entry = _serialize_torrent(t)
+                before = self._torrent_repo.progress(kept)
+                if ledger_enabled(settings):
+                    changed = self._torrent_repo.take_over(kept, t, download=False)
+                else:
+                    changed = self._torrent_repo.take_over(kept, t)
+                    if kept.state is TorrentState.EXCLUDED:
+                        await decide_removal(self.session, [t], [loser_id], files=False)
                     await self._slots.leave_slots([t.id])
+                dropped.append(entry | {_KEPT: {
+                    "id": kept.id, "changed": changed, "moved": self._torrent_repo.progress(kept) > before}})
                 await self.session.delete(t)
             else:
                 t.bangumi_id = winner_id
@@ -320,26 +350,8 @@ class BangumiMergeService:
         await self._rehouse(back, winner, loser)
 
         # Recreate torrents that were dropped (hash-conflict duplicates).
-        dropped: list[dict] = json.loads(history.dropped_torrents or "[]")
-        for t_dict in dropped:
-            new_t = Torrent(
-                bangumi_id=history.loser_bangumi_id,
-                rss_id=t_dict.get("rss_id"),
-                name=t_dict["name"],
-                url=t_dict["url"],
-                hash=t_dict["hash"],
-                homepage=t_dict.get("homepage"),
-                downloaded=t_dict.get("downloaded", False),
-                picked=t_dict.get("picked", False),
-            )
-            state_str = t_dict.get("state")
-            if state_str is not None:
-                try:
-                    new_t.state = TorrentState(state_str)
-                except ValueError:
-                    pass  # unknown state — keep default
-            self.session.add(new_t)
-            await self._give_back(t_dict.get(_KEPT))
+        for t_dict in json.loads(history.dropped_torrents or "[]"):
+            await self._restore(t_dict, history.loser_bangumi_id)
 
         # Mark history row as undone.
         history.undone_at = datetime.now(timezone.utc)
@@ -348,16 +360,43 @@ class BangumiMergeService:
         await self.session.flush()
         return history
 
-    async def _give_back(self, kept: Optional[dict]) -> None:
-        """What the winner's row took over from the dropped one goes back,
-        column by column where it is still what the merge wrote. A release
-        sent or downloaded since then stays with the winner as it is."""
+    async def _restore(self, entry: dict, loser_id: int) -> None:
+        """Make the loser's row of a dropped torrent again, and have the
+        winner's give back what it took over. With qBittorrent the winner's
+        row stood for the download of both since the merge: it says where that
+        is now, and one that went meanwhile comes back for neither."""
+        restored = Torrent(bangumi_id=loser_id, **{
+            column: _read_back(column, entry[column])
+            for column in _RESTORED if entry.get(column) is not None})
+        self.session.add(restored)
+        await self.session.flush()
+        kept = entry.get(_KEPT)
         row = await self._torrent_repo.get_by_id(kept["id"], fresh=True) if kept else None
-        if row is None or row.downloaded or row.state is TorrentState.DOWNLOADING:
+        left_out = row is None or row.state is TorrentState.EXCLUDED
+        if not ledger_enabled(settings) and self._torrent_repo.progress(restored):
+            if not left_out and "moved" in kept:
+                self._torrent_repo.say_download_of(restored, row)
+            elif not restored.downloaded:
+                # What was on its way went with the winner's decision.
+                await self._torrent_repo.queue_again([restored.id])
+        if not left_out:
+            await self._give_back(row, kept)
+
+    async def _give_back(self, row: Torrent, kept: dict) -> None:
+        """What the winner's row took over from the dropped one goes back: the
+        download wherever it is now, anything else where it is still what the
+        merge wrote. A release the winner has a download of its own of stays
+        with it as it is."""
+        moved = kept.get("moved", False) and not ledger_enabled(settings)
+        if moved:
+            await self._slots.leave_slots([row.id])
+            await self._torrent_repo.queue_again([row.id])
+        elif self._torrent_repo.progress(row):
             return
         for column, (before, after) in kept["changed"].items():
-            if getattr(row, column) == after:
-                setattr(row, column, TorrentState(before) if column == "state" else before)
+            if column in _RESTORED and (
+                    moved and column in _DOWNLOAD or getattr(row, column) == _read_back(column, after)):
+                setattr(row, column, _read_back(column, before))
 
     async def _refuse_taken_show(self, loser: Bangumi) -> None:
         holders = await self._bangumi_repo.cards_of_identity(

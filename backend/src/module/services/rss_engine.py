@@ -145,23 +145,8 @@ class RSSEngine:
         mikan_bangumi_id, mikan_subgroup_id = extract_mikan_ids_from_rss(
             bangumi.rss_link
         )
-        if mikan_bangumi_id is not None and mikan_subgroup_id is not None:
-            candidates = all_torrents
-        else:
-            _canonical = (
-                bangumi.series.canonical_title
-                if bangumi.series is not None
-                else ""
-            )
-            title_matched = [
-                torrent
-                for torrent in all_torrents
-                if _canonical and _canonical in torrent.name
-            ]
-            candidates = title_matched or all_torrents
-
         inserted = 0
-        for torrent in candidates:
+        for torrent in RSSEngine._of_the_card(bangumi, all_torrents):
             if await RSSEngine._record_pending_candidate(
                 session,
                 torrent=torrent,
@@ -173,6 +158,23 @@ class RSSEngine:
             ):
                 inserted += 1
         return inserted
+
+    @staticmethod
+    def _of_the_card(bangumi: Bangumi, listed: list[Torrent]) -> list[Torrent]:
+        """What of its own feed is the card's. A Mikan feed of just its show
+        and subgroup lists nothing else, and a release there may go by another
+        title. Of any other feed it is what has the show's title in its name,
+        or everything when nothing has."""
+        show, subgroup = extract_mikan_ids_from_rss(bangumi.rss_link)
+        series = bangumi.series
+        if (
+            show is not None and subgroup is not None
+            and bangumi.mikan_subgroup_id in (None, subgroup)
+            and (series is None or series.mikan_bangumi_id in (None, show))
+        ):
+            return listed
+        title = series.canonical_title if series is not None else ""
+        return [torrent for torrent in listed if title and title in torrent.name] or listed
 
     @staticmethod
     async def parse_rss_feed(url: str) -> list[Torrent]:
@@ -307,20 +309,7 @@ class RSSEngine:
         by_link = {row.url: row for row in known if row.url}
         picked = {info_hash for info_hash, row in by_hash.items() if row.picked}
 
-        # Title match: only keep torrents whose name contains this bangumi's
-        # canonical title, to avoid cross-contamination when a Mikan per-bangumi
-        # feed returns torrents from other subgroups / shows.
-        _canonical = bangumi.series.canonical_title if bangumi.series is not None else ""
-        title_matched = []
-        for torrent in all_torrents:
-            if _canonical and _canonical in torrent.name:
-                title_matched.append(torrent)
-
-        # A per-bangumi Mikan RSS link is already scoped by bangumiId/subgroupid.
-        # Fansub release titles often use aliases that do not contain Mikan's
-        # canonical Chinese title, so title substring matching must not be the
-        # deciding identity check for those feeds.
-        matched = {id(torrent) for torrent in title_matched or all_torrents}
+        matched = {id(torrent) for torrent in RSSEngine._of_the_card(bangumi, all_torrents)}
 
         # An owner's pick is taken whatever its name and the filter say.
         filtered_torrents = [

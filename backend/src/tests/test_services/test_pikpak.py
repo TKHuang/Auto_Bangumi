@@ -1619,5 +1619,5 @@ def test_pikpak_has_none_of_the_methods_only_qbittorrent_has():
         if not name.startswith("_")
     }
 
-    assert {"add_torrents", "torrents_delete", "move_torrent", "capabilities"} <= only_qbittorrent
+    assert {"add_torrent", "torrents_delete", "move_torrent", "capabilities"} <= only_qbittorrent
     assert [name for name in sorted(only_qbittorrent) if hasattr(PikPakDownloader, name)] == []

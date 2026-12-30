@@ -23,7 +23,8 @@ class DownloaderRemoval(Base):
     """A torrent qBittorrent has to delete, and the files the owner decided
     about (``services/download_removal.py``). Done before the same hash is
     looked up or submitted again. The row goes once the torrent and these
-    files read gone."""
+    files read gone, or once the torrent came for a row that wants it again:
+    while that one is on its way, nothing is deleted."""
 
     __tablename__ = "downloader_removal"
 

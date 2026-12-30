@@ -58,12 +58,11 @@ def fake_downloader_tasks(dl):
     second_add_in_flight = threading.Event()
     dl.reset_mock()
 
-    async def add(*, urls, save_path, **_kwargs):
-        if dl.add_torrents.await_count == 2:
+    async def add(*, url, save_path):
+        if dl.add_torrent.await_count == 2:
             second_add_in_flight.set()
             await asyncio.sleep(0.9)
-        for url in urls:
-            tasks[url.split("/")[-1].removesuffix(".torrent").lower()] = save_path
+        tasks[url.split("/")[-1].removesuffix(".torrent").lower()] = save_path
         return True
 
     async def delete(files):
@@ -86,7 +85,7 @@ def fake_downloader_tasks(dl):
     async def held_hashes(hashes):
         return {h for h in hashes if h in tasks}
 
-    dl.add_torrents.side_effect = add
+    dl.add_torrent.side_effect = add
     dl.torrents_delete.side_effect = delete
     dl.move_torrent.side_effect = move
     dl.held.side_effect = held
@@ -113,7 +112,7 @@ def test_stop_with_files_while_refresh_submits_leaves_no_task(authed_client, sto
 
     assert resp.status_code == 200
     assert tasks == {}
-    assert dl.add_torrents.await_count == 2
+    assert dl.add_torrent.await_count == 2
 
 
 @pytest.mark.parametrize("redownload_first", [False, True])
@@ -160,13 +159,13 @@ def test_one_locked_write_loses_only_its_row(authed_client):
 
     held: set[str] = set()
 
-    def add(*, urls, **_kwargs):
-        if dl.add_torrents.await_count == 1:
+    def add(*, url, **_kwargs):
+        if dl.add_torrent.await_count == 1:
             blocker.execute("BEGIN IMMEDIATE")
-        held.update(url.split("/")[-1].removesuffix(".torrent").lower() for url in urls)
+        held.add(url.split("/")[-1].removesuffix(".torrent").lower())
         return True
 
-    dl.add_torrents.side_effect = add
+    dl.add_torrent.side_effect = add
     dl.held_hashes.side_effect = lambda hashes: held & set(hashes)
     event.listen(engine.sync_engine, "checkout", short_busy_timeout)
     event.listen(engine.sync_engine, "handle_error", release_blocker)
@@ -176,17 +175,17 @@ def test_one_locked_write_loses_only_its_row(authed_client):
         blocker.close()
         event.remove(engine.sync_engine, "checkout", short_busy_timeout)
         event.remove(engine.sync_engine, "handle_error", release_blocker)
-    submitted = dl.add_torrents.await_count
+    submitted = dl.add_torrent.await_count
 
     assert result.ok
     assert busy == [True]
     assert downloaded_rows() == submitted - 1
 
     dl.reset_mock()
-    dl.add_torrents.side_effect = None
+    dl.add_torrent.side_effect = None
     client.portal.call(rss_refresh_job)
     # The lost row is read back from the downloader, not sent again.
-    assert dl.add_torrents.await_count == 0
+    assert dl.add_torrent.await_count == 0
     assert downloaded_rows() == submitted
 
 
@@ -209,11 +208,11 @@ def test_locked_write_does_not_stop_the_next_feed(authed_client):
     dl.reset_mock()
 
     def add(**_kwargs):
-        if dl.add_torrents.await_count == 1:
+        if dl.add_torrent.await_count == 1:
             blocker.execute("BEGIN IMMEDIATE")
         return True
 
-    dl.add_torrents.side_effect = add
+    dl.add_torrent.side_effect = add
     event.listen(engine.sync_engine, "checkout", short_busy_timeout)
     event.listen(engine.sync_engine, "handle_error", release_blocker)
     try:
@@ -262,7 +261,7 @@ def test_other_bangumi_collecting_the_same_hash_keeps_its_task(authed_client, mo
 
     monkeypatch.setattr(settings.rss_parser, "filter", ["720", r"\d+-\d"])
     urls = list(seed(client))
-    dl.add_torrents.return_value = False
+    dl.add_torrent.return_value = False
     assert add_non_aggregate_rss(
         client, name="Second", url=DRAGON_MAID_RSS_URL
     ).status_code == 200
@@ -320,7 +319,7 @@ def test_refresh_reads_only_the_torrent_it_sends(authed_client):
     qb._client.torrents_add.return_value = "Ok."
     dl.reset_mock()
     dl.held_hashes.side_effect = qb.held_hashes
-    dl.add_torrents.side_effect = qb.add_torrents
+    dl.add_torrent.side_effect = qb.add_torrent
 
     assert client.portal.call(run_refresh_once, 1).ok
 
@@ -339,7 +338,7 @@ def test_reused_torrent_id_is_not_marked_by_an_old_submit(authed_client, monkeyp
     # second feed, which then goes to pending review and is not in get/all.
     monkeypatch.setattr(settings.rss_parser, "filter", ["720", r"\d+-\d"])
     seed(client)
-    dl.add_torrents.return_value = False
+    dl.add_torrent.return_value = False
     assert add_non_aggregate_rss(
         client, name="Second", url=DRAGON_MAID_RSS_URL
     ).status_code == 200
@@ -350,15 +349,15 @@ def test_reused_torrent_id_is_not_marked_by_an_old_submit(authed_client, monkeyp
     first_add_in_flight = threading.Event()
     release = threading.Event()
 
-    async def add(*, urls, **_kwargs):
-        if new_url in urls:
+    async def add(*, url, **_kwargs):
+        if url == new_url:
             return False
         if not first_add_in_flight.is_set():
             first_add_in_flight.set()
             await asyncio.to_thread(release.wait, 8)
         return True
 
-    dl.add_torrents.side_effect = add
+    dl.add_torrent.side_effect = add
     with ThreadPoolExecutor(max_workers=1) as pool, patch("module.searcher.SearchTorrent") as search:
         searcher = search.return_value.__enter__.return_value
         searcher.search_season.return_value = [new]
@@ -412,5 +411,5 @@ def test_refresh_with_nothing_to_submit_reads_no_task_list(authed_client, monkey
 
     assert client.portal.call(run_refresh_once).ok
 
-    assert dl.add_torrents.await_count == 0
+    assert dl.add_torrent.await_count == 0
     assert dl.held_hashes.await_count == 0

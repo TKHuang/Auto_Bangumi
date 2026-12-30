@@ -240,7 +240,8 @@ async def decide_removal(
     if ledger_enabled(settings):
         owed, taken, members = await _decide_ledger(session, [t.id for t in torrents], [t.id for t in shown])
     else:
-        owed, taken, members = await _decide_downloader(session, shown, card_ids)
+        gone = await TorrentRepository(session).take_collected([t.id for t in shown if _was_sent(t)])
+        owed, taken, members = await _decide_downloader(session, [t for t in shown if t.id not in gone], card_ids)
     if queue_again:
         repo = TorrentRepository(session)
         await repo.unpick([t.id for t in shown])
@@ -327,21 +328,29 @@ async def _decide_downloader(
     """What is owed, the torrents that were sent and whose files go, and the
     versions they are. ``arrived``: qBittorrent was just seen holding them."""
     mine, shared = await _downloader_share(session, torrents, card_ids)
+    taken = {t.id for t in mine if _was_sent(t)}
     await _owe(session, mine, arrived=arrived)
-    await TorrentRepository(session).nothing_to_settle([t.id for t in mine])
+    await TorrentRepository(session).put_away(taken)
     members = await EpisodeVersionRepository(session).member_ids([t.id for t in mine])
-    return (Owed(hashes=tuple(dict.fromkeys(t.hash for t in mine)), other_cards=len(shared)),
-            {t.id for t in mine if t.downloaded or t.state is TorrentState.DOWNLOADING}, members)
+    return Owed(hashes=tuple(dict.fromkeys(t.hash for t in mine)), other_cards=len(shared)), taken, members
+
+
+def _was_sent(torrent: Torrent) -> bool:
+    """With qBittorrent: it is there or on its way, for this row."""
+    return torrent.downloaded or torrent.state is TorrentState.DOWNLOADING
 
 
 async def _downloader_share(
     session: AsyncSession, torrents: Sequence[Torrent], card_ids: Collection[int]
 ) -> tuple[list[Torrent], set[str]]:
     """Of these torrents those that go with qBittorrent, and the hashes that
-    stay because a card outside ``card_ids`` has them too."""
+    stay because a card outside ``card_ids`` has them too. One no card sent,
+    but a collect of a show not saved did, is not the card's to take."""
+    repo = TorrentRepository(session)
     known = [t for t in torrents if t.hash]
-    shared = await TorrentRepository(session).get_hashes_owned_elsewhere([t.hash for t in known], set(card_ids))
-    return [t for t in known if t.hash not in shared], shared
+    shared = await repo.get_hashes_owned_elsewhere([t.hash for t in known], set(card_ids))
+    collected = await repo.get_hashes_collected([t.hash for t in known if not _was_sent(t)], [t.id for t in known])
+    return [t for t in known if t.hash not in shared and (_was_sent(t) or t.hash not in collected)], shared
 
 
 async def _owe(session: AsyncSession, torrents: Sequence[Torrent], *, arrived: bool = False) -> None:
@@ -382,6 +391,7 @@ async def remove_to_download_again(session: AsyncSession, torrent: Torrent) -> N
     away can be picked again. The caller queues the row after this: until
     then the row says whether its torrent is still on its way."""
     if torrent.hash:
+        await TorrentRepository(session).take_collected([torrent.id])
         await _owe(session, [torrent])
     versions = EpisodeVersionRepository(session)
     members = await versions.member_ids([torrent.id])
@@ -396,9 +406,11 @@ async def remove_put_away(session: AsyncSession, torrent: Torrent, *, held: bool
     no settle and no swap takes it up any more. It stays when another card
     has the torrent too (``other_cards``). ``held``: qBittorrent was seen
     holding it in this lane, so no fetch can still bring it."""
+    repo = TorrentRepository(session)
+    await repo.take_collected([torrent.id])
     owed, _, members = await _decide_downloader(session, [torrent], [torrent.bangumi_id], arrived=held)
     await _files_go(session, members)
-    await TorrentRepository(session).nothing_to_settle([torrent.id])
+    await repo.put_away([torrent.id])
     return owed
 
 
@@ -633,7 +645,7 @@ async def finish_downloader_removals(
     given) with their files, and say what each came to. While one is
     ``UNCONFIRMED`` nothing may look up or submit it. The row of a torrent
     qBittorrent does not hold stays until a fetch can no longer bring it
-    (``may_arrive_until``), or until it is wanted again (``wanted_again``).
+    (``may_arrive_until``), or until it came for a row that wants it again.
     Without ``hashes`` the files that stayed earlier are looked at again
     too."""
     if ledger_enabled(settings):
@@ -720,25 +732,6 @@ async def _delete_owed(
         if found.came is not Came.GONE:
             logger.info("[removal] %s (%s): %s %s", rows[h].name, h[:12], found.came.value, list(found.files))
     return fates
-
-
-async def wanted_again(session: AsyncSession, hashes: Collection[str]) -> dict[str, Removal]:
-    """Inside the turn that marks these torrents sent or held for a card, once
-    ``finish_downloader_removals`` ran for them: they owe no removal from here
-    on, for a fetch that brings the old one late brings what is wanted. Files
-    that stayed from before stay listed. What was still owed, for
-    ``owed_again``."""
-    repo = DownloaderRemovalRepository(session)
-    owed = await repo.owed(_normalized(hashes))
-    await repo.save([replace(row, may_arrive_until=None, left_at=_now()) for row in owed if row.files])
-    await repo.close([row.info_hash for row in owed if not row.files])
-    return {row.info_hash: row for row in owed}
-
-
-async def owed_again(session: AsyncSession, owed: Collection[Removal]) -> None:
-    """Inside the turn that takes such a mark back, for the send was refused:
-    what ``wanted_again`` ended is owed as before."""
-    await DownloaderRemovalRepository(session).decide(owed)
 
 
 # Files that stayed

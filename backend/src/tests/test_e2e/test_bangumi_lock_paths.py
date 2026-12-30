@@ -55,13 +55,12 @@ class FakeTasks:
         self.adds = 0
         dl.reset_mock()
 
-        async def add(*, urls, save_path, **_kwargs):
+        async def add(*, url, save_path):
             self.adds += 1
             if self.adds == slow_add:
                 self.in_flight.set()
                 await asyncio.sleep(0.9)
-            for url in urls:
-                self.tasks[url_hash(url)] = save_path
+            self.tasks[url_hash(url)] = save_path
             return True
 
         async def delete(files):
@@ -93,7 +92,7 @@ class FakeTasks:
                 for h in hashes if h.lower() in self.tasks
             }
 
-        dl.add_torrents.side_effect = add
+        dl.add_torrent.side_effect = add
         dl.held.side_effect = held
         dl.held_hashes.side_effect = held_hashes
         dl.torrents_delete.side_effect = delete

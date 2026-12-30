@@ -426,18 +426,16 @@ class TestTriggerDownloads:
         await db_session.commit()
 
         downloader = AsyncMock()
-        downloader.add_torrents = AsyncMock(return_value=True)
+        downloader.add_torrent = AsyncMock(return_value=True)
         downloader.held_hashes = AsyncMock(
-            side_effect=lambda hashes: set(hashes) if downloader.add_torrents.await_count else set()
+            side_effect=lambda hashes: set(hashes) if downloader.add_torrent.await_count else set()
         )
 
         await _trigger_downloads(db_session, downloader)
         await db_session.commit()
 
-        downloader.add_torrents.assert_awaited_once()
-        assert downloader.add_torrents.await_args.kwargs["urls"] == [
-            "https://example.com/trad.torrent"
-        ]
+        downloader.add_torrent.assert_awaited_once()
+        assert downloader.add_torrent.await_args.kwargs["url"] == "https://example.com/trad.torrent"
 
         torrents = await TorrentRepository(db_session).get_by_bangumi(bangumi.id)
         by_hash = {torrent.hash: torrent for torrent in torrents}
@@ -475,14 +473,12 @@ class TestTriggerDownloads:
         await db_session.commit()
 
         downloader = AsyncMock()
-        downloader.add_torrents = AsyncMock(return_value=True)
+        downloader.add_torrent = AsyncMock(return_value=True)
 
         await _trigger_downloads(db_session, downloader)
 
-        downloader.add_torrents.assert_awaited_once()
-        assert downloader.add_torrents.await_args.kwargs["urls"] == [
-            "https://example.com/keep.torrent"
-        ]
+        downloader.add_torrent.assert_awaited_once()
+        assert downloader.add_torrent.await_args.kwargs["url"] == "https://example.com/keep.torrent"
 
     @pytest.mark.integration
     async def test_no_write_lock_held_while_downloader_answers(
@@ -517,7 +513,7 @@ class TestTriggerDownloads:
 
         other_writer_results: list[str] = []
 
-        async def add_torrents(**_kwargs):
+        async def add_torrent(*, url, save_path):
             other = sqlite3.connect(tmp_path / "test.db", timeout=0)
             try:
                 other.execute("BEGIN IMMEDIATE")
@@ -527,14 +523,14 @@ class TestTriggerDownloads:
                 other_writer_results.append(str(exc))
             finally:
                 other.close()
-            taken = _kwargs["urls"] != ["https://example.com/ep2.torrent"]
+            taken = url != "https://example.com/ep2.torrent"
             if taken:
-                held.update(url.rsplit("/", 1)[1].removesuffix(".torrent") for url in _kwargs["urls"])
+                held.add(url.rsplit("/", 1)[1].removesuffix(".torrent"))
             return taken
 
         held: set[str] = set()
         downloader = AsyncMock()
-        downloader.add_torrents = AsyncMock(side_effect=add_torrents)
+        downloader.add_torrent = AsyncMock(side_effect=add_torrent)
         downloader.held_hashes = AsyncMock(side_effect=lambda hashes: held & set(hashes))
 
         await _trigger_downloads(db_session, downloader)

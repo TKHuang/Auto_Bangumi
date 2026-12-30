@@ -273,7 +273,7 @@ class TestADeleteThatTakesLong:
 
         async def sends():
             async with downloader_lane():
-                await desk.qb.add_torrents(["https://example.test/x.torrent"], SEASON)
+                await desk.qb.add_torrent("https://example.test/x.torrent", SEASON)
 
         sending = asyncio.create_task(sends())
         await asyncio.sleep(0.1)

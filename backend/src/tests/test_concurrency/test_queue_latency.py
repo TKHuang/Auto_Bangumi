@@ -57,7 +57,7 @@ def _fake_downloader():
         await asyncio.sleep(SUBMIT_SECONDS)
         return True
 
-    dl.add_torrents.side_effect = add
+    dl.add_torrent.side_effect = add
     dl.held_hashes.return_value = set()
     dl.torrents_info.return_value = []
     return dl
@@ -100,7 +100,7 @@ async def test_a_webui_change_waits_for_one_submit_not_the_whole_refresh(db_sess
         await ui
 
     assert result.ok
-    assert dl.add_torrents.await_count == FEEDS * TORRENTS_PER_FEED
+    assert dl.add_torrent.await_count == FEEDS * TORRENTS_PER_FEED
     waits.sort()
     p95 = waits[int(len(waits) * 0.95) - 1]
     print(

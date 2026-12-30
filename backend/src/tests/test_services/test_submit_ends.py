@@ -30,11 +30,12 @@ from module.database.engine import get_db_session
 from module.domain.models.bangumi import Bangumi
 from module.domain.models.owed import DownloaderRemoval
 from module.domain.models.rss import RSSItem
-from module.domain.models.torrent import Torrent, TorrentState
+from module.domain.models.series import Series
+from module.domain.models.torrent import RenameStatus, Torrent, TorrentState
 from module.network.request_contents import RequestContent
 from module.network.request_url import RequestURL
 from module.repositories.torrent import TorrentRepository
-from module.scheduler.jobs import rss_refresh
+from module.scheduler.jobs import rename, rss_refresh
 from module.services import rss_engine, torrent_manifest
 from module.services.download_removal import leave_out
 from tests.fake_qbittorrent import make_torrent
@@ -47,6 +48,7 @@ from tests.test_services.test_downloader_removal import (
     Desk,
     Died,
 )
+from tests.test_services.test_submit_rows_first import FEED as MIKAN_FEED
 from tests.test_services.test_submit_rows_first import card, long_after, release
 
 desk, fails = removal.desk, removal.fails
@@ -167,11 +169,13 @@ async def aggregate_show(desk: Desk, site: Site) -> int:
     return old
 
 
-async def recreate(desk: Desk, api, how: str, *, files: bool = True, filter: str = "") -> httpx.Response:
+async def recreate(
+    desk: Desk, api, how: str, *, files: bool = True, filter: str = "", link: str = FEED
+) -> httpx.Response:
     feed = await desk.one(RSSItem)
     shown = (await api.get("/rss/targets", params={"rss_id": feed.id, "change": "recreate"})).json()["shown"]
     data = {"official_title": "Show", "title_raw": "Show", "season": 1, "group_name": "G", "filter": filter,
-            "rss_link": FEED, "rss_id": feed.id}
+            "rss_link": link, "rss_id": feed.id}
     rss = {"id": feed.id, "url": feed.url, "name": "Show", "aggregate": True, "parser": "mikan"}
     body = {"rss": rss, "shown": shown} | ({"data": data} if how == "subscribe" else {"bangumi_list": [data]})
     path = "/rss/subscribe" if how == "subscribe" else "/rss/subscribe/batch"
@@ -232,6 +236,31 @@ class TestARecreateOfAnAggregateFeed:
             assert (feed.last_status, "could not be read" in feed.last_error) == ("Error", True)
         await later(desk)
         await self._all_back(desk, api, old)
+
+    @pytest.mark.parametrize("page", [
+        b"<html><body>Unavailable</body></html>", b"<error><code>503</code></error>", b'<rss version="2.0"/>'])
+    async def test_whose_feed_gives_a_page_that_is_no_feed_is_not_called_empty(
+            self, desk, site, api, monkeypatch, how, page):
+        """A page a site shows while it is down parses as XML too."""
+        old = await aggregate_show(desk, site)
+        monkeypatch.setattr(RequestURL, "get_url", lambda *_args, **_kwargs: SimpleNamespace(content=page, headers={}))
+        with patch.object(rss_engine, "RequestContent", RequestContent):
+            said = (await recreate(desk, api, how)).json()
+        assert "could not be read yet" in said["msg_en"] and "暂时无法读取" in said["msg_zh"], said
+        assert (await desk.one(Bangumi)).read_owed
+        await later(desk)
+        await self._all_back(desk, api, old)
+
+    async def test_gets_the_releases_its_feed_lists_under_another_title(self, desk, site, api, how):
+        """The card's feed is of its show and subgroup alone."""
+        old = await aggregate_show(desk, site)
+        site.feeds[MIKAN_FEED] = site.feeds.pop(FEED)
+        site.feeds[MIKAN_FEED][1].name = "[G] Another Title - 02 [1080p].mkv"
+        await recreate(desk, api, how, link=MIKAN_FEED)
+        await later(desk)
+        assert (await desk.one(Bangumi)).id != old
+        await desk.agree()
+        assert len(desk.files()) == 2
 
     async def test_whose_download_stops_after_the_feed_was_read_owes_no_read(
             self, desk, site, api, monkeypatch, how):
@@ -520,7 +549,7 @@ class TestAnotherMindWhileItIsSent:
         await refresh_all()
         assert (await desk.act("disable_rule", card_id)).status and (await desk.enable(card_id)).status
         if sent_again:
-            with patch.object(desk.qb, "add_torrents", AsyncMock(return_value=False)):
+            with patch.object(desk.qb, "add_torrent", AsyncMock(return_value=False)):
                 await refresh_all()
             await self._change(desk, api, what, card_id)
         else:
@@ -536,7 +565,7 @@ class TestAnotherMindWhileItIsSent:
         served = desk.client.served.pop(wanted.url)
         await refresh_all()
         (row,) = await desk.rows(Torrent)
-        with patch.object(desk.qb, "add_torrents", AsyncMock(return_value=False)), checked_entry("api: download"):
+        with patch.object(desk.qb, "add_torrent", AsyncMock(return_value=False)), checked_entry("api: download"):
             await api.post("/bangumi/torrent/download", params={"torrent_id": row.id})
         desk.client.served[wanted.url] = served
         desk.client.hold(wanted.url, SEASON)
@@ -545,6 +574,77 @@ class TestAnotherMindWhileItIsSent:
         await later(desk)
         await desk.agree()
         assert set(desk.client.torrents) == {wanted.hash}
+
+    async def _sent_again_while_the_first_add_fetches(self, desk) -> tuple[int, SimpleNamespace, object]:
+        """The files of a release still fetching were asked away and its card
+        is on again; what it gives lands once the test serves it."""
+        card_id, wanted = await self._waiting(desk)
+        served = desk.client.served.pop(wanted.url)
+        await refresh_all()
+        assert (await desk.act("disable_rule", card_id)).status and (await desk.enable(card_id)).status
+        return card_id, wanted, served
+
+    async def test_a_first_add_is_removed_when_the_new_one_was_refused_and_nothing_answers_after(
+            self, desk, site, api, monkeypatch, fails):
+        card_id, wanted, served = await self._sent_again_while_the_first_add_fetches(desk)
+        real = desk.client.torrents_add
+        monkeypatch.setattr(desk.client, "torrents_add", lambda **_: "Fails.")
+        fails("torrents_info", LOST, after="torrents_add")
+        await refresh_all()
+        monkeypatch.setattr(desk.client, "torrents_add", real)
+        await self._change(desk, api, "disable", card_id)
+
+        desk.client.served[wanted.url] = served
+        desk.client.hold(wanted.url, SEASON)
+        await desk.tick()
+        await desk.tick()
+        assert desk.client.torrents == {} and desk.files() == []
+
+    async def test_a_new_add_refused_because_the_first_one_landed_keeps_that_download(
+            self, desk, site, api, monkeypatch):
+        """Between the look and the add."""
+        _, wanted, served = await self._sent_again_while_the_first_add_fetches(desk)
+
+        def there_already(**_):
+            desk.client.served[wanted.url] = served
+            desk.client.hold(wanted.url, SEASON)
+            return "Fails."
+        monkeypatch.setattr(desk.client, "torrents_add", there_already)
+        await refresh_all()
+        await desk.agree()
+        assert set(desk.client.torrents) == {wanted.hash}
+        await desk.tick()
+        assert desk.files() == ["Show S01E01.mkv"]
+
+    @pytest.mark.parametrize("call", ["torrents_add", "torrents_info"])
+    @pytest.mark.parametrize("ends", ["dies", "gets no answer"])
+    async def test_what_a_first_add_may_bring_is_known_until_the_new_one_arrived(
+            self, desk, site, api, fails, call, ends):
+        card_id, wanted, served = await self._sent_again_while_the_first_add_fetches(desk)
+        fails(call, Died() if ends == "dies" else LOST, after="" if call == "torrents_add" else "torrents_add")
+        if ends == "dies":
+            with pytest.raises(Died):
+                await refresh_all()
+        else:
+            await refresh_all()
+        assert (await desk.one(DownloaderRemoval)).may_arrive_until is not None
+
+        # It is what the card waits for, whichever add brings it.
+        await desk.tick()
+        desk.client.served[wanted.url] = served
+        desk.client.hold(wanted.url, SEASON)
+        await desk.tick()
+        await desk.agree()
+        assert set(desk.client.torrents) == {wanted.hash} and desk.files() == ["Show S01E01.mkv"]
+
+    async def test_a_download_that_waited_through_a_disable_is_named_once_it_comes(self, desk, site, api):
+        """Its files were asked away before it had any."""
+        card_id, _ = await self._waiting(desk)
+        assert (await desk.act("disable_rule", card_id)).status and (await desk.enable(card_id)).status
+        await refresh_all()
+        await desk.tick()
+        row = await desk.one(Torrent)
+        assert row.downloaded and row.renamed_at is not None and desk.files() == ["Show S01E01.mkv"]
 
     async def test_a_folder_changed_before_it_was_sent_is_the_one_it_goes_to(self, desk, site, api, monkeypatch):
         card_id, _ = await self._waiting(desk)
@@ -558,7 +658,7 @@ class TestAnotherMindWhileItIsSent:
             self, desk, site, api, monkeypatch, what, fetched, landed):
         card_id, wanted = await self._waiting(desk)
         served = desk.client.served.pop(wanted.url) if fetched == "later" else None
-        await self._refresh(monkeypatch, desk, api, "add_torrents", what, card_id, landed=landed)
+        await self._refresh(monkeypatch, desk, api, "add_torrent", what, card_id, landed=landed)
         assert len(adds(desk)) == 1
         if served is not None:
             await desk.tick()
@@ -575,7 +675,7 @@ class TestAnotherMindWhileItIsSent:
     async def test_a_card_disabled_while_the_add_runs_keeps_the_download(
             self, desk, site, api, monkeypatch, landed):
         card_id, wanted = await self._waiting(desk)
-        await self._refresh(monkeypatch, desk, api, "add_torrents", "disable", card_id, landed=landed)
+        await self._refresh(monkeypatch, desk, api, "add_torrent", "disable", card_id, landed=landed)
         await later(desk)
         await desk.agree()
         assert set(desk.client.torrents) == {wanted.hash} and (await desk.one(Bangumi)).deleted
@@ -589,12 +689,12 @@ class TestAnotherMindWhileItIsSent:
             await session.flush()
             session.add(Torrent(bangumi_id=other.id, name=wanted.name, url=wanted.url, hash=wanted.hash))
             await session.commit()
-        await self._refresh(monkeypatch, desk, api, "add_torrents", "delete", card_id)
+        await self._refresh(monkeypatch, desk, api, "add_torrent", "delete", card_id)
         await later(desk)
         await desk.agree()
         assert set(desk.client.torrents) == {wanted.hash}
 
-    @pytest.mark.parametrize("call", ["held_hashes", "add_torrents"])
+    @pytest.mark.parametrize("call", ["held_hashes", "add_torrent"])
     async def test_a_delete_asked_while_it_is_sent_keeps_the_files_as_one_after_it_does(
             self, desk, site, api, monkeypatch, call):
         card_id, wanted = await self._waiting(desk)
@@ -614,13 +714,21 @@ class TestAnotherMindWhileItIsSent:
 
 
 class TestAMergeCarriesThePick:
-    async def _two(self, desk) -> tuple[int, int, SimpleNamespace]:
-        """Cards A (its filter rejects the release) and B (the owner picked it)."""
+    async def _two(self, desk, *, other_show: bool = False) -> tuple[int, int, SimpleNamespace]:
+        """Cards A (its filter rejects the release) and B (the owner picked
+        it), of one show or of two."""
         small = release(desk, 1)
         winner = await card(desk, filter="1080p", mikan_subgroup_id=1)
         async with desk.sessions() as session, serialized(session):
             other = await session.get(Bangumi, winner)
-            row = Bangumi(series_id=other.series_id, group_name="B", filter="1080p", rss_link=other.rss_link,
+            series_id = other.series_id
+            if other_show:
+                series = Series(canonical_title="Alias", normalized_title="alias", season=1,
+                                root_path=f"{LIBRARY}/Alias")
+                session.add(series)
+                await session.flush()
+                series_id = series.id
+            row = Bangumi(series_id=series_id, group_name="B", filter="1080p", rss_link=other.rss_link,
                           rss_id=other.rss_id, mikan_subgroup_id=2)
             session.add(row)
             await session.flush()
@@ -634,7 +742,13 @@ class TestAMergeCarriesThePick:
         with checked_entry("api: merge"):
             answer = await api.post("/bangumi/merge", json={"winner_id": winner, "loser_id": loser})
         assert answer.status_code == 200, answer.json()
+        await self._woken()
         return answer.json()["history_id"]
+
+    async def _woken(self) -> None:
+        """The settle a merge wakes has ended: a tick skips itself while that
+        holds the rename lock."""
+        await asyncio.gather(*rename._wake_tasks)
 
     async def test_a_picked_release_is_still_downloaded_after_the_merge(self, desk, site, api):
         winner, loser, small = await self._two(desk)
@@ -665,6 +779,108 @@ class TestAMergeCarriesThePick:
         await self._merge(api, winner, loser)
         await later(desk)
         assert desk.client.torrents == {} and not (await desk.one(Torrent)).picked
+
+    async def _undo(self, api, history: int) -> None:
+        with checked_entry("api: undo"):
+            assert (await api.post(f"/merge-history/{history}/undo")).status_code == 200
+        await self._woken()
+
+    @pytest.mark.parametrize("left_out", [False, True], ids=["it waits", "the owner left it out"])
+    async def test_a_download_on_its_way_goes_with_the_kept_card(self, desk, site, api, left_out):
+        """Only the card that goes had sent the release."""
+        winner, loser, wanted = await self._two(desk)
+        served = desk.client.served.pop(wanted.url)
+        await refresh_all()
+        if left_out:
+            async with desk.sessions() as session, serialized(session):
+                await leave_out(session, [wanted.hash], winner, rss_id=None)
+                await session.commit()
+        await self._merge(api, winner, loser)
+        if not left_out:
+            assert (await desk.act("delete_rule", winner)).status
+        assert (await desk.one(DownloaderRemoval)).may_arrive_until is not None
+
+        desk.client.served[wanted.url] = served
+        desk.client.hold(wanted.url, SEASON)
+        await desk.tick()
+        assert desk.client.torrents == {} and desk.files() == []
+
+    async def test_a_download_on_its_way_is_the_kept_cards_once_it_lands(self, desk, site, api):
+        winner, loser, wanted = await self._two(desk)
+        served = desk.client.served.pop(wanted.url)
+        await refresh_all()
+        await self._merge(api, winner, loser)
+        desk.client.served[wanted.url] = served
+        desk.client.hold(wanted.url, SEASON)
+        await desk.tick()
+        await desk.agree()
+        assert len(adds(desk)) == 1 and desk.files() == ["Show S01E01.mkv"]
+        assert (await desk.one(Torrent)).bangumi_id == winner
+
+    async def test_a_download_that_is_there_is_the_kept_cards(self, desk, site, api):
+        winner, loser, _ = await self._two(desk, other_show=True)
+        await refresh_all()
+        await desk.tick()
+        assert (await desk.one(Torrent, Torrent.bangumi_id == loser)).renamed_at is not None
+        assert len(desk.files(f"{LIBRARY}/Alias/Season 1")) == 1 and desk.files() == []
+
+        history = await self._merge(api, winner, loser)
+        await desk.tick()
+        await desk.agree()
+        row = await desk.one(Torrent)
+        assert (row.bangumi_id, row.downloaded, row.renamed_at is None) == (winner, True, False)
+        assert len(desk.files()) == 1 and desk.files(f"{LIBRARY}/Alias/Season 1") == []
+
+        await self._undo(api, history)
+        await desk.tick()
+        rows = {t.bangumi_id: t for t in await desk.rows(Torrent)}
+        assert {card: (t.downloaded, t.renamed_at is None) for card, t in rows.items()} == {
+            winner: (False, True), loser: (True, False)}
+        assert len(desk.files(f"{LIBRARY}/Alias/Season 1")) == 1 and desk.files() == []
+        assert rows[loser].rename_status is RenameStatus.DONE
+
+    async def test_an_undo_gives_a_download_on_its_way_back(self, desk, site, api):
+        winner, loser, wanted = await self._two(desk)
+        served = desk.client.served.pop(wanted.url)
+        await refresh_all()
+        await self._undo(api, await self._merge(api, winner, loser))
+        rows = {t.bangumi_id: (t.state, t.pikpak_cloud_path) for t in await desk.rows(Torrent)}
+        assert rows == {winner: (TorrentState.PENDING, None), loser: (TorrentState.DOWNLOADING, SEASON)}
+
+        desk.client.served[wanted.url] = served
+        desk.client.hold(wanted.url, SEASON)
+        await desk.tick()
+        assert (await desk.one(Torrent, Torrent.bangumi_id == loser)).downloaded
+
+    async def test_an_undo_gives_back_a_download_that_landed_meanwhile(self, desk, site, api):
+        winner, loser, wanted = await self._two(desk, other_show=True)
+        served = desk.client.served.pop(wanted.url)
+        await refresh_all()
+        history = await self._merge(api, winner, loser)
+        desk.client.served[wanted.url] = served
+        desk.client.hold(wanted.url, f"{LIBRARY}/Alias/Season 1")
+        await desk.tick()
+        assert (await desk.one(Torrent)).downloaded and desk.files() != []
+
+        await self._undo(api, history)
+        await desk.tick()
+        assert {t.bangumi_id: t.downloaded for t in await desk.rows(Torrent)} == {winner: False, loser: True}
+        await desk.agree()
+
+    async def test_an_undo_gives_back_no_download_that_went_meanwhile(self, desk, site, api):
+        winner, loser, wanted = await self._two(desk)
+        await refresh_all()
+        await desk.tick()
+        history = await self._merge(api, winner, loser)
+        assert (await desk.act("disable_rule", winner)).status
+        await desk.tick()
+        assert desk.client.torrents == {}
+
+        await self._undo(api, history)
+        assert [t.downloaded for t in await desk.rows(Torrent)] == [False, False]
+        await later(desk)
+        assert set(desk.client.torrents) == {wanted.hash} and desk.files() == ["Show S01E01.mkv"]
+        assert (await desk.one(Torrent, Torrent.bangumi_id == loser)).downloaded
 
 
 # --------------------------------------- 5, 7 and 8: a collect, saved or not
@@ -725,10 +941,11 @@ class TestACollect:
                 await collect(desk, api, *wanted, saved=saved)
         else:
             said = (await collect(desk, api, *wanted, saved=saved)).json()
-            if (call, ends) == ("after the add", "times out"):
-                assert "completed" in said["msg_en"] and "data" not in said, "they were read back there"
-            else:
-                assert "completed" not in said["msg_en"] and said["data"] == {"waiting": 2}
+            assert "completed" not in said["msg_en"]
+            # Only the first was refused, or its answer lost and it was read
+            # back there; no answer ends the send.
+            one = ends == "is refused" or call == "after the add"
+            assert said["data"] == {"waiting": 1 if one else 2}
 
         await later(desk)
         assert {h: t.folder for h, t in desk.client.torrents.items()} == {r.hash: SEASON for r in wanted}
@@ -776,6 +993,128 @@ class TestACollect:
         site.files[url], info_hash = make_torrent([(name, name.encode())])
         await later(desk)
         assert set(desk.client.torrents) == {info_hash} and (await desk.one(Torrent)).downloaded
+
+
+class TestEachTorrentHasAnAnswerOfItsOwn:
+    async def test_one_refused_link_makes_no_other_one_unsent(self, desk, site, api):
+        """From 5.2 on qBittorrent counts what it refused of an add and does
+        not say which."""
+        desk.client.version = "5.3.2"
+        slow, bad = release(desk, 1), release(desk, 2)
+        served = desk.client.served.pop(slow.url)
+        bad.url = "ftp://example.test/bad.torrent"
+        await collect(desk, api, slow, bad, saved=True)
+        assert {t.url: t.state for t in await desk.rows(Torrent)} == {
+            slow.url: TorrentState.DOWNLOADING, bad.url: TorrentState.PENDING}
+
+        assert (await desk.act("delete_rule", (await desk.one(Bangumi)).id)).status
+        desk.client.served[slow.url] = served
+        desk.client.hold(slow.url, SEASON)
+        await desk.tick()
+        assert desk.client.torrents == {} and desk.files() == []
+
+    async def test_a_season_is_one_add_per_torrent_and_two_looks(self, desk, site, api):
+        season = [release(desk, episode) for episode in range(1, 25)]
+        asked = _counted(desk)
+        said = (await collect(desk, api, *season, saved=True)).json()
+        assert "completed" in said["msg_en"]
+        assert [call[1] for call in adds(desk)] == [(r.url,) for r in season]
+        assert asked == {"torrents_add": 24, "torrents_info": 2}
+
+    async def test_an_outage_in_a_season_costs_one_add_and_one_look(self, desk, site, api, fails):
+        season = [release(desk, episode) for episode in range(1, 25)]
+        asked = _counted(desk, dies_after=9)
+        said = (await collect(desk, api, *season, saved=True)).json()
+        assert said["data"] == {"waiting": 24} and "not confirmed 24 torrents" in said["msg_en"]
+        # The list, nine adds, one with no answer, and one look after it.
+        assert asked == {"torrents_add": 10, "torrents_info": 2}
+        states = [t.state for t in await desk.rows(Torrent)]
+        assert (states.count(TorrentState.DOWNLOADING), states.count(TorrentState.PENDING)) == (10, 14)
+
+    async def test_a_refresh_during_an_outage_asks_once_not_once_per_torrent(self, desk, site, api):
+        season = [release(desk, episode) for episode in range(1, 25)]
+        card_id = await card(desk)
+        for r in season:
+            await desk.add(Torrent(bangumi_id=card_id, name=r.name, url=r.url, hash=r.hash))
+        asked = _counted(desk, dies_after=0)
+        await refresh_all()
+        assert asked == {"torrents_info": 1}
+        assert {t.state for t in await desk.rows(Torrent)} == {TorrentState.PENDING}
+
+
+def _counted(desk: Desk, *, dies_after: int | None = None) -> dict[str, int]:
+    """How often the client is asked, by method. ``dies_after``: it answers no
+    call any more once it took that many adds."""
+    asked: dict[str, int] = {}
+
+    def count(method: str):
+        real = getattr(desk.client, method)
+
+        def call(*args, **kwargs):
+            asked[method] = asked.get(method, 0) + 1
+            if dies_after is not None and len(adds(desk)) >= dies_after:
+                raise LOST
+            return real(*args, **kwargs)
+        return call
+    for method in ("torrents_add", "torrents_info", "torrents_delete"):
+        setattr(desk.client, method, count(method))
+    return asked
+
+
+class TestACardTakesOverWhatWasCollectedWithoutIt:
+    """One torrent, one row: the card's, once the card has it."""
+
+    async def _gone_with_the_card(self, desk) -> None:
+        assert (await desk.act("delete_rule", (await desk.one(Bangumi)).id)).status
+        await desk.tick()
+        assert desk.client.torrents == {} and desk.files() == []
+        assert await desk.rows(Torrent) == [], "no row calls a file downloaded that is gone"
+
+    async def test_when_it_gets_the_same_torrent(self, desk, site, api):
+        wanted = release(desk, 1)
+        await collect(desk, api, wanted, saved=False)
+        said = (await collect(desk, api, wanted, saved=True)).json()
+        assert "already in download client" in said["msg_en"], said
+        row = await desk.one(Torrent)
+        assert (row.bangumi_id, row.downloaded, row.pikpak_cloud_path) == (
+            (await desk.one(Bangumi)).id, True, SEASON)
+        await desk.tick()
+        await desk.agree()
+        assert desk.files() == ["Show S01E01.mkv"]
+        await self._gone_with_the_card(desk)
+
+    async def test_when_it_was_still_on_its_way(self, desk, site, api):
+        wanted = release(desk, 1)
+        served = desk.client.served.pop(wanted.url)
+        await collect(desk, api, wanted, saved=False)
+        await collect(desk, api, wanted, saved=True)
+        desk.client.served[wanted.url] = served
+        desk.client.hold(wanted.url, SEASON)
+        await desk.tick()
+        await desk.agree()
+        assert (await desk.one(Torrent)).bangumi_id == (await desk.one(Bangumi)).id
+        await self._gone_with_the_card(desk)
+
+    async def test_when_the_card_had_it_first(self, desk, site, api):
+        wanted = release(desk, 1)
+        await collect(desk, api, wanted, saved=True)
+        said = (await collect(desk, api, wanted, saved=False)).json()
+        assert "already in download client" in said["msg_en"], said
+        await self._gone_with_the_card(desk)
+
+    async def test_but_not_while_the_card_never_had_it(self, desk, site, api):
+        """The card is off, so only the collect downloaded the release."""
+        wanted = release(desk, 1)
+        card_id = await card(desk)
+        await desk.add(Torrent(bangumi_id=card_id, name=wanted.name, url=wanted.url, hash=wanted.hash))
+        assert (await desk.act("disable_rule", card_id, False)).status
+        await collect(desk, api, wanted, saved=False)
+        assert set(desk.client.torrents) == {wanted.hash}
+
+        assert (await desk.act("delete_rule", card_id)).status
+        await desk.tick()
+        assert set(desk.client.torrents) == {wanted.hash}
+        assert (await desk.one(Torrent)).bangumi_id is None
 
 
 async def test_the_same_torrent_under_a_plain_link_is_one_row(desk, site, api):

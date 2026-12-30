@@ -129,7 +129,7 @@ def holds_what_it_takes(downloader) -> None:
     """A mocked downloader that, once it took an add, holds every hash it is
     asked about: for a test whose torrents all go in one send."""
     downloader.held_hashes.side_effect = (
-        lambda hashes: set(hashes) if downloader.add_torrents.await_count else set()
+        lambda hashes: set(hashes) if downloader.add_torrent.await_count else set()
     )
 
 

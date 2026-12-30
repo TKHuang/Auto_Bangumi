@@ -1,0 +1,5 @@
+# The code before: a maintenance page that is well-formed XML read as a feed
+# that lists nothing. The new cards' first read counted as done, and nothing
+# went back for the episodes the feed had listed all along.
+TypeOK pass
+FirstReadNotForgotten fail

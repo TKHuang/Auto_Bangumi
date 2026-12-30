@@ -221,7 +221,7 @@ async def test_the_files_of_a_tracked_torrent_are_read(rig, qb):
 async def test_an_added_url_is_held_with_its_files_at_the_top_of_the_folder(rig, qb):
     url, pack = rig.publish([("01.mkv", os.urandom(20000)), ("02.mkv", os.urandom(20000))], root="Pack")
 
-    assert await qb.add_torrents([url], f"{rig.base}/Show/Season 1") is True
+    assert await qb.add_torrent(url, f"{rig.base}/Show/Season 1") is True
 
     held = await landed(qb, pack)
     assert held.folder == f"{rig.base}/Show/Season 1"
@@ -231,7 +231,7 @@ async def test_an_added_url_is_held_with_its_files_at_the_top_of_the_folder(rig,
 async def test_an_added_url_that_gives_no_torrent_is_taken_and_never_held(rig, qb):
     url, info_hash = rig.publish(episode())
 
-    assert await qb.add_torrents([url.replace(".torrent", ".gone")], f"{rig.base}/Show") is True
+    assert await qb.add_torrent(url.replace(".torrent", ".gone"), f"{rig.base}/Show") is True
 
     await asyncio.sleep(0.5)
     assert await qb.held_hashes([info_hash]) == set()
@@ -240,16 +240,16 @@ async def test_an_added_url_that_gives_no_torrent_is_taken_and_never_held(rig, q
 async def test_a_magnet_is_held_without_files_and_refused_the_second_time(rig, qb):
     info_hash = uuid.uuid4().hex + "0" * 8
 
-    assert await qb.add_torrents([MAGNET + info_hash], f"{rig.base}/Show") is True
+    assert await qb.add_torrent(MAGNET + info_hash, f"{rig.base}/Show") is True
     held = await landed(qb, info_hash)
     assert (held.files, held.complete) == ((), False)
     with pytest.raises(Conflict409Error):
         await qb.original_names(info_hash)
-    assert await qb.add_torrents([MAGNET + info_hash], f"{rig.base}/Show") is False
+    assert await qb.add_torrent(MAGNET + info_hash, f"{rig.base}/Show") is False
 
 
 async def test_a_link_that_is_none_is_refused(rig, qb):
-    assert await qb.add_torrents(["not a link"], f"{rig.base}/Show") is False
+    assert await qb.add_torrent("not a link", f"{rig.base}/Show") is False
 
 
 async def test_a_rename_is_done_when_it_answers_and_can_run_again(rig, qb):

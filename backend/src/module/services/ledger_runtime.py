@@ -2,7 +2,7 @@
 
 With PikPak (``downloader.type``) every new download goes to the inbox
 (``InboxService.submit``) and is placed by ``TidyService``; the renamer,
-version swaps and ``download_submit``'s ``add_torrents`` no longer touch
+version swaps and ``download_submit``'s ``add_torrent`` no longer touch
 PikPak files. qBittorrent keeps the paths it had.
 
 The inbox must be beside the library (``domain/inbox_paths.py``): a

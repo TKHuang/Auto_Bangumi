@@ -1,0 +1,6 @@
+# The code before: the turn that marked a row sent again ended what was owed for
+# its earlier add, and only the send in memory still knew it. A crash, or a
+# refused add with no answer to the look after it, forgot a torrent qBittorrent
+# was still fetching.
+TypeOK pass
+EarlierAddIsKnown fail

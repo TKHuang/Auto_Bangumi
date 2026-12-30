@@ -249,16 +249,12 @@ class QBittorrentDownloader:
             return False
 
     @downloader_change
-    async def add_torrents(
-        self,
-        urls: list[str],
-        save_path: str,
-    ) -> bool:
+    async def add_torrent(self, url: str, save_path: str) -> bool:
         try:
             answer: Any = await _change(
                 self._client.torrents_add,
                 is_paused=False,
-                urls=urls,
+                urls=[url],
                 save_path=save_path,
                 category=CATEGORY,
                 use_auto_torrent_management=False,

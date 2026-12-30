@@ -1,5 +1,6 @@
 TypeOK pass
 RemovedOrStillOwed pass
+EarlierAddIsKnown pass
 DownloadedMeansInDownloader pass
 RemovalSparesNewDownload pass
 OwnersTorrentStays pass
@@ -9,3 +10,4 @@ LeftOutStaysOut pass
 RedownloadIsSentAgain pass
 NeverLeftOutOnItsWay fail
 NeverSentAfterRedownload fail
+NeverSentAgainWhileOwed fail

@@ -28,8 +28,12 @@
                      past requested, and ends (services/version_swap.py)
      SubReads        RSSEngine.first_read: the new cards' feed was read; the
                      turn that stores what it lists pays the read
-     SubReadFails    it gave no answer (FeedUnread, a timeout): the read stays
-                     owed
+     SubReadFails    it gave no answer (FeedUnread, a timeout), or a page that
+                     is no feed (network/request_contents.py get_torrents,
+                     OnlyAFeedAnswers): the read stays owed
+     PageReadsAsEmpty  the code before: a page that is well-formed XML and no
+                     feed, as a site shows while it is down, read as a feed
+                     that lists nothing
      SubFinish       _mark_rss, release the lock; the answer says the show is
                      subscribed. "Success", or "Error" with READ_OWED as its
                      reason ("Unread" here) while a read is owed
@@ -67,8 +71,9 @@ CONSTANTS
     WaitsForSwap,            \* refused while a swap changes files of the
                              \* cards; FALSE: the code before
     SwapsInScope,            \* FALSE: leave the swaps out (chart scope only)
-    OwesFirstRead            \* a new card owes the first read of its feed
+    OwesFirstRead,           \* a new card owes the first read of its feed
                              \* until it was read; FALSE: only the request knew
+    OnlyAFeedAnswers         \* a page that is no feed pays no read
 
 VARIABLES status, sub, ref, feedLock, lastSub, refreshedSinceSub, restarts,
           cards, files, swap, owes, read, replaced
@@ -154,6 +159,14 @@ SubReadFails ==
     /\ sub' = "told"
     /\ UNCHANGED <<status, ref, feedLock, lastSub, refreshedSinceSub, restarts>> /\ UNCHANGED rowVars
 
+PageReadsAsEmpty ==
+    /\ ~OnlyAFeedAnswers
+    /\ \/ sub = "working" /\ sub' = "told" /\ UNCHANGED <<ref, feedLock>>
+       \/ ref = "reading" /\ ref' = "idle" /\ feedLock' = "free" /\ UNCHANGED sub
+    /\ owes' = FALSE
+    /\ status' = IF status = "Unread" THEN "Success" ELSE status
+    /\ UNCHANGED <<lastSub, refreshedSinceSub, restarts, cards, files, swap, read, replaced>>
+
 SubFinish ==
     /\ sub = "told"
     /\ sub' = "idle"
@@ -237,7 +250,7 @@ Next ==
     \/ RefreshListsFeeds \/ RefreshFetchFails \/ RefreshLocks
     \/ RefreshPipelineDone \/ RefreshDone
     \/ SwapStarts \/ SwapEnds
-    \/ RefreshTakesOwed \/ RefreshPays \/ RefreshStillUnread
+    \/ RefreshTakesOwed \/ RefreshPays \/ RefreshStillUnread \/ PageReadsAsEmpty
     \/ Restart
 
 Bound == restarts <= 1

@@ -267,7 +267,7 @@ async def test_g5_a_backfill_of_a_card_deleted_meanwhile_downloads_nothing(db_se
 
     assert card.bangumi_id != 1
     assert not result.ok
-    downloader.add_torrents.assert_not_awaited()
+    downloader.add_torrent.assert_not_awaited()
     db_session.expire_all()
     assert (await db_session.execute(select(Torrent).where(Torrent.hash == "e" * 40))).first() is None
 
@@ -301,7 +301,7 @@ async def test_g5_a_season_collect_of_a_card_disabled_meanwhile_downloads_nothin
 
     assert not answer.status
     assert (await _bangumi(db_session, 1)).deleted
-    downloader.add_torrents.assert_not_awaited()
+    downloader.add_torrent.assert_not_awaited()
     db_session.expire_all()
     downloaded = await db_session.execute(
         select(Torrent).where(Torrent.hash == "f" * 40, Torrent.downloaded.is_(True))
@@ -434,7 +434,7 @@ async def test_g7_a_redownload_never_deletes_a_task_another_card_shares(db_sessi
 
     assert answer.status_code == 409
     downloader.torrents_delete.assert_not_awaited()
-    downloader.add_torrents.assert_not_awaited()
+    downloader.add_torrent.assert_not_awaited()
     assert (await db_session.execute(select(Torrent).where(Torrent.bangumi_id == 2))).scalar_one()
 
 

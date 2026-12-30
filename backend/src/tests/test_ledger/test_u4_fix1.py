@@ -284,9 +284,9 @@ async def test_the_scheduled_refresh_with_no_feed_sends_nothing_to_qbittorrent(t
     monkeypatch.setattr(settings.downloader, "type", "qbittorrent")
     torrent = await td.torrent(EP1, length=700)
     downloader = MagicMock()
-    downloader.add_torrents = AsyncMock(return_value=True)
+    downloader.add_torrent = AsyncMock(return_value=True)
     await _scheduled_refresh(td, downloader)
-    downloader.add_torrents.assert_not_called()
+    downloader.add_torrent.assert_not_called()
     assert not (await td.torrent_row(torrent.id)).downloaded
     assert await td.attempts() == []
 

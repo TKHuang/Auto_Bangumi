@@ -26,7 +26,7 @@ from tests.feed_rows import save_feeds
 @pytest.fixture
 def mock_downloader():
     downloader = AsyncMock()
-    downloader.add_torrents = AsyncMock(return_value=True)
+    downloader.add_torrent = AsyncMock(return_value=True)
     holds(downloader)
     downloader.torrents_info = AsyncMock(return_value=[])
     downloader.auth = AsyncMock(return_value=True)
@@ -1143,7 +1143,7 @@ class TestSubscribeInsertFailure:
         assert kept.id == old.id
         assert (await RSSRepository(async_session).get_by_id(rss.id)).last_status == "Error"
         mock_downloader.torrents_delete.assert_not_awaited()
-        mock_downloader.add_torrents.assert_not_awaited()
+        mock_downloader.add_torrent.assert_not_awaited()
 
 
 @pytest.mark.asyncio
@@ -1179,7 +1179,7 @@ async def test_batch_pending_review_records_the_filter_like_single(
 
     [bangumi] = await BangumiRepository(async_session).get_by_rss(rss.id)
     assert bangumi.pending_review is True
-    mock_downloader.add_torrents.assert_not_awaited()
+    mock_downloader.add_torrent.assert_not_awaited()
     assert bangumi.global_filter_matches == "合集,简"
 
 

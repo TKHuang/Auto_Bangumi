@@ -5,4 +5,6 @@ backend/src/module/services/pipeline/rss_pipeline.py
 backend/src/module/scheduler/jobs/rss_refresh.py
 backend/src/module/concurrency/rss_lock.py
 backend/src/module/repositories/rss.py
+backend/src/module/network/request_contents.py
+backend/src/module/network/site/mikan.py
 webui/src/pages/index/rss.vue

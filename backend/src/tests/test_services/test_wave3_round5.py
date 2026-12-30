@@ -216,7 +216,7 @@ async def test_h5_a_subscribe_or_collect_from_a_page_with_no_versions_is_refused
     assert _stale(collect_refused.value)
     search.__enter__.return_value.get_torrents.assert_not_called()
     downloader.torrents_delete.assert_not_awaited()
-    downloader.add_torrents.assert_not_awaited()
+    downloader.add_torrent.assert_not_awaited()
     assert (await _bangumi(db_session, 1)).rss_id == 1
 
 
@@ -298,7 +298,7 @@ async def test_h6_a_collect_whose_card_was_renamed_and_filtered_during_the_searc
         release.set()
         answer = await asyncio.wait_for(task, 2)
     assert not answer.status and answer.status_code == 409
-    downloader.add_torrents.assert_not_awaited()
+    downloader.add_torrent.assert_not_awaited()
     assert await _torrent(db_session, "f" * 40) is None
 
 

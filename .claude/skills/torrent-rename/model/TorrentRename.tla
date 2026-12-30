@@ -38,6 +38,10 @@
    and may lose it again: gone from qBittorrent, let go of, or its swap failed
    (OtherGone).
 
+   Not here: how a row comes to a file. Every new download of a row begins with
+   nothing of an older one on it (repositories/torrent.py _begin), so what
+   Init says of status and renamedAt holds for each (test_submit_ends.py).
+
    The title stands for title, season and year: they name the folder and the
    file. The offset counts regular episodes only (domain/episode_naming.py
    offset_number): a special keeps its number, in its name as in the key of

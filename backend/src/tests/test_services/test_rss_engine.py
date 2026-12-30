@@ -17,7 +17,7 @@ from tests.feed_rows import save_feeds
 def mock_downloader():
     """Mock downloader implementing DownloaderProtocol."""
     downloader = AsyncMock()
-    downloader.add_torrents = AsyncMock(return_value=True)
+    downloader.add_torrent = AsyncMock(return_value=True)
     downloader.auth = AsyncMock(return_value=True)
     return downloader
 
@@ -377,7 +377,7 @@ class TestDownloadBangumi:
         assert refreshed.eps_collect is True
 
         # Verify downloader was called
-        mock_downloader.add_torrents.assert_called()
+        mock_downloader.add_torrent.assert_called()
 
     @pytest.mark.asyncio
     async def test_download_bangumi_rejected_by_downloader_marks_nothing(
@@ -399,7 +399,7 @@ class TestDownloadBangumi:
             "eps_collect": False,
         })
         await async_session.commit()
-        mock_downloader.add_torrents.return_value = False
+        mock_downloader.add_torrent.return_value = False
 
         with patch("module.services.rss_engine.RequestContent") as mock_request:
             mock_instance = MagicMock()
@@ -423,7 +423,7 @@ class TestDownloadBangumi:
 
         await async_session.commit()
 
-        mock_downloader.add_torrents.assert_awaited_once()
+        assert mock_downloader.add_torrent.await_count == 2
         assert (result.ok, result.count, result.open) == (True, 0, {"waiting": 2})
         torrents = await torrent_repo.get_by_bangumi(bangumi.id)
         assert [(t.downloaded, t.state) for t in torrents] == [(False, TorrentState.PENDING)] * 2
@@ -530,7 +530,7 @@ class TestDownloadBangumi:
         torrents = await torrent_repo.get_by_bangumi(bangumi.id)
         assert len(torrents) == 1
         assert torrents[0].hash == "batchhash"
-        mock_downloader.add_torrents.assert_called_once()
+        mock_downloader.add_torrent.assert_called_once()
 
     @pytest.mark.asyncio
     async def test_download_bangumi_downloads_existing_pending_keep_selection(
@@ -589,7 +589,7 @@ class TestDownloadBangumi:
         torrents = await torrent_repo.get_by_bangumi(bangumi.id)
         assert len(torrents) == 1
         assert torrents[0].downloaded is True
-        mock_downloader.add_torrents.assert_called_once()
+        mock_downloader.add_torrent.assert_called_once()
 
     @pytest.mark.asyncio
     async def test_review_selection_keeps_new_items_and_exclusions(
@@ -641,13 +641,13 @@ class TestDownloadBangumi:
                 session=async_session,
             )
             assert response.status_code == 200
-            assert mock_downloader.add_torrents.call_args.kwargs["urls"] == [
+            assert [call.kwargs["url"] for call in mock_downloader.add_torrent.await_args_list] == [
                 "https://example.com/keep", "https://example.com/new",
             ]
             repeated = await RSSEngine.download_bangumi(async_session, mock_downloader, bangumi.id)
             assert repeated.ok is True
             assert repeated.count == 0
-            mock_downloader.add_torrents.assert_awaited_once()
+            assert mock_downloader.add_torrent.await_count == 2
 
         rows = await TorrentRepository(async_session).get_by_bangumi(bangumi.id)
         assert {row.hash for row in rows} == {"keep", "drop", "new"}
@@ -708,4 +708,4 @@ class TestDownloadBangumi:
         torrents = await torrent_repo.get_by_bangumi(bangumi.id)
         assert len(torrents) == 2
         assert {t.hash for t in torrents} == {"rooster05", "rooster06"}
-        mock_downloader.add_torrents.assert_called_once()
+        assert mock_downloader.add_torrent.await_count == 2

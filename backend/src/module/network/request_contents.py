@@ -10,7 +10,7 @@ from module.domain.torrent_manifest import info_hash_in
 from module.models import Torrent
 
 from .request_url import RequestURL
-from .site import rss_parser
+from .site import is_feed, rss_parser
 from .xml_text import decode_xml
 
 logger = logging.getLogger(__name__)
@@ -41,7 +41,7 @@ class RequestContent(RequestURL):
     ) -> list[Torrent]:
         """What the feed lists. Raises ``FeedUnread`` when it cannot be read."""
         soup = self.get_xml(_url, retry)
-        if soup is not None:
+        if soup is not None and is_feed(soup):
             torrent_titles, torrent_urls, torrent_homepage = rss_parser(soup)
             torrents: list[Torrent] = []
             
@@ -77,7 +77,7 @@ class RequestContent(RequestURL):
             retry: Number of retries for network requests
         """
         soup = self.get_xml(_url, retry)
-        if soup is not None:
+        if soup is not None and is_feed(soup):
             torrent_titles, torrent_urls, torrent_homepage = rss_parser(soup)
             torrents: list[dict] = []
             
