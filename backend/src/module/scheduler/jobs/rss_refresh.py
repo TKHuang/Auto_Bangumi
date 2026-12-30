@@ -60,6 +60,7 @@ from ...repositories.rss import RSSRepository
 from ...repositories.torrent import TorrentRepository
 from ...services.download_submit import SubmitResult, submit
 from ...services.downloader import create_downloader
+from ...services.downloader.factory import path_downloader
 from ...services.inbox import Listed
 from ...services.ledger_runtime import inbox_service, ledger_enabled
 from ...services.mikan_resolver import open_mikan_resolver
@@ -160,6 +161,7 @@ async def _trigger_downloads(
     if ledger_enabled(settings):
         await _submit_to_inbox(session)
         return
+    downloader = path_downloader(downloader)
     downloadable = await torrent_repo.get_downloadable()
     if not downloadable:
         return

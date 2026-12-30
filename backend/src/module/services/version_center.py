@@ -190,9 +190,8 @@ class _Slots:
         slot: EpisodeSlot, member: SlotMember, torrent: Optional[Torrent], inflight: bool
     ) -> bool:
         """Whether a swap to ``member`` can run: not held for a misread or
-        unmanaged name, and its file in the Season folder, or still expected
-        there from a release with a saved URL. No downloader downloads again a
-        release whose file is gone."""
+        unmanaged name, and its file in the Season folder or still expected
+        there. No downloader downloads again a release whose file is gone."""
         if inflight or member.id == slot.active_member_id:
             return False
         if member.hold_reason is not None and hold_kind(member.hold_reason) in (
@@ -203,7 +202,7 @@ class _Slots:
             return True
         if member.file_gone:
             return False
-        return bool(torrent and torrent.url and torrent.hash)
+        return bool(torrent and torrent.hash)
 
     def member_dict(self, slot, member, labels, torrent, inflight) -> dict[str, Any]:
         return {

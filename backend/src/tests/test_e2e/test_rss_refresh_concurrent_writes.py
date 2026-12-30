@@ -233,8 +233,8 @@ def test_keep_files_stop_while_refresh_submits_removes_no_task(authed_client, ac
 
 def test_other_bangumi_collecting_the_same_hash_keeps_its_task(authed_client, monkeypatch):
     """Bangumi 1 is disabled while its refresh submit of a hash is in flight.
-    Bangumi 2 then collects the same hash from the WebUI. The collect ends
-    downloaded and the task stays."""
+    Bangumi 2 collects the same hash from the WebUI before that submit ends.
+    The collect ends downloaded and the task stays."""
     client, dl, _ = authed_client
     from module.conf import settings
 
@@ -257,8 +257,9 @@ def test_other_bangumi_collecting_the_same_hash_keeps_its_task(authed_client, mo
         job = pool.submit(client.portal.call, run_refresh_once, 1)
         assert in_flight.wait(10)
         assert disable_card(client, 1).status_code == 200
-        assert job.result(10).ok
+        assert not job.done()
         collected = client.post("/api/v1/rss/collect", json=other)
+        assert job.result(10).ok
 
     with closing(sqlite3.connect(DB_PATH)) as db:
         claimed = db.execute(
