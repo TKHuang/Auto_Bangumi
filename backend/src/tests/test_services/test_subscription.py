@@ -20,6 +20,7 @@ from module.services import subscription
 from module.services.mikan_errors import ServiceError
 from module.services.pipeline.rss_pipeline import FeedItem, RssPipeline
 from tests.fake_mikan import TOKEN, FakeMikan
+from tests.fake_qbittorrent import deleted_by, holds
 from tests.shown_helpers import mikan_shown, unsub_shown
 
 pytestmark = pytest.mark.asyncio
@@ -31,7 +32,7 @@ SINGLE = "https://mikanani.me/RSS/Bangumi?bangumiId=4031&subgroupid=583"
 @pytest.fixture
 def downloader():
     dl = AsyncMock()
-    dl.torrents_delete.return_value = True
+    holds(dl)
     with ExitStack() as stack:
         for target in (
             "module.services.bangumi_rules.create_downloader",
@@ -231,9 +232,7 @@ async def test_aggregate_delete_unsubscribes_then_deletes_rule_and_files(db_sess
     assert ("POST", "/Home/UnsubscribeBangumi") in site.calls
     assert await _shown_anywhere(db_session, 10) == []
     assert await _bangumi(db_session, 11) is not None
-    downloader.torrents_delete.assert_awaited_once()
-    deleted_hashes = downloader.torrents_delete.await_args.args[0]
-    assert deleted_hashes == ["b" * 40], "a hash another rule owns keeps its files"
+    assert deleted_by(downloader) == [["b" * 40]], "a hash another rule owns keeps its files"
     torrents = (await db_session.execute(select(Torrent.bangumi_id))).scalars().all()
     assert torrents == [11]
 
@@ -452,7 +451,7 @@ async def test_single_delete_removes_feed_rule_and_files_without_mikan(db_sessio
     assert site.calls == []
     assert not await _feed_exists(db_session, 3)
     assert await _bangumi(db_session, 12) is None
-    assert downloader.torrents_delete.await_args.args[0] == ["c" * 40]
+    assert deleted_by(downloader) == [["c" * 40]]
 
 
 async def test_single_delete_is_a_done_delete_when_the_downloader_fails(db_session, account, site, downloader):
@@ -538,7 +537,7 @@ async def test_shared_feed_needs_confirmation(db_session, account, site, downloa
     else:
         assert sorted(result["deleted_bangumi_ids"]) == [13, 14]
         assert await _bangumi(db_session, 13) is None and await _bangumi(db_session, 14) is None
-        assert sorted(downloader.torrents_delete.await_args.args[0]) == ["1" * 40, "2" * 40]
+        assert deleted_by(downloader) == [["1" * 40, "2" * 40]]
 
 
 async def test_other_aggregate_and_no_source_are_refused(db_session, account, site, downloader):

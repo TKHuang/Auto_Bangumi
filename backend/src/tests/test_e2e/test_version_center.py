@@ -27,7 +27,7 @@ from module.domain.models.owed import DownloaderRemoval
 from module.domain.models.series import Series
 from module.domain.models.torrent import RenameStatus, Torrent
 from module.scheduler.jobs.cloud_status import cloud_status_job
-from module.services.downloader.interface import HeldFile, HeldTorrent
+from module.services.downloader.interface import Deleted, HeldFile, HeldTorrent
 
 T0 = datetime(2026, 11, 9, 2, 23)
 SEASON = "Bangumi/Show/Season 1"
@@ -662,7 +662,7 @@ class TestConflicts:
 
         assert resp.status_code == 200 and resp.json()["data"]["removal"] == "done"
         [sent] = mock_dl.torrents_delete.call_args_list
-        assert (sent.args, sent.kwargs) == ((["5" * 40],), {"delete_files": True})
+        assert sent.args == ({"5" * 40: (f"{SEASON}/[Other] Show - 06 [1080p].mp4",)},)
         with Session(sync_engine) as s:
             member = s.get(SlotMember, ids["held0"])
             assert member.file_state == MemberFileState.TRASHED and member.hold_reason is None
@@ -694,7 +694,7 @@ class TestConflicts:
         client, mock_dl, _ = authed_client
         ids = seed(held(HoldReason.OTHER_GROUP, group="mikan:9|Other"))
         holds(mock_dl, "5" * 40, "[Other] Show - 06 [1080p].mp4")
-        mock_dl.torrents_delete.return_value = False
+        mock_dl.torrents_delete.return_value = Deleted(held=frozenset({"5" * 40}))
 
         resp = client.post(f"/api/v1/bangumi/version-conflicts/{ids['slot']}/resolve",
                            json={"action": "keep_current", "member_id": ids["held0"]})

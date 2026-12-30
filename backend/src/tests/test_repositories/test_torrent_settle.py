@@ -82,7 +82,7 @@ async def test_a_card_that_is_off_only_keeps_what_was_named_before(rows, off):
 async def test_a_torrent_that_is_to_be_deleted_is_not_settled(rows):
     card = await rows.card()
     await rows.torrent(card, "a")
-    rows.session.add(DownloaderRemoval(info_hash="a" * 40))
+    rows.session.add(DownloaderRemoval(info_hash="a" * 40, name="a", folders="[]"))
     await rows.session.flush()
 
     assert await rows.due() == []

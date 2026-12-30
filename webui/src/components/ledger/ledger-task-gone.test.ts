@@ -29,6 +29,7 @@ vi.mock('@/api/episode-versions', () => ({
   apiEpisodeVersions: {
     listConflicts: vi.fn(async () => []),
     listRenameConflicts: vi.fn(async () => []),
+    listLeftFiles: vi.fn(async () => []),
     listSwaps: vi.fn(async () => []),
   },
 }));

@@ -87,7 +87,10 @@
                       UnsubscribeKeep go on. A feed recreate is refused the
                       same way (stale-view), and so is each of them while any
                       other unfinished ledger op holds a file or an episode of
-                      the card (409 op_in_flight). RelocateGuard = FALSE is
+                      the card (409 op_in_flight). With qBittorrent the move
+                      stands for a version swap past requested of an episode of
+                      the card, which answers 409 swap_in_flight in the same
+                      places (held_answer). RelocateGuard = FALSE is
                       the code before Wave 2's guards
                       (BangumiLifecycleBeforeRelocateGuard)
      FeedDelete       services/rss_feeds.py delete_feed / delete_feeds ->
@@ -95,7 +98,7 @@
                       the owner deletes the card's feed, with its files or
                       keeping them; the card's row (and its episode slots) goes
                       either way, in the turn that checked it. A moving card
-                      answers 409 relocating in both modes (refuse_held).
+                      answers 409 in both modes (refuse_held).
                       FeedDeleteKeepGuard = FALSE is the code before it: only
                       a delete with files refused it
                       (BangumiLifecycleBeforeFeedDeleteGuard)
@@ -144,7 +147,7 @@ Key(r) == IF r \in SameShow THEN 0 ELSE r
 VARIABLES exists, deleted, active, pending, merges, off, on, unsub, inflight, moving
 vars == <<exists, deleted, active, pending, merges, off, on, unsub, inflight, moving>>
 
-\* The card is free of a running RELOCATE (or the guard is off).
+\* The card is free of a running RELOCATE or swap (or the guard is off).
 Still(r) == RelocateGuard => r \notin moving
 
 NoOp == [op |-> "none", r |-> 0, s |-> 0]
@@ -390,7 +393,8 @@ UnsubscribeKeep(r) ==
 \* The queue: while a check waits for its write, nothing else runs.
 QueueFree == GlobalQueue => inflight = NoOp
 
-\* A card edit opens a RELOCATE of the card's show; its commit or rollback ends it.
+\* A card edit opens a RELOCATE of the card's show; its commit or rollback ends
+\* it. With qBittorrent: a version swap goes past requested, and ends.
 StartMove(r) ==
     /\ r \in Movable /\ exists[r] /\ ~IsLoser(r) /\ ~Buried(r) /\ r \notin moving
     /\ moving' = moving \cup {r}
@@ -471,7 +475,7 @@ OneCardPerShow ==
 UnsubscribedCardStaysHidden ==
     \A r \in unsub : exists[r] => ~Listed(r) /\ ~InPendingList(r)
 
-\* A card whose files a RELOCATE moves keeps its row, its files and its own
+\* A card whose files a RELOCATE or a swap moves keeps its row, its files and its own
 \* history: it is never deleted, buried or merged into another meanwhile.
 MovingCardKept == \A r \in moving : exists[r] /\ ~Buried(r) /\ ~IsLoser(r)
 

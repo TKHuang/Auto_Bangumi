@@ -15,7 +15,7 @@ from module.domain.value_objects import ResponseModel
 from module.repositories.bangumi import BangumiRepository
 from module.repositories.ledger import LedgerRepository
 from module.repositories.torrent import TorrentRepository
-from module.services.download_removal import remove_to_download_again
+from module.services.download_removal import held_answer, remove_to_download_again
 from module.services.download_submit import send
 from module.services.downloader.factory import create_downloader
 from module.services.ledger_runtime import ledger_enabled
@@ -119,6 +119,8 @@ async def _redownload_locked(
                 f"另一部番剧也有 {torrent_name}，删除它的文件会连带影响那部番剧，"
                 "所以没有重新下载。请在下载器里处理这个任务。",
             )
+    if held := await held_answer(session, owners):
+        return held
     torrent.bangumi_id = bangumi.id
     torrent.picked = True
     await session.flush()
@@ -134,6 +136,14 @@ async def _redownload_locked(
             f"重新加入 {torrent_name} 期间它已被删除，下载器里保留新的任务。",
         )
 
+    if torrent_id in sent.held:
+        return _response(
+            200,
+            f"qBittorrent already has {torrent_name} as a torrent of your own, outside AutoBangumi's category and "
+            "folder. Nothing was deleted or downloaded again; this show uses that one.",
+            f"qBittorrent 里已有你自己添加的 {torrent_name}，它不在 AutoBangumi 的分类和文件夹中。"
+            "所以没有删除，也没有重新下载；这部番会使用它。",
+        )
     if taken:
         return _response(
             200,

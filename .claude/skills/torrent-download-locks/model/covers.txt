@@ -8,3 +8,5 @@ backend/src/module/repositories/torrent.py
 backend/src/module/services/download_removal.py
 backend/src/module/scheduler/jobs/rename.py
 backend/src/module/domain/models/owed.py
+backend/src/module/repositories/downloader_removal.py
+backend/src/module/services/downloader/qbittorrent.py

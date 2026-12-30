@@ -464,7 +464,7 @@ async def _stop_feed(
     the card it acted on and, for a shared feed, exactly the cards it
     confirmed (``CardIdentity.key``)."""
     rss_id = source.rss_id
-    async with removing(session, shown.cards if shown is not None else (), files=not keep_bangumi):
+    async with removing(session, shown.cards if shown is not None else (), takes=not keep_bangumi):
         rss_repo = RSSRepository(session)
         feed = await rss_repo.get_by_id(rss_id)
         if feed is None or feed.url != source.feed_url:
@@ -598,7 +598,7 @@ async def _do_here(session: AsyncSession, account: MikanAccountClient, command: 
     command. The files of buried cards follow after it."""
     act = _subscribe_here if command.wanted is MikanWanted.SUBSCRIBED else _unsubscribe_here
     try:
-        async with removing(session, _card_ids(command), files=_drops_files(command)):
+        async with removing(session, _card_ids(command), takes=_drops_files(command)):
             try:
                 await _still_asked(session, account, command)
                 result, owed = await act(session, account, command)

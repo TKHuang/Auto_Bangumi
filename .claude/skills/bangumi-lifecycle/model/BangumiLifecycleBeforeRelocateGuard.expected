@@ -1,4 +1,6 @@
 # Wave 2: before the relocating guards, a delete, an unsubscribe that drops
 # the card or a merge of a card whose files a RELOCATE moves went through.
+# With qBittorrent a delete and an unsubscribe still went through while a
+# version swap was replacing a file of the card.
 MovingCardKept fail
 OneCardPerShow pass

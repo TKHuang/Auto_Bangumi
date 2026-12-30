@@ -1,0 +1,4 @@
+# The code before: "no file was deleted" was said of a torrent that was not
+# there yet, though its delete stayed owed and still took it.
+TrueAnswer fail
+TwoTicksFinish pass

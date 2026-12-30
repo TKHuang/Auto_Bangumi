@@ -16,14 +16,16 @@ from module.domain.value_objects import ResponseModel
 from module.models import BangumiCandidate
 from module.repositories.rss import RSSRepository
 from module.services.collector import SeasonCollectorService
+from module.services.downloader.interface import Deleted
 from module.services.rss_engine import BackfillResult
+from tests.fake_qbittorrent import deleted_by, holds
 
 
 @pytest.fixture
 def mock_downloader():
     downloader = AsyncMock()
     downloader.add_torrents = AsyncMock(return_value=True)
-    downloader.torrents_delete = AsyncMock(return_value=True)
+    holds(downloader)
     downloader.torrents_info = AsyncMock(return_value=[])
     downloader.auth = AsyncMock(return_value=True)
     return downloader
@@ -857,10 +859,6 @@ def _dto(series: Series, rss_link: str, rss_id: int | None = None) -> BangumiCan
     return data
 
 
-def _deleted_hashes(downloader) -> list[list[str]]:
-    return [call.args[0] for call in downloader.torrents_delete.await_args_list]
-
-
 class TestBatchDownloadError:
     """Issue 13 item 3."""
 
@@ -976,8 +974,7 @@ class TestRecreateRemovesOldTasks:
                 shown=await season_shown(async_session, _dto(series, rss.url, rss.id)),
             )
 
-        assert _deleted_hashes(mock_downloader) == [["a"]]
-        assert mock_downloader.torrents_delete.await_args.kwargs["delete_files"] is True
+        assert deleted_by(mock_downloader) == [["a"]]
 
 
 class TestRecreateDeletesInTheLane:
@@ -1055,17 +1052,17 @@ class TestRecreateDeletesInTheLane:
                     })
                     await other.commit()
 
-        async def delete_while_a_refresh_waits(hashes, delete_files=True):
+        async def delete_while_a_refresh_waits(files):
             refreshes.append(asyncio.create_task(refresh()))
             await asyncio.sleep(0.05)
             assert not refreshes[0].done()
-            return True
+            return Deleted()
 
         mock_downloader.torrents_delete.side_effect = delete_while_a_refresh_waits
         await self._recreate(db_session, series, rss, mock_downloader)
         await refreshes[0]
 
-        assert _deleted_hashes(mock_downloader) == [["a"]]
+        assert deleted_by(mock_downloader) == [["a"]]
         [new] = await BangumiRepository(db_session).get_by_rss(rss.id)
         rows = await TorrentRepository(db_session).get_by_bangumi(new.id, fresh=True)
         assert [t.hash for t in rows] == ["a"]

@@ -28,6 +28,7 @@ from module.services import mikan_account, subscription
 from module.services.bangumi_merge import undo_and_commit
 from module.services.mikan_errors import ServiceError
 from tests.fake_mikan import FakeMikan
+from tests.fake_qbittorrent import holds
 from tests.shown_helpers import mikan_shown, unsub_shown
 from tests.test_services.test_subscription import MY_BANGUMI, _feed, _rule
 from tests.test_services.test_wave3_round2 import (
@@ -137,7 +138,7 @@ async def world(tmp_path):
     async with engine.begin() as conn:
         await conn.run_sync(Base.metadata.create_all)
     downloader = AsyncMock()
-    downloader.torrents_delete.return_value = True
+    holds(downloader)
     with patch("module.services.rss_feeds.create_downloader", return_value=downloader):
         made = World(tmp_path, engine)
         await made.log_in()

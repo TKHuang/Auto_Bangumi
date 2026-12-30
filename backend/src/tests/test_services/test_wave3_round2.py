@@ -25,9 +25,11 @@ from module.mikan.account_client import (
 from module.mikan.parser import build_canonical_bangumi_url
 from module.repositories.mikan_command import MikanCommandRepository
 from module.services import subscription
-from module.services.download_removal import finish_downloader_removals
+from module.services.download_removal import Came, finish_downloader_removals
+from module.services.downloader.interface import Deleted
 from module.services.mikan_errors import ServiceError
 from module.services.pending_resolve import resolve_with_mikan_url
+from tests.fake_qbittorrent import deleted_by, holds
 from tests.pending_helpers import resolve_as_seen
 from tests.shown_helpers import unsub_shown
 from tests.test_services import test_subscription_safety as _safety
@@ -224,7 +226,7 @@ async def test_n4_a_pending_resolve_while_the_files_of_a_feed_go_finds_the_feed_
     async def delete(*_a, **_k):
         tasks.append(asyncio.create_task(resolve_in_other_session()))
         await asyncio.wait_for(asyncio.shield(tasks[0]), 1)
-        return True
+        return Deleted()
 
     downloader.torrents_delete.side_effect = delete
     result = await subscription.unsubscribe_card(db_session, account, 10, keep_bangumi=False, shown=await unsub_shown(db_session, 10))
@@ -603,7 +605,7 @@ async def test_n12_a_delete_the_downloader_refuses_is_said_and_asked_again(
 ):
     await _feed(db_session, 1, url, aggregate=aggregate)
     await _rule(db_session, 10, rss_id=1)
-    downloader.torrents_delete.return_value = False
+    downloader.torrents_delete.side_effect = lambda files: Deleted(held=frozenset(files))
 
     result = await subscription.unsubscribe_card(db_session, account, 10, keep_bangumi=False, shown=await unsub_shown(db_session, 10))
 
@@ -612,10 +614,11 @@ async def test_n12_a_delete_the_downloader_refuses_is_said_and_asked_again(
     assert card is None or card.deleted
     assert not await _torrents_of(db_session, 10)
 
-    downloader.torrents_delete.return_value = True
     downloader.torrents_delete.reset_mock()
-    assert await finish_downloader_removals(db_session, downloader)
-    downloader.torrents_delete.assert_awaited_once_with(["a" * 40], delete_files=True)
+    holds(downloader)
+    assert {h: fate.came for h, fate in (await finish_downloader_removals(db_session, downloader)).items()} == {
+        "a" * 40: Came.GONE}
+    assert deleted_by(downloader) == [["a" * 40]]
 
 
 @pytest.mark.parametrize("fail", ["timeout", 200])

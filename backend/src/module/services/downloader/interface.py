@@ -4,7 +4,7 @@ Defines the contract for downloader implementations (qBittorrent, PikPak, etc.)
 using Protocol for structural subtyping.
 """
 
-from collections.abc import Sequence
+from collections.abc import Collection, Mapping, Sequence
 from dataclasses import dataclass, field
 from enum import Enum
 from typing import Literal, Optional, Protocol
@@ -13,11 +13,13 @@ from module.domain.value_objects import TrackedTorrent
 
 RetireAction = Literal["trash", "delete"]
 
+CATEGORY = "Bangumi"
+"""The category every torrent AutoBangumi adds gets."""
+
 
 class DownloaderRefused(RuntimeError):
-    """A delete was answered False: it did not happen, or not all of it (some
-    files may be gone). The caller keeps its rows so the user sees what is
-    left and can retry."""
+    """A retire did not happen, or not all of it (the file may be gone). The
+    caller keeps its rows and tries again."""
 
 
 class RenameOutcome(str, Enum):
@@ -93,6 +95,25 @@ class HeldTorrent:
     one."""
     files: tuple[HeldFile, ...]
     """Empty until a magnet's metadata arrived."""
+    category: str = ""
+
+    @property
+    def paths(self) -> tuple[str, ...]:
+        """The full path of each file."""
+        return tuple(f"{self.folder}/{file.name}" for file in self.files)
+
+
+@dataclass(frozen=True)
+class Deleted:
+    """What a delete of torrents with their files left behind."""
+
+    held: frozenset[str] = frozenset()
+    """The torrents still there, by lowercase hash."""
+    shared: frozenset[str] = frozenset()
+    """The files another torrent has too. A torrent with one of them went
+    without any of its files."""
+    there: frozenset[str] = frozenset()
+    """The files still on the disk that no torrent has."""
 
 
 @dataclass(frozen=True)
@@ -273,19 +294,18 @@ class PathDownloaderProtocol(DownloaderProtocol, Protocol):
         """
         ...
 
-    async def torrents_delete(
-        self,
-        hashes: list[str],
-        delete_files: bool = True,
-    ) -> bool:
-        """Delete torrents from the downloader.
+    async def torrents_delete(self, files: Mapping[str, Collection[str]]) -> Deleted:
+        """Delete the torrents ``files`` names, each with its files (their
+        full paths, as ``held`` says them). A file another torrent has is
+        never deleted. Answers once all of it reads back gone, or after some
+        seconds with what does not.
+        """
+        ...
 
-        Args:
-            hashes: List of torrent hashes to delete.
-            delete_files: If True, also delete downloaded files.
-
-        Returns:
-            True if deletion was successful, False otherwise.
+    async def files_left(self, paths: Collection[str], *, going: bool) -> Optional[set[str]]:
+        """Those of ``paths`` still on the disk that no torrent has. With
+        ``going`` an earlier delete may still be taking them: it gets some
+        seconds to. None when the downloader cannot look at the disk.
         """
         ...
 

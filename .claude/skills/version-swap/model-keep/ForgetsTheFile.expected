@@ -1,0 +1,4 @@
+# The code before: what was owed ended once the torrent was gone, though its
+# file was still on the disk. Nothing named the file any more.
+NoFileForgotten fail
+KeepsTheOneInUse pass

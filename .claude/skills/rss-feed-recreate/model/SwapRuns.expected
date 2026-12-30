@@ -1,0 +1,4 @@
+# The code before: a re-create replaced cards while a version swap of one of
+# their episodes had the old file removed and the new one not named yet.
+TypeOK pass
+SwapKeepsItsCards fail

@@ -33,6 +33,8 @@ vi.mock('@/api/episode-versions', () => ({
     resolveConflict: vi.fn(),
     listRenameConflicts: vi.fn(),
     retryRenameConflict: vi.fn(),
+    listLeftFiles: vi.fn(),
+    dismissLeftFiles: vi.fn(),
   },
 }));
 vi.mock('@/api/ledger', () => ({
@@ -123,6 +125,7 @@ beforeEach(() => {
   setActivePinia(createPinia());
   vi.clearAllMocks();
   api.listRenameConflicts.mockResolvedValue([]);
+  api.listLeftFiles.mockResolvedValue([]);
 });
 
 describe('version center', () => {
@@ -497,6 +500,53 @@ function skippedRenames(): RenameConflict[] {
     blue(22, '04'),
   ];
 }
+
+describe('files that stayed after their torrent went', () => {
+  const left = {
+    info_hash: 'a'.repeat(40),
+    name: '[G] Show - 01',
+    files: ['/downloads/Show/Season 1/Show S01E01.mkv'],
+    left_at: '2026-12-30T10:00:00',
+  };
+
+  beforeEach(() => {
+    api.listConflicts.mockResolvedValue([]);
+    api.listSwaps.mockResolvedValue([]);
+    api.listLeftFiles.mockResolvedValue([left]);
+  });
+
+  it('names each file, counts it and asks the owner to delete it', async () => {
+    const wrapper = mountPage();
+    await flushPromises();
+
+    const section = wrapper.get('[data-testid="left-files"]');
+    expect(section.text()).toContain(left.files[0]);
+    expect(section.text()).toContain('请自行删除');
+    expect(wrapper.get('.vc-stat__num--warn').text()).toBe('1');
+    expect(wrapper.find('[data-testid="conflicts-empty"]').exists()).toBe(
+      false
+    );
+  });
+
+  it('takes a torrent off the list once the owner says so', async () => {
+    api.dismissLeftFiles.mockResolvedValue({
+      msg_en: 'Taken off the list.',
+      msg_zh: '已从列表移除，文件没有改动。',
+    });
+    const wrapper = mountPage();
+    await flushPromises();
+    api.listLeftFiles.mockResolvedValue([]);
+
+    await wrapper.get('[data-testid="left-files-dismiss"]').trigger('click');
+    await flushPromises();
+
+    expect(api.dismissLeftFiles.mock.calls).toEqual([[left.info_hash]]);
+    expect(wrapper.find('[data-testid="left-files"]').exists()).toBe(false);
+    expect(useMessage().success).toHaveBeenCalledWith(
+      '已从列表移除，文件没有改动。'
+    );
+  });
+});
 
 describe('skipped renames', () => {
   beforeEach(() => {

@@ -125,7 +125,10 @@ def test_0027_freezes_the_scope_of_a_step_with_its_plan(tmp_path):
 @pytest.mark.parametrize("owed, sql", [
     ("live unwanted downloads", "UPDATE download_attempt SET unwanted = 1, torrent_id = NULL"),
     ("unfinished ops with a frozen scope", "UPDATE ledger_step SET scope = '{}'"),
-    ("qBittorrent removals", "INSERT INTO downloader_removal(info_hash) VALUES ('" + "a" * 40 + "')"),
+    ("qBittorrent removals", "INSERT INTO downloader_removal(info_hash, name, folders)"
+                             " VALUES ('" + "a" * 40 + "', 'Show - 01', '[\"/lib/Show/Season 1\"]')"),
+    ("qBittorrent removals", "INSERT INTO downloader_removal(info_hash, name, folders, files, left_at)"
+                             " VALUES ('" + "a" * 40 + "', 'Show - 01', '[]', '[\"/lib/x.mkv\"]', '2026-12-30')"),
     ("Mikan commands", "INSERT INTO mikan_command(login_id, mikan_bangumi_id, wanted, local)"
                        " VALUES ('login', 3519, 'unsubscribed', '{}')"),
 ])

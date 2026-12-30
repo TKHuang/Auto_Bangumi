@@ -65,7 +65,13 @@
    (Settles) or gives up on it (SettleGivesUp); past requested the edit is
    refused (show_edit.py, 409 swap_in_flight), and so are a merge and an undo:
    every swap must end (AlwaysEnds). An edit after the swap ended is not of
-   this model, nor is a qBittorrent that does not answer: it ends nothing. *)
+   this model, nor is a qBittorrent that does not answer: it ends nothing.
+   The owner takes a card away (CardGoes): with its files the releases it
+   brought go, A, B or both; without, only the card, its episodes and their
+   swaps. The turn ends a requested swap and leaves no release that went in
+   use (repositories/episode_version.py end_requested_swaps, files_go); past
+   requested it is refused (services/download_removal.py held_answer, 409
+   swap_in_flight). What the episode uses afterwards is not of this model. *)
 EXTENDS Naturals
 
 CONSTANTS
@@ -88,6 +94,10 @@ CONSTANTS
     WaitsForSettle,        \* requested waits until the show is settled
                            \* (FALSE: the code before)
     EditWaitsForSwap,      \* an edit past requested is refused
+    RemovalWaitsForSwap,   \* so is taking the card away, files kept or not
+                           \* (FALSE: the code before)
+    RemovalClearsInUse,    \* the turn leaves no release that went in use
+                           \* (FALSE: the code before)
     ChecksSharers,         \* staged refuses to retire a file whose torrent
                            \* another card has too (FALSE: the code before)
     SeesItsSource,         \* old_retired reads whether B is still there
@@ -104,10 +114,12 @@ Inflight == {"requested", "staged", "old_retired", "placed"}
 
 VARIABLES step, err, active, recorded, oldFile, newFile, name,
           retires, intruded, timeUp, verifyBad, refuse, shared, pinned, trigger,
-          victim, usurped, strangerTrashed, retiredWith, ghost, settleUp, stubborn
+          victim, usurped, strangerTrashed, retiredWith, ghost, settleUp, stubborn,
+          cardGone, went
 vars == <<step, err, active, recorded, oldFile, newFile, name,
           retires, intruded, timeUp, verifyBad, refuse, shared, pinned, trigger,
-          victim, usurped, strangerTrashed, retiredWith, ghost, settleUp, stubborn>>
+          victim, usurped, strangerTrashed, retiredWith, ghost, settleUp, stubborn,
+          cardGone, went>>
 others == <<victim, usurped, strangerTrashed, retiredWith, ghost, settleUp, stubborn>>
 
 Init ==
@@ -120,6 +132,8 @@ Init ==
     /\ victim = "none" /\ usurped = FALSE /\ strangerTrashed = FALSE
     /\ retiredWith = "none" /\ ghost = FALSE /\ settleUp = FALSE
     /\ stubborn \in {"no", "retire", "place"}
+    /\ cardGone = FALSE
+    /\ went = {}               \* the releases that went with the card's files
 
 (* ---- starting a swap ---- *)
 
@@ -428,6 +442,16 @@ SettleGivesUp ==
                    intruded, timeUp, verifyBad, refuse, shared, pinned, trigger>>
     /\ UNCHANGED others
 
+CardGoes ==
+    /\ step \in Inflight \ {"requested"} => ~RemovalWaitsForSwap
+    /\ cardGone' = TRUE
+    /\ went' \in SUBSET {"A", "B"}
+    /\ step' = IF step = "requested" THEN "cancelled" ELSE step
+    /\ active' = IF RemovalClearsInUse /\ active \in went' THEN "none" ELSE active
+    /\ UNCHANGED <<err, recorded, oldFile, newFile, name,
+                   retires, intruded, timeUp, verifyBad, refuse, shared, pinned, trigger>>
+    /\ UNCHANGED others
+
 Steps ==
     \/ ReqInSeason \/ ReqUnsettled
     \/ StLost \/ StTimeout \/ StNotOwner \/ StShared \/ StRecord \/ StRetire \/ StRefused \/ StGivesUp
@@ -436,22 +460,25 @@ Steps ==
 Time == TimePasses \/ GhostFades \/ SettlePasses
 
 Next ==
-    \/ AutoStart \/ Pin \/ Edit \/ Settles \/ SettleGivesUp \/ SettlePlaces
-    \/ Steps \/ Time
-    \/ DownloadDone \/ DownloadDies \/ Cancel \/ Intrude \/ Vanish \/ Recheck
-    \/ Usurp
+    /\ ~cardGone
+    /\ \/ CardGoes
+       \/ /\ UNCHANGED <<cardGone, went>>
+          /\ \/ AutoStart \/ Pin \/ Edit \/ Settles \/ SettleGivesUp \/ SettlePlaces
+             \/ Steps \/ Time
+             \/ DownloadDone \/ DownloadDies \/ Cancel \/ Intrude \/ Vanish \/ Recheck
+             \/ Usurp
 
 (* ---- rules ---- *)
 
 TypeOK ==
     /\ step \in Inflight \cup {"none", "done", "failed", "cancelled"}
-    /\ active \in {"A", "B", "none"}
+    /\ active \in {"A", "B", "none"} /\ went \subseteq {"A", "B"}
     /\ name \in {"A", "B", "X", "Y", "free"}
     /\ oldFile \in {"official", "stale", "unsettled", "trash", "aside"}
     /\ newFile \in {"downloading", "ready", "dead", "official", "lost"}
     /\ victim \in {"none", "A", "Y"}
     /\ retiredWith \in {"none", "downloading", "ready", "dead", "official", "lost"}
-    /\ ghost \in BOOLEAN /\ settleUp \in BOOLEAN
+    /\ ghost \in BOOLEAN /\ settleUp \in BOOLEAN /\ cardGone \in BOOLEAN
     /\ stubborn \in {"no", "retire", "place"}
 
 \* A swap ended in staged on a listing that still showed the retired A: it
@@ -492,7 +519,7 @@ RerunAddsNothing == retires <= 1
 \* name, or where the owner moved it), or it keeps the id of the file it
 \* retired: the page says what became of it.
 FailedKeepsTheOld ==
-    step = "failed" => (active = "A" /\ oldFile # "trash") \/ recorded
+    (step = "failed" /\ went = {}) => (active = "A" /\ oldFile # "trash") \/ recorded
 
 \* Only A's own download is ever retired, never a file the owner put under
 \* the name.
@@ -503,6 +530,19 @@ DoneRetiresTheOld == step = "done" => oldFile = "trash"
 
 \* A file another card has too is never retired.
 KeepsSharedFile == shared => oldFile # "trash"
+
+\* A card deleted without its files leaves the episode a file: under its name,
+\* or under its old one after an edit. A swap that failed after the retire
+\* had said before that there is none.
+DeletedCardLeavesTheEpisode ==
+    (cardGone /\ went = {}) =>
+        name # "free" \/ oldFile \in {"stale", "unsettled"} \/ (step = "failed" /\ recorded)
+
+\* No swap of a card that is gone goes on.
+NoSwapOfAGoneCard == cardGone => step \notin Inflight
+
+\* The release in use is never one whose files went.
+NoneInUseWent == active \notin went
 
 \* name_taken means a file holds the name: never the retired file still
 \* listed for a moment after the retire (only once the settle time passed).

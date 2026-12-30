@@ -20,6 +20,7 @@ from module.services import (
     bangumi_download,
     bangumi_rules,
     card_status,
+    download_removal,
     subscription,
     version_center,
 )
@@ -315,6 +316,19 @@ async def retry_rename_conflict(
             "msg_zh": "冲突已清除，下一次重命名将重试。",
         },
     )
+
+
+@router.get(path="/left-files", dependencies=[Depends(get_current_user)])
+async def list_left_files(session: AsyncSession = Depends(get_db_session)):
+    """The files that stayed on the disk after qBittorrent let their torrents
+    go. The rename tick drops the ones that are gone by then."""
+    return JSONResponse(status_code=200, content={"torrents": await download_removal.left_files(session)})
+
+
+@router.post(path="/left-files/{info_hash}/dismiss", dependencies=[Depends(get_current_user)])
+async def dismiss_left_files(info_hash: str, session: AsyncSession = Depends(get_db_session)):
+    """The owner needs no more word of these files; nothing is deleted."""
+    return u_response(await download_removal.dismiss_left_files(session, info_hash))
 
 
 @router.post(

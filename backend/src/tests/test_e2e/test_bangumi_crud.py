@@ -2,6 +2,7 @@
 import pytest
 
 from module.scheduler.jobs.rename import rename_job
+from tests.fake_qbittorrent import deleted_by, holds
 from tests.shown_helpers import delete_card, delete_cards, disable_card, disable_cards
 from tests.test_e2e.conftest import (
     WILD_BOSS_RSS_URL,
@@ -694,6 +695,7 @@ class TestListedDisabledBangumiIsSafe:
         client, mock_dl, token = authed_client
         add_non_aggregate_rss(client)
         assert _sql("select count(*) from torrent where bangumi_id=1")[0][0] > 0
+        holds(mock_dl)
         mock_dl.torrents_delete.side_effect = RuntimeError("too frequent")
 
         resp = disable_card(client, 1, file=True)
@@ -703,11 +705,10 @@ class TestListedDisabledBangumiIsSafe:
         assert _sql("select deleted from bangumi where id=1") == [(1,)]
         owed = {h for (h,) in _sql("select info_hash from downloader_removal")}
         assert owed == {h for (h,) in _sql("select hash from torrent where bangumi_id=1")}
-        mock_dl.torrents_delete.side_effect = None
         mock_dl.torrents_delete.reset_mock()
-        mock_dl.held_hashes.return_value = owed
+        holds(mock_dl)
         client.portal.call(rename_job)
-        mock_dl.torrents_delete.assert_awaited_once()
+        assert deleted_by(mock_dl) == [sorted(owed)]
         assert _sql("select info_hash from downloader_removal") == []
 
     def test_update_does_not_enable_or_disable_a_rule(self, authed_client):
@@ -1051,12 +1052,15 @@ class TestDeleteBangumi:
         """DELETE with file=true calls downloader.torrents_delete."""
         client, mock_dl, token = authed_client
         add_non_aggregate_rss(client)
+        holds(mock_dl)
 
         bangumis = get_all_bangumi(client).json()
         bangumi_id = bangumis[0]["id"]
+        hashes = sorted(h for (h,) in _sql(f"select hash from torrent where bangumi_id={bangumi_id}"))
 
         resp = delete_card(client, bangumi_id, file=True)
         assert resp.status_code == 200
+        assert hashes and deleted_by(mock_dl) == [hashes]
 
         # Verify bangumi is gone
         resp = client.get(f"/api/v1/bangumi/get/{bangumi_id}")

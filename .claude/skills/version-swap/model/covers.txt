@@ -12,3 +12,4 @@ backend/src/module/api/v1/bangumi.py
 # list_folder, retire_file, place_file.
 backend/src/module/services/downloader/interface.py
 backend/src/module/services/downloader/qbittorrent.py
+backend/src/module/services/download_removal.py

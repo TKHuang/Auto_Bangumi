@@ -131,8 +131,12 @@ What a **Stopped op** saw when it stopped, such as who holds a name or where a f
 _Avoid_: Error message
 
 **Removal**:
-Downloads the **Owner** took away with their files. The decision is made at once; the files may follow a little later.
+Downloads the **Owner** took away with their files. The decision is made at once; the files may follow a little later. It takes only what AutoBangumi put there.
 _Avoid_: Purge (the **Op** that does it with PikPak), cleanup
+
+**Left file**:
+A file of a **Removal** that is still on the disk although qBittorrent has let its torrent go. Only the **Owner** can delete it.
+_Avoid_: Orphan, leftover
 
 **Discard**:
 The **Owner** giving up a download in favour of the file already under the **Official name**.

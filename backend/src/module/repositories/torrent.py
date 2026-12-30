@@ -25,7 +25,6 @@ from module.domain.models.episode_version import (
     SlotMember,
 )
 from module.domain.models.ledger import CloudFile, DownloadAttempt
-from module.domain.models.owed import DownloaderRemoval
 from module.domain.models.series import Series
 from module.domain.models.torrent import (
     RenameError,
@@ -36,6 +35,7 @@ from module.domain.models.torrent import (
 )
 from module.domain.value_objects import TrackedTorrent
 from module.repositories.batching import in_chunks
+from module.repositories.downloader_removal import owed_hashes
 from module.repositories.ledger import LedgerRepository
 
 _GONE = (Seen.TRASHED, Seen.CONFIRMED_GONE)
@@ -715,7 +715,7 @@ class TorrentRepository:
             torrent.hash.is_not(None),
             torrent.state != TorrentState.EXCLUDED,
             or_(and_(bangumi.active, ~bangumi.deleted), torrent.renamed_at.is_not(None)),
-            torrent.hash.not_in(select(DownloaderRemoval.info_hash)),
+            torrent.hash.not_in(owed_hashes()),
         )
 
     async def _of_shows(self, *conditions) -> list[ShowTorrent]:
@@ -778,6 +778,12 @@ class TorrentRepository:
         "rename_status": RenameStatus.PENDING, "rename_conflict_target": None, "rename_error": None,
     }
 
+    async def settle_again(self, torrent_ids: Collection[int]) -> None:
+        """What these downloads were in the way of, or waited behind, is
+        gone: the settle looks at them again."""
+        await self._update(torrent_ids, Torrent.downloaded.is_(True), Torrent.state != TorrentState.EXCLUDED,
+                           **self._TO_SETTLE)
+
     async def ask_to_settle(self, bangumi_ids: Collection[int]) -> int:
         """The files of these cards are to be put in place and named by the
         rule as it is now. ``renamed_at`` stays: a file named before is there
@@ -839,7 +845,7 @@ class TorrentRepository:
         stmt = select(Torrent).where(
             Torrent.state == TorrentState.DOWNLOADING,
             Torrent.downloaded == False,  # noqa: E712
-            or_(Torrent.hash.is_(None), Torrent.hash.not_in(select(DownloaderRemoval.info_hash))),
+            or_(Torrent.hash.is_(None), Torrent.hash.not_in(owed_hashes())),
         )
         if torrent_ids is not None:
             stmt = stmt.where(Torrent.id.in_(list(torrent_ids)))

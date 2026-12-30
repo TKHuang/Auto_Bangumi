@@ -19,7 +19,12 @@ import pytest
 from module.database.engine import DB_PATH, AsyncSessionLocal
 from module.domain.models.bangumi import Bangumi
 from module.scheduler.jobs.rss_refresh import _trigger_downloads
-from module.services.downloader.interface import TorrentInfo
+from module.services.downloader.interface import (
+    CATEGORY,
+    Deleted,
+    HeldTorrent,
+    TorrentInfo,
+)
 from tests.shown_helpers import disable_card
 from tests.test_e2e.conftest import add_non_aggregate_rss
 
@@ -59,10 +64,10 @@ class FakeTasks:
                 self.tasks[url_hash(url)] = save_path
             return True
 
-        async def delete(hashes, delete_files):
-            for torrent_hash in hashes:
+        async def delete(files):
+            for torrent_hash in files:
                 self.tasks.pop(torrent_hash.lower(), None)
-            return True
+            return Deleted()
 
         async def move(hashes, path):
             for torrent_hash in hashes:
@@ -82,7 +87,14 @@ class FakeTasks:
         async def held_hashes(hashes):
             return {h for h in hashes if h.lower() in self.tasks}
 
+        async def held(hashes):
+            return {
+                h: HeldTorrent(h, self.tasks[h.lower()], False, False, (), CATEGORY)
+                for h in hashes if h.lower() in self.tasks
+            }
+
         dl.add_torrents.side_effect = add
+        dl.held.side_effect = held
         dl.held_hashes.side_effect = held_hashes
         dl.torrents_delete.side_effect = delete
         dl.move_torrent.side_effect = move

@@ -437,7 +437,7 @@
       "action": "操作"
     },
     "history": "{count} 个版本",
-    "history_replaced": "换过 {count} 次",
+    "history_replaced": "{count} 个的文件已移除",
     "history_held": "{count} 个待确认",
     "state": {
       "empty": "没有使用中的文件",
@@ -456,8 +456,9 @@
       "active": "使用中",
       "target": "切换目标",
       "held": "被拦下",
-      "removing": "已弃用 · 文件还在删除中",
-      "trashed": "已换下 · 文件已移除",
+      "removing": "文件还在删除中",
+      "stayed": "文件还在磁盘上 · 请自行删除",
+      "trashed": "文件已移除",
       "missing": "文件不见了",
       "pending": "下载中",
       "ready": "在文件夹",
@@ -723,6 +724,11 @@
       "result_failed": "已排入 {done} 条，{failed} 条失败（失败的可再按一次重试）",
       "result_gone": "已排入 {done} 条；{gone} 条已不在冲突列表（可能已被处理或删除），列表已刷新",
       "result_failed_gone": "已排入 {done} 条，{failed} 条失败（失败的可再按一次重试）；{gone} 条已不在冲突列表，列表已刷新"
+    },
+    "left": {
+      "title": "还留在磁盘上的文件",
+      "explain": "qBittorrent 已没有这些种子，但它们的文件还在磁盘上，AutoBangumi 无法删除。请自行删除；文件消失后，种子会自动从这里移除。",
+      "dismiss": "从列表移除"
     }
   },
   "mikan": {

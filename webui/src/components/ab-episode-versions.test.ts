@@ -114,7 +114,7 @@ describe('episode versions list', () => {
     expect(first).toContain('第 6 集');
     expect(first).toContain('自动最新 · 修正版 #2');
     expect(first).toContain('女友的朋友 S01E06');
-    expect(first).toContain('2 个版本 · 换过 1 次');
+    expect(first).toContain('2 个版本 · 1 个的文件已移除');
     const second = wrapper.get('[data-testid="slot-row-2"]').text();
     expect(second).toContain('📌 手动锁定 · 初版 #1');
     expect(second).toContain('有较新版本');
@@ -314,7 +314,7 @@ describe('switching a version', () => {
     expect(dialog).not.toContain('下载失败');
   });
 
-  it('does not say a file is removed while qBittorrent still has to delete it', async () => {
+  it('says a file is removed only once it is gone from the disk', async () => {
     const slot = makeSlot();
     const putAway = makeMember({ file_state: 'trashed', can_switch: false });
     api.listEpisodes.mockResolvedValue([slot]);
@@ -322,7 +322,8 @@ describe('switching a version', () => {
       slot,
       members: [
         { ...putAway, member_id: 1, removing: true },
-        { ...putAway, member_id: 3 },
+        { ...putAway, member_id: 3, is_pinned: true },
+        { ...putAway, member_id: 4, file_stayed: true },
       ],
       swaps: [],
     });
@@ -334,6 +335,8 @@ describe('switching a version', () => {
     expect(text(1)).toContain('文件还在删除中');
     expect(text(1)).not.toContain('文件已移除');
     expect(text(3)).toContain('文件已移除');
+    expect(text(4)).toContain('文件还在磁盘上');
+    expect(text(4)).not.toContain('文件已移除');
   });
 
   it('says which setting is in the way of a switch it does not offer', async () => {

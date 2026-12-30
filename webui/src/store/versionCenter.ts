@@ -1,4 +1,5 @@
 import type {
+  LeftFiles,
   RenameConflict,
   ResolveResult,
   VersionApiError,
@@ -49,6 +50,7 @@ export interface RetryOutcome {
 export const useVersionCenterStore = defineStore('versionCenter', () => {
   const conflicts = ref<VersionConflict[]>([]);
   const renameConflicts = ref<RenameConflict[]>([]);
+  const leftFiles = ref<LeftFiles[]>([]);
   const swaps = ref<VersionSwapRecord[]>([]);
   const loading = ref(false);
   const conflictsFailed = ref(false);
@@ -65,14 +67,13 @@ export const useVersionCenterStore = defineStore('versionCenter', () => {
   let refreshSeq = 0;
 
   const conflictCount = computed(
-    () => conflicts.value.length + renameConflicts.value.length
+    () =>
+      conflicts.value.length +
+      renameConflicts.value.length +
+      leftFiles.value.length
   );
   const allClear = computed(
-    () =>
-      conflictsRead.value &&
-      !loadFailed.value &&
-      conflicts.value.length === 0 &&
-      renameConflicts.value.length === 0
+    () => conflictsRead.value && !loadFailed.value && conflictCount.value === 0
   );
   const selected = computed<PickedConflict[]>(() =>
     conflicts.value.flatMap((conflict) => {
@@ -102,22 +103,26 @@ export const useVersionCenterStore = defineStore('versionCenter', () => {
   }
 
   /**
-   * Read the held versions and the skipped renames. Each list keeps its last
-   * good value when its read fails. A read that a later one overtook is
-   * dropped, so an old reply never puts back what a newer read removed.
+   * Read the held versions, the skipped renames and the files that stayed.
+   * Each list keeps its last good value when its read fails. A read that a
+   * later one overtook is dropped, so an old reply never puts back what a
+   * newer read removed.
    */
   async function readConflicts() {
     const seq = ++conflictsSeq;
-    const [versions, renames] = await Promise.allSettled([
+    const [versions, renames, left] = await Promise.allSettled([
       apiEpisodeVersions.listConflicts(),
       apiEpisodeVersions.listRenameConflicts(),
+      apiEpisodeVersions.listLeftFiles(),
     ]);
     if (seq !== conflictsSeq) return false;
     if (versions.status === 'fulfilled') conflicts.value = versions.value;
     if (renames.status === 'fulfilled') renameConflicts.value = renames.value;
+    if (left.status === 'fulfilled') leftFiles.value = left.value;
     forgetGone();
-    conflictsFailed.value =
-      versions.status === 'rejected' || renames.status === 'rejected';
+    conflictsFailed.value = [versions, renames, left].some(
+      (read) => read.status === 'rejected'
+    );
     if (!conflictsFailed.value) conflictsRead.value = true;
     return !conflictsFailed.value;
   }
@@ -288,9 +293,19 @@ export const useVersionCenterStore = defineStore('versionCenter', () => {
     return outcome;
   }
 
+  /** The owner needs no more word of these files. Nothing is deleted. */
+  async function dismissLeftFiles(infoHash: string) {
+    try {
+      return await apiEpisodeVersions.dismissLeftFiles(infoHash);
+    } finally {
+      await refreshConflicts({ force: true });
+    }
+  }
+
   return {
     conflicts,
     renameConflicts,
+    leftFiles,
     swaps,
     loading,
     loadFailed,
@@ -309,5 +324,6 @@ export const useVersionCenterStore = defineStore('versionCenter', () => {
     clearDecisions,
     applyDecisions,
     retryRenameConflicts,
+    dismissLeftFiles,
   };
 });

@@ -268,6 +268,9 @@ class SlotPlanner:
         member, _ = await self.repo.add_member(
             slot_id, candidate.torrent_id, "", candidate.facts, MemberFileState.READY
         )
+        if member.file_gone:
+            # Its file went, and it was downloaded again.
+            await self.repo.set_file_state(member.id, MemberFileState.READY, candidate.facts.file_size)
         await self.session.refresh(member)
         return member
 
@@ -288,6 +291,9 @@ class SlotPlanner:
                     PlanKind.PLACE, slot.id, member.id, candidate.official_path, file_id=candidate.file_id
                 )
                 result.plans[candidate.torrent_id] = placed
+                if slot.pinned_member_id not in (None, member.id):
+                    # The pinned release is gone and this one takes its place.
+                    await self.repo.set_pinned(slot.id, None, slot.version)
                 continue
             await self._apply(slot.id, candidate, member, decision, result)
 

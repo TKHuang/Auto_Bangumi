@@ -1,0 +1,5 @@
+# The code before: a delete that ran into its time limit went on in its
+# thread and the lane was free. The owed delete ran again, the torrent was sent
+# for the enabled card, and then the first one landed and took it.
+TypeOK pass
+RemovalSparesNewDownload fail

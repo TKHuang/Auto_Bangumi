@@ -19,7 +19,7 @@ from module.database.engine import DB_PATH as _DB_PATH
 from module.database.engine import engine as _async_engine
 from module.database.engine import sync_engine as _sync_engine
 from module.searcher.searcher import SearchTorrent
-from module.services.downloader.interface import DownloaderCapabilities
+from module.services.downloader.interface import Deleted, DownloaderCapabilities
 
 FIXTURES_DIR = Path(__file__).parent.parent / "fixtures"
 
@@ -209,7 +209,7 @@ def mock_downloader():
     dl.add_torrents.return_value = True
     dl.torrents_info.return_value = []
     dl.torrents_rename_file.return_value = True
-    dl.torrents_delete.return_value = True
+    dl.torrents_delete.return_value = Deleted()
     dl.move_torrent.return_value = True
     dl.held_hashes.return_value = set()
     dl.held.return_value = {}

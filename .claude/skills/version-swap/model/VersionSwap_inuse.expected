@@ -1,0 +1,4 @@
+# The code before: a disable with files left the release that went in use, so
+# the episode counted as there and no other release was offered.
+NoneInUseWent fail
+NoSwapOfAGoneCard pass

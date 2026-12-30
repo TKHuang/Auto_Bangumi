@@ -33,6 +33,7 @@ from module.models.rss import RSSUpdate
 from module.repositories.bangumi import BangumiRepository
 from module.services import bangumi_rules, rss_feeds, subscription
 from module.services.collector import SeasonCollectorService
+from module.services.downloader.interface import Deleted
 from module.services.mikan_errors import ServiceError
 from module.services.shown import Shown
 from tests.shown_helpers import shown_of
@@ -79,11 +80,11 @@ async def test_h2_a_feed_delete_never_deletes_a_card_matching_the_url_set_while_
     assert set(shown.cards) == {1}
     sent, release = asyncio.Event(), asyncio.Event()
 
-    async def delete(hashes, *args, **kwargs):
-        assert set(hashes) == {h1}
+    async def delete(files):
+        assert set(files) == {h1}
         sent.set()
         await asyncio.wait_for(release.wait(), 3)
-        return True
+        return Deleted()
 
     downloader.torrents_delete.side_effect = delete
     with checked_entry("HTTP"):
@@ -106,11 +107,11 @@ async def test_h2_a_refresh_running_while_the_files_of_its_feed_go_adds_no_card(
     await db_session.commit()
     sent, release = asyncio.Event(), asyncio.Event()
 
-    async def delete(hashes, *args, **kwargs):
-        assert hashes == ["a" * 40]
+    async def delete(files):
+        assert set(files) == {"a" * 40}
         sent.set()
         await asyncio.wait_for(release.wait(), 3)
-        return True
+        return Deleted()
 
     downloader.torrents_delete.side_effect = delete
     with checked_entry("HTTP"):
@@ -518,7 +519,6 @@ async def test_a_page_shown_now_lets_the_same_changes_through(db_session, accoun
     await _feed(db_session, 2, MY_BANGUMI, aggregate=True)
     await _rule(db_session, 2, rss_id=2, mikan_id=4032, hashes=("b" * 40,))
     site.subscriptions[(4032, 583)] = 0
-    downloader.torrents_delete.return_value = True
     shown = await shown_of(db_session, cards=await subscription.mikan_unsubscribe_cards(db_session, 4032, 583))
     assert shown == Shown(cards={2: (await _bangumi(db_session, 2)).version})
     with checked_entry("HTTP"):

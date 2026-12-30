@@ -24,6 +24,8 @@ vi.mock('@/api/episode-versions', () => ({
     resolveConflict: vi.fn(),
     listRenameConflicts: vi.fn(),
     retryRenameConflict: vi.fn(),
+    listLeftFiles: vi.fn(),
+    dismissLeftFiles: vi.fn(),
   },
 }));
 
@@ -57,6 +59,7 @@ beforeEach(() => {
   vi.clearAllMocks();
   api.listSwaps.mockResolvedValue([]);
   api.listRenameConflicts.mockResolvedValue([]);
+  api.listLeftFiles.mockResolvedValue([]);
 });
 
 describe('a decision for every held release', () => {
@@ -134,14 +137,17 @@ function skipped(torrent_id: number, bangumi_id = 1): RenameConflict {
 }
 
 describe('the skipped renames beside the held versions', () => {
-  it('counts both lists in the badge', async () => {
+  it('counts every list in the badge', async () => {
     api.listConflicts.mockResolvedValue([heldBy(21)]);
     api.listRenameConflicts.mockResolvedValue([skipped(1), skipped(2, 2)]);
+    api.listLeftFiles.mockResolvedValue([
+      { info_hash: 'a', name: 'x', files: ['/d/x.mkv'], left_at: null },
+    ]);
     const store = useVersionCenterStore();
 
     await store.refreshConflicts();
 
-    expect(store.conflictCount).toBe(3);
+    expect(store.conflictCount).toBe(4);
     expect(store.loadFailed).toBe(false);
     expect(store.allClear).toBe(false);
   });

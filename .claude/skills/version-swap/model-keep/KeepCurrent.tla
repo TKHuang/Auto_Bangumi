@@ -18,16 +18,25 @@
                   put away and its delete is owed
      Again        pressed once more after that: only runs what is owed
      Send         finish_downloader_removals, by the request or by a tick:
-                  the delete takes effect
-     Record       it is read back as gone: nothing is owed any more
+                  the delete takes effect. The adapter (torrents_delete)
+                  leaves a file another torrent has, and its torrent goes
+                  without its files
+     Record       it is read back: nothing is owed any more once torrent and
+                  file are gone; a file still there is listed for the owner
+                  (left: left_files); a torrent that may still come stays
+                  owed (may_arrive_until)
      Lost         no answer: it stays owed
-     Answer       what the owner reads: done, or still on its way out
+     Answer       what the owner reads: done, still on its way out, or that
+                  a file of it stays
      Settle       services/renamer.py takes up a torrent with nothing against
                   it, which makes B a version to switch to again
    Environment: A goes from qBittorrent at any moment (LosesA), a crash
    anywhere, "keep both" from another tab (KeepBoth, a
-   database-only change, so it can land between Look and Decide), and Calm:
-   qBittorrent answers from then on, and Tick counts the rename ticks.
+   database-only change, so it can land between Look and Decide), B's torrent
+   not there yet and coming late or never (Arrives, NeverComes), a file no
+   delete takes (stuck: open on Windows, or a read-only disk) until the owner
+   deletes it (OwnerDeletes), and Calm: qBittorrent answers from then on, and
+   Tick counts the rename ticks.
 
    With DecidesFirst = FALSE the code before: OldDelete sent the delete from
    the request, and OldRecord wrote the rows once it was answered.
@@ -35,7 +44,8 @@
    Not here: B's torrent sent again while its delete is owed
    (torrent-download-locks); several releases held for one episode (each has a
    request of its own); a version swap (it starts only to a release that is
-   "ready", and keep_current is refused while one runs). *)
+   "ready", and keep_current is refused while one runs); whose torrent B is
+   (torrent-download-locks); the owner taking left files off the list. *)
 EXTENDS Naturals
 
 CONSTANTS
@@ -43,38 +53,53 @@ CONSTANTS
     LooksFirst,       \* B is refused when its torrent has the file A uses
     NeedsTheOneInUse, \* B is refused unless the look saw A whole
     ChecksSharers,    \* a torrent another card has too is not deleted
-    SettleSkipsOwed   \* the settle leaves a torrent alone that is to be deleted
+    SettleSkipsOwed,  \* the settle leaves a torrent alone that is to be deleted
+    SparesSharedFile, \* the adapter never deletes a file another torrent has
+    KeepsFilesInMind, \* what is owed ends only once the file is gone too, or
+                      \* is listed; FALSE: once the torrent was gone
+    TellsWhatIsOwed   \* the answer goes by what is still owed; FALSE: a
+                      \* torrent not seen at the look was told as "no file
+                      \* was deleted", though it could still come
 
 VARIABLES pc, fin, hold, member, owed, torrentB, fileA, sameFile, shared,
-          answer, calm, ticks,
+          answer, calm, ticks, fileB, coming, stuck, left, seen, taken,
           whole,   \* qBittorrent has A, complete
           sawA     \* the last look saw it so
+new == <<fileB, coming, stuck, left, seen, taken>>
 rest == <<pc, fin, hold, member, owed, torrentB, fileA, sameFile, shared,
-          answer, calm, ticks>>
+          answer, calm, ticks, new>>
 inUse == <<whole, sawA>>
 vars == <<rest, inUse>>
 
 Init ==
     /\ pc = "idle" /\ fin = "idle"
     /\ hold = TRUE /\ member = "ready" /\ owed = FALSE
-    /\ torrentB = TRUE /\ fileA = TRUE
+    /\ torrentB \in BOOLEAN /\ fileA = TRUE
     /\ sameFile \in BOOLEAN /\ shared \in BOOLEAN
     /\ answer = "none" /\ calm = FALSE /\ ticks = 0
     /\ whole \in BOOLEAN /\ sawA = FALSE
+    /\ coming = ~torrentB
+    /\ fileB = (torrentB /\ ~sameFile)     \* a file only B has
+    /\ stuck \in BOOLEAN
+    /\ left = FALSE                        \* listed for the owner
+    /\ seen = TRUE                         \* B was there at the last look
+    /\ taken = FALSE                       \* a delete took B's torrent
 
 (* ---- the request ---- *)
 
 Look ==
     /\ DecidesFirst /\ pc = "idle" /\ fin = "idle" /\ hold
-    /\ pc' = "looked" /\ answer' = "none" /\ sawA' = whole
-    /\ UNCHANGED <<fin, hold, member, owed, torrentB, fileA, sameFile, shared, calm, ticks, whole>>
+    /\ pc' = "looked" /\ answer' = "none" /\ seen' = torrentB /\ sawA' = whole
+    /\ UNCHANGED <<fin, hold, member, owed, torrentB, fileA, sameFile, shared, calm, ticks,
+                   fileB, coming, stuck, left, taken, whole>>
 
 LookFails ==
     /\ pc = "looked" /\ ~calm
     /\ pc' = "idle" /\ answer' = "unchanged"
     /\ UNCHANGED <<fin, hold, member, owed, torrentB, fileA, sameFile, shared, calm, ticks>>
+    /\ UNCHANGED new
 
-Refused == ~hold \/ (LooksFirst /\ torrentB /\ sameFile) \/ (NeedsTheOneInUse /\ ~sawA)
+Refused == ~hold \/ (LooksFirst /\ seen /\ sameFile) \/ (NeedsTheOneInUse /\ ~sawA)
 
 Decide ==
     /\ pc = "looked"
@@ -84,43 +109,60 @@ Decide ==
             /\ IF ChecksSharers /\ shared
                THEN pc' = "idle" /\ answer' = "shared" /\ UNCHANGED <<member, owed>>
                ELSE pc' = "decided" /\ member' = "trashed" /\ owed' = TRUE /\ UNCHANGED answer
-    /\ UNCHANGED <<fin, torrentB, fileA, sameFile, shared, calm, ticks>>
+    /\ UNCHANGED <<fin, torrentB, fileA, sameFile, shared, calm, ticks>> /\ UNCHANGED new
 
 Again ==
     /\ DecidesFirst /\ pc = "idle" /\ ~hold /\ member = "trashed"
     /\ pc' = "decided" /\ answer' = "none"
     /\ UNCHANGED <<fin, hold, member, owed, torrentB, fileA, sameFile, shared, calm, ticks>>
+    /\ UNCHANGED new
 
 Answer ==
     /\ pc = "decided" /\ fin = "idle" /\ (calm => ~owed)
-    /\ pc' = "idle" /\ answer' = IF owed THEN "pending" ELSE "done"
+    /\ pc' = "idle"
+    /\ answer' = IF ~TellsWhatIsOwed /\ ~seen THEN "absent"
+                 ELSE IF owed THEN "pending"
+                 ELSE IF left \/ (sameFile /\ taken) THEN "stays"
+                 ELSE IF ~seen /\ ~taken THEN "absent"
+                 ELSE "done"
     /\ UNCHANGED <<fin, hold, member, owed, torrentB, fileA, sameFile, shared, calm, ticks>>
+    /\ UNCHANGED new
 
 (* ---- the finisher, run by the request or by a tick ---- *)
 
 Deleted ==
     /\ torrentB' = FALSE
-    /\ fileA' = (fileA /\ ~(torrentB /\ sameFile))
+    /\ fileA' = (fileA /\ ~(torrentB /\ sameFile /\ ~SparesSharedFile))
+    /\ fileB' = (fileB /\ (stuck \/ ~torrentB))
+    /\ taken' = (taken \/ torrentB)
+    /\ UNCHANGED <<coming, stuck, seen>>
 
 Send ==
     /\ owed /\ fin = "idle" /\ pc = "decided"
     /\ fin' = "sent" /\ Deleted
-    /\ UNCHANGED <<pc, hold, member, owed, sameFile, shared, answer, calm, ticks>>
+    /\ UNCHANGED <<pc, hold, member, owed, sameFile, shared, answer, calm, ticks, left>>
 
 Tick ==
     /\ fin = "idle" /\ pc # "looked" /\ pc # "deleting"
     /\ calm => ticks < 2
     /\ ticks' = IF calm THEN ticks + 1 ELSE ticks
-    /\ IF owed THEN fin' = "sent" /\ Deleted ELSE UNCHANGED <<fin, torrentB, fileA>>
+    /\ IF owed THEN fin' = "sent" /\ Deleted
+       ELSE UNCHANGED <<fin, torrentB, fileA, fileB, coming, stuck, seen, taken>>
+    /\ left' = (left /\ fileB)               \* a file that is gone by now
     /\ UNCHANGED <<pc, hold, member, owed, sameFile, shared, answer, calm>>
 
+\* A torrent that came after the delete was sent is seen by the next run.
 Record ==
-    /\ fin = "sent" /\ fin' = "idle" /\ owed' = FALSE
-    /\ UNCHANGED <<pc, hold, member, torrentB, fileA, sameFile, shared, answer, calm, ticks>>
+    /\ fin = "sent" /\ fin' = "idle"
+    /\ owed' = (coming \/ torrentB)
+    /\ left' = (KeepsFilesInMind /\ ~coming /\ ~torrentB /\ fileB)
+    /\ UNCHANGED <<pc, hold, member, torrentB, fileA, sameFile, shared, answer, calm, ticks,
+                   fileB, coming, stuck, seen, taken>>
 
 Lost ==
     /\ fin = "sent" /\ ~calm /\ fin' = "idle"
     /\ UNCHANGED <<pc, hold, member, owed, torrentB, fileA, sameFile, shared, answer, calm, ticks>>
+    /\ UNCHANGED new
 
 (* ---- the code before ---- *)
 
@@ -129,17 +171,19 @@ OldDelete ==
     /\ IF ~torrentB \/ sameFile \/ shared
        THEN answer' = "refused" /\ UNCHANGED <<pc, torrentB, fileA>>
        ELSE pc' = "deleting" /\ answer' = "none" /\ Deleted
+    /\ IF ~torrentB \/ sameFile \/ shared THEN UNCHANGED new ELSE UNCHANGED left
     /\ UNCHANGED <<fin, hold, member, owed, sameFile, shared, calm, ticks>>
 
 OldRecord ==
     /\ pc = "deleting"
     /\ pc' = "idle" /\ hold' = FALSE /\ member' = "trashed" /\ answer' = "done"
-    /\ UNCHANGED <<fin, owed, torrentB, fileA, sameFile, shared, calm, ticks>>
+    /\ UNCHANGED <<fin, owed, torrentB, fileA, sameFile, shared, calm, ticks>> /\ UNCHANGED new
 
 OldLost ==
     /\ pc = "deleting" /\ ~calm
     /\ pc' = "idle" /\ answer' = "unchanged"
     /\ UNCHANGED <<fin, hold, member, owed, torrentB, fileA, sameFile, shared, calm, ticks>>
+    /\ UNCHANGED new
 
 (* ---- everything else ---- *)
 
@@ -149,20 +193,40 @@ Settle ==
     /\ SettleSkipsOwed => ~owed
     /\ member' = "ready"
     /\ UNCHANGED <<pc, fin, hold, owed, torrentB, fileA, sameFile, shared, answer, calm, ticks>>
+    /\ UNCHANGED new
+
+Arrives ==
+    /\ coming /\ coming' = FALSE
+    /\ torrentB' = TRUE /\ fileB' = ~sameFile
+    /\ UNCHANGED <<pc, fin, hold, member, owed, fileA, sameFile, shared, answer, calm, ticks,
+                   stuck, left, seen, taken>>
+
+NeverComes ==
+    /\ coming /\ coming' = FALSE
+    /\ UNCHANGED <<pc, fin, hold, member, owed, torrentB, fileA, sameFile, shared, answer, calm, ticks,
+                   fileB, stuck, left, seen, taken>>
+
+OwnerDeletes ==
+    /\ left /\ fileB /\ fileB' = FALSE
+    /\ UNCHANGED <<pc, fin, hold, member, owed, torrentB, fileA, sameFile, shared, answer, calm, ticks,
+                   coming, stuck, left, seen, taken>>
 
 KeepBoth ==
     /\ hold /\ pc # "deleting"
     /\ hold' = FALSE
     /\ UNCHANGED <<pc, fin, member, owed, torrentB, fileA, sameFile, shared, answer, calm, ticks>>
+    /\ UNCHANGED new
 
 Crash ==
     /\ ~calm /\ (pc # "idle" \/ fin # "idle")
     /\ pc' = "idle" /\ fin' = "idle" /\ answer' = "none"
     /\ UNCHANGED <<hold, member, owed, torrentB, fileA, sameFile, shared, calm, ticks>>
+    /\ UNCHANGED new
 
 Calm ==
-    /\ ~calm /\ calm' = TRUE
+    /\ ~calm /\ ~coming /\ calm' = TRUE
     /\ UNCHANGED <<pc, fin, hold, member, owed, torrentB, fileA, sameFile, shared, answer, ticks>>
+    /\ UNCHANGED new
 
 LosesA ==
     /\ whole /\ whole' = FALSE
@@ -173,6 +237,7 @@ Others ==
     \/ Send \/ Tick \/ Record \/ Lost
     \/ OldDelete \/ OldRecord \/ OldLost
     \/ Settle \/ KeepBoth \/ Crash \/ Calm
+    \/ Arrives \/ NeverComes \/ OwnerDeletes
 
 Next == Look \/ LosesA \/ (Others /\ UNCHANGED inUse)
 
@@ -182,30 +247,36 @@ TypeOK ==
     /\ pc \in {"idle", "looked", "decided", "deleting"} /\ fin \in {"idle", "sent"}
     /\ member \in {"ready", "trashed"}
     /\ {hold, owed, torrentB, fileA, sameFile, shared, calm, whole, sawA} \subseteq BOOLEAN
-    /\ answer \in {"none", "unchanged", "refused", "shared", "pending", "done"}
+    /\ {fileB, coming, stuck, left, seen, taken} \subseteq BOOLEAN
+    /\ answer \in {"none", "unchanged", "refused", "shared", "pending", "absent", "stays", "done"}
     /\ ticks \in 0..2
 
 \* Nothing of B goes before the rows say it is put away.
-DecidedBeforeGone == ~torrentB => ~hold /\ member = "trashed"
+DecidedBeforeGone == taken => ~hold /\ member = "trashed"
 
 \* Two ticks after qBittorrent answers again nothing is owed, and no hold is
 \* left on a release whose file is gone.
 TwoTicksFinish ==
-    (ticks = 2 /\ pc = "idle" /\ fin = "idle") => ~owed /\ (hold => torrentB)
+    (ticks = 2 /\ pc = "idle" /\ fin = "idle") => ~owed /\ (hold => ~taken)
 
 \* No answer says more, or less, than what happened.
 TrueAnswer ==
-    /\ answer \in {"unchanged", "refused", "shared"} => torrentB
-    /\ answer = "done" => ~torrentB /\ ~owed
+    /\ answer \in {"unchanged", "refused", "shared", "absent"} => ~taken /\ ~owed
+    /\ answer = "done" => ~torrentB /\ ~owed /\ ~fileB
+
+\* A file of a release that was put away is gone, or AutoBangumi still has to
+\* delete it, or it is listed for the owner.
+NoFileForgotten ==
+    (fin = "idle" /\ taken /\ fileB) => owed \/ left
 
 \* The episode in use stays.
 KeepsTheOneInUse == fileA
 
 \* B goes only while the owner has the one it was put away for.
-NeverTheOnlyFile == ~torrentB => sawA
+NeverTheOnlyFile == taken => sawA
 
 \* A torrent another card has too stays.
-KeepsSharedTorrent == shared => torrentB
+KeepsSharedTorrent == shared => ~taken
 
 \* Neither the settle nor a swap takes up what is on its way out.
 NotPickedUp == owed => member = "trashed"
@@ -213,5 +284,6 @@ NotPickedUp == owed => member = "trashed"
 \* Witnesses, expected to fail: each of these states is reachable.
 NeverDone == answer # "done"
 NeverPending == answer # "pending"
-NeverFinishedByATick == ~(~torrentB /\ ~owed /\ answer = "pending")
+NeverFinishedByATick == ~(taken /\ ~owed /\ answer = "pending")
+NeverStays == answer # "stays"
 =============================================================================

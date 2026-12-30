@@ -2,7 +2,7 @@ const status = { none: "正常", Success: "正常", Error: "錯誤", Recreating:
 
 export const title = "重新訂閱一個 RSS 時，它的狀態";
 
-const files = { there: "", owed: "，舊檔案待刪", gone: "，舊檔案已刪" };
+const files = { there: "", owed: "，舊檔案待刪", gone: "，舊檔案已刪", left: "，有舊檔案刪不掉，已列給你看" };
 
 export const state = (v) => {
   if (v.sub === "inTx") return "重新訂閱中（還沒存檔）";

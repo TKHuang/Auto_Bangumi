@@ -30,7 +30,11 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from module.concurrency.mutation import downloader_lane, outside_queue, serialized
 from module.conf import settings
 from module.repositories.torrent import TorrentRepository
-from module.services.download_removal import FETCH_GRACE, finish_downloader_removals
+from module.services.download_removal import (
+    FETCH_GRACE,
+    Came,
+    finish_downloader_removals,
+)
 from module.services.downloader.factory import path_downloader
 from module.services.downloader.interface import (
     DownloaderProtocol,
@@ -100,7 +104,8 @@ async def send(
         await session.commit()
         hashes = [row.hash for row in rows if row.hash]
         held: Optional[set[str]] = set()
-        if rows and not await finish_downloader_removals(session, paths, hashes, submitting=True):
+        removed = await finish_downloader_removals(session, paths, hashes, submitting=True) if hashes else {}
+        if any(fate.came is Came.UNCONFIRMED for fate in removed.values()):
             logger.warning("[Submit] nothing sent: the downloader still has to delete some of these torrents")
             held = None
         elif hashes:

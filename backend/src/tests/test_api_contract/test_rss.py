@@ -8,6 +8,7 @@ from fastapi.testclient import TestClient
 
 from module.api.v1.rss import router as rss_router
 from module.domain.value_objects import ResponseModel
+from tests.fake_qbittorrent import deleted_by, holds
 from tests.shown_helpers import shown_of
 
 
@@ -263,18 +264,18 @@ class TestDeleteRSS:
 
     async def test_delete_rss_with_files_calls_torrents_delete(self, rows_client, db_session):
         downloader = AsyncMock()
+        holds(downloader)
         with patch("module.services.rss_feeds.create_downloader", return_value=downloader):
             response = await _delete(rows_client, db_session, 1, file=True)
 
         assert response.status_code == 200
         assert response.json()["msg_en"] == "Delete RSS successfully."
-        downloader.torrents_delete.assert_awaited_once()
-        [hashes], kwargs = downloader.torrents_delete.await_args
-        assert sorted(hashes) == ["a" * 40, "b" * 40, "c" * 40] and kwargs == {"delete_files": True}
+        assert deleted_by(downloader) == [["a" * 40, "b" * 40, "c" * 40]]
         assert await _feeds(db_session) == [2, 3]
 
     async def test_delete_many_rss_removes_their_files_together(self, rows_client, db_session):
         downloader = AsyncMock()
+        holds(downloader)
         shown = await shown_of(db_session, feeds=[1, 2, 3])
         with patch("module.services.rss_feeds.create_downloader", return_value=downloader):
             response = await rows_client.post(
@@ -283,8 +284,7 @@ class TestDeleteRSS:
 
         assert response.status_code == 200
         assert response.json()["msg_en"] == "Deleted 3 RSS feeds."
-        [[hashes]] = [call.args for call in downloader.torrents_delete.await_args_list]
-        assert sorted(hashes) == [h * 40 for h in "abcd"]
+        assert deleted_by(downloader) == [[h * 40 for h in "abcd"]]
         assert await _feeds(db_session) == []
 
 
@@ -981,6 +981,7 @@ class TestDeleteRSSFilesOwnership:
         from module.services import rss_feeds
 
         downloader = AsyncMock()
+        holds(downloader)
         with patch.object(rss_feeds, "create_downloader", return_value=downloader):
             response = await rss_api.delete_rss(2, True, await shown_of(session, feeds=[2]), session)
         assert response.status_code == 200
@@ -994,6 +995,7 @@ class TestDeleteRSSFilesOwnership:
 
         await self._seed(db_session, TorrentState.EXCLUDED)
         downloader = AsyncMock()
+        holds(downloader)
         downloader.torrents_delete.side_effect = RuntimeError("too frequent")
 
         with patch.object(rss_feeds, "create_downloader", return_value=downloader):
@@ -1012,8 +1014,7 @@ class TestDeleteRSSFilesOwnership:
 
         downloader = await self._delete_rss_2(db_session)
 
-        deleted = [h for call in downloader.torrents_delete.await_args_list for h in call.args[0]]
-        assert self.HASH_SHARED not in deleted
+        assert deleted_by(downloader) == []
         survivor = await db_session.get(Torrent, 1)
         assert survivor is not None
         assert survivor.pikpak_cloud_path == self.FOLDER
@@ -1030,6 +1031,4 @@ class TestDeleteRSSFilesOwnership:
 
         downloader = await self._delete_rss_2(db_session)
 
-        downloader.torrents_delete.assert_awaited_once()
-        [hashes] = downloader.torrents_delete.await_args.args
-        assert list(hashes) == [self.HASH_OWN]
+        assert deleted_by(downloader) == [[self.HASH_OWN]]

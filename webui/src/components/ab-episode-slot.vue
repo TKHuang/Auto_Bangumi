@@ -232,13 +232,16 @@ function memberChip(member: SlotMember): { tone: string; text: string } {
       )}`,
     };
   }
-  if (member.is_pinned)
+  const gone = ['trashed', 'missing'].includes(member.file_state);
+  if (member.is_pinned && !gone)
     return { tone: 'pinned', text: t('versions.member.target') };
   switch (member.file_state) {
     case 'trashed':
-      return member.removing
-        ? { tone: 'swapping', text: t('versions.member.removing') }
-        : { tone: 'muted', text: t('versions.member.trashed') };
+      if (member.removing)
+        return { tone: 'swapping', text: t('versions.member.removing') };
+      if (member.file_stayed)
+        return { tone: 'warn', text: t('versions.member.stayed') };
+      return { tone: 'muted', text: t('versions.member.trashed') };
     case 'missing':
       return { tone: 'warn', text: t('versions.member.missing') };
     case 'pending':

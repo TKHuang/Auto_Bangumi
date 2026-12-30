@@ -130,15 +130,15 @@ class Desk:
             with checked_entry("api: enable"):
                 return await bangumi_rules.enable_rule(session, card)
 
-    async def delete_feed(self, card: int):
+    async def delete_feed(self, card: int, files: bool = True):
         async with self.sessions() as session:
             rss_id = (await session.get(Bangumi, card)).rss_id
             shown = await shown_of(session, feeds=[rss_id])
             with checked_entry("api: feed"):
-                return await rss_feeds.delete_feed(session, rss_id, True, shown)
+                return await rss_feeds.delete_feed(session, rss_id, files, shown)
 
-    async def recreate(self, card: int):
-        """The feed's card built again with "delete the files"; the feed
+    async def recreate(self, card: int, files: bool = True):
+        """The feed's card built again, with "delete the files"; the feed
         still lists the same torrents."""
         async with self.sessions() as session:
             rss_id = (await session.get(Bangumi, card)).rss_id
@@ -150,7 +150,7 @@ class Desk:
             with patch("module.services.rss_engine.RequestContent") as content, checked_entry("api: re-create"):
                 content.return_value.__enter__.return_value.get_torrents.return_value = listed
                 return await SeasonCollectorService.subscribe_season(
-                    session, self.qb, data, delete_files=True, shown=shown)
+                    session, self.qb, data, delete_files=files, shown=shown)
 
     async def download_again(self, torrent_id: int):
         async with self.sessions() as session:
@@ -161,6 +161,16 @@ class Desk:
         async with self.sessions() as session:
             with checked_entry("api: keep current"):
                 return await version_center.resolve_conflict(session, slot, "keep_current", member)
+
+    async def left_files(self) -> list[dict]:
+        """The files the page shows that stayed on the disk."""
+        async with self.sessions() as session:
+            return await download_removal.left_files(session)
+
+    async def dismiss(self, info_hash: str):
+        async with self.sessions() as session:
+            with checked_entry("api: dismiss"):
+                return await download_removal.dismiss_left_files(session, info_hash)
 
     async def conflicts(self) -> list[dict]:
         async with self.sessions() as session:
@@ -546,18 +556,18 @@ class TestAFetchThatEndsLate:
         url, served = row.url, desk.client.served.pop(row.url)
         await desk.add(row)
         await desk.refresh()
-        delete, now = desk.qb.torrents_delete, download_removal._now
+        look, now = desk.qb.held, download_removal._now
 
         async def then_it_comes(*args, **kwargs):
             """The last moment a fetch may end passes before the answer is used."""
-            gone = await delete(*args, **kwargs)
+            there = await look(*args, **kwargs)
             if url not in desk.client.served:
                 desk.client.served[url] = served
                 desk.client.hold(url, SEASON)
             monkeypatch.setattr(download_removal, "_now", lambda: now() + download_removal.FETCH_GRACE)
-            return gone
+            return there
 
-        monkeypatch.setattr(desk.qb, "torrents_delete", then_it_comes)
+        monkeypatch.setattr(desk.qb, "held", then_it_comes)
         assert (await desk.act("delete_rule", card)).status
         await desk.tick()
         await desk.agree()

@@ -512,7 +512,7 @@ async def test_a_file_that_is_to_be_deleted_is_never_moved_or_named(rig, monkeyp
     [card] = await rig.show()
     torrent = await rig.release(card, NAME.format(ep=1), label="ep1")
     async with rig.maker() as s:
-        s.add(DownloaderRemoval(info_hash=(await rig.torrent(torrent)).hash))
+        s.add(DownloaderRemoval(info_hash=(await rig.torrent(torrent)).hash, name="ep1", folders="[]"))
         await s.commit()
     await rig.tick()
     assert [call[0] for call in rig.client.calls] == (["delete"] if answers else [])
@@ -630,7 +630,7 @@ async def test_a_merge_waits_for_a_swap_that_already_changed_files(rig, which):
     await rig.tick()
     await swap_at(rig, torrent, SwapStep.STAGED)
 
-    with pytest.raises(ValueError, match="swap in flight"):
+    with pytest.raises(ValueError, match="being switched right now"):
         await merge(rig, cards["winner"], cards["loser"])
     assert (await rig.card(cards["loser"])).deleted is False
 
@@ -644,7 +644,7 @@ async def test_an_undo_waits_for_a_swap_that_already_changed_files(rig):
     await rig.tick()
     await swap_at(rig, torrent, SwapStep.STAGED)
 
-    with pytest.raises(ValueError, match="swap in flight"):
+    with pytest.raises(ValueError, match="being switched right now"):
         await undo(rig, history)
     assert (await rig.torrent(torrent)).bangumi_id == winner
 

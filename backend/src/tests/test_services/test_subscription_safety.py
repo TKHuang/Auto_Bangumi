@@ -21,8 +21,10 @@ from module.domain.models.torrent import Torrent
 from module.repositories.bangumi import BangumiRepository
 from module.repositories.torrent import TorrentRepository
 from module.services import subscription
+from module.services.downloader.interface import Deleted
 from module.services.mikan_errors import ServiceError
 from tests.fake_mikan import TOKEN, FakeMikan
+from tests.fake_qbittorrent import deleted_by, holds
 from tests.shown_helpers import mikan_shown, unsub_shown
 from tests.test_services.test_subscription import (
     MY_BANGUMI,
@@ -43,7 +45,7 @@ OTHER_ACCOUNT = "https://mikanani.me/RSS/MyBangumi?token=ffffffffffffffff9999"
 @pytest.fixture
 def downloader():
     dl = AsyncMock()
-    dl.torrents_delete.return_value = True
+    holds(dl)
     dl.add_torrents.return_value = True
     with patch("module.services.bangumi_rules.create_downloader", return_value=dl), \
             patch("module.services.rss_feeds.create_downloader", return_value=dl):
@@ -136,7 +138,7 @@ async def test_the_mikan_page_unsubscribe_leaves_cards_of_another_accounts_feed(
     assert result["deleted_bangumi_ids"] == [11]
     row = await _bangumi(db_session, 10)
     assert (row.deleted, row.rss_id) == (False, 2)
-    assert downloader.torrents_delete.await_args.args[0] == ["b" * 40]
+    assert deleted_by(downloader) == [["b" * 40]]
 
 
 async def test_a_look_alike_url_is_not_a_my_bangumi_feed():
@@ -414,12 +416,12 @@ async def test_a_submit_of_the_same_hash_waits_for_the_delete(db_session, accoun
     order: list[str] = []
     gate = asyncio.Event()
 
-    async def slow_delete(hashes, *_a, **_k):
+    async def slow_delete(files):
         order.append("delete-start")
         await gate.wait()
-        held.difference_update(hashes)
+        held.difference_update(files)
         order.append("delete-end")
-        return True
+        return Deleted()
 
     async def add(**_k):
         order.append("add")
@@ -427,6 +429,7 @@ async def test_a_submit_of_the_same_hash_waits_for_the_delete(db_session, accoun
         return True
 
     held = {"a" * 40}
+    holds(downloader, held)
     downloader.held_hashes.side_effect = lambda hashes: held & set(hashes)
     downloader.torrents_delete.side_effect = slow_delete
     downloader.add_torrents.side_effect = add
@@ -464,7 +467,7 @@ async def test_a_hash_another_card_took_before_the_delete_locked_it_is_kept(db_s
             await other.commit()
     await bury
 
-    assert downloader.torrents_delete.await_args.args[0] == ["b" * 40]
+    assert deleted_by(downloader) == [["b" * 40]]
 
 
 @pytest.mark.parametrize("feed_kind", ["aggregate", "single"])

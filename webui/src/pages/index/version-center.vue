@@ -23,6 +23,7 @@ const store = useVersionCenterStore();
 const {
   conflicts,
   renameConflicts,
+  leftFiles,
   conflictCount,
   allClear,
   swaps,
@@ -233,6 +234,19 @@ async function retryRenames(torrentIds: number[]) {
   }
 }
 
+const dismissing = ref<string | null>(null);
+
+async function dismissLeft(infoHash: string) {
+  dismissing.value = infoHash;
+  try {
+    message.success(returnUserLangMsg(await store.dismissLeftFiles(infoHash)));
+  } catch {
+    // The axios interceptor said why; the list was read again.
+  } finally {
+    dismissing.value = null;
+  }
+}
+
 function decisionOf(conflict: VersionConflict) {
   return decisions.value[conflictKey(conflict)] ?? null;
 }
@@ -364,6 +378,39 @@ function stepTone(swap: VersionSwapRecord) {
           :busy="retrying"
           @retry="retryRenames"
         />
+      </section>
+
+      <section
+        v-if="leftFiles.length > 0"
+        class="vc-section"
+        data-testid="left-files"
+      >
+        <header class="vc-section__head">
+          <span>🗑️ {{ $t('versions.left.title') }}</span>
+        </header>
+        <div class="vc-section__body">
+          <p class="vc-left__why">{{ $t('versions.left.explain') }}</p>
+          <div
+            v-for="torrent in leftFiles"
+            :key="torrent.info_hash"
+            class="vc-left"
+            :data-testid="`left-files-${torrent.info_hash}`"
+          >
+            <div class="vc-left__main">
+              <div>{{ torrent.name }}</div>
+              <code v-for="path in torrent.files" :key="path">{{ path }}</code>
+            </div>
+            <button
+              type="button"
+              class="vs-btn vs-btn--ghost vs-btn--small"
+              data-testid="left-files-dismiss"
+              :disabled="dismissing !== null"
+              @click="dismissLeft(torrent.info_hash)"
+            >
+              {{ $t('versions.left.dismiss') }}
+            </button>
+          </div>
+        </div>
       </section>
 
       <section class="vc-section">
@@ -736,6 +783,36 @@ function stepTone(swap: VersionSwapRecord) {
   text-align: center;
   color: #8a879a;
   font-size: 13px;
+}
+
+.vc-left__why {
+  margin: 0;
+  font-size: 12px;
+  line-height: 1.6;
+  color: #5b5670;
+}
+
+.vc-left {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px 12px;
+  padding-top: 12px;
+  border-top: 1px solid #f0eff5;
+  font-size: 13px;
+}
+
+.vc-left__main {
+  flex: 1 1 260px;
+  min-width: 0;
+  overflow-wrap: anywhere;
+
+  code {
+    display: block;
+    margin-top: 2px;
+    font-size: 12px;
+    color: #943c61;
+  }
 }
 
 .vc-swap {

@@ -47,12 +47,20 @@
                      files and read both gone, drop the rows. A hash the
                      downloader did not hold is dropped only once a fetch can
                      no longer bring it (FETCH_GRACE), or when it is sent
-                     again right after
+                     again right after. A torrent in neither AutoBangumi's
+                     category nor a folder the row names (_put_there) is the
+                     owner's: it stays and its row is dropped
+     LateLands       a delete nobody waited for (a timeout) takes effect.
+                     The adapter keeps the lane until its thread ended
+                     (downloader/qbittorrent.py _change); ChangeHoldsLane =
+                     FALSE is the code before
      RemovalStops    a timeout, a refusal, a failed write or a restart: what
                      is owed stays owed
      OldDeletes / OldCommits / OldStops  the code before (DecidesFirst =
                      FALSE): the files went first, and a later write turned
                      the card off, with its rows still recorded as downloaded
+   OwnerAdds: the owner adds one of these torrents themselves, in a folder
+     and category of their own (Mine).
    Disable keeping files: one commit, no lane.
    Enable: services/bangumi_rules.py enable_rule (deleted=False, active=True).
    Undo: services/bangumi_merge.py undo_and_commit, called from
@@ -84,6 +92,9 @@ CONSTANTS
     LateFetch,                  \* a sent torrent may show up later
     UndoTakesLane,              \* bangumi_merge.py undo_and_commit
     UndoInScope,                \* FALSE: leave the undo out of this config
+    TakesOnlyOurs,              \* a removal leaves the owner's own torrent
+    OwnerAddsInScope,           \* FALSE: the owner adds none in this config
+    ChangeHoldsLane,            \* the lane is held until a change has ended
     RecordsOnlyHeld,            \* downloaded only once held_hashes shows it
     NamesFolderFirst            \* the row names where it is sent before the add
 
@@ -92,16 +103,17 @@ Loser == 2
 Bangumi == {Winner, Loser}
 NoFolder == 0
 Folder(b) == b
+Mine == 3
 
 VARIABLES owner, recorded, sent, recFolder, task, fetching, deleted, active,
           lane, ref, refRow, refB, owed, fin, finRows, finDone, oldB,
-          filesDeleted, undone, asked, wrongDelete
+          filesDeleted, undone, asked, wrongDelete, ownersGone, late
 refVars == <<ref, refRow, refB>>
 finVars == <<fin, finRows, finDone>>
-history == <<asked, wrongDelete>>
+history == <<asked, wrongDelete, ownersGone, late>>
 vars == <<owner, recorded, sent, recFolder, task, fetching, deleted, active,
           lane, ref, refRow, refB, owed, fin, finRows, finDone, oldB,
-          filesDeleted, undone, asked, wrongDelete>>
+          filesDeleted, undone, asked, wrongDelete, ownersGone, late>>
 
 On(b) == active[b] /\ ~deleted[b]
 Waits(t) == ~recorded[t] /\ t \notin sent /\ On(owner[t])
@@ -132,6 +144,8 @@ Init ==
     /\ undone = FALSE
     /\ asked = {}              \* rows sent since a removal last took them
     /\ wrongDelete = FALSE     \* a removal deleted a task sent after it
+    /\ ownersGone = FALSE      \* a removal deleted the owner's own torrent
+    /\ late = {}               \* deletes nobody waits for that may still land
 
 RefreshPicks(t) ==
     /\ ref = "idle" /\ Waits(t)
@@ -213,7 +227,7 @@ RefreshSubmits ==
          /\ IF answer = "lost" THEN RefreshEnds
             ELSE Step(IF answer = "taken" THEN "submitted" ELSE "refused")
          /\ asked' = IF arrived THEN asked \cup {refRow} ELSE asked
-    /\ Untouched /\ UNCHANGED <<recorded, sent, recFolder, wrongDelete>>
+    /\ Untouched /\ UNCHANGED <<recorded, sent, recFolder, wrongDelete, ownersGone, late>>
     /\ UNCHANGED finVars
 
 RefreshRecords ==
@@ -270,6 +284,13 @@ FetchFails(t) ==
                    owed, oldB, filesDeleted, undone>>
     /\ UNCHANGED refVars /\ UNCHANGED finVars /\ UNCHANGED history
 
+OwnerAdds(t) ==
+    /\ OwnerAddsInScope /\ task[t] = NoFolder /\ fetching[t] = NoFolder
+    /\ task' = [task EXCEPT ![t] = Mine]
+    /\ UNCHANGED <<owner, recorded, sent, recFolder, fetching, deleted, active, lane,
+                   owed, oldB, filesDeleted, undone>>
+    /\ UNCHANGED refVars /\ UNCHANGED finVars /\ UNCHANGED history
+
 Of(b) == {t \in Rows : owner[t] = b}
 
 Decide(b) ==
@@ -280,7 +301,8 @@ Decide(b) ==
     /\ sent' = sent \ Of(b)
     /\ owed' = owed \cup Of(b)
     /\ asked' = asked \ Of(b)
-    /\ UNCHANGED <<owner, recFolder, task, fetching, active, lane, oldB, undone, wrongDelete>>
+    /\ UNCHANGED <<owner, recFolder, task, fetching, active, lane, oldB, undone, wrongDelete,
+                   ownersGone, late>>
     /\ UNCHANGED refVars /\ UNCHANGED finVars
 
 TickTakes ==
@@ -301,11 +323,14 @@ FinishEnds ==
 \* those too long ago sent for a fetch to bring them now.
 RemovalDeletes ==
     /\ fin = "taken"
-    /\ LET held == {t \in finRows : task[t] # NoFolder} IN
-       \E went \in SUBSET held, answered \in BOOLEAN :
-         /\ answered => went = held
+    /\ LET held == {t \in finRows : task[t] # NoFolder}
+           takes == {t \in held : TakesOnlyOurs => task[t] # Mine} IN
+       \E went \in SUBSET takes, answered \in BOOLEAN :
+         /\ answered => went = takes
          /\ task' = [t \in Rows |-> IF t \in went THEN NoFolder ELSE task[t]]
          /\ wrongDelete' = (wrongDelete \/ went \cap asked # {})
+         /\ ownersGone' = (ownersGone \/ \E t \in went : task[t] = Mine)
+         /\ late' = IF ChangeHoldsLane THEN late ELSE late \cup (takes \ went)
          /\ IF answered
             THEN /\ fin' = "deleted"
                  /\ finDone' = {t \in finRows : WaitsOutFetch => t \in held \/ fetching[t] = NoFolder}
@@ -313,6 +338,16 @@ RemovalDeletes ==
             ELSE FinishEnds
     /\ UNCHANGED <<owner, recorded, sent, recFolder, fetching, deleted, active,
                    owed, oldB, filesDeleted, undone, asked>>
+
+LateLands(t) ==
+    /\ t \in late
+    /\ late' = late \ {t}
+    /\ task' = [task EXCEPT ![t] = NoFolder]
+    /\ wrongDelete' = (wrongDelete \/ (t \in asked /\ task[t] # NoFolder))
+    /\ ownersGone' = (ownersGone \/ task[t] = Mine)
+    /\ UNCHANGED <<owner, recorded, sent, recFolder, fetching, deleted, active, lane,
+                   owed, oldB, filesDeleted, undone, asked>>
+    /\ UNCHANGED refVars /\ UNCHANGED finVars
 
 RemovalDrops ==
     /\ fin = "deleted"
@@ -383,6 +418,7 @@ Undo ==
 
 Next ==
     \/ \E t \in Rows : RefreshPicks(t) \/ FetchLands(t) \/ FetchFails(t) \/ Confirm(t)
+                       \/ OwnerAdds(t) \/ LateLands(t)
     \/ RefreshLocks \/ RefreshReads \/ RefreshRemovesFirst \/ RefreshStops
     \/ RefreshChecks \/ RefreshMarks \/ RefreshSubmits \/ RefreshRecords
     \/ TickTakes \/ RemovalDeletes \/ RemovalDrops \/ RemovalStops
@@ -393,9 +429,9 @@ Next ==
 
 TypeOK ==
     /\ owner \in [Rows -> Bangumi]
-    /\ task \in [Rows -> Bangumi \cup {NoFolder}]
+    /\ task \in [Rows -> Bangumi \cup {NoFolder, Mine}]
     /\ fetching \in [Rows -> Bangumi \cup {NoFolder}]
-    /\ sent \subseteq Rows
+    /\ sent \subseteq Rows /\ late \subseteq Rows
     /\ lane \in {"free", "refresh", "removal", "user"}
     /\ owed \subseteq Rows /\ finRows \subseteq Rows /\ finDone \subseteq finRows
     /\ fin \in {"idle", "taken", "deleted"}
@@ -404,11 +440,15 @@ TypeOK ==
 
 \* After you disable or delete a bangumi and its files, each torrent of it is
 \* gone from the downloader, or AutoBangumi still knows it has to delete it:
-\* one that shows up late is never forgotten.
+\* one that shows up late is never forgotten. The owner's own torrent of it is
+\* no business of AutoBangumi's.
 RemovedOrStillOwed ==
     \A t \in Rows :
         (filesDeleted[owner[t]] /\ deleted[owner[t]] /\ t \notin owed)
-            => task[t] = NoFolder /\ fetching[t] = NoFolder
+            => task[t] \in {NoFolder, Mine} /\ fetching[t] = NoFolder
+
+\* A removal never deletes a torrent the owner added for themselves.
+OwnersTorrentStays == ~ownersGone
 
 \* A card that is on never counts an episode as downloaded when nothing of it
 \* is in the downloader: the episode would never come.
@@ -421,9 +461,10 @@ RemovalSparesNewDownload == ~wrongDelete
 
 \* AutoBangumi knows where each task's files are: the folder the row names, or,
 \* for a row that names none, the folder its bangumi submits to. Rename and
-\* status look for the files there.
+\* status look for the files there. The settle moves one the owner added
+\* there first (not here).
 TaskRecordedWhereItIs ==
-    \A t \in Rows : (task[t] # NoFolder /\ (NamesFolderFirst \/ ~InFlight(t)))
+    \A t \in Rows : (task[t] \notin {NoFolder, Mine} /\ (NamesFolderFirst \/ ~InFlight(t)))
         => Known(t) = task[t]
 
 \* Witness: a card is enabled again while its old torrent is still owed.

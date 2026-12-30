@@ -23,7 +23,7 @@ from module.domain.models.rss import RSSItem
 from module.domain.models.torrent import Torrent
 from module.scheduler.jobs.rename import rename_job
 from module.scheduler.jobs.rss_refresh import rss_refresh_job, run_refresh_once
-from module.services.downloader.interface import HeldTorrent
+from module.services.downloader.interface import Deleted, HeldTorrent
 from module.services.downloader.qbittorrent import QBittorrentDownloader
 from module.services.rss_engine import RSSEngine
 from tests.fake_qbittorrent import holds_what_it_takes
@@ -66,10 +66,10 @@ def fake_downloader_tasks(dl):
             tasks[url.split("/")[-1].removesuffix(".torrent").lower()] = save_path
         return True
 
-    async def delete(hashes, delete_files):
-        for torrent_hash in hashes:
+    async def delete(files):
+        for torrent_hash in files:
             tasks.pop(torrent_hash, None)
-        return True
+        return Deleted()
 
     async def move(hashes, path):
         for torrent_hash in hashes:

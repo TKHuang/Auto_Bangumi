@@ -137,7 +137,6 @@ from module.domain.value_objects import (
     MEDIA_EXTENSIONS,
     SUBTITLE_EXTENSIONS,
     TrackedTorrent,
-    folder_key,
 )
 from module.repositories.bangumi import BangumiRepository
 from module.repositories.episode_version import EpisodeVersionRepository, release_facts
@@ -911,7 +910,7 @@ class VersionSwapService:
         if source is None:
             return
         stems = []
-        if folder_key(source.folder) == folder_key(ctx.season_folder):
+        if same_folder(source.folder, ctx.season_folder):
             stems.append(posixpath.splitext(source.name)[0])
         if ctx.to_version_marked:
             stems.append(f"{ctx.official_name}v{ctx.to_release_version}")
@@ -986,7 +985,7 @@ def _checked_file(
     """The release switched to where it was checked, when it is still a
     non-empty file in the Season folder; its ``complete`` says whether it is
     on disk whole or downloading again (a qBittorrent recheck)."""
-    if folder_key(source.folder) != folder_key(season_folder):
+    if not same_folder(source.folder, season_folder):
         return None
     return next(
         (
@@ -1004,7 +1003,7 @@ def _holders(ctx: _SwapSnapshot, source: FileIdentity, files: list[FileIdentity]
     return [
         f for f in official_media_files(files, ctx.official_name)
         if not (source.file_id and f.file_id == source.file_id)
-        and not (folder_key(f.folder) == folder_key(source.folder) and f.name == source.name)
+        and not (same_folder(f.folder, source.folder) and f.name == source.name)
     ]
 
 

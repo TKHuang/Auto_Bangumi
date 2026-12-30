@@ -4,4 +4,5 @@ FeedNotStuck pass
 RefreshWaitsForRecreate pass
 OldCardKeepsItsFiles pass
 NoFileForgotten pass
+SwapKeepsItsCards pass
 NeverOwedAfterRestart fail

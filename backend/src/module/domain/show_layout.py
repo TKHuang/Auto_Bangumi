@@ -43,13 +43,22 @@ FileRef = tuple[str, int]
 _EDITION = re.compile(r"【([^【】]+)】$")
 
 
+def one_form(path: str) -> str:
+    """A path of qBittorrent's machine with ``/``: on Windows it answers with
+    backslashes, and its owner types them."""
+    return path.replace("\\", "/")
+
+
+def is_relative(path: str) -> bool:
+    """Whether qBittorrent reads this path from its own default folder."""
+    first = one_form(path).split("/")[0]
+    return bool(first) and ":" not in first
+
+
 def same_folder(reported: str, wanted: str) -> bool:
-    """Whether the folder qBittorrent reports is the one asked for. On Windows
-    it answers with backslashes, and it reads a relative path from its own
-    default folder."""
-    there, here = (folder_key(path.replace("\\", "/")) for path in (reported, wanted))
-    relative = not wanted.startswith(("/", "\\")) and ":" not in wanted.split("/")[0]
-    return there == here or (relative and there.endswith(f"/{here}"))
+    """Whether the folder qBittorrent reports is the one asked for."""
+    there, here = folder_key(one_form(reported)), folder_key(one_form(wanted))
+    return there == here or (is_relative(wanted) and there.endswith(f"/{here}"))
 
 
 def is_video(path: str) -> bool:

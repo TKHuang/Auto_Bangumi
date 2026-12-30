@@ -8,6 +8,7 @@ import httpx
 import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
+from sqlalchemy import select
 
 from module.api.v1.bangumi import router as bangumi_router
 from module.domain.card_completion import EpisodeFacts, after_scan
@@ -19,6 +20,7 @@ from module.repositories.torrent import CardEpisodes
 from module.services import card_status
 from module.services.downloader.interface import TorrentInfo
 from module.services.rss_engine import BackfillResult
+from tests.fake_qbittorrent import deleted_by, holds
 from tests.shown_helpers import shown_of
 
 
@@ -253,36 +255,6 @@ class TestUpdateBangumi:
                     assert response.status_code == 404
 
 
-@pytest.mark.usefixtures("page_shown")
-class TestDeleteBangumi:
-
-    @pytest.mark.asyncio
-    async def test_delete_success(self, client):
-        with patch("module.services.bangumi_rules.BangumiRepository") as mock_b_cls:
-            with patch("module.services.bangumi_rules.TorrentRepository"):
-                mock_b = AsyncMock()
-                mock_b_cls.return_value = mock_b
-                mock_b.get_by_id.return_value = _mock_bangumi_obj()
-                response = client.request("DELETE", "/api/v1/bangumi/delete/1", params={"file": False}, json={"shown": {}})
-                assert response.status_code == 200
-                assert "msg_en" in response.json()
-
-
-@pytest.mark.usefixtures("page_shown")
-class TestDeleteManyBangumi:
-
-    @pytest.mark.asyncio
-    async def test_delete_many_success(self, client):
-        with patch("module.services.bangumi_rules.BangumiRepository") as mock_b_cls:
-            with patch("module.services.bangumi_rules.TorrentRepository"):
-                mock_b = AsyncMock()
-                mock_b_cls.return_value = mock_b
-                mock_b.delete_many.return_value = 3
-                response = client.request("DELETE", "/api/v1/bangumi/delete", json={"bangumi_id": [1, 2, 3], "shown": {}}, params={"file": False})
-                assert response.status_code == 200
-                assert "msg_en" in response.json()
-
-
 @pytest.fixture
 async def rows_client(app, db_session):
     """The routes over a real database: cards 1 and 2 of one show, two
@@ -307,18 +279,35 @@ def _torrent(card: int, h: str) -> Torrent:
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("cards", [[1], [1, 2]])
+async def test_a_delete_without_files_leaves_the_downloader_alone(rows_client, db_session, cards):
+    shown = (await shown_of(db_session, cards=cards)).model_dump(mode="json")
+    with patch("module.services.bangumi_rules.create_downloader") as create_downloader:
+        if len(cards) == 1:
+            response = await rows_client.request(
+                "DELETE", "/api/v1/bangumi/delete/1", params={"file": False}, json={"shown": shown})
+        else:
+            response = await rows_client.request(
+                "DELETE", "/api/v1/bangumi/delete", params={"file": False}, json={"bangumi_id": cards, "shown": shown})
+    assert response.status_code == 200 and "msg_en" in response.json()
+    create_downloader.assert_not_called()
+    left = (await db_session.execute(select(OrmBangumi.id).order_by(OrmBangumi.id))).scalars().all()
+    assert left == [card for card in (1, 2) if card not in cards]
+
+
+@pytest.mark.asyncio
 class TestDeleteWithFiles:
     async def _delete(self, client, session, *cards: int) -> list[list[str]]:
         """The hashes of every delete the downloader was asked for."""
         downloader = AsyncMock()
+        holds(downloader)
         shown = await shown_of(session, cards=cards)
         with patch("module.services.bangumi_rules.create_downloader", return_value=downloader):
             response = await client.request(
                 "DELETE", "/api/v1/bangumi/delete", params={"file": True},
                 json={"bangumi_id": list(cards), "shown": shown.model_dump(mode="json")})
         assert response.status_code == 200, response.json()
-        assert all(call.kwargs == {"delete_files": True} for call in downloader.torrents_delete.await_args_list)
-        return [sorted(call.args[0]) for call in downloader.torrents_delete.await_args_list]
+        return deleted_by(downloader)
 
     async def test_a_batch_deletes_every_torrent_of_its_cards(self, rows_client, db_session):
         db_session.add(_torrent(2, "d"))

@@ -66,6 +66,7 @@ from module.domain.show_layout import (
 )
 from module.domain.torrent_manifest import ManifestError
 from module.repositories.bangumi import BangumiRepository
+from module.repositories.downloader_removal import DownloaderRemovalRepository, Removal
 from module.repositories.episode_version import EpisodeVersionRepository
 from module.repositories.torrent import TorrentRepository
 from module.services.downloader.interface import (
@@ -155,6 +156,9 @@ class _Wanted:
     blocked: Mapping[str, str]
     """The torrents that wait for the owner to clear a name, with the folder
     they go to: their files are still to land there."""
+    going: tuple[Removal, ...]
+    """The torrents qBittorrent still has to delete: the names of their files
+    come free."""
 
 
 @dataclass(frozen=True)
@@ -276,7 +280,8 @@ class RenamerService:
             for info_hash, waiting in rows.items()
         )
         blocked = {t.hash: by_id[t.bangumi_id].folder for t in await self.torrents.blocked_on_a_name(series_id)}
-        return _Wanted(series_id, _versions(cards), units, tuple(shared), blocked)
+        going = tuple(await DownloaderRemovalRepository(self.session).owed())
+        return _Wanted(series_id, _versions(cards), units, tuple(shared), blocked, going)
 
     async def _unchanged(self, wanted: _Wanted) -> bool:
         """Inside a turn: the show and its cards are as the step read them."""
@@ -293,8 +298,8 @@ class RenamerService:
     # What is there
 
     async def _settle(self, downloader: Any, wanted: _Wanted, planned: PlanResult) -> None:
-        hashes = [unit.hash for unit in wanted.units]
-        held = await downloader.held([*hashes, *(h for h in wanted.blocked if h not in hashes)])
+        held = await downloader.held(list(dict.fromkeys([
+            *(unit.hash for unit in wanted.units), *wanted.blocked, *(row.info_hash for row in wanted.going)])))
         held |= await self._move(downloader, wanted.units, held)
         step = _Step()
         folders = await self._survey(downloader, wanted, held)
@@ -375,6 +380,12 @@ class RenamerService:
             torrent = held.get(info_hash)
             if torrent is not None and path in folders and not same_folder(torrent.folder, path):
                 folders[path].landing.update(f.name for f in torrent.files)
+        for row in wanted.going:
+            files = {*(row.files or ()), *(held[row.info_hash].paths if row.info_hash in held else ())}
+            for where, name in map(posixpath.split, files):
+                for path, folder in folders.items():
+                    if same_folder(where, path):
+                        folder.landing.add(name)
         return folders
 
     async def _names(self, downloader: Any, folders: Mapping[str, _Folder]) -> dict[str, Optional[TorrentNames]]:

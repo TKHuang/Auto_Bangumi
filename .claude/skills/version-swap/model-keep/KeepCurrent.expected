@@ -5,7 +5,9 @@ TrueAnswer pass
 KeepsTheOneInUse pass
 NeverTheOnlyFile pass
 KeepsSharedTorrent pass
+NoFileForgotten pass
 NotPickedUp pass
 NeverDone fail
 NeverPending fail
 NeverFinishedByATick fail
+NeverStays fail

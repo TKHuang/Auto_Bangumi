@@ -1,4 +1,5 @@
-# Without the look at both torrents: up to 5.1 a rename onto a taken name left
-# two torrents with one file, and deleting B takes the episode in use.
+# With neither the look at both torrents nor the adapter's own: up to 5.1 a
+# rename onto a taken name left two torrents with one file, and deleting B
+# takes the episode in use.
 KeepsTheOneInUse fail
 TwoTicksFinish pass

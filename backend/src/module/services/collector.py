@@ -160,7 +160,7 @@ async def _replace_cards(
     old_ids, rss_id = list(choice.members), choice.rss_id
     if held := await held_answer(session, old_ids):
         raise RecreateRefused(held.status_code, held.msg_en, held.msg_zh, held.error_type)
-    owed = await remove_cards_downloads(session, old_ids) if delete_files else NOTHING
+    owed = await remove_cards_downloads(session, old_ids, files=delete_files)
     if old_ids:
         # gc_series=False: the inserts below reuse these series rows;
         # removing them now would FK-violate those inserts. Series GC
@@ -520,7 +520,7 @@ class SeasonCollectorService:
 
         async with shared_rss_locks().hold(rss_id):
             try:
-                async with removing(session, expect.members, delete_files):
+                async with removing(session, expect.members):
                     outcomes, owed = await _replace_cards(
                         session, expect, items, delete_files=delete_files, partial=partial,
                         created_ids=created_ids,

@@ -26,6 +26,7 @@ from qbittorrentapi.exceptions import Conflict409Error
 from module.conf import settings
 from module.domain.value_objects import TrackedTorrent
 from module.services.downloader.interface import (
+    Deleted,
     FileIdentity,
     HeldTorrent,
     RenameOutcome,
@@ -165,6 +166,11 @@ def episode(name: str = "[G] Show - 01.mkv") -> Files:
 
 def as_info(info_hash: str) -> TorrentInfo:
     return TorrentInfo(hash=info_hash, name="", state="", progress=1.0, save_path="", size=0, files=[])
+
+
+async def delete(qb: QBittorrentDownloader, *hashes: str) -> Deleted:
+    """Delete these torrents with the files they have now."""
+    return await qb.torrents_delete({h: torrent.paths for h, torrent in (await qb.held(hashes)).items()})
 
 
 async def landed(qb: QBittorrentDownloader, info_hash: str, folder: str | None = None) -> HeldTorrent:
@@ -371,9 +377,67 @@ async def test_a_file_deleted_right_after_its_rename_leaves_nothing(rig, qb):
     info_hash = await rig.hold(episode(), season)
     await qb.torrents_rename_file(as_info(info_hash), "[G] Show - 01.mkv", "Show S01E01.mkv")
 
-    assert await qb.torrents_delete([info_hash], delete_files=True) is True
+    assert await delete(qb, info_hash) == Deleted()
 
     assert rig.disk(season) == {}
+
+
+async def test_a_file_in_a_subfolder_deleted_right_after_its_rename_leaves_nothing(rig, qb):
+    season = f"{rig.base}/Show/Season 1"
+    info_hash = await rig.hold(
+        [("Extras/[G] Show - 01.mkv", os.urandom(20000)), ("[G] Show - 02.mkv", os.urandom(20000))], season,
+        root="Pack")
+    await qb.torrents_rename_file(as_info(info_hash), "Extras/[G] Show - 01.mkv", "Extras/Show S01E01.mkv")
+
+    assert await delete(qb, info_hash) == Deleted()
+
+    assert rig.disk(season) == {}
+
+
+async def test_a_file_two_torrents_name_goes_with_the_last_of_them(rig, qb):
+    season, name = f"{rig.base}/Show/Season 1", "Show S01E01.mkv"
+    first = await rig.hold(episode(name), season)
+    second = await rig.hold(episode(name), season)
+
+    retired = await qb.retire_file(TrackedTorrent(first, season), FileIdentity(season, name, first), "delete")
+    assert retired == (RetireOutcome.REFUSED, None)
+    assert await delete(qb, first) == Deleted(shared=frozenset({f"{season}/{name}"}))
+    assert await qb.held_hashes([first, second]) == {second}
+    assert rig.disk(season) == {name: second}
+
+    assert await delete(qb, second) == Deleted()
+    assert rig.disk(season) == {}
+
+
+async def test_a_file_two_torrents_name_goes_when_both_go(rig, qb):
+    season, name = f"{rig.base}/Show/Season 1", "Show S01E01.mkv"
+    both = [await rig.hold(episode(name), season) for _ in range(2)]
+
+    assert await delete(qb, *both) == Deleted()
+
+    assert await qb.held_hashes(both) == set() and rig.disk(season) == {}
+
+
+async def test_the_files_left_are_those_on_the_disk_no_torrent_has(rig, qb):
+    season = f"{rig.base}/Show/Season 1"
+    await rig.hold(episode("Show S01E01.mkv"), season)
+    rig.put(season, "Show S01E02.mkv")
+    paths = [f"{season}/Show S01E0{n}.mkv" for n in (1, 2, 3)]
+
+    left = await qb.files_left(paths, going=False)
+
+    assert left == (None if rig.version.startswith("4.") else {paths[1]})
+
+
+async def test_a_folder_below_the_default_one_is_read_by_its_relative_path(rig, qb):
+    season = f"{rig.base}/Show/Season 1"
+    info_hash = await rig.hold(episode("Show S01E01.mkv"), season)
+    rig.put(season, "Show S01E02.mkv")
+
+    listed = await qb.list_folder(season.removeprefix("/downloads/"))
+
+    assert {f.name: f.owner_hash for f in listed} == {
+        "Show S01E01.mkv": info_hash, **({} if rig.version.startswith("4.") else {"Show S01E02.mkv": None})}
 
 
 async def test_a_retire_that_stopped_after_the_rename_finishes(rig, qb):
@@ -392,7 +456,7 @@ async def test_the_same_torrent_added_right_after_its_delete_keeps_its_file(rig,
     files = episode()
     info_hash = await rig.hold(files, season)
 
-    assert await qb.torrents_delete([info_hash], delete_files=True) is True
+    assert await delete(qb, info_hash) == Deleted()
 
     assert await rig.hold(files, season) == info_hash
     assert rig.disk(season) == {"[G] Show - 01.mkv": info_hash}

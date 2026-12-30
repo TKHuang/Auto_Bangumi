@@ -25,6 +25,7 @@ from module.domain.models.torrent import Torrent
 from module.mikan.parser import MikanRef, build_canonical_bangumi_url
 from module.models.rss import RSSUpdate
 from module.services import bangumi_rules, mikan_account, subscription
+from module.services.downloader.interface import Deleted
 from module.services.mikan_errors import ServiceError
 from module.services.pending_enrichment import PendingEnrichmentService
 from module.services.pending_resolve import resolve_with_mikan_url
@@ -443,7 +444,7 @@ async def test_g7_a_recreate_the_downloader_refused_deletes_the_old_files_later(
     await _feed(db_session, 1, SINGLE, aggregate=False)
     await _rule(db_session, 1, rss_id=1)
     await db_session.commit()
-    downloader.torrents_delete.return_value = False
+    downloader.torrents_delete.side_effect = lambda files: Deleted(held=frozenset(files))
 
     done = await SeasonCollectorService.subscribe(db_session, downloader, 1, [], partial=True, delete_files=True, expect=await page_choice(db_session, 1))
 

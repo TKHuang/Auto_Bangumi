@@ -437,7 +437,7 @@
       "action": "Action"
     },
     "history": "{count} versions",
-    "history_replaced": "switched {count}×",
+    "history_replaced": "files of {count} removed",
     "history_held": "{count} held",
     "state": {
       "empty": "No file in use",
@@ -456,8 +456,9 @@
       "active": "In use",
       "target": "Switching to",
       "held": "Held",
-      "removing": "Put away · file still being deleted",
-      "trashed": "Replaced · file removed",
+      "removing": "File still being deleted",
+      "stayed": "File still on the disk · delete it yourself",
+      "trashed": "File removed",
       "missing": "File missing",
       "pending": "Downloading",
       "ready": "In folder",
@@ -723,6 +724,11 @@
       "result_failed": "{done} queued, {failed} failed (press Retry again for those)",
       "result_gone": "{done} queued; {gone} are no longer in the list (handled or removed elsewhere), so the list was reloaded",
       "result_failed_gone": "{done} queued, {failed} failed (press Retry again for those); {gone} are no longer in the list, so the list was reloaded"
+    },
+    "left": {
+      "title": "Files still on the disk",
+      "explain": "qBittorrent let these torrents go, but their files are still there and AutoBangumi cannot delete them. Please delete them yourself; each torrent leaves this list once its files are gone.",
+      "dismiss": "Take off the list"
     }
   },
   "mikan": {

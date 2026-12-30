@@ -13,17 +13,27 @@ so the fake cannot drift from them unseen. What tests must know:
 * before 5.2 a delete takes whatever has the files' names ``DELETE_LAG``
   seconds later; a rename lands on disk ``RENAME_LAG`` seconds later, from 5.2
   on after the torrent lists the new name. ``settle`` lands all of it;
-* from 5.2 on a delete within ``RENAME_COOLS`` of a rename leaves that file.
+* from 5.2 on a delete within ``RENAME_COOLS`` of a rename leaves that file;
+* deleting a torrent with its files takes a file another torrent names too;
+* a folder is listed only by its absolute path, an add into a relative one
+  goes below ``default_folder``, and on ``windows`` every folder is answered
+  with backslashes.
 """
 
 from __future__ import annotations
 
 import hashlib
 import time
-from collections.abc import Callable
+from collections.abc import Callable, Collection
 from dataclasses import dataclass, field
 
-from qbittorrentapi.exceptions import Conflict409Error, NotFound404Error
+from qbittorrentapi.exceptions import (
+    Conflict409Error,
+    InvalidRequest400Error,
+    NotFound404Error,
+)
+
+from module.services.downloader.interface import CATEGORY, Deleted, HeldTorrent
 
 PIECE = 16384
 VERSIONS = ("4.6.7", "5.1.4", "5.3.2")
@@ -89,7 +99,29 @@ def make_torrent(files: Files, root: str | None = None) -> tuple[bytes, str]:
 
 
 def _clean(folder: str) -> str:
-    return "/" + "/".join(part for part in folder.split("/") if part)
+    return "/" + "/".join(part for part in folder.replace("\\", "/").split("/") if part)
+
+
+def holds(downloader, hashes: Collection[str] | None = None) -> None:
+    """A mocked downloader with these torrents of AutoBangumi's (each it is
+    asked about, when not given), with no files, until it deletes them."""
+    gone: set[str] = set()
+
+    async def delete(files):
+        gone.update(files)
+        return Deleted()
+
+    downloader.held.side_effect = lambda asked: {
+        h: HeldTorrent(h, "/downloads", True, False, (), CATEGORY)
+        for h in asked if h not in gone and (hashes is None or h in hashes)
+    }
+    downloader.torrents_delete.side_effect = delete
+
+
+def deleted_by(downloader) -> list[list[str]]:
+    """The hashes of each delete a mocked downloader was sent."""
+    return [sorted(call.args[0]) for call in downloader.torrents_delete.await_args_list]
+
 
 def holds_what_it_takes(downloader) -> None:
     """A mocked downloader that, once it took an add, holds every hash it is
@@ -132,11 +164,24 @@ class FakeClient:
     served: dict[str, _Served] = field(default_factory=dict)
     calls: list[tuple] = field(default_factory=list)
     refused_folders: tuple[str, ...] = ("/proc",)
+    default_folder: str = "/downloads"
+    windows: bool = False
+    """The disk is ``D:/...``, kept as ``/D:/...``."""
+    stuck: set[str] = field(default_factory=set)
+    """Paths no delete takes: a file that is open, or a read-only disk."""
     _late: list[tuple[float, Callable[[], None]]] = field(default_factory=list)
 
     @property
     def _new(self) -> bool:
         return tuple(map(int, self.version.split("."))) >= (5, 2)
+
+    def _folder(self, asked: str) -> str:
+        """Where a folder asked for is on the disk."""
+        absolute = asked.startswith(("/", "\\")) or ":" in asked
+        return _clean(asked if absolute else f"{self.default_folder}/{asked}")
+
+    def _told(self, path: str) -> str:
+        return path.removeprefix("/").replace("/", "\\") if self.windows else path
 
     # What a test sets up
 
@@ -150,7 +195,7 @@ class FakeClient:
              content_layout: str = "NoSubfolder") -> str:
         """The torrent ``url`` gives is held, its files on disk in ``folder``."""
         self._call()
-        served, folder = self.served[url], _clean(folder)
+        served, folder = self.served[url], self._folder(folder)
         prefix = f"{served.root}/" if served.root and content_layout != "NoSubfolder" else ""
         names = [prefix + name for name, _ in served.files]
         self.torrents[served.hash] = _Torrent(
@@ -195,16 +240,22 @@ class FakeClient:
     def app_version(self) -> str:
         return f"v{self.version}"
 
+    def app_default_save_path(self) -> str:
+        return self._told(self.default_folder)
+
     def app_get_directory_content(self, directory_path: str, mode: str = "all") -> list[str] | None:
         self._call()
         if self.version.startswith("4."):
             return None
+        if self._folder(directory_path) != _clean(directory_path):
+            raise InvalidRequest400Error("Invalid directory path")
         inside = [path for path in self.disk if path.startswith(f"{_clean(directory_path)}/")]
         if not inside:
             raise NotFound404Error("Directory does not exist")
         depth = _clean(directory_path).count("/") + 1
         found = {"/".join(path.split("/")[:depth + 1]) for path in inside}
-        return sorted(path for path in found if mode == "all" or path in self.disk)
+        return sorted(path.removeprefix("/") if self.windows else path
+                      for path in found if mode == "all" or path in self.disk)
 
     def torrents_add(self, urls: list[str], save_path: str, category: str = "",
                      content_layout: str = "Original", **_options):
@@ -227,7 +278,7 @@ class FakeClient:
             if served is not None:
                 self.hold(url, save_path, category=category, content_layout=content_layout)
             else:
-                self.torrents[info_hash] = _Torrent(info_hash, None, _clean(save_path), [], [], category, 0.0)
+                self.torrents[info_hash] = _Torrent(info_hash, None, self._folder(save_path), [], [], category, 0.0)
         if not self._new:
             return "Ok." if added or pending else "Fails."
         if refused and not added and not pending:
@@ -240,7 +291,8 @@ class FakeClient:
         self._call()
         wanted = None if torrent_hashes is None else {h.lower() for h in torrent_hashes}
         return [
-            {"hash": t.hash, "name": t.names[0] if t.names else t.hash, "save_path": t.folder,
+            {"hash": t.hash, "name": t.names[0] if t.names else t.hash, "save_path": self._told(t.folder),
+             "content_path": self._told(f"{t.folder}/{t.names[0]}" if len(t.names) == 1 else t.folder),
              "progress": t.progress, "size": sum(t.sizes), "category": t.category,
              "state": "moving" if t.moving_to else "stalledUP" if t.progress >= 1 else "stalledDL"}
             for t in self.torrents.values()
@@ -296,7 +348,7 @@ class FakeClient:
     def torrents_set_location(self, location: str, torrent_hashes: list[str]) -> None:
         self._call()
         self.calls.append(("move", tuple(torrent_hashes), location))
-        folder = _clean(location)
+        folder = self._folder(location)
         if folder.startswith(self.refused_folders):
             raise Conflict409Error("Cannot make save path")
         for info_hash in torrent_hashes:
@@ -321,7 +373,8 @@ class FakeClient:
 
             def land(paths: list[str] = paths) -> None:
                 for path in paths:
-                    self.disk.pop(path, None)
+                    if path not in self.stuck:
+                        self.disk.pop(path, None)
 
             if self._new:
                 land()

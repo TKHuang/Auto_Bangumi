@@ -2,5 +2,6 @@ TypeOK pass
 RemovedOrStillOwed pass
 DownloadedMeansInDownloader pass
 RemovalSparesNewDownload pass
+OwnersTorrentStays pass
 TaskRecordedWhereItIs pass
 NeverEnabledWhileOwed fail

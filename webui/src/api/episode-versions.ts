@@ -1,6 +1,8 @@
 import type {
+  ApiMessage,
   EpisodeDetail,
   EpisodeSlot,
+  LeftFiles,
   ResolveRequest,
   ResolveResult,
   SwapTrigger,
@@ -117,5 +119,21 @@ export const apiEpisodeVersions = {
       quiet
     );
     return parseApiMessage(data);
+  },
+
+  /** Files that stayed on the disk after qBittorrent let their torrents go. */
+  async listLeftFiles() {
+    const { data } = await axios.get<{ torrents: LeftFiles[] }>(
+      'api/v1/bangumi/left-files'
+    );
+    return data.torrents;
+  },
+
+  /** Takes one torrent off that list; never touches a file. */
+  async dismissLeftFiles(infoHash: string) {
+    const { data } = await axios.post<ApiMessage>(
+      `api/v1/bangumi/left-files/${infoHash}/dismiss`
+    );
+    return data;
   },
 };

@@ -286,7 +286,7 @@ async def delete_rule(
     """Delete the card; with ``delete_files`` its downloads and their files
     too, decided in the same turn and removed after it
     (``services/download_removal.py``)."""
-    async with removing(session, [bangumi_id], delete_files):
+    async with removing(session, [bangumi_id]):
         await shown_check.require(session, shown, cards=[bangumi_id], gone_ok=True)
         if held := await held_answer(session, [bangumi_id]):
             return held
@@ -295,7 +295,7 @@ async def delete_rule(
         if not data:
             return _not_found(bangumi_id)
         title = data.title
-        owed = await remove_cards_downloads(session, [bangumi_id]) if delete_files else NOTHING
+        owed = await remove_cards_downloads(session, [bangumi_id], files=delete_files)
         await bangumi_repo.delete_one(bangumi_id)
         await session.commit()
     return await _finished(session, _ok(f"Delete rule for {title}.", f"删除 {title} 规则。"), owed)
@@ -411,11 +411,11 @@ async def delete_rules(
     session: AsyncSession, bangumi_ids: list[int], delete_files: bool, shown: Optional[Shown] = None
 ) -> ResponseModel:
     """``delete_rule`` of several cards, in one decision."""
-    async with removing(session, bangumi_ids, delete_files):
+    async with removing(session, bangumi_ids):
         await shown_check.require(session, shown, cards=bangumi_ids, gone_ok=True)
         if held := await held_answer(session, bangumi_ids):
             return held
-        owed = await remove_cards_downloads(session, bangumi_ids) if delete_files else NOTHING
+        owed = await remove_cards_downloads(session, bangumi_ids, files=delete_files)
         count = await BangumiRepository(session).delete_many(bangumi_ids)
         await session.commit()
     return await _finished(session, _ok(f"Deleted {count} rules.", f"已删除 {count} 条规则。"), owed)

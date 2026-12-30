@@ -20,16 +20,29 @@ _NOW = text("(strftime('%Y-%m-%d %H:%M:%f','now'))")
 
 
 class DownloaderRemoval(Base):
-    """A torrent qBittorrent still has to delete with its files. Done before
-    the same hash is looked up or submitted again. For some minutes after
-    ``created_at`` a torrent qBittorrent does not hold may still arrive
-    (``FETCH_GRACE``, ``services/download_removal.py``): it is never before
-    the torrent was sent, unless qBittorrent was seen holding it."""
+    """A torrent qBittorrent has to delete, and the files the owner decided
+    about (``services/download_removal.py``). Done before the same hash is
+    looked up or submitted again. The row goes once the torrent and these
+    files read gone."""
 
     __tablename__ = "downloader_removal"
 
     info_hash: Mapped[str] = mapped_column(String, primary_key=True)
-    created_at: Mapped[datetime] = mapped_column(DateTime, nullable=False, server_default=_NOW)
+    name: Mapped[str] = mapped_column(String, nullable=False)
+    """What the owner knows it by."""
+    folders: Mapped[str] = mapped_column(String, nullable=False)
+    """JSON: where AutoBangumi put it. A torrent of this hash in none of them
+    and not in AutoBangumi's category is the owner's own."""
+    may_arrive_until: Mapped[Optional[datetime]] = mapped_column(DateTime)
+    """Until then a torrent qBittorrent does not hold may still come. None:
+    qBittorrent was seen holding it."""
+    files: Mapped[Optional[str]] = mapped_column(String)
+    """JSON: the full path of each of its files, written before the first
+    delete. None: qBittorrent was not seen holding it yet."""
+    left_at: Mapped[Optional[datetime]] = mapped_column(DateTime)
+    """Since then qBittorrent has the torrent no more while ``files`` are
+    still on the disk: nothing but the owner can delete them, and the row
+    holds no download back."""
 
 
 class MikanWanted(str, enum.Enum):

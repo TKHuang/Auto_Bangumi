@@ -230,7 +230,7 @@ async def delete_feed(
     files kept or not (the card's episode slots go either way). A page that
     no longer shows what the feed would delete answers 409 ``stale_view``
     and nothing is deleted. None when the feed is gone."""
-    async with removing(session, shown.cards if shown is not None else (), delete_files):
+    async with removing(session, shown.cards if shown is not None else ()):
         if await RSSRepository(session).get_by_id(rss_id) is None:
             return None
         await shown_check.require(session, shown, feeds=[rss_id])
@@ -248,7 +248,7 @@ async def delete_feeds_of(session: AsyncSession, rss_ids: Collection[int], delet
     cards = {card for rss_id in rss_ids for card in await rss_repo.cascade_bangumi_ids(rss_id)}
     torrents = await rss_repo.cascade_torrents(rss_ids, cards)
     await refuse_held(session, cards, [t.id for t in torrents])
-    owed = await decide_removal(session, torrents, cards) if delete_files else NOTHING
+    owed = await decide_removal(session, torrents, cards, files=delete_files)
     for rss_id in rss_ids:
         await rss_repo.cascade_delete(rss_id)
     await session.commit()
@@ -363,7 +363,7 @@ async def delete_feeds(
 ) -> FeedsDeleted:
     """``delete_feed`` of several feeds, in one decision: ``shown`` names
     them with their cards as the page showed them."""
-    async with removing(session, shown.cards if shown is not None else (), delete_files):
+    async with removing(session, shown.cards if shown is not None else ()):
         existing = [i for i in dict.fromkeys(rss_ids) if await RSSRepository(session).get_by_id(i) is not None]
         await shown_check.require(session, shown, feeds=existing)
         owed = await delete_feeds_of(session, existing, delete_files)

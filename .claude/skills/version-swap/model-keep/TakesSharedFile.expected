@@ -1,0 +1,5 @@
+# The code before: only the look kept the file two torrents name. A torrent
+# that was not there at the look came later with the file in use, and its
+# owed delete took that file.
+KeepsTheOneInUse fail
+NoFileForgotten pass

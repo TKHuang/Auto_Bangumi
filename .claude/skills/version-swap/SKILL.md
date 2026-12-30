@@ -23,5 +23,6 @@ Past `requested` a swap locks its show, so `AlwaysEnds` says it can always go on
 - How the settle moves and names the files after an edit (`torrent-rename`); here it is one step, `Settles`.
 - A merge or undo during a swap: it is refused past `requested`, as an edit is.
 - A qBittorrent that does not answer: it ends no swap (`test_swap_ends.py`).
+- What an episode uses after its card went with the files, and a card that comes back: `test_removal_identity.py`.
 - Covered by `test_version_swap.py` instead: subtitles, a release gone from the Season folder before the swap starts, rows left `fetching` or `staged` outside the Season folder, a disabled rule of either release, and a file of another extension under the official name.
 - Covered by `test_qbittorrent_single_files.py` instead: the delete-for-good branch of `retire_file`.

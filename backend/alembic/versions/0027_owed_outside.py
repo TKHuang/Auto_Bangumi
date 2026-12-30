@@ -15,8 +15,9 @@ half done (``.scratch/decide-then-do/spec.md``):
 * ``ledger_step.scope``: what a PURGE step may touch, frozen when the op
   opened (JSON): the rows it was read from may go in that same turn. Part of
   the step's plan, so ``ledger_step_frozen_edit`` guards it too.
-* ``downloader_removal``: a torrent qBittorrent still has to delete with its
-  files.
+* ``downloader_removal``: a torrent qBittorrent has to delete, where
+  AutoBangumi put it and which files it had; one whose files are still on the
+  disk after qBittorrent let the torrent go (``left_at``) waits for the owner.
 * ``mikan_command``: a subscribe or unsubscribe sent, or about to be sent, to
   Mikan, with the local half it still owes.
 * ``torrent.picked``: the owner chose this very release, so the rule's filter
@@ -102,11 +103,14 @@ def upgrade() -> None:
     op.add_column("download_attempt", sa.Column("unwanted", sa.Boolean(), nullable=False, server_default=sa.text("0")))
     op.add_column("ledger_step", sa.Column("scope", sa.String(), nullable=True))
     _freeze_edit(" OR NEW.scope IS NOT OLD.scope")
-    now = sa.text("(strftime('%Y-%m-%d %H:%M:%f','now'))")
     op.create_table(
         "downloader_removal",
         sa.Column("info_hash", sa.String(), primary_key=True),
-        sa.Column("created_at", sa.DateTime(), nullable=False, server_default=now),
+        sa.Column("name", sa.String(), nullable=False),
+        sa.Column("folders", sa.String(), nullable=False),
+        sa.Column("may_arrive_until", sa.DateTime(), nullable=True),
+        sa.Column("files", sa.String(), nullable=True),
+        sa.Column("left_at", sa.DateTime(), nullable=True),
     )
     op.create_table(
         "mikan_command",
@@ -117,7 +121,8 @@ def upgrade() -> None:
         sa.Column("wanted", sa.String(), nullable=False),
         sa.Column("local", sa.String(), nullable=False),
         sa.Column("sent_at", sa.DateTime(), nullable=True),
-        sa.Column("created_at", sa.DateTime(), nullable=False, server_default=now),
+        sa.Column("created_at", sa.DateTime(), nullable=False,
+                  server_default=sa.text("(strftime('%Y-%m-%d %H:%M:%f','now'))")),
         sa.CheckConstraint("wanted IN ('subscribed', 'unsubscribed')", name="mikan_wanted"),
         sqlite_autoincrement=True,
     )

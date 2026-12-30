@@ -555,7 +555,9 @@ class TestDisabledWithFilesThenEnabled:
             personal = await _folder(ow, "/Personal")
             async with downloader_lane():
                 await ow.drive.move(video.file_id, personal)
-        assert (await act(ow, "disable_rule", torrent.bangumi_id)).status
+        answer = await act(ow, "disable_rule", torrent.bangumi_id)
+        assert answer.status and "removed." not in answer.msg_en
+        assert "1 file stays, because you moved it." in answer.msg_en and "移动过" in answer.msg_zh
         (op,) = await purges(ow)
         (step,) = await ow.steps(op.id)
         assert step.state is StepState.SKIPPED

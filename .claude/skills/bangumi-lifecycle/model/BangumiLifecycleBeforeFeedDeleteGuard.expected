@@ -1,5 +1,6 @@
 # Wave 2 review: a feed delete that kept the files deleted a card whose
 # files a RELOCATE moved (and its episode slots); only a delete with files
-# refused it.
+# refused it. With qBittorrent the same delete took a card whose episode a
+# running version swap was replacing.
 MovingCardKept fail
 OneCardPerShow pass

@@ -118,6 +118,8 @@ export interface SlotMember {
   file_state: MemberFileState;
   /** qBittorrent still has to delete its torrent and files. */
   removing: boolean;
+  /** qBittorrent let its torrent go, and a file of it is still on the disk. */
+  file_stayed: boolean;
   release_version: number;
   version_marked: boolean;
   is_active: boolean;
@@ -185,6 +187,15 @@ export interface VersionConflict {
   actions: ResolveAction[];
 }
 
+/** A torrent qBittorrent let go whose files stayed on the disk. */
+export interface LeftFiles {
+  info_hash: string;
+  name: string;
+  /** Full paths on qBittorrent's machine. */
+  files: string[];
+  left_at: string | null;
+}
+
 /** A torrent whose files are not named; no episode slot holds it. */
 export interface RenameConflict {
   torrent_id: number;
@@ -239,9 +250,10 @@ export interface ResolveResult {
      * keep_current: what became of the other release. `pending`: it is put
      * away and qBittorrent has not confirmed the delete; `absent`:
      * qBittorrent did not have it; `shared`: another card has it too, so it
-     * stays.
+     * stays; `stays`: something of it stays for another reason, which the
+     * message tells.
      */
-    removal?: 'done' | 'pending' | 'absent' | 'shared';
+    removal?: 'done' | 'pending' | 'absent' | 'shared' | 'stays';
     torrents?: ReparsedTorrent[];
     swap_id?: number;
     slot_id?: number;

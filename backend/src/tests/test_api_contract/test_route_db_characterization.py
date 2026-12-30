@@ -16,7 +16,7 @@ from sqlalchemy import select, update
 from module.domain.models.bangumi import Bangumi
 from module.domain.models.series import Series
 from module.domain.models.torrent import RenameStatus, Torrent
-from tests.fake_qbittorrent import holds_what_it_takes
+from tests.fake_qbittorrent import deleted_by, holds, holds_what_it_takes
 
 pytestmark = pytest.mark.asyncio
 
@@ -53,6 +53,7 @@ class TestRedownloadTorrent:
         await _seed(db_session)
         downloader = AsyncMock()
         downloader.add_torrents.return_value = True
+        holds(downloader)
         holds_what_it_takes(downloader)
         with ExitStack() as stack:
             _patch_downloader(stack, downloader)
@@ -65,8 +66,8 @@ class TestRedownloadTorrent:
         )
         # What the removal deletes, what is there before the add, and after.
         assert [c[0] for c in downloader.method_calls] == [
-            "held_hashes", "torrents_delete", "held_hashes", "add_torrents", "held_hashes"]
-        assert downloader.torrents_delete.await_args.args[0] == ["aaa"]
+            "held", "torrents_delete", "held_hashes", "add_torrents", "held_hashes"]
+        assert deleted_by(downloader) == [["aaa"]]
         assert downloader.add_torrents.await_args.kwargs["save_path"] == "/dl/Old Show/Season 1"
         db_session.expire_all()
         row = await db_session.get(Torrent, 1)
@@ -95,6 +96,7 @@ class TestRedownloadTorrent:
 
         await _seed(db_session, bangumi_id_on_torrent=False)
         downloader = AsyncMock()
+        holds(downloader)
         downloader.add_torrents.return_value = True
         with ExitStack() as stack:
             _patch_downloader(stack, downloader)
@@ -131,6 +133,7 @@ class TestRedownloadTorrent:
 
         await _seed(db_session)
         downloader = AsyncMock()
+        holds(downloader)
         downloader.torrents_delete.side_effect = RuntimeError("gone")
         downloader.add_torrents.return_value = True
         with ExitStack() as stack:
@@ -246,8 +249,8 @@ class TestUpdateRule:
             rename_status=RenameStatus.CONFLICT, rename_conflict_target="Old Show S01E01.mkv", rename_error="not_held"))
         await db_session.commit()
         downloader = AsyncMock()
-        downloader.torrents_delete.return_value = True
         downloader.add_torrents.return_value = True
+        holds(downloader)
         holds_what_it_takes(downloader)
         with ExitStack() as stack:
             _patch_downloader(stack, downloader)

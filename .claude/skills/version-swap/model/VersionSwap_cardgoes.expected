@@ -1,0 +1,6 @@
+# The code before: a card could be deleted while a swap past requested ran.
+# The old file was gone, the new one never got the episode's name, and the
+# rows that knew of both were deleted.
+DeletedCardLeavesTheEpisode fail
+NoSwapOfAGoneCard fail
+NoneInUseWent pass

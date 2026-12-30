@@ -72,15 +72,15 @@ from module.domain.show_layout import is_video, same_folder
 from module.domain.value_objects import EpisodeFile, ResponseModel
 from module.repositories.bangumi import BangumiRepository
 from module.repositories.batching import in_chunks
+from module.repositories.downloader_removal import DownloaderRemovalRepository
 from module.repositories.episode_version import EpisodeVersionRepository, release_facts
 from module.repositories.torrent import TorrentRepository
 from module.services.download_removal import (
     FINISH_NOW,
-    NOTHING,
+    Left,
     Owed,
     finish_removal,
     remove_put_away,
-    still_owed,
 )
 from module.services.downloader.interface import HeldTorrent
 
@@ -208,10 +208,14 @@ class _Slots:
         self._rules = _rules()
         self._states: dict[int, RuleState] = {}
         self._removing: set[str] = set()
+        self._stayed: set[str] = set()
 
     async def read_removals(self, torrents: dict[int, Torrent]) -> None:
-        """Which of these qBittorrent still has to delete (``removing``)."""
-        self._removing = await still_owed(self.session, [t.hash for t in torrents.values() if t.hash])
+        """Which of these qBittorrent still has to delete (``removing``), and
+        whose files are on the disk after it did (``file_stayed``)."""
+        rows = await DownloaderRemovalRepository(self.session).of(t.hash for t in torrents.values() if t.hash)
+        self._removing = {row.info_hash for row in rows if row.left_at is None}
+        self._stayed = {row.info_hash for row in rows if row.left_at is not None}
 
     async def read_rules(self, torrents: dict[int, Torrent]) -> dict[int, Bangumi]:
         """The cards of these releases, by id; ``block`` goes by their rules."""
@@ -289,6 +293,7 @@ class _Slots:
             "file_size": member.file_size,
             "file_state": MemberFileState(member.file_state).value,
             "removing": bool(torrent and torrent.hash in self._removing),
+            "file_stayed": bool(torrent and torrent.hash in self._stayed),
             "release_version": member.release_version,
             "version_marked": member.version_marked,
             "is_active": member.id == slot.active_member_id,
@@ -934,8 +939,7 @@ async def _keep_current(session: AsyncSession, slot_id: int, member_id: Optional
     if before is not None:
         name, owed = before
         left = await finish_removal(session, downloader, owed)
-        return left.added_to(_kept("pending" if left.torrents else "done", f"{name} was put away before.",
-                                   f"{name} 之前就已弃用。"))
+        return left.added_to(_kept(_removal_state(left), f"{name} was put away before.", f"{name} 之前就已弃用。"))
     async with downloader_lane():
         async with serialized(session):
             answered = await _check_answer(session, slot_id, ConflictAction.KEEP_CURRENT.value, member_id)
@@ -957,16 +961,24 @@ async def _keep_current(session: AsyncSession, slot_id: int, member_id: Optional
                 return decided
             name, owed = decided
             await session.commit()
-    if owed == NOTHING:
+    if not owed.hashes:
         return _kept("shared", f"Another card has {name} too, so its torrent and files stay.",
                      f"另一张卡片也有 {name}，所以它的种子和文件都留着。")
     left = await finish_removal(session, downloader, owed)
-    if left.torrents:
-        return left.added_to(_kept("pending", f"{name} is put away.", f"{name} 已弃用。"))
+    if left != Left():
+        return left.added_to(_kept(_removal_state(left), f"{name} is put away.", f"{name} 已弃用。"))
     if pair.away not in held:
         return _kept("absent", f"qBittorrent does not have {name}, so no file was deleted.",
                      f"qBittorrent 里没有 {name}，所以没有删除文件。")
     return _kept("done", f"{name} and its files are deleted.", f"{name} 和它的文件已删除。")
+
+
+def _removal_state(left: Left) -> str:
+    """``pending`` while AutoBangumi still has to delete something of it,
+    ``stays`` when something of it stays for good."""
+    if left.goes_on:
+        return "pending"
+    return "stays" if left.data() else "done"
 
 
 def _kept(removal: str, en: str, zh: str) -> ResponseModel:
@@ -1008,7 +1020,7 @@ async def _put_away(
     card = await BangumiRepository(session).get_by_id(torrent.bangumi_id, fresh=True)
     if refused := await _not_its_own(repo, torrent, slot, card.save_path, seen, held):
         return refused
-    owed = await remove_put_away(session, target, torrent, held=seen.away in held)
+    owed = await remove_put_away(session, torrent, held=seen.away in held)
     await repo.clear_hold(target.id, (await repo.get_member(target.id, fresh=True)).version)
     await _pin_active_if_same_line(repo, slot_id, answered.reason)
     return torrent.name, owed

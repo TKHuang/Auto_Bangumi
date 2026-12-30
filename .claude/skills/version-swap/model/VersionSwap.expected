@@ -14,3 +14,6 @@ KeepsSharedFile pass
 InUseIsThere pass
 AlwaysEnds pass
 NeverFilledAfterFailure fail
+DeletedCardLeavesTheEpisode pass
+NoSwapOfAGoneCard pass
+NoneInUseWent pass

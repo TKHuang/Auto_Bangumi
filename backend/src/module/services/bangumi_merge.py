@@ -97,13 +97,6 @@ class MergeBusy(ValueError):
     the two cards."""
 
 
-async def _refuse_busy(session: AsyncSession, cards: list[int]) -> None:
-    try:
-        await refuse_held(session, cards)
-    except CardsHeld as held:
-        raise MergeBusy(str(held)) from None
-
-
 async def merge_and_commit(
     session: AsyncSession,
     *,
@@ -119,7 +112,6 @@ async def merge_and_commit(
     hashes it owns) finishes before rows move under it. Raises ValueError
     like ``merge``."""
     async with downloader_lane(), serialized(session):
-        await _refuse_busy(session, [winner_id, loser_id])
         history = await BangumiMergeService(session).merge(
             winner_id=winner_id,
             loser_id=loser_id,
@@ -141,9 +133,6 @@ async def undo_and_commit(
     ``merge_and_commit``."""
     async with downloader_lane(), serialized(session):
         try:
-            pair = await BangumiMergeHistoryRepository(session).get_by_id(history_id)
-            cards = [] if pair is None else [c for c in (pair.winner_bangumi_id, pair.loser_bangumi_id) if c]
-            await _refuse_busy(session, cards)
             history = await BangumiMergeService(session).undo(
                 history_id=history_id, undone_by=undone_by
             )
@@ -162,14 +151,13 @@ class BangumiMergeService:
         self._history_repo = BangumiMergeHistoryRepository(session)
         self._slots = EpisodeVersionRepository(session)
 
-    async def _refuse_running_swap(self, *cards: Bangumi) -> None:
-        """A swap past ``requested`` renames and deletes files by the names
-        and keys its episode had."""
-        if not ledger_enabled(settings) and await self._slots.swap_changed_files({c.series_id for c in cards}):
-            raise MergeBusy(
-                "swap in flight: a version of an episode of these shows is being switched right now; "
-                "try again once it is done"
-            )
+    async def _refuse_busy(self, *cards: int) -> None:
+        """An op or a swap that runs changes files by the cards, names and
+        keys its episode had (``refuse_held``)."""
+        try:
+            await refuse_held(self.session, list(cards))
+        except CardsHeld as held:
+            raise MergeBusy(str(held)) from None
 
     async def _rehouse(self, torrent_ids: list[int], old: Bangumi, new: Bangumi) -> None:
         """These torrents went from card ``old`` to ``new``: their episodes
@@ -199,6 +187,7 @@ class BangumiMergeService:
         # --- Prepare: validate preconditions ---
         if winner_id == loser_id:
             raise ValueError("winner_id and loser_id must differ")
+        await self._refuse_busy(winner_id, loser_id)
 
         if await self._history_repo.is_pair_blacklisted(winner_id, loser_id):
             raise ValueError(
@@ -212,7 +201,6 @@ class BangumiMergeService:
         loser = await self._bangumi_repo.get_by_id(loser_id)
         if loser is None:
             raise ValueError(f"loser bangumi id={loser_id} not found")
-        await self._refuse_running_swap(winner, loser)
 
         # --- Compute: snapshot + classify torrents ---
         loser_snapshot = _serialize_bangumi(loser)
@@ -279,6 +267,7 @@ class BangumiMergeService:
             raise ValueError("merge already undone")
         if history.winner_bangumi_id is None or history.loser_bangumi_id is None:
             raise ValueError("merge participant was deleted; undo unavailable")
+        await self._refuse_busy(history.winner_bangumi_id, history.loser_bangumi_id)
 
         # Cascade guard (spec §11.5): refuse if a newer un-undone merge
         # references either participant — the user must undo the newer
@@ -300,7 +289,6 @@ class BangumiMergeService:
         winner = await self._bangumi_repo.get_by_id(history.winner_bangumi_id, fresh=True)
         if winner is None:
             raise ValueError(f"winner bangumi id={history.winner_bangumi_id} missing")
-        await self._refuse_running_swap(winner, loser)
 
         # One card per show: a card added for the loser's show after the
         # merge (enabled or disabled, not buried or merged away) would stand

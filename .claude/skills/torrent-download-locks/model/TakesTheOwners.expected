@@ -1,0 +1,6 @@
+# The code before: a removal was a hash and no more. The owner added the
+# torrent again for themselves while a delete of it was still owed, and the
+# next tick deleted theirs.
+TypeOK pass
+OwnersTorrentStays fail
+RemovedOrStillOwed pass

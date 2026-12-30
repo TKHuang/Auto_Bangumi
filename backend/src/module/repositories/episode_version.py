@@ -6,6 +6,7 @@ the step the caller saw. A False return means someone else changed it first.
 """
 
 from collections.abc import Collection
+from dataclasses import replace
 from datetime import datetime, timezone
 from typing import Optional
 
@@ -263,14 +264,18 @@ class EpisodeVersionRepository:
         return list(result.scalars().all())
 
     async def slot_view(self, slot: EpisodeSlot) -> SlotView:
-        """``slot`` as ``decide`` sees it, reading its members and swaps now."""
+        """``slot`` as ``decide`` sees it, reading its members and swaps now.
+        A pin on a release whose file is gone keeps nothing out."""
         members = await self.members_of(slot.id)
-        return SlotView.of(
+        view = SlotView.of(
             slot,
             {member.id: release_facts(member) for member in members},
             swap_in_flight=await self.inflight_swap(slot.id) is not None,
             auto_paused=await self.series_has_multi_candidates(slot.series_id),
         )
+        if any(member.id == slot.pinned_member_id and member.file_gone for member in members):
+            return replace(view, pinned_member_id=None)
+        return view
 
     async def _update_slot(self, slot_id: int, expected_version: int, **values) -> bool:
         result = await self.session.execute(
@@ -675,6 +680,49 @@ class EpisodeVersionRepository:
             .limit(1)
         )
         return result.first() is not None
+
+    async def member_ids(self, torrent_ids: Collection[int]) -> list[int]:
+        """The versions of episodes these torrents are."""
+        found: list[int] = []
+        for chunk in in_chunks(torrent_ids):
+            found += (await self.session.execute(
+                select(SlotMember.id).where(SlotMember.torrent_id.in_(chunk)))).scalars()
+        return found
+
+    async def end_requested_swaps(self, member_ids: Collection[int]) -> None:
+        """A switch to or from one of these versions that changed no file yet
+        does not run."""
+        for chunk in in_chunks(member_ids):
+            await self.session.execute(
+                update(VersionSwap)
+                .where(VersionSwap.step == SwapStep.REQUESTED,
+                       VersionSwap.to_member_id.in_(chunk) | VersionSwap.from_member_id.in_(chunk))
+                .values(step=SwapStep.CANCELLED, finished_at=datetime.now(timezone.utc))
+                .execution_options(synchronize_session=False))
+
+    async def files_go(self, member_ids: Collection[int]) -> set[int]:
+        """The files of these versions go. None of them waits for the owner,
+        is in use or what the episode's line starts from any more, so the
+        next release that fits takes the episode. A pin stays for the day the
+        pinned one is downloaded again; until then it counts for nothing
+        (``slot_view``). Returns the slots left without a version in use."""
+        await self.end_requested_swaps(member_ids)
+        emptied: set[int] = set()
+        now = datetime.now(timezone.utc)
+        for chunk in in_chunks(member_ids):
+            await self.session.execute(
+                update(SlotMember).where(SlotMember.id.in_(chunk))
+                .values(file_state=MemberFileState.TRASHED, cloud_file_id=None, hold_reason=None, hold_detail=None,
+                        version=SlotMember.version + 1, updated_at=now)
+                .execution_options(synchronize_session=False))
+            emptied |= set((await self.session.execute(
+                select(EpisodeSlot.id).where(EpisodeSlot.active_member_id.in_(chunk)))).scalars())
+            for column in ("active_member_id", "lineage_member_id"):
+                await self.session.execute(
+                    update(EpisodeSlot).where(getattr(EpisodeSlot, column).in_(chunk))
+                    .values(**{column: None}, version=EpisodeSlot.version + 1, updated_at=now)
+                    .execution_options(synchronize_session=False))
+        return emptied
 
     async def member_cards(self, slot_ids: Collection[int]) -> dict[int, set[int]]:
         """The cards whose releases each slot has; a slot with none is absent."""
