@@ -1,5 +1,4 @@
 import type { RSS } from '#/rss';
-import type { Torrent } from '#/torrent';
 import type { ApiSuccess } from '#/api';
 import type { BangumiAPI } from '#/bangumi';
 import type { FeedChange, FeedTargets, Shown } from '#/shown';
@@ -128,13 +127,6 @@ export const apiRSS = {
   async refresh(rss_id: number) {
     const { data } = await axios.post<ApiSuccess>(
       `api/v1/rss/refresh/${rss_id}`
-    );
-    return data!;
-  },
-
-  async getTorrent(rss_id: number) {
-    const { data } = await axios.get<Torrent[]>(
-      `api/v1/rss/torrent?rss_id=${rss_id}`
     );
     return data!;
   },

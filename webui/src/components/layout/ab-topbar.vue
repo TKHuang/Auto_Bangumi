@@ -95,12 +95,10 @@ const onSearchFocus = ref(false);
 function addSearchResult(bangumi: BangumiRule) {
   showAddRSS.value = true;
   searchRule.value = bangumi;
-  console.log('searchRule', searchRule.value);
 }
 
 // Handle rss-created event from ab-add-rss
 function handleRssCreated(payload: { rssId: number; aggregate: boolean }) {
-  console.log('[Topbar] RSS created:', payload);
   pendingRssId.value = payload.rssId;
   // Open the recreate dialog to show rule review
   recreateDialogRef.value?.open(payload.rssId);
@@ -108,14 +106,12 @@ function handleRssCreated(payload: { rssId: number; aggregate: boolean }) {
 
 // Handle cancelled event from ab-rss-recreate (auto-delete orphan RSS)
 async function handleRecreateCancel(rssId: number) {
-  console.log('[Topbar] Recreate cancelled, deleting RSS:', rssId);
   if (pendingRssId.value === rssId) {
     try {
       // The feed this dialog just made, with what it holds now.
       const { shown } = await apiRSS.targets([rssId], 'delete');
       await apiRSS.delete(rssId, false, shown);
       rssStore.forgetDeleted(rssId);
-      console.log('[Topbar] Orphan RSS deleted:', rssId);
     } catch (e) {
       console.error('[Topbar] Failed to delete orphan RSS:', e);
       // Fire-and-forget - don't block UI
@@ -135,7 +131,6 @@ async function handleRecreateCancel(rssId: number) {
 // after the dialog moved on to another RSS; only the RSS it subscribed stops
 // being an orphan to delete on cancel.
 async function handleRecreateSubscribed(rssId: number) {
-  console.log('[Topbar] Subscription completed');
   if (pendingRssId.value === rssId) pendingRssId.value = null;
   // Refresh RSS list to show the new entry
   await refreshPendingReviews();
