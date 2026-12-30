@@ -81,10 +81,14 @@ class RenameStatus(str, enum.Enum):
                        holds why (``RenameError``). The renamer retries it
                        on every tick, and the WebUI lists it with the
                        reason until a rename succeeds.
+      * ``OUTDATED`` — named and playable (``renamed_at`` stays), but for an
+                       older title, season or offset of its rule: the settle
+                       step moves and names it again (qBittorrent).
     """
 
     PENDING = "pending"
     DONE = "done"
+    OUTDATED = "outdated"
     CONFLICT = "conflict"
     ERROR = "error"
 

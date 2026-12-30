@@ -93,6 +93,8 @@ GUARDED_TABLES = frozenset({
     "ledger_op",
     "ledger_step",
     "legacy_bind_candidate",
+    "downloader_removal",
+    "mikan_command",
 })
 
 #: How long one downloader call may take before the change gives up on it

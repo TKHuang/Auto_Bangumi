@@ -67,9 +67,8 @@ def test_0021_up_down_up_keeps_every_row(tmp_path):
     assert _digest(db) == before
     assert _health(db) == ([], [("ok",)])
 
-    _alembic(tmp_path, "upgrade", "head")
-    at_head = _digest(db)  # a later revision may add tables
-    assert COLUMN in _columns(db) and {table: at_head[table] for table in before} == before
+    _alembic(tmp_path, "upgrade", "0021_member_kept_current")
+    assert COLUMN in _columns(db) and _digest(db) == before
     assert _health(db) == ([], [("ok",)])
     with closing(sqlite3.connect(db)) as con:
         assert con.execute(f"SELECT count(*) FROM slot_member WHERE {COLUMN} IS NOT NULL").fetchone() == (0,)

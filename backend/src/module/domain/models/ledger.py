@@ -151,7 +151,7 @@ FROZEN_EDIT_TRIGGER = (
     "       OR NEW.from_name IS NOT OLD.from_name OR NEW.to_parent_id IS NOT OLD.to_parent_id\n"
     "       OR NEW.to_name IS NOT OLD.to_name OR NEW.to_placement IS NOT OLD.to_placement\n"
     "       OR NEW.target_slot_id IS NOT OLD.target_slot_id OR NEW.required IS NOT OLD.required\n"
-    "       OR NEW.compensates IS NOT OLD.compensates)\n"
+    "       OR NEW.compensates IS NOT OLD.compensates OR NEW.scope IS NOT OLD.scope)\n"
     "BEGIN\n"
     "  SELECT RAISE(ABORT, 'a step keeps its plan once its op leaves planned');\n"
     "END"
@@ -275,6 +275,9 @@ class DownloadAttempt(Base):
     legacy_save_path: Mapped[Optional[str]] = mapped_column(String)
     created_at: Mapped[datetime] = _created_at()
     finished_at: Mapped[Optional[datetime]] = mapped_column(DateTime)
+    unwanted: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False, server_default=text("0"))
+    """The owner removed what it downloads while it was live: it has no
+    torrent any more, and the files it ends with go to the trash."""
 
 
 class LedgerOp(Base):
@@ -411,6 +414,9 @@ class LedgerStep(Base):
         default=StepState.PENDING, server_default=StepState.PENDING.value,
     )
     detail: Mapped[Optional[str]] = mapped_column(String)
+    scope: Mapped[Optional[str]] = mapped_column(String)
+    """JSON: what a PURGE step may touch, frozen when the op opened, for a
+    file whose own rows (slot, member, rule) may go in that same turn."""
 
 
 class LegacyBindCandidate(Base):

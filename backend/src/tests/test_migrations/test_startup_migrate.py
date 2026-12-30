@@ -68,7 +68,8 @@ async def test_run_migrations_on_fresh_db_creates_schema(tmp_path, monkeypatch):
         row = conn.execute(sa.text("SELECT version_num FROM alembic_version")).first()
     assert row is not None
     assert "jellyfin_title_change" in tables
-    assert row[0] == "0026_jellyfin_titles"
+    assert {"downloader_removal", "mikan_command"} <= tables
+    assert row[0] == "0027_owed_outside"
 
 
 @pytest.mark.xfail(

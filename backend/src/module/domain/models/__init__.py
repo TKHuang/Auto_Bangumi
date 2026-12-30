@@ -23,6 +23,7 @@ from .ledger import (
 )
 from .merge_history import BangumiMergeHistory
 from .mikan_ref import MikanEpisodeRef
+from .owed import DownloaderRemoval, MikanCommand, MikanWanted
 from .pending_enrichment import PendingTorrentEnrichment
 from .rss import RSSItem
 from .series import Series
@@ -37,13 +38,16 @@ __all__ = [
     "BangumiMergeHistory",
     "CloudFile",
     "DownloadAttempt",
+    "DownloaderRemoval",
     "EpisodeSlot",
     "LedgerOp",
     "LedgerStep",
     "LegacyBindCandidate",
     "ManifestEntry",
     "MemberFileState",
+    "MikanCommand",
     "MikanEpisodeRef",
+    "MikanWanted",
     "OfficialTarget",
     "PendingTorrentEnrichment",
     "RenameStatus",
