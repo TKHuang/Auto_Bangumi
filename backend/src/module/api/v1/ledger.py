@@ -12,7 +12,7 @@ An action answers ``{"status", "action", "result", "slot_id", "member_id",
 ``conflict`` 409 (``version_conflict``: the page showed an older version of
 the episode, reload it; ``op_in_flight``; ``changed``); ``refused`` 422,
 or 404 when its code is ``not_found``. An answer of what waits under Needs
-you (an op's retry, rollback, restore or discard, an attempt's recheck or
+you (an op's retry, rollback or discard, an attempt's recheck or
 abandon, retry-subtitles) that a drive error stops is ``waiting``
 ``drive_error`` 202, alone as in ``/answers``. The batch answers 200 with
 one such item per decision, in the order sent: ``/decisions`` for the episodes

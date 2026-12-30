@@ -2,7 +2,7 @@
 
 Paths are under `backend/src/module/`. How a bangumi card counts its episodes is in `docs/agents/card-status.md`.
 
-With qBittorrent, `services/renamer.py`, `services/episode_slots.py` and `services/version_swap.py` name and replace files (skills `torrent-rename` and `version-swap`). With PikPak only the file ledger does (skill `file-ledger`). The rules are in the docstrings of those files, `services/ledger_executor.py`, `services/ledger_ops.py`, `services/legacy_binding.py` and `domain/stop_record.py` (why an op stopped, as stored and as read back).
+With qBittorrent, `services/renamer.py`, `services/episode_slots.py` and `services/version_swap.py` name and replace files (skills `torrent-rename` and `version-swap`). With PikPak only the file ledger does (skill `file-ledger`). The rules are in the docstrings of those files, `services/ledger_executor.py`, `services/ledger_ops.py`, `services/legacy_binding.py`, `domain/op_kinds.py` (what each kind of op does differently) and `domain/stop_record.py` (why an op stopped, as stored and as read back).
 
 ## The WebUI's stopped ops
 
@@ -53,7 +53,7 @@ Rules: the module docstrings of `backend/src/module/services/ledger_ops.py`, `ba
 Rules: the module docstrings of `backend/src/module/services/pack_view.py` and `backend/src/module/services/pack_actions.py`, and `webui/src/utils/ledger-pack.ts`. Model: `file-ledger` (`LedgerPack`). Offline drive: `.claude/skills/verify/features/collections.md`.
 
 - Accepted gap: a task PikPak resumes after it was read as stopped can still write into its folder. Those files stay in the inbox and nothing lists them again.
-- Accepted gap: dropping a stopped pack keeps its file of an episode whose old video was not found, since it may be the only one. Once that download is given up, nothing lists the file again.
+- Accepted gap: dropping a stopped pack keeps every file that may be of an episode whose old video was not found, since it may be the only one. Once that download is given up, nothing lists the file again.
 
 ## Moving a show's files: RELOCATE
 

@@ -1,6 +1,6 @@
 """U6 fix 3: a compensating write is held to the season scope as a forward
 one is. A replace that took an old video the owner bound to ``recovery/``
-and then stopped may be put back (the owner's ``rollback`` / ``restore``)
+and then stopped may be put back (the owner's ``rollback``)
 or roll back by itself (its new video read gone) only while the Season
 folder the confirm approved, read by its ID up its chain, is still at the
 approved path and the season's rules name it alone. Otherwise no new write

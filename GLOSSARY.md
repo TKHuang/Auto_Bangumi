@@ -89,7 +89,7 @@ What is known of the video an episode of a **Collection** plays now: none, lost,
 _Avoid_: Status (the **Collection**'s own)
 
 **Held file**:
-A **Collection**'s file of an episode whose **Standing** is lost, or one whose episode cannot be told while another's is lost. It may be the only copy, so no answer trashes it.
+A **Collection**'s file that may be of an episode whose **Standing** is lost, also when its copies cannot be told apart. It may be the only copy, so no answer trashes it.
 _Avoid_: Protected file, kept file (one the **Owner** chose to keep)
 
 ### The file ledger

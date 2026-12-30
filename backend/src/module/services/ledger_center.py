@@ -632,8 +632,8 @@ class AttemptActions:
 @dataclass(frozen=True)
 class AnswerItem:
     """One answer to an item of ``attention``: an op (``retry``,
-    ``rollback``, ``restore``, ``discard``), an attempt (``recheck``,
-    ``abandon``) or an episode's subtitles (``retry_subtitles``)."""
+    ``rollback``, ``discard``), an attempt (``recheck``, ``abandon``) or an
+    episode's subtitles (``retry_subtitles``)."""
 
     kind: str
     id: int

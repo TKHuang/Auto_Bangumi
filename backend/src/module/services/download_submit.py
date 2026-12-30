@@ -126,7 +126,7 @@ async def mark_submitted(
 async def undo_submitted(
     session: AsyncSession,
     downloader: DownloaderProtocol,
-    submitted: dict[str, str],
+    submitted: Collection[str],
     owner_ids: set[int],
 ) -> None:
     """Roll back the failed transaction and remove what was submitted, files too.
