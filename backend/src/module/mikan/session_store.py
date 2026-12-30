@@ -11,6 +11,12 @@ The Fernet key is derived with HKDF-SHA256 from the JWT secret
 alone, of the logs, of ``config.json`` or of the database reveals nothing.
 A copy of the whole ``data`` directory does: the key and the file live
 together. A file the current key cannot decrypt reads as no saved login.
+
+``login_id`` names one login the owner made: random, new with every login
+from the WebUI, the same after an automatic re-login or a cookie refresh. A
+``mikan_command`` keeps the id it was asked under, so it is never finished
+under another login, also after a restart. No answer carries it, and the log
+masks it (``conf/log.py``), also in the parameters of a failed statement.
 """
 from __future__ import annotations
 
@@ -19,6 +25,7 @@ import json
 import logging
 import os
 import re
+import secrets
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
 from typing import Optional
@@ -34,11 +41,16 @@ _HKDF_INFO = b"ab-mikan-session-v1"
 _FILE_MODE = 0o600
 
 
+def new_login_id() -> str:
+    return f"mikan-login-{secrets.token_hex(16)}"
+
+
 @dataclass
 class MikanSession:
     username: str
     password: str
     base_url: str
+    login_id: str = field(default_factory=new_login_id)
     cookies: dict[str, str] = field(default_factory=dict)
     my_bangumi_rss_url: Optional[str] = None
     last_verified_at: Optional[str] = None
@@ -58,6 +70,7 @@ class MikanSession:
             username=str(data["username"]),
             password=str(data["password"]),
             base_url=str(data.get("base_url") or ""),
+            login_id=str(data.get("login_id") or "") or new_login_id(),
             cookies={str(k): str(v) for k, v in dict(cookies).items()},
             my_bangumi_rss_url=data.get("my_bangumi_rss_url"),
             last_verified_at=data.get("last_verified_at"),
@@ -107,14 +120,18 @@ class MikanSessionStore:
             logger.warning("[Mikan] Cannot read the saved Mikan login: %s", type(exc).__name__)
             return None
         try:
-            plain = self._fernet().decrypt(token)
-            return MikanSession.from_dict(json.loads(plain))
+            data = json.loads(self._fernet().decrypt(token))
+            session = MikanSession.from_dict(data)
         except InvalidToken:
             logger.warning("[Mikan] The saved Mikan login cannot be decrypted; treating it as logged out")
             return None
         except (ValueError, KeyError, TypeError):
             logger.warning("[Mikan] The saved Mikan login is malformed; treating it as logged out")
             return None
+        if not data.get("login_id"):
+            # A file from before the id existed gets one, once.
+            self.save(session)
+        return session
 
     def save(self, session: MikanSession) -> None:
         self.path.parent.mkdir(parents=True, exist_ok=True)

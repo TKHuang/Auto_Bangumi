@@ -1,5 +1,6 @@
-# G1/G4/G5 (round 4): the card is deleted and a new one gets its id; a
-# request for the old card deletes the new card's files.
-NoStaleDelete pass
-NoWrongCardDeleted fail
+# G1/G4/G5 (round 4): the card is deleted and a new one gets its id; the
+# local half that looks at the id only acts on the new card.
+Agree pass
+NoWrongLogin pass
+NoUnseenCardChanged fail
 LastClickHonored pass

@@ -806,7 +806,7 @@
       "title": "取消订阅：{title}",
       "aggregate_lead": "将在 Mikan 退订这部番，之后「我的番组」RSS 不会再带来它的新集数。",
       "aggregate_ids": "番剧 {bangumi} · 字幕组 {subgroup}",
-      "aggregate_order": "先在 Mikan 退订；Mikan 失败时本机完全不会变动。",
+      "aggregate_order": "先在 Mikan 退订。Mikan 拒绝时本机不会变动；没收到 Mikan 的回应时，AutoBangumi 会查看 Mikan 的状态并自动处理完。",
       "single_lead": "将从 RSS 列表移除这条 RSS，之后不会再抓新集数。",
       "shared_lead": "这条 RSS 同时供应 {n} 部番：",
       "shared_this": "目前这部",
@@ -822,7 +822,6 @@
       "manual_url": "无法判断对应的 Mikan 番剧与字幕组，请粘贴它的 Mikan 页面链接：",
       "submit_keep": "确认取消订阅",
       "submit_delete": "取消订阅并删除文件",
-      "retry_local": "重试本机处理",
       "done_kept": "已取消订阅「{title}」，卡片保留为停用",
       "done_deleted": "已取消订阅「{title}」并删除文件",
       "done_removed": "已取消订阅「{title}」并移除卡片",
@@ -931,7 +930,16 @@
       "unsub_single_kept": "AutoBangumi 用另一条单番 RSS 追这组，那张卡片不受影响。",
       "unsub_no_card": "AutoBangumi 本机没有这组的番剧卡片，只会取消 Mikan 订阅。",
       "unsubscribed": "已退订「{title} · {group}」",
-      "unsub_left_alone": "Mikan 已退订，但这些卡片没有改动：{ids}。它们跟着别的 RSS，或在等待期间变了，请检查。"
+      "unsub_left_alone": "Mikan 已退订，但这些卡片没有改动：{ids}。它们跟的不是这个账号的「我的番组」RSS，请检查。",
+      "pending_cards": "还没处理的卡片：{ids}"
+    },
+    "open": {
+      "subscribed": "订阅「{title}」（{group}）还没有处理完。",
+      "unsubscribed": "退订「{title}」（{group}）还没有处理完。",
+      "subgroup": "字幕组 {id}",
+      "whole_show": "全部字幕组",
+      "finishes_itself": "AutoBangumi 每分钟会查看一次 Mikan：Mikan 已处理的话，这里会自动处理完；Mikan 没有处理的话，这里什么都不会变。",
+      "needs_you": "当时的 Mikan 登录已退出或失效，AutoBangumi 无法自动处理完。请用那个账号重新登录 Mikan，再对这部番订阅或退订一次。"
     },
     "errors": {
       "generic": "出了点问题。",
@@ -944,15 +952,15 @@
       "invalid_mikan_url": "这不是 Mikan 番剧链接，例如 https://mikanani.me/Home/Bangumi/4031#583。",
       "merged_loser": "这张卡片已合并到其他番剧，请对合并后的卡片取消订阅，或先撤销合并。",
       "enabled_duplicate": "另一张启用中的卡片在追这部番，请在那张卡片上取消订阅。",
-      "local_failed": "已在 Mikan 退订，但本机处理失败。请重新加载，查看还剩哪些卡片，再重试本机处理。",
       "unsupported_source": "这条 RSS 不是 Mikan 的，AutoBangumi 无法替你退订。",
       "no_source": "这张卡片没有可停止的 RSS 来源。",
       "mikan_site_changed": "设置中的 Mikan 站点与登录时不同。请登录新站点；在你登录之前不会把密码或登录状态发送过去。没有做任何变更。",
       "mikan_insecure_site": "Mikan 站点必须使用 HTTPS，AutoBangumi 才会发送你的密码。",
       "mikan_account_mismatch": "这张卡片的「我的番组」RSS 不属于目前登录的 Mikan 账号（或还不知道这个账号的 RSS）。没有做任何变更：请登录拥有它的账号，或在设置绑定这个账号的 RSS。",
       "superseded": "期间又收到这部番较新的订阅或退订操作，以较新的为准；这次操作没有改动本机任何东西。",
-      "local_changed": "Mikan 已处理，但等待期间卡片或 Mikan 登录变了，本机没有做任何改动。请重新加载后确认。",
-      "remote_unknown": "Mikan 没有确认这次变更，Mikan 那边可能已处理也可能没有。本机没有做任何改动；请在 Mikan 上确认后重试。"
+      "remote_unknown": "Mikan 没有确认这次变更，Mikan 那边可能已处理也可能没有。本机还没有做任何改动；AutoBangumi 会继续查看 Mikan 的状态并自动处理完。",
+      "no_answer": "AutoBangumi 没有回应。请确认它正在运行，然后重试。",
+      "no_answer_change": "没有收到 AutoBangumi 的回应，不知道这次变更是否已完成。请重新加载确认后再重试。"
     }
   },
   "ledger": {

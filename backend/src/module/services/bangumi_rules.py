@@ -1,6 +1,6 @@
 """Change a saved bangumi rule and the downloader files that belong to it."""
 
-from collections.abc import Awaitable, Callable
+from collections.abc import Callable, Collection
 from typing import Optional
 
 from sqlalchemy.exc import IntegrityError
@@ -25,6 +25,7 @@ from module.services.download_removal import (
     Owed,
     finish_removal,
     held_answer,
+    refuse_held,
     remove_cards_downloads,
     removing,
 )
@@ -296,51 +297,20 @@ async def delete_rule(
     return await _finished(session, _ok(f"Delete rule for {title}.", f"删除 {title} 规则。"), owed)
 
 
-def _card_changed(title: str) -> ResponseModel:
-    return ResponseModel(
-        status=False,
-        status_code=409,
-        msg_en=f"{title} changed meanwhile; nothing was changed. Reload and check it.",
-        msg_zh=f"{title} 在此期间已被修改，未做任何改动，请重新加载后确认。",
-        error_type="card_changed",
-    )
-
-
-async def bury_rule(
-    session: AsyncSession,
-    bangumi_id: int,
-    expect: Callable[[object], bool] | None = None,
-    *,
-    first: Callable[[], Awaitable[None]] | None = None,
-) -> Left | ResponseModel:
-    """Unsubscribe without keeping the card: delete its files and torrents
-    and keep the row as a hidden tombstone (``BangumiRepository.bury``), so
-    items the feed still holds never build it again. What of its downloads
-    is left to remove, or the answer that refuses it.
-
-    ``expect`` says whether the row read under the lock is still the card
-    the caller decided on (409 ``card_changed`` and nothing done when not):
-    the row may have changed or been merged into another meanwhile.
-    ``first``: the caller's own checks, in the same turn before anything
-    else; what it raises ends the change."""
-    async with removing(session, [bangumi_id]):
-        if first is not None:
-            await first()
-        bangumi_repo = BangumiRepository(session)
-        data = await bangumi_repo.get_by_id(bangumi_id, fresh=True)
-        if not data:
-            return _not_found(bangumi_id)
-        _title = data.title
-        if expect is not None and (
-            not expect(data) or await bangumi_repo.is_merged_loser(bangumi_id)
-        ):
-            return _card_changed(_title)
-        if held := await held_answer(session, [bangumi_id]):
-            return held
-        owed = await remove_cards_downloads(session, [bangumi_id])
+async def bury_cards(session: AsyncSession, bangumi_ids: Collection[int]) -> Owed:
+    """Inside a ``removing`` turn that the caller commits, on cards it
+    checked in this turn: unsubscribe without keeping them. Their files and
+    torrents go, the rows stay as hidden tombstones
+    (``BangumiRepository.bury``), so items the feed still holds never build
+    them again. What the caller has to run with ``finish_removal`` after the
+    turn. Raises ``CardsHeld``, nothing changed, while an unfinished
+    operation holds one of them."""
+    await refuse_held(session, bangumi_ids)
+    owed = await remove_cards_downloads(session, bangumi_ids)
+    bangumi_repo = BangumiRepository(session)
+    for bangumi_id in bangumi_ids:
         await bangumi_repo.bury(bangumi_id)
-        await session.commit()
-    return await finish_removal(session, create_downloader(settings), owed)
+    return owed
 
 
 async def revive_for_subscribe(
@@ -368,14 +338,23 @@ async def revive_for_subscribe(
     The caller holds ``mutation()`` from before this call through its
     commit: the pick (which tombstone, whether an enabled rule holds the
     subgroup) and the write must see the same rows."""
+    return await revive(
+        session, await revivable(session, series_id, subgroup_id),
+        rss_id=rss_id, rss_link_of=rss_link_of, group_name=group_name,
+    )
+
+
+async def revivable(session: AsyncSession, series_id: int, subgroup_id: int | None) -> dict[int, Bangumi]:
+    """The tombstones a subscribe of this subgroup (None: the whole show)
+    brings back, by the subgroup each comes back for (``revive_for_subscribe``)."""
     if not mutation_held():
-        raise RuntimeError("revive_for_subscribe runs inside mutation()")
+        raise RuntimeError("revivable runs inside mutation()")
     repo = BangumiRepository(session)
     tombstones = [t for t in await repo.tombstones_of_series(series_id) if t.mikan_subgroup_id is not None]
     # A disabled card the user still sees comes back before a hidden
     # tombstone: reviving the hidden one would list two cards of the show.
     tombstones.sort(key=lambda t: not t.active)
-    targets: dict[int, object] = {}
+    targets: dict[int, Bangumi] = {}
     if subgroup_id is None:
         for row in tombstones:
             sg = row.mikan_subgroup_id
@@ -384,12 +363,26 @@ async def revive_for_subscribe(
     elif tombstones and not await repo.get_by_series_and_subgroup(series_id, subgroup_id):
         same = [t for t in tombstones if t.mikan_subgroup_id == subgroup_id]
         targets[subgroup_id] = (same or tombstones)[0]
+    return targets
+
+
+async def revive(
+    session: AsyncSession,
+    targets: dict[int, Bangumi],
+    *,
+    rss_id: int | None,
+    rss_link_of: Callable[[int], str],
+    group_name: str | None = None,
+) -> list[int]:
+    """Bring the tombstones ``revivable`` picked in this turn back on
+    (``revive_for_subscribe``). Returns their ids; does not commit."""
+    repo = BangumiRepository(session)
     for sg, row in targets.items():
         if row.mikan_subgroup_id != sg:
             # The card moves to the new subgroup; the old one keeps a hidden
             # stop record, so its items in the feed stay off.
             await repo.create({
-                "series_id": series_id,
+                "series_id": row.series_id,
                 "mikan_subgroup_id": row.mikan_subgroup_id,
                 "group_name": row.group_name,
                 "rss_link": row.rss_link,

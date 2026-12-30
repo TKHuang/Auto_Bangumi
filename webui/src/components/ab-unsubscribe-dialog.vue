@@ -24,6 +24,7 @@ const show = defineModel<boolean>('show', { default: false });
 const { t, returnUserLangMsg, returnUserLangText } = useMyI18n();
 const router = useRouter();
 const message = useMessage();
+const account = useMikanAccountStore();
 
 const keep = ref(true);
 const confirmShared = ref(false);
@@ -151,6 +152,8 @@ async function submit() {
       return;
     }
     error.value = e;
+    // Mikan may have done it, or refused the login: show what is open now.
+    account.load();
   } finally {
     running.value = false;
   }
@@ -288,13 +291,11 @@ async function submit() {
           @click="submit"
         >
           {{
-            remedy === 'retry_local'
-              ? $t('mikan.unsub.retry_local')
-              : remedy === 'retry'
-                ? $t('mikan.common.retry')
-                : keep
-                  ? $t('mikan.unsub.submit_keep')
-                  : $t('mikan.unsub.submit_delete')
+            remedy === 'retry'
+              ? $t('mikan.common.retry')
+              : keep
+                ? $t('mikan.unsub.submit_keep')
+                : $t('mikan.unsub.submit_delete')
           }}
         </ab-action-button>
       </div>

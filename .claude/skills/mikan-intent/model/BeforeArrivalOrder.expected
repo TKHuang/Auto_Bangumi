@@ -1,6 +1,7 @@
-# H3 (round 5): the intent version was taken after the first await, so a
-# subscribe clicked after an unsubscribe could get the older version and the
-# unsubscribe still deleted the files.
-NoStaleDelete pass
-NoWrongCardDeleted pass
+# H3 (round 5): something was awaited before the turn that decides, so a
+# subscribe clicked after an unsubscribe could be written first, and the
+# unsubscribe took its place.
+Agree pass
+NoWrongLogin pass
+NoUnseenCardChanged pass
 LastClickHonored fail

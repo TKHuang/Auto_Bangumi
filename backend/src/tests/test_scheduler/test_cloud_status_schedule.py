@@ -64,7 +64,7 @@ async def test_add_all_schedules_runs_the_scan_at_once_with_the_rename_interval(
     async def other():
         pass
 
-    for name in ("rename_job", "rss_refresh_job", "enrichment_retry_job"):
+    for name in ("rename_job", "rss_refresh_job", "enrichment_retry_job", "mikan_commands_job"):
         monkeypatch.setattr(program, name, other)
     monkeypatch.setattr(program, "cloud_status_job", job)
     scheduler = AsyncScheduler()

@@ -806,7 +806,7 @@
       "title": "Unsubscribe: {title}",
       "aggregate_lead": "Unsubscribes this show on Mikan. Your MyBangumi feed stops bringing new episodes of it.",
       "aggregate_ids": "Bangumi {bangumi} · subgroup {subgroup}",
-      "aggregate_order": "Mikan goes first; if Mikan fails, nothing here changes.",
+      "aggregate_order": "Mikan goes first. If Mikan refuses, nothing here changes; if its answer gets lost, AutoBangumi checks Mikan and finishes this by itself.",
       "single_lead": "Removes this feed from the RSS list, so no new episodes are fetched.",
       "shared_lead": "This feed brings {n} shows:",
       "shared_this": "this one",
@@ -822,7 +822,6 @@
       "manual_url": "AutoBangumi cannot tell which Mikan show and subgroup this is. Paste its Mikan page link:",
       "submit_keep": "Unsubscribe",
       "submit_delete": "Unsubscribe and delete files",
-      "retry_local": "Retry the local part",
       "done_kept": "Unsubscribed “{title}”; the card stays, disabled",
       "done_deleted": "Unsubscribed “{title}” and deleted its files",
       "done_removed": "Unsubscribed “{title}” and removed its card",
@@ -931,7 +930,16 @@
       "unsub_single_kept": "AutoBangumi follows this subgroup through its own single RSS; that card is not touched.",
       "unsub_no_card": "AutoBangumi has no card for this subgroup; only Mikan's subscription is removed.",
       "unsubscribed": "Unsubscribed “{title} · {group}”",
-      "unsub_left_alone": "Mikan unsubscribed, but these cards were left as they are: {ids}. They follow another feed or changed meanwhile; check them."
+      "unsub_left_alone": "Mikan unsubscribed, but these cards were left as they are: {ids}. They do not follow this account's MyBangumi RSS; check them.",
+      "pending_cards": "Cards that still wait: {ids}"
+    },
+    "open": {
+      "subscribed": "Subscribing “{title}” ({group}) is not finished yet.",
+      "unsubscribed": "Unsubscribing “{title}” ({group}) is not finished yet.",
+      "subgroup": "subgroup {id}",
+      "whole_show": "all subgroups",
+      "finishes_itself": "AutoBangumi checks Mikan every minute: once Mikan shows it done, it finishes here by itself; if Mikan never did it, nothing changes here.",
+      "needs_you": "The Mikan login it was asked under is gone or no longer works, so AutoBangumi cannot finish it. Log in to Mikan with that account, then subscribe or unsubscribe the show again."
     },
     "errors": {
       "generic": "Something went wrong.",
@@ -944,15 +952,15 @@
       "invalid_mikan_url": "That is not a Mikan show link, e.g. https://mikanani.me/Home/Bangumi/4031#583.",
       "merged_loser": "This card was merged into another one. Unsubscribe that card, or undo the merge first.",
       "enabled_duplicate": "Another, enabled card follows this show. Unsubscribe on that card.",
-      "local_failed": "Unsubscribed on Mikan, but the local part failed. Reload to see which cards are left, then retry the local part.",
       "unsupported_source": "This feed is not Mikan's; AutoBangumi cannot unsubscribe it.",
       "no_source": "This card has no RSS feed to stop.",
       "mikan_site_changed": "The Mikan site in Settings is not the one you logged in to. Log in to the new site; your password and login are not sent there until you do. Nothing was changed.",
       "mikan_insecure_site": "The Mikan site must use HTTPS before AutoBangumi sends your password to it.",
       "mikan_account_mismatch": "This card’s MyBangumi feed is not the logged-in Mikan account’s (or that account’s feed is not known yet). Nothing was changed: log in to the account that owns it, or bind this account’s feed in Settings.",
       "superseded": "A newer subscribe or unsubscribe of this show came in meanwhile. The newer one decides; this one changed nothing here.",
-      "local_changed": "Mikan did the change, but the card or the Mikan login changed while it answered, so nothing here was changed. Reload and check it.",
-      "remote_unknown": "Mikan did not confirm the change, so it may or may not have happened on Mikan. Nothing here was changed; check the show on Mikan, then retry."
+      "remote_unknown": "Mikan did not confirm the change, so it may or may not have happened on Mikan. Nothing here was changed yet; AutoBangumi keeps checking Mikan and finishes this by itself.",
+      "no_answer": "AutoBangumi did not answer. Check that it is running, then try again.",
+      "no_answer_change": "No answer came back from AutoBangumi, so it is not known whether this was done. Reload and check before you try again."
     }
   },
   "ledger": {

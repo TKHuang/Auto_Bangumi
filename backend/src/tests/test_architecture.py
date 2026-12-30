@@ -509,7 +509,7 @@ def test_a_mikan_command_is_sent_in_its_shows_turn():
     ]
     assert not found, (
         "Send a Mikan subscribe or unsubscribe inside `async with _one_show(...)` "
-        "with its own _Intent (services/subscription.py), and add its action to "
+        "after its mikan_command is written (services/subscription.py), and add its action to "
         "the mikan-intent model: requests of one show otherwise reach Mikan out "
         "of order:\n" + "\n".join(found)
     )

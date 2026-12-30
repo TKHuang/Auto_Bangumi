@@ -149,18 +149,29 @@ describe('errors', () => {
     expect(remedyOf(err('mikan_login_required'))).toBe('login');
   });
 
-  it('offers a retry for an unreachable Mikan and a local retry after a remote success', () => {
+  it('offers a retry for an unreachable Mikan and for no answer at all', () => {
     expect(remedyOf(err('mikan_unreachable', 502))).toBe('retry');
     expect(remedyOf(err(null, 0))).toBe('retry');
-    expect(remedyOf(err('local_failed', 500))).toBe('retry_local');
   });
 
   it('words known codes itself and leaves the rest to the server', () => {
     expect(errorKey(err('mikan_unexpected', 502))).toBe(
       'mikan.errors.mikan_unexpected'
     );
-    expect(errorKey(err(null, 0))).toBe('mikan.errors.mikan_unreachable');
     expect(errorKey(err('invalid_query', 422))).toBeNull();
+  });
+
+  it('leaves to the server what is known after a change Mikan did', () => {
+    for (const code of ['local_changed', 'local_failed', 'op_in_flight']) {
+      expect(errorKey({ ...err(code), remote: 'unsubscribed' })).toBeNull();
+    }
+  });
+
+  it('does not blame Mikan when AutoBangumi itself gave no answer', () => {
+    expect(errorKey(err(null, 0))).toBe('mikan.errors.no_answer');
+    expect(errorKey({ ...err(null, 0), remote_state: 'unknown' })).toBe(
+      'mikan.errors.no_answer_change'
+    );
   });
 
   it('words a request a newer one of the same show overtook', () => {
@@ -173,5 +184,9 @@ describe('errors', () => {
         'mikan.errors.remote_unknown'
       );
     }
+    // The server's message names both: the login, and what is not known.
+    expect(
+      errorKey({ ...err('mikan_auth_failed'), remote_state: 'unknown' })
+    ).toBeNull();
   });
 });

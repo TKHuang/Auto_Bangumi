@@ -62,6 +62,16 @@ const refreshing = ref(false);
 
 const canWrite = computed(() => canWriteMikan(props.accountState));
 
+/** What of this show is not finished yet. */
+const openHere = computed(() =>
+  account.openCommands.filter((c) => c.mikan_bangumi_id === props.mikanId)
+);
+const groupNames = computed(() =>
+  Object.fromEntries(
+    (detail.value?.subgroups ?? []).map((s) => [s.subgroup_id, s.name])
+  )
+);
+
 function describe(err: MikanApiError): string {
   const key = errorKey(err);
   if (key) return t(key);
@@ -97,6 +107,22 @@ async function load(keepSelection = false) {
     loadError.value = err as MikanApiError;
   } finally {
     if (seq === loadSeq) loading.value = false;
+  }
+}
+
+watch(
+  () => openHere.value.length,
+  (now, before) => {
+    if (now < before) load(true);
+  }
+);
+
+/** After a failed change: what is open now, and Mikan's side when it did it. */
+function rereadAfter(err: MikanApiError) {
+  account.load();
+  if (err.remote === 'subscribed' || err.remote === 'unsubscribed') {
+    emit('changed');
+    load(true);
   }
 }
 
@@ -229,6 +255,7 @@ async function subscribe(s: MikanSubgroup) {
       text: describe(e),
       login: remedyOf(e) === 'login',
     };
+    rereadAfter(e);
   } finally {
     busyId.value = null;
   }
@@ -310,17 +337,14 @@ async function confirmUnsub() {
       t('mikan.expand.unsubscribed', { title: unsub.title, group: s.name })
     );
     if (result?.left) message.info(returnUserLangMsg(result.left));
-    const leftAlone = [
-      ...(result?.skipped_bangumi_ids ?? []),
-      ...(result?.changed_bangumi_ids ?? []),
-    ];
-    if (leftAlone.length) {
+    if (result?.skipped_bangumi_ids?.length) {
       message.warning(
         t('mikan.expand.unsub_left_alone', {
-          ids: leftAlone.map((id) => `#${id}`).join(', '),
+          ids: result.skipped_bangumi_ids.map((id) => `#${id}`).join(', '),
         })
       );
     }
+    account.load();
     emit('changed');
     await load(true);
   } catch (err) {
@@ -332,6 +356,7 @@ async function confirmUnsub() {
       return;
     }
     unsub.error = err as MikanApiError;
+    rereadAfter(unsub.error);
   } finally {
     unsub.running = false;
   }
@@ -554,6 +579,7 @@ useEscapeLayer(
         </div>
 
         <div class="mx__sg-list">
+          <mikan-open-commands :commands="openHere" :groups="groupNames" />
           <p v-if="visible.length === 0" class="mx__empty">
             {{
               onlyFollowed
@@ -946,6 +972,15 @@ useEscapeLayer(
         </div>
         <div v-if="unsub.error" class="dlg__error" role="alert">
           {{ describe(unsub.error) }}
+          <template v-if="unsub.error.pending_bangumi_ids?.length">
+            {{
+              $t('mikan.expand.pending_cards', {
+                ids: unsub.error.pending_bangumi_ids
+                  .map((id) => `#${id}`)
+                  .join(', '),
+              })
+            }}
+          </template>
         </div>
         <div class="dlg__footer">
           <ab-action-button

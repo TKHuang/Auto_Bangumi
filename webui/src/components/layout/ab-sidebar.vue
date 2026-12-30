@@ -17,7 +17,6 @@ import {
 import rssSvg from '@/assets/rss.svg?raw';
 import { CONFLICTS_TTL } from '@/store/versionCenter';
 import { LEDGER_TTL } from '@/store/ledger';
-import { MIKAN_STATUS_TTL } from '@/store/mikanAccount';
 import { moreSignal, splitMobileNav } from './mobile-nav';
 
 const props = withDefaults(
@@ -54,7 +53,10 @@ conflictsPoll.resume();
 // The Mikan entry lights a dot when Mikan refused the saved password.
 const mikanAccount = useMikanAccountStore();
 const { needsAttention: mikanNeedsLogin } = storeToRefs(mikanAccount);
-useVisibleInterval(() => mikanAccount.load(), MIKAN_STATUS_TTL).resume();
+useVisibleInterval(
+  () => mikanAccount.load(),
+  () => mikanAccount.pollEvery
+).resume();
 
 const show = ref(props.open);
 const toggle = () => (show.value = !show.value);

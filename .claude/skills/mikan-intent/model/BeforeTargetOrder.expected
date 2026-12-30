@@ -1,5 +1,6 @@
-# G3 (round 4): an unsubscribe answered late, a resubscribe sent meanwhile,
-# then the old answer's local step deletes the files Mikan subscribes again.
-NoStaleDelete fail
-NoWrongCardDeleted pass
-LastClickHonored fail
+# G3 (round 4): two POSTs of one subgroup at once reach Mikan in any order,
+# so Mikan ends with the older choice and the card with the newer one.
+Agree fail
+NoWrongLogin pass
+NoUnseenCardChanged pass
+LastClickHonored pass

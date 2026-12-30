@@ -2,7 +2,9 @@ import { needsRelogin } from '@/utils/mikan';
 import type { MikanAccountStatus, MikanApiError } from '#/mikan';
 
 /** How often the sidebar rereads the saved login state (no Mikan call). */
-export const MIKAN_STATUS_TTL = 5 * 60_000;
+const STATUS_TTL = 5 * 60_000;
+/** The same while a subscribe or unsubscribe is open. */
+const OPEN_TTL = 30_000;
 
 /**
  * The saved Mikan login as the WebUI shows it. Reading it never calls
@@ -18,6 +20,11 @@ export const useMikanAccountStore = defineStore('mikanAccount', () => {
   /** Mikan refused the saved password: the sidebar lights its dot. */
   const needsAttention = computed(() => needsRelogin(state.value));
   const boundRss = computed(() => status.value?.bound_rss ?? null);
+  /** The subscribes and unsubscribes that are not finished yet. */
+  const openCommands = computed(() => status.value?.open_commands ?? []);
+  const pollEvery = computed(() =>
+    openCommands.value.length ? OPEN_TTL : STATUS_TTL
+  );
 
   async function load() {
     loading.value = true;
@@ -62,6 +69,8 @@ export const useMikanAccountStore = defineStore('mikanAccount', () => {
     loggedIn,
     needsAttention,
     boundRss,
+    openCommands,
+    pollEvery,
     load,
     login,
     test,

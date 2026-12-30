@@ -22,7 +22,7 @@ uses. Siblings are exactly what ``cascade_delete`` would remove with it.
   ``{"success": true}`` counts, and on anything else nothing local changes.
   Then keep the card (no feed, disabled, files kept: a tombstone the refresh
   respects) or delete its files and torrents and bury the rule
-  (``bury_rule``): a hidden tombstone, so items MyBangumi still holds never
+  (``bury_cards``): a hidden tombstone, so items MyBangumi still holds never
   build it again. ``mikan_subscribe`` lifts the tombstones of the show it
   subscribes.
 - Single feed: never calls Mikan. Keep: detach and disable the bangumi, then
@@ -34,44 +34,62 @@ A delete decides in its turn what has to go outside, and the files follow
 (``services/download_removal.py``); ``left`` in the answer says what is
 still on its way out.
 
-Mikan is called outside the change queue (``mutation()``) with no SQLite
-write pending. The login the card was checked against is the one Mikan is
-called with and the one still logged in when Mikan answered (``_Ticket``:
-the account's epoch and its MyBangumi URL, taken together); a login or
-logout in between stops the request before it is sent, or leaves
-everything local as it was after it (409 ``local_changed`` with what Mikan
-did). Everything local is one change inside ``mutation()``: the card is
-read again and must be the card the user acted on (``CardIdentity``: the
-id, its creation time, show, subgroup and feed, not merged away) and its
-feed still the account's; a feed's cards must be exactly the ones the user
-confirmed, by ``CardIdentity.key`` (an id alone may name another card by
-now: SQLite reuses ids). When anything changed, nothing local happens
-(409 ``local_changed`` or a new confirmation).
+What the owner asks of Mikan is a ``mikan_command``, written before Mikan
+hears of it, so a crash or a lost answer never loses it:
+
+1. **Decide.** One queue turn makes every check that can refuse and writes
+   the command: the login it is asked under (``login_id``), the show, the
+   subgroup (none: the whole show), what is wanted, and the cards the owner
+   saw with their identity and version. It takes the place of the older
+   commands it overlaps; those of other subgroups stay beside it.
+2. **Send.** Outside the queue, the commands of one show one after another
+   (``_one_show``). One a newer command replaced is not sent.
+3. **The local half**, one turn for all its cards, which also deletes the
+   command. It runs only while the command is still there, its login is the
+   saved one and the cards are still what the owner saw; otherwise the
+   command goes and nothing local changes. A card an unfinished file
+   operation holds by then is waited for: the command stays.
+
+``finish_commands``, on a tick, finishes what a crash, a lost answer or a
+held card left: it reads what the login subscribes on Mikan now. The wanted
+state: the local half. The other one, ``NEVER_DONE_AFTER`` or more after the
+send: Mikan never did it, and the command goes. Anything else says nothing,
+and the command waits. A command of another login waits too: no login ever
+gets its id again, so a newer command of the owner ends it.
+``open_commands`` lists for the WebUI what is not finished.
+
+A feed's cards must be exactly the ones the user confirmed, by
+``CardIdentity.key`` (409 with a new confirmation otherwise).
 """
 from __future__ import annotations
 
 import asyncio
-import itertools
 import logging
-from collections.abc import Awaitable, Callable
+from collections.abc import Iterable
 from dataclasses import dataclass, field
-from datetime import datetime
+from datetime import datetime, timedelta, timezone
 from enum import StrEnum
-from typing import Any, Optional
+from typing import Any, NoReturn, Optional
 from urllib.parse import parse_qs, urlsplit
 
 from sqlalchemy import select
+from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from module.concurrency.keyed_locks import KeyedLocks
-from module.concurrency.mutation import changing, serialized
+from module.concurrency.mutation import serialized
+from module.domain.models.bangumi import Bangumi
+from module.domain.models.owed import MikanWanted
 from module.domain.models.rss import RSSItem
 from module.domain.models.torrent import Torrent
 from module.domain.value_objects import ResponseModel
 from module.mikan.account_client import (
     AUTH_FAILED,
     LOGIN_REQUIRED,
+    SEND_LIMIT,
     SITE_CHANGED,
+    UNEXPECTED,
+    UNREACHABLE,
     MikanAccountClient,
     MikanAccountError,
 )
@@ -83,12 +101,19 @@ from module.mikan.parser import (
 )
 from module.mikan.session_store import mask_my_bangumi_url
 from module.repositories.bangumi import BangumiRepository
+from module.repositories.mikan_command import MikanCommandRepository, OpenCommand
 from module.repositories.rss import RSSRepository
 from module.repositories.series import SeriesRepository
 from module.repositories.torrent import TorrentRepository
 from module.services import shown as shown_check
-from module.services.bangumi_rules import bury_rule, owned_hashes, revive_for_subscribe
-from module.services.download_removal import CardsHeld, Left, held_answer, removing
+from module.services.bangumi_rules import bury_cards, owned_hashes, revivable, revive
+from module.services.download_removal import (
+    NOTHING,
+    CardsHeld,
+    Owed,
+    held_answer,
+    removing,
+)
 from module.services.mikan_errors import ServiceError, remote_error
 from module.services.rss_feeds import delete_feeds_of, finish_feeds_of
 from module.services.shown import Shown
@@ -291,122 +316,95 @@ class CardIdentity:
         return f"{self.bangumi_id}:{created}:{self.series_id}:{self.subgroup_id}"
 
 
-def _local_changed(remote: str) -> ServiceError:
+NEVER_DONE_AFTER = timedelta(minutes=5, seconds=SEND_LIMIT)
+"""How long after ``sent_at`` Mikan's old state proves that Mikan never did
+it: 5 minutes after the last moment the request can have left."""
+
+_shows = KeyedLocks()
+_running: set[int] = set()
+"""The commands whose request still runs in this process: it does their
+local half, and ``finish_commands`` leaves them to it."""
+
+
+def _one_show(mikan_bangumi_id: int):
+    """The sends of one show, one at a time, so Mikan gets them in the order
+    the owner asked. Taken before the lane and the queue."""
+    return _shows.hold([mikan_bangumi_id])
+
+
+def _now() -> datetime:
+    """UTC, naive as SQLite gives it back."""
+    return datetime.now(timezone.utc).replace(tzinfo=None)
+
+
+_DID_ZH = {MikanWanted.SUBSCRIBED: "订阅", MikanWanted.UNSUBSCRIBED: "退订"}
+
+
+def _did(command: OpenCommand, code: str, status: int, en: str, zh: str, **data: Any) -> ServiceError:
+    """Mikan did it and nothing changed here: ``remote`` says what Mikan
+    did, ``pending_bangumi_ids`` which cards the command still waits for."""
     return ServiceError(
-        409, "local_changed",
-        "The card changed while Mikan answered (deleted, merged, or moved to another feed). "
-        "Nothing local was changed; reload and check it.",
-        "等待 Mikan 回应期间这张卡片已变动（被删除、合并或改了来源），本地没有做任何改动，请重新加载后确认。",
-        {"remote": remote},
+        status, code,
+        f"Mikan has {command.wanted.value} the show, but {en}",
+        f"Mikan 已{_DID_ZH[command.wanted]}这部番，但{zh}",
+        {"remote": command.wanted.value, **data},
     )
 
 
-@dataclass(frozen=True)
-class _Ticket:
-    """The login a request was checked against: its epoch and its
-    MyBangumi URL, read together (no await between them)."""
-
-    epoch: int
-    rss_url: Optional[str]
-
-    @classmethod
-    def now(cls, account: MikanAccountClient) -> "_Ticket":
-        return cls(account.epoch, account.snapshot().my_bangumi_rss_url)
-
-    def still_current(self, account: MikanAccountClient) -> bool:
-        return account.epoch == self.epoch
-
-
-def _login_changed(remote: str) -> ServiceError:
-    return ServiceError(
-        409, "local_changed",
-        f"Mikan {remote} the show, but the Mikan login changed while it answered. "
-        "Nothing local was changed; reload and check it.",
-        "Mikan 已处理这部番，但等待回应期间 Mikan 登录已变更，本地没有做任何改动，请重新加载后确认。",
-        {"remote": remote},
+def _local_changed(command: OpenCommand) -> ServiceError:
+    return _did(
+        command, "local_changed", 409,
+        "the card changed meanwhile (edited, deleted, merged, or moved to another feed), "
+        "so nothing was changed here. Reload and check it.",
+        "期间这张卡片已变动（被编辑、删除、合并或改了来源），所以这里没有做任何改动，请重新加载后确认。",
     )
 
 
-_targets = KeyedLocks()
-_intents: dict[int, int] = {}
-_arrivals = itertools.count(1)
+def _login_changed(command: OpenCommand) -> ServiceError:
+    return _did(
+        command, "local_changed", 409,
+        "the Mikan login changed meanwhile, so nothing was changed here. Reload and check it.",
+        "期间 Mikan 登录已变更，所以这里没有做任何改动，请重新加载后确认。",
+    )
 
 
-def _arrived() -> int:
-    """The order a subscribe or unsubscribe request arrived in. Taken as
-    its first step, before anything can wait, so a request that arrived
-    later always has the larger number, however long the earlier one
-    spends reading its card (Wave 3B H3)."""
-    return next(_arrivals)
+def _superseded(command: OpenCommand) -> ServiceError:
+    return _did(
+        command, "superseded", 409,
+        "you subscribed or unsubscribed it again meanwhile, so nothing was changed here for this one; "
+        "the newer one decides.",
+        "期间你又对它做了较新的订阅或退订，所以这次没有在这里做任何改动，以较新的操作为准。",
+    )
 
 
-@dataclass(frozen=True)
-class _Intent:
-    """The owner's latest subscribe or unsubscribe of one Mikan show. Each
-    request takes its number when it arrives (``_arrived``) and registers
-    it for its show once it knows the show; the requests of one show run
-    one after another (``_one_show``), and a request whose number is not
-    the latest of its show, when it is registered, when it is sent or when
-    its local step starts, leaves everything as it is: the owner asked
-    again later, and the later request decides. An older number never
-    replaces a newer one."""
-
-    show: int
-    version: int
-
-    @classmethod
-    def new(cls, show: int, arrived: int) -> "_Intent":
-        _intents[show] = max(_intents.get(show, 0), arrived)
-        return cls(show, arrived)
-
-    def latest(self) -> bool:
-        return _intents.get(self.show) == self.version
-
-
-def _one_show(show: int):
-    """The Mikan commands of one show, one at a time, each through its
-    local step. Taken before the lane and the queue."""
-    return _targets.hold([show])
-
-
-def _superseded(remote: str) -> ServiceError:
-    if remote == "skipped":
-        return ServiceError(
-            409, "superseded",
-            "A newer subscribe or unsubscribe of this show came in before this one was sent "
-            "to Mikan. Nothing was changed; the newer one decides.",
-            "送出前已收到这部番较新的订阅或退订操作，未做任何改动，以较新的操作为准。",
-            {"remote": remote},
-        )
+def _superseded_unsent() -> ServiceError:
     return ServiceError(
         409, "superseded",
-        f"Mikan {remote} the show, but a newer subscribe or unsubscribe of it came in "
-        "meanwhile. Nothing local was changed; the newer one decides.",
-        "Mikan 已处理这部番，但期间又收到这部番较新的订阅或退订操作，本地没有做任何改动，以较新的操作为准。",
-        {"remote": remote},
+        "You subscribed or unsubscribed this show again before this one was sent to Mikan. "
+        "Nothing was changed for this one; the newer one decides.",
+        "送出前你又对这部番做了较新的订阅或退订，这次未做任何改动，以较新的操作为准。",
+        {"remote": "skipped"},
     )
 
 
-def _still_yours(account: MikanAccountClient, ticket: "_Ticket", intent: Optional[_Intent], remote: str) -> None:
-    """Inside the queue turn of a local step: the login Mikan acted for is
-    still the one logged in, and the owner did not ask again meanwhile."""
-    if not ticket.still_current(account):
-        raise _login_changed(remote)
-    if intent is not None and not intent.latest():
-        raise _superseded(remote)
-
-
-def _account_gate(account: MikanAccountClient, feed_url: Optional[str]) -> _Ticket:
-    """The login, unless it cannot act for the card's MyBangumi feed."""
-    ticket = _Ticket.now(account)
-    snap = account.snapshot()
-    if snap.state == "logged_out":
+def _login_of(account: MikanAccountClient) -> tuple[str, Optional[str]]:
+    """The usable login: its id and its MyBangumi URL, read together (no
+    await between them)."""
+    login_id, snap = account.login_id, account.snapshot()
+    if login_id is None or snap.state == "logged_out":
         raise remote_error(MikanAccountError(LOGIN_REQUIRED, "Log in to Mikan first"))
     if snap.state == "site_changed":
         raise remote_error(MikanAccountError(SITE_CHANGED, "Log in to the new Mikan site"))
     if snap.state == "auth_failed":
         raise remote_error(MikanAccountError(AUTH_FAILED, "Mikan rejected the saved password"))
-    if not same_my_bangumi_account(feed_url, snap.my_bangumi_rss_url):
+    return login_id, snap.my_bangumi_rss_url
+
+
+def _login_for(account: MikanAccountClient, feed_url: Optional[str]) -> str:
+    """The id of the login, unless it cannot act for the card's MyBangumi
+    feed."""
+    login_id, rss_url = _login_of(account)
+    if not same_my_bangumi_account(feed_url, rss_url):
         raise ServiceError(
             409, "mikan_account_mismatch",
             "This card's MyBangumi RSS is not the feed of the Mikan account logged in now "
@@ -415,7 +413,7 @@ def _account_gate(account: MikanAccountClient, feed_url: Optional[str]) -> _Tick
             "这张卡片的「我的番组」RSS 不属于目前登录的 Mikan 账号（或还不知道这个账号的 RSS），"
             "未做任何改动。请登录拥有它的账号，或到设置绑定这个账号的「我的番组」RSS。",
         )
-    return ticket
+    return login_id
 
 
 def _not_found(bangumi_id: int) -> ServiceError:
@@ -425,39 +423,18 @@ def _not_found(bangumi_id: int) -> ServiceError:
     )
 
 
-def _held(answer: ResponseModel, data: Optional[dict[str, Any]] = None) -> ServiceError:
+def _held(answer: ResponseModel) -> ServiceError:
     """The 409 of cards whose files an unfinished operation still moves."""
+    return ServiceError(answer.status_code, answer.error_type or "op_in_flight", answer.msg_en, answer.msg_zh)
+
+
+def _feed_changed() -> ServiceError:
     return ServiceError(
-        answer.status_code, answer.error_type or "op_in_flight", answer.msg_en, answer.msg_zh, data or {})
-
-
-async def _local_bury_rule(
-    session: AsyncSession, identity: CardIdentity, remote: str, progress: Optional[dict[str, Any]],
-    first: Callable[[], Awaitable[None]],
-) -> Left:
-    """Bury the card with its files, if ``first`` still lets it; what of its
-    downloads is left to remove."""
-    try:
-        result = await bury_rule(session, identity.bangumi_id, identity.matches, first=first)
-    except ServiceError:
-        raise
-    except Exception as exc:
-        await session.rollback()
-        logger.exception("[Subscription] Deleting bangumi %s after unsubscribe failed", identity.bangumi_id)
-        raise ServiceError(
-            500, "local_failed",
-            f"Unsubscribed on Mikan, but deleting the card failed: {type(exc).__name__}. "
-            "Reload to see what is left, then retry.",
-            f"已在 Mikan 退订，但删除卡片失败：{type(exc).__name__}。请重新加载查看剩下的内容后重试。",
-            {"remote": remote, **(progress or {})},
-        ) from None
-    if isinstance(result, Left):
-        return result
-    if result.status_code == 404:
-        return Left()
-    if result.error_type == "card_changed":
-        raise _local_changed(remote)
-    raise _held(result, {"remote": remote, **(progress or {})})
+        409, "local_changed",
+        "The card or its RSS changed meanwhile; nothing was changed. Reload and check it.",
+        "期间这张卡片或它的 RSS 已变动，未做任何改动，请重新加载后确认。",
+        {"remote": "skipped"},
+    )
 
 
 def _shared_json(bangumi_id: int, members: dict[int, Any]) -> list[dict[str, Any]]:
@@ -491,12 +468,12 @@ async def _stop_feed(
         rss_repo = RSSRepository(session)
         feed = await rss_repo.get_by_id(rss_id)
         if feed is None or feed.url != source.feed_url:
-            raise _local_changed("skipped")
+            raise _feed_changed()
         member_ids = await rss_repo.cascade_bangumi_ids(rss_id)
         members = await BangumiRepository(session).get_by_ids(member_ids)
         keys = {CardIdentity.of(row).key for row in members.values()}
         if not identity.matches(members.get(identity.bangumi_id)):
-            raise _local_changed("skipped")
+            raise _feed_changed()
         # A confirmation names exactly the cards the owner saw, the card it
         # acted on among them: it holds only while the feed has exactly
         # those cards, however many there are now.
@@ -524,48 +501,297 @@ async def _stop_feed(
     return {"rss_deleted": True, "kept_bangumi_ids": [], "deleted_bangumi_ids": member_ids, **left.data()}
 
 
-async def _act_for_account(
-    session: AsyncSession,
-    account: MikanAccountClient,
-    identity: CardIdentity,
-    ticket: _Ticket,
-    keep_bangumi: bool,
-    remote: str,
-    progress: Optional[dict[str, Any]] = None,
-    intent: Optional[_Intent] = None,
-) -> Left:
-    """Keep or bury the card as one change, only while the login Mikan
-    acted for is still logged in, the owner did not ask again meanwhile
-    (``intent``) and the feed is still that login's MyBangumi feed. What of
-    a buried card's downloads is left to remove."""
-    async def still_the_accounts() -> None:
-        _still_yours(account, ticket, intent, remote)
-        feed = await RSSRepository(session).get_by_id(identity.rss_id) if identity.rss_id is not None else None
-        if feed is None or not same_my_bangumi_account(feed.url, ticket.rss_url):
-            await session.rollback()
-            raise _local_changed(remote)
-
-    if not keep_bangumi:
-        return await _local_bury_rule(session, identity, remote, progress, still_the_accounts)
-    async with changing(session, cards=[identity.bangumi_id]):
-        await still_the_accounts()
-        await _keep_card(session, identity, remote)
-    return Left()
+def _seen(rows: Iterable[Bangumi]) -> list[dict[str, Any]]:
+    """The cards of a command as the owner saw them. The versions are the
+    ones ``shown`` was checked against in the same turn."""
+    return [
+        {"id": row.id, "key": CardIdentity.of(row).key, "version": row.version}
+        for row in sorted(rows, key=lambda row: row.id)
+    ]
 
 
-async def _keep_card(session: AsyncSession, identity: CardIdentity, remote: str) -> None:
-    """Detach and disable the card, if it is still the one the user meant.
-    Inside ``mutation()``."""
+def _card_ids(command: OpenCommand) -> list[int]:
+    return [card["id"] for card in command.local["cards"]]
+
+
+async def _fresh(session: AsyncSession, ids: Iterable[int]) -> list[Bangumi]:
     repo = BangumiRepository(session)
-    row = await repo.get_by_id(identity.bangumi_id, fresh=True)
-    if (
-        not identity.matches(row)
-        or await repo.is_merged_loser(identity.bangumi_id)
-        or not await repo.stop_kept(identity.bangumi_id, row.version)
-    ):
-        await session.rollback()
-        raise _local_changed(remote)
+    found = [await repo.get_by_id(bangumi_id, fresh=True) for bangumi_id in ids]
+    return [row for row in found if row is not None]
+
+
+async def _ask(
+    session: AsyncSession, *, login_id: str, mikan_bangumi_id: int, mikan_subgroup_id: Optional[int],
+    wanted: MikanWanted, local: dict[str, Any],
+) -> OpenCommand:
+    """Ends the turn that decides, inside it: write the command and commit.
+    The caller sends it and takes it out of ``_running``."""
+    command = await MikanCommandRepository(session).open(
+        login_id=login_id, mikan_bangumi_id=mikan_bangumi_id, mikan_subgroup_id=mikan_subgroup_id,
+        wanted=wanted, local=local)
     await session.commit()
+    _running.add(command.id)
+    return command
+
+
+async def _ask_unsubscribe(
+    session: AsyncSession, *, login_id: str, mikan_bangumi_id: int, subgroup_id: Optional[int],
+    keep_bangumi: bool, targets: list[int],
+) -> OpenCommand:
+    """``_ask`` for an unsubscribe that acts on the cards ``targets``. The
+    other cards of the subgroup the owner saw stay as they are."""
+    others = {row.bangumi_id for row in await _mikan_unsubscribe_rows(session, mikan_bangumi_id, subgroup_id)}
+    return await _ask(
+        session, login_id=login_id, mikan_bangumi_id=mikan_bangumi_id, mikan_subgroup_id=subgroup_id,
+        wanted=MikanWanted.UNSUBSCRIBED,
+        local={
+            "keep": keep_bangumi,
+            "cards": _seen(await _fresh(session, targets)),
+            "others": sorted(others.difference(targets)),
+        })
+
+
+async def _send_and_finish(
+    session: AsyncSession, account: MikanAccountClient, command: OpenCommand, language: int = 0
+) -> dict[str, Any]:
+    """The request's own way through its command: Mikan, then the local
+    half."""
+    try:
+        await _send(session, account, command, language)
+        return await _do_here(session, account, command)
+    finally:
+        _running.discard(command.id)
+
+
+async def _send(
+    session: AsyncSession, account: MikanAccountClient, command: OpenCommand, language: int
+) -> None:
+    """Ask Mikan. Returns once Mikan said it did it."""
+    commands = MikanCommandRepository(session)
+    show, subgroup = command.mikan_bangumi_id, command.mikan_subgroup_id
+    async with _one_show(show):
+        async with serialized(session):
+            wanted_still = await commands.mark_sent(command.id, _now())
+            await session.commit()
+        if not wanted_still:
+            raise _superseded_unsent()
+        try:
+            if command.wanted is MikanWanted.SUBSCRIBED:
+                await account.subscribe_bangumi(show, subgroup, language, login_id=command.login_id)
+            else:
+                await account.unsubscribe_bangumi(show, subgroup, login_id=command.login_id)
+            return
+        except MikanAccountError as exc:
+            failure = exc
+    unknown = failure.code in (UNREACHABLE, UNEXPECTED) or command.sent_at is not None
+    if not unknown:
+        # Mikan surely did nothing: not this time, and no older send of the
+        # same is open.
+        async with serialized(session):
+            await commands.close(command.id)
+            await session.commit()
+    raise remote_error(failure, unknown=unknown)
+
+
+async def _do_here(session: AsyncSession, account: MikanAccountClient, command: OpenCommand) -> dict[str, Any]:
+    """The local half of a command Mikan did, as one turn that also ends the
+    command. The files of buried cards follow after it."""
+    act = _subscribe_here if command.wanted is MikanWanted.SUBSCRIBED else _unsubscribe_here
+    try:
+        async with removing(session, _card_ids(command), files=_drops_files(command)):
+            try:
+                await _still_asked(session, account, command)
+                result, owed = await act(session, account, command)
+                await MikanCommandRepository(session).close(command.id)
+                await session.commit()
+            except SQLAlchemyError:
+                await session.rollback()
+                raise
+    except SQLAlchemyError as exc:
+        logger.exception("[Subscription] The local half of Mikan command %s failed", command.id)
+        raise _did(
+            command, "local_failed", 500,
+            f"saving it here failed ({type(exc).__name__}). AutoBangumi tries again by itself every minute.",
+            f"在这里保存失败（{type(exc).__name__}）。AutoBangumi 每分钟会自动重试。",
+            pending_bangumi_ids=_card_ids(command),
+        ) from None
+    return {**result, **(await finish_feeds_of(session, owed)).data()}
+
+
+def _drops_files(command: OpenCommand) -> bool:
+    return command.wanted is MikanWanted.UNSUBSCRIBED and not command.local["keep"]
+
+
+async def _still_asked(session: AsyncSession, account: MikanAccountClient, command: OpenCommand) -> None:
+    """No newer command took its place and its login is still the saved
+    one."""
+    if not await MikanCommandRepository(session).is_open(command.id):
+        raise _superseded(command)
+    if account.login_id != command.login_id:
+        await _give_up(session, command, _login_changed(command))
+
+
+async def _give_up(session: AsyncSession, command: OpenCommand, why: ServiceError) -> NoReturn:
+    """The command goes, nothing else changes."""
+    await MikanCommandRepository(session).close(command.id)
+    await session.commit()
+    raise why
+
+
+async def _subscribe_here(
+    session: AsyncSession, account: MikanAccountClient, command: OpenCommand
+) -> tuple[dict[str, Any], Owed]:
+    """Bring the show's tombstones back on, fed by the account's feed. The
+    feed is chosen here, never before the wait for Mikan: an edit may have
+    moved it to another account meanwhile."""
+    show, subgroup = command.mikan_bangumi_id, command.mikan_subgroup_id
+    # The subscribe itself may have learned the login's MyBangumi URL.
+    rss_url = account.snapshot().my_bangumi_rss_url
+    feed = bound_feed(await my_bangumi_feeds(session), rss_url)
+    feed_id = feed.id if feed is not None else None
+    skipped: list[int] = []
+    series = await SeriesRepository(session).get_by_mikan_id(show)
+    if series is not None:
+        tombstones = await revivable(session, series.id, subgroup)
+        if _seen(tombstones.values()) != command.local["cards"]:
+            if any(row.mikan_subgroup_id == sg for sg, row in tombstones.items()):
+                await _give_up(session, command, _local_changed(command))
+            # No card of the subgroup itself is off, so the refresh builds
+            # one; another subgroup's card the owner did not see stays off.
+            tombstones = {}
+        revived = set(await revive(
+            session, tombstones, rss_id=feed_id, group_name=command.local["group_name"],
+            rss_link_of=lambda sg: build_season_rss_url(show, sg),
+        ))
+        feeds = {f.id: f for f in await RSSRepository(session).get_all()}
+        for row in await BangumiRepository(session).list_by_series(series.id):
+            if subgroup not in (None, row.mikan_subgroup_id):
+                continue
+            own = feeds.get(row.rss_id)
+            foreign = (
+                own is not None and is_my_bangumi_url(own.url)
+                and not same_my_bangumi_account(own.url, rss_url)
+            )
+            if row.id in revived:
+                if foreign:
+                    # Another account's MyBangumi feed must not download what
+                    # this account subscribed.
+                    row.rss_id = None
+            elif foreign and not row.deleted:
+                skipped.append(row.id)
+    refreshed = feed_id if feed is not None and feed.enabled else None
+    return {"aggregate_rss_id": feed_id, "refresh_rss_id": refreshed, "skipped_bangumi_ids": skipped}, NOTHING
+
+
+async def _unsubscribe_here(
+    session: AsyncSession, account: MikanAccountClient, command: OpenCommand
+) -> tuple[dict[str, Any], Owed]:
+    """Keep or bury the command's cards, all of them or none."""
+    ids = _card_ids(command)
+    if not await _as_the_owner_saw(session, account, command):
+        await _give_up(session, command, _local_changed(command))
+    if not _drops_files(command):
+        await BangumiRepository(session).stop_kept_many(ids)
+        return {"kept_bangumi_ids": ids, "deleted_bangumi_ids": []}, NOTHING
+    try:
+        owed = await bury_cards(session, ids)
+    except CardsHeld as held:
+        if held.answer.error_type == "relocating":
+            # None ran when the owner asked: they edited the card since.
+            await _give_up(session, command, _local_changed(command))
+        raise _did(
+            command, "op_in_flight", 409,
+            "its files are still being moved or removed, so its card stays for now. AutoBangumi "
+            "finishes this by itself once that is done; if it waits for you, answer it under "
+            "Needs you first.",
+            "它的文件还在搬移或删除中，所以卡片暂时保留。等那边完成后 AutoBangumi 会自动处理完；"
+            "如果它在「需要处理」中等你决定，请先处理。",
+            pending_bangumi_ids=ids,
+        ) from None
+    return {"kept_bangumi_ids": [], "deleted_bangumi_ids": ids}, owed
+
+
+async def _as_the_owner_saw(session: AsyncSession, account: MikanAccountClient, command: OpenCommand) -> bool:
+    """The command's cards are the ones the owner saw, at the same versions,
+    not merged away and still fed by the account, and the subgroup has no
+    other card of the account the owner did not see."""
+    ids = _card_ids(command)
+    rows = await _fresh(session, ids)
+    if _seen(rows) != command.local["cards"]:
+        return False
+    account_rss_url = account.snapshot().my_bangumi_rss_url
+    for row in rows:
+        feed = await _feed_of(session, row.rss_id, row.rss_link)
+        if feed is None or not same_my_bangumi_account(feed.url, account_rss_url):
+            return False
+        if await BangumiRepository(session).is_merged_loser(row.id):
+            return False
+    seen = {*ids, *command.local["others"]}
+    return all(
+        row.bangumi_id in seen
+        for row in await _mikan_unsubscribe_rows(session, command.mikan_bangumi_id, command.mikan_subgroup_id)
+    )
+
+
+# ------------------------------------------------------- finishing what is open
+
+
+async def finish_commands(session: AsyncSession, account: MikanAccountClient) -> None:
+    """Finish the commands no request is working on any more, by what Mikan
+    shows this login now (module docstring). What Mikan does not say, and
+    what a file operation still holds, waits for the next call."""
+    login_id = account.login_id
+    async with serialized(session):
+        waiting = [
+            command for command in await MikanCommandRepository(session).list()
+            if command.login_id == login_id and command.id not in _running
+            and not (_drops_files(command) and await held_answer(session, _card_ids(command)))
+        ]
+        await session.commit()
+    for command in waiting:
+        try:
+            await _finish(session, account, command)
+        except (MikanAccountError, ServiceError) as exc:
+            code = exc.code if isinstance(exc, MikanAccountError) else exc.error_code
+            logger.info("[Subscription] Mikan command %s of show %s: %s", command.id, command.mikan_bangumi_id, code)
+
+
+async def _finish(session: AsyncSession, account: MikanAccountClient, command: OpenCommand) -> None:
+    """Compare what the owner wanted with what Mikan shows now."""
+    asked_at = _now()
+    subscribed = await account.subscription_of(
+        command.mikan_bangumi_id, command.mikan_subgroup_id, login_id=command.login_id)
+    if subscribed is None:
+        return
+    if subscribed == (command.wanted is MikanWanted.SUBSCRIBED):
+        await _do_here(session, account, command)
+        logger.info("[Subscription] Mikan had %s show %s; finished here", command.wanted.value, command.mikan_bangumi_id)
+    elif command.sent_at is None or command.sent_at <= asked_at - NEVER_DONE_AFTER:
+        async with serialized(session):
+            await MikanCommandRepository(session).close(command.id)
+            await session.commit()
+        logger.info("[Subscription] Mikan never %s show %s; given up", command.wanted.value, command.mikan_bangumi_id)
+
+
+async def open_commands(session: AsyncSession, account: MikanAccountClient) -> list[dict[str, Any]]:
+    """What the owner asked of Mikan and is not finished, for the WebUI.
+    ``finishes_itself``: AutoBangumi goes on without the owner; False: the
+    login it was asked under is gone or does not work, so the owner's next
+    choice for the show ends it."""
+    login_id = account.login_id if account.snapshot().state == "logged_in" else None
+    commands = await MikanCommandRepository(session).list()
+    found = []
+    for command in commands:
+        series = await SeriesRepository(session).get_by_mikan_id(command.mikan_bangumi_id)
+        found.append({
+            "mikan_bangumi_id": command.mikan_bangumi_id,
+            "subgroup_id": command.mikan_subgroup_id,
+            "title": series.canonical_title if series is not None else None,
+            "wanted": command.wanted.value,
+            "bangumi_ids": _card_ids(command),
+            "finishes_itself": command.login_id == login_id,
+        })
+    return found
 
 
 async def unsubscribe_shown(session: AsyncSession, bangumi_id: int) -> Optional[Shown]:
@@ -596,75 +822,22 @@ async def unsubscribe_card(
     or a shared feed). ``shown``: the card (and its feed, for a feed
     source) as the owner's page showed it; nothing is sent to Mikan and
     nothing changes unless it is still that (``services/shown.py``)."""
-    arrived = _arrived()
-    source = await describe_source(session, bangumi_id)
-    if source is None:
-        raise _not_found(bangumi_id)
-    bangumi_repo = BangumiRepository(session)
-    if await bangumi_repo.is_merged_loser(bangumi_id):
-        raise ServiceError(
-            409, "merged_loser",
-            "This bangumi was merged into another one; unsubscribe that one, or undo the merge first.",
-            "这部番已合并到其他番剧，请对合并后的番剧取消订阅，或先撤销合并。",
-        )
-    if not keep_bangumi and (held := await held_answer(session, [bangumi_id])):
-        # Dropping the card deletes its files: never while an operation
-        # still moves them, and nothing is sent to Mikan.
-        raise _held(held)
-    row = await bangumi_repo.get_by_id(bangumi_id)
-    if row.deleted and row.mikan_subgroup_id is not None:
-        enabled = await bangumi_repo.get_by_series_and_subgroup(row.series_id, row.mikan_subgroup_id)
-        if enabled is not None:
-            raise ServiceError(
-                409, "enabled_duplicate",
-                "Another, enabled card downloads this show; unsubscribe on that card.",
-                "另一张启用中的卡片在追这部番，请在那张卡片上取消订阅。",
-                {"bangumi_id": enabled.id},
-            )
-    identity = CardIdentity.of(row)
-
-    if source.kind == SourceKind.MIKAN_AGGREGATE:
-        ticket = _account_gate(account, source.feed_url)
-        mikan_bangumi_id, subgroup_id = source.mikan_bangumi_id, source.mikan_subgroup_id
-        if not (mikan_bangumi_id and subgroup_id) and manual_mikan_url:
-            parsed = parse_canonical_bangumi_url(manual_mikan_url)
-            if parsed is None:
-                raise ServiceError(
-                    422, "invalid_mikan_url",
-                    "Paste a Mikan URL of the form https://mikanani.me/Home/Bangumi/<id>#<subgroup>.",
-                    "请贴上 https://mikanani.me/Home/Bangumi/<id>#<字幕组> 格式的 Mikan 链接。",
-                )
-            mikan_bangumi_id = mikan_bangumi_id or parsed[0]
-            subgroup_id = subgroup_id or parsed[1]
-        if not (mikan_bangumi_id and subgroup_id):
-            raise ServiceError(
-                422, "mikan_ids_missing",
-                "Cannot tell which Mikan bangumi and subgroup this is; paste its Mikan URL.",
-                "无法确定对应的 Mikan 番剧与字幕组，请贴上它的 Mikan 链接。",
-            )
-        # Nothing goes to Mikan unless the page shows the card as it is. A
-        # feed source checks in its own turn (``_stop_feed``), after telling
-        # the owner which cards share the feed.
-        async with serialized(session):
+    async with serialized(session):
+        source, identity = await _card_to_unsubscribe(session, bangumi_id, keep_bangumi)
+        command = None
+        if source.kind == SourceKind.MIKAN_AGGREGATE:
+            login_id = _login_for(account, source.feed_url)
+            mikan_bangumi_id, subgroup_id = _mikan_target(source, manual_mikan_url)
             await shown_check.require(session, shown, cards=[bangumi_id])
-        await session.commit()
-        remote = "unsubscribed"
-        intent = _Intent.new(mikan_bangumi_id, arrived)
-        async with _one_show(mikan_bangumi_id):
-            if not intent.latest():
-                raise _superseded("skipped")
-            try:
-                await account.unsubscribe_bangumi(mikan_bangumi_id, subgroup_id, epoch=ticket.epoch)
-            except MikanAccountError as exc:
-                raise remote_error(exc, sent=True) from None
-            if not ticket.still_current(account):
-                raise _login_changed(remote)
-            left = await _act_for_account(session, account, identity, ticket, keep_bangumi, remote, intent=intent)
-        if keep_bangumi:
-            local = {"kept_bangumi_ids": [bangumi_id], "deleted_bangumi_ids": []}
-        else:
-            local = {"kept_bangumi_ids": [], "deleted_bangumi_ids": [bangumi_id], **left.data()}
-        return {"kind": source.kind.value, "remote": remote, "rss_deleted": False, **local}
+            command = await _ask_unsubscribe(
+                session, login_id=login_id, mikan_bangumi_id=mikan_bangumi_id, subgroup_id=subgroup_id,
+                keep_bangumi=keep_bangumi, targets=[bangumi_id])
+
+    # A feed source checks what the page showed in its own turn
+    # (``_stop_feed``), after telling the owner which cards share the feed.
+    if command is not None:
+        done = await _send_and_finish(session, account, command)
+        return {"kind": source.kind.value, "remote": command.wanted.value, "rss_deleted": False, **done}
 
     if source.kind in (SourceKind.SINGLE_RSS, SourceKind.SHARED_RSS):
         if source.kind == SourceKind.SHARED_RSS and not (confirm_shared_rss and confirmed_bangumi_keys):
@@ -690,6 +863,60 @@ async def unsubscribe_card(
         "这部番没有对应的 RSS，没有可取消的订阅。",
         {"kind": source.kind.value},
     )
+
+
+async def _card_to_unsubscribe(
+    session: AsyncSession, bangumi_id: int, keep_bangumi: bool
+) -> tuple[SubscriptionSource, CardIdentity]:
+    """The card and its source, unless this card cannot be unsubscribed
+    now, whatever feeds it."""
+    source = await describe_source(session, bangumi_id)
+    if source is None:
+        raise _not_found(bangumi_id)
+    bangumi_repo = BangumiRepository(session)
+    if await bangumi_repo.is_merged_loser(bangumi_id):
+        raise ServiceError(
+            409, "merged_loser",
+            "This bangumi was merged into another one; unsubscribe that one, or undo the merge first.",
+            "这部番已合并到其他番剧，请对合并后的番剧取消订阅，或先撤销合并。",
+        )
+    if not keep_bangumi and (held := await held_answer(session, [bangumi_id])):
+        # Dropping the card deletes its files: never while an operation
+        # still moves them, and nothing is sent to Mikan.
+        raise _held(held)
+    row = await bangumi_repo.get_by_id(bangumi_id)
+    if row.deleted and row.mikan_subgroup_id is not None:
+        enabled = await bangumi_repo.get_by_series_and_subgroup(row.series_id, row.mikan_subgroup_id)
+        if enabled is not None:
+            raise ServiceError(
+                409, "enabled_duplicate",
+                "Another, enabled card downloads this show; unsubscribe on that card.",
+                "另一张启用中的卡片在追这部番，请在那张卡片上取消订阅。",
+                {"bangumi_id": enabled.id},
+            )
+    return source, CardIdentity.of(row)
+
+
+def _mikan_target(source: SubscriptionSource, manual_mikan_url: Optional[str]) -> tuple[int, int]:
+    """The show and subgroup to unsubscribe on Mikan."""
+    mikan_bangumi_id, subgroup_id = source.mikan_bangumi_id, source.mikan_subgroup_id
+    if not (mikan_bangumi_id and subgroup_id) and manual_mikan_url:
+        parsed = parse_canonical_bangumi_url(manual_mikan_url)
+        if parsed is None:
+            raise ServiceError(
+                422, "invalid_mikan_url",
+                "Paste a Mikan URL of the form https://mikanani.me/Home/Bangumi/<id>#<subgroup>.",
+                "请贴上 https://mikanani.me/Home/Bangumi/<id>#<字幕组> 格式的 Mikan 链接。",
+            )
+        mikan_bangumi_id = mikan_bangumi_id or parsed[0]
+        subgroup_id = subgroup_id or parsed[1]
+    if not (mikan_bangumi_id and subgroup_id):
+        raise ServiceError(
+            422, "mikan_ids_missing",
+            "Cannot tell which Mikan bangumi and subgroup this is; paste its Mikan URL.",
+            "无法确定对应的 Mikan 番剧与字幕组，请贴上它的 Mikan 链接。",
+        )
+    return mikan_bangumi_id, subgroup_id
 
 
 # ------------------------------------------------------------ Mikan page side
@@ -751,64 +978,20 @@ async def mikan_subscribe(
     this account's MyBangumi feed (the owner changed their mind). Only the
     cards it revives change: an enabled card of the show another feed
     downloads stays as it is (``skipped_bangumi_ids``)."""
-    arrived = _arrived()
-    await session.commit()
-    ticket = _Ticket.now(account)
-    intent = _Intent.new(mikan_bangumi_id, arrived)
-    remote = "subscribed"
-    async with _one_show(mikan_bangumi_id):
-        if not intent.latest():
-            raise _superseded("skipped")
-        try:
-            await account.subscribe_bangumi(mikan_bangumi_id, subgroup_id, language, epoch=ticket.epoch)
-        except MikanAccountError as exc:
-            raise remote_error(exc, sent=True) from None
-        if not ticket.still_current(account):
-            raise _login_changed(remote)
-        # Everything local is one change: the feed is chosen here, inside
-        # it, never from a read before the wait (an edit may have moved it
-        # to another account meanwhile).
-        async with serialized(session):
-            _still_yours(account, ticket, intent, remote)
-            # The same login as the subscribe: it may have learned its
-            # MyBangumi URL.
-            rss_url = account.snapshot().my_bangumi_rss_url
-            feed = bound_feed(await my_bangumi_feeds(session), rss_url)
-            feed_id = feed.id if feed is not None else None
-            skipped: list[int] = []
-            series = await SeriesRepository(session).get_by_mikan_id(mikan_bangumi_id)
-            if series is not None:
-                revived = set(await revive_for_subscribe(
-                    session, series.id, subgroup_id, rss_id=feed_id, group_name=subgroup_name,
-                    rss_link_of=lambda sg: build_season_rss_url(mikan_bangumi_id, sg),
-                ))
-                feeds = {f.id: f for f in await RSSRepository(session).get_all()}
-                for row in await BangumiRepository(session).list_by_series(series.id):
-                    if subgroup_id not in (None, row.mikan_subgroup_id):
-                        continue
-                    own = feeds.get(row.rss_id)
-                    foreign = (
-                        own is not None and is_my_bangumi_url(own.url)
-                        and not same_my_bangumi_account(own.url, rss_url)
-                    )
-                    if row.id in revived:
-                        if foreign:
-                            # Another account's MyBangumi feed must not
-                            # download what this account subscribed.
-                            row.rss_id = None
-                    elif foreign and not row.deleted:
-                        skipped.append(row.id)
-                await session.commit()
-            refresh_rss_id = feed_id if feed is not None and feed.enabled else None
+    async with serialized(session):
+        login_id, _ = _login_of(account)
+        series = await SeriesRepository(session).get_by_mikan_id(mikan_bangumi_id)
+        tombstones = await revivable(session, series.id, subgroup_id) if series is not None else {}
+        command = await _ask(
+            session, login_id=login_id, mikan_bangumi_id=mikan_bangumi_id, mikan_subgroup_id=subgroup_id,
+            wanted=MikanWanted.SUBSCRIBED,
+            local={"group_name": subgroup_name, "cards": _seen(tombstones.values())})
+    done = await _send_and_finish(session, account, command, language)
+    refresh_rss_id = done.pop("refresh_rss_id")
     scheduled = bool(trigger_refresh and refresh_rss_id is not None)
     if scheduled:
         schedule_feed_refresh(refresh_rss_id)
-    return {
-        "remote": remote,
-        "aggregate_rss_id": feed_id,
-        "refresh_scheduled": scheduled,
-        "skipped_bangumi_ids": skipped,
-    }
+    return {"remote": command.wanted.value, "refresh_scheduled": scheduled, **done}
 
 
 async def _mikan_unsubscribe_rows(
@@ -840,59 +1023,21 @@ async def mikan_unsubscribe(
     shown: Optional[Shown],
 ) -> dict[str, Any]:
     """Unsubscribe on Mikan, then handle the rules this account's MyBangumi
-    feed built for it, one card per change. Single-feed rules, and rules of
+    feed built for it, all in one change. Single-feed rules, and rules of
     another account's MyBangumi feed, are left alone
     (``skipped_bangumi_ids``). ``shown``: the show's cards as the Mikan
     page showed them (``mikan_unsubscribe_cards``); nothing is sent and
     nothing changes unless they are still those."""
-    arrived = _arrived()
     async with serialized(session):
-        await shown_check.require(
-            session, shown, cards=await mikan_unsubscribe_cards(session, mikan_bangumi_id, subgroup_id),
-        )
-    await session.commit()
-    ticket = _Ticket.now(account)
-    account_rss_url = ticket.rss_url
-    intent = _Intent.new(mikan_bangumi_id, arrived)
-    remote = "unsubscribed"
-    async with _one_show(mikan_bangumi_id):
-        if not intent.latest():
-            raise _superseded("skipped")
-        try:
-            await account.unsubscribe_bangumi(mikan_bangumi_id, subgroup_id, epoch=ticket.epoch)
-        except MikanAccountError as exc:
-            raise remote_error(exc, sent=True) from None
-        if not ticket.still_current(account):
-            raise _login_changed(remote)
-
-        async with serialized(session):
-            _still_yours(account, ticket, intent, remote)
-            repo = BangumiRepository(session)
-            rows = await _mikan_unsubscribe_rows(session, mikan_bangumi_id, subgroup_id)
-            await shown_check.require(session, shown, cards=[row.bangumi_id for row in rows], remote=remote)
-            targets = [row.bangumi_id for row in rows if same_my_bangumi_account(row.rss_url, account_rss_url)]
-            skipped = [row.bangumi_id for row in rows if row.bangumi_id not in targets]
-            identities = {
-                bangumi_id: CardIdentity.of(row)
-                for bangumi_id, row in (await repo.get_by_ids(targets)).items()
-            }
-            await session.commit()
-        done: list[int] = []
-        changed: list[int] = []
-        left = Left()
-        for target in targets:
-            progress = {"done_bangumi_ids": list(done), "pending_bangumi_ids": [t for t in targets if t not in done]}
-            try:
-                left += await _act_for_account(
-                    session, account, identities[target], ticket, keep_bangumi, remote, progress, intent
-                )
-            except ServiceError as exc:
-                if exc.error_code != "local_changed" or not ticket.still_current(account):
-                    raise
-                changed.append(target)
-                continue
-            done.append(target)
-    result = {"remote": remote, "skipped_bangumi_ids": skipped, "changed_bangumi_ids": changed}
-    if keep_bangumi:
-        return {**result, "kept_bangumi_ids": done, "deleted_bangumi_ids": []}
-    return {**result, "kept_bangumi_ids": [], "deleted_bangumi_ids": done, **left.data()}
+        rows = await _mikan_unsubscribe_rows(session, mikan_bangumi_id, subgroup_id)
+        await shown_check.require(session, shown, cards=[row.bangumi_id for row in rows])
+        login_id, rss_url = _login_of(account)
+        targets = [row.bangumi_id for row in rows if same_my_bangumi_account(row.rss_url, rss_url)]
+        if not keep_bangumi and (held := await held_answer(session, targets)):
+            raise _held(held)
+        command = await _ask_unsubscribe(
+            session, login_id=login_id, mikan_bangumi_id=mikan_bangumi_id, subgroup_id=subgroup_id,
+            keep_bangumi=keep_bangumi, targets=targets)
+    done = await _send_and_finish(session, account, command)
+    skipped = [row.bangumi_id for row in rows if row.bangumi_id not in targets]
+    return {"remote": command.wanted.value, "skipped_bangumi_ids": skipped, **done}

@@ -460,9 +460,10 @@ class TestAnOpInFlight:
         for name, files in (("delete_rule", False), ("delete_rule", True), ("disable_rule", True)):
             answer = await act(ow, name, card, files)
             assert (answer.status_code, answer.error_type) == (409, "op_in_flight"), (name, files)
-        with checked_entry("api: bury"):
-            buried = await bangumi_rules.bury_rule(ow.session, card)
-        assert (buried.status_code, buried.error_type) == (409, "op_in_flight")
+        with checked_entry("api: bury"), pytest.raises(download_removal.CardsHeld) as kept:
+            async with download_removal.removing(ow.session, [card]):
+                await bangumi_rules.bury_cards(ow.session, [card])
+        assert kept.value.answer.error_type == "op_in_flight"
         shown = await shown_now(ow.session, feeds=[feed])
         await ow.session.commit()
         with checked_entry("api: feeds"):

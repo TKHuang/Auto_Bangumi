@@ -70,25 +70,30 @@ _SENT = {
     UNREACHABLE: (
         502,
         "Mikan did not answer the change, so it may or may not have happened on Mikan; "
-        "nothing local was changed. Check the show on Mikan, then retry.",
-        "Mikan 没有回应这次变更，Mikan 那边可能已处理也可能没有；本地没有做任何改动。请在 Mikan 上确认后重试。",
+        "nothing local was changed yet. AutoBangumi keeps checking Mikan and finishes this by itself.",
+        "Mikan 没有回应这次变更，Mikan 那边可能已处理也可能没有；本地还没有做任何改动。"
+        "AutoBangumi 会继续查看 Mikan 的状态并自动处理完。",
     ),
     UNEXPECTED: (
         502,
         "Mikan did not confirm the change, so it may or may not have happened on Mikan; "
-        "nothing local was changed. Check the show on Mikan, then retry.",
-        "Mikan 没有确认这次变更，Mikan 那边可能已处理也可能没有；本地没有做任何改动。请在 Mikan 上确认后重试。",
+        "nothing local was changed yet. AutoBangumi keeps checking Mikan and finishes this by itself.",
+        "Mikan 没有确认这次变更，Mikan 那边可能已处理也可能没有；本地还没有做任何改动。"
+        "AutoBangumi 会继续查看 Mikan 的状态并自动处理完。",
     ),
 }
 
 
-def remote_error(exc: MikanAccountError, *, sent: bool = False, **data: Any) -> ServiceError:
-    """The WebUI's answer for a Mikan failure. ``sent``: the request was a
-    subscription change, so a missing or unconfirmed answer leaves Mikan's
-    side unknown."""
-    table = {**_REMOTE, **_SENT} if sent else _REMOTE
+def remote_error(exc: MikanAccountError, *, unknown: bool = False, **data: Any) -> ServiceError:
+    """The WebUI's answer for a Mikan failure. ``unknown``: a subscription
+    change was sent, now or earlier, and nobody knows whether Mikan made
+    it."""
+    table = {**_REMOTE, **_SENT} if unknown else _REMOTE
     status, en, zh = table.get(exc.code, _REMOTE[UNEXPECTED])
     detail = {"mikan_status": exc.status} if exc.status is not None else {}
-    if sent and exc.code in _SENT:
+    if unknown:
         detail["remote_state"] = "unknown"
+        if exc.code not in _SENT:
+            en += " Whether Mikan made your earlier change of this show is still not known."
+            zh += "你之前对这部番的变更 Mikan 是否已处理，目前仍不清楚。"
     return ServiceError(status, exc.code, en, zh, {**detail, **data})

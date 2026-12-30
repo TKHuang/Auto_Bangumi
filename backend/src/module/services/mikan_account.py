@@ -12,14 +12,14 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from module.concurrency.mutation import serialized
 from module.mikan.account_client import (
-    AccountSnapshot,
+    LOGIN_REQUIRED,
     MikanAccountClient,
     MikanAccountError,
 )
 from module.mikan.session_store import mask_my_bangumi_url, token_tail
 from module.repositories.rss import RSSRepository
 from module.services.mikan_errors import ServiceError, remote_error
-from module.services.subscription import bound_feed, my_bangumi_feeds
+from module.services.subscription import bound_feed, my_bangumi_feeds, open_commands
 
 logger = logging.getLogger(__name__)
 
@@ -28,10 +28,6 @@ _BOUND_FEED_NAME = "Mikan 我的番组"
 
 async def account_status(session: AsyncSession, account: MikanAccountClient) -> dict[str, Any]:
     snap = account.snapshot()
-    return await _status_json(session, snap)
-
-
-async def _status_json(session: AsyncSession, snap: AccountSnapshot) -> dict[str, Any]:
     feed = None
     if snap.state != "logged_out":
         feed = bound_feed(await my_bangumi_feeds(session), snap.my_bangumi_rss_url)
@@ -48,6 +44,7 @@ async def _status_json(session: AsyncSession, snap: AccountSnapshot) -> dict[str
             if feed is not None
             else None
         ),
+        "open_commands": await open_commands(session, account),
     }
 
 
@@ -68,25 +65,25 @@ def _credentials(body: Any) -> tuple[str, str]:
 async def login(session: AsyncSession, account: MikanAccountClient, body: Any) -> dict[str, Any]:
     username, password = _credentials(body)
     try:
-        snap = await account.login(username, password)
+        await account.login(username, password)
     except MikanAccountError as exc:
         raise remote_error(exc) from None
     finally:
         del password
-    return await _status_json(session, snap)
+    return await account_status(session, account)
 
 
 async def test(session: AsyncSession, account: MikanAccountClient) -> dict[str, Any]:
     try:
-        snap = await account.verify()
+        await account.verify()
     except MikanAccountError as exc:
         raise remote_error(exc, account=await account_status(session, account)) from None
-    return await _status_json(session, snap)
+    return await account_status(session, account)
 
 
 async def logout(session: AsyncSession, account: MikanAccountClient) -> dict[str, Any]:
     account.logout()
-    return await _status_json(session, account.snapshot())
+    return await account_status(session, account)
 
 
 async def bind_rss(session: AsyncSession, account: MikanAccountClient) -> dict[str, Any]:
@@ -94,10 +91,10 @@ async def bind_rss(session: AsyncSession, account: MikanAccountClient) -> dict[s
     one already added. The token never leaves the backend. Only while the
     login the URL came from is still logged in when the change runs: a
     logout or another login meanwhile adds nothing."""
-    epoch = account.epoch
+    login_id = account.login_id
     snap = account.snapshot()
-    if snap.state == "logged_out":
-        raise remote_error(MikanAccountError("mikan_login_required", ""))
+    if login_id is None:
+        raise remote_error(MikanAccountError(LOGIN_REQUIRED, ""))
     url: Optional[str] = snap.my_bangumi_rss_url
     if not url:
         try:
@@ -112,7 +109,7 @@ async def bind_rss(session: AsyncSession, account: MikanAccountClient) -> dict[s
         )
     rss_repo = RSSRepository(session)
     async with serialized(session):
-        if account.epoch != epoch or account.snapshot().state == "logged_out":
+        if account.login_id != login_id:
             raise ServiceError(
                 409, "local_changed",
                 "The Mikan login changed meanwhile; no feed was added. Reload and try again.",

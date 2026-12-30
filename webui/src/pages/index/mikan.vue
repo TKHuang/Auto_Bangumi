@@ -24,7 +24,7 @@ const { isMobile } = useBreakpointQuery();
 const router = useRouter();
 const message = useMessage();
 const account = useMikanAccountStore();
-const { status, state, boundRss, busy } = storeToRefs(account);
+const { status, state, boundRss, busy, openCommands } = storeToRefs(account);
 
 const catalog = ref<MikanCatalog | null>(null);
 const loading = ref(false);
@@ -134,6 +134,14 @@ watch(
   (now, before) => {
     if (before && (now[0] !== before[0] || now[1] !== before[1]))
       reloadQuietly();
+  }
+);
+
+// A change that was open is finished: both sides may read differently now.
+watch(
+  () => openCommands.value.length,
+  (now, before) => {
+    if (now < before && pageActive.value) reloadQuietly();
   }
 );
 
@@ -277,6 +285,8 @@ const showBanner = computed(
         </button>
       </span>
     </div>
+
+    <mikan-open-commands :commands="openCommands" />
 
     <div class="mp__toolbar">
       <div class="mp__row">

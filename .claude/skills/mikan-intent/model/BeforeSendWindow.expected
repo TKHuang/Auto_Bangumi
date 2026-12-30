@@ -1,0 +1,6 @@
+# "Mikan never did it" concluded while the POST can still be on its way:
+# Mikan does it later and the card never follows.
+Agree fail
+NoWrongLogin pass
+NoUnseenCardChanged pass
+LastClickHonored pass

@@ -403,6 +403,9 @@ _PAGE_RSS_RE = re.compile(r'<p class="bangumi-title">[\s\S]*?href="(/RSS/Bangumi
 _INFO_RE = re.compile(r'<p class="bangumi-info">([\s\S]*?)</p>')
 _HREF_RE = re.compile(r'href="([^"]+)"')
 _SUBGROUP_TEXT_RE = re.compile(r'<div class="subgroup-text" id="(\d+)">')
+_PAGE_CONTROL_RE = re.compile(r"<(?:a|button)[^>]*\bjs-subscribe_bangumi_page\b[^>]*>")
+_CONTROL_SHOW_RE = re.compile(r'data-bangumiid="(\d+)"')
+_CONTROL_SUBGROUP_RE = re.compile(r'data-subtitlegroupid="(\d*)"')
 
 
 def _info_value(raw: str) -> tuple[str, str, Optional[str]]:
@@ -410,6 +413,26 @@ def _info_value(raw: str) -> tuple[str, str, Optional[str]]:
     key, _, value = text.partition("：")
     href = _HREF_RE.search(raw)
     return key.strip(), value.strip(), _attr(href.group(1)) if href else None
+
+
+def subscription_on_page(html: str, bangumi_id: int, subgroup_id: Optional[int]) -> Optional[bool]:
+    """Whether a ``/Home/Bangumi/{id}`` page rendered logged in shows the
+    subgroup (None: the whole show, the button without a subgroup) as
+    subscribed; None when it has no control for it. A whole show with a
+    subgroup still subscribed is neither."""
+    controls: dict[str, bool] = {}
+    for tag in _PAGE_CONTROL_RE.findall(html or ""):
+        show, subgroup = _CONTROL_SHOW_RE.search(tag), _CONTROL_SUBGROUP_RE.search(tag)
+        if show and subgroup and int(show.group(1)) == bangumi_id:
+            controls[subgroup.group(1)] = "active" in _classes(tag)
+    if str(subgroup_id or "") not in controls:
+        return None
+    marked = {sub.subgroup_id for sub in parse_bangumi_page(html).subgroups if sub.mikan_subscribed}
+    if subgroup_id is not None:
+        return controls[str(subgroup_id)] or subgroup_id in marked
+    if controls[""]:
+        return True
+    return None if marked or any(controls.values()) else False
 
 
 def parse_bangumi_page(html: str) -> BangumiPage:

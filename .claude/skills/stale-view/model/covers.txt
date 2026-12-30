@@ -12,6 +12,7 @@ backend/src/module/services/mikan_catalog.py
 backend/src/module/services/relocate.py
 backend/src/module/services/rss_feeds.py
 backend/src/module/services/subscription.py
+backend/src/module/repositories/mikan_command.py
 backend/src/module/api/v1/bangumi.py
 backend/src/module/api/v1/mikan.py
 backend/src/module/api/v1/rss.py

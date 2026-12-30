@@ -19,6 +19,21 @@ export interface MikanAccountStatus {
   last_verified_at: string | null;
   last_error: string | null;
   bound_rss: { rss_id: number; name: string; enabled: boolean } | null;
+  open_commands: MikanOpenCommand[];
+}
+
+/** A subscribe or unsubscribe the owner asked for that is not finished yet. */
+export interface MikanOpenCommand {
+  mikan_bangumi_id: number;
+  /** null: the whole show. */
+  subgroup_id: number | null;
+  title: string | null;
+  wanted: 'subscribed' | 'unsubscribed';
+  /** The cards it changes once Mikan's side is known. */
+  bangumi_ids: number[];
+  /** False: its Mikan login is gone or does not work, so only the owner's
+   * next choice for the show ends it. */
+  finishes_itself: boolean;
 }
 
 export type SourceKind =
@@ -139,8 +154,8 @@ export interface MikanUnsubscribeResult {
   remote: 'unsubscribed';
   kept_bangumi_ids: number[];
   deleted_bangumi_ids: number[];
+  /** Cards that follow another account's MyBangumi feed. */
   skipped_bangumi_ids?: number[];
-  changed_bangumi_ids?: number[];
   /** What of the deleted cards' files is still on its way out. */
   left?: ApiSuccess;
 }
@@ -209,6 +224,9 @@ export type MikanErrorCode =
   | 'mikan_insecure_site'
   | 'mikan_account_mismatch'
   | 'local_changed'
+  | 'superseded'
+  | 'op_in_flight'
+  | 'relocating'
   | 'stale_view'
   | 'mikan_unreachable'
   | 'mikan_unexpected'
@@ -236,6 +254,11 @@ export interface MikanApiError {
   msg_zh: string;
   shared_bangumis?: SharedBangumi[];
   bangumi_id?: number;
-  /** A subscription change Mikan never confirmed: it may have happened. */
+  /** Nobody knows whether a subscription change was made: Mikan never
+   * confirmed it, or AutoBangumi's own answer was lost. */
   remote_state?: 'unknown';
+  /** What Mikan did before the failure. */
+  remote?: 'subscribed' | 'unsubscribed' | 'skipped';
+  /** The cards that still wait for the change here. */
+  pending_bangumi_ids?: number[];
 }

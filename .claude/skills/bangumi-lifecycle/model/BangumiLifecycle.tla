@@ -29,6 +29,10 @@
                       it; with none, add_feed and the collector create one
                       and the Mikan page leaves it to the refresh. An
                       enabled rule of the show changes nothing.
+                      mikan_subscribe picks the tombstone (revivable), asks
+                      Mikan, and brings it back (revive) in a later turn,
+                      which picks again and changes nothing when the pick
+                      differs (the steps between: mikan-intent).
                       SubscribeCheck picks what to do (revive which
                       tombstone, create, nothing), SubscribeWrite does it
      ActivatePending  services/bangumi_download.py activate_pending ->
@@ -58,7 +62,7 @@
      Unsubscribe      services/subscription.py unsubscribe_card and
                       mikan_unsubscribe of a Mikan aggregate rule with
                       keep_bangumi=False -> services/bangumi_rules.py
-                      bury_rule -> repositories/bangumi.py bury (deleted=True,
+                      bury_cards -> repositories/bangumi.py bury (deleted=True,
                       active=False: a hidden tombstone); unsubscribe_card
                       refuses a merged loser and a disabled card whose show
                       another card has on. Before it buried, it deleted
@@ -66,7 +70,7 @@
      UnsubscribeKeep  the same with keep_bangumi=True, and a single or
                       shared feed removed keeping its cards: the card keeps
                       its files, loses its feed and is disabled
-                      (repositories/bangumi.py stop_kept / stop_kept_many;
+                      (repositories/bangumi.py stop_kept_many;
                       deleted=True, pending_review=False), a tombstone the
                       refresh respects. Before, it only lost its feed and
                       kept downloading what another feed brought
@@ -76,7 +80,7 @@
                       year or offset that opens a RELOCATE op of the show
                       (services/relocate.py RelocateService.start); FinishMove
                       its commit or rollback. While it runs, HardDelete,
-                      Unsubscribe (bury_rule, and unsubscribe_card first),
+                      Unsubscribe (before Mikan is asked, and bury_cards),
                       Merge and Undo of the card answer 409 relocating
                       (services/download_removal.py held_answer, in their
                       queue turn); a disable that keeps the files and
@@ -120,7 +124,7 @@ CONSTANTS
     SameShow,                  \* rules sharing one Mikan identity
     EnableRefusesMergedLoser,  \* bangumi_rules.enable_rule: is_merged_loser -> 409
     RefreshSkipsDisabled,      \* rss_pipeline: a disabled rule is a tombstone
-    UnsubscribeBuries,         \* bury_rule keeps the row; FALSE: it was deleted
+    UnsubscribeBuries,         \* bury_cards keeps the row; FALSE: it was deleted
     SubscribeRevives,          \* revive_for_subscribe; FALSE: the tombstone stays
     UndoRefusesTakenShow,      \* undo refuses a show another shown card holds
     UnsubscribeKeepDisables,   \* a kept card is disabled; FALSE: only detached

@@ -105,13 +105,7 @@ export function filterGroups(
 
 /** What the WebUI offers after a failed Mikan call. */
 export type ErrorRemedy =
-  | 'login'
-  | 'retry'
-  | 'retry_local'
-  | 'confirm_shared'
-  | 'manual_url'
-  | 'open_enabled'
-  | 'none';
+  'login' | 'retry' | 'confirm_shared' | 'manual_url' | 'open_enabled' | 'none';
 
 export function remedyOf(err: MikanApiError): ErrorRemedy {
   switch (err.error_code) {
@@ -120,8 +114,6 @@ export function remedyOf(err: MikanApiError): ErrorRemedy {
     case 'mikan_site_changed':
     case 'mikan_account_mismatch':
       return 'login';
-    case 'local_failed':
-      return 'retry_local';
     case 'shared_rss_confirm_required':
       return 'confirm_shared';
     case 'mikan_ids_missing':
@@ -137,14 +129,15 @@ export function remedyOf(err: MikanApiError): ErrorRemedy {
   }
 }
 
-/** Error codes with their own wording in the WebUI's languages. */
+/** Error codes with their own wording in the WebUI's languages. What is
+ * known after a change Mikan did (`local_changed`, `local_failed`) differs
+ * from case to case: the server words those. */
 const WORDED = new Set([
   'mikan_login_required',
   'mikan_auth_failed',
   'mikan_site_changed',
   'mikan_insecure_site',
   'mikan_account_mismatch',
-  'local_changed',
   'superseded',
   'mikan_unreachable',
   'mikan_unexpected',
@@ -153,21 +146,25 @@ const WORDED = new Set([
   'invalid_mikan_url',
   'merged_loser',
   'enabled_duplicate',
-  'local_failed',
   'unsupported_source',
   'no_source',
 ]);
 
 /**
- * The i18n key for an error, or null to show the server's own message.
- * A failure with no answer at all reads as Mikan being out of reach.
+ * The i18n key for an error, or null to show the server's own message. An
+ * error without a code is not the route's answer: only what is not known can
+ * be said about it.
  */
 export function errorKey(err: MikanApiError): string | null {
-  if (err.remote_state === 'unknown') return 'mikan.errors.remote_unknown';
+  if (err.remote_state === 'unknown') {
+    if (!err.error_code) return 'mikan.errors.no_answer_change';
+    // The login is the owner's to fix; the server adds what is not known.
+    return remedyOf(err) === 'login' ? null : 'mikan.errors.remote_unknown';
+  }
   if (err.error_code && WORDED.has(err.error_code)) {
     return `mikan.errors.${err.error_code}`;
   }
-  if (err.status === 0) return 'mikan.errors.mikan_unreachable';
+  if (err.status === 0) return 'mikan.errors.no_answer';
   return null;
 }
 

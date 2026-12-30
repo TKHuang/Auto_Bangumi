@@ -78,7 +78,7 @@ class TestProgramStart:
         await _add_all_schedules()
 
         assert {call.kwargs['id'] for call in mock_scheduler.add_schedule.call_args_list} >= {
-            'rename', 'rss_refresh', 'enrichment_retry', 'cloud_status', 'jellyfin'
+            'rename', 'rss_refresh', 'enrichment_retry', 'cloud_status', 'mikan_commands', 'jellyfin'
         }
 
 

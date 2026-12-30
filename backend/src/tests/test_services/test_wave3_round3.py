@@ -59,7 +59,7 @@ async def _still_waiting(task: asyncio.Task) -> None:
 # ------------------------------------- F1: a re-subscribe and a merge undo
 
 
-async def test_f1_an_undo_sent_while_a_resubscribe_picks_its_card_waits_and_is_refused(db_session, account):
+async def test_f1_an_undo_sent_while_a_resubscribe_picks_its_card_waits_and_is_refused(db_session, account, site):
     history = await _merged_disabled_loser_and_buried_card(db_session)
     await _feed(db_session, 1, MY_BANGUMI, aggregate=True)
     await db_session.commit()
@@ -73,7 +73,7 @@ async def test_f1_an_undo_sent_while_a_resubscribe_picks_its_card_waits_and_is_r
 
     async def revive_reads_then_undo_is_sent(repo, *args, **kwargs):
         found = await read(repo, *args, **kwargs)
-        if args == (1, 371) and found is None and not undo:
+        if args == (1, 371) and found is None and (42, 371) in site.subscriptions and not undo:
             undo.append(asyncio.create_task(undo_in_other_session()))
             await _still_waiting(undo[0])
         return found

@@ -167,7 +167,7 @@ async def test_g3_a_logout_while_the_unsubscribe_waits_for_its_turn_keeps_the_fi
     await _rule(db_session, 1, rss_id=1, hashes=("a" * 40,))
     await db_session.commit()
     queued, proceed = asyncio.Event(), asyncio.Event()
-    act = subscription._act_for_account
+    act = subscription._do_here
 
     async def signal(*args, **kwargs):
         queued.set()
@@ -175,7 +175,7 @@ async def test_g3_a_logout_while_the_unsubscribe_waits_for_its_turn_keeps_the_fi
         return await act(*args, **kwargs)
 
     async with _other_session(db_session) as other:
-        with patch.object(subscription, "_act_for_account", signal):
+        with patch.object(subscription, "_do_here", signal):
             shown = await unsub_shown(other, 1)
             task = asyncio.create_task(subscription.unsubscribe_card(other, account, 1, keep_bangumi=False, shown=shown))
             await asyncio.wait_for(queued.wait(), 2)

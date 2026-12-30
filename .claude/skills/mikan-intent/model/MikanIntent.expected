@@ -1,4 +1,6 @@
 TypeOK pass
-NoStaleDelete pass
-NoWrongCardDeleted pass
+Agree pass
+NoWrongLogin pass
+NoUnseenCardChanged pass
 LastClickHonored pass
+NeverApart fail

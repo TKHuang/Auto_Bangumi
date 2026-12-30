@@ -10,6 +10,7 @@ from unittest.mock import AsyncMock, patch
 import httpx
 import pytest
 from sqlalchemy import select
+from sqlalchemy.exc import OperationalError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from module.concurrency.rss_lock import shared_rss_locks
@@ -17,6 +18,7 @@ from module.domain.models.bangumi import Bangumi
 from module.domain.models.merge_history import BangumiMergeHistory
 from module.domain.models.series import Series
 from module.domain.models.torrent import Torrent
+from module.repositories.bangumi import BangumiRepository
 from module.repositories.torrent import TorrentRepository
 from module.services import subscription
 from module.services.mikan_errors import ServiceError
@@ -366,19 +368,23 @@ async def test_moving_the_card_to_another_subgroup_keeps_the_old_one_stopped(db_
 # ------------------------------------------- P2: say what already happened
 
 
-async def test_a_mikan_page_unsubscribe_that_fails_midway_lists_what_is_done(db_session, account, site, downloader):
+async def test_a_mikan_page_unsubscribe_that_fails_midway_lists_what_is_open_and_is_finished_later(
+    db_session, account, site, downloader,
+):
+    """All cards of one unsubscribe change together or not at all, so a
+    failure at the second leaves the first as it was too."""
     site.subscriptions[(4031, None)] = 0
     await _feed(db_session, 1, MY_BANGUMI, aggregate=True)
     await _rule(db_session, 10, rss_id=1, hashes=("a" * 40,))
     await _rule(db_session, 11, rss_id=1, subgroup=615, hashes=("b" * 40,), series_id=10)
-    bury = subscription.bury_rule
+    bury = BangumiRepository.bury
 
-    async def bury_only_the_first(session, card, *args, **kwargs):
+    async def bury_only_the_first(repo, card):
         if card == 11:
-            raise RuntimeError("database is locked")
-        return await bury(session, card, *args, **kwargs)
+            raise OperationalError("UPDATE bangumi", {}, Exception("database is locked"))
+        return await bury(repo, card)
 
-    with patch.object(subscription, "bury_rule", bury_only_the_first), pytest.raises(ServiceError) as err:
+    with patch.object(BangumiRepository, "bury", bury_only_the_first), pytest.raises(ServiceError) as err:
         await subscription.mikan_unsubscribe(
             db_session, account, mikan_bangumi_id=4031, subgroup_id=None, keep_bangumi=False,
             shown=await mikan_shown(db_session, 4031, None),
@@ -386,8 +392,12 @@ async def test_a_mikan_page_unsubscribe_that_fails_midway_lists_what_is_done(db_
 
     assert err.value.error_code == "local_failed"
     assert err.value.data["remote"] == "unsubscribed"
-    assert err.value.data["done_bangumi_ids"] == [10]
-    assert err.value.data["pending_bangumi_ids"] == [11]
+    assert err.value.data["pending_bangumi_ids"] == [10, 11]
+    assert [(await _bangumi(db_session, i)).deleted for i in (10, 11)] == [False, False]
+
+    await subscription.finish_commands(db_session, account)
+
+    assert [(await _bangumi(db_session, i)).deleted for i in (10, 11)] == [True, True]
 
 
 # --------------------------------------- P1: a hash another card picks up

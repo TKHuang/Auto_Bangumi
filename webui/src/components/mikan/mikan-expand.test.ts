@@ -4,14 +4,21 @@ import { defineComponent, h } from 'vue';
 import { flushPromises, mount } from '@vue/test-utils';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import MikanExpand from './mikan-expand.vue';
+import MikanOpenCommands from './mikan-open-commands.vue';
 import { useMyI18n } from '@/hooks/useMyI18n';
-import type { MikanDetail, MikanSubgroup } from '#/mikan';
+import type {
+  MikanAccountStatus,
+  MikanDetail,
+  MikanOpenCommand,
+  MikanSubgroup,
+} from '#/mikan';
 
 localStorage.setItem('lang', 'en');
 await useMyI18n().ready;
 
 const detail = vi.fn();
 const unsubscribe = vi.fn();
+const accountStatus = vi.fn();
 const warning = vi.fn();
 
 vi.mock('@/api/mikan', () => ({
@@ -20,7 +27,7 @@ vi.mock('@/api/mikan', () => ({
     unsubscribe: (...a: unknown[]) => unsubscribe(...a),
     subscribe: vi.fn(),
     refreshFeed: vi.fn(),
-    status: vi.fn(() => new Promise(() => {})),
+    accountStatus: () => accountStatus(),
   },
 }));
 vi.mock('@/hooks/useMessage', () => ({
@@ -87,6 +94,21 @@ function show(id: number, title: string, group: string): MikanDetail {
   };
 }
 
+function open(over: Partial<MikanOpenCommand> = {}): MikanOpenCommand {
+  return {
+    mikan_bangumi_id: 1,
+    subgroup_id: 7,
+    title: 'Show 1',
+    wanted: 'unsubscribed',
+    bangumi_ids: [12],
+    finishes_itself: true,
+    ...over,
+  };
+}
+
+const status = (...open_commands: MikanOpenCommand[]) =>
+  ({ state: 'logged_in', open_commands }) as unknown as MikanAccountStatus;
+
 function deferred<T>() {
   let resolve!: (v: T) => void;
   const promise = new Promise<T>((r) => (resolve = r));
@@ -98,6 +120,7 @@ function mountExpand(mikanId: number) {
     props: { mikanId, accountState: 'logged_in', boundRssId: null },
     global: {
       plugins: [useMyI18n().i18n],
+      components: { MikanOpenCommands },
       stubs: {
         AbPopup: PopupStub,
         AbImage: true,
@@ -123,6 +146,7 @@ beforeEach(() => {
   setActivePinia(createPinia());
   detail.mockReset();
   unsubscribe.mockReset();
+  accountStatus.mockReset().mockResolvedValue(status());
   warning.mockReset();
 });
 
@@ -177,8 +201,7 @@ describe('mikan-expand opened on another show in the same row', () => {
       remote: 'unsubscribed',
       kept_bangumi_ids: [],
       deleted_bangumi_ids: [],
-      skipped_bangumi_ids: [12],
-      changed_bangumi_ids: [13],
+      skipped_bangumi_ids: [12, 13],
     });
 
     const wrapper = mountExpand(1);
@@ -190,6 +213,70 @@ describe('mikan-expand opened on another show in the same row', () => {
     expect(warning).toHaveBeenCalledTimes(1);
     expect(String(warning.mock.calls[0][0])).toContain('#12');
     expect(String(warning.mock.calls[0][0])).toContain('#13');
+  });
+});
+
+describe('mikan-expand with a change that is not finished', () => {
+  it('says which cards wait, and what Mikan did, when only Mikan is done', async () => {
+    detail.mockResolvedValue(show(1, 'Show 1', 'Group1'));
+    unsubscribe.mockRejectedValue({
+      status: 409,
+      error_code: 'op_in_flight',
+      msg_en: 'Mikan has unsubscribed the show, but its files still move.',
+      msg_zh: '',
+      remote: 'unsubscribed',
+      pending_bangumi_ids: [12, 13],
+    });
+    const wrapper = mountExpand(1);
+    await flushPromises();
+    accountStatus.mockResolvedValue(status(open()));
+
+    await wrapper.get('[data-testid="sub-chip-7"]').trigger('click');
+    await wrapper.get('[data-testid="confirm-unsubscribe"]').trigger('click');
+    await flushPromises();
+
+    const alert = wrapper.get('[role="alert"]').text();
+    expect(alert).toContain('Mikan has unsubscribed the show');
+    expect(alert).toContain('#12, #13');
+    const list = wrapper.get('[data-testid="mikan-open-commands"]').text();
+    expect(list).toContain('Show 1');
+    expect(list).toContain('Group1');
+    // Mikan's side changed: the panel and the page behind it read it again.
+    expect(detail).toHaveBeenCalledTimes(2);
+    expect(wrapper.emitted('changed')).toHaveLength(1);
+  });
+
+  it('lists only this show and reads it again once it is finished', async () => {
+    detail.mockResolvedValue(show(1, 'Show 1', 'Group1'));
+    const wrapper = mountExpand(1);
+    const account = useMikanAccountStore();
+    account.status = status(open(), open({ mikan_bangumi_id: 2, title: 'B' }));
+    await flushPromises();
+    const list = wrapper.get('[data-testid="mikan-open-commands"]');
+    expect(list.findAll('li')).toHaveLength(1);
+    expect(detail).toHaveBeenCalledTimes(1);
+
+    account.status = status(open({ mikan_bangumi_id: 2, title: 'B' }));
+    await flushPromises();
+
+    expect(wrapper.find('[data-testid="mikan-open-commands"]').exists()).toBe(
+      false
+    );
+    expect(detail).toHaveBeenCalledTimes(2);
+  });
+
+  it('asks the owner when the login it needs is gone', async () => {
+    detail.mockResolvedValue(show(1, 'Show 1', 'Group1'));
+    const wrapper = mountExpand(1);
+    useMikanAccountStore().status = status(
+      open({ finishes_itself: false, subgroup_id: null, title: null })
+    );
+    await flushPromises();
+
+    const text = wrapper.get('[data-testid="mikan-open-commands"]').text();
+    expect(text).toContain('Mikan #1');
+    expect(text).toContain('Log in to Mikan');
+    expect(text).not.toContain('by itself;');
   });
 });
 

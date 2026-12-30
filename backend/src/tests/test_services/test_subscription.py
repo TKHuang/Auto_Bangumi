@@ -573,7 +573,7 @@ async def test_mikan_unsubscribe_handles_only_aggregate_rules(db_session, accoun
 
     assert result == {
         "remote": "unsubscribed", "kept_bangumi_ids": [], "deleted_bangumi_ids": [10],
-        "skipped_bangumi_ids": [], "changed_bangumi_ids": [],
+        "skipped_bangumi_ids": [],
     }
     assert await _shown_anywhere(db_session, 10) == []
     await _refresh(db_session, 1, "c" * 40)

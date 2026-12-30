@@ -1,6 +1,15 @@
 backend/src/module/services/subscription.py
 backend/src/module/services/mikan_account.py
+backend/src/module/repositories/mikan_command.py
+backend/src/module/scheduler/jobs/mikan_commands.py
+backend/src/module/domain/models/owed.py
 backend/src/module/mikan/account_client.py
+backend/src/module/mikan/session_store.py
+# What Mikan shows of a subgroup's subscription (`Look`).
+backend/src/module/mikan/catalog_parser.py
+# The card's version moves with every change that decides something.
+backend/src/module/domain/models/versioning.py
+backend/alembic/versions/0018_version_triggers.py
 # Ids are never reused.
 backend/alembic/versions/0017_ids_never_reused.py
 backend/src/module/domain/models/bangumi.py

@@ -19,6 +19,7 @@ from module.conf import VERSION, settings
 from module.scheduler.engine import ScheduleLookupError
 from module.scheduler.jobs.cloud_status import cloud_status_job
 from module.scheduler.jobs.enrichment_retry import enrichment_retry_job
+from module.scheduler.jobs.mikan_commands import mikan_commands_job
 from module.scheduler.jobs.rename import rename_job
 from module.scheduler.jobs.rss_refresh import rss_refresh_job
 from module.services.jellyfin import jellyfin_job
@@ -32,7 +33,7 @@ router = APIRouter(tags=["program"])
 # Global scheduler instance - will be set by main.py
 _scheduler: AsyncScheduler | None = None
 
-_SCHEDULE_IDS = ["rename", "rss_refresh", "enrichment_retry", "cloud_status", "jellyfin"]
+_SCHEDULE_IDS = ["rename", "rss_refresh", "enrichment_retry", "cloud_status", "mikan_commands", "jellyfin"]
 
 
 def set_scheduler(scheduler: AsyncScheduler) -> None:
@@ -75,6 +76,7 @@ async def _add_all_schedules() -> None:
     await scheduler.add_schedule(
         cloud_status_job, id="cloud_status", seconds=settings.program.rename_time
     )
+    await scheduler.add_schedule(mikan_commands_job, id="mikan_commands", seconds=60)
     await scheduler.add_schedule(jellyfin_job, id="jellyfin", seconds=60)
 
 

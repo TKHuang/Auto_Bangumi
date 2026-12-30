@@ -694,23 +694,11 @@ class BangumiRepository:
             counts.update((rss_id, count) for rss_id, count in result.all())
         return counts
 
-    async def stop_kept(self, id: int, version: int) -> bool:
-        """The user unsubscribed and kept the card: no feed feeds it and it
-        is disabled (a tombstone the refresh respects, shown as disabled),
-        with its torrents and files. A card waiting for review leaves the
-        review list for the disabled one, so it stays visible. Only when the
-        row is still at ``version``; False and nothing written otherwise."""
-        result = await self.session.execute(
-            update(Bangumi)
-            .where(Bangumi.id == id, Bangumi.version == version)
-            .values(rss_id=None, deleted=True, pending_review=False, version=Bangumi.version + 1)
-            .execution_options(synchronize_session=False)
-        )
-        return bool(result.rowcount)
-
     async def stop_kept_many(self, ids: Collection[int]) -> int:
-        """``stop_kept`` for every card of a feed the user removed keeping
-        them (their ``rss_id`` is already gone with the feed)."""
+        """The user unsubscribed and kept the cards: no feed feeds them and
+        they are disabled (tombstones the refresh respects, shown as
+        disabled), with their torrents and files. A card waiting for review
+        leaves the review list for the disabled one, so it stays visible."""
         if not ids:
             return 0
         result = await self.session.execute(

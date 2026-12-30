@@ -1,0 +1,5 @@
+# I3: the local half of an unsubscribe dropped the cards of its subgroup
+# without looking whether they changed while Mikan answered.
+TypeOK pass
+NoUnseenCardDeleted fail
+OldTabNeverDeletes pass

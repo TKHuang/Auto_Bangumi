@@ -26,7 +26,9 @@ A login, a logout and a re-login race: ``_epoch`` changes with every login
 the user makes and every logout, and nothing read under an older epoch is
 saved or sent again, so a logout always wins over a re-login in flight and
 a request that waited for a re-login is never repeated with another
-account's login.
+account's login. Callers name a login by its ``login_id``, which is in the
+session file and so holds across a restart: a subscribe, an unsubscribe and
+``subscription_of`` run only while that login is the saved one.
 
 Every request, with its automatic re-login and its one repeat, belongs to
 the site the settings named when it began: its HTTP client is bound to that
@@ -36,7 +38,11 @@ goes to another, and a re-login that ends after the site changed saves
 nothing.
 
 A subscribe or unsubscribe counts only when Mikan answers
-``{"success": true}``; any other answer is ``mikan_unexpected``.
+``{"success": true}``; any other answer is ``mikan_unexpected``. It is sent
+within ``SEND_LIMIT`` or not at all. After ``mikan_unreachable`` or
+``mikan_unexpected`` Mikan may still have made the change;
+``subscription_of`` reads whether it did. Any other error says Mikan did
+nothing.
 
 Nothing here logs or returns the password, a cookie or the MyBangumi token.
 """
@@ -56,6 +62,7 @@ from urllib.parse import urljoin, urlsplit, urlunsplit
 import httpx
 
 from module.concurrency.rate_limiter import RateLimiter
+from module.mikan.catalog_parser import subscription_on_page
 from module.mikan.session_store import MikanSession, MikanSessionStore
 
 logger = logging.getLogger(__name__)
@@ -73,10 +80,14 @@ _USER_AGENT = (
 )
 MAX_PAGE_BYTES = 4 * 1024 * 1024
 MAX_POSTER_BYTES = 5 * 1024 * 1024
+#: Seconds a subscribe or unsubscribe may take, the wait for the limiter and
+#: a re-login included.
+SEND_LIMIT = 60.0
 _LOGIN_PATH = "/Account/Login"
 _VERIFY_PATH = "/Account/Manage"
 _MAX_REDIRECTS = 4
 _UNREACHABLE_STATUSES = {403, 408, 425, 429}
+_CACHED = {"HIT", "STALE", "UPDATING", "REVALIDATED"}
 
 _FORM_TOKEN_RE = re.compile(
     r'<input[^>]*name="__RequestVerificationToken"[^>]*value="([^"]+)"', re.IGNORECASE
@@ -186,9 +197,22 @@ def rendered_logged_out(text: str) -> bool:
     logout form. A partial page (``ExpandBangumi``, the cover flow) has no
     header and is never taken for one."""
     text = text or ""
-    if 'id="logoutForm"' in text:
+    if rendered_logged_in(text):
         return False
     return 'data-target="#modal-login"' in text or looks_like_login_page(text)
+
+
+def rendered_logged_in(text: str) -> bool:
+    """True for a full Mikan page rendered for a logged-in visitor."""
+    return 'id="logoutForm"' in (text or "")
+
+
+def from_a_cache(response: httpx.Response) -> bool:
+    """A proxy answered with a page it kept, not Mikan."""
+    return (
+        response.headers.get("age", "0").strip() != "0"
+        or response.headers.get("cf-cache-status", "").strip().upper() in _CACHED
+    )
 
 
 def extract_my_bangumi_url(text: str, base_url: str) -> Optional[str]:
@@ -254,11 +278,19 @@ class MikanAccountClient:
         return self._base_url().rstrip("/")
 
     @property
-    def epoch(self) -> int:
-        """Which login the user made; changes with every login and logout.
-        A caller that checked the account takes it at the same time and
+    def login_id(self) -> Optional[str]:
+        """Which login the owner made is the saved one; None when logged
+        out. A caller that checked the account takes it at the same time,
         hands it to ``subscribe_bangumi`` / ``unsubscribe_bangumi``, and
         compares it again before it acts on Mikan's answer."""
+        session = self._store.load()
+        return session.login_id if session is not None else None
+
+    def _epoch_of(self, login_id: Optional[str]) -> int:
+        """The epoch of the caller's login (the saved one when None). Raises
+        when that login is not the saved one or cannot be used."""
+        if login_id is not None and self._require_session().login_id != login_id:
+            raise self._changed_login()
         return self._epoch
 
     def _on_bound_site(self, session: MikanSession) -> bool:
@@ -738,11 +770,47 @@ class MikanAccountClient:
         a new generation once Mikan answered (or failed to), so a page read
         while the change was in flight is not kept."""
         try:
-            response = await self._authed("POST", path, json_body=body, epoch=epoch)
+            async with asyncio.timeout(SEND_LIMIT):
+                response = await self._authed("POST", path, json_body=body, epoch=epoch)
             self._raise_for_status(response, path)
             return _json_body(response)
+        except TimeoutError:
+            raise MikanAccountError(UNREACHABLE, "Mikan did not answer the change in time") from None
         finally:
             self.generation += 1
+
+    async def subscription_of(
+        self, bangumi_id: int, subgroup_id: Optional[int], *, login_id: str
+    ) -> Optional[bool]:
+        """Whether the login ``login_id`` subscribes the subgroup (None: the
+        whole show) on Mikan now, read from the show's page rendered for that
+        login. None when the page does not say: it has no control for the
+        subgroup, was kept by a cache, or was not rendered logged in even
+        after a fresh login."""
+        epoch = self._epoch_of(login_id)
+        base = self.base_url()
+        path = f"/Home/Bangumi/{bangumi_id}"
+        for logged_in_again in (False, True):
+            response = await self._authed(
+                "GET", path, headers={"Cache-Control": "no-cache"}, epoch=epoch, base=base
+            )
+            self._raise_for_status(response, "the show's page")
+            if from_a_cache(response):
+                return None
+            if rendered_logged_in(response.text):
+                break
+            if logged_in_again or not rendered_logged_out(response.text):
+                return None
+            # Mikan serves the page to a dead cookie too, only logged out.
+            await self._relogin(self._require_session().cookies, epoch, base)
+        if epoch != self._epoch:
+            raise self._changed_login()
+        # A page the Mikan page kept from before this look may be older.
+        self.generation += 1
+        subscribed = subscription_on_page(response.text, bangumi_id, subgroup_id)
+        if subscribed:
+            await self._learn_my_bangumi_url(epoch)
+        return subscribed
 
     async def _learn_my_bangumi_url(self, epoch: int) -> None:
         """Mikan shows the MyBangumi link (on ``/Home/MyBangumi`` and ``/``)
@@ -764,11 +832,10 @@ class MikanAccountClient:
 
     async def subscribe_bangumi(
         self, bangumi_id: int, subgroup_id: Optional[int], language: int = 0,
-        *, epoch: Optional[int] = None,
+        *, login_id: Optional[str] = None,
     ) -> None:
-        """Sent only under the login of ``epoch`` (the caller's; now when
-        None)."""
-        epoch = self._epoch if epoch is None else epoch
+        """Sent only under the login ``login_id`` (the saved one when None)."""
+        epoch = self._epoch_of(login_id)
         body = await self._post_subscription(
             "/Home/SubscribeBangumi",
             {"BangumiID": bangumi_id, "SubtitleGroupID": subgroup_id, "Language": language},
@@ -781,16 +848,16 @@ class MikanAccountClient:
         await self._learn_my_bangumi_url(epoch)
 
     async def unsubscribe_bangumi(
-        self, bangumi_id: int, subgroup_id: Optional[int], *, epoch: Optional[int] = None
+        self, bangumi_id: int, subgroup_id: Optional[int], *, login_id: Optional[str] = None
     ) -> None:
         """Mikan answers success for a show the account does not subscribe
         too. Only ``{"success": true}`` counts: nothing local may change on
         an answer that does not say Mikan made the change. Sent only under
-        the login of ``epoch`` (the caller's; now when None)."""
+        the login ``login_id`` (the saved one when None)."""
         body = await self._post_subscription(
             "/Home/UnsubscribeBangumi",
             {"BangumiID": bangumi_id, "SubtitleGroupID": subgroup_id},
-            self._epoch if epoch is None else epoch,
+            self._epoch_of(login_id),
         )
         if not _confirmed(body):
             raise MikanAccountError(

@@ -1,0 +1,6 @@
+# I3: the local half looked at the card's id only, so an unsubscribe acted on
+# a card another tab had edited while Mikan answered.
+Agree pass
+NoWrongLogin pass
+NoUnseenCardChanged fail
+LastClickHonored pass

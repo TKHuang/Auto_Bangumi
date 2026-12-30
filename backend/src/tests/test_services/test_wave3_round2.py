@@ -23,6 +23,7 @@ from module.mikan.account_client import (
     is_secure_site,
 )
 from module.mikan.parser import build_canonical_bangumi_url
+from module.repositories.mikan_command import MikanCommandRepository
 from module.services import download_submit, subscription
 from module.services.download_removal import finish_downloader_removals
 from module.services.mikan_errors import ServiceError
@@ -83,7 +84,7 @@ async def test_n2_a_login_to_another_account_before_the_unsubscribe_is_sent_stop
     async def commit_then_switch():
         nonlocal switched
         await commit()
-        if not switched:
+        if not switched and await MikanCommandRepository(db_session).list():
             switched = True
             site.username = "second"
             await account.login("second", site.password)

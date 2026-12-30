@@ -31,6 +31,7 @@ _SECRET_PATTERNS = [
         re.IGNORECASE,
     ), r"\1***"),
     (re.compile(r"(\.AspNetCore\.[A-Za-z0-9_.\-]+=)[^;\s\"']+"), r"\1***"),
+    (re.compile(r"(mikan-login-)[0-9a-f]+"), r"\1***"),
 ]
 
 

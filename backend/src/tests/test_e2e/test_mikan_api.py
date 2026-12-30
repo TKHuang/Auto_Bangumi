@@ -165,7 +165,7 @@ def test_subscribe_and_unsubscribe_on_the_mikan_page(authed_client, site):
     assert resp.status_code == 200
     assert resp.json() == {
         "remote": "unsubscribed", "kept_bangumi_ids": [], "deleted_bangumi_ids": [],
-        "skipped_bangumi_ids": [], "changed_bangumi_ids": [],
+        "skipped_bangumi_ids": [],
     }
     assert site.subscriptions == {OTHER_SHOW: 0}
 

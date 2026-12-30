@@ -32,7 +32,7 @@ from module.services.collector import (
     RecreateRefused,
     SeasonCollectorService,
 )
-from module.services.download_removal import CardsHeld
+from module.services.download_removal import CardsHeld, removing
 from module.services.ledger_executor import LedgerExecutor
 from module.services.ledger_ops import Result
 from module.services.legacy_scope import approved_scope
@@ -675,8 +675,10 @@ class TestWhileItMoves:
         feed_id, url = feed.id, feed.url
         writes = len(ow.drive.write_calls)
         with checked_entry("relocate-test:file-deletes"):
-            buried = await bangumi_rules.bury_rule(ow.session, bangumi_id)
-            assert (buried.status_code, buried.error_type) == (409, "relocating"), buried
+            with pytest.raises(CardsHeld) as kept:
+                async with removing(ow.session, [bangumi_id]):
+                    await bangumi_rules.bury_cards(ow.session, [bangumi_id])
+            assert kept.value.answer.error_type == "relocating"
             shown = await shown_now(ow.session, feeds=[feed_id])
             with pytest.raises(CardsHeld):
                 await delete_feed(ow.session, feed_id, True, shown)

@@ -34,6 +34,9 @@ export function toMikanError(err: unknown): MikanApiError {
     msg_zh: body.msg_zh ?? e.msg_zh ?? '',
     shared_bangumis: body.shared_bangumis,
     bangumi_id: body.bangumi_id,
+    remote_state: body.remote_state,
+    remote: body.remote,
+    pending_bangumi_ids: body.pending_bangumi_ids,
   };
 }
 
@@ -42,6 +45,23 @@ async function call<T>(request: () => Promise<{ data: T }>): Promise<T> {
     return (await request()).data;
   } catch (err) {
     throw toMikanError(err);
+  }
+}
+
+/**
+ * `call` for a subscribe or unsubscribe. Without an answer of the route's own
+ * (the connection broke, or a proxy or a crash answered) the change may have
+ * been made all the same.
+ */
+async function change<T>(request: () => Promise<{ data: T }>): Promise<T> {
+  try {
+    return await call(request);
+  } catch (err) {
+    const error = err as MikanApiError;
+    if (!error.error_code && (error.status === 0 || error.status >= 500)) {
+      error.remote_state = 'unknown';
+    }
+    throw error;
   }
 }
 
@@ -117,7 +137,7 @@ export const apiMikan = {
     language: MikanLanguage;
     subgroup_name?: string;
   }) {
-    return call(() =>
+    return change(() =>
       axios.post<MikanSubscribeResult>(
         'api/v1/mikan/subscribe',
         { ...body, trigger_refresh: true },
@@ -132,7 +152,7 @@ export const apiMikan = {
     keep_bangumi: boolean;
     shown: Shown;
   }) {
-    return call(() =>
+    return change(() =>
       axios.post<MikanUnsubscribeResult>(
         'api/v1/mikan/unsubscribe',
         body,
@@ -151,7 +171,7 @@ export const apiMikan = {
   },
 
   unsubscribeCard(bangumiId: number, body: UnsubscribeCardBody) {
-    return call(() =>
+    return change(() =>
       axios.post<UnsubscribeCardResult>(
         `api/v1/bangumi/${bangumiId}/unsubscribe`,
         body,

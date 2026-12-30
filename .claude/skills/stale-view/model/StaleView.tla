@@ -19,6 +19,13 @@
 (* turn: other changes of the cards it held waited (the lane), but the    *)
 (* refresh could add a card to the feed, which went with it.              *)
 (*                                                                         *)
+(* An unsubscribe on Mikan has to wait for Mikan between two turns         *)
+(* (`services/subscription.py`): `AskMikan` is the first, which compares   *)
+(* the versions and writes them into the `mikan_command`; `MikanLocal` the *)
+(* later one that drops the cards. With `LaterTurnChecked` it compares     *)
+(* them again (`_as_the_owner_saw`) and else drops the command and nothing *)
+(* more; without it, a card changed or added while Mikan answered went.    *)
+(*                                                                         *)
 (* With qBittorrent such an edit is one queue turn with the same checks    *)
 (* (`services/show_edit.py`) and no move that holds the card.              *)
 (* With the file ledger a card edit of title, season, year or offset moves *)
@@ -44,6 +51,8 @@ CONSTANTS
     OneTurn,         \* the turn that checks the cards also deletes them
     LocationChecked, \* a location edit checks the version and the running move in its queue turn
     VersionRequired, \* a location edit that sends no version answers 409 stale_view
+    MikanAsked,      \* the page may be an unsubscribe on Mikan; no edit popup then (model size)
+    LaterTurnChecked, \* the local half of such an unsubscribe checks the cards again
     MaxIds,          \* ids ever made (never reused: migration 0017)
     MaxVer           \* versions a card may reach
 
@@ -55,6 +64,7 @@ VARIABLES
     nextId,    \* the id the next new card takes
     page,      \* the open dialog: [open, versions, seen]; seen = {<<id, ver>>}
     req,       \* the confirmed request: [phase, targets, seen, versions]
+    cmd,       \* the open Mikan command: [open, seen]
     wrong,     \* a card the owner did not see, or saw at another version, was deleted
     oldTabDel, \* a request without versions deleted something
     edit,      \* the edit popup: [open, id, ver, sent] (the card's version it read; sent: the request carries it)
@@ -62,8 +72,8 @@ VARIABLES
     staleMove, \* a move opened from a card state the popup did not show
     twice      \* a second move of a card opened while one ran
 
-vars == <<card, nextId, page, req, wrong, oldTabDel, edit, move, staleMove, twice>>
-moves == <<edit, move, staleMove, twice>>
+vars == <<card, nextId, page, req, cmd, wrong, oldTabDel, edit, move, staleMove, twice>>
+moves == <<cmd, edit, move, staleMove, twice>>
 
 OnFeed == {i \in Ids : card[i].st = "on"}
 Shown == {<<i, card[i].ver>> : i \in OnFeed}
@@ -77,6 +87,7 @@ Init ==
     /\ nextId = 3
     /\ page = [open |-> FALSE, versions |-> TRUE, seen |-> {}]
     /\ req = Idle
+    /\ cmd = [open |-> FALSE, seen |-> {}]
     /\ wrong = FALSE
     /\ oldTabDel = FALSE
     /\ edit = [open |-> FALSE, id |-> 1, ver |-> 0, sent |-> TRUE]
@@ -140,12 +151,31 @@ Delete ==
     /\ req' = Idle
     /\ UNCHANGED <<nextId, page>> /\ UNCHANGED moves
 
+(* The owner confirms an unsubscribe on Mikan: its first turn.           *)
+AskMikan ==
+    /\ MikanAsked /\ page.open /\ ~cmd.open
+    /\ page' = [page EXCEPT !.open = FALSE]
+    /\ cmd' = IF VersionChecked /\ ~(page.versions /\ page.seen = Shown)
+              THEN cmd                                                \* 409 stale_view
+              ELSE [open |-> TRUE, seen |-> page.seen]
+    /\ UNCHANGED <<card, nextId, req, wrong, oldTabDel, edit, move, staleMove, twice>>
+
+(* Mikan did it: the later turn, which also ends the command.            *)
+MikanLocal ==
+    /\ cmd.open
+    /\ cmd' = [open |-> FALSE, seen |-> {}]
+    /\ IF LaterTurnChecked /\ cmd.seen # Shown
+       THEN UNCHANGED <<card, wrong, oldTabDel>>                      \* 409 local_changed
+       ELSE Deletes(OnFeed, cmd.seen, TRUE)
+    /\ UNCHANGED <<nextId, page, req, edit, move, staleMove, twice>>
+
 (* The owner opens card 1's edit popup: it reads the card's version, and *)
 (* its request sends it back, or not (`withVersion`).                     *)
 OpenEdit(withVersion) ==
+    /\ ~MikanAsked
     /\ ~edit.open /\ card[1].st \in {"on", "off"}
     /\ edit' = [open |-> TRUE, id |-> 1, ver |-> card[1].ver, sent |-> withVersion]
-    /\ UNCHANGED <<card, nextId, page, req, wrong, oldTabDel, move, staleMove, twice>>
+    /\ UNCHANGED <<card, nextId, page, req, cmd, wrong, oldTabDel, move, staleMove, twice>>
 
 (* Apply of a new title, season, year or offset: the queue turn of       *)
 (* `update_rule` (`_is_stale`, then `RelocateService.start`).            *)
@@ -169,14 +199,14 @@ EditLocation ==
        ELSE /\ move' = opened
             /\ staleMove' = (staleMove \/ card[i].ver # edit.ver)
             /\ twice' = (twice \/ i \in Moving)
-    /\ UNCHANGED <<card, nextId, page, req, wrong, oldTabDel>>
+    /\ UNCHANGED <<card, nextId, page, req, cmd, wrong, oldTabDel>>
 
 (* The op commits: the rule takes its new location, the version moves.  *)
 CommitMove ==
     /\ move.active /\ move.id \notin Busy /\ card[move.id].ver < MaxVer
     /\ card' = [card EXCEPT ![move.id].ver = @ + 1]
     /\ move' = [move EXCEPT !.active = FALSE]
-    /\ UNCHANGED <<nextId, page, req, wrong, oldTabDel, edit, staleMove, twice>>
+    /\ UNCHANGED <<nextId, page, req, cmd, wrong, oldTabDel, edit, staleMove, twice>>
 
 Next ==
     \/ Open(TRUE) \/ Open(FALSE)
@@ -186,6 +216,7 @@ Next ==
     \/ \E i \in Ids : Edit(i) \/ OtherDelete(i)
     \/ Confirm
     \/ Delete
+    \/ AskMikan \/ MikanLocal
 
 Spec == Init /\ [][Next]_vars
 

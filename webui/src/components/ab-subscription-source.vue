@@ -21,6 +21,7 @@ const emit = defineEmits<{
 
 const { t } = useMyI18n();
 const router = useRouter();
+const account = useMikanAccountStore();
 
 const source = ref<SubscriptionSource | null>(null);
 const loading = ref(false);
@@ -48,6 +49,17 @@ watch(
     load();
   },
   { immediate: true }
+);
+
+/** What the owner asked of Mikan for this card that is not finished yet. */
+const openHere = computed(() =>
+  account.openCommands.filter((c) => c.bangumi_ids.includes(props.bangumiId))
+);
+watch(
+  () => openHere.value.length,
+  (now, before) => {
+    if (now < before) load();
+  }
 );
 
 const TAG: Record<SourceKind, 'primary' | 'active' | 'notify' | 'inactive'> = {
@@ -194,6 +206,8 @@ function onDone(result: UnsubscribeCardResult) {
       </template>
     </dl>
 
+    <mikan-open-commands :commands="openHere" class="source__open" />
+
     <ab-unsubscribe-dialog
       v-if="source"
       v-model:show="showDialog"
@@ -208,6 +222,10 @@ function onDone(result: UnsubscribeCardResult) {
 .source {
   padding: 2px 0;
   text-align: left;
+}
+
+.source__open {
+  margin-top: 6px;
 }
 
 .source__link {

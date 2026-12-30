@@ -1,0 +1,6 @@
+# C7 (2026-12-30): one choice per show. A subscribe of one subgroup replaced
+# the one of another, which Mikan had done and whose card stayed off.
+Agree fail
+NoWrongLogin pass
+NoUnseenCardChanged pass
+LastClickHonored pass

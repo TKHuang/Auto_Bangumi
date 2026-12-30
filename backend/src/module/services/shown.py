@@ -50,23 +50,15 @@ class Shown(BaseModel):
     cards: dict[int, int] = Field(default_factory=dict)
 
 
-def stale_view(missing: bool = False, remote: Optional[str] = None) -> ServiceError:
-    """409 ``stale_view``. ``remote``: what Mikan already did for this
-    request (it answered before the local step found the page stale)."""
+def stale_view(missing: bool = False) -> ServiceError:
+    """409 ``stale_view``."""
     if missing:
         en = "This page was loaded before AutoBangumi checked what it shows. Reload the page and try again."
         zh = "这个页面是旧版本载入的，无法确认画面内容。请重新整理页面后再试。"
-    elif remote is not None:
-        en = (f"Mikan {remote} the show, but the card changed while Mikan answered; nothing local "
-              "was changed. Reload and try again.")
-        zh = "Mikan 已处理这部番，但等待回应期间卡片已变更，本地未做任何改动。请重新整理后再试。"
     else:
         en = "What this page shows changed meanwhile; nothing was changed. Reload and try again."
         zh = "画面已过期：期间内容已变更，未做任何改动。请重新整理后再试。"
-    data: dict = {"error_type": STALE_VIEW}
-    if remote is not None:
-        data["remote"] = remote
-    return ServiceError(409, STALE_VIEW, en, zh, data)
+    return ServiceError(409, STALE_VIEW, en, zh, {"error_type": STALE_VIEW})
 
 
 async def _versions(session: AsyncSession, model, ids: Iterable[int]) -> dict[int, int]:
@@ -119,7 +111,6 @@ async def require(
     feeds: Iterable[int] = (),
     cards: Iterable[int] = (),
     change: FeedChange = "delete",
-    remote: Optional[str] = None,
     gone_ok: bool = False,
 ) -> Shown:
     """Inside the turn that acts: the rows a change of ``feeds`` and
@@ -128,7 +119,7 @@ async def require(
     ``gone_ok``: a shown row that no longer exists is left out (deleting
     it again changes nothing); every row there now must still be shown."""
     if shown is None:
-        raise stale_view(missing=True, remote=remote)
+        raise stale_view(missing=True)
     now = await shown_now(session, feeds=feeds, cards=cards, change=change)
     if gone_ok:
         shown = Shown(
@@ -136,7 +127,7 @@ async def require(
             cards={i: v for i, v in shown.cards.items() if i in now.cards},
         )
     if now != shown:
-        raise stale_view(remote=remote)
+        raise stale_view()
     return now
 
 

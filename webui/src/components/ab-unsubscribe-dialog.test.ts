@@ -1,6 +1,7 @@
 // @vitest-environment jsdom
 import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
+import { createPinia, setActivePinia } from 'pinia';
 import { defineComponent, h } from 'vue';
 import { flushPromises, mount } from '@vue/test-utils';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
@@ -20,6 +21,7 @@ function t(key: string, params: Record<string, unknown> = {}) {
 }
 
 const unsubscribeCard = vi.fn();
+const accountStatus = vi.fn();
 const push = vi.fn();
 const success = vi.fn();
 const info = vi.fn();
@@ -40,7 +42,10 @@ vi.mock('@/hooks/useMessage', () => ({
 }));
 vi.mock('vue-router', () => ({ useRouter: () => ({ push }) }));
 vi.mock('@/api/mikan', () => ({
-  apiMikan: { unsubscribeCard: (...a: unknown[]) => unsubscribeCard(...a) },
+  apiMikan: {
+    unsubscribeCard: (...a: unknown[]) => unsubscribeCard(...a),
+    accountStatus: () => accountStatus(),
+  },
 }));
 
 const PopupStub = defineComponent({
@@ -110,7 +115,9 @@ const submit = (w: ReturnType<typeof mountDialog>) =>
 
 describe('ab-unsubscribe-dialog', () => {
   beforeEach(() => {
+    setActivePinia(createPinia());
     unsubscribeCard.mockReset();
+    accountStatus.mockReset().mockResolvedValue({ state: 'logged_in' });
     push.mockReset();
     success.mockReset();
     info.mockReset();
@@ -274,5 +281,23 @@ describe('ab-unsubscribe-dialog', () => {
     expect(w.get('[role="alert"]').text()).toContain('Cannot reach Mikan');
     expect(submit(w).text()).toBe('Retry');
     expect(w.emitted('done')).toBeUndefined();
+  });
+
+  it('says what is not known, and reads what is open, when Mikan never confirmed', async () => {
+    unsubscribeCard.mockRejectedValue({
+      status: 502,
+      error_code: 'mikan_unreachable',
+      msg_en: '',
+      msg_zh: '',
+      remote_state: 'unknown',
+    });
+    const w = mountDialog(source());
+
+    await submit(w).trigger('click');
+    await flushPromises();
+
+    const alert = w.get('[role="alert"]').text();
+    expect(alert).toContain('may or may not have happened on Mikan');
+    expect(accountStatus).toHaveBeenCalledTimes(1);
   });
 });

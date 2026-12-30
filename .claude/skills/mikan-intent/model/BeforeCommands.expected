@@ -1,0 +1,6 @@
+# C7 (2026-12-30): the choice lived only in the request. After a restart, or
+# an answer that got lost, Mikan had done it and the card never followed.
+Agree fail
+NoWrongLogin pass
+NoUnseenCardChanged pass
+LastClickHonored pass

@@ -437,8 +437,8 @@ async def test_h3_an_unsubscribe_that_arrived_first_never_undoes_a_later_subscri
     db_session, account, site, downloader,
 ):
     """The owner unsubscribes from a card; while it still reads the card,
-    they subscribe the show again from another tab, and that finishes.
-    The earlier unsubscribe then sends nothing and deletes nothing."""
+    they subscribe the show again from another tab. The earlier unsubscribe
+    then sends nothing and deletes nothing."""
     await _feed(db_session, 1, MY_BANGUMI, aggregate=True)
     await _rule(db_session, 1, rss_id=1, hashes=("a" * 40,))
     site.subscriptions[(4031, 583)] = 0
@@ -458,13 +458,15 @@ async def test_h3_an_unsubscribe_that_arrived_first_never_undoes_a_later_subscri
         )
         await reading.wait()
         async with _other_session(db_session) as other:
-            answer = await subscription.mikan_subscribe(
+            newer = asyncio.create_task(subscription.mikan_subscribe(
                 other, account, mikan_bangumi_id=4031, subgroup_id=583, language=0, trigger_refresh=False,
-            )
+            ))
+            await asyncio.sleep(0.05)
+            release.set()
+            answer = await asyncio.wait_for(newer, 2)
             assert answer["remote"] == "subscribed", answer
-        release.set()
-        with pytest.raises(ServiceError) as superseded:
-            await asyncio.wait_for(older, 2)
+            with pytest.raises(ServiceError) as superseded:
+                await asyncio.wait_for(older, 2)
     assert superseded.value.error_code == "superseded"
     assert (4031, 583) in site.subscriptions
     card = await _bangumi(db_session, 1)

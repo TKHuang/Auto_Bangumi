@@ -17,6 +17,9 @@ response the login POST returns instead), ``responses`` (a response for a
 GET path, checked first) and ``on_post`` (called while Mikan handles a
 subscription POST). ``requests`` records every request, on any host.
 
+The page of show 4031 marks what ``subscriptions`` holds as subscribed, for
+a logged-in visitor only.
+
 ``/Home/ExpandEpisodeTable`` answers the table of the subgroup it is asked
 for: the trimmed real table for 583, the table the bangumi page shows for
 another subgroup of 4031, and an empty table for anything else.
@@ -194,6 +197,29 @@ class FakeMikan:
         )
         return text.replace("<body>", "<body>" + header, 1)
 
+    _SUBGROUP_CONTROL = re.compile(
+        r'<span class="subscribed"(?: style="display:none;")?>(已订阅</span>\s*<a class="[^"]*'
+        r'js-subscribe_bangumi_page)(?: active)?("[^>]*data-bangumiid="(\d+)" data-subtitlegroupid="(\d+)")'
+    )
+    _SHOW_CONTROL = re.compile(
+        r'(js-subscribe_bangumi_page)(?: active)?(" data-bangumiid="(\d+)" data-subtitlegroupid="")'
+    )
+
+    def _marked(self, text: str, logged_in: bool) -> str:
+        """The subscribe controls of a show's page as the account subscribes
+        them now."""
+        def on(show: str, subgroup: Optional[str]) -> bool:
+            return logged_in and (int(show), int(subgroup) if subgroup else None) in self.subscriptions
+
+        def subgroup(match: re.Match) -> str:
+            active = on(match[3], match[4])
+            hidden = "" if active else ' style="display:none;"'
+            return f'<span class="subscribed"{hidden}>{match[1]}{" active" if active else ""}{match[2]}'
+
+        text = self._SUBGROUP_CONTROL.sub(subgroup, text)
+        return self._SHOW_CONTROL.sub(
+            lambda match: f'{match[1]}{" active" if on(match[3], None) else ""}{match[2]}', text)
+
     def _page(self, request: httpx.Request) -> httpx.Response:
         path = request.url.path
         params = request.url.params
@@ -217,7 +243,8 @@ class FakeMikan:
             text = self._fixture("expand_bangumi_4031.html")
             return httpx.Response(200, text=text if logged_in else text.replace(" js-subscribed", ""))
         if path == "/Home/Bangumi/4031":
-            return httpx.Response(200, text=self._layout(self._fixture("bangumi_page_4031.html"), logged_in))
+            page = self._marked(self._fixture("bangumi_page_4031.html"), logged_in)
+            return httpx.Response(200, text=self._layout(page, logged_in))
         if path == "/Home/ExpandEpisodeTable":
             return httpx.Response(200, text=self.episode_table(
                 params.get("bangumiId"), params.get("subtitleGroupId")

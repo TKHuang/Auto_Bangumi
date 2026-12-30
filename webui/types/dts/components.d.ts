@@ -81,6 +81,7 @@ declare module 'vue' {
     MikanExpand: typeof import('./../../src/components/mikan/mikan-expand.vue')['default']
     MikanHealthBanner: typeof import('./../../src/components/dashboard/MikanHealthBanner.vue')['default']
     MikanKeepSwitch: typeof import('./../../src/components/mikan/mikan-keep-switch.vue')['default']
+    MikanOpenCommands: typeof import('./../../src/components/mikan/mikan-open-commands.vue')['default']
     RouterLink: typeof import('vue-router')['RouterLink']
     RouterView: typeof import('vue-router')['RouterView']
   }
@@ -157,6 +158,7 @@ declare global {
   const MikanExpand: typeof import('./../../src/components/mikan/mikan-expand.vue')['default']
   const MikanHealthBanner: typeof import('./../../src/components/dashboard/MikanHealthBanner.vue')['default']
   const MikanKeepSwitch: typeof import('./../../src/components/mikan/mikan-keep-switch.vue')['default']
+  const MikanOpenCommands: typeof import('./../../src/components/mikan/mikan-open-commands.vue')['default']
   const RouterLink: typeof import('vue-router')['RouterLink']
   const RouterView: typeof import('vue-router')['RouterView']
 }

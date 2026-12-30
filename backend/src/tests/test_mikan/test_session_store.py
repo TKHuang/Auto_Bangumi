@@ -16,6 +16,7 @@ def _session() -> MikanSession:
         username="owner",
         password="s3cret-pass",
         base_url="https://mikanani.me",
+        login_id="mikan-login-1",
         cookies={".AspNetCore.Identity.Application": "cookie-value-123"},
         my_bangumi_rss_url="https://mikanani.me/RSS/MyBangumi?token=abcdef123456",
         last_verified_at="2026-12-01T00:00:00+00:00",
