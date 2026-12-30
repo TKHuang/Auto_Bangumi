@@ -308,9 +308,10 @@ async def _resolve_completed_task_files(
     basename = task_file_name.rsplit("/", 1)[-1] if task_file_name else ""
     is_single_file = _name_has_download_file_extension(basename)
 
-    logger.info(
-        f"[PikPak] File detection: task_file_name='{task_file_name}', "
-        f"is_single_file={is_single_file}, save_path='{save_path}'"
+    # Every scan reads every completed task: at INFO these lines filled the log.
+    logger.debug(
+        "[PikPak] File detection: task_file_name='%s', is_single_file=%s, save_path='%s'",
+        task_file_name, is_single_file, save_path,
     )
 
     if task_file_name and is_single_file:
@@ -343,5 +344,5 @@ async def _resolve_completed_task_files(
     else:
         logger.info(f"[PikPak] No file_name, listing save_path: {save_path}")
         files = await fs.list_files_in_folder(save_path, raise_on_error)
-    logger.info(f"[PikPak] Task '{task.get('name')}': found {len(files)} files")
+    logger.debug("[PikPak] Task '%s': found %d files", task.get("name"), len(files))
     return files
