@@ -196,7 +196,7 @@ const files = computed(() => {
           )
         }}
       </div>
-      <div v-if="op.actions.includes('discard')">
+      <div v-if="op.actions.includes('discard') && !fromTrash">
         {{ $t('ledger.op.name_taken.choose') }}
       </div>
     </div>
@@ -235,6 +235,14 @@ const files = computed(() => {
           )
         }}
       </div>
+    </div>
+
+    <div
+      v-if="fromTrash && op.actions.includes('discard')"
+      class="lg-note"
+      data-testid="op-give-up"
+    >
+      {{ $t(`ledger.op.give_up.${fromTrash}`) }}
     </div>
 
     <dl class="lg-facts">
@@ -321,14 +329,23 @@ const files = computed(() => {
       <button
         v-if="op.actions.includes('discard') && !unconfirmed"
         type="button"
-        class="lg-choice lg-choice--danger"
-        :class="{ 'lg-choice--on': picked === 'discard' }"
+        class="lg-choice"
+        :class="{
+          'lg-choice--danger': !fromTrash,
+          'lg-choice--on': picked === 'discard',
+        }"
         :aria-pressed="picked === 'discard'"
         :disabled="running"
         data-testid="op-discard"
         @click="emit('answer', 'discard')"
       >
-        {{ $t('ledger.op.discard') }}
+        {{
+          $t(
+            fromTrash
+              ? `ledger.action.discard_${op.purpose}`
+              : 'ledger.op.discard'
+          )
+        }}
       </button>
       <button
         v-if="op.actions.includes('retry')"

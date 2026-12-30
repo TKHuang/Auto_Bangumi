@@ -1001,6 +1001,9 @@
       "rollback": "放回旧片",
       "recheck": "重新检查",
       "abandon": "放弃这个下载",
+      "rollback_relocate": "把文件搬回原处",
+      "discard_take_back": "放弃拿回",
+      "discard_legacy_restore": "放弃还原",
       "retry_subtitles": "重新放字幕",
       "pack_drop": "不要这包",
       "pack_replace": "用合集取代",
@@ -1022,7 +1025,9 @@
       "recheck": "现在重新检查 {target}。检查本身不会搬动任何文件。",
       "abandon": "放弃 {target}：账本不会放置它的任何文件，文件留在原处。这个动作无法复原。",
       "retry_subtitles": "重新搬 {title} 的字幕：{target}。",
-      "rollback_relocate": "把文件搬回原来的文件夹、改回原来的文件名。规则保留原来的标题（季度、年份、偏移也不改）。"
+      "rollback_relocate": "把文件搬回原来的文件夹、改回原来的文件名。规则保留原来的标题（季度、年份、偏移也不改）。",
+      "discard_take_back": "放弃拿回 {target}：不搬任何文件。还在回收站的留在回收站，已经回到收件匣的留在收件匣，版本架上的这一集不变。",
+      "discard_legacy_restore": "放弃还原 {target}：不搬任何文件，它留在回收站。之后仍可以再次还原。"
     },
     "state": {
       "busy": "处理中",
@@ -1091,7 +1096,7 @@
         "shelve": "收进 {n}",
         "fill": "补上 {n}",
         "place": "放进 {n}",
-        "discard": "放弃下载 {n}",
+        "discard": "放弃操作 {n}",
         "retry": "重试 {n}",
         "rollback": "放回 {n}",
         "recheck": "重新检查 {n}",
@@ -1233,7 +1238,7 @@
       "nothing_to_dismiss": "这一项已经处理过了。",
       "no_versions_folder": "无法建立 .versions/ 文件夹，没有移动任何文件。请稍后再试。",
       "video_of_another_episode": "这支视频属于另一集，没有移动任何文件。",
-      "cannot_discard": "这笔操作不能放弃：新视频已经放好，或者它不是第一次放置。",
+      "cannot_discard": "这笔操作目前不能放弃：视频已经放好、上一次请求还可能执行，或者这种操作不能放弃。",
       "episode_has_official": "这一集现在已有正式视频，请用「换成这版」。",
       "torrent_gone": "这个版本的种子已经不在任何卡片里，无法放置。",
       "download_folder_cleaned": "这个下载在收件匣里的文件夹已经清掉了，这里拿不回来；需要的话请到 PikPak 回收站找。",
@@ -1380,6 +1385,10 @@
       },
       "relocate_from_to": "{from} → {to}（已完成 {done}/{total} 步）",
       "move_back": "把文件搬回原处",
+      "give_up": {
+        "take_back": "拿不回来的话，可以按「放弃拿回」结束这笔操作：这个版本留在回收站，仍列在版本架的「已丢掉」。",
+        "restore": "不还原了的话，可以按「放弃还原」结束这笔操作：旧片留在回收站，之后仍可以再次还原。"
+      },
       "take_back": {
         "trash": "最后一次读到：这个版本还在回收站里。",
         "inbox": "这个版本已经回到收件匣。",

@@ -1,6 +1,6 @@
 <script lang="ts" setup>
 import type { LedgerOutcome } from '@/hooks/useLedgerBatch';
-import { explainDecision, resultTone } from '@/utils/ledger';
+import { explainDecision, resultTone, wordsKey } from '@/utils/ledger';
 import type { LedgerError } from '@/utils/ledger-errors';
 import { explainPack } from '@/utils/ledger-pack';
 
@@ -137,7 +137,7 @@ const failureText = computed(() => {
         <div class="lg-results__text">
           <div>
             <strong>{{ outcome.line.title }} {{ outcome.line.episode }}</strong>
-            · {{ $t(`ledger.action.${outcome.line.item.action}`) }}
+            · {{ $t(`ledger.action.${wordsKey(outcome.line)}`) }}
             <template v-if="outcome.line.group">
               （{{ outcome.line.group }}）
             </template>

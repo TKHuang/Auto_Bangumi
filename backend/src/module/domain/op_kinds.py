@@ -125,6 +125,9 @@ class KindRules:
     """The commit notes the owner's restore on the ``legacy_swap_id`` swap."""
     settles_relocation = False
     """The op's end commits or restores the records its ``relocation`` names."""
+    discard_trashes = False
+    """Giving a stopped op up (``discards``) also trashes the release it was
+    placing, which waits in the inbox meanwhile."""
 
     def purpose(self, op: LedgerOp) -> OpPurpose:
         return OpPurpose(self.kind.value)
@@ -199,6 +202,7 @@ class _Place(KindRules):
     kind = OpKind.PLACE
     projects_at_commit = True
     projects_at_rollback = True
+    discard_trashes = True
 
     def destination(self, op: LedgerOp) -> Mapping[str, str]:
         """A tidy's Season folder and its ``.versions/``. None for an owner's
@@ -257,15 +261,29 @@ class _Switch(_Swap):
     came_from = Placement.SHELF
 
 
-class _Restore(_Swap):
+class _Restore(KindRules):
+    """Takes files back out of the trash; no file of the library moves."""
+
     kind = OpKind.RESTORE
-    came_from = Placement.SHELF
+    takes_official = True
+    """An old swap's video returns under the official name, so the Season
+    folder is guarded as before a swap."""
     restores_legacy_swap = True
 
     def purpose(self, op: LedgerOp) -> OpPurpose:
         """A take-back is of one download's files; the old swap's video has
         no attempt (``legacy_swap_id`` names its swap)."""
         return OpPurpose.TAKE_BACK if op.attempt_id is not None else OpPurpose.LEGACY_RESTORE
+
+    def compensations(self, steps: Sequence[Step], lost: Collection[int]) -> list[tuple[Step, Placement]]:
+        """None: a file that came back stays where it came back, and one that
+        did not is still in the trash."""
+        return []
+
+    def discards(self, steps: Sequence[Step], kinds: Mapping[int, FileKind]) -> bool:
+        """What it brings back may never come (its folder or file is gone, its
+        name stays taken): the owner may end it."""
+        return True
 
 
 class _Reject(KindRules):

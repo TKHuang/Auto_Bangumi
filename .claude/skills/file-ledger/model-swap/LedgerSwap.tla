@@ -92,13 +92,14 @@ CONSTANTS TRASH_OLD,          \* bug: the old official video goes to the trash (
           LOST_RECORD_GOES_ON, \* bug: a record the database did not keep is taken as saved (prod op 116)
           CLEANS_TAKEABLE,    \* bug: the cleanup trashes the folder of a rejection that can be taken back
           OFFERS_GONE_FOLDER, \* bug: a take-back is offered when its folder was already cleaned
-          WAITS_ON_GONE_FOLDER \* bug: a take-back whose folder is trashed waits, running, for ever
+          WAITS_ON_GONE_FOLDER, \* bug: a take-back whose folder is trashed waits, running, for ever
+          GIVES_UP_BLIND      \* bug: the owner gives a take-back up while its untrash may still land
 
 Files == {"Old", "New", "Stranger"}
 Ours == {"Old", "New"}
 Kinds == {"replace", "switch", "reject"}
-Terminal == {"committed", "rolled_back", "taken_back", "needs_owner", "conflict", "stranded"}
-Ended == {"committed", "rolled_back", "taken_back"}
+Terminal == {"committed", "rolled_back", "taken_back", "given_up", "needs_owner", "conflict", "stranded"}
+Ended == {"committed", "rolled_back", "taken_back", "given_up"}
 \* Accepted writes of one file and step at most in flight; only a resend
 \* while one is open (RESENDS_WHILE_OPEN) reaches 2.
 MaxInFlight == 2
@@ -374,7 +375,7 @@ Crash ==
                  mayLand>>
 
 \* The release a REJECT trashed, its inbox folder now empty.
-Rejected == kind = "reject" /\ pc = "committed" /\ loc["New"] = "trash"
+Rejected == kind = "reject" /\ pc \in {"committed", "given_up"} /\ loc["New"] = "trash"
 
 \* The owner takes it back: not offered once a cleanup trashed its folder.
 TakeBack ==
@@ -382,6 +383,17 @@ TakeBack ==
   /\ pc' = "untrash" /\ st' = "todo"
   /\ UNCHANGED <<kind, loc, nm, inflight, calling, open, slot, done, version, stale, refused, allRefused, clean,
                  mayLand, stoppedAt, proof, recorded, folder>>
+
+\* LedgerOps.discard of a stopped take-back: the op ends and nothing moves;
+\* the release is as the REJECT left it, and may be taken back again. Refused
+\* while a write may still land (writes_may_land).
+OwnerGivesUp ==
+  /\ pc = "needs_owner" /\ stoppedAt = "untrash" /\ loc["New"] = "trash"
+  /\ calling["New"] = "none"
+  /\ GIVES_UP_BLIND \/ (~mayLand /\ open["New"] = "none")
+  /\ pc' = "given_up" /\ stoppedAt' = "none" /\ refused' = "none" /\ mayLand' = FALSE
+  /\ UNCHANGED <<kind, loc, nm, inflight, calling, open, st, slot, done, version, stale, allRefused, clean,
+                 proof, recorded, folder>>
 
 \* The tick's cleanup of the empty folder, and what a build before the
 \* kept-folder rule had already done.
@@ -419,7 +431,7 @@ Writes == /\ \/ Act /\ UNCHANGED recorded
                          ELSE proof[f]]
           /\ UNCHANGED folder
 
-Next == Writes \/ TakeBack \/ Cleanup \/ OwnerFolder
+Next == Writes \/ TakeBack \/ OwnerGivesUp \/ Cleanup \/ OwnerFolder
 
 Spec == Init /\ [][Next]_vars
 
@@ -488,6 +500,7 @@ NeverOwnerRollsBack == ~(pc \in {"unplace", "back"} /\ stoppedAt = "place")
 NeverCommitsAfterAStop == ~(pc = "committed" /\ stoppedAt # "none")
 NeverTakenBack == pc # "taken_back"
 NeverStopsATakeBack == ~(pc = "needs_owner" /\ stoppedAt = "untrash")
+NeverGivesUp == pc # "given_up"
 NeverCleanedBefore == folder # "cleaned_before"
 NeverStopsOnAGoneFolder == ~(pc = "needs_owner" /\ stoppedAt = "untrash" /\ folder # "live" /\ open["New"] = "none")
 =============================================================================

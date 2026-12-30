@@ -27,5 +27,6 @@ NeverCommitsAfterAStop fail
 NeverStopsUnrecorded fail
 NeverTakenBack fail
 NeverStopsATakeBack fail
+NeverGivesUp fail
 NeverCleanedBefore fail
 NeverStopsOnAGoneFolder fail

@@ -59,6 +59,10 @@ def swap(came_from: Placement) -> Case:
                 [(1, came_from), (2, OFFICIAL)], 1, [(2, OFFICIAL)], 2, [(1, came_from)])
 
 
+def untrash(seq: int, file_ref: int) -> Step:
+    return step(seq, file_ref, Placement.INBOX, action=StepAction.UNTRASH)
+
+
 TRASHES = Case((trash(1, 1), trash(2, 2)), [(2, INBOX), (1, INBOX)], 1, [(2, INBOX)], 2, [(1, INBOX)])
 
 CASES: dict[OpKind, Case] = {
@@ -72,7 +76,8 @@ CASES: dict[OpKind, Case] = {
          step(5, 3, SHELF, slot=5)),
         [(2, INBOX), (1, INBOX), (3, OFFICIAL)], 1, [(2, INBOX), (3, OFFICIAL)], 3, [(2, INBOX), (1, INBOX)]),
     OpKind.SWITCH: swap(SHELF),
-    OpKind.RESTORE: swap(SHELF),
+    # What came back stays, what did not is still in the trash.
+    OpKind.RESTORE: Case((untrash(1, 1), untrash(2, 2)), [], 1, [], 2, []),
     OpKind.REJECT: TRASHES,
     OpKind.PURGE: TRASHES,
     # Videos 1 (official) and 2 (shelved) through prepared/ to their new folders.

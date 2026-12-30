@@ -200,7 +200,10 @@ const attentionCount = computed(() => attention.value?.count ?? 0);
 /** Ops a file the ledger does not know stopped, that may be discarded. */
 const nameConflicts = computed(() =>
   ops.value.filter(
-    (op) => op.error_code === 'name_taken' && op.actions.includes('discard')
+    (op) =>
+      op.purpose === 'place' &&
+      op.error_code === 'name_taken' &&
+      op.actions.includes('discard')
   )
 );
 const retryable = computed(() =>

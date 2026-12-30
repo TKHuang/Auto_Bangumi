@@ -326,6 +326,25 @@ export interface AnswerLine extends LineText {
   purpose: OpPurpose | null;
 }
 
+/**
+ * Which words name a pick: its action, but an answer to a stopped op also
+ * says what that op was for (moving a season back is no old video put back).
+ */
+export function wordsKey(line: BatchLine): string {
+  const { action } = line.item;
+  const purpose = line.kind === 'answer' ? line.purpose : null;
+  if (action === 'rollback' && purpose === 'relocate') {
+    return 'rollback_relocate';
+  }
+  if (
+    action === 'discard' &&
+    (purpose === 'take_back' || purpose === 'legacy_restore')
+  ) {
+    return `discard_${purpose}`;
+  }
+  return action;
+}
+
 /** A pick on a pack, sent with `POST /ledger/answers`; one per pack. */
 export interface PackLine extends LineText {
   kind: 'pack';

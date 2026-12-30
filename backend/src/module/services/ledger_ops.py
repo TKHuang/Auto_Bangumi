@@ -36,7 +36,9 @@ Every decision is one ledger op (``domain/ledger_plan.py`` plans it,
   under the official name is never moved or written; once the REJECT
   committed, a read of it by its ID that proves it still there makes it the
   episode's official video (``NameHolders.adopt``), so the episode counts
-  as downloaded and its next release waits for the owner.
+  as downloaded and its next release waits for the owner. ``discard`` of a
+  stopped take-back, or of the restore of an old swap, only ends it: what
+  did not come back stays in the trash and may be asked for again.
 * ``place``: a release waiting for an episode that has no official video
   at all (its official video's release was deleted, or trashed with a card)
   goes back to the tidy, which places it the safe way: a PLACE that stops
@@ -128,6 +130,7 @@ from module.domain.media_types import known_extension, subtitle_suffix
 from module.domain.models.episode_version import EpisodeSlot, SlotMember
 from module.domain.models.ledger import CloudFile, DownloadAttempt, LedgerOp, LedgerStep
 from module.domain.models.torrent import Torrent
+from module.domain.op_kinds import rules_of
 from module.domain.stop_record import (
     LEFT_SCOPE,
     SUBTITLE_FAILED,
@@ -895,12 +898,13 @@ class LedgerOps:
         return await self._owner_answer("rollback", op_id, self.executor.rollback)
 
     async def discard(self, op_id: int) -> Decision:
-        """The owner keeps the file that holds the official name and gives up
-        a stopped PLACE of one episode (``owner_refusals``): the op rolls back,
-        its files back in the inbox and waiting for the owner, then one
-        REJECT trashes them (a reject the owner may take back). ``done``
-        only once both finished; a rollback that stopped answers as it
-        stopped, and its files stay waiting in New, never placed again."""
+        """The owner gives up a stopped op (``owner_refusals``). Of a PLACE of
+        one episode they keep the file that holds the official name: the op
+        rolls back, its files back in the inbox and waiting for the owner,
+        then one REJECT trashes them (a reject the owner may take back).
+        ``done`` only once both finished; a rollback that stopped answers as
+        it stopped, and its files stay waiting in New, never placed again. A
+        take-back or the restore of an old swap just ends, nothing moved."""
         action = "discard"
         async with downloader_lane():
             try:
@@ -910,6 +914,9 @@ class LedgerOps:
             if state is not OpState.ROLLED_BACK:
                 return await self.answer(action, op_id, state)
             async with self._turn():
+                if not rules_of(await self.repo.get_op(op_id)).discard_trashes:
+                    return Decision(action, Result.DONE, op_id=op_id,
+                                    detail="what did not come back stays in the trash")
                 gathered = await self._discard_inputs(op_id)
             if isinstance(gathered, Decision):
                 return gathered

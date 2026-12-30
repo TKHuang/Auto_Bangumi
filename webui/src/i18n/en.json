@@ -1001,6 +1001,9 @@
       "rollback": "Put the old video back",
       "recheck": "Check again",
       "abandon": "Give up this download",
+      "rollback_relocate": "Move the files back",
+      "discard_take_back": "Stop taking it back",
+      "discard_legacy_restore": "Stop restoring it",
       "retry_subtitles": "Retry the subtitles",
       "pack_drop": "Drop the pack",
       "pack_replace": "Replace with the pack",
@@ -1022,7 +1025,9 @@
       "recheck": "Check {target} again now. Nothing is moved by the check itself.",
       "abandon": "Give up {target}: the ledger places none of its files; they stay where they are. This cannot be undone.",
       "retry_subtitles": "Move the subtitles of {title} again: {target}.",
-      "rollback_relocate": "Move the files back to the old folder and names. The rule keeps its old title (and its season, year and offset)."
+      "rollback_relocate": "Move the files back to the old folder and names. The rule keeps its old title (and its season, year and offset).",
+      "discard_take_back": "Stop taking back {target}: no file is moved. What is still in the trash stays there, what is already back in the inbox stays in the inbox, and the episode on the shelf does not change.",
+      "discard_legacy_restore": "Stop restoring {target}: no file is moved and it stays in the trash. You can restore it again later."
     },
     "state": {
       "busy": "In progress",
@@ -1091,7 +1096,7 @@
         "shelve": "shelve {n}",
         "fill": "fill {n}",
         "place": "place {n}",
-        "discard": "discard {n}",
+        "discard": "stop {n}",
         "retry": "retry {n}",
         "rollback": "put back {n}",
         "recheck": "check again {n}",
@@ -1233,7 +1238,7 @@
       "nothing_to_dismiss": "This item is already settled.",
       "no_versions_folder": "The .versions/ folder could not be made, so nothing moved. Try again later.",
       "video_of_another_episode": "This video belongs to another episode, so nothing moved.",
-      "cannot_discard": "This operation cannot be discarded: its new video is already in place, or it is not a first placement.",
+      "cannot_discard": "This operation cannot be given up now: its video is already in place, its last request may still run, or it is not one that can be given up.",
       "episode_has_official": "The episode has an official video now; use “Replace with this”.",
       "torrent_gone": "This release’s torrent is no longer in a card, so it cannot be placed.",
       "download_folder_cleaned": "This download's inbox folder has been cleaned up, so it cannot be taken back here; look in PikPak's recycle bin if you need it.",
@@ -1380,6 +1385,10 @@
       },
       "relocate_from_to": "{from} → {to} ({done}/{total} steps done)",
       "move_back": "Move the files back",
+      "give_up": {
+        "take_back": "If it cannot come back, press Stop taking it back to end this operation: the release stays in the trash and stays listed under Shelf → Rejected.",
+        "restore": "If you no longer want it back, press Stop restoring it to end this operation: the old video stays in the trash, and you can restore it again later."
+      },
       "take_back": {
         "trash": "Last read: this release is still in the trash.",
         "inbox": "This release is already back in the inbox.",

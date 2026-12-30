@@ -4,11 +4,16 @@ told as the restore of an old swap."""
 
 from __future__ import annotations
 
+import pytest
+from sqlalchemy import select
+
 from module.domain.ledger_states import OpState, Seen
-from module.domain.models.ledger import DownloadAttempt
+from module.domain.models.episode_version import EpisodeSlot
+from module.domain.models.ledger import CloudFile, DownloadAttempt, OfficialTarget
 from module.repositories.ledger import LedgerRepository
 from module.services.attempt_note import InventoryNote
 from module.services.downloader.cloud_drive import DriveError, WriteOutcomeUnknown
+from module.services.ledger_executor import LedgerExecutor
 from tests.fake_drive import Crash
 from tests.test_ledger import test_u5a_api
 from tests.test_ledger.test_u5a_api import episodes, two_waiting
@@ -137,7 +142,7 @@ class TestATakeBackThatDoesNotFinish:
         assert answer.json()["result"] == "needs_owner", answer.json()
         item = await stopped(api)
         assert (item["purpose"], item["actions"], item["name_taken"]) == (
-            "take_back", ["retry"], ow.drive.nodes[file_id].name)
+            "take_back", ["retry", "discard"], ow.drive.nodes[file_id].name)
         await cleanup_days(ow)
         assert ow.drive._stat(folder).seen is Seen.LIVE and ow.drive.nodes[file_id].trashed
         ow.drive.vanish(mine)
@@ -191,6 +196,102 @@ class TestATakeBackThatDoesNotFinish:
         await untrash(file_id)
         await ow.tidy_pass()
         assert (await ow.ops())[-1].state is OpState.COMMITTED
+
+
+class TestAStoppedOneTheOwnerGivesUp:
+    """A take-back that cannot finish ends when the owner says so: it holds
+    no file any more, so the card can be changed or deleted."""
+
+    async def test_a_download_folder_that_never_comes_back(self, ow, api):
+        file_id, _, folder = await rejected(ow, api)
+        ow.drive.nodes[folder].trashed = True
+        await take_back(api)
+        item = await stopped(api)
+        before = list(ow.drive.write_calls)
+
+        assert item["actions"] == ["retry", "discard"]
+        answer = await api.post(f"/api/v1/ledger/ops/{item['op_id']}/discard")
+
+        assert (answer.status_code, answer.json()["result"]) == (200, "done"), answer.json()
+        assert (await ow.ops())[-1].state is OpState.ROLLED_BACK
+        assert ow.drive.write_calls == before and ow.drive.nodes[file_id].trashed
+        assert (await api.get("/api/v1/ledger/attention")).json()["ops"] == []
+        episode = await the_episode(api)
+        assert (len(episode["rejected"]), episode["awaiting"]) == (1, [])
+        assert [f.op_id for f in await ow.rows(CloudFile, CloudFile.file_id == file_id)] == [None]
+
+    async def test_a_name_that_stays_taken_and_a_later_take_back_works(self, ow, api):
+        file_id, _, folder = await rejected(ow, api)
+        mine = ow.drive.put_file(folder, ow.drive.nodes[file_id].name, size=1)
+        await take_back(api)
+        item = await stopped(api)
+
+        assert (await api.post(f"/api/v1/ledger/ops/{item['op_id']}/discard")).json()["result"] == "done"
+        ow.drive.vanish(mine)
+
+        assert (await take_back(api)).json()["result"] == "done"
+        assert ow.drive._stat(file_id).seen is Seen.LIVE
+
+    async def test_never_while_its_request_may_still_run(self, ow, api):
+        file_id, _, _ = await rejected(ow, api)
+        untrash = ow.drive.untrash
+
+        async def unanswered(_file_id):
+            raise WriteOutcomeUnknown("PikPak timed out")
+
+        ow.drive.untrash = unanswered
+        await take_back(api)
+        for _ in range(5):
+            await ow.tidy_pass()
+        item = await stopped(api)
+
+        assert (item["error_code"], item["actions"]) == ("write_unconfirmed", ["retry"])
+        answer = await api.post(f"/api/v1/ledger/ops/{item['op_id']}/discard")
+        assert (answer.status_code, answer.json()["code"]) == (422, "cannot_discard")
+        await untrash(file_id)
+        assert (await ow.ops())[-1].state is OpState.NEEDS_OWNER
+
+    async def test_a_crash_after_the_decision_ends_it_on_a_tick(self, ow, api, monkeypatch):
+        _, _, folder = await rejected(ow, api)
+        ow.drive.nodes[folder].trashed = True
+        await take_back(api)
+        item = await stopped(api)
+        end = LedgerExecutor._rolled_back
+
+        async def crash(*_):
+            raise Crash("the process stopped before the op ended")
+
+        monkeypatch.setattr(LedgerExecutor, "_rolled_back", crash)
+        with pytest.raises(Crash):
+            await api.post(f"/api/v1/ledger/ops/{item['op_id']}/discard")
+        await ow.session.rollback()
+        monkeypatch.setattr(LedgerExecutor, "_rolled_back", end)
+        await ow.tidy_pass()
+
+        assert (await ow.ops())[-1].state is OpState.ROLLED_BACK
+
+    async def test_the_restore_of_an_old_swap_frees_the_episode_and_can_be_asked_again(self, ow, api):
+        swap, slot_id, _, old = await leftover_swap(ow)
+        untrash = ow.drive.untrash
+
+        async def refuse(_file_id):
+            raise DriveError("403")
+
+        ow.drive.untrash = refuse
+        await api.post(f"/api/v1/ledger/legacy-swaps/{swap}/restore")
+        item = await stopped(api)
+        assert (item["purpose"], item["actions"]) == ("legacy_restore", ["retry", "discard"])
+
+        answer = await api.post(f"/api/v1/ledger/ops/{item['op_id']}/discard")
+
+        assert (answer.status_code, answer.json()["result"]) == (200, "done"), answer.json()
+        assert [s.op_id for s in await ow.rows(EpisodeSlot, EpisodeSlot.id == slot_id)] == [None]
+        assert await ow.session.scalar(select(OfficialTarget).where(OfficialTarget.slot_id == slot_id)) is None
+        await ow.session.commit()
+        assert ow.drive.nodes[old].trashed
+        ow.drive.untrash = untrash
+        again = await api.post(f"/api/v1/ledger/legacy-swaps/{swap}/restore")
+        assert again.json()["result"] == "done", again.json()
 
 
 class TestEveryOpSaysWhatItIsFor:

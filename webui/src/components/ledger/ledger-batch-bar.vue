@@ -2,7 +2,7 @@
 import type { AnswerAction, LedgerAction, PackAction } from '#/ledger';
 import LedgerPackConfirm from './ledger-pack-confirm.vue';
 import { BATCH_LIMIT, type LedgerBatch } from '@/hooks/useLedgerBatch';
-import type { BatchLine, PackLine } from '@/utils/ledger';
+import { type BatchLine, type PackLine, wordsKey } from '@/utils/ledger';
 import { replaceCounts } from '@/utils/ledger-pack';
 
 const props = defineProps<{ batch: LedgerBatch }>();
@@ -84,17 +84,9 @@ const episodes = computed(() => {
 });
 
 function text(line: Exclude<BatchLine, PackLine>) {
-  const action = line.item.action;
-  let key: string = action;
-  if (action === 'reject' && line.fromShelf) key = 'reject_shelf';
-  else if (action === 'keep') key = 'keep_over';
-  else if (
-    action === 'rollback' &&
-    line.kind === 'answer' &&
-    line.purpose === 'relocate'
-  ) {
-    key = 'rollback_relocate';
-  }
+  let key = wordsKey(line);
+  if (key === 'reject' && line.fromShelf) key = 'reject_shelf';
+  else if (key === 'keep') key = 'keep_over';
   return t(`ledger.will.${key}`, {
     current: line.current ?? t('ledger.no_video'),
     target: line.target ?? '',
@@ -206,7 +198,7 @@ watch(verifying, (now) => {
         <li
           v-for="line in confirmed"
           :key="line.key"
-          :class="{ 'lg-confirm__item--danger': DANGER.has(line.item.action) }"
+          :class="{ 'lg-confirm__item--danger': DANGER.has(wordsKey(line)) }"
           :data-testid="`confirm-${line.key}`"
         >
           <strong>{{ line.title }} {{ line.episode }}</strong>

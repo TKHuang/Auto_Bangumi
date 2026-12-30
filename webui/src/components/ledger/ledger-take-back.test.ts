@@ -16,6 +16,7 @@ import {
 } from './ledger.fixtures';
 import { apiLedger } from '@/api/ledger';
 import { useMyI18n } from '@/hooks/useMyI18n';
+import { answerLines, wordsKey } from '@/utils/ledger';
 import type { WaitingOp } from '#/ledger';
 
 localStorage.setItem('lang', 'zh-CN');
@@ -100,6 +101,20 @@ describe('a stopped take-back on the op card', () => {
     expect(view.text()).not.toMatch(RESTORE_WORDS);
   });
 
+  it('can be given up, in words of a take-back', async () => {
+    const view = card(makeStoppedTakeBack({ actions: ['retry', 'discard'] }));
+
+    const button = view.get('[data-testid="op-discard"]');
+    expect(button.text()).toBe('放弃拿回');
+    expect(view.get('[data-testid="op-give-up"]').text()).toContain(
+      '这个版本留在回收站'
+    );
+    expect(view.text()).not.toContain('放弃这次下载');
+    expect(view.text()).not.toMatch(RESTORE_WORDS);
+    await button.trigger('click');
+    expect(view.emitted('answer')).toEqual([['discard']]);
+  });
+
   it('only reads an unconfirmed one again', () => {
     const view = card(
       makeStoppedTakeBack({
@@ -113,6 +128,24 @@ describe('a stopped take-back on the op card', () => {
       '按「重新检查」'
     );
     expect(view.text()).not.toMatch(RESTORE_WORDS);
+  });
+});
+
+describe('the words of a pick', () => {
+  it.each([
+    ['relocate', 'rollback', '把文件搬回原处'],
+    ['replace', 'rollback', '放回旧片'],
+    ['take_back', 'discard', '放弃拿回'],
+    ['legacy_restore', 'discard', '放弃还原'],
+    ['place', 'discard', '保留现有文件，放弃这次下载'],
+  ] as const)('of a %s say what its %s does', (purpose, action, words) => {
+    const { t } = useMyI18n();
+    const [line] = answerLines(
+      { 'op:31': { kind: 'op', id: 31, action } },
+      makeAttention({ ops: [makeStoppedTakeBack({ purpose })] }),
+      new Map()
+    );
+    expect(t(`ledger.action.${wordsKey(line)}`)).toBe(words);
   });
 });
 

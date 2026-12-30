@@ -142,8 +142,9 @@ then the step stops ``destination_moved`` and no video there is official. A
 chain that cannot be read waits. The owner puts the folder back and retries,
 or discards the download.
 
-A REPLACE, SWITCH or RESTORE (an op that moves the official video to its
-``recovery/`` folder) first lists the Season folder: a video of the
+A REPLACE or SWITCH (an op that moves the official video to its
+``recovery/`` folder) and the restore of an old swap's video first list the
+Season folder: a video of the
 official name's stem that is neither the op's outgoing nor its incoming
 video stops the op ``name_taken`` before the official video moves. When
 the step that puts the new video official then fails before its move was
@@ -702,11 +703,11 @@ class LedgerExecutor:
         when it does not, ``season_unreadable`` when it cannot be read now,
         nothing sent and the op left as it was.
 
-        ``discard``: the owner gives up a stopped PLACE (``owner_refusals``):
-        its files go back to the inbox the same way, and in the turn that
+        ``discard``: the owner gives up a stopped op (``owner_refusals``). A
+        PLACE's files go back to the inbox the same way, and in the turn that
         starts the rollback each is bound to its episode and each video's
         member waits for the owner again (``_park``), so no tidy places them
-        again, however the rollback ends."""
+        again, however the rollback ends. A RESTORE only ends: nothing moves."""
         async with downloader_lane():
             async with self._turn():
                 rules, steps, lost, bound = await self._may_roll_back(op_id, discard=discard)
@@ -723,7 +724,7 @@ class LedgerExecutor:
                 await self.repo.advance(op_id, OpState.NEEDS_OWNER, OpState.ROLLING_BACK,
                                         error_code=None, error_detail=None)
                 await self._compensate(op_id, rules, steps, lost)
-                if discard:
+                if discard and rules.discard_trashes:
                     await self._park(steps)
             logger.info("[ledger] op %s: the owner rolls it back", op_id)
             return await self.run(op_id)

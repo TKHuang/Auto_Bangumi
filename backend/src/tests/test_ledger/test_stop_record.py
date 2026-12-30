@@ -355,7 +355,7 @@ ANSWERS = {
     OpKind.PLACE: PLACE,
     OpKind.REPLACE: SWAP,
     OpKind.SWITCH: SWAP,
-    OpKind.RESTORE: SWAP,
+    OpKind.RESTORE: PLACE,
     OpKind.REJECT: TRASHING,
     OpKind.PURGE: TRASHING,
     OpKind.RELOCATE: RELOCATE,
@@ -381,6 +381,8 @@ class Stopped:
         one = self.slots[0]
         if kind in (OpKind.REJECT, OpKind.PURGE):
             return [("new", FileKind.VIDEO, StepAction.TRASH, Placement.TRASH, None)]
+        if kind is OpKind.RESTORE:
+            return [("old", FileKind.VIDEO, StepAction.UNTRASH, Placement.OFFICIAL, one)]
         first = {OpKind.PLACE: ("new", Placement.PREPARED), OpKind.RELOCATE: ("old", Placement.PREPARED)}.get(
             kind, ("old", Placement.RECOVERY))
         last = "old" if kind is OpKind.RELOCATE else "new"
