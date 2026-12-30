@@ -230,7 +230,7 @@ class PackActions:
             # Dropped before, in another tab: what that drop kept stays.
             _, stays = await self._outcome(item, pack, counted - {f.id for f in pack.inbox})
             return _reply(item, *_all_trashed(stays), stays)
-        if pack.status == "downloading":
+        if PackAction.DROP not in ANSWERS[pack.status]:
             raise _Refused(Result.REFUSED, "still_downloading")
         stopped = pack.status != "waiting"
         for attempt in pack.attempts:
@@ -240,10 +240,9 @@ class PackActions:
         files = pack.trashes(counted)
         downloads: list[_Download] = []
         if item.files is not None:
-            sizes = [e.size for e in pack.manifest]
             for attempt in pack.attempts:
                 if AttemptState(attempt.state) is not AttemptState.COMPLETE:
-                    downloads.append(await self._look(attempt, files, sizes))
+                    downloads.append(await self._look(attempt, files, pack))
             for download in downloads:
                 for file_id in download.trash:
                     if not await self._trashed(file_id):
@@ -318,11 +317,12 @@ class PackActions:
         named = ", ".join(sorted(stays.values()))
         return trashed, f"counted in the confirmation but not trashed: {named}" if named else ""
 
-    async def _look(self, attempt: DownloadAttempt, files: Sequence[PackFile], sizes: list[int]) -> _Download:
+    async def _look(self, attempt: DownloadAttempt, files: Sequence[PackFile], pack: Pack) -> _Download:
         """What of one download the drop trashes: the confirmed ``files``
-        still in its folder and proven its own (see the module). Every file
-        known there that the listing leaves out is read by ID first. A read
-        that says nothing raises ``DriveError``."""
+        still in its folder, proven its own (see the module) and not held as
+        they are now (``Pack.holds``). Every file known there that the listing
+        leaves out is read by ID first. A read that says nothing raises
+        ``DriveError``."""
         found = _Download(attempt)
         async with self._turn():
             rows = {f.file_id: f for f in await self.repo.files_of_attempt(attempt.id)
@@ -377,13 +377,14 @@ class PackActions:
                 if e.is_folder:
                     continue
                 path, row = paths[file_id], rows.get(file_id)
-                if file_id not in ids and path not in only_paths:
+                file = PackFile(attempt.id, path, e.size, file_id)
+                if (file_id not in ids and path not in only_paths) or pack.holds(attempt, file):
                     kept.append(path)
                 elif row is not None and row.op_id is None:
                     found.trash.append(file_id)
                     found.rows.append(row)
                 elif (row is None and root in entries and _under(entries, e, root)
-                        and proven_by_hash(attempt, PackFile(attempt.id, path, e.size, file_id), sizes)
+                        and proven_by_hash(attempt, file, pack.manifest) is not None
                         and await self.repo.file_by_cloud_id(self.drive.account_key, file_id) is None):
                     found.trash.append(file_id)
                     found.left_inbox.append(path)

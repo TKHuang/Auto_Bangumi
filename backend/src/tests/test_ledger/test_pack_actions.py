@@ -1346,6 +1346,58 @@ async def test_a_stopped_pack_keeps_the_counted_file_of_an_episode_whose_old_vid
     assert (await ow.drive.stat(ids[old[2].slot_id])).seen is Seen.LIVE
 
 
+@pytest.mark.parametrize("name", [episode_file(2), "x.mkv"], ids=["another order", "no entry"])
+async def test_the_file_of_a_lost_episode_is_kept_when_the_owner_confirmed_the_listing(ow, monkeypatch, name):
+    """The owner confirmed the download's files before its ``.torrent`` could
+    be read, which numbers them otherwise; a listing then leaves one out."""
+    old = await ow.old_season()
+    ow.drive.vanish(old[2].file_id)
+    torrent = await ow.pack((2, 1, 3, 4))
+    ow.fail_fetch = True
+    attempt_id = await ow.partial(torrent, {episode_file(1): (SIZES[1], MKV), name: (SIZES[2], MKV)},
+                                  root_name=torrent.name)
+    ids = {n.name: n.file_id for n in ow.drive.nodes.values() if n.name in (episode_file(1), name)}
+    with monkeypatch.context() as patched:
+        async def stopped(*_args, **_kwargs):
+            """The app stops right after the confirmation is saved."""
+        patched.setattr(ow.service, "advance", stopped)
+        assert await ow.confirm(attempt_id)
+    ow.drive.omit(ids[episode_file(1)])
+    assert await ow.call("advance", attempt_id, force=True) is AttemptState.INVENTORYING
+    ow.fail_fetch = False
+    assert await ow.call("_ensure_manifest", torrent.hash, torrent.url)
+    await ow.audit(old[2].slot_id)
+    pack = await ow.the_pack()
+    assert [f.file_id for f in pack.inbox] == [ids[name]]
+
+    (reply,) = await ow.decide(_counting_all(pack))
+
+    assert reply.trashed == 0 and name in reply.detail
+    assert (await ow.drive.stat(ids[name])).seen is Seen.LIVE
+
+
+async def test_a_file_of_a_lost_episode_that_took_the_path_of_a_counted_one_is_kept(ow):
+    """A download noted before file IDs were kept counts its files by path."""
+    torrent, attempt_id, file_id = await _hash_named_short(ow, in_folder=True)
+    slot = await ow.slot("E02")
+    (old,) = [f for f in ow.drive.nodes.values() if f.name == "Show S01E02.mkv"]
+    ow.drive.vanish(old.file_id)
+    await ow.audit(slot.id)
+    attempt = await ow.session.get(DownloadAttempt, attempt_id, populate_existing=True)
+    note = json.loads(attempt.problem_detail)
+    del note["foreign_ids"], note["task_ended"]
+    attempt.problem_detail = json.dumps(note)
+    await ow.session.commit()
+    pack = await ow.the_pack()
+    ow.drive.vanish(file_id)
+    other = ow.drive.put_file(ow.drive.nodes[file_id].parent_id, torrent.hash, SIZES[2], MKV)
+
+    reply = await ow.one("drop", pack)
+
+    assert (reply.result.value, reply.trashed) == ("needs_owner", 0)
+    assert (await ow.drive.stat(other)).seen is Seen.LIVE
+
+
 async def test_a_waiting_pack_sets_aside_the_counted_file_of_an_episode_whose_old_video_went(ow):
     old = await ow.old_season()
     ow.drive.vanish(old[2].file_id)

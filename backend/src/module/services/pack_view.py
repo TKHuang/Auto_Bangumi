@@ -48,8 +48,10 @@ from module.domain.episode_versions import episode_slot_key
 from module.domain.file_classify import (
     AttemptFile,
     Episode,
+    SeenFile,
     Special,
     attempt_classifier,
+    match_manifest,
 )
 from module.domain.ledger_plan import subtitle_stem, video_stem
 from module.domain.ledger_states import (
@@ -65,11 +67,13 @@ from module.domain.models.ledger import CloudFile, DownloadAttempt, ManifestEntr
 from module.domain.models.series import Series
 from module.domain.models.torrent import Torrent, TorrentState
 from module.domain.parser.analyser.bangumi_parser import BangumiParser
+from module.domain.torrent_manifest import Manifest, ManifestFile
 from module.domain.value_objects import EpisodeType
 from module.repositories.batching import in_chunks
 from module.services.attempt_note import (
     InventoryNote,
     inbox_foreign,
+    owner_manifest,
     refusal,
     root_seen,
     still_running,
@@ -199,8 +203,9 @@ class PackFile:
     """A replace that leaves its episode out may trash it: the newest
     download brought it and the owner has not kept it."""
     held: bool = False
-    """It is of a ``lost`` episode (``Standing``), a subtitle included: no
-    answer trashes it, whatever the confirmation counted."""
+    """It is of a ``lost`` episode (``Standing``), a subtitle included, or no
+    manifest entry tells its episode while the pack has a lost one: no answer
+    trashes it, whatever the confirmation counted."""
 
     @property
     def id(self) -> str:
@@ -226,6 +231,8 @@ class Pack:
     inbox: list[PackFile]
     """Every file known in the inbox, of every download, the held ones too: an
     answer names one that a page read before it was held counted."""
+    held_entries: frozenset[int]
+    """The manifest entries of the ``lost`` episodes, subtitles included."""
     history: list[dict[str, Any]]
 
     @property
@@ -250,6 +257,14 @@ class Pack:
         never goes."""
         return [f for f in self.inbox if f.id in counted and not f.held
                 and (picked is None or (f.spare and f.slot_id not in picked))]
+
+    def holds(self, attempt: DownloadAttempt, file: PackFile) -> bool:
+        """Whether ``file``, as the drive shows it now, is a held one: another
+        file may have taken the path a counted one had."""
+        if any(f.held and f.file_id == file.file_id for f in self.inbox):
+            return True
+        entry = proven_by_hash(attempt, file, self.manifest)
+        return entry is not None and entry.file_index in self.held_entries
 
     def waiting_members(self) -> set[int]:
         """Every waiting or kept video of a waiting pack."""
@@ -319,6 +334,21 @@ def _episodes(found: dict[int, Episode], offset: int) -> list[PackEpisode]:
 def _unmatched(note: InventoryNote) -> list[tuple[str, Optional[int]]]:
     """The video files of the attempt's folder that no manifest entry names."""
     return [(path, size) for path, size in note.foreign_files() if file_kind(posixpath.basename(path)) in _VIDEOS]
+
+
+def _entries_of(attempt: DownloadAttempt, files: list[CloudFile], entries: list[ManifestEntry]) -> dict[str, int]:
+    """Per recorded file (cloud file ID) the entry of the torrent's manifest
+    it is. The files of an attempt whose listing the owner confirmed number
+    that listing instead (``InboxService.manifest_for_attempt``): their paths
+    tell the entry, and one whose path names none is left out."""
+    confirmed, _ = owner_manifest(InventoryNote.read(attempt.problem_detail), attempt.info_hash)
+    if not confirmed:
+        return {f.file_id: f.manifest_index for f in files if f.manifest_index is not None}
+    manifest = Manifest(attempt.info_hash, "", tuple(
+        ManifestFile(e.file_index, e.rel_path, e.size, FileKind(e.kind)) for e in entries))
+    ids = {f.source_rel_path: f.file_id for f in files if f.source_rel_path}
+    seen = [SeenFile(f.source_rel_path, f.size, f.file_id) for f in files if f.source_rel_path]
+    return {ids[path]: entry.index for path, entry in match_manifest(manifest, seen).matched}
 
 
 def _recorded(files: list[CloudFile]) -> set[int]:
@@ -415,7 +445,8 @@ async def packs(session: AsyncSession) -> list[Pack]:
         newest = rows[-1]
         # A download queued again has nothing yet; the one given up is history.
         queued = AttemptState(newest.state) is AttemptState.ABANDONED
-        recorded = set() if queued else _recorded(files[newest.id])
+        known = {} if queued else _entries_of(newest, files[newest.id], entries)
+        recorded = {known[f.file_id] for f in files[newest.id] if f.file_id in known and FileKind(f.kind) in _VIDEOS}
         complete = AttemptState(newest.state) is AttemptState.COMPLETE
         unmatched = [] if queued else _unmatched(InventoryNote.read(newest.problem_detail))
         guessed = guess_by_size({i: s for i, s in videos.items() if i not in recorded},
@@ -435,12 +466,16 @@ async def packs(session: AsyncSession) -> list[Pack]:
         status = _status(torrent, rows, files, episodes, count, len(videos))
         if status is None:
             continue
+        unfinished = any(AttemptState(a.state) is not AttemptState.COMPLETE for a in rows)
+        by_entry = _slots_by_entry(episodes, entries, torrent.name, bangumi.season) if unfinished else {}
+        lost = {e.slot.id for e in episodes if e.slot is not None and e.standing is Standing.LOST}
         packs_found.append(Pack(
             torrent, bangumi, show, rows, status, episodes, count, len(videos), entries,
             [{"name": f.seen_name or posixpath.basename(f.source_rel_path or ""), "size": f.size}
              for f in ([] if queued else files[newest.id]) if FileKind(f.kind) in _VIDEOS]
             + [{"name": path, "size": size} for path, size in (() if complete else unmatched)],
-            _inbox(rows, files, episodes, members, member_files, entries, torrent.name, bangumi.season),
+            _inbox(rows, files, episodes, members, member_files, entries, by_entry, lost),
+            frozenset(i for i, slot_id in by_entry.items() if slot_id in lost),
             [{"number": n, "attempt_id": a.id, "state": AttemptState(a.state).value,
               "sent_at": InventoryNote.read(a.problem_detail).sent_at
               or (a.created_at.isoformat() if a.created_at else None),
@@ -461,13 +496,15 @@ def seen_files(attempt: DownloadAttempt, files: Iterable[CloudFile]) -> list[Pac
     return found
 
 
-def proven_by_hash(attempt: DownloadAttempt, file: PackFile, sizes: list[int]) -> bool:
-    """A file no manifest entry names that the download is proven to have
-    made: the task's root or under a folder, named by the info-hash, of the
-    size of exactly one manifest entry (``sizes``)."""
-    return (root_seen(attempt)
-            and (file.file_id == attempt.root_file_id or "/" in file.path)
-            and hash_named(posixpath.basename(file.path), file.size, attempt.info_hash, sizes))
+def proven_by_hash(attempt: DownloadAttempt, file: PackFile, entries: list[ManifestEntry]) -> Optional[ManifestEntry]:
+    """The entry of a file whose path names none but that the download is
+    proven to have made: the task's root or under a folder, named by the
+    info-hash, of the size of exactly this one entry."""
+    sizes = [e.size for e in entries]
+    if (root_seen(attempt) and (file.file_id == attempt.root_file_id or "/" in file.path)
+            and hash_named(posixpath.basename(file.path), file.size, attempt.info_hash, sizes)):
+        return entries[sizes.index(file.size)]
+    return None
 
 
 def _slots_by_entry(episodes: list[PackEpisode], entries: list[ManifestEntry], title: str,
@@ -486,26 +523,25 @@ def _slots_by_entry(episodes: list[PackEpisode], entries: list[ManifestEntry], t
 
 def _inbox(attempts: list[DownloadAttempt], files: dict[int, list[CloudFile]], episodes: list[PackEpisode],
            members: dict[int, list[SlotMember]], member_files: dict[int, CloudFile],
-           entries: list[ManifestEntry], title: str, season: Optional[int]) -> list[PackFile]:
+           entries: list[ManifestEntry], slots: dict[int, int], lost: set[int]) -> list[PackFile]:
     """The pack's files in the inbox, as far as the ledger knows: of an
     unfinished download every file it recorded there and those the info-hash
     proves; of a finished one each waiting or kept video, with the subtitles
-    its reject takes (``LedgerOps.reject``)."""
+    its reject takes (``LedgerOps.reject``). ``slots``: the slot of each
+    manifest entry; ``lost``: the slots whose old video is not found."""
     found: list[PackFile] = []
-    sizes = [e.size for e in entries]
-    unfinished = any(AttemptState(a.state) is not AttemptState.COMPLETE for a in attempts)
-    slots = _slots_by_entry(episodes, entries, title, season) if unfinished else {}
     for attempt in attempts:
         if AttemptState(attempt.state) is not AttemptState.COMPLETE:
-            recorded = {f.file_id: f.manifest_index for f in files[attempt.id]}
+            recorded = {f.file_id for f in files[attempt.id]}
+            known = _entries_of(attempt, files[attempt.id], entries)
             for f in seen_files(attempt, files[attempt.id]):
-                if f.file_id in recorded:
-                    index = recorded[f.file_id]
-                elif proven_by_hash(attempt, f, sizes):
-                    index = entries[sizes.index(f.size)].file_index
-                else:
-                    continue
-                found.append(replace(f, slot_id=slots.get(index)))
+                index = known.get(f.file_id)
+                if index is None and (entry := proven_by_hash(attempt, f, entries)) is not None:
+                    index = entry.file_index
+                if index is not None:
+                    found.append(replace(f, slot_id=slots.get(index), held=slots.get(index) in lost))
+                elif f.file_id in recorded:
+                    found.append(replace(f, held=bool(lost)))
     newest = attempts[-1].id
     for episode in episodes:
         if episode.slot is None or episode.member_id is None:
@@ -518,8 +554,9 @@ def _inbox(attempts: list[DownloadAttempt], files: dict[int, list[CloudFile]], e
         for attempt_id, videos in cuts.items():
             taken = any(m.id == episode.member_id for m, _ in videos)
             spare = {m.id: attempt_id == newest and m.kept_current_at is None for m, _ in videos}
-            found += [PackFile(attempt_id, f.source_rel_path, f.size, f.file_id, slot_id, m.id, taken, spare[m.id])
-                      for m, f in videos]
+            held = slot_id in lost
+            found += [PackFile(attempt_id, f.source_rel_path, f.size, f.file_id, slot_id, m.id, taken, spare[m.id],
+                               held) for m, f in videos]
             for sub in files[attempt_id]:
                 if (sub.slot_id != slot_id or FileKind(sub.kind) is not FileKind.SUBTITLE
                         or Placement(sub.placement) is not Placement.INBOX or sub.op_id is not None):
@@ -528,9 +565,8 @@ def _inbox(attempts: list[DownloadAttempt], files: dict[int, list[CloudFile]], e
                 named = [m.id for m, f in videos if video_stem(ledger_file(f).name) == stem]
                 # One named after no cut goes to the trash with the last of them.
                 found.append(PackFile(attempt_id, sub.source_rel_path, sub.size, sub.file_id, slot_id, None,
-                                      taken and bool(named), all(spare[i] for i in named or spare)))
-    lost = {e.slot.id for e in episodes if e.slot is not None and e.standing is Standing.LOST}
-    return [replace(f, held=f.slot_id in lost) for f in found]
+                                      taken and bool(named), all(spare[i] for i in named or spare), held))
+    return found
 
 
 async def _slots(session: AsyncSession, seasons: set[tuple[int, int]]) -> dict[tuple[int, int, str], EpisodeSlot]:
