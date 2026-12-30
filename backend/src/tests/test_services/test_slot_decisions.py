@@ -182,6 +182,27 @@ async def test_a_plan_the_settings_no_longer_ask_for_is_not_carried_out(rig, mon
     assert rig.in_folder(SEASON)["Show S01E06.mkv"] == "v2"
 
 
+@pytest.mark.parametrize("nth", range(1, 7))
+async def test_a_setting_turned_off_while_the_switch_runs_keeps_the_file(rig, monkeypatch, nth):
+    """The settings page said "saved"; the switch under way went by the
+    settings it had begun with and deleted V1."""
+    await two_versions(rig)
+    await planned(rig)
+
+    async def turned_off() -> None:
+        monkeypatch.setattr(settings.bangumi_manage, "auto_upgrade_release", False)
+
+    rig.downloader.fail_at(None)
+    rig.downloader.after[nth] = turned_off
+    await rig.tick()
+    assert not rig.downloader.after, "the tick makes fewer calls"
+    assert "retire_file" not in rig.downloader.calls[:nth], "the file went before the setting was turned off"
+    await ticks(rig)
+
+    assert await steps(rig) == [(SwapStep.CANCELLED, WITHDRAWN)]
+    assert rig.in_folder(SEASON)["Show S01E06.mkv"] == "v1"
+
+
 async def test_a_version_that_comes_meanwhile_does_not_stop_the_plan(rig):
     card, _, _ = await two_versions(rig)
     await planned(rig)

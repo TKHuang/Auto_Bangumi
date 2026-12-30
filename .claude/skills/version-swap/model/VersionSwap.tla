@@ -192,7 +192,7 @@ VARIABLES step, err, active, recorded, oldFile, newFile, name,
           answered,\* place_file said that B has the name
           blind,   \* in use or done was written while B was not there
           pinB,    \* the owner chose B
-          asked,   \* a question to the owner forbids automatic switches
+          asked,   \* a question to the owner, or a setting, forbids automatic switches
           rest,    \* B's own subtitle: none | own (raw name) | due (for the
                    \* settle) | named | said (on the page) | unsaid
           away,    \* the disk of the library is

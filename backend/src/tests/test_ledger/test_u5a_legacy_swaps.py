@@ -132,14 +132,14 @@ class TestTheOldExecutorNeverRunsWithPikPak:
     async def test_no_swap_row_is_resumed_and_the_old_actions_answer_409(self, ow, monkeypatch):
         from module.scheduler.jobs import rename
         from module.services import version_center
-        from module.services.version_swap import VersionSwapService, version_policy
+        from module.services.version_swap import VersionSwapService
 
         monkeypatch.setattr(settings.downloader, "type", "pikpak")
         swap_id, slot_id, member_id, old = await leftover_swap(ow)
         await ow.session.execute(
             VersionSwap.__table__.update().where(VersionSwap.id == swap_id).values(step=SwapStep.REQUESTED))
         await ow.session.commit()
-        swaps = VersionSwapService(ow.session, None, version_policy(settings.bangumi_manage))
+        swaps = VersionSwapService(ow.session, None)
         assert await swaps.run_pending_swaps() == []
         assert await swaps.reconcile_slots() == []
         assert await swaps.drive(swap_id) is False

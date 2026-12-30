@@ -111,14 +111,15 @@ can run: ``rule_disabled`` when the rule of the release switched to, or of the
 release it replaces, is disabled, else ``unsupported``. A torrent another
 card has too is never removed (``retire_refused``). It is
 cancelled before it removes anything when the slot is pinned to
-another release (the user chose it after the swap was requested): checked
-when the step starts and again in the write that records the file to retire.
+another release (the user chose it after the swap was requested).
 An automatic one is taken back (``WITHDRAWN``) before it removes anything when
 the planner would not ask for it any more: its episode or show waits for the
 owner's answer, the release is held, the setting is off. The turn that writes
 a hold ends it already (``EpisodeVersionRepository.hold_members``, ``reseat``);
 the planner asks again once nothing speaks against it. One the owner asked for,
-a retry too, goes on.
+a retry too, goes on. All of this is asked when a step starts, and again in the
+turn that records the file to retire (``_stopped``), with the settings as they
+are then.
 Only a release the user assigned to an episode (``manual_assign``) is not read again
 for its episode: the parser misread it, which is why the user chose. "Use
 this one" (``conflict_resolve``) is checked like any other swap. The episode
@@ -385,7 +386,7 @@ class VersionSwapService:
         self,
         session: AsyncSession,
         downloader: PathDownloaderProtocol,
-        policy: VersionPolicy,
+        policy: Optional[VersionPolicy] = None,
         now: Callable[[], datetime] = _utcnow,
         sleep: Callable[[float], Awaitable[None]] = asyncio.sleep,
     ):
@@ -393,10 +394,15 @@ class VersionSwapService:
         # Every cloud call hands the change queue back while it runs; the
         # steps that call it hold the downloader lane (concurrency/mutation.py).
         self.downloader = yielding(downloader, session)
-        self.policy = policy
+        self._policy = policy
         self.now = now
         self.sleep = sleep
         self.repo = EpisodeVersionRepository(session)
+
+    @property
+    def policy(self) -> VersionPolicy:
+        """The settings now: the owner may change them while a swap runs."""
+        return self._policy or version_policy(settings.bangumi_manage)
 
     @staticmethod
     def _ledger_owns_files() -> bool:
@@ -515,15 +521,8 @@ class VersionSwapService:
             await self.session.commit()
             if ctx is None:
                 return False
-            if ctx.block is not None and _before_retire(ctx):
-                code, detail = _WHY_BLOCKED[ctx.block]
-                return await self._fail(ctx, code, detail)
-            if _pinned_elsewhere(ctx) and _before_retire(ctx):
-                return await self._cancel(ctx)
-            if not ctx.wanted:
-                logger.info(f"[VersionSwap] Swap {swap_id} taken back: the planner would not ask for it now")
-                return await self._advance(ctx, SwapStep.CANCELLED, error_code=WITHDRAWN,
-                                           error_detail="the switch is not asked for any more")
+            if await self._stopped(ctx):
+                return True
             handler = {
                 SwapStep.REQUESTED: self._requested,
                 SwapStep.FETCHING: self._fetching,
@@ -626,29 +625,43 @@ class VersionSwapService:
     ) -> Optional[bool]:
         """``_advance`` out of the steps where nothing is removed yet (to
         ``old_retired``, or recording the file ``staged`` retires), unless
-        the slot is pinned to another release by now: then the swap is
-        cancelled instead. The pin is read after the swap's write, under
-        SQLite's write lock, so a pin committed since ``_load`` counts and
-        none can commit before this one. ``old_is_gone``: the release it
-        replaces has no file any more. True once written, False when the
-        swap moved meanwhile, None when it was cancelled."""
-        if not await self.repo.advance_swap(ctx.swap_id, ctx.step, new_step, **values):
+        something stops the swap by now (``_stopped``): the step looked at
+        the downloader since it began, and the owner may have decided
+        meanwhile. ``old_is_gone``: the release it replaces has no file any
+        more. True once written, False when the swap moved meanwhile, None
+        when it was stopped."""
+        # The first write takes SQLite's write lock: from the look after it to
+        # the commit nobody else decides anything.
+        held = await self.repo.advance_swap(ctx.swap_id, ctx.step, ctx.step)
+        now = await self._load(ctx.swap_id) if held else None
+        if now is None:
             await self.session.commit()
             return False
-        if await self.repo.pinned_elsewhere(ctx.slot_id, ctx.to_member_id):
-            await self.session.rollback()
-            await self._cancel(ctx)
+        if await self._stopped(now):
             return None
+        await self.repo.advance_swap(ctx.swap_id, ctx.step, new_step, **values)
         if old_is_gone:
             await self._has_no_file(ctx.from_member_id, ctx.from_torrent_id, MemberFileState.MISSING)
         await self.session.commit()
         return True
 
-    async def _cancel(self, ctx: _SwapSnapshot) -> bool:
-        """The user pinned another release before anything was removed:
-        cancel and leave every file as it is."""
-        logger.info(f"[VersionSwap] Swap {ctx.swap_id} cancelled: the slot is pinned to another version")
-        return await self._advance(ctx, SwapStep.CANCELLED)
+    async def _stopped(self, ctx: _SwapSnapshot) -> bool:
+        """End a swap that removed nothing yet and must not any more; every
+        file stays as it is. False when nothing speaks against it."""
+        if not _before_retire(ctx):
+            return False
+        if ctx.block is not None:
+            await self._fail(ctx, *_WHY_BLOCKED[ctx.block])
+        elif ctx.pinned_member_id not in (None, ctx.to_member_id):
+            logger.info(f"[VersionSwap] Swap {ctx.swap_id} cancelled: the slot is pinned to another version")
+            await self._advance(ctx, SwapStep.CANCELLED)
+        elif not ctx.wanted:
+            logger.info(f"[VersionSwap] Swap {ctx.swap_id} taken back: the planner would not ask for it now")
+            await self._advance(ctx, SwapStep.CANCELLED, error_code=WITHDRAWN,
+                                error_detail="the switch is not asked for any more")
+        else:
+            return False
+        return True
 
     async def _fail(self, ctx: _SwapSnapshot, code: str, detail: str) -> bool:
         """Mark a swap failed that removed nothing: the episode stays as it is."""
@@ -1104,11 +1117,6 @@ def _before_retire(swap: _SwapSnapshot | VersionSwap) -> bool:
     return swap.step in (SwapStep.REQUESTED, SwapStep.FETCHING) or (
         swap.step == SwapStep.STAGED and swap.retired_file_id is None
     )
-
-
-def _pinned_elsewhere(ctx: _SwapSnapshot) -> bool:
-    """The user pinned a release other than the one this swap switches to."""
-    return ctx.pinned_member_id not in (None, ctx.to_member_id)
 
 
 def _is_retired(ctx: _SwapSnapshot, file: FileIdentity) -> bool:

@@ -23,7 +23,6 @@ from module.services.shown import Shown
 from module.services.version_swap import (
     VersionSwapService,
     switch_rules,
-    version_policy,
 )
 from tests.show_rig import FOREIGN, LIBRARY, NAME, Died
 
@@ -756,7 +755,7 @@ async def test_an_upgrade_leaves_the_new_release_named_and_waits_while_it_downlo
     async with rig.maker() as s:
         await renamer.RenamerService(s, switch_rules(settings, rig.downloader)).settle_due(rig.downloader)
         [swap] = await rig.swaps()
-        await VersionSwapService(s, rig.downloader, version_policy(settings.bangumi_manage)).advance_swap_step(swap.id)
+        await VersionSwapService(s, rig.downloader).advance_swap_step(swap.id)
     torrent = rig.client.torrents[(await rig.torrent(v2)).hash]
     torrent.progress = 0.0
 

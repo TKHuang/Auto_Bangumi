@@ -42,7 +42,6 @@ from module.services.renamer import RenamerService
 from module.services.version_swap import (
     VersionSwapService,
     switch_rules,
-    version_policy,
 )
 
 logger = logging.getLogger(__name__)
@@ -60,7 +59,7 @@ lags 1-2 minutes. The scheduled tick (``rename_time``) is left as it is."""
 async def _swaps(session, downloader, *, reconcile: bool) -> bool:
     """Whether a swap got on, so that files may be left to settle."""
     try:
-        swaps = VersionSwapService(session, downloader, version_policy(settings.bangumi_manage))
+        swaps = VersionSwapService(session, downloader)
         if reconcile:
             await swaps.reconcile_slots()
         return bool(await swaps.run_pending_swaps())
@@ -77,7 +76,7 @@ async def _converge_legacy_names(session, downloader) -> None:
     if _legacy_names_converged:
         return
     try:
-        swaps = VersionSwapService(session, downloader, version_policy(settings.bangumi_manage))
+        swaps = VersionSwapService(session, downloader)
         _legacy_names_converged = await swaps.hand_over_legacy_names()
     except Exception as e:
         await session.rollback()
