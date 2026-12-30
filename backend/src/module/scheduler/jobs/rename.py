@@ -29,6 +29,7 @@ from module.database.engine import AsyncSessionLocal
 from module.domain.ledger_states import LIVE_ATTEMPT_STATES
 from module.repositories.ledger import LedgerRepository
 from module.services.downloader import create_downloader
+from module.services.downloader.factory import path_downloader
 from module.services.ledger_runtime import ledger_enabled, ledger_tick
 from module.services.renamer import RenamerService
 from module.services.version_swap import VersionSwapService, version_policy
@@ -95,7 +96,7 @@ async def rename_job() -> None:
                 logger.info("Ledger tick completed")
                 return
             rename_method = settings.bangumi_manage.rename_method
-            downloader = create_downloader(settings)
+            downloader = path_downloader(create_downloader(settings))
             policy = version_policy(settings.bangumi_manage)
 
             await _swaps(session, downloader, reconcile=False)
@@ -139,7 +140,7 @@ async def _run_woken_swaps() -> None:
         return
     try:
         async with AsyncSessionLocal() as session:
-            await _drain_wakes(session, create_downloader(settings))
+            await _drain_wakes(session, path_downloader(create_downloader(settings)))
     except Exception as e:
         logger.exception(f"Error running woken version swaps: {e}")
     finally:

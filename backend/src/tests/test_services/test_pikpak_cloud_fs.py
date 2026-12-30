@@ -19,7 +19,6 @@ class FakeDrive:
     def __init__(self, tree: dict):
         self.items: dict[str, dict] = {}
         self.trashed: list[list[str]] = []
-        self.created: list[str] = []
         self.listed: list[str | None] = []
         self._path_id_cache: dict = {}
         self._add(None, tree)
@@ -63,18 +62,6 @@ class FakeDrive:
 
     async def path_to_id(self, path, create=False):
         return await PikPakApi.path_to_id(self, path, create)
-
-    async def create_folder(self, name="新建文件夹", parent_id=None):
-        if any(
-            f["parent"] == parent_id and f["name"] == name for f in self.items.values()
-        ):
-            raise Exception("File name cannot be repeated")
-        item_id = f"id{len(self.items)}"
-        self.items[item_id] = {
-            "id": item_id, "name": name, "kind": "drive#folder", "parent": parent_id,
-        }
-        self.created.append(name)
-        return {"file": {"id": item_id, "name": name}}
 
     async def delete_to_trash(self, ids):
         self.trashed.append(ids)
@@ -127,12 +114,6 @@ async def test_lists_every_page_of_direct_files():
     assert len(files) == 5
 
 
-
-
-
-
-
-
 def crowded(**last):
     """A folder whose wanted entries come after a full page of others."""
     return {"A": {}, "B": {}, **last}
@@ -149,45 +130,6 @@ async def test_finds_a_folder_under_a_parent_on_a_later_page():
     assert [f.path for f in await fs.list_files_in_folder("/downloads/Show/Season 1")] == [
         "e1.mkv"
     ]
-
-
-@pytest.mark.asyncio
-async def test_creates_nothing_for_a_folder_under_a_parent_on_a_later_page():
-    drive = FakeDrive({"downloads": crowded(Show={"Season 1": {}})})
-
-    folder_id = await CloudFs(drive).get_or_create_folder("/downloads/Show/Season 1")
-
-    assert folder_id == drive.id_of("downloads", "Show", "Season 1")
-    assert drive.created == []
-
-
-@pytest.mark.asyncio
-async def test_creates_only_the_missing_folders():
-    drive = FakeDrive({"downloads": crowded(Show={})})
-
-    folder_id = await CloudFs(drive).get_or_create_folder("/downloads/ Show/Season 2")
-
-    assert drive.created == ["Season 2"]
-    assert folder_id == drive.id_of("downloads", "Show", "Season 2")
-
-
-
-
-@pytest.mark.asyncio
-async def test_creating_folders_lists_no_folder_it_just_made_and_remembers_them():
-    drive = FakeDrive({"downloads": {"Other": {}}})
-    fs = CloudFs(drive)
-
-    first = await fs.get_or_create_folder("/downloads/NewShow/Season 1")
-    new_show = drive.id_of("downloads", "NewShow")
-    listed_by_first = list(drive.listed)
-    drive.listed.clear()
-    again = await fs.get_or_create_folder("/downloads/NewShow/Season 1")
-
-    assert new_show not in listed_by_first
-    assert again == first == drive.id_of("downloads", "NewShow", "Season 1")
-    assert drive.listed == []
-    assert drive.created == ["NewShow", "Season 1"]
 
 
 @pytest.mark.asyncio

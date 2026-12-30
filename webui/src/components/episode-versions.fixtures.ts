@@ -39,7 +39,7 @@ export function makeMember(overrides: Partial<SlotMember> = {}): SlotMember {
     torrent_name: '[今晚月色真美] 女友的朋友 - 06 [1080p]',
     first_seen_at: '2026-11-09T02:23:00',
     file_size: 129_793_802,
-    file_state: 'trashed',
+    file_state: 'pending',
     release_version: 1,
     version_marked: false,
     is_active: false,

@@ -50,7 +50,6 @@ from tests.test_services.test_subscription import (
     _rule,
 )
 from tests.test_services.test_subscription_safety import OTHER_ACCOUNT, _other_session
-from tests.test_services.test_version_swap import V1_NAME, SwapStep, pin_back_to_v1
 from tests.test_services.test_wave3_round2 import _pending_on
 from tests.test_services.test_wave3_round3 import _still_waiting
 
@@ -400,22 +399,6 @@ async def test_g6_reconcile_waits_while_another_change_holds_the_queue(world):
             task = asyncio.create_task(world.service().reconcile_slots())
         await _still_waiting(task)
     await asyncio.wait_for(task, 2)
-
-
-async def test_g6_a_cancelled_swaps_staging_is_cleaned_in_its_turn(world):
-    swap_id = await pin_back_to_v1(world)
-    await world.service().drive(swap_id)
-    swap = await world.swap(swap_id)
-    await world.repo.advance_swap(swap_id, SwapStep.FETCHING, SwapStep.CANCELLED)
-    await world.session.commit()
-    world.cloud.finish_staged(swap.staging_task_id, f"{V1_NAME}.mp4")
-    async with mutation():
-        with checked_entry("scheduled:rename"):
-            task = asyncio.create_task(world.service().run_pending_swaps())
-        await _still_waiting(task)
-        assert world.cloud.staging_has_files(world.slot_id)
-    await asyncio.wait_for(task, 2)
-    assert not world.cloud.staging_has_files(world.slot_id)
 
 
 async def test_g6_a_downloader_change_outside_the_lane_is_refused_in_tests():

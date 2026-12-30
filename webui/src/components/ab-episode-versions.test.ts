@@ -181,12 +181,12 @@ describe('switching a version', () => {
     const member = wrapper.get('[data-testid="member-1"]');
     expect(member.text()).toContain('11/09');
     expect(member.text()).toContain('123.78 MiB');
-    expect(member.text()).toContain('已换下 · 在回收站');
+    expect(member.text()).toContain('下载中');
 
     await member.get('[data-testid="member-switch"]').trigger('click');
     const dialog = wrapper.get('[data-testid="switch-confirm"]').text();
     expect(dialog).toContain('第 6 集目前用的是「修正版 #2」');
-    expect(dialog).toContain('重新下载「初版 #1」');
+    expect(dialog).toContain('等「初版 #1」下载完成');
     expect(dialog).toContain('移到 PikPak 回收站');
     expect(dialog).toContain('改名为 女友的朋友 S01E06');
     expect(dialog).toContain('什么都不删');

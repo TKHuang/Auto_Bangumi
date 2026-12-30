@@ -579,15 +579,6 @@ class EpisodeVersionRepository:
             )
         return rows
 
-    async def cancelled_with_staging(self) -> list[VersionSwap]:
-        """Cancelled swaps whose staged task was not cleaned yet."""
-        result = await self.session.execute(
-            select(VersionSwap)
-            .where(VersionSwap.step == SwapStep.CANCELLED, VersionSwap.staging_task_id.is_not(None))
-            .execution_options(populate_existing=True)
-        )
-        return list(result.scalars().all())
-
     async def members_of_disabled_rules(self) -> set[int]:
         """Members whose torrent belongs to a disabled (``deleted``) bangumi."""
         from module.domain.models.bangumi import Bangumi

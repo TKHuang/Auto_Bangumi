@@ -15,9 +15,9 @@ RetireAction = Literal["trash", "delete"]
 
 
 class DownloaderRefused(RuntimeError):
-    """The downloader answered False to a delete: it did not do it, or not
-    all of it (PikPak: the task delete failed, some files may be gone). The
-    caller keeps its rows so the user sees what is left and can retry."""
+    """A delete was answered False: it did not happen, or not all of it (some
+    files may be gone). The caller keeps its rows so the user sees what is
+    left and can retry."""
 
 
 class RenameOutcome(str, Enum):
@@ -86,10 +86,8 @@ class FileIdentity:
 
 @dataclass(frozen=True)
 class DownloaderCapabilities:
-    """What a downloader can do for a version swap: download a release again
-    into a staging folder, and how it can remove one replaced file."""
+    """How a downloader can remove one replaced file in a version swap."""
 
-    can_stage: bool
     retire_actions: frozenset[RetireAction]
 
 
@@ -108,44 +106,17 @@ class RetireOutcome(str, Enum):
     UNSUPPORTED = "unsupported"
 
 
-class StagingState(str, Enum):
-    MISSING = "missing"
-    DOWNLOADING = "downloading"
-    READY = "ready"
-    FAILED = "failed"
-
-
-@dataclass(frozen=True)
-class StagedTask:
-    """The download one ``stage_torrent`` call created."""
-
-    task_id: str
-    file_id: Optional[str] = None
-
-
-@dataclass(frozen=True)
-class StagedStatus:
-    """How far a staged download got. ``file`` is set only when ``READY``:
-    one file, complete, directly in the staging folder."""
-
-    state: StagingState
-    task_id: Optional[str] = None
-    file: Optional[FileIdentity] = None
-    detail: str = ""
-
-
 class DownloaderUnsupported(Exception):
-    """The downloader cannot do this version-swap step at all."""
+    """The downloader cannot do this at all."""
 
 
 class DownloaderProtocol(Protocol):
-    """Abstract protocol for downloader implementations.
+    """What every downloader does: sign in, and say where downloads stand.
 
-    All methods are async and must be implemented by concrete downloaders
-    (qBittorrent, PikPak, etc.).
+    qBittorrent and PikPak implement it. Adding, renaming, moving and removing
+    downloads is ``PathDownloaderProtocol``; with PikPak the file ledger does
+    that, by file ID.
     """
-
-    capabilities: DownloaderCapabilities
 
     async def auth(self) -> bool:
         """Authenticate with the downloader service.
@@ -160,26 +131,6 @@ class DownloaderProtocol(Protocol):
 
         Returns:
             True if host is reachable, False otherwise.
-        """
-        ...
-
-    async def add_torrents(
-        self,
-        urls: list[str] | None = None,
-        save_path: str | None = None,
-        torrent_files: list[bytes] | None = None,
-        tracked: Sequence[TrackedTorrent] = (),
-    ) -> bool:
-        """Add torrents to the downloader.
-
-        Args:
-            urls: List of torrent URLs or magnet links.
-            save_path: Directory to save downloaded files.
-            torrent_files: List of torrent file contents (bytes).
-            tracked: Where earlier downloads of these torrents were saved.
-
-        Returns:
-            True if torrents were added successfully, False otherwise.
         """
         ...
 
@@ -201,6 +152,61 @@ class DownloaderProtocol(Protocol):
 
         Returns:
             List of TorrentInfo objects matching the filters.
+        """
+        ...
+
+    async def get_hash_status_map(
+        self, tracked: Sequence[TrackedTorrent], category: str | None = None
+    ) -> dict[str, str]:
+        """Get a mapping of torrent hashes to their current state, as the
+        downloader reports it (e.g. 'completed', 'error', 'downloading').
+
+        Args:
+            tracked: Where the database says the torrents' files are.
+            category: Optional category/folder filter.
+
+        Returns:
+            Dict mapping lowercase torrent hash to state string.
+
+        Raises when the downloader cannot answer: an empty map would say the
+        downloader holds none of them, and the homepage cards keep their last
+        scan instead (``services/card_status.py``).
+        """
+        ...
+
+
+class PathDownloaderProtocol(DownloaderProtocol, Protocol):
+    """A downloader the app drives by torrent hash and file path: qBittorrent
+    only (``factory.path_downloader``).
+    """
+
+    capabilities: DownloaderCapabilities
+
+    async def add_torrents(
+        self,
+        urls: list[str] | None = None,
+        save_path: str | None = None,
+        torrent_files: list[bytes] | None = None,
+    ) -> bool:
+        """Add torrents to the downloader.
+
+        Args:
+            urls: List of torrent URLs or magnet links.
+            save_path: Directory to save downloaded files.
+            torrent_files: List of torrent file contents (bytes).
+
+        Returns:
+            True if torrents were added successfully, False otherwise.
+        """
+        ...
+
+    async def held_hashes(self, hashes: Sequence[str]) -> set[str]:
+        """Which of ``hashes`` the downloader already holds, in any state or
+        category, as lowercase hashes.
+
+        Raises when the downloader cannot answer: callers that roll back
+        removes only hashes it did not hold before, and guessing "none" would
+        remove the user's own tasks.
         """
         ...
 
@@ -262,44 +268,12 @@ class DownloaderProtocol(Protocol):
         """
         ...
 
-    async def held_hashes(self, hashes: Sequence[str]) -> set[str]:
-        """Which of ``hashes`` the downloader already holds, in any state or
-        category, as lowercase hashes.
-
-        Raises when the downloader cannot answer: callers that roll back
-        removes only hashes it did not hold before, and guessing "none" would
-        remove the user's own tasks.
-        """
-        ...
-
-    async def get_hash_status_map(
-        self, tracked: Sequence[TrackedTorrent], category: str | None = None
-    ) -> dict[str, str]:
-        """Get a mapping of torrent hashes to their current state.
-
-        Unlike held_hashes() which only returns hash presence,
-        this method includes the downloader-reported state for each torrent
-        (e.g. 'completed', 'error', 'downloading').
-
-        Args:
-            tracked: Where the database says the torrents' files are.
-            category: Optional category/folder filter.
-
-        Returns:
-            Dict mapping lowercase torrent hash to state string.
-
-        Raises when the downloader cannot answer: an empty map would say the
-        downloader holds none of them, and the homepage cards keep their last
-        scan instead (``services/card_status.py``).
-        """
-        ...
-
     async def list_folder(self, folder: str) -> list[FileIdentity]:
         """Every file directly in ``folder``, downloads in progress included,
         each with the torrent it belongs to when the downloader knows it.
 
         Empty when the folder does not exist. Raises when the downloader
-        cannot answer, or ``DownloaderUnsupported``.
+        cannot answer.
         """
         ...
 
@@ -318,20 +292,6 @@ class DownloaderProtocol(Protocol):
         """
         ...
 
-    async def stage_torrent(self, url: str, staging_folder: str) -> StagedTask:
-        """Download ``url`` into ``staging_folder`` as a new task, leaving
-        every task the account already holds for its hash alone.
-        Raises ``DownloaderUnsupported`` when it cannot."""
-        ...
-
-    async def inspect_staged(
-        self, staging_folder: str, torrent_hash: str, task_id: Optional[str] = None
-    ) -> StagedStatus:
-        """How the download of ``torrent_hash`` into ``staging_folder`` is
-        doing: by ``task_id`` when given, else the task whose file is in
-        that folder. ``MISSING`` when there is none."""
-        ...
-
     async def place_file(
         self, source: FileIdentity, dest_folder: str, dest_name: str
     ) -> RenameOutcome:
@@ -341,16 +301,4 @@ class DownloaderProtocol(Protocol):
         when another entry holds ``dest_name`` (nothing moved); ``ERROR`` when
         ``source`` cannot be found or the call failed.
         """
-        ...
-
-    async def cleanup_staging(
-        self,
-        staging_folder: str,
-        task_id: Optional[str] = None,
-        file_id: Optional[str] = None,
-    ) -> None:
-        """Remove what one swap staged: the file ``file_id`` when it is still
-        in ``staging_folder``, the task ``task_id`` (never its files), then
-        ``staging_folder`` and its parents when empty, below the base path.
-        Logs and keeps anything it cannot remove."""
         ...

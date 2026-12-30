@@ -2,27 +2,12 @@
 
 from __future__ import annotations
 
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, cast
 
-from .interface import DownloaderCapabilities, DownloaderProtocol
+from .interface import DownloaderProtocol, DownloaderUnsupported, PathDownloaderProtocol
 
 if TYPE_CHECKING:
     from module.conf import Config
-
-
-def downloader_capabilities(config: Config) -> DownloaderCapabilities:
-    """What the configured downloader can do for a version swap, read from
-    its class: no client is created and nothing is asked over the network."""
-    downloader_type = config.downloader.type.lower()
-    if downloader_type == "qbittorrent":
-        from module.services.downloader.qbittorrent import QBittorrentDownloader
-
-        return QBittorrentDownloader.capabilities
-    if downloader_type == "pikpak":
-        from module.services.downloader.pikpak import PikPakDownloader
-
-        return PikPakDownloader.capabilities
-    raise ValueError(f"Unsupported downloader type: {downloader_type}")
 
 
 def create_downloader(config: Config) -> DownloaderProtocol:
@@ -63,3 +48,20 @@ def create_downloader(config: Config) -> DownloaderProtocol:
             f"Unsupported downloader type: {downloader_type}. "
             f"Supported types: qbittorrent, pikpak"
         )
+
+
+def path_downloader(downloader: DownloaderProtocol) -> PathDownloaderProtocol:
+    """``downloader`` for a caller that adds, renames, moves or removes
+    downloads by torrent hash and file path.
+
+    Raises:
+        DownloaderUnsupported: for PikPak, whose downloads and files the file
+            ledger handles by file ID.
+    """
+    from module.services.downloader.pikpak import PikPakDownloader
+
+    if isinstance(downloader, PikPakDownloader):
+        raise DownloaderUnsupported(
+            "PikPak adds, renames, moves and removes nothing by hash or path: the file ledger does, by file ID"
+        )
+    return cast(PathDownloaderProtocol, downloader)

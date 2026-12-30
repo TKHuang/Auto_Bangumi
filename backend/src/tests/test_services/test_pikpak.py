@@ -15,8 +15,8 @@ import pytest
 from pikpakapi.PikpakException import PikpakException
 
 from module.conf import settings
-from module.domain.value_objects import OwnedTorrents, TrackedTorrent
-from module.services.downloader.interface import RenameOutcome, TorrentInfo
+from module.domain.value_objects import TrackedTorrent
+from module.services.downloader.interface import PathDownloaderProtocol
 from module.services.downloader.pikpak import PikPakDownloader
 from module.services.downloader.pikpak import session as pikpak_session
 from module.services.downloader.pikpak import tasks as pikpak_tasks
@@ -29,28 +29,12 @@ def track(hashes, path=DB_PATH):
     return [TrackedTorrent(hash=h, save_path=path) for h in hashes]
 
 
-def owned(hashes, path=DB_PATH, owns_folder=False):
-    """``track`` for a delete or move, whose folder check always answers ``owns_folder``."""
-
-    async def check(_torrent):
-        return owns_folder
-
-    return OwnedTorrents(torrents=track(hashes, path), owns_folder=check)
-
-
 def tracked_tasks(mock_instance, path=DB_PATH):
     """Track every mocked offline task at ``path``."""
     tasks = mock_instance.offline_list.return_value.get("tasks", [])
     urls = (t.get("file_url") or t.get("params", {}).get("url", "") for t in tasks)
     matches = (pikpak_tasks.MAGNET_HASH_PATTERN.search(url) for url in urls)
     return track(sorted({m.group(1).lower() for m in matches if m}), path)
-
-
-def completed(torrent_hash, save_path=DB_PATH):
-    return TorrentInfo(
-        hash=torrent_hash, name="", state="completed", progress=1.0,
-        save_path=save_path, size=0, files=[],
-    )
 
 
 def resolve_every_path(last_id="folder_123"):
@@ -71,13 +55,6 @@ def resolve_every_path(last_id="folder_123"):
 def fresh_account_auth(monkeypatch):
     """Each test starts with no shared login state."""
     monkeypatch.setattr(pikpak_session, "_ACCOUNT", pikpak_session._AccountAuth())
-
-
-@pytest.fixture
-def base_above_save_paths(monkeypatch):
-    """A base path the saved folders are strictly below: a whole save_path
-    is trashed only there."""
-    monkeypatch.setattr(settings.downloader, "path", "/downloads")
 
 
 @pytest.fixture
@@ -298,100 +275,6 @@ class TestPikPakDownloaderTorrents:
     """Tests for torrent operations."""
 
     @pytest.mark.asyncio
-    async def test_add_torrents_single_url(
-        self, pikpak_downloader, mock_pikpak_api
-    ):
-        """Test adding a single magnet URL."""
-        _, mock_instance = mock_pikpak_api
-
-        result = await pikpak_downloader.add_torrents(
-            urls=["magnet:?xt=urn:btih:abc123def456abc123def456abc123def456abc1&dn=test"],
-            save_path="Test Series/Season 1",
-        )
-
-        assert result is True
-        mock_instance.offline_download.assert_called_once()
-
-    @pytest.mark.asyncio
-    async def test_add_torrents_multiple_urls(
-        self, pikpak_downloader, mock_pikpak_api
-    ):
-        """Test adding multiple magnet URLs."""
-        _, mock_instance = mock_pikpak_api
-
-        urls = [
-            "magnet:?xt=urn:btih:1111111111111111111111111111111111111111&dn=ep1",
-            "magnet:?xt=urn:btih:2222222222222222222222222222222222222222&dn=ep2",
-        ]
-
-        result = await pikpak_downloader.add_torrents(
-            urls=urls, save_path="Test Series/Season 1"
-        )
-
-        assert result is True
-        assert mock_instance.offline_download.call_count == 2
-
-    @pytest.mark.asyncio
-    async def test_add_torrents_sends_the_magnet_of_a_torrent_link(
-        self, pikpak_downloader, mock_pikpak_api
-    ):
-        """PikPak may save a .torrent link as a file; a link with a hash goes as its magnet."""
-        _, mock_instance = mock_pikpak_api
-        info_hash = "2e9bab5358cb38225dc5c6636e0a1b833cc06ab0"
-        kept = "magnet:?xt=urn:btih:" + "1" * 40 + "&dn=ep2"
-
-        result = await pikpak_downloader.add_torrents(
-            urls=[f"https://mikanani.me/Download/20261206/{info_hash}.torrent", kept],
-            save_path="Test Series/Season 1",
-        )
-
-        assert result is True
-        sent = [c.kwargs["file_url"] for c in mock_instance.offline_download.await_args_list]
-        assert sent == [f"magnet:?xt=urn:btih:{info_hash}", kept]
-
-    @pytest.mark.asyncio
-    async def test_add_torrents_no_urls_returns_false(self, pikpak_downloader):
-        """Test add_torrents returns False when no URLs provided."""
-        result = await pikpak_downloader.add_torrents(urls=None)
-        assert result is False
-
-    @pytest.mark.asyncio
-    @pytest.mark.parametrize("tracked_earlier, expect_delete", [(True, True), (False, False)])
-    async def test_add_torrents_clears_completed_task_whose_folder_is_empty(
-        self, pikpak_downloader, mock_pikpak_api, tracked_earlier, expect_delete
-    ):
-        """A redownload removes the old completed task once its files are gone."""
-        _, mock_instance = mock_pikpak_api
-        h = "abc123def456abc123def456abc123def456abc1"
-        mock_instance.offline_list = AsyncMock(return_value={"tasks": [{
-            "id": "old_task", "phase": "PHASE_TYPE_COMPLETE",
-            "file_url": f"magnet:?xt=urn:btih:{h}",
-        }]})
-        tracked = track([h], "/downloads/Bangumi/Show/Season 1") if tracked_earlier else ()
-
-        with patch.object(pikpak_downloader._fs, "list_files_in_folder", AsyncMock(return_value=[])) as listing, \
-             patch.object(pikpak_downloader._tasks, "delete", AsyncMock()) as delete_tasks:
-            assert await pikpak_downloader.add_torrents(
-                urls=[f"magnet:?xt=urn:btih:{h}"], save_path="Show/Season 1", tracked=tracked,
-            ) is True
-
-        if expect_delete:
-            listing.assert_awaited_once_with("/downloads/Bangumi/Show/Season 1")
-            delete_tasks.assert_awaited_once_with(task_ids=["old_task"], delete_files=False)
-        else:
-            delete_tasks.assert_not_awaited()
-
-    @pytest.mark.asyncio
-    async def test_add_torrents_torrent_files_not_supported(
-        self, pikpak_downloader, mock_pikpak_api
-    ):
-        """Test that torrent files are rejected."""
-        result = await pikpak_downloader.add_torrents(
-            urls=None, torrent_files=[b"fake torrent content"]
-        )
-        assert result is False
-
-    @pytest.mark.asyncio
     async def test_torrents_info_completed(self, pikpak_downloader, mock_pikpak_api):
         """Test getting info about completed torrents."""
         _, mock_instance = mock_pikpak_api
@@ -554,65 +437,26 @@ class TestPikPakDownloaderTorrents:
 
 
     @pytest.mark.asyncio
-    async def test_held_hashes(self, pikpak_downloader, mock_pikpak_api):
-        """Only the asked hashes that have an offline task come back."""
-        _, mock_instance = mock_pikpak_api
-        mock_instance.offline_list = AsyncMock(
-            return_value={
-                "tasks": [
-                    {
-                        "id": "task_1",
-                        "file_url": "magnet:?xt=urn:btih:abc123def456abc123def456abc123def456abc1",
-                    },
-                    {
-                        "id": "task_2",
-                        "file_url": "magnet:?xt=urn:btih:def456abc123def456abc123def456abc12345ef",
-                    },
-                ]
-            }
-        )
-
-        result = await pikpak_downloader.held_hashes(
-            ["ABC123DEF456ABC123DEF456ABC123DEF456ABC1", "f" * 40]
-        )
-
-        assert result == {"abc123def456abc123def456abc123def456abc1"}
-
-    @pytest.mark.asyncio
-    async def test_held_hashes_reads_past_the_task_cache(
+    async def test_status_map_reads_every_page_of_tasks(
         self, pikpak_downloader, mock_pikpak_api
     ):
-        """A task the user added after the cache filled still counts as held."""
-        _, mock_instance = mock_pikpak_api
-        added_elsewhere = "abc123def456abc123def456abc123def456abc1"
-        mock_instance.offline_list = AsyncMock(return_value={"tasks": []})
-        await pikpak_downloader._tasks.get_all()
-        mock_instance.offline_list = AsyncMock(
-            return_value={
-                "tasks": [{"id": "t", "file_url": f"magnet:?xt=urn:btih:{added_elsewhere}"}]
-            }
-        )
-
-        assert await pikpak_downloader.held_hashes([added_elsewhere]) == {added_elsewhere}
-
-    @pytest.mark.asyncio
-    async def test_held_hashes_reads_every_page_of_tasks(
-        self, pikpak_downloader, mock_pikpak_api
-    ):
-        """A task on the second page of the task list still counts as held."""
+        """A task on the second page of the task list still has a state."""
         _, mock_instance = mock_pikpak_api
         on_page_two = "abc123def456abc123def456abc123def456abc1"
         pages = {
             None: {"tasks": [{"id": "a", "file_url": "magnet:?xt=urn:btih:" + "f" * 40}],
                    "next_page_token": "p2"},
-            "p2": {"tasks": [{"id": "b", "file_url": f"magnet:?xt=urn:btih:{on_page_two}"}],
+            "p2": {"tasks": [{"id": "b", "file_url": f"magnet:?xt=urn:btih:{on_page_two}",
+                              "phase": "PHASE_TYPE_RUNNING"}],
                    "next_page_token": ""},
         }
         mock_instance.offline_list = AsyncMock(
             side_effect=lambda next_page_token=None, **_kw: pages[next_page_token]
         )
 
-        assert await pikpak_downloader.held_hashes([on_page_two]) == {on_page_two}
+        result = await pikpak_downloader.get_hash_status_map([])
+
+        assert result[on_page_two] == "downloading"
         assert mock_instance.offline_list.await_count == 2
 
     @pytest.mark.asyncio
@@ -1033,21 +877,6 @@ class TestPikPakDownloaderHashExtraction:
         """Test hash extraction returns None for invalid URLs."""
         result = pikpak_tasks.extract_hash("https://example.com/not-a-magnet")
         assert result is None
-
-
-class TestPikPakRenameFile:
-    @pytest.mark.asyncio
-    async def test_a_rename_by_path_is_refused_and_touches_nothing(self, pikpak_downloader, mock_pikpak_api):
-        """The file ledger places PikPak files by ID; finding a file by its
-        path or by its hash's task picked the wrong file (#1, #2, #4)."""
-        _, mock_instance = mock_pikpak_api
-        torrent = completed("a" * 40, "/downloads/Show/Season 1")
-
-        outcome = await pikpak_downloader.torrents_rename_file(torrent, "ep01.mkv", "Show S01E01.mkv")
-
-        assert outcome is RenameOutcome.ERROR
-        mock_instance.file_rename.assert_not_called()
-        mock_instance.file_batch_move.assert_not_called()
 
 
 class TestPikPakDownloaderTokenRefresh:
@@ -1782,18 +1611,13 @@ class TestListDirectFilesInFolder:
         assert files == []
 
 
+def test_pikpak_has_none_of_the_methods_only_qbittorrent_has():
+    """The file ledger adds, places and trashes PikPak files by ID; a method
+    that did one of those by hash, name or folder lost files (#1, #2, #4, #7)."""
+    only_qbittorrent = {
+        name for name in (*vars(PathDownloaderProtocol), *PathDownloaderProtocol.__annotations__)
+        if not name.startswith("_")
+    }
 
-class TestLedgerOwnsPikPakFiles:
-    """PikPak files are the file ledger's: a delete or a rule's move asks
-    nothing of the cloud here (#2, #4, #7); the ledger's PURGE trashes the
-    files it holds by ID."""
-
-    async def test_a_delete_with_files_calls_nothing(self, pikpak_downloader, mock_pikpak_api):
-        _, client = mock_pikpak_api
-        assert await pikpak_downloader.torrents_delete(["a" * 40], owned(["a" * 40]), delete_files=True) is True
-        assert client.method_calls == []
-
-    async def test_a_move_moves_nothing(self, pikpak_downloader, mock_pikpak_api):
-        _, client = mock_pikpak_api
-        assert await pikpak_downloader.move_torrent(["a" * 40], owned(["a" * 40]), "/Bangumi-dev/New/Season 1") == []
-        assert client.method_calls == []
+    assert {"add_torrents", "torrents_delete", "move_torrent", "capabilities"} <= only_qbittorrent
+    assert [name for name in sorted(only_qbittorrent) if hasattr(PikPakDownloader, name)] == []

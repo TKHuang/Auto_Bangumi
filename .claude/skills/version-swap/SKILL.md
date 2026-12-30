@@ -1,11 +1,11 @@
 ---
 name: version-swap
-description: "Model-check (TLA+) one version swap of an episode slot, from request to placed or failed, with a crash between any cloud change and the write that records it, dead or slow downloads, a pinned slot and files that vanish or take the official name. Use before and after changing a file in its model/covers.txt."
+description: "Model-check (TLA+) one version swap of an episode slot, from request to placed or failed, with a crash between any cloud change and the write that records it, a file still being checked, a pinned slot and files that vanish or take the official name. Use before and after changing a file in its model/covers.txt."
 ---
 
 # Version swap (TLA+)
 
-Only qBittorrent runs swaps, and it can neither stage nor trash. So the staging and recycle-bin paths run only against the tests' fake cloud today; the real path is `VersionSwap_inseason.cfg`.
+Only qBittorrent runs swaps. It switches only to a release whose file is in the Season folder, and it deletes for good, so the recycle-bin path (`trash`) runs only against the tests' fake cloud today. The code as it is runs in `VersionSwap.cfg`; the other configs replay an old bug by one constant.
 
 ## Keeping the model true
 
@@ -17,5 +17,5 @@ Only qBittorrent runs swaps, and it can neither stage nor trash. So the staging 
 - Several slots or swaps at once: `uq_swap_inflight` keeps one per slot.
 - The retry of a failed swap: it is a new swap, which `StNotOwner` covers.
 - A card edit that moves the show's files (`file-ledger`, `LedgerRelocate`).
-- Covered by `test_version_swap.py` instead: subtitles, a staged task created after a cancel landed, a disabled rule of either release, and a file of another extension under the official name.
+- Covered by `test_version_swap.py` instead: subtitles, a release gone from the Season folder before the swap starts, rows left `fetching` or `staged` outside the Season folder, a disabled rule of either release, and a file of another extension under the official name.
 - Covered by `test_qbittorrent_single_files.py` instead: the delete-for-good branch of `retire_file`.

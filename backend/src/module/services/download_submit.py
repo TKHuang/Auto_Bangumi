@@ -1,9 +1,8 @@
 """The one path that hands torrents to the downloader.
 
 ``submit`` is the NETWORK phase: it sends one batch for one bangumi to its
-save path (``Bangumi.save_path`` for a saved row). It only reads the database (where earlier
-downloads of these torrents were saved, for the downloader's redownload
-check) and never writes.
+save path (``Bangumi.save_path`` for a saved row). It never writes the
+database.
 ``mark_submitted`` is the WRITE phase: callers run it after an accepted
 submit, inside their own transaction, so no write lock is held while the
 downloader answers and nothing is recorded for a rejected batch.
@@ -38,7 +37,11 @@ from module.domain.models.torrent import Torrent
 from module.domain.value_objects import OwnedTorrents, TrackedTorrent
 from module.repositories.torrent import TorrentRepository
 from module.services.download_removal import remove_downloads
-from module.services.downloader.interface import DownloaderProtocol
+from module.services.downloader.factory import path_downloader
+from module.services.downloader.interface import (
+    DownloaderProtocol,
+    PathDownloaderProtocol,
+)
 from module.services.ledger_runtime import ledger_enabled
 
 logger = logging.getLogger(__name__)
@@ -63,10 +66,9 @@ async def submit(
     if ledger_enabled(settings):
         logger.info(f"[Submit] {len(torrents)} torrents wait for the next refresh to go to the inbox")
         return SubmitResult(ok=True, save_path=save_path, submitted=[], added=[])
-    torrent_repo = TorrentRepository(session)
+    paths = path_downloader(downloader)
     hashes = [t.hash for t in torrents if t.hash]
     urls = [t.url for t in torrents]
-    tracked = await torrent_repo.tracked_by_hashes(hashes)
     # Adding a task is a downloader change: it runs in the lane, which a
     # delete of the same hash also holds, and hands the change queue back
     # while the downloader answers (concurrency/mutation.py). Callers that
@@ -75,12 +77,11 @@ async def submit(
     if mutation_held() and not lane_held():
         raise RuntimeError("submit() runs in downloader_lane(); take it before mutation()")
     async with downloader_lane(), outside_queue(session):
-        held = await _held_before_submit(downloader, hashes) if rollback else None
-        ok = await downloader.add_torrents(
+        held = await _held_before_submit(paths, hashes) if rollback else None
+        ok = await paths.add_torrents(
             urls=urls,
             save_path=save_path,
             torrent_files=None,
-            tracked=tracked,
         )
     if not ok:
         return SubmitResult(ok=False, save_path=save_path, submitted=[], added=[])
@@ -93,7 +94,7 @@ async def submit(
 
 
 async def _held_before_submit(
-    downloader: DownloaderProtocol, hashes: list[str]
+    downloader: PathDownloaderProtocol, hashes: list[str]
 ) -> set[str] | None:
     """The hashes the downloader already holds, or None when it cannot tell.
 

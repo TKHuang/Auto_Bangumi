@@ -1524,7 +1524,7 @@ class TestRenameErrorStatus:
     episode is not renamed; the renamer keeps retrying it."""
 
     class FakeCloud:
-        capabilities = DownloaderCapabilities(can_stage=False, retire_actions=frozenset({"delete"}))
+        capabilities = DownloaderCapabilities(retire_actions=frozenset({"delete"}))
 
         def __init__(self, files: dict[str, int], outcome=RenameOutcome.OK):
             self.files = dict(files)

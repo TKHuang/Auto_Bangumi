@@ -46,7 +46,7 @@ from module.services.episode_slots import (
 )
 
 if TYPE_CHECKING:
-    from module.services.downloader.interface import DownloaderProtocol
+    from module.services.downloader.interface import PathDownloaderProtocol
 
 logger = logging.getLogger(__name__)
 
@@ -77,7 +77,7 @@ class RenamerService:
     generate_rename_path = staticmethod(rename_path)
 
     async def rename_all(
-        self, downloader: DownloaderProtocol
+        self, downloader: PathDownloaderProtocol
     ) -> list[dict[str, Any]]:
         """Rename every unrenamed torrent, one bangumi at a time. The
         downloader's list of completed torrents is read once, outside the
@@ -125,7 +125,7 @@ class RenamerService:
 
     async def rename_bangumi(
         self,
-        downloader: DownloaderProtocol,
+        downloader: PathDownloaderProtocol,
         bangumi_id: int,
         retrigger: bool = False,
     ) -> list[dict[str, Any]]:
@@ -138,7 +138,7 @@ class RenamerService:
             return await self._rename_bangumi(yielding(downloader, self.session), bangumi_id, retrigger)
 
     async def _rename_bangumi(
-        self, downloader: DownloaderProtocol, bangumi_id: int, retrigger: bool
+        self, downloader: PathDownloaderProtocol, bangumi_id: int, retrigger: bool
     ) -> list[dict[str, Any]]:
         logger.info(
             f"[Renamer] Start rename_bangumi for bangumi_id={bangumi_id}, retrigger={retrigger}"
@@ -228,7 +228,7 @@ class RenamerService:
 
     async def _rename(
         self,
-        downloader: DownloaderProtocol,
+        downloader: PathDownloaderProtocol,
         db_torrents: list[Torrent],
         all_torrent_info: list[TorrentInfo],
         bangumi_by_id: dict[int, Bangumi],
@@ -380,7 +380,7 @@ class RenamerService:
 
     async def _plan_versions(
         self,
-        downloader: DownloaderProtocol,
+        downloader: PathDownloaderProtocol,
         work: list[tuple[TorrentInfo, Torrent, Bangumi, list[str], list[str]]],
     ) -> PlanResult:
         """Plan the episode slot of every managed single-file torrent.
@@ -446,7 +446,7 @@ class RenamerService:
         return await SlotPlanner(self.session, self.policy, can_switch).plan(sized, active_sizes)
 
     @staticmethod
-    async def _files_in(downloader: DownloaderProtocol, folder: str) -> dict[str, FileIdentity]:
+    async def _files_in(downloader: PathDownloaderProtocol, folder: str) -> dict[str, FileIdentity]:
         """The files directly in ``folder`` by name: their sizes and ids."""
         try:
             return {f.name: f for f in await downloader.list_folder(folder)}
@@ -468,7 +468,7 @@ class RenamerService:
         torrent_info: TorrentInfo,
         db_torrent: Torrent,
         bangumi: Bangumi,
-        downloader: DownloaderProtocol,
+        downloader: PathDownloaderProtocol,
         all_torrent_info: list,
         media_files: list[str],
         subtitle_files: list[str],
@@ -534,7 +534,7 @@ class RenamerService:
         media_path: str,
         source_torrent_name: str,
         bangumi: Bangumi,
-        downloader: DownloaderProtocol,
+        downloader: PathDownloaderProtocol,
         all_torrent_info: list,
     ) -> tuple[bool, int, Optional[str], Optional[RenameError]]:
         """Returns (success, file_count, conflict_target, error).
@@ -649,7 +649,7 @@ class RenamerService:
         torrent_info: TorrentInfo,
         media_files: list[str],
         bangumi: Bangumi,
-        downloader: DownloaderProtocol,
+        downloader: PathDownloaderProtocol,
     ) -> tuple[bool, int, Optional[str], Optional[RenameError]]:
         """Returns ``(success, file_count, conflict_target, error)``.
 
@@ -795,7 +795,7 @@ class RenamerService:
         torrent_info: TorrentInfo,
         subtitle_files: list[str],
         bangumi: Bangumi,
-        downloader: DownloaderProtocol,
+        downloader: PathDownloaderProtocol,
     ) -> tuple[RenameOutcome, Optional[str]]:
         _season = bangumi.season
         _title = bangumi.title

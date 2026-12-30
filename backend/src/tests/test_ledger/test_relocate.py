@@ -158,6 +158,25 @@ class TestSeasonChange:
         assert (await ow.slot()).official_name == ow.names(target)[0].removesuffix(".mkv")
 
 
+class TestNewFolderWithNoFileInTheLibrary:
+    async def test_the_edit_pins_no_path_and_records_no_moved_torrent(self, ow):
+        """qBittorrent would pin the new folder as ``path_override``, move the
+        torrent there and record it; with the file ledger none of that happens."""
+        torrent = await ow.torrent("[A] Show - 03 [1080p]")
+        torrent.pikpak_cloud_path = SEASON
+        await ow.session.commit()
+        card = await ow.card_of(torrent)
+        writes = list(ow.drive.write_calls)
+
+        answer = await ow.edit(torrent, official_title="Renamed")
+
+        assert answer.status_code == 200, answer
+        assert (await ow.series()).canonical_title == "Renamed"
+        assert (await ow.card(card)).path_override is None
+        assert ow.drive.write_calls == writes and await ow.relocates() == []
+        assert (await ow.torrent_row(inspect(torrent).identity[0])).pikpak_cloud_path == SEASON
+
+
 class TestOffsetShift:
     async def test_a_shift_inside_one_folder_never_meets_its_own_names(self, ow):
         torrent = await _two_of_one_card(ow)

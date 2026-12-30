@@ -103,16 +103,6 @@ async def test_a_torrent_qbittorrent_no_longer_holds_is_already_gone():
     assert outcome == (RetireOutcome.ALREADY_GONE, None)
 
 
-async def test_staging_is_unsupported():
-    downloader, client = qb({})
-
-    with pytest.raises(DownloaderUnsupported):
-        await downloader.stage_torrent(f"magnet:?xt=urn:btih:{HASH}", f"{BASE}/.ab-staging/1")
-    with pytest.raises(DownloaderUnsupported):
-        await downloader.inspect_staged(f"{BASE}/.ab-staging/1", HASH)
-    client.torrents_add.assert_not_called()
-
-
 async def test_list_folder_and_place_rename_inside_the_torrent():
     downloader, client = qb({HASH: (SEASON, [("[G] Show - 06.mkv", 10)])})
 
@@ -137,10 +127,10 @@ async def test_place_onto_a_name_another_torrent_holds_is_a_conflict():
 
 
 async def test_place_into_another_folder_is_unsupported():
-    downloader, _ = qb({HASH: (f"{BASE}/.ab-staging/1", [("x.mkv", 10)])})
+    downloader, _ = qb({HASH: (f"{BASE}/Elsewhere", [("x.mkv", 10)])})
 
     with pytest.raises(DownloaderUnsupported):
-        await downloader.place_file(FileIdentity(f"{BASE}/.ab-staging/1", "x.mkv", HASH), SEASON, NAME)
+        await downloader.place_file(FileIdentity(f"{BASE}/Elsewhere", "x.mkv", HASH), SEASON, NAME)
 
 
 async def test_list_folder_reads_the_files_of_the_torrents_in_that_folder_only():

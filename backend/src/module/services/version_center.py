@@ -187,11 +187,12 @@ class _Slots:
 
     @staticmethod
     def can_switch(
-        slot: EpisodeSlot, member: SlotMember, torrent: Optional[Torrent], inflight: bool, can_stage: bool
+        slot: EpisodeSlot, member: SlotMember, torrent: Optional[Torrent], inflight: bool
     ) -> bool:
         """Whether a swap to ``member`` can run: not held for a misread or
-        unmanaged name, and its file in the Season folder, or one the
-        downloader can download again (``can_stage``) from a saved URL."""
+        unmanaged name, and its file in the Season folder, or still expected
+        there from a release with a saved URL. No downloader downloads again a
+        release whose file is gone."""
         if inflight or member.id == slot.active_member_id:
             return False
         if member.hold_reason is not None and hold_kind(member.hold_reason) in (
@@ -200,7 +201,7 @@ class _Slots:
             return False
         if member.file_state == MemberFileState.READY:
             return True
-        if member.needs_staging and not can_stage:
+        if member.file_gone:
             return False
         return bool(torrent and torrent.url and torrent.hash)
 
@@ -223,7 +224,7 @@ class _Slots:
             "hold_reason": member.hold_reason.value if member.hold_reason else None,
             "hold_kind": hold_kind(member.hold_reason).value if member.hold_reason else None,
             "hold_detail": member.hold_detail,
-            "can_switch": self.can_switch(slot, member, torrent, inflight, _can_stage()),
+            "can_switch": self.can_switch(slot, member, torrent, inflight),
         }
 
     @staticmethod
@@ -295,13 +296,6 @@ def _policy():
     from module.services.version_swap import version_policy
 
     return version_policy(settings.bangumi_manage)
-
-
-def _can_stage() -> bool:
-    from module.conf import settings
-    from module.services.downloader.factory import downloader_capabilities
-
-    return downloader_capabilities(settings).can_stage
 
 
 def _wake() -> None:
@@ -479,9 +473,7 @@ async def switch(
     if await repo.inflight_swap(slot.id) is not None:
         return _in_flight()
     torrent = await session.get(Torrent, member.torrent_id)
-    if member.id != slot.active_member_id and not _Slots.can_switch(
-        slot, member, torrent, False, _can_stage()
-    ):
+    if member.id != slot.active_member_id and not _Slots.can_switch(slot, member, torrent, False):
         return _reply(422, error_type="cannot_switch",
                       en="This version cannot be switched to", zh="這個版本不能切換")
     if not await repo.set_pinned(slot.id, member.id, slot_version):
@@ -535,7 +527,7 @@ async def follow_latest(session: AsyncSession, slot_id: int, slot_version: int) 
     view = await _Slots(session).view(slot, members, False)
     desired = desired_member(view, [release_facts(m) for m in members], _policy())
     target = next((m for m in members if m.id == desired), None)
-    unreachable = target is not None and target.needs_staging and not _can_stage()
+    unreachable = target is not None and target.file_gone
     swap_id = None
     if desired is not None and desired != slot.active_member_id and not unreachable:
         swap = await repo.create_swap(slot.id, desired, SwapTrigger.FOLLOW_LATEST, from_member_id=slot.active_member_id)
@@ -569,7 +561,7 @@ async def retry_swap(session: AsyncSession, swap_id: int) -> ResponseModel:
                       en="Only a failed switch can be retried", zh="只有失敗的換版可以再試一次")
     slot = await repo.get_slot(swap.slot_id, fresh=True)
     target = await repo.get_member(swap.to_member_id, fresh=True)
-    if target is not None and target.needs_staging and not _can_stage():
+    if target is not None and target.file_gone:
         return _reply(422, error_type="cannot_switch",
                       en="The downloader cannot download this version again",
                       zh="目前的下載器無法重新下載這個版本")
@@ -777,6 +769,7 @@ async def _pin_active_if_same_line(repo: EpisodeVersionRepository, slot_id: int,
 async def _keep_current(session, slot, target, group, reason, episode_key) -> ResponseModel:
     from module.conf import settings
     from module.services.downloader import create_downloader
+    from module.services.downloader.factory import path_downloader
     from module.services.version_swap import retire_member_file
 
     repo = EpisodeVersionRepository(session)
@@ -785,7 +778,7 @@ async def _keep_current(session, slot, target, group, reason, episode_key) -> Re
         if await repo.inflight_swap(slot_id) is not None:
             return _in_flight()
         try:
-            downloader = yielding(create_downloader(settings), session)
+            downloader = yielding(path_downloader(create_downloader(settings)), session)
             outcome = await retire_member_file(session, downloader, _policy(), member_id)
         except Exception as e:
             await session.rollback()

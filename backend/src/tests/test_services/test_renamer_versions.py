@@ -243,7 +243,7 @@ async def test_names_that_disagree_on_the_episode_are_held(stack):
     assert stack.cloud.retired == []
 
 
-async def test_switch_back_pins_v1_a_v3_stands_by_then_follow_latest_takes_v3(stack):
+async def test_a_pin_on_a_replaced_release_holds_v3_until_follow_latest_takes_it(stack):
     [bangumi], season = await stack.series("Show")
     v1 = await stack.release(bangumi, season, "[Group] Show - 06 [1080p]")
     await stack.tick()
@@ -257,19 +257,12 @@ async def test_switch_back_pins_v1_a_v3_stands_by_then_follow_latest_takes_v3(st
         await repo.set_pinned(slot.id, member.id, slot.version)
         await s.commit()
     await stack.tick()
-    manual = (await stack.swaps())[-1]
-    assert (manual.trigger, manual.step) == (SwapTrigger.MANUAL_SWITCH, SwapStep.FETCHING)
+    assert len(await stack.swaps()) == 1
     assert [name for _, name in stack.cloud.retired] == ["Show S01E06.mp4"]
-
-    stack.cloud.finish_staged(manual.staging_task_id, "[Group] Show - 06 [1080p].mp4")
-    await stack.tick()
-    assert (await stack.swaps())[-1].step == SwapStep.DONE
-    assert stack.cloud.live(season)["Show S01E06.mp4"].torrent_hash == (await stack.torrent(v1)).hash
-    assert stack.cloud.names(season) == ["Show S01E06.mp4"]
 
     v3 = await stack.release(bangumi, season, "[Group] Show - 06 [1080p][v3]", minutes=120)
     await stack.tick()
-    assert len(await stack.swaps()) == 2
+    assert len(await stack.swaps()) == 1
     assert "[Group] Show - 06 [1080p][v3].mp4" in stack.cloud.names(season)
     assert (await stack.member_of(v3)).hold_reason is None
 
@@ -312,20 +305,26 @@ async def test_a_wake_runs_a_new_switch_without_waiting_for_the_next_tick(stack)
     [bangumi], season = await stack.series("Show")
     v1 = await stack.release(bangumi, season, "[Group] Show - 06 [1080p]")
     await stack.tick()
-    await stack.release(bangumi, season, "[Group] Show - 06v2 [1080p]", minutes=60)
+
+    async def pin(torrent_id):
+        async with stack.maker() as s:
+            repo = EpisodeVersionRepository(s)
+            member = (await repo.members_of_torrent(torrent_id))[0]
+            slot = await repo.get_slot(member.slot_id)
+            await repo.set_pinned(slot.id, member.id, slot.version)
+            await s.commit()
+
+    await pin(v1)
+    v2 = await stack.release(bangumi, season, "[Group] Show - 06v2 [1080p]", minutes=60)
     await stack.tick()
-    async with stack.maker() as s:
-        repo = EpisodeVersionRepository(s)
-        member = (await repo.members_of_torrent(v1))[0]
-        slot = await repo.get_slot(member.slot_id)
-        await repo.set_pinned(slot.id, member.id, slot.version)
-        await s.commit()
+    assert await stack.swaps() == []
+    await pin(v2)
 
     rename_module.wake_version_swaps()
     await asyncio.gather(*rename_module._wake_tasks)
 
     manual = (await stack.swaps())[-1]
-    assert (manual.trigger, manual.step) == (SwapTrigger.MANUAL_SWITCH, SwapStep.FETCHING)
+    assert (manual.trigger, manual.step) == (SwapTrigger.MANUAL_SWITCH, SwapStep.DONE)
     assert not rename_module._wake_pending
 
 
@@ -365,7 +364,7 @@ async def test_turning_auto_upgrade_off_keeps_the_upgraded_release(stack, monkey
     await stack.tick()
     await stack.tick()
 
-    assert len(await stack.swaps()) == 1 and stack.cloud.staged_urls == []
+    assert len(await stack.swaps()) == 1
     assert stack.cloud.live(season)["Show S01E06.mp4"].torrent_hash == (await stack.torrent(v2)).hash
     assert [name for _, name in stack.cloud.retired] == ["Show S01E06.mp4"]
 
@@ -495,7 +494,6 @@ async def test_use_this_never_puts_an_episode_7_file_under_episode_6(stack, monk
     from module.services.episode_backfill import backfill_on_first_start
 
     monkeypatch.setattr(version_center, "_wake", lambda: None)
-    monkeypatch.setattr(version_center, "_can_stage", lambda: True)
     [rule], folder = await stack.series("Show")
     first = await stack.release(rule, folder, "[Group] Show - 06 [1080p]", file_name="Show S01E06.mp4")
     wrong_file = "[Group] Show - 07 [1080p].mp4"

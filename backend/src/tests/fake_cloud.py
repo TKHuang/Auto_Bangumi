@@ -1,16 +1,14 @@
 """An in-memory downloader for version-swap tests.
 
 Folders hold files by name; a file carries the hash of the torrent that
-downloaded it. ``retire_file`` keeps the same guards as PikPak (strictly below
-the base path, one entry with the name, id and size match). Staged downloads
-are tasks that a test finishes with ``finish_staged``. ``crash_on`` makes the
-n-th call that changes the cloud raise right after it took effect, as a
-process killed before it could record the result.
+downloaded it. ``retire_file`` keeps the same guards as qBittorrent's
+(strictly below the base path, one entry with the name, id and size match).
+``crash_on`` makes the n-th call that changes the cloud raise right after it
+took effect, as a process killed before it could record the result.
 """
 
 from __future__ import annotations
 
-import posixpath
 from dataclasses import dataclass
 from typing import Optional
 
@@ -22,13 +20,9 @@ from module.services.downloader.interface import (
     FileIdentity,
     RenameOutcome,
     RetireOutcome,
-    StagedStatus,
-    StagedTask,
-    StagingState,
     TorrentFile,
     TorrentInfo,
 )
-from module.services.downloader.pikpak.tasks import extract_hash
 
 
 class Crash(Exception):
@@ -47,24 +41,19 @@ class CloudFile:
 
 
 class FakeCloud:
-    capabilities = DownloaderCapabilities(can_stage=True, retire_actions=frozenset({"trash", "delete"}))
+    capabilities = DownloaderCapabilities(retire_actions=frozenset({"trash", "delete"}))
 
     def __init__(self):
         self.files: dict[str, CloudFile] = {}
-        self.tasks: dict[str, dict] = {}
         self.retired: list[tuple[str, str]] = []
-        self.staged_urls: list[str] = []
         self.renames: list[tuple[str, str]] = []
         self.mutations = 0
         self.crash_at: Optional[int] = None
         self._next = 0
 
-    def _id(self, prefix: str) -> str:
-        self._next += 1
-        return f"{prefix}{self._next}"
-
     def put(self, folder: str, name: str, torrent_hash: str, size: int = 1000) -> str:
-        file_id = self._id("f")
+        self._next += 1
+        file_id = f"f{self._next}"
         self.files[file_id] = CloudFile(file_id, folder_key(folder), name, size, torrent_hash.lower())
         return file_id
 
@@ -74,15 +63,6 @@ class FakeCloud:
 
     def names(self, folder: str) -> list[str]:
         return sorted(self.live(folder))
-
-    def finish_staged(self, task_id: str, name: str, size: int = 1000) -> str:
-        task = self.tasks[task_id]
-        file_id = self.put(task["folder"], name, task["hash"], size)
-        task.update(phase="PHASE_TYPE_COMPLETE", file_id=file_id)
-        return file_id
-
-    def fail_staged(self, task_id: str) -> None:
-        self.tasks[task_id]["phase"] = "PHASE_TYPE_ERROR"
 
     def crash_on(self, nth: int) -> None:
         self.mutations, self.crash_at = 0, nth
@@ -157,41 +137,6 @@ class FakeCloud:
         return RetireOutcome.RETIRED, match.file_id
 
     @downloader_change
-    async def stage_torrent(self, url, staging_folder):
-        task_id = self._id("t")
-        self.tasks[task_id] = {
-            "id": task_id, "hash": extract_hash(url) or "", "folder": folder_key(staging_folder),
-            "phase": "PHASE_TYPE_RUNNING", "file_id": None,
-        }
-        self.staged_urls.append(url)
-        self._changed()
-        return StagedTask(task_id=task_id)
-
-    @downloader_read
-    async def inspect_staged(self, staging_folder, torrent_hash, task_id=None):
-        folder = folder_key(staging_folder)
-        if task_id:
-            task = self.tasks.get(task_id)
-        else:
-            task = next(
-                (t for t in self.tasks.values() if t["hash"] == torrent_hash.lower() and t["folder"] == folder),
-                None,
-            )
-        if task is None:
-            return StagedStatus(StagingState.MISSING, task_id)
-        if task["phase"] == "PHASE_TYPE_RUNNING":
-            return StagedStatus(StagingState.DOWNLOADING, task["id"])
-        if task["phase"] != "PHASE_TYPE_COMPLETE":
-            return StagedStatus(StagingState.FAILED, task["id"], detail="task failed")
-        file = self.files.get(task["file_id"])
-        if file is None or file.state != "live" or file.folder != folder:
-            return StagedStatus(StagingState.FAILED, task["id"], detail="staged file is gone")
-        return StagedStatus(
-            StagingState.READY, task["id"],
-            file=FileIdentity(staging_folder, file.name, file.file_id, file.size),
-        )
-
-    @downloader_change
     async def place_file(self, source, dest_folder, dest_name):
         file = self.files.get(source.file_id) if source.file_id else self.live(source.folder).get(source.name)
         if file is None or file.state != "live":
@@ -205,17 +150,3 @@ class FakeCloud:
         file.name = dest_name
         self._changed()
         return RenameOutcome.OK
-
-    @downloader_change
-    async def cleanup_staging(self, staging_folder, task_id=None, file_id=None):
-        folder = folder_key(staging_folder)
-        if task_id and task_id in self.tasks:
-            file_id = file_id or self.tasks[task_id]["file_id"]
-            del self.tasks[task_id]
-        file = self.files.get(file_id) if file_id else None
-        if file is not None and file.state == "live" and file.folder == folder:
-            file.state = "trashed"
-
-    def staging_has_files(self, slot_id: int) -> bool:
-        base = settings.downloader.path.rstrip("/")
-        return bool(self.live(posixpath.join(base, ".ab-staging", str(slot_id))))

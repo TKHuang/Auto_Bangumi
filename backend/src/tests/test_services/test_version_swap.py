@@ -49,7 +49,6 @@ from module.services.version_swap import (
     VersionSwapService,
     retire_member_file,
     slot_key_of_file,
-    staging_folder,
     version_policy,
 )
 from tests.fake_cloud import FakeCloud
@@ -227,106 +226,69 @@ async def pin_back_to_v1(world: World) -> int:
     return await world.start("v1", SwapTrigger.MANUAL_SWITCH)
 
 
-async def test_switching_back_downloads_to_staging_before_anything_is_retired(world):
-    swap_id = await pin_back_to_v1(world)
-    world.cloud.retired.clear()
-    service = world.service()
-
-    await service.drive(swap_id)
-    swap = await world.swap(swap_id)
-    assert swap.step == SwapStep.FETCHING and swap.staging_task_id
-    assert world.cloud.retired == [] and world.cloud.staged_urls == [world.torrents["v1"].url]
-
-    world.cloud.finish_staged(swap.staging_task_id, f"{V1_NAME}.mp4")
-    await service.drive(swap_id)
-
-    state = await end_state(world, swap_id)
-    assert state["step"] == SwapStep.DONE and state["active"] == world.members["v1"]
-    assert state["official_hash"] == V1_HASH and state["retired"] == [f"{OFFICIAL}.mp4"]
-    assert not world.cloud.staging_has_files(world.slot_id)
-    assert (await world.slot()).pinned_member_id == world.members["v1"]
-
-
-async def test_a_rerun_while_staging_adopts_the_task_instead_of_staging_again(world):
-    swap_id = await pin_back_to_v1(world)
-    world.cloud.crash_on(1)
-
-    await world.service().drive(swap_id)
-    await world.service().drive(swap_id)
-
-    swap = await world.swap(swap_id)
-    assert swap.step == SwapStep.FETCHING
-    assert len(world.cloud.staged_urls) == 1 and swap.staging_task_id in world.cloud.tasks
-
-
-@pytest.mark.parametrize("nth", range(1, 7))
-async def test_a_switch_back_killed_after_any_cloud_change_ends_the_same(world, nth):
-    """I8 on the staged path: stage, retire, move, rename, subtitle retire."""
-    swap_id = await pin_back_to_v1(world)
-    world.cloud.retired.clear()
-    world.cloud.crash_on(nth)
-
-    for _ in range(6):
-        await world.service().run_pending_swaps()
-        swap = await world.swap(swap_id)
-        if swap.step == SwapStep.FETCHING and world.cloud.tasks[swap.staging_task_id]["file_id"] is None:
-            world.cloud.finish_staged(swap.staging_task_id, f"{V1_NAME}.mp4")
-
-    state = await end_state(world, swap_id)
-    assert state["step"] == SwapStep.DONE and state["active"] == world.members["v1"]
-    assert state["official_hash"] == V1_HASH
-    assert state["season"] == [f"{OFFICIAL}.mp4", "Show S01E07.mp4"]
-    assert state["retired"] == [f"{OFFICIAL}.mp4"]
-    assert len(world.cloud.staged_urls) == 1
-    assert not world.cloud.staging_has_files(world.slot_id)
-
-
 async def assert_nothing_changed_for_the_user(world: World, swap_id: int, code: str):
-    """I3 and I9: failed, the file in use and the active member untouched."""
+    """I3 and I9: the swap back to v1 failed; v2's file and the active member
+    are untouched."""
     swap = await world.swap(swap_id)
     slot = await world.slot()
     assert swap.step == SwapStep.FAILED and swap.error_code == code
     assert slot.active_member_id == world.members["v2"]
     assert world.cloud.live(SEASON)[f"{OFFICIAL}.mp4"].torrent_hash == V2_HASH
     assert world.cloud.retired == []
-    assert not world.cloud.staging_has_files(world.slot_id)
     assert swap.retired_file_id is None
 
 
-async def test_a_dead_source_fails_and_retires_nothing(world):
+async def test_a_switch_back_to_a_release_gone_from_the_season_folder_fails_unsupported(world):
     swap_id = await pin_back_to_v1(world)
     world.cloud.retired.clear()
-    await world.service().drive(swap_id)
-    world.cloud.fail_staged((await world.swap(swap_id)).staging_task_id)
 
     await world.service().drive(swap_id)
+
+    await assert_nothing_changed_for_the_user(world, swap_id, SwapError.UNSUPPORTED)
+
+
+async def test_a_row_left_fetching_fails_unsupported(world):
+    swap_id = await pin_back_to_v1(world)
+    world.cloud.retired.clear()
+    await world.repo.advance_swap(swap_id, SwapStep.REQUESTED, SwapStep.FETCHING, staging_task_id="task-1")
+    await world.session.commit()
+
+    await world.service().run_pending_swaps()
+
+    await assert_nothing_changed_for_the_user(world, swap_id, SwapError.UNSUPPORTED)
+
+
+async def test_a_row_left_staged_outside_the_season_folder_retires_nothing(world):
+    swap_id = await pin_back_to_v1(world)
+    world.cloud.retired.clear()
+    staging = f"{BASE}/.ab-staging/{world.slot_id}"
+    staged = world.cloud.put(staging, f"{V1_NAME}.mp4", V1_HASH)
+    await world.repo.advance_swap(
+        swap_id, SwapStep.REQUESTED, SwapStep.STAGED,
+        staged_path=f"{staging}/{V1_NAME}.mp4", staging_file_id=staged,
+    )
+    await world.session.commit()
+
+    await world.service().run_pending_swaps()
 
     await assert_nothing_changed_for_the_user(world, swap_id, SwapError.SOURCE_DEAD)
-    assert world.cloud.tasks == {}
+    assert world.cloud.names(staging) == [f"{V1_NAME}.mp4"]
 
 
-async def test_a_download_past_the_time_limit_fails_and_retires_nothing(world):
-    swap_id = await pin_back_to_v1(world)
-    world.cloud.retired.clear()
-    await world.service().drive(swap_id)
-    world.clock += SWAP_FETCH_TIMEOUT + timedelta(minutes=1)
-    task_id = (await world.swap(swap_id)).staging_task_id
-    world.cloud.finish_staged(task_id, f"{V1_NAME}.mp4")
+async def test_a_release_rechecking_past_the_time_limit_fails_and_retires_nothing(world):
+    swap_id = await world.start("v2")
+    service = world.service()
+    await service.advance_swap_step(swap_id)
+    world.cloud.live(SEASON)[f"{V2_NAME}.mp4"].complete = False
+    swap = await world.swap(swap_id)
+    assert swap.step == SwapStep.STAGED
+    world.clock = swap.created_at.replace(tzinfo=None) + SWAP_FETCH_TIMEOUT + timedelta(minutes=1)
 
-    await world.service().drive(swap_id)
+    await service.drive(swap_id)
 
-    await assert_nothing_changed_for_the_user(world, swap_id, SwapError.TIMEOUT)
-
-
-async def test_a_staged_file_of_another_episode_fails_and_is_cleaned(world):
-    swap_id = await pin_back_to_v1(world)
-    world.cloud.retired.clear()
-    await world.service().drive(swap_id)
-    world.cloud.finish_staged((await world.swap(swap_id)).staging_task_id, "[Group] Show - 07 [1080p].mp4")
-
-    await world.service().drive(swap_id)
-
-    await assert_nothing_changed_for_the_user(world, swap_id, SwapError.VERIFY_MISMATCH)
+    swap = await world.swap(swap_id)
+    assert swap.step == SwapStep.FAILED and swap.error_code == SwapError.TIMEOUT
+    assert world.cloud.retired == [] and (await world.slot()).active_member_id == world.members["v1"]
 
 
 async def test_a_refused_retire_fails_and_keeps_the_file_in_use(world, monkeypatch):
@@ -366,22 +328,6 @@ async def test_a_name_taken_after_the_retire_is_the_one_failure_with_a_file_in_t
     assert swap.step == SwapStep.FAILED and swap.error_code == SwapError.NAME_TAKEN
     assert swap.retired_file_id == world.cloud.retired[0][0]
     assert (await world.slot()).active_member_id == world.members["v1"]
-
-
-async def test_a_cancelled_fetch_is_not_continued_and_its_staging_is_cleaned(world):
-    swap_id = await pin_back_to_v1(world)
-    await world.service().drive(swap_id)
-    swap = await world.swap(swap_id)
-    await world.repo.advance_swap(swap_id, SwapStep.FETCHING, SwapStep.CANCELLED)
-    await world.session.commit()
-    world.cloud.finish_staged(swap.staging_task_id, f"{V1_NAME}.mp4")
-
-    await world.service().run_pending_swaps()
-
-    swap = await world.swap(swap_id)
-    assert swap.step == SwapStep.CANCELLED and swap.staging_task_id is None
-    assert world.cloud.tasks == {} and not world.cloud.staging_has_files(world.slot_id)
-    assert (await world.slot()).active_member_id == world.members["v2"]
 
 
 async def test_a_name_taken_while_the_retire_was_unrecorded_is_still_name_taken(world):
@@ -429,10 +375,6 @@ async def test_reconcile_does_not_retry_a_failed_swap_on_its_own(world):
     await world.session.commit()
 
     assert await world.service().reconcile_slots() == []
-
-
-async def test_staging_folder_is_a_dot_folder_below_the_base_path():
-    assert staging_folder(7) == "Bangumi/.ab-staging/7"
 
 
 async def test_a_retry_after_name_taken_never_retires_the_file_that_took_the_name(world, monkeypatch):
@@ -504,7 +446,7 @@ async def test_a_same_named_file_that_is_not_the_release_download_is_never_switc
     await world.service().drive(swap_id)
 
     swap = await world.swap(swap_id)
-    assert swap.step == SwapStep.FETCHING and world.cloud.staged_urls == [world.torrents["v2"].url]
+    assert swap.step == SwapStep.FAILED and swap.error_code == SwapError.UNSUPPORTED
     assert world.cloud.retired == [] and world.cloud.files[imposter].name == f"{V2_NAME}.mp4"
     assert world.cloud.live(SEASON)[f"{OFFICIAL}.mp4"].torrent_hash == V1_HASH
 
@@ -558,7 +500,7 @@ async def disable_the_rule(world: World) -> None:
 
 
 async def test_a_swap_of_a_disabled_rule_stops_before_it_removes_anything(world):
-    """Review: a disabled rule's episode was downloaded again and switched."""
+    """Review: a disabled rule's episode was switched."""
     swap_id = await pin_back_to_v1(world)
     world.cloud.retired.clear()
     await disable_the_rule(world)
@@ -567,7 +509,7 @@ async def test_a_swap_of_a_disabled_rule_stops_before_it_removes_anything(world)
 
     swap = await world.swap(swap_id)
     assert swap.step == SwapStep.FAILED and swap.error_code == SwapError.RULE_DISABLED
-    assert world.cloud.staged_urls == [] and world.cloud.retired == []
+    assert world.cloud.retired == []
 
 
 async def test_reconcile_skips_a_disabled_rule(world):
@@ -578,30 +520,11 @@ async def test_reconcile_skips_a_disabled_rule(world):
 
 async def test_reconcile_skips_a_downloader_that_cannot_retire_that_way(world, monkeypatch):
     monkeypatch.setattr(
-        world.cloud, "capabilities", DownloaderCapabilities(can_stage=False, retire_actions=frozenset({"delete"}))
+        world.cloud, "capabilities", DownloaderCapabilities(retire_actions=frozenset({"delete"}))
     )
 
     assert await world.service().reconcile_slots() == []
     assert await world.service(VersionPolicy(True, True, "delete")).reconcile_slots() != []
-
-
-async def test_a_cancel_that_lands_while_staging_leaves_no_task(world, monkeypatch):
-    """Review: a cancel between stage_torrent and its record left the task and its file."""
-    swap_id = await pin_back_to_v1(world)
-    original = world.cloud.stage_torrent
-
-    async def stage_then_cancel(url, folder):
-        staged = await original(url, folder)
-        await world.repo.advance_swap(swap_id, SwapStep.REQUESTED, SwapStep.CANCELLED)
-        await world.session.commit()
-        return staged
-
-    monkeypatch.setattr(world.cloud, "stage_torrent", stage_then_cancel)
-    await world.service().drive(swap_id)
-
-    swap = await world.swap(swap_id)
-    assert swap.step == SwapStep.CANCELLED and swap.staging_task_id is None
-    assert world.cloud.tasks == {} and not world.cloud.staging_has_files(world.slot_id)
 
 
 async def test_keep_current_refuses_a_release_it_cannot_find_in_the_season_folder(world):
@@ -1016,32 +939,11 @@ async def test_with_no_retired_file_recorded_a_holder_fails_at_once(world, monke
     assert world.sleeps == []
 
 
-class NoStaging(FakeCloud):
-    capabilities = DownloaderCapabilities(can_stage=False, retire_actions=frozenset({"trash", "delete"}))
-
-
-async def test_reconcile_starts_no_swap_a_downloader_that_cannot_stage_could_not_finish(world):
-    """Review (Thermo L2): ``can_stage`` was read nowhere; a qBittorrent swap back failed ``unsupported``."""
-    cloud = NoStaging()
-    cloud.files = world.cloud.files
+async def test_reconcile_starts_no_swap_to_a_release_gone_from_the_season_folder(world):
     await world.service().drive(await world.start("v2"))
     slot = await world.slot()
     await world.repo.set_pinned(world.slot_id, world.members["v1"], slot.version)
     await world.session.commit()
 
-    created = await VersionSwapService(world.session, cloud, POLICY, now=lambda: world.clock).reconcile_slots()
-
-    assert created == []
+    assert await world.service().reconcile_slots() == []
     assert len(await world.repo.swaps_of_slot(world.slot_id)) == 1
-
-
-async def test_a_swap_that_needs_staging_on_a_downloader_that_cannot_stage_fails_unsupported(world):
-    swap_id = await pin_back_to_v1(world)
-    cloud = NoStaging()
-    cloud.files = world.cloud.files
-
-    await VersionSwapService(world.session, cloud, POLICY, now=lambda: world.clock).drive(swap_id)
-
-    swap = await world.swap(swap_id)
-    assert swap.step == SwapStep.FAILED and swap.error_code == SwapError.UNSUPPORTED
-    assert cloud.staged_urls == []

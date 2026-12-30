@@ -27,7 +27,7 @@ from module.repositories.bangumi import BangumiPatch, BangumiRepository, SeriesP
 from module.repositories.torrent import TorrentRepository
 from module.services import shown as shown_check
 from module.services.download_removal import remove_downloads
-from module.services.downloader.factory import create_downloader
+from module.services.downloader.factory import create_downloader, path_downloader
 from module.services.downloader.interface import DownloaderRefused
 from module.services.ledger_runtime import ledger_drive, ledger_enabled
 from module.services.relocate import (
@@ -316,7 +316,7 @@ async def _update_rule(
             old_data.season != season or old_data.title != title or "offset" in columns
         )
 
-        downloader = create_downloader(settings)
+        downloader = path_downloader(create_downloader(settings))
 
         moved = None
         if "path_override" in columns:
@@ -816,7 +816,7 @@ async def retrigger_rename(session: AsyncSession, bangumi_id: int) -> ResponseMo
                 msg_zh="当前正在执行重命名，请稍后再试。",
             )
 
-        downloader = create_downloader(settings)
+        downloader = path_downloader(create_downloader(settings))
         renamer = RenamerService(
             session, rename_method=settings.bangumi_manage.rename_method
         )

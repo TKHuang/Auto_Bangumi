@@ -7,7 +7,6 @@ backend/src/module/repositories/episode_version.py
 backend/src/module/domain/episode_versions.py
 backend/src/module/domain/models/episode_version.py
 backend/src/module/api/v1/bangumi.py
-# retire_file, stage_torrent, inspect_staged, place_file, cleanup_staging.
+# list_folder, retire_file, place_file.
 backend/src/module/services/downloader/interface.py
 backend/src/module/services/downloader/qbittorrent.py
-backend/src/module/services/downloader/pikpak/adapter.py

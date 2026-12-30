@@ -16,7 +16,7 @@ from module.repositories.bangumi import BangumiRepository
 from module.repositories.ledger import LedgerRepository
 from module.repositories.torrent import TorrentRepository
 from module.services.download_submit import submit
-from module.services.downloader.factory import create_downloader
+from module.services.downloader.factory import create_downloader, path_downloader
 from module.services.ledger_runtime import ledger_enabled
 from module.services.rss_engine import RSSEngine
 
@@ -104,7 +104,7 @@ async def _redownload_locked(
     if ledger_enabled(settings):
         return await _queue_for_inbox(session, torrent, bangumi)
     torrent_repo = TorrentRepository(session)
-    downloader = create_downloader(settings)
+    downloader = path_downloader(create_downloader(settings))
     torrent_id, torrent_hash, torrent_name = torrent.id, torrent.hash, torrent.name
     owners = {bangumi.id} | ({torrent.bangumi_id} if torrent.bangumi_id else set())
 

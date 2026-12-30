@@ -1,7 +1,8 @@
 ------------------------------ MODULE VersionSwap ------------------------------
 (* One version swap of one episode slot: the old release A holds the official
-   name, the swap puts release B there. Download-Before-Delete, with a crash
-   possible between any cloud change and the database write that records it.
+   name, the swap puts release B, whose file is in the Season folder, there.
+   Download-Before-Delete, with a crash possible between any cloud change and
+   the database write that records it.
 
    Executor: services/version_swap.py VersionSwapService.advance_swap_step.
    Each step reads the stored step and the cloud, calls the downloader, then
@@ -9,13 +10,7 @@
    cloud change and before its write is the next action not happening; the
    rerun is the same step action enabled again from the state left behind.
 
-     requested   ReqInSeason  B is already in the Season folder -> staged
-                 ReqStage     no staged task found (inspect_staged) ->
-                              stage_torrent (cloud only)
-                 ReqRecord    a staged task exists -> fetching (+ task id)
-     fetching    FetchReady   complete, verified -> staged
-                 FetchFail    dead / time up / verify mismatch -> failed,
-                              the staged task and file cleaned
+     requested   ReqInSeason  B, in the Season folder, is verified -> staged
      staged      (waits)      B is downloading again (a qBittorrent recheck)
                  StTimeout    ... past the time limit, nothing recorded ->
                               failed timeout, nothing retired
@@ -39,20 +34,17 @@
                               file is still listed past the settle time ->
                               failed name_taken
      placed      Finish       -> done
-   Environment: the download finishes or dies, the time limit passes, the user
-   cancels (requested / fetching), the user pins the slot (API: only with no
-   swap in flight, else 409), another file takes a free name (Intrude), the
-   verified B vanishes in staged, before or after A is retired (Vanish), B in
-   the Season folder is rechecked and downloads again (Recheck), the owner
-   moves A aside and puts a file of their own, Y, under the name (Usurp), the
-   listing stops showing the file the retire moved to the recycle bin
-   (GhostFades: PikPak keeps listing it for a moment), the settle time after
-   the retire passes (SettlePasses). *)
+   Environment: B is rechecked and downloads again (Recheck), that download
+   finishes or dies, the time limit passes, the user cancels (requested), the
+   user pins the slot (API: only with no swap in flight, else 409), another
+   file takes a free name (Intrude), the verified B vanishes in staged, before
+   or after A is retired (Vanish), the owner moves A aside and puts a file of
+   their own, Y, under the name (Usurp), the listing stops showing the file
+   the retire moved to the recycle bin (GhostFades: PikPak keeps listing it
+   for a moment), the settle time after the retire passes (SettlePasses). *)
 EXTENDS Naturals
 
 CONSTANTS
-    InSeason,      \* B was downloaded into the Season folder (auto upgrade)
-    AdoptStaged,   \* requested looks for a staged task before staging again
     AllowIntruder, \* another program may take the official name while free
     RerunRefusesNewHolder, \* the code before the fix: a rerun of staged that
                            \* found another file under the name failed as
@@ -70,22 +62,21 @@ CONSTANTS
                            \* (FALSE: the code before, which kept it only
                            \* when the listing no longer showed that file)
 
-Inflight == {"requested", "fetching", "staged", "old_retired", "placed"}
+Inflight == {"requested", "staged", "old_retired", "placed"}
 
-VARIABLES step, err, active, recorded, taskRec, oldFile, newFile, name,
-          tasks, retires, intruded, timeUp, verifyBad, refuse, pinned, trigger,
+VARIABLES step, err, active, recorded, oldFile, newFile, name,
+          retires, intruded, timeUp, verifyBad, refuse, pinned, trigger,
           victim, usurped, strangerTrashed, retiredWith, ghost, settleUp
-vars == <<step, err, active, recorded, taskRec, oldFile, newFile, name,
-          tasks, retires, intruded, timeUp, verifyBad, refuse, pinned, trigger,
+vars == <<step, err, active, recorded, oldFile, newFile, name,
+          retires, intruded, timeUp, verifyBad, refuse, pinned, trigger,
           victim, usurped, strangerTrashed, retiredWith, ghost, settleUp>>
 others == <<victim, usurped, strangerTrashed, retiredWith, ghost, settleUp>>
 
 Init ==
     /\ step = "none" /\ err = "none" /\ active = "A"
-    /\ recorded = FALSE /\ taskRec = FALSE
-    /\ oldFile = "official" /\ name = "A"
-    /\ newFile = IF InSeason THEN "ready" ELSE "none"
-    /\ tasks = 0 /\ retires = 0 /\ intruded = FALSE /\ timeUp = FALSE
+    /\ recorded = FALSE
+    /\ oldFile = "official" /\ name = "A" /\ newFile = "ready"
+    /\ retires = 0 /\ intruded = FALSE /\ timeUp = FALSE
     /\ verifyBad \in BOOLEAN /\ refuse \in BOOLEAN
     /\ pinned = FALSE /\ trigger = "none"
     /\ victim = "none" /\ usurped = FALSE /\ strangerTrashed = FALSE
@@ -98,7 +89,7 @@ Init ==
 AutoStart ==
     /\ step = "none" /\ ~pinned
     /\ step' = "requested" /\ trigger' = "auto"
-    /\ UNCHANGED <<err, active, recorded, taskRec, oldFile, newFile, name, tasks,
+    /\ UNCHANGED <<err, active, recorded, oldFile, newFile, name,
                    retires, intruded, timeUp, verifyBad, refuse, pinned>>
     /\ UNCHANGED others
 
@@ -107,55 +98,20 @@ AutoStart ==
 Pin ==
     /\ step \notin Inflight /\ ~pinned
     /\ pinned' = TRUE
-    /\ UNCHANGED <<step, err, active, recorded, taskRec, oldFile, newFile, name,
-                   tasks, retires, intruded, timeUp, verifyBad, refuse, trigger>>
+    /\ UNCHANGED <<step, err, active, recorded, oldFile, newFile, name,
+                   retires, intruded, timeUp, verifyBad, refuse, trigger>>
     /\ UNCHANGED others
 
 (* ---- requested ---- *)
 
 ReqInSeason ==
-    /\ step = "requested" /\ InSeason
+    /\ step = "requested"
     /\ ChecksComplete => newFile = "ready"
     /\ IF verifyBad
        THEN step' = "failed" /\ err' = "verify"
        ELSE step' = "staged" /\ err' = err
-    /\ UNCHANGED <<active, recorded, taskRec, oldFile, newFile, name, tasks,
+    /\ UNCHANGED <<active, recorded, oldFile, newFile, name,
                    retires, intruded, timeUp, verifyBad, refuse, pinned, trigger>>
-    /\ UNCHANGED others
-
-ReqStage ==
-    /\ step = "requested" /\ ~InSeason /\ ~taskRec
-    /\ AdoptStaged => newFile = "none"
-    /\ newFile' = "downloading" /\ tasks' = tasks + 1
-    /\ UNCHANGED <<step, err, active, recorded, taskRec, oldFile, name, retires,
-                   intruded, timeUp, verifyBad, refuse, pinned, trigger>>
-    /\ UNCHANGED others
-
-ReqRecord ==
-    /\ step = "requested" /\ ~InSeason /\ newFile # "none"
-    /\ step' = "fetching" /\ taskRec' = TRUE
-    /\ UNCHANGED <<err, active, recorded, oldFile, newFile, name, tasks, retires,
-                   intruded, timeUp, verifyBad, refuse, pinned, trigger>>
-    /\ UNCHANGED others
-
-(* ---- fetching ---- *)
-
-FetchReady ==
-    /\ step = "fetching" /\ newFile = "ready" /\ ~timeUp /\ ~verifyBad
-    /\ step' = "staged"
-    /\ UNCHANGED <<err, active, recorded, taskRec, oldFile, newFile, name, tasks,
-                   retires, intruded, timeUp, verifyBad, refuse, pinned, trigger>>
-    /\ UNCHANGED others
-
-FetchFail ==
-    /\ step = "fetching"
-    /\ \/ newFile = "dead" \/ timeUp \/ (newFile = "ready" /\ verifyBad)
-    /\ step' = "failed"
-    /\ err' = IF timeUp THEN "timeout"
-              ELSE IF newFile = "dead" THEN "source_dead" ELSE "verify"
-    /\ newFile' = "cleaned"
-    /\ UNCHANGED <<active, recorded, taskRec, oldFile, name, tasks, retires,
-                   intruded, timeUp, verifyBad, refuse, pinned, trigger>>
     /\ UNCHANGED others
 
 (* ---- staged: record the file in use, then retire it by that id ---- *)
@@ -180,7 +136,7 @@ StLost ==
     /\ IF LostKeepsRecordedId \/ (ARetired /\ ~ghost)
        THEN UNCHANGED <<recorded, victim>>
        ELSE recorded' = FALSE /\ victim' = "none"
-    /\ UNCHANGED <<active, taskRec, oldFile, newFile, name, tasks, retires, intruded,
+    /\ UNCHANGED <<active, oldFile, newFile, name, retires, intruded,
                    timeUp, verifyBad, refuse, pinned, trigger, usurped, strangerTrashed,
                    retiredWith, ghost, settleUp>>
 
@@ -188,7 +144,7 @@ StTimeout ==
     /\ ChecksComplete
     /\ step = "staged" /\ ~recorded /\ timeUp /\ newFile \in {"downloading", "dead"}
     /\ step' = "failed" /\ err' = "timeout"
-    /\ UNCHANGED <<active, recorded, taskRec, oldFile, newFile, name, tasks, retires,
+    /\ UNCHANGED <<active, recorded, oldFile, newFile, name, retires,
                    intruded, timeUp, verifyBad, refuse, pinned, trigger>>
     /\ UNCHANGED others
 
@@ -196,14 +152,13 @@ StNotOwner ==
     /\ ChecksBeforeRetire
     /\ step = "staged" /\ ~recorded /\ name = "Y" /\ NewThere
     /\ step' = "failed" /\ err' = "refused"
-    /\ newFile' = IF InSeason THEN newFile ELSE "cleaned"
-    /\ UNCHANGED <<active, recorded, taskRec, oldFile, name, tasks, retires, intruded,
+    /\ UNCHANGED <<active, recorded, oldFile, newFile, name, retires, intruded,
                    timeUp, verifyBad, refuse, pinned, trigger, others>>
 
 StRecord ==
     /\ step = "staged" /\ ~recorded /\ name \in Holders /\ NewThere
     /\ recorded' = TRUE /\ victim' = name
-    /\ UNCHANGED <<step, err, active, taskRec, oldFile, newFile, name, tasks,
+    /\ UNCHANGED <<step, err, active, oldFile, newFile, name,
                    retires, intruded, timeUp, verifyBad, refuse, pinned, trigger,
                    usurped, strangerTrashed, retiredWith, ghost, settleUp>>
 
@@ -215,15 +170,14 @@ StRetire ==
     /\ IF victim = "A"
        THEN oldFile' = "trash" /\ UNCHANGED strangerTrashed
        ELSE strangerTrashed' = TRUE /\ UNCHANGED oldFile
-    /\ UNCHANGED <<step, err, active, recorded, taskRec, newFile, tasks,
+    /\ UNCHANGED <<step, err, active, recorded, newFile,
                    intruded, timeUp, verifyBad, refuse, pinned, trigger, victim, usurped,
                    settleUp>>
 
 StRefused ==
     /\ step = "staged" /\ recorded /\ name = victim /\ refuse
     /\ step' = "failed" /\ err' = "refused" /\ recorded' = FALSE /\ victim' = "none"
-    /\ newFile' = IF InSeason THEN newFile ELSE "cleaned"
-    /\ UNCHANGED <<active, taskRec, oldFile, name, tasks, retires, intruded,
+    /\ UNCHANGED <<active, oldFile, newFile, name, retires, intruded,
                    timeUp, verifyBad, refuse, pinned, trigger, usurped, strangerTrashed,
                    retiredWith, ghost, settleUp>>
 
@@ -235,7 +189,7 @@ StDone ==
        \/ recorded /\ name # victim
     /\ RerunRefusesNewHolder => name # "X"
     /\ step' = "old_retired"
-    /\ UNCHANGED <<err, active, recorded, taskRec, oldFile, newFile, name, tasks,
+    /\ UNCHANGED <<err, active, recorded, oldFile, newFile, name,
                    retires, intruded, timeUp, verifyBad, refuse, pinned, trigger>>
     /\ UNCHANGED others
 
@@ -243,7 +197,7 @@ StRerunRefused ==
     /\ RerunRefusesNewHolder
     /\ step = "staged" /\ recorded /\ name = "X"
     /\ step' = "failed" /\ err' = "refused" /\ recorded' = FALSE
-    /\ UNCHANGED <<active, taskRec, oldFile, newFile, name, tasks, retires,
+    /\ UNCHANGED <<active, oldFile, newFile, name, retires,
                    intruded, timeUp, verifyBad, refuse, pinned, trigger>>
     /\ UNCHANGED others
 
@@ -252,14 +206,14 @@ StRerunRefused ==
 OrPlace ==
     /\ step = "old_retired" /\ name = "free" /\ ~ghost /\ newFile = "ready"
     /\ name' = "B" /\ newFile' = "official"
-    /\ UNCHANGED <<step, err, active, recorded, taskRec, oldFile, tasks, retires,
+    /\ UNCHANGED <<step, err, active, recorded, oldFile, retires,
                    intruded, timeUp, verifyBad, refuse, pinned, trigger>>
     /\ UNCHANGED others
 
 OrRecord ==
     /\ step = "old_retired" /\ name = "B"
     /\ step' = "placed" /\ active' = "B"
-    /\ UNCHANGED <<err, recorded, taskRec, oldFile, newFile, name, tasks, retires,
+    /\ UNCHANGED <<err, recorded, oldFile, newFile, name, retires,
                    intruded, timeUp, verifyBad, refuse, pinned, trigger>>
     /\ UNCHANGED others
 
@@ -270,13 +224,13 @@ OrTaken ==
     /\ \/ name = "X"
        \/ ghost /\ (settleUp \/ ~WaitsOutGhost)
     /\ step' = "failed" /\ err' = "name_taken"
-    /\ UNCHANGED <<active, recorded, taskRec, oldFile, newFile, name, tasks,
+    /\ UNCHANGED <<active, recorded, oldFile, newFile, name,
                    retires, intruded, timeUp, verifyBad, refuse, pinned, trigger>>
     /\ UNCHANGED others
 
 Finish ==
     /\ step = "placed" /\ step' = "done"
-    /\ UNCHANGED <<err, active, recorded, taskRec, oldFile, newFile, name, tasks,
+    /\ UNCHANGED <<err, active, recorded, oldFile, newFile, name,
                    retires, intruded, timeUp, verifyBad, refuse, pinned, trigger>>
     /\ UNCHANGED others
 
@@ -284,73 +238,72 @@ Finish ==
 
 DownloadDone ==
     /\ newFile = "downloading" /\ newFile' = "ready"
-    /\ UNCHANGED <<step, err, active, recorded, taskRec, oldFile, name, tasks,
+    /\ UNCHANGED <<step, err, active, recorded, oldFile, name,
                    retires, intruded, timeUp, verifyBad, refuse, pinned, trigger>>
     /\ UNCHANGED others
 
 DownloadDies ==
     /\ newFile = "downloading" /\ newFile' = "dead"
-    /\ UNCHANGED <<step, err, active, recorded, taskRec, oldFile, name, tasks,
+    /\ UNCHANGED <<step, err, active, recorded, oldFile, name,
                    retires, intruded, timeUp, verifyBad, refuse, pinned, trigger>>
     /\ UNCHANGED others
 
 TimePasses ==
-    /\ ~timeUp /\ step \in {"requested", "fetching", "staged"} /\ timeUp' = TRUE
-    /\ UNCHANGED <<step, err, active, recorded, taskRec, oldFile, newFile, name,
-                   tasks, retires, intruded, verifyBad, refuse, pinned, trigger>>
+    /\ ~timeUp /\ step \in {"requested", "staged"} /\ timeUp' = TRUE
+    /\ UNCHANGED <<step, err, active, recorded, oldFile, newFile, name,
+                   retires, intruded, verifyBad, refuse, pinned, trigger>>
     /\ UNCHANGED others
 
 Cancel ==
-    /\ step \in {"requested", "fetching"} /\ step' = "cancelled"
-    /\ UNCHANGED <<err, active, recorded, taskRec, oldFile, newFile, name, tasks,
+    /\ step = "requested" /\ step' = "cancelled"
+    /\ UNCHANGED <<err, active, recorded, oldFile, newFile, name,
                    retires, intruded, timeUp, verifyBad, refuse, pinned, trigger>>
     /\ UNCHANGED others
 
 Intrude ==
     /\ AllowIntruder /\ ~intruded /\ name = "free"
     /\ name' = "X" /\ intruded' = TRUE
-    /\ UNCHANGED <<step, err, active, recorded, taskRec, oldFile, newFile, tasks,
+    /\ UNCHANGED <<step, err, active, recorded, oldFile, newFile,
                    retires, timeUp, verifyBad, refuse, pinned, trigger>>
     /\ UNCHANGED others
 
 Vanish ==
     /\ step = "staged" /\ newFile \in {"ready", "downloading"}
     /\ newFile' = "lost"
-    /\ UNCHANGED <<step, err, active, recorded, taskRec, oldFile, name, tasks,
+    /\ UNCHANGED <<step, err, active, recorded, oldFile, name,
                    retires, intruded, timeUp, verifyBad, refuse, pinned, trigger, others>>
 
 \* A qBittorrent recheck: B in the Season folder downloads again.
 Recheck ==
-    /\ InSeason /\ step \in {"requested", "staged"} /\ newFile = "ready"
+    /\ step \in {"requested", "staged"} /\ newFile = "ready"
     /\ newFile' = "downloading"
-    /\ UNCHANGED <<step, err, active, recorded, taskRec, oldFile, name, tasks,
+    /\ UNCHANGED <<step, err, active, recorded, oldFile, name,
                    retires, intruded, timeUp, verifyBad, refuse, pinned, trigger>>
     /\ UNCHANGED others
 
 GhostFades ==
     /\ ghost /\ ghost' = FALSE
-    /\ UNCHANGED <<step, err, active, recorded, taskRec, oldFile, newFile, name,
-                   tasks, retires, intruded, timeUp, verifyBad, refuse, pinned, trigger,
+    /\ UNCHANGED <<step, err, active, recorded, oldFile, newFile, name,
+                   retires, intruded, timeUp, verifyBad, refuse, pinned, trigger,
                    victim, usurped, strangerTrashed, retiredWith, settleUp>>
 
 SettlePasses ==
     /\ step = "old_retired" /\ ~settleUp /\ settleUp' = TRUE
-    /\ UNCHANGED <<step, err, active, recorded, taskRec, oldFile, newFile, name,
-                   tasks, retires, intruded, timeUp, verifyBad, refuse, pinned, trigger,
+    /\ UNCHANGED <<step, err, active, recorded, oldFile, newFile, name,
+                   retires, intruded, timeUp, verifyBad, refuse, pinned, trigger,
                    victim, usurped, strangerTrashed, retiredWith, ghost>>
 
 Usurp ==
     /\ ~usurped /\ ~recorded /\ name = "A"
-    /\ step \in {"none", "requested", "fetching", "staged"}
+    /\ step \in {"none", "requested", "staged"}
     /\ name' = "Y" /\ oldFile' = "aside" /\ usurped' = TRUE
-    /\ UNCHANGED <<step, err, active, recorded, taskRec, newFile, tasks, retires,
+    /\ UNCHANGED <<step, err, active, recorded, newFile, retires,
                    intruded, timeUp, verifyBad, refuse, pinned, trigger, victim,
                    strangerTrashed, retiredWith, ghost, settleUp>>
 
 Next ==
     \/ AutoStart \/ Pin
-    \/ ReqInSeason \/ ReqStage \/ ReqRecord
-    \/ FetchReady \/ FetchFail
+    \/ ReqInSeason
     \/ StLost \/ StTimeout \/ StNotOwner \/ StRecord \/ StRetire \/ StRefused \/ StDone \/ StRerunRefused
     \/ OrPlace \/ OrRecord \/ OrTaken \/ Finish
     \/ DownloadDone \/ DownloadDies \/ TimePasses \/ Cancel \/ Intrude \/ Vanish \/ Recheck
@@ -363,9 +316,9 @@ TypeOK ==
     /\ active \in {"A", "B"}
     /\ name \in {"A", "B", "X", "Y", "free"}
     /\ oldFile \in {"official", "trash", "aside"}
-    /\ newFile \in {"none", "downloading", "ready", "dead", "official", "cleaned", "lost"}
+    /\ newFile \in {"downloading", "ready", "dead", "official", "lost"}
     /\ victim \in {"none", "A", "Y"}
-    /\ retiredWith \in {"none", "downloading", "ready", "dead", "official", "cleaned", "lost"}
+    /\ retiredWith \in {"none", "downloading", "ready", "dead", "official", "lost"}
     /\ ghost \in BOOLEAN /\ settleUp \in BOOLEAN
 
 \* The two failures after A was retired, both keeping its id: name_taken,
@@ -388,9 +341,8 @@ DownloadBeforeDelete ==
 PinnedNeverAuto ==
     (trigger = "auto" /\ step \in Inflight) => ~pinned
 
-\* I8: a rerun never stages twice or retires a second file.
-RerunAddsNothing ==
-    tasks <= 1 /\ retires <= 1
+\* I8: a rerun never retires a second file.
+RerunAddsNothing == retires <= 1
 
 \* I9: a failed swap leaves A active and its file where it was (under the
 \* name, or where the owner moved it), except the two failures after the
@@ -408,9 +360,6 @@ RetiresOnlyTheOld == ~strangerTrashed
 \* listed for a moment after the retire (only once the settle time passed).
 NameTakenOnlyWhenTaken ==
     (err = "name_taken" /\ name = "free") => settleUp
-
-\* Bounds the noadopt config, where a rerun may stage without end.
-StagedAtMostTwice == tasks <= 2
 
 \* Witnesses, expected to fail: each of these states is reachable.
 NeverDone == step # "done"

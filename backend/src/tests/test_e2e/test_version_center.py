@@ -267,8 +267,9 @@ def _trash_v2_and_pin_v1(ids) -> None:
 
 
 @pytest.mark.e2e
-class TestDownloaderThatCannotStage:
-    """Review (Thermo L2): ``can_stage`` was read nowhere; a swap back on qBittorrent always failed."""
+class TestAReleaseGoneFromTheSeasonFolder:
+    """No downloader downloads a replaced release again: no swap to it is
+    offered, started or retried."""
 
     @pytest.fixture(autouse=True)
     def qbittorrent(self, monkeypatch):
@@ -301,7 +302,7 @@ class TestDownloaderThatCannotStage:
         assert swaps() == [] and slot_row(ids["slot"]).pinned_member_id is None
         wake.assert_not_called()
 
-    def test_a_failed_swap_that_needs_staging_is_not_retried(self, authed_client, wake):
+    def test_a_failed_swap_to_it_is_not_retried(self, authed_client, wake):
         client, _, _ = authed_client
         ids = seed()
         with Session(sync_engine) as s:

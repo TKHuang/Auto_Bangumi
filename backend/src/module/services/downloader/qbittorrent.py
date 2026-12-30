@@ -1,4 +1,4 @@
-"""qBittorrent downloader adapter implementing DownloaderProtocol.
+"""qBittorrent downloader adapter implementing PathDownloaderProtocol.
 
 Wraps qbittorrent-api Client with async methods using asyncio.to_thread().
 """
@@ -27,8 +27,6 @@ from .interface import (
     RenameOutcome,
     RetireAction,
     RetireOutcome,
-    StagedStatus,
-    StagedTask,
     TorrentFile,
     TorrentInfo,
 )
@@ -41,11 +39,6 @@ if TYPE_CHECKING:
     from module.domain.value_objects import OwnedTorrents, TrackedTorrent
 
 logger = logging.getLogger(__name__)
-
-_NO_STAGING = (
-    "qBittorrent holds one copy of a torrent, so a release cannot be downloaded "
-    "again into a staging folder"
-)
 
 
 def _field(item: Any, name: str, default: Any = None) -> Any:
@@ -68,7 +61,7 @@ class QBittorrentDownloader:
     """qBittorrent downloader implementation using qbittorrent-api library."""
 
     supports_torrent_files: bool = True
-    capabilities = DownloaderCapabilities(can_stage=False, retire_actions=frozenset({"delete"}))
+    capabilities = DownloaderCapabilities(retire_actions=frozenset({"delete"}))
 
     def __init__(self, host: str, username: str, password: str, ssl: bool):
         self._client: Client = Client(
@@ -127,7 +120,6 @@ class QBittorrentDownloader:
         urls: list[str] | None = None,
         save_path: str | None = None,
         torrent_files: list[bytes] | None = None,
-        tracked: Sequence[TrackedTorrent] = (),
     ) -> bool:
         """Add torrents to qBittorrent."""
         resp = await asyncio.to_thread(
@@ -397,16 +389,6 @@ class QBittorrentDownloader:
         return RetireOutcome.RETIRED, torrent_hash
 
     @downloader_change
-    async def stage_torrent(self, url: str, staging_folder: str) -> StagedTask:
-        raise DownloaderUnsupported(_NO_STAGING)
-
-    @downloader_read
-    async def inspect_staged(
-        self, staging_folder: str, torrent_hash: str, task_id: str | None = None
-    ) -> StagedStatus:
-        raise DownloaderUnsupported(_NO_STAGING)
-
-    @downloader_change
     async def place_file(
         self, source: FileIdentity, dest_folder: str, dest_name: str
     ) -> RenameOutcome:
@@ -423,12 +405,3 @@ class QBittorrentDownloader:
             save_path=dest_folder, size=0, files=[],
         )
         return await self.torrents_rename_file(info, source.name, dest_name)
-
-    @downloader_change
-    async def cleanup_staging(
-        self,
-        staging_folder: str,
-        task_id: str | None = None,
-        file_id: str | None = None,
-    ) -> None:
-        return None

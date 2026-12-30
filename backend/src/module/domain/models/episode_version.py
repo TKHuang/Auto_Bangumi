@@ -192,18 +192,18 @@ class SlotMember(Base, TimestampMixin, VersionMixin):
     ``awaiting_owner`` member's counts; a take back clears it."""
 
     @property
-    def needs_staging(self) -> bool:
-        """Its file is no longer in the Season folder, so switching to it
-        downloads it again into a staging folder."""
+    def file_gone(self) -> bool:
+        """Its file is no longer in the Season folder. No downloader
+        downloads it again, so nothing can switch to it."""
         return MemberFileState(self.file_state) in (MemberFileState.TRASHED, MemberFileState.MISSING)
 
 
 class VersionSwap(Base, TimestampMixin):
     """One switch of a slot to another member, and where it got to.
 
-    ``staging_task_id`` and ``staging_file_id`` name the download task and
-    file this swap staged: the account may hold the same hash elsewhere, so
-    the staged copy is found by these, not by hash.
+    ``staging_file_id`` is the id of the file it switches to, found by it and
+    not by hash: the account may hold the same hash elsewhere. Only rows from
+    when a release could be downloaded again hold a ``staging_task_id``.
 
     ``retired_action`` is how the replaced file was removed, fixed when its
     id is recorded. ``old_subtitles_retired`` is set once the replaced

@@ -98,16 +98,11 @@ class OfflineTasks:
         self._task_cache: list[dict] | None = None
         self._task_cache_time: float = 0
 
-    async def get_all(self, fresh: bool = False) -> list[dict]:
-        """The task list, from the cache unless ``fresh``.
-
-        ``fresh`` reads PikPak now. A rollback decides what it may delete from
-        this list, so it cannot use a copy up to TASK_CACHE_TTL seconds old.
-        """
+    async def get_all(self) -> list[dict]:
+        """The task list, up to TASK_CACHE_TTL seconds old."""
         now = time.time()
         if (
-            not fresh
-            and self._task_cache is not None
+            self._task_cache is not None
             and (now - self._task_cache_time) < TASK_CACHE_TTL
         ):
             logger.debug(f"Using cached offline task list ({len(self._task_cache)} tasks)")
@@ -132,39 +127,6 @@ class OfflineTasks:
         self._task_cache_time = time.time()
         logger.debug(f"Refreshed offline task cache: {len(tasks)} tasks")
         return tasks
-
-    def invalidate(self):
-        self._task_cache = None
-        self._task_cache_time = 0
-
-    async def delete(
-        self, task_ids: list[str], delete_files: bool = False
-    ) -> None:
-        """Delete tasks using direct HTTP call with comma-separated task_ids.
-
-        The pikpakapi library's delete_tasks passes task_ids as a list which httpx
-        serializes incorrectly. This method joins them as comma-separated string.
-        """
-        url = f"https://{self._session.client.PIKPAK_API_HOST}/drive/v1/tasks"
-        headers = self._session.client.get_headers()
-        params = {
-            "task_ids": ",".join(task_ids),
-            "delete_files": str(delete_files).lower(),
-        }
-        logger.debug(f"Delete tasks request: url={url}, params={params}")
-        response = await self._session.client.httpx_client.request(
-            "DELETE",
-            url,
-            params=params,
-            headers=headers,
-        )
-        if response.status_code != 200:
-            logger.warning(
-                f"Delete tasks returned status {response.status_code}: {response.text}"
-            )
-        else:
-            logger.debug(f"Delete tasks response: {response.text}")
-        self.invalidate()
 
 
 def _task_display_name(task: dict[str, Any]) -> str:
