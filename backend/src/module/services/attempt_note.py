@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+from collections.abc import Collection
 from dataclasses import asdict, dataclass, field, fields
 from datetime import datetime, timedelta, timezone
 from typing import Optional, Protocol
@@ -117,7 +118,9 @@ class InventoryNote:
     missing: list[str] = field(default_factory=list)
     """Required manifest entries with no file under the root this run."""
     foreign: list[str] = field(default_factory=list)
-    """Files in the folder no manifest entry names or outside the task's root: never recorded."""
+    """Files in the folder no manifest entry names or outside the task's root:
+    not recorded by the inventory. An answer that decides about the folder
+    takes out those it proves the download's and records (``now_recorded``)."""
     foreign_sizes: dict[str, int] = field(default_factory=dict)
     """The size the walk gave each ``foreign`` file, by path, for the owner;
     kept for the ones a later listing leaves out."""
@@ -159,8 +162,8 @@ class InventoryNote:
     task list first left the task out while its root was not live in the
     folder, since it last listed the task or the root read live there."""
     left_inbox: list[str] = field(default_factory=list)
-    """``foreign`` paths no longer in the inbox: trashed by a pack's drop, or
-    found gone by it (``services/pack_actions.py``)."""
+    """``foreign`` paths a later look found no longer in the inbox
+    (``services/inbox_survey.py``)."""
     task_ended: bool = False
     """The last read that listed the task showed it complete, or failed: a
     list that leaves it out later does not make it unknown."""
@@ -232,9 +235,25 @@ class InventoryNote:
         that no manifest entry names, or outside the task's root."""
         return [(path, self.foreign_sizes.get(path)) for path in self.foreign]
 
-    def let_go_foreign(self, paths: list[str]) -> None:
+    def let_go_foreign(self, paths: Collection[str]) -> None:
         """These ``foreign`` paths are no longer in the inbox."""
         self.left_inbox = sorted(set(self.left_inbox) | set(paths))
+
+    def saw_foreign(self, path: str, file_id: str, size: Optional[int]) -> None:
+        """A look at the folder after the last inventory found this file, which
+        the ledger does not hold. ``foreign`` stays what the inventory saw: a
+        download's files are counted by it."""
+        self.foreign_ids[file_id] = path
+        if size is not None:
+            self.foreign_sizes[path] = size
+        self.left_inbox = [p for p in self.left_inbox if p != path]
+
+    def now_recorded(self, path: str, file_id: str) -> None:
+        """A ``foreign`` file proven the download's own is in the ledger now."""
+        self.foreign = [p for p in self.foreign if p != path]
+        self.foreign_ids.pop(file_id, None)
+        if path not in self.foreign_ids.values():
+            self.foreign_sizes.pop(path, None)
 
     def drop_unproven(self, task_id: Optional[str], root_id: Optional[str]) -> bool:
         """Let go of a task never proven the attempt's own: it and its root
@@ -433,7 +452,7 @@ def confirm_offer(attempt: _Waiting) -> Optional[Offer]:
 
 def inbox_foreign(attempt: DownloadAttempt) -> list[tuple[str, Optional[int], Optional[str]]]:
     """``(path, size, cloud file ID)`` of each foreign file any inventory saw
-    and no drop has trashed or found gone (``left_inbox``), by path. A single
+    and no later look found gone (``left_inbox``), by path. A single
     file PikPak named by the info-hash is the task's root, when that was read
     in the folder; else the ID is None where a note from before
     ``foreign_ids`` holds the path alone."""

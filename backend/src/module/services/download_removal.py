@@ -12,6 +12,8 @@ re-created) goes through here:
 2. **Do.** ``finish_removal`` runs what the turn wrote, for ``FINISH_NOW``
    at most, and says what is left (``Left``); the answer the owner reads is
    the turn's, with that added. A tick does the rest, whatever stopped it.
+   The answers to a collection and to the inbox leftovers run their ops the
+   same way (``finish_ops``).
 
 With PikPak what has to go is one PURGE op of the ledger files of these
 torrents (``LedgerOps.purge_in_turn``: by torrent and file ID, never by hash,
@@ -86,6 +88,7 @@ from module.services.downloader.interface import (
     DownloaderProtocol,
     PathDownloaderProtocol,
 )
+from module.services.ledger_executor import LedgerExecutor
 from module.services.ledger_ops import LedgerOps, purgeable_files
 from module.services.ledger_runtime import ledger_drive, ledger_enabled
 from module.services.relocate import relocating_cards_of, relocating_refusal
@@ -391,17 +394,25 @@ async def finish_removal(session: AsyncSession, downloader: DownloaderProtocol, 
         done = await finish_downloader_removals(session, downloader, owed.hashes, timeout=FINISH_NOW)
         return Left(torrents=0 if done else await _still_owed(session, owed.hashes))
     if owed.op_id is not None:
-        deadline = time.monotonic() + FINISH_NOW
-        try:
-            async with asyncio.timeout(FINISH_NOW) as limit, downloader_lane():
-                # Only the wait for the lane is cut short: a trash that was
-                # sent and then cancelled would be one nobody read back.
-                limit.reschedule(None)
-                await _ledger_ops(session).executor.run(owed.op_id, deadline=deadline)
-        except Exception as exc:
-            await session.rollback()
-            logger.warning("[removal] op %s goes on with the next tick: %r", owed.op_id, exc)
+        await finish_ops(session, _ledger_ops(session).executor, [owed.op_id])
     return await _left(session, owed)
+
+
+async def finish_ops(session: AsyncSession, executor: LedgerExecutor, op_ids: Sequence[int]) -> None:
+    """Run ledger ops a committed turn opened, for ``FINISH_NOW`` at most in
+    all. What fails here is logged and left to a tick, with the ops after it:
+    the decision stands."""
+    deadline = time.monotonic() + FINISH_NOW
+    try:
+        async with asyncio.timeout(FINISH_NOW) as limit, downloader_lane():
+            # Only the wait for the lane is cut short: a trash that was
+            # sent and then cancelled would be one nobody read back.
+            limit.reschedule(None)
+            for op_id in op_ids:
+                await executor.run(op_id, deadline=deadline)
+    except Exception as exc:
+        await session.rollback()
+        logger.warning("[removal] ops %s go on with the next tick: %r", list(op_ids), exc)
 
 
 async def _left(session: AsyncSession, owed: Owed) -> Left:

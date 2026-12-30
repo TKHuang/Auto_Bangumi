@@ -918,9 +918,10 @@ class LedgerExecutor:
     async def _let_go(self, op_id: int) -> None:
         """Inside the turn that commits a PURGE: each file it left to the
         owner is AutoBangumi's no longer, unless a torrent that is still
-        downloaded has it. A version whose torrent waits to be downloaded
-        again (a card disabled with its files) lost its file: its episode is
-        free for the new one."""
+        downloaded has it (a download that was given up is not how it has
+        it). A version whose torrent waits to be downloaded again (a card
+        disabled with its files) lost its file: its episode is free for the
+        new one."""
         for step in await self.repo.steps(op_id):
             if StepState(step.state) is not StepState.SKIPPED:
                 continue
@@ -929,6 +930,8 @@ class LedgerExecutor:
                 select(SlotMember).where(SlotMember.file_ref == file.id))).scalar_one_or_none()
             attempt = None if file.attempt_id is None else await self.session.get(
                 DownloadAttempt, file.attempt_id, populate_existing=True)
+            if attempt is not None and AttemptState(attempt.state) is AttemptState.ABANDONED:
+                attempt = None
             holders = {row.torrent_id for row in (member, attempt) if row is not None}
             if await self.session.scalar(
                     select(Torrent.id).where(Torrent.id.in_(holders), Torrent.downloaded.is_(True)).limit(1)):

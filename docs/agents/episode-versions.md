@@ -60,10 +60,9 @@ Rules: the module docstrings of `backend/src/module/services/ledger_ops.py`, `ba
 
 ## Collections (packs)
 
-Rules: the module docstrings of `backend/src/module/services/pack_view.py` and `backend/src/module/services/pack_actions.py`, and `webui/src/utils/ledger-pack.ts`. Model: `file-ledger` (`LedgerPack`). Offline drive: `.claude/skills/verify/features/collections.md`.
+Rules: the module docstrings of `backend/src/module/services/pack_view.py`, `backend/src/module/services/pack_actions.py` and, for what a given-up download left in the inbox, `backend/src/module/services/inbox_leftovers.py`; and `webui/src/utils/ledger-pack.ts`. Model: `file-ledger` (`LedgerPack`). Offline drive: `.claude/skills/verify/features/collections.md`.
 
-- Accepted gap: a task PikPak resumes after it was read as stopped can still write into its folder. Those files stay in the inbox and nothing lists them again.
-- Accepted gap: dropping a stopped pack keeps every file that may be of an episode whose old video was not found, since it may be the only one. Once that download is given up, nothing lists the file again.
+- Accepted gap: a task PikPak resumes after it was read as stopped can still write into its folder. A file that arrives after the last look at the folder stays in the inbox and is not listed as an inbox leftover, which come from the database alone.
 
 ## Moving a show's files: RELOCATE
 

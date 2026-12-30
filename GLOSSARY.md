@@ -92,6 +92,10 @@ _Avoid_: Status (the **Collection**'s own)
 A **Collection**'s file that may be of an episode whose **Standing** is lost, also when its copies cannot be told apart. It may be the only copy, so no answer trashes it.
 _Avoid_: Protected file, kept file (one the **Owner** chose to keep)
 
+**Inbox leftover**:
+A file that stays in the **Inbox** after its **Download attempt** was given up or its card was deleted, listed as it was last seen until the **Owner** trashes it. A **Waiting release** shown with its episode is not one.
+_Avoid_: Kept file (one the **Owner** chose to keep), orphan
+
 ### The file ledger
 
 **File ledger**:

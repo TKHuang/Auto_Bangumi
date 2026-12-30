@@ -45,11 +45,12 @@ Every decision is one ledger op (``domain/ledger_plan.py`` plans it,
   ``name_taken`` when a file the ledger does not know holds the name.
 * ``fill``: ``LegacyBinding.fill`` in a batch, with the old version and the
   audit the page showed.
-* ``purge_in_turn``: the ledger files of the torrents a card's delete (or
-  its disable with files) takes with it go to the trash, decided in the turn
-  that takes the card away (``services/download_removal.py``); a file the
-  ledger does not know, the owner's own subtitle included, is never touched
-  (#7).
+* ``purge_in_turn``: ledger files go to the trash, decided inside the turn
+  that settles what they belonged to: a card's delete, or its disable with
+  files (``services/download_removal.py``), the answer to a collection
+  (``services/pack_actions.py``) and the trash of an inbox leftover
+  (``services/inbox_leftovers.py``); a file the ledger does not know, the
+  owner's own subtitle included, is never touched (#7).
 
 A decision a page sent names the slot's version the page showed
 (``shown_slot_version``): a slot that changed since is a ``conflict``
@@ -196,7 +197,12 @@ class Decision:
     the release's other cuts, a pack answers episode by episode): shown only
     when there is one."""
     trashed: int = 0
-    """Files a pack's answer put in the trash, of those its confirmation counted."""
+    """Of the files a pack's confirmation counted, or the inbox leftovers the
+    owner chose: how many are in the trash now."""
+    leaving: int = 0
+    """How many of them are decided and still on their way there."""
+    stopped: int = 0
+    """How many of them PikPak did not trash: their op waits for the owner."""
 
     def json(self) -> dict[str, Any]:
         found = {
@@ -206,8 +212,9 @@ class Decision:
         }
         if self.followups:
             found["followups"] = self.followups
-        if self.trashed:
-            found["trashed"] = self.trashed
+        for name in ("trashed", "leaving", "stopped"):
+            if count := getattr(self, name):
+                found[name] = count
         return found
 
 
@@ -737,14 +744,11 @@ class LedgerOps:
 
     # Reject, keep, take back
 
-    async def reject(self, slot_id: int, member_id: int, shown_slot_version: Optional[int], *,
-                     only: Optional[Collection[str]] = None) -> Decision:
-        """``only``: the cloud file IDs a pack's confirmation counted; a
-        subtitle of the waiting release that is not one of them stays."""
+    async def reject(self, slot_id: int, member_id: int, shown_slot_version: Optional[int]) -> Decision:
         action = Action.REJECT.value
         async with downloader_lane():
             async with self._turn():
-                gathered = await self._reject_inputs(slot_id, member_id, shown_slot_version, only)
+                gathered = await self._reject_inputs(slot_id, member_id, shown_slot_version)
             if isinstance(gathered, Decision):
                 return gathered
             refused = await self._out_of_scope(action, gathered, slot_id=slot_id, member_id=member_id)
@@ -753,7 +757,20 @@ class LedgerOps:
             plan = gathered.files["plan"]
             return await self.run_planned(action, plan, gathered, slot_id=slot_id, member_id=member_id,
                                    shown=shown_slot_version, reserve=False,
-                                   check=lambda: self._reject_inputs(slot_id, member_id, shown_slot_version, only))
+                                   check=lambda: self._reject_inputs(slot_id, member_id, shown_slot_version))
+
+    async def reject_in_turn(self, slot_id: int, member_id: int, *, only: Collection[str]) -> Decision:
+        """Inside the turn that decides about a whole pack: open the REJECT of
+        one of its releases waiting in the inbox (``waiting``, with its op);
+        the caller runs it after the turn. ``only``: the cloud file IDs that
+        may go; a subtitle of the release that is not one of them stays, and
+        another cut among them goes in the same turn."""
+        action = Action.REJECT.value
+        gathered = await self._reject_inputs(slot_id, member_id, None, only)
+        if isinstance(gathered, Decision):
+            return gathered
+        op_id = await self.executor.open_op_in_turn(gathered.files["plan"], positions=gathered.positions)
+        return Decision(action, Result.WAITING, slot_id, member_id, op_id=op_id, op_state=OpState.PLANNED.value)
 
     async def _reject_inputs(self, slot_id: int, member_id: int, shown: Optional[int],
                              only: Optional[Collection[str]] = None) -> Union[Decision, Planned]:
@@ -775,6 +792,8 @@ class LedgerOps:
             others = await self._rows(CloudFile.attempt_id == row.attempt_id, CloudFile.slot_id == slot.id,
                                       CloudFile.placement == Placement.INBOX, CloudFile.kind == FileKind.VIDEO,
                                       CloudFile.id != row.id)
+            if only is not None:  # the cuts whose REJECT the same turn opened are gone
+                others = [o for o in others if o.op_id is None or o.file_id not in only]
             subtitles = [s for s in await self._rows(
                 CloudFile.attempt_id == row.attempt_id, CloudFile.slot_id == slot.id,
                 CloudFile.placement == Placement.INBOX, CloudFile.kind == FileKind.SUBTITLE,
@@ -802,24 +821,28 @@ class LedgerOps:
         """Keep the official video over one release waiting in the inbox,
         as the page showed it: the member's ``kept_current_at`` is written
         (once) and nothing else; no file moves."""
+        async with self._turn():
+            return await self.keep_in_turn(slot_id, member_id, shown_slot_version)
+
+    async def keep_in_turn(self, slot_id: int, member_id: int, shown_slot_version: Optional[int] = None) -> Decision:
+        """``keep`` inside a turn the caller holds."""
         action = Action.KEEP.value
         ids = dict(slot_id=slot_id, member_id=member_id)
-        async with self._turn():
-            found = await self._slot(action, slot_id, member_id, shown_slot_version)
-            if isinstance(found, Decision):
-                return found
-            slot, member = found
-            if (member.id == slot.active_member_id or member.file_ref is None
-                    or MemberDisposition(member.disposition) is not MemberDisposition.AWAITING_OWNER):
-                return _refused(action, "not_awaiting", "this version is not waiting for a decision", **ids)
-            row = await self.session.get(CloudFile, member.file_ref, populate_existing=True)
-            if row is None or Placement(row.placement) is not Placement.INBOX:
-                return _refused(action, "not_in_inbox", "the new version is no longer in the inbox", **ids)
-            if row.op_id is not None:
-                return _conflict(action, "op_in_flight", f"op {row.op_id} holds this version", **ids)
-            if member.kept_current_at is None:
-                member.kept_current_at = datetime.now(timezone.utc)
-                await self.session.flush()
+        found = await self._slot(action, slot_id, member_id, shown_slot_version)
+        if isinstance(found, Decision):
+            return found
+        slot, member = found
+        if (member.id == slot.active_member_id or member.file_ref is None
+                or MemberDisposition(member.disposition) is not MemberDisposition.AWAITING_OWNER):
+            return _refused(action, "not_awaiting", "this version is not waiting for a decision", **ids)
+        row = await self.session.get(CloudFile, member.file_ref, populate_existing=True)
+        if row is None or Placement(row.placement) is not Placement.INBOX:
+            return _refused(action, "not_in_inbox", "the new version is no longer in the inbox", **ids)
+        if row.op_id is not None:
+            return _conflict(action, "op_in_flight", f"op {row.op_id} holds this version", **ids)
+        if member.kept_current_at is None:
+            member.kept_current_at = datetime.now(timezone.utc)
+            await self.session.flush()
         return Decision(action, Result.KEPT, slot_id, member_id)
 
     async def take_back(self, slot_id: int, member_id: int, shown_slot_version: Optional[int]) -> Decision:
@@ -1083,11 +1106,11 @@ class LedgerOps:
     # Purge
 
     async def purge_in_turn(self, rows: Sequence[CloudFile]) -> Optional[int]:
-        """Inside the turn that decides it, while the torrents' rows are
-        still there: open the PURGE of these files (``purgeable_files``),
-        with what it may touch frozen; its ID, None when there is none. The
-        caller found no other op holding them (``ops_holding``) and runs it
-        after the turn."""
+        """Inside the turn that decides it: open the PURGE of these files,
+        with what it may touch frozen; its ID, None when there is none. A
+        card's delete calls it while the torrents' rows are still there
+        (``purgeable_files``). The caller found no other op holding the files
+        and runs the PURGE after the turn (``finish_ops``)."""
         if not rows:
             return None
         approved = {r.id: await approved_scope(self.session, r.id, self.executor.library) for r in rows

@@ -81,23 +81,6 @@ async def test_drop_trashes_the_download_and_excludes_the_pack(ow):
     assert (await ow.the_pack()).status == "unwanted"
 
 
-async def test_a_trash_that_does_not_read_back_changes_nothing_and_can_be_asked_again(ow):
-    torrent, attempt_id = await _stopped_short(ow)
-    ow.drive.fail_next_write("refuse")
-
-    reply = await ow.one("drop", await ow.the_pack())
-
-    assert (reply.result.value, reply.code) == ("waiting", "trash_unconfirmed")
-    assert not (await _root(ow, attempt_id)).trashed
-    assert (await ow.attempt(attempt_id)).state is AttemptState.INVENTORYING
-    assert not await ow.excluded(torrent.id)
-
-    again = await ow.one("drop", await ow.the_pack())
-    assert again.result.value == "done"
-    assert await ow.excluded(torrent.id)
-    assert (await _root(ow, attempt_id)).trashed
-
-
 async def test_a_folder_not_proven_to_be_this_download_is_left_and_said(ow):
     torrent, attempt_id = await _stopped_short(ow)
     attempt = await ow.attempt(attempt_id)
@@ -324,24 +307,23 @@ async def test_the_folder_of_a_download_that_still_runs_is_left(ow, woken, empti
     assert [e.file_id for _, e in (await ow.drive.walk(folder)).files()] == held
 
 
-async def test_a_redownload_its_rule_refuses_changes_nothing(ow, woken):
-    torrent, attempt_id = await _stopped_short(ow)
+@pytest.mark.parametrize("saved", ["before", "after"])
+async def test_a_filter_does_not_drop_a_pack_the_owner_downloads_again(ow, woken, saved):
+    torrent, _ = await _stopped_short(ow)
     torrent_id = torrent.id
-    rule = await ow.rule()
-    rule.filter = "HEVC"
-    await ow.session.commit()
 
+    async def exclude_it():
+        rule = await ow.rule()
+        rule.filter = "HEVC"
+        await ow.session.commit()
+
+    if saved == "before":
+        await exclude_it()
     reply = await ow.one("redownload", await ow.the_pack())
+    if saved == "after":
+        await exclude_it()
 
-    assert (reply.result.value, reply.code, woken) == ("refused", "filtered", [])
-    assert (await ow.attempt(attempt_id)).state is AttemptState.INVENTORYING
-    assert await _waiting_to_send(ow) == []
-
-    rule = await ow.rule()
-    rule.filter = ""
-    await ow.session.commit()
-    again = await ow.one("redownload", await ow.the_pack())
-    assert again.result.value == "done"
+    assert (reply.result.value, woken) == ("done", [torrent_id])
     assert await _waiting_to_send(ow) == [torrent_id]
 
 
@@ -431,7 +413,7 @@ async def test_a_file_in_the_download_folder_that_is_not_the_download_is_kept(ow
     assert "my-episode.mkv" in reply.detail
     assert not ow.drive.nodes[mine].trashed and not ow.drive.nodes[root_id].trashed
     assert ow.drive.nodes[recorded.file_id].trashed
-    assert [Placement(f.placement) for f in await ow.ledger(attempt_id)] == [Placement.GONE]
+    assert [Placement(f.placement) for f in await ow.ledger(attempt_id)] == [Placement.TRASH]
     assert await ow.excluded(torrent.id)
     assert (await ow.the_pack()).inbox == []
 
@@ -466,23 +448,20 @@ async def test_a_hash_named_file_two_entries_could_be_is_kept(ow):
 
 
 @pytest.mark.parametrize("unreadable", [False, True])
-async def test_a_recorded_file_the_listing_leaves_out_stops_the_drop(ow, unreadable):
+async def test_a_recorded_file_the_listing_leaves_out_is_trashed_by_its_id(ow, unreadable):
     torrent, attempt_id, recorded = await _named_short(ow)
     ow.drive.omit(recorded.file_id)
     if unreadable:
-        ow.drive.blind(recorded.file_id)
-    writes = len(ow.drive.write_calls)
+        ow.drive.blind(recorded.file_id, 99)
 
     reply = await ow.one("drop", await ow.the_pack())
 
-    assert (reply.result.value, reply.code) == ("waiting", "file_unlisted")
-    assert len(ow.drive.write_calls) == writes and not await ow.excluded(torrent.id)
-    assert (await ow.attempt(attempt_id)).state is AttemptState.INVENTORYING
-
-    ow.drive.unomit(recorded.file_id)
-    again = await ow.one("drop", await ow.the_pack())
-    assert (again.result.value, again.trashed) == ("done", 1)
-    assert ow.drive.nodes[recorded.file_id].trashed or (await _root(ow, attempt_id)).trashed
+    assert (reply.result.value, reply.trashed, reply.leaving) == ("done", *((0, 1) if unreadable else (1, 0)))
+    assert await ow.excluded(torrent.id)
+    ow.drive._blind.clear()
+    await ow.settle()
+    assert ow.drive.nodes[recorded.file_id].trashed
+    assert [Placement(f.placement) for f in await ow.ledger(attempt_id)] == [Placement.TRASH]
 
 
 @pytest.mark.parametrize("how", ["deleted", "moved"])
@@ -525,17 +504,19 @@ async def _dropped_nothing(ow, torrent, attempt_id: int, reply, writes: int) -> 
 
 @pytest.mark.parametrize("in_folder", [False, True])
 @pytest.mark.parametrize("inventoried", [False, True])
-async def test_a_hash_named_file_the_listing_leaves_out_stops_the_drop(ow, in_folder, inventoried):
+async def test_a_hash_named_file_the_listing_leaves_out_stops_the_drop_only_while_no_read_shows_it(
+        ow, in_folder, inventoried):
     torrent, attempt_id, file_id = await _hash_named_short(ow, in_folder=in_folder)
     ow.drive.omit(file_id)
     if inventoried:  # a later inventory listed the folder without it too
         await ow.run(ow.actions().attempts, "recheck", attempt_id)
+    ow.drive.blind(file_id, 99)
     writes = len(ow.drive.write_calls)
 
     reply = await ow.one("drop", await ow.the_pack())
 
     await _dropped_nothing(ow, torrent, attempt_id, reply, writes)
-    ow.drive.unomit(file_id)
+    ow.drive._blind.clear()
     again = await ow.one("drop", await ow.the_pack())
     assert (again.result.value, again.trashed) == ("done", 1)
     assert (await ow.drive.stat(file_id)).seen is Seen.TRASHED
@@ -559,7 +540,8 @@ async def test_a_hash_named_file_the_owner_took_lets_the_drop_finish(ow, how):
         assert (await ow.drive.stat(file_id)).seen is Seen.LIVE
 
 
-async def test_a_download_root_no_listing_ever_showed_stops_the_drop(ow):
+@pytest.mark.parametrize("readable", [False, True])
+async def test_a_download_root_no_listing_ever_showed_stops_the_drop_while_no_read_shows_it(ow, readable):
     await ow.old_season()
     torrent = await ow.pack()
     attempt_id = await ow.call("submit", torrent.id)
@@ -570,10 +552,18 @@ async def test_a_download_root_no_listing_ever_showed_stops_the_drop(ow):
         assert await ow.call("advance", attempt_id) is AttemptState.INVENTORYING
         ow.clock.tick(hours=1)
     writes = len(ow.drive.write_calls)
+    if not readable:
+        ow.drive.blind(root, 99)
 
     reply = await ow.one("drop", await ow.the_pack())
 
-    await _dropped_nothing(ow, torrent, attempt_id, reply, writes)
+    if not readable:
+        await _dropped_nothing(ow, torrent, attempt_id, reply, writes)
+        return
+    # The page never counted it: it stays, and is in the ledger from now on.
+    assert (reply.result.value, reply.code, reply.trashed) == ("needs_owner", "files_left", 0)
+    assert torrent.hash in reply.detail and len(ow.drive.write_calls) == writes
+    assert [(f.file_id, Placement(f.placement)) for f in await ow.ledger(attempt_id)] == [(root, Placement.INBOX)]
 
 
 async def test_a_file_no_listing_shows_never_goes_with_the_folder(ow):
@@ -590,21 +580,20 @@ async def test_a_file_no_listing_shows_never_goes_with_the_folder(ow):
     assert (await ow.drive.stat(mine)).seen is Seen.LIVE
 
 
-async def test_an_owners_file_seen_once_and_then_left_out_stops_the_drop(ow):
-    torrent, attempt_id, _ = await _named_short(ow)
+@pytest.mark.parametrize("unreadable", [False, True])
+async def test_an_owners_file_seen_once_and_then_left_out_is_named_and_stays(ow, unreadable):
+    _, attempt_id, _ = await _named_short(ow)
     mine = ow.drive.put_file((await ow.attempt(attempt_id)).root_file_id, "my-episode.mkv", 7781, MKV)
     await ow.run(ow.actions().attempts, "recheck", attempt_id)
     ow.drive.omit(mine)
-    writes = len(ow.drive.write_calls)
+    if unreadable:
+        ow.drive.blind(mine, 99)
 
     reply = await ow.one("drop", await ow.the_pack())
 
-    await _dropped_nothing(ow, torrent, attempt_id, reply, writes)
-    ow.drive.unomit(mine)
-    again = await ow.one("drop", await ow.the_pack())
-    assert (again.result.value, again.code, again.trashed) == ("needs_owner", "files_left", 1)
-    assert "my-episode.mkv" in again.detail
-    assert (await ow.drive.stat(mine)).seen is Seen.LIVE
+    assert (reply.result.value, reply.code, reply.trashed) == ("needs_owner", "files_left", 1)
+    assert "my-episode.mkv" in reply.detail
+    assert not ow.drive.nodes[mine].trashed
 
 
 async def test_the_folder_cleanup_keeps_a_kept_file_its_listings_leave_out(ow):
@@ -954,6 +943,9 @@ async def test_a_download_noted_before_file_ids_were_kept(ow, in_folder):
     await ow.session.commit()
     ow.drive.omit(file_id)
     writes = len(ow.drive.write_calls)
+    if not in_folder:  # the note names it by its ID: it is the task's root
+        assert (await ow.one("drop", await ow.the_pack())).trashed == 1
+        return
 
     reply = await ow.one("drop", await ow.the_pack())
 
@@ -968,28 +960,25 @@ async def test_a_download_noted_before_file_ids_were_kept(ow, in_folder):
 
 
 @pytest.mark.parametrize("files", [None, "named"])
-async def test_a_trash_whose_reply_was_lost_is_recorded_on_the_next_press(ow, files):
+async def test_a_trash_no_read_confirms_yet_is_said_and_confirmed_later(ow, files):
     await ow.old_season()
     torrent = await ow.pack()
     attempt_id = await ow.partial(torrent, *([ow.arrived((2,))] if files else []),
                                   root_name=torrent.name if files else None)
     ow.drive.ghost_after_trash = (20, "not_visible")
 
-    first = await ow.one("drop", await ow.the_pack())
-    assert (first.result.value, first.code) == ("waiting", "trash_unconfirmed")
-    assert not await ow.excluded(torrent.id)
-
-    # It still reads as nothing: it may be there, so the pack is not dropped.
-    second = await ow.one("drop", await ow.the_pack())
-    assert (second.result.value, second.code) == ("waiting", "file_unlisted")
-    assert not await ow.excluded(torrent.id)
+    pack = await ow.the_pack()
+    for _ in range(2):  # the same page pressed again finds the same decision
+        reply = await ow.one("drop", pack)
+        assert (reply.result.value, reply.trashed, reply.leaving) == ("done", 0, 1)
+        assert await ow.excluded(torrent.id)
+    assert (await ow.the_pack()).inbox == []
 
     ow.drive.ghosts_end()
-    third = await ow.one("drop", await ow.the_pack())
+    await ow.settle()
 
-    assert (third.result.value, third.trashed) == ("done", 1) and await ow.excluded(torrent.id)
-    assert all(Placement(f.placement) is Placement.GONE for f in await ow.ledger(attempt_id))
-    assert (await ow.the_pack()).inbox == []
+    assert (await ow.one("drop", pack)).trashed == 1
+    assert [Placement(f.placement) for f in await ow.ledger(attempt_id)] == [Placement.TRASH]
 
 
 async def test_the_count_to_trash_leaves_out_what_is_already_trashed(ow, woken):
@@ -1516,7 +1505,7 @@ async def test_a_second_drop_still_names_the_file_the_first_one_kept(ow, whole):
 
     (reply,) = await ow.decide(item)
 
-    assert (reply.result.value, reply.code, reply.trashed) == ("needs_owner", "not_trashed", 0)
+    assert (reply.result.value, reply.code, reply.trashed) == ("needs_owner", "not_trashed", 3 if whole else 1)
     assert episode_file(2) in reply.detail and episode_file(1) not in reply.detail
 
 

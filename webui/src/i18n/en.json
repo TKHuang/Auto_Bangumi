@@ -1731,7 +1731,7 @@
         "drop_gap": "Drop this pack and never fetch it again; {gaps} stay missing.",
         "drop_plain": "Drop this pack and never fetch it again. Your videos are left alone.",
         "trash": "Its inbox files go to the trash: {n} file(s), {size}.",
-        "stay": "Its inbox files stay where they are: {n} file(s).",
+        "stay": "Its inbox files stay where they are: {n} file(s). The Shelf lists them.",
         "again": "Download the whole pack again: {files} files, {size}. Your videos are left alone.",
         "again_wanted": "It also leaves the dropped packs.",
         "now": "Now (moves to .versions/)",
@@ -1751,24 +1751,55 @@
         "dropped": "The {n} episodes are unchanged.",
         "untouched": "Your videos are unchanged.",
         "trashed": " Files moved to the trash: {n}.",
+        "leaving": " Files still on their way to the trash: {n}. AutoBangumi goes on until they are there.",
         "replaced": "Replaced {n} episode. | Replaced {n} episodes.",
         "queued": "Already queued.",
         "again": "Queued to download again."
       },
       "code": {
         "still_downloading": "PikPak is still downloading this task. Decide when it ends.",
-        "trash_unconfirmed": "The trash could not be confirmed, so the ledger was not changed. Press again later.",
+        "trash_stopped": "PikPak did not put {n} file(s) in the trash. Decide about them under Needs you; the rest is done.",
+        "pack_busy": "AutoBangumi is still moving files of this pack, so nothing was changed. Try again once that is done; if it waits under Needs you, answer it there first.",
         "file_unlisted": "PikPak's listing leaves out a file seen here before, and where it is cannot be confirmed yet, so nothing was trashed and the pack was not dropped. Press again later, or untick the trash to leave the files where they are.",
         "task_unlisted": "PikPak's task list does not show this download, and whether it stopped cannot be confirmed yet, so nothing was trashed and the pack was not dropped. Press again in half an hour, or untick the trash to leave the files where they are.",
         "not_trashed": "The rest is done, but not every file the confirmation counted went to the trash. The others were left where they are (named in the diagnostics).",
-        "files_left": "The pack is dropped and will not be fetched again. Files in the inbox that the confirmation did not count, or that could not be proven part of this download, were left alone (see diagnostics).",
+        "files_left": "The pack is dropped and will not be fetched again. Files in the inbox that the confirmation did not count, or that could not be proven part of this download, were left alone. The Shelf lists them under “Left in the inbox”.",
         "partial": "Some episodes did not finish; each is listed below.",
         "not_bound": "The old video is not bound, so this episode was skipped.",
         "nothing_picked": "No episode to replace.",
         "not_stopped": "This download cannot be started again now.",
         "already_queued": "Already queued.",
-        "filtered": "The rule's filter excludes this pack, so nothing was sent.",
         "unsendable": "This pack cannot be sent now (check its link and the settings)."
+      }
+    },
+    "leftover": {
+      "title": "Left in the inbox",
+      "note": "Files of downloads that were given up or whose card was deleted. AutoBangumi trashes none of them by itself. This is how it last saw them; you may have changed them in PikPak since.",
+      "seen": "last seen {time}",
+      "held": "May be the only copy",
+      "yours": "Not proven part of this download, so it is left to you in PikPak.",
+      "trash": "Move to trash",
+      "trash_named": "Move {name} to the trash",
+      "trash_all": "Move all {n} to the trash",
+      "confirm": {
+        "title": "Move {n} file to the trash? | Move {n} files to the trash?",
+        "held": "The video its episode had was not found, so this may be the only copy.",
+        "text": "{size} goes to PikPak's trash. AutoBangumi keeps trying until it is there."
+      },
+      "done": {
+        "trashed": "Files moved to the trash: {n}.",
+        "leaving": "Files still on their way to the trash: {n}. AutoBangumi goes on until they are there.",
+        "left": "Nothing was trashed: it had already left the inbox."
+      },
+      "code": {
+        "changed": "This is no longer left over: it is in use, waits for a decision or its download goes on. Nothing was trashed.",
+        "file_unlisted": "PikPak does not show this file now, and it is not yet proven to be part of the download, so nothing was trashed. Try again later.",
+        "folder_untouchable": "The download's folder was renamed or moved, or its task still runs, so nothing was trashed.",
+        "not_found": "This account has no such download, so nothing was trashed.",
+        "not_ours": "This file is not proven part of the download, so AutoBangumi does not trash it. Remove it in PikPak if you do not want it.",
+        "op_in_flight": "Another operation still holds this file or its episode, so nothing was trashed. Try again once it is done.",
+        "task_unlisted": "PikPak's task list does not show this download, and whether it stopped cannot be confirmed yet, so nothing was trashed. Try again in half an hour.",
+        "trash_stopped": "PikPak did not put {n} file(s) in the trash. Decide about them under Needs you."
       }
     },
     "extra_cut": {

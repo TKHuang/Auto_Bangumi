@@ -3,6 +3,9 @@ TrashedIsConfirmed pass
 ConfirmedTrashedOrSaid pass
 DoneMeansTrashed pass
 OneLiveAttempt pass
+TrashIsRecorded pass
+LeftIsListed pass
+OwedGoesOn pass
 NeverStuck pass
 UsedIsWanted pass
 NeverDroppedClean fail
@@ -10,6 +13,8 @@ NeverLeftSomething fail
 NeverRequeued fail
 NeverDroppedAfterRedownload fail
 NeverWaited fail
+NeverOwedUnseen fail
+NeverTrashedFromList fail
 NeverKeptUnderRoot fail
 NeverSparedKept fail
 NeverTrashedCopy fail

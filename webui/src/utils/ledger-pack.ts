@@ -3,6 +3,7 @@
  * and the numbers its card, the batch bar and the confirm show.
  */
 import type {
+  InboxLeftover,
   LedgerDecision,
   LedgerPack,
   PackAction,
@@ -85,11 +86,44 @@ export function trashFiles(
   return pack.inbox.filter((f) => f.spare && !picked.has(f.slot_id));
 }
 
-export function tally(files: readonly PackFile[]) {
+export function tally(files: readonly { size: number | null }[]) {
   return {
     files: files.length,
     size: files.reduce((sum, f) => sum + (f.size ?? 0), 0),
   };
+}
+
+/** What one given-up download left in the inbox. */
+export interface LeftoverDownload {
+  /** `attempt_id`. */
+  id: number;
+  show: string;
+  season: number | null;
+  release: string;
+  files: InboxLeftover[];
+  trashable: InboxLeftover[];
+}
+
+/** The leftovers under the download each is of, in the order listed. */
+export function byDownload(
+  leftovers: readonly InboxLeftover[]
+): LeftoverDownload[] {
+  const found = new Map<number, LeftoverDownload>();
+  for (const file of leftovers) {
+    const { attempt_id: id, show, season, release } = file;
+    const download = found.get(id) ?? {
+      id,
+      show,
+      season,
+      release,
+      files: [],
+      trashable: [],
+    };
+    found.set(id, download);
+    download.files.push(file);
+    if (file.can_trash) download.trashable.push(file);
+  }
+  return [...found.values()];
 }
 
 type Translate = (
@@ -140,7 +174,7 @@ export function episodeList(
 /** The codes only a pack's answer or its episodes carry. */
 const PACK_CODES: Readonly<Record<string, true>> = {
   still_downloading: true,
-  trash_unconfirmed: true,
+  trash_stopped: true,
   file_unlisted: true,
   task_unlisted: true,
   files_left: true,
@@ -150,7 +184,6 @@ const PACK_CODES: Readonly<Record<string, true>> = {
   nothing_picked: true,
   not_stopped: true,
   already_queued: true,
-  filtered: true,
   unsendable: true,
 };
 
@@ -166,7 +199,12 @@ export function explainPack(
     pack.episodes.find((e) => e.slot_id === slotId)?.label ?? `#${slotId}`;
   const said = (one: LedgerDecision) => {
     const code = one.code ?? '';
-    if (PACK_CODES[code]) return t(`ledger.pack.code.${code}`, {});
+    if (one === reply && code === 'op_in_flight') {
+      return t('ledger.pack.code.pack_busy', {});
+    }
+    if (PACK_CODES[code]) {
+      return t(`ledger.pack.code.${code}`, { n: one.stopped ?? 0 });
+    }
     // A bind inside a replace answers in the binding's words.
     if (LEGACY_CODES.has(code) && !KNOWN_CODES.has(code)) {
       return t(`ledger.legacy.code.${code}`, {});
@@ -176,9 +214,14 @@ export function explainPack(
   const problems = (reply.followups ?? [])
     .filter((f) => f.result !== 'done' && f.result !== 'kept')
     .map((f) => `${named(f.slot_id)}：${said(f)}`);
-  const trashed = reply.trashed
-    ? t('ledger.pack.done.trashed', { n: reply.trashed }, reply.trashed)
-    : '';
+  const trashed = [
+    reply.trashed
+      ? t('ledger.pack.done.trashed', { n: reply.trashed }, reply.trashed)
+      : '',
+    reply.leaving
+      ? t('ledger.pack.done.leaving', { n: reply.leaving }, reply.leaving)
+      : '',
+  ].join('');
   const later = fillableLater(pack);
   const kept =
     later.length > 0

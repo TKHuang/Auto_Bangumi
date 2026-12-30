@@ -7,7 +7,7 @@ the network sandbox (``features/legacy-fill.md``), from a fresh empty
 working directory, with ``PYTHONPATH=<checkout>/backend/src``.
 
     serve.py PORT [--ui DIST] [--qb] [--item25] [--item27] [--unmatched] [--item31] [--card-status] [--relocate]
-             [--packs incomplete|complete|gap|two|lost|lost-two|lost-incomplete]
+             [--packs incomplete|complete|gap|two|lost|lost-two|lost-incomplete|held]
 
 ``--ui`` serves a built WebUI (``webui/dist``); ``--qb`` sets the downloader
 to qBittorrent, where the ledger is off. ``--item25`` adds E12 (another old
@@ -66,10 +66,12 @@ real case); ``complete`` all twelve wait; ``gap`` as ``complete`` without old
 E03 and E08, which the tidy fills; ``two`` two incomplete packs; ``lost`` as
 ``complete`` with old E02's video gone from the Season folder (the tidy's look
 says ``no_file``); ``lost-two`` two such packs; ``lost-incomplete`` as
-``incomplete`` with it gone and nobody having looked. A re-download's wake
-sends through this drive; ``/__verify/pack-finish/<partial|full>`` ends the
-first pack's live task, ``/__verify/refuse-send/0`` makes PikPak refuse the
-next send and ``/__verify/recover/0`` runs one ledger pass.
+``incomplete`` with it gone and nobody having looked; ``held`` the same with
+old E07's video gone, so the one file that arrived may be the only one of its
+episode. A re-download's wake sends through this drive;
+``/__verify/pack-finish/<partial|full>`` ends the first pack's live task,
+``/__verify/refuse-send/0`` makes PikPak refuse the next send and
+``/__verify/recover/0`` runs one ledger pass.
 
 ``/__verify/lose-record/<n>`` makes SQLite drop, with no error, every write
 that records E<n>'s new official video (prod op 116), until
@@ -105,7 +107,7 @@ parser.add_argument("--item31", action="store_true")
 parser.add_argument("--card-status", action="store_true")
 parser.add_argument("--relocate", action="store_true")
 parser.add_argument("--packs", choices=("incomplete", "complete", "gap", "two", "lost", "lost-two",
-                                        "lost-incomplete"))
+                                        "lost-incomplete", "held"))
 args = parser.parse_args()
 assert not any(Path.cwd().iterdir()) or (Path.cwd() / "config").is_dir(), "start in a fresh directory"
 
@@ -201,7 +203,12 @@ from module.scheduler.engine import AsyncScheduler  # noqa: E402
 from module.scheduler.jobs import cloud_status as cloud_status_jobs  # noqa: E402
 from module.scheduler.jobs import rss_refresh  # noqa: E402
 from module.security.password import hash_password  # noqa: E402
-from module.services import bangumi_rules, card_status, torrent_status  # noqa: E402
+from module.services import (  # noqa: E402
+    bangumi_rules,
+    card_status,
+    download_removal,
+    torrent_status,
+)
 from module.services.inbox import InboxService  # noqa: E402
 from module.services.ledger_runtime import ledger_tick  # noqa: E402
 from module.services.name_holder import NameHolders, Outcome  # noqa: E402
@@ -214,6 +221,7 @@ assert torrent_status.create_downloader is make_general
 assert cloud_status_jobs.create_downloader is make_general
 ledger._drive = lambda: drive
 bangumi_rules._ledger_drive = lambda: drive
+download_removal.ledger_drive = lambda _config: drive
 
 BOUND = 6
 OLD_SUBTITLE = 3
@@ -443,6 +451,7 @@ seeded_packs: list[dict] = []
 async def packs_show(session, mode):
     lib = Packs(session, drive=drive)
     send_through(lib)
+    gone = 7 if mode == "held" else 2 if mode.startswith("lost") else None
     for number in range(1, 13):
         if mode == "gap" and number in (3, 8):
             continue
@@ -452,7 +461,7 @@ async def packs_show(session, mode):
         row.downloaded, row.renamed_at = True, datetime(2026, 12, 20)
         await session.commit()
         episodes[number] = {"slot": old.slot_id, "old_member": old.member_id, "old_file": old.file_id}
-        if mode.startswith("lost") and number == 2:
+        if number == gone:
             drive.vanish(old.file_id)
     app.state.season_id = lib.folder(SEASON)
     for group in ("P", "Q") if mode in ("two", "lost-two") else ("P",):
@@ -460,7 +469,7 @@ async def packs_show(session, mode):
         files = {f"[{group}] Show - {n:02d} [WebRip 1080P HEVC-10bit AAC][CHT&JPN].mp4": PACK_SIZES[n - 1]
                  for n in range(1, 13)}
         torrent = await lib.torrent(name, files, group=group)
-        if mode in ("incomplete", "two", "lost-incomplete"):
+        if mode in ("incomplete", "two", "lost-incomplete", "held"):
             await lib.partial(torrent, {torrent.hash: (PACK_SIZES[6], MKV)})
         else:
             attempt = await lib.complete(torrent, {path: (size, MKV) for path, size in files.items()}, root_name=name)

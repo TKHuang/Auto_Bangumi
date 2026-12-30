@@ -54,6 +54,7 @@ declare global {
   const beforeEach: typeof import('vitest').beforeEach
   const blockReason: typeof import('../../src/utils/ledger').blockReason
   const bucketOf: typeof import('../../src/utils/ledger').bucketOf
+  const byDownload: typeof import('../../src/utils/ledger-pack').byDownload
   const canPutBack: typeof import('../../src/utils/ledger').canPutBack
   const canReplace: typeof import('../../src/utils/ledger-pack').canReplace
   const canWriteMikan: typeof import('../../src/utils/mikan').canWriteMikan
@@ -297,7 +298,7 @@ declare global {
   export type { LedgerError } from '../../src/utils/ledger-errors'
   import('../../src/utils/ledger-errors')
   // @ts-ignore
-  export type { PackChoice } from '../../src/utils/ledger-pack'
+  export type { PackChoice, LeftoverDownload } from '../../src/utils/ledger-pack'
   import('../../src/utils/ledger-pack')
   // @ts-ignore
   export type { MemberAction, BlockReason, OfficialNote, FillBlock, EpisodePick, Selection, EpisodeEntry, ChoiceLine, AnswerLine, PackLine, BatchLine, Answers, ResultTone, Observed, Playable } from '../../src/utils/ledger'

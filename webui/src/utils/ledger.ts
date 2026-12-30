@@ -986,6 +986,18 @@ export const KNOWN_PROBLEMS: ReadonlySet<string> = new Set([
   'waiting_listing',
 ]);
 
+/** What stops the trash of an inbox leftover, in words of its own. */
+const LEFTOVER_CODES: Readonly<Record<string, true>> = {
+  changed: true,
+  file_unlisted: true,
+  folder_untouchable: true,
+  not_found: true,
+  not_ours: true,
+  op_in_flight: true,
+  task_unlisted: true,
+  trash_stopped: true,
+};
+
 type Translate = (key: string, values?: Record<string, unknown>) => string;
 
 /** Why a step or an op stopped, in plain words. */
@@ -1001,6 +1013,25 @@ function problemText(t: Translate, code: string) {
     : t('ledger.problem.unknown', { code: code || '—' });
 }
 
+/** What the trash of inbox leftovers did. */
+function explainTrash(reply: LedgerDecision, t: Translate): string {
+  const code = reply.code ?? '';
+  const said = [
+    ...(LEFTOVER_CODES[code]
+      ? [t(`ledger.leftover.code.${code}`, { n: reply.stopped ?? 0 })]
+      : code
+        ? [codeText(t, code)]
+        : []),
+    ...(reply.trashed
+      ? [t('ledger.leftover.done.trashed', { n: reply.trashed })]
+      : []),
+    ...(reply.leaving
+      ? [t('ledger.leftover.done.leaving', { n: reply.leaving })]
+      : []),
+  ];
+  return said.join(' ') || t('ledger.leftover.done.left');
+}
+
 /**
  * What one decision answered, in plain words: the same text whether it came
  * back to a card's own button or in the batch's results.
@@ -1013,6 +1044,7 @@ export function explainDecision(
     purpose = null,
   }: { heldInRecovery?: boolean; purpose?: OpPurpose | null } = {}
 ): string {
+  if (reply.action === 'trash') return explainTrash(reply, t);
   const fill = reply.action === 'legacy_fill' || reply.action === 'fill';
   if (reply.action === 'retry' && reply.code === 'write_unconfirmed') {
     return t('ledger.reply.still_unconfirmed');

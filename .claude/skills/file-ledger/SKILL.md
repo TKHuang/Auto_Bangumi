@@ -1,6 +1,6 @@
 ---
 name: file-ledger
-description: "Model-check (TLA+) the file ledger: PikPak download attempts, PLACE/REPLACE/SWITCH/REJECT/RELOCATE ops, legacy-fill and answers to a collection (pack). Use before and after changing a file its covers.txt files name: services inbox, tidy, ledger_*, legacy_*, relocate, name_holder, pack_*, torrent_manifest, bangumi_download, download_removal, PikPakDrive; repositories/ledger.py."
+description: "Model-check (TLA+) the file ledger: PikPak download attempts, PLACE/REPLACE/SWITCH/REJECT/RELOCATE ops, legacy-fill and answers to a collection (pack). Use before and after changing a file its covers.txt files name: services inbox, inbox_*, tidy, ledger_*, legacy_*, relocate, name_holder, pack_*, torrent_manifest, bangumi_download, download_removal, PikPakDrive; repositories/ledger.py."
 ---
 
 # File ledger (TLA+)
@@ -16,13 +16,13 @@ Each model directory holds one `.tla`. Its header names the code behind each act
 | `model-orphan/` | an episode whose torrent is deleted, with or without its files, and its next release |
 | `model-relocate/` | one RELOCATE and the cleanup of the old Season folder |
 | `model-done/` | when the torrent of a download with several episodes is marked renamed |
-| `model-pack/` | the owner's drop, replace and download again of a collection |
+| `model-pack/` | the owner's drop, replace and download again of a collection, and the trash of what a given-up download left in the inbox |
 
 ## Run
 
 ```sh
 scripts/formal/check.sh --changed                                    # the models whose covers.txt matches the diff
-scripts/formal/check.sh file-ledger                                  # all eight, about 10 minutes (model-pack about 4)
+scripts/formal/check.sh file-ledger                                  # all eight, about 18 minutes (model-pack about 8)
 scripts/formal/check.sh .claude/skills/file-ledger/model-place       # one
 ```
 
@@ -102,5 +102,6 @@ What a `.tla` header already says it leaves out is not repeated here. Test files
 
 `model-pack/`:
 
-- The code also stops a drop over an owner's file seen once and then left out of a listing. The model does not; its rules hold without it.
-- A file held for an episode whose old video is not found: no answer trashes it, even one that counted it (`Pack.trashes` in `services/pack_view.py`, `test_pack_actions.py`). The model counts and trashes every file alike.
+- A file held for an episode whose old video is not found: no answer to the pack trashes it, even one that counted it (`Pack.trashes` in `services/pack_view.py`, `test_pack_actions.py`); the owner may trash it from the list of leftovers (`test_pack_decision.py`). The model counts and trashes every file alike.
+- Which files a read proves the download's own, by hash, name and size (`services/inbox_survey.py`, `test_pack_decision.py`): the model takes it for told, or for not told yet.
+- An op of another kind that holds a file or an episode of the pack, which refuses the whole answer (`test_pack_decision.py`).

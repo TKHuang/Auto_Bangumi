@@ -10,6 +10,7 @@ import type { RenameConflict, VersionConflict } from '#/episode-version';
 import LedgerAttemptCard from './ledger-attempt-card.vue';
 import LedgerBatchBar from './ledger-batch-bar.vue';
 import LedgerEpisodeCard from './ledger-episode.vue';
+import LedgerLeftovers from './ledger-leftovers.vue';
 import LedgerLegacy from './ledger-legacy.vue';
 import LedgerOpCard from './ledger-op-card.vue';
 import LedgerPacks from './ledger-packs.vue';
@@ -25,7 +26,7 @@ import {
   isUnconfirmed,
   useAction,
 } from '@/utils/ledger';
-import { lacksNone, standingAt } from '@/utils/ledger-pack';
+import { byDownload, lacksNone, standingAt } from '@/utils/ledger-pack';
 
 type Tab = 'new' | 'attention' | 'shelf' | 'legacy' | 'history';
 type ShelfFilter = 'all' | 'cuts' | 'other';
@@ -128,6 +129,13 @@ const waitingPacks = computed(() => packsOf(true, 'waiting'));
 const stoppedPacks = computed(() => packsOf(false, 'incomplete', 'mismatched'));
 const runningPacks = computed(() => packsOf(false, 'downloading'));
 const unwantedPacks = computed(() => packsOf(true, 'unwanted'));
+/** What given-up downloads left in the inbox, one card per download. */
+const inboxLeftovers = computed(() =>
+  byDownload(overview.value?.leftovers ?? [])
+);
+const shownLeftovers = computed(() =>
+  inboxLeftovers.value.filter((d) => matches(`${d.show} ${d.release}`))
+);
 /** Packs that lack no known episode: given up together. */
 const droppable = computed(() =>
   (tab.value === 'new' ? waitingPacks.value : stoppedPacks.value).filter(
@@ -217,6 +225,7 @@ const retryable = computed(() =>
 function asOps(list: readonly WaitingOp[]) {
   return list.map((op) => ({ kind: 'op' as const, id: op.op_id }));
 }
+/** One per card the Shelf shows: an episode, or a download with leftovers. */
 const shelfCount = computed(
   () =>
     [...entries.value.values()].filter(
@@ -225,7 +234,7 @@ const shelfCount = computed(
           e.episode.set_aside.length +
           e.episode.rejected.length >
         0
-    ).length
+    ).length + inboxLeftovers.value.length
 );
 
 const tabs = computed(() => [
@@ -549,7 +558,8 @@ function renameLine(conflict: RenameConflict) {
           v-if="
             overview &&
             (tab === 'new' ? newShows : shelfShows).length === 0 &&
-            (tab === 'new' ? waitingPacks : unwantedPacks).length === 0
+            (tab === 'new' ? waitingPacks : unwantedPacks).length === 0 &&
+            (tab === 'new' || shownLeftovers.length === 0)
           "
           class="lg-empty"
           data-testid="ledger-empty"
@@ -591,6 +601,11 @@ function renameLine(conflict: RenameConflict) {
           v-if="tab === 'shelf' && unwantedPacks.length > 0"
           :packs="unwantedPacks"
           :batch="batch"
+        />
+        <LedgerLeftovers
+          v-if="tab === 'shelf' && shownLeftovers.length > 0"
+          :downloads="shownLeftovers"
+          :locked="sending > 0"
         />
       </template>
 

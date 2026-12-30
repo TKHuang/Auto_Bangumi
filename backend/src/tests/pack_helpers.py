@@ -10,6 +10,7 @@ from module.domain.ledger_states import AttemptState
 from module.domain.models.bangumi import Bangumi
 from module.domain.models.torrent import Torrent
 from module.repositories.torrent import TorrentRepository
+from module.services.inbox_leftovers import InboxLeftovers
 from module.services.ledger_center import AttemptActions
 from module.services.ledger_ops import Decision
 from module.services.pack_actions import (
@@ -68,8 +69,10 @@ class Packs(Librarian):
 
     def actions(self) -> PackActions:
         attempts = AttemptActions(self.session, self.service, self.tidy)
-        return PackActions(self.session, self.tidy.ops, attempts, self.tidy.legacy, inbox=self.service.inbox,
-                           sleep=self._sleep)
+        return PackActions(self.session, self.tidy.ops, attempts, self.tidy.legacy)
+
+    def leftovers(self) -> InboxLeftovers:
+        return InboxLeftovers(self.session, self.tidy.ops, self.service)
 
     async def decide(self, *items: PackItem) -> list[Decision]:
         actions = self.actions()

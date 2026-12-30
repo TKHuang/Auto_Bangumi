@@ -75,7 +75,9 @@ export const useLedgerStore = defineStore('ledger', () => {
       ...next.subtitles.map((s) => `subtitles:${s.slot_id}`),
     ]);
     for (const [key, run] of Object.entries(replies.value)) {
-      if (/^(swap|legacy):/.test(key) || run.phase === 'running') continue;
+      if (/^(swap|legacy|leftover):/.test(key) || run.phase === 'running') {
+        continue;
+      }
       if (!listed.has(key)) delete replies.value[key];
     }
   }

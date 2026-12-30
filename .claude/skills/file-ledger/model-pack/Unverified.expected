@@ -3,5 +3,8 @@ TrashedIsConfirmed pass
 ConfirmedTrashedOrSaid pass
 DoneMeansTrashed fail
 OneLiveAttempt pass
+TrashIsRecorded pass
+LeftIsListed fail
+OwedGoesOn pass
 NeverStuck pass
 UsedIsWanted pass

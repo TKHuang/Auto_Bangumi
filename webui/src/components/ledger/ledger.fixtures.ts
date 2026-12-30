@@ -131,6 +131,7 @@ export function makeOverview(episodes: LedgerEpisode[]): LedgerOverview {
     waiting_count: show.waiting_count,
     shows: [show],
     collections: [],
+    leftovers: [],
   };
 }
 

@@ -16,9 +16,15 @@ import {
   makePackFiles,
 } from './ledger.fixtures';
 import { apiLedger } from '@/api/ledger';
+import { useMessage } from '@/hooks/useMessage';
 import { useMyI18n } from '@/hooks/useMyI18n';
 import { formatFileSize } from '@/utils/episode-versions';
-import type { BatchReply, LedgerDecision, LedgerPack } from '#/ledger';
+import type {
+  BatchReply,
+  InboxLeftover,
+  LedgerDecision,
+  LedgerPack,
+} from '#/ledger';
 
 localStorage.setItem('lang', 'zh-CN');
 await useMyI18n().ready;
@@ -58,7 +64,7 @@ const PopupStub = defineComponent({
 const api = vi.mocked(apiLedger);
 
 /** The overview holds these packs and, for each episode, its waiting video. */
-function serve(packs: LedgerPack[]) {
+function serve(packs: LedgerPack[], leftovers: InboxLeftover[] = []) {
   const episodes = packs
     .flatMap((p) => p.episodes)
     .filter((e) => e.state === 'waiting')
@@ -82,6 +88,7 @@ function serve(packs: LedgerPack[]) {
       },
     ],
     collections: packs,
+    leftovers,
   });
   api.attention.mockResolvedValue(makeAttention());
   api.legacySwaps.mockResolvedValue([]);
@@ -488,17 +495,38 @@ describe('a pack PikPak cut short', () => {
     expect(text(wrapper, 'pack-9')).not.toContain('不会自动再送');
   });
 
-  it('shows the whole problem when the drive refuses the trash', async () => {
+  it.each([
+    {
+      how: 'PikPak refused some',
+      reply: {
+        result: 'needs_owner',
+        code: 'trash_stopped',
+        stopped: 2,
+      },
+      said: ['没有把 2 个文件丢进回收站', '需要处理'],
+      never: '现有 3 集没有变动',
+    },
+    {
+      how: 'some are on their way',
+      reply: { result: 'done', code: null, trashed: 1, leaving: 2 },
+      said: ['1 个文件已丢进回收站', '还有 2 个文件正在丢进回收站'],
+      never: '留在原处',
+    },
+    {
+      how: 'another operation moves its files',
+      reply: { result: 'conflict', code: 'op_in_flight', status: false },
+      said: ['还在移动这包的文件', '什么都没有改'],
+      never: '这一集',
+    },
+  ] as const)('says how far the trash got: $how', async (c) => {
     serve([short()]);
     api.answer.mockResolvedValue(
       answered(
         makeDecision({
-          status: false,
           action: 'pack_drop',
-          result: 'waiting',
-          code: 'trash_unconfirmed',
           slot_id: null,
           member_id: null,
+          ...c.reply,
         })
       )
     );
@@ -508,8 +536,8 @@ describe('a pack PikPak cut short', () => {
     await send(wrapper);
 
     const result = text(wrapper, 'result-pack:9');
-    expect(result).toContain('没能确认文件已进回收站');
-    expect(result).not.toContain('没有变动');
+    for (const words of c.said) expect(result).toContain(words);
+    expect(result).not.toContain(c.never);
   });
 
   it('lets the owner keep the files of one of several stopped packs', async () => {
@@ -924,6 +952,126 @@ describe('a dropped pack', () => {
     expect(api.answer).toHaveBeenCalledWith([
       expect.objectContaining({ action: 'pack_redownload', attempt_id: 40 }),
     ]);
+  });
+});
+
+describe('what given-up downloads left in the inbox', () => {
+  function leftover(overrides: Partial<InboxLeftover> = {}): InboxLeftover {
+    return {
+      attempt_id: 40,
+      file_id: 'L2',
+      name: '迷宫饭 - 02.mkv',
+      size: 1200,
+      folder: '/Bangumi-dev-inbox/a/40/迷宫饭 01-03',
+      show: '迷宫饭',
+      season: 1,
+      release: '[字幕组] 迷宫饭 01-03',
+      episode: '第 2 集',
+      seen_at: '2026-12-25T05:05:00',
+      held: false,
+      yours: false,
+      can_trash: true,
+      ...overrides,
+    };
+  }
+  const mine = leftover({
+    file_id: 'M1',
+    name: 'my-episode.mkv',
+    episode: null,
+    seen_at: null,
+    yours: true,
+    can_trash: false,
+  });
+
+  it('is on the shelf with where it was last seen, though no pack is', async () => {
+    serve([], [leftover({ held: true }), mine]);
+    const wrapper = await open('shelf');
+
+    expect(wrapper.find('[data-testid="ledger-empty"]').exists()).toBe(false);
+    expect(text(wrapper, 'tab-shelf')).toContain('1');
+    const card = text(wrapper, 'leftover-40');
+    for (const words of [
+      '迷宫饭 - 02.mkv',
+      '第 2 集',
+      '/Bangumi-dev-inbox/a/40/迷宫饭 01-03',
+      '最后看到',
+      '可能是唯一一份',
+      'my-episode.mkv',
+    ]) {
+      expect(card).toContain(words);
+    }
+    // Only the download's own file can be trashed from here.
+    expect(wrapper.findAll('[data-testid="leftover-trash"]')).toHaveLength(1);
+  });
+
+  it('trashes the one chosen file only after a warning that it may be the only copy', async () => {
+    serve([], [leftover({ held: true }), leftover({ file_id: 'L3' }), mine]);
+    api.answer.mockResolvedValue(
+      answered(makeDecision({ action: 'trash', trashed: 1 }))
+    );
+    const wrapper = await open('shelf');
+
+    await wrapper.findAll('[data-testid="leftover-trash"]')[0].trigger('click');
+    await flushPromises();
+    expect(api.answer).not.toHaveBeenCalled();
+    expect(text(wrapper, 'leftover-confirm')).toContain('可能是唯一一份');
+    serve([], [mine]);
+    await click(wrapper, 'leftover-confirm-send');
+
+    expect(api.answer).toHaveBeenCalledWith([
+      { kind: 'leftover', id: 40, action: 'trash', files: ['L2'] },
+    ]);
+    expect(useMessage().success).toHaveBeenCalledWith('1 个文件已丢进回收站。');
+    expect(text(wrapper, 'inbox-leftovers')).not.toContain('迷宫饭 - 02.mkv');
+  });
+
+  it('trashes every file of a download but the ones that are not its own', async () => {
+    serve([], [leftover(), leftover({ file_id: 'L3' }), mine]);
+    api.answer.mockResolvedValue(
+      answered(makeDecision({ action: 'trash', trashed: 1, leaving: 1 }))
+    );
+    const wrapper = await open('shelf');
+
+    await click(wrapper, 'leftover-trash-all');
+    await click(wrapper, 'leftover-confirm-send');
+
+    expect(api.answer.mock.calls[0][0]).toEqual([
+      { kind: 'leftover', id: 40, action: 'trash', files: ['L2', 'L3'] },
+    ]);
+    expect(useMessage().success).toHaveBeenCalledWith(
+      expect.stringContaining('还有 1 个文件正在丢进回收站')
+    );
+  });
+
+  it('says on its card why nothing was trashed', async () => {
+    serve([], [leftover()]);
+    api.answer.mockResolvedValue(
+      answered(
+        makeDecision({
+          status: false,
+          action: 'trash',
+          result: 'refused',
+          code: 'folder_untouchable',
+        })
+      )
+    );
+    const wrapper = await open('shelf');
+
+    await click(wrapper, 'leftover-trash');
+    await click(wrapper, 'leftover-confirm-send');
+
+    expect(text(wrapper, 'leftover-40')).toContain('这次什么都没有丢');
+    expect(useMessage().success).not.toHaveBeenCalled();
+  });
+
+  it('is found by its show or its release', async () => {
+    serve([], [leftover(), leftover({ attempt_id: 41, show: '葬送的芙莉莲' })]);
+    const wrapper = await open('shelf');
+
+    await wrapper.get('[data-testid="ledger-search"]').setValue('芙莉莲');
+
+    expect(wrapper.find('[data-testid="leftover-41"]').exists()).toBe(true);
+    expect(wrapper.find('[data-testid="leftover-40"]').exists()).toBe(false);
   });
 });
 

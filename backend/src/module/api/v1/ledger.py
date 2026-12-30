@@ -17,10 +17,15 @@ abandon, retry-subtitles) that a drive error stops is ``waiting``
 ``drive_error`` 202, alone as in ``/answers``. The batch answers 200 with
 one such item per decision, in the order sent: ``/decisions`` for the episodes
 (``fill`` sends the old version and the audit the page showed), and
-``/answers`` for what waits under Needs you (ops, attempts, subtitles) and
+``/answers`` for what waits under Needs you (ops, attempts, subtitles),
 for the packs (``kind`` ``pack``: ``collections`` of ``/versions``, one
-answer per pack with each episode's in ``followups``,
-``services/pack_actions.py``). Never 401 but for the login.
+answer per pack with each replaced episode's in ``followups``,
+``services/pack_actions.py``) and for the inbox leftovers (``kind``
+``leftover``: ``leftovers`` of ``/versions``, the chosen files of one
+download, ``services/inbox_leftovers.py``). The last two say how many of
+the files they named are in the trash (``trashed``), decided and on their
+way (``leaving``, finished by a tick) and refused (``stopped``, under Needs
+you); a count of 0 is left out. Never 401 but for the login.
 """
 
 from __future__ import annotations
@@ -39,6 +44,7 @@ from module.database.engine import get_db_session
 from module.domain.inbox_paths import InboxPathError, inbox_path
 from module.services import ledger_center
 from module.services.downloader.cloud_drive import CloudDrive, DriveError
+from module.services.inbox_leftovers import InboxLeftovers
 from module.services.ledger_center import (
     AnswerItem,
     AttemptActions,
@@ -109,24 +115,28 @@ class PackPick(BaseModel):
 
 
 class Answer(BaseModel):
-    kind: Literal["op", "attempt", "subtitles", "pack"]
-    id: int = Field(description="op_id, attempt_id, the subtitles' slot_id, or a pack's torrent_id")
+    kind: Literal["op", "attempt", "subtitles", "pack", "leftover"]
+    id: int = Field(description="op_id, attempt_id (also a leftover's), the subtitles' slot_id, or a pack's torrent_id")
     action: Literal["retry", "rollback", "discard", "recheck", "abandon", "retry_subtitles",
-                    "pack_drop", "pack_replace", "pack_redownload"]
+                    "pack_drop", "pack_replace", "pack_redownload", "trash"]
     attempt_id: Optional[int] = Field(None, description="pack: the attempt_id the page showed")
     files: Optional[Annotated[list[str], Field(max_length=5000)]] = Field(
-        None, description="pack: inbox[].id of each file the confirmation counted for the trash; null trashes nothing")
+        None, description="pack: inbox[].id of each file the confirmation counted for the trash; null trashes "
+                          "nothing. leftover: leftovers[].file_id of each chosen file of the download")
     episodes: Annotated[list[PackPick], Field(max_length=500)] = Field(
         [], description="pack_replace: the picked episodes")
 
     @model_validator(mode="after")
     def _action_of_kind(self):
         allowed = {"op": {"retry", "rollback", "discard"}, "attempt": {"recheck", "abandon"},
-                   "subtitles": {"retry_subtitles"}, "pack": {a.value for a in PackAction}}[self.kind]
+                   "subtitles": {"retry_subtitles"}, "pack": {a.value for a in PackAction},
+                   "leftover": {"trash"}}[self.kind]
         if self.action not in allowed:
             raise ValueError(f"{self.kind} takes {sorted(allowed)}")
         if self.kind == "pack" and self.attempt_id is None:
             raise ValueError("a pack answer sends attempt_id")
+        if self.kind == "leftover" and not self.files:
+            raise ValueError("a leftover answer names its files")
         return self
 
     def pack_item(self) -> PackItem:
@@ -179,7 +189,8 @@ class _Ledger:
         self.legacy = LegacySwaps(session, drive, library_path=settings.downloader.path,
                                   inbox=settings.downloader.inbox_path, executor=self.tidy.executor)
         self.binding: LegacyBinding = self.tidy.legacy
-        self.packs = PackActions(session, self.ops, self.attempts, self.binding, inbox=self.inbox.inbox)
+        self.packs = PackActions(session, self.ops, self.attempts, self.binding)
+        self.leftovers = InboxLeftovers(session, self.ops, self.inbox)
 
 
 def _error(status: int, code: str, en: str, zh: str) -> JSONResponse:
@@ -241,7 +252,8 @@ async def versions(
     session: AsyncSession = Depends(get_db_session),
 ):
     found = await ledger_center.overview(session, inbox_path=_inbox_path(), bangumi_id=bangumi_id,
-                                         waiting_only=waiting_only)
+                                         waiting_only=waiting_only,
+                                         account_key=_drive().account_key if ledger_enabled(settings) else None)
     found["ledger_enabled"] = ledger_enabled(settings)
     return JSONResponse(content=found)
 
@@ -267,8 +279,9 @@ async def decide_many(body: Batch, session: AsyncSession = Depends(get_db_sessio
 
 @router.post("/answers")
 async def answer_many_route(body: Answers, session: AsyncSession = Depends(get_db_session)):
-    """What waits under Needs you and the packs, answered in one request:
-    each item as its own button would run it, in the order sent."""
+    """What waits under Needs you, the packs and the inbox leftovers,
+    answered in one request: each item as its own button would run it, in the
+    order sent."""
     ledger = _ledger(session)
     if isinstance(ledger, JSONResponse):
         return ledger
@@ -276,6 +289,8 @@ async def answer_many_route(body: Answers, session: AsyncSession = Depends(get_d
     for i in body.items:
         if i.kind == "pack":
             decisions.append(await ledger.packs.run(i.pack_item()))
+        elif i.kind == "leftover":
+            decisions.append(await ledger.leftovers.trash(i.id, i.files))
         else:
             decisions += await answer_many(ledger.ops, ledger.attempts, [AnswerItem(i.kind, i.id, i.action)])
     return _batch(decisions)

@@ -1,7 +1,10 @@
 OnlyOwnDownloadTrashed pass
 TrashedIsConfirmed pass
 ConfirmedTrashedOrSaid pass
-DoneMeansTrashed fail
+DoneMeansTrashed pass
 OneLiveAttempt pass
+TrashIsRecorded fail
+LeftIsListed pass
+OwedGoesOn pass
 NeverStuck pass
 UsedIsWanted pass

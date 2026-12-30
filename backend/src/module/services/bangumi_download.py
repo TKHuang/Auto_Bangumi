@@ -191,15 +191,14 @@ def _live_message(name: str, attempt_id: int, state: AttemptState) -> tuple[str,
 async def wait_for_inbox(session: AsyncSession, torrent: Torrent, bangumi: Bangumi) -> str | None:
     """Inside a turn, no attempt of the torrent live: the row waits to be
     sent again, and from then on no download of it so far writes on it
-    (``TorrentRepository.row_of_attempt``). None once it does;
-    ``filtered`` (its bangumi's filter excludes it and the owner did not pick
-    it, nothing written) or ``unsendable`` (the refresh's dispatch would never send it: the caller
-    rolls the turn back). The row is marked as asked for by the owner: a
+    (``TorrentRepository.row_of_attempt``). The owner picked this release, so
+    its bangumi's filter does not drop it. None once it waits;
+    ``unsendable`` when the refresh's dispatch would never send it: the caller
+    rolls the turn back. The row is marked as asked for by the owner: a
     refused send of a collection then waits for them
     (``InboxService._asked_collection``)."""
-    if not torrent.picked and excludes_by_filter(torrent.name, bangumi.filter):
-        return "filtered"
     torrent.bangumi_id = bangumi.id
+    torrent.picked = True
     torrent.state = TorrentState.QUEUED
     await session.flush()
     torrents = TorrentRepository(session)
@@ -214,11 +213,10 @@ async def _queue_for_inbox(session: AsyncSession, torrent: Torrent, bangumi: Ban
     attempt) right after the commit, by the refresh's own dispatch
     (``wake_inbox_dispatch``); the next refresh sends it if that wake is
     lost. Nothing is deleted: its earlier files stay where the ledger has
-    them, and a new release of a placed episode waits for the owner. The
-    owner picked this release, so its bangumi's filter does not drop it. Only
-    a row that dispatch would send (``TorrentRepository.sendable_with_owner``)
-    is queued: one that would never be sent is refused and nothing changes. A torrent that already
-    has a live attempt (submitting, downloading or inventorying) is refused
+    them, and a new release of a placed episode waits for the owner. Only a row
+    that dispatch would send (``TorrentRepository.sendable_with_owner``) is
+    queued: one that would never be sent is refused and nothing changes. A
+    torrent that already has a live attempt (submitting, downloading or inventorying) is refused
     409 and nothing changes: the dispatch could start no new attempt
     (``uq_attempt_live``), so a 200 would say queued while nothing is sent.
     The message says what the attempt is doing (``_live_message``)."""
@@ -230,7 +228,6 @@ async def _queue_for_inbox(session: AsyncSession, torrent: Torrent, bangumi: Ban
         state = AttemptState(live.state).value
         logger.info("[Redownload] %s already has live attempt %s (%s); not queued", name, live.id, state)
         return _response(409, *_live_message(name, live.id, AttemptState(live.state)))
-    torrent.picked = True
     refused = await wait_for_inbox(session, torrent, bangumi)
     if refused is not None:
         await session.rollback()

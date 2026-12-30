@@ -7,12 +7,14 @@ An episode (slot) shows its official version (``active``), the versions
 kept in ``.versions/`` (``shelf``), the new releases waiting in the inbox
 for a decision (``awaiting``: "this episode has a new version"), those the
 owner kept the official video over (``set_aside``: still in the inbox, no
-longer new) and the rejected ones; ``slot_version`` is what a decision sends back
+longer new) and the rejected ones; a release an op already takes to the trash
+is none of them. ``slot_version`` is what a decision sends back
 (``shown_slot_version``). ``legacy_without_file_id`` marks an official
 video the ledger holds no confirmed file ID of: it is never replaced
 until the owner binds its file; ``legacy_binding`` then says what is on
 record and what the last audit of its Season folder showed
-(``services/legacy_binding.py``).
+(``services/legacy_binding.py``). What a given-up download left in the inbox
+is listed apart (``leftovers``, ``services/inbox_leftovers.py``).
 
 ``attention`` gathers everything that waits for the owner: ops stopped
 ``needs_owner``, attempts with a problem (``ambiguous_episode``,
@@ -83,6 +85,7 @@ from module.services.attempt_note import (
 )
 from module.services.downloader.cloud_drive import DriveError
 from module.services.inbox import InboxService
+from module.services.inbox_leftovers import leftovers
 from module.services.ledger_executor import new_video_placed, owner_refusals
 from module.services.ledger_ops import (
     Decision,
@@ -213,7 +216,7 @@ class _View:
 
         others = [m for m in members if m.id != slot.active_member_id]
         waiting = [m for m in others if MemberDisposition(m.disposition) is MemberDisposition.AWAITING_OWNER
-                   and where(m) is Placement.INBOX]
+                   and where(m) is Placement.INBOX and not pack_view.leaving(slot, files[m.file_ref])]
         awaiting = [member(m) for m in waiting if m.kept_current_at is None]
         legacy = active is not None and (active_file is None or Placement(active_file.placement)
                                          is not Placement.OFFICIAL or active_file.account_key == "legacy")
@@ -244,12 +247,14 @@ class _View:
 
 
 async def overview(session: AsyncSession, *, inbox_path: Optional[str], bangumi_id: Optional[int] = None,
-                   waiting_only: bool = False) -> dict[str, Any]:
+                   waiting_only: bool = False, account_key: Optional[str] = None) -> dict[str, Any]:
     """Every rule's episodes, grouped by series and season (rules sharing a
-    folder share its episodes), and every pack (``collections``);
-    ``waiting_only``: only episodes and packs with a new release waiting for
-    the owner. A waiting pack counts once in ``waiting_count``, its episodes
-    not at all."""
+    folder share its episodes), every pack (``collections``) and what given-up
+    downloads of the account left in the inbox (``leftovers``; of every
+    account without ``account_key``). ``waiting_only``: only episodes and packs
+    with a new release waiting for the owner; that and ``bangumi_id`` leave the
+    leftovers out. A waiting pack counts once in ``waiting_count``, its
+    episodes not at all."""
     query = select(Bangumi).where(Bangumi.deleted.is_(False)).order_by(Bangumi.id)
     if bangumi_id is not None:
         query = select(Bangumi).where(Bangumi.id == bangumi_id)
@@ -280,6 +285,9 @@ async def overview(session: AsyncSession, *, inbox_path: Optional[str], bangumi_
         })
     return {"inbox_path": inbox_path, "shows": shows,
             "collections": [p.json() for p in (waiting_packs if waiting_only else found)],
+            "leftovers": [] if waiting_only or bangumi_id is not None else await leftovers(
+                session, account_key=account_key, inbox_path=inbox_path,
+                held={f.file_id for p in found for f in p.inbox if f.held and f.file_id is not None}),
             "waiting_count": sum(s["waiting_count"] for s in shows) + len(waiting_packs)}
 
 
@@ -418,7 +426,8 @@ async def _legacy_bindings(session: AsyncSession, in_pack: Collection[int]) -> l
     waiting = set((await session.execute(
         select(SlotMember.slot_id).join(CloudFile, CloudFile.id == SlotMember.file_ref)
         .where(SlotMember.disposition == MemberDisposition.AWAITING_OWNER, SlotMember.kept_current_at.is_(None),
-               SlotMember.id.not_in(in_pack), CloudFile.placement == Placement.INBOX))).scalars())
+               SlotMember.id.not_in(in_pack), CloudFile.placement == Placement.INBOX,
+               CloudFile.op_id.is_(None)))).scalars())
     if not waiting:
         return []
     slots = await _rows(session, EpisodeSlot, EpisodeSlot.id, waiting)
@@ -478,14 +487,14 @@ async def attention(session: AsyncSession, *, account_key: Optional[str] = None)
         })
     swaps = list((await session.execute(select(VersionSwap).order_by(VersionSwap.id))).scalars())
     slots = await _rows(session, EpisodeSlot, EpisodeSlot.id, (w.slot_id for w in swaps))
-    leftovers = [swap_json(w, slots.get(w.slot_id), swaps) for w in swaps
-                 if open_leftover(w, swaps, slots.get(w.slot_id))]
+    open_swaps = [swap_json(w, slots.get(w.slot_id), swaps) for w in swaps
+                  if open_leftover(w, swaps, slots.get(w.slot_id))]
     bindings = await _legacy_bindings(session, {m for p in packs for m in p.waiting_members()})
     stopped_packs = sum(p.status in ("incomplete", "mismatched") for p in packs)
     return {
-        "ops": ops, "attempts": attempt_items, "subtitles": subtitles, "legacy_swaps": leftovers,
+        "ops": ops, "attempts": attempt_items, "subtitles": subtitles, "legacy_swaps": open_swaps,
         "legacy_bindings": bindings,
-        "count": len(ops) + len(attempt_items) + len(subtitles) + len(leftovers) + len(bindings) + stopped_packs,
+        "count": len(ops) + len(attempt_items) + len(subtitles) + len(open_swaps) + len(bindings) + stopped_packs,
     }
 
 

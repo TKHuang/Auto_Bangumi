@@ -234,8 +234,6 @@ class Pack:
     inbox: list[PackFile]
     """Every file known in the inbox, of every download, the held ones too: an
     answer names one that a page read before it was held counted."""
-    held_entries: frozenset[int]
-    """The manifest entries of an unfinished pack that are ``held``."""
     history: list[dict[str, Any]]
 
     @property
@@ -256,14 +254,6 @@ class Pack:
         never goes."""
         return [f for f in self.inbox if f.id in counted and not f.held
                 and (picked is None or (f.spare and f.slot_id not in picked))]
-
-    def holds(self, attempt: DownloadAttempt, file: PackFile) -> bool:
-        """Whether ``file``, as the drive shows it now, is a held one: another
-        file may have taken the path a counted one had."""
-        if any(f.held and f.file_id == file.file_id for f in self.inbox):
-            return True
-        entry = proven_by_hash(attempt, file, self.manifest)
-        return entry is not None and entry.file_index in self.held_entries
 
     def waiting_members(self) -> set[int]:
         """Every waiting or kept video of a waiting pack."""
@@ -303,7 +293,8 @@ class Pack:
 async def _rows(session: AsyncSession, model, column, ids: Iterable[int]) -> list:
     found = []
     for chunk in in_chunks({i for i in ids if i is not None}):
-        result = await session.execute(select(model).where(column.in_(chunk)).order_by(model.id))
+        result = await session.execute(select(model).where(column.in_(chunk)).order_by(model.id)
+                                       .execution_options(populate_existing=True))
         found.extend(result.scalars())
     return found
 
@@ -490,7 +481,6 @@ async def packs(session: AsyncSession) -> list[Pack]:
              for f in ([] if queued else files[newest.id]) if FileKind(f.kind) in _VIDEOS]
             + [{"name": path, "size": size} for path, size in (() if complete else unmatched)],
             _inbox(rows, files, episodes, members, member_files, entries, by_entry, held),
-            held,
             [{"number": n, "attempt_id": a.id, "state": AttemptState(a.state).value,
               "sent_at": InventoryNote.read(a.problem_detail).sent_at
               or (a.created_at.isoformat() if a.created_at else None),
@@ -502,11 +492,11 @@ async def packs(session: AsyncSession) -> list[Pack]:
 
 
 def seen_files(attempt: DownloadAttempt, files: Iterable[CloudFile]) -> list[PackFile]:
-    """Every file of an unfinished download last known in the inbox: the
-    ones the ledger recorded (``files``: the attempt's), then the ones an
-    inventory saw and could not name."""
+    """Every file of an unfinished download last known in the inbox and not on
+    its way out of it: the ones the ledger recorded (``files``: the
+    attempt's), then the ones an inventory saw and could not name."""
     found = [PackFile(attempt.id, f.source_rel_path or f.seen_name or "", f.size, f.file_id)
-             for f in files if Placement(f.placement) is Placement.INBOX]
+             for f in files if Placement(f.placement) is Placement.INBOX and f.op_id is None]
     found += [PackFile(attempt.id, path, size, file_id) for path, size, file_id in inbox_foreign(attempt)]
     return found
 
@@ -609,11 +599,18 @@ def _inbox(attempts: list[DownloadAttempt], files: dict[int, list[CloudFile]], e
     return found
 
 
+def leaving(slot: EpisodeSlot, file: CloudFile) -> bool:
+    """Whether the waiting release ``file`` is decided already and on its way
+    to the trash: an op holds it that does not change its episode."""
+    return file.op_id is not None and file.op_id != slot.op_id
+
+
 async def _slots(session: AsyncSession, seasons: set[tuple[int, int]]) -> dict[tuple[int, int, str], EpisodeSlot]:
     slots = {}
     for series_id, season in seasons:
         result = await session.execute(
-            select(EpisodeSlot).where(EpisodeSlot.series_id == series_id, EpisodeSlot.season == season))
+            select(EpisodeSlot).where(EpisodeSlot.series_id == series_id, EpisodeSlot.season == season)
+            .execution_options(populate_existing=True))
         for slot in result.scalars():
             slots[(series_id, season, slot.episode_key)] = slot
     return slots
@@ -642,7 +639,8 @@ def _fill_slot(episode: PackEpisode, slot: EpisodeSlot, torrent: Torrent, newest
     mine = [m for m in members if m.torrent_id == torrent.id and m.file_ref in files
             and FileKind(files[m.file_ref].kind) in _VIDEOS]
     open_ = [m for m in mine if where(m) is Placement.INBOX and m.id != slot.active_member_id
-             and MemberDisposition(m.disposition) is MemberDisposition.AWAITING_OWNER]
+             and MemberDisposition(m.disposition) is MemberDisposition.AWAITING_OWNER
+             and not leaving(slot, files[m.file_ref])]
     waiting = [m for m in open_ if m.kept_current_at is None]
     pool = [m for m in waiting if files[m.file_ref].attempt_id == newest.id] or waiting or open_
     if pool:

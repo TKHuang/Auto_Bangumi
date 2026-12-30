@@ -212,6 +212,32 @@ export interface LedgerOverview {
   waiting_count: number;
   shows: LedgerShow[];
   collections: LedgerPack[];
+  leftovers: InboxLeftover[];
+}
+
+/**
+ * A file still in the inbox whose download was given up, or whose card was
+ * deleted, as the server last saw it (`services/inbox_leftovers.py`).
+ */
+export interface InboxLeftover {
+  attempt_id: number;
+  /** Null where only its path was ever noted. */
+  file_id: string | null;
+  name: string;
+  size: number | null;
+  folder: string;
+  /** The show, or the release's own name once its card is gone. */
+  show: string;
+  season: number | null;
+  release: string;
+  /** The one episode its name in the torrent says. */
+  episode: string | null;
+  seen_at: string | null;
+  /** It may be the only copy of its episode. */
+  held: boolean;
+  /** Not proven part of the download: the owner's, never trashed from here. */
+  yours: boolean;
+  can_trash: boolean;
 }
 
 export type PackStatus =
@@ -524,10 +550,15 @@ export interface LedgerDecision {
   detail: string;
   probe?: LegacyProbe;
   /** What the same request did next: a fill shelves the release's other cuts,
-   * a pack answers episode by episode. */
+   * a pack's replace answers episode by episode. */
   followups?: LedgerDecision[];
-  /** Files a pack's answer put in the trash. */
+  /** Of the files a pack's or a leftover's answer names: how many are in the
+   * trash, */
   trashed?: number;
+  /** how many are decided and still on their way there, */
+  leaving?: number;
+  /** and how many PikPak did not trash, so their op waits under Needs you. */
+  stopped?: number;
 }
 
 export interface BatchItem {
@@ -571,6 +602,16 @@ export interface PackAnswerItem {
   /** Each file the confirmation counted for the trash; null: keep them all. */
   files: string[] | null;
   episodes: PackPick[];
+}
+
+/** Leftovers of one download the owner puts in the trash. */
+export interface LeftoverAnswerItem {
+  kind: 'leftover';
+  /** `attempt_id`. */
+  id: number;
+  action: 'trash';
+  /** `file_id` of each. */
+  files: string[];
 }
 
 export interface BatchReply {

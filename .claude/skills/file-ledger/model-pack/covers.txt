@@ -1,5 +1,8 @@
 backend/src/module/services/pack_actions.py
 backend/src/module/services/pack_view.py
+backend/src/module/services/inbox_survey.py
+backend/src/module/services/inbox_leftovers.py
+backend/src/module/services/download_removal.py
 backend/src/module/services/ledger_center.py
 backend/src/module/services/ledger_ops.py
 backend/src/module/services/ledger_executor.py
@@ -8,5 +11,6 @@ backend/src/module/domain/stop_record.py
 backend/src/module/services/inbox.py
 backend/src/module/services/attempt_note.py
 backend/src/module/services/bangumi_download.py
+backend/src/module/repositories/ledger.py
 backend/src/module/repositories/torrent.py
 webui/src/utils/ledger-pack.ts

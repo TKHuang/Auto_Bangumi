@@ -342,10 +342,15 @@ async def test_one_reject_of_a_dropped_pack_that_stops_leaves_the_others_done(tm
 
         reply = await ow.one("drop", await ow.the_pack())
 
-        assert (reply.result.value, reply.code) == ("needs_owner", "partial")
-        assert [(d["slot_id"], d["code"]) for d in reply.followups if d["result"] != "done"] == [(slot_id, LOST)]
+        assert (reply.result.value, reply.code) == ("needs_owner", "trash_stopped")
+        assert (reply.trashed, reply.stopped) == (len(new) - 1, 1)
+        (stopped,) = [o for o in await ow.ops() if o.state is OpState.NEEDS_OWNER]
+        assert (stopped.id, stopped.error_code) == ((await one(ow, CloudFile, new[slot_id].id)).op_id, LOST)
         assert {(await one(ow, CloudFile, r.id)).placement for s, r in new.items() if s != slot_id} == {
             Placement.TRASH}
+        await heal(ow)
+        assert (await ow.op("retry", stopped.id)).result is Result.DONE
+        assert (await one(ow, CloudFile, new[slot_id].id)).placement is Placement.TRASH
 
 
 async def test_a_delete_with_a_lost_record_ends_with_the_retry(ow, deletes):

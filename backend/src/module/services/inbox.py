@@ -497,7 +497,7 @@ def _unsure_media(entry_kind: FileKind, name: str, kind: FileKind, mime: Optiona
     return (kind is FileKind.UNKNOWN or (kind is FileKind.OTHER and weak_mime(mime))) and not known_extension(name)
 
 
-def _recorded_kind(entry_kind: FileKind, name: str, mime: Optional[str]) -> FileKind:
+def recorded_kind(entry_kind: FileKind, name: str, mime: Optional[str]) -> FileKind:
     """The kind a file is first recorded with: ``file_kind``, but
     ``unknown`` under a manifest entry that is a video when the cloud does
     not say video, so a later ``video/*`` may still settle it."""
@@ -1645,7 +1645,7 @@ class InboxService:
                 return None if current is None else current.state
             recorded: list[tuple[int, str, FileKind, Optional[str]]] = []
             for path, entry, wanted, mime, source in to_record:
-                kind = _recorded_kind(wanted.kind, entry.name, mime)
+                kind = recorded_kind(wanted.kind, entry.name, mime)
                 row = await self.repo.record_file(
                     account_key=self.drive.account_key, file_id=entry.file_id, origin=CloudOrigin.ATTEMPT,
                     kind=kind, placement=Placement.INBOX, attempt_id=attempt.id, manifest_index=wanted.index,
