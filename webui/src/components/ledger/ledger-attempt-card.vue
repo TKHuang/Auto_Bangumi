@@ -34,9 +34,6 @@ const problem = computed(() => {
     ? t(`ledger.problem.${key}`)
     : t('ledger.problem.unknown', { code: key });
 });
-const duplicate = computed(() =>
-  props.attempt.message.includes('duplicate_unverified')
-);
 /** PikPak no longer lists the task: ended (failed) or still waiting on files in its folder. */
 const taskGone = computed(() => props.attempt.problem === 'task_gone');
 const running = computed(
@@ -119,7 +116,11 @@ const unmatched = computed(
       </span>
     </header>
     <div class="lg-note lg-note--warn">{{ problem }}</div>
-    <div v-if="duplicate" class="lg-note" data-testid="duplicate-hint">
+    <div
+      v-if="attempt.duplicate_unverified"
+      class="lg-note"
+      data-testid="duplicate-hint"
+    >
       {{ $t('ledger.attempt.duplicate') }}
     </div>
     <div

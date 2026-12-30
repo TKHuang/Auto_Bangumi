@@ -133,8 +133,8 @@ from module.repositories.batching import in_chunks
 from module.repositories.episode_version import EpisodeVersionRepository
 from module.repositories.ledger import LedgerRepository
 from module.repositories.torrent import TorrentRepository
+from module.services.attempt_note import InventoryNote
 from module.services.downloader.cloud_drive import CloudDrive, DriveError
-from module.services.inbox import InventoryNote
 from module.services.ledger_executor import (
     LEFT_SCOPE,
     SUBTITLE_FAILED,

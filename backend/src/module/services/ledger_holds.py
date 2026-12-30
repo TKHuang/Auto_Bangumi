@@ -38,7 +38,7 @@ from module.domain.models.episode_version import EpisodeSlot, SlotMember
 from module.domain.models.ledger import CloudFile, DownloadAttempt, LedgerOp, LedgerStep
 from module.domain.models.series import Series
 from module.domain.models.torrent import Torrent
-from module.services.inbox import InventoryNote, offered_files
+from module.services.attempt_note import confirm_offer
 from module.services.tidy import TIDY_PROBLEMS
 from module.services.version_swap import notify_version_hold, wants_hold_notices
 
@@ -59,9 +59,7 @@ _Key = tuple[str, int]
 def _stuck(attempt: DownloadAttempt) -> bool:
     state, problem = AttemptState(attempt.state), AttemptProblem(attempt.problem)
     if state is AttemptState.INVENTORYING:
-        return attempt.next_check_at is None or (
-            problem is AttemptProblem.MANIFEST_MISSING
-            and offered_files(InventoryNote.read(attempt.problem_detail)) is not None)
+        return attempt.next_check_at is None or confirm_offer(attempt) is not None
     return state is AttemptState.FAILED or problem in TIDY_PROBLEMS
 
 

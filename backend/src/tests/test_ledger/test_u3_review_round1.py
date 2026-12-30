@@ -17,13 +17,13 @@ from module.domain.ledger_states import (
     Seen,
 )
 from module.domain.torrent_manifest import Manifest, ManifestFile
+from module.services.attempt_note import InventoryNote
 from module.services.downloader.cloud_drive import DriveError, Walk
 from module.services.inbox import (
     RESUBMIT_COOLDOWN,
     ROOT_GONE_GRACE,
     SUBMIT_PATIENCE,
     InboxService,
-    InventoryNote,
     _forgettable,
 )
 from tests.fake_drive import Crash, FakeDrive

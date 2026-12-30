@@ -16,13 +16,10 @@ from module.domain.ledger_states import (
     ManifestSource,
     Seen,
 )
+from module.services.attempt_note import InventoryNote
+from module.services.attempt_note import moment as _moment
 from module.services.downloader.cloud_drive import DriveError, SubmitRefused
-from module.services.inbox import (
-    LISTING_PATIENCE,
-    ROOT_GONE_GRACE,
-    InventoryNote,
-    _moment,
-)
+from module.services.inbox import LISTING_PATIENCE, ROOT_GONE_GRACE
 from tests.inbox_helpers import Inbox, ledger_session
 
 EP11 = "[A] Show - 11 [1080p].mkv"

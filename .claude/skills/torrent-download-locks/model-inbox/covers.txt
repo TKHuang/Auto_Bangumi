@@ -1,6 +1,7 @@
 backend/src/module/scheduler/jobs/rss_refresh.py
 backend/src/module/concurrency/mutation.py
 backend/src/module/services/inbox.py
+backend/src/module/services/attempt_note.py
 backend/src/module/services/bangumi_download.py
 backend/src/module/services/bangumi_rules.py
 backend/src/module/services/pack_actions.py

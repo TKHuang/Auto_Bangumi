@@ -19,9 +19,9 @@ from module.domain.ledger_states import (
     Seen,
 )
 from module.domain.media_types import file_kind, weak_mime
-from module.services import inbox as inbox_module
+from module.services.attempt_note import DUPLICATE_HINT, InventoryNote, owner_manifest
 from module.services.downloader.cloud_drive import DriveError, SubmitRefused
-from module.services.inbox import DUPLICATE_HINT, InboxService, InventoryNote
+from module.services.inbox import InboxService
 from tests.inbox_helpers import Inbox, ledger_session
 
 EP = "[A] Show - 11 [1080p].mkv"
@@ -413,15 +413,15 @@ class TestAConfirmedManifestIsReadOneWay:
     @pytest.mark.parametrize("value", list(MALFORMED.values()), ids=list(MALFORMED))
     def test_a_malformed_value_is_present_and_gives_no_manifest(self, value):
         note = InventoryNote.read(json.dumps({"confirmed": value}))
-        assert inbox_module.owner_manifest(note, "0" * 40) == (True, None)
+        assert owner_manifest(note, "0" * 40) == (True, None)
         assert json.loads(note.text())["confirmed"] == value
 
     @pytest.mark.parametrize("text", ["{}", json.dumps({"confirmed": None}), ""])
     def test_no_value_is_absent(self, text):
-        assert inbox_module.owner_manifest(InventoryNote.read(text), "0" * 40) == (False, None)
+        assert owner_manifest(InventoryNote.read(text), "0" * 40) == (False, None)
 
     def test_a_well_formed_value_is_the_manifest(self):
-        present, manifest = inbox_module.owner_manifest(InventoryNote.read(json.dumps({"confirmed": VALID})), "0" * 40)
+        present, manifest = owner_manifest(InventoryNote.read(json.dumps({"confirmed": VALID})), "0" * 40)
         assert present and [(f.index, f.rel_path) for f in manifest.files] == [(0, "a.mkv"), (1, "b.mkv")]
 
     @pytest.mark.parametrize("value", list(MALFORMED.values()), ids=list(MALFORMED))

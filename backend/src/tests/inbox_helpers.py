@@ -22,7 +22,8 @@ from module.domain.models.ledger import CloudFile, DownloadAttempt
 from module.domain.models.series import Series
 from module.domain.models.torrent import Torrent
 from module.repositories.ledger import LedgerRepository
-from module.services.inbox import InboxService, InventoryNote
+from module.services.attempt_note import InventoryNote
+from module.services.inbox import InboxService
 from tests.fake_drive import FakeDrive
 
 LIBRARY = "/Bangumi-dev"

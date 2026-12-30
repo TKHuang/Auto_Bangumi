@@ -126,13 +126,13 @@ from module.domain.value_objects import EpisodeFile, EpisodeType, folder_contain
 from module.repositories.bangumi import BangumiRepository
 from module.repositories.episode_version import EpisodeVersionRepository, release_facts
 from module.repositories.ledger import LedgerRepository
+from module.services.attempt_note import InventoryNote
 from module.services.downloader.cloud_drive import CloudDrive, DriveError
 from module.services.episode_slots import release_facts_of
 from module.services.inbox import (
     IN_INBOX,
     PLACE_UNKNOWN,
     InboxService,
-    InventoryNote,
     folder_place,
 )
 from module.services.ledger_executor import (

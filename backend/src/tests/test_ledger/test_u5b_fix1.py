@@ -25,7 +25,7 @@ from module.domain.ledger_states import AttemptProblem, AttemptState, Placement
 from module.domain.models.episode_version import SlotMember
 from module.domain.models.ledger import CloudFile
 from module.services import ledger_center
-from module.services.inbox import InventoryNote
+from module.services.attempt_note import InventoryNote
 from module.services.ledger_center import AttemptActions
 from module.services.ledger_ops import Action, DecisionItem, Result
 from tests.inbox_helpers import INBOX

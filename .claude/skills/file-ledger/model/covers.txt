@@ -1,4 +1,5 @@
 backend/src/module/services/inbox.py
+backend/src/module/services/attempt_note.py
 backend/src/module/services/torrent_manifest.py
 backend/src/module/services/downloader/cloud_drive.py
 backend/src/module/services/downloader/pikpak/drive.py

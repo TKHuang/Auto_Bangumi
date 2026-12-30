@@ -33,13 +33,9 @@ from module.domain.models.torrent import Torrent, TorrentState
 from module.scheduler.engine import AsyncScheduler
 from module.scheduler.jobs import rename, rss_refresh
 from module.services import torrent_status
+from module.services.attempt_note import WITHDRAWN, InventoryNote
 from module.services.bangumi_rules import disable_rule
-from module.services.inbox import (
-    TASK_GONE_PATIENCE,
-    WITHDRAWN,
-    InboxService,
-    InventoryNote,
-)
+from module.services.inbox import TASK_GONE_PATIENCE, InboxService
 from tests.inbox_helpers import INBOX, LIBRARY, ledger_session
 from tests.test_ledger.test_u4_fix1 import refuse_next_submit
 from tests.tidy_helpers import SEASON, Tidier

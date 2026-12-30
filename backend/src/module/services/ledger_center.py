@@ -68,13 +68,14 @@ from module.domain.relocate import Relocation
 from module.repositories.batching import in_chunks
 from module.repositories.ledger import LedgerRepository
 from module.services import pack_view
-from module.services.downloader.cloud_drive import DriveError
-from module.services.inbox import (
-    InboxService,
+from module.services.attempt_note import (
     InventoryNote,
-    offered_files,
+    confirm_offer,
+    listing_offer,
     owner_manifest,
 )
+from module.services.downloader.cloud_drive import DriveError
+from module.services.inbox import InboxService
 from module.services.ledger_executor import ROLLBACK_KINDS, discardable, writes_may_land
 from module.services.ledger_ops import (
     Decision,
@@ -357,7 +358,7 @@ async def _unmatched(session: AsyncSession, attempt: DownloadAttempt, note: Inve
     return {
         "expected_files": [] if manifest is None else [
             {"path": f.rel_path, "size": f.size, "kind": f.kind.value} for f in manifest.files],
-        "seen_files": [{"path": path, "size": note.foreign_sizes.get(path)} for path in note.foreign],
+        "seen_files": [{"path": path, "size": size} for path, size in note.foreign_files()],
         "checks_stopped": AttemptState(attempt.state) is AttemptState.INVENTORYING and attempt.next_check_at is None,
     }
 
@@ -368,8 +369,8 @@ async def _attempt_json(session: AsyncSession, attempt: DownloadAttempt,
     problem = AttemptProblem(attempt.problem) if attempt.problem else None
     state = AttemptState(attempt.state)
     actions = list(_ATTEMPT_ACTIONS.get(problem, _ANY_PROBLEM))
-    offered = offered_files(note) if problem is AttemptProblem.MANIFEST_MISSING else None
-    if offered is not None and state is AttemptState.INVENTORYING:
+    offer = confirm_offer(attempt)
+    if offer is not None:
         actions.insert(0, "confirm_files")
     if state in (AttemptState.FAILED, AttemptState.DOWNLOADING):
         actions = ["abandon"]
@@ -381,11 +382,13 @@ async def _attempt_json(session: AsyncSession, attempt: DownloadAttempt,
         "attempt_id": attempt.id, "torrent_id": attempt.torrent_id, "torrent_name": torrent.name if torrent else "",
         "bangumi_id": torrent.bangumi_id if torrent else None, "state": state.value,
         "problem": problem.value if problem else None, "message": note.message,
+        "duplicate_unverified": note.duplicate_unverified(),
         "missing": note.missing, "foreign": note.foreign, "downloading": note.downloading, "lost": note.lost,
         "confirmable": note.confirmable, "assigned_episode": note.assigned_episode,
-        "candidates": None if "confirm_files" not in actions else {
-            "fingerprint": note.fingerprint, "count": len(offered), "total_size": sum(size for _, size in offered),
-            "files": [{"path": path, "size": size} for path, size in offered],
+        "candidates": None if offer is None else {
+            "fingerprint": offer.fingerprint, "count": len(offer.files),
+            "total_size": sum(size for _, size in offer.files),
+            "files": [{"path": path, "size": size} for path, size in offer.files],
         },
         "next_check_at": _iso(attempt.next_check_at), "created_at": _iso(attempt.created_at),
         "files": [file_json(f) for f in files], "actions": actions,
@@ -519,14 +522,13 @@ class AttemptActions:
             attempt = await self._attempt(attempt_id)
         if attempt is None:
             return Decision(action, Result.REFUSED, code="not_found")
-        note = InventoryNote.read(attempt.problem_detail)
-        offered = offered_files(note) is not None and AttemptState(attempt.state) is AttemptState.INVENTORYING
-        if offered and fingerprint != note.fingerprint:
-            return Decision(action, Result.CONFLICT, code="listing_changed",
-                            detail="the files are not the ones the page showed; read them again")
-        if not offered:
+        offer = listing_offer(attempt)
+        if offer is None:
             return Decision(action, Result.REFUSED, code="not_confirmable",
                             detail="no listing read twice the same waits for a confirm")
+        if fingerprint != offer.fingerprint:
+            return Decision(action, Result.CONFLICT, code="listing_changed",
+                            detail="the files are not the ones the page showed; read them again")
         if not await self.inbox.confirm_seen_files(attempt_id, fingerprint):
             after = await self.inbox.reinventory(attempt_id)
             async with self._turn():
@@ -608,7 +610,7 @@ class AttemptActions:
                     attempt.problem and AttemptProblem(attempt.problem) is not AttemptProblem.AMBIGUOUS_EPISODE):
                 return Decision(action, Result.REFUSED, code="not_ambiguous")
             note = InventoryNote.read(attempt.problem_detail)
-            note.assigned_episode = f"{episode:g}"
+            note.assign(episode)
             await self.repo.set_attempt_problem(attempt_id, None, note.text(), None)
         return await self._tidied(action, await self.tidy.tidy(attempt_id))
 
@@ -616,8 +618,8 @@ class AttemptActions:
         """The owner gives up on an attempt: it is ``abandoned``; its files
         stay where they are, the ledger places none of them. A
         ``downloading`` one too (its task gone from PikPak, or stuck): a task
-        it never proved its own (``root_verified``) leaves it for the note
-        (``dropped_task``, ``dropped_root``), as a failure does, and is
+        it never proved its own leaves it for the note
+        (``InventoryNote.drop_unproven``), as a failure does, and is
         never forgotten. Its torrent can be downloaded again."""
         async with self._turn():
             return await self.abandon_in_turn(attempt_id)
@@ -637,8 +639,7 @@ class AttemptActions:
         values = {}
         if state is AttemptState.DOWNLOADING:
             note = InventoryNote.read(attempt.problem_detail)
-            if not note.root_verified and (attempt.pikpak_task_id or attempt.root_file_id):
-                note.dropped_task, note.dropped_root = attempt.pikpak_task_id, attempt.root_file_id
+            if note.drop_unproven(attempt.pikpak_task_id, attempt.root_file_id):
                 values = dict(pikpak_task_id=None, root_file_id=None, problem_detail=note.text())
         if not await self.repo.advance_attempt(attempt_id, state, AttemptState.ABANDONED, **values):
             return Decision(action, Result.CONFLICT, code="changed")

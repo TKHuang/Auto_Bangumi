@@ -31,7 +31,7 @@ from module.domain.models.series import Series
 from module.domain.models.torrent import Torrent, TorrentState
 from module.repositories.torrent import TorrentRepository
 from module.services import card_status, torrent_status
-from module.services.inbox import NOT_SENT, InventoryNote
+from module.services.attempt_note import NOT_SENT, InventoryNote
 
 
 async def _seed(session) -> None:

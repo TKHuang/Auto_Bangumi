@@ -9,7 +9,8 @@ call took effect; a submit makes four (``ensure_folder``,
 import pytest
 
 from module.domain.ledger_states import AttemptProblem, AttemptState
-from module.services.inbox import RESUBMIT_COOLDOWN, InboxService, InventoryNote
+from module.services.attempt_note import InventoryNote
+from module.services.inbox import RESUBMIT_COOLDOWN, InboxService
 from tests.fake_drive import Crash
 from tests.inbox_helpers import LIBRARY, Inbox, ledger_session
 

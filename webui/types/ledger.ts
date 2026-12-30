@@ -381,6 +381,8 @@ export interface WaitingAttempt {
   state: string;
   problem: string | null;
   message: string;
+  /** PikPak calls the send a duplicate of a task the system cannot prove its own. */
+  duplicate_unverified: boolean;
   missing: string[];
   foreign: string[];
   downloading: string[];

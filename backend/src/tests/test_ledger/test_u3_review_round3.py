@@ -17,13 +17,9 @@ from module.domain.ledger_states import (
     Placement,
     Seen,
 )
+from module.services.attempt_note import DUPLICATE_HINT, InventoryNote
 from module.services.downloader.cloud_drive import SubmitRefused
-from module.services.inbox import (
-    DUPLICATE_HINT,
-    LISTING_PATIENCE,
-    ROOT_GONE_GRACE,
-    InventoryNote,
-)
+from module.services.inbox import LISTING_PATIENCE, ROOT_GONE_GRACE
 from tests.inbox_helpers import LIBRARY, Inbox, ledger_session
 
 EP = "[A] Show - 11 [1080p].mkv"

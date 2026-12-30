@@ -61,6 +61,7 @@ function taskGone(state: 'failed' | 'downloading'): WaitingAttempt {
     problem: 'task_gone',
     message:
       'task_gone: task VP8iagojj8 has been missing from PikPak’s task list',
+    duplicate_unverified: false,
     missing: [],
     foreign: [],
     downloading: [],

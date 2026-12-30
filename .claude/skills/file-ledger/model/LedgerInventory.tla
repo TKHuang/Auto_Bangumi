@@ -11,7 +11,8 @@
    optional entry (a subtitle) that arrives last, and the root or the
    folder lost once the task is complete.
 
-   Code: backend/src/module/services/inbox.py (InboxService)
+   Code: backend/src/module/services/inbox.py (InboxService), with its note
+   in services/attempt_note.py (InventoryNote.never_sent, proven_own)
      MakeFolder      submit / _make_folder: ensure_folder + create_child_folder,
                      then set_attempt_folder (committed)
      Send            _send: next_check_at and submit=sending committed, then

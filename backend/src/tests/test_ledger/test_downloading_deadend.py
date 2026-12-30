@@ -25,13 +25,10 @@ import pytest
 from module.concurrency.mutation import checked_entry
 from module.domain.ledger_states import AttemptProblem, AttemptState
 from module.services import ledger_center
+from module.services.attempt_note import InventoryNote
+from module.services.attempt_note import moment as _moment
 from module.services.downloader.cloud_drive import DriveError
-from module.services.inbox import (
-    TASK_GONE_PATIENCE,
-    TASK_NOT_VISIBLE,
-    InventoryNote,
-    _moment,
-)
+from module.services.inbox import TASK_GONE_PATIENCE, TASK_NOT_VISIBLE
 from module.services.ledger_center import AnswerItem, AttemptActions, answer_many
 from module.services.ledger_ops import Result
 from tests.inbox_helpers import Inbox, ledger_session

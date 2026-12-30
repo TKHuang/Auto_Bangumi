@@ -13,8 +13,9 @@ from module.domain.ledger_states import (
     ManifestSource,
     Placement,
 )
+from module.services.attempt_note import InventoryNote
 from module.services.downloader.cloud_drive import DriveError
-from module.services.inbox import InboxService, InventoryNote
+from module.services.inbox import InboxService
 from tests.fake_drive import FakeDrive
 from tests.inbox_helpers import INBOX, LIBRARY, Inbox, ledger_session
 

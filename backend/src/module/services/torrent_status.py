@@ -12,8 +12,8 @@ from module.domain.models.ledger import DownloadAttempt
 from module.domain.models.torrent import Torrent, TorrentState
 from module.repositories.ledger import LedgerRepository
 from module.repositories.torrent import TorrentRepository
+from module.services.attempt_note import refusal
 from module.services.downloader.factory import create_downloader
-from module.services.inbox import NOT_SENT, InventoryNote
 from module.services.ledger_runtime import ledger_enabled
 
 logger = logging.getLogger(__name__)
@@ -136,12 +136,10 @@ async def _waiting(
     waiting: dict[int, dict[str, Any]] = {}
     for torrent in torrents:
         attempt = newest.get(torrent.id)
-        note = InventoryNote.read(attempt.problem_detail) if attempt is not None else None
-        refused = (attempt is not None and AttemptState(attempt.state) is AttemptState.FAILED
-                   and note.submit == NOT_SENT)
-        held = refused and torrent.state == TorrentState.QUEUED and torrent.downloaded
-        if refused and (held or torrent.id in sendable):
-            waiting[torrent.id] = {"status": "refused", "refusal": note.message}
+        refused = None if attempt is None else refusal(attempt)
+        held = torrent.state == TorrentState.QUEUED and torrent.downloaded
+        if refused is not None and (held or torrent.id in sendable):
+            waiting[torrent.id] = {"status": "refused", "refusal": refused}
         elif torrent.id in sendable:
             waiting[torrent.id] = {"status": "queued"}
     return waiting

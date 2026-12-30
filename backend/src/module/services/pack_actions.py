@@ -68,6 +68,7 @@ from module.domain.models.ledger import CloudFile, DownloadAttempt
 from module.domain.models.torrent import Torrent, TorrentState
 from module.repositories.batching import in_chunks
 from module.repositories.ledger import LedgerRepository
+from module.services.attempt_note import InventoryNote
 from module.services.bangumi_download import wait_for_inbox
 from module.services.downloader.cloud_drive import (
     CONFIRMED_GONE,
@@ -80,7 +81,6 @@ from module.services.inbox import (
     FOLDER_GONE,
     IN_INBOX,
     PLACE_UNKNOWN,
-    InventoryNote,
     folder_place,
 )
 from module.services.ledger_center import AttemptActions
@@ -164,7 +164,7 @@ class _Download:
     or named in ``left``."""
     left_inbox: list[str] = field(default_factory=list)
     """Paths of files the ledger has no row of, trashed or read out of the
-    folder (``InventoryNote.left_inbox``)."""
+    folder (``InventoryNote.let_go_foreign``)."""
     left: list[str] = field(default_factory=list)
     """Why something stays."""
 
@@ -435,7 +435,7 @@ class PackActions:
             if download.left_inbox:
                 current = await self.session.get(DownloadAttempt, download.attempt.id, populate_existing=True)
                 note = InventoryNote.read(current.problem_detail)
-                note.left_inbox = sorted(set(note.left_inbox) | set(download.left_inbox))
+                note.let_go_foreign(download.left_inbox)
                 current.problem_detail = note.text()
 
     async def _exclude_unused(self, pack: Pack) -> None:

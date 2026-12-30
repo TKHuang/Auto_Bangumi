@@ -86,6 +86,7 @@ function attempt(overrides: Partial<WaitingAttempt> = {}): WaitingAttempt {
     state: 'inventorying',
     problem: 'manifest_missing',
     message: '',
+    duplicate_unverified: false,
     missing: [],
     foreign: [],
     downloading: [],
@@ -177,6 +178,26 @@ describe('confirming the files of a download with no manifest', () => {
     const reply = wrapper.get('[data-testid="item-reply"]').text();
     expect(reply).toContain('没有确认任何文件');
     expect(vi.mocked(useMessage()).success).not.toHaveBeenCalled();
+  });
+});
+
+describe('a download PikPak calls a duplicate', () => {
+  it('says how to clear it on that download only', async () => {
+    serve([], {
+      attempts: [
+        attempt({ duplicate_unverified: true }),
+        attempt({ attempt_id: 48 }),
+      ],
+    });
+    const wrapper = await open();
+    await wrapper.get('[data-testid="tab-attention"]').trigger('click');
+    const hint = '[data-testid="duplicate-hint"]';
+    expect(wrapper.get('[data-testid="attempt-47"]').find(hint).exists()).toBe(
+      true
+    );
+    expect(wrapper.get('[data-testid="attempt-48"]').find(hint).exists()).toBe(
+      false
+    );
   });
 });
 

@@ -33,13 +33,13 @@ from module.domain.ledger_states import (
 )
 from module.domain.models.ledger import CloudFile, DownloadAttempt
 from module.services import ledger_center
+from module.services.attempt_note import InventoryNote
 from module.services.downloader.cloud_drive import DriveError
 from module.services.inbox import (
     CLEANUP_PER_TICK,
     CLEANUP_RETRY,
     EMPTY_FOLDER_GAP,
     UNMATCHED_PATIENCE,
-    InventoryNote,
 )
 from module.services.ledger_center import AttemptActions, attention
 from module.services.ledger_runtime import ledger_tick

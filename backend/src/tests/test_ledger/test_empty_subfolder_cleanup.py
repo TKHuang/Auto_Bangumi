@@ -12,7 +12,8 @@ import pytest
 
 from module.domain.ledger_states import AttemptState, Placement, Seen
 from module.domain.models.ledger import DownloadAttempt
-from module.services.inbox import CLEANUP_RETRY, EMPTY_FOLDER_GAP, InventoryNote
+from module.services.attempt_note import InventoryNote
+from module.services.inbox import CLEANUP_RETRY, EMPTY_FOLDER_GAP
 from tests.fake_drive import FakeDrive
 from tests.test_ledger.test_hash_named_root_and_cleanup import td
 from tests.tidy_helpers import SEASON, Tidier

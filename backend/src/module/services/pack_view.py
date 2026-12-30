@@ -67,14 +67,19 @@ from module.domain.models.torrent import Torrent, TorrentState
 from module.domain.parser.analyser.bangumi_parser import BangumiParser
 from module.domain.value_objects import EpisodeType
 from module.repositories.batching import in_chunks
-from module.services.inbox import NOT_SENT, InventoryNote
+from module.services.attempt_note import (
+    InventoryNote,
+    inbox_foreign,
+    refusal,
+    root_seen,
+    still_running,
+)
 from module.services.ledger_ops import ledger_file
 from module.services.legacy_binding import binding_views
 from module.services.version_center import episode_label
 
 _VIDEOS = (FileKind.VIDEO, FileKind.UNKNOWN)
 _LIBRARY = (Placement.OFFICIAL, Placement.SHELF)
-TASK_STILL_RUNS = "the task still runs"
 
 
 class PackAction(str, Enum):
@@ -273,7 +278,7 @@ class Pack:
             "held": [f.json() for f in self.inbox if f.held],
             "history": self.history, "hash": self.attempt.info_hash, "message": note.message,
             # Who sends a refused download again: the owner, or the next refresh.
-            "refused": None if not _refused(self.attempt) else "owner" if self.torrent.downloaded else "auto",
+            "refused": None if refusal(self.attempt) is None else "owner" if self.torrent.downloaded else "auto",
             "next_check_at": self.attempt.next_check_at.isoformat() if self.attempt.next_check_at else None,
             "can_recheck": state is AttemptState.INVENTORYING,
             "excluded_at": self.torrent.updated_at.isoformat()
@@ -287,13 +292,6 @@ async def _rows(session: AsyncSession, model, column, ids: Iterable[int]) -> lis
         result = await session.execute(select(model).where(column.in_(chunk)).order_by(model.id))
         found.extend(result.scalars())
     return found
-
-
-def _refused(attempt: DownloadAttempt, *, given_up: bool = False) -> bool:
-    """Whether PikPak refused to take the download, so no task was made;
-    ``given_up``: also one abandoned since."""
-    states = (AttemptState.FAILED, AttemptState.ABANDONED) if given_up else (AttemptState.FAILED,)
-    return AttemptState(attempt.state) in states and InventoryNote.read(attempt.problem_detail).submit == NOT_SENT
 
 
 def _order(episode: Episode) -> tuple:
@@ -320,8 +318,7 @@ def _episodes(found: dict[int, Episode], offset: int) -> list[PackEpisode]:
 
 def _unmatched(note: InventoryNote) -> list[tuple[str, Optional[int]]]:
     """The video files of the attempt's folder that no manifest entry names."""
-    return [(path, note.foreign_sizes.get(path)) for path in note.foreign
-            if file_kind(posixpath.basename(path)) in _VIDEOS]
+    return [(path, size) for path, size in note.foreign_files() if file_kind(posixpath.basename(path)) in _VIDEOS]
 
 
 def _recorded(files: list[CloudFile]) -> set[int]:
@@ -341,12 +338,9 @@ def _status(torrent: Torrent, attempts: list[DownloadAttempt], files: dict[int, 
         used = any(Placement(f.placement) in _LIBRARY for a in attempts for f in files[a.id])
         return None if used else "unwanted"
     state = AttemptState(newest.state)
-    note = InventoryNote.read(newest.problem_detail)
     if state is AttemptState.ABANDONED:
         return None if torrent.downloaded else "downloading"
-    running = state in (AttemptState.DOWNLOADING, AttemptState.INVENTORYING) and (
-        newest.problem is None or bool(note.downloading) or note.message.startswith(TASK_STILL_RUNS))
-    if state is AttemptState.SUBMITTING or running:
+    if state is AttemptState.SUBMITTING or still_running(newest):
         return "downloading" if len(attempts) > 1 or newest.problem is not None else None
     if state is AttemptState.COMPLETE:
         return "waiting" if newest.problem is None and any(e.state == "waiting" for e in episodes) else None
@@ -451,7 +445,7 @@ async def packs(session: AsyncSession) -> list[Pack]:
               "sent_at": InventoryNote.read(a.problem_detail).sent_at
               or (a.created_at.isoformat() if a.created_at else None),
               "received": _received(a, files[a.id], len(videos)), "promised": len(videos),
-              "refused": _refused(a, given_up=True)}
+              "refused": refusal(a, given_up=True) is not None}
              for n, a in enumerate(rows, start=1)],
         ))
     return packs_found
@@ -461,13 +455,9 @@ def seen_files(attempt: DownloadAttempt, files: Iterable[CloudFile]) -> list[Pac
     """Every file of an unfinished download last known in the inbox: the
     ones the ledger recorded (``files``: the attempt's), then the ones an
     inventory saw and could not name."""
-    note = InventoryNote.read(attempt.problem_detail)
     found = [PackFile(attempt.id, f.source_rel_path or f.seen_name or "", f.size, f.file_id)
              for f in files if Placement(f.placement) is Placement.INBOX]
-    for path, file_id in note.seen_foreign():
-        if file_id is None and path.lower() == attempt.info_hash.lower() and note.root_verified:
-            file_id = attempt.root_file_id  # a single file PikPak named by the info-hash is the task's root
-        found.append(PackFile(attempt.id, path, note.foreign_sizes.get(path), file_id))
+    found += [PackFile(attempt.id, path, size, file_id) for path, size, file_id in inbox_foreign(attempt)]
     return found
 
 
@@ -475,7 +465,7 @@ def proven_by_hash(attempt: DownloadAttempt, file: PackFile, sizes: list[int]) -
     """A file no manifest entry names that the download is proven to have
     made: the task's root or under a folder, named by the info-hash, of the
     size of exactly one manifest entry (``sizes``)."""
-    return (InventoryNote.read(attempt.problem_detail).root_verified
+    return (root_seen(attempt)
             and (file.file_id == attempt.root_file_id or "/" in file.path)
             and hash_named(posixpath.basename(file.path), file.size, attempt.info_hash, sizes))
 

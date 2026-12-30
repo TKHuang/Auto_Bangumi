@@ -29,9 +29,10 @@ from module.domain.ledger_states import (
 )
 from module.domain.media_types import media_extension
 from module.domain.models.ledger import CloudFile
+from module.services.attempt_note import InventoryNote
 from module.services.downloader.cloud_drive import SubmitRefused
 from module.services.downloader.pikpak.tasks import extract_hash
-from module.services.inbox import EMPTY_FOLDER_GAP, LISTING_PATIENCE, InventoryNote
+from module.services.inbox import EMPTY_FOLDER_GAP, LISTING_PATIENCE
 from tests.inbox_helpers import Inbox, ledger_session
 
 EP11 = "[A] Show - 11 [1080p].mkv"

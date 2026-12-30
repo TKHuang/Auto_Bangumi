@@ -28,15 +28,15 @@ from module.domain.models.bangumi import Bangumi
 from module.domain.models.torrent import Torrent, TorrentState
 from module.scheduler.jobs import rename, rss_refresh
 from module.services import ledger_runtime
-from module.services.downloader.cloud_drive import DriveError
-from module.services.inbox import (
+from module.services.attempt_note import (
     NOT_SENT,
     SENDING,
     UNCERTAIN,
     WITHDRAWN,
-    InboxService,
     InventoryNote,
 )
+from module.services.downloader.cloud_drive import DriveError
+from module.services.inbox import InboxService
 from tests.inbox_helpers import INBOX, LIBRARY
 from tests.test_ledger.test_manual_redownload_wake import (
     EP,
