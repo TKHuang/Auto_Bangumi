@@ -1,8 +1,11 @@
 <script lang="ts" setup>
+import type { Torrent } from '#/torrent';
+import { torrentLook } from '@/utils/torrent-look';
+
 const show = defineModel<boolean>('show', { default: false });
 const rssId = defineModel<number>('rssId', { default: 0 });
 
-const torrents = ref<any[]>([]);
+const torrents = ref<Torrent[]>([]);
 const loading = ref(false);
 
 const { t, returnUserLangText } = useMyI18n();
@@ -18,7 +21,7 @@ async function getTorrents() {
     // Backend returns DB-only rows when the downloader is unreachable, as
     // ab-bangumi-torrents does; say so instead of showing 0% progress.
     const unreachable = torrents.value.find(
-      (row: any) => row?.status === 'downloader_unreachable'
+      (row) => row.status === 'downloader_unreachable'
     );
     if (unreachable) {
       const detail = unreachable.downloader_error || '';
@@ -104,26 +107,15 @@ watch([show, rssId], async ([newShow, newId]) => {
           </div>
           <div class="flex gap-x-8 mt-4 text-12 text-gray-500">
             <n-tag
-              :type="
-                torrent.status === 'missing'
-                  ? 'error'
-                  : torrent.status === 'archived' ||
-                      torrent.status === 'downloader_unreachable'
-                    ? 'warning'
-                    : 'success'
-              "
+              :type="torrentLook(torrent).type"
+              :title="torrentLook(torrent).title"
               size="small"
               round
             >
               {{ torrent.status }}
             </n-tag>
-            <span
-              v-if="
-                torrent.status !== 'missing' &&
-                torrent.status !== 'downloader_unreachable'
-              "
-            >
-              {{ (torrent.progress * 100).toFixed(1) }}%
+            <span v-if="torrentLook(torrent).percentage">
+              {{ torrentLook(torrent).percentage }}
             </span>
           </div>
         </div>

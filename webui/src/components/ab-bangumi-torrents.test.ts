@@ -120,6 +120,24 @@ describe('ab-bangumi-torrents', () => {
     wrapper.unmount();
   });
 
+  it('shows no percentage while the downloader is unreachable', async () => {
+    vi.mocked(apiBangumi.getTorrentStatus).mockResolvedValue([
+      {
+        id: 6,
+        name: 'Ep 06',
+        status: 'downloader_unreachable',
+        progress: 0,
+        downloaded: true,
+      },
+    ] as never);
+    const wrapper = await opened();
+
+    const row = rowOf(wrapper, 'Ep 06');
+    expect(row.text()).toContain('downloader_unreachable');
+    expect(row.text()).not.toContain('%');
+    wrapper.unmount();
+  });
+
   it('says what the server said for one download', async () => {
     vi.mocked(apiBangumi.getTorrentStatus).mockResolvedValue([
       rows[0],

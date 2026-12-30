@@ -38,33 +38,58 @@ const Plain = defineComponent({
   },
 });
 
+async function opened(row: Record<string, unknown>) {
+  vi.mocked(apiRSS.getTorrent).mockResolvedValue([
+    { id: 1, name: 'Ep 01', progress: 0, hash: 'h1', ...row },
+  ] as never);
+  const wrapper = mount(AbRssTorrents, {
+    props: { show: false, rssId: 0 },
+    global: {
+      mocks: { $t: (key: string) => key },
+      stubs: {
+        'ab-popup': PopupStub,
+        'n-tag': TagStub,
+        'ab-button': Plain,
+        'n-spin': Plain,
+        'n-empty': Plain,
+      },
+    },
+  });
+  await wrapper.setProps({ show: true, rssId: 3 });
+  await flushPromises();
+  return wrapper;
+}
+
 describe('ab-rss-torrents', () => {
+  it.each([
+    ['queued', 0, 'info', null],
+    ['refused', 0, 'error', null],
+    ['missing', 0, 'error', null],
+    ['error', 0, 'error', null],
+    ['downloading', 0.5, 'info', '50.0%'],
+    ['archived', 1, 'warning', '100.0%'],
+    ['completed', 1, 'success', '100.0%'],
+  ])('shows a %s torrent', async (status, progress, colour, percentage) => {
+    const wrapper = await opened({ status, progress });
+
+    const tag = wrapper.get('[data-tag]');
+    expect(tag.text()).toBe(status);
+    expect(tag.attributes('data-tag')).toBe(colour);
+    expect(wrapper.text().match(/[\d.]+%/)?.[0] ?? null).toBe(percentage);
+  });
+
+  it('gives the reason PikPak refused a send', async () => {
+    const refusal = 'submit refused (rejected): no';
+    const wrapper = await opened({ status: 'refused', refusal });
+
+    expect(wrapper.get('[data-tag]').attributes('title')).toBe(refusal);
+  });
+
   it('warns and hides progress when the downloader is unreachable', async () => {
-    vi.mocked(apiRSS.getTorrent).mockResolvedValue([
-      {
-        id: 1,
-        name: 'Ep 01',
-        status: 'downloader_unreachable',
-        progress: 0,
-        hash: 'h1',
-        downloader_error: 'connection refused',
-      },
-    ] as never);
-    const wrapper = mount(AbRssTorrents, {
-      props: { show: false, rssId: 0 },
-      global: {
-        mocks: { $t: (key: string) => key },
-        stubs: {
-          'ab-popup': PopupStub,
-          'n-tag': TagStub,
-          'ab-button': Plain,
-          'n-spin': Plain,
-          'n-empty': Plain,
-        },
-      },
+    const wrapper = await opened({
+      status: 'downloader_unreachable',
+      downloader_error: 'connection refused',
     });
-    await wrapper.setProps({ show: true, rssId: 3 });
-    await flushPromises();
 
     expect(useMessage().warning).toHaveBeenCalledWith(
       'Downloader unreachable: connection refused'

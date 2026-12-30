@@ -2,13 +2,17 @@
 EXCLUDED rows a deselect saves (repositories/torrent.py get_visible_by_*);
 the card's count takes an episode whose official video is a file the owner
 kept (no torrent) as downloaded, once and only while it is official and
-live (Item 31)."""
+live (Item 31). Both lists give a torrent the same status."""
 
 from datetime import datetime
 from unittest.mock import AsyncMock, patch
 
+import pytest
+
+from module.conf import settings
 from module.domain.card_completion import KNOWN_LONG_AGO, EpisodeFacts
 from module.domain.ledger_states import (
+    AttemptState,
     CloudOrigin,
     FileKind,
     MemberBinding,
@@ -21,12 +25,13 @@ from module.domain.models.episode_version import (
     MemberFileState,
     SlotMember,
 )
-from module.domain.models.ledger import CloudFile
+from module.domain.models.ledger import CloudFile, DownloadAttempt
 from module.domain.models.rss import RSSItem
 from module.domain.models.series import Series
 from module.domain.models.torrent import Torrent, TorrentState
 from module.repositories.torrent import TorrentRepository
 from module.services import card_status, torrent_status
+from module.services.inbox import NOT_SENT, InventoryNote
 
 
 async def _seed(session) -> None:
@@ -56,6 +61,54 @@ async def test_the_bangumi_and_feed_torrent_lists_leave_out_excluded_rows(db_ses
 
     assert [row["id"] for row in of_bangumi] == [1]
     assert [row["id"] for row in of_feed] == [1]
+
+
+REFUSAL = "submit refused (rejected): no"
+OFFLINE = ConnectionError("downloader offline")
+
+
+@pytest.mark.parametrize("listed", [torrent_status.bangumi_torrent_status, torrent_status.rss_torrent_status],
+                         ids=["bangumi", "feed"])
+@pytest.mark.parametrize("downloaded, card_active, attempt, tasks, expected", [
+    pytest.param(False, True, None, [],
+                 {"status": "queued", "progress": 0}, id="queued"),
+    pytest.param(False, True, (AttemptState.FAILED, InventoryNote(submit=NOT_SENT, message=REFUSAL)), [],
+                 {"status": "refused", "progress": 0, "refusal": REFUSAL}, id="refused"),
+    pytest.param(True, True, (AttemptState.SUBMITTING, InventoryNote()), [],
+                 {"status": "queued", "progress": 0}, id="submitting"),
+    pytest.param(True, True, (AttemptState.DOWNLOADING, InventoryNote()), [],
+                 {"status": "downloading", "progress": 0}, id="downloading"),
+    pytest.param(True, True, (AttemptState.COMPLETE, InventoryNote()), [],
+                 {"status": "archived", "progress": 1.0}, id="done"),
+    pytest.param(False, False, None, [],
+                 {"status": "missing", "progress": 0}, id="never-queued"),
+    pytest.param(True, True, None, OFFLINE,
+                 {"status": "downloader_unreachable", "progress": 0,
+                  "downloader_error": "ConnectionError: downloader offline"}, id="unreachable"),
+])
+async def test_a_pikpak_torrent_its_task_list_does_not_show(
+    db_session, monkeypatch, listed, downloaded, card_active, attempt, tasks, expected
+):
+    monkeypatch.setattr(settings.downloader, "type", "pikpak")
+    db_session.add(RSSItem(id=1, name="feed", url="https://example.com/rss", aggregate=False))
+    db_session.add(Series(id=1, canonical_title="Show", normalized_title="show", season=1, root_path="/dl/Show"))
+    db_session.add(Bangumi(id=1, series_id=1, rss_id=1, filter="", active=card_active))
+    db_session.add(Torrent(id=1, bangumi_id=1, rss_id=1, hash="a" * 40, name="[G] Show - 01.mkv", url="u1",
+                           downloaded=downloaded))
+    await db_session.flush()
+    if attempt is not None:
+        state, note = attempt
+        db_session.add(DownloadAttempt(torrent_id=1, info_hash="a" * 40, account_key="pikpak:a", state=state,
+                                       problem_detail=note.text()))
+    await db_session.commit()
+    downloader = AsyncMock()
+    downloader.torrents_info.side_effect = [tasks]
+
+    with patch.object(torrent_status, "create_downloader", return_value=downloader):
+        rows = await listed(db_session, 1)
+
+    assert rows == [{"id": 1, "name": "[G] Show - 01.mkv", "url": "u1", "downloaded": downloaded,
+                     "hash": "a" * 40} | expected]
 
 
 async def _kept(session, slot_id: int, file_id: str, seen: Seen = Seen.LIVE) -> None:

@@ -48,34 +48,37 @@ def _by_hash(online_torrents: list) -> dict:
     return by_hash
 
 
-def _unreachable(db_t, downloader_error: str) -> dict[str, Any]:
-    return {
-        "id": db_t.id, "name": db_t.name, "url": db_t.url,
-        "downloaded": db_t.downloaded,
-        "status": "downloader_unreachable",
-        "progress": 0,
-        "hash": db_t.hash,
-        "downloader_error": downloader_error,
-    }
-
-
 async def bangumi_torrent_status(
     session: AsyncSession, bangumi_id: int
 ) -> list[dict[str, Any]]:
-    """Each visible row of the bangumi with its status. The database is read
-    first, back to back, and PikPak's task list after it: from the owner's
-    Download until the episode is done the database alone places the row
-    (queued, its live attempt, done as the homepage card counts it), so a
-    task list that does not show the new task yet, or still shows an old
-    broken one, never makes a re-download read ``missing``."""
+    """Each visible row of the bangumi with its status (``_with_status``)."""
     db_torrents = await TorrentRepository(session).get_visible_by_bangumi(bangumi_id)
+    return await _with_status(session, db_torrents, f"bangumi={bangumi_id}")
+
+
+async def rss_torrent_status(session: AsyncSession, rss_id: int) -> list[dict[str, Any]]:
+    """Each visible row of the feed with its status (``_with_status``)."""
+    db_torrents = await TorrentRepository(session).get_visible_by_rss(rss_id)
+    return await _with_status(session, db_torrents, f"rss={rss_id}")
+
+
+async def _with_status(
+    session: AsyncSession, db_torrents: list[Torrent], owner: str
+) -> list[dict[str, Any]]:
+    """Each of ``db_torrents``, just read, with its status; ``owner`` names
+    them in the log. The database is read first, back to back, and PikPak's
+    task list after it: from the owner's Download until the episode is done
+    the database alone places the row (queued, its live attempt, done as the
+    homepage card counts it), so a task list that does not show the new task
+    yet, or still shows an old broken one, never makes a re-download read
+    ``missing``."""
     if not db_torrents:
         return []
     ids = [t.id for t in db_torrents]
     newest = await LedgerRepository(session).newest_attempts(ids) if ledger_enabled(settings) else {}
     waiting = await _waiting(session, db_torrents, newest)
     online_torrents, downloader_error = await _online_torrents(
-        create_downloader(settings), db_torrents, f"bangumi={bangumi_id}"
+        create_downloader(settings), db_torrents, owner
     )
     online_by_hash = _by_hash(online_torrents)
     return [
@@ -109,7 +112,7 @@ def _row_status(
     if online is not None:
         return row | {"status": online.state, "progress": online.progress, "hash": online.hash}
     if downloader_error is not None:
-        return _unreachable(db_t, downloader_error)
+        return row | {"status": "downloader_unreachable", "progress": 0, "downloader_error": downloader_error}
     done = done_since(
         downloaded=db_t.downloaded, renamed_at=db_t.renamed_at, newest_state=state,
         newest_finished_at=attempt.finished_at if attempt is not None else None,
@@ -142,36 +145,3 @@ async def _waiting(
         elif torrent.id in sendable:
             waiting[torrent.id] = {"status": "queued"}
     return waiting
-
-
-async def rss_torrent_status(session: AsyncSession, rss_id: int) -> list[dict]:
-    torrent_repo = TorrentRepository(session)
-    downloader = create_downloader(settings)
-
-    db_torrents = await torrent_repo.get_visible_by_rss(rss_id)
-    if not db_torrents:
-        return []
-
-    online_torrents, downloader_error = await _online_torrents(
-        downloader, db_torrents, f"rss={rss_id}"
-    )
-
-    online_by_hash = _by_hash(online_torrents)
-    status_list = []
-    for db_t in db_torrents:
-        matched_online = online_by_hash.get(db_t.hash.lower()) if db_t.hash else None
-        if matched_online:
-            status_list.append({
-                "id": db_t.id, "name": db_t.name, "url": db_t.url,
-                "downloaded": db_t.downloaded, "status": matched_online.state,
-                "progress": matched_online.progress, "hash": matched_online.hash,
-            })
-        elif downloader_error is not None:
-            status_list.append(_unreachable(db_t, downloader_error))
-        else:
-            status_list.append({
-                "id": db_t.id, "name": db_t.name, "url": db_t.url,
-                "downloaded": db_t.downloaded, "status": "missing",
-                "progress": 0, "hash": db_t.hash,
-            })
-    return status_list

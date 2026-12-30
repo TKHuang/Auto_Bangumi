@@ -1,6 +1,7 @@
 <script lang="ts" setup>
 import { h } from 'vue';
 import { NButton, NDataTable, NEmpty, NSpin, NTag } from 'naive-ui';
+import { ABSENT_STATUSES, torrentLook } from '@/utils/torrent-look';
 
 const props = defineProps<{
   bangumiId: number;
@@ -16,9 +17,8 @@ const { t, returnUserLangText } = useMyI18n();
 const message = useMessage();
 
 const totalCount = computed(() => torrents.value.length);
-const absentStatuses = new Set(['missing', 'error', 'queued', 'refused']);
 const existCount = computed(
-  () => torrents.value.filter((row) => !absentStatuses.has(row.status)).length
+  () => torrents.value.filter((row) => !ABSENT_STATUSES[row.status]).length
 );
 const dialogTitle = computed(() =>
   totalCount.value > 0
@@ -61,23 +61,10 @@ const columns = computed<any[]>(() => [
     width: 100,
     fixed: 'right',
     render: (row: any) => {
+      const { type, title } = torrentLook(row);
       return h(
         NTag,
-        {
-          type:
-            row.status === 'missing' ||
-            row.status === 'error' ||
-            row.status === 'refused'
-              ? 'error'
-              : row.status === 'downloading' || row.status === 'queued'
-                ? 'info'
-                : row.status === 'archived'
-                  ? 'warning'
-                  : 'success',
-          size: 'small',
-          round: true,
-          title: row.status === 'refused' ? row.refusal : undefined,
-        },
+        { type, title, size: 'small', round: true },
         { default: () => row.status }
       );
     },
@@ -87,11 +74,7 @@ const columns = computed<any[]>(() => [
     key: 'progress',
     width: 80,
     fixed: 'right',
-    render: (row: any) => {
-      return !absentStatuses.has(row.status)
-        ? `${(row.progress * 100).toFixed(1)}%`
-        : '-';
-    },
+    render: (row: any) => torrentLook(row).percentage ?? '-',
   },
   {
     title: 'Action',

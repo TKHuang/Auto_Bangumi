@@ -8,6 +8,7 @@
 // biome-ignore lint: disable
 export {}
 declare global {
+  const ABSENT_STATUSES: typeof import('../../src/utils/torrent-look').ABSENT_STATUSES
   const BATCH_LIMIT: typeof import('../../src/hooks/useLedgerBatch').BATCH_LIMIT
   const CONFLICTS_TTL: typeof import('../../src/store/versionCenter').CONFLICTS_TTL
   const DAY_ORDER: typeof import('../../src/utils/mikan').DAY_ORDER
@@ -206,6 +207,7 @@ declare global {
   const toggleAnswer: typeof import('../../src/utils/ledger').toggleAnswer
   const toggleKeep: typeof import('../../src/utils/ledger').toggleKeep
   const toggleMember: typeof import('../../src/utils/ledger').toggleMember
+  const torrentLook: typeof import('../../src/utils/torrent-look').torrentLook
   const trashFiles: typeof import('../../src/utils/ledger-pack').trashFiles
   const triggerRef: typeof import('vue').triggerRef
   const unrecordedStep: typeof import('../../src/utils/ledger').unrecordedStep
