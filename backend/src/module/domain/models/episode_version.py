@@ -57,6 +57,7 @@ class SwapStep(str, enum.Enum):
     CANCELLED = "cancelled"
 
 
+GONE_FILE_STATES = (MemberFileState.TRASHED, MemberFileState.MISSING)
 FINISHED_SWAP_STEPS = (SwapStep.DONE, SwapStep.FAILED, SwapStep.CANCELLED)
 _INFLIGHT_WHERE = "step NOT IN ('done', 'failed', 'cancelled')"
 
@@ -195,7 +196,7 @@ class SlotMember(Base, TimestampMixin, VersionMixin):
     def file_gone(self) -> bool:
         """Its file is no longer in the Season folder, so nothing can switch
         to it until the owner downloads its torrent again."""
-        return MemberFileState(self.file_state) in (MemberFileState.TRASHED, MemberFileState.MISSING)
+        return MemberFileState(self.file_state) in GONE_FILE_STATES
 
 
 class VersionSwap(Base, TimestampMixin):

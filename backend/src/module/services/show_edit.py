@@ -1,7 +1,8 @@
 """A card edit of title, season, year or offset with qBittorrent: one queue
 turn that writes what is wanted and calls no downloader.
 
-The whole show is edited: the series gets its new identity and folder, every
+The whole show is edited: each release is first put in the one slot of its
+episode (``seat_show``), then the series gets its new identity and folder, every
 episode slot its new key and official name, no card keeps a folder of its own
 after a change of the folder, and every torrent of every card is ``pending``
 until the settle (``services/renamer.py``) read its files back in place. With
@@ -25,6 +26,7 @@ from module.repositories.bangumi import BangumiPatch, BangumiRepository, SeriesP
 from module.repositories.episode_version import EpisodeVersionRepository
 from module.repositories.series import SeriesRepository, identity_with
 from module.repositories.torrent import TorrentRepository
+from module.services.episode_slots import seat_show
 from module.services.relocate import Edit, RelocateService, _blocked, _changed, _refusal
 
 
@@ -39,7 +41,7 @@ async def edit_show(
     if refusal is not None:
         await session.commit()
         return refusal
-    await slots.leave_former_slots(series.id)
+    await seat_show(session, series, method)
     delta = edit.offset - (row.offset or 0)
     rows = await slots.list_slots(series.id)
     cards_of = await slots.member_cards([slot.id for slot in rows])
@@ -51,7 +53,9 @@ async def edit_show(
     blocks = relocate_blocks(
         [replace(fact, season=series.season) if targets[fact.key_after(delta)] == 1 else fact for fact in facts],
         series_season=series.season, delta=delta,
-        offset_shared=delta != 0 and any(row.id in cards and len(cards) > 1 for cards in owners.values()),
+        offset_shared=any(
+            row.id in owners[fact.slot_id] and len(owners[fact.slot_id]) > 1 and fact.key_after(delta) != fact.key
+            for fact in facts),
     )
     if blocks:
         await session.rollback()

@@ -18,7 +18,8 @@ An edit writes what is wanted and takes no lock. The settle moves and names the 
 
 ## Not covered
 
-- Which names a show's files get, and in what order when they trade names: `domain/show_layout.py`, `test_show_layout.py` and `test_show_settle.py`. So are one torrent of two cards, and subtitles.
+- Which names a show's files get, and in what order when they trade names: `domain/show_layout.py`, `test_show_layout.py` and `test_show_settle.py`. So are one torrent of two cards, and subtitles. Of the numbers only the offset is here: it moves regular episodes and no special (`TorrentRename_specials.cfg`).
+- Which episode slot a release is in after an older program left it in two: `domain/release_seats.py`, `test_show_numbers.py`.
 - Episode slots (`HOLD`, `STANDBY`, `DEFER`, `SWAP`): none marks a row DONE before its file holds the name, so the rules are unchanged. The swap is the `version-swap` model.
 - A delete, a re-download or a swap during a step: they wait for the downloader lane the step holds.
 - A move qBittorrent takes only after its request timed out.

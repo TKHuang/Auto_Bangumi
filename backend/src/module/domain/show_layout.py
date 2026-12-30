@@ -12,7 +12,7 @@ import logging
 import posixpath
 import re
 from collections.abc import Collection, Mapping
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from typing import Any, Optional
 
 from module.domain.episode_naming import (
@@ -110,26 +110,28 @@ def _edition(path: str) -> Optional[str]:
 
 
 def name_files(files: Mapping[int, str], torrent_name: Optional[str], rule: NamingRule,
-               assigned: Optional[str] = None) -> TorrentNames:
+               known: Optional[str] = None) -> TorrentNames:
     """The names of a torrent whose ``.torrent`` lists ``files`` (index ->
     path). An only video whose own name tells no episode is read by the name
     of the torrent's folder, then by ``torrent_name``, its name in the feed.
-    ``assigned``: the slot key of the episode the owner said its only video
-    is, whatever its names read as."""
+    ``known``: the slot key of the episode its only video is already known to
+    be, whatever its names read as."""
     videos = tuple(i for i in sorted(files) if is_video(files[i]))
     error = None if videos else RenameError.NO_MEDIA
     if rule.method not in NAMING_METHODS:
         return TorrentNames(videos=videos, error=error)
     names: dict[int, str] = {}
     episode = None
+    known = known if len(videos) == 1 else None
+    # An episode that is known has the offset in it already.
+    reading = replace(rule, offset=0) if known else rule
     root = next(iter(files.values())).split("/")[0] if files else None
     if len(videos) == 1:
-        episode = read_episode(files[videos[0]], (None, root, torrent_name), rule.season,
-                               0 if assigned else rule.offset)
+        episode = read_episode(files[videos[0]], (None, root, torrent_name), rule.season, reading.offset)
         if episode is None:
             return TorrentNames(videos=videos, error=RenameError.UNPARSED)
-        if assigned:
-            episode = with_slot_key(episode, assigned)
+        if known:
+            episode = with_slot_key(episode, known)
         names[videos[0]] = rename_path(episode, rule.title, rule.method)
     elif videos:
         pack, clash = _name_pack({i: files[i] for i in videos}, root, rule)
@@ -141,9 +143,9 @@ def name_files(files: Mapping[int, str], torrent_name: Optional[str], rule: Nami
     for index in sorted(files):
         if not is_subtitle(files[index]):
             continue
-        read = _read(files[index], rule, subtitle=True)
-        if read is not None and assigned and len(videos) == 1:
-            read = with_slot_key(read, assigned)
+        read = _read(files[index], reading, subtitle=True)
+        if read is not None and known:
+            read = with_slot_key(read, known)
         if read is None:
             error = error or RenameError.SUBTITLE
         else:

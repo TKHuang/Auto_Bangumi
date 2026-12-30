@@ -51,6 +51,7 @@ from module.domain.file_classify import (
     SeenFile,
     Special,
     attempt_classifier,
+    counted,
     match_manifest,
     named_episodes,
 )
@@ -69,7 +70,6 @@ from module.domain.models.series import Series
 from module.domain.models.torrent import Torrent, TorrentState
 from module.domain.parser.analyser.bangumi_parser import BangumiParser
 from module.domain.torrent_manifest import Manifest, ManifestFile
-from module.domain.value_objects import EpisodeType
 from module.repositories.batching import in_chunks
 from module.repositories.ledger import ledger_file
 from module.services.attempt_note import (
@@ -305,13 +305,10 @@ def _order(episode: Episode) -> tuple:
     return (0, "", float(episode))
 
 
-def _number(episode: Episode, offset: int) -> float:
-    return float(episode.number if isinstance(episode, Special) else episode + offset)
-
-
-def _slot_key(episode: Episode, offset: int) -> str:
-    kind = EpisodeType(episode.kind) if isinstance(episode, Special) else None
-    return episode_slot_key(_number(episode, offset), kind)
+def _slot_key(episode: Episode, offset: int) -> Optional[str]:
+    """None when the offset leaves no such episode."""
+    number, kind = counted(episode, offset)
+    return None if number is None else episode_slot_key(number, kind)
 
 
 def _episodes(found: dict[int, Episode], offset: int) -> list[PackEpisode]:
@@ -320,13 +317,12 @@ def _episodes(found: dict[int, Episode], offset: int) -> list[PackEpisode]:
         by_episode[episode].append(index)
     episodes = []
     for episode in sorted(by_episode, key=_order):
-        special = episode.kind if isinstance(episode, Special) else None
-        number = _number(episode, offset)
-        if number <= 0:
+        number, kind = counted(episode, offset)
+        if number is None:
             continue
-        key = _slot_key(episode, offset)
+        key = episode_slot_key(number, kind)
         episodes.append(PackEpisode(key, episode_label(key), int(number) if number.is_integer() else number,
-                                    special, sorted(by_episode[episode])))
+                                    kind and kind.value, sorted(by_episode[episode])))
     return episodes
 
 

@@ -254,6 +254,11 @@ class TestGates:
         decision = decide(slot_with(current, pinned_member_id=1), v2, [], POLICY)
         assert decision == Standby(2, StandbyReason.PINNED)
 
+    def test_the_pinned_release_fills_an_episode_with_no_file_in_use(self):
+        slot = SlotView(slot_id=1, active=None, lineage=None, pinned_member_id=2, swap_in_flight=False)
+        assert decide(slot, self.base(member_id=2), [], POLICY) == Place(2)
+        assert decide(slot, self.base(member_id=3), [], POLICY) == Standby(3, StandbyReason.PINNED)
+
     def test_older_release_stands_by(self):
         current = self.base(release_version=2, version_marked=True)
         older = self.base(member_id=2, first_seen_at=T0 - timedelta(hours=1))

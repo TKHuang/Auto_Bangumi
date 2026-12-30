@@ -3,9 +3,9 @@
 I3  nothing is retired before the release switched to is a verified file;
 I6  a pinned slot never switches on its own;
 I8  a swap killed after any cloud change ends as one that ran through;
-I9  a failed swap leaves the file in use and the active member as they were,
-    except ``name_taken`` and ``source_dead`` after the retire (the old file
-    is in the recycle bin, its id kept).
+I9  a failed swap leaves the file in use and the active member as they were;
+    one that fails after the retire keeps the old file's id, and the slot has
+    no file in use (``test_swap_ends.py`` has these ends on qBittorrent).
 """
 
 import posixpath
@@ -326,7 +326,7 @@ async def test_a_name_taken_after_the_retire_is_the_one_failure_with_a_file_in_t
     swap = await world.swap(swap_id)
     assert swap.step == SwapStep.FAILED and swap.error_code == SwapError.NAME_TAKEN
     assert swap.retired_file_id == world.cloud.retired[0][0]
-    assert (await world.slot()).active_member_id == world.members["v1"]
+    assert (await world.slot()).active_member_id is None
 
 
 async def test_a_name_taken_while_the_retire_was_unrecorded_is_still_name_taken(world):
@@ -397,7 +397,7 @@ async def test_a_retry_after_name_taken_never_retires_the_file_that_took_the_nam
     await world.service().drive(retry_id)
 
     retry = await world.swap(retry_id)
-    assert retry.step == SwapStep.FAILED and retry.error_code == SwapError.RETIRE_REFUSED
+    assert retry.step == SwapStep.FAILED and retry.error_code == SwapError.NAME_TAKEN
     assert world.cloud.files[intruder["id"]].state == "live"
     assert [name for _, name in world.cloud.retired] == [f"{OFFICIAL}.mp4"]
 
@@ -901,7 +901,7 @@ async def test_the_retired_file_listed_past_the_settle_time_fails_name_taken_and
     assert swap.step == SwapStep.FAILED and swap.error_code == SwapError.NAME_TAKEN
     assert "retired file" in swap.error_detail
     assert swap.retired_file_id == world.cloud.retired[0][0]
-    assert (await world.slot()).active_member_id == world.members["v1"]
+    assert (await world.slot()).active_member_id is None
     assert world.cloud.live(SEASON)[f"{V2_NAME}.mp4"].torrent_hash == V2_HASH
 
 

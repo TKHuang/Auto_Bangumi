@@ -99,6 +99,7 @@ from module.domain.file_classify import (
     EpisodeVerdict,
     Special,
     attempt_classifier,
+    counted,
 )
 from module.domain.inbox_paths import clean_cloud_path
 from module.domain.ledger_plan import (
@@ -318,7 +319,7 @@ class TidyService:
         if episodes.problem is not None:
             return await self._problem(context, episodes)
         numbers = sorted({v.episode for v in episodes.verdicts if v.episode is not None}, key=_order)
-        if any(not isinstance(n, Special) and n + context.offset <= 0 for n in numbers):
+        if any(counted(n, context.offset)[0] is None for n in numbers):
             return await self._problem(context, episodes, AttemptProblem.AMBIGUOUS_EPISODE,
                                        f"the rule's offset {context.offset} puts an episode at or below 0")
         async with downloader_lane():
@@ -434,14 +435,11 @@ class TidyService:
 
     async def _slots(self, context: _Context, numbers: list[Episode]) -> dict:
         """Each episode number of the attempt to its slot (made when
-        missing); offset applied to regular episodes."""
+        missing), counted with the rule's offset."""
         versions = EpisodeVersionRepository(self.session)
         slots = {}
         for number in numbers:
-            if isinstance(number, Special):
-                episode, kind = number.number, EpisodeType(number.kind)
-            else:
-                episode, kind = number + context.offset, None
+            episode, kind = counted(number, context.offset)
             key = EpisodeKey(context.series_id, context.season, episode_slot_key(episode, kind))
             slot, _ = await versions.get_or_create_slot(
                 key, official_stem(context.title, context.season, episode, kind))

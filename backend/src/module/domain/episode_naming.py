@@ -25,33 +25,34 @@ from module.domain.value_objects import (
 logger = logging.getLogger(__name__)
 
 _Parsed = TypeVar("_Parsed", EpisodeFile, SubtitleFile)
+_Number = TypeVar("_Number", int, float)
 _SLOT_KEY_RE = re.compile(r"(OVA|OAD|SP|E)(\d+(?:\.\d+)?)")
 
 
+def offset_number(number: _Number, kind: Optional[EpisodeType], offset: int) -> Optional[_Number]:
+    """The number an episode has once the rule's ``offset`` is counted in.
+
+    An offset maps the numbers of a season's regular episodes, so a special,
+    an OVA or an OAD (``kind``) keeps its own. None when a regular episode
+    would be 0 or below, which no library scraper reads. Names, episode
+    slots, the edit of either downloader and the tidy all count with this."""
+    if kind is not None or not offset:
+        return number
+    counted = number + offset
+    return counted if counted > 0 else None
+
+
 def apply_offset(ep: _Parsed, offset: int) -> Optional[_Parsed]:
-    """Shift the parsed episode number by ``bangumi.offset``.
-
-    Returns the same instance with episode mutated, or ``None`` when the
-    offset would push the episode to a non-positive value (which would
-    produce ``SxxE-1`` style filenames that no library scraper handles).
-
-    Movies / specials (``is_movie=True`` or ``episode is None``) are
-    passed through untouched because offsets only apply to numbered
-    episodes.
-    """
-    if not offset:
-        return ep
+    """``ep`` with ``offset`` counted in (``offset_number``), the same
+    instance; None when that leaves no episode. A movie has no number."""
     if ep.is_movie or ep.episode is None:
         return ep
-    new_ep = ep.episode + offset
-    if new_ep <= 0:
-        logger.warning(
-            "[Naming] Skipping rename — offset %+d would produce "
-            "non-positive episode %s for '%s'",
-            offset, new_ep, ep.media_path,
-        )
+    number = offset_number(ep.episode, ep.episode_type, offset)
+    if number is None:
+        logger.warning("[Naming] No name for %r: offset %+d puts its episode %s at 0 or below",
+                       ep.media_path, offset, ep.episode)
         return None
-    ep.episode = new_ep
+    ep.episode = number
     return ep
 
 

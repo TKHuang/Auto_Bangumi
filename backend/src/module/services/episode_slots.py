@@ -34,6 +34,7 @@ from typing import TYPE_CHECKING, Optional
 
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from module.domain.episode_naming import read_episode, slot_key_of
 from module.domain.episode_versions import (
     EpisodeKey,
     Hold,
@@ -58,10 +59,13 @@ from module.domain.models.episode_version import (
 )
 from module.domain.models.torrent import Torrent
 from module.domain.parser.analyser.bangumi_parser import BangumiParser
+from module.domain.release_seats import seat_releases
+from module.domain.show_layout import name_after_edit
 from module.repositories.episode_version import EpisodeVersionRepository, release_facts
 
 if TYPE_CHECKING:
     from module.domain.models.bangumi import Bangumi
+    from module.domain.models.series import Series
 
 logger = logging.getLogger(__name__)
 
@@ -146,6 +150,39 @@ def release_facts_of(
         torrent_episode=parsed.episode,
         file_episode=file_episode,
     )
+
+
+async def seat_show(session: AsyncSession, series: Series, method: str) -> bool:
+    """Inside a turn: put each release of the show in the one slot of its
+    episode (``domain/release_seats.py``), as its card says now. Whether
+    anything changed. No commit."""
+    repo = EpisodeVersionRepository(session)
+    before = await repo.seated_slots(series.id)
+    torrents = {seat.torrent_id for slot in before for seat in slot.seats}
+    said = await repo.assigned_keys(torrents)
+    names = await repo.names_and_offsets(torrents)
+    reads: dict[int, Optional[str]] = {}
+
+    def read(torrent_id: int) -> Optional[str]:
+        if torrent_id in said:
+            return said[torrent_id]
+        if torrent_id not in reads:
+            name, offset = names.get(torrent_id, (None, 0))
+            episode = read_episode(f"{name}.mkv", (None, name), series.season, offset) if name else None
+            reads[torrent_id] = slot_key_of(episode) if episode is not None else None
+        return reads[torrent_id]
+
+    old = {slot.slot_id: slot for slot in before}
+    after = [
+        slot if slot.place == old[slot.slot_id].place else replace(slot, name=name_after_edit(
+            slot.name, old[slot.slot_id].place, series.canonical_title, slot.place, method))
+        for slot in seat_releases(before, series.season, read)
+    ]
+    if {slot.slot_id: slot for slot in after} == old:
+        return False
+    await repo.reseat(before, after)
+    logger.info("[Versions] Show %s: its releases were put in the episode each is of", series.id)
+    return True
 
 
 class SlotPlanner:

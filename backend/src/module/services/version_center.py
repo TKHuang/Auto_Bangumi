@@ -331,7 +331,9 @@ class _Slots:
         labels = member_labels(members)
         unpinned = replace(view, pinned_member_id=None, swap_in_flight=False)
         latest_desired = desired_member(unpinned, facts, policy)
-        show_swap = latest is not None and (inflight or latest.step == SwapStep.FAILED)
+        # What a failed switch wanted may have come about since then.
+        show_swap = latest is not None and (inflight or (
+            latest.step == SwapStep.FAILED and latest.to_member_id != slot.active_member_id))
         return {
             "slot_id": slot.id,
             "slot_version": slot.version,
@@ -685,8 +687,8 @@ async def retry_swap(session: AsyncSession, swap_id: int) -> ResponseModel:
     target = await repo.get_member(swap.to_member_id, fresh=True)
     if target is not None and target.file_gone:
         return _reply(422, error_type="cannot_switch",
-                      en="The downloader cannot download this version again",
-                      zh="目前的下載器無法重新下載這個版本")
+                      en="The file of this version is gone. Download it again first.",
+                      zh="這個版本的檔案已經不在了，請先重新下載它")
     if target is not None and (block := await _switch_block(_Slots(session), slot, target)):
         return _blocked(block)
     retried = await repo.create_swap(
@@ -1001,6 +1003,8 @@ async def _put_away(
         return _stale()
     target, slot = answered.target, answered.slot
     torrent = await repo.torrent_of_member(target.id)
+    if refused := _in_use_is_not_there(slot, seen, held):
+        return refused
     card = await BangumiRepository(session).get_by_id(torrent.bangumi_id, fresh=True)
     if refused := await _not_its_own(repo, torrent, slot, card.save_path, seen, held):
         return refused
@@ -1010,18 +1014,34 @@ async def _put_away(
     return torrent.name, owed
 
 
+def _nothing_changed(en: str, zh: str) -> ResponseModel:
+    return _reply(409, error_type="retire_refused", en=f"{en}, so nothing was changed.",
+                  zh=f"{zh}，所以没有改动任何东西。")
+
+
+def _in_use_is_not_there(
+    slot: EpisodeSlot, seen: _Pair, held: dict[str, HeldTorrent]
+) -> Optional[ResponseModel]:
+    """The refusal unless the look saw the file in use whole in qBittorrent:
+    without it, the release put away may be the only one the episode has."""
+    if slot.active_member_id is None:
+        return _nothing_changed("This episode has no version in use to keep", "这一集没有使用中的版本可以保留")
+    in_use = held.get(seen.in_use) if seen.in_use else None
+    if in_use is None:
+        return _nothing_changed("qBittorrent does not have the version in use", "qBittorrent 里没有使用中的版本")
+    if not in_use.complete:
+        return _nothing_changed("The version in use is not completely downloaded", "使用中的版本还没有下载完整")
+    return None
+
+
 async def _not_its_own(
     repo: EpisodeVersionRepository, torrent: Torrent, slot: EpisodeSlot, season_folder: str,
     seen: _Pair, held: dict[str, HeldTorrent],
 ) -> Optional[ResponseModel]:
     """The refusal when deleting ``torrent`` with its files takes more than
     the one release: a file an episode uses, or other episodes."""
-    def refuse(en: str, zh: str) -> ResponseModel:
-        return _reply(409, error_type="retire_refused", en=f"{en}, so nothing was changed.",
-                      zh=f"{zh}，所以没有改动任何东西。")
-
     if not torrent.hash:
-        return refuse(f"AutoBangumi does not know which torrent {torrent.name} is",
+        return _nothing_changed(f"AutoBangumi does not know which torrent {torrent.name} is",
                       f"AutoBangumi 不知道 {torrent.name} 是哪个种子")
     release, in_use = held.get(seen.away), held.get(seen.in_use)
     names = {f.name for f in release.files} if release is not None else set()
@@ -1031,10 +1051,10 @@ async def _not_its_own(
     one_file = release is not None and in_use is not None and same_folder(release.folder, in_use.folder) and (
         not names.isdisjoint(f.name for f in in_use.files))
     if official or one_file or await repo.official_names([torrent.id]):
-        return refuse(f"The file of {torrent.name} in qBittorrent is the one an episode uses",
+        return _nothing_changed(f"The file of {torrent.name} in qBittorrent is the one an episode uses",
                       f"{torrent.name} 在 qBittorrent 里的文件正是某一集在用的文件")
     if len(videos) > 1:
-        return refuse(f"{torrent.name} has the videos of other episodes too",
+        return _nothing_changed(f"{torrent.name} has the videos of other episodes too",
                       f"{torrent.name} 里还有其他集的视频")
     return None
 

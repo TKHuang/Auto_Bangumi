@@ -18,6 +18,7 @@ const labels = {
   Open: "你打開刪除確認對話框",
   RefreshAdds: "排程更新在這個 RSS 加了一張卡",
   Edit: "別處修改了一張卡（換 RSS 或改設定）",
+  EditShow: "別處改了同一部番的標題或季度",
   OtherDelete: "別處刪了一張卡",
   Confirm: "你按下確認（伺服器核對畫面，相符就刪除並記下要刪的檔案）",
   AskMikan: "你按下退訂（伺服器核對畫面，相符就記下並請 Mikan 退訂）",

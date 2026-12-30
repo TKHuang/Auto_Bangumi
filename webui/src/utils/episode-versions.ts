@@ -1,6 +1,7 @@
 import type {
   EpisodeSlot,
   ResolveAction,
+  SwapErrorCode,
   SwapStep,
   VersionApiError,
   VersionSwap,
@@ -96,15 +97,22 @@ export function swapStage(step: SwapStep): SwapStage {
   }
 }
 
+/** The failures that come once the old file is known to be gone. */
+const AFTER_THE_DELETE: Partial<Record<SwapErrorCode, true>> = {
+  name_taken: true,
+  source_lost: true,
+  downloader_error: true,
+};
+
 /**
  * The line that says what became of the old file of a failed switch. Its id
- * is written before the delete, so only `name_taken`, which comes after the
- * delete was confirmed, says for sure that the file is gone.
+ * is written before the delete, so any other failure with an id cannot say
+ * for sure that the file is gone.
  */
 export function oldFileKey(swap: VersionSwap) {
   if (swap.retired_file_id === null) return 'versions.failed.safe';
   if (swap.retired_action === 'trash') return 'versions.failed.old_in_trash';
-  return swap.error_code === 'name_taken'
+  return swap.error_code !== null && AFTER_THE_DELETE[swap.error_code]
     ? 'versions.failed.old_deleted'
     : 'versions.failed.old_maybe_deleted';
 }

@@ -113,9 +113,12 @@ def held(kind: HoldReason, count=1, group="mikan:1|Group", token="3 - 04"):
 
 
 def holds(mock_dl, info_hash: str, name: str, folder: str = SEASON) -> None:
-    """qBittorrent has this torrent, with one video, until it deletes it."""
-    video = HeldFile(index=0, name=name, size=900)
-    mock_dl.held.return_value = {info_hash: HeldTorrent(info_hash, folder, True, False, (video,))}
+    """qBittorrent has this torrent, with one video, until it deletes it,
+    beside v1, whose file is the one in use."""
+    videos = {info_hash: name, "1" * 40: "Show S01E06.mp4"}
+    mock_dl.held.return_value = {
+        held: HeldTorrent(held, folder, True, False, (HeldFile(index=0, name=video, size=900),))
+        for held, video in videos.items()}
     mock_dl.held_hashes.return_value = {info_hash}
 
 

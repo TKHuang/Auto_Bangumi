@@ -28,22 +28,26 @@
    Retry a conflict or error, rename again: ask_to_settle / PENDING.
 
    The title stands for title, season and year: they name the folder and the
-   file. *)
+   file. The offset counts regular episodes only (domain/episode_naming.py
+   offset_number): a special keeps its number, in its name as in the key of
+   its episode slot (Number), which a version swap goes by. *)
 EXTENDS Naturals
 
 CONSTANTS
     Titles, Offsets, MaxEdits,
-    ChecksVersions   \* _record writes only while the show is as it was read
+    ChecksVersions,  \* _record writes only while the show is as it was read
                      \* (FALSE: the write trusts what the step read)
+    OneOffsetRule    \* names count the offset as the slots do (FALSE: the
+                     \* code before, whose names moved specials too)
 
 Raw == <<0, 0>>
 Names == {Raw} \cup (Titles \X Offsets)
 
-VARIABLES title, offset, version,            \* what is wanted
+VARIABLES title, offset, version, special,   \* what is wanted, of what
           status, renamedAt, wasDone,        \* the torrent row
           held, complete, folder, moving, file,  \* qBittorrent and the disk
           step, want, seen, out              \* the settle step under way
-wanted == <<title, offset, version>>
+wanted == <<title, offset, version, special>>
 row == <<status, renamedAt, wasDone>>
 disk == <<held, complete, folder, moving, file>>
 settle == <<step, want, seen, out>>
@@ -51,8 +55,13 @@ vars == <<wanted, row, disk, settle>>
 
 NoStep == step = "idle" /\ want = Raw /\ seen = 0 /\ out = "none"
 
+\* The number of its episode slot, and the one its name gets.
+Number == IF special THEN 0 ELSE offset
+NameNumber == IF special /\ OneOffsetRule THEN 0 ELSE offset
+
 Init ==
     /\ title \in Titles /\ offset \in Offsets /\ version = 0
+    /\ special \in BOOLEAN
     /\ status = "pending" /\ renamedAt = FALSE /\ wasDone = FALSE
     /\ held = TRUE /\ complete \in BOOLEAN
     /\ folder = title /\ moving = 0 /\ file = Raw
@@ -64,7 +73,7 @@ EditSaves(t, o) ==
     /\ version < MaxEdits /\ <<t, o>> # <<title, offset>>
     /\ title' = t /\ offset' = o /\ version' = version + 1
     /\ status' = "pending"
-    /\ UNCHANGED <<renamedAt, wasDone, disk, settle>>
+    /\ UNCHANGED <<special, renamedAt, wasDone, disk, settle>>
 
 RenameAgain ==
     /\ status = "done" /\ status' = "pending"
@@ -96,7 +105,7 @@ InPlace == folder = want[1] /\ moving = 0
 StepReads ==
     /\ step = "idle" /\ status \in {"pending", "error"}
     /\ held \/ renamedAt
-    /\ step' = "read" /\ want' = <<title, offset>> /\ seen' = version /\ out' = "none"
+    /\ step' = "read" /\ want' = <<title, NameNumber>> /\ seen' = version /\ out' = "none"
     /\ UNCHANGED <<wanted, row, disk>>
 
 StepMoves ==
@@ -151,6 +160,7 @@ Next ==
 
 TypeOK ==
     /\ title \in Titles /\ offset \in Offsets /\ version \in 0..MaxEdits
+    /\ special \in BOOLEAN
     /\ status \in {"pending", "done", "conflict", "error"}
     /\ folder \in Titles /\ moving \in {0} \cup Titles /\ file \in Names
     /\ step \in {"idle", "read", "moved", "named", "looked"}
@@ -160,9 +170,10 @@ TypeOK ==
 DoneInTheFolder ==
     status = "done" => folder = title /\ moving = 0
 
-\* ... under the name the title, season and offset give, at every moment.
+\* ... under the name of its episode slot, which the title, season and offset
+\* give, at every moment.
 DoneNamedForTheRule ==
-    status = "done" => file = <<title, offset>>
+    status = "done" => file = <<title, Number>>
 
 \* An episode that could be watched never loses the time it first could.
 WatchableStays == wasDone => renamedAt

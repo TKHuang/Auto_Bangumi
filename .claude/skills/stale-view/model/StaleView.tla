@@ -35,7 +35,8 @@
 (* With `VersionRequired` such an edit answers 409 `stale_view`; without  *)
 (* it there is nothing to compare. With `LocationChecked` the queue turn   *)
 (* opens the op only while the card is at the version the popup showed     *)
-(* (else 409 `version_conflict`) and no move of it runs (else 409          *)
+(* (else 409 `version_conflict`), its show too, whichever of the two the   *)
+(* edit writes (`BothChecked`), and no move of it runs (else 409           *)
 (* `relocating`); `CommitMove` is the op's commit,                         *)
 (* which moves the card's version. Both take the downloader lane, so they *)
 (* wait while a request holds the card. A request whose cards include one *)
@@ -50,6 +51,7 @@ CONSTANTS
     VersionChecked,  \* `shown_check.require` in the request's queue turn
     OneTurn,         \* the turn that checks the cards also deletes them
     LocationChecked, \* a location edit checks the version and the running move in its queue turn
+    BothChecked,     \* ... the card's version and the show's, not only that of the row it writes
     VersionRequired, \* a location edit that sends no version answers 409 stale_view
     MikanAsked,      \* the page may be an unsubscribe on Mikan; no edit popup then (model size)
     LaterTurnChecked, \* the local half of such an unsubscribe checks the cards again
@@ -67,13 +69,15 @@ VARIABLES
     cmd,       \* the open Mikan command: [open, seen]
     wrong,     \* a card the owner did not see, or saw at another version, was deleted
     oldTabDel, \* a request without versions deleted something
-    edit,      \* the edit popup: [open, id, ver, sent] (the card's version it read; sent: the request carries it)
+    showMoved, \* the title or season that card 1 shares with other cards changed since the popup read it
+    edit,      \* the edit popup: [open, id, ver, sent] (the card's version it read; sent: the request carries
+               \* it and the show's)
     move,      \* the card's running RELOCATE: [active, id, from, seen]
     staleMove, \* a move opened from a card state the popup did not show
     twice      \* a second move of a card opened while one ran
 
-vars == <<card, nextId, page, req, cmd, wrong, oldTabDel, edit, move, staleMove, twice>>
-moves == <<cmd, edit, move, staleMove, twice>>
+vars == <<card, nextId, page, req, cmd, wrong, oldTabDel, showMoved, edit, move, staleMove, twice>>
+moves == <<cmd, showMoved, edit, move, staleMove, twice>>
 
 OnFeed == {i \in Ids : card[i].st = "on"}
 Shown == {<<i, card[i].ver>> : i \in OnFeed}
@@ -90,6 +94,7 @@ Init ==
     /\ cmd = [open |-> FALSE, seen |-> {}]
     /\ wrong = FALSE
     /\ oldTabDel = FALSE
+    /\ showMoved = FALSE
     /\ edit = [open |-> FALSE, id |-> 1, ver |-> 0, sent |-> TRUE]
     /\ move = [active |-> FALSE, id |-> 1, from |-> 0, seen |-> 0]
     /\ staleMove = FALSE
@@ -158,7 +163,7 @@ AskMikan ==
     /\ cmd' = IF VersionChecked /\ ~(page.versions /\ page.seen = Shown)
               THEN cmd                                                \* 409 stale_view
               ELSE [open |-> TRUE, seen |-> page.seen]
-    /\ UNCHANGED <<card, nextId, req, wrong, oldTabDel, edit, move, staleMove, twice>>
+    /\ UNCHANGED <<card, nextId, req, wrong, oldTabDel, showMoved, edit, move, staleMove, twice>>
 
 (* Mikan did it: the later turn, which also ends the command.            *)
 MikanLocal ==
@@ -167,7 +172,7 @@ MikanLocal ==
     /\ IF LaterTurnChecked /\ cmd.seen # Shown
        THEN UNCHANGED <<card, wrong, oldTabDel>>                      \* 409 local_changed
        ELSE Deletes(OnFeed, cmd.seen, TRUE)
-    /\ UNCHANGED <<nextId, page, req, edit, move, staleMove, twice>>
+    /\ UNCHANGED <<nextId, page, req, showMoved, edit, move, staleMove, twice>>
 
 (* The owner opens card 1's edit popup: it reads the card's version, and *)
 (* its request sends it back, or not (`withVersion`).                     *)
@@ -175,29 +180,42 @@ OpenEdit(withVersion) ==
     /\ ~MikanAsked
     /\ ~edit.open /\ card[1].st \in {"on", "off"}
     /\ edit' = [open |-> TRUE, id |-> 1, ver |-> card[1].ver, sent |-> withVersion]
+    /\ showMoved' = FALSE
     /\ UNCHANGED <<card, nextId, page, req, cmd, wrong, oldTabDel, move, staleMove, twice>>
 
+(* Another card's popup changes the title or the season they share.      *)
+EditShow ==
+    /\ edit.open /\ ~showMoved /\ showMoved' = TRUE
+    /\ UNCHANGED <<card, nextId, page, req, cmd, wrong, oldTabDel, edit, move, staleMove, twice>>
+
 (* Apply of a new title, season, year or offset: the queue turn of       *)
-(* `update_rule` (`_is_stale`, then `RelocateService.start`).            *)
-EditLocation ==
+(* `update_rule` (`_is_stale`, then `RelocateService.start`). An offset  *)
+(* is written to the card, the others to the show.                       *)
+EditLocation(what) ==
     /\ edit.open /\ edit.id \notin Busy
-    /\ edit' = [edit EXCEPT !.open = FALSE]
+    /\ edit' = [edit EXCEPT !.open = FALSE] /\ showMoved' = FALSE
     /\ LET i == edit.id
-           opened == [active |-> TRUE, id |-> i, from |-> card[i].ver, seen |-> edit.ver] IN
+           opened == [active |-> TRUE, id |-> i, from |-> card[i].ver, seen |-> edit.ver]
+           sameCard == card[i].ver = edit.ver
+           sameShow == ~showMoved
+           passes == IF BothChecked THEN sameCard /\ sameShow
+                     ELSE IF what = "offset" THEN sameCard ELSE sameShow IN
        IF card[i].st \notin {"on", "off"}
        THEN UNCHANGED <<move, staleMove, twice>>                       \* 404
        ELSE IF LocationChecked /\ ~edit.sent
        THEN IF VersionRequired \/ i \in Moving
             THEN UNCHANGED <<move, staleMove, twice>>                  \* 409, nothing saved
             ELSE /\ move' = opened                                     \* nothing to compare
-                 /\ staleMove' = (staleMove \/ card[i].ver # edit.ver)
+                 /\ staleMove' = (staleMove \/ ~(sameCard /\ sameShow))
                  /\ UNCHANGED twice
        ELSE IF LocationChecked
-       THEN IF card[i].ver = edit.ver /\ i \notin Moving
-            THEN move' = opened /\ UNCHANGED <<staleMove, twice>>
+       THEN IF passes /\ i \notin Moving
+            THEN /\ move' = opened
+                 /\ staleMove' = (staleMove \/ ~(sameCard /\ sameShow))
+                 /\ UNCHANGED twice
             ELSE UNCHANGED <<move, staleMove, twice>>                  \* 409, nothing saved
        ELSE /\ move' = opened
-            /\ staleMove' = (staleMove \/ card[i].ver # edit.ver)
+            /\ staleMove' = (staleMove \/ ~(sameCard /\ sameShow))
             /\ twice' = (twice \/ i \in Moving)
     /\ UNCHANGED <<card, nextId, page, req, cmd, wrong, oldTabDel>>
 
@@ -206,12 +224,12 @@ CommitMove ==
     /\ move.active /\ move.id \notin Busy /\ card[move.id].ver < MaxVer
     /\ card' = [card EXCEPT ![move.id].ver = @ + 1]
     /\ move' = [move EXCEPT !.active = FALSE]
-    /\ UNCHANGED <<nextId, page, req, cmd, wrong, oldTabDel, edit, staleMove, twice>>
+    /\ UNCHANGED <<nextId, page, req, cmd, wrong, oldTabDel, showMoved, edit, staleMove, twice>>
 
 Next ==
     \/ Open(TRUE) \/ Open(FALSE)
     \/ OpenEdit(TRUE) \/ OpenEdit(FALSE)
-    \/ EditLocation \/ CommitMove
+    \/ EditShow \/ EditLocation("offset") \/ EditLocation("title") \/ CommitMove
     \/ RefreshAdds
     \/ \E i \in Ids : Edit(i) \/ OtherDelete(i)
     \/ Confirm
@@ -226,7 +244,8 @@ NoUnseenCardDeleted == ~wrong
 (* A tab that sends no versions never deletes anything.                  *)
 OldTabNeverDeletes == ~oldTabDel
 
-(* A card edit moves the files only from the card state the popup showed. *)
+(* A card edit moves the files only from the state of the card and of its *)
+(* show that the popup showed.                                            *)
 MoveFromWhatWasSeen == ~staleMove
 
 (* A card's files move by one op at a time.                              *)

@@ -108,6 +108,9 @@ describe('helpers', () => {
     ['timeout', null, null, 'safe'],
     ['name_taken', 'a:0', 'delete', 'old_deleted'],
     ['source_dead', 'a:0', 'delete', 'old_maybe_deleted'],
+    ['source_lost', 'a:0', 'delete', 'old_deleted'],
+    ['downloader_error', 'a:0', 'delete', 'old_deleted'],
+    ['in_use_not_held', null, null, 'safe'],
     ['name_taken', 'VN1', 'trash', 'old_in_trash'],
   ] as const)(
     'says what became of the old file after %s with %s %s',

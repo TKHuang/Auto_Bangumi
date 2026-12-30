@@ -23,8 +23,10 @@ So a step may stop anywhere: what a lost answer did is what the next one
 observes. What is left to do is told by ``rename_status`` alone; ``renamed_at``
 is when the episode was first there to watch and is never cleared.
 
-Episode numbers are read from the names in the ``.torrent``. A torrent still
-downloading is moved, and named once it is complete.
+A release is of the episode whose slot it is in, whatever an edit, the owner
+or an older program put it there for; one in no slot yet is read from the
+names in the ``.torrent``. A torrent still downloading is moved, and named once
+it is complete.
 """
 
 from __future__ import annotations
@@ -131,7 +133,9 @@ class _Unit:
     rows: tuple[_Row, ...]
     """The rows that wait for it: more than one when cards of the show that
     want the same have the same torrent."""
-    assigned: Optional[str]
+    episode: Optional[str]
+    """The key of the episode slot it is in; its names tell while it is in
+    none."""
     official_name: Optional[str]
 
     @property
@@ -251,8 +255,9 @@ class RenamerService:
             for card in cards
         }
         settlers = await self.torrents.settlers({t.hash for t in due})
-        assigned = await self.slots.assigned_keys([row.torrent.id for row in settlers.values()])
-        officials = await self.slots.official_names([row.torrent.id for row in settlers.values()])
+        releases = [row.torrent.id for row in settlers.values()]
+        known = await self.slots.slot_keys(releases, series_id, cards[0].season) if cards else {}
+        officials = await self.slots.official_names(releases)
         rows: dict[str, list[_Row]] = defaultdict(list)
         shared: list[_Row] = []
         for t in due:
@@ -266,7 +271,7 @@ class RenamerService:
                 shared.append(row)
         units = tuple(
             _Unit(info_hash, by_id[settlers[info_hash].torrent.bangumi_id], settlers[info_hash].torrent.id,
-                  tuple(waiting), assigned.get(settlers[info_hash].torrent.id),
+                  tuple(waiting), known.get(settlers[info_hash].torrent.id),
                   officials.get(settlers[info_hash].torrent.id))
             for info_hash, waiting in rows.items()
         )
@@ -388,7 +393,7 @@ class RenamerService:
                         logger.warning("[Settle] The names in the torrent of %s cannot be read: %s", unit.name, e)
                         names[unit.hash] = TorrentNames(error=RenameError.UNPARSED)
                         continue
-                names[unit.hash] = name_files(_original_names[unit.hash], unit.name, unit.card.rule, unit.assigned)
+                names[unit.hash] = name_files(_original_names[unit.hash], unit.name, unit.card.rule, unit.episode)
         return names
 
     async def _plan_versions(

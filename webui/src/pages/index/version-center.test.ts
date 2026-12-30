@@ -153,7 +153,7 @@ describe('version center', () => {
     expect(auto).toContain('旧文件在 PikPak 回收站');
     const failed = wrapper.get('[data-testid="swap-2"]').text();
     expect(failed).toContain('失败');
-    expect(failed).toContain('种子已失效');
+    expect(failed).toContain('文件已经不在这部番的文件夹里');
     expect(failed).toContain('没有删除任何文件');
     expect(wrapper.get('.vc-stats').text()).not.toContain('回收站');
     expect(

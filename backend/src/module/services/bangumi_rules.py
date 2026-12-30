@@ -17,6 +17,7 @@ from module.domain.models.bangumi import Bangumi
 from module.domain.value_objects import ResponseModel
 from module.models.bangumi import BangumiRead, BangumiUpdate
 from module.repositories.bangumi import BangumiPatch, BangumiRepository, SeriesPatch
+from module.repositories.episode_version import EpisodeVersionRepository
 from module.repositories.torrent import TorrentRepository
 from module.services import shown as shown_check
 from module.services.download_removal import (
@@ -30,6 +31,7 @@ from module.services.download_removal import (
     removing,
 )
 from module.services.downloader.factory import create_downloader
+from module.services.episode_slots import seat_show
 from module.services.ledger_runtime import ledger_drive, ledger_enabled
 from module.services.relocate import Edit, RelocateService
 from module.services.show_edit import edit_show
@@ -59,17 +61,19 @@ def _conflict(msg_en: str, msg_zh: str) -> ResponseModel:
 
 
 def _is_stale(
-    row, data: BangumiUpdate, changes_bangumi: bool, changes_series: bool
+    row, data: BangumiUpdate, changes_bangumi: bool, changes_series: bool, edits_files: bool
 ) -> bool:
-    """True when the request changes a row whose version the client sent
-    and that row has moved past it. A version counts only when the request
-    changes its row: the bangumi columns, or the Series (title, season,
-    year, poster) that other subtitle groups share. A request that changes
-    nothing loses nothing, so it is never stale."""
-    if changes_bangumi and data.version is not None and data.version != row.version:
+    """True when the request changes something the page showed at an older
+    version than the client sent. The folder and the names of the files come
+    from the card and from the Series (title, season, year) together, so an
+    edit of them answers both. Any other change counts the version of the row
+    it writes: the bangumi columns, or the Series that other subtitle groups
+    share. A request that changes nothing loses nothing, so it is never
+    stale."""
+    if (changes_bangumi or edits_files) and data.version is not None and data.version != row.version:
         return True
     return (
-        changes_series
+        (changes_series or edits_files)
         and data.series_version is not None
         and data.series_version != row.series.version
     )
@@ -205,9 +209,9 @@ async def _update_rule(
     location = _new_location(row, data)
     columns = _bangumi_changes(row, data)
     series_fields = _series_changes(row, data)
-    if _is_stale(row, data, bool(columns), bool(series_fields)):
-        return _changed_elsewhere(), False
     edits_files = location is not None or "offset" in columns
+    if _is_stale(row, data, bool(columns), bool(series_fields), edits_files):
+        return _changed_elsewhere(), False
     if (data.version is None and _REBINDS & set(columns)) or (
             edits_files and (data.version is None or data.series_version is None)):
         # Rebinding a card to another feed, or moving and renaming the files
@@ -534,7 +538,8 @@ async def retrigger_rename(
     session: AsyncSession, bangumi_id: int, wake: Callable[[], None] | None = None
 ) -> ResponseModel:
     """The settle looks at every file of the card again and puts right what
-    is not where and called what the rule says (``wake`` runs it soon).
+    is not where and called what the rule says (``wake`` runs it soon), after
+    each release of the show is in the one slot of its episode (``seat_show``).
     Refused with PikPak: the ledger names a file when it places it and never
     sets a cleared status again, so its done episodes would count as
     unfinished."""
@@ -551,7 +556,13 @@ async def retrigger_rename(
         if row is None:
             return _not_found(bangumi_id)
         title = row.title
-        waiting = await TorrentRepository(session).ask_to_settle([bangumi_id])
+        cards = [bangumi_id]
+        method = settings.bangumi_manage.rename_method
+        slots = EpisodeVersionRepository(session)
+        # A switch past ``requested`` goes on by the names and keys of now.
+        if not await slots.swap_changed_files([row.series_id]) and await seat_show(session, row.series, method):
+            cards = [c.id for c in await BangumiRepository(session).list_by_series(row.series_id, include_deleted=True)]
+        waiting = await TorrentRepository(session).ask_to_settle(cards)
         await session.commit()
     if waiting and wake is not None:
         wake()

@@ -92,6 +92,12 @@ def test_names_come_from_the_release_groups_names_with_the_offset():
     assert (named.videos, named.error) == ((0,), None)
 
 
+def test_the_offset_leaves_the_specials_of_a_pack():
+    files = {0: "P/[G] Show - 13.mkv", 1: "P/[G] Show - 13.sc.ass", 2: "P/[G] Show - SP01.mkv", 3: "P/[G] Show - SP01.sc.ass"}
+    named = name_files(files, None, NamingRule("Show", 1, -12, "advance"))
+    assert named.names == {0: "Show S01E01.mkv", 1: "Show S01E01.zh.ass", 2: "Show SP 01.mkv", 3: "Show SP 01.zh.ass"}
+
+
 def test_two_cuts_of_one_episode_keep_the_label_of_their_group():
     files = {0: "[G] Show [01] 【Uncut】.mkv", 1: "[G] Show [01] 【TV】.mkv", 2: "[G] Show [02].mkv"}
     pack = {i: f"[G] Show [01]/{name}" for i, name in files.items()}
@@ -141,9 +147,10 @@ def test_a_torrent_that_gets_no_name_says_why(files, offset, error):
     assert (named.names, named.error) == ({}, error)
 
 
-def test_the_episode_the_owner_said_it_is_wins_over_its_names():
+@pytest.mark.parametrize("offset", [12, -1])
+def test_the_episode_it_is_known_to_be_wins_over_its_names(offset):
     files = {0: "P/[G] Show - 01.mkv", 1: "P/[G] Show - 01.sc.ass"}
-    named = name_files(files, None, NamingRule("Show", 1, 12, "advance"), assigned="E05")
+    named = name_files(files, None, NamingRule("Show", 1, offset, "advance"), known="E05")
     assert named.names == {0: "Show S01E05.mkv", 1: "Show S01E05.zh.ass"}
 
 

@@ -1,6 +1,9 @@
 """One reading of an episode and its official name for every caller."""
 
+import pytest
+
 from module.domain.episode_naming import (
+    apply_offset,
     is_slot_key,
     official_stem,
     read_episode,
@@ -8,12 +11,29 @@ from module.domain.episode_naming import (
     split_slot_key,
     with_slot_key,
 )
+from module.domain.relocate import shift_key
 
 NAME = "[Group] Show - 03 [1080p]"
 
 
 def test_offset_shifts_the_episode():
     assert slot_key_of(read_episode(f"{NAME}.mp4", (NAME,), 1, 2)) == "E05"
+
+
+@pytest.mark.parametrize("kind", ["SP", "OVA", "OAD"])
+@pytest.mark.parametrize("offset", [-12, 1, 12])
+def test_an_offset_leaves_a_special_in_its_name_as_in_its_slot(kind, offset):
+    """The two counted apart once, and an edit deleted a pinned special."""
+    name = f"[Group] Show {kind} 01 [1080p]"
+    ep = read_episode(f"{name}.mkv", (name,), 1, offset)
+    assert slot_key_of(ep) == shift_key(f"{kind}01", offset) == f"{kind}01"
+
+
+@pytest.mark.parametrize("number, offset", [(13, -12), (1, 12), (6.5, 1), (3, -3), (3, -5)])
+def test_a_name_and_a_slot_count_a_regular_episode_alike(number, offset):
+    ep = read_episode(f"{NAME}.mkv", (NAME,), 1, 0).model_copy(update={"episode": number})
+    counted = apply_offset(ep.model_copy(), offset)
+    assert (slot_key_of(counted) if counted else None) == shift_key(slot_key_of(ep), offset)
 
 
 def test_offset_below_one_reads_no_episode():

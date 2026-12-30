@@ -60,10 +60,11 @@ from module.domain.editions import (
     names_both_editions,
     own_kind,
 )
+from module.domain.episode_naming import offset_number
 from module.domain.ledger_states import REQUIRED_KINDS, AttemptProblem, FileKind
 from module.domain.media_types import known_extension, subtitle_suffix
 from module.domain.torrent_manifest import Manifest, ManifestFile
-from module.domain.value_objects import sanitize_path_component
+from module.domain.value_objects import EpisodeType, sanitize_path_component
 
 
 @dataclass(frozen=True)
@@ -79,6 +80,17 @@ class Special:
 
 
 Episode = Union[int, float, Special]
+
+
+def counted(episode: Episode, offset: int) -> tuple[Optional[float], Optional[EpisodeType]]:
+    """The number and the kind of ``episode`` with the rule's offset counted
+    in (``offset_number``); no number when a regular episode is 0 or below."""
+    if isinstance(episode, Special):
+        kind = EpisodeType(episode.kind)
+        return offset_number(episode.number, kind, offset), kind
+    return offset_number(episode, None, offset) or None, None
+
+
 Parse = Callable[[str], Optional[tuple[int, Episode]]]
 
 _BATCH = re.compile(r"(?<![\w.])\d{1,4}\s*[-~～]\s*\d{1,4}(?![\w.])|合集|全集|batch", re.IGNORECASE)

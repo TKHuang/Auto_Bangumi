@@ -48,6 +48,13 @@ const stage = computed(() =>
   slot.value.swap ? swapStage(slot.value.swap.step) : 1
 );
 const failed = computed(() => slot.value.swap?.step === 'failed');
+/** A version whose file is gone has to be downloaded again first. */
+const canRetry = computed(() => {
+  const target = detail.value?.members.find(
+    (m) => m.member_id === currentSwap.value?.to_member_id
+  );
+  return target?.file_state !== 'missing' && target?.file_state !== 'trashed';
+});
 const pinnedMember = computed(
   () => detail.value?.members.find((m) => m.is_pinned) ?? null
 );
@@ -334,6 +341,7 @@ onBeforeUnmount(() => {
         }}
       </div>
       <button
+        v-if="canRetry"
         type="button"
         class="vs-btn vs-btn--primary vs-btn--small"
         data-testid="swap-retry"

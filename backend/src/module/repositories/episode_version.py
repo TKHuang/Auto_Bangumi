@@ -25,6 +25,7 @@ from module.domain.episode_versions import (
 from module.domain.models.bangumi import Bangumi
 from module.domain.models.episode_version import (
     FINISHED_SWAP_STEPS,
+    GONE_FILE_STATES,
     EpisodeSlot,
     MemberFileState,
     SlotMember,
@@ -33,6 +34,7 @@ from module.domain.models.episode_version import (
     VersionSwap,
 )
 from module.domain.models.torrent import Torrent, TorrentState
+from module.domain.release_seats import Seat, SeatedSlot
 from module.repositories.batching import in_chunks
 
 _INSERT_CHUNK = 500
@@ -374,7 +376,7 @@ class EpisodeVersionRepository:
         values: dict = {"file_state": state}
         if file_size is not None:
             values["file_size"] = file_size
-        if state in (MemberFileState.TRASHED, MemberFileState.MISSING):
+        if state in GONE_FILE_STATES:
             values["cloud_file_id"] = None
         elif cloud_file_id is not None:
             values["cloud_file_id"] = cloud_file_id
@@ -611,6 +613,20 @@ class EpisodeVersionRepository:
             .limit(1))
         return result.first() is not None
 
+    async def slot_keys(self, torrent_ids: Collection[int], series_id: int, season: int) -> dict[int, str]:
+        """The episode of each torrent that is a release of one of this
+        season. One in several, as older programs left some, is absent."""
+        found: dict[int, set[str]] = {}
+        for chunk in in_chunks(torrent_ids):
+            result = await self.session.execute(
+                select(SlotMember.torrent_id, EpisodeSlot.episode_key)
+                .join(EpisodeSlot, EpisodeSlot.id == SlotMember.slot_id)
+                .where(SlotMember.torrent_id.in_(chunk), EpisodeSlot.series_id == series_id,
+                       EpisodeSlot.season == season))
+            for torrent_id, key in result.all():
+                found.setdefault(torrent_id, set()).add(key)
+        return {torrent_id: next(iter(keys)) for torrent_id, keys in found.items() if len(keys) == 1}
+
     async def assigned_keys(self, torrent_ids: Collection[int]) -> dict[int, str]:
         """The episode the owner said each torrent is, for those they put in
         its slot themselves: its names read as another one."""
@@ -623,6 +639,16 @@ class EpisodeVersionRepository:
                 .where(SlotMember.torrent_id.in_(chunk), VersionSwap.trigger == SwapTrigger.MANUAL_ASSIGN)
             )
             found.update((torrent_id, key) for torrent_id, key in result.all())
+        return found
+
+    async def names_and_offsets(self, torrent_ids: Collection[int]) -> dict[int, tuple[str, int]]:
+        """The name of each torrent that has a card, with the card's offset."""
+        found: dict[int, tuple[str, int]] = {}
+        for chunk in in_chunks(torrent_ids):
+            result = await self.session.execute(
+                select(Torrent.id, Torrent.name, Bangumi.offset)
+                .join(Bangumi, Bangumi.id == Torrent.bangumi_id).where(Torrent.id.in_(chunk)))
+            found.update((torrent_id, (name, offset or 0)) for torrent_id, name, offset in result.all())
         return found
 
     async def official_names(self, torrent_ids: Collection[int]) -> dict[int, str]:
@@ -687,23 +713,67 @@ class EpisodeVersionRepository:
             await self._take_out(list((await self.session.execute(
                 select(SlotMember.id).where(SlotMember.torrent_id.in_(chunk)))).scalars()))
 
-    async def leave_former_slots(self, series_id: int) -> None:
-        """A release is of one episode. Edits before slots were re-keyed put
-        it in a new slot and left it in the old one too: it leaves those."""
-        rows = await self.session.execute(
-            select(SlotMember.id, SlotMember.torrent_id)
+    async def seated_slots(self, series_id: int) -> list[SeatedSlot]:
+        """The slots of a show with the releases in each; none for a show
+        with files of the ledger, which seats its own."""
+        slots = (await self.session.execute(
+            select(EpisodeSlot.id, EpisodeSlot.season, EpisodeSlot.episode_key, EpisodeSlot.active_member_id,
+                   EpisodeSlot.pinned_member_id, EpisodeSlot.lineage_member_id, EpisodeSlot.official_name)
+            .where(EpisodeSlot.series_id == series_id).order_by(EpisodeSlot.id))).all()
+        members = (await self.session.execute(
+            select(SlotMember.id, SlotMember.slot_id, SlotMember.torrent_id, SlotMember.hold_reason,
+                   SlotMember.file_state, SlotMember.file_path)
             .join(EpisodeSlot, EpisodeSlot.id == SlotMember.slot_id)
-            .where(EpisodeSlot.series_id == series_id, SlotMember.torrent_id.is_not(None),
-                   SlotMember.file_path == "")
-            .order_by(SlotMember.id)
-        )
-        latest: dict[int, int] = {}
-        former: list[int] = []
-        for member_id, torrent_id in rows.all():
-            if torrent_id in latest:
-                former.append(latest[torrent_id])
-            latest[torrent_id] = member_id
-        await self._take_out(former)
+            .where(EpisodeSlot.series_id == series_id).order_by(SlotMember.id))).all()
+        if any(member.torrent_id is None or member.file_path for member in members):
+            return []
+        seats: dict[int, list[Seat]] = {}
+        for member in members:
+            seats.setdefault(member.slot_id, []).append(Seat(
+                member.id, member.torrent_id, member.hold_reason, member.file_state in GONE_FILE_STATES))
+        return [SeatedSlot(*slot, seats=tuple(seats.get(slot.id, ()))) for slot in slots]
+
+    async def reseat(self, before: list[SeatedSlot], after: list[SeatedSlot]) -> None:
+        """Turn the slots ``before`` into ``after`` (``seat_releases``). A
+        slot of ``before`` that is not in ``after`` goes, and its past
+        switches go on with the slot its releases moved to."""
+        plain = {"synchronize_session": False}
+        was = {seat.member_id: slot.slot_id for slot in before for seat in slot.seats}
+        kept = {seat.member_id: (slot.slot_id, seat) for slot in after for seat in slot.seats}
+        old = {slot.slot_id: slot for slot in before}
+        holds = {seat.member_id: seat.hold for slot in before for seat in slot.seats}
+        joins = {was[member]: slot for member, (slot, _) in kept.items() if was[member] != slot}
+        for slot_id, into in joins.items():
+            # Nothing was touched yet: a switch past that refuses the edit.
+            await self.session.execute(
+                update(VersionSwap)
+                .where(VersionSwap.slot_id == slot_id, VersionSwap.step.not_in(FINISHED_SWAP_STEPS))
+                .values(step=SwapStep.CANCELLED, finished_at=datetime.now(timezone.utc)).execution_options(**plain))
+            await self.session.execute(
+                update(VersionSwap).where(VersionSwap.slot_id == slot_id).values(slot_id=into)
+                .execution_options(**plain))
+        await self._take_out([member for member in was if member not in kept])
+        for member, (slot_id, seat) in kept.items():
+            if was[member] != slot_id or holds[member] != seat.hold:
+                await self.session.execute(
+                    update(SlotMember).where(SlotMember.id == member)
+                    .values(slot_id=slot_id, hold_reason=seat.hold,
+                            **({} if seat.hold is not None else {"hold_detail": None}),
+                            version=SlotMember.version + 1)
+                    .execution_options(**plain))
+        gone = [slot_id for slot_id in old if all(slot.slot_id != slot_id for slot in after)]
+        await self.session.execute(delete(VersionSwap).where(VersionSwap.slot_id.in_(gone)).execution_options(**plain))
+        await self.session.execute(delete(EpisodeSlot).where(EpisodeSlot.id.in_(gone)).execution_options(**plain))
+        for slot in after:
+            if slot != old[slot.slot_id]:
+                await self.session.execute(
+                    update(EpisodeSlot).where(EpisodeSlot.id == slot.slot_id)
+                    .values(active_member_id=slot.active, pinned_member_id=slot.pinned,
+                            lineage_member_id=slot.lineage, version=EpisodeSlot.version + 1)
+                    .execution_options(**plain))
+        await self.rekey([
+            (slot.slot_id, slot.season, slot.key, slot.name)
+            for slot in after if slot.place != old[slot.slot_id].place])
 
     async def _take_out(self, member_ids: list[int]) -> None:
         """Delete members with the swaps to them, and each slot left without

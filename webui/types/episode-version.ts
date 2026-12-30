@@ -52,6 +52,9 @@ export type MemberFileState = 'pending' | 'ready' | 'trashed' | 'missing';
 
 export type SwapErrorCode =
   | 'source_dead'
+  | 'source_lost'
+  | 'in_use_not_held'
+  | 'in_use_not_in_place'
   | 'timeout'
   | 'verify_mismatch'
   | 'retire_refused'

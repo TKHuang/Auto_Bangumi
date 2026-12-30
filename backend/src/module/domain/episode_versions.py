@@ -465,6 +465,8 @@ def decide(
             f"檔名讀成第 {_number_text(candidate.file_episode)} 集",
         )
     active = slot.active
+    if active is None and slot.pinned_member_id == candidate.member_id:
+        return Place(candidate.member_id)
     if slot.pinned_member_id is not None:
         if active is not None and _line_mismatch_with(slot, candidate) is None and _size_anomaly(candidate, active):
             return _size_hold(candidate)

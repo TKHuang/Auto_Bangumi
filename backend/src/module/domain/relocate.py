@@ -15,7 +15,12 @@ from dataclasses import asdict, dataclass, field, replace
 from typing import Any, Optional
 
 from module.domain.editions import VERSIONS_DIR
-from module.domain.episode_naming import official_stem, split_slot_key, with_slot_key
+from module.domain.episode_naming import (
+    official_stem,
+    offset_number,
+    split_slot_key,
+    with_slot_key,
+)
 from module.domain.episode_versions import episode_slot_key
 from module.domain.ledger_plan import (
     LedgerFile,
@@ -33,7 +38,7 @@ from module.domain.ledger_states import (
     StepAction,
 )
 from module.domain.media_types import known_extension, media_extension, subtitle_suffix
-from module.domain.value_objects import EpisodeFile
+from module.domain.value_objects import EpisodeFile, EpisodeType
 
 
 @dataclass(frozen=True)
@@ -140,16 +145,17 @@ def _place(raw: dict[str, Any]) -> Place:
 # Keys and names
 
 def shift_key(key: str, delta: int) -> Optional[str]:
-    """The key of a regular episode ``delta`` further (``E12`` and -11 is
-    ``E01``, ``E06.5`` and +1 is ``E07.5``); a special, an OVA, an OAD or
-    ``MOVIE`` keeps its key. None when the episode would be 0 or below."""
+    """The key an episode has when its rule's offset changes by ``delta``
+    (``offset_number``): ``E12`` and -11 is ``E01``, ``E06.5`` and +1 is
+    ``E07.5``, ``SP01`` and ``MOVIE`` keep theirs. None when the episode
+    would be 0 or below."""
     found = split_slot_key(key)
-    if found is None or found[0] != "E" or delta == 0:
+    if found is None:
         return key
-    shifted = found[1] + delta
-    if shifted <= 0:
-        return None
-    return episode_slot_key(shifted)
+    prefix, number = found
+    kind = None if prefix == "E" else EpisodeType(prefix)
+    shifted = offset_number(number, kind, delta)
+    return None if shifted is None else episode_slot_key(shifted, kind)
 
 
 def slot_name(title: str, season: int, key: str) -> str:

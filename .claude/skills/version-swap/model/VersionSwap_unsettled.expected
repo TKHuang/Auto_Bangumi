@@ -1,0 +1,4 @@
+# Before the fix in _requested: the settle had given up on the file in use
+# (qBittorrent no longer had it), and the swap waited for it for ever.
+AlwaysEnds fail
+DownloadBeforeDelete pass

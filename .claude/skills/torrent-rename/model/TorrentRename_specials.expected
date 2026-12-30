@@ -1,0 +1,5 @@
+# Before the fix in apply_offset: the names moved a special by the offset, its
+# episode slot did not. A version swap of SP01 then found the file it replaces
+# under no name, and the pinned one was deleted.
+DoneNamedForTheRule fail
+DoneInTheFolder pass

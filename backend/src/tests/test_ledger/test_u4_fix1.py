@@ -21,6 +21,7 @@ from __future__ import annotations
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
+from sqlalchemy import update
 
 from module.concurrency.mutation import checked_entry, downloader_lane
 from module.conf import settings
@@ -31,6 +32,7 @@ from module.domain.ledger_states import (
     Placement,
     StepState,
 )
+from module.domain.models.bangumi import Bangumi
 from module.domain.models.torrent import RenameStatus
 from module.domain.stop_record import (
     MOVED_ELSEWHERE,
@@ -116,6 +118,16 @@ async def test_a_special_never_takes_the_regular_episode_slot(td):
     result = await td.tidy_attempt(await td.complete(regular, {EP1: 700}))
     assert set(await td.slots()) == {"SP01", "E01"}
     assert result.waiting_slots == []
+    assert td.names(SEASON) == ["Show S01E01.mkv", "Show SP 01.mkv"]
+
+
+async def test_the_offset_counts_the_regular_episodes_and_no_special(td):
+    for name, size in (("[A] Show - 13 [1080p].mkv", 700), ("[A] Show SP 01 [1080p].mkv", 800)):
+        torrent = await td.torrent(name, length=size, salt=name)
+        await td.session.execute(update(Bangumi).values(offset=-12))
+        await td.session.commit()
+        await td.tidy_attempt(await td.complete(torrent, {name: size}))
+    assert set(await td.slots()) == {"E01", "SP01"}
     assert td.names(SEASON) == ["Show S01E01.mkv", "Show SP 01.mkv"]
 
 

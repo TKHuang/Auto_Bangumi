@@ -3,6 +3,7 @@ DecidedBeforeGone pass
 TwoTicksFinish pass
 TrueAnswer pass
 KeepsTheOneInUse pass
+NeverTheOnlyFile pass
 KeepsSharedTorrent pass
 NotPickedUp pass
 NeverDone fail

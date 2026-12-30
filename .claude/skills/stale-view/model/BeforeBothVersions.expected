@@ -1,0 +1,8 @@
+# Before the fix in _is_stale: an edit checked only the version of the row it
+# wrote, so a new offset was applied to a season the popup did not show, and a
+# new title to files under another offset.
+TypeOK pass
+NoUnseenCardDeleted pass
+OldTabNeverDeletes pass
+MoveFromWhatWasSeen fail
+OneMoveAtATime pass

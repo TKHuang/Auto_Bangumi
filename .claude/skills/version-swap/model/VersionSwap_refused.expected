@@ -1,0 +1,4 @@
+# Before the fix: a delete or a rename qBittorrent answers and never does was
+# tried again without end.
+AlwaysEnds fail
+FailedKeepsTheOld pass

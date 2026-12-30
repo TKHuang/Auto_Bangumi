@@ -1,0 +1,5 @@
+# Before the fix in _put_away: the look did not have to see the file in use.
+# Its card was disabled with its files, and the held release that was put
+# away was the only file the episode had.
+NeverTheOnlyFile fail
+DecidedBeforeGone pass

@@ -34,7 +34,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from module.concurrency.mutation import downloader_lane, serialized
 from module.domain.episode_versions import episode_slot_key
-from module.domain.file_classify import AttemptFile, Special, named_episodes
+from module.domain.file_classify import AttemptFile, counted, named_episodes
 from module.domain.ledger_states import (
     AttemptState,
     FileKind,
@@ -54,7 +54,6 @@ from module.domain.models.ledger import (
 )
 from module.domain.models.series import Series
 from module.domain.models.torrent import Torrent
-from module.domain.value_objects import EpisodeType
 from module.repositories.batching import in_chunks
 from module.repositories.ledger import LedgerWriteLost
 from module.services.attempt_note import InventoryNote
@@ -179,9 +178,8 @@ def _episode(entry: Optional[ManifestEntry], release: str, offset: int) -> Optio
     if len(named) != 1:
         return None
     (episode,) = named
-    if isinstance(episode, Special):
-        return episode_label(episode_slot_key(float(episode.number), EpisodeType(episode.kind)))
-    return episode_label(episode_slot_key(float(episode + offset), None))
+    number, kind = counted(episode, offset)
+    return None if number is None else episode_label(episode_slot_key(number, kind))
 
 
 @dataclass

@@ -11,3 +11,6 @@ NeverNameTaken fail
 NeverLostAfterRetire fail
 DoneRetiresTheOld pass
 KeepsSharedFile pass
+InUseIsThere pass
+AlwaysEnds pass
+NeverFilledAfterFailure fail

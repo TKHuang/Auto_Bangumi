@@ -2,7 +2,9 @@ const place = (v) => {
   if (v.moving !== 0) return "搬移中";
   if (v.folder !== v.title) return "還在舊資料夾";
   if (v.file[1] === 0) return "原始檔名";
-  if (v.file[1] !== v.title || v.file[2] !== v.offset) return "舊規則的檔名";
+  // 特別篇不受偏移影響。
+  const number = v.special ? 0 : v.offset;
+  if (v.file[1] !== v.title || v.file[2] !== number) return "舊規則的檔名";
   return "資料夾和檔名都符合規則";
 };
 const statusLabel = {

@@ -1,0 +1,5 @@
+# Before the fix in _fail: a swap that failed after the retire left the old
+# release, whose file was deleted, as the one in use.
+InUseIsThere fail
+OneActiveNamed fail
+AlwaysEnds pass

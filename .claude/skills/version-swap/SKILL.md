@@ -7,7 +7,9 @@ description: "Model-check (TLA+) one version swap of an episode slot, with a cra
 
 Only qBittorrent runs swaps. It switches only to a release whose file is in the Season folder, and it deletes for good, so the recycle-bin path (`trash`) runs only against the tests' fake cloud today. The code as it is runs in `VersionSwap.cfg`; each other config turns off one rule by one constant and shows what it is for.
 
-`model-keep/` (`KeepCurrent.tla`) is the owner's "keep the current one": the turn that puts the other release away and writes its delete, then the finisher. `OldKeep.cfg` is the code that deleted first.
+Past `requested` a swap locks its show, so `AlwaysEnds` says it can always go on or end; a new wait past `requested` needs its own end there. `InUseIsThere` says an episode never calls a deleted file the one in use.
+
+`model-keep/` (`KeepCurrent.tla`) is the owner's "keep the current one": the turn that puts the other release away and writes its delete, then the finisher. `OldKeep.cfg` is the code that deleted first, `Blind.cfg` the code that did not ask whether the file in use is there.
 
 ## Keeping the model true
 
@@ -20,5 +22,6 @@ Only qBittorrent runs swaps. It switches only to a release whose file is in the 
 - The retry of a failed swap: it is a new swap, which `StNotOwner` covers.
 - How the settle moves and names the files after an edit (`torrent-rename`); here it is one step, `Settles`.
 - A merge or undo during a swap: it is refused past `requested`, as an edit is.
+- A qBittorrent that does not answer: it ends no swap (`test_swap_ends.py`).
 - Covered by `test_version_swap.py` instead: subtitles, a release gone from the Season folder before the swap starts, rows left `fetching` or `staged` outside the Season folder, a disabled rule of either release, and a file of another extension under the official name.
 - Covered by `test_qbittorrent_single_files.py` instead: the delete-for-good branch of `retire_file`.

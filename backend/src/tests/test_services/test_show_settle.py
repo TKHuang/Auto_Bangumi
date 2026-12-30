@@ -2,25 +2,19 @@
 the files until they are there (``services/renamer.py``)."""
 
 import asyncio
-from contextlib import ExitStack
 from datetime import datetime
 from unittest.mock import MagicMock
 
 import pytest
-import pytest_asyncio
 from sqlalchemy import update
-from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_async_engine
 
-from module.concurrency import rename_lock as rename_lock_module
 from module.conf import settings
 from module.domain.models.bangumi import Bangumi
-from module.domain.models.base import Base
 from module.domain.models.episode_version import SwapStep, SwapTrigger, VersionSwap
 from module.domain.models.owed import DownloaderRemoval
 from module.domain.models.series import Series
 from module.domain.models.torrent import RenameStatus, Torrent
 from module.repositories.episode_version import EpisodeVersionRepository
-from module.scheduler.jobs import rename as rename_module
 from module.services import bangumi_rules, renamer
 from module.services.bangumi_merge import merge_and_commit, undo_and_commit
 from module.services.downloader.interface import RenameOutcome
@@ -31,40 +25,9 @@ from module.services.version_swap import (
     switch_rules,
     version_policy,
 )
-from tests.fake_qbittorrent import FakeClient
-from tests.show_rig import (
-    FOREIGN,
-    LIBRARY,
-    NAME,
-    Died,
-    ShowRig,
-    Unsteady,
-    adapter,
-    installed,
-)
+from tests.show_rig import FOREIGN, LIBRARY, NAME, Died
 
 DONE = ("done", None, None)
-
-
-@pytest_asyncio.fixture
-async def rig(tmp_path, monkeypatch):
-    engine = create_async_engine(f"sqlite+aiosqlite:///{tmp_path / 'ab.db'}")
-    async with engine.begin() as conn:
-        await conn.run_sync(Base.metadata.create_all)
-    maker = async_sessionmaker(engine, class_=AsyncSession, expire_on_commit=False)
-    client = FakeClient("5.1.4")
-    downloader = Unsteady(adapter(client))
-    monkeypatch.setattr(settings.downloader, "path", LIBRARY)
-    monkeypatch.setattr(settings.bangumi_manage, "rename_method", "advance")
-    monkeypatch.setattr(settings.bangumi_manage, "replaced_file_action", "delete")
-    monkeypatch.setattr(rename_lock_module, "_rename_lock", asyncio.Lock())
-    monkeypatch.setattr(rename_module, "_legacy_names_converged", True)
-    monkeypatch.setattr(bangumi_rules, "create_downloader", lambda _settings: downloader)
-    monkeypatch.setattr(renamer, "MOVE_WAIT", 0.0, raising=False)
-    with ExitStack() as stack:
-        installed(stack, maker, downloader)
-        yield ShowRig(maker, client, downloader)
-    await engine.dispose()
 
 
 async def ticks(rig, count=2):

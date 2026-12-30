@@ -468,6 +468,41 @@ describe('switching a version', () => {
     wrapper.unmount();
   });
 
+  it.each([
+    ['source_lost', 'missing', '重新下载任一个版本', false],
+    ['in_use_not_held', 'ready', '请先重新下载使用中的版本', true],
+    ['in_use_not_in_place', 'ready', '「未改名的文件」', true],
+  ] as const)(
+    'says what the owner can do after %s',
+    async (error_code, file_state, text, retries) => {
+      const failed = makeSlot({
+        state: error_code === 'source_lost' ? 'empty' : 'auto',
+        active: null,
+        swap: {
+          swap_id: 5,
+          step: 'failed',
+          trigger: 'auto_upgrade',
+          error_code,
+          error_detail: null,
+        },
+      });
+      const detail = makeDetail(failed, [
+        makeSwap({ step: 'failed', error_code, to_member_id: 2 }),
+      ]);
+      detail.members = detail.members.map((m) =>
+        m.member_id === 2 ? { ...m, file_state } : m
+      );
+      api.listEpisodes.mockResolvedValue([failed]);
+      api.getEpisode.mockResolvedValue(detail);
+      const wrapper = mountPanel();
+      await expandFirst(wrapper);
+
+      expect(wrapper.get('[data-testid="swap-failed"]').text()).toContain(text);
+      expect(wrapper.find('[data-testid="swap-retry"]').exists()).toBe(retries);
+      wrapper.unmount();
+    }
+  );
+
   it('says plainly when the downloader cannot do the switch', async () => {
     const failed = makeSlot({
       state: 'pinned_unfinished',
