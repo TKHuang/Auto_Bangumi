@@ -1,6 +1,7 @@
 """E2E tests for bangumi CRUD operations."""
 import pytest
 
+from module.scheduler.jobs.rename import rename_job
 from tests.shown_helpers import delete_card, delete_cards, disable_card, disable_cards
 from tests.test_e2e.conftest import (
     WILD_BOSS_RSS_URL,
@@ -687,7 +688,7 @@ class TestListedDisabledBangumiIsSafe:
         assert resp.status_code == 200
         mock_dl.torrents_delete.assert_not_awaited()
 
-    def test_disable_with_files_that_fails_leaves_the_rule_to_retry(
+    def test_disable_with_files_the_downloader_refuses_is_done_and_finished_by_a_tick(
         self, authed_client
     ):
         client, mock_dl, token = authed_client
@@ -695,14 +696,19 @@ class TestListedDisabledBangumiIsSafe:
         assert _sql("select count(*) from torrent where bangumi_id=1")[0][0] > 0
         mock_dl.torrents_delete.side_effect = RuntimeError("too frequent")
 
-        assert disable_card(client, 1, file=True).status_code >= 500
+        resp = disable_card(client, 1, file=True)
 
-        assert _sql("select deleted from bangumi where id=1") == [(0,)]
+        assert resp.status_code == 200
+        assert "has not confirmed yet" in resp.json()["msg_en"]
+        assert _sql("select deleted from bangumi where id=1") == [(1,)]
+        owed = {h for (h,) in _sql("select info_hash from downloader_removal")}
+        assert owed == {h for (h,) in _sql("select hash from torrent where bangumi_id=1")}
         mock_dl.torrents_delete.side_effect = None
         mock_dl.torrents_delete.reset_mock()
-        assert disable_card(client, 1, file=True).status_code == 200
+        mock_dl.held_hashes.return_value = owed
+        client.portal.call(rename_job)
         mock_dl.torrents_delete.assert_awaited_once()
-        assert _sql("select deleted from bangumi where id=1") == [(1,)]
+        assert _sql("select info_hash from downloader_removal") == []
 
     def test_update_does_not_enable_or_disable_a_rule(self, authed_client):
         client, mock_dl, token = authed_client

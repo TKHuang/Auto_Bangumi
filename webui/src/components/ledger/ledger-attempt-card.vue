@@ -35,7 +35,9 @@ const problem = computed(() => {
     : t('ledger.problem.unknown', { code: key });
 });
 /** PikPak no longer lists the task: ended (failed) or still waiting on files in its folder. */
-const taskGone = computed(() => props.attempt.problem === 'task_gone');
+const taskGone = computed(
+  () => props.attempt.problem === 'task_gone' && !props.attempt.unwanted
+);
 const running = computed(
   () => props.locked || props.reply?.phase === 'running'
 );
@@ -115,7 +117,20 @@ const unmatched = computed(
         {{ $t(failed ? 'ledger.state.failed' : 'ledger.state.waiting_you') }}
       </span>
     </header>
-    <div class="lg-note lg-note--warn">{{ problem }}</div>
+    <template v-if="attempt.unwanted">
+      <div class="lg-note lg-note--warn" data-testid="unwanted">
+        {{ $t('ledger.attempt.unwanted') }}
+      </div>
+      <div class="lg-note lg-note--guide">
+        {{ $t('ledger.attempt.unwanted_hint') }}
+      </div>
+    </template>
+    <div
+      v-if="attempt.problem || !attempt.unwanted"
+      class="lg-note lg-note--warn"
+    >
+      {{ problem }}
+    </div>
     <div
       v-if="attempt.duplicate_unverified"
       class="lg-note"

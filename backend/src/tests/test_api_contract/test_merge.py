@@ -8,6 +8,7 @@ from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
 from module.api.v1.merge import router as merge_router
+from module.services.bangumi_merge import MergeBusy
 
 # ---------------------------------------------------------------------------
 # Fixtures
@@ -296,7 +297,7 @@ class TestUndoMerge:
 
     @pytest.mark.asyncio
     async def test_a_running_swap_is_409_for_both_and_wakes_nothing(self, client):
-        why = ValueError("swap in flight: a version of an episode of these shows is being switched right now")
+        why = MergeBusy("swap in flight: a version of an episode of these shows is being switched right now")
         with patch("module.api.v1.merge.merge_and_commit", side_effect=why), \
              patch("module.api.v1.merge.undo_and_commit", side_effect=why), \
              patch("module.api.v1.merge.wake_after_edit") as wake:

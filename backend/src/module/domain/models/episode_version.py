@@ -193,8 +193,8 @@ class SlotMember(Base, TimestampMixin, VersionMixin):
 
     @property
     def file_gone(self) -> bool:
-        """Its file is no longer in the Season folder. No downloader
-        downloads it again, so nothing can switch to it."""
+        """Its file is no longer in the Season folder, so nothing can switch
+        to it until the owner downloads its torrent again."""
         return MemberFileState(self.file_state) in (MemberFileState.TRASHED, MemberFileState.MISSING)
 
 

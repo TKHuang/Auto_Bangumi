@@ -21,9 +21,8 @@ from module.models.bangumi import BangumiRead
 from module.repositories.bangumi import BangumiRepository
 from module.repositories.rss import RSSRepository
 from module.services.collector import RecreateRefused, SeasonCollectorService
+from module.services.download_removal import CardsHeld
 from module.services.downloader.factory import create_downloader
-from module.services.downloader.interface import DownloaderRefused
-from module.services.relocate import RelocatingRefused
 from module.services.rss_feeds import (
     FeedEdit,
     PreviewRejected,
@@ -146,12 +145,6 @@ async def enable_many_rss(rss_ids: list[int], session: AsyncSession = Depends(ge
     ))
 
 
-_FILES_NOT_DELETED = {
-    "msg_en": "The downloader did not confirm deleting the files; the RSS feed was kept. Try again.",
-    "msg_zh": "下载器未确认删除文件，已保留该 RSS 订阅。请重试。",
-}
-
-
 @router.get(
     path="/targets",
     response_model=dict,
@@ -195,21 +188,17 @@ async def delete_rss(
     session: AsyncSession = Depends(get_db_session),
 ):
     try:
-        deleted = await delete_feed(session, rss_id, file, shown)
-    except DownloaderRefused:
-        return JSONResponse(status_code=502, content=_FILES_NOT_DELETED)
-    except RelocatingRefused as refused:
-        return u_response(refused.answer)
-    if deleted:
-        return JSONResponse(
-            status_code=200,
-            content={"msg_en": "Delete RSS successfully.", "msg_zh": "删除 RSS 成功。"},
-        )
-    else:
+        left = await delete_feed(session, rss_id, file, shown)
+    except CardsHeld as held:
+        return u_response(held.answer)
+    if left is None:
         return JSONResponse(
             status_code=404,
             content={"msg_en": "Delete RSS failed.", "msg_zh": "删除 RSS 失败。"},
         )
+    return u_response(left.added_to(ResponseModel(
+        status=True, status_code=200, msg_en="Delete RSS successfully.", msg_zh="删除 RSS 成功。",
+    )))
 
 
 @router.post(
@@ -226,23 +215,12 @@ async def delete_many_rss(
 ):
     try:
         result = await delete_feeds(session, rss_ids, file, shown)
-    except RelocatingRefused as refused:
-        return u_response(refused.answer)
-    if result.kept:
-        return u_response(ResponseModel(
-            status=False, status_code=502,
-            msg_en=(
-                f"Deleted {result.deleted} RSS feeds; {result.kept} kept because the "
-                "downloader did not confirm deleting their files. Try again."
-            ),
-            msg_zh=(
-                f"已删除 {result.deleted} 个 RSS 订阅；{result.kept} 个因下载器未确认删除文件而保留，请重试。"
-            ),
-        ))
-    return u_response(ResponseModel(
+    except CardsHeld as held:
+        return u_response(held.answer)
+    return u_response(result.left.added_to(ResponseModel(
         status=True, status_code=200,
         msg_en=f"Deleted {result.deleted} RSS feeds.", msg_zh=f"已删除 {result.deleted} 个 RSS 订阅。",
-    ))
+    )))
 
 
 @router.patch(

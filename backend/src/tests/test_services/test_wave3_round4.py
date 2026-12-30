@@ -19,6 +19,7 @@ from sqlalchemy import select
 from module.concurrency.mutation import checked_entry, mutation, serialized
 from module.concurrency.rss_lock import shared_rss_locks
 from module.domain.models.bangumi import Bangumi
+from module.domain.models.owed import DownloaderRemoval
 from module.domain.models.rss import RSSItem
 from module.domain.models.torrent import Torrent
 from module.mikan.parser import MikanRef, build_canonical_bangumi_url
@@ -436,7 +437,7 @@ async def test_g7_a_redownload_never_deletes_a_task_another_card_shares(db_sessi
     assert (await db_session.execute(select(Torrent).where(Torrent.bangumi_id == 2))).scalar_one()
 
 
-async def test_g7_a_recreate_the_downloader_refused_keeps_the_old_cards(db_session, downloader):
+async def test_g7_a_recreate_the_downloader_refused_deletes_the_old_files_later(db_session, downloader):
     from module.services.collector import SeasonCollectorService
 
     await _feed(db_session, 1, SINGLE, aggregate=False)
@@ -444,13 +445,13 @@ async def test_g7_a_recreate_the_downloader_refused_keeps_the_old_cards(db_sessi
     await db_session.commit()
     downloader.torrents_delete.return_value = False
 
-    with pytest.raises(Exception) as refused:
-        await SeasonCollectorService.subscribe(db_session, downloader, 1, [], partial=True, delete_files=True, expect=await page_choice(db_session, 1))
+    done = await SeasonCollectorService.subscribe(db_session, downloader, 1, [], partial=True, delete_files=True, expect=await page_choice(db_session, 1))
 
-    assert getattr(refused.value, "status_code", None) == 502
-    assert await _bangumi(db_session, 1) is not None
+    assert done.left.torrents == 1
+    assert await _bangumi(db_session, 1) is None
     db_session.expire_all()
-    assert (await db_session.execute(select(Torrent).where(Torrent.bangumi_id == 1))).scalars().all()
+    [owed] = (await db_session.execute(select(DownloaderRemoval))).scalars()
+    assert owed.info_hash == "a" * 40
 
 
 # ---------------------------------- G8: a resolve of a row another feed queued

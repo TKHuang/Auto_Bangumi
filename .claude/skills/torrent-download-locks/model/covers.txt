@@ -5,3 +5,6 @@ backend/src/module/services/bangumi_merge.py
 backend/src/module/services/download_submit.py
 backend/src/module/api/v1/merge.py
 backend/src/module/repositories/torrent.py
+backend/src/module/services/download_removal.py
+backend/src/module/scheduler/jobs/rename.py
+backend/src/module/domain/models/owed.py

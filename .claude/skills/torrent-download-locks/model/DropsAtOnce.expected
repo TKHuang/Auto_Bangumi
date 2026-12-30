@@ -1,0 +1,4 @@
+# A removal that takes "not held" for "gone": the torrent qBittorrent was
+# still fetching shows up afterwards, and nothing deletes it.
+TypeOK pass
+RemovedOrStillOwed fail

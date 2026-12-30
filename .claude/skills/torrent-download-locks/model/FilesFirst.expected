@@ -1,0 +1,5 @@
+# The code before: the files went before the write that turned the card off,
+# and that write left the rows recorded as downloaded. A crash in between, or
+# enabling the card again, left episodes counted as downloaded with no torrent.
+TypeOK pass
+DownloadedMeansInDownloader fail

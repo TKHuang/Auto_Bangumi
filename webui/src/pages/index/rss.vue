@@ -10,7 +10,7 @@ definePage({
   name: 'RSS',
 });
 
-const { t } = useMyI18n();
+const { t, returnUserLangMsg } = useMyI18n();
 const { isMobile } = useBreakpointQuery();
 const rssStore = useRSSStore();
 const { rss, selectedRSS, pendingCounts } = storeToRefs(rssStore);
@@ -217,8 +217,12 @@ async function executeDelete(deleteFile: boolean) {
   try {
     if (deleteDialog.mode === 'single' && deleteDialog.target) {
       try {
-        await deleteOne(deleteDialog.target.id, deleteFile, targets.shown);
-        message.success(t('rss.delete_success'));
+        const answer = await deleteOne(
+          deleteDialog.target.id,
+          deleteFile,
+          targets.shown
+        );
+        message.success(returnUserLangMsg(answer));
         await getAll();
         await refreshPendingCounts(true);
       } catch (e) {

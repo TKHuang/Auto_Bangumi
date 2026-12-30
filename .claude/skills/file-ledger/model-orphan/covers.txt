@@ -5,3 +5,4 @@ backend/src/module/services/ledger_executor.py
 backend/src/module/domain/op_kinds.py
 backend/src/module/domain/stop_record.py
 backend/alembic/versions/0023_member_release.py
+backend/src/module/services/download_removal.py

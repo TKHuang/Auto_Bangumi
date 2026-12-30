@@ -1,6 +1,6 @@
 import type { BangumiAPI, BangumiRule } from '#/bangumi';
 import type { RSS } from '#/rss';
-import type { ApiSuccess } from '#/api';
+import type { ApiSuccess, SubscribeAnswer } from '#/api';
 import type { Shown } from '#/shown';
 
 export const apiDownload = {
@@ -88,7 +88,7 @@ export const apiDownload = {
       included_hashes: includedHashes?.length ? includedHashes : undefined,
       excluded_hashes: excludedHashes?.length ? excludedHashes : undefined,
     };
-    const { data } = await axios.post<ApiSuccess>(
+    const { data } = await axios.post<SubscribeAnswer>(
       `api/v1/rss/subscribe?file=${deleteFiles}`,
       postData
     );
@@ -121,7 +121,7 @@ export const apiDownload = {
         ? torrentSelections
         : undefined,
     };
-    const { data } = await axios.post<ApiSuccess>(
+    const { data } = await axios.post<SubscribeAnswer>(
       `api/v1/rss/subscribe/batch?file=${deleteFiles}`,
       postData
     );

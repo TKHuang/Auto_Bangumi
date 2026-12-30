@@ -1,6 +1,6 @@
 """Change a saved bangumi rule and the downloader files that belong to it."""
 
-from collections.abc import Callable
+from collections.abc import Awaitable, Callable
 from typing import Optional
 
 from sqlalchemy.exc import IntegrityError
@@ -19,16 +19,18 @@ from module.models.bangumi import BangumiRead, BangumiUpdate
 from module.repositories.bangumi import BangumiPatch, BangumiRepository, SeriesPatch
 from module.repositories.torrent import TorrentRepository
 from module.services import shown as shown_check
-from module.services.download_removal import remove_downloads
-from module.services.downloader.factory import create_downloader
-from module.services.downloader.interface import DownloaderRefused
-from module.services.ledger_runtime import ledger_drive, ledger_enabled
-from module.services.relocate import (
-    Edit,
-    RelocateService,
-    relocating_cards_of,
-    relocating_refusal,
+from module.services.download_removal import (
+    NOTHING,
+    Left,
+    Owed,
+    finish_removal,
+    held_answer,
+    remove_cards_downloads,
+    removing,
 )
+from module.services.downloader.factory import create_downloader
+from module.services.ledger_runtime import ledger_drive, ledger_enabled
+from module.services.relocate import Edit, RelocateService
 from module.services.show_edit import edit_show
 from module.services.shown import Shown
 
@@ -115,49 +117,26 @@ def _bangumi_changes(row, data: BangumiUpdate) -> dict:
     return {k: v for k, v in columns.items() if getattr(row, k) != v}
 
 
-async def owned_hashes(
-    torrent_repo: TorrentRepository, bangumi, owner_ids: set[int] | None = None
-) -> list[str]:
+async def owned_hashes(torrent_repo: TorrentRepository, bangumi) -> list[str]:
     # Match by DB ownership only. Bangumi of the same series from other
     # subtitle groups share save_path, so a save_path match
-    # would delete or move their torrents too. Hashes that a bangumi outside
-    # owner_ids also owns are skipped: they share one downloader task.
+    # would delete or move their torrents too. Hashes that another bangumi
+    # also owns are skipped: they share one downloader task.
     if not bangumi.id:
         return []
     db_torrents = await torrent_repo.get_visible_by_bangumi(bangumi.id)
     hashes = [t.hash for t in db_torrents if t.hash]
-    if owner_ids is None:
-        owner_ids = {bangumi.id}
-    shared = await torrent_repo.get_hashes_owned_elsewhere(hashes, owner_ids)
+    shared = await torrent_repo.get_hashes_owned_elsewhere(hashes, {bangumi.id})
     return [h for h in hashes if h not in shared]
 
 
-async def delete_owned_tasks(
-    torrent_repo: TorrentRepository, downloader, bangumi, owner_ids: set[int] | None = None
-) -> bool:
-    """Delete the downloader tasks and files only this bangumi (or
-    ``owner_ids``) owns; True when there were any. The caller holds the
-    downloader lane from the read that decided the delete through its
-    commit, so no submit of one of these hashes for another bangumi lands
-    in between; the queue is handed back while the downloader deletes, so
-    nothing may be pending to write. A delete the downloader does not
-    confirm (False, an error, a timeout) raises and the caller keeps its
-    rows: the files may still be there."""
-    if not lane_held():
-        raise RuntimeError("delete_owned_tasks runs in downloader_lane()")
-    hash_list = await owned_hashes(torrent_repo, bangumi, owner_ids)
-    if not hash_list:
-        return False
-    deleted = await remove_downloads(torrent_repo.session, downloader, hash_list, delete_files=True)
-    if not deleted:
-        raise DownloaderRefused(f"The downloader refused to delete {len(hash_list)} torrent(s)")
-    return True
-
-
-async def _trash_files(torrent_repo: TorrentRepository, bangumi) -> bool:
-    """Delete the downloader tasks and files only this bangumi owns; True
-    when there were any."""
-    return await delete_owned_tasks(torrent_repo, create_downloader(settings), bangumi)
+async def _finished(session: AsyncSession, answer: ResponseModel, owed: Owed) -> ResponseModel:
+    """After the turn that decided ``answer``: remove what it owes outside,
+    as far as that goes now, and add what is left to it."""
+    if owed == NOTHING:
+        return answer
+    left = await finish_removal(session, create_downloader(settings), owed)
+    return left.told(answer)
 
 
 async def update_rule(
@@ -299,54 +278,22 @@ async def _saved_response(
 async def delete_rule(
     session: AsyncSession, bangumi_id: int, delete_files: bool, shown: Optional[Shown] = None
 ) -> ResponseModel:
-    async with changing(session, cards=[bangumi_id], downloader=delete_files):
-        if True:
-            await shown_check.require(session, shown, cards=[bangumi_id], gone_ok=True)
-        if moving := await relocating_cards_of(session, [bangumi_id]):
-            return relocating_refusal(moving)
-        try:
-            return await _delete_rule(session, bangumi_id, delete_files)
-        except (DownloaderRefused, TimeoutError) as exc:
-            await session.rollback()
-            return _files_not_deleted(exc)
-
-
-def _files_not_deleted(exc: Exception) -> ResponseModel:
-    """The downloader did not confirm the delete: nothing local changed."""
-    reason = "it timed out" if isinstance(exc, TimeoutError) else "it refused"
-    return ResponseModel(
-        status=False,
-        status_code=502,
-        msg_en=f"The downloader did not delete the files ({reason}); the card and its files are kept. Try again.",
-        msg_zh="下载器没有确认删除文件，卡片和文件都保留着，请稍后再试。",
-        error_type="downloader_failed",
-    )
-
-
-async def _delete_rule(
-    session: AsyncSession, bangumi_id: int, delete_files: bool
-) -> ResponseModel:
-    bangumi_repo = BangumiRepository(session)
-    torrent_repo = TorrentRepository(session)
-
-    data = await bangumi_repo.get_by_id(bangumi_id)
-    if not data:
-        return _not_found(bangumi_id)
-
-    _title = data.title
-    torrent_msg_en = ""
-    torrent_msg_zh = ""
-    if delete_files and await _trash_files(torrent_repo, data):
-        torrent_msg_en = f"Delete rule and torrents for {_title}"
-        torrent_msg_zh = f"删除 {_title} 规则和种子"
-
-    await bangumi_repo.delete_one(bangumi_id)
-    await session.commit()
-
-    return _ok(
-        f"Delete rule for {_title}. {torrent_msg_en}",
-        f"删除 {_title} 规则。{torrent_msg_zh}",
-    )
+    """Delete the card; with ``delete_files`` its downloads and their files
+    too, decided in the same turn and removed after it
+    (``services/download_removal.py``)."""
+    async with removing(session, [bangumi_id], delete_files):
+        await shown_check.require(session, shown, cards=[bangumi_id], gone_ok=True)
+        if held := await held_answer(session, [bangumi_id]):
+            return held
+        bangumi_repo = BangumiRepository(session)
+        data = await bangumi_repo.get_by_id(bangumi_id)
+        if not data:
+            return _not_found(bangumi_id)
+        title = data.title
+        owed = await remove_cards_downloads(session, [bangumi_id]) if delete_files else NOTHING
+        await bangumi_repo.delete_one(bangumi_id)
+        await session.commit()
+    return await _finished(session, _ok(f"Delete rule for {title}.", f"删除 {title} 规则。"), owed)
 
 
 def _card_changed(title: str) -> ResponseModel:
@@ -363,20 +310,23 @@ async def bury_rule(
     session: AsyncSession,
     bangumi_id: int,
     expect: Callable[[object], bool] | None = None,
-) -> ResponseModel:
+    *,
+    first: Callable[[], Awaitable[None]] | None = None,
+) -> Left | ResponseModel:
     """Unsubscribe without keeping the card: delete its files and torrents
     and keep the row as a hidden tombstone (``BangumiRepository.bury``), so
-    items the feed still holds never build it again.
+    items the feed still holds never build it again. What of its downloads
+    is left to remove, or the answer that refuses it.
 
     ``expect`` says whether the row read under the lock is still the card
     the caller decided on (409 ``card_changed`` and nothing done when not):
-    the row may have changed or been merged into another meanwhile. In the
-    downloader lane; the queue is handed back while the files are deleted.
-    A delete the downloader does not confirm raises ``DownloaderRefused``
-    (or ``TimeoutError``) with the card left as it was."""
-    async with changing(session, cards=[bangumi_id], downloader=True):
+    the row may have changed or been merged into another meanwhile.
+    ``first``: the caller's own checks, in the same turn before anything
+    else; what it raises ends the change."""
+    async with removing(session, [bangumi_id]):
+        if first is not None:
+            await first()
         bangumi_repo = BangumiRepository(session)
-        torrent_repo = TorrentRepository(session)
         data = await bangumi_repo.get_by_id(bangumi_id, fresh=True)
         if not data:
             return _not_found(bangumi_id)
@@ -385,12 +335,12 @@ async def bury_rule(
             not expect(data) or await bangumi_repo.is_merged_loser(bangumi_id)
         ):
             return _card_changed(_title)
-        if moving := await relocating_cards_of(session, [bangumi_id]):
-            return relocating_refusal(moving)
-        await _trash_files(torrent_repo, data)
+        if held := await held_answer(session, [bangumi_id]):
+            return held
+        owed = await remove_cards_downloads(session, [bangumi_id])
         await bangumi_repo.bury(bangumi_id)
         await session.commit()
-    return _ok(f"Delete rule and files for {_title}", f"删除 {_title} 规则和文件")
+    return await finish_removal(session, create_downloader(settings), owed)
 
 
 async def revive_for_subscribe(
@@ -460,129 +410,69 @@ async def revive_for_subscribe(
     return [row.id for row in targets.values()]
 
 
-async def _delete_files_of(
-    bangumi_repo: BangumiRepository,
-    torrent_repo: TorrentRepository,
-    bangumi_ids: list[int],
-) -> None:
-    downloader = create_downloader(settings)
-    owner_ids = set(bangumi_ids)
-    for _id in bangumi_ids:
-        data = await bangumi_repo.get_by_id(_id)
-        if data:
-            await delete_owned_tasks(torrent_repo, downloader, data, owner_ids)
-
-
 async def delete_rules(
     session: AsyncSession, bangumi_ids: list[int], delete_files: bool, shown: Optional[Shown] = None
 ) -> ResponseModel:
-    async with changing(session, cards=bangumi_ids, downloader=delete_files):
-        if True:
-            await shown_check.require(session, shown, cards=bangumi_ids, gone_ok=True)
-        if moving := await relocating_cards_of(session, bangumi_ids):
-            return relocating_refusal(moving)
-        try:
-            return await _delete_rules(session, bangumi_ids, delete_files)
-        except (DownloaderRefused, TimeoutError) as exc:
-            await session.rollback()
-            return _files_not_deleted(exc)
-
-
-async def _delete_rules(
-    session: AsyncSession, bangumi_ids: list[int], delete_files: bool
-) -> ResponseModel:
-    bangumi_repo = BangumiRepository(session)
-    torrent_repo = TorrentRepository(session)
-
-    if delete_files:
-        await _delete_files_of(bangumi_repo, torrent_repo, bangumi_ids)
-
-    count = await bangumi_repo.delete_many(bangumi_ids)
-    await session.commit()
-
-    return _ok(f"Deleted {count} rules", f"已删除 {count} 条规则")
+    """``delete_rule`` of several cards, in one decision."""
+    async with removing(session, bangumi_ids, delete_files):
+        await shown_check.require(session, shown, cards=bangumi_ids, gone_ok=True)
+        if held := await held_answer(session, bangumi_ids):
+            return held
+        owed = await remove_cards_downloads(session, bangumi_ids) if delete_files else NOTHING
+        count = await BangumiRepository(session).delete_many(bangumi_ids)
+        await session.commit()
+    return await _finished(session, _ok(f"Deleted {count} rules.", f"已删除 {count} 条规则。"), owed)
 
 
 async def disable_rule(
     session: AsyncSession, bangumi_id: int, delete_files: bool, shown: Optional[Shown] = None
 ) -> ResponseModel:
-    async with changing(session, cards=[bangumi_id], downloader=delete_files):
+    """Turn the card off; with ``delete_files`` its downloads and their files
+    go (``delete_rule``) and wait to be downloaded again once it is
+    enabled."""
+    async with removing(session, [bangumi_id], delete_files):
         if delete_files:
             await shown_check.require(session, shown, cards=[bangumi_id], gone_ok=True)
-            if moving := await relocating_cards_of(session, [bangumi_id]):
-                return relocating_refusal(moving)
-        try:
-            return await _disable_rule(session, bangumi_id, delete_files)
-        except (DownloaderRefused, TimeoutError) as exc:
-            await session.rollback()
-            return _files_not_deleted(exc)
-
-
-async def _disable_rule(
-    session: AsyncSession, bangumi_id: int, delete_files: bool
-) -> ResponseModel:
-    bangumi_repo = BangumiRepository(session)
-    torrent_repo = TorrentRepository(session)
-
-    data = await bangumi_repo.get_by_id(bangumi_id)
-    if not data:
-        return _not_found(bangumi_id)
-    _title = data.title
-    if data.deleted:
-        return _ok(f"{_title} is already disabled", f"{_title} 规则已禁用")
-    if data.pending_review:
-        return _conflict(
-            f"{_title} is waiting for review. Activate or delete it instead.",
-            f"{_title} 正在等待审核，请启用或删除它。",
-        )
-
-    deleted_torrents = delete_files and await _trash_files(torrent_repo, data)
-
-    await bangumi_repo.update_simple(bangumi_id, BangumiPatch(deleted=True))
-    await session.commit()
-
-    if deleted_torrents:
-        return _ok(
-            f"Delete rule and torrents for {_title}",
-            f"删除 {_title} 规则和种子",
-        )
-    return _ok(f"Disable rule for {_title}", f"禁用 {_title} 规则")
+            if held := await held_answer(session, [bangumi_id]):
+                return held
+        bangumi_repo = BangumiRepository(session)
+        data = await bangumi_repo.get_by_id(bangumi_id)
+        if not data:
+            return _not_found(bangumi_id)
+        title = data.title
+        if data.deleted:
+            return _ok(f"{title} is already disabled", f"{title} 规则已禁用")
+        if data.pending_review:
+            return _conflict(
+                f"{title} is waiting for review. Activate or delete it instead.",
+                f"{title} 正在等待审核，请启用或删除它。",
+            )
+        owed = await remove_cards_downloads(session, [bangumi_id], queue_again=True) if delete_files else NOTHING
+        await bangumi_repo.update_simple(bangumi_id, BangumiPatch(deleted=True))
+        await session.commit()
+    return await _finished(session, _ok(f"Disable rule for {title}.", f"禁用 {title} 规则。"), owed)
 
 
 async def disable_rules(
     session: AsyncSession, bangumi_ids: list[int], delete_files: bool, shown: Optional[Shown] = None
 ) -> ResponseModel:
-    async with changing(session, cards=bangumi_ids, downloader=delete_files):
+    """``disable_rule`` of several cards, in one decision."""
+    async with removing(session, bangumi_ids, delete_files):
         if delete_files:
             await shown_check.require(session, shown, cards=bangumi_ids, gone_ok=True)
-            if moving := await relocating_cards_of(session, bangumi_ids):
-                return relocating_refusal(moving)
-        try:
-            return await _disable_rules(session, bangumi_ids, delete_files)
-        except (DownloaderRefused, TimeoutError) as exc:
-            await session.rollback()
-            return _files_not_deleted(exc)
-
-
-async def _disable_rules(
-    session: AsyncSession, bangumi_ids: list[int], delete_files: bool
-) -> ResponseModel:
-    bangumi_repo = BangumiRepository(session)
-    torrent_repo = TorrentRepository(session)
-
-    enabled_ids = [
-        _id for _id in bangumi_ids
-        if (row := await bangumi_repo.get_by_id(_id))
-        and not row.deleted
-        and not row.pending_review
-    ]
-    if delete_files:
-        await _delete_files_of(bangumi_repo, torrent_repo, enabled_ids)
-
-    count = await bangumi_repo.disable_many(enabled_ids)
-    await session.commit()
-
-    return _ok(f"Disabled {count} rules", f"已禁用 {count} 条规则")
+            if held := await held_answer(session, bangumi_ids):
+                return held
+        bangumi_repo = BangumiRepository(session)
+        enabled_ids = [
+            _id for _id in bangumi_ids
+            if (row := await bangumi_repo.get_by_id(_id))
+            and not row.deleted
+            and not row.pending_review
+        ]
+        owed = await remove_cards_downloads(session, enabled_ids, queue_again=True) if delete_files else NOTHING
+        count = await bangumi_repo.disable_many(enabled_ids)
+        await session.commit()
+    return await _finished(session, _ok(f"Disabled {count} rules.", f"已禁用 {count} 条规则。"), owed)
 
 
 async def enable_rule(session: AsyncSession, bangumi_id: int) -> ResponseModel:

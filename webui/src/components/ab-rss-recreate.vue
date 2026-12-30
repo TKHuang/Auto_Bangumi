@@ -1,6 +1,7 @@
 <script lang="ts" setup>
 import { until, useDebounceFn } from '@vueuse/core';
 import { onBeforeUnmount } from 'vue';
+import type { SubscribeAnswer } from '#/api';
 import type { BangumiAPI, BangumiRule } from '#/bangumi';
 import { ruleTemplate } from '#/bangumi';
 import type { RSS } from '#/rss';
@@ -544,9 +545,10 @@ async function doSubscribe(deleteFiles: boolean) {
 
   loading.subscribe = true;
   try {
+    let answer: SubscribeAnswer;
     if (list.length === 1) {
       const [only] = selections;
-      await apiDownload.subscribe(
+      answer = await apiDownload.subscribe(
         list[0],
         rss,
         shown.value,
@@ -556,7 +558,7 @@ async function doSubscribe(deleteFiles: boolean) {
       );
       message.success(t('notify.update_success'));
     } else {
-      await apiDownload.subscribeBatch(
+      answer = await apiDownload.subscribeBatch(
         list,
         rss,
         shown.value,
@@ -564,6 +566,12 @@ async function doSubscribe(deleteFiles: boolean) {
         selections
       );
       message.success(t('rss.subscribe_success_count', { count: list.length }));
+    }
+    const left = answer.data?.left;
+    if (left) {
+      message.info(
+        returnUserLangText({ en: left.msg_en, 'zh-CN': left.msg_zh })
+      );
     }
     getAll({ force: true });
     emit('subscribed', rss.id);

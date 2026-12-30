@@ -1,0 +1,5 @@
+# The code before: the old cards' files were deleted before the turn that
+# replaced the cards, so a refusal of that turn, an error or a restart left
+# the old cards in the list, counted as done, with no file.
+TypeOK pass
+OldCardKeepsItsFiles fail

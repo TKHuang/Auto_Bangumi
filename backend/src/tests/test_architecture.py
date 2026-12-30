@@ -388,10 +388,9 @@ ONLY_CALLED_FROM = {
         "owner removes the task in PikPak",
     ),
     "torrents_delete": (
-        {"services/download_removal.py", "services/bangumi_download.py"},
-        "Delete torrents with their files through remove_downloads "
-        "(services/download_removal.py): with PikPak it trashes only files the "
-        "ledger holds, by ID",
+        {"services/download_removal.py"},
+        "Write what has to go in the turn that decides it (decide_removal in "
+        "services/download_removal.py) and let finish_removal delete it",
     ),
 }
 

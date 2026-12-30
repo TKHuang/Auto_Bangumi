@@ -115,22 +115,6 @@ def relocating_refusal(card_ids: Sequence[int]) -> ResponseModel:
         msg_zh=f"卡片 {ids} 的文件正在搬移到新的文件夹，搬完或还原之后才能删除、连同文件停用、合并或撤销合并。")
 
 
-class RelocatingRefused(Exception):
-    """A change that deletes files of cards an unfinished RELOCATE moves;
-    ``answer`` is the 409 (``relocating_refusal``)."""
-
-    def __init__(self, card_ids: Sequence[int]):
-        super().__init__(f"cards {list(card_ids)} are relocating")
-        self.answer = relocating_refusal(card_ids)
-
-
-async def refuse_relocating(session: AsyncSession, card_ids: Sequence[int]) -> None:
-    """Inside a queue turn: raise ``RelocatingRefused`` when a RELOCATE
-    moves the show of any of ``card_ids``."""
-    if moving := await relocating_cards_of(session, card_ids):
-        raise RelocatingRefused(moving)
-
-
 async def _rekey(session: AsyncSession, moves: tuple[SlotMove, ...], season: int, *, to: bool) -> None:
     """Each slot's season, key and official name, in two writes so a shift
     inside one season never meets ``(series, season, key)`` half done."""

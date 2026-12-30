@@ -8,7 +8,12 @@ Paths are under `backend/src/module/`. The rules, the lock order and the guard a
 ## A show being relocated
 
 - An open RELOCATE op holds its series, not a lock: read `relocating_series(session)` in the same queue turn as the write it guards.
-- Any new change that deletes a card or its files, merges it or undoes its merge refuses a relocating card with 409 `relocating` (`relocating_cards_of`, `refuse_relocating` in `services/relocate.py`) in its queue turn, before any downloader or Mikan call.
+- Any new change that deletes a card or its files, merges it or undoes its merge asks `held_answer` or `refuse_held` (`services/download_removal.py`) in its queue turn, before any downloader or Mikan call: 409 `relocating` while a RELOCATE moves the show, 409 `op_in_flight` while another unfinished ledger op holds a file or an episode of it.
+
+## Removing downloads
+
+- Never delete a task or trash a file first and write the rows after. The turn that takes the card away or turns it off (`removing`) also writes what has to go outside (`decide_removal`); `finish_removal` and the ticks do it. The rules are in the docstring of `services/download_removal.py`.
+- A new path that sends or looks up a hash in qBittorrent runs `finish_downloader_removals` for that hash first, or it takes over a torrent that is about to be deleted.
 
 ## A loop of submits
 

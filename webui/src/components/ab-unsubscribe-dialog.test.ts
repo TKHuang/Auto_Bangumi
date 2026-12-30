@@ -21,12 +21,22 @@ function t(key: string, params: Record<string, unknown> = {}) {
 
 const unsubscribeCard = vi.fn();
 const push = vi.fn();
+const success = vi.fn();
+const info = vi.fn();
 
 vi.mock('@/hooks/useMyI18n', () => ({
-  useMyI18n: () => ({ t, returnUserLangText: (x: any) => x.en }),
+  useMyI18n: () => ({
+    t,
+    returnUserLangText: (texts: { en: string }) => texts.en,
+    returnUserLangMsg: (answer: { msg_en: string }) => answer.msg_en,
+  }),
 }));
 vi.mock('@/hooks/useMessage', () => ({
-  useMessage: () => ({ success: vi.fn(), error: vi.fn() }),
+  useMessage: () => ({
+    success: (...a: unknown[]) => success(...a),
+    info: (...a: unknown[]) => info(...a),
+    error: vi.fn(),
+  }),
 }));
 vi.mock('vue-router', () => ({ useRouter: () => ({ push }) }));
 vi.mock('@/api/mikan', () => ({
@@ -102,6 +112,34 @@ describe('ab-unsubscribe-dialog', () => {
   beforeEach(() => {
     unsubscribeCard.mockReset();
     push.mockReset();
+    success.mockReset();
+    info.mockReset();
+  });
+
+  it('says which files are still on their way out instead of calling them deleted', async () => {
+    const left = {
+      msg_en: '2 files are still on their way out.',
+      msg_zh: '还有 2 个文件正在删除。',
+    };
+    unsubscribeCard.mockResolvedValue({
+      kind: 'mikan_aggregate',
+      remote: 'unsubscribed',
+      rss_deleted: false,
+      kept_bangumi_ids: [],
+      deleted_bangumi_ids: [10],
+      left,
+    });
+    const w = mountDialog(source());
+    w.findComponent(MikanKeepSwitch).vm.$emit('update:modelValue', false);
+    await flushPromises();
+    await submit(w).trigger('click');
+    await flushPromises();
+
+    expect(success).toHaveBeenCalledWith(
+      'Unsubscribed “天是红河岸” and removed its card'
+    );
+    expect(info).toHaveBeenCalledWith(left.msg_en);
+    expect(w.emitted('done')).toHaveLength(1);
   });
 
   it('never names Mikan for a single feed and only removes it from the RSS list', async () => {

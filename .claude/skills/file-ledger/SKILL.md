@@ -1,6 +1,6 @@
 ---
 name: file-ledger
-description: "Model-check (TLA+) the file ledger: download attempts in the PikPak inbox, PLACE/REPLACE/SWITCH/REJECT/RELOCATE ops, legacy-fill and answers to a collection (pack). Use before and after changing a file its covers.txt files name: services inbox, tidy, ledger_*, legacy_*, relocate, name_holder, pack_*, torrent_manifest, bangumi_download, PikPakDrive; repositories/ledger.py."
+description: "Model-check (TLA+) the file ledger: PikPak download attempts, PLACE/REPLACE/SWITCH/REJECT/RELOCATE ops, legacy-fill and answers to a collection (pack). Use before and after changing a file its covers.txt files name: services inbox, tidy, ledger_*, legacy_*, relocate, name_holder, pack_*, torrent_manifest, bangumi_download, download_removal, PikPakDrive; repositories/ledger.py."
 ---
 
 # File ledger (TLA+)
@@ -9,11 +9,11 @@ Each model directory holds one `.tla`. Its header names the code behind each act
 
 | Directory | Checks |
 |---|---|
-| `model/` | one download attempt, from its submit to a complete inventory and the cleanup of its folder |
+| `model/` | one download attempt, from its submit to a complete inventory and the cleanup of its folder, also when the owner takes its torrent away with its files |
 | `model-place/` | one PLACE or `shelve`, the owner's discard, and the file kept under the name after it |
 | `model-swap/` | one REPLACE, SWITCH or REJECT, and the take-back of a rejected release with the inbox cleanup |
 | `model-fill/` | one `legacy-fill` and its retries |
-| `model-orphan/` | an episode whose torrent is deleted, and its next release |
+| `model-orphan/` | an episode whose torrent is deleted, with or without its files, and its next release |
 | `model-relocate/` | one RELOCATE and the cleanup of the old Season folder |
 | `model-done/` | when the torrent of a download with several episodes is marked renamed |
 | `model-pack/` | the owner's drop, replace and download again of a collection |
@@ -51,7 +51,7 @@ What a `.tla` header already says it leaves out is not repeated here. Test files
 - `Inventory` is one atomic step: the window between the walk and its commit is not modelled.
 - A `duplicate` refusal that forgets a task and sends once more, and which tasks may be forgotten (`test_u3_review_round3.py`, `test_u3_review_round4.py`).
 - The drive sending one submit twice (`backend/src/tests/test_services/test_pikpak_drive_guards.py`).
-- The owner's `confirm_seen_files` (`test_u3_review_round2.py`, `test_u3_review_round4.py`, `test_u5b_fix1.py`).
+- The owner's `confirm_seen_files`, and the one an unwanted attempt makes by itself (`test_removal.py`) (`test_u3_review_round2.py`, `test_u3_review_round4.py`, `test_u5b_fix1.py`).
 - A required file lost from a complete task's live root: the model keeps the attempt waiting, the code fails it (`test_u3_review_round3.py`).
 - A task in `error` while downloading, whose root reads `not_visible`: the code waits; the model reads the task only in the inventory.
 - Each file's own gone clock, and a failure taken back when the file reads live (`test_u3_review_round4.py`, `test_u3_review_round5.py`).
@@ -88,6 +88,7 @@ What a `.tla` header already says it leaves out is not repeated here. Test files
 `model-orphan/`:
 
 - An official video that an op still holds is left to that op (`test_item27_version_center.py`).
+- The PURGE's own steps, where it may trash, what stops it, and a card disabled with its files, whose torrent and version stay (`test_removal.py`, `test_u5a_purge_wiring.py`).
 
 `model-relocate/`:
 

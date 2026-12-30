@@ -16,10 +16,12 @@ through the write that records it. Inside the lane, the change takes short
 queue turns and hands the queue back for each downloader call
 (``outside_queue(session)``), so the WebUI's database-only changes (an
 edit, an enable, a resolve) go on meanwhile; another downloader change
-waits for the lane. Recording that a task is downloaded or moved, and
-moving or deleting the torrent rows that stand for tasks, happens only in
-the lane, so a delete that reads which hashes it owns inside the lane sees
-every task another path could add meanwhile.
+waits for the lane. With qBittorrent, recording that a task is downloaded
+or moved, and moving or deleting the torrent rows that stand for tasks,
+happens only in the lane, so a removal that reads there which hashes it
+owns sees every task another path could add meanwhile. The removal itself
+is written down in that turn and done after it
+(``services/download_removal.py``).
 
 The rules:
 
@@ -98,7 +100,8 @@ GUARDED_TABLES = frozenset({
 })
 
 #: How long one downloader call may take before the change gives up on it
-#: (its result is then unknown: rows stay as they are and the owner retries).
+#: (its result is then unknown: the rows still say what is wanted or owed,
+#: and the owner's retry or a tick goes on from there).
 DOWNLOADER_TIMEOUT = 180.0
 
 

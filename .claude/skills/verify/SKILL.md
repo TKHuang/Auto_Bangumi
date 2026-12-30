@@ -89,7 +89,7 @@ Proof standards:
 
 ## Cleanup
 
-1. Delete every bangumi and RSS the run created, through the API, after their downloads completed: a delete with files trashes only files the ledger recorded, and a download still running may have none recorded. A delete without the `shown` versions answers 409 `stale_view`.
+1. Delete every bangumi and RSS the run created, through the API. The files of a download still running go only once it ended and a ledger tick ran, so keep AB up until no attempt is `unwanted` and still live. A delete without the `shown` versions answers 409 `stale_view`.
    ```bash
    $S/api.sh "$RUN" GET    "/api/v1/bangumi/get/<id>"       # version
    $S/api.sh "$RUN" DELETE "/api/v1/bangumi/delete/<id>?file=true" '{"shown":{"cards":{"<id>":<version>}}}'

@@ -419,6 +419,8 @@ export interface WaitingAttempt {
   torrent_name: string;
   bangumi_id: number | null;
   state: string;
+  /** The owner removed what it downloads; its files go to the trash. */
+  unwanted: boolean;
   problem: string | null;
   message: string;
   /** PikPak calls the send a duplicate of a task the system cannot prove its own. */

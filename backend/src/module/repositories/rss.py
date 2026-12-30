@@ -1,3 +1,4 @@
+from collections.abc import Collection
 from datetime import datetime, timezone
 from typing import Optional
 
@@ -5,6 +6,7 @@ from sqlalchemy import and_, delete, func, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from module.domain.models.rss import RSSItem
+from module.domain.models.torrent import Torrent
 
 
 class RSSRepository:
@@ -129,72 +131,42 @@ class RSSRepository:
         rss = await self.get_by_id(id)
         return await self._collect_cascade_bangumi_ids(rss) if rss else []
 
-    async def collect_cascade_hashes(self, id: int, only: Optional[set[int]] = None) -> list[str]:
-        """Collect torrent hashes reachable from this RSS for file deletion.
+    async def cascade_torrents(self, ids: Collection[int], bangumi_ids: Collection[int]) -> list[Torrent]:
+        """The torrents ``cascade_delete`` of these feeds removes: those of
+        the feeds' bangumi (``bangumi_ids``) and those of the feeds that
+        belong to no bangumi."""
+        result = await self.session.execute(
+            select(Torrent).where(
+                Torrent.bangumi_id.in_(bangumi_ids)
+                | (Torrent.rss_id.in_(ids) & Torrent.bangumi_id.is_(None))
+            ).order_by(Torrent.id)
+        )
+        return list(result.scalars().all())
 
-        Includes torrents linked directly by ``rss_id`` and indirectly via
-        descendant bangumi rows (both direct and rss_link fallback). EXCLUDED
-        sentinel rows are skipped, and so are hashes a bangumi outside this RSS
-        also owns: they share one downloader task and its files.
-        """
-        from module.domain.models.torrent import Torrent, TorrentState
+    async def collect_cascade_hashes(self, id: int) -> list[str]:
+        """The hashes a delete of this RSS with its files removes from the
+        downloader, not those a bangumi outside it also owns: they share one
+        downloader task and its files. The EXCLUDED sentinels name none."""
         from module.repositories.torrent import TorrentRepository
 
-        rss = await self.get_by_id(id)
-        if not rss:
-            return []
-
-        bangumi_ids = await self._collect_cascade_bangumi_ids(rss)
-        reach = (Torrent.rss_id == id) | (Torrent.bangumi_id.in_(bangumi_ids))
-        if only is not None:
-            bangumi_ids = [i for i in bangumi_ids if i in only]
-            reach = (
-                (Torrent.rss_id == id)
-                & (Torrent.bangumi_id.is_(None) | Torrent.bangumi_id.in_(bangumi_ids))
-            ) | Torrent.bangumi_id.in_(bangumi_ids)
-
-        hash_stmt = select(Torrent.hash).where(
-            and_(
-                Torrent.hash.is_not(None),
-                Torrent.hash != "",
-                Torrent.state != TorrentState.EXCLUDED,
-                reach,
-            )
-        )
-        result = await self.session.execute(hash_stmt)
-        seen: set[str] = set()
-        hashes: list[str] = []
-        for raw in result.scalars():
-            if raw and raw not in seen:
-                seen.add(raw)
-                hashes.append(raw)
-        shared = await TorrentRepository(self.session).get_hashes_owned_elsewhere(
-            hashes, set(bangumi_ids)
-        )
+        cards = set(await self.cascade_bangumi_ids(id))
+        hashes = list(dict.fromkeys(
+            t.hash for t in await self.cascade_torrents([id], cards)
+            if t.hash and not TorrentRepository.is_excluded(t)
+        ))
+        shared = await TorrentRepository(self.session).get_hashes_owned_elsewhere(hashes, cards)
         return [h for h in hashes if h not in shared]
 
-    async def cascade_delete(self, id: int, only: Optional[set[int]] = None) -> bool:
-        """Delete the feed with its bangumi. With ``only``, a bangumi of the
-        feed outside it keeps its row and torrents and only loses the feed."""
+    async def cascade_delete(self, id: int) -> bool:
+        """Delete the feed with its bangumi and their torrents."""
         from module.domain.models.bangumi import Bangumi
         from module.domain.models.series import Series
-        from module.domain.models.torrent import Torrent
 
         rss = await self.get_by_id(id)
         if not rss:
             return False
 
         bangumi_ids = await self._collect_cascade_bangumi_ids(rss)
-        if only is not None:
-            spared = [i for i in bangumi_ids if i not in only]
-            bangumi_ids = [i for i in bangumi_ids if i in only]
-            if spared:
-                await self.session.execute(
-                    update(Bangumi)
-                    .where(Bangumi.id.in_(spared), Bangumi.rss_id == id)
-                    .values(rss_id=None, version=Bangumi.version + 1)
-                    .execution_options(synchronize_session=False)
-                )
         await self.session.execute(
             delete(Torrent).where(
                 and_(
@@ -255,7 +227,6 @@ class RSSRepository:
         Bangumi linked only through ``rss_link`` already have no ``rss_id``
         and stay as they are."""
         from module.domain.models.bangumi import Bangumi
-        from module.domain.models.torrent import Torrent
 
         rss = await self.get_by_id(id)
         if not rss:

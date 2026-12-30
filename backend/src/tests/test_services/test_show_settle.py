@@ -4,6 +4,7 @@ the files until they are there (``services/renamer.py``)."""
 import asyncio
 from contextlib import ExitStack
 from datetime import datetime
+from unittest.mock import MagicMock
 
 import pytest
 import pytest_asyncio
@@ -540,14 +541,18 @@ async def test_one_hash_of_two_shows_is_settled_by_one_of_them(rig):
     assert await rig.status(first + 1) == DONE
 
 
-async def test_a_file_that_is_to_be_deleted_is_left_alone(rig):
+@pytest.mark.parametrize("answers", [True, False])
+async def test_a_file_that_is_to_be_deleted_is_never_moved_or_named(rig, monkeypatch, answers):
+    """Also while qBittorrent does not get to delete it."""
+    if not answers:
+        monkeypatch.setattr(rig.client, "torrents_delete", MagicMock(side_effect=TimeoutError()))
     [card] = await rig.show()
     torrent = await rig.release(card, NAME.format(ep=1), label="ep1")
     async with rig.maker() as s:
         s.add(DownloaderRemoval(info_hash=(await rig.torrent(torrent)).hash))
         await s.commit()
     await rig.tick()
-    assert rig.client.calls == []
+    assert [call[0] for call in rig.client.calls] == (["delete"] if answers else [])
 
 
 async def test_another_torrents_file_of_any_category_holds_its_name(rig):

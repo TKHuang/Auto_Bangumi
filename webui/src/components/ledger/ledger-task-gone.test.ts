@@ -58,6 +58,7 @@ function taskGone(state: 'failed' | 'downloading'): WaitingAttempt {
     torrent_name: '[ANi] 夜樱家大作战 第二季 - 49 [1080P]',
     bangumi_id: 100,
     state,
+    unwanted: false,
     problem: 'task_gone',
     message:
       'task_gone: task VP8iagojj8 has been missing from PikPak’s task list',
@@ -137,6 +138,27 @@ describe('a download whose PikPak task is gone, under Needs you', () => {
     expect(api.answer.mock.calls).toEqual([
       [[{ kind: 'attempt', id: 1041, action: 'abandon' }]],
     ]);
+    wrapper.unmount();
+  });
+
+  it('says that the files of a removed card go too, and offers no download again', async () => {
+    const wrapper = await opened({
+      ...taskGone('downloading'),
+      torrent_id: null,
+      bangumi_id: null,
+      unwanted: true,
+    });
+
+    const card = wrapper.get('[data-testid="attempt-1041"]');
+    expect(card.get('[data-testid="unwanted"]').text()).toContain(
+      '文件会移到回收站'
+    );
+    expect(card.text()).toContain('请先在 PikPak 删除它的任务');
+    expect(card.find('[data-testid="task-gone-hint"]').exists()).toBe(false);
+    await wrapper.get('[data-testid="attempt-abandon"]').trigger('click');
+    await wrapper.get('[data-testid="ledger-batch-apply"]').trigger('click');
+    expect(wrapper.text()).toContain('账本记下的文件会移到回收站');
+    expect(wrapper.text()).not.toContain('文件留在原处。这个动作无法复原');
     wrapper.unmount();
   });
 });

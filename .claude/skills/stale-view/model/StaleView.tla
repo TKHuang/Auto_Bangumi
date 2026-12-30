@@ -9,14 +9,15 @@
 (* another request deletes one. Then the owner confirms. A tab opened      *)
 (* before the upgrade sends no versions at all.                            *)
 (*                                                                         *)
-(* `Check` is the request's queue turn: with `VersionChecked` it compares  *)
-(* the versions sent with what is saved now and refuses on any difference  *)
-(* (409 `stale_view`, no downloader call); without it the server decides  *)
-(* the targets from the database now. `Delete` is the rest of the change  *)
-(* (the downloader lane, then the rows): other changes of the cards it     *)
-(* holds wait (the lane), but the refresh may add a new card to the feed.  *)
-(* With `ScopeLocked` it deletes only the cards it checked (`only=`);      *)
-(* without it, the cards the feed holds when it deletes.                   *)
+(* `Confirm` is the request's queue turn: with `VersionChecked` it        *)
+(* compares the versions sent with what is saved now and refuses on any   *)
+(* difference (409 `stale_view`, nothing deleted); without it the server  *)
+(* decides the targets from the database now. With `OneTurn` the same     *)
+(* turn deletes the rows and writes what has to go outside                *)
+(* (`services/download_removal.py`), so nothing can change in between.    *)
+(* Before, the files went first and `Delete` took the rows in a later     *)
+(* turn: other changes of the cards it held waited (the lane), but the    *)
+(* refresh could add a card to the feed, which went with it.              *)
 (*                                                                         *)
 (* With qBittorrent such an edit is one queue turn with the same checks    *)
 (* (`services/show_edit.py`) and no move that holds the card.              *)
@@ -32,13 +33,15 @@
 (* which moves the card's version. Both take the downloader lane, so they *)
 (* wait while a request holds the card. A request whose cards include one *)
 (* that is moving is refused in its queue turn (409 `relocating`,          *)
-(* `bangumi-lifecycle`), and no other request deletes it.                  *)
+(* `bangumi-lifecycle`), and no other request deletes it; any other        *)
+(* unfinished ledger op that holds files of a card refuses the same way    *)
+(* (409 `op_in_flight`).                                                   *)
 (***************************************************************************)
 EXTENDS Naturals, FiniteSets
 
 CONSTANTS
     VersionChecked,  \* `shown_check.require` in the request's queue turn
-    ScopeLocked,     \* the delete acts on the checked cards only (`only=`)
+    OneTurn,         \* the turn that checks the cards also deletes them
     LocationChecked, \* a location edit checks the version and the running move in its queue turn
     VersionRequired, \* a location edit that sends no version answers 409 stale_view
     MaxIds,          \* ids ever made (never reused: migration 0017)
@@ -110,29 +113,30 @@ OtherDelete(i) ==
     /\ card' = [card EXCEPT ![i].st = "gone"]
     /\ UNCHANGED <<nextId, page, req, wrong, oldTabDel>> /\ UNCHANGED moves
 
+(* What deleting `gone` leaves, for a page that showed `seen`.            *)
+Deletes(gone, seen, versions) ==
+    /\ card' = [i \in Ids |-> IF i \in gone THEN [card[i] EXCEPT !.st = "gone"] ELSE card[i]]
+    /\ wrong' = (wrong \/ \E i \in gone : <<i, card[i].ver>> \notin seen)
+    /\ oldTabDel' = (oldTabDel \/ (gone # {} /\ ~versions))
+
 (* The owner confirms: the request's queue turn.                         *)
-Check ==
+Confirm ==
     /\ page.open /\ req.phase = "idle"
     /\ page' = [page EXCEPT !.open = FALSE]
-    /\ IF {p[1] : p \in page.seen} \cap Moving # {}
-       THEN UNCHANGED req                   \* 409 relocating, nothing called
-       ELSE IF VersionChecked
-         THEN IF page.versions /\ page.seen = Shown
-                THEN req' = [phase |-> "checked", targets |-> {p[1] : p \in page.seen},
-                             seen |-> page.seen, versions |-> TRUE]
-                ELSE UNCHANGED req          \* 409 stale_view, nothing called
-         ELSE req' = [phase |-> "checked", targets |-> OnFeed,
-                      seen |-> page.seen, versions |-> page.versions]
-    /\ UNCHANGED <<card, nextId, wrong, oldTabDel>> /\ UNCHANGED moves
+    /\ IF \/ {p[1] : p \in page.seen} \cap Moving # {}            \* 409 relocating
+          \/ VersionChecked /\ ~(page.versions /\ page.seen = Shown) \* 409 stale_view
+       THEN UNCHANGED <<req, card, wrong, oldTabDel>>
+       ELSE IF OneTurn
+       THEN Deletes(OnFeed, page.seen, page.versions) /\ UNCHANGED req
+       ELSE /\ req' = [phase |-> "checked", targets |-> OnFeed,
+                       seen |-> page.seen, versions |-> page.versions]
+            /\ UNCHANGED <<card, wrong, oldTabDel>>
+    /\ UNCHANGED nextId /\ UNCHANGED moves
 
-(* The downloader lane and the row delete.                               *)
+(* Before `OneTurn`: the rows, once the files were gone.                 *)
 Delete ==
     /\ req.phase = "checked"
-    /\ LET gone == IF ScopeLocked THEN req.targets \cap OnFeed ELSE OnFeed
-       IN /\ card' = [i \in Ids |-> IF i \in gone THEN [card[i] EXCEPT !.st = "gone"]
-                                                  ELSE card[i]]
-          /\ wrong' = (wrong \/ \E i \in gone : <<i, card[i].ver>> \notin req.seen)
-          /\ oldTabDel' = (oldTabDel \/ (gone # {} /\ ~req.versions))
+    /\ Deletes(OnFeed, req.seen, req.versions)
     /\ req' = Idle
     /\ UNCHANGED <<nextId, page>> /\ UNCHANGED moves
 
@@ -180,7 +184,7 @@ Next ==
     \/ EditLocation \/ CommitMove
     \/ RefreshAdds
     \/ \E i \in Ids : Edit(i) \/ OtherDelete(i)
-    \/ Check
+    \/ Confirm
     \/ Delete
 
 Spec == Init /\ [][Next]_vars

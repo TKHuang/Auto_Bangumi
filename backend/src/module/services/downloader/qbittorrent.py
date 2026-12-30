@@ -270,7 +270,8 @@ class QBittorrentDownloader:
 
     async def _delete(self, hashes: list[str], delete_files: bool) -> bool:
         names: dict[str, set[str]] = {}
-        for torrent, files in await self._with_files(hashes) if delete_files and hashes else ():
+        held = list(await self._with_files(hashes)) if delete_files and hashes else []
+        for torrent, files in held:
             names.setdefault(str(torrent.get("save_path", "")), set()).update(f.name for f in _held_files(files))
         blind = any(["/" in path for paths in names.values() for path in paths]
                     + [await self._on_disk(folder) is None for folder in names])
@@ -289,7 +290,9 @@ class QBittorrentDownloader:
 
         if not await _settled(gone):
             return False
-        if blind:
+        # The files of a torrent it no longer holds may still be going: an
+        # earlier delete whose answer was lost took it.
+        if blind or (delete_files and len(held) < len(hashes)):
             await asyncio.sleep(DELETE_GRACE)
         return True
 

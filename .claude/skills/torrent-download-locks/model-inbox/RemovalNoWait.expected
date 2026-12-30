@@ -1,0 +1,4 @@
+# Enabled again while the removed download still ran: the new one was sent
+# beside it, and PikPak answers with the task whose files are about to go.
+TypeOK pass
+NewDownloadIsItsOwn fail

@@ -21,20 +21,28 @@ from module.repositories.rss import RSSRepository
 from module.repositories.torrent import TorrentRepository
 from module.services import shown as shown_check
 from module.services.bangumi_rules import revive_for_subscribe
-from module.services.download_removal import remove_downloads
+from module.services.download_removal import (
+    NOTHING,
+    Left,
+    Owed,
+    finish_downloader_removals,
+    finish_removal,
+    held_answer,
+    remove_cards_downloads,
+    removing,
+)
 from module.services.download_submit import (
     mark_submitted,
     submit,
     undo_submitted,
 )
-from module.services.downloader.interface import DownloaderProtocol, DownloaderRefused
+from module.services.downloader.interface import DownloaderProtocol
 from module.services.identity_resolver import (
     find_conflicting_mikan_subscription,
     resolve_series_for_rss,
 )
 from module.services.ledger_runtime import ledger_enabled
 from module.services.mikan_errors import ServiceError
-from module.services.relocate import relocating_cards_of, relocating_refusal
 from module.services.rss_engine import BackfillResult, RSSEngine
 from module.services.shown import STALE_VIEW, Shown, shown_now
 
@@ -63,10 +71,18 @@ class SubscribeOutcome:
     download: BackfillResult | None = None
 
 
+@dataclass(frozen=True)
+class Subscribed:
+    """What a ``subscribe`` did, and what of the old cards' downloads is
+    left to remove."""
+
+    outcomes: list[SubscribeOutcome]
+    left: Left
+
+
 class RecreateRefused(Exception):
-    """A feed recreate that did not happen, or not all of it; ``response``
-    says what the owner sees. The old cards and their rows stay, so running
-    it again retries."""
+    """A feed recreate that did not happen: nothing was changed;
+    ``response`` says what the owner sees."""
 
     def __init__(self, status_code: int, msg_en: str, msg_zh: str, error_type: str | None = None):
         super().__init__(msg_en)
@@ -95,34 +111,14 @@ class RecreateRefused(Exception):
             STALE_VIEW,
         )
 
-    @classmethod
-    def changed_after_delete(cls) -> "RecreateRefused":
-        return cls(
-            409,
-            "The feed or its bangumi changed while their old downloads were removed; "
-            "the bangumi were kept. Reload and try again.",
-            "移除旧下载任务期间订阅源或其番剧已变更，番剧已保留。请重新整理后重试。",
-            STALE_VIEW,
-        )
-
-    @classmethod
-    def not_deleted(cls, title: str) -> "RecreateRefused":
-        return cls(
-            502,
-            f"The downloader did not confirm removing the old downloads of {title}; "
-            "the old bangumi and their records were kept. Try again.",
-            f"下载器未确认移除「{title}」的旧下载任务，已保留旧番剧及其记录。请重试。",
-        )
-
 
 @dataclass(frozen=True)
 class FeedChoice:
     """The feed a recreate replaces the cards of, and those cards, as the
     owner's page showed them (``shown``, ``change="recreate"``). A recreate
-    deletes exactly these cards: it starts only while the feed's own cards
-    are these, at these versions (409 ``stale_view`` otherwise, before any
-    downloader call, Wave 3B H1), and replaces them only while they still
-    are. Ids are never handed out twice (migration 0017)."""
+    deletes exactly these cards, in one turn, and only while the feed's own
+    cards are these, at these versions (409 ``stale_view`` otherwise,
+    Wave 3B H1). Ids are never handed out twice (migration 0017)."""
 
     rss_id: int
     rss_link: str | None
@@ -152,80 +148,28 @@ class FeedChoice:
         return conflict is None
 
 
-@dataclass(frozen=True)
-class _OldCards:
-    """A feed's cards before a recreate and the tasks it removes."""
-
-    choice: FeedChoice
-    tasks: list[tuple[list[str], str]]
-
-
-async def _read_old_cards(
-    session: AsyncSession, rss_id: int, choice: FeedChoice
-) -> _OldCards:
-    """Step 1 of a recreate, in its queue turn: the cards the owner saw."""
-    if not await choice.holds(session):
-        raise RecreateRefused.changed()
-    if moving := await relocating_cards_of(session, list(choice.members)):
-        answer = relocating_refusal(moving)
-        raise RecreateRefused(409, answer.msg_en, answer.msg_zh, "relocating")
-    torrent_repo = TorrentRepository(session)
-    old_ids = set(choice.members)
-    tasks = []
-    old_cards = await BangumiRepository(session).get_by_ids(choice.members)
-    for bangumi in (old_cards[i] for i in choice.members):
-        rows = await torrent_repo.get_visible_by_bangumi(bangumi.id)
-        hashes = [t.hash for t in rows if t.hash]
-        # A hash a card outside this feed owns keeps its task.
-        shared = await torrent_repo.get_hashes_owned_elsewhere(hashes, old_ids)
-        mine = [h for h in hashes if TorrentRepository._norm(h) not in shared]
-        if mine:
-            tasks.append((mine, bangumi.title))
-    await session.commit()
-    return _OldCards(choice, tasks)
-
-
-async def _delete_old_tasks(
-    session: AsyncSession,
-    downloader: DownloaderProtocol,
-    old: _OldCards,
-    delete_files: bool,
-) -> None:
-    """Step 2 of a recreate, in the lane and outside the queue: anything but
-    a confirmed delete stops the recreate before a row is deleted."""
-    for hashes, title in old.tasks:
-        try:
-            done = await remove_downloads(
-                session, downloader, hashes, delete_files=delete_files,
-            )
-        except (TimeoutError, DownloaderRefused) as e:
-            logger.warning(f"[Collector] Removing the old downloads of {title} failed: {e!r}")
-            done = False
-        if done is False:
-            raise RecreateRefused.not_deleted(title)
-        logger.info(
-            f"[Collector] Deleted {len(hashes)} torrents for {title} "
-            f"(delete_files={delete_files})"
-        )
-
-
 async def _replace_cards(
     session: AsyncSession,
-    rss_id: int,
-    old: _OldCards,
+    choice: FeedChoice,
     items: list["SubscribeItem"],
+    *,
+    delete_files: bool,
     partial: bool,
     created_ids: set[int],
-) -> list[SubscribeOutcome]:
-    """Step 3 of a recreate, in its queue turn."""
-    if not await old.choice.holds(session):
-        raise RecreateRefused.changed_after_delete() if old.tasks else RecreateRefused.changed()
-    bangumi_repo = BangumiRepository(session)
-    if old.choice.members:
+) -> tuple[list[SubscribeOutcome], Owed]:
+    """The one turn of a recreate (``removing``): the cards the owner saw go
+    with their downloads and ``items`` come; what the turn left to remove."""
+    if not await choice.holds(session):
+        raise RecreateRefused.changed()
+    old_ids, rss_id = list(choice.members), choice.rss_id
+    if held := await held_answer(session, old_ids):
+        raise RecreateRefused(held.status_code, held.msg_en, held.msg_zh, held.error_type)
+    owed = await remove_cards_downloads(session, old_ids) if delete_files else NOTHING
+    if old_ids:
         # gc_series=False: the inserts below reuse these series rows;
         # removing them now would FK-violate those inserts. Series GC
         # belongs to the user-initiated bangumi DELETE only.
-        deleted_count = await bangumi_repo.delete_many(list(old.choice.members), gc_series=False)
+        deleted_count = await BangumiRepository(session).delete_many(old_ids, gc_series=False)
         logger.info(
             f"[Collector] Deleted {deleted_count} bangumi from RSS ID "
             f"{rss_id} before inserting {len(items)} new ones"
@@ -253,7 +197,7 @@ async def _replace_cards(
     logger.info(
         f"[Collector] Committed {len(created_ids)}/{len(items)} bangumi for RSS ID {rss_id}"
     )
-    return outcomes
+    return outcomes, owed
 
 
 class _CardChanged(Exception):
@@ -510,7 +454,17 @@ class SeasonCollectorService:
         already_in_qb_torrents = []
         qb_existing_hashes: set[str] = set()
         if not ledger_enabled(settings):
-            tracked = await torrent_repo.tracked_by_hashes([t.hash for t in new_torrents if t.hash])
+            new_ids = [t.hash for t in new_torrents if t.hash]
+            await session.commit()
+            if not await finish_downloader_removals(session, downloader, new_ids, submitting=True):
+                return ResponseModel(
+                    status=False,
+                    status_code=502,
+                    msg_en=f"The downloader is still deleting earlier downloads of {_title}; nothing was "
+                           "downloaded. Try again in a few minutes.",
+                    msg_zh=f"下载器还在删除 {_title} 之前的下载，未下载任何内容。请过几分钟再试。",
+                )
+            tracked = await torrent_repo.tracked_by_hashes(new_ids)
             await session.commit()
             async with outside_queue(session):
                 qb_torrents = await downloader.torrents_info(tracked)
@@ -626,26 +580,26 @@ class SeasonCollectorService:
         delete_files: bool,
         partial: bool,
         expect: FeedChoice,
-    ) -> list[SubscribeOutcome]:
+    ) -> Subscribed:
         """Replace every bangumi of ``rss_id`` with ``items`` and download them.
 
         Holds the feed's reservation (``shared_rss_locks().hold``) to the
         end, so a refresh skips the feed meanwhile; nothing about it is
-        stored, so a restart cannot leave the feed skipped. Then, in the
-        downloader lane:
+        stored, so a restart cannot leave the feed skipped. Then:
 
-        1. One queue turn reads the feed's cards and their tasks. ``expect``
-           (the feed and the cards the owner's page showed, checked by
-           ``subscribe_season`` / ``subscribe_batch`` in their own turn)
-           must still hold, else ``RecreateRefused`` (409), nothing changed.
-        2. The old cards' tasks are deleted (``delete_files`` keeps or
-           deletes their files) with the queue handed back. A hash a card
-           outside the old ones owns keeps its task. When the downloader
-           refuses, fails or times out, the old cards and their rows stay
-           and ``RecreateRefused`` (502) says the recreate is not done;
-           running it again retries.
-        3. One queue turn deletes the old cards and inserts ``items``,
-           after checking the feed and its cards did not move meanwhile.
+        1. One turn (``_replace_cards``) deletes the feed's old cards and
+           inserts ``items``. ``expect`` (the feed and the cards the owner's
+           page showed, checked by ``subscribe_season`` /
+           ``subscribe_batch`` in their own turn) must still hold and no
+           unfinished operation may hold the old cards, else
+           ``RecreateRefused`` (409), nothing changed. With
+           ``delete_files`` the same turn decides the removal of the old
+           cards' downloads (``services/download_removal.py``); without,
+           nothing outside is touched and the new cards take over the tasks
+           the downloader still holds.
+        2. That removal runs, as far as it goes now; a tick does the rest.
+           A download that still has to be deleted is deleted before the
+           same torrent is sent again (``submit``).
 
         Then each new card downloads in its own turns (``download_bangumi``:
         its feed is read outside the queue and the lane). With ``partial``,
@@ -659,14 +613,12 @@ class SeasonCollectorService:
 
         async with shared_rss_locks().hold(rss_id):
             try:
-                async with downloader_lane():
-                    async with serialized(session):
-                        old = await _read_old_cards(session, rss_id, expect)
-                    await _delete_old_tasks(session, downloader, old, delete_files)
-                    async with serialized(session):
-                        outcomes = await _replace_cards(
-                            session, rss_id, old, items, partial, created_ids
-                        )
+                async with removing(session, expect.members, delete_files):
+                    outcomes, owed = await _replace_cards(
+                        session, expect, items, delete_files=delete_files, partial=partial,
+                        created_ids=created_ids,
+                    )
+                left = await finish_removal(session, downloader, owed)
 
                 for index, (item, outcome) in enumerate(zip(items, outcomes)):
                     if outcome.bangumi_id is None:
@@ -692,7 +644,7 @@ class SeasonCollectorService:
                 async with serialized(session):
                     await RSSRepository(session).set_status(rss_id, "Success")
                     await session.commit()
-                return outcomes
+                return Subscribed(outcomes, left)
 
             except RecreateRefused:
                 await session.rollback()
@@ -764,7 +716,7 @@ class SeasonCollectorService:
                 await _mark_rss_error(session, data.rss_id)
             raise
 
-        [outcome] = await SeasonCollectorService.subscribe(
+        done = await SeasonCollectorService.subscribe(
             session,
             downloader,
             rss_id,
@@ -773,13 +725,15 @@ class SeasonCollectorService:
             partial=False,
             expect=choice,
         )
+        [outcome] = done.outcomes
         result = outcome.download
-        return ResponseModel(
+        return done.left.added_to(ResponseModel(
             status=result.ok,
             status_code=200 if result.ok else 406,
             msg_en=result.message,
             msg_zh=result.message,
-        )
+            data=done.left.data() or None,
+        ))
 
     @staticmethod
     async def subscribe_batch(
@@ -823,10 +777,11 @@ class SeasonCollectorService:
         except ServiceError as e:
             await session.rollback()
             raise RecreateRefused.stale(e) from None
-        outcomes = await SeasonCollectorService.subscribe(
+        done = await SeasonCollectorService.subscribe(
             session, downloader, rss_id, items, delete_files=delete_files, partial=True,
             expect=choice,
         )
+        outcomes = done.outcomes
 
         total = len(bangumi_list)
         success_count = sum(o.kind == "subscribed" for o in outcomes)
@@ -834,23 +789,25 @@ class SeasonCollectorService:
             o.title for o in outcomes if o.kind in ("failed", "download_failed")
         ]
         if success_count == total:
-            return ResponseModel(
+            answer = ResponseModel(
                 status=True,
                 status_code=200,
                 msg_en=f"Successfully subscribed {success_count} bangumi.",
                 msg_zh=f"成功订阅 {success_count} 个番剧。",
             )
         elif success_count > 0:
-            return ResponseModel(
+            answer = ResponseModel(
                 status=True,
                 status_code=200,
                 msg_en=f"Subscribed {success_count}/{total} bangumi. Failed: {', '.join(failed_titles)}",
                 msg_zh=f"订阅了 {success_count}/{total} 个番剧。失败：{', '.join(failed_titles)}",
             )
         else:
-            return ResponseModel(
+            answer = ResponseModel(
                 status=False,
                 status_code=500,
                 msg_en="Failed to subscribe any bangumi.",
                 msg_zh="未能订阅任何番剧。",
             )
+        answer.data = done.left.data() or None
+        return done.left.added_to(answer)

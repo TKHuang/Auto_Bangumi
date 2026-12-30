@@ -25,7 +25,7 @@ from typing import Any, Optional
 
 from module.domain.editions import VERSIONS_DIR
 from module.domain.episode_naming import split_slot_key
-from module.domain.ledger_states import AuditState, FileKind
+from module.domain.ledger_states import AuditState, FileKind, Placement
 from module.domain.media_types import file_kind, stem_key, subtitle_suffix
 from module.domain.parser.episode import episode_key_for_name
 
@@ -330,6 +330,37 @@ class FillScope:
         if not (scope.account_key and scope.season_path and scope.season_folder_id and scope.official_name):
             return None
         return scope
+
+
+@dataclass(frozen=True)
+class PurgeScope:
+    """What a PURGE may touch of one file, frozen when it opened
+    (``ledger_step.scope``): the card it goes with, its slot and its rules may
+    be gone by the time the op runs. ``placement``: where the ledger had the
+    file. ``season`` and ``rule_paths``: for an old video the owner bound,
+    the scope its confirm approved and the paths its season's rules named."""
+
+    placement: Placement
+    season: Optional[SeasonScope] = None
+    rule_paths: frozenset[str] = frozenset()
+
+    def text(self) -> str:
+        return json.dumps({
+            "placement": self.placement.value,
+            "season": None if self.season is None else asdict(self.season),
+            "rule_paths": sorted(self.rule_paths),
+        }, ensure_ascii=False)
+
+    @staticmethod
+    def read(text: Optional[str]) -> Optional["PurgeScope"]:
+        """None for a step that keeps none (every other kind of op, and a
+        PURGE opened before migration 0027)."""
+        if not text:
+            return None
+        raw = json.loads(text)
+        season = raw["season"]
+        return PurgeScope(Placement(raw["placement"]), None if season is None else SeasonScope(**season),
+                          frozenset(raw["rule_paths"]))
 
 
 class FillBlock(str, Enum):

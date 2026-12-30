@@ -18,9 +18,11 @@ record and what the last audit of its Season folder showed
 ``needs_owner``, attempts with a problem (``ambiguous_episode``,
 ``manifest_missing``, ``no_media``, ``no_extension``, the listing ones, a
 failed attempt, a download whose task PikPak no longer lists, ``task_gone``),
-episodes with a new release whose official video is still
-unbound (``legacy_bindings``), subtitles a committed op could not move, and leftover
-version swaps of before the ledger. Each item names the actions it takes,
+a download nobody wants any more that does not end by itself
+(``unwanted``, ``unwanted_needs_owner``), episodes with a new release whose
+official video is still unbound (``legacy_bindings``), subtitles a committed
+op could not move, and leftover version swaps of before the ledger. Each item
+names the actions it takes,
 and a stopped op the facts of its stop (``stop``, each step's
 ``open_write``; ``domain/stop_record.py``), so no reader takes its sentences
 apart.
@@ -29,7 +31,7 @@ apart.
 ``InboxService.confirm_seen_files``, #5), check again, assign the episode
 of an ``ambiguous_episode`` attempt (``InventoryNote.assigned_episode``,
 then the tidy runs), or abandon it, still downloading too (its files stay
-where they are).
+where they are; those an ``unwanted`` one recorded go to the trash).
 """
 
 from __future__ import annotations
@@ -40,15 +42,16 @@ from collections import defaultdict
 from collections.abc import AsyncIterator, Collection, Iterable
 from contextlib import asynccontextmanager
 from dataclasses import dataclass
-from datetime import datetime
+from datetime import datetime, timezone
 from typing import Any, Optional
 
-from sqlalchemy import select
+from sqlalchemy import or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from module.concurrency.mutation import serialized
 from module.domain.episode_versions import group_label
 from module.domain.ledger_states import (
+    LIVE_ATTEMPT_STATES,
     AttemptProblem,
     AttemptState,
     CloudOrigin,
@@ -76,6 +79,7 @@ from module.services.attempt_note import (
     confirm_offer,
     listing_offer,
     owner_manifest,
+    unwanted_needs_owner,
 )
 from module.services.downloader.cloud_drive import DriveError
 from module.services.inbox import InboxService
@@ -100,7 +104,8 @@ ATTENTION_STATES = (AttemptState.DOWNLOADING, AttemptState.INVENTORYING, Attempt
 task list and its folder is not provably empty (``task_gone``)."""
 ABANDONABLE = frozenset({AttemptState.DOWNLOADING, AttemptState.INVENTORYING, AttemptState.COMPLETE,
                          AttemptState.FAILED})
-"""What the owner may abandon: any attempt past its submit that is not abandoned yet."""
+"""What the owner may abandon: any attempt past its submit that is not
+abandoned yet; one nobody wants, before that too."""
 
 
 def _iso(value: Optional[datetime]) -> Optional[str]:
@@ -363,18 +368,22 @@ async def _attempt_json(session: AsyncSession, attempt: DownloadAttempt,
     problem = AttemptProblem(attempt.problem) if attempt.problem else None
     state = AttemptState(attempt.state)
     actions = list(_ATTEMPT_ACTIONS.get(problem, _ANY_PROBLEM))
-    offer = confirm_offer(attempt)
+    offer = None if attempt.unwanted else confirm_offer(attempt)
     if offer is not None:
         actions.insert(0, "confirm_files")
-    if state in (AttemptState.FAILED, AttemptState.DOWNLOADING):
+    if state in (AttemptState.FAILED, AttemptState.DOWNLOADING, AttemptState.SUBMITTING):
         actions = ["abandon"]
     files = await LedgerRepository(session).files_of_attempt(attempt.id)
     torrent = torrents.get(attempt.torrent_id)
+    name = torrent.name if torrent else ""
+    if attempt.unwanted and (known := await LedgerRepository(session).manifest(attempt.info_hash)) is not None:
+        name = known[1].root_name
     unmatched = await _unmatched(session, attempt, note) if problem is AttemptProblem.UNMATCHED_FILES else {
         "expected_files": [], "seen_files": [], "checks_stopped": False}
     return {
-        "attempt_id": attempt.id, "torrent_id": attempt.torrent_id, "torrent_name": torrent.name if torrent else "",
+        "attempt_id": attempt.id, "torrent_id": attempt.torrent_id, "torrent_name": name,
         "bangumi_id": torrent.bangumi_id if torrent else None, "state": state.value,
+        "unwanted": bool(attempt.unwanted),
         "problem": problem.value if problem else None, "message": note.message,
         "duplicate_unverified": note.duplicate_unverified(),
         "missing": note.missing, "foreign": note.foreign, "downloading": note.downloading, "lost": note.lost,
@@ -430,14 +439,18 @@ async def attention(session: AsyncSession, *, account_key: Optional[str] = None)
     if account_key is not None:
         op_query = op_query.where(LedgerOp.account_key == account_key)
     ops = [await _waiting_op(session, op) for op in (await session.execute(op_query)).scalars()]
-    attempt_query = select(DownloadAttempt).where(DownloadAttempt.state.in_(ATTENTION_STATES),
-                                                  DownloadAttempt.problem.is_not(None)).order_by(DownloadAttempt.id)
+    attempt_query = select(DownloadAttempt).where(or_(
+        DownloadAttempt.unwanted.is_(True),
+        DownloadAttempt.state.in_(ATTENTION_STATES) & DownloadAttempt.problem.is_not(None),
+    )).order_by(DownloadAttempt.id)
     if account_key is not None:
         attempt_query = attempt_query.where(DownloadAttempt.account_key == account_key)
     packs = await pack_view.packs(session)
     on_pack_card = {a.id for p in packs if p.status in ("incomplete", "mismatched", "downloading")
                     for a in p.attempts}
-    attempts = [a for a in (await session.execute(attempt_query)).scalars() if a.id not in on_pack_card]
+    now = datetime.now(timezone.utc)
+    attempts = [a for a in (await session.execute(attempt_query)).scalars()
+                if a.id not in on_pack_card and (not a.unwanted or unwanted_needs_owner(a, now))]
     torrents = await _rows(session, Torrent, Torrent.id, (a.torrent_id for a in attempts))
     attempt_items = [await _attempt_json(session, a, torrents) for a in attempts]
     subtitle_slots = sorted(set((await session.execute(
@@ -623,7 +636,7 @@ class AttemptActions:
         if attempt is None:
             return Decision(action, Result.REFUSED, code="not_found")
         state = AttemptState(attempt.state)
-        if state not in ABANDONABLE:
+        if state not in ABANDONABLE and not (attempt.unwanted and state in LIVE_ATTEMPT_STATES):
             return Decision(action, Result.REFUSED, code="cannot_abandon", detail=state.value)
         held = [f.id for f in await self.repo.files_of_attempt(attempt_id) if f.op_id is not None]
         if held:

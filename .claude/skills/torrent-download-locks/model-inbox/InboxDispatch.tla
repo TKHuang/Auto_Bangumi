@@ -73,9 +73,21 @@
                  (prod 2026-12-13, attempt 1041)
      Disable / Enable   bangumi_rules disable keeping files / enable
      Drop / Keep        the row excluded or filtered out, or back in
+     RemoveWithFiles    bangumi_rules disable with files, one turn
+                 (download_removal.py _decide_ledger; only with
+                 RemovesFiles): the card is off; a live attempt surely never
+                 sent (surely_unsent) is abandoned, any other is taken off
+                 the row (unwant) and goes on as "old"; the row waits to be
+                 downloaded again when files or a live attempt of it go
    The ledger:
      Complete    the attempt completes; the inventory marks the row
                  downloaded in the same transaction
+     OldEnds     the attempt taken off its row ends once its task stopped
+                 writing, and the same turn opens the PURGE of its files
+     OldAbandoned  recover_submitting: one the drive said it made no task of
+   With WaitsForOld submit starts no attempt while an old one of the hash
+   goes on (LedgerRepository.unwanted_live): PikPak would answer the send
+   with that same task, whose files are about to go.
    gen counts every change of the row's newest attempt (a new one, or a
    new state), which is what Listed compares. A finished dispatch may run
    again (the next refresh, another wake). *)
@@ -93,18 +105,22 @@ CONSTANTS
     QueueRefusesLive,    \* the owner's Download refuses a row whose attempt is live (409)
     IsPack,              \* the row is a collection
     HoldsRefusedPack,    \* a refused send of a collection the owner asked for waits for them
+    RemovesFiles,        \* the owner may disable the card with its files
+    WaitsForOld,         \* no new attempt while one taken off the row goes on
     MaxSends, MaxGen     \* state bounds
 
 VARIABLES downloaded, enabled, kept, attempt, gen, lane, pc, mark, stale, rpc,
           sends, unwantedSends, duplicates, refusalResends, withdrawals, wrongWithdrawals,
           refusedWaits, retried, recoverySends,
           queued, queuedAt, bornAt, phantom,
-          asked, held, unasked
+          asked, held, unasked,
+          old, removed
 vars == <<downloaded, enabled, kept, attempt, gen, lane, pc, mark, stale, rpc,
           sends, unwantedSends, duplicates, refusalResends, withdrawals, wrongWithdrawals,
           refusedWaits, retried, recoverySends,
           queued, queuedAt, bornAt, phantom,
-          asked, held, unasked>>
+          asked, held, unasked, old, removed>>
+oldVars == <<old, removed>>
 qVars == <<queued, queuedAt, bornAt, phantom>>
 aVars == <<asked, held, unasked>>
 
@@ -131,6 +147,7 @@ TypeOK ==
     /\ recoverySends \in Nat
     /\ queued \in BOOLEAN /\ queuedAt \in Nat /\ bornAt \in Nat /\ phantom \in BOOLEAN
     /\ asked \in BOOLEAN /\ held \in BOOLEAN /\ unasked \in Nat
+    /\ old \in {"none", "stuck", "sending", "live"} /\ removed \in BOOLEAN
 
 Init ==
     /\ downloaded = FALSE
@@ -149,6 +166,8 @@ Init ==
     /\ recoverySends = 0
     /\ queued = FALSE /\ queuedAt = 0 /\ bornAt = 0 /\ phantom = FALSE
     /\ asked = FALSE /\ held = FALSE /\ unasked = 0
+    /\ old = "none"        \* the attempt taken off the row, while it goes on
+    /\ removed = FALSE     \* the owner removed the row's files and nothing was sent since
 
 Owner == <<downloaded, enabled, kept>>
 Counters == <<sends, unwantedSends, duplicates, refusalResends, withdrawals, wrongWithdrawals,
@@ -170,7 +189,10 @@ List(d) ==
 
 Create(d) ==
     /\ pc[d] = "listed" /\ lane = "free"
-    /\ IF (ListedMark /\ mark[d] # gen) \/ (ReadInAttemptTurn /\ ~Eligible) \/ attempt \in Live
+    /\ IF \/ ListedMark /\ mark[d] # gen
+          \/ ReadInAttemptTurn /\ ~Eligible
+          \/ attempt \in Live
+          \/ WaitsForOld /\ old # "none"
        THEN /\ pc' = [pc EXCEPT ![d] = "answered"]
             /\ UNCHANGED <<attempt, gen, lane>>
        ELSE /\ pc' = [pc EXCEPT ![d] = "creating"]
@@ -178,7 +200,8 @@ Create(d) ==
             /\ gen' = gen + 1
             /\ lane' = d
     /\ bornAt' = IF pc'[d] = "creating" THEN gen' ELSE bornAt
-    /\ UNCHANGED <<queued, queuedAt, phantom>>
+    /\ removed' = (removed /\ pc'[d] # "creating")
+    /\ UNCHANGED <<queued, queuedAt, phantom, old>>
     /\ duplicates' = IF pc'[d] = "creating" /\ downloaded THEN duplicates + 1 ELSE duplicates
     /\ UNCHANGED <<downloaded, enabled, kept, mark, stale, rpc>>
     /\ UNCHANGED <<sends, unwantedSends, refusalResends, withdrawals, wrongWithdrawals, refusedWaits, retried,
@@ -194,13 +217,22 @@ Prepare(d) ==
 PrepareFails(d) ==
     /\ pc[d] = "creating"
     /\ pc' = [pc EXCEPT ![d] = "answered"]
-    /\ attempt' = "stuck"
+    /\ attempt' = IF attempt = "preparing" THEN "stuck" ELSE attempt
     /\ lane' = "free"
     /\ UNCHANGED <<downloaded, enabled, kept, gen, mark, stale, rpc>>
     /\ UNCHANGED Counters /\ UNCHANGED aVars
 
+\* The attempt was abandoned while its folder was made (RemoveWithFiles):
+\* the turn that would begin the send finds it no longer submitting.
+FindsAbandoned(d) ==
+    /\ pc[d] = "prepared" /\ attempt # "preparing"
+    /\ pc' = [pc EXCEPT ![d] = "answered"]
+    /\ lane' = "free"
+    /\ UNCHANGED <<downloaded, enabled, kept, attempt, gen, mark, stale, rpc>>
+    /\ UNCHANGED Counters /\ UNCHANGED aVars
+
 Send(d) ==
-    /\ pc[d] = "prepared"
+    /\ pc[d] = "prepared" /\ attempt = "preparing"
     /\ IF ~SendRead
        THEN /\ pc' = [pc EXCEPT ![d] = "answered"]
             /\ attempt' = "failed"
@@ -221,8 +253,20 @@ Send(d) ==
             /\ UNCHANGED <<downloaded, gen, lane, withdrawals, wrongWithdrawals>>
     /\ UNCHANGED <<enabled, kept, mark, stale, duplicates, rpc, recoverySends, asked, held>>
 
+\* The answer of a send whose attempt was taken off the row meanwhile:
+\* nothing is written to the row.
+OldAnswered == old' \in {"live", "none", "stuck"}
+
+AnswerOld(d) ==
+    /\ pc[d] = "inflight" /\ old = "sending"
+    /\ OldAnswered
+    /\ pc' = [pc EXCEPT ![d] = "answered"]
+    /\ lane' = "free"
+    /\ UNCHANGED <<downloaded, enabled, kept, attempt, gen, mark, stale, rpc, removed>>
+    /\ UNCHANGED Counters /\ UNCHANGED aVars
+
 Answer(d) ==
-    /\ pc[d] = "inflight"
+    /\ pc[d] = "inflight" /\ old # "sending"
     /\ pc' = [pc EXCEPT ![d] = "answered"]
     /\ lane' = "free"
     /\ \/ /\ attempt' = "live"
@@ -258,8 +302,15 @@ RecoverPrepare ==
     /\ UNCHANGED <<downloaded, enabled, kept, attempt, gen, pc, mark, stale>>
     /\ UNCHANGED Counters /\ UNCHANGED aVars
 
+RecoverFindsAbandoned ==
+    /\ rpc = "prepared" /\ attempt # "stuck"
+    /\ rpc' = "idle"
+    /\ lane' = "free"
+    /\ UNCHANGED <<downloaded, enabled, kept, attempt, gen, pc, mark, stale>>
+    /\ UNCHANGED Counters /\ UNCHANGED aVars
+
 RecoverSend ==
-    /\ rpc = "prepared"
+    /\ rpc = "prepared" /\ attempt = "stuck"
     /\ IF RecoveryReadsOwner /\ ~OwnerWants
        THEN /\ rpc' = "idle"
             /\ attempt' = "failed"
@@ -279,8 +330,16 @@ RecoverSend ==
             /\ UNCHANGED <<downloaded, gen, lane, withdrawals>>
     /\ UNCHANGED <<enabled, kept, pc, mark, stale, duplicates, refusalResends, wrongWithdrawals, asked, held>>
 
+RecoverAnswerOld ==
+    /\ rpc = "inflight" /\ old = "sending"
+    /\ OldAnswered
+    /\ rpc' = "idle"
+    /\ lane' = "free"
+    /\ UNCHANGED <<downloaded, enabled, kept, attempt, gen, pc, mark, stale, removed>>
+    /\ UNCHANGED Counters /\ UNCHANGED aVars
+
 RecoverAnswer ==
-    /\ rpc = "inflight"
+    /\ rpc = "inflight" /\ old # "sending"
     /\ rpc' = "idle"
     /\ lane' = "free"
     /\ \/ /\ attempt' = "live"
@@ -344,13 +403,45 @@ Complete ==
     /\ UNCHANGED <<enabled, kept, lane, pc, mark, stale, rpc>>
     /\ UNCHANGED Counters /\ UNCHANGED aVars
 
+\* A live attempt surely never sent is abandoned at once; any other goes on
+\* off the row, and its newest attempt is an earlier one or none.
+RemoveWithFiles ==
+    /\ RemovesFiles /\ enabled
+    /\ enabled' = FALSE
+    /\ CASE attempt \in {"preparing", "stuck"} ->
+              attempt' = "failed" /\ gen' = gen + 1 /\ downloaded' = FALSE /\ removed' = TRUE /\ UNCHANGED old
+         [] attempt \in {"sending", "live"} ->
+              attempt' = "none" /\ gen' = gen + 1 /\ downloaded' = FALSE /\ removed' = TRUE /\ old' = attempt
+         [] attempt = "complete" ->
+              downloaded' = FALSE /\ removed' = TRUE /\ UNCHANGED <<attempt, gen, old>>
+         [] OTHER -> UNCHANGED <<attempt, gen, downloaded, removed, old>>
+    /\ UNCHANGED <<kept, lane, pc, mark, stale, rpc>>
+    /\ UNCHANGED Counters /\ UNCHANGED aVars
+
+OldEnds ==
+    /\ old = "live"
+    /\ old' = "none"
+    /\ UNCHANGED <<downloaded, enabled, kept, attempt, gen, lane, pc, mark, stale, rpc, removed>>
+    /\ UNCHANGED Counters /\ UNCHANGED aVars
+
+OldAbandoned ==
+    /\ old = "stuck" /\ lane = "free"
+    /\ old' = "none"
+    /\ UNCHANGED <<downloaded, enabled, kept, attempt, gen, lane, pc, mark, stale, rpc, removed>>
+    /\ UNCHANGED Counters /\ UNCHANGED aVars
+
 Next ==
-    \/ \E d \in Dispatchers : Create(d) \/ Record(d)
-    \/ /\ \/ \E d \in Dispatchers : List(d) \/ Prepare(d) \/ PrepareFails(d) \/ Send(d) \/ Answer(d)
-          \/ RecoverPrepare \/ RecoverSend \/ RecoverAnswer
+    \/ \E d \in Dispatchers : Create(d)
+    \/ (\E d \in Dispatchers : Record(d)) /\ UNCHANGED oldVars
+    \/ /\ \/ \E d \in Dispatchers : \/ List(d) \/ Prepare(d) \/ PrepareFails(d)
+                                     \/ FindsAbandoned(d) \/ Send(d) \/ Answer(d)
+          \/ RecoverPrepare \/ RecoverFindsAbandoned \/ RecoverSend \/ RecoverAnswer
           \/ Disable \/ Enable \/ Drop \/ Keep
+       /\ UNCHANGED qVars /\ UNCHANGED oldVars
+    \/ /\ \/ \E d \in Dispatchers : AnswerOld(d)
+          \/ RecoverAnswerOld \/ RemoveWithFiles \/ OldEnds \/ OldAbandoned
        /\ UNCHANGED qVars
-    \/ Queue \/ Complete
+    \/ (Queue \/ Complete) /\ UNCHANGED oldVars
 
 Bound == sends <= MaxSends /\ gen <= MaxGen
 
@@ -384,6 +475,20 @@ NeverRefusedAskedPack == ~held
 \* dispatch's send of it sends it again: that refusal stands until a later
 \* listing (the next refresh, or the owner's Download) picks the row anew.
 NeverResendsARefusal == refusalResends = 0
+
+\* A new download is never sent while the removed one of the same torrent
+\* still goes on: PikPak would give it the task whose files are about to go.
+NewDownloadIsItsOwn == ~(attempt \in {"sending", "live"} /\ old # "none")
+
+\* After a disable with files the row waits to be downloaded again: nothing
+\* marks it downloaded before something was sent for it, so enabling the card
+\* brings the show back.
+RemovedRowWaits == removed => ~downloaded
+
+\* Witnesses: a download is taken off the row while it runs; the row is sent
+\* again after its files were removed.
+NeverTakenOff == old = "none"
+NeverSentAfterRemoval == ~(attempt = "live" /\ sends > 1 /\ ~removed)
 
 \* Witnesses: a send happens; the row is sent again (after a refusal, or
 \* completed and queued again); a refused row is sent again by a later

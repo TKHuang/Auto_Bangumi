@@ -6,3 +6,4 @@ backend/src/module/services/downloader/pikpak/drive.py
 backend/src/module/domain/file_classify.py
 backend/src/module/domain/ledger_states.py
 backend/src/module/repositories/ledger.py
+backend/src/module/services/download_removal.py

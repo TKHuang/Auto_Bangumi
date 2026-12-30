@@ -28,3 +28,8 @@ export interface ApiSuccess {
   msg_en: string;
   msg_zh: string;
 }
+
+/** `left`: what of the files a change removes is still on its way out. */
+export interface SubscribeAnswer extends ApiSuccess {
+  data?: { left?: ApiSuccess };
+}

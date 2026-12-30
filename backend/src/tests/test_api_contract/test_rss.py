@@ -1,6 +1,7 @@
 """API contract tests for RSS endpoints."""
 from unittest.mock import AsyncMock, MagicMock, patch
 
+import httpx
 import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
@@ -202,142 +203,89 @@ class TestAddRSS:
 
 
 @pytest.fixture
-def page_shown():
-    """The page showed what the mocked repositories hold: the check of
-    ``services/shown.py`` (its own tests cover it) lets the delete through."""
-    from module.services.shown import Shown
+async def rows_client(app, db_session):
+    """The routes over a real database: feed 1 with cards 1 and 2 (three
+    torrents), feed 2 with card 3 (one torrent), feed 3 with nothing."""
+    from module.database.engine import get_db_session
+    from module.domain.models.bangumi import Bangumi
+    from module.domain.models.rss import RSSItem
+    from module.domain.models.series import Series
+    from module.domain.models.torrent import Torrent
 
-    with patch("module.services.rss_feeds.shown_check.require", AsyncMock(return_value=Shown())):
-        yield
+    db_session.add_all([RSSItem(id=i, url=f"https://example.org/{i}") for i in (1, 2, 3)])
+    db_session.add(Series(id=1, canonical_title="S", normalized_title="s", root_path="/S"))
+    db_session.add_all([Bangumi(id=i, series_id=1, rss_id=feed, mikan_subgroup_id=i)
+                        for i, feed in ((1, 1), (2, 1), (3, 2))])
+    db_session.add_all([Torrent(bangumi_id=card, rss_id=feed, hash=h * 40, name=h, url=h, downloaded=True)
+                        for card, feed, h in ((1, 1, "a"), (1, 1, "b"), (2, 1, "c"), (3, 2, "d"))])
+    await db_session.commit()
+
+    async def session():
+        yield db_session
+
+    app.dependency_overrides[get_db_session] = session
+    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://test") as client:
+        yield client
 
 
-@pytest.mark.usefixtures("page_shown")
+async def _delete(client, session, rss_id: int, **params):
+    shown = await shown_of(session, feeds=[rss_id])
+    return await client.request("DELETE", f"/api/v1/rss/delete/{rss_id}", params=params,
+                                json={"shown": shown.model_dump(mode="json")})
+
+
+async def _feeds(session) -> list[int]:
+    from sqlalchemy import select
+
+    from module.domain.models.rss import RSSItem
+
+    return list((await session.execute(select(RSSItem.id).order_by(RSSItem.id))).scalars())
+
+
+@pytest.mark.asyncio
 class TestDeleteRSS:
-    """Test DELETE /rss/delete/{rss_id} endpoint."""
+    """Test DELETE /rss/delete/{rss_id} and POST /rss/delete/many."""
 
-    @pytest.mark.asyncio
-    async def test_delete_rss_success(self, client):
-        """Test successful RSS deletion."""
-        with patch("module.services.rss_feeds.RSSRepository") as mock_repo_cls:
-            mock_repo = AsyncMock()
-            mock_repo_cls.return_value = mock_repo
-            mock_repo.cascade_delete.return_value = True
+    async def test_delete_rss_without_files_skips_downloader(self, rows_client, db_session):
+        with patch("module.services.rss_feeds.create_downloader") as create_downloader:
+            response = await _delete(rows_client, db_session, 1)
 
-            response = client.request("DELETE", "/api/v1/rss/delete/1", json={"shown": {}})
+        assert response.status_code == 200
+        assert (response.json()["msg_en"], response.json()["msg_zh"]) == ("Delete RSS successfully.", "删除 RSS 成功。")
+        assert await _feeds(db_session) == [2, 3]
+        create_downloader.assert_not_called()
 
-            assert response.status_code == 200
-            data = response.json()
-            assert data["msg_en"] == "Delete RSS successfully."
-            assert data["msg_zh"] == "删除 RSS 成功。"
+    async def test_delete_rss_failed(self, rows_client, db_session):
+        response = await _delete(rows_client, db_session, 999)
 
-    @pytest.mark.asyncio
-    async def test_delete_rss_failed(self, client):
-        """Test failed RSS deletion."""
-        with patch("module.services.rss_feeds.RSSRepository") as mock_repo_cls:
-            mock_repo = AsyncMock()
-            mock_repo_cls.return_value = mock_repo
-            mock_repo.cascade_delete.return_value = False
+        assert response.status_code == 404
+        assert response.json()["msg_en"] == "Delete RSS failed."
 
-            response = client.request("DELETE", "/api/v1/rss/delete/999", json={"shown": {}})
+    async def test_delete_rss_with_files_calls_torrents_delete(self, rows_client, db_session):
+        downloader = AsyncMock()
+        with patch("module.services.rss_feeds.create_downloader", return_value=downloader):
+            response = await _delete(rows_client, db_session, 1, file=True)
 
-            assert response.status_code == 404
-            data = response.json()
-            assert data["msg_en"] == "Delete RSS failed."
+        assert response.status_code == 200
+        assert response.json()["msg_en"] == "Delete RSS successfully."
+        downloader.torrents_delete.assert_awaited_once()
+        [hashes], kwargs = downloader.torrents_delete.await_args
+        assert sorted(hashes) == ["a" * 40, "b" * 40, "c" * 40] and kwargs == {"delete_files": True}
+        assert await _feeds(db_session) == [2, 3]
 
-    @pytest.mark.asyncio
-    async def test_delete_rss_with_files_calls_torrents_delete(self, client):
-        """When file=true, cascade deletion also trashes downloader files."""
-        hashes = ["aaaa1111", "bbbb2222", "cccc3333"]
-        with patch("module.services.rss_feeds.RSSRepository") as mock_repo_cls, \
-             patch("module.services.rss_feeds.TorrentRepository") as mock_t_cls, \
-             patch("module.services.rss_feeds.create_downloader") as mock_create_dl:
-            mock_t = AsyncMock()
-            mock_t_cls.return_value = mock_t
-            mock_repo = AsyncMock()
-            mock_repo_cls.return_value = mock_repo
-            mock_repo.collect_cascade_hashes.return_value = hashes
-            mock_repo.cascade_delete.return_value = True
+    async def test_delete_many_rss_removes_their_files_together(self, rows_client, db_session):
+        downloader = AsyncMock()
+        shown = await shown_of(db_session, feeds=[1, 2, 3])
+        with patch("module.services.rss_feeds.create_downloader", return_value=downloader):
+            response = await rows_client.post(
+                "/api/v1/rss/delete/many", params={"file": True},
+                json={"rss_ids": [1, 2, 3], "shown": shown.model_dump(mode="json")})
 
-            dl = AsyncMock()
-            dl.torrents_delete = AsyncMock(return_value=True)
-            mock_create_dl.return_value = dl
-
-            response = client.request("DELETE", "/api/v1/rss/delete/1", params={"file": True}, json={"shown": {}})
-
-            assert response.status_code == 200
-            assert [c.args for c in mock_repo.collect_cascade_hashes.await_args_list] == [(1,)]
-            dl.torrents_delete.assert_awaited_once()
-            args, kwargs = dl.torrents_delete.call_args
-            assert list(args[0]) == hashes
-            assert kwargs.get("delete_files") is True
-            mock_repo.cascade_delete.assert_awaited_once_with(1, only=set())
-
-    @pytest.mark.asyncio
-    async def test_delete_rss_without_files_skips_downloader(self, client):
-        """When file is omitted/false, the downloader must not be touched."""
-        with patch("module.services.rss_feeds.RSSRepository") as mock_repo_cls, \
-             patch("module.services.rss_feeds.TorrentRepository") as mock_t_cls, \
-             patch("module.services.rss_feeds.create_downloader") as mock_create_dl:
-            mock_t = AsyncMock()
-            mock_t_cls.return_value = mock_t
-            mock_repo = AsyncMock()
-            mock_repo_cls.return_value = mock_repo
-            mock_repo.cascade_delete.return_value = True
-
-            response = client.request("DELETE", "/api/v1/rss/delete/1", json={"shown": {}})
-
-            assert response.status_code == 200
-            mock_repo.collect_cascade_hashes.assert_not_called()
-            mock_create_dl.assert_not_called()
-
-
-@pytest.mark.usefixtures("page_shown")
-class TestDeleteManyRSS:
-    """Test POST /rss/delete/many endpoint."""
-
-    @pytest.mark.asyncio
-    async def test_delete_many_rss_success(self, client):
-        """Test successful batch RSS deletion."""
-        with patch("module.services.rss_feeds.RSSRepository") as mock_repo_cls:
-            mock_repo = AsyncMock()
-            mock_repo_cls.return_value = mock_repo
-            mock_repo.cascade_delete.return_value = True
-
-            response = client.post("/api/v1/rss/delete/many", json={"rss_ids": [1, 2, 3], "shown": {}})
-
-            assert response.status_code == 200
-            data = response.json()
-            assert "msg_en" in data
-
-    @pytest.mark.asyncio
-    async def test_delete_many_rss_with_files_calls_torrents_delete_per_id(self, client):
-        """Batch delete with file=true must delete files for every RSS id."""
-        with patch("module.services.rss_feeds.RSSRepository") as mock_repo_cls, \
-             patch("module.services.rss_feeds.TorrentRepository") as mock_t_cls, \
-             patch("module.services.rss_feeds.create_downloader") as mock_create_dl:
-            mock_t = AsyncMock()
-            mock_t_cls.return_value = mock_t
-            mock_repo = AsyncMock()
-            mock_repo_cls.return_value = mock_repo
-            # Each feed's hashes are read once, inside the change queue.
-            mock_repo.collect_cascade_hashes.side_effect = [["h1"], ["h2", "h3"], []]
-            mock_repo.cascade_delete.return_value = True
-
-            dl = AsyncMock()
-            dl.torrents_delete = AsyncMock(return_value=True)
-            mock_create_dl.return_value = dl
-
-            response = client.post(
-                "/api/v1/rss/delete/many",
-                json={"rss_ids": [1, 2, 3], "shown": {}},
-                params={"file": True},
-            )
-
-            assert response.status_code == 200
-            assert mock_repo.collect_cascade_hashes.await_count == 3
-            assert dl.torrents_delete.await_count == 2
-            called_hashes = [list(c.args[0]) for c in dl.torrents_delete.await_args_list]
-            assert called_hashes == [["h1"], ["h2", "h3"]]
+        assert response.status_code == 200
+        assert response.json()["msg_en"] == "Deleted 3 RSS feeds."
+        [[hashes]] = [call.args for call in downloader.torrents_delete.await_args_list]
+        assert sorted(hashes) == [h * 40 for h in "abcd"]
+        assert await _feeds(db_session) == []
 
 
 class TestDisableRSS:
@@ -1038,7 +986,7 @@ class TestDeleteRSSFilesOwnership:
         assert response.status_code == 200
         return downloader
 
-    async def test_a_failed_file_delete_keeps_the_feed_to_retry(self, db_session):
+    async def test_a_failed_file_delete_is_told_and_the_feed_is_gone(self, db_session):
         from module.api.v1 import rss as rss_api
         from module.domain.models.rss import RSSItem
         from module.domain.models.torrent import TorrentState
@@ -1048,12 +996,13 @@ class TestDeleteRSSFilesOwnership:
         downloader = AsyncMock()
         downloader.torrents_delete.side_effect = RuntimeError("too frequent")
 
-        with patch.object(rss_feeds, "create_downloader", return_value=downloader), \
-                pytest.raises(RuntimeError):
-            await rss_api.delete_rss(1, True, await shown_of(db_session, feeds=[1]), db_session)
+        with patch.object(rss_feeds, "create_downloader", return_value=downloader):
+            response = await rss_api.delete_rss(1, True, await shown_of(db_session, feeds=[1]), db_session)
 
+        assert response.status_code == 200
+        assert "has not confirmed yet that 1 torrent and its files are gone" in response.body.decode()
         await db_session.rollback()
-        assert await db_session.get(RSSItem, 1) is not None
+        assert await db_session.get(RSSItem, 1) is None
         downloader.torrents_delete.assert_awaited_once()
 
     async def test_excluded_sentinel_does_not_trash_other_rss_folder(self, db_session):

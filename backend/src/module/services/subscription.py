@@ -30,6 +30,10 @@ uses. Siblings are exactly what ``cascade_delete`` would remove with it.
 - Shared feed: as single, for every sibling, only with
   ``confirm_shared_rss`` and the list of cards the user confirmed.
 
+A delete decides in its turn what has to go outside, and the files follow
+(``services/download_removal.py``); ``left`` in the answer says what is
+still on its way out.
+
 Mikan is called outside the change queue (``mutation()``) with no SQLite
 write pending. The login the card was checked against is the one Mikan is
 called with and the one still logged in when Mikan answered (``_Ticket``:
@@ -49,6 +53,7 @@ from __future__ import annotations
 import asyncio
 import itertools
 import logging
+from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field
 from datetime import datetime
 from enum import StrEnum
@@ -59,9 +64,10 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from module.concurrency.keyed_locks import KeyedLocks
-from module.concurrency.mutation import changing, lane_if, serialized
+from module.concurrency.mutation import changing, serialized
 from module.domain.models.rss import RSSItem
 from module.domain.models.torrent import Torrent
+from module.domain.value_objects import ResponseModel
 from module.mikan.account_client import (
     AUTH_FAILED,
     LOGIN_REQUIRED,
@@ -82,10 +88,9 @@ from module.repositories.series import SeriesRepository
 from module.repositories.torrent import TorrentRepository
 from module.services import shown as shown_check
 from module.services.bangumi_rules import bury_rule, owned_hashes, revive_for_subscribe
-from module.services.downloader.interface import DownloaderRefused
+from module.services.download_removal import CardsHeld, Left, held_answer, removing
 from module.services.mikan_errors import ServiceError, remote_error
-from module.services.relocate import relocating_cards_of, relocating_refusal
-from module.services.rss_feeds import delete_feed_of
+from module.services.rss_feeds import delete_feeds_of, finish_feeds_of
 from module.services.shown import Shown
 
 logger = logging.getLogger(__name__)
@@ -420,41 +425,39 @@ def _not_found(bangumi_id: int) -> ServiceError:
     )
 
 
+def _held(answer: ResponseModel, data: Optional[dict[str, Any]] = None) -> ServiceError:
+    """The 409 of cards whose files an unfinished operation still moves."""
+    return ServiceError(
+        answer.status_code, answer.error_type or "op_in_flight", answer.msg_en, answer.msg_zh, data or {})
+
+
 async def _local_bury_rule(
-    session: AsyncSession, bangumi_id: int, remote: str, identity: Optional[CardIdentity] = None,
-    progress: Optional[dict[str, Any]] = None,
-) -> None:
+    session: AsyncSession, identity: CardIdentity, remote: str, progress: Optional[dict[str, Any]],
+    first: Callable[[], Awaitable[None]],
+) -> Left:
+    """Bury the card with its files, if ``first`` still lets it; what of its
+    downloads is left to remove."""
     try:
-        result = await bury_rule(session, bangumi_id, identity.matches if identity else None)
-    except (DownloaderRefused, TimeoutError):
-        await session.rollback()
-        logger.warning("[Subscription] The downloader did not confirm deleting bangumi %s's files", bangumi_id)
-        raise ServiceError(
-            502, "downloader_failed",
-            "Unsubscribed on Mikan, but the downloader did not confirm deleting the card's files. "
-            "The card and its records were kept; reload to see what is left, then retry.",
-            "已在 Mikan 退订，但下载器未确认删除卡片的文件。卡片及其记录已保留，请重新加载查看后重试。",
-            {"remote": remote, "local_state": "unknown", **(progress or {})},
-        ) from None
+        result = await bury_rule(session, identity.bangumi_id, identity.matches, first=first)
+    except ServiceError:
+        raise
     except Exception as exc:
         await session.rollback()
-        logger.exception("[Subscription] Deleting bangumi %s after unsubscribe failed", bangumi_id)
+        logger.exception("[Subscription] Deleting bangumi %s after unsubscribe failed", identity.bangumi_id)
         raise ServiceError(
             500, "local_failed",
-            f"Unsubscribed on Mikan, but deleting the card's files failed: {type(exc).__name__}. "
-            "Some files may already be gone; reload to see what is left, then retry.",
-            f"已在 Mikan 退订，但删除卡片的文件失败：{type(exc).__name__}。部分文件可能已删除，"
-            "请重新加载查看剩下的内容后重试。",
+            f"Unsubscribed on Mikan, but deleting the card failed: {type(exc).__name__}. "
+            "Reload to see what is left, then retry.",
+            f"已在 Mikan 退订，但删除卡片失败：{type(exc).__name__}。请重新加载查看剩下的内容后重试。",
             {"remote": remote, **(progress or {})},
         ) from None
+    if isinstance(result, Left):
+        return result
+    if result.status_code == 404:
+        return Left()
     if result.error_type == "card_changed":
         raise _local_changed(remote)
-    if result.error_type == "relocating":
-        raise ServiceError(409, "relocating", result.msg_en, result.msg_zh, {"remote": remote, **(progress or {})})
-    if not result.status and result.status_code != 404:
-        raise ServiceError(
-            500, "local_failed", result.msg_en, result.msg_zh, {"remote": remote, **(progress or {})}
-        )
+    raise _held(result, {"remote": remote, **(progress or {})})
 
 
 def _shared_json(bangumi_id: int, members: dict[int, Any]) -> list[dict[str, Any]]:
@@ -484,7 +487,7 @@ async def _stop_feed(
     the card it acted on and, for a shared feed, exactly the cards it
     confirmed (``CardIdentity.key``)."""
     rss_id = source.rss_id
-    async with lane_if(not keep_bangumi), serialized(session):
+    async with removing(session, shown.cards if shown is not None else (), files=not keep_bangumi):
         rss_repo = RSSRepository(session)
         feed = await rss_repo.get_by_id(rss_id)
         if feed is None or feed.url != source.feed_url:
@@ -508,28 +511,17 @@ async def _stop_feed(
                     {"shared_bangumis": _shared_json(identity.bangumi_id, members), "rss_id": rss_id},
                 )
         await shown_check.require(session, shown, feeds=[rss_id], cards=[identity.bangumi_id])
-        if not keep_bangumi and (moving := await relocating_cards_of(session, member_ids)):
-            refusal = relocating_refusal(moving)
-            raise ServiceError(409, "relocating", refusal.msg_en, refusal.msg_zh)
         if keep_bangumi:
             kept = await rss_repo.delete_keeping_bangumi(rss_id)
             await BangumiRepository(session).stop_kept_many(kept)
             await session.commit()
             return {"rss_deleted": True, "kept_bangumi_ids": kept, "deleted_bangumi_ids": []}
         try:
-            await delete_feed_of(session, rss_id, delete_files=True, only=set(member_ids))
-        except (Exception, TimeoutError) as exc:
-            await session.rollback()
-            logger.exception("[Subscription] Deleting feed %s with its files failed", rss_id)
-            raise ServiceError(
-                502, "downloader_failed",
-                f"Deleting the files failed: {type(exc).__name__}. The feed and its cards are still "
-                "here, but some files may already be gone; reload to see what is left, then retry.",
-                f"删除文件失败：{type(exc).__name__}。RSS 与卡片都还在，但部分文件可能已删除，"
-                "请重新加载查看剩下的内容后重试。",
-                {"local_state": "unknown"},
-            ) from None
-        return {"rss_deleted": True, "kept_bangumi_ids": [], "deleted_bangumi_ids": member_ids}
+            owed = await delete_feeds_of(session, [rss_id], delete_files=True)
+        except CardsHeld as held:
+            raise _held(held.answer) from None
+    left = await finish_feeds_of(session, owed)
+    return {"rss_deleted": True, "kept_bangumi_ids": [], "deleted_bangumi_ids": member_ids, **left.data()}
 
 
 async def _act_for_account(
@@ -541,22 +533,24 @@ async def _act_for_account(
     remote: str,
     progress: Optional[dict[str, Any]] = None,
     intent: Optional[_Intent] = None,
-) -> None:
+) -> Left:
     """Keep or bury the card as one change, only while the login Mikan
     acted for is still logged in, the owner did not ask again meanwhile
-    (``intent``) and the feed is still that login's MyBangumi feed; a bury
-    deletes files, so it runs in the downloader lane."""
-    rss_id = identity.rss_id
-    async with changing(session, cards=[identity.bangumi_id], downloader=not keep_bangumi):
+    (``intent``) and the feed is still that login's MyBangumi feed. What of
+    a buried card's downloads is left to remove."""
+    async def still_the_accounts() -> None:
         _still_yours(account, ticket, intent, remote)
-        feed = await RSSRepository(session).get_by_id(rss_id) if rss_id is not None else None
+        feed = await RSSRepository(session).get_by_id(identity.rss_id) if identity.rss_id is not None else None
         if feed is None or not same_my_bangumi_account(feed.url, ticket.rss_url):
             await session.rollback()
             raise _local_changed(remote)
-        if keep_bangumi:
-            await _keep_card(session, identity, remote)
-        else:
-            await _local_bury_rule(session, identity.bangumi_id, remote, identity, progress)
+
+    if not keep_bangumi:
+        return await _local_bury_rule(session, identity, remote, progress, still_the_accounts)
+    async with changing(session, cards=[identity.bangumi_id]):
+        await still_the_accounts()
+        await _keep_card(session, identity, remote)
+    return Left()
 
 
 async def _keep_card(session: AsyncSession, identity: CardIdentity, remote: str) -> None:
@@ -613,11 +607,10 @@ async def unsubscribe_card(
             "This bangumi was merged into another one; unsubscribe that one, or undo the merge first.",
             "这部番已合并到其他番剧，请对合并后的番剧取消订阅，或先撤销合并。",
         )
-    if not keep_bangumi and (moving := await relocating_cards_of(session, [bangumi_id])):
-        # Dropping the card deletes its files: never while a RELOCATE moves
-        # them, and nothing is sent to Mikan.
-        refusal = relocating_refusal(moving)
-        raise ServiceError(409, "relocating", refusal.msg_en, refusal.msg_zh)
+    if not keep_bangumi and (held := await held_answer(session, [bangumi_id])):
+        # Dropping the card deletes its files: never while an operation
+        # still moves them, and nothing is sent to Mikan.
+        raise _held(held)
     row = await bangumi_repo.get_by_id(bangumi_id)
     if row.deleted and row.mikan_subgroup_id is not None:
         enabled = await bangumi_repo.get_by_series_and_subgroup(row.series_id, row.mikan_subgroup_id)
@@ -666,11 +659,11 @@ async def unsubscribe_card(
                 raise remote_error(exc, sent=True) from None
             if not ticket.still_current(account):
                 raise _login_changed(remote)
-            await _act_for_account(session, account, identity, ticket, keep_bangumi, remote, intent=intent)
+            left = await _act_for_account(session, account, identity, ticket, keep_bangumi, remote, intent=intent)
         if keep_bangumi:
             local = {"kept_bangumi_ids": [bangumi_id], "deleted_bangumi_ids": []}
         else:
-            local = {"kept_bangumi_ids": [], "deleted_bangumi_ids": [bangumi_id]}
+            local = {"kept_bangumi_ids": [], "deleted_bangumi_ids": [bangumi_id], **left.data()}
         return {"kind": source.kind.value, "remote": remote, "rss_deleted": False, **local}
 
     if source.kind in (SourceKind.SINGLE_RSS, SourceKind.SHARED_RSS):
@@ -886,10 +879,11 @@ async def mikan_unsubscribe(
             await session.commit()
         done: list[int] = []
         changed: list[int] = []
+        left = Left()
         for target in targets:
             progress = {"done_bangumi_ids": list(done), "pending_bangumi_ids": [t for t in targets if t not in done]}
             try:
-                await _act_for_account(
+                left += await _act_for_account(
                     session, account, identities[target], ticket, keep_bangumi, remote, progress, intent
                 )
             except ServiceError as exc:
@@ -901,4 +895,4 @@ async def mikan_unsubscribe(
     result = {"remote": remote, "skipped_bangumi_ids": skipped, "changed_bangumi_ids": changed}
     if keep_bangumi:
         return {**result, "kept_bangumi_ids": done, "deleted_bangumi_ids": []}
-    return {**result, "kept_bangumi_ids": [], "deleted_bangumi_ids": done}
+    return {**result, "kept_bangumi_ids": [], "deleted_bangumi_ids": done, **left.data()}

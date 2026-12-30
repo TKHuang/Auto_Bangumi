@@ -2,3 +2,6 @@ TypeOK pass
 FailedRecreateShowsError pass
 FeedNotStuck pass
 RefreshWaitsForRecreate pass
+OldCardKeepsItsFiles pass
+NoFileForgotten pass
+NeverOwedAfterRestart fail

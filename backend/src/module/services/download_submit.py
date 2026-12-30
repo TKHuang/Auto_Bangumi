@@ -11,11 +11,14 @@ the torrents wait, rows not downloaded, for the next refresh to send each to
 its own inbox folder (``InboxService.submit``). It answers ok with nothing
 submitted, so nothing is marked and nothing is rolled back.
 
-``undo_submitted`` removes an accepted batch and its files again when that
-WRITE fails. It removes only ``SubmitResult.added``: hashes the downloader
-did not hold before this submit. A hash it already held (the user's own
-task, an earlier run) keeps its task and files. Only callers that may roll
-back pass ``rollback=True``; that costs one more downloader call, so the
+A hash the downloader still has to delete (``downloader_removal``) is
+deleted first; while that cannot be done the batch is refused.
+
+``undo_submitted`` takes an accepted batch back when that WRITE fails. It
+removes only ``SubmitResult.added``: hashes the downloader did not hold
+before this submit. A hash it already held (the user's own task, an earlier
+run) keeps its task and files and is not sent again. Only callers that may
+roll back pass ``rollback=True``; that costs one more downloader call, so the
 others (RSS refresh, re-download) skip it and get ``added=[]``.
 """
 
@@ -35,7 +38,11 @@ from module.concurrency.mutation import (
 from module.conf import settings
 from module.domain.models.torrent import Torrent
 from module.repositories.torrent import TorrentRepository
-from module.services.download_removal import remove_downloads
+from module.services.download_removal import (
+    finish_downloader_removals,
+    finish_removal,
+    remove_submitted,
+)
 from module.services.downloader.factory import path_downloader
 from module.services.downloader.interface import (
     DownloaderProtocol,
@@ -67,7 +74,6 @@ async def submit(
         return SubmitResult(ok=True, save_path=save_path, submitted=[], added=[])
     paths = path_downloader(downloader)
     hashes = [t.hash for t in torrents if t.hash]
-    urls = [t.url for t in torrents]
     # Adding a task is a downloader change: it runs in the lane, which a
     # delete of the same hash also holds, and hands the change queue back
     # while the downloader answers (concurrency/mutation.py). Callers that
@@ -75,11 +81,17 @@ async def submit(
     # lane around all of it.
     if mutation_held() and not lane_held():
         raise RuntimeError("submit() runs in downloader_lane(); take it before mutation()")
-    async with downloader_lane(), outside_queue(session):
-        held = await _held_before_submit(paths, hashes) if rollback else None
-        ok = await paths.add_torrents(urls=urls, save_path=save_path)
+    refused = SubmitResult(ok=False, save_path=save_path, submitted=[], added=[])
+    async with downloader_lane():
+        if not await finish_downloader_removals(session, paths, hashes, submitting=True):
+            logger.warning("[Submit] nothing sent: the downloader still has to delete some of these torrents")
+            return refused
+        async with outside_queue(session):
+            held = await _held_before_submit(paths, hashes) if rollback else None
+            urls = [t.url for t in torrents if not (held and t.hash and t.hash.lower() in held)]
+            ok = not urls or await paths.add_torrents(urls=urls, save_path=save_path)
     if not ok:
-        return SubmitResult(ok=False, save_path=save_path, submitted=[], added=[])
+        return refused
     return SubmitResult(
         ok=True,
         save_path=save_path,
@@ -125,40 +137,31 @@ async def undo_submitted(
     submitted: Collection[str],
     owner_ids: set[int],
 ) -> None:
-    """Roll back the failed transaction and remove what was submitted, files too.
+    """Roll back the failed transaction and take back what was submitted,
+    files too: decided in one turn, then done, by a tick when not now
+    (``services/download_removal.py``).
 
     Only ``submitted`` hashes are removed (pass ``SubmitResult.added``, the
-    hashes the downloader did not hold before), and only those no bangumi outside
-    ``owner_ids`` also owns: they share one downloader task. If that cannot
-    be read, nothing is removed. Every rollback of a submit goes through
-    here (the refresh's callers, the recreate, the season collection).
+    hashes the downloader did not hold before), and only those no bangumi
+    outside ``owner_ids`` also owns: they share one downloader task. The
+    owners' rows that stay wait for the downloader again. Every rollback of
+    a submit goes through here (the refresh's callers, the recreate, the
+    season collection).
     """
     await session.rollback()
     if not submitted:
         return
-    hashes = list(dict.fromkeys(submitted))
-    torrent_repo = TorrentRepository(session)
     # In the downloader lane, which every submit holds: a submit of one of
-    # these hashes for another bangumi lands before this delete (and is
-    # seen here as that bangumi's) or after it (and adds the task again).
-    async with downloader_lane(), serialized(session):
+    # these hashes for another bangumi lands before this turn (and is seen
+    # here as that bangumi's) or after the delete (and adds the task again).
+    async with downloader_lane():
         try:
-            shared = await torrent_repo.get_hashes_owned_elsewhere(hashes, owner_ids)
+            async with serialized(session):
+                owed = await remove_submitted(session, list(submitted), owner_ids)
+                await session.commit()
         except Exception as e:
-            logger.error(
-                f"[Submit] Could not read torrent owners, leaving "
-                f"{len(hashes)} submitted torrents in the downloader: {e}"
-            )
+            await session.rollback()
+            logger.error(f"[Submit] {len(submitted)} submitted torrents stay in the downloader: {e}")
             return
-        owned = [h for h in hashes if TorrentRepository._norm(h) not in shared]
-        if not owned:
-            return
-        logger.warning(
-            f"[Submit] Rolling back - removing {len(owned)} torrents from downloader"
-        )
-        try:
-            removed = await remove_downloads(session, downloader, owned, delete_files=True)
-            if not removed:
-                logger.error("[Submit] The downloader refused to remove the rolled-back torrents")
-        except Exception as cleanup_error:
-            logger.error(f"[Submit] Failed to cleanup downloader: {cleanup_error}")
+        logger.warning(f"[Submit] Rolling back - removing {len(owed.hashes)} torrents from downloader")
+        await finish_removal(session, downloader, owed)

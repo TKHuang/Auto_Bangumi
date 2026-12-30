@@ -56,7 +56,7 @@ from tests.test_ledger.test_rc01_rc14_u5a import (
 )
 from tests.test_ledger.test_u5a_api import episodes, two_waiting
 from tests.test_ledger.test_u5a_legacy_swaps import leftover_swap
-from tests.test_ledger.test_u5a_purge_wiring import _shown
+from tests.test_ledger.test_u5a_purge_wiring import _shown, use_drive_of
 from tests.tidy_helpers import SEASON
 
 ow = test_u5a_api.ow
@@ -70,7 +70,7 @@ async def act(api, slot, name, member):
 
 @pytest.fixture
 def deletes(ow, monkeypatch):
-    monkeypatch.setattr(download_removal, "purge_torrents", lambda _session, ids: ow.ledger_ops.purge(ids))
+    use_drive_of(ow, monkeypatch)
     monkeypatch.setattr(bangumi_rules, "create_downloader", lambda _config: MagicMock())
 
     async def delete(card):
@@ -84,7 +84,7 @@ def trashed(ow):
 
 
 class TestP1PurgeLeavesWhatLeftTheLibrary:
-    async def test_a_delete_retried_after_a_skip_never_trashes_the_owners_video(self, ow, deletes):
+    async def test_a_delete_finished_after_a_skip_never_trashes_the_owners_video(self, ow, deletes):
         stem = "[A] Show - 03"
         files = {f"TV/{stem} [TV].mkv": (800, MKV), f"Uncensored/{stem} [Uncensored].mkv": (900, MKV)}
         torrent, attempt = await ow.placed(stem, files=files)
@@ -92,13 +92,13 @@ class TestP1PurgeLeavesWhatLeftTheLibrary:
         season = (await ow.rows(CloudFile, CloudFile.file_id == private))[0].seen_parent_id
         await owner_moves(ow, private, await ow.drive.ensure_folder("/Personal"))
         ow.drive.blind(remaining, times=99)
-        first = await deletes(torrent.bangumi_id)
-        assert not first.status and await ow.session.get(Bangumi, torrent.bangumi_id) is not None
+        response = await deletes(torrent.bangumi_id)
+        assert response.status and await ow.session.get(Bangumi, torrent.bangumi_id) is None
+        assert not ow.drive.nodes[remaining].trashed
         (row,) = await ow.rows(CloudFile, CloudFile.file_id == private)
         assert row.seen_parent_id == season
         ow.drive._blind.clear()
-        second = await deletes(torrent.bangumi_id)
-        assert second.status and await ow.session.get(Bangumi, torrent.bangumi_id) is None
+        await ow.tidy_pass()
         assert ow.drive.path_of(private).startswith("/Personal/") and not ow.drive.nodes[private].trashed
         assert ow.drive.nodes[remaining].trashed and private not in trashed(ow)
 
@@ -122,7 +122,7 @@ class TestP1PurgeLeavesWhatLeftTheLibrary:
 
 
 class TestP2PurgeWaitsForEverySubtitle:
-    async def test_a_refused_subtitle_trash_keeps_the_card_for_the_owner(self, ow, deletes, monkeypatch):
+    async def test_a_refused_subtitle_trash_waits_for_the_owner(self, ow, deletes, monkeypatch):
         stem = "[A] Show - 03"
         torrent, attempt = await ow.placed(stem, files={f"{stem}.mkv": (800, MKV), f"{stem}.tc.ass": (9, "text/plain")})
         subtitle = next(r.file_id for r in await ow.ledger(attempt) if r.kind is FileKind.SUBTITLE)
@@ -135,7 +135,8 @@ class TestP2PurgeWaitsForEverySubtitle:
 
         monkeypatch.setattr(ow.drive, "trash", trash)
         response = await deletes(torrent.bangumi_id)
-        assert not response.status and await ow.session.get(Bangumi, torrent.bangumi_id) is not None
+        assert response.status and "Needs you" in response.msg_en
+        assert await ow.session.get(Bangumi, torrent.bangumi_id) is None
         op = next(o for o in await ow.ops() if o.kind is OpKind.PURGE)
         assert (op.state, op.error_code) == (OpState.NEEDS_OWNER, WRITE_REFUSED)
         assert all(s.required for s in await ow.steps(op.id))

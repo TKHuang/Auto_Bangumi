@@ -8,17 +8,19 @@ return means someone else got there first. Nothing here commits: the caller
 writes inside its queue turn (``docs/agents/locks.md``) and commits, or rolls
 back and leaves nothing (``_savepoint``).
 
-``placement`` is written in three places only: when a file is first
+``placement`` is written in four places only: when a file is first
 recorded, when a step is verified (``verify_step``, the only way a step
-becomes ``verified``), and when a failed attempt's file is read out of its
+becomes ``verified``), when a failed attempt's file is read out of its
 inbox folder (``release_inbox_file``: ``inbox`` to ``gone``, as
-``ledger_slot_release`` does for an official one). Observations go through
+``ledger_slot_release`` does for an official one), and when a PURGE ends
+that left a file to the owner (``let_go_of_file``). Observations go through
 ``record_seen`` and never change it. A file or an op names an attempt of
 its own account only.
 """
 
 from __future__ import annotations
 
+import posixpath
 from collections import defaultdict
 from collections.abc import AsyncIterator, Collection, Iterable, Mapping
 from contextlib import asynccontextmanager
@@ -33,7 +35,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from module.domain.collection import pack_videos
 from module.domain.editions import EditionKind
 from module.domain.file_classify import AttemptFile
-from module.domain.ledger_plan import OpPlan
+from module.domain.ledger_plan import LedgerFile, OpPlan, Refused, plan_purge
 from module.domain.ledger_states import (
     FINISHED_OP_STATES,
     LIVE_ATTEMPT_STATES,
@@ -55,7 +57,9 @@ from module.domain.ledger_states import (
     check_op_move,
     check_step_move,
 )
+from module.domain.legacy_binding import PurgeScope, SeasonScope
 from module.domain.media_types import weak_mime
+from module.domain.models.bangumi import Bangumi
 from module.domain.models.episode_version import EpisodeSlot, SlotMember
 from module.domain.models.ledger import (
     CloudFile,
@@ -97,6 +101,20 @@ class LedgerWriteLost(Exception):
     with no error (2026-12-25: a page read from a stale WAL index hid a
     file's row). The caller rolls its whole turn back: nothing after it may
     count on that write."""
+
+
+def ledger_file(row: CloudFile, member: Optional[SlotMember] = None) -> LedgerFile:
+    """A ledger row as the planners see it: its name as the cloud last
+    showed it, its edition as its member's (else its own)."""
+    edition_kind = member.edition_kind if member is not None and member.edition_kind else row.edition_kind
+    edition_label = member.edition_label if member is not None and member.edition_label else row.edition_label
+    return LedgerFile(
+        row.id, FileKind(row.kind), Placement(row.placement),
+        row.seen_name or posixpath.basename(row.source_rel_path or ""),
+        slot_id=row.slot_id, attempt_id=row.attempt_id, mime_type=row.mime_type,
+        edition_kind=EditionKind(edition_kind) if edition_kind else None, edition_label=edition_label,
+        size=row.size,
+    )
 
 
 class LedgerRepository:
@@ -228,6 +246,38 @@ class LedgerRepository:
         )
         return result.scalar_one_or_none()
 
+    async def live_attempts(self, torrent_ids: Collection[int]) -> list[DownloadAttempt]:
+        """``live_attempt`` of many torrents, read again from the database."""
+        rows: list[DownloadAttempt] = []
+        for chunk in in_chunks(torrent_ids):
+            result = await self.session.execute(
+                select(DownloadAttempt)
+                .where(DownloadAttempt.torrent_id.in_(chunk), DownloadAttempt.state.in_(LIVE_ATTEMPT_STATES))
+                .order_by(DownloadAttempt.id).execution_options(populate_existing=True)
+            )
+            rows.extend(result.scalars())
+        return rows
+
+    async def unwant(self, attempt_id: int) -> None:
+        """Take a live attempt off its torrent: nobody wants what it brings.
+        It goes on until its task stopped writing; the turn that ends it
+        opens the PURGE of what it recorded (``advance_attempt``)."""
+        await self.session.execute(
+            update(DownloadAttempt)
+            .where(DownloadAttempt.id == attempt_id, DownloadAttempt.state.in_(LIVE_ATTEMPT_STATES))
+            .values(torrent_id=None, unwanted=True)
+            .execution_options(synchronize_session=False)
+        )
+
+    async def unwanted_live(self, account_key: str, *, info_hash: Optional[str] = None) -> list[int]:
+        """The attempts of this account nobody wants that still go on;
+        ``info_hash``: of that hash only."""
+        conditions = [DownloadAttempt.account_key == account_key, DownloadAttempt.unwanted.is_(True),
+                      DownloadAttempt.state.in_(LIVE_ATTEMPT_STATES)]
+        if info_hash is not None:
+            conditions.append(DownloadAttempt.info_hash == info_hash)
+        return list((await self.session.execute(select(DownloadAttempt.id).where(*conditions))).scalars())
+
     async def newest_attempts(self, torrent_ids: Collection[int]) -> dict[int, DownloadAttempt]:
         """Each torrent's newest attempt (highest ID), of those that have one,
         read again from the database."""
@@ -296,9 +346,10 @@ class LedgerRepository:
         return True
 
     async def set_attempt_folder(self, attempt_id: int, folder_id: str) -> bool:
-        """Record the inbox folder made for a ``submitting`` attempt."""
+        """Record the inbox folder made for a ``submitting`` attempt, or for
+        one given up while it was made (the cleanup then finds it)."""
         return await self._set_once(attempt_id, DownloadAttempt.inbox_folder_id, folder_id,
-                                    (AttemptState.SUBMITTING,))
+                                    (AttemptState.SUBMITTING, AttemptState.ABANDONED))
 
     async def set_attempt_root(self, attempt_id: int, root_file_id: str) -> bool:
         """Record the root file the attempt's task named, once it is known."""
@@ -307,7 +358,9 @@ class LedgerRepository:
     async def advance_attempt(
         self, attempt_id: int, expected: AttemptState, new: AttemptState, **values
     ) -> bool:
-        """Move an attempt from ``expected`` to ``new`` with ``values``."""
+        """Move an attempt from ``expected`` to ``new`` with ``values``. One
+        nobody wants (``unwanted``) that ends opens the PURGE of the files it
+        recorded in the same turn."""
         expected, new = AttemptState(expected), AttemptState(new)
         check_attempt_move(expected, new)
         _check_values(values)
@@ -315,7 +368,22 @@ class LedgerRepository:
             values["problem"] = AttemptProblem(values["problem"])
         if new in _FINISHED_ATTEMPT_STATES:
             values.setdefault("finished_at", _now())
-        return await self._cas(DownloadAttempt, attempt_id, DownloadAttempt.state, expected, new, **values)
+        moved = await self._cas(DownloadAttempt, attempt_id, DownloadAttempt.state, expected, new, **values)
+        if moved and new in _FINISHED_ATTEMPT_STATES:
+            await self._purge_unwanted(attempt_id)
+        return moved
+
+    async def _purge_unwanted(self, attempt_id: int) -> None:
+        account_key = await self.session.scalar(select(DownloadAttempt.account_key).where(
+            DownloadAttempt.id == attempt_id, DownloadAttempt.unwanted.is_(True)))
+        if account_key is None:
+            return
+        rows = list((await self.session.execute(
+            select(CloudFile).where(CloudFile.attempt_id == attempt_id, CloudFile.placement == Placement.INBOX,
+                                    CloudFile.op_id.is_(None))
+            .order_by(CloudFile.id).execution_options(populate_existing=True))).scalars())
+        if rows:
+            await self.open_purge(rows, account_key=account_key)
 
     async def set_attempt_problem(
         self,
@@ -469,6 +537,15 @@ class LedgerRepository:
         )
         return result.rowcount == 1
 
+    async def let_go_of_file(self, file_ref: int) -> None:
+        """A file a PURGE left to the owner and no torrent holds any more:
+        AutoBangumi's no longer (``gone``), and in no episode."""
+        await self.session.execute(
+            update(CloudFile).where(CloudFile.id == file_ref, CloudFile.op_id.is_(None))
+            .values(placement=Placement.GONE, slot_id=None)
+            .execution_options(synchronize_session=False)
+        )
+
     async def note_waiting_slot(self, file_ref: int, slot_id: int) -> bool:
         """An inbox file the tidy left for the owner because its episode
         already holds an official video: which slot it is of. Only an
@@ -553,11 +630,13 @@ class LedgerRepository:
         account_key: str,
         positions: Mapping[int, Position],
         shown_slot_version: Optional[int] = None,
+        scopes: Mapping[int, PurgeScope] = {},
     ) -> Optional[LedgerOp]:
         """Write a planned op with all its steps and claim its slots and
         files, all or nothing. ``positions`` is where each file is now
         (parent id, name); a step's ``from`` is where the step before it left
-        the file. None when a slot or file is claimed by another op. Raises
+        the file. ``scopes``: what the op may touch of a file, kept on its
+        steps. None when a slot or file is claimed by another op. Raises
         ``ValueError`` for a file of another account or not in the ledger,
         and for an attempt of another account. The plan's kind, trigger,
         actions and placements are their enums (``OpPlan`` and ``StepPlan``
@@ -580,11 +659,12 @@ class LedgerRepository:
                 await self.session.flush()
                 for seq, step in enumerate(plan.steps, start=1):
                     from_parent, from_name = where[step.file_ref]
+                    scope = scopes.get(step.file_ref)
                     self.session.add(LedgerStep(
                         op_id=op.id, seq=seq, file_ref=step.file_ref, action=step.action,
                         from_parent_id=from_parent, from_name=from_name, to_parent_id=step.to_parent,
                         to_name=step.to_name, to_placement=step.to_placement, required=step.required,
-                        target_slot_id=step.target_slot_id,
+                        target_slot_id=step.target_slot_id, scope=None if scope is None else scope.text(),
                     ))
                     where[step.file_ref] = (step.to_parent, step.to_name)
                 await self.session.flush()
@@ -593,6 +673,53 @@ class LedgerRepository:
         except _Lost:
             return None
         return op
+
+    async def open_purge(
+        self, rows: Collection[CloudFile], *, account_key: str,
+        approved: Mapping[int, tuple[Optional[SeasonScope], frozenset[str]]] = {},
+    ) -> int:
+        """Inside the turn that decides it: the PURGE of these files, with
+        what it may touch frozen (``PurgeScope``); its ID. ``approved``: of
+        each old video the owner bound, its confirm's scope and its season's
+        rule paths now. The caller found every file and slot free."""
+        plan = plan_purge([ledger_file(r) for r in rows])
+        if isinstance(plan, Refused):
+            raise ValueError(f"no purge of files {[r.id for r in rows]}: {plan.reason} {plan.detail}")
+        op = await self.open_op(
+            plan, account_key=account_key, positions={r.id: (r.seen_parent_id, r.seen_name) for r in rows},
+            scopes={r.id: PurgeScope(Placement(r.placement), *approved.get(r.id, (None, frozenset())))
+                    for r in rows})
+        if op is None:
+            raise LedgerWriteLost(f"another op took files {[r.id for r in rows]} or their episodes in the same turn")
+        return op.id
+
+    async def ops_holding(self, account_key: str, card_ids: Collection[int],
+                          torrent_ids: Collection[int]) -> list[int]:
+        """The unfinished ops of this account that hold a file of these
+        torrents (of their attempts, or one a member of theirs names) or an
+        episode one of them has a version of, or an episode of these cards'
+        shows whose version has no torrent (a file the owner kept)."""
+        shows = select(Bangumi.series_id).where(Bangumi.id.in_(list(card_ids)))
+        held: set[int] = set((await self.session.execute(
+            select(EpisodeSlot.op_id).join(SlotMember, SlotMember.slot_id == EpisodeSlot.id)
+            .where(EpisodeSlot.op_id.is_not(None), SlotMember.torrent_id.is_(None),
+                   EpisodeSlot.series_id.in_(shows)))).scalars())
+        for chunk in in_chunks(torrent_ids):
+            members = select(SlotMember.slot_id).where(SlotMember.torrent_id.in_(chunk))
+            bound = select(SlotMember.file_ref).where(SlotMember.torrent_id.in_(chunk),
+                                                      SlotMember.file_ref.is_not(None))
+            attempts = select(DownloadAttempt.id).where(DownloadAttempt.torrent_id.in_(chunk))
+            held |= set((await self.session.execute(
+                select(EpisodeSlot.op_id).where(EpisodeSlot.op_id.is_not(None), EpisodeSlot.id.in_(members))
+            )).scalars())
+            held |= set((await self.session.execute(
+                select(CloudFile.op_id).where(CloudFile.op_id.is_not(None),
+                                              CloudFile.attempt_id.in_(attempts) | CloudFile.id.in_(bound))
+            )).scalars())
+        if not held:
+            return []
+        return sorted((await self.session.execute(
+            select(LedgerOp.id).where(LedgerOp.id.in_(held), LedgerOp.account_key == account_key))).scalars())
 
     async def claim(self, op_id: int, *, slots: Collection[int], files: Collection[int]) -> bool:
         """Claim free slots and files for an op, all or none."""

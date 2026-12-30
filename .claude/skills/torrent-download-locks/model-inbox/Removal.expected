@@ -1,0 +1,10 @@
+TypeOK pass
+SendsOnlyWhatIsWanted pass
+WithdrawsOnlyWhatTheOwnerTurnedOff pass
+NeverResendsARefusal pass
+UnsentRowWaits pass
+QueueStartsANewAttempt pass
+NewDownloadIsItsOwn pass
+RemovedRowWaits pass
+NeverTakenOff fail
+NeverSentAfterRemoval fail

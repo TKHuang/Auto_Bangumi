@@ -24,6 +24,7 @@ from module.concurrency.mutation import (
     mutation_held,
     outside_queue,
 )
+from module.concurrency.seen import look
 from module.domain.models.bangumi import Bangumi
 from module.domain.models.rss import RSSItem
 from module.domain.models.torrent import Torrent
@@ -67,8 +68,9 @@ async def _torrent(session, info_hash):
 
 
 async def test_h2_a_feed_delete_never_deletes_a_card_matching_the_url_set_while_files_go(db_session, downloader):
-    """Another tab changes the feed's URL while its files go; a card that
-    matches the new URL only by ``rss_link`` keeps its row and torrents."""
+    """Another tab changes the feed's URL while its files go: the feed is
+    gone by then, and a card that would match the new URL only by
+    ``rss_link`` keeps its row and torrents."""
     h1, h2 = "a" * 40, "b" * 40
     await _feed(db_session, 1, A, aggregate=False)
     await _rule(db_session, 1, rss_id=1, rss_link=A, mikan_id=1, hashes=(h1,))
@@ -88,7 +90,7 @@ async def test_h2_a_feed_delete_never_deletes_a_card_matching_the_url_set_while_
         task = asyncio.create_task(rss_feeds.delete_feed(db_session, 1, True, shown))
         await asyncio.wait_for(sent.wait(), 2)
         async with _other_session(db_session) as other:
-            assert await rss_feeds.update_feed(other, 1, RSSUpdate(url=B)) == rss_feeds.FeedEdit.UPDATED
+            assert await rss_feeds.update_feed(other, 1, RSSUpdate(url=B)) == rss_feeds.FeedEdit.NOT_FOUND
         release.set()
         assert await asyncio.wait_for(task, 2)
     assert await _bangumi(db_session, 1) is None
@@ -96,10 +98,12 @@ async def test_h2_a_feed_delete_never_deletes_a_card_matching_the_url_set_while_
     assert await _torrent(db_session, h2) is not None
 
 
-async def test_h2_a_feed_delete_keeps_a_card_the_refresh_adds_while_files_go(db_session, downloader):
+async def test_h2_a_refresh_running_while_the_files_of_its_feed_go_adds_no_card(db_session, downloader):
     await _feed(db_session, 1, MY_BANGUMI, aggregate=True)
     await _rule(db_session, 1, rss_id=1, hashes=("a" * 40,))
     shown = await shown_of(db_session, feeds=[1])
+    fetched_from = await look(db_session, feeds=[1])
+    await db_session.commit()
     sent, release = asyncio.Event(), asyncio.Event()
 
     async def delete(hashes, *args, **kwargs):
@@ -113,15 +117,12 @@ async def test_h2_a_feed_delete_keeps_a_card_the_refresh_adds_while_files_go(db_
         task = asyncio.create_task(rss_feeds.delete_feed(db_session, 1, True, shown))
         await sent.wait()
         async with _other_session(db_session) as other:
-            outcome = await _refresh(other, 1, "b" * 40, mikan_id=772, subgroup=3)
-            assert outcome.items_resolved == 1, outcome
-            new_id = await other.scalar(select(Torrent.bangumi_id).where(Torrent.hash == "b" * 40))
-            assert new_id and new_id != 1
+            outcome = await _refresh(other, 1, "b" * 40, mikan_id=772, subgroup=3, seen=fetched_from)
+            assert outcome.items_stale == 1, outcome
         release.set()
         assert await asyncio.wait_for(task, 2)
-    kept = await _bangumi(db_session, new_id)
-    assert kept is not None and kept.rss_id is None
-    assert await _torrent(db_session, "b" * 40) is not None
+    assert (await db_session.execute(select(Bangumi.id))).scalars().all() == []
+    assert await _torrent(db_session, "b" * 40) is None
     assert downloader.torrents_delete.await_count == 1
 
 

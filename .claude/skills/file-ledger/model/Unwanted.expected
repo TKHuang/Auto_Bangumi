@@ -1,0 +1,13 @@
+TypeOK pass
+CompleteImpliesManifest pass
+OneAttemptOneTask pass
+InventoryEnds pass
+DownloadEnds pass
+CleanOnlyEmpty pass
+NothingLandsInTrash pass
+RemovedDownloadLeavesNothing pass
+RemovalSparesOwnersFiles pass
+NeverRemovedWhileRunning fail
+NeverRemovedBeforeSend fail
+NeverPurged fail
+NeverCleaned fail

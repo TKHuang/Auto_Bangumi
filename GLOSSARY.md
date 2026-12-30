@@ -126,6 +126,10 @@ _Avoid_: Failed op, stuck op
 What a **Stopped op** saw when it stopped, such as who holds a name or where a file was last seen.
 _Avoid_: Error message
 
+**Removal**:
+Downloads the **Owner** took away with their files. The decision is made at once; the files may follow a little later.
+_Avoid_: Purge (the **Op** that does it with PikPak), cleanup
+
 **Discard**:
 The **Owner** giving up a download in favour of the file already under the **Official name**.
 _Avoid_: Reject (sending a **Waiting release** to the trash), abandon (giving up a **Download attempt**)

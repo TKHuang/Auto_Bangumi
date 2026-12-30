@@ -2,12 +2,13 @@
 
 import asyncio
 import logging
+from collections.abc import Collection
 from dataclasses import dataclass
 from typing import Optional
 
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from module.concurrency.mutation import lane_if, serialized
+from module.concurrency.mutation import serialized
 from module.conf import settings
 from module.domain.filters import excludes_by_filter
 from module.domain.value_objects import ResponseModel
@@ -20,14 +21,20 @@ from module.repositories.series import SeriesRepository
 from module.repositories.torrent import TorrentRepository
 from module.services import shown as shown_check
 from module.services.bangumi_rules import revive_for_subscribe
-from module.services.download_removal import remove_downloads
+from module.services.download_removal import (
+    NOTHING,
+    Left,
+    Owed,
+    decide_removal,
+    finish_removal,
+    refuse_held,
+    removing,
+)
 from module.services.downloader.factory import create_downloader
-from module.services.downloader.interface import DownloaderRefused
 from module.services.identity_resolver import (
     find_conflicting_mikan_subscription,
     resolve_series_for_rss,
 )
-from module.services.relocate import refuse_relocating
 from module.services.rss_engine import RSSEngine
 from module.services.search_adapter import AsyncRSSAnalyserAdapter
 from module.services.shown import Shown
@@ -213,67 +220,46 @@ async def _save_feed(
     return created_id
 
 
-async def _cascade_delete_files(
-    rss_repo: RSSRepository, rss_id: int, session: AsyncSession, only: set[int] | None = None
-) -> None:
-    """Trash PikPak/qBittorrent files for every torrent reachable from this RSS
-    (of the bangumi in ``only``, when given). Raises ``DownloaderRefused``
-    when the downloader fails, refuses or does not answer in time, so the
-    feed stays for a retry instead of going with its files left behind. The
-    caller holds the lane and the queue; the queue is handed back while the
-    downloader answers."""
-    hashes = await rss_repo.collect_cascade_hashes(rss_id, only=only)
-    if not hashes:
-        return
-    await session.commit()
-    downloader = create_downloader(settings)
-    try:
-        done = await remove_downloads(session, downloader, hashes, delete_files=True)
-    except TimeoutError as e:
-        raise DownloaderRefused(f"The downloader did not answer the delete of {len(hashes)} torrent(s)") from e
-    if not done:
-        raise DownloaderRefused(f"The downloader refused to delete {len(hashes)} torrent(s)")
-
-
 async def delete_feed(
     session: AsyncSession, rss_id: int, delete_files: bool, shown: Optional[Shown]
-) -> bool:
+) -> Optional[Left]:
     """The owner deletes a feed: it and the cards the page showed with it
-    (``shown``, ``services/shown.py``), with their files when asked; refused
-    ``RelocatingRefused`` while a RELOCATE moves one of them, files kept or
-    not (the card's episode slots go either way). A page
-    that no longer shows what the feed would delete answers 409
-    ``stale_view`` before anything is deleted; a card that joins the feed
-    or matches its new URL while the files go stays, without the feed
-    (Wave 3B H2). False when the feed is gone."""
-    cards = list(shown.cards) if shown is not None else []
-    async with lane_if(delete_files, cards), serialized(session):
+    (``shown``, ``services/shown.py``), with their files when asked, decided
+    in one turn; what of the files is left to remove after it. Refused
+    ``CardsHeld`` while an unfinished operation moves files of one of them,
+    files kept or not (the card's episode slots go either way). A page that
+    no longer shows what the feed would delete answers 409 ``stale_view``
+    and nothing is deleted. None when the feed is gone."""
+    async with removing(session, shown.cards if shown is not None else (), delete_files):
         if await RSSRepository(session).get_by_id(rss_id) is None:
-            return False
-        checked = await shown_check.require(session, shown, feeds=[rss_id])
-        await refuse_relocating(session, checked.cards)
-        await session.commit()
-        return await delete_feed_of(session, rss_id, delete_files, only=set(checked.cards))
+            return None
+        await shown_check.require(session, shown, feeds=[rss_id])
+        owed = await delete_feeds_of(session, [rss_id], delete_files)
+    return await finish_feeds_of(session, owed)
 
 
-async def delete_feed_of(
-    session: AsyncSession, rss_id: int, delete_files: bool, *, only: set[int]
-) -> bool:
-    """Delete the feed with the bangumi in ``only`` (and their files), as
-    one change in the downloader lane when files go (``DownloaderRefused``
-    keeps it all). The caller checked ``only`` against what the owner saw;
-    any other bangumi of the feed, then or by the time the downloader
-    answered, keeps its row and files and only loses the feed. Raises
-    ``RelocatingRefused``, nothing deleted, while a RELOCATE moves a card
-    of ``only``: the delete takes its episode slots in both modes."""
+async def delete_feeds_of(session: AsyncSession, rss_ids: Collection[int], delete_files: bool) -> Owed:
+    """Inside a ``removing`` turn, and commits it: delete the feeds with
+    their bangumi, which the caller checked in this turn against what the
+    owner saw; what it has to run with ``finish_feeds_of`` after the turn,
+    for their files. Raises ``CardsHeld``, nothing deleted, while an
+    unfinished operation holds one of them."""
     rss_repo = RSSRepository(session)
-    async with lane_if(delete_files, only), serialized(session):
-        await refuse_relocating(session, sorted(only))
-        if delete_files:
-            await _cascade_delete_files(rss_repo, rss_id, session, only)
-        result = await rss_repo.cascade_delete(rss_id, only=only)
-        await session.commit()
-        return result
+    cards = {card for rss_id in rss_ids for card in await rss_repo.cascade_bangumi_ids(rss_id)}
+    torrents = await rss_repo.cascade_torrents(rss_ids, cards)
+    await refuse_held(session, cards, [t.id for t in torrents])
+    owed = await decide_removal(session, torrents, cards) if delete_files else NOTHING
+    for rss_id in rss_ids:
+        await rss_repo.cascade_delete(rss_id)
+    await session.commit()
+    return owed
+
+
+async def finish_feeds_of(session: AsyncSession, owed: Owed) -> Left:
+    """After the turn of ``delete_feeds_of``: remove the files it decided to."""
+    if owed == NOTHING:
+        return Left()
+    return await finish_removal(session, create_downloader(settings), owed)
 
 
 MASK = "••••"
@@ -369,34 +355,19 @@ async def update_feed(session: AsyncSession, rss_id: int, data) -> str:
 @dataclass(frozen=True)
 class FeedsDeleted:
     deleted: int
-    kept: int
+    left: Left
 
 
 async def delete_feeds(
     session: AsyncSession, rss_ids: list[int], delete_files: bool, shown: Optional[Shown]
 ) -> FeedsDeleted:
-    """The owner deletes several feeds: ``shown`` names them with their
-    cards as the page showed them, checked in one turn first (409
-    ``stale_view``, or ``RelocatingRefused`` while a RELOCATE moves one of
-    them; nothing deleted). Then each feed goes in its own change
-    with only those cards: a feed whose files the downloader did not
-    confirm deleting stays (``kept``)."""
-    async with serialized(session):
-        existing = [i for i in rss_ids if await RSSRepository(session).get_by_id(i) is not None]
-        checked = await shown_check.require(session, shown, feeds=existing)
-        await refuse_relocating(session, checked.cards)
-        await session.commit()
-    only = set(checked.cards)
-    deleted = kept = 0
-    for rss_id in existing:
-        try:
-            if await delete_feed_of(session, rss_id, delete_files, only=only):
-                deleted += 1
-        except DownloaderRefused as e:
-            await session.rollback()
-            logger.warning(f"[RSS] Feed {rss_id} kept: {e}")
-            kept += 1
-    return FeedsDeleted(deleted, kept)
+    """``delete_feed`` of several feeds, in one decision: ``shown`` names
+    them with their cards as the page showed them."""
+    async with removing(session, shown.cards if shown is not None else (), delete_files):
+        existing = [i for i in dict.fromkeys(rss_ids) if await RSSRepository(session).get_by_id(i) is not None]
+        await shown_check.require(session, shown, feeds=existing)
+        owed = await delete_feeds_of(session, existing, delete_files)
+    return FeedsDeleted(len(existing), await finish_feeds_of(session, owed))
 
 
 async def pending_torrent_preview(

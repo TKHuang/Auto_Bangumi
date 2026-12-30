@@ -149,7 +149,7 @@ async def test_f3_a_card_made_while_a_feed_delete_runs_waits_and_keeps_its_files
     await _feed(db_session, 1, SINGLE, aggregate=False)
     await _rule(db_session, 1, rss_id=1)
     await db_session.commit()
-    delete = subscription.delete_feed_of
+    delete = subscription.delete_feeds_of
     other: list[asyncio.Task] = []
 
     async def remake_card_1():
@@ -162,7 +162,7 @@ async def test_f3_a_card_made_while_a_feed_delete_runs_waits_and_keeps_its_files
         await _still_waiting(other[0])
         return await delete(*args, **kwargs)
 
-    with patch.object(subscription, "delete_feed_of", delete_with_a_request_sent_meanwhile):
+    with patch.object(subscription, "delete_feeds_of", delete_with_a_request_sent_meanwhile):
         response = await subscription.unsubscribe_card(db_session, account, 1, keep_bangumi=False, shown=await unsub_shown(db_session, 1))
         await asyncio.wait_for(other[0], 3)
 

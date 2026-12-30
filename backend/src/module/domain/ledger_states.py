@@ -159,7 +159,9 @@ def speaks_for_row(state: AttemptState, *, newest: bool, downloaded: bool) -> bo
 
 ATTEMPT_NEXT: dict[AttemptState, frozenset[AttemptState]] = {
     AttemptState.LEGACY: frozenset({AttemptState.ABANDONED}),
-    AttemptState.SUBMITTING: frozenset({AttemptState.DOWNLOADING, AttemptState.FAILED}),
+    AttemptState.SUBMITTING: frozenset(
+        {AttemptState.DOWNLOADING, AttemptState.FAILED, AttemptState.ABANDONED}
+    ),
     AttemptState.DOWNLOADING: frozenset(
         {AttemptState.INVENTORYING, AttemptState.FAILED, AttemptState.ABANDONED}
     ),

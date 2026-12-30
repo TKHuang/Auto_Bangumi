@@ -13,15 +13,18 @@ Only what no later pass settles by itself counts:
   changing (an upgrade still running is not waiting);
 * an op stopped ``needs_owner``;
 * an attempt that failed, that the tidy cannot place (``TIDY_PROBLEMS``),
-  whose files wait to be confirmed, or whose checks have stopped.
+  whose files wait to be confirmed, or whose checks have stopped;
+* a download nobody wants any more that does not end by itself
+  (``unwanted_needs_owner``).
 """
 
 from __future__ import annotations
 
 from collections import defaultdict
+from datetime import datetime, timezone
 from typing import Optional
 
-from sqlalchemy import func, select
+from sqlalchemy import func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from module.concurrency.mutation import serialized
@@ -38,7 +41,7 @@ from module.domain.models.episode_version import EpisodeSlot, SlotMember
 from module.domain.models.ledger import CloudFile, DownloadAttempt, LedgerOp, LedgerStep
 from module.domain.models.series import Series
 from module.domain.models.torrent import Torrent
-from module.services.attempt_note import confirm_offer
+from module.services.attempt_note import confirm_offer, unwanted_needs_owner
 from module.services.tidy import TIDY_PROBLEMS
 from module.services.version_swap import notify_version_hold, wants_hold_notices
 
@@ -57,6 +60,8 @@ _Key = tuple[str, int]
 
 
 def _stuck(attempt: DownloadAttempt) -> bool:
+    if attempt.unwanted:
+        return unwanted_needs_owner(attempt, datetime.now(timezone.utc))
     state, problem = AttemptState(attempt.state), AttemptProblem(attempt.problem)
     if state is AttemptState.INVENTORYING:
         return attempt.next_check_at is None or confirm_offer(attempt) is not None
@@ -132,13 +137,17 @@ class HoldNotices:
             .outerjoin(Torrent, Torrent.id == DownloadAttempt.torrent_id)
             .outerjoin(Bangumi, Bangumi.id == Torrent.bangumi_id)
             .outerjoin(Series, Series.id == Bangumi.series_id)
-            .where(DownloadAttempt.account_key == self.account_key, DownloadAttempt.problem.is_not(None),
-                   DownloadAttempt.state.in_(
-                       [AttemptState.INVENTORYING, AttemptState.COMPLETE, AttemptState.FAILED]))
+            .where(DownloadAttempt.account_key == self.account_key, or_(
+                DownloadAttempt.unwanted.is_(True),
+                DownloadAttempt.problem.is_not(None) & DownloadAttempt.state.in_(
+                    [AttemptState.INVENTORYING, AttemptState.COMPLETE, AttemptState.FAILED])))
             .order_by(DownloadAttempt.id).execution_options(populate_existing=True))
         for attempt, release, show in attempts:
             if _stuck(attempt):
-                reason = "下載失敗" if AttemptState(attempt.state) is AttemptState.FAILED else _PROBLEMS.get(
-                    AttemptProblem(attempt.problem), "檔案一直讀不完整")
+                if attempt.unwanted:
+                    reason = "卡片已經刪除或停用，但它的下載沒有自己結束，請決定要不要放棄"
+                else:
+                    reason = "下載失敗" if AttemptState(attempt.state) is AttemptState.FAILED else _PROBLEMS.get(
+                        AttemptProblem(attempt.problem), "檔案一直讀不完整")
                 found["attempt", attempt.id] = show or "", release or "", reason
         return found

@@ -84,6 +84,7 @@ function attempt(overrides: Partial<WaitingAttempt> = {}): WaitingAttempt {
     torrent_name: '[A] 败犬女主太多了 - 03 [磁力]',
     bangumi_id: 1,
     state: 'inventorying',
+    unwanted: false,
     problem: 'manifest_missing',
     message: '',
     duplicate_unverified: false,

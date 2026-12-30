@@ -56,7 +56,7 @@ describe('rss store after a batch delete', () => {
     vi.mocked(apiRSS.getPendingCounts).mockResolvedValue({ counts: {} });
   });
 
-  it('reads the list again when the delete fails partway', async () => {
+  it('reads the list again when the answer of a delete is lost', async () => {
     vi.mocked(apiRSS.deleteMany).mockRejectedValueOnce({ status: 500 });
     vi.mocked(apiRSS.get).mockResolvedValueOnce([]);
     const store = useRSSStore();

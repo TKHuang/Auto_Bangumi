@@ -8,6 +8,7 @@ SQLite ledger and FakeDrive, every call a checked entry."""
 from __future__ import annotations
 
 from datetime import datetime
+from unittest.mock import MagicMock
 
 import pytest
 from sqlalchemy import inspect, update
@@ -26,13 +27,18 @@ from module.domain.relocate import Relocation
 from module.models.bangumi import BangumiUpdate
 from module.services import bangumi_rules, card_status, relocate
 from module.services.bangumi_merge import merge_and_commit, undo_and_commit
-from module.services.collector import FeedChoice, RecreateRefused, _read_old_cards
+from module.services.collector import (
+    FeedChoice,
+    RecreateRefused,
+    SeasonCollectorService,
+)
+from module.services.download_removal import CardsHeld
 from module.services.ledger_executor import LedgerExecutor
 from module.services.ledger_ops import Result
 from module.services.legacy_scope import approved_scope
 from module.services.mikan_errors import ServiceError
-from module.services.relocate import RelocateService, RelocatingRefused
-from module.services.rss_feeds import delete_feed, delete_feed_of, delete_feeds
+from module.services.relocate import RelocateService
+from module.services.rss_feeds import delete_feed, delete_feeds
 from module.services.shown import Shown, shown_now
 from tests.fake_drive import Crash
 from tests.inbox_helpers import INBOX, LIBRARY, ledger_session
@@ -666,23 +672,24 @@ class TestWhileItMoves:
         await ow.session.flush()
         await ow.session.execute(update(Bangumi).where(Bangumi.id == bangumi_id).values(rss_id=feed.id))
         await ow.session.commit()
+        feed_id, url = feed.id, feed.url
         writes = len(ow.drive.write_calls)
         with checked_entry("relocate-test:file-deletes"):
             buried = await bangumi_rules.bury_rule(ow.session, bangumi_id)
             assert (buried.status_code, buried.error_type) == (409, "relocating"), buried
-            shown = await shown_now(ow.session, feeds=[feed.id])
-            with pytest.raises(RelocatingRefused):
-                await delete_feed(ow.session, feed.id, True, shown)
-            with pytest.raises(RelocatingRefused):
-                await delete_feeds(ow.session, [feed.id], True, shown)
-            choice = FeedChoice(feed.id, feed.url, await shown_now(ow.session, feeds=[feed.id], change="recreate"))
-            async with serialized(ow.session):
-                with pytest.raises(RecreateRefused) as refused:
-                    await _read_old_cards(ow.session, feed.id, choice)
+            shown = await shown_now(ow.session, feeds=[feed_id])
+            with pytest.raises(CardsHeld):
+                await delete_feed(ow.session, feed_id, True, shown)
+            with pytest.raises(CardsHeld):
+                await delete_feeds(ow.session, [feed_id], True, shown)
+            choice = FeedChoice(feed_id, url, await shown_now(ow.session, feeds=[feed_id], change="recreate"))
+            with pytest.raises(RecreateRefused) as refused:
+                await SeasonCollectorService.subscribe(
+                    ow.session, MagicMock(), feed_id, [], delete_files=True, partial=False, expect=choice)
         assert refused.value.error_type == "relocating"
         assert ow.drive.write_calls[writes:] == []
         card = await ow.card(bangumi_id)
-        assert (card.deleted, card.rss_id) == (False, feed.id)
+        assert (card.deleted, card.rss_id) == (False, feed_id)
         assert (await ow.relocates())[0].state is OpState.NEEDS_OWNER
 
     async def test_a_feed_delete_that_keeps_the_files_waits_too(self, ow):
@@ -696,14 +703,12 @@ class TestWhileItMoves:
         feed_id, op_id = feed.id, op.id
         slots = {key: (s.id, s.season) for key, s in (await ow.slots()).items()}
         with checked_entry("relocate-test:feed-delete-keep-files"):
-            shown = await shown_now(ow.session, feeds=[feed.id])
-            with pytest.raises(RelocatingRefused) as refused:
-                await delete_feed(ow.session, feed.id, False, shown)
+            shown = await shown_now(ow.session, feeds=[feed_id])
+            with pytest.raises(CardsHeld) as refused:
+                await delete_feed(ow.session, feed_id, False, shown)
             assert (refused.value.answer.status_code, refused.value.answer.error_type) == (409, "relocating")
-            with pytest.raises(RelocatingRefused):
-                await delete_feeds(ow.session, [feed.id], False, shown)
-            with pytest.raises(RelocatingRefused):
-                await delete_feed_of(ow.session, feed.id, False, only={bangumi_id})
+            with pytest.raises(CardsHeld):
+                await delete_feeds(ow.session, [feed_id], False, shown)
         await ow.session.rollback()
         card = await ow.card(bangumi_id)
         assert (card.deleted, card.rss_id) == (False, feed_id)

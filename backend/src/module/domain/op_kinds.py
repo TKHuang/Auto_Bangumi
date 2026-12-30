@@ -36,7 +36,7 @@ from module.domain.ledger_states import (
     StepAction,
     StepState,
 )
-from module.domain.legacy_binding import FillScope
+from module.domain.legacy_binding import FillScope, PurgeScope
 from module.domain.models.ledger import LedgerOp, LedgerStep
 from module.domain.relocate import Relocation
 
@@ -58,12 +58,13 @@ class Step:
     state: StepState
     compensates: Optional[int] = None
     from_name: Optional[str] = None
+    scope: Optional[PurgeScope] = None
 
     @classmethod
     def of(cls, row: LedgerStep) -> "Step":
         return cls(row.id, row.seq, row.file_ref, StepAction(row.action), row.from_parent_id, row.to_parent_id,
                    row.to_name, Placement(row.to_placement), row.target_slot_id, bool(row.required),
-                   StepState(row.state), row.compensates, row.from_name)
+                   StepState(row.state), row.compensates, row.from_name, PurgeScope.read(row.scope))
 
     @property
     def original(self) -> bool:
@@ -128,6 +129,9 @@ class KindRules:
     discard_trashes = False
     """Giving a stopped op up (``discards``) also trashes the release it was
     placing, which waits in the inbox meanwhile."""
+    releases_skipped = False
+    """The commit lets go of each file the op skipped and left to the owner:
+    it holds no episode any more."""
 
     def purpose(self, op: LedgerOp) -> OpPurpose:
         return OpPurpose(self.kind.value)
@@ -294,6 +298,7 @@ class _Reject(KindRules):
 
 class _Purge(KindRules):
     kind = OpKind.PURGE
+    releases_skipped = True
 
     def leaves_to_owner(self, step: Step) -> bool:
         return step.action is StepAction.TRASH

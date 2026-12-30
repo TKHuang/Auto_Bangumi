@@ -15,6 +15,17 @@ sends the torrent again, and a re-download the owner asks for later starts
 a new attempt. Whatever an attempt writes on its row, it writes only while
 it speaks for it (``TorrentRepository.row_of_attempt``).
 
+An attempt nobody wants any more (``unwanted``: its card went with its
+files, ``services/download_removal.py``) has no torrent and goes on until its
+task stopped writing, however it ends; the turn that ends it opens the PURGE
+of the files it recorded (``LedgerRepository.advance_attempt``). It waits
+for no owner on the way: no video, or a file of a kind the cloud does not
+name, ends it all the same, and with no manifest it confirms its own listing
+(``confirm_seen_files``, whose size check never takes a file someone added).
+While one of a hash goes on, no new attempt of that hash is sent: PikPak
+would answer it with the same task. One surely never sent, and any other
+whose torrent is gone before a send, is ``abandoned``.
+
 Order of a submit (``submit``), each step committed before the next:
 
 1. the attempt row (``submitting``), so its ID names the folder;
@@ -266,7 +277,6 @@ from module.services.attempt_note import (
     TASK_STILL_RUNS,
     THROTTLED_AFTER_RETRY,
     UNCERTAIN,
-    WITHDRAWN,
     InventoryNote,
     confirm_offer,
     fingerprint_of,
@@ -275,7 +285,9 @@ from module.services.attempt_note import (
     moment,
     owner_manifest,
     proven_own,
+    surely_unsent,
     utc,
+    withdrawn_note,
 )
 from module.services.downloader.cloud_drive import (
     NOT_VISIBLE,
@@ -387,6 +399,7 @@ class _Attempt:
     problem_detail: Optional[str]
     next_check_at: Optional[datetime]
     created_at: Optional[datetime]
+    unwanted: bool
 
     @classmethod
     def of(cls, row: DownloadAttempt) -> "_Attempt":
@@ -396,7 +409,7 @@ class _Attempt:
             pikpak_task_id=row.pikpak_task_id, root_file_id=row.root_file_id,
             problem=None if row.problem is None else AttemptProblem(row.problem),
             problem_detail=row.problem_detail, next_check_at=utc(row.next_check_at),
-            created_at=utc(row.created_at),
+            created_at=utc(row.created_at), unwanted=bool(row.unwanted),
         )
 
 
@@ -725,8 +738,9 @@ class InboxService:
                      listed: Optional[Listed] = None,
                      owner_wants: Optional[Callable[[], Awaitable[object]]] = None) -> Optional[int]:
         """Start a new attempt of the torrent; its ID, or None when the
-        torrent has no hash, is gone, already has a live attempt,
-        ``still_wanted`` answers falsy, or its newest attempt is no longer
+        torrent has no hash, is gone, already has a live attempt, a download
+        of its hash nobody wants still goes on, ``still_wanted`` answers
+        falsy, or its newest attempt is no longer
         ``listed`` (another dispatch started or ended one since the caller
         listed the torrent: that send stands, a refusal included, and the
         next refresh lists it again). ``still_wanted`` runs in the lane, in
@@ -755,6 +769,10 @@ class InboxService:
                     info_hash = normalize_info_hash(torrent.hash)
                 except ManifestError:
                     logger.warning("[inbox] torrent %s has no v1 info-hash", torrent_id)
+                    return None
+                if ending := await self.repo.unwanted_live(self.drive.account_key, info_hash=info_hash):
+                    logger.info("[inbox] torrent %s waits: attempts %s of its hash, no longer wanted, still go on",
+                                torrent_id, ending)
                     return None
                 url = torrent.url
                 row = await self.repo.create_attempt(
@@ -812,8 +830,8 @@ class InboxService:
             if withdrawn:
                 await self._fail_unsent(
                     attempt_id, AttemptProblem.TASK_ERROR,
-                    InventoryNote(message=f"{WITHDRAWN}: the torrent no longer waited for "
-                                          "download (disabled, excluded or filtered out)"), requeue=True, hold=False)
+                    withdrawn_note("the torrent no longer waited for download (disabled, excluded or filtered out)"),
+                    requeue=True, hold=False)
             else:
                 await self.repo.set_attempt_problem(attempt_id, None, began.text(), now + RESUBMIT_COOLDOWN)
         if withdrawn:
@@ -1049,6 +1067,13 @@ class InboxService:
             current = await self._read(attempt.id)
             if current is None or current.state is not AttemptState.SUBMITTING:
                 return
+            if current.torrent_id is None and surely_unsent(current):
+                async with self._turn():
+                    await self.repo.advance_attempt(
+                        current.id, AttemptState.SUBMITTING, AttemptState.ABANDONED, problem=None,
+                        problem_detail=withdrawn_note("its torrent was deleted").text(), next_check_at=None)
+                logger.info("[inbox] attempt %s: its torrent is gone; never sent", current.id)
+                return
             if current.inbox_folder_id is None:
                 folder_id = await self._make_folder(current.id)
                 if folder_id is not None and url and await self._folder_is_empty(folder_id):
@@ -1168,7 +1193,15 @@ class InboxService:
             return attempt.state
         if not force and attempt.next_check_at is not None and self._now() < attempt.next_check_at:
             return attempt.state
-        return await self._inventory(attempt)
+        state = await self._inventory(attempt)
+        if state is not AttemptState.INVENTORYING:
+            return state
+        waiting = await self._read(attempt_id)
+        offer = confirm_offer(waiting) if waiting is not None and waiting.unwanted else None
+        if offer is not None:
+            await self.confirm_seen_files(attempt_id, offer.fingerprint)
+            waiting = await self._read(attempt_id)
+        return _state(waiting)
 
     async def reinventory(self, attempt_id: int) -> Optional[AttemptState]:
         """The owner's "check again": inventory now, whatever the backoff;
@@ -1779,7 +1812,7 @@ class InboxService:
                                     escalate_to=AttemptProblem.INCOMPLETE_LISTING)
         unsure = [m.rel_path for m in manifest.files
                   if m.kind in REQUIRED_KINDS and m.index in media and _unsure_media(m.kind, *media[m.index])]
-        if unsure:
+        if unsure and not attempt.unwanted:
             note.message = "no video or subtitle type yet for: " + ", ".join(unsure)
             return await self._wait(attempt, AttemptProblem.WAITING_LISTING, note, now,
                                     escalate_to=AttemptProblem.NO_EXTENSION)
@@ -1796,7 +1829,7 @@ class InboxService:
                 return await self._wait(attempt, AttemptProblem.WAITING_LISTING, note, now,
                                         escalate_to=AttemptProblem.INCOMPLETE_LISTING,
                                         escalate_from=moment(note.task_unseen_since))
-        if not any(kind is FileKind.VIDEO for _, kind in files):
+        if not attempt.unwanted and not any(kind is FileKind.VIDEO for _, kind in files):
             problem = _no_video_problem(files)
             return await self._wait(attempt, problem, note, now)
         kept = InventoryNote(foreign=note.foreign, foreign_ids=note.foreign_ids, confirmed=note.confirmed)

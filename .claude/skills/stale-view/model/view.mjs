@@ -10,8 +10,7 @@ export const state = (v) => {
   const page = v.page.open
     ? `對話框開著（${v.page.versions ? "帶版本" : "舊分頁，沒有版本"}）`
     : "對話框關著";
-  const req = v.req.phase === "checked" ? "；刪除進行中" : "";
-  return `${cards}；${page}${req}`;
+  return `${cards}；${page}`;
 };
 
 const labels = {
@@ -19,8 +18,7 @@ const labels = {
   RefreshAdds: "排程更新在這個 RSS 加了一張卡",
   Edit: "別處修改了一張卡（換 RSS 或改設定）",
   OtherDelete: "別處刪了一張卡",
-  Check: "你按下確認（伺服器核對畫面）",
-  Delete: "刪除檔案與資料列",
+  Confirm: "你按下確認（伺服器核對畫面，相符就刪除並記下要刪的檔案）",
 };
 
 export const step = (action) => labels[action] ?? action;

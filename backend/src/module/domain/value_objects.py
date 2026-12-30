@@ -280,7 +280,9 @@ class ResponseModel(BaseModel):
     existing_bangumi: dict | None = Field(
         default=None, description="Existing bangumi data for duplicate errors"
     )
-    data: dict | None = Field(default=None, description="The row the call saved")
+    data: dict | None = Field(
+        default=None, description="The row the call saved, or what is left of the files it removes"
+    )
 
 
 class APIResponse(BaseModel):

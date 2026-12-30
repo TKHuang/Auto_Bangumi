@@ -65,8 +65,7 @@ export const useRSSStore = defineStore('rss', () => {
     return res;
   }
 
-  // A batch delete that succeeds removed every listed feed. One that fails
-  // partway is told apart only by the reread after it.
+  // A batch delete is all or nothing: one that succeeds removed every feed.
   async function deleteFeeds(ids: number[], file: boolean, shown: Shown) {
     const res = await apiRSS.deleteMany(ids, file, shown);
     for (const id of ids) forgetDeleted(id);
@@ -135,10 +134,10 @@ export const useRSSStore = defineStore('rss', () => {
       await refreshAfterMutation();
     },
   };
-  // A batch delete commits feed by feed, so one that fails partway has
-  // deleted some feeds already: read the list again. Not after a 401, where
-  // the read would fail too and show a second error. The read is silent: the
-  // delete has shown its error, and a server that is down fails both.
+  // A batch delete whose answer was lost may have been done: read the list
+  // again. Not after a 401, where the read would fail too and show a second
+  // error. The read is silent: the delete has shown its error, and a server
+  // that is down fails both.
   const deleteOpts = {
     ...opts,
     onError(error: { status?: number } | undefined) {

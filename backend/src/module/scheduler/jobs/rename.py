@@ -1,10 +1,11 @@
 """Rename scheduled job.
 
-With qBittorrent a tick advances the version swaps, settles every show with
-files that are not where its rule says or not named by it
-(``services/renamer.py``, which also starts automatic upgrades), then runs
-``reconcile_slots`` and the swaps it started. Uses the shared rename lock to
-prevent concurrent runs.
+With qBittorrent a tick first deletes what a deleted or disabled card still
+owes the downloader (``finish_downloader_removals``) and advances the version
+swaps. Then it settles every show with files that are not where its rule says
+or not named by it (``services/renamer.py``, which also starts automatic
+upgrades), and runs ``reconcile_slots`` and the swaps it started. Uses the
+shared rename lock to prevent concurrent runs.
 
 ``wake_settle`` lets an API call that changed what is wanted (a card edit, a
 merge, a manual switch, a retry) run that right away instead of at the next
@@ -30,6 +31,7 @@ from module.conf import settings
 from module.database.engine import AsyncSessionLocal
 from module.domain.ledger_states import LIVE_ATTEMPT_STATES
 from module.repositories.ledger import LedgerRepository
+from module.services.download_removal import finish_downloader_removals
 from module.services.downloader import create_downloader
 from module.services.downloader.factory import path_downloader
 from module.services.ledger_runtime import ledger_enabled, ledger_tick
@@ -113,6 +115,7 @@ async def rename_job() -> None:
                 logger.info("Ledger tick completed")
                 return
             downloader = path_downloader(create_downloader(settings))
+            await finish_downloader_removals(session, downloader)
             await _swaps(session, downloader, reconcile=False)
             await _settle(session, downloader)
             await _converge_legacy_names(session, downloader)

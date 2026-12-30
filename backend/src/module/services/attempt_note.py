@@ -12,14 +12,21 @@ from __future__ import annotations
 import hashlib
 import json
 from dataclasses import asdict, dataclass, field, fields
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from typing import Optional, Protocol
 
-from module.domain.ledger_states import AttemptProblem, AttemptState, FileKind
+from module.domain.ledger_states import (
+    LIVE_ATTEMPT_STATES,
+    AttemptProblem,
+    AttemptState,
+    FileKind,
+)
 from module.domain.models.ledger import DownloadAttempt
 from module.domain.torrent_manifest import Manifest, ManifestFile
 from module.services.downloader.cloud_drive import CloudEntry
 
+UNWANTED_PATIENCE = timedelta(hours=24)
+"""How long a download nobody wants may go on before the owner is asked."""
 SENDING = "sending"
 UNCERTAIN = "uncertain"
 NOT_SENT = "not_sent"
@@ -351,6 +358,37 @@ class _Waiting(Protocol):
 
     @property
     def problem_detail(self) -> Optional[str]: ...
+
+    @property
+    def next_check_at(self) -> Optional[datetime]: ...
+
+
+def surely_unsent(attempt: _Waiting) -> bool:
+    """Whether no task of a ``submitting`` attempt can exist: no send began
+    (``next_check_at`` is set in the turn that begins one), or the drive said
+    it made none."""
+    return AttemptState(attempt.state) is AttemptState.SUBMITTING and (
+        attempt.next_check_at is None or InventoryNote.read(attempt.problem_detail).submit == NOT_SENT)
+
+
+def withdrawn_note(why: str) -> InventoryNote:
+    """The note of an attempt given up before any send."""
+    return InventoryNote(message=f"{WITHDRAWN}: {why}")
+
+
+def unwanted_needs_owner(attempt: DownloadAttempt, now: datetime) -> bool:
+    """Whether a download nobody wants any more (``unwanted``) waits for the
+    owner: it cannot end by itself (a problem no later check settles, or it
+    goes on longer than ``UNWANTED_PATIENCE``), or it ended with files it
+    could not tell are its own, which stay."""
+    state = AttemptState(attempt.state)
+    if state is AttemptState.FAILED:
+        return attempt.problem == AttemptProblem.UNMATCHED_FILES
+    if state not in LIVE_ATTEMPT_STATES:
+        return False
+    if attempt.problem not in (None, AttemptProblem.WAITING_LISTING, AttemptProblem.MANIFEST_MISSING):
+        return True
+    return now - utc(attempt.created_at) > UNWANTED_PATIENCE
 
 
 def refusal(attempt: DownloadAttempt, *, given_up: bool = False) -> Optional[str]:

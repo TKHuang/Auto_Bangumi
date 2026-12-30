@@ -28,7 +28,6 @@ Owner's decision of 2026-12-02: do not fix these. They need two tabs, millisecon
 - I2 (P1): the unsubscribe dialog's source and its `shown` come from two reads, so a rebind in between lets the unsubscribe remove the new feed (`api/v1/bangumi.py` subscription GET, `subscription.unsubscribe_shown`).
 - I3 (P1): an unsubscribe whose Mikan answer comes back after another tab rebound the card and collected new torrents deletes those files (`subscription._act_for_account`).
 - I4 (P1): an old RSS edit form restores the old URL: it sends the whole feed back, with no version (`webui/src/components/ab-add-rss.vue`, `PATCH /rss/update`).
-- I5 (P1): a batch RSS delete checks every feed first, then waits for the lane; a feed edited in between is deleted with its new settings (`rss_feeds.delete_feeds`).
 - I6 (P1): cancelling a new feed's review deletes the feed with a card and rows the refresh added meanwhile; no files go (`webui/src/components/layout/ab-topbar.vue`, which reads `GET /rss/targets` right before the delete).
 - I7 (P1): re-download names the torrent by id only; a tab open across the upgrade to 0017 can delete another episode's task (`POST /bangumi/torrent/download`).
 - I8 (P2): a collect started before a series rename records the old folder (`collect_season` checks cards, not the series).

@@ -53,6 +53,7 @@ from ...repositories.bangumi import BangumiRepository
 from ...repositories.ledger import LedgerRepository
 from ...repositories.rss import RSSRepository
 from ...repositories.torrent import TorrentRepository
+from ...services.download_removal import finish_downloader_removals
 from ...services.download_submit import SubmitResult, submit
 from ...services.downloader import create_downloader
 from ...services.downloader.factory import path_downloader
@@ -297,8 +298,11 @@ async def _settle_other_folder(
     A hash the downloader holds is in that folder: record it there and do not
     submit (a second submit leaves the task where it is). Otherwise forget the
     folder, committed before the submit, so a record write that fails after
-    it cannot leave the row naming a folder its task is not in.
+    it cannot leave the row naming a folder its task is not in. A task that
+    still has to be deleted goes first.
     """
+    if not await finish_downloader_removals(session, downloader, [row.torrent_hash], submitting=True):
+        return False
     try:
         async with outside_queue(session):
             held = {h.lower() for h in await downloader.held_hashes([row.torrent_hash])}

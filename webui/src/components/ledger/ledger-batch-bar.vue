@@ -87,6 +87,7 @@ function text(line: Exclude<BatchLine, PackLine>) {
   let key = wordsKey(line);
   if (key === 'reject' && line.fromShelf) key = 'reject_shelf';
   else if (key === 'keep') key = 'keep_over';
+  else if (line.kind === 'answer' && line.unwanted) key = 'abandon_unwanted';
   return t(`ledger.will.${key}`, {
     current: line.current ?? t('ledger.no_video'),
     target: line.target ?? '',

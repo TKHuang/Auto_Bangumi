@@ -45,9 +45,11 @@ Every decision is one ledger op (``domain/ledger_plan.py`` plans it,
   ``name_taken`` when a file the ledger does not know holds the name.
 * ``fill``: ``LegacyBinding.fill`` in a batch, with the old version and the
   audit the page showed.
-* ``purge``: the ledger files of torrents a card's delete takes with it go
-  to the trash (``plan_purge``); a file the ledger does not know, the
-  owner's own subtitle included, is never touched (#7).
+* ``purge_in_turn``: the ledger files of the torrents a card's delete (or
+  its disable with files) takes with it go to the trash, decided in the turn
+  that takes the card away (``services/download_removal.py``); a file the
+  ledger does not know, the owner's own subtitle included, is never touched
+  (#7).
 
 A decision a page sent names the slot's version the page showed
 (``shown_slot_version``): a slot that changed since is a ``conflict``
@@ -70,7 +72,6 @@ safe way.
 from __future__ import annotations
 
 import logging
-import posixpath
 from collections.abc import (
     AsyncIterator,
     Awaitable,
@@ -89,7 +90,6 @@ from sqlalchemy import Select, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from module.concurrency.mutation import downloader_lane, serialized
-from module.domain.editions import EditionKind
 from module.domain.file_classify import (
     AttemptFile,
     Classification,
@@ -98,12 +98,10 @@ from module.domain.file_classify import (
     subtitle_verdict,
 )
 from module.domain.ledger_plan import (
-    LedgerFile,
     OpPlan,
     Refused,
     SlotTarget,
     is_multi_version,
-    plan_purge,
     plan_reject,
     plan_reject_shelved,
     plan_replace,
@@ -139,7 +137,7 @@ from module.domain.stop_record import (
 from module.repositories.bangumi import BangumiRepository
 from module.repositories.batching import in_chunks
 from module.repositories.episode_version import EpisodeVersionRepository
-from module.repositories.ledger import LedgerRepository
+from module.repositories.ledger import LedgerRepository, ledger_file
 from module.repositories.torrent import TorrentRepository
 from module.services.attempt_note import InventoryNote
 from module.services.downloader.cloud_drive import CloudDrive, DriveError
@@ -252,20 +250,6 @@ def bound_old(*rows: CloudFile) -> tuple[tuple[int, str, bool], ...]:
     return tuple((r.id, r.file_id, Placement(r.placement) is Placement.SHELF) for r in rows
                  if CloudOrigin(r.origin) is CloudOrigin.OWNER_CONFIRMED
                  and Placement(r.placement) in (Placement.OFFICIAL, Placement.SHELF))
-
-
-def ledger_file(row: CloudFile, member: Optional[SlotMember] = None) -> LedgerFile:
-    """A ledger row as the planners see it: its name as the cloud last
-    showed it, its edition as its member's (else its own)."""
-    edition_kind = member.edition_kind if member is not None and member.edition_kind else row.edition_kind
-    edition_label = member.edition_label if member is not None and member.edition_label else row.edition_label
-    return LedgerFile(
-        row.id, FileKind(row.kind), Placement(row.placement),
-        row.seen_name or posixpath.basename(row.source_rel_path or ""),
-        slot_id=row.slot_id, attempt_id=row.attempt_id, mime_type=row.mime_type,
-        edition_kind=EditionKind(edition_kind) if edition_kind else None, edition_label=edition_label,
-        size=row.size,
-    )
 
 
 def _refused(action: str, code: str, detail: str = "", **ids) -> Decision:
@@ -1098,37 +1082,17 @@ class LedgerOps:
 
     # Purge
 
-    async def purge(self, torrent_ids: Collection[int]) -> Decision:
-        """Trash the ledger files of these torrents (their attempts' files and
-        the files their members are bound to) that are not trashed or gone
-        yet, by one PURGE op; an unfinished PURGE of them runs first. Done
-        when nothing of them is left to trash."""
-        action = "purge"
-        async with downloader_lane():
-            async with self._turn():
-                pending = [op.id for op in await self.repo.unfinished_ops()
-                           if OpKind(op.kind) is OpKind.PURGE and op.account_key == self.drive.account_key
-                           and OpState(op.state) is not OpState.NEEDS_OWNER]
-            for op_id in pending:
-                await self.executor.run(op_id)
-            async with self._turn():
-                rows = await purgeable_files(self.session, self.drive.account_key, torrent_ids)
-                held = sorted({r.op_id for r in rows if r.op_id is not None})
-                if held:
-                    return _conflict(action, "op_in_flight", f"ops {held} hold files of these torrents")
-                if not rows:
-                    return Decision(action, Result.DONE, detail="no ledger file to trash")
-                plan = plan_purge([ledger_file(r) for r in rows])
-                if isinstance(plan, Refused):
-                    return _refused(action, plan.reason, plan.detail)
-                positions = {r.id: (r.seen_parent_id, r.seen_name) for r in rows}
-                try:
-                    op_id = await self.executor.open_op_in_turn(plan, positions=positions)
-                except OpRefused as refused:
-                    await self.session.rollback()
-                    return _conflict(action, "op_in_flight", str(refused))
-            state = await self.executor.run(op_id)
-        return await self.answer(action, op_id, state)
+    async def purge_in_turn(self, rows: Sequence[CloudFile]) -> Optional[int]:
+        """Inside the turn that decides it, while the torrents' rows are
+        still there: open the PURGE of these files (``purgeable_files``),
+        with what it may touch frozen; its ID, None when there is none. The
+        caller found no other op holding them (``ops_holding``) and runs it
+        after the turn."""
+        if not rows:
+            return None
+        approved = {r.id: await approved_scope(self.session, r.id, self.executor.library) for r in rows
+                    if CloudOrigin(r.origin) is CloudOrigin.OWNER_CONFIRMED}
+        return await self.repo.open_purge(rows, account_key=self.drive.account_key, approved=approved)
 
 
 async def purgeable_files(session: AsyncSession, account_key: str, torrent_ids: Collection[int]) -> list[CloudFile]:

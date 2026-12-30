@@ -741,16 +741,6 @@ class TorrentRepository:
         )
         return result.rowcount == 1
 
-    async def download_again(self, torrent: Torrent) -> None:
-        """``torrent`` starts over: not downloaded, never named. No commit."""
-        torrent.downloaded = False
-        torrent.renamed_at = None
-        torrent.renamed_file_count = None
-        torrent.rename_status = RenameStatus.PENDING
-        torrent.rename_conflict_target = None
-        torrent.rename_error = None
-        await self.session.flush()
-
     async def get_downloadable(self) -> list[Torrent]:
         """Torrents to send to the downloader now.
 
@@ -821,6 +811,16 @@ class TorrentRepository:
             update(Torrent).where(Torrent.id == torrent_id, Torrent.downloaded == True)  # noqa: E712
             .values(downloaded=False).execution_options(synchronize_session="fetch")
         )
+
+    async def queue_again(self, torrent_ids: Collection[int]) -> None:
+        """These rows wait for the downloader as if never sent: their files
+        went, or were never kept."""
+        for chunk in in_chunks(torrent_ids):
+            await self.session.execute(
+                update(Torrent).where(Torrent.id.in_(chunk))
+                .values(downloaded=False, renamed_at=None, renamed_file_count=None, **self._TO_SETTLE)
+                .execution_options(synchronize_session="fetch")
+            )
 
     async def get_sendable(self) -> list[Torrent]:
         """``get_downloadable`` less the torrents their bangumi's filter

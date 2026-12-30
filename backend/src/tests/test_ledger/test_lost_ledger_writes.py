@@ -348,20 +348,19 @@ async def test_one_reject_of_a_dropped_pack_that_stops_leaves_the_others_done(tm
             Placement.TRASH}
 
 
-async def test_a_delete_with_a_lost_record_keeps_the_card_until_the_retry(ow, deletes, monkeypatch):
-    monkeypatch.setattr(settings.downloader, "type", "pikpak")
+async def test_a_delete_with_a_lost_record_ends_with_the_retry(ow, deletes):
     torrent, attempt = await ow.placed()
     card = torrent.bangumi_id
     (video,) = [kept(r, "file_id") for r in await ow.ledger(attempt)]
     await lose(ow, "cloud_file", f"OLD.id = {video.id} AND NEW.placement = 'trash'")
     answer = await deletes(card)
-    assert not answer.status and await ow.rows(Bangumi, Bangumi.id == card)
+    assert answer.status and "Needs you" in answer.msg_en and not await ow.rows(Bangumi, Bangumi.id == card)
     op = await last_op(ow)
     assert (op.state, op.error_code) == (OpState.NEEDS_OWNER, LOST)
     await heal(ow)
     assert (await ow.op("retry", op.id)).result is Result.DONE
     assert trashes(ow) == [(video.file_id,)]
-    assert (await deletes(card)).status
+    assert (await one(ow, CloudFile, video.id)).placement is Placement.TRASH
 
 
 async def test_a_retry_that_could_not_be_noted_never_goes_past_its_step(ow):

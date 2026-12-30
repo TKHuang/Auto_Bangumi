@@ -1,0 +1,4 @@
+# A submit that does not run the owed delete first: the next tick deletes the
+# torrent the enabled card just downloaded again.
+TypeOK pass
+RemovalSparesNewDownload fail

@@ -366,26 +366,19 @@ async def test_moving_the_card_to_another_subgroup_keeps_the_old_one_stopped(db_
 # ------------------------------------------- P2: say what already happened
 
 
-async def test_a_failed_feed_delete_does_not_claim_nothing_was_removed(db_session, account, site, downloader):
-    downloader.torrents_delete.side_effect = RuntimeError("pikpak down")
-    await _feed(db_session, 3, SINGLE, aggregate=False)
-    await _rule(db_session, 12, rss_id=3)
-
-    with pytest.raises(ServiceError) as err:
-        await subscription.unsubscribe_card(db_session, account, 12, keep_bangumi=False, shown=await unsub_shown(db_session, 12))
-
-    assert "Nothing was removed" not in err.value.msg_en
-    assert "未移除任何" not in err.value.msg_zh
-
-
 async def test_a_mikan_page_unsubscribe_that_fails_midway_lists_what_is_done(db_session, account, site, downloader):
     site.subscriptions[(4031, None)] = 0
     await _feed(db_session, 1, MY_BANGUMI, aggregate=True)
     await _rule(db_session, 10, rss_id=1, hashes=("a" * 40,))
     await _rule(db_session, 11, rss_id=1, subgroup=615, hashes=("b" * 40,), series_id=10)
-    downloader.torrents_delete.side_effect = [True, RuntimeError("pikpak down")]
+    bury = subscription.bury_rule
 
-    with pytest.raises(ServiceError) as err:
+    async def bury_only_the_first(session, card, *args, **kwargs):
+        if card == 11:
+            raise RuntimeError("database is locked")
+        return await bury(session, card, *args, **kwargs)
+
+    with patch.object(subscription, "bury_rule", bury_only_the_first), pytest.raises(ServiceError) as err:
         await subscription.mikan_unsubscribe(
             db_session, account, mikan_bangumi_id=4031, subgroup_id=None, keep_bangumi=False,
             shown=await mikan_shown(db_session, 4031, None),
@@ -421,6 +414,7 @@ async def test_a_submit_of_the_same_hash_waits_for_the_delete(db_session, accoun
         order.append("add")
         return True
 
+    downloader.held_hashes.return_value = {"a" * 40}
     downloader.torrents_delete.side_effect = slow_delete
     downloader.add_torrents.side_effect = add
     bury = asyncio.create_task(subscription.unsubscribe_card(db_session, account, 10, keep_bangumi=False, shown=await unsub_shown(db_session, 10)))

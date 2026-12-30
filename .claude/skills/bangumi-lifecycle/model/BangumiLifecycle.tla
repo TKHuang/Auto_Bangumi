@@ -78,17 +78,20 @@
                       its commit or rollback. While it runs, HardDelete,
                       Unsubscribe (bury_rule, and unsubscribe_card first),
                       Merge and Undo of the card answer 409 relocating
-                      (relocating_cards_of, in their queue turn); a disable
-                      that keeps the files and UnsubscribeKeep go on. A feed
-                      recreate with the card's files is refused the same way
-                      (stale-view). RelocateGuard = FALSE is the code before
-                      Wave 2's guards (BangumiLifecycleBeforeRelocateGuard)
+                      (services/download_removal.py held_answer, in their
+                      queue turn); a disable that keeps the files and
+                      UnsubscribeKeep go on. A feed recreate is refused the
+                      same way (stale-view), and so is each of them while any
+                      other unfinished ledger op holds a file or an episode of
+                      the card (409 op_in_flight). RelocateGuard = FALSE is
+                      the code before Wave 2's guards
+                      (BangumiLifecycleBeforeRelocateGuard)
      FeedDelete       services/rss_feeds.py delete_feed / delete_feeds ->
-                      delete_feed_of -> repositories/rss.py cascade_delete: the
-                      owner deletes the card's feed, with its files or keeping
-                      them; the card's row (and its episode slots) goes either
-                      way. A moving card answers 409 relocating in both modes
-                      (refuse_relocating, also in delete_feed_of's own turn).
+                      delete_feeds_of -> repositories/rss.py cascade_delete:
+                      the owner deletes the card's feed, with its files or
+                      keeping them; the card's row (and its episode slots) goes
+                      either way, in the turn that checked it. A moving card
+                      answers 409 relocating in both modes (refuse_held).
                       FeedDeleteKeepGuard = FALSE is the code before it: only
                       a delete with files refused it
                       (BangumiLifecycleBeforeFeedDeleteGuard)

@@ -61,7 +61,7 @@ class TestRedownloadTorrent:
             '{"msg_en":"Successfully re-added [G] Old Show - 01.mkv to downloader.",'
             '"msg_zh":"成功将 [G] Old Show - 01.mkv 重新添加到下载器。"}'
         )
-        assert [c[0] for c in downloader.method_calls] == ["torrents_delete", "add_torrents"]
+        assert [c[0] for c in downloader.method_calls] == ["held_hashes", "torrents_delete", "add_torrents"]
         assert downloader.torrents_delete.await_args.args[0] == ["aaa"]
         assert downloader.add_torrents.await_args.kwargs["save_path"] == "/dl/Old Show/Season 1"
         db_session.expire_all()
@@ -69,6 +69,22 @@ class TestRedownloadTorrent:
         assert (row.downloaded, row.renamed_at, row.renamed_file_count) == (True, None, None)
         assert row.pikpak_cloud_path == "/dl/Old Show/Season 1"
         assert row.bangumi_id == 1
+
+    async def test_a_torrent_without_a_hash_is_added_and_nothing_deleted(self, db_session):
+        from module.api.v1 import bangumi as bangumi_api
+
+        await _seed(db_session)
+        (await db_session.get(Torrent, 1)).hash = None
+        await db_session.commit()
+        downloader = AsyncMock()
+        downloader.add_torrents.return_value = True
+        with ExitStack() as stack:
+            _patch_downloader(stack, downloader)
+            response = await bangumi_api.download_torrent(torrent_id=1, session=db_session)
+
+        assert response.status_code == 200
+        downloader.torrents_delete.assert_not_called()
+        downloader.add_torrents.assert_awaited_once()
 
     async def test_matches_bangumi_by_title_when_unlinked(self, db_session):
         from module.api.v1 import bangumi as bangumi_api
@@ -84,7 +100,7 @@ class TestRedownloadTorrent:
         db_session.expire_all()
         assert (await db_session.get(Torrent, 1)).bangumi_id == 1
 
-    async def test_rejected_submit_leaves_row_alone(self, db_session):
+    async def test_a_rejected_submit_says_the_old_files_go_and_queues_the_row(self, db_session):
         from module.api.v1 import bangumi as bangumi_api
 
         await _seed(db_session)
@@ -94,16 +110,15 @@ class TestRedownloadTorrent:
             _patch_downloader(stack, downloader)
             response = await bangumi_api.download_torrent(torrent_id=1, session=db_session)
 
-        assert response.status_code == 404
+        assert response.status_code == 502
         assert response.body.decode() == (
-            '{"msg_en":"Failed to add [G] Old Show - 01.mkv to downloader. It might already exist.",'
-            '"msg_zh":"添加 [G] Old Show - 01.mkv 失败，可能已存在。"}'
+            '{"msg_en":"The downloader did not take [G] Old Show - 01.mkv. Its old files go, and the next RSS '
+            'refresh downloads it again.",'
+            '"msg_zh":"下载器没有接受 [G] Old Show - 01.mkv。它的旧文件会被删除，下一次 RSS 刷新会重新下载它。"}'
         )
         await db_session.rollback()
         row = await db_session.get(Torrent, 1)
-        assert (row.downloaded, row.renamed_file_count, row.pikpak_cloud_path) == (
-            False, 3, "/stale",
-        )
+        assert (row.downloaded, row.renamed_at, row.renamed_file_count) == (False, None, None)
 
     async def test_delete_failure_adds_nothing(self, db_session):
         """Round 4 (G7): the old task may still be there, so nothing is

@@ -34,8 +34,8 @@ from module.repositories.bangumi import BangumiRepository
 from module.repositories.episode_version import EpisodeVersionRepository
 from module.repositories.merge_history import BangumiMergeHistoryRepository
 from module.repositories.torrent import TorrentRepository
+from module.services.download_removal import CardsHeld, refuse_held
 from module.services.ledger_runtime import ledger_enabled
-from module.services.relocate import relocating_cards_of
 
 
 def _serialize_bangumi(b: Bangumi) -> dict:
@@ -91,6 +91,18 @@ def _union_groups(winner_json: Optional[str], loser_json: Optional[str]) -> str:
     return json.dumps(union, ensure_ascii=False)
 
 
+class MergeBusy(ValueError):
+    """An unfinished operation or version swap still changes files of one of
+    the two cards."""
+
+
+async def _refuse_busy(session: AsyncSession, cards: list[int]) -> None:
+    try:
+        await refuse_held(session, cards)
+    except CardsHeld as held:
+        raise MergeBusy(str(held)) from None
+
+
 async def merge_and_commit(
     session: AsyncSession,
     *,
@@ -106,9 +118,7 @@ async def merge_and_commit(
     hashes it owns) finishes before rows move under it. Raises ValueError
     like ``merge``."""
     async with downloader_lane(), serialized(session):
-        if moving := await relocating_cards_of(session, [winner_id, loser_id]):
-            raise ValueError(f"cards {moving} are relocating: their files are being moved; merge them once "
-                             "the move finishes or is rolled back")
+        await _refuse_busy(session, [winner_id, loser_id])
         history = await BangumiMergeService(session).merge(
             winner_id=winner_id,
             loser_id=loser_id,
@@ -132,9 +142,7 @@ async def undo_and_commit(
         try:
             pair = await BangumiMergeHistoryRepository(session).get_by_id(history_id)
             cards = [] if pair is None else [c for c in (pair.winner_bangumi_id, pair.loser_bangumi_id) if c]
-            if moving := await relocating_cards_of(session, cards):
-                raise ValueError(f"cards {moving} are relocating: their files are being moved; undo the merge "
-                                 "once the move finishes or is rolled back")
+            await _refuse_busy(session, cards)
             history = await BangumiMergeService(session).undo(
                 history_id=history_id, undone_by=undone_by
             )
@@ -157,7 +165,7 @@ class BangumiMergeService:
         """A swap past ``requested`` renames and deletes files by the names
         and keys its episode had."""
         if not ledger_enabled(settings) and await self._slots.swap_changed_files({c.series_id for c in cards}):
-            raise ValueError(
+            raise MergeBusy(
                 "swap in flight: a version of an episode of these shows is being switched right now; "
                 "try again once it is done"
             )

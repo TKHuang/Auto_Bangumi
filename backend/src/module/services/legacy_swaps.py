@@ -68,7 +68,7 @@ from module.domain.models.episode_version import (
 )
 from module.domain.models.ledger import CloudFile, LedgerOp
 from module.domain.models.torrent import Torrent
-from module.repositories.ledger import LedgerRepository
+from module.repositories.ledger import LedgerRepository, ledger_file
 from module.services.downloader.cloud_drive import CloudDrive, DriveError
 from module.services.ledger_executor import (
     RESTORED_BY_OWNER,
@@ -78,7 +78,7 @@ from module.services.ledger_executor import (
     folder_under_root,
     stem_key,
 )
-from module.services.ledger_ops import Decision, Result, ledger_file
+from module.services.ledger_ops import Decision, Result
 from module.services.legacy_scope import season_rule_paths
 
 logger = logging.getLogger(__name__)

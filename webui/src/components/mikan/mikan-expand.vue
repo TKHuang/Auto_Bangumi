@@ -44,7 +44,7 @@ const emit = defineEmits<{
   (e: 'changed'): void;
 }>();
 
-const { t, returnUserLangText } = useMyI18n();
+const { t, returnUserLangMsg, returnUserLangText } = useMyI18n();
 const message = useMessage();
 const router = useRouter();
 const account = useMikanAccountStore();
@@ -309,6 +309,7 @@ async function confirmUnsub() {
     message.success(
       t('mikan.expand.unsubscribed', { title: unsub.title, group: s.name })
     );
+    if (result?.left) message.info(returnUserLangMsg(result.left));
     const leftAlone = [
       ...(result?.skipped_bangumi_ids ?? []),
       ...(result?.changed_bangumi_ids ?? []),

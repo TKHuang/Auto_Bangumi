@@ -3,6 +3,7 @@ backend/src/module/services/bangumi_merge.py
 backend/src/module/services/bangumi_download.py
 backend/src/module/services/collector.py
 backend/src/module/services/pending_resolve.py
+backend/src/module/services/download_removal.py
 backend/src/module/services/relocate.py
 backend/src/module/services/rss_feeds.py
 backend/src/module/services/subscription.py

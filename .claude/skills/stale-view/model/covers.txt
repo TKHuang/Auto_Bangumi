@@ -4,6 +4,7 @@ backend/alembic/versions/0017_ids_never_reused.py
 backend/alembic/versions/0018_version_triggers.py
 backend/src/module/services/bangumi_rules.py
 backend/src/module/services/collector.py
+backend/src/module/services/download_removal.py
 backend/src/module/services/ledger_executor.py
 backend/src/module/domain/op_kinds.py
 backend/src/module/domain/stop_record.py

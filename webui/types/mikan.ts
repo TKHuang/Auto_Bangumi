@@ -1,3 +1,4 @@
+import type { ApiSuccess } from '#/api';
 import type { Shown } from '#/shown';
 /**
  * Shapes of the /api/v1/mikan/* routes and of a bangumi's subscription
@@ -140,6 +141,8 @@ export interface MikanUnsubscribeResult {
   deleted_bangumi_ids: number[];
   skipped_bangumi_ids?: number[];
   changed_bangumi_ids?: number[];
+  /** What of the deleted cards' files is still on its way out. */
+  left?: ApiSuccess;
 }
 
 export interface BindRssResult {
@@ -195,6 +198,8 @@ export interface UnsubscribeCardResult {
   rss_deleted: boolean;
   kept_bangumi_ids: number[];
   deleted_bangumi_ids: number[];
+  /** What of the deleted cards' files is still on its way out. */
+  left?: ApiSuccess;
 }
 
 export type MikanErrorCode =
@@ -218,7 +223,6 @@ export type MikanErrorCode =
   | 'merged_loser'
   | 'enabled_duplicate'
   | 'local_failed'
-  | 'downloader_failed'
   | 'invalid_season'
   | 'invalid_query'
   | 'invalid_credentials_body'

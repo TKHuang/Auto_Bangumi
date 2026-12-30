@@ -138,7 +138,7 @@ async def test_a_download_that_starts_over_was_never_there(rows):
         card, "a", rename_status=RenameStatus.CONFLICT, rename_conflict_target="x.mkv",
         rename_error=RenameError.NOT_HELD.value, renamed_at=FIRST_THERE, renamed_file_count=1)
 
-    await rows.repo.download_again(row)
+    await rows.repo.queue_again([row.id])
     await rows.session.refresh(row)
 
     assert (row.downloaded, row.renamed_at, row.renamed_file_count) == (False, None, None)

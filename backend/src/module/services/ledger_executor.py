@@ -77,7 +77,12 @@ op's while it is open.
 A trash step (REJECT, PURGE) is verified only when ``stat`` of its file
 reads it ``trashed`` or ``confirmed_gone``; it trashes only a file still
 where the op found it (a file the owner moved elsewhere stops
-``moved_elsewhere``). An untrash step (the owner taking a rejected release
+``moved_elsewhere``, or is skipped by a PURGE). A PURGE opens in the turn
+that takes the card away, so what it may touch of each file is frozen on its
+step (``PurgeScope``) and never read again from the file's place, slot or
+rules, which may be gone by then. Its commit lets go of each file it
+skipped that no downloaded torrent holds any more (``_let_go``): such a file
+is in no episode. An untrash step (the owner taking a rejected release
 back) is verified only when the file reads live at the step's folder and
 name; a name another file holds there stops it ``name_taken`` before it is
 sent, and an inbox folder read trashed or gone ``download_folder_gone``.
@@ -197,6 +202,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import time
 from collections.abc import (
     AsyncIterator,
     Awaitable,
@@ -233,6 +239,7 @@ from module.domain.legacy_binding import (
     FillBlock,
     ListedFile,
     OutOfScope,
+    PurgeScope,
     fill_blocks,
     out_of_scope,
 )
@@ -414,9 +421,11 @@ class _File:
     step of this file: an ``inbox`` file a step left there (a subtitle
     whose move failed after its rename) is still AutoBangumi's."""
     placement: Optional[Placement] = None
-    """Where the ledger had the file when the turn read it."""
+    """Where the ledger had the file: when the op opened for a step that
+    keeps a scope, else when the turn read it."""
     confirmed: bool = False
     """An old video the owner bound (U6): touched only within its season scope."""
+    scope: Optional[PurgeScope] = None
 
 
 @dataclass(frozen=True)
@@ -620,9 +629,11 @@ class LedgerExecutor:
             async with self._turn():
                 return OpState((await self.repo.get_op(op_id)).state)
 
-    async def run(self, op_id: int) -> Optional[OpState]:
+    async def run(self, op_id: int, *, deadline: Optional[float] = None) -> Optional[OpState]:
         """Carry the op as far as the cloud lets it now; its state after.
-        None for an op of another account or none."""
+        None for an op of another account or none. Past ``deadline``
+        (``time.monotonic``) no new step begins and the next pass goes on:
+        a call already sent is never cancelled."""
         self._places = {}
         async with downloader_lane():
             async with self._turn():
@@ -640,7 +651,7 @@ class LedgerExecutor:
             if state not in _RUNNABLE:
                 return state
             try:
-                return await self._steps(op_id)
+                return await self._steps(op_id, deadline)
             except (LedgerWriteLost, StaleDataError) as lost:
                 return await self._write_lost(op_id, lost)
 
@@ -812,17 +823,22 @@ class LedgerExecutor:
             await self.repo.advance(op_id, OpState.PLANNED, OpState.RUNNING)
             return OpState((await self.repo.get_op(op_id)).state)
 
-    async def _steps(self, op_id: int) -> OpState:
+    async def _file(self, f: CloudFile, scope: Optional[PurgeScope]) -> _File:
+        placement = Placement(f.placement) if scope is None else scope.placement
+        in_inbox = placement is Placement.INBOX
+        return _File(f.id, f.file_id, FileKind(f.kind), await self._inbox_of(f) if in_inbox else None,
+                     await self._op_folders(f) if in_inbox else frozenset(), placement,
+                     CloudOrigin(f.origin) is CloudOrigin.OWNER_CONFIRMED, scope)
+
+    async def _steps(self, op_id: int, deadline: Optional[float] = None) -> OpState:
         while True:
             async with self._turn():
                 op = await self.repo.get_op(op_id)
                 state = OpState(op.state)
                 rules = rules_of(op)
                 steps = [Step.of(s) for s in await self.repo.steps(op_id)]
-                files = {f.id: _File(f.id, f.file_id, FileKind(f.kind), await self._inbox_of(f),
-                                     await self._op_folders(f), Placement(f.placement),
-                                     CloudOrigin(f.origin) is CloudOrigin.OWNER_CONFIRMED)
-                         for f in await self.repo.files({s.file_ref for s in steps})}
+                scopes = {s.file_ref: s.scope for s in steps}
+                files = {f.id: await self._file(f, scopes[f.id]) for f in await self.repo.files(scopes)}
                 folders = (op.prepared_folder_id, op.recovery_folder_id)
                 fill = rules.fill(op, steps, {ref: f.kind for ref, f in files.items()})
                 places = rules.destination(op)
@@ -840,6 +856,8 @@ class LedgerExecutor:
                         async with self._turn():
                             return OpState((await self.repo.get_op(op_id)).state)
                 return await self._commit(op_id, state)
+            if deadline is not None and time.monotonic() >= deadline:
+                return state
             if not rolling and step.state is StepState.PENDING and step is next(s for s in steps if s.original):
                 guarded = await self._guard_scope(op_id, rules, steps, files)
                 if guarded is not None:
@@ -862,16 +880,14 @@ class LedgerExecutor:
                 async with self._turn():
                     return OpState((await self.repo.get_op(op_id)).state)
 
-    async def _op_folders(self, f) -> frozenset[str]:
-        if Placement(f.placement) is not Placement.INBOX:
-            return frozenset()
+    async def _op_folders(self, f: CloudFile) -> frozenset[str]:
         rows = await self.session.execute(
             select(LedgerOp.prepared_folder_id, LedgerOp.recovery_folder_id)
             .join(LedgerStep, LedgerStep.op_id == LedgerOp.id).where(LedgerStep.file_ref == f.id))
         return frozenset(folder for row in rows for folder in row if folder)
 
-    async def _inbox_of(self, f) -> Optional[str]:
-        if Placement(f.placement) is not Placement.INBOX or f.attempt_id is None:
+    async def _inbox_of(self, f: CloudFile) -> Optional[str]:
+        if f.attempt_id is None:
             return None
         attempt = await self.session.get(DownloadAttempt, f.attempt_id)
         return None if attempt is None else attempt.inbox_folder_id
@@ -880,7 +896,8 @@ class LedgerExecutor:
         """The op is ``committed``; in the same turn what ends with an op of
         its kind is settled (``KindRules``): its attempt's torrent
         (``_project_torrent``), the version swap from before the ledger it
-        restored, its relocation's records, whichever run finishes it."""
+        restored, its relocation's records, the files it left to the owner,
+        whichever run finishes it."""
         async with self._turn():
             op = await self.repo.get_op(op_id)
             attempt_id, legacy_swap_id = op.attempt_id, op.legacy_swap_id
@@ -893,8 +910,32 @@ class LedgerExecutor:
                 await self._restored_by_owner(op_id, legacy_swap_id)
             if rules.settles_relocation:
                 await self._relocated(op, commit_relocation)
+            if rules.releases_skipped:
+                await self._let_go(op_id)
         logger.info("[ledger] op %s committed", op_id)
         return OpState.COMMITTED
+
+    async def _let_go(self, op_id: int) -> None:
+        """Inside the turn that commits a PURGE: each file it left to the
+        owner is AutoBangumi's no longer, unless a torrent that is still
+        downloaded has it. A version whose torrent waits to be downloaded
+        again (a card disabled with its files) lost its file: its episode is
+        free for the new one."""
+        for step in await self.repo.steps(op_id):
+            if StepState(step.state) is not StepState.SKIPPED:
+                continue
+            file = await self.session.get(CloudFile, step.file_ref, populate_existing=True)
+            member = (await self.session.execute(
+                select(SlotMember).where(SlotMember.file_ref == file.id))).scalar_one_or_none()
+            attempt = None if file.attempt_id is None else await self.session.get(
+                DownloadAttempt, file.attempt_id, populate_existing=True)
+            holders = {row.torrent_id for row in (member, attempt) if row is not None}
+            if await self.session.scalar(
+                    select(Torrent.id).where(Torrent.id.in_(holders), Torrent.downloaded.is_(True)).limit(1)):
+                continue
+            await self.repo.let_go_of_file(file.id)
+            if member is not None:
+                await self._member_lost(member, MemberDisposition.RETIRED, MemberFileState.MISSING)
 
     async def _restored_by_owner(self, op_id: int, swap_id: int) -> None:
         steps = [Step.of(s) for s in await self.repo.steps(op_id)]
@@ -1008,8 +1049,11 @@ class LedgerExecutor:
         confirm approved; a read that cannot tell waits; else the step is
         skipped or stops ``left_confirmed_season`` (``_elsewhere``)."""
         chain = await chain_of_file(self.drive, f.file_id, found)
-        async with self._turn():
-            scope, paths = await approved_scope(self.session, f.id, self.library)
+        if f.scope is not None:
+            scope, paths = f.scope.season, f.scope.rule_paths
+        else:
+            async with self._turn():
+                scope, paths = await approved_scope(self.session, f.id, self.library)
         reason = out_of_scope(scope, account_key=self.drive.account_key, rule_paths=paths, chain=chain,
                               shelf=f.placement is Placement.SHELF)
         return await self._outside(op_id, rules, step, reason, found,
@@ -1521,8 +1565,11 @@ class LedgerExecutor:
         shelved file, else the inbox), read up the folder chain before the
         trash is sent. A refusal stops the step at once; a trash sent and
         not read landed stays open (``_open_write``) and is never sent
-        again while it is."""
+        again while it is. A download's file whose folder the last read did
+        not show (no ``from``) is still in its attempt's folder when
+        ``_left_inbox`` proves it."""
         sources = self._sources(step, steps, folders)
+        unplaced = step.scope is not None and step.from_parent_id is None and f.inbox_folder_id is not None
         sent_now = False
         answer = _Sent()
         delays = iter(self.settle_delays)
@@ -1549,7 +1596,7 @@ class LedgerExecutor:
                 return await self._stop(op_id, step, _Stop(
                     WRITE_REFUSED, f"the trash was refused ({answer.error}) and it still reads live", found))
             parent, name = found.position
-            if parent not in sources:
+            if parent not in sources and not unplaced:
                 return await self._elsewhere(op_id, rules, step, _Stop(
                     MOVED_ELSEWHERE, f"read back in {parent} as {name!r}, not where the op found it", found))
             if f.inbox_folder_id is None:
@@ -1722,8 +1769,14 @@ class LedgerExecutor:
             member.file_state = MemberFileState.PENDING
             await self.session.flush()
             return
-        member.disposition = rules_of(await self.repo.get_op(op_id)).trashed_member
-        member.file_state = MemberFileState.TRASHED
+        await self._member_lost(member, rules_of(await self.repo.get_op(op_id)).trashed_member,
+                                MemberFileState.TRASHED)
+
+    async def _member_lost(self, member: SlotMember, disposition: MemberDisposition, state: MemberFileState) -> None:
+        """Inside a turn: the member's file is there no more; an active one
+        leaves its slot empty."""
+        member.disposition = disposition
+        member.file_state = state
         member.cloud_file_id = None
         await self.session.flush()
         slot = await self.session.get(EpisodeSlot, member.slot_id, populate_existing=True)

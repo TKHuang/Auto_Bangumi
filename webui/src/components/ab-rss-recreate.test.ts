@@ -257,6 +257,22 @@ describe('ab-rss-recreate with one bangumi', () => {
     expect(wrapper!.emitted('subscribed')).toHaveLength(1);
   });
 
+  it('says which files of the old cards are still on their way out', async () => {
+    const left = { msg_en: '1 file is still on its way out.', msg_zh: '' };
+    api.subscribe.mockResolvedValueOnce({
+      msg_en: '',
+      msg_zh: '',
+      data: { left },
+    });
+    api.analysisTorrents.mockResolvedValue([torrent('ep1', false)]);
+    await openRecreate({ data: [bangumiApi({ title_raw: 'Solo' })] });
+    await waitDebounce();
+    await wrapper!.find('button').trigger('click');
+    await flushPromises();
+    expect(api.message.info).toHaveBeenCalledWith(left.msg_en);
+    expect(wrapper!.emitted('subscribed')).toHaveLength(1);
+  });
+
   it('reads the feed again when the subscribe finds the preview out of date', async () => {
     api.analysisTorrents.mockResolvedValue([torrent('ep1', false)]);
     await openRecreate({

@@ -4,12 +4,13 @@ runs every decision as a checked entry, and later releases of the same rule
 
 from __future__ import annotations
 
+from collections.abc import Collection
 from typing import Optional
 
 from module.domain.ledger_states import MemberDisposition
 from module.domain.models.episode_version import SlotMember
 from module.domain.models.torrent import Torrent
-from module.services.ledger_ops import LedgerOps
+from module.services.ledger_ops import Decision, LedgerOps, Result, purgeable_files
 from tests.inbox_helpers import torrent_bytes
 from tests.tidy_helpers import Tidier
 
@@ -22,7 +23,21 @@ class Owner(Tidier):
         return self.tidy.ops
 
     async def op(self, method: str, *args, **kwargs):
+        if method == "purge":
+            return await self.run(self, "purge", *args)
         return await self.run(self.ledger_ops, method, *args, **kwargs)
+
+    async def purge(self, torrent_ids: Collection[int]) -> Decision:
+        """The PURGE a delete of these torrents' card opens, run to its end."""
+        ops = self.ledger_ops
+        async with ops._turn():
+            files = await purgeable_files(self.session, self.drive.account_key, torrent_ids)
+            if any(f.op_id is not None for f in files):
+                return Decision("purge", Result.CONFLICT, code="op_in_flight")
+            op_id = await ops.purge_in_turn(files)
+        if op_id is None:
+            return Decision("purge", Result.DONE)
+        return await ops.answer("purge", op_id, await ops.executor.run(op_id))
 
     async def single(self, name: str = "[A] Show - 03 [1080p].mkv", size: int = 700, mime: str = MKV, *,
                      group: str = "A", salt: str = "", files: Optional[dict] = None) -> tuple[Torrent, int]:

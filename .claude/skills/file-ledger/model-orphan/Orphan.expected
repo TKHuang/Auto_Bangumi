@@ -3,3 +3,4 @@ NoDeadEnd pass
 NeedsOwnerHasExit pass
 NeverStoppedOnTheName fail
 NeverWaitingWithoutOfficial fail
+NeverRemoved fail

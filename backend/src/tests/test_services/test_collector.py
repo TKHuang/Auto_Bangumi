@@ -481,7 +481,8 @@ class TestSubscribeSeason:
         all_bangumi = await bangumi_repo.get_by_rss(rss.id)
         assert len(all_bangumi) == 1
 
-        assert mock_downloader.torrents_delete.called
+        # The files are kept, and so is what the downloader has.
+        mock_downloader.torrents_delete.assert_not_called()
 
     @pytest.mark.asyncio
     async def test_subscribe_season_recovers_from_stale_rss_id(

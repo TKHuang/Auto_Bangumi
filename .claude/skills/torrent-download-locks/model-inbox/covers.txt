@@ -4,6 +4,7 @@ backend/src/module/services/inbox.py
 backend/src/module/services/attempt_note.py
 backend/src/module/services/bangumi_download.py
 backend/src/module/services/bangumi_rules.py
+backend/src/module/services/download_removal.py
 backend/src/module/services/pack_actions.py
 backend/src/module/services/torrent_status.py
 backend/src/module/repositories/ledger.py

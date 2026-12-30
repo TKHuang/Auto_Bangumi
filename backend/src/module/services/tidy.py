@@ -138,7 +138,7 @@ from module.domain.op_kinds import folders_text
 from module.domain.value_objects import EpisodeFile, EpisodeType, folder_contains
 from module.repositories.bangumi import BangumiRepository
 from module.repositories.episode_version import EpisodeVersionRepository, release_facts
-from module.repositories.ledger import LedgerRepository
+from module.repositories.ledger import LedgerRepository, ledger_file
 from module.services.attempt_note import InventoryNote
 from module.services.downloader.cloud_drive import CloudDrive, DriveError
 from module.services.episode_slots import release_facts_of
@@ -154,7 +154,7 @@ from module.services.ledger_executor import (
     Reservation,
     stem_key,
 )
-from module.services.ledger_ops import VERSIONS_FOLDER, Decision, LedgerOps, ledger_file
+from module.services.ledger_ops import VERSIONS_FOLDER, Decision, LedgerOps
 from module.services.legacy_binding import LegacyBinding
 from module.services.relocate import relocating_series
 

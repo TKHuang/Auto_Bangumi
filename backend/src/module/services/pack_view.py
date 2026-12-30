@@ -71,6 +71,7 @@ from module.domain.parser.analyser.bangumi_parser import BangumiParser
 from module.domain.torrent_manifest import Manifest, ManifestFile
 from module.domain.value_objects import EpisodeType
 from module.repositories.batching import in_chunks
+from module.repositories.ledger import ledger_file
 from module.services.attempt_note import (
     InventoryNote,
     inbox_foreign,
@@ -79,7 +80,6 @@ from module.services.attempt_note import (
     root_seen,
     still_running,
 )
-from module.services.ledger_ops import ledger_file
 from module.services.legacy_binding import binding_views
 from module.services.version_center import episode_label
 

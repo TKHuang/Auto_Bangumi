@@ -4,7 +4,7 @@ import logging
 
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from module.concurrency.mutation import downloader_lane, outside_queue, serialized
+from module.concurrency.mutation import downloader_lane, serialized
 from module.conf import settings
 from module.conf.const import is_mikan_season_rss
 from module.domain.filters import excludes_by_filter
@@ -15,8 +15,9 @@ from module.domain.value_objects import ResponseModel
 from module.repositories.bangumi import BangumiRepository
 from module.repositories.ledger import LedgerRepository
 from module.repositories.torrent import TorrentRepository
+from module.services.download_removal import remove_to_download_again
 from module.services.download_submit import submit
-from module.services.downloader.factory import create_downloader, path_downloader
+from module.services.downloader.factory import create_downloader
 from module.services.ledger_runtime import ledger_enabled
 from module.services.rss_engine import RSSEngine
 
@@ -34,8 +35,9 @@ async def redownload_torrent(session: AsyncSession, torrent_id: int) -> Response
     the bangumi its name matches when it has none. In the downloader lane
     from a fresh read through the commit; the queue is handed back while
     the downloader answers. A task another bangumi also records is never
-    deleted with its files (409), and a delete the downloader did not
-    confirm adds nothing (502)."""
+    deleted with its files (409). The turn that decides queues the row again
+    and writes the old task's removal: when the downloader does not take the
+    download now, the refresh goes on."""
     async with downloader_lane(), serialized(session):
         found = await _redownload_owners(session, torrent_id, fresh=True)
         if isinstance(found, ResponseModel):
@@ -104,7 +106,7 @@ async def _redownload_locked(
     if ledger_enabled(settings):
         return await _queue_for_inbox(session, torrent, bangumi)
     torrent_repo = TorrentRepository(session)
-    downloader = path_downloader(create_downloader(settings))
+    downloader = create_downloader(settings)
     torrent_id, torrent_hash, torrent_name = torrent.id, torrent.hash, torrent.name
     owners = {bangumi.id} | ({torrent.bangumi_id} if torrent.bangumi_id else set())
 
@@ -117,19 +119,10 @@ async def _redownload_locked(
                 f"另一部番剧也有 {torrent_name}，删除它的文件会连带影响那部番剧，"
                 "所以没有重新下载。请在下载器里处理这个任务。",
             )
-        await session.commit()
-        try:
-            async with outside_queue(session):
-                deleted = await downloader.torrents_delete([torrent_hash], delete_files=True)
-        except Exception as exc:
-            logger.warning(f"[Redownload] Deleting the old task of {torrent_name} failed: {exc}")
-            deleted = False
-        if not deleted:
-            return _response(
-                502,
-                f"The downloader did not confirm it removed the old {torrent_name}; nothing was added. Try again.",
-                f"下载器没有确认已删除旧的 {torrent_name}，所以没有重新加入，请稍后再试。",
-            )
+    torrent.bangumi_id = bangumi.id
+    await session.flush()
+    await remove_to_download_again(session, torrent)
+    await session.commit()
 
     result = await submit(session, downloader, bangumi.save_path, [torrent])
     torrent = await torrent_repo.get_by_id(torrent_id, fresh=True)
@@ -141,22 +134,26 @@ async def _redownload_locked(
         )
 
     if result.ok:
-        await torrent_repo.download_again(torrent)
         torrent.downloaded = True
         torrent.pikpak_cloud_path = result.save_path
-        torrent.bangumi_id = bangumi.id
         await session.commit()
         return _response(
             200,
             f"Successfully re-added {torrent_name} to downloader.",
             f"成功将 {torrent_name} 重新添加到下载器。",
         )
-    else:
+    if await torrent_repo.sendable_with_owner(torrent_id) is None:
         return _response(
-            404,
-            f"Failed to add {torrent_name} to downloader. It might already exist.",
-            f"添加 {torrent_name} 失败，可能已存在。",
+            502,
+            f"The downloader did not take {torrent_name}, and its old files go. Download it again later.",
+            f"下载器没有接受 {torrent_name}，它的旧文件会被删除。请稍后再次下载。",
         )
+    return _response(
+        502,
+        f"The downloader did not take {torrent_name}. Its old files go, and the next RSS refresh downloads "
+        "it again.",
+        f"下载器没有接受 {torrent_name}。它的旧文件会被删除，下一次 RSS 刷新会重新下载它。",
+    )
 
 
 def _live_message(name: str, attempt_id: int, state: AttemptState) -> tuple[str, str]:
@@ -197,14 +194,10 @@ async def wait_for_inbox(session: AsyncSession, torrent: Torrent, bangumi: Bangu
         return "filtered"
     torrent.bangumi_id = bangumi.id
     torrent.state = TorrentState.QUEUED
-    torrent.downloaded = False
-    torrent.renamed_at = None
-    torrent.renamed_file_count = None
-    torrent.rename_status = RenameStatus.PENDING
-    torrent.rename_conflict_target = None
-    torrent.rename_error = None
     await session.flush()
-    if await TorrentRepository(session).sendable_with_owner(torrent.id) is None:
+    torrents = TorrentRepository(session)
+    await torrents.queue_again([torrent.id])
+    if await torrents.sendable_with_owner(torrent.id) is None:
         return "unsendable"
     return None
 

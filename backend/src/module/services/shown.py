@@ -5,13 +5,12 @@ recreate a feed's cards, unsubscribe, collect a season, rebind a card to
 another feed) is the owner's answer to what a page showed them. The page
 sends back the versions it showed (``Shown``): each feed and card by id
 with its ``version``, and for a feed every card the change would touch
-with it (``feed_targets``). The change, inside its queue turn or lane,
-reads the same set again (``require``) and goes on only when the ids and
-versions are exactly the ones shown; anything else answers 409
+with it (``feed_targets``). The change reads the same set again
+(``require``) in the queue turn that makes it, and goes on only when the
+ids and versions are exactly the ones shown; anything else answers 409
 ``stale_view`` ("the page is out of date, reload and try again") before a
 downloader call. A request without versions (a page loaded before this
-check existed, or another client) gets the same answer. It then acts only
-on what was shown: a card that joined the feed later is left alone.
+check existed, or another client) gets the same answer.
 
 Versions move with every change of a deciding column (database triggers,
 ``domain/models/versioning.py``) and ids are never handed out twice

@@ -21,7 +21,7 @@ const emit = defineEmits<{
 
 const show = defineModel<boolean>('show', { default: false });
 
-const { t, returnUserLangText } = useMyI18n();
+const { t, returnUserLangMsg, returnUserLangText } = useMyI18n();
 const router = useRouter();
 const message = useMessage();
 
@@ -122,11 +122,15 @@ async function submit() {
         : null,
       manual_mikan_url: idsMissing.value ? manualUrl.value.trim() : null,
     });
+    const done = keep.value
+      ? 'done_kept'
+      : result.left
+        ? 'done_removed'
+        : 'done_deleted';
     message.success(
-      t(keep.value ? 'mikan.unsub.done_kept' : 'mikan.unsub.done_deleted', {
-        title: props.source.official_title,
-      })
+      t(`mikan.unsub.${done}`, { title: props.source.official_title })
     );
+    if (result.left) message.info(returnUserLangMsg(result.left));
     show.value = false;
     emit('done', result);
   } catch (err) {

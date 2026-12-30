@@ -324,6 +324,8 @@ export interface AnswerLine extends LineText {
   item: AnswerItem;
   /** What an answered op was opened for; null for any other item. */
   purpose: OpPurpose | null;
+  /** Gives up a download the owner removed already: its files go too. */
+  unwanted: boolean;
 }
 
 /**
@@ -489,6 +491,7 @@ export function answerLines(
     let episode = '';
     let target: string | null = null;
     let purpose: OpPurpose | null = null;
+    let unwanted = false;
     if (item.kind === 'op') {
       const op = attention?.ops.find((o) => o.op_id === item.id);
       purpose = op?.purpose ?? null;
@@ -503,6 +506,7 @@ export function answerLines(
       const attempt = attention?.attempts.find((a) => a.attempt_id === item.id);
       title = attempt?.torrent_name || title;
       target = attempt?.torrent_name ?? null;
+      unwanted = item.action === 'abandon' && !!attempt?.unwanted;
     } else {
       const where = named(item.id);
       const subtitles = attention?.subtitles.find((s) => s.slot_id === item.id);
@@ -522,6 +526,7 @@ export function answerLines(
       target,
       group: null,
       fromShelf: false,
+      unwanted,
     };
   });
 }

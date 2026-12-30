@@ -89,9 +89,9 @@ async def _bangumi(session, bangumi_id):
     return (await session.execute(select(Bangumi).where(Bangumi.id == bangumi_id))).scalar_one_or_none()
 
 
-async def _refresh(session, rss_id: int, info_hash: str, *, mikan_id=4031, subgroup=583):
+async def _refresh(session, rss_id: int, info_hash: str, *, mikan_id=4031, subgroup=583, seen=None):
     """One scheduled refresh of ``rss_id`` with one item Mikan resolves to
-    ``(mikan_id, subgroup)``."""
+    ``(mikan_id, subgroup)``, fetched while the feed was ``seen``."""
     lock = MagicMock()
     registry = MagicMock()
     registry.try_acquire = AsyncMock(return_value=lock)
@@ -107,7 +107,7 @@ async def _refresh(session, rss_id: int, info_hash: str, *, mikan_id=4031, subgr
         globally_filtered=False, global_filter_matches=(),
     )
     pipeline = RssPipeline(session, lock_registry=registry, mikan_resolver=resolver)
-    return await pipeline.run_for_feed(rss_id=rss_id, items=[item])
+    return await pipeline.run_for_feed(rss_id=rss_id, items=[item], seen=seen)
 
 
 async def _rules_of(session, mikan_id=4031, subgroup=583) -> list[tuple[int, bool, bool]]:
@@ -455,17 +455,17 @@ async def test_single_delete_removes_feed_rule_and_files_without_mikan(db_sessio
     assert downloader.torrents_delete.await_args.args[0] == ["c" * 40]
 
 
-async def test_single_delete_keeps_everything_when_the_downloader_fails(db_session, account, site, downloader):
+async def test_single_delete_is_a_done_delete_when_the_downloader_fails(db_session, account, site, downloader):
     downloader.torrents_delete.side_effect = RuntimeError("pikpak down")
     await _feed(db_session, 3, SINGLE, aggregate=False)
     await _rule(db_session, 12, rss_id=3)
 
-    with pytest.raises(ServiceError) as err:
-        await subscription.unsubscribe_card(db_session, account, 12, keep_bangumi=False, shown=await unsub_shown(db_session, 12))
+    result = await subscription.unsubscribe_card(db_session, account, 12, keep_bangumi=False, shown=await unsub_shown(db_session, 12))
 
-    assert (err.value.status_code, err.value.error_code) == (502, "downloader_failed")
-    assert await _feed_exists(db_session, 3)
-    assert await _bangumi(db_session, 12) is not None
+    assert result["deleted_bangumi_ids"] == [12]
+    assert "AutoBangumi goes on until it has" in result["left"]["msg_en"]
+    assert not await _feed_exists(db_session, 3)
+    assert await _bangumi(db_session, 12) is None
 
 
 async def test_dropping_a_card_whose_files_a_relocate_moves_is_refused(

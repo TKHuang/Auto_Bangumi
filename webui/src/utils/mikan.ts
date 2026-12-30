@@ -131,7 +131,6 @@ export function remedyOf(err: MikanApiError): ErrorRemedy {
       return 'open_enabled';
     case 'mikan_unreachable':
     case 'mikan_unexpected':
-    case 'downloader_failed':
       return 'retry';
     default:
       return err.status === 0 || err.status >= 500 ? 'retry' : 'none';
@@ -155,7 +154,6 @@ const WORDED = new Set([
   'merged_loser',
   'enabled_duplicate',
   'local_failed',
-  'downloader_failed',
   'unsupported_source',
   'no_source',
 ]);

@@ -16,6 +16,7 @@ from module.domain.ledger_states import OpKind, OpState, Placement, StepState
 from module.domain.models.bangumi import Bangumi
 from module.domain.models.ledger import CloudFile
 from module.services import bangumi_rules, download_removal
+from module.services.ledger_executor import LedgerExecutor
 from module.services.ledger_ops import Result
 from module.services.shown import shown_now
 from tests.inbox_helpers import INBOX, LIBRARY, ledger_session
@@ -80,25 +81,31 @@ async def test_a_purge_skips_a_file_the_owner_moved_out_of_the_library(ow):
     assert row.placement is Placement.OFFICIAL and row.seen_parent_id == season != personal
 
 
-async def test_a_purge_the_drive_cannot_finish_keeps_the_card(ow, monkeypatch):
+async def test_a_purge_the_drive_cannot_finish_goes_on_without_the_card(ow, monkeypatch):
     torrent, attempt = await ow.placed()
     ow.drive.ghost_after_trash = (99, "live")
-    monkeypatch.setattr(download_removal, "purge_torrents", lambda _session, ids: ow.ledger_ops.purge(ids))
+    use_drive_of(ow, monkeypatch)
     with checked_entry("api: delete rule"):
         response = await bangumi_rules.delete_rule(
             ow.session, torrent.bangumi_id, True, await _shown(ow, torrent.bangumi_id))
-    assert not response.status and response.status_code == 502
-    assert await ow.session.get(Bangumi, torrent.bangumi_id) is not None
+    assert response.status and "still on its way out" in response.msg_en
+    assert await ow.session.get(Bangumi, torrent.bangumi_id) is None
     (op,) = [op for op in await ow.ops() if op.kind is OpKind.PURGE]
     assert op.state is OpState.RUNNING
     ow.drive.ghost_after_trash = None
     ow.drive._ghosts.clear()
-    with checked_entry("api: delete rule again"):
-        response = await bangumi_rules.delete_rule(
-            ow.session, torrent.bangumi_id, True, await _shown(ow, torrent.bangumi_id))
-    assert response.status
+    await ow.tidy_pass()
     (op,) = [op for op in await ow.ops() if op.kind is OpKind.PURGE]
     assert op.state is OpState.COMMITTED
+
+
+def use_drive_of(ow, monkeypatch) -> None:
+    """A delete of a card purges on the test's drive, without real sleeps."""
+    monkeypatch.setattr(settings.downloader, "type", "pikpak")
+    monkeypatch.setattr(settings.downloader, "path", LIBRARY)
+    monkeypatch.setattr(settings.downloader, "inbox_path", INBOX)
+    monkeypatch.setattr(download_removal, "ledger_drive", lambda _config: ow.drive)
+    monkeypatch.setitem(LedgerExecutor.__init__.__kwdefaults__, "sleep", ow._sleep)
 
 
 async def _shown(ow, card):

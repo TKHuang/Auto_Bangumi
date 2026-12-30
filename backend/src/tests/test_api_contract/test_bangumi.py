@@ -13,11 +13,13 @@ from module.api.v1.bangumi import router as bangumi_router
 from module.domain.card_completion import EpisodeFacts, after_scan
 from module.domain.models.bangumi import Bangumi as OrmBangumi
 from module.domain.models.series import Series
+from module.domain.models.torrent import Torrent
 from module.domain.value_objects import ResponseModel
 from module.repositories.torrent import CardEpisodes
 from module.services import card_status
 from module.services.downloader.interface import TorrentInfo
 from module.services.rss_engine import BackfillResult
+from tests.shown_helpers import shown_of
 
 
 @pytest.fixture
@@ -280,133 +282,56 @@ class TestDeleteManyBangumi:
                 assert response.status_code == 200
                 assert "msg_en" in response.json()
 
-    @pytest.mark.asyncio
-    async def test_delete_many_with_files_calls_torrents_delete(self, client):
-        """DELETE /bangumi/delete with file=true must invoke
-        downloader.torrents_delete with the hashes of every torrent tied to
-        the affected bangumi. Regression: batch delete was silently
-        skipping the downloader call, leaving PikPak files orphaned.
-        """
-        # Bangumi has a real series row so _bangumi_save_path() returns a
-        # concrete save_path.
-        _series = MagicMock()
-        _series.root_path = "/downloads/Bangumi/Test"
-        _series.season = 1
-        _bangumi = _mock_bangumi_obj(id=1)
-        _bangumi.path_override = None
-        _bangumi.series = _series
 
-        # Three DB-torrents under the bangumi; torrents_info returns empty
-        # so the fallback branch (get_visible_by_bangumi) is the one that
-        # must feed torrents_delete.
-        db_torrents = []
-        for h in ("aaaa1111", "bbbb2222", "cccc3333"):
-            t = MagicMock()
-            t.hash = h
-            db_torrents.append(t)
+@pytest.fixture
+async def rows_client(app, db_session):
+    """The routes over a real database: cards 1 and 2 of one show, two
+    subtitle groups that share a save path. Card 1 has torrents a, b and c."""
+    from module.database.engine import get_db_session
 
-        with patch("module.services.bangumi_rules.BangumiRepository") as mock_b_cls, \
-             patch("module.services.bangumi_rules.TorrentRepository") as mock_t_cls, \
-             patch("module.services.bangumi_rules.create_downloader") as mock_dl, \
-             patch("module.services.bangumi_rules.settings"):
-            mock_b = AsyncMock()
-            mock_b_cls.return_value = mock_b
-            mock_b.get_by_id.return_value = _bangumi
-            mock_b.delete_many.return_value = 1
+    db_session.add(Series(id=1, canonical_title="Test", normalized_title="test", root_path="/downloads/Bangumi/Test"))
+    db_session.add_all([OrmBangumi(id=i, series_id=1, mikan_subgroup_id=i) for i in (1, 2)])
+    db_session.add_all([_torrent(1, h) for h in "abc"])
+    await db_session.commit()
 
-            mock_t = AsyncMock()
-            mock_t_cls.return_value = mock_t
-            mock_t.get_visible_by_bangumi.return_value = db_torrents
-            mock_t.get_hashes_owned_elsewhere.return_value = set()
+    async def session():
+        yield db_session
 
-            dl = AsyncMock()
-            mock_dl.return_value = dl
-            dl.torrents_info = AsyncMock(return_value=[])
-            dl.torrents_delete = AsyncMock(return_value=True)
+    app.dependency_overrides[get_db_session] = session
+    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://test") as client:
+        yield client
 
-            response = client.request(
-                "DELETE", "/api/v1/bangumi/delete",
-                json={"bangumi_id": [1], "shown": {}}, params={"file": True},
-            )
 
+def _torrent(card: int, h: str) -> Torrent:
+    return Torrent(bangumi_id=card, hash=h * 40, name=h, url=h, downloaded=True)
+
+
+@pytest.mark.asyncio
+class TestDeleteWithFiles:
+    async def _delete(self, client, session, *cards: int) -> list[list[str]]:
+        """The hashes of every delete the downloader was asked for."""
+        downloader = AsyncMock()
+        shown = await shown_of(session, cards=cards)
+        with patch("module.services.bangumi_rules.create_downloader", return_value=downloader):
+            response = await client.request(
+                "DELETE", "/api/v1/bangumi/delete", params={"file": True},
+                json={"bangumi_id": list(cards), "shown": shown.model_dump(mode="json")})
         assert response.status_code == 200, response.json()
-        dl.torrents_delete.assert_called_once()
-        args, kwargs = dl.torrents_delete.call_args
-        sent_hashes = args[0] if args else kwargs.get("hashes")
-        assert set(sent_hashes) == {"aaaa1111", "bbbb2222", "cccc3333"}
-        assert kwargs.get("delete_files") is True
+        assert all(call.kwargs == {"delete_files": True} for call in downloader.torrents_delete.await_args_list)
+        return [sorted(call.args[0]) for call in downloader.torrents_delete.await_args_list]
 
-    @pytest.mark.asyncio
-    async def test_delete_with_files_spares_sibling_group_on_same_save_path(self, client):
-        """Two subtitle groups of the same series share one save_path.
-        Deleting the group with no torrents must not delete the other
-        group's torrents, even though the downloader lists them there.
-        """
-        _series = MagicMock()
-        _series.root_path = "/downloads/Bangumi/Test"
-        _series.season = 1
-        _bangumi = _mock_bangumi_obj(id=2)
-        _bangumi.path_override = None
-        _bangumi.series = _series
+    async def test_a_batch_deletes_every_torrent_of_its_cards(self, rows_client, db_session):
+        db_session.add(_torrent(2, "d"))
+        await db_session.commit()
+        assert await self._delete(rows_client, db_session, 1, 2) == [[h * 40 for h in "abcd"]]
 
-        sibling = MagicMock()
-        sibling.hash = "sibling1111"
-        sibling.save_path = "/downloads/Bangumi/Test/Season 1"
+    async def test_a_sibling_group_on_the_same_save_path_is_spared(self, rows_client, db_session):
+        assert await self._delete(rows_client, db_session, 2) == []
 
-        with patch("module.services.bangumi_rules.BangumiRepository") as mock_b_cls, \
-             patch("module.services.bangumi_rules.TorrentRepository") as mock_t_cls, \
-             patch("module.services.bangumi_rules.create_downloader") as mock_dl, \
-             patch("module.services.bangumi_rules.settings"):
-            mock_b = AsyncMock()
-            mock_b_cls.return_value = mock_b
-            mock_b.get_by_id.return_value = _bangumi
-
-            mock_t = AsyncMock()
-            mock_t_cls.return_value = mock_t
-            mock_t.get_visible_by_bangumi.return_value = []
-
-            dl = AsyncMock()
-            mock_dl.return_value = dl
-            dl.torrents_info = AsyncMock(return_value=[sibling])
-            dl.torrents_delete = AsyncMock(return_value=True)
-
-            response = client.request("DELETE", "/api/v1/bangumi/delete/2", params={"file": True}, json={"shown": {}})
-
-        assert response.status_code == 200, response.json()
-        dl.torrents_delete.assert_not_called()
-
-    @pytest.mark.asyncio
-    async def test_delete_with_files_keeps_hash_shared_with_sibling(self, client):
-        """A hash that another bangumi also owns shares one downloader task.
-        Delete must skip it and delete only this bangumi's own hashes.
-        """
-        own, shared = MagicMock(hash="own1111"), MagicMock(hash="shared2222")
-
-        with patch("module.services.bangumi_rules.BangumiRepository") as mock_b_cls, \
-             patch("module.services.bangumi_rules.TorrentRepository") as mock_t_cls, \
-             patch("module.services.bangumi_rules.create_downloader") as mock_dl, \
-             patch("module.services.bangumi_rules.settings"):
-            mock_b = AsyncMock()
-            mock_b_cls.return_value = mock_b
-            mock_b.get_by_id.return_value = _mock_bangumi_obj(id=2)
-
-            mock_t = AsyncMock()
-            mock_t_cls.return_value = mock_t
-            mock_t.get_visible_by_bangumi.return_value = [own, shared]
-            mock_t.get_hashes_owned_elsewhere.return_value = {"shared2222"}
-
-            dl = AsyncMock()
-            mock_dl.return_value = dl
-            dl.torrents_delete = AsyncMock(return_value=True)
-
-            response = client.request("DELETE", "/api/v1/bangumi/delete/2", params={"file": True}, json={"shown": {}})
-
-        assert response.status_code == 200, response.json()
-        dl.torrents_delete.assert_awaited_once_with(["own1111"], delete_files=True)
-        # read once, inside the change queue
-        assert [c.args for c in mock_t.get_hashes_owned_elsewhere.await_args_list] == [
-            (["own1111", "shared2222"], {2}),
-        ]
+    async def test_a_hash_the_sibling_also_has_is_kept(self, rows_client, db_session):
+        db_session.add_all([_torrent(2, "a"), _torrent(2, "d")])
+        await db_session.commit()
+        assert await self._delete(rows_client, db_session, 2) == [["d" * 40]]
 
 
 class TestDisableBangumi:
@@ -580,68 +505,6 @@ class TestGetTorrentStatus:
                 assert data[0]["name"] == "Test Episode 01"
                 assert data[0]["status"] == expected_status
                 assert data[0]["progress"] == expected_progress
-
-
-class TestDownloadTorrent:
-
-    @pytest.mark.parametrize(
-        "torrent_hash,delete_side_effect,expect_delete_called,expect_delete_args,expect_status",
-        [
-            ("abc", None, True, None, 200),
-            ("existing_hash", None, True, (["existing_hash"],), 200),
-            # Round 4 (G7): a delete the downloader did not confirm adds
-            # nothing, so the old task is never doubled or left orphaned.
-            ("old_hash", Exception("delete failed"), True, None, 502),
-            (None, None, False, None, 200),
-        ],
-        ids=["success", "deletes_old_before_add", "adds_nothing_if_delete_fails", "no_hash_skips_delete"],
-    )
-    @pytest.mark.asyncio
-    async def test_download_torrent_variants(
-        self, client, torrent_hash, delete_side_effect, expect_delete_called, expect_delete_args,
-        expect_status,
-    ):
-        with patch("module.services.bangumi_download.TorrentRepository") as mock_t_cls:
-            with patch("module.services.bangumi_download.BangumiRepository") as mock_b_cls:
-                with patch("module.services.bangumi_download.create_downloader") as mock_dl, \
-                        patch("module.services.download_submit.TorrentRepository", return_value=AsyncMock()):
-                    mock_t = AsyncMock()
-                    mock_t_cls.return_value = mock_t
-                    mock_t.is_excluded = MagicMock(return_value=False)
-                    mock_t.get_hashes_owned_elsewhere.return_value = set()
-                    torrent = MagicMock()
-                    torrent.id = 1
-                    torrent.name = "Test"
-                    torrent.url = "https://example.com/t"
-                    torrent.bangumi_id = 1
-                    torrent.hash = torrent_hash
-                    torrent.downloaded = False
-                    mock_t.get_by_id.return_value = torrent
-                    mock_b = AsyncMock()
-                    mock_b_cls.return_value = mock_b
-                    mock_b.get_by_id.return_value = _mock_bangumi_obj()
-                    dl = AsyncMock()
-                    mock_dl.return_value = dl
-                    dl.add_torrents = AsyncMock(return_value=True)
-                    dl.torrents_delete = AsyncMock(side_effect=delete_side_effect, return_value=True)
-                    with patch("module.services.bangumi_download.settings"):
-                        response = client.post("/api/v1/bangumi/torrent/download", params={"torrent_id": 1})
-                    assert response.status_code == expect_status
-                    assert "msg_en" in response.json()
-                    if expect_delete_called:
-                        if expect_delete_args:
-                            dl.torrents_delete.assert_called_once_with(
-                                expect_delete_args[0],
-                                delete_files=True,
-                            )
-                        else:
-                            dl.torrents_delete.assert_called_once()
-                    else:
-                        dl.torrents_delete.assert_not_called()
-                    if expect_status == 200:
-                        dl.add_torrents.assert_called_once()
-                    else:
-                        dl.add_torrents.assert_not_called()
 
 
 class TestActivatePendingBangumi:

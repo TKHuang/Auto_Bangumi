@@ -24,6 +24,7 @@ from module.mikan.account_client import (
 )
 from module.mikan.parser import build_canonical_bangumi_url
 from module.services import download_submit, subscription
+from module.services.download_removal import finish_downloader_removals
 from module.services.mikan_errors import ServiceError
 from module.services.pending_resolve import resolve_with_mikan_url
 from tests.pending_helpers import resolve_as_seen
@@ -205,11 +206,10 @@ async def _pending_on(session, rss_id, info_hash="d" * 40):
     await session.commit()
 
 
-async def test_n4_a_pending_resolve_during_a_feed_delete_runs_and_its_card_stays(db_session, account, downloader):
-    """Round 4: a resolve only writes rows, so it no longer waits for the
-    downloader deleting the feed's files (the queue is handed back during
-    the downloader call). The card it makes on the feed is not one the
-    owner confirmed deleting: it stays, detached from the deleted feed."""
+async def test_n4_a_pending_resolve_while_the_files_of_a_feed_go_finds_the_feed_gone(db_session, account, downloader):
+    """The feed, its cards and what it queued go in one turn, before the
+    downloader deletes the first file: nothing can join the feed meanwhile,
+    and the queue is free."""
     await _feed(db_session, 1, SINGLE, aggregate=False)
     await _rule(db_session, 10, rss_id=1)
     await _pending_on(db_session, 1)
@@ -217,6 +217,7 @@ async def test_n4_a_pending_resolve_during_a_feed_delete_runs_and_its_card_stays
 
     async def resolve_in_other_session():
         async with _other_session(db_session) as other:
+            assert await other.get(RSSItem, 1) is None and await other.get(Bangumi, 10) is None
             return await resolve_as_seen(other, "d" * 40, build_canonical_bangumi_url(789, 123), "Other", 1)
 
     async def delete(*_a, **_k):
@@ -228,34 +229,10 @@ async def test_n4_a_pending_resolve_during_a_feed_delete_runs_and_its_card_stays
     result = await subscription.unsubscribe_card(db_session, account, 10, keep_bangumi=False, shown=await unsub_shown(db_session, 10))
 
     assert result["deleted_bangumi_ids"] == [10]
-    resolved = await tasks[0]
+    assert await tasks[0] is None
     db_session.expire_all()
-    kept = await _bangumi(db_session, resolved.bangumi_id)
-    assert kept is not None and kept.rss_id is None
-    assert (await db_session.execute(select(Bangumi.id))).scalars().all() == [resolved.bangumi_id]
-
-
-async def test_n4_a_card_attached_to_the_feed_meanwhile_is_kept_detached(db_session, account, downloader):
-    await _feed(db_session, 1, SINGLE, aggregate=False)
-    await _rule(db_session, 10, rss_id=1)
-    db_session.add(Series(id=50, mikan_bangumi_id=789, canonical_title="Other", normalized_title="other",
-                          season=1, root_path="/b/Other"))
-    await db_session.commit()
-
-    async def attach_another_card(*_a, **_k):
-        async with _other_session(db_session) as other:
-            other.add(Bangumi(id=11, series_id=50, rss_id=1, mikan_subgroup_id=123, rss_link="",
-                              group_name="X", filter=""))
-            await other.commit()
-        return True
-
-    downloader.torrents_delete.side_effect = attach_another_card
-    result = await subscription.unsubscribe_card(db_session, account, 10, keep_bangumi=False, shown=await unsub_shown(db_session, 10))
-
-    assert result["deleted_bangumi_ids"] == [10]
-    kept = await _bangumi(db_session, 11)
-    assert kept is not None and kept.rss_id is None
-    assert await _bangumi(db_session, 10) is None
+    assert (await db_session.execute(select(Bangumi.id))).scalars().all() == []
+    assert (await db_session.execute(select(PendingTorrentEnrichment))).scalars().all() == []
 
 
 # --------------------------------------- N5: one origin for one login
@@ -684,35 +661,25 @@ async def test_n11_a_subscribe_started_while_an_undo_checks_the_show_waits_for_i
 # ------------------------- N12: a refused delete is not a done delete
 
 
-async def test_n12_a_downloader_refusing_the_delete_leaves_the_card_and_its_rows(
-    db_session, site, account, downloader
+@pytest.mark.parametrize("url,aggregate", [(MY_BANGUMI, True), (SINGLE, False)], ids=["my-bangumi", "own-feed"])
+async def test_n12_a_delete_the_downloader_refuses_is_said_and_asked_again(
+    db_session, account, downloader, url, aggregate
 ):
-    await _feed(db_session, 1, MY_BANGUMI, aggregate=True)
+    await _feed(db_session, 1, url, aggregate=aggregate)
     await _rule(db_session, 10, rss_id=1)
     downloader.torrents_delete.return_value = False
 
-    with pytest.raises(ServiceError) as err:
-        await subscription.unsubscribe_card(db_session, account, 10, keep_bangumi=False, shown=await unsub_shown(db_session, 10))
+    result = await subscription.unsubscribe_card(db_session, account, 10, keep_bangumi=False, shown=await unsub_shown(db_session, 10))
 
-    assert err.value.error_code == "downloader_failed"
-    assert err.value.status_code == 502
-    assert err.value.data["remote"] == "unsubscribed"
-    assert not (await _bangumi(db_session, 10)).deleted
-    assert await _torrents_of(db_session, 10)
+    assert "has not confirmed yet" in result["left"]["msg_en"] and "还没有确认" in result["left"]["msg_zh"]
+    card = await _bangumi(db_session, 10)
+    assert card is None or card.deleted
+    assert not await _torrents_of(db_session, 10)
 
-
-async def test_n12_a_downloader_refusing_a_feed_delete_keeps_the_feed(db_session, account, downloader):
-    await _feed(db_session, 1, SINGLE, aggregate=False)
-    await _rule(db_session, 10, rss_id=1)
-    downloader.torrents_delete.return_value = False
-
-    with pytest.raises(ServiceError) as err:
-        await subscription.unsubscribe_card(db_session, account, 10, keep_bangumi=False, shown=await unsub_shown(db_session, 10))
-
-    assert err.value.error_code == "downloader_failed"
-    db_session.expire_all()
-    assert await db_session.get(RSSItem, 1) is not None
-    assert await _bangumi(db_session, 10) is not None
+    downloader.torrents_delete.return_value = True
+    downloader.torrents_delete.reset_mock()
+    assert await finish_downloader_removals(db_session, downloader)
+    downloader.torrents_delete.assert_awaited_once_with(["a" * 40], delete_files=True)
 
 
 @pytest.mark.parametrize("fail", ["timeout", 200])

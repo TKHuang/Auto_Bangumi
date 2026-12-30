@@ -1,3 +1,6 @@
 TypeOK pass
-NoTaskAfterDeleteWithFiles pass
+RemovedOrStillOwed pass
+DownloadedMeansInDownloader pass
+RemovalSparesNewDownload pass
 TaskRecordedWhereItIs pass
+NeverEnabledWhileOwed fail

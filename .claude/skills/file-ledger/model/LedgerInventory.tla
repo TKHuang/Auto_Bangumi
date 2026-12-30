@@ -118,7 +118,16 @@
    removed task kept the attempt downloading with no problem for good. A
    give-up on a walk that hid a file loses nothing: the failed attempt's
    task never reads complete or error again, so the cleanup never trashes
-   its folder. *)
+   its folder.
+
+   Unwant (Unwants TRUE): the owner takes the torrent away with its files
+   (services/download_removal.py _decide_ledger). An attempt surely never
+   sent is abandoned at once; any other goes on without its torrent
+   (unwanted), sends nothing more and is never placed, and the turn that ends
+   it, however it ends, opens the PURGE of the files it recorded
+   (LedgerRepository.advance_attempt; purged), which PurgeRuns trashes.
+   PurgesAtOnce TRUE: a strawman that opens the PURGE when the owner asks
+   and nothing at the end. *)
 EXTENDS Naturals, FiniteSets
 
 CONSTANTS
@@ -141,7 +150,9 @@ CONSTANTS
     SoleRootChecks,     \* FALSE: the lone root pairs without its name, size and type
     CleanChecks,        \* FALSE: any finished attempt's folder is trashed
     OldDownloadEnds,    \* TRUE: a downloading attempt whose task is gone waits for good
-    OldPartialRoot      \* TRUE: a live root stops the gone task's clock even when not ready
+    OldPartialRoot,     \* TRUE: a live root stops the gone task's clock even when not ready
+    Unwants,            \* TRUE: the owner may take the torrent away with its files
+    PurgesAtOnce        \* TRUE: the PURGE takes what was recorded when the owner asked
 
 None == 0
 OldTask == 100          \* a finished attempt's task of the same hash
@@ -153,12 +164,12 @@ VARIABLES state, folder, mine, visible, stranger, returned, recorded, cooled,
           problem, arrived, gone, dropped, manifest, ledger, completedOn, recovered,
           tried, notSent, phase, rootLost, lastRead,
           misnamed, wrongRoot, trashed, trashedWith,
-          vanished, unseenLong, downloadRead
+          vanished, unseenLong, downloadRead, unwanted, purged
 vars == <<state, folder, mine, visible, stranger, returned, recorded, cooled,
           problem, arrived, gone, dropped, manifest, ledger, completedOn, recovered,
           tried, notSent, phase, rootLost, lastRead,
           misnamed, wrongRoot, trashed, trashedWith,
-          vanished, unseenLong, downloadRead>>
+          vanished, unseenLong, downloadRead, unwanted, purged>>
 cleanVars == <<misnamed, wrongRoot, trashed, trashedWith>>
 goneVars == <<vanished, unseenLong, downloadRead>>
 
@@ -166,7 +177,7 @@ Optional == Entries \ Required
 Reads == {"none", "running", "complete", "error", "unavailable", "lost"}
 
 TypeOK ==
-    /\ state \in {"submitting", "downloading", "inventorying", "complete", "failed"}
+    /\ state \in {"submitting", "downloading", "inventorying", "complete", "failed", "abandoned"}
     /\ folder \in BOOLEAN
     /\ mine \subseteq 1..MaxSends
     /\ visible \subseteq Tasks
@@ -194,6 +205,8 @@ TypeOK ==
     /\ vanished \in BOOLEAN
     /\ unseenLong \in BOOLEAN
     /\ downloadRead \in {"none", "gone_empty", "gone_held", "partial_held", "ready", "silent"}
+    /\ unwanted \in BOOLEAN
+    /\ purged \subseteq Entries \cup Foreign
 
 Init ==
     /\ state = "submitting"
@@ -224,6 +237,10 @@ Init ==
     /\ vanished = FALSE
     /\ unseenLong = FALSE
     /\ downloadRead = "none"
+    /\ unwanted = FALSE
+    /\ purged = {}
+
+Ended == {"complete", "failed", "abandoned"}
 
 InFolder == mine \cup (IF stranger THEN {StrangerTask} ELSE {})
 Listed == InFolder \cap visible
@@ -242,7 +259,7 @@ MakeFolder ==
 \* after a send whose outcome is unknown.
 CanSend ==
     /\ state = "submitting" /\ folder /\ cooled /\ Listed = {} /\ arrived = {} /\ dropped = {} /\ ~problem
-    /\ (ResendUncertain \/ ~tried \/ notSent)
+    /\ (ResendUncertain \/ ~tried \/ notSent) /\ ~unwanted
 
 Send ==
     /\ CanSend
@@ -436,7 +453,7 @@ LoseRoot ==
 
 \* The tidy (U4) places the attempt's ledger files out of its folder.
 MoveOut ==
-    /\ state = "complete" /\ ~trashed /\ arrived \cap ledger # {}
+    /\ state = "complete" /\ ~unwanted /\ ~trashed /\ arrived \cap ledger # {}
     /\ arrived' = arrived \ ledger
     /\ gone' = gone \cup (arrived \cap ledger)
     /\ UNCHANGED <<state, folder, mine, visible, stranger, returned, recorded, cooled, problem,
@@ -447,9 +464,9 @@ MoveOut ==
 \* A failed attempt's task is read once: only a read that shows it complete
 \* or in error lets the folder go; one that does not show it waits.
 Clean ==
-    /\ folder /\ ~trashed /\ state \in {"complete", "failed"}
+    /\ folder /\ ~trashed /\ state \in Ended
     /\ CleanChecks => /\ arrived \cup dropped = {}
-                      /\ state = "failed" =>
+                      /\ state # "complete" =>
                             IF recorded # None
                             THEN \E read \in TaskReads : read \in {"complete", "error"}
                             ELSE Unsent
@@ -500,7 +517,33 @@ CheckDownload ==
                    arrived, gone, dropped, manifest, ledger, completedOn, recovered, tried, notSent, phase,
                    rootLost, lastRead, cleanVars, vanished>>
 
-Next ==
+Unwant ==
+    /\ Unwants /\ ~unwanted /\ state \notin Ended
+    /\ IF state = "submitting" /\ Unsent
+       THEN state' = "abandoned" /\ UNCHANGED <<unwanted, purged>>
+       ELSE /\ unwanted' = TRUE
+            /\ purged' = IF PurgesAtOnce THEN ledger ELSE purged
+            /\ UNCHANGED state
+    /\ UNCHANGED <<folder, mine, visible, stranger, returned, recorded, cooled, problem,
+                   arrived, gone, dropped, manifest, ledger, completedOn, recovered, tried, notSent, phase,
+                   rootLost, lastRead, cleanVars, goneVars>>
+
+\* The PURGE's trash of what is still in the folder.
+PurgeRuns ==
+    /\ state \in Ended /\ ~trashed /\ arrived \cap purged # {}
+    /\ arrived' = arrived \ purged
+    /\ gone' = gone \cup (arrived \cap purged)
+    /\ UNCHANGED <<state, folder, mine, visible, stranger, returned, recorded, cooled, problem,
+                   dropped, manifest, ledger, completedOn, recovered, tried, notSent, phase, rootLost, lastRead,
+                   cleanVars, goneVars, unwanted, purged>>
+
+\* The turn that ends an unwanted attempt opens the PURGE of what it recorded.
+EndingPurges ==
+    /\ purged' = IF unwanted /\ ~PurgesAtOnce /\ state' \in Ended /\ state \notin Ended
+                 THEN ledger' ELSE purged
+    /\ UNCHANGED unwanted
+
+Attempt ==
     \/ /\ \/ MakeFolder \/ Send \/ SendUncertain \/ SendRefused \/ SendEndsUnsent \/ RecordReturned \/ Crash
           \/ Recover
           \/ StartInventory \/ Inventory
@@ -510,6 +553,8 @@ Next ==
        /\ UNCHANGED goneVars
     \/ (MoveOut \/ Clean) /\ UNCHANGED goneVars
     \/ DeleteTask \/ Patience \/ CheckDownload
+
+Next == (Attempt /\ EndingPurges) \/ Unwant \/ PurgeRuns
 
 Spec == Init /\ [][Next]_vars
 
@@ -579,7 +624,21 @@ CleanOnlyEmpty == trashed => trashedWith = {}
 \* Nothing of the attempt's task lands in a trashed folder.
 NothingLandsInTrash == trashed => arrived = {}
 
+\* When a download the owner took away has ended, every file AutoBangumi
+\* recorded of it goes, also one that arrived after the owner asked; a
+\* complete one leaves no video or other required file behind.
+RemovedDownloadLeavesNothing ==
+    state \in Ended /\ unwanted =>
+        /\ ledger \subseteq purged
+        /\ state = "complete" => Required \subseteq purged
+
+\* A file the owner put into the download's folder is never trashed with it.
+RemovalSparesOwnersFiles == purged \cap Foreign = {}
+
 \* Witnesses: each fails when the normal path is reachable.
+NeverRemovedWhileRunning == ~(unwanted /\ state = "complete")
+NeverRemovedBeforeSend == state # "abandoned"
+NeverPurged == ~(purged # {} /\ purged \subseteq gone)
 NeverComplete == state # "complete"
 NeverRecovered == ~recovered
 NeverOwnerProblem == ~problem
