@@ -49,6 +49,7 @@ def _login(client) -> dict:
     ("get", "/api/v1/mikan/bangumi/4031"),
     ("post", "/api/v1/mikan/subscribe"),
     ("post", "/api/v1/mikan/unsubscribe"),
+    ("post", "/api/v1/mikan/open-commands/1/stop"),
     ("get", "/api/v1/mikan/poster?path=/images/Bangumi/a.jpg"),
     ("get", "/api/v1/bangumi/1/subscription"),
     ("post", "/api/v1/bangumi/1/unsubscribe"),
@@ -98,6 +99,25 @@ def test_account_flow_never_returns_secrets(authed_client, site):
 
     out = client.post("/api/v1/mikan/account/logout").json()
     assert out["state"] == "logged_out"
+
+
+def test_an_open_change_of_an_earlier_login_can_be_taken_off_the_list(authed_client, site):
+    client, _, _ = authed_client
+    site.subscriptions[OTHER_SHOW] = 0
+    _login(client)
+    site.on_post = lambda: site._maybe_fail("timeout")
+    lost = client.post("/api/v1/mikan/subscribe", json={"mikan_bangumi_id": 4031, "subgroup_id": 583})
+    assert lost.status_code == 502
+    (still_open,) = client.get("/api/v1/mikan/account/status").json()["open_commands"]
+    stop = f"/api/v1/mikan/open-commands/{still_open['id']}/stop"
+
+    refused = client.post(stop)
+    assert refused.status_code == 409 and refused.json()["error_code"] == "still_followed"
+    client.post("/api/v1/mikan/account/logout")
+    stopped = client.post(stop)
+
+    assert stopped.status_code == 200, stopped.text
+    assert stopped.json()["state"] == "logged_out" and stopped.json()["open_commands"] == []
 
 
 def test_mikan_login_problems_are_409_not_401(authed_client, site):

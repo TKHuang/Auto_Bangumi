@@ -4,7 +4,8 @@ AutoBangumi has one owner and one process. Two locks order every change:
 
 ``mutation()``, the change queue: every write of a bangumi rule, a series,
 a feed or its binding, a torrent row, a pending item, the merge history or
-a version slot runs inside it. One ``asyncio.Lock`` per event loop, so two
+a version slot runs inside it, and so does the save of a Mikan login the
+owner makes and of a logout. One ``asyncio.Lock`` per event loop, so two
 changes never overlap and no check goes stale before the write that relies
 on it. Its turns are short: reads that decide, the write and its commit.
 No network call runs inside it, so a slow downloader never holds up an

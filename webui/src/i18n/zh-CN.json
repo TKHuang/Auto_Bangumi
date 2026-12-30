@@ -948,7 +948,14 @@
       "subgroup": "字幕组 {id}",
       "whole_show": "全部字幕组",
       "finishes_itself": "AutoBangumi 每分钟会查看一次 Mikan：Mikan 已处理的话，这里会自动处理完；Mikan 没有处理的话，这里什么都不会变。",
-      "needs_you": "当时的 Mikan 登录已退出或失效，AutoBangumi 无法自动处理完。请用那个账号重新登录 Mikan，再对这部番订阅或退订一次。"
+      "needs_you": "当时的 Mikan 登录已退出或失效，AutoBangumi 无法自动处理完。请用那个账号重新登录 Mikan，再对这部番订阅或退订一次。",
+      "subscribed_here": "你已订阅「{title}」（{group}），这里已经生效。",
+      "unsubscribed_here": "你已退订「{title}」（{group}），这里已经生效。",
+      "checks_once_more": "之前对这部番的一次变更没有收到 Mikan 的回应，可能还会到达 Mikan。几分钟后它不会再到达时，AutoBangumi 会再查看一次 Mikan；如果这次的操作被它改掉了，会重新向 Mikan 提出。",
+      "cannot_check": "之前对这部番的一次变更没有收到 Mikan 的回应，可能会在 Mikan 改掉这次的操作。当时的 Mikan 登录已退出或失效，AutoBangumi 无法查看。请用那个账号重新登录 Mikan，再对这部番订阅或退订一次。",
+      "asks_again": "AutoBangumi 每分钟会查看一次 Mikan：Mikan 已处理的话，这里会自动处理完。之前对这部番的一次变更可能也到达了 Mikan：如果几分钟后 Mikan 仍没有这次的变更，AutoBangumi 会重新向 Mikan 提出。",
+      "stop_means": "也可以把它移出列表：之后 AutoBangumi 不再跟进这次变更。卡片保持现状，Mikan 与卡片可能不一致。",
+      "stop": "移出列表"
     },
     "errors": {
       "generic": "出了点问题。",

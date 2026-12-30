@@ -210,7 +210,7 @@ async def test_a_login_in_flight_cannot_undo_a_logout(site, account):
     while site.login_posts < 2:
         await asyncio.sleep(0)
 
-    account.logout()
+    await account.logout()
     site.login_gate.set()
 
     with pytest.raises(MikanAccountError) as err:
@@ -227,7 +227,7 @@ async def test_a_subscription_waiting_for_a_login_is_not_sent_after_a_logout(sit
     while site.login_posts < 2:
         await asyncio.sleep(0)
 
-    account.logout()
+    await account.logout()
     site.login_gate.set()
 
     with pytest.raises(MikanAccountError):
@@ -260,7 +260,7 @@ async def test_a_verify_that_ends_after_a_logout_saves_nothing(site, account):
     async def logout_while_reading_my_bangumi(client, path, **kwargs):
         response = await real_get(client, path, **kwargs)
         if path == "/Home/MyBangumi":
-            account.logout()
+            await account.logout()
         return response
 
     account._get = logout_while_reading_my_bangumi

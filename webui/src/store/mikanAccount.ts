@@ -13,7 +13,7 @@ const OPEN_TTL = 30_000;
 export const useMikanAccountStore = defineStore('mikanAccount', () => {
   const status = ref<MikanAccountStatus | null>(null);
   const loading = ref(false);
-  const busy = ref<null | 'login' | 'test' | 'logout' | 'bind'>(null);
+  const busy = ref<null | 'login' | 'test' | 'logout' | 'bind' | 'stop'>(null);
 
   const state = computed(() => status.value?.state ?? 'logged_out');
   const loggedIn = computed(() => state.value === 'logged_in');
@@ -61,6 +61,10 @@ export const useMikanAccountStore = defineStore('mikanAccount', () => {
   const bindRss = () =>
     run('bind', async () => (await apiMikan.bindRss()).account);
 
+  /** Take an open change that no longer finishes by itself off the list. */
+  const stopFollowing = (id: number) =>
+    run('stop', () => apiMikan.stopFollowing(id));
+
   return {
     status,
     loading,
@@ -76,5 +80,6 @@ export const useMikanAccountStore = defineStore('mikanAccount', () => {
     test,
     logout,
     bindRss,
+    stopFollowing,
   };
 });

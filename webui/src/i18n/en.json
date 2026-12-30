@@ -948,7 +948,14 @@
       "subgroup": "subgroup {id}",
       "whole_show": "all subgroups",
       "finishes_itself": "AutoBangumi checks Mikan every minute: once Mikan shows it done, it finishes here by itself; if Mikan never did it, nothing changes here.",
-      "needs_you": "The Mikan login it was asked under is gone or no longer works, so AutoBangumi cannot finish it. Log in to Mikan with that account, then subscribe or unsubscribe the show again."
+      "needs_you": "The Mikan login it was asked under is gone or no longer works, so AutoBangumi cannot finish it. Log in to Mikan with that account, then subscribe or unsubscribe the show again.",
+      "subscribed_here": "You subscribed “{title}” ({group}). That holds here.",
+      "unsubscribed_here": "You unsubscribed “{title}” ({group}). That holds here.",
+      "checks_once_more": "An older change of this show got no answer from Mikan and may still reach it. A few minutes later, when it no longer can, AutoBangumi checks Mikan once more and asks it again if the older change undid this one.",
+      "cannot_check": "An older change of this show got no answer from Mikan and may undo this one there. The Mikan login this was asked under is gone or no longer works, so AutoBangumi cannot check. Log in to Mikan with that account, then subscribe or unsubscribe the show again.",
+      "asks_again": "AutoBangumi checks Mikan every minute: once Mikan shows it done, it finishes here by itself. An older change of this show may have reached Mikan too: if Mikan does not have this one after a few minutes, AutoBangumi asks it again.",
+      "stop_means": "Or take it off this list: AutoBangumi then no longer follows this change. The card stays as it is, and Mikan and the card may differ.",
+      "stop": "Take off the list"
     },
     "errors": {
       "generic": "Something went wrong.",

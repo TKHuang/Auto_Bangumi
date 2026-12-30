@@ -19,7 +19,8 @@ half done (``.scratch/decide-then-do/spec.md``):
   AutoBangumi put it and which files it had; one whose files are still on the
   disk after qBittorrent let the torrent go (``left_at``) waits for the owner.
 * ``mikan_command``: a subscribe or unsubscribe sent, or about to be sent, to
-  Mikan, with the local half it still owes.
+  Mikan, with the local half it still owes and whether its request may still
+  arrive there.
 * ``torrent.picked``: the owner chose this very release, so the rule's filter
   does not drop it before it is sent.
 
@@ -71,7 +72,7 @@ _OWED = {
                                           " ON s.op_id = o.id WHERE s.scope IS NOT NULL"
                                           " AND o.state NOT IN ('committed', 'rolled_back')",
     "qBittorrent removals": "SELECT info_hash FROM downloader_removal",
-    "Mikan commands": "SELECT id FROM mikan_command",
+    "Mikan commands": "SELECT id FROM mikan_command WHERE state <> 'over'",
 }
 
 
@@ -120,10 +121,12 @@ def upgrade() -> None:
         sa.Column("mikan_subgroup_id", sa.Integer(), nullable=True),
         sa.Column("wanted", sa.String(), nullable=False),
         sa.Column("local", sa.String(), nullable=False),
+        sa.Column("state", sa.String(), nullable=False, server_default="asked"),
         sa.Column("sent_at", sa.DateTime(), nullable=True),
         sa.Column("created_at", sa.DateTime(), nullable=False,
                   server_default=sa.text("(strftime('%Y-%m-%d %H:%M:%f','now'))")),
         sa.CheckConstraint("wanted IN ('subscribed', 'unsubscribed')", name="mikan_wanted"),
+        sa.CheckConstraint("state IN ('asked', 'on_mikan', 'in_force', 'over')", name="mikan_command_state"),
         sqlite_autoincrement=True,
     )
     _unpin_shows()

@@ -22,6 +22,10 @@ followed only on the same site (``http://`` on its host goes on over
 HTTPS); a poster is never redirected. Every answer is read up to a size
 limit.
 
+A login the user makes and a logout are saved in a turn of the change queue
+(``concurrency/mutation.py``), so the login a queue turn read is the saved one
+until that turn ends.
+
 A login, a logout and a re-login race: ``_epoch`` changes with every login
 the user makes and every logout, and nothing read under an older epoch is
 saved or sent again, so a logout always wins over a re-login in flight and
@@ -61,8 +65,9 @@ from urllib.parse import urljoin, urlsplit, urlunsplit
 
 import httpx
 
+from module.concurrency.mutation import mutation
 from module.concurrency.rate_limiter import RateLimiter
-from module.mikan.catalog_parser import subscription_on_page
+from module.mikan.catalog_parser import Subscription, subscription_on_page
 from module.mikan.session_store import MikanSession, MikanSessionStore
 
 logger = logging.getLogger(__name__)
@@ -334,10 +339,11 @@ class MikanAccountClient:
             last_error=session.last_error,
         )
 
-    def logout(self) -> None:
-        self._store.clear()
-        self._epoch += 1
-        self.generation += 1
+    async def logout(self) -> None:
+        async with mutation():
+            self._store.clear()
+            self._epoch += 1
+            self.generation += 1
 
     # ---------------------------------------------------------------- network
 
@@ -551,31 +557,32 @@ class MikanAccountClient:
             if epoch != self._epoch:
                 raise self._changed_login()
             cookies, rss_url = await self._do_login(username, password, base)
-            if epoch != self._epoch:
-                raise MikanAccountError(
-                    LOGIN_REQUIRED, "You logged out or in while this login ran; it was not saved"
-                )
-            if site_origin(self.base_url()) != site_origin(base):
-                raise MikanAccountError(
-                    SITE_CHANGED, "The Mikan site in Settings changed while logging in; nothing was saved"
-                )
-            previous = self._load()
-            if (
-                rss_url is None and previous and previous.username == username
-                and self._on_bound_site(previous)
-            ):
-                rss_url = previous.my_bangumi_rss_url
-            self._epoch += 1
-            self._save(MikanSession(
-                username=username,
-                password=password,
-                base_url=base,
-                cookies=cookies,
-                my_bangumi_rss_url=rss_url,
-                last_verified_at=_now(),
-                auth_failed=False,
-                last_error=None,
-            ))
+            async with mutation():
+                if epoch != self._epoch:
+                    raise MikanAccountError(
+                        LOGIN_REQUIRED, "You logged out or in while this login ran; it was not saved"
+                    )
+                if site_origin(self.base_url()) != site_origin(base):
+                    raise MikanAccountError(
+                        SITE_CHANGED, "The Mikan site in Settings changed while logging in; nothing was saved"
+                    )
+                previous = self._load()
+                if (
+                    rss_url is None and previous and previous.username == username
+                    and self._on_bound_site(previous)
+                ):
+                    rss_url = previous.my_bangumi_rss_url
+                self._epoch += 1
+                self._save(MikanSession(
+                    username=username,
+                    password=password,
+                    base_url=base,
+                    cookies=cookies,
+                    my_bangumi_rss_url=rss_url,
+                    last_verified_at=_now(),
+                    auth_failed=False,
+                    last_error=None,
+                ))
         logger.info("[Mikan] Logged in to Mikan")
         return self.snapshot()
 
@@ -781,8 +788,8 @@ class MikanAccountClient:
 
     async def subscription_of(
         self, bangumi_id: int, subgroup_id: Optional[int], *, login_id: str
-    ) -> Optional[bool]:
-        """Whether the login ``login_id`` subscribes the subgroup (None: the
+    ) -> Optional[Subscription]:
+        """What the login ``login_id`` subscribes of the subgroup (None: the
         whole show) on Mikan now, read from the show's page rendered for that
         login. None when the page does not say: it has no control for the
         subgroup, was kept by a cache, or was not rendered logged in even
@@ -808,7 +815,7 @@ class MikanAccountClient:
         # A page the Mikan page kept from before this look may be older.
         self.generation += 1
         subscribed = subscription_on_page(response.text, bangumi_id, subgroup_id)
-        if subscribed:
+        if subscribed in (Subscription.SUBSCRIBED, Subscription.PARTLY):
             await self._learn_my_bangumi_url(epoch)
         return subscribed
 

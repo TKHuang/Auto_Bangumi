@@ -19,6 +19,8 @@ await useMyI18n().ready;
 const detail = vi.fn();
 const unsubscribe = vi.fn();
 const accountStatus = vi.fn();
+const stopFollowing = vi.fn();
+const failed = vi.fn();
 const warning = vi.fn();
 
 vi.mock('@/api/mikan', () => ({
@@ -28,12 +30,13 @@ vi.mock('@/api/mikan', () => ({
     subscribe: vi.fn(),
     refreshFeed: vi.fn(),
     accountStatus: () => accountStatus(),
+    stopFollowing: (...a: unknown[]) => stopFollowing(...a),
   },
 }));
 vi.mock('@/hooks/useMessage', () => ({
   useMessage: () => ({
     success: vi.fn(),
-    error: vi.fn(),
+    error: (...a: unknown[]) => failed(...a),
     warning: (...a: unknown[]) => warning(...a),
   }),
 }));
@@ -96,12 +99,15 @@ function show(id: number, title: string, group: string): MikanDetail {
 
 function open(over: Partial<MikanOpenCommand> = {}): MikanOpenCommand {
   return {
+    id: 5,
     mikan_bangumi_id: 1,
     subgroup_id: 7,
     title: 'Show 1',
     wanted: 'unsubscribed',
     bangumi_ids: [12],
     finishes_itself: true,
+    in_force_here: false,
+    asks_again: false,
     ...over,
   };
 }
@@ -277,6 +283,62 @@ describe('mikan-expand with a change that is not finished', () => {
     expect(text).toContain('Mikan #1');
     expect(text).toContain('Log in to Mikan');
     expect(text).not.toContain('by itself;');
+  });
+
+  it('takes a change of an earlier login off the list, and says why it cannot', async () => {
+    detail.mockResolvedValue(show(1, 'Show 1', 'Group1'));
+    const wrapper = mountExpand(1);
+    const account = useMikanAccountStore();
+    account.status = status(open());
+    await flushPromises();
+    const stop = '[data-testid="mikan-stop-following"]';
+    expect(wrapper.find(stop).exists()).toBe(false);
+
+    account.status = status(open({ id: 9, finishes_itself: false }));
+    await flushPromises();
+    const text = wrapper.get('[data-testid="mikan-open-commands"]').text();
+    expect(text).toContain('no longer follows this change');
+    expect(text).toContain('The card stays as it is');
+    accountStatus.mockResolvedValue(account.status);
+    stopFollowing.mockRejectedValueOnce({ msg_en: 'Still open.', msg_zh: '' });
+    await wrapper.get(stop).trigger('click');
+    await flushPromises();
+    expect(failed).toHaveBeenCalledWith('Still open.');
+
+    stopFollowing.mockResolvedValueOnce(status());
+    await wrapper.get(stop).trigger('click');
+    await flushPromises();
+    expect(stopFollowing).toHaveBeenLastCalledWith(9);
+    expect(wrapper.find('[data-testid="mikan-open-commands"]').exists()).toBe(
+      false
+    );
+  });
+
+  it('says a choice holds here while an older change may still reach Mikan', async () => {
+    detail.mockResolvedValue(show(1, 'Show 1', 'Group1'));
+    const wrapper = mountExpand(1);
+    const account = useMikanAccountStore();
+    const text = async (over: Partial<MikanOpenCommand>) => {
+      account.status = status(open({ asks_again: true, ...over }));
+      await flushPromises();
+      return wrapper.get('[data-testid="mikan-open-commands"]').text();
+    };
+
+    const here = await text({ in_force_here: true });
+    expect(here).toContain(
+      'You unsubscribed “Show 1” (Group1). That holds here.'
+    );
+    expect(here).toContain('checks Mikan once more');
+    expect(here).not.toContain('not finished');
+
+    const waits = await text({});
+    expect(waits).toContain('not finished yet');
+    expect(waits).toContain('asks it again');
+    expect(waits).not.toContain('nothing changes here');
+
+    const blind = await text({ in_force_here: true, finishes_itself: false });
+    expect(blind).toContain('cannot check');
+    expect(blind).toContain('Log in to Mikan');
   });
 });
 

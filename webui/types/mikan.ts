@@ -24,16 +24,23 @@ export interface MikanAccountStatus {
 
 /** A subscribe or unsubscribe the owner asked for that is not finished yet. */
 export interface MikanOpenCommand {
+  id: number;
   mikan_bangumi_id: number;
   /** null: the whole show. */
   subgroup_id: number | null;
   title: string | null;
   wanted: 'subscribed' | 'unsubscribed';
-  /** The cards it changes once Mikan's side is known. */
+  /** The cards it changes, once Mikan's side is known. */
   bangumi_ids: number[];
-  /** False: its Mikan login is gone or does not work, so only the owner's
-   * next choice for the show ends it. */
+  /** False: its Mikan login is gone or does not work, so only the owner
+   * ends it: with a next choice for the show, or by taking it off the list. */
   finishes_itself: boolean;
+  /** Done here. An older opposite change may still reach Mikan, so Mikan is
+   * checked once more after that. */
+  in_force_here: boolean;
+  /** Mikan did an older opposite change or may still do it: it is asked
+   * again when it does not have this one after that. */
+  asks_again: boolean;
 }
 
 export type SourceKind =
@@ -225,6 +232,7 @@ export type MikanErrorCode =
   | 'mikan_account_mismatch'
   | 'local_changed'
   | 'superseded'
+  | 'still_followed'
   | 'op_in_flight'
   | 'relocating'
   | 'stale_view'

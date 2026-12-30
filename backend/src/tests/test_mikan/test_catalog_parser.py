@@ -3,6 +3,7 @@ trimmed from the real site (fixtures/mikan/)."""
 from pathlib import Path
 
 from module.mikan.catalog_parser import (
+    Subscription,
     parse_bangumi_page,
     parse_catalog,
     parse_episode_table,
@@ -121,8 +122,8 @@ def test_empty_and_foreign_pages_parse_to_nothing():
 def test_a_subgroups_subscription_is_read_from_its_own_control():
     page = _read("bangumi_page_4031.html")
 
-    assert subscription_on_page(page, 4031, 583) is True
-    assert subscription_on_page(page, 4031, 615) is False
+    assert subscription_on_page(page, 4031, 583) is Subscription.SUBSCRIBED
+    assert subscription_on_page(page, 4031, 615) is Subscription.UNSUBSCRIBED
     assert subscription_on_page(page, 4031, 999) is None, "no control for it"
     assert subscription_on_page(page, 4032, 583) is None, "another show's control"
     assert subscription_on_page("", 4031, 583) is None
@@ -131,14 +132,14 @@ def test_a_subgroups_subscription_is_read_from_its_own_control():
 def test_the_whole_show_is_unsubscribed_only_with_every_subgroup():
     page = _read("bangumi_page_4031.html")
 
-    assert subscription_on_page(page, 4031, None) is None, "583 is still subscribed"
+    assert subscription_on_page(page, 4031, None) is Subscription.PARTLY, "583 is still subscribed"
     nothing = page.replace("js-subscribe_bangumi_page active", "js-subscribe_bangumi_page").replace(
         '<span class="subscribed">', '<span class="subscribed" style="display:none;">')
-    assert subscription_on_page(nothing, 4031, None) is False
+    assert subscription_on_page(nothing, 4031, None) is Subscription.UNSUBSCRIBED
     whole = nothing.replace(
         'js-subscribe_bangumi_page" data-bangumiid="4031" data-subtitlegroupid=""',
         'js-subscribe_bangumi_page active" data-bangumiid="4031" data-subtitlegroupid=""')
-    assert subscription_on_page(whole, 4031, None) is True
+    assert subscription_on_page(whole, 4031, None) is Subscription.SUBSCRIBED
 
 
 def test_poster_path_drops_resize_query():

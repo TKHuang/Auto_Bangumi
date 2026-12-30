@@ -285,7 +285,7 @@ async def test_n6_an_explicit_login_that_ends_after_a_logout_saves_nothing(site,
     login = asyncio.create_task(account.login(site.username, site.password))
     while site.login_posts == posts:
         await asyncio.sleep(0)
-    account.logout()
+    await account.logout()
     site.login_gate.set()
 
     with pytest.raises(MikanAccountError) as err:

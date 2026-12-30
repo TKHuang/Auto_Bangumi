@@ -184,7 +184,7 @@ async def test_g3_a_logout_while_the_unsubscribe_waits_for_its_turn_keeps_the_fi
             async with mutation():
                 proceed.set()
                 await _still_waiting(task)
-                account.logout()
+                await account.logout()
             with pytest.raises(ServiceError) as refused:
                 await asyncio.wait_for(task, 2)
 
@@ -206,7 +206,7 @@ async def test_g3_a_logout_while_binding_waits_for_its_turn_adds_no_feed(db_sess
             async with mutation():
                 task = asyncio.create_task(mikan_account.bind_rss(other, account))
                 await asyncio.wait_for(queued.wait(), 2)
-                account.logout()
+                await account.logout()
             with pytest.raises(ServiceError):
                 await asyncio.wait_for(task, 2)
 

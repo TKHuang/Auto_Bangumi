@@ -1,7 +1,8 @@
 <script lang="ts" setup>
 import type { MikanOpenCommand } from '#/mikan';
 
-/** What the owner asked of Mikan and is not finished yet, and who ends it. */
+/** What the owner asked of Mikan and is not finished yet, and who ends it.
+ * One that no longer finishes by itself can be taken off the list. */
 const props = withDefaults(
   defineProps<{
     commands: MikanOpenCommand[];
@@ -11,12 +12,43 @@ const props = withDefaults(
   { groups: () => ({}) }
 );
 
-const { t } = useMyI18n();
+const { t, returnUserLangText } = useMyI18n();
+const message = useMessage();
+const account = useMikanAccountStore();
+
+async function stopFollowing(command: MikanOpenCommand) {
+  const err = await account.stopFollowing(command.id);
+  if (!err) return;
+  message.error(
+    returnUserLangText({ en: err.msg_en, 'zh-CN': err.msg_zh }) ||
+      t('mikan.errors.generic')
+  );
+}
 
 function groupOf(command: MikanOpenCommand): string {
   const id = command.subgroup_id;
   if (id === null) return t('mikan.open.whole_show');
   return props.groups[id] ?? t('mikan.open.subgroup', { id });
+}
+
+function whatOf(command: MikanOpenCommand): string {
+  const here = command.in_force_here ? '_here' : '';
+  return t(`mikan.open.${command.wanted}${here}`, {
+    title: command.title ?? `Mikan #${command.mikan_bangumi_id}`,
+    group: groupOf(command),
+  });
+}
+
+function nextOf(command: MikanOpenCommand): string {
+  if (command.in_force_here) {
+    return command.finishes_itself
+      ? t('mikan.open.checks_once_more')
+      : t('mikan.open.cannot_check');
+  }
+  if (!command.finishes_itself) return t('mikan.open.needs_you');
+  return command.asks_again
+    ? t('mikan.open.asks_again')
+    : t('mikan.open.finishes_itself');
 }
 </script>
 
@@ -29,21 +61,25 @@ function groupOf(command: MikanOpenCommand): string {
   >
     <li
       v-for="c in commands"
-      :key="`${c.mikan_bangumi_id}-${c.subgroup_id}`"
+      :key="c.id"
       class="open__item"
       :class="{ 'open__item--warn': !c.finishes_itself }"
     >
-      <span class="open__what">{{
-        $t(`mikan.open.${c.wanted}`, {
-          title: c.title ?? `Mikan #${c.mikan_bangumi_id}`,
-          group: groupOf(c),
-        })
-      }}</span>
-      <span>{{
-        c.finishes_itself
-          ? $t('mikan.open.finishes_itself')
-          : $t('mikan.open.needs_you')
-      }}</span>
+      <span class="open__what">{{ whatOf(c) }}</span>
+      <span>{{ nextOf(c) }}</span>
+      <template v-if="!c.finishes_itself">
+        <span>{{ $t('mikan.open.stop_means') }}</span>
+        <ab-action-button
+          size="sm"
+          variant="soft"
+          class="open__stop"
+          :disabled="account.busy !== null"
+          data-testid="mikan-stop-following"
+          @click="stopFollowing(c)"
+        >
+          {{ $t('mikan.open.stop') }}
+        </ab-action-button>
+      </template>
     </li>
   </ul>
 </template>
@@ -76,6 +112,11 @@ function groupOf(command: MikanOpenCommand): string {
     background: #fff8e8;
     color: #7a4a00;
   }
+}
+
+.open__stop {
+  align-self: flex-start;
+  margin-top: 4px;
 }
 
 .open__what {

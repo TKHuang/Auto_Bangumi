@@ -22,6 +22,7 @@ from module.concurrency.mutation import checked_entry
 from module.conf.log import mask_secrets
 from module.domain.models.bangumi import Bangumi
 from module.domain.models.base import Base
+from module.domain.models.owed import MikanCommand
 from module.domain.models.torrent import Torrent
 from module.mikan.session_store import MikanSessionStore
 from module.services import mikan_account, subscription
@@ -60,6 +61,10 @@ class World:
         self.dies_after: Optional[int] = None
         self.on_answer: Optional[Callable[[httpx.Request], Awaitable[None]]] = None
         self.headers: dict[str, str] = {}
+        self.delays_posts = False
+        self.in_transit: list[httpx.Request] = []
+        """The changes AutoBangumi gave up waiting for and Mikan has not got
+        yet, oldest first (``delays_posts``)."""
         self.start()
 
     def start(self) -> None:
@@ -74,12 +79,19 @@ class World:
             raise Crash
 
     async def _handle(self, request: httpx.Request) -> httpx.Response:
+        if self.delays_posts and request.url.path in POSTS:
+            self.in_transit.append(request)
+            raise httpx.ReadTimeout("timed out")
         answer = await self.site.handle(request)
         answer.headers.update(self.headers)
         self._step()
         if self.on_answer is not None and request.url.path in POSTS:
             await self.on_answer(request)
         return answer
+
+    async def arrive(self, index: int = 0) -> None:
+        """Mikan gets a delayed change now and does it."""
+        assert (await self.site.handle(self.in_transit.pop(index))).json() == {"success": True}
 
     def session(self) -> AsyncSession:
         world = self
@@ -186,28 +198,38 @@ class Choice:
     ask: Callable[[World], Awaitable[dict]]
     before: tuple[set, dict]
     after: tuple[set, dict]
+    older: Callable[[World], Awaitable[dict]]
+    """The opposite choice, which changes nothing at ``before``."""
 
 
 BOTH_ON = ({(SHOW, ANI), (SHOW, KIRARA)}, {10: ON, 11: ON})
 WHOLE_SHOW = ({(SHOW, None)}, {10: ON, 11: ON})
 CHOICES = {
     "subscribe a kept card's show": Choice(
-        subscribe, ({(SHOW, KIRARA)}, {10: KEPT, 11: ON}), BOTH_ON),
+        subscribe, ({(SHOW, KIRARA)}, {10: KEPT, 11: ON}), BOTH_ON,
+        lambda w: unsubscribe(w, keep=True)),
     "subscribe a dropped card's show": Choice(
         subscribe, ({(SHOW, KIRARA)}, {10: (True, True, True, 0), 11: ON}),
-        (BOTH_ON[0], {10: (False, False, True, 0), 11: ON})),
+        (BOTH_ON[0], {10: (False, False, True, 0), 11: ON}),
+        lambda w: unsubscribe(w, keep=True)),
     "unsubscribe a card, keep it": Choice(
-        lambda w: unsubscribe_card(w, keep=True), BOTH_ON, ({(SHOW, KIRARA)}, {10: KEPT, 11: ON})),
+        lambda w: unsubscribe_card(w, keep=True), BOTH_ON, ({(SHOW, KIRARA)}, {10: KEPT, 11: ON}),
+        subscribe),
     "unsubscribe a card, drop it": Choice(
-        lambda w: unsubscribe_card(w, keep=False), BOTH_ON, ({(SHOW, KIRARA)}, {10: BURIED, 11: ON})),
+        lambda w: unsubscribe_card(w, keep=False), BOTH_ON, ({(SHOW, KIRARA)}, {10: BURIED, 11: ON}),
+        subscribe),
     "unsubscribe on the Mikan page, keep": Choice(
-        lambda w: unsubscribe(w, keep=True), BOTH_ON, ({(SHOW, KIRARA)}, {10: KEPT, 11: ON})),
+        lambda w: unsubscribe(w, keep=True), BOTH_ON, ({(SHOW, KIRARA)}, {10: KEPT, 11: ON}),
+        subscribe),
     "unsubscribe on the Mikan page, drop": Choice(
-        lambda w: unsubscribe(w, keep=False), BOTH_ON, ({(SHOW, KIRARA)}, {10: BURIED, 11: ON})),
+        lambda w: unsubscribe(w, keep=False), BOTH_ON, ({(SHOW, KIRARA)}, {10: BURIED, 11: ON}),
+        subscribe),
     "unsubscribe the whole show, keep": Choice(
-        lambda w: unsubscribe(w, None, keep=True), WHOLE_SHOW, (set(), {10: KEPT, 11: KEPT})),
+        lambda w: unsubscribe(w, None, keep=True), WHOLE_SHOW, (set(), {10: KEPT, 11: KEPT}),
+        lambda w: subscribe(w, None)),
     "unsubscribe the whole show, drop": Choice(
-        lambda w: unsubscribe(w, None, keep=False), WHOLE_SHOW, (set(), {10: BURIED, 11: BURIED})),
+        lambda w: unsubscribe(w, None, keep=False), WHOLE_SHOW, (set(), {10: BURIED, 11: BURIED}),
+        lambda w: subscribe(w, None)),
 }
 
 
@@ -376,13 +398,13 @@ async def test_a_retry_mikan_refuses_keeps_the_first_try_open(world):
 class Gate:
     """Mikan does a change and holds its answer until ``open``."""
 
-    def __init__(self, world: World, path: str) -> None:
+    def __init__(self, world: World, *paths: str) -> None:
         self.reached, self.open = asyncio.Event(), asyncio.Event()
-        self.path = path
+        self.paths = paths
         world.on_answer = self
 
     async def __call__(self, request) -> None:
-        if request.url.path == self.path and not self.reached.is_set():
+        if request.url.path in self.paths and not self.reached.is_set():
             self.reached.set()
             await asyncio.wait_for(self.open.wait(), 5)
 
@@ -450,14 +472,15 @@ async def test_an_older_subscribe_never_runs_after_a_newer_unsubscribe(world):
     await world.tick(2)
 
     assert await now(world) == ({(SHOW, KIRARA)}, {10: KEPT, 11: ON})
+    assert [c["wanted"] for c in await world.open()] == ["unsubscribed"], "nobody knows the subscribe is done"
+    await world.later(minutes=6)
+    assert await now(world) == ({(SHOW, KIRARA)}, {10: KEPT, 11: ON})
     assert await world.open() == []
 
 
-async def test_mikan_keeps_the_older_choice_when_it_never_got_the_newer_one(world):
-    """``apart`` in the ``mikan-intent`` model: Mikan did the subscribe, whose
-    answer was lost, and never got the unsubscribe that took its place. The
-    older one never runs here; the newer one is listed until it is sure that
-    Mikan never did it, and after that Mikan and the card differ."""
+async def test_the_newer_choice_is_asked_again_when_mikan_did_only_the_older_one(world):
+    """Mikan did the subscribe, whose answer was lost, and never got the
+    unsubscribe that took its place."""
     before = ({(SHOW, KIRARA)}, {10: KEPT, 11: ON})
     await set_up(world, before)
     world.on_answer = _lost
@@ -469,11 +492,15 @@ async def test_mikan_keeps_the_older_choice_when_it_never_got_the_newer_one(worl
         await unsubscribe(world, keep=True)
 
     await world.tick(2)
-    assert [(c["subgroup_id"], c["wanted"]) for c in await world.open()] == [(ANI, "unsubscribed")]
+    assert [(c["subgroup_id"], c["wanted"], c["asks_again"]) for c in await world.open()] == [
+        (ANI, "unsubscribed", True)]
     await world.later(minutes=7)
+    assert len(await world.open()) == 1, "Mikan did not get it this time either"
+    world.site.on_post = None
+    await world.later(minutes=14)
 
     assert await world.open() == []
-    assert await now(world) == ({(SHOW, ANI), (SHOW, KIRARA)}, before[1])
+    assert await now(world) == before
 
 
 async def test_a_newer_opposite_choice_wins_while_mikan_answers_the_older(world):
@@ -518,7 +545,345 @@ async def test_a_tick_leaves_a_change_whose_request_still_runs_to_it(world):
     assert (await asking)["kept_bangumi_ids"] == [10]
 
 
+# ---------------------------------------- an older request that arrives late
+
+
+async def lost_on_the_way(world: World, ask: Callable[[World], Awaitable[dict]]) -> None:
+    """The owner asks, and AutoBangumi gives up waiting before Mikan got it."""
+    world.delays_posts = True
+    with pytest.raises(ServiceError) as answer:
+        await ask(world)
+    assert answer.value.data["remote_state"] == "unknown"
+    world.delays_posts = False
+
+
+async def test_a_late_older_request_never_undoes_the_newer_choice(world, choice):
+    """The first request was under way when the owner chose again; Mikan does
+    it after the newer one succeeded (Review2Gpt 5)."""
+    await set_up(world, choice.before)
+    await lost_on_the_way(world, choice.older)
+    await choice.ask(world)
+    await world.arrive()
+    world.start()
+
+    await world.tick(2)
+    assert len(await world.open()) == 1, "Mikan has the older choice, and the page says it is not finished"
+    await world.later(minutes=6)
+
+    assert await now(world) == choice.after
+    assert await world.open() == []
+
+
+async def test_the_page_says_a_newer_choice_holds_here_and_mikan_is_checked_once_more(world, choice):
+    await set_up(world, choice.before)
+    await lost_on_the_way(world, choice.older)
+    (waits,) = await world.open()
+    assert (waits["in_force_here"], waits["asks_again"]) == (False, False)
+
+    await choice.ask(world)
+
+    assert await now(world) == choice.after
+    (still_open,) = await world.open()
+    assert still_open["wanted"] != waits["wanted"]
+    assert (still_open["in_force_here"], still_open["asks_again"], still_open["finishes_itself"]) == (True, True, True)
+    await world.later(minutes=5, seconds=50)
+    assert len(await world.open()) == 1, "the older one may still arrive"
+    posts = [path for method, path in world.site.calls if path in POSTS]
+    await world.later(minutes=6)
+    assert await world.open() == [], "it never did"
+    assert await now(world) == choice.after
+    assert [path for method, path in world.site.calls if path in POSTS] == posts, "Mikan had it: not asked again"
+
+
+@pytest.mark.parametrize("arrives", ["while AutoBangumi is down", "between two ticks", "never"])
+async def test_a_crash_after_any_step_with_an_older_request_under_way(world, choice, arrives):
+    recorded_deaths = 0
+    for step in range(1, 100):
+        world.start()
+        world.in_transit.clear()
+        async with world.session() as session:
+            await session.execute(MikanCommand.__table__.delete())
+            await session.commit()
+        await set_up(world, choice.before)
+        await lost_on_the_way(world, choice.older)
+        (older,) = await world.open()
+        world.steps, world.dies_after = 0, step
+        died = False
+        try:
+            await choice.ask(world)
+        except Crash:
+            died = True
+        world.start()
+        (recorded,) = await world.open()
+        newer = recorded["wanted"] != older["wanted"]
+        recorded_deaths += died and newer
+
+        if arrives == "while AutoBangumi is down":
+            await world.arrive()
+        await world.tick()
+        if arrives == "between two ticks":
+            await world.arrive()
+        await world.tick()
+        await world.later(minutes=6)
+
+        assert await now(world) == (choice.after if newer else choice.before), f"died after step {step}"
+        assert await world.open() == [], f"died after step {step}"
+        if not died:
+            break
+    assert recorded_deaths >= 4
+
+
+@pytest.mark.parametrize("arrivals", [
+    (), ("older",), ("newer",), ("older", "newer"), ("newer", "older"),
+], ids=lambda order: ", then ".join(order) or "neither arrives")
+@pytest.mark.parametrize("a_tick_between", [False, True])
+async def test_two_requests_under_way_in_any_order_end_with_the_newer_choice(
+    world, choice, arrivals, a_tick_between
+):
+    await set_up(world, choice.before)
+    await lost_on_the_way(world, choice.older)
+    await lost_on_the_way(world, choice.ask)
+    older, newer = world.in_transit
+    (still_open,) = await world.open()
+    assert (still_open["in_force_here"], still_open["asks_again"]) == (False, True)
+
+    for which in arrivals:
+        await world.arrive(world.in_transit.index(older if which == "older" else newer))
+        if a_tick_between:
+            await world.tick()
+    world.start()
+    await world.tick(2)
+    await world.later(minutes=6)
+
+    assert await now(world) == choice.after
+    assert await world.open() == []
+
+
+async def test_a_newer_choice_whose_answer_was_lost_survives_the_late_older_one(world, choice):
+    await set_up(world, choice.before)
+    await lost_on_the_way(world, choice.older)
+    world.on_answer = _lost
+    with pytest.raises(ServiceError):
+        await choice.ask(world)
+    world.on_answer = None
+    await world.arrive()
+
+    await world.tick(2)
+    assert len(await world.open()) == 1
+    await world.later(minutes=6)
+
+    assert await now(world) == choice.after
+    assert await world.open() == []
+
+
+async def test_a_tick_that_asks_again_may_die_at_any_step(world, choice):
+    await set_up(world, choice.before)
+    for step in range(1, 100):
+        await lost_on_the_way(world, choice.older)
+        await choice.ask(world)
+        await world.arrive()
+        world.steps, world.dies_after = 0, step
+        died = False
+        try:
+            await world.later(minutes=6)
+        except Crash:
+            died = True
+        world.start()
+        await world.later(minutes=13)
+
+        assert await now(world) == choice.after, f"died after step {step}"
+        assert await world.open() == [], f"died after step {step}"
+        if not died:
+            break
+        await set_up(world, choice.before)
+        world.start()
+        await world.later(minutes=30)
+    assert step > 3
+
+
+async def test_the_owners_next_login_still_waits_for_a_request_of_the_last_one(world):
+    """The same account logs in again: the request it sent before may still
+    arrive."""
+    await set_up(world, BOTH_ON)
+    await lost_on_the_way(world, lambda w: unsubscribe(w, keep=True))
+    async with world.session() as session:
+        await mikan_account.logout(session, world.account)
+    await world.log_in()
+    await subscribe(world)
+    await world.arrive()
+    await world.later(minutes=6)
+
+    assert await now(world) == BOTH_ON
+    assert await world.open() == []
+
+
+async def test_a_request_of_a_finished_choice_may_still_arrive_after_the_next(world):
+    """Mikan did not subscribe the show any more, so the unsubscribe was
+    finished here before its request arrived. The owner subscribes again."""
+    await set_up(world, ({(SHOW, KIRARA)}, {10: ON, 11: ON}))
+    await lost_on_the_way(world, lambda w: unsubscribe_card(w, keep=True))
+    await world.tick()
+    assert (await world.cards())[10] == KEPT and await world.open() == []
+
+    await subscribe(world)
+    await world.arrive()
+    await world.later(minutes=6)
+
+    assert await now(world) == BOTH_ON
+    assert await world.open() == []
+
+
+async def test_a_request_for_the_whole_show_may_still_undo_one_for_a_subgroup(world):
+    """The one for the other subgroup replaced none, and still waits."""
+    await set_up(world, (set(), {10: KEPT, 11: KEPT}))
+    await lost_on_the_way(world, lambda w: unsubscribe(w, None, keep=True))
+    await subscribe(world, ANI)
+    await subscribe(world, KIRARA)
+    assert [(c["subgroup_id"], c["in_force_here"]) for c in await world.open()] == [(ANI, True), (KIRARA, True)]
+    world.site.subscriptions = {OTHER_SHOW: 0}
+
+    await world.later(minutes=6)
+
+    assert await now(world) == BOTH_ON
+    assert await world.open() == []
+
+
+async def test_a_newer_choice_mikan_never_got_is_asked_again_when_it_did_the_older(world, choice):
+    """Mikan answers the older request only after the owner chose again, so
+    its local half never runs; the newer one gets lost on its way."""
+    await set_up(world, choice.before)
+    gate = Gate(world, *POSTS)
+    older = asyncio.create_task(choice.older(world))
+    await gate.reached.wait()
+    newer = asyncio.create_task(choice.ask(world))
+    await asyncio.sleep(0.05)
+    world.on_answer, world.delays_posts = None, True
+    gate.open.set()
+    answers = await asyncio.gather(older, newer, return_exceptions=True)
+    assert [a.error_code for a in answers] == ["superseded", "mikan_unreachable"]
+    world.delays_posts = False
+
+    await world.tick(2)
+    assert len(await world.open()) == 1
+    await world.later(minutes=6)
+
+    assert await now(world) == choice.after
+    assert await world.open() == []
+
+
+async def test_a_refused_retry_keeps_open_what_mikan_already_did(world):
+    """Mikan did the unsubscribe and the process died before the local half.
+    The owner asks again, and Mikan refuses the saved password."""
+    await set_up(world, BOTH_ON)
+    with patch.object(subscription, "_do_here", side_effect=Crash), pytest.raises(Crash):
+        await unsubscribe_card(world, keep=True)
+    world.start()
+    world.site.expire_sessions()
+    password, world.site.password = world.site.password, "changed-on-mikan"
+
+    with pytest.raises(ServiceError) as retry:
+        await unsubscribe_card(world, keep=True)
+
+    assert retry.value.data["remote_state"] == "unknown" and len(await world.open()) == 1
+    world.site.password = password
+    session = world.account._store.load()
+    session.auth_failed = False
+    world.account._store.save(session)
+    await world.tick()
+    assert await now(world) == ({(SHOW, KIRARA)}, {10: KEPT, 11: ON})
+    assert await world.open() == []
+
+
+@pytest.mark.parametrize("ask", [
+    lambda w: subscribe(w, None), lambda w: unsubscribe(w, None, keep=True), lambda w: unsubscribe(w, None, keep=False),
+], ids=["subscribe", "unsubscribe, keep", "unsubscribe, drop"])
+async def test_a_choice_for_the_whole_show_ends_while_mikan_has_one_subgroup_of_it(world, ask):
+    """The page says neither that the whole show is subscribed nor that it is
+    not: Mikan never did either (Review2Gemini 4)."""
+    before = ({(SHOW, ANI)}, {10: ON, 11: ON})
+    await set_up(world, before)
+    await lost_on_the_way(world, ask)
+
+    await world.tick(2)
+    assert [c["subgroup_id"] for c in await world.open()] == [None], "it may still arrive"
+    await world.later(minutes=6)
+
+    assert await world.open() == []
+    assert await now(world) == before
+
+
+async def test_a_retry_of_the_same_choice_waits_for_nothing(world):
+    await set_up(world, BOTH_ON)
+    await lost_on_the_way(world, lambda w: unsubscribe_card(w, keep=True))
+
+    await unsubscribe_card(world, keep=True)
+
+    assert await world.open() == [], "the first request asks for the same"
+
+
+async def test_a_request_that_can_no_longer_arrive_holds_nothing(world):
+    await set_up(world, BOTH_ON)
+    await lost_on_the_way(world, lambda w: unsubscribe_card(w, keep=True))
+    await world.later(minutes=6)
+    assert await world.open() == []
+    past = subscription._now() + timedelta(minutes=6)
+
+    with patch.object(subscription, "_now", lambda: past):
+        await unsubscribe_card(world, keep=True)
+        await subscribe(world)
+
+    assert await world.open() == [] and await now(world) == BOTH_ON
+
+
+async def test_a_change_mikan_surely_never_got_is_not_kept_open_by_a_finished_one(world):
+    """The unsubscribe is finished here; the subscribe after it was never
+    sent. Nothing about Mikan is unknown."""
+    await set_up(world, ({(SHOW, KIRARA)}, {10: ON, 11: ON}))
+    await lost_on_the_way(world, lambda w: unsubscribe_card(w, keep=True))
+    await world.tick()
+    world.site.expire_sessions()
+    world.site.password = "changed-on-mikan"
+
+    with pytest.raises(ServiceError) as answer:
+        await subscribe(world)
+
+    assert answer.value.error_code == "mikan_auth_failed" and "remote_state" not in answer.value.data
+    assert await world.open() == []
+
+
 # ------------------------------------------------ another login, another card
+
+
+async def _log_out(world: World) -> None:
+    async with world.session() as session:
+        await mikan_account.logout(session, world.account)
+
+
+@pytest.mark.parametrize("login_changes", [_log_out, lambda w: w.log_in("second")], ids=["logout", "login"])
+@pytest.mark.parametrize("step", ["_as_the_owner_saw", "revive"])
+async def test_the_login_never_changes_inside_the_turn_that_relies_on_it(world, login_changes, step):
+    """The local half checked the login and still reads and writes
+    (Review2Gpt 6)."""
+    unsubscribes = step == "_as_the_owner_saw"
+    await set_up(world, BOTH_ON if unsubscribes else ({(SHOW, KIRARA)}, {10: KEPT, 11: ON}))
+    asked_under = world.account.login_id
+    real, changing, at_commit = getattr(subscription, step), [], []
+
+    async def meanwhile(*args, **kwargs):
+        found = await real(*args, **kwargs)
+        changing.append(asyncio.create_task(login_changes(world)))
+        await asyncio.sleep(0.1)
+        at_commit.append(world.account.login_id)
+        return found
+
+    with patch.object(subscription, step, meanwhile):
+        answer = await (unsubscribe_card(world, keep=False) if unsubscribes else subscribe(world))
+    await asyncio.wait_for(changing[0], 5)
+
+    assert at_commit == [asked_under], "the change is committed under the login it checked"
+    assert answer["remote"] == ("unsubscribed" if unsubscribes else "subscribed")
+    assert (await world.cards())[10] == (BURIED if unsubscribes else ON)
+    assert world.account.login_id != asked_under
 
 
 async def test_nothing_is_finished_under_another_login(world):
@@ -527,7 +892,7 @@ async def test_nothing_is_finished_under_another_login(world):
     with pytest.raises(ServiceError):
         await unsubscribe_card(world, keep=False)
     world.on_answer = None
-    world.account.logout()
+    await world.account.logout()
     await world.tick()
     await world.log_in()
     world.start()
@@ -543,6 +908,85 @@ async def test_nothing_is_finished_under_another_login(world):
     await unsubscribe_card(world, keep=False)
     assert await now(world) == ({(SHOW, KIRARA)}, {10: BURIED, 11: ON})
     assert await world.open() == [], "the owner's next choice ends it"
+
+
+async def stop_following(world: World, command_id: int) -> list[dict]:
+    async with world.session() as session:
+        with checked_entry("api: stop following"):
+            return (await mikan_account.stop_following(session, world.account, command_id))["open_commands"]
+
+
+@pytest.mark.parametrize("then", [_log_out, lambda w: w.log_in("second")], ids=["logged out", "another login"])
+async def test_the_owner_takes_a_choice_of_an_earlier_login_off_the_list(world, then):
+    """Nothing here changes, and AutoBangumi asks Mikan nothing more about
+    it (Review2Gemini 7)."""
+    await set_up(world, BOTH_ON)
+    world.on_answer = _lost
+    with pytest.raises(ServiceError):
+        await unsubscribe_card(world, keep=False)
+    world.on_answer = None
+    await then(world)
+    await world.later(minutes=6)
+    (still_open,) = await world.open()
+    assert still_open["finishes_itself"] is False
+    asked = len(world.site.calls)
+
+    assert await stop_following(world, still_open["id"]) == []
+
+    await world.later(minutes=7)
+    assert await world.open() == [] and len(world.site.calls) == asked
+    assert await now(world) == ({(SHOW, KIRARA)}, {10: ON, 11: ON})
+    assert await stop_following(world, still_open["id"]) == [], "a second click finds it gone"
+
+
+async def test_a_choice_that_finishes_itself_is_not_taken_off_the_list(world):
+    await set_up(world, BOTH_ON)
+    world.on_answer = _lost
+    with pytest.raises(ServiceError):
+        await unsubscribe_card(world, keep=False)
+    (still_open,) = await world.open()
+
+    with pytest.raises(ServiceError) as refused:
+        await stop_following(world, still_open["id"])
+
+    assert (refused.value.status_code, refused.value.error_code) == (409, "still_followed")
+    await world.tick()
+    assert await now(world) == ({(SHOW, KIRARA)}, {10: BURIED, 11: ON})
+
+
+async def test_a_choice_whose_request_still_runs_is_not_taken_off_the_list(world):
+    """The owner logs out while Mikan answers: the request says itself what
+    became of it."""
+    await set_up(world, BOTH_ON)
+    gate = Gate(world, POSTS[1])
+    asking = asyncio.create_task(unsubscribe_card(world, keep=True))
+    await gate.reached.wait()
+    await _log_out(world)
+    (still_open,) = await world.open()
+    assert still_open["finishes_itself"] is True
+    with pytest.raises(ServiceError):
+        await stop_following(world, still_open["id"])
+    gate.open.set()
+
+    with pytest.raises(ServiceError) as answer:
+        await asking
+    assert answer.value.error_code == "local_changed" and "login changed" in answer.value.msg_en
+    assert await world.open() == []
+
+
+async def test_a_request_of_a_choice_taken_off_the_list_may_still_arrive_after_the_next(world):
+    await set_up(world, BOTH_ON)
+    await lost_on_the_way(world, lambda w: unsubscribe(w, keep=True))
+    await world.log_in()
+    (still_open,) = await world.open()
+    await stop_following(world, still_open["id"])
+
+    await subscribe(world)
+    await world.arrive()
+    await world.later(minutes=6)
+
+    assert await now(world) == BOTH_ON
+    assert await world.open() == []
 
 
 async def test_a_new_login_of_the_site_by_itself_still_finishes_it(world):

@@ -134,6 +134,8 @@ async function submit() {
     if (result.left) message.info(returnUserLangMsg(result.left));
     show.value = false;
     emit('done', result);
+    // Mikan may have to be checked once more.
+    if (isAggregate.value) account.load();
   } catch (err) {
     const e = err as MikanApiError;
     if (isStaleView(e)) {

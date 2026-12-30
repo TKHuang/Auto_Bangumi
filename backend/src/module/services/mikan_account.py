@@ -18,6 +18,7 @@ from module.mikan.account_client import (
 )
 from module.mikan.session_store import mask_my_bangumi_url, token_tail
 from module.repositories.rss import RSSRepository
+from module.services import subscription
 from module.services.mikan_errors import ServiceError, remote_error
 from module.services.subscription import bound_feed, my_bangumi_feeds, open_commands
 
@@ -82,7 +83,12 @@ async def test(session: AsyncSession, account: MikanAccountClient) -> dict[str, 
 
 
 async def logout(session: AsyncSession, account: MikanAccountClient) -> dict[str, Any]:
-    account.logout()
+    await account.logout()
+    return await account_status(session, account)
+
+
+async def stop_following(session: AsyncSession, account: MikanAccountClient, command_id: int) -> dict[str, Any]:
+    await subscription.stop_following(session, account, command_id)
     return await account_status(session, account)
 
 

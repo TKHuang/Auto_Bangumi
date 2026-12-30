@@ -23,7 +23,12 @@ from .ledger import (
 )
 from .merge_history import BangumiMergeHistory
 from .mikan_ref import MikanEpisodeRef
-from .owed import DownloaderRemoval, MikanCommand, MikanWanted
+from .owed import (
+    DownloaderRemoval,
+    MikanCommand,
+    MikanCommandState,
+    MikanWanted,
+)
 from .pending_enrichment import PendingTorrentEnrichment
 from .rss import RSSItem
 from .series import Series
@@ -46,6 +51,7 @@ __all__ = [
     "ManifestEntry",
     "MemberFileState",
     "MikanCommand",
+    "MikanCommandState",
     "MikanEpisodeRef",
     "MikanWanted",
     "OfficialTarget",

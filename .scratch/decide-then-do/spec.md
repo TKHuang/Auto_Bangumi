@@ -99,12 +99,17 @@ What the owner decided lives only inside one HTTP request. The request changes t
 
 ### G. Mikan (C7, C8)
 
-- A subscribe or unsubscribe first writes a `mikan_command`: the login it was made under (a random `login_id` kept in the session file, new with every login the owner makes), the show, the subgroup (none: the whole show), what is wanted, and the local half with the identity and version of each card the owner saw. A newer command deletes the older ones it overlaps (same subgroup, or either is for the whole show) in that same turn, so an older decision never runs after a newer one, also after a restart. Commands of different subgroups live side by side.
-- The turn that does the local half deletes the command. It runs only while the command is still there, its login is the saved one, and every card is still what the owner saw; else the command goes and nothing local changes.
+- A subscribe or unsubscribe first writes a `mikan_command`: the login it was made under (a random `login_id` kept in the session file, new with every login the owner makes), the show, the subgroup (none: the whole show), what is wanted, and the local half with the identity and version of each card the owner saw. A newer command ends the older ones it overlaps (same subgroup, or either is for the whole show) in that same turn, so an older decision never runs here after a newer one, also after a restart. Commands of different subgroups live side by side.
+- A request nobody saw answered may still arrive at Mikan until 6 minutes after its send (5 after the last moment it can have left), also under a login that is gone. The command says so (`sent_at`, cleared by Mikan's answer), and its row stays that long when the command itself is over.
+- The turn that does the local half ends the command. It runs only while the command is still there, its login is the saved one, and every card is still what the owner saw; else the command goes and nothing local changes. While an older opposite request may still arrive after this one was done, the command stays instead, in force here, until Mikan was read after that; the page says so.
+- A login the owner makes and a logout are saved in a queue turn of their own, so the login a turn checked is the saved one until it commits.
 - A command left by a crash or an unknown answer is finished on a tick by reading that subgroup's state on Mikan, fresh and logged in:
-  - wanted state seen: the local half;
-  - the other state seen, 5 minutes or more after the send: Mikan never did it, the command goes;
-  - no control for the subgroup, a cached page, another login or an error: nothing is known, wait.
+  - wanted state seen: the local half, or the end of a command that is in force here and has nothing older to wait for;
+  - the other state seen, while its own request or an older one may still arrive: wait;
+  - the other state seen after that: with an older opposite request Mikan may have done that one last, so the command is sent again; without one Mikan never did it, the command goes;
+  - a whole show with only some subgroups subscribed is neither state: it counts as the other one;
+  - no control for the subgroup, a cached page or an error: nothing is known, wait.
+- A command of another login is never finished under this one. The page lists it, and the owner ends it: with a new choice for the show, or by taking it off the list, which changes nothing else.
 - A partly done unsubscribe says what was done. The page shows `remote_state: unknown` as unknown.
 
 ### H. A file never goes because of a late or blind call (found by measuring, 2026-12-30)

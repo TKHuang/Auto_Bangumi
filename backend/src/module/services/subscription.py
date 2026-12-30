@@ -43,20 +43,40 @@ hears of it, so a crash or a lost answer never loses it:
    saw with their identity and version. It takes the place of the older
    commands it overlaps; those of other subgroups stay beside it.
 2. **Send.** Outside the queue, the commands of one show one after another
-   (``_one_show``). One a newer command replaced is not sent.
-3. **The local half**, one turn for all its cards, which also deletes the
+   (``_one_show``). One a newer command replaced is not sent. ``sent_at`` is
+   written before the request and cleared once Mikan answered it.
+3. **The local half**, one turn for all its cards, which also ends the
    command. It runs only while the command is still there, its login is the
    saved one and the cards are still what the owner saw; otherwise the
    command goes and nothing local changes. A card an unfinished file
-   operation holds by then is waited for: the command stays.
+   operation holds by then is waited for: the command stays. The login
+   changes only in a queue turn of its own (``mikan/account_client.py``), so
+   the one a turn checked is the saved one until that turn commits.
 
-``finish_commands``, on a tick, finishes what a crash, a lost answer or a
-held card left: it reads what the login subscribes on Mikan now. The wanted
-state: the local half. The other one, ``NEVER_DONE_AFTER`` or more after the
-send: Mikan never did it, and the command goes. Anything else says nothing,
-and the command waits. A command of another login waits too: no login ever
-gets its id again, so a newer command of the owner ends it.
-``open_commands`` lists for the WebUI what is not finished.
+A request nobody saw answered may still arrive at Mikan for
+``NEVER_DONE_AFTER``, whatever became of its command, also when the owner
+logged in again. Its row stays that long (``OVER``), and a newer opposite
+command reckons with it: done here, that one stays (``IN_FORCE``) until Mikan
+was read after the older request can no longer arrive. An older command that
+Mikan did but whose local half never ran stays as a row too, as long as the
+newer one is open: Mikan and the cards are apart until that one is done.
+
+``finish_commands``, on a tick, finishes what a crash, a lost answer, a held
+card or an older request left: it reads what the login subscribes on Mikan
+now.
+
+- The wanted state: the local half, or, when that is done and no older
+  opposite request can arrive any more, the end of the command.
+- Another one, while a request of the command or of an older one may still
+  arrive: nothing is known, and the command waits.
+- Another one after that: with an older opposite request Mikan may have done
+  that one last, so the command is sent again. Without one Mikan never did
+  it, and the command goes.
+
+Anything else says nothing, and the command waits. A command of another login
+waits too: no login ever gets its id again, so the owner ends it, with a newer
+one or by taking it off the list (``stop_following``). ``open_commands`` lists
+for the WebUI what is not finished.
 
 A feed's cards must be exactly the ones the user confirmed, by
 ``CardIdentity.key`` (409 with a new confirmation otherwise).
@@ -79,7 +99,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from module.concurrency.keyed_locks import KeyedLocks
 from module.concurrency.mutation import serialized
 from module.domain.models.bangumi import Bangumi
-from module.domain.models.owed import MikanWanted
+from module.domain.models.owed import MikanCommandState, MikanWanted
 from module.domain.models.rss import RSSItem
 from module.domain.models.torrent import Torrent
 from module.domain.value_objects import ResponseModel
@@ -317,8 +337,8 @@ class CardIdentity:
 
 
 NEVER_DONE_AFTER = timedelta(minutes=5, seconds=SEND_LIMIT)
-"""How long after ``sent_at`` Mikan's old state proves that Mikan never did
-it: 5 minutes after the last moment the request can have left."""
+"""How long after ``sent_at`` a request may still arrive at Mikan: until 5
+minutes after the last moment it can have left."""
 
 _shows = KeyedLocks()
 _running: set[int] = set()
@@ -335,6 +355,12 @@ def _one_show(mikan_bangumi_id: int):
 def _now() -> datetime:
     """UTC, naive as SQLite gives it back."""
     return datetime.now(timezone.utc).replace(tzinfo=None)
+
+
+def _may_arrive(sent_at: Optional[datetime], at: datetime) -> bool:
+    """A request sent at ``sent_at`` and never answered may arrive at Mikan
+    at ``at`` or later."""
+    return sent_at is not None and sent_at > at - NEVER_DONE_AFTER
 
 
 _DID_ZH = {MikanWanted.SUBSCRIBED: "订阅", MikanWanted.UNSUBSCRIBED: "退订"}
@@ -552,57 +578,75 @@ async def _ask_unsubscribe(
 
 
 async def _send_and_finish(
-    session: AsyncSession, account: MikanAccountClient, command: OpenCommand, language: int = 0
+    session: AsyncSession, account: MikanAccountClient, command: OpenCommand
 ) -> dict[str, Any]:
-    """The request's own way through its command: Mikan, then the local
-    half."""
+    """Mikan, then the local half."""
+    _running.add(command.id)
     try:
-        await _send(session, account, command, language)
-        return await _do_here(session, account, command)
+        sent_at = await _send(session, account, command)
+        return await _do_here(session, account, command, sent_at)
     finally:
         _running.discard(command.id)
 
 
-async def _send(
-    session: AsyncSession, account: MikanAccountClient, command: OpenCommand, language: int
-) -> None:
-    """Ask Mikan. Returns once Mikan said it did it."""
+async def _send(session: AsyncSession, account: MikanAccountClient, command: OpenCommand) -> datetime:
+    """Ask Mikan. Returns once Mikan said it did it, with the time from
+    which it may have: an older request that could still arrive then may have
+    come after it."""
     commands = MikanCommandRepository(session)
     show, subgroup = command.mikan_bangumi_id, command.mikan_subgroup_id
     async with _one_show(show):
         async with serialized(session):
-            wanted_still = await commands.mark_sent(command.id, _now())
+            sent_at = _now()
+            wanted_still = await commands.mark_sent(command.id, sent_at)
             await session.commit()
         if not wanted_still:
             raise _superseded_unsent()
+        failure = None
         try:
             if command.wanted is MikanWanted.SUBSCRIBED:
-                await account.subscribe_bangumi(show, subgroup, language, login_id=command.login_id)
+                await account.subscribe_bangumi(show, subgroup, command.local["language"], login_id=command.login_id)
             else:
                 await account.unsubscribe_bangumi(show, subgroup, login_id=command.login_id)
-            return
         except MikanAccountError as exc:
             failure = exc
-    unknown = failure.code in (UNREACHABLE, UNEXPECTED) or command.sent_at is not None
-    if not unknown:
-        # Mikan surely did nothing: not this time, and no older send of the
-        # same is open.
+            if exc.code in (UNREACHABLE, UNEXPECTED):
+                raise remote_error(exc, unknown=True) from None
+        # Before the next request of the show leaves: this one no longer
+        # arrives. With a failure Mikan surely did nothing.
         async with serialized(session):
-            await commands.close(command.id)
+            wanted_still = await commands.answered(command.id, done=failure is None)
+            if failure is not None and command.first:
+                await commands.end(command.id)
             await session.commit()
-    raise remote_error(failure, unknown=unknown)
+    if failure is not None:
+        raise remote_error(failure, unknown=not command.first)
+    if not wanted_still:
+        raise _superseded(command)
+    return sent_at
 
 
-async def _do_here(session: AsyncSession, account: MikanAccountClient, command: OpenCommand) -> dict[str, Any]:
-    """The local half of a command Mikan did, as one turn that also ends the
-    command. The files of buried cards follow after it."""
+async def _do_here(
+    session: AsyncSession, account: MikanAccountClient, command: OpenCommand, as_of: datetime
+) -> dict[str, Any]:
+    """The local half of a command Mikan had done at ``as_of`` or later, as
+    one turn that also ends the command, or leaves it ``IN_FORCE`` while an
+    older opposite request may still come after it. The files of buried cards
+    follow after it."""
+    commands = MikanCommandRepository(session)
     act = _subscribe_here if command.wanted is MikanWanted.SUBSCRIBED else _unsubscribe_here
     try:
         async with removing(session, _card_ids(command), takes=_drops_files(command)):
             try:
-                await _still_asked(session, account, command)
-                result, owed = await act(session, account, command)
-                await MikanCommandRepository(session).close(command.id)
+                result, owed = {}, NOTHING
+                if command.owes_local_half:
+                    await _still_asked(session, account, command)
+                    result, owed = await act(session, account, command)
+                if any(_may_arrive(older.sent_at, as_of) for older in await commands.older_requests(command)
+                       if older.wanted is not command.wanted):
+                    await commands.in_force(command.id)
+                else:
+                    await commands.end(command.id)
                 await session.commit()
             except SQLAlchemyError:
                 await session.rollback()
@@ -619,7 +663,11 @@ async def _do_here(session: AsyncSession, account: MikanAccountClient, command: 
 
 
 def _drops_files(command: OpenCommand) -> bool:
-    return command.wanted is MikanWanted.UNSUBSCRIBED and not command.local["keep"]
+    """Its local half, still owed, takes files away."""
+    return (
+        command.owes_local_half
+        and command.wanted is MikanWanted.UNSUBSCRIBED and not command.local["keep"]
+    )
 
 
 async def _still_asked(session: AsyncSession, account: MikanAccountClient, command: OpenCommand) -> None:
@@ -633,7 +681,7 @@ async def _still_asked(session: AsyncSession, account: MikanAccountClient, comma
 
 async def _give_up(session: AsyncSession, command: OpenCommand, why: ServiceError) -> NoReturn:
     """The command goes, nothing else changes."""
-    await MikanCommandRepository(session).close(command.id)
+    await MikanCommandRepository(session).end(command.id)
     await session.commit()
     raise why
 
@@ -740,10 +788,12 @@ async def finish_commands(session: AsyncSession, account: MikanAccountClient) ->
     """Finish the commands no request is working on any more, by what Mikan
     shows this login now (module docstring). What Mikan does not say, and
     what a file operation still holds, waits for the next call."""
-    login_id = account.login_id
     async with serialized(session):
+        login_id = account.login_id
+        commands = MikanCommandRepository(session)
+        await commands.forget_requests(_now() - NEVER_DONE_AFTER)
         waiting = [
-            command for command in await MikanCommandRepository(session).list()
+            command for command in await commands.list()
             if command.login_id == login_id and command.id not in _running
             and not (_drops_files(command) and await held_answer(session, _card_ids(command)))
         ]
@@ -757,41 +807,86 @@ async def finish_commands(session: AsyncSession, account: MikanAccountClient) ->
 
 
 async def _finish(session: AsyncSession, account: MikanAccountClient, command: OpenCommand) -> None:
-    """Compare what the owner wanted with what Mikan shows now."""
+    """Compare what the owner wanted with what Mikan shows now, and do the
+    difference."""
     asked_at = _now()
-    subscribed = await account.subscription_of(
+    on_mikan = await account.subscription_of(
         command.mikan_bangumi_id, command.mikan_subgroup_id, login_id=command.login_id)
-    if subscribed is None:
+    if on_mikan is None:
         return
-    if subscribed == (command.wanted is MikanWanted.SUBSCRIBED):
-        await _do_here(session, account, command)
-        logger.info("[Subscription] Mikan had %s show %s; finished here", command.wanted.value, command.mikan_bangumi_id)
-    elif command.sent_at is None or command.sent_at <= asked_at - NEVER_DONE_AFTER:
-        async with serialized(session):
-            await MikanCommandRepository(session).close(command.id)
-            await session.commit()
+    if on_mikan == command.wanted.value:
+        await _do_here(session, account, command, asked_at)
+        if command.owes_local_half:
+            logger.info(
+                "[Subscription] Mikan had %s show %s; finished here", command.wanted.value, command.mikan_bangumi_id)
+        return
+    async with serialized(session):
+        commands = MikanCommandRepository(session)
+        older = await commands.older_requests(command)
+        if any(_may_arrive(request.sent_at, asked_at) for request in (command, *older)):
+            return
+        undone = any(request.wanted is not command.wanted for request in older)
+        if not undone:
+            await commands.end(command.id)
+        await session.commit()
+    if undone:
+        logger.info(
+            "[Subscription] Mikan does not have show %s %s after an older request; asking again",
+            command.mikan_bangumi_id, command.wanted.value)
+        await _send_and_finish(session, account, command)
+    else:
         logger.info("[Subscription] Mikan never %s show %s; given up", command.wanted.value, command.mikan_bangumi_id)
 
 
 async def open_commands(session: AsyncSession, account: MikanAccountClient) -> list[dict[str, Any]]:
     """What the owner asked of Mikan and is not finished, for the WebUI.
-    ``finishes_itself``: AutoBangumi goes on without the owner; False: the
-    login it was asked under is gone or does not work, so the owner's next
-    choice for the show ends it."""
-    login_id = account.login_id if account.snapshot().state == "logged_in" else None
-    commands = await MikanCommandRepository(session).list()
+
+    - ``finishes_itself``: AutoBangumi goes on without the owner; False: the
+      login it was asked under is gone or does not work, so the owner ends
+      it: with their next choice for the show, or with ``stop_following``.
+    - ``in_force_here``: the local half is done, and Mikan is only checked
+      once more.
+    - ``asks_again``: Mikan did an older opposite request or may still do
+      it; Mikan is asked again when it does not have this choice after
+      that."""
+    commands = MikanCommandRepository(session)
     found = []
-    for command in commands:
+    for command in await commands.list():
+        older = await commands.older_requests(command)
         series = await SeriesRepository(session).get_by_mikan_id(command.mikan_bangumi_id)
         found.append({
+            "id": command.id,
             "mikan_bangumi_id": command.mikan_bangumi_id,
             "subgroup_id": command.mikan_subgroup_id,
             "title": series.canonical_title if series is not None else None,
             "wanted": command.wanted.value,
             "bangumi_ids": _card_ids(command),
-            "finishes_itself": command.login_id == login_id,
+            "finishes_itself": _finishes_itself(account, command),
+            "in_force_here": command.state is MikanCommandState.IN_FORCE,
+            "asks_again": any(request.wanted is not command.wanted for request in older),
         })
     return found
+
+
+def _finishes_itself(account: MikanAccountClient, command: OpenCommand) -> bool:
+    return command.id in _running or (
+        account.snapshot().state == "logged_in" and account.login_id == command.login_id)
+
+
+async def stop_following(session: AsyncSession, account: MikanAccountClient, command_id: int) -> None:
+    """The owner takes a command that no longer finishes by itself off the
+    list: it ends, and nothing else changes here or on Mikan. One that is
+    over already stays so (an id is never used again)."""
+    async with serialized(session):
+        commands = MikanCommandRepository(session)
+        if any(c.id == command_id and _finishes_itself(account, c) for c in await commands.list()):
+            raise ServiceError(
+                409, "still_followed",
+                "AutoBangumi still finishes this change by itself, so it stays on the list. Nothing was changed.",
+                "AutoBangumi 仍会自动处理完这次变更，所以它保留在列表中。未做任何改动。",
+            )
+        await commands.end(command_id)
+        await session.commit()
 
 
 async def unsubscribe_shown(session: AsyncSession, bangumi_id: int) -> Optional[Shown]:
@@ -985,8 +1080,8 @@ async def mikan_subscribe(
         command = await _ask(
             session, login_id=login_id, mikan_bangumi_id=mikan_bangumi_id, mikan_subgroup_id=subgroup_id,
             wanted=MikanWanted.SUBSCRIBED,
-            local={"group_name": subgroup_name, "cards": _seen(tombstones.values())})
-    done = await _send_and_finish(session, account, command, language)
+            local={"group_name": subgroup_name, "language": language, "cards": _seen(tombstones.values())})
+    done = await _send_and_finish(session, account, command)
     refresh_rss_id = done.pop("refresh_rss_id")
     scheduled = bool(trigger_refresh and refresh_rss_id is not None)
     if scheduled:

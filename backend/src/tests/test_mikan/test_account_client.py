@@ -218,7 +218,7 @@ async def test_new_base_url_drops_cookies_but_keeps_credentials(site, tmp_path):
 
 async def test_logout_forgets_everything(site, account):
     await account.login("owner", "s3cret")
-    account.logout()
+    await account.logout()
     assert account.snapshot().state == "logged_out"
     assert not account._store.path.exists()
 

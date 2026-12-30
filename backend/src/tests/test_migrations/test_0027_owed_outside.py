@@ -142,3 +142,16 @@ def test_0027_down_refuses_while_something_is_owed(tmp_path, owed, sql):
     assert owed in _alembic_fails(tmp_path, "downgrade", BEFORE)
 
     assert _version(db) == HEAD and _rows(db) == kept
+
+
+@pytest.mark.integration
+def test_0027_down_does_not_wait_for_a_mikan_request_of_a_choice_that_is_over(tmp_path):
+    db, _ = _seeded(tmp_path)
+    _alembic(tmp_path, "upgrade", HEAD)
+    with closing(_connect(db)) as con, con:
+        con.execute("INSERT INTO mikan_command(login_id, mikan_bangumi_id, wanted, local, state, sent_at)"
+                    " VALUES ('login', 3519, 'unsubscribed', '{}', 'over', '2026-12-30 12:00:00')")
+
+    _alembic(tmp_path, "downgrade", BEFORE)
+
+    assert _version(db) == BEFORE

@@ -1,0 +1,7 @@
+# Review2Gpt 5 (2026-12-30): an unsubscribe nobody saw answered was forgotten
+# once the newer subscribe succeeded. Mikan did it after that, and nothing
+# was open any more.
+Agree fail
+NoWrongLogin pass
+NoUnseenCardChanged pass
+LastClickHonored pass

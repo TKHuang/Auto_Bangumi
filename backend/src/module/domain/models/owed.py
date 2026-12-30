@@ -50,9 +50,22 @@ class MikanWanted(str, enum.Enum):
     UNSUBSCRIBED = "unsubscribed"
 
 
+class MikanCommandState(str, enum.Enum):
+    ASKED = "asked"
+    """Its local half is still owed, and Mikan has not said it did it."""
+    ON_MIKAN = "on_mikan"
+    """Mikan said it did it. Its local half is still owed."""
+    IN_FORCE = "in_force"
+    """The local half is done. An older opposite request may still arrive at
+    Mikan, so Mikan is read once more after that."""
+    OVER = "over"
+    """Finished, or a newer one took its place. What Mikan did, or may still
+    do, with its request matters to a newer one only."""
+
+
 class MikanCommand(Base):
     """A subscribe or unsubscribe the owner asked for, until its local half
-    is done."""
+    is done and no request of it can arrive at Mikan any more."""
 
     __tablename__ = "mikan_command"
     __table_args__ = ({"sqlite_autoincrement": True},)
@@ -72,5 +85,13 @@ class MikanCommand(Base):
     local: Mapped[str] = mapped_column(String, nullable=False)
     """JSON: what to do here once Mikan has it, with the identity and version
     of each card the owner saw."""
+    state: Mapped[MikanCommandState] = mapped_column(
+        Enum(MikanCommandState, name="mikan_command_state", create_constraint=True,
+             values_callable=lambda e: [x.value for x in e]),
+        nullable=False, default=MikanCommandState.ASKED, server_default=MikanCommandState.ASKED.value,
+    )
     sent_at: Mapped[Optional[datetime]] = mapped_column(DateTime)
+    """When its last request was about to be sent, while Mikan has not
+    answered it: it may arrive for ``NEVER_DONE_AFTER``
+    (``services/subscription.py``). None: no request of it is under way."""
     created_at: Mapped[datetime] = mapped_column(DateTime, nullable=False, server_default=_NOW)

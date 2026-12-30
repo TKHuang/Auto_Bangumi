@@ -77,6 +77,13 @@ async def account_bind_rss(session: AsyncSession = Depends(get_db_session)):
     return await _call(mikan_account.bind_rss(session, get_mikan_account()))
 
 
+@router.post("/open-commands/{command_id}/stop")
+async def stop_following(command_id: int, session: AsyncSession = Depends(get_db_session)):
+    """Take a subscribe or unsubscribe that no longer finishes by itself off
+    the list of open ones. Answers the account's status."""
+    return await _call(mikan_account.stop_following(session, get_mikan_account(), command_id))
+
+
 @router.get("/catalog")
 async def catalog(
     year: Optional[int] = Query(default=None),

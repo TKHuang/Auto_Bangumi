@@ -2,6 +2,7 @@
 (design §6 v2): remote first for a Mikan aggregate, nothing local on a
 remote failure, never Mikan for a plain feed, a confirmation for a shared
 feed, and ``keep_bangumi`` keeping the card and its files."""
+import inspect
 from contextlib import ExitStack
 from datetime import datetime
 from unittest.mock import AsyncMock, MagicMock, patch
@@ -385,7 +386,8 @@ async def test_aggregate_remote_failure_changes_nothing_local(
 ):
     await _feed(db_session, 1, MY_BANGUMI, aggregate=True)
     await _rule(db_session, 10, rss_id=1)
-    setup(site, account)
+    if inspect.isawaitable(changed := setup(site, account)):
+        await changed
 
     with pytest.raises(ServiceError) as err:
         await subscription.unsubscribe_card(db_session, account, 10, keep_bangumi=keep, shown=await unsub_shown(db_session, 10))

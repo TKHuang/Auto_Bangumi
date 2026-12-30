@@ -21,6 +21,7 @@ from __future__ import annotations
 import html as html_module
 import re
 from dataclasses import dataclass, field
+from enum import StrEnum
 from typing import Optional
 from urllib.parse import urlsplit
 
@@ -415,11 +416,19 @@ def _info_value(raw: str) -> tuple[str, str, Optional[str]]:
     return key.strip(), value.strip(), _attr(href.group(1)) if href else None
 
 
-def subscription_on_page(html: str, bangumi_id: int, subgroup_id: Optional[int]) -> Optional[bool]:
-    """Whether a ``/Home/Bangumi/{id}`` page rendered logged in shows the
-    subgroup (None: the whole show, the button without a subgroup) as
-    subscribed; None when it has no control for it. A whole show with a
-    subgroup still subscribed is neither."""
+class Subscription(StrEnum):
+    """What Mikan has of a subgroup or of a whole show."""
+
+    SUBSCRIBED = "subscribed"
+    UNSUBSCRIBED = "unsubscribed"
+    PARTLY = "partly"
+    """Not the whole show, but a subgroup of it."""
+
+
+def subscription_on_page(html: str, bangumi_id: int, subgroup_id: Optional[int]) -> Optional[Subscription]:
+    """What a ``/Home/Bangumi/{id}`` page rendered logged in shows of the
+    subgroup (None: the whole show, the button without a subgroup). None: the
+    page does not say, it has no control for it."""
     controls: dict[str, bool] = {}
     for tag in _PAGE_CONTROL_RE.findall(html or ""):
         show, subgroup = _CONTROL_SHOW_RE.search(tag), _CONTROL_SUBGROUP_RE.search(tag)
@@ -429,10 +438,11 @@ def subscription_on_page(html: str, bangumi_id: int, subgroup_id: Optional[int])
         return None
     marked = {sub.subgroup_id for sub in parse_bangumi_page(html).subgroups if sub.mikan_subscribed}
     if subgroup_id is not None:
-        return controls[str(subgroup_id)] or subgroup_id in marked
+        subscribed = controls[str(subgroup_id)] or subgroup_id in marked
+        return Subscription.SUBSCRIBED if subscribed else Subscription.UNSUBSCRIBED
     if controls[""]:
-        return True
-    return None if marked or any(controls.values()) else False
+        return Subscription.SUBSCRIBED
+    return Subscription.PARTLY if marked or any(controls.values()) else Subscription.UNSUBSCRIBED
 
 
 def parse_bangumi_page(html: str) -> BangumiPage:

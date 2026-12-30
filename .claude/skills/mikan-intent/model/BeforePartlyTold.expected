@@ -1,0 +1,8 @@
+# Review2Gemini 4 (2026-12-30): the page showed one subgroup subscribed and the
+# whole show not. That read as "does not say", so a choice for the whole show
+# that Mikan never got stayed open for ever.
+Agree pass
+NoWrongLogin pass
+NoUnseenCardChanged pass
+LastClickHonored pass
+HasAnEnd fail

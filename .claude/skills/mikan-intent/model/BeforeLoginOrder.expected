@@ -1,0 +1,6 @@
+# Review2Gpt 6 (2026-12-30): a logout was saved while the turn of a local half
+# ran, after that turn had checked the login and before it committed.
+Agree pass
+NoWrongLogin fail
+NoUnseenCardChanged pass
+LastClickHonored pass

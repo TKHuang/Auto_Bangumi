@@ -100,6 +100,16 @@ export const apiMikan = {
     );
   },
 
+  stopFollowing(commandId: number) {
+    return call(() =>
+      axios.post<MikanAccountStatus>(
+        `api/v1/mikan/open-commands/${commandId}/stop`,
+        null,
+        quiet
+      )
+    );
+  },
+
   catalog(year?: number, season?: string) {
     const params = year && season ? { year, season } : {};
     return call(() =>

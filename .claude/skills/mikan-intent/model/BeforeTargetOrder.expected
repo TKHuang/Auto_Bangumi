@@ -1,5 +1,6 @@
 # G3 (round 4): two POSTs of one subgroup at once reach Mikan in any order,
-# so Mikan ends with the older choice and the card with the newer one.
+# so Mikan ends with the older choice and the card with the newer one. With
+# LateKept that is noticed and repaired; the order spares the owner the wait.
 Agree fail
 NoWrongLogin pass
 NoUnseenCardChanged pass
