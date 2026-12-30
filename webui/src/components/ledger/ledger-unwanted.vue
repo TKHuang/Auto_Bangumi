@@ -46,8 +46,12 @@ function range(pack: LedgerPack) {
               .join(' · ')
           }}
         </p>
+        <p v-if="pack.busy" class="lg-file__meta">
+          {{ $t('ledger.pack.busy') }}
+        </p>
       </div>
       <button
+        v-if="pack.answers.includes('pack_redownload')"
         type="button"
         class="vs-btn lg-pack__pick"
         :class="

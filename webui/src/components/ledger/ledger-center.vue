@@ -139,7 +139,7 @@ const shownLeftovers = computed(() =>
 /** Packs that lack no known episode: given up together. */
 const droppable = computed(() =>
   (tab.value === 'new' ? waitingPacks.value : stoppedPacks.value).filter(
-    lacksNone
+    (p) => lacksNone(p) && p.answers.includes('pack_drop')
   )
 );
 const droppableFound = computed(() =>

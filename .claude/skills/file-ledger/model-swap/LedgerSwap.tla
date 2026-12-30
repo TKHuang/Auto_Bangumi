@@ -20,7 +20,7 @@
    (InboxService.clean_inbox_folders) keeps it while the release can still
    be taken back (LedgerRepository.keeps_a_rejection). A build before that
    kept-folder rule may have trashed it ("cleaned_before"): the page then
-   offers no take-back and LedgerOps refuses it (inbox.folder_gone). The
+   offers no take-back and LedgerOps refuses it (InventoryNote.folder_gone). The
    owner may trash that folder, and restore it, at any time, which the page
    does not know: the executor reads it before the untrash and stops for the
    owner (download_folder_gone). A file untrashed into a trashed folder

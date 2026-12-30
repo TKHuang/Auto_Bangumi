@@ -263,7 +263,6 @@ from module.domain.stop_record import (
     FILE_LOST,
     FILL_LEFT_SEASON,
     FILL_SCOPE_MISSING,
-    GIVEN_UP,
     LEDGER_REFUSED,
     LEDGER_WRITE_LOST,
     LEFT_LIBRARY,
@@ -275,10 +274,12 @@ from module.domain.stop_record import (
     WRITE_UNCONFIRMED,
     Writes,
     failed_detail,
+    given_up_detail,
     held_in_season,
     holds_name,
     holds_official_name,
     op_detail,
+    read_given_up,
     read_step,
     retried_detail,
     skipped_detail,
@@ -784,20 +785,19 @@ class LedgerExecutor:
         bound = [(f.id, f.file_id) for f in found if CloudOrigin(f.origin) is CloudOrigin.OWNER_CONFIRMED]
         return rules_of(op), [Step.of(r) for r in rows], lost, bound
 
-    async def give_up(self, op_id: int) -> tuple[Optional[OpState], list[LeftFile]]:
+    async def give_up(self, op_id: int) -> Optional[OpState]:
         """The owner ends a stopped op of a kind that leaves its files where
         they are (``KindRules.discard_skips``: a PURGE, a REJECT): each file it
-        did not put in the trash is skipped and theirs from then on; the op's state
-        after and those files, but one that now reads trashed or gone. Each is
-        read first; one no read shows stays noted where it was last seen. The
-        skips and the op's way on are one turn, so a crash, or a write the
-        database did not keep, leaves the op stopped as it was, or for the
-        tick to end. Raises ``OwnerRefused`` where ``owner_refusals`` does."""
+        did not put in the trash is skipped and theirs from then on
+        (``left_of``); the op's state after. Each is read first; one no read
+        shows stays noted where it was last seen. The skips and the op's way
+        on are one turn, so a crash, or a write the database did not keep,
+        leaves the op stopped as it was, or for the tick to end. Raises
+        ``OwnerRefused`` where ``owner_refusals`` does."""
         async with downloader_lane():
             async with self._turn():
                 unfinished = await self._not_put_away(op_id)
             found = {row.id: await self._where(file) for row, file in unfinished}
-            left = []
             try:
                 async with self._turn():
                     for row, file in await self._not_put_away(op_id):
@@ -806,21 +806,35 @@ class LedgerExecutor:
                             parent, name = read.position
                             await self.repo.record_seen(file.id, read.seen, parent_id=parent, name=name)
                         name = (read.entry.name if read.entry is not None else file.seen_name) or file.file_id
-                        if read.seen not in (Seen.TRASHED, Seen.CONFIRMED_GONE):
-                            left.append(LeftFile(name, folder, read.seen is Seen.LIVE,
-                                                 read_step(StepState(row.state), row.detail).may_land))
                         what = f"{name!r} reads {read.seen.value} in {folder or file.seen_parent_id}"
+                        may_land = read_step(StepState(row.state), row.detail).may_land
                         if not await self.repo.advance_step(row.id, StepState(row.state), StepState.SKIPPED,
-                                                            detail=skipped_detail(GIVEN_UP, what)):
+                                                            detail=given_up_detail(what, may_land=may_land)):
                             raise LedgerWriteLost(f"step {row.seq} was not skipped")
                     if not await self.repo.advance(op_id, OpState.NEEDS_OWNER, OpState.RUNNING,
                                                    error_code=None, error_detail=None):
                         raise LedgerWriteLost("the op did not go on")
             except LedgerWriteLost as lost:
                 logger.error("[ledger] op %s stays stopped, giving it up was not saved: %s", op_id, lost)
-                return OpState.NEEDS_OWNER, []
-            logger.info("[ledger] op %s: the owner gives it up; %d files stay", op_id, len(left))
-            return await self.run(op_id), left
+                return OpState.NEEDS_OWNER
+            logger.info("[ledger] op %s: the owner gives it up", op_id)
+            return await self.run(op_id)
+
+    async def left_of(self, op_id: int) -> list[LeftFile]:
+        """Of an op that is over: the files the owner gave up (``give_up``,
+        in this answer or in one whose end was not saved), each where a read
+        shows it now; not one that reads trashed or gone."""
+        async with self._turn():
+            given_up = {r.file_ref: may_land for r in await self.repo.steps(op_id)
+                        if (may_land := read_given_up(StepState(r.state), r.detail)) is not None}
+            files = await self.repo.files(given_up)
+        left = []
+        for file in files:
+            read, folder = await self._where(file)
+            if read.seen not in (Seen.TRASHED, Seen.CONFIRMED_GONE):
+                name = (read.entry.name if read.entry is not None else file.seen_name) or file.file_id
+                left.append(LeftFile(name, folder, read.seen is Seen.LIVE, given_up[file.id]))
+        return left
 
     async def _not_put_away(self, op_id: int) -> list[tuple[LedgerStep, CloudFile]]:
         """Inside a turn: the unfinished steps of an op the owner may give up

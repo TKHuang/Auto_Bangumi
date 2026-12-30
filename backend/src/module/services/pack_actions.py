@@ -20,23 +20,27 @@ An empty folder may stay behind.
      (abandoned) and, for a drop, opens the REJECT of every release that waits
      under an episode, one PURGE of the other counted files, and excludes the
      torrent, so it is never fetched again and its card episode count drops
-     it. A release that stays is set aside. An op that still moves a file of
-     the pack refuses the whole answer (``op_in_flight``).
+     it. A release that stays is set aside. An unfinished op that holds a file
+     or an episode of the pack (``Pack.ops``), a stopped deletion too, refuses
+     the whole answer (``op_in_flight``).
   3. The ops run, for ``FINISH_NOW`` at most, and on every tick after that.
 
-  The answer says what the turn decided: how many files are in the trash, how
-  many are on their way (``leaving``) and how many PikPak refused
-  (``stopped``, ``trash_stopped``). A counted file that was not trashed, one the
-  owner had moved away included, is named (``not_trashed``), and so is what else
-  the folder holds (``files_left``). Whatever stays is an inbox leftover
-  (``services/inbox_leftovers.py``) once no episode shows it.
+  The answer counts each thing that happened (``Outcome.told``): the files in
+  the trash (``trashed``), on their way (``leaving``) and refused by PikPak
+  (``stopped``); the counted ones that were not trashed, one the owner had moved
+  away included (``not_trashed``); the others the folders hold (``uncounted``)
+  and the folders left alone whole (``folders_left``). Its ``detail`` names what
+  stays, and its code is the one that matters most (``Outcome.result``).
+  Whatever stays is an inbox leftover (``services/inbox_leftovers.py``) once no
+  episode shows it, but in a folder that is the owner's now.
 
 * ``pack_replace``: each picked episode's version is replaced by the pack's, its
   old file bound first where the ledger never confirmed it; each episode on
   its own, so one that fails changes nothing for the others. Of the episodes
   not picked, one an earlier download of the pack plays included, only the
   newest download's files the owner has not kept (``PackFile.spare``) may be
-  trashed; their other videos are set aside. That too is one turn.
+  trashed; their other videos are set aside. That too is one turn. An episode
+  an op already holds is left to that op.
 
 A second press finds the pack dropped or queued and says so. Every answer
 names the pack's newest attempt as the page showed it; a newer one answers
@@ -56,7 +60,7 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from module.concurrency.mutation import downloader_lane, serialized
-from module.domain.ledger_states import AttemptState, OpKind, Placement
+from module.domain.ledger_states import AttemptState, Placement
 from module.domain.models.bangumi import Bangumi
 from module.domain.models.ledger import CloudFile, DownloadAttempt
 from module.domain.models.torrent import Torrent, TorrentState
@@ -85,7 +89,6 @@ LOOK_FOR = 10.0
 """Seconds an answer that trashes nothing reads what its downloads left."""
 _FINE = (Result.DONE, Result.KEPT)
 _IN_USE = (Placement.OFFICIAL, Placement.SHELF, Placement.PREPARED, Placement.RECOVERY)
-_TAKES_AWAY = (OpKind.REJECT, OpKind.PURGE)
 
 
 @dataclass(frozen=True)
@@ -119,10 +122,8 @@ class PackItem:
 def _reply(item: PackItem, result: Result, code: Optional[str] = None, detail: str = "",
            episodes: Sequence[Decision] = (), told: Optional[Outcome] = None) -> Decision:
     """A pack's answer: each episode's own decision is a followup."""
-    told = told or Outcome()
-    return Decision(item.action.value, result, code=code, detail=detail,
-                    followups=[d.json() for d in episodes], trashed=told.trashed, leaving=told.leaving,
-                    stopped=told.stopped)
+    return (told or Outcome()).told(Decision(item.action.value, result, code=code, detail=detail,
+                                             followups=[d.json() for d in episodes]))
 
 
 class _Refused(Exception):
@@ -232,6 +233,7 @@ class PackActions:
             async with self._turn():
                 told = await self._outcome(counted, await self._unrecorded(item))
             return _reply(item, *told.result, told.named, told=told)
+        _none_moving(pack)
         if PackAction.DROP not in pack.answers:
             raise _Refused(Result.REFUSED, "still_downloading")
         for attempt in self._mine(pack):
@@ -241,9 +243,9 @@ class PackActions:
         surveys = await self._surveys(pack, None if item.files is None else counted)
         async with self._turn():
             pack = await self._taken_in(item, pack, surveys)
+            _none_moving(pack)
             if PackAction.DROP not in pack.answers:
                 raise _Refused(Result.CONFLICT, "changed", f"the pack is {pack.status} now")
-            await self._none_moving(pack)
             untouchable = {s.attempt_id for s in surveys if s.untouchable}
             files = [f for f in pack.trashes(counted) if f.attempt_id not in untouchable]
             unrecorded = await self._unrecorded(item)
@@ -259,11 +261,9 @@ class PackActions:
         await finish_ops(self.session, self.ops.executor, op_ids)
         async with self._turn():
             told = await self._outcome(counted, unrecorded)
-        left = [] if item.files is None else _left(surveys, {f.file_id for f in files})
-        result, code = told.result
-        if left and not told.stopped:
-            result, code = Result.NEEDS_OWNER, "files_left"
-        return _reply(item, result, code, "; ".join(filter(None, [*left, told.named])), told=told)
+        if item.files is not None:
+            told.saw(surveys, counted)
+        return _reply(item, *told.result, told.named, told=told)
 
     async def _runs(self, attempt: DownloadAttempt, item: PackItem) -> bool:
         """Whether the task list shows the attempt's task still running. A
@@ -276,16 +276,6 @@ class PackActions:
                 raise
             logger.info("[pack] drop of torrent %s keeps its files; its task is not read: %s", item.torrent_id, e)
             return False
-
-    async def _none_moving(self, pack: Pack) -> None:
-        """Inside a turn: refuse while an unfinished op moves a file of the
-        pack or changes an episode it has a version of. One that takes a file
-        away was decided before and is no reason to wait."""
-        ops = [await self.repo.get_op(i) for i in await self.repo.ops_holding(
-            self.drive.account_key, [], [pack.torrent.id])]
-        moving = [op.id for op in ops if OpKind(op.kind) not in _TAKES_AWAY]
-        if moving:
-            raise _Refused(Result.CONFLICT, "op_in_flight", f"ops {moving} hold files or episodes of the pack")
 
     async def _put_away(self, episodes: Mapping[int, PackEpisode], files: Sequence[PackFile]) -> list[Decision]:
         """Inside a turn: of the waiting and kept videos of these episodes,
@@ -359,7 +349,8 @@ class PackActions:
             unrecorded = await self._unrecorded(item)
             if now is not None and now.attempt.id == item.attempt_id:
                 others = await self._put_away(
-                    {slot_id: e for slot_id, e in _by_slot(now).items() if slot_id not in picks},
+                    {slot_id: e for slot_id, e in _by_slot(now).items()
+                     if slot_id not in picks and e.slot.op_id is None},
                     now.trashes(item.files or (), picks))
         await finish_ops(self.session, self.ops.executor, [d.op_id for d in others if d.op_id is not None])
         async with self._turn():
@@ -401,13 +392,15 @@ class PackActions:
     async def _redownload(self, item: PackItem, pack: Pack) -> Decision:
         from module.scheduler.jobs.rss_refresh import wake_inbox_dispatch
 
-        if _queued(pack):
+        if pack.queued:
             return _reply(item, Result.DONE, "already_queued")
+        _none_moving(pack)
         if PackAction.REDOWNLOAD not in pack.answers:
             raise _Refused(Result.REFUSED, "not_stopped", f"the pack is {pack.status}")
         surveys = await self._surveys(pack, None)
         async with self._turn():
             pack = await self._taken_in(item, pack, surveys)
+            _none_moving(pack)
             if PackAction.REDOWNLOAD not in pack.answers:
                 raise _Refused(Result.CONFLICT, "changed", f"the pack is {pack.status} now")
             await self._abandon(pack)
@@ -422,29 +415,16 @@ class PackActions:
         return _reply(item, Result.DONE)
 
 
-def _queued(pack: Pack) -> bool:
-    """Downloaded again already, and not sent yet."""
-    return pack.status == "downloading" and AttemptState(pack.attempt.state) is AttemptState.ABANDONED
+def _none_moving(pack: Pack) -> None:
+    """Refuse an answer about the whole pack while an op holds some of it."""
+    if pack.ops:
+        raise _Refused(Result.CONFLICT, "op_in_flight", f"ops {pack.ops} hold files or episodes of the pack")
 
 
 def _by_slot(pack: Pack) -> dict[int, PackEpisode]:
     """The pack's episodes by slot ID, read before its first op: an op that
     stops may roll its turn back, which expires every row read so far."""
     return {e.slot.id: e for e in pack.episodes if e.slot is not None}
-
-
-def _left(surveys: Sequence[Survey], going: Collection[Optional[str]]) -> list[str]:
-    """Of each download's folder, in words, what stays there and why."""
-    said = []
-    for s in surveys:
-        kept = sorted([path for file_id, (path, _) in s.files.items() if file_id not in going]
-                      + [f.path for f in s.unread if f.file_id not in going])
-        if s.untouchable:
-            said.append(f"a/{s.attempt_id}: {s.untouchable}")
-        elif kept:
-            said.append(f"a/{s.attempt_id}: kept {', '.join(kept)}: not counted in the confirmation, of an episode "
-                        "whose old video is not found, or not proven to be part of the download")
-    return said
 
 
 def _summary(decisions: Sequence[Decision]) -> tuple[Result, Optional[str]]:

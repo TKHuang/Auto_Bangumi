@@ -12,7 +12,13 @@ import type {
   PackFile,
   Standing,
 } from '#/ledger';
-import { KNOWN_CODES, LEGACY_CODES, explainDecision } from '@/utils/ledger';
+import {
+  FACT_CODES,
+  KNOWN_CODES,
+  LEGACY_CODES,
+  explainDecision,
+  trashFacts,
+} from '@/utils/ledger';
 
 export interface PackChoice {
   /** Null: nothing picked (episodes may still be ticked). */
@@ -174,11 +180,8 @@ export function episodeList(
 /** The codes only a pack's answer or its episodes carry. */
 const PACK_CODES: Readonly<Record<string, true>> = {
   still_downloading: true,
-  trash_stopped: true,
   file_unlisted: true,
   task_unlisted: true,
-  files_left: true,
-  not_trashed: true,
   partial: true,
   not_bound: true,
   nothing_picked: true,
@@ -203,7 +206,7 @@ export function explainPack(
       return t('ledger.pack.code.pack_busy', {});
     }
     if (PACK_CODES[code]) {
-      return t(`ledger.pack.code.${code}`, { n: one.stopped ?? 0 });
+      return t(`ledger.pack.code.${code}`, {});
     }
     // A bind inside a replace answers in the binding's words.
     if (LEGACY_CODES.has(code) && !KNOWN_CODES.has(code)) {
@@ -214,21 +217,16 @@ export function explainPack(
   const problems = (reply.followups ?? [])
     .filter((f) => f.result !== 'done' && f.result !== 'kept')
     .map((f) => `${named(f.slot_id)}：${said(f)}`);
-  const trashed = [
-    reply.trashed
-      ? t('ledger.pack.done.trashed', { n: reply.trashed }, reply.trashed)
-      : '',
-    reply.leaving
-      ? t('ledger.pack.done.leaving', { n: reply.leaving }, reply.leaving)
-      : '',
-  ].join('');
+  const facts = trashFacts(reply, (key, values) => t(key, values ?? {}));
+  // An answer whose code only names a fact did what was asked.
+  const ran = reply.result === 'done' || FACT_CODES[reply.code ?? ''];
   const later = fillableLater(pack);
   const kept =
     later.length > 0
       ? t('ledger.pack.say.lost_kept', { episodes: episodeList(later, t) })
       : '';
-  if (reply.result !== 'done') {
-    return { text: `${said(reply)}${trashed}`, problems };
+  if (!ran) {
+    return { text: [said(reply), ...facts].join(' '), problems };
   }
   if (reply.action === 'pack_redownload') {
     return {
@@ -244,7 +242,17 @@ export function explainPack(
       (f) => f.action !== 'reject' && f.action !== 'keep' && f.result === 'done'
     ).length;
     return {
-      text: `${t('ledger.pack.done.replaced', { n: count }, count)}${trashed}${kept}`,
+      text: [
+        t('ledger.pack.done.replaced', { n: count }, count),
+        ...facts,
+        kept,
+      ].join(' '),
+      problems,
+    };
+  }
+  if (reply.result !== 'done') {
+    return {
+      text: [t('ledger.pack.done.given_up', {}), ...facts].join(' '),
       problems,
     };
   }
@@ -254,7 +262,7 @@ export function explainPack(
       ? t('ledger.pack.done.untouched', {})
       : t('ledger.pack.done.dropped', { n: playing }, playing);
   return {
-    text: `${untouched}${trashed}${kept}`,
+    text: [untouched, ...facts, kept].join(' '),
     problems,
   };
 }

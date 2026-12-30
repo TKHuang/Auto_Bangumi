@@ -55,6 +55,19 @@ made left the folder or the drive."""
 TASK_STILL_RUNS = "the task still runs"
 """How the message begins while the inventory waits for a running task."""
 
+OUTSIDE_FOLDER = "outside the attempt's folder"
+"""In the message of a failure whose task's root was read somewhere else: the
+task is not the attempt's (``InventoryNote.named_root``)."""
+
+FOLDER_TRASHED = "trashed"
+FOLDER_GONE = "inbox_folder_gone"
+FOLDER_RELOCATED = "inbox_folder_relocated"
+FOLDER_RENAMED = "inbox_folder_renamed"
+"""How a download's inbox folder ended (``InventoryNote.folder_cleanup``)."""
+THE_OWNERS = frozenset({FOLDER_RELOCATED, FOLDER_RENAMED})
+"""The owner moved it out of the inbox or renamed it: it is theirs now, with
+everything in it (``InventoryNote.folder_is_owners``)."""
+
 TASK_COMPLETE = "complete"
 TASK_ERROR = "error"
 TASK_RUNNING = "running"
@@ -175,6 +188,8 @@ class InventoryNote:
     """A task the attempt let go of on failing: never proven its own, so
     never forgotten. Kept for the owner to find it in PikPak."""
     dropped_root: Optional[str] = None
+    """The root that task named: it proves the task all the same once a look
+    reads it in the folder (``named_root``)."""
     missing_files_since: dict[str, str] = field(default_factory=dict)
     """By cloud file ID: when each recorded required file of the complete
     task first read gone, since it last read otherwise."""
@@ -191,8 +206,9 @@ class InventoryNote:
     from before IDs were kept."""
     looked_over: bool = False
     """Of a download given up: a look read its folder in full once its task
-    had stopped, or found the folder gone (``InboxLeftovers.look_over``):
-    nothing more comes, and everything in it is known."""
+    had stopped, or found the folder gone or the owner's
+    (``InboxLeftovers.look_over``): nothing more of it is AutoBangumi's to
+    find."""
     look_at: Optional[str] = None
     """Of a download given up: when its folder is looked at again (ISO, UTC)."""
     task_ended: bool = False
@@ -215,14 +231,34 @@ class InventoryNote:
     folder_check_at: Optional[str] = None
     """Of a finished attempt: when the cleanup may look at its folder again."""
     folder_cleanup: str = ""
-    """How the cleanup ended: ``trashed`` (read back trashed or gone), the
-    folder already ``inbox_folder_gone``, or moved or renamed by the owner
-    (``inbox_folder_relocated``, ``inbox_folder_renamed``), or
-    ``send_outcome_unknown`` (kept); empty while it goes on."""
+    """How the folder ended: the cleanup's ``trashed`` (read back trashed or
+    gone) or ``send_outcome_unknown`` (kept), the folder already
+    ``inbox_folder_gone``, or the owner's (``THE_OWNERS``), which a look
+    writes too; empty while it is still the download's."""
     folder_trashed_at: Optional[str] = None
     """When the cleanup trashed the folder and has not yet read it back
     trashed or gone: the next pass only reads it again, never trashes it
     again blindly."""
+
+    def folder_gone(self) -> bool:
+        """Whether the attempt's inbox folder is gone: the cleanup trashed it
+        (or sent the trash and has not read it back), or read it already gone."""
+        return self.folder_trashed_at is not None or self.folder_cleanup in (FOLDER_TRASHED, FOLDER_GONE)
+
+    def folder_is_owners(self) -> bool:
+        """Whether the attempt's inbox folder is the owner's now: the one
+        answer the look, the page, a trash and the cleanup go by, for good.
+        Nothing of it is recorded, listed, trashed or read again."""
+        return self.folder_cleanup in THE_OWNERS
+
+    def end_folder(self, how: str) -> None:
+        self.folder_cleanup, self.folder_check_at, self.folder_trashed_at = how, None, None
+
+    def named_root(self) -> Optional[str]:
+        """The root a dropped task named (``drop_unproven``), which a look
+        that reads it in the attempt's folder proves; None once a read found
+        it somewhere else: put there later it proves nothing."""
+        return None if OUTSIDE_FOLDER in self.message else self.dropped_root
 
     def saw_task(self, phase: str, now: datetime) -> bool:
         """Keep what one read of the task list (``phase``) said of the task;
@@ -324,7 +360,7 @@ class InventoryNote:
         for file_id, entry in files.items():
             if file_id not in under:
                 left |= {file_id} & root.keys()
-            elif entry.complete and entry.size:
+            elif entry.complete and entry.size is not None:
                 root[file_id] = entry.size
                 left.discard(file_id)
         self.in_root = {i: size for i, size in root.items() if i in self.foreign_ids}
@@ -566,9 +602,9 @@ def unrecorded_own(attempt: DownloadAttempt, recorded: Iterable[CloudFile],
     its manifest entry. ``recorded``: every file the ledger ever recorded of
     the attempt, wherever it is now; ``manifest``: the hash's, which the one
     the owner confirmed for the attempt goes before (a malformed one proves
-    nothing)."""
+    nothing). Nothing in a folder that is the owner's now is."""
     note = InventoryNote.read(attempt.problem_detail)
-    if not note.root_verified or not note.in_root:
+    if not note.root_verified or not note.in_root or note.folder_is_owners():
         return {}
     confirmed, theirs = owner_manifest(note, attempt.info_hash)
     if confirmed and theirs is None:

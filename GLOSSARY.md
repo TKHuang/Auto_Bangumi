@@ -111,7 +111,7 @@ A **Collection**'s file that may be of an episode whose **Standing** is lost, al
 _Avoid_: Protected file, kept file (one the **Owner** chose to keep)
 
 **Inbox leftover**:
-A file that stays in the **Inbox** after its **Download attempt** was given up, its card was deleted, or the **Owner** gave up trashing it, listed as it was last seen until it is trashed. A **Waiting release** shown with its episode is not one.
+A file that stays in the **Inbox** after its **Download attempt** was given up, its card was deleted, or the **Owner** gave up trashing it, listed as it was last seen until it is trashed or the **Owner** renames its download folder or takes that out of the **Inbox**. A **Waiting release** shown with its episode is not one.
 _Avoid_: Kept file (one the **Owner** chose to keep), orphan
 
 ### The file ledger

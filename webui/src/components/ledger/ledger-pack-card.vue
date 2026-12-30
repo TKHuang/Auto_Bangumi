@@ -79,8 +79,8 @@ const headline = computed(() => {
   }
   if (status === 'mismatched') return t('ledger.pack.title.mismatched', counts);
   if (status === 'downloading') {
-    // A queued download follows one the owner gave up.
-    const again = retried.value || props.pack.attempt_state === 'abandoned';
+    // A queued download follows one that ended.
+    const again = retried.value || props.pack.queued;
     return t(
       `ledger.pack.title.${again ? 'redownloading' : 'downloading'}`,
       counts
@@ -277,7 +277,9 @@ const options = computed<(Option & { best: boolean })[]>(() => {
     const list = lacking.value
       ? [againOption.value, dropOption.value]
       : [dropOption.value, againOption.value];
-    return list.map((o, i) => ({ ...o, best: i === 0 }));
+    return list
+      .filter((o) => props.pack.answers.includes(o.action))
+      .map((o, i) => ({ ...o, best: i === 0 }));
   }
   if (props.pack.status !== 'waiting' || filled.value.length > 0) return [];
   // Ticked episodes lead with what the owner picked; that is no suggestion.
@@ -382,7 +384,14 @@ const newestSent = computed(() =>
       </div>
     </header>
 
-    <label v-if="compact && trashInbox" class="lg-pack__check">
+    <p v-if="pack.busy" class="lg-file__meta" data-testid="pack-busy">
+      {{ $t('ledger.pack.busy') }}
+    </p>
+
+    <label
+      v-if="compact && trashInbox && options.length > 0"
+      class="lg-pack__check"
+    >
       <input
         type="checkbox"
         :checked="choice.trash"
@@ -409,7 +418,7 @@ const newestSent = computed(() =>
 
       <p v-if="downloading" class="lg-file__meta" data-testid="pack-running">
         {{
-          pack.attempt_state === 'abandoned'
+          pack.queued
             ? $t('ledger.pack.queued')
             : $t('ledger.pack.sent', {
                 n: pack.history.length,

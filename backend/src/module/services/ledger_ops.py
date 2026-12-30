@@ -145,7 +145,6 @@ from module.repositories.ledger import LedgerRepository, ledger_file
 from module.repositories.torrent import TorrentRepository
 from module.services.attempt_note import InventoryNote
 from module.services.downloader.cloud_drive import CloudDrive, DriveError
-from module.services.inbox import folder_gone
 from module.services.ledger_executor import (
     LedgerExecutor,
     LeftFile,
@@ -207,8 +206,17 @@ class Decision:
     """How many of them are decided and still on their way there."""
     stopped: int = 0
     """How many of them PikPak did not trash: their op waits for the owner."""
+    not_trashed: int = 0
+    """How many of them nothing takes away: they stay, or the owner has them."""
+    uncounted: int = 0
+    """How many other files a look found in the pack's download folders, which
+    no confirmation counted: they stay."""
+    folders_left: int = 0
+    """How many of those folders were left alone whole: the owner's now, or
+    their task still writes."""
     left: list[LeftFile] = field(default_factory=list)
-    """The files a PURGE or a REJECT the owner gave up did not trash."""
+    """The files a PURGE or a REJECT the owner gave up did not trash, once it
+    ended."""
 
     def json(self) -> dict[str, Any]:
         found = {
@@ -218,7 +226,7 @@ class Decision:
         }
         if self.followups:
             found["followups"] = self.followups
-        for name in ("trashed", "leaving", "stopped"):
+        for name in ("trashed", "leaving", "stopped", "not_trashed", "uncounted", "folders_left"):
             if count := getattr(self, name):
                 found[name] = count
         if self.left:
@@ -907,6 +915,7 @@ class LedgerOps:
     # Ops that stopped
 
     async def retry(self, op_id: int) -> Decision:
+        """Also the end of a deletion given up whose end was not saved."""
         return await self._owner_answer("retry", op_id, self.executor.retry)
 
     async def rollback(self, op_id: int) -> Decision:
@@ -921,17 +930,14 @@ class LedgerOps:
         it stopped, and its files stay waiting in New, never placed again. A
         take-back or the restore of an old swap just ends, nothing moved. A
         PURGE or a REJECT ends too: what it did not trash stays, and the answer
-        names it (``left``)."""
+        that ends it names it (``_ended``)."""
         action = "discard"
         async with downloader_lane():
             async with self._turn():
                 op = await self.repo.get_op(op_id)
             try:
                 if op is not None and rules_of(op).discard_skips:
-                    state, left = await self.executor.give_up(op_id)
-                    decision = await self.answer(action, op_id, state)
-                    decision.left = left
-                    return decision
+                    return await self._ended(action, op_id, await self.executor.give_up(op_id))
                 state = await self.executor.rollback(op_id, discard=True)
             except OwnerRefused as refused:
                 return Decision(action, Result.REFUSED, op_id=op_id, code=refused.code, detail=refused.detail)
@@ -1068,7 +1074,15 @@ class LedgerOps:
             state = await call(op_id)
         except OwnerRefused as refused:
             return Decision(action, Result.REFUSED, op_id=op_id, code=refused.code, detail=refused.detail)
-        return await self.answer(action, op_id, state)
+        return await self._ended(action, op_id, state)
+
+    async def _ended(self, action: str, op_id: int, state: Optional[OpState]) -> Decision:
+        """``answer``, with the files the owner gave up (``left``) of an op
+        that is over: one that is not may still be ended another way."""
+        decision = await self.answer(action, op_id, state)
+        if state is OpState.COMMITTED:
+            decision.left = await self.executor.left_of(op_id)
+        return decision
 
     async def retry_subtitles(self, slot_id: int) -> Decision:
         """The subtitles ``pending_subtitles`` finds for the slot's official
@@ -1154,10 +1168,11 @@ async def purgeable_files(session: AsyncSession, account_key: str, torrent_ids: 
 
 async def gone_folders(session: AsyncSession, attempt_ids: Collection[int]) -> set[int]:
     """Of ``attempt_ids``, those whose inbox folder is gone
-    (``inbox.folder_gone``): a file taken back would return into the trash."""
+    (``InventoryNote.folder_gone``): a file taken back would return into the
+    trash."""
     result = await session.execute(select(DownloadAttempt.id, DownloadAttempt.problem_detail)
                                    .where(DownloadAttempt.id.in_(set(attempt_ids))))
-    return {attempt_id for attempt_id, note in result.all() if folder_gone(InventoryNote.read(note))}
+    return {attempt_id for attempt_id, note in result.all() if InventoryNote.read(note).folder_gone()}
 
 
 def failed_subtitle_steps(slot_id: int) -> Select:

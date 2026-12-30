@@ -7,8 +7,9 @@ two or more episodes of its rule. Each shows one ``status``:
 * ``incomplete`` — fewer files arrived than the manifest promises and the
   newest attempt has a problem; ``mismatched`` — as many arrived, but they do
   not match the manifest. The owner keeps what plays or downloads it again.
-* ``downloading`` — a download started again (or one with a problem whose
-  task still runs): nothing to decide.
+* ``downloading`` — a download started again, or queued for it
+  (``Pack.queued``), or one with a problem whose task still runs: nothing to
+  decide.
 * ``waiting`` — the newest attempt is complete and at least one episode that
   already has a video waits for the owner.
 * ``unwanted`` — the owner does not want it (the torrent is excluded) and no
@@ -17,6 +18,10 @@ two or more episodes of its rule. Each shows one ``status``:
 A pack with none of these is left to the episode views. ``services/ledger_center``
 hides a pack's attempt and its waiting releases from those views, and
 ``services/pack_actions`` acts on them.
+
+While an unfinished op holds a file or an episode of the pack (``Pack.ops``) no
+answer decides about all of it, and only a replace of its other episodes is
+offered.
 
 Which answers a pack takes (``ANSWERS``), what is known of the video an episode
 plays now (``Standing``) and which files no answer trashes (``PackFile.held``)
@@ -70,7 +75,7 @@ from module.domain.models.torrent import Torrent, TorrentState
 from module.domain.parser.analyser.bangumi_parser import BangumiParser
 from module.domain.torrent_manifest import Manifest, ManifestFile
 from module.repositories.batching import in_chunks
-from module.repositories.ledger import ledger_file
+from module.repositories.ledger import LedgerRepository, ledger_file
 from module.services.attempt_note import (
     InventoryNote,
     inbox_foreign,
@@ -230,6 +235,9 @@ class Pack:
     """Every file known in the inbox, of every download, the held ones too: an
     answer names one that a page read before it was held counted."""
     history: list[dict[str, Any]]
+    ops: list[int] = field(default_factory=list)
+    """The unfinished ops that hold a file of it, or an episode it has a
+    version of."""
 
     @property
     def attempt(self) -> DownloadAttempt:
@@ -238,9 +246,15 @@ class Pack:
 
     @property
     def answers(self) -> list[PackAction]:
-        """The answers it takes now: a replace only while an episode is replaceable."""
+        """The answers it takes now: a replace, which answers episode by
+        episode, only while one is replaceable; any other, which decides about
+        the whole pack, only while no op holds some of it."""
         return [a for a in ANSWERS[self.status]
-                if a is not PackAction.REPLACE or any(e.replaceable for e in self.episodes)]
+                if (any(e.replaceable for e in self.episodes) if a is PackAction.REPLACE else not self.ops)]
+
+    @property
+    def queued(self) -> bool:
+        return _queued(self.torrent, self.attempt)
 
     def trashes(self, counted: Collection[str], picked: Optional[Collection[int]] = None) -> list[PackFile]:
         """The files an answer puts in the trash, of the ones its confirmation
@@ -265,6 +279,7 @@ class Pack:
             "bangumi_id": self.bangumi.id, "series_id": self.series.id, "season": self.bangumi.season,
             "title": self.series.canonical_title or self.bangumi.title,
             "status": self.status, "answers": [a.value for a in self.answers],
+            "busy": bool(self.ops), "queued": self.queued,
             "attempt_id": self.attempt.id, "attempt_state": state.value,
             "group_name": BangumiParser().parse(self.torrent.name).group or self.bangumi.group_name,
             "codec": codec_label(self.torrent.name, *(e.rel_path for e in self.manifest)),
@@ -362,15 +377,23 @@ def _received(attempt: DownloadAttempt, files: list[CloudFile], promised: int) -
     return min(promised, len(_recorded(files)) + len(_unmatched(InventoryNote.read(attempt.problem_detail))))
 
 
+def _queued(torrent: Torrent, newest: DownloadAttempt) -> bool:
+    """Waiting to be sent again after its ``newest`` download ended."""
+    return (torrent.state != TorrentState.EXCLUDED and not torrent.downloaded
+            and AttemptState(newest.state) in (AttemptState.ABANDONED, AttemptState.COMPLETE, AttemptState.LEGACY))
+
+
 def _status(torrent: Torrent, attempts: list[DownloadAttempt], files: dict[int, list[CloudFile]],
             episodes: list[PackEpisode], received: int, promised: int) -> Optional[str]:
     newest = attempts[-1]
     if torrent.state == TorrentState.EXCLUDED:
         used = any(Placement(f.placement) in _LIBRARY for a in attempts for f in files[a.id])
         return None if used else "unwanted"
+    if _queued(torrent, newest):
+        return "downloading"
     state = AttemptState(newest.state)
     if state is AttemptState.ABANDONED:
-        return None if torrent.downloaded else "downloading"
+        return None
     if state is AttemptState.SUBMITTING or still_running(newest):
         return "downloading" if len(attempts) > 1 or newest.problem is not None else None
     if state is AttemptState.COMPLETE:
@@ -445,18 +468,19 @@ async def packs(session: AsyncSession) -> list[Pack]:
         if view is not None and bind_choice(view["audit"])[1] == "no_file":
             lost_keys[series_id, season].add(key)
 
+    ops = await LedgerRepository(session).ops_by_torrent([torrent.id for torrent, *_ in found])
     packs_found = []
     for torrent, bangumi, show, entries, episodes in found:
         rows = attempts[torrent.id]
         videos = {e.file_index: e.size for e in entries if FileKind(e.kind) in _VIDEOS}
         newest = rows[-1]
         manifest = torrent_manifest(newest.info_hash, entries)
-        # A download queued again has nothing yet; the one given up is history.
-        queued = AttemptState(newest.state) is AttemptState.ABANDONED
-        known = {} if queued else torrent_entries(newest, files[newest.id], {}, manifest)
+        # A download queued again has nothing yet; the one before is history.
+        ended = _queued(torrent, newest) or AttemptState(newest.state) is AttemptState.ABANDONED
+        known = {} if ended else torrent_entries(newest, files[newest.id], {}, manifest)
         recorded = {known[f.file_id] for f in files[newest.id] if f.file_id in known and FileKind(f.kind) in _VIDEOS}
-        complete = AttemptState(newest.state) is AttemptState.COMPLETE
-        unmatched = [] if queued else _unmatched(InventoryNote.read(newest.problem_detail))
+        complete = not ended and AttemptState(newest.state) is AttemptState.COMPLETE
+        unmatched = [] if ended else _unmatched(InventoryNote.read(newest.problem_detail))
         guessed = guess_by_size({i: s for i, s in videos.items() if i not in recorded},
                                 [size for _, size in unmatched])
         sizes = {e.file_index: e for e in entries}
@@ -470,7 +494,7 @@ async def packs(session: AsyncSession) -> list[Pack]:
             if episode.slot is not None:
                 _fill_slot(episode, episode.slot, torrent, newest, members[episode.slot.id], member_files, member_torrents,
                            orphan_officials.get(episode.slot.id), bindings.get(episode.slot.id))
-        count = 0 if queued else _received(newest, files[newest.id], len(videos))
+        count = 0 if ended else _received(newest, files[newest.id], len(videos))
         status = _status(torrent, rows, files, episodes, count, len(videos))
         if status is None:
             continue
@@ -481,7 +505,7 @@ async def packs(session: AsyncSession) -> list[Pack]:
         packs_found.append(Pack(
             torrent, bangumi, show, rows, status, episodes, count, len(videos), entries,
             [{"name": f.seen_name or posixpath.basename(f.source_rel_path or ""), "size": f.size}
-             for f in ([] if queued else files[newest.id]) if FileKind(f.kind) in _VIDEOS]
+             for f in ([] if ended else files[newest.id]) if FileKind(f.kind) in _VIDEOS]
             + [{"name": path, "size": size} for path, size in (() if complete else unmatched)],
             _inbox(rows, files, episodes, members, member_files, manifest, by_entry, held),
             [{"number": n, "attempt_id": a.id, "state": AttemptState(a.state).value,
@@ -490,6 +514,7 @@ async def packs(session: AsyncSession) -> list[Pack]:
               "received": _received(a, files[a.id], len(videos)), "promised": len(videos),
               "refused": refusal(a, given_up=True) is not None}
              for n, a in enumerate(rows, start=1)],
+            sorted(ops.get(torrent.id, ())),
         ))
     return packs_found
 
@@ -548,8 +573,9 @@ def _inbox(attempts: list[DownloadAttempt], files: dict[int, list[CloudFile]], e
     """The pack's files in the inbox, as far as the ledger knows: of an
     unfinished download every file it recorded there and the others that are
     its own (``unrecorded_own``); of a finished one each waiting or kept video,
-    with the subtitles its reject takes (``LedgerOps.reject``). ``slots``: the
-    slot of each manifest entry; ``held_entries``: ``_held_entries``."""
+    with the subtitles its reject takes (``LedgerOps.reject``); of neither one
+    an op holds. ``slots``: the slot of each manifest entry;
+    ``held_entries``: ``_held_entries``."""
     found: list[PackFile] = []
     for attempt in attempts:
         if AttemptState(attempt.state) is not AttemptState.COMPLETE:
@@ -571,7 +597,7 @@ def _inbox(attempts: list[DownloadAttempt], files: dict[int, list[CloudFile]], e
         slot_id, wanted = episode.slot.id, (episode.member_id, *episode.others)
         cuts: dict[int, list[tuple[SlotMember, CloudFile]]] = defaultdict(list)
         for m in members[slot_id]:
-            if m.id in wanted:
+            if m.id in wanted and member_files[m.file_ref].op_id is None:
                 cuts[member_files[m.file_ref].attempt_id].append((m, member_files[m.file_ref]))
         for attempt_id, videos in cuts.items():
             taken = any(m.id == episode.member_id for m, _ in videos)

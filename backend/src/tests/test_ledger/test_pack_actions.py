@@ -88,7 +88,8 @@ async def test_a_folder_not_proven_to_be_this_download_is_left_and_said(ow):
 
     reply = await ow.one("drop", await ow.the_pack())
 
-    assert (reply.result.value, reply.code) == ("needs_owner", "files_left")
+    assert (reply.result.value, reply.code, reply.not_trashed, reply.folders_left) == (
+        "needs_owner", "not_trashed", 1, 1)
     assert await ow.excluded(torrent.id)
     assert "renamed" in reply.detail
     assert not (await _root(ow, attempt_id)).trashed
@@ -302,7 +303,8 @@ async def test_the_folder_of_a_download_that_still_runs_is_left(ow, woken, empti
 
     reply = await ow.one("drop", await ow.the_pack())
 
-    assert (reply.result.value, reply.code) == ("needs_owner", "files_left")
+    assert (reply.result.value, reply.code) == ("needs_owner", "files_left" if emptied else "not_trashed")
+    assert (reply.not_trashed, reply.folders_left) == (len(held), 1)
     assert f"a/{first}: its task still runs" in reply.detail
     assert [e.file_id for _, e in (await ow.drive.walk(folder)).files()] == held
 
@@ -1332,7 +1334,7 @@ async def test_a_stopped_pack_keeps_the_counted_file_of_an_episode_whose_old_vid
 
     (reply,) = await ow.decide(_counting_all(pack))
 
-    assert (reply.result.value, reply.code, reply.trashed) == ("needs_owner", "files_left", 1)
+    assert (reply.result.value, reply.code, reply.trashed, reply.not_trashed) == ("needs_owner", "not_trashed", 1, 1)
     assert episode_file(2) in reply.detail and episode_file(1) not in reply.detail
     assert (await ow.drive.stat(ids[old[1].slot_id])).seen is Seen.TRASHED
     assert (await ow.drive.stat(ids[old[2].slot_id])).seen is Seen.LIVE
@@ -1365,7 +1367,8 @@ async def test_a_dropped_pack_keeps_every_file_that_may_be_of_a_lost_episode(ow,
 
     (reply,) = await ow.decide(_counting_all(pack))
 
-    assert (reply.result.value, reply.code, reply.trashed) == ("needs_owner", "files_left", 2)
+    assert (reply.result.value, reply.code, reply.trashed) == ("needs_owner", "not_trashed", 2)
+    assert (reply.not_trashed, reply.uncounted) == (len(copies), 0)
     assert {(await ow.drive.stat(ids[name])).seen for name in copies} == {Seen.LIVE}
 
 

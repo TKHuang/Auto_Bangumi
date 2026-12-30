@@ -1,4 +1,6 @@
 // @vitest-environment jsdom
+import { readFileSync } from 'node:fs';
+import { resolve } from 'node:path';
 import { defineComponent, h } from 'vue';
 import { flushPromises, mount } from '@vue/test-utils';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
@@ -160,6 +162,55 @@ describe('a stopped deletion of a card’s files', () => {
   );
 });
 
+describe('a deletion whose end the database did not save', () => {
+  const LEFT = [
+    { name: 'E03.mkv', folder: '/番/S1', read: true, may_go: false },
+  ];
+
+  async function given(reply: Partial<LedgerDecision>) {
+    const page = await opened({ ops: [stoppedDeletion('ledger_write_lost')] });
+    await page.press('op-discard');
+    await page.press('ledger-batch-apply');
+    answers({ op_id: 70, ...reply });
+    await page.press('ledger-confirm-send');
+    return page.at('ledger-results').text();
+  }
+
+  it('is not said to have ended', async () => {
+    const said = await given({
+      action: 'discard',
+      result: 'needs_owner',
+      status: false,
+      code: 'ledger_write_lost',
+      left: LEFT,
+    });
+    expect(said).toContain('不算完成');
+    expect(said).not.toContain('这次删除已结束');
+  });
+
+  it('names what stays once a retry ends it', async () => {
+    const said = await given({ action: 'retry', result: 'done', left: LEFT });
+    expect(said).toContain('这次删除已结束');
+    expect(said).toContain('E03.mkv：在 /番/S1。');
+  });
+});
+
+describe('a request whose answer was lost', () => {
+  it.each(['zh-CN', 'en'] as const)(
+    'is said to be sent, never accepted (%s)',
+    (lang) => {
+      const { ledger } = JSON.parse(
+        readFileSync(resolve(process.cwd(), `src/i18n/${lang}.json`), 'utf8')
+      );
+      const { purge_body, take_back_body } = ledger.unconfirmed;
+      for (const said of [purge_body, take_back_body]) {
+        expect(said).not.toMatch(/accepted|接受/);
+        expect(said).toMatch(/was sent|已经送出/);
+      }
+    }
+  );
+});
+
 /** A reject of a waiting release PikPak did not carry out. */
 function stoppedReject(error_code: string): WaitingOp {
   const op = stoppedDeletion(error_code);
@@ -298,14 +349,17 @@ describe('a removed download whose files nothing proves its own', () => {
 
 it('says that giving a download up did not trash a file the owner moved', async () => {
   const page = await opened({ attempts: [unproven()] });
-  answers({ action: 'abandon', result: 'needs_owner', code: 'not_trashed' });
+  answers({
+    action: 'abandon',
+    result: 'needs_owner',
+    code: 'not_trashed',
+    not_trashed: 1,
+  });
   await page.press('attempt-abandon');
   await page.press('ledger-batch-apply');
   await page.press('ledger-confirm-send');
 
-  expect(page.at('ledger-results').text()).toContain(
-    '不是每个文件都丢进了回收站'
-  );
+  expect(page.at('ledger-results').text()).toContain('有 1 个没有丢进回收站');
 });
 
 it('never says an inbox file it did not trash is gone', async () => {
@@ -331,12 +385,17 @@ it('never says an inbox file it did not trash is gone', async () => {
     ],
     'shelf'
   );
-  answers({ action: 'trash', result: 'needs_owner', code: 'not_trashed' });
+  answers({
+    action: 'trash',
+    result: 'needs_owner',
+    code: 'not_trashed',
+    not_trashed: 1,
+  });
   await page.press('leftover-trash');
   await page.press('leftover-confirm-send');
 
   const said = page.at('leftover-40').text();
-  expect(said).toContain('不是每个文件都丢进了回收站');
+  expect(said).toContain('有 1 个没有丢进回收站');
   expect(said).not.toContain('没有丢任何文件');
 });
 

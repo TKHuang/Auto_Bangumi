@@ -12,7 +12,9 @@ files in such a download's folder that are not the download's
 (``attempt_note.unrecorded_own``) are listed as the owner's (``yours``), and so
 is a file whose PURGE or REJECT the owner gave up while it was in the inbox
 (``given_up``, ``LedgerExecutor.give_up``), until the folder is gone:
-AutoBangumi trashes none of them.
+AutoBangumi trashes none of them. A folder the owner renamed or moved out of the
+inbox is theirs, and none of its files is listed
+(``InventoryNote.folder_is_owners``).
 
 ``InboxLeftovers.trash`` puts chosen leftovers of one download in the trash. The
 download's folder is read first (``services/inbox_survey.py``), by the same
@@ -23,12 +25,13 @@ now and on every tick (``services/download_removal.py``).
 ``InboxLeftovers.look_over`` is the tick's. An answer that trashes nothing waits
 for no read, and a download may write on after it was given up. So each download
 given up is looked at, again and again, until one look read its whole folder
-after its task stopped, or found the folder gone: then nothing it left behind is
-on no page.
+after its task stopped, or found the folder gone or the owner's: then nothing it
+left behind is on no page.
 
 ``outcome`` says, of chosen files, what the ledger decided and how far it got.
-Every answer that trashes chosen files is worded from it (``Outcome.answer``):
-one that was not trashed is named, never counted as done.
+Every answer that trashes chosen files is worded from it (``Outcome.told``):
+each thing that happened is counted there and the page words every count, so
+no fact hides another. One that was not trashed is named, never counted as done.
 """
 
 from __future__ import annotations
@@ -85,8 +88,8 @@ from module.services.attempt_note import (
 )
 from module.services.download_removal import finish_ops
 from module.services.downloader.cloud_drive import DriveError
-from module.services.inbox import InboxService, folder_gone
-from module.services.inbox_survey import Unsure, survey, take_in
+from module.services.inbox import InboxService
+from module.services.inbox_survey import Survey, Unsure, survey, take_in
 from module.services.ledger_ops import Decision, LedgerOps, Result
 from module.services.pack_view import (
     PackFile,
@@ -165,6 +168,9 @@ async def leftovers(session: AsyncSession, *, account_key: Optional[str], inbox_
     for chunk in in_chunks({f.file_id for _, f in unrecorded if f.file_id is not None}):
         known |= set((await session.execute(select(CloudFile.file_id).where(CloudFile.file_id.in_(chunk)))).scalars())
     unrecorded = [(attempt, file) for attempt, file in unrecorded if file.file_id not in known]
+    # A release taken back into a folder the owner had taken before.
+    rows = [(row, attempt) for row, attempt in rows
+            if not InventoryNote.read(attempt.problem_detail).folder_is_owners()]
     let_go = await _given_up(session, *mine)
     if not rows and not unrecorded and not let_go:
         return []
@@ -217,7 +223,7 @@ async def leftovers(session: AsyncSession, *, account_key: Optional[str], inbox_
 async def _given_up(session: AsyncSession, *where: ColumnElement[bool]) -> list[tuple[CloudFile, DownloadAttempt]]:
     """The inbox files whose PURGE or REJECT the owner gave up, each with its
     attempt: those last read in the folder the op found them in, not where the
-    owner took them since; none once the attempt's folder is gone."""
+    owner took them since; none once the attempt's folder is gone or theirs."""
     rows = await session.execute(
         select(CloudFile, DownloadAttempt, LedgerOp, LedgerStep.scope)
         .join(DownloadAttempt, DownloadAttempt.id == CloudFile.attempt_id)
@@ -230,13 +236,18 @@ async def _given_up(session: AsyncSession, *where: ColumnElement[bool]) -> list[
         .execution_options(populate_existing=True))
     return [(row, attempt) for row, attempt, op, scope in rows.all()
             if rules_of(op).trashed_from(op, PurgeScope.read(scope)) is Placement.INBOX
-            and not folder_gone(InventoryNote.read(attempt.problem_detail))]
+            and not _folder_left(attempt)]
 
 
 def _unrecorded(attempt: DownloadAttempt) -> list[PackFile]:
     """The files of a given-up download's folder the ledger does not hold;
-    none once its folder is gone."""
-    return [] if folder_gone(InventoryNote.read(attempt.problem_detail)) else seen_files(attempt, ())
+    none once its folder is gone or the owner's."""
+    return [] if _folder_left(attempt) else seen_files(attempt, ())
+
+
+def _folder_left(attempt: DownloadAttempt) -> bool:
+    note = InventoryNote.read(attempt.problem_detail)
+    return note.folder_gone() or note.folder_is_owners()
 
 
 def _episode(entry: Optional[ManifestFile], release: str, offset: int) -> Optional[str]:
@@ -266,27 +277,52 @@ class Outcome:
     gave its trash up."""
     unknown: set[str] = field(default_factory=set)
     """Those the ledger does not hold."""
+    uncounted: list[str] = field(default_factory=list)
+    """Besides the chosen files: the path of each other one a look found in
+    the folders, which nothing takes away either (``saw``)."""
+    folders: list[str] = field(default_factory=list)
+    """Each folder nothing may be trashed in, and why (``saw``)."""
+
+    def saw(self, surveys: Iterable[Survey], chosen: Collection[str]) -> None:
+        """What the looks at the folders found besides the ``chosen`` files."""
+        for s in surveys:
+            if s.untouchable:
+                self.folders.append(f"a/{s.attempt_id}: {s.untouchable}")
+            else:
+                self.uncounted += [path for file_id, (path, _) in s.files.items() if file_id not in chosen]
+                self.uncounted += [f.path for f in s.unread if f.file_id not in chosen]
 
     @property
     def result(self) -> tuple[Result, Optional[str]]:
-        """``done`` only when every one is trashed, gone or on its way;
-        ``needs_owner`` ``trash_stopped`` when an op of theirs waits for the
-        owner, ``not_trashed`` when one stays or is the owner's (``named``)."""
-        if self.stopped:
-            return Result.NEEDS_OWNER, "trash_stopped"
-        return (Result.NEEDS_OWNER, "not_trashed") if self.stays or self.taken else (Result.DONE, None)
+        """``done`` only when every one is trashed, gone or on its way and
+        nothing else stays. Else ``needs_owner`` with the code of what matters
+        most: ``trash_stopped`` when an op of theirs waits for the owner,
+        ``not_trashed`` when one stays or is the owner's, ``files_left`` when
+        only something besides them stays."""
+        for code, some in (("trash_stopped", self.stopped), ("not_trashed", self.stays or self.taken),
+                           ("files_left", self.uncounted or self.folders)):
+            if some:
+                return Result.NEEDS_OWNER, code
+        return Result.DONE, None
 
     @property
     def named(self) -> str:
-        """In words, each one not trashed; "" when none is."""
-        return "; ".join(f"{why}: {', '.join(sorted(files.values()))}" for why, files in (
-            ("not trashed", self.stays), ("moved or kept by you, not trashed", self.taken)) if files)
+        """In words, each one not trashed and what else stays; "" when none does."""
+        return "; ".join([*(f"{why}: {', '.join(sorted(files))}" for why, files in (
+            ("not trashed", self.stays.values()), ("moved or kept by you, not trashed", self.taken.values()),
+            ("not counted, left alone", self.uncounted)) if files), *self.folders])
+
+    def told(self, decision: Decision) -> Decision:
+        """``decision`` with how many files each fact is about."""
+        decision.trashed, decision.leaving, decision.stopped = self.trashed, self.leaving, self.stopped
+        decision.not_trashed = len(self.stays) + len(self.taken)
+        decision.uncounted, decision.folders_left = len(self.uncounted), len(self.folders)
+        return decision
 
     def answer(self, action: str, op_id: Optional[int] = None) -> Decision:
         """The answer of an action that did nothing but trash them."""
         result, code = self.result
-        return Decision(action, result, code=code, detail=self.named, op_id=op_id, trashed=self.trashed,
-                        leaving=self.leaving, stopped=self.stopped)
+        return self.told(Decision(action, result, code=code, detail=self.named, op_id=op_id))
 
 
 async def outcome(session: AsyncSession, account_key: str, file_ids: Collection[str]) -> Outcome:
@@ -425,7 +461,7 @@ class InboxLeftovers:
                     [AttemptState.ABANDONED], account_key=self.account_key):
                 note = InventoryNote.read(attempt.problem_detail)
                 at = moment(note.look_at)
-                if attempt.inbox_folder_id and not note.looked_over and not folder_gone(note) and (
+                if attempt.inbox_folder_id and not note.looked_over and not _folder_left(attempt) and (
                         at is None or at <= now):
                     due.append((at is not None, at or now, attempt.id))
         for _, _, attempt_id in sorted(due)[:limit]:
@@ -445,6 +481,6 @@ class InboxLeftovers:
         async with self._turn():
             note = await take_in(self.session, seen)
             # Read after its task stopped: what the folder holds is all there will be.
-            note.looked_over = stopped and seen.full
+            note.looked_over = seen.full and (stopped or seen.theirs)
             note.look_at = None if note.looked_over else (utc(self.inbox.now_fn()) + LOOK_AGAIN).isoformat()
             attempt.problem_detail = note.text()

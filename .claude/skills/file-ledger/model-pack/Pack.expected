@@ -8,6 +8,10 @@ LeftIsListed pass
 OwedGoesOn pass
 NeverStuck pass
 UsedIsWanted pass
+WaitsForOps pass
+QueuedIsShown pass
+MovedIsLetGo pass
+OwnIsNotTheirs pass
 NeverDroppedClean fail
 NeverLeftSomething fail
 NeverRequeued fail
@@ -21,3 +25,5 @@ NeverKeptUnderRoot fail
 NeverSparedKept fail
 NeverTrashedCopy fail
 NeverSaidLeft fail
+NeverLetGo fail
+NeverQueuedComplete fail

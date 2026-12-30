@@ -1012,6 +1012,26 @@ export const KNOWN_PROBLEMS: ReadonlySet<string> = new Set([
   'waiting_listing',
 ]);
 
+/**
+ * How many files each thing happened to, in the order the owner needs them.
+ * An answer may say several at once; its code names only the first.
+ */
+const TRASH_FACTS = [
+  'stopped',
+  'not_trashed',
+  'uncounted',
+  'folders_left',
+  'trashed',
+  'leaving',
+] as const;
+
+/** The codes that only name one of the facts. */
+export const FACT_CODES: Readonly<Record<string, true>> = {
+  trash_stopped: true,
+  not_trashed: true,
+  files_left: true,
+};
+
 /** What stops the trash of an inbox leftover, in words of its own. */
 const LEFTOVER_CODES: Readonly<Record<string, true>> = {
   changed: true,
@@ -1019,10 +1039,8 @@ const LEFTOVER_CODES: Readonly<Record<string, true>> = {
   folder_untouchable: true,
   not_found: true,
   not_ours: true,
-  not_trashed: true,
   op_in_flight: true,
   task_unlisted: true,
-  trash_stopped: true,
 };
 
 type Translate = (key: string, values?: Record<string, unknown>) => string;
@@ -1040,26 +1058,28 @@ function problemText(t: Translate, code: string) {
     : t('ledger.problem.unknown', { code: code || '—' });
 }
 
+/** Every fact an answer that trashes files counts, one sentence each. */
+export function trashFacts(reply: LedgerDecision, t: Translate): string[] {
+  return TRASH_FACTS.filter((fact) => reply[fact]).map((fact) =>
+    t(`ledger.trash.${fact}`, { n: reply[fact] })
+  );
+}
+
 /**
  * What an answer did to the files it put in the trash: chosen inbox leftovers,
  * or what a download the owner removed already had brought.
  */
 function explainTrash(reply: LedgerDecision, t: Translate): string {
   const code = reply.code ?? '';
-  const said = [
-    ...(LEFTOVER_CODES[code]
-      ? [t(`ledger.leftover.code.${code}`, { n: reply.stopped ?? 0 })]
-      : code
-        ? [codeText(t, code)]
-        : []),
-    ...(reply.trashed
-      ? [t('ledger.leftover.done.trashed', { n: reply.trashed })]
-      : []),
-    ...(reply.leaving
-      ? [t('ledger.leftover.done.leaving', { n: reply.leaving })]
-      : []),
-  ];
-  return said.join(' ') || t('ledger.leftover.done.left');
+  const why = LEFTOVER_CODES[code]
+    ? [t(`ledger.leftover.code.${code}`)]
+    : code && !FACT_CODES[code]
+      ? [codeText(t, code)]
+      : [];
+  return (
+    [...why, ...trashFacts(reply, t)].join(' ') ||
+    t('ledger.leftover.done.left')
+  );
 }
 
 /** The files a given-up deletion left to the owner, each with its place. */
@@ -1086,16 +1106,12 @@ export function explainDecision(
     purpose = null,
   }: { heldInRecovery?: boolean; purpose?: OpPurpose | null } = {}
 ): string {
-  if (
-    reply.action === 'trash' ||
-    reply.code === 'not_trashed' ||
-    reply.trashed ||
-    reply.leaving ||
-    reply.stopped
-  ) {
+  if (reply.action === 'trash' || TRASH_FACTS.some((fact) => reply[fact])) {
     return explainTrash(reply, t);
   }
-  if (reply.left) return t('ledger.left.title', { n: reply.left.length });
+  if (reply.result === 'done' && reply.left) {
+    return t('ledger.left.title', { n: reply.left.length });
+  }
   const fill = reply.action === 'legacy_fill' || reply.action === 'fill';
   if (reply.action === 'retry' && reply.code === 'write_unconfirmed') {
     return t('ledger.reply.still_unconfirmed');

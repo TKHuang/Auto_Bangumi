@@ -57,7 +57,8 @@ What a submit's answer allows:
   task missing from it may be My Pack's or the owner's. An attempt that
   fails with a task it never proved its own lets go of the task and root
   (``dropped_task``, ``dropped_root``: kept in the note for the owner to
-  compare, nothing more);
+  compare). Only a root nothing read outside the folder still proves them,
+  once a look reads it there (``InventoryNote.named_root``);
 * ``SubmitRefused('duplicate')``: forget the tasks of finished attempts of
   the hash that still hold a task they proved their own (``_forgettable``,
   whatever their problem; ``delete_files`` is always false) and, when the
@@ -226,8 +227,10 @@ a message of a failure before the send); any other, an empty ``submit`` of an
 older note included, is never cleaned. It marks ``folder_trashed_at`` before
 the trash and reads the folder back trashed or gone before the note says
 ``folder_cleanup``; until then a pass only reads it again. A folder the
-owner already trashed or deleted, renamed, or moved out of ``<inbox>/a``,
-ends the cleanup too, untouched. Each attempt's progress (``folder_empty_at``,
+owner already trashed or deleted ends the cleanup too, untouched, and so does
+one they renamed or moved out of ``<inbox>/a``: it is theirs from then on
+(``InventoryNote.folder_is_owners``), with every file nothing places any more
+(``leave_folder_to_owner``). Each attempt's progress (``folder_empty_at``,
 ``folder_check_at``) is in its note, so a folder is looked at again only
 when due.
 
@@ -245,6 +248,7 @@ from datetime import datetime, timedelta, timezone
 from functools import partial
 from typing import Optional
 
+from sqlalchemy import select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from module.concurrency.mutation import downloader_lane, serialized
@@ -260,7 +264,7 @@ from module.domain.ledger_states import (
     Seen,
 )
 from module.domain.media_types import file_kind, known_extension, video_mime, weak_mime
-from module.domain.models.ledger import DownloadAttempt
+from module.domain.models.ledger import CloudFile, DownloadAttempt
 from module.domain.models.torrent import Torrent, TorrentState
 from module.domain.torrent_manifest import (
     Manifest,
@@ -275,7 +279,12 @@ from module.repositories.torrent import TorrentRepository
 from module.services.attempt_note import (
     COMPLETED_TASK,
     DUPLICATE_HINT,
+    FOLDER_GONE,
+    FOLDER_RELOCATED,
+    FOLDER_RENAMED,
+    FOLDER_TRASHED,
     NOT_SENT,
+    OUTSIDE_FOLDER,
     SENDING,
     SUBMIT_OUTCOME_UNKNOWN,
     SUBMIT_REFUSED,
@@ -287,6 +296,7 @@ from module.services.attempt_note import (
     TASK_STILL_RUNS,
     TASK_UNLISTED,
     TASK_UNREADABLE,
+    THE_OWNERS,
     THROTTLED_AFTER_RETRY,
     UNCERTAIN,
     InventoryNote,
@@ -342,27 +352,32 @@ DRIVE_ROOT_IDS = frozenset({"", None})
 
 IN_INBOX = "in_inbox"
 PLACE_UNKNOWN = "place_unknown"
-FOLDER_GONE = "inbox_folder_gone"
-FOLDER_RELOCATED = "inbox_folder_relocated"
-FOLDER_RENAMED = "inbox_folder_renamed"
-TRASHED = "trashed"
 SEND_UNKNOWN = "send_outcome_unknown"
 """A failed or abandoned attempt with no task whose note does not prove it
 was never sent (``InventoryNote.never_sent``): a task PikPak may still run
 could write into its folder, so it is never cleaned."""
 TASK_NOT_VISIBLE = "task_not_visible"
 TASK_WRITES = "task_running"
-CLEANUP_ENDS = frozenset({TRASHED, FOLDER_GONE, FOLDER_RELOCATED, FOLDER_RENAMED, SEND_UNKNOWN})
+CLEANUP_ENDS = frozenset({FOLDER_GONE, *THE_OWNERS, SEND_UNKNOWN})
 CLEANUP_WAITS = frozenset({PLACE_UNKNOWN, LISTING_INCOMPLETE, FILE_NOT_VISIBLE, TASK_NOT_VISIBLE})
 """Reasons that say nothing of the folder: look again in ``CLEANUP_RETRY``,
 keeping the first empty listing."""
 CHECKS_STOPPED = "no automatic check until the owner checks again"
 
 
-def folder_gone(note: InventoryNote) -> bool:
-    """Whether the attempt's inbox folder is gone: the cleanup trashed it (or
-    sent the trash and has not read it back), or read it already gone."""
-    return note.folder_trashed_at is not None or note.folder_cleanup in (TRASHED, FOLDER_GONE)
+async def leave_folder_to_owner(session: AsyncSession, attempt_id: int) -> None:
+    """Inside the turn that notes a finished download's folder is the owner's
+    (``InventoryNote.end_folder``): AutoBangumi lets go of every file it still
+    had there and no op holds, each as it was last seen. Of a complete
+    download with its torrent it keeps them: a release may still wait under
+    its episode, and a move takes it by its ID wherever its folder is called."""
+    await session.execute(
+        update(CloudFile)
+        .where(CloudFile.placement == Placement.INBOX, CloudFile.op_id.is_(None), CloudFile.attempt_id.in_(
+            select(DownloadAttempt.id).where(
+                DownloadAttempt.id == attempt_id,
+                (DownloadAttempt.state != AttemptState.COMPLETE) | DownloadAttempt.torrent_id.is_(None))))
+        .values(placement=Placement.GONE).execution_options(synchronize_session=False))
 
 
 def _now() -> datetime:
@@ -374,8 +389,9 @@ async def folder_place(drive: CloudDrive, inbox: str, folder_id: str, attempt_id
     and every folder above it read live and the chain is ``<inbox>/a``;
     ``place_unknown`` when a read said nothing; else ``inbox_folder_gone``
     or ``inbox_folder_relocated`` (the owner moved it out of the inbox).
-    ``attempt_id``, asked before anything of the folder is trashed: one in
-    the inbox under another name than AutoBangumi gave it is the owner's now
+    ``attempt_id``, asked before anything of the folder is trashed, and of a
+    download given up before anything in it is recorded: one in the inbox
+    under another name than AutoBangumi gave it is the owner's now
     (``inbox_folder_renamed``)."""
     found = await drive.stat(folder_id)
     if found.seen is Seen.NOT_VISIBLE:
@@ -1018,7 +1034,7 @@ class InboxService:
             place = await self._root_place(task, folder_id)
         if owner_id is None and place is False:
             note = InventoryNote(message=f"the drive answered task {task.task_id} whose root file "
-                                         f"{task.root_file_id} is outside the attempt's folder",
+                                         f"{task.root_file_id} is {OUTSIDE_FOLDER}",
                                  dropped_task=task.task_id, dropped_root=task.root_file_id)
             async with self._turn():
                 await self._fail_unsent(attempt_id, AttemptProblem.UNMATCHED_FILES, note)
@@ -1280,16 +1296,15 @@ class InboxService:
                                             f"root_relocated: the task's root file {root} left the attempt's folder")
                 if under is False:
                     return await self._fail(attempt, AttemptProblem.UNMATCHED_FILES,
-                                            f"the task's root file {root} is outside the attempt's folder",
-                                            drop_task=True)
+                                            f"the task's root file {root} is {OUTSIDE_FOLDER}", drop_task=True)
                 if under is True:
                     attempt = await self._verified(attempt)
                     verified = True
             elif (found.seen is Seen.TRASHED and not verified and found.entry is not None
                   and found.entry.parent_id != folder_id):
                 return await self._fail(attempt, AttemptProblem.UNMATCHED_FILES,
-                                        f"the task's root file {root} is in the recycle bin from outside the "
-                                        f"attempt's folder", drop_task=True)
+                                        f"the task's root file {root} is in the recycle bin from {OUTSIDE_FOLDER}",
+                                        drop_task=True)
         ready = None
         if task is None and under is True:
             ready = await self._ready(attempt, found.entry, finished=False)
@@ -2022,11 +2037,12 @@ class InboxService:
     async def check_empty_inbox_folder(self, attempt_id: int, *,
                                        first_empty_at: Optional[datetime] = None) -> EmptyInboxCheck:
         """Whether the attempt's folder may be cleaned: the attempt is
-        finished, no file of it is still ``inbox`` or held by an op, its
-        folder is still ``<inbox>/a/<id>``, no release of it the owner rejected
-        can still be taken back (``keeps_a_rejection``), its task, kept or
-        dropped, writes no more (``_writes``, read once the folder may go: one
-        nothing proves stopped waits, ``task_not_visible``) and it is empty
+        finished, no op holds a file of it, its folder is still
+        ``<inbox>/a/<id>``, no file of it is still ``inbox``, no release of it
+        the owner rejected can still be taken back (``keeps_a_rejection``),
+        its task, kept or dropped, writes no more (``_writes``, read once the
+        folder may go: one nothing proves stopped waits, ``task_not_visible``)
+        and it is empty
         (``empty_folder.look``, last: the files known to have been in it are
         the attempt's and every foreign one an inventory saw there,
         ``foreign_ids``).
@@ -2049,15 +2065,16 @@ class InboxService:
         task_id = attempt.pikpak_task_id or note.dropped_task
         if attempt.state is not AttemptState.COMPLETE and task_id is None and not note.never_sent():
             return EmptyInboxCheck(False, None, SEND_UNKNOWN)
-        if any(placement is Placement.INBOX for placement, _, _ in files):
-            return EmptyInboxCheck(False, None, "file_in_inbox")
         if any(op_id is not None for _, _, op_id in files):
             return EmptyInboxCheck(False, None, "op_in_flight")
         folder_id = attempt.inbox_folder_id
         place = await folder_place(self.drive, self.inbox, folder_id, attempt_id)
-        if place != IN_INBOX:
+        holds = any(placement is Placement.INBOX for placement, _, _ in files)
+        if place != IN_INBOX and (place in THE_OWNERS or not holds):
             return EmptyInboxCheck(False, None, place)
-        # After the folder's place: one the owner trashed still ends the cleanup, so the page stops offering.
+        # After the folder's place: one the owner took or trashed still ends the cleanup, so the page stops offering.
+        if holds:
+            return EmptyInboxCheck(False, None, "file_in_inbox")
         if can_come_back:
             return EmptyInboxCheck(False, None, "rejection_can_come_back")
         first, now = utc(first_empty_at), self._now()
@@ -2136,9 +2153,9 @@ class InboxService:
         found = await self.drive.stat(folder_id)
         now = self._now()
         if found.seen in (Seen.TRASHED, Seen.CONFIRMED_GONE):
-            await self._folder_note(attempt_id, ended=TRASHED)
+            await self._folder_note(attempt_id, ended=FOLDER_TRASHED)
             logger.info("[inbox] attempt %s: empty inbox folder %s trashed", attempt_id, folder_id)
-            return TRASHED
+            return FOLDER_TRASHED
         if found.seen is Seen.LIVE and again:
             logger.warning("[inbox] attempt %s: folder %s still reads live after the trash; checked in full "
                            "again next pass", attempt_id, folder_id)
@@ -2165,5 +2182,7 @@ class InboxService:
             if trashed_at is not _KEEP:
                 note.folder_trashed_at = None if trashed_at is None else trashed_at.isoformat()
             if ended:
-                note.folder_cleanup, note.folder_check_at, note.folder_trashed_at = ended, None, None
+                note.end_folder(ended)
+                if note.folder_is_owners():
+                    await leave_folder_to_owner(self.session, attempt_id)
             await self.repo.set_attempt_problem(attempt_id, current.problem, note.text(), current.next_check_at)

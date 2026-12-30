@@ -472,6 +472,8 @@ export function makePack(overrides: Partial<LedgerPack> = {}): LedgerPack {
     title: '迷宫饭',
     status: 'waiting',
     answers: ['pack_drop', 'pack_replace'],
+    busy: false,
+    queued: false,
     attempt_id: 40,
     attempt_state: 'complete',
     group_name: '字幕组',

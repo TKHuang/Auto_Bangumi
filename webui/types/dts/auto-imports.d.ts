@@ -14,6 +14,7 @@ declare global {
   const DAY_ORDER: typeof import('../../src/utils/mikan').DAY_ORDER
   const DECISION_ORDER: typeof import('../../src/utils/conflict-batch').DECISION_ORDER
   const EffectScope: typeof import('vue').EffectScope
+  const FACT_CODES: typeof import('../../src/utils/ledger').FACT_CODES
   const FILL_CODES: typeof import('../../src/utils/ledger').FILL_CODES
   const KNOWN_CODES: typeof import('../../src/utils/ledger').KNOWN_CODES
   const KNOWN_PROBLEMS: typeof import('../../src/utils/ledger').KNOWN_PROBLEMS
@@ -215,6 +216,7 @@ declare global {
   const toggleKeep: typeof import('../../src/utils/ledger').toggleKeep
   const toggleMember: typeof import('../../src/utils/ledger').toggleMember
   const torrentLook: typeof import('../../src/utils/torrent-look').torrentLook
+  const trashFacts: typeof import('../../src/utils/ledger').trashFacts
   const trashFiles: typeof import('../../src/utils/ledger-pack').trashFiles
   const triggerRef: typeof import('vue').triggerRef
   const unrecordedStep: typeof import('../../src/utils/ledger').unrecordedStep

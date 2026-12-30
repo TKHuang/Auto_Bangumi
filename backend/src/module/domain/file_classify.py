@@ -224,7 +224,8 @@ def entries_of(manifest: Manifest, info_hash: str, files: Iterable[SeenFile]) ->
     named = {entry.index for entry in found.values()}
     of_size: dict[int, list[str]] = defaultdict(list)
     for file_id, f in known.items():
-        if file_id not in found and f.size and posixpath.basename(f.rel_path).lower() == info_hash.lower():
+        if (file_id not in found and f.size is not None
+                and posixpath.basename(f.rel_path).lower() == info_hash.lower()):
             of_size[f.size].append(file_id)
     for size, claimed in of_size.items():
         entries = [entry for entry in manifest.files if entry.size == size]

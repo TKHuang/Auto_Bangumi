@@ -159,7 +159,8 @@ class TestASecondFileOfAnEpisode:
 
         said = await drop(api)
 
-        assert (said["result"], said["code"]) == ("needs_owner", "files_left")
+        assert (said["result"], said["code"], said["not_trashed"], said["uncounted"]) == (
+            "needs_owner", "not_trashed", 1, 1)
         both = [f for f in (await _versions(api))["leftovers"] if f["name"] == torrent.hash]
         assert [(f["yours"], f["can_trash"]) for f in both] == [(True, False)] * 2
         assert not any(name == "trash" for name, _ in ow.drive.write_calls)
@@ -215,7 +216,8 @@ class TestTheListAndItsTrash:
 
         assert (said["result"], said["code"]) == ("refused", "folder_untouchable")
         assert not trashed(ow, kept["file_id"])
-        assert kept["name"] in await _left(api)
+        assert kept["name"] not in await _left(api)
+        assert (await file_row(ow, kept["file_id"])).placement is Placement.GONE
 
     @pytest.mark.parametrize("dropped", [False, True])
     async def test_nor_by_a_card_deleted_with_its_files_or_the_cleanup(self, ow, dropped):

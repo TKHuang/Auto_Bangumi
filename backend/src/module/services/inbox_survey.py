@@ -11,6 +11,12 @@ then writes what it showed (``take_in``), before it decides anything:
   (``attempt_note.unrecorded_own``, the rule the page goes by) are recorded;
 * any other file is the owner's: the page names it, and no op takes it.
 
+Whether the folder is still the download's is asked first. One the owner
+renamed or moved out of the inbox is theirs with everything in it: nothing of
+it is listed or recorded, the ledger lets go of the files it had there, and
+the note says so for good (``InventoryNote.folder_is_owners``), so no page
+offers a file of it and no look reads it again.
+
 Not listed never means gone. A known file the listing leaves out is read by
 its ID, and one no read shows (``unread``) stays as the ledger last knew it.
 
@@ -42,7 +48,14 @@ from module.domain.ledger_states import (
 from module.domain.models.ledger import DownloadAttempt
 from module.domain.torrent_manifest import ManifestFile
 from module.repositories.ledger import LedgerRepository
-from module.services.attempt_note import InventoryNote, unrecorded_own
+from module.services.attempt_note import (
+    FOLDER_GONE,
+    FOLDER_RELOCATED,
+    FOLDER_RENAMED,
+    THE_OWNERS,
+    InventoryNote,
+    unrecorded_own,
+)
 from module.services.downloader.cloud_drive import (
     CONFIRMED_GONE,
     CloudEntry,
@@ -50,12 +63,11 @@ from module.services.downloader.cloud_drive import (
     FileStat,
 )
 from module.services.inbox import (
-    FOLDER_GONE,
-    FOLDER_RENAMED,
     IN_INBOX,
     PLACE_UNKNOWN,
     InboxService,
     folder_place,
+    leave_folder_to_owner,
     recorded_kind,
 )
 from module.services.pack_view import PackFile
@@ -63,6 +75,7 @@ from module.services.pack_view import PackFile
 logger = logging.getLogger(__name__)
 
 THE_DOWNLOAD = "the download itself"
+_THEIRS = {FOLDER_RENAMED: "its folder was renamed", FOLDER_RELOCATED: "its folder left the inbox"}
 
 
 class Unsure(Exception):
@@ -82,8 +95,15 @@ class Survey:
     """By cloud ID: each file in the folder, with its path there."""
     own: set[str] = field(default_factory=set)
     """Those of ``files`` that are the task's root or under it."""
+    root: Optional[str] = None
+    """The task's root: the attempt's, else the one a dropped task named
+    (``InventoryNote.named_root``)."""
     root_here: bool = False
-    """The task's root was read in the folder (``InventoryNote.root_verified``)."""
+    """It was read in the folder (``InventoryNote.root_verified``)."""
+    root_away: bool = False
+    """It was read live somewhere else."""
+    place: str = ""
+    """What ``folder_place`` said of the folder."""
     left: list[tuple[PackFile, FileStat]] = field(default_factory=list)
     """The known files a read shows trashed, gone or moved out."""
     unread: list[PackFile] = field(default_factory=list)
@@ -91,8 +111,13 @@ class Survey:
     untouchable: str = ""
     """Why nothing of the folder may be trashed; "" when it may."""
     full: bool = False
-    """The whole folder was read, or it is gone or no longer in the inbox:
-    this look left no file out."""
+    """The whole folder was read, or it is gone or the owner's: this look
+    left no file out."""
+
+    @property
+    def theirs(self) -> bool:
+        """The folder is the owner's now."""
+        return self.place in THE_OWNERS
 
 
 async def survey(service: InboxService, attempt: DownloadAttempt, known: Sequence[PackFile],
@@ -123,16 +148,19 @@ class _Look:
 
     async def run(self, known: Sequence[PackFile]) -> None:
         drive, attempt, found = self.service.drive, self.attempt, self.found
-        folder, root = attempt.inbox_folder_id, attempt.root_file_id
+        folder = attempt.inbox_folder_id
         place = FOLDER_GONE if folder is None else await folder_place(drive, self.service.inbox, folder, attempt.id)
         if place == PLACE_UNKNOWN:
             raise DriveError(f"the folder of attempt {attempt.id} could not be read")
+        found.place = place
+        if found.theirs:
+            found.untouchable, found.full = _THEIRS[place], True
+            return
+        root = found.root = attempt.root_file_id or InventoryNote.read(attempt.problem_detail).named_root()
         tree: dict[str, CloudEntry] = {}
-        here = place in (IN_INBOX, FOLDER_RENAMED)
+        here = place == IN_INBOX
         if here:
-            if place == FOLDER_RENAMED:
-                found.untouchable = "its folder was renamed"
-            elif self.counted is not None and AttemptState(attempt.state) is not AttemptState.COMPLETE:
+            if self.counted is not None and AttemptState(attempt.state) is not AttemptState.COMPLETE:
                 await self._may_trash()
             walk = await drive.walk(folder)
             tree = {e.file_id: e for _, e in walk.entries}
@@ -141,8 +169,6 @@ class _Look:
             found.root_here = root in tree
             if not walk.exhaustive:
                 raise DriveError(f"the folder of attempt {attempt.id} is not listed in full")
-        elif place != FOLDER_GONE:
-            found.untouchable = "its folder left the inbox"
         listed = {path for path, _ in found.files.values()}
         ids = {f.file_id for f in known}
         for file in known:
@@ -167,7 +193,7 @@ class _Look:
         while it is in the inbox."""
         if self.deadline is not None and time.monotonic() > self.deadline:
             raise DriveError("the time to look is over")
-        drive, root = self.service.drive, self.attempt.root_file_id
+        drive, root = self.service.drive, self.found.root
         if file.file_id is None:
             if folder is None:  # it went with the folder, itself read by ID
                 self.found.left.append((file, CONFIRMED_GONE))
@@ -179,6 +205,7 @@ class _Look:
                   else await drive.is_under(file.file_id, folder))
         if inside is False:
             self.found.left.append((file, read))
+            self.found.root_away |= file.file_id == root and read.seen is Seen.LIVE
             return
         own: Optional[bool] = file.file_id == root
         if inside and own:
@@ -195,7 +222,7 @@ class _Look:
 
     def _unread(self, file: PackFile) -> None:
         if self.counted is not None and file.file_id not in self.recorded and (
-                file.file_id in self.counted or file.file_id == self.attempt.root_file_id):
+                file.file_id in self.counted or file.file_id == self.found.root):
             raise Unsure("file_unlisted",
                          f"a/{self.attempt.id}: {file.path} may still be in it, but its listing leaves it out")
         self.found.unread.append(file)
@@ -216,13 +243,20 @@ async def take_in(session: AsyncSession, found: Survey) -> InventoryNote:
     """Inside a turn: the ledger and the attempt's note, returned as written,
     say what the survey showed. A file the note proved the download's own and
     that left since is recorded too, let go of at once: an answer that counted
-    it can say so, and no other file takes its place."""
+    it can say so, and no other file takes its place. A folder that is the
+    owner's now takes in nothing: the ledger lets go of what it had there."""
     repo = LedgerRepository(session)
     attempt = await session.get(DownloadAttempt, found.attempt_id, populate_existing=True)
     rows = {f.file_id: f for f in await repo.files_of_attempt(attempt.id)}
     known = await repo.manifest(attempt.info_hash)
     manifest = None if known is None else known[1]
     note = InventoryNote.read(attempt.problem_detail)
+    if found.theirs:
+        note.end_folder(found.place)
+        attempt.problem_detail = note.text()
+        await leave_folder_to_owner(session, attempt.id)
+        await session.flush()
+        return note
 
     async def record(file_id: str, path: str, entry: Optional[CloudEntry], wanted: Optional[ManifestFile]) -> None:
         name = entry.name if entry else path.rsplit("/", 1)[-1]
@@ -231,7 +265,7 @@ async def take_in(session: AsyncSession, found: Survey) -> InventoryNote:
             account_key=attempt.account_key, file_id=file_id, origin=CloudOrigin.ATTEMPT,
             kind=recorded_kind(FileKind.UNKNOWN if wanted is None else wanted.kind, name, mime),
             attempt_id=attempt.id, manifest_index=None if wanted is None else wanted.index, source_rel_path=path,
-            size=(entry.size if entry else None) or (wanted.size if wanted else None), mime_type=mime,
+            size=entry.size if entry and entry.size is not None else wanted.size if wanted else None, mime_type=mime,
             parent_id=entry.parent_id if entry else None, name=name)
         if row is not None:
             rows[file_id] = row
@@ -254,6 +288,8 @@ async def take_in(session: AsyncSession, found: Survey) -> InventoryNote:
             note.saw_foreign(path, entry)
         elif Placement(row.placement) is Placement.INBOX and row.op_id is None:
             await repo.record_seen(row.id, Seen.LIVE, parent_id=entry.parent_id, name=entry.name)
+    if attempt.root_file_id is None and found.root is not None and found.root == note.named_root():
+        await _named_root_read(repo, attempt, note, found)
     note.root_verified |= found.root_here
     note.saw_root({file_id: entry for file_id, (_, entry) in found.files.items()}, found.own)
     attempt.problem_detail = note.text()
@@ -263,3 +299,18 @@ async def take_in(session: AsyncSession, found: Survey) -> InventoryNote:
     attempt.problem_detail = note.text()
     await session.flush()
     return note
+
+
+async def _named_root_read(repo: LedgerRepository, attempt: DownloadAttempt, note: InventoryNote,
+                           found: Survey) -> None:
+    """The survey read the root a dropped task named
+    (``InventoryNote.drop_unproven``). In the folder, it and its task are the
+    attempt's again, the task unless another attempt has it by now. Somewhere
+    else, it never proves anything any more."""
+    if found.root_away:
+        note.dropped_root = None
+    if not found.root_here:
+        return
+    attempt.root_file_id, note.dropped_root = note.dropped_root, None
+    if note.dropped_task and await repo.attempt_by_task(attempt.account_key, note.dropped_task) is None:
+        attempt.pikpak_task_id, note.dropped_task = note.dropped_task, None

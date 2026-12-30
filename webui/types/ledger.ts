@@ -334,6 +334,11 @@ export interface LedgerPack {
   status: PackStatus;
   /** The answers it takes now. */
   answers: PackAction[];
+  /** An unfinished operation holds a file or an episode of it: only a replace
+   * of its other episodes can be answered. */
+  busy: boolean;
+  /** Queued to be sent again; its newest download is the one before. */
+  queued: boolean;
   /** The newest download: sent back with every answer. */
   attempt_id: number;
   attempt_state: string;
@@ -561,9 +566,17 @@ export interface LedgerDecision {
   trashed?: number;
   /** how many are decided and still on their way there, */
   leaving?: number;
-  /** and how many PikPak did not trash, so their op waits under Needs you. */
+  /** how many PikPak did not trash, so their op waits under Needs you, */
   stopped?: number;
-  /** The files a file deletion the owner gave up did not trash. */
+  /** and how many nothing takes away: they stay, or the owner has them. */
+  not_trashed?: number;
+  /** How many other files the pack's download folders hold: they stay. */
+  uncounted?: number;
+  /** How many of those folders were left alone whole: the owner's now, or
+   * their task still writes. */
+  folders_left?: number;
+  /** The files a file deletion the owner gave up did not trash, once it
+   * ended. */
   left?: LeftFile[];
 }
 

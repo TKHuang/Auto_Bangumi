@@ -24,11 +24,16 @@ answer per pack with each replaced episode's in ``followups``,
 ``leftover``: ``leftovers`` of ``/versions``, the chosen files of one
 download, ``services/inbox_leftovers.py``). The last two say how many of
 the files they named are in the trash (``trashed``), decided and on their
-way (``leaving``, finished by a tick) and refused (``stopped``, under Needs
-you); a count of 0 is left out. So do ``confirm-files``, ``recheck`` and
-``abandon`` of a download whose card went with its files. ``discard`` of a
-stopped deletion names the files that stay (``left``: ``name``, ``folder``,
-``read``, ``may_go``; ``LeftFile`` in ``services/ledger_executor.py``).
+way (``leaving``, finished by a tick), refused (``stopped``, under Needs
+you) and left where they are or the owner's (``not_trashed``); a pack's drop
+also how many other files its download folders hold (``uncounted``) and how
+many of those were left alone whole (``folders_left``). A count of 0 is left
+out, and ``code`` names only what matters most. So do ``confirm-files``,
+``recheck`` and ``abandon`` of a download whose card went with its files. The
+answer that ends a deletion the owner gave up, a ``discard`` or the ``retry``
+after an end that was not saved, names the files that stay (``left``:
+``name``, ``folder``, ``read``, ``may_go``; ``LeftFile`` in
+``services/ledger_executor.py``).
 Never 401 but for the login.
 """
 

@@ -516,7 +516,7 @@ describe('a pack PikPak cut short', () => {
     {
       how: 'another operation moves its files',
       reply: { result: 'conflict', code: 'op_in_flight', status: false },
-      said: ['还在移动这包的文件', '什么都没有改'],
+      said: ['还在移动或删除这包的文件', '什么都没有改'],
       never: '这一集',
     },
   ] as const)('says how far the trash got: $how', async (c) => {
@@ -591,6 +591,7 @@ describe('a pack PikPak cut short', () => {
           slot_id: null,
           member_id: null,
           trashed: 2,
+          not_trashed: 1,
         })
       )
     );
@@ -600,8 +601,78 @@ describe('a pack PikPak cut short', () => {
     await send(wrapper);
 
     const result = text(wrapper, 'result-pack:9');
-    expect(result).toContain('有文件没有丢进回收站');
+    expect(result).toContain('这包已放弃');
+    expect(result).toContain('有 1 个没有丢进回收站');
     expect(result).toContain('2 个文件已丢进回收站');
+    expect(result).not.toContain('没列在确认框里');
+  });
+
+  it.each(['trash_stopped', 'not_trashed', 'files_left'])(
+    'says every fact of an answer, whichever its code names (%s)',
+    async (code) => {
+      serve([short()]);
+      api.answer.mockResolvedValue(
+        answered(
+          makeDecision({
+            status: false,
+            action: 'pack_drop',
+            result: 'needs_owner',
+            code,
+            slot_id: null,
+            member_id: null,
+            stopped: 2,
+            not_trashed: 3,
+            uncounted: 4,
+            folders_left: 5,
+          })
+        )
+      );
+      const wrapper = await open('attention');
+
+      await click(wrapper, 'pack_drop');
+      await send(wrapper);
+
+      const result = text(wrapper, 'result-pack:9');
+      expect(result).toContain('没有把 2 个文件丢进回收站');
+      expect(result).toContain('有 3 个没有丢进回收站');
+      expect(result).toContain('还有 4 个文件没列在确认框里');
+      expect(result).toContain('有 5 个下载文件夹没有动');
+    }
+  );
+
+  it.each([false, true])(
+    'offers nothing while an operation holds its files (compact: %s)',
+    async (compact) => {
+      const busy = short({ answers: [], busy: true });
+      serve(
+        compact ? [busy, short({ torrent_id: 8, attempt_id: 41 })] : [busy]
+      );
+      const wrapper = await open('attention');
+
+      const card = wrapper.get('[data-testid="pack-9"]');
+      for (const id of ['pack_drop', 'pack_redownload', 'pack-trash']) {
+        expect(card.find(`[data-testid="${id}"]`).exists()).toBe(false);
+      }
+      expect(card.text()).toContain('「需要处理」');
+      expect(wrapper.find('[data-testid="bulk-drop-packs"]').exists()).toBe(
+        false
+      );
+    }
+  );
+
+  it('shows a pack queued again as queued, whatever became of the download before', async () => {
+    serve([
+      short({
+        status: 'downloading',
+        answers: [],
+        attempt_state: 'complete',
+        queued: true,
+      }),
+    ]);
+    const wrapper = await open('attention');
+
+    expect(text(wrapper, 'pack-running')).toContain('已排队');
+    expect(text(wrapper, 'pack-9')).toContain('重新下载');
   });
 
   it('lets the owner skip the trash when no file is seen to go', async () => {
@@ -953,6 +1024,22 @@ describe('a dropped pack', () => {
     expect(api.answer).toHaveBeenCalledWith([
       expect.objectContaining({ action: 'pack_redownload', attempt_id: 40 }),
     ]);
+  });
+
+  it('is not offered again while its deletion is unfinished', async () => {
+    serve([
+      makePack({
+        status: 'unwanted',
+        answers: [],
+        busy: true,
+        excluded_at: '2026-12-25T05:05:00',
+      }),
+    ]);
+    const wrapper = await open('shelf');
+
+    const card = wrapper.get('[data-testid="unwanted-9"]');
+    expect(card.find('button').exists()).toBe(false);
+    expect(card.text()).toContain('「需要处理」');
   });
 });
 

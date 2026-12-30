@@ -15,7 +15,8 @@ A step:
 * sent: ``<writes>`` (``Writes``), or ``owner retry after: <detail>`` until
   its next write or stop;
 * skipped: ``<code>: <what>; left to the owner`` (``given_up``: the owner gave
-  the op up, ``detail_says_given_up``).
+  the op up, ``detail_says_given_up``, with ``(writes_may_land)`` after
+  ``<what>`` when its trash may still land, ``read_given_up``).
 
 An op: ``step <seq>: <what>``; for a write the database did not keep after
 the step read its file in place,
@@ -234,6 +235,11 @@ def skipped_detail(code: str, what: str) -> str:
     return f"{code}: {what}; left to the owner"
 
 
+def given_up_detail(what: str, *, may_land: bool) -> str:
+    """The detail of a step whose file the owner gave up."""
+    return skipped_detail(GIVEN_UP, f"{what} ({WRITES_MAY_LAND})" if may_land else what)
+
+
 def retried_detail(previous: Optional[str]) -> str:
     return f"owner retry after: {previous or ''}"
 
@@ -340,6 +346,15 @@ def read_step(state: StepState, detail: Optional[str]) -> StepStop:
     code = _CODE.match(body) if state is StepState.FAILED else None
     return StepStop(None if code is None else code.group(1), subtitle, holder, open_write,
                     state is StepState.SENT or (state is StepState.FAILED and WRITES_MAY_LAND in text))
+
+
+def read_given_up(state: StepState, detail: Optional[str]) -> Optional[bool]:
+    """Of a step whose file the owner gave up: whether its trash may still
+    land. None for any other step."""
+    text = detail or ""
+    if state is not StepState.SKIPPED or not text.startswith(f"{GIVEN_UP}: "):
+        return None
+    return text.endswith(skipped_detail("", f"({WRITES_MAY_LAND})")[2:])
 
 
 def holder_of(detail: Optional[str]) -> Optional[HeldName]:

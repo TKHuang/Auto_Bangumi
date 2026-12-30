@@ -164,7 +164,12 @@ async def test_a_drop_cut_short_after_any_call_ends_in_two_ticks(tmp_path, use, 
             if then == "drop":
                 assert (await ow.one("drop", pack)).result.value == "done", calls
             elif then and (decided or not whole):
-                assert (await ow.one("redownload", await ow.the_pack())).result.value == "done", calls
+                said = await ow.one("redownload", await ow.the_pack())
+                if said.code == "op_in_flight":  # the drop still deletes
+                    assert decided and await ow.excluded(torrent_id), calls
+                    await _ticks(ow)
+                    said = await ow.one("redownload", await ow.the_pack())
+                assert said.result.value == "done", calls
             await _ticks(ow)
             await _agree(ow)
             if decided or then == "drop":
@@ -573,7 +578,7 @@ async def test_a_file_given_up_before_it_was_recorded_is_proven_first(ow, api, m
     assert (reply["result"], reply["code"]) == answer
     assert ow.drive.nodes[kept["file_id"]].trashed is (why is None)
     still = [f | {"seen_at": None} for f in (await _left(api)).values()]
-    assert still == ([] if why is None else [kept])
+    assert still == ([] if why in (None, "renamed") else [kept])  # a renamed folder is the owner's
 
 
 async def test_the_file_of_one_episode_given_up_is_listed_too(ow, api):

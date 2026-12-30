@@ -704,22 +704,30 @@ class LedgerRepository:
             select(EpisodeSlot.op_id).join(SlotMember, SlotMember.slot_id == EpisodeSlot.id)
             .where(EpisodeSlot.op_id.is_not(None), SlotMember.torrent_id.is_(None),
                    EpisodeSlot.series_id.in_(shows)))).scalars())
-        for chunk in in_chunks(torrent_ids):
-            members = select(SlotMember.slot_id).where(SlotMember.torrent_id.in_(chunk))
-            bound = select(SlotMember.file_ref).where(SlotMember.torrent_id.in_(chunk),
-                                                      SlotMember.file_ref.is_not(None))
-            attempts = select(DownloadAttempt.id).where(DownloadAttempt.torrent_id.in_(chunk))
-            held |= set((await self.session.execute(
-                select(EpisodeSlot.op_id).where(EpisodeSlot.op_id.is_not(None), EpisodeSlot.id.in_(members))
-            )).scalars())
-            held |= set((await self.session.execute(
-                select(CloudFile.op_id).where(CloudFile.op_id.is_not(None),
-                                              CloudFile.attempt_id.in_(attempts) | CloudFile.id.in_(bound))
-            )).scalars())
+        held.update(*(await self.ops_by_torrent(torrent_ids)).values())
         if not held:
             return []
         return sorted((await self.session.execute(
             select(LedgerOp.id).where(LedgerOp.id.in_(held), LedgerOp.account_key == account_key))).scalars())
+
+    async def ops_by_torrent(self, torrent_ids: Collection[int]) -> dict[int, set[int]]:
+        """By torrent, of any account: the unfinished ops that hold a file of
+        it (of its attempts, or one a member of it names) or an episode it has
+        a version of."""
+        held: dict[int, set[int]] = {}
+        for chunk in in_chunks(torrent_ids):
+            for found in (
+                select(SlotMember.torrent_id, EpisodeSlot.op_id).join(EpisodeSlot, EpisodeSlot.id == SlotMember.slot_id)
+                .where(EpisodeSlot.op_id.is_not(None), SlotMember.torrent_id.in_(chunk)),
+                select(SlotMember.torrent_id, CloudFile.op_id).join(CloudFile, CloudFile.id == SlotMember.file_ref)
+                .where(CloudFile.op_id.is_not(None), SlotMember.torrent_id.in_(chunk)),
+                select(DownloadAttempt.torrent_id, CloudFile.op_id)
+                .join(CloudFile, CloudFile.attempt_id == DownloadAttempt.id)
+                .where(CloudFile.op_id.is_not(None), DownloadAttempt.torrent_id.in_(chunk)),
+            ):
+                for torrent_id, op_id in await self.session.execute(found.distinct()):
+                    held.setdefault(torrent_id, set()).add(op_id)
+        return held
 
     async def claim(self, op_id: int, *, slots: Collection[int], files: Collection[int]) -> bool:
         """Claim free slots and files for an op, all or none."""

@@ -106,4 +106,5 @@ What a `.tla` header already says it leaves out is not repeated here. Test files
 
 - A file held for an episode whose old video is not found: no answer to the pack trashes it, even one that counted it (`Pack.trashes` in `services/pack_view.py`, `test_pack_actions.py`); the owner may trash it from the list of leftovers (`test_pack_decision.py`). The model counts and trashes every file alike.
 - Which entry a file is of, by hash, name and size (`own_files` in `domain/file_classify.py`, `test_one_ownership.py`, `test_attempt_note.py`): the model has one file of the download and tells it from the owner's.
-- An op of another kind that holds a file or an episode of the pack, which refuses the whole answer (`test_pack_decision.py`).
+- An op that does not take a file away and holds a file or an episode of the pack, which refuses the whole answer too (`test_pack_decision.py`, `test_pack_and_inbox_answers.py`).
+- That a look at a folder the owner took is the last one, a root read outside the folder, which never proves anything, and what an answer counts (`test_pack_and_inbox_answers.py`).
