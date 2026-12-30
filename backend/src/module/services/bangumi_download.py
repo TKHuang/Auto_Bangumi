@@ -15,8 +15,12 @@ from module.domain.value_objects import ResponseModel
 from module.repositories.bangumi import BangumiRepository
 from module.repositories.ledger import LedgerRepository
 from module.repositories.torrent import TorrentRepository
-from module.services.download_removal import held_answer, remove_to_download_again
-from module.services.download_submit import send
+from module.services.download_removal import (
+    held_answer,
+    leave_out,
+    remove_to_download_again,
+)
+from module.services.download_submit import Stand, identify, send
 from module.services.downloader.factory import create_downloader
 from module.services.ledger_runtime import ledger_enabled
 from module.services.rss_engine import RSSEngine
@@ -31,18 +35,32 @@ def _response(status_code: int, msg_en: str, msg_zh: str) -> ResponseModel:
 
 
 async def redownload_torrent(session: AsyncSession, torrent_id: int) -> ResponseModel:
-    """Delete the torrent's task and add it again for its bangumi, or for
-    the bangumi its name matches when it has none. In the downloader lane
-    from a fresh read through the commit; the queue is handed back while
-    the downloader answers. A task another bangumi also records is never
-    deleted with its files (409). The turn that decides queues the row again
-    and writes the old task's removal: when the downloader does not take the
-    download now, the refresh goes on."""
+    """The owner downloads this torrent again, for its bangumi, or for the
+    bangumi its name matches when it has none.
+
+    One turn decides, with either downloader: the row waits to be sent again
+    only when a send would take it (``queue_for_owner``), else nothing
+    changes. With qBittorrent the same turn, in the lane, writes that the old
+    task goes with its files (never one another bangumi also has, 409), and
+    ``send`` removes it and adds the torrent after that; what is left of both
+    goes on with the ticks and the refresh. With PikPak nothing is removed
+    (``_queue_for_inbox``)."""
+    # A link that spells out no hash: until its torrent is known, nothing
+    # could tell the old task or whether the new one arrives.
+    (torrent_id,) = await identify(session, [torrent_id]) or (torrent_id,)
     async with downloader_lane(), serialized(session):
         found = await _redownload_owners(session, torrent_id, fresh=True)
         if isinstance(found, ResponseModel):
             return found
-        return await _redownload_locked(session, *found)
+        torrent, bangumi = found
+        name = torrent.name
+        if ledger_enabled(settings):
+            return await _queue_for_inbox(session, torrent, bangumi)
+        if refused := await _replace_task(session, torrent, bangumi):
+            await session.rollback()
+            return refused
+        await session.commit()
+    return await _sent_again(session, torrent_id, name, await send(session, create_downloader(settings), [torrent_id]))
 
 
 async def _redownload_owners(
@@ -87,6 +105,14 @@ async def _redownload_owners(
             f"{bangumi.title} 已禁用，请先启用再重新下载。",
         )
 
+    if not torrent.hash and torrent.url:
+        return _response(
+            502,
+            f"AutoBangumi cannot tell which torrent the link of {torrent.name} gives, so nothing was changed. "
+            "Try again later.",
+            f"暂时无法确认 {torrent.name} 的链接对应哪个种子，所以未做任何改动。请稍后再试。",
+        )
+
     if (
         torrent.hash
         and torrent.bangumi_id != bangumi.id
@@ -100,43 +126,41 @@ async def _redownload_owners(
     return torrent, bangumi
 
 
-async def _redownload_locked(
-    session: AsyncSession, torrent: Torrent, bangumi: Bangumi
-) -> ResponseModel:
-    if ledger_enabled(settings):
-        return await _queue_for_inbox(session, torrent, bangumi)
-    torrent_repo = TorrentRepository(session)
-    downloader = create_downloader(settings)
-    torrent_id, torrent_hash, torrent_name = torrent.id, torrent.hash, torrent.name
+async def _replace_task(session: AsyncSession, torrent: Torrent, bangumi: Bangumi) -> ResponseModel | None:
+    """Inside the turn that decides, with qBittorrent: the row waits to be
+    sent again and its old task goes. The answer when it is refused; the
+    caller rolls back then."""
     owners = {bangumi.id} | ({torrent.bangumi_id} if torrent.bangumi_id else set())
-
-    if torrent_hash:
-        if await torrent_repo.get_hashes_owned_elsewhere([torrent_hash], owners):
-            return _response(
-                409,
-                f"Another bangumi also has {torrent_name}; deleting its files would break that one. "
-                "Re-download it from the downloader instead.",
-                f"另一部番剧也有 {torrent_name}，删除它的文件会连带影响那部番剧，"
-                "所以没有重新下载。请在下载器里处理这个任务。",
-            )
+    name, title = torrent.name, bangumi.title
+    if torrent.hash and await TorrentRepository(session).get_hashes_owned_elsewhere([torrent.hash], owners):
+        return _response(
+            409,
+            f"Another bangumi also has {name}; deleting its files would break that one. "
+            "Re-download it from the downloader instead.",
+            f"另一部番剧也有 {name}，删除它的文件会连带影响那部番剧，"
+            "所以没有重新下载。请在下载器里处理这个任务。",
+        )
     if held := await held_answer(session, owners):
         return held
     torrent.bangumi_id = bangumi.id
-    torrent.picked = True
-    await session.flush()
     await remove_to_download_again(session, torrent)
-    await session.commit()
+    if await queue_for_owner(session, torrent, bangumi) is not None:
+        return _never_sent(name, title)
+    return None
 
-    sent = await send(session, downloader, [torrent_id])
-    taken = torrent_id not in sent.waiting
-    if taken and await torrent_repo.get_by_id(torrent_id, fresh=True) is None:
-        return _response(
-            409,
-            f"{torrent_name} was removed while it was re-added; the downloader keeps the new task.",
-            f"重新加入 {torrent_name} 期间它已被删除，下载器里保留新的任务。",
-        )
 
-    if torrent_id in sent.held:
+def _never_sent(name: str, title: str) -> ResponseModel:
+    return _response(
+        400,
+        f"{name} would never be sent ({title} is inactive or waits for review, or the torrent has no "
+        "link), so it was not queued and nothing was changed.",
+        f"{name} 不会被送出（{title} 未启用或等待审核，或种子没有链接），所以没有排入下载，也未做任何改动。",
+    )
+
+
+async def _sent_again(session: AsyncSession, torrent_id: int, torrent_name: str, stand: Stand) -> ResponseModel:
+    """What became of a row that waited to be sent again."""
+    if torrent_id in stand.already:
         return _response(
             200,
             f"qBittorrent already has {torrent_name} as a torrent of your own, outside AutoBangumi's category and "
@@ -144,12 +168,26 @@ async def _redownload_locked(
             f"qBittorrent 里已有你自己添加的 {torrent_name}，它不在 AutoBangumi 的分类和文件夹中。"
             "所以没有删除，也没有重新下载；这部番会使用它。",
         )
-    if taken:
+    if torrent_id in stand.held:
         return _response(
             200,
             f"Successfully re-added {torrent_name} to downloader.",
             f"成功将 {torrent_name} 重新添加到下载器。",
         )
+    if torrent_id in stand.sent:
+        return _response(
+            200,
+            f"Sent {torrent_name} to the downloader again; it is not confirmed yet. If it does not arrive, an "
+            "RSS refresh sends it again.",
+            f"已将 {torrent_name} 重新送往下载器，还没有确认收到；如果没有到达，之后的 RSS 刷新会重新送出。",
+        )
+    if torrent_id not in stand.waiting:
+        return _response(
+            409,
+            f"{torrent_name} was removed while it was re-added, so it is not downloaded again.",
+            f"重新加入 {torrent_name} 期间它已被删除，所以不会重新下载。",
+        )
+    torrent_repo = TorrentRepository(session)
     row = await torrent_repo.get_by_id(torrent_id, fresh=True)
     if row is not None and row.state == TorrentState.DOWNLOADING:
         return _response(
@@ -198,14 +236,14 @@ def _live_message(name: str, attempt_id: int, state: AttemptState) -> tuple[str,
     )
 
 
-async def wait_for_inbox(session: AsyncSession, torrent: Torrent, bangumi: Bangumi) -> str | None:
+async def queue_for_owner(session: AsyncSession, torrent: Torrent, bangumi: Bangumi) -> str | None:
     """Inside a turn, no attempt of the torrent live: the row waits to be
     sent again, and from then on no download of it so far writes on it
     (``TorrentRepository.row_of_attempt``). The owner picked this release, so
     its bangumi's filter does not drop it. None once it waits;
-    ``unsendable`` when the refresh's dispatch would never send it: the caller
-    rolls the turn back. The row is marked as asked for by the owner: a
-    refused send of a collection then waits for them
+    ``unsendable`` when nothing would ever send it: the caller rolls the turn
+    back. The row is marked as asked for by the owner: with PikPak a refused
+    send of a collection then waits for them
     (``InboxService._asked_collection``)."""
     torrent.bangumi_id = bangumi.id
     torrent.picked = True
@@ -238,15 +276,9 @@ async def _queue_for_inbox(session: AsyncSession, torrent: Torrent, bangumi: Ban
         state = AttemptState(live.state).value
         logger.info("[Redownload] %s already has live attempt %s (%s); not queued", name, live.id, state)
         return _response(409, *_live_message(name, live.id, AttemptState(live.state)))
-    refused = await wait_for_inbox(session, torrent, bangumi)
-    if refused is not None:
+    if await queue_for_owner(session, torrent, bangumi) is not None:
         await session.rollback()
-        return _response(
-            400,
-            f"{name} would never be sent ({title} is inactive or waits for review, or the torrent has no "
-            "link), so it was not queued.",
-            f"{name} 不会被送出（{title} 未启用或等待审核，或种子没有链接），所以没有排入下载。",
-        )
+        return _never_sent(name, title)
     await session.commit()
     wake_inbox_dispatch([torrent_id])
     return _response(
@@ -264,7 +296,9 @@ async def activate_pending(
     excluded_hashes: list[str] | None,
 ) -> ResponseModel:
     """Take the bangumi out of review (one change: a second activation of
-    the same bangumi waits and finds it no longer pending), then download."""
+    the same bangumi waits and finds it no longer pending), then download.
+    The change leaves the first read of its feed owed (``read_owed``), so
+    whatever happens to that download, a refresh goes on with it."""
     bangumi_repo = BangumiRepository(session)
     torrent_repo = TorrentRepository(session)
     async with serialized(session):
@@ -284,36 +318,19 @@ async def activate_pending(
         # The picks are on the rows before the feed is read, so nothing that
         # goes wrong from here drops them.
         await torrent_repo.pick(included_hashes or [], bangumi_id, rss_id=rss_id)
-        if excluded_hashes:
-            await torrent_repo.exclude_hashes(excluded_hashes, bangumi_id, rss_id=rss_id)
-
+        await leave_out(session, excluded_hashes or [], bangumi_id, rss_id=rss_id)
         await session.commit()
 
-    bangumi = await bangumi_repo.get_by_id(bangumi_id)
-    if not bangumi:
-        return _response(
-            500,
-            "Internal error: bangumi not found after activation",
-            "内部错误：激活后未找到番剧",
-        )
-
-    downloader = create_downloader(settings)
-    download_result = await RSSEngine.download_bangumi(session, downloader, bangumi_id)
-
-    if download_result.ok:
-        answer = _response(
-            200,
-            f"Bangumi activated. {download_result.message}",
-            f"番剧已激活。{download_result.message_zh}",
-        )
+    result = await RSSEngine.first_read(session, create_downloader(settings), bangumi_id)
+    if result.ok or result.unread:
+        answer = _response(200, f"Bangumi activated. {result.message}", f"番剧已激活。{result.message_zh}")
     else:
         answer = _response(
             200,
-            f"Bangumi activated but download issue: {download_result.message}",
-            f"番剧已激活，但下载出现问题：{download_result.message_zh}",
+            f"Bangumi activated but download issue: {result.message}",
+            f"番剧已激活，但下载出现问题：{result.message_zh}",
         )
-    if download_result.waiting:
-        answer.data = {"waiting": download_result.waiting}
+    answer.data = result.open or None
     return answer
 
 
@@ -337,14 +354,16 @@ async def backfill_from_source(session: AsyncSession, bangumi_id: int) -> Respon
     title = bangumi.title
 
     if result.ok:
-        return _response(
+        answer = _response(
             200,
             f"Backfilled {title} from source. {result.message}",
             f"已从来源回补 {title}。{result.message_zh}",
         )
-
-    return _response(
-        200,
-        f"Backfill finished for {title} with issue: {result.message}",
-        f"{title} 回补完成，但出现问题：{result.message_zh}",
-    )
+    else:
+        answer = _response(
+            200,
+            f"Backfill finished for {title} with issue: {result.message}",
+            f"{title} 回补完成，但出现问题：{result.message_zh}",
+        )
+    answer.data = result.open or None
+    return answer

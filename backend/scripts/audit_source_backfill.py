@@ -24,7 +24,7 @@ from module.domain.filters import excludes_by_filter
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_async_engine
 from module.domain.models.bangumi import Bangumi
 from module.domain.models.torrent import Torrent
-from module.network import RequestContent
+from module.network import FeedUnread, RequestContent
 from module.repositories.bangumi import BangumiRepository
 from module.repositories.torrent import TorrentRepository
 from module.services.downloader.factory import create_downloader
@@ -138,10 +138,15 @@ async def execute_source_backfill(
     downloader = create_downloader(settings) if execute else None
 
     results: list[dict[str, Any]] = []
+    unread: list[int] = []
     executed = 0
 
     for bangumi in safe_rows:
-        audit = await audit_bangumi_source_coverage(session, bangumi)
+        try:
+            audit = await audit_bangumi_source_coverage(session, bangumi)
+        except FeedUnread:
+            unread.append(bangumi.id)
+            continue
         results.append(audit)
         if execute and audit["missing_hashes"]:
             result = await RSSEngine.download_bangumi(session, downloader, bangumi.id)
@@ -152,6 +157,7 @@ async def execute_source_backfill(
         "safe_total": len(safe_rows),
         "legacy_total": len(legacy_rows),
         "audits": results,
+        "unread": unread,
         "executed": executed,
     }
 
@@ -203,6 +209,7 @@ async def main(argv: list[str] | None = None) -> int:
             "legacy_total": report["legacy_total"],
             "missing_total": len(missing),
             "executed": report["executed"],
+            "unread": report["unread"],
             "missing": missing,
         }
         logger.info(json.dumps(payload, ensure_ascii=False, indent=2))

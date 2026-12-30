@@ -30,14 +30,20 @@ export interface ApiSuccess {
 }
 
 /**
- * `left`: what of the files a change removes is still on its way out.
- * `waiting`: torrents that are saved but not taken by the downloader yet.
+ * What an RSS refresh still has to do. `waiting`: torrents that are saved but
+ * that the downloader was not seen holding yet. `unread`: bangumi whose own
+ * feed could not be read yet.
  */
-export interface SubscribeAnswer extends ApiSuccess {
-  data?: { left?: ApiSuccess; waiting?: number };
+export interface StillOpen {
+  waiting?: number;
+  unread?: number;
 }
 
-/** `waiting`: torrents that are saved but not taken by the downloader yet. */
+/** `left`: what of the files a change removes is still on its way out. */
+export interface SubscribeAnswer extends ApiSuccess {
+  data?: StillOpen & { left?: ApiSuccess };
+}
+
 export interface ActivateAnswer extends ApiSuccess {
-  data?: { waiting?: number };
+  data?: StillOpen;
 }

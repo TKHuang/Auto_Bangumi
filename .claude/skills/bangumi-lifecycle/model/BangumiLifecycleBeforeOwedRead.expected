@@ -1,0 +1,4 @@
+# The code before: only the request that saved the card knew its feed was
+# still to be read, so a stop or a feed that gave no answer forgot it.
+TypeOK pass
+OwnerCardIsRead fail

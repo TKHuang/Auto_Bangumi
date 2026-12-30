@@ -29,7 +29,12 @@ vi.mock('@/api/download', () => ({
   },
 }));
 vi.mock('@/hooks/useMessage', () => {
-  const message = { success: vi.fn(), error: vi.fn(), info: vi.fn() };
+  const message = {
+    success: vi.fn(),
+    error: vi.fn(),
+    info: vi.fn(),
+    warning: vi.fn(),
+  };
   return { useMessage: () => message };
 });
 vi.mock('@/hooks/useMyI18n', () => ({
@@ -199,7 +204,7 @@ async function editFilterOf(index: number, filter: string) {
 
 beforeEach(() => {
   vi.clearAllMocks();
-  api.subscribe.mockResolvedValue({ msg_en: '', msg_zh: '' });
+  api.subscribe.mockResolvedValue({ msg_en: 'Subscribed Solo.', msg_zh: '' });
   api.subscribeBatch.mockResolvedValue({ msg_en: '', msg_zh: '' });
 });
 
@@ -252,10 +257,31 @@ describe('ab-rss-recreate with one bangumi', () => {
       [],
       ['h-ep1', 'h-ep2'],
     ]);
-    expect(api.message.success).toHaveBeenCalledWith('notify.update_success');
+    expect(api.message.success).toHaveBeenCalledWith('Subscribed Solo.');
     expect(api.getAll).toHaveBeenCalledTimes(1);
     expect(wrapper!.emitted('subscribed')).toHaveLength(1);
   });
+
+  it.each([{ waiting: 2 }, { unread: 1 }])(
+    'warns with what the server says is still open: %o',
+    async (data) => {
+      api.subscribe.mockResolvedValueOnce({
+        msg_en: 'Subscribed Solo. Not all of it is there yet.',
+        msg_zh: '',
+        data,
+      });
+      api.analysisTorrents.mockResolvedValue([torrent('ep1', false)]);
+      await openRecreate({ data: [bangumiApi({ title_raw: 'Solo' })] });
+      await waitDebounce();
+      await wrapper!.find('button').trigger('click');
+      await flushPromises();
+      expect(api.message.warning).toHaveBeenCalledWith(
+        'Subscribed Solo. Not all of it is there yet.'
+      );
+      expect(api.message.success).not.toHaveBeenCalled();
+      expect(wrapper!.emitted('subscribed')).toHaveLength(1);
+    }
+  );
 
   it('says which files of the old cards are still on their way out', async () => {
     const left = { msg_en: '1 file is still on its way out.', msg_zh: '' };

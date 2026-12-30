@@ -1,0 +1,12 @@
+# The first read of a card's own feed, which its subscribe or activation owes.
+TypeOK pass
+MergedLoserNeverDownloads pass
+EnabledCardDownloads pass
+NoInvisibleRule pass
+DisabledShowStaysOff pass
+UnsubscribedCardStaysHidden pass
+ResubscribedShowComesBack pass
+OneCardPerShow pass
+OwnerCardIsRead pass
+NeverOwesWhileOn fail
+NeverOwesWhileOff fail

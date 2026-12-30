@@ -1,9 +1,10 @@
+from tests.fake_qbittorrent import holds_what_it_takes
 from tests.shown_helpers import season_shown, shown_of
 
 """Tests for Season Collector Service."""
 
 from types import SimpleNamespace
-from unittest.mock import ANY, AsyncMock, MagicMock, patch
+from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 from sqlalchemy import text
@@ -115,6 +116,7 @@ class TestCollectSeason:
         def mock_fetch():
             return legacy_torrents
 
+        holds_what_it_takes(mock_downloader)
         with patch("asyncio.to_thread", return_value=mock_fetch()):
             result = await SeasonCollectorService.collect_season(
                 async_session, mock_downloader, _posted(series, created), link=None
@@ -769,12 +771,7 @@ class TestSubscribeBatch:
         all_bangumi = await bangumi_repo.get_by_rss(rss.id)
         assert len(all_bangumi) == 1
 
-        mock_dl.assert_awaited_once_with(
-            async_session,
-            mock_downloader,
-            all_bangumi[0].id,
-            pending_filter=ANY,
-        )
+        mock_dl.assert_awaited_once_with(async_session, mock_downloader, all_bangumi[0].id)
 
         torrents = await torrent_repo.get_by_bangumi(all_bangumi[0].id)
         assert [t.picked for t in torrents if t.hash == "batchhash"] == [True]
@@ -894,8 +891,9 @@ class TestBatchDownloadError:
             )
 
         assert (result.status, result.status_code) == (True, 200)
-        assert result.msg_en == "Subscribed 1/2 bangumi. Failed: Anime Bad"
-        assert result.msg_zh == "订阅了 1/2 个番剧。失败：Anime Bad"
+        assert result.msg_en.startswith("Subscribed 1/2 bangumi. Subscribed, nothing downloaded: Anime Bad (")
+        assert result.msg_zh.startswith("订阅了 1/2 个番剧。已订阅但没有下载任何内容：Anime Bad（")
+        assert "Failed" not in result.msg_en and result.data == {"unread": 1}
 
     @pytest.mark.asyncio
     async def test_every_download_raised(self, async_session, mock_downloader):
@@ -908,8 +906,9 @@ class TestBatchDownloadError:
                 shown=await shown_of(async_session, feeds=[rss.id], change="recreate"),
             )
 
-        assert (result.status, result.status_code) == (False, 500)
-        assert result.msg_en == "Failed to subscribe any bangumi."
+        assert (result.status, result.status_code) == (True, 200)
+        assert result.msg_en.startswith("Subscribed, nothing downloaded: Anime Bad (")
+        assert "RSS refresh goes on" in result.msg_en and "RSS 刷新会继续" in result.msg_zh
 
 
 class TestRecreateRemovesOldTasks:

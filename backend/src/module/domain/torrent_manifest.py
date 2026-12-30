@@ -20,6 +20,8 @@ MAX_DEPTH = 64
 _HEX_HASH = re.compile(r"[0-9a-f]{40}")
 _BASE32_HASH = re.compile(r"[A-Z2-7]{32}")
 _LEGACY_PADDING = "_____padding_file_"
+_HASH_IN_LINK = re.compile(
+    r"(?:Download/\d+/([0-9a-f]{40})\.torrent|btih:([0-9a-f]{40}|[a-z2-7]{32})(?![0-9a-z]))", re.IGNORECASE)
 
 
 class ManifestError(ValueError):
@@ -53,6 +55,23 @@ def normalize_info_hash(value: str) -> str:
     if _BASE32_HASH.fullmatch(text.upper()):
         return base64.b32decode(text.upper()).hex()
     raise ManifestError(f"not a v1 info-hash: {value!r}")
+
+
+def info_hash_in(link: str) -> str | None:
+    """The v1 info-hash a Mikan ``.torrent`` link or a magnet spells out, or
+    None."""
+    found = _HASH_IN_LINK.search(link or "")
+    return normalize_info_hash(found[1] or found[2]) if found else None
+
+
+def info_hash_of(data: bytes) -> str:
+    """The v1 info-hash of the ``.torrent`` in ``data``. Raises
+    ``ManifestError`` for other bytes and for a torrent with no v1 pieces: a
+    downloader knows that one by another hash."""
+    info, raw_info = _decode_torrent(data)
+    if not isinstance(info.get(b"pieces"), bytes):
+        raise ManifestError("no v1 pieces")
+    return hashlib.sha1(raw_info).hexdigest()
 
 
 def offline_link(url: str, info_hash: str | None) -> str:

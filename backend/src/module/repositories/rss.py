@@ -8,6 +8,9 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from module.domain.models.rss import RSSItem
 from module.domain.models.torrent import Torrent
 
+READ_OWED = "The own feed of a subscribed bangumi could not be read yet; a refresh reads it again."
+"""``last_error`` of a feed a subscribe left with a first read still owed."""
+
 
 class RSSRepository:
     def __init__(self, session: AsyncSession):
@@ -248,10 +251,25 @@ class RSSRepository:
         )
         return list(result.scalars().all())
 
-    async def set_status(self, id: int, status: str) -> bool:
+    async def set_status(self, id: int, status: str, error: Optional[str] = None) -> bool:
+        """What a subscribe left of the feed; ``error``: why it is no
+        success."""
         rss = await self.get_by_id(id)
         if not rss:
             return False
         rss.last_status = status
+        rss.last_error = error
         await self.session.flush()
         return True
+
+    async def first_reads_paid(self, id: int) -> None:
+        """A feed that a subscribe left with ``READ_OWED`` has no card any
+        more that owes its first read. What a refresh said of it since
+        stays."""
+        from module.domain.models.bangumi import Bangumi
+
+        owing = select(Bangumi.id).where(Bangumi.rss_id == id, Bangumi.read_owed.is_not(None)).exists()
+        await self.session.execute(
+            update(RSSItem).where(RSSItem.id == id, RSSItem.last_error == READ_OWED, ~owing)
+            .values(last_status="Success", last_error=None)
+            .execution_options(synchronize_session="fetch"))

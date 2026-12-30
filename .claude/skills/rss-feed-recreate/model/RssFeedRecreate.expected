@@ -6,3 +6,7 @@ OldCardKeepsItsFiles pass
 NoFileForgotten pass
 SwapKeepsItsCards pass
 NeverOwedAfterRestart fail
+FirstReadNotForgotten pass
+UnreadOnlyWhileOwed pass
+FailedMeansUnchanged pass
+NeverPaidAfterRestart fail

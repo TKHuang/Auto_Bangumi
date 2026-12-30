@@ -58,7 +58,7 @@ Init ==
 Tick == now < MaxT /\ now' = now + 1
         /\ UNCHANGED <<db, cloud, lastBreak, scan, snap, sawBreak, enabled>>
 
-\* The owner's Download (bangumi_download.wait_for_inbox): the torrent waits
+\* The owner's Download (bangumi_download.queue_for_owner): the torrent waits
 \* to be sent. The old task and the official video stay as they are.
 \* qBittorrent: renamed_at cleared; its one task loads broken files again.
 Redownload ==

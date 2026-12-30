@@ -7,6 +7,7 @@ canonical_title, year, poster_url live on Series. The read properties
 ``series`` and ``path_override``; callers must load ``Bangumi.series``.
 """
 
+import enum
 from pathlib import PurePosixPath
 from typing import TYPE_CHECKING, Optional
 
@@ -26,6 +27,13 @@ from .base import Base, TimestampMixin, VersionMixin
 
 if TYPE_CHECKING:
     from .series import Series
+
+
+class ReadOwed(str, enum.Enum):
+    """Why a card still owes the first read of its own feed."""
+
+    SUBSCRIBED = "subscribed"  # a filter that leaves nothing sends it to review
+    ACTIVATED = "activated"  # the owner reviewed it: it stays on whatever the filter leaves
 
 
 class Bangumi(Base, TimestampMixin, VersionMixin):
@@ -84,6 +92,9 @@ class Bangumi(Base, TimestampMixin, VersionMixin):
         String, nullable=False, default="720,\\d+-\\d+"
     )
     rss_link: Mapped[str] = mapped_column(String, nullable=False, default="")
+    read_owed: Mapped[Optional[str]] = mapped_column(String, nullable=True)
+    """A ``ReadOwed`` from the turn that subscribes or activates the card to
+    the one that stores what its feed listed: a refresh reads it until then."""
     added: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
     rule_name: Mapped[Optional[str]] = mapped_column(String, nullable=True)
     deleted: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)

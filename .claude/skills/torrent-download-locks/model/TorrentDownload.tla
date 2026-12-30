@@ -12,23 +12,32 @@
 
    Refresh: scheduler/jobs/rss_refresh.py _trigger_downloads, one
    services/download_submit.py send per row
-     RefreshPicks    get_sendable(), outside any lock
+     RefreshNames    identify: the .torrent behind a link that spells out no
+                     hash is read, and the row gets its hash. Until then it
+                     is not sent (SendsNamedOnly): nothing could tell whether
+                     it arrived
+     RefreshPicks    waiting_rows(), outside any lock
      RefreshLocks    send: downloader_lane, held through the record
-     RefreshReads    sendable_with_owner(torrent_id), owner checked
+     RefreshReads    to_send(torrent_id), owner checked
      RefreshRemovesFirst  the row's hash is still owed to a removal
-                     (finish_downloader_removals, submitting=True): that delete
-                     runs first; while it fails nothing is sent
+                     (finish_downloader_removals): that delete runs first;
+                     while it fails nothing is sent
      RefreshChecks   held_hashes: a held torrent is recorded (mark_held: the
                      folder the row names, else its bangumi's) and not sent
      RefreshMarks    mark_sending: the row is on its way (state DOWNLOADING)
                      to its bangumi's folder, committed before the add; the
-                     write can fail and nothing is sent
+                     write can fail and nothing is sent. The same turn reads
+                     the row again (ReadsAtMark): the owner may have turned
+                     its card off or left it out while qBittorrent answered.
+                     Only here is an old torrent that may still arrive no
+                     longer owed (wanted_again, OwedUntilMarked)
      RefreshSubmits  downloader.add_torrents: taken, refused, or no answer
                      (the request may or may not have arrived). qBittorrent
                      answers before it fetched the URL, so the task may come
                      later (FetchLands) or never (FetchFails)
      RefreshRecords  confirm_sent: a held torrent is downloaded; a refused one
-                     waits again
+                     waits again, and owes the removal it owed before it was
+                     marked (owed_again: markedLate, refusedLate)
      RefreshStops    a crash, a restart or a failed write at any step: what
                      was committed stays
    Confirm: services/download_submit.py confirm_sent, in every refresh and
@@ -46,8 +55,8 @@
                      submit: read what is owed, delete the torrents with their
                      files and read both gone, drop the rows. A hash the
                      downloader did not hold is dropped only once a fetch can
-                     no longer bring it (FETCH_GRACE), or when it is sent
-                     again right after. A torrent in neither AutoBangumi's
+                     no longer bring it (FETCH_GRACE), or by the turn that
+                     marks it sent again. A torrent in neither AutoBangumi's
                      category nor a folder the row names (_put_there) is the
                      owner's: it stays and its row is dropped
      LateLands       a delete nobody waited for (a timeout) takes effect.
@@ -61,7 +70,16 @@
                      the card off, with its rows still recorded as downloaded
    OwnerAdds: the owner adds one of these torrents themselves, in a folder
      and category of their own (Mine).
-   Disable keeping files: one commit, no lane.
+   Disable keeping files: one commit, no lane. A row on its way stays.
+   LeavesOut: a release the owner leaves out (download_removal.py leave_out)
+     or whose card or feed they delete, its files kept (files=False): one
+     commit, here at any step of a send. The app lets only the first do that;
+     the delete waits for the lane. A row on its way owes its removal
+     (OwesOnTheWay): no card has that torrent any more
+   Redownload: services/bangumi_download.py redownload_torrent, one turn in
+     the lane, of a row downloaded or still on its way: the row waits to be
+     sent again and its old task is owed. It is refused, nothing changed, when
+     no send would take the row (AsksBeforeOwing)
    Enable: services/bangumi_rules.py enable_rule (deleted=False, active=True).
    Undo: services/bangumi_merge.py undo_and_commit, called from
      api/v1/merge.py undo_merge; it holds the lane and the queue from its reads
@@ -77,7 +95,9 @@
    (downloaded on the answer "Ok."), NamesFolderFirst = FALSE too (nothing
    written before the add).
 
-   Not here: a hash two cards share, and which releases of an episode a
+   Not here: a row no bangumi owns (a collect of a show not saved: it waits
+   and is sent as the row of a card that is always on), a card in review (it
+   is off here), a hash two cards share, and which releases of an episode a
    disable queues again (backend/src/tests/test_services/
    test_downloader_removal.py); PikPak (model-inbox/, file-ledger). *)
 EXTENDS Naturals, FiniteSets
@@ -96,7 +116,16 @@ CONSTANTS
     OwnerAddsInScope,           \* FALSE: the owner adds none in this config
     ChangeHoldsLane,            \* the lane is held until a change has ended
     RecordsOnlyHeld,            \* downloaded only once held_hashes shows it
-    NamesFolderFirst            \* the row names where it is sent before the add
+    NamesFolderFirst,           \* the row names where it is sent before the add
+    Nameless,                   \* rows whose link spells out no hash
+    SendsNamedOnly,             \* a row is sent only once its hash is known
+    ReadsAtMark,                \* the turn that marks a row reads it again
+    OwedUntilMarked,            \* that turn ends what was owed for it; FALSE:
+                                \* the delete before the send ended it
+    OwnerLeavesOut,             \* FALSE: leave LeavesOut out of this config
+    OwesOnTheWay,               \* a row left out on its way owes its removal
+    Redownloads,                \* FALSE: leave Redownload out of this config
+    AsksBeforeOwing             \* a re-download no send would take is refused
 
 Winner == 1
 Loser == 2
@@ -107,17 +136,24 @@ Mine == 3
 
 VARIABLES owner, recorded, sent, recFolder, task, fetching, deleted, active,
           lane, ref, refRow, refB, owed, fin, finRows, finDone, oldB,
-          filesDeleted, undone, asked, wrongDelete, ownersGone, late
+          filesDeleted, undone, asked, wrongDelete, ownersGone, late, named,
+          gone, again
 refVars == <<ref, refRow, refB>>
 finVars == <<fin, finRows, finDone>>
-history == <<asked, wrongDelete, ownersGone, late>>
+history == <<asked, wrongDelete, ownersGone, late, again>>
+rowVars == <<named, gone>>
 vars == <<owner, recorded, sent, recFolder, task, fetching, deleted, active,
           lane, ref, refRow, refB, owed, fin, finRows, finDone, oldB,
-          filesDeleted, undone, asked, wrongDelete, ownersGone, late>>
+          filesDeleted, undone, asked, wrongDelete, ownersGone, late, named,
+          gone, again>>
 
 On(b) == active[b] /\ ~deleted[b]
-Waits(t) == ~recorded[t] /\ t \notin sent /\ On(owner[t])
-InFlight(t) == ref \in {"submitted", "refused"} /\ refRow = t
+Waits(t) ==
+    /\ ~recorded[t] /\ t \notin sent /\ On(owner[t])
+    /\ t \notin gone /\ (SendsNamedOnly => t \in named)
+InFlight(t) == ref \in {"submitted", "refused", "refusedLate"} /\ refRow = t
+\* What qBittorrent can be asked about: a torrent whose hash the row knows.
+SeenHeld(t) == t \in named /\ task[t] # NoFolder
 
 \* Where AutoBangumi looks for a row's files: pikpak_cloud_path when it is
 \* set (TorrentRepository.tracked), else the folder its bangumi submits to.
@@ -127,14 +163,19 @@ Init ==
     /\ owner = [t \in Rows |-> Winner]
     \* A row moved by the merge was either never submitted, or was submitted
     \* and recorded for the loser, in the loser's folder.
-    /\ \E done \in SUBSET Rows :
+    /\ \E done \in SUBSET (Rows \ Nameless) :
          /\ recorded = [t \in Rows |-> t \in done]
          /\ recFolder = [t \in Rows |-> IF t \in done THEN Folder(Loser) ELSE NoFolder]
          /\ task = [t \in Rows |-> IF t \in done THEN Folder(Loser) ELSE NoFolder]
     /\ sent = {}
     /\ fetching = [t \in Rows |-> NoFolder]
     /\ deleted = [b \in Bangumi |-> b = Loser]
-    /\ active = [b \in Bangumi |-> b = Winner]
+    \* Off without being disabled: inactive, or waiting for review.
+    /\ \E winnerOn \in IF Redownloads THEN BOOLEAN ELSE {TRUE} :
+         active = [b \in Bangumi |-> b = Winner /\ winnerOn]
+    /\ named = Rows \ Nameless
+    /\ gone = {}               \* left out, or their card deleted, files kept
+    /\ again = {}              \* downloaded again, their card not turned off since
     /\ lane = "free"
     /\ ref = "idle" /\ refRow = 0 /\ refB = 0
     /\ owed = {}
@@ -146,6 +187,13 @@ Init ==
     /\ wrongDelete = FALSE     \* a removal deleted a task sent after it
     /\ ownersGone = FALSE      \* a removal deleted the owner's own torrent
     /\ late = {}               \* deletes nobody waits for that may still land
+
+RefreshNames(t) ==
+    /\ t \notin named /\ t \notin gone /\ On(owner[t])
+    /\ named' = named \cup {t}
+    /\ UNCHANGED <<owner, recorded, sent, recFolder, task, fetching, deleted, active, lane,
+                   owed, oldB, filesDeleted, undone, gone>>
+    /\ UNCHANGED refVars /\ UNCHANGED finVars /\ UNCHANGED history
 
 RefreshPicks(t) ==
     /\ ref = "idle" /\ Waits(t)
@@ -186,36 +234,39 @@ Step(state) ==
     /\ ref' = state
     /\ UNCHANGED <<lane, refRow, refB>>
 
-Untouched == UNCHANGED <<owner, deleted, active, owed, oldB, filesDeleted, undone>>
+Settled == UNCHANGED <<owner, deleted, active, oldB, filesDeleted, undone>>
+Untouched == Settled /\ UNCHANGED owed
+WantedAgain == owed' = IF SubmitRemovesFirst THEN owed \ {refRow} ELSE owed
 
 RefreshChecks ==
-    /\ ref = "ready" /\ RemovedFirst(refRow)
-    /\ IF RecordsOnlyHeld /\ task[refRow] # NoFolder
+    /\ ref = "cleared" \/ (ref = "ready" /\ RemovedFirst(refRow))
+    /\ IF RecordsOnlyHeld /\ SeenHeld(refRow)
        THEN /\ \E writeOk \in BOOLEAN :
-                 IF writeOk
+                 IF writeOk /\ (ReadsAtMark => Waits(refRow))
                  THEN /\ recorded' = [recorded EXCEPT ![refRow] = TRUE]
                       /\ recFolder' = [recFolder EXCEPT ![refRow] =
                              IF @ = NoFolder THEN Folder(refB) ELSE @]
-                 ELSE UNCHANGED <<recorded, recFolder>>
+                      /\ WantedAgain
+                 ELSE UNCHANGED <<recorded, recFolder, owed>>
             /\ RefreshEnds
-       ELSE Step("checked") /\ UNCHANGED <<recorded, recFolder>>
-    /\ Untouched /\ UNCHANGED <<sent, task, fetching>>
+       ELSE Step("checked") /\ UNCHANGED <<recorded, recFolder, owed>>
+    /\ Settled /\ UNCHANGED <<sent, task, fetching>>
     /\ UNCHANGED finVars /\ UNCHANGED history
 
 RefreshMarks ==
     /\ NamesFolderFirst /\ ref = "checked"
     /\ \E writeOk \in BOOLEAN :
-         IF writeOk
+         IF writeOk /\ (ReadsAtMark => Waits(refRow))
          THEN /\ sent' = sent \cup {refRow}
               /\ recFolder' = [recFolder EXCEPT ![refRow] = Folder(refB)]
-              /\ Step("marked")
-         ELSE RefreshEnds /\ UNCHANGED <<sent, recFolder>>
-    /\ Untouched /\ UNCHANGED <<recorded, task, fetching>>
+              /\ WantedAgain
+              /\ Step(IF refRow \in owed THEN "markedLate" ELSE "marked")
+         ELSE RefreshEnds /\ UNCHANGED <<sent, recFolder, owed>>
+    /\ Settled /\ UNCHANGED <<recorded, task, fetching>>
     /\ UNCHANGED finVars /\ UNCHANGED history
 
 RefreshSubmits ==
-    /\ ref = (IF NamesFolderFirst THEN "marked" ELSE "checked")
-    /\ RemovedFirst(refRow)
+    /\ ref \in IF NamesFolderFirst THEN {"marked", "markedLate"} ELSE {"checked"}
     /\ \E answer \in {"taken", "refused", "lost"}, arrived \in BOOLEAN :
          /\ answer = "taken" => arrived
          /\ answer = "refused" => ~arrived
@@ -225,30 +276,34 @@ RefreshSubmits ==
                  \/ LateFetch /\ fetching' = [fetching EXCEPT ![refRow] = Folder(refB)]
                     /\ UNCHANGED task
          /\ IF answer = "lost" THEN RefreshEnds
-            ELSE Step(IF answer = "taken" THEN "submitted" ELSE "refused")
-         /\ asked' = IF arrived THEN asked \cup {refRow} ELSE asked
-    /\ Untouched /\ UNCHANGED <<recorded, sent, recFolder, wrongDelete, ownersGone, late>>
+            ELSE Step(IF answer = "taken" THEN "submitted"
+                      ELSE IF ref = "markedLate" THEN "refusedLate" ELSE "refused")
+         /\ asked' = IF arrived /\ refRow \notin gone THEN asked \cup {refRow} ELSE asked
+    /\ Untouched /\ UNCHANGED <<recorded, sent, recFolder, wrongDelete, ownersGone, late, again>>
     /\ UNCHANGED finVars
 
 RefreshRecords ==
-    /\ ref \in {"submitted", "refused"}
+    /\ ref \in {"submitted", "refused", "refusedLate"}
     /\ \E writeOk \in BOOLEAN :
-         IF ~writeOk \/ recorded[refRow]
+         IF ~writeOk \/ recorded[refRow] \/ (NamesFolderFirst /\ refRow \notin sent)
          THEN UNCHANGED <<recorded, sent, recFolder>>
-         ELSE IF ~RecordsOnlyHeld /\ ref = "submitted" /\ owner[refRow] = refB
+         \* With no hash to ask for, "Ok." is all there is.
+         ELSE IF ~(RecordsOnlyHeld /\ refRow \in named) /\ ref = "submitted" /\ owner[refRow] = refB
          THEN /\ recorded' = [recorded EXCEPT ![refRow] = TRUE]
               /\ recFolder' = [recFolder EXCEPT ![refRow] = Folder(refB)]
               /\ sent' = sent \ {refRow}
-         ELSE IF RecordsOnlyHeld /\ task[refRow] # NoFolder
+         ELSE IF RecordsOnlyHeld /\ SeenHeld(refRow)
          THEN /\ recorded' = [recorded EXCEPT ![refRow] = TRUE]
               /\ sent' = sent \ {refRow} /\ UNCHANGED recFolder
-         ELSE IF ref = "refused" /\ refRow \in sent
+         ELSE IF ref # "submitted" /\ refRow \in sent
          THEN /\ sent' = sent \ {refRow}
               /\ recFolder' = [recFolder EXCEPT ![refRow] = NoFolder]
               /\ UNCHANGED recorded
          ELSE UNCHANGED <<recorded, sent, recFolder>>
+    /\ owed' = IF ref = "refusedLate" /\ refRow \in sent \ sent' /\ ~recorded'[refRow]
+               THEN owed \cup {refRow} ELSE owed
     /\ RefreshEnds
-    /\ Untouched /\ UNCHANGED <<task, fetching>>
+    /\ Settled /\ UNCHANGED <<task, fetching>>
     /\ UNCHANGED finVars /\ UNCHANGED history
 
 RefreshStops ==
@@ -259,7 +314,7 @@ RefreshStops ==
 
 Confirm(t) ==
     /\ lane = "free" /\ t \in sent /\ t \notin owed
-    /\ IF task[t] # NoFolder
+    /\ IF SeenHeld(t)
        THEN /\ recorded' = [recorded EXCEPT ![t] = TRUE]
             /\ UNCHANGED recFolder
        ELSE /\ fetching[t] = NoFolder            \* FETCH_GRACE is over
@@ -291,7 +346,7 @@ OwnerAdds(t) ==
                    owed, oldB, filesDeleted, undone>>
     /\ UNCHANGED refVars /\ UNCHANGED finVars /\ UNCHANGED history
 
-Of(b) == {t \in Rows : owner[t] = b}
+Of(b) == {t \in Rows : owner[t] = b /\ t \notin gone}
 
 Decide(b) ==
     /\ DecidesFirst /\ ~deleted[b] /\ lane = "free"
@@ -299,10 +354,36 @@ Decide(b) ==
     /\ filesDeleted' = [filesDeleted EXCEPT ![b] = TRUE]
     /\ recorded' = [t \in Rows |-> recorded[t] /\ t \notin Of(b)]
     /\ sent' = sent \ Of(b)
-    /\ owed' = owed \cup Of(b)
+    /\ owed' = owed \cup (Of(b) \cap named)
     /\ asked' = asked \ Of(b)
+    /\ again' = again \ Of(b)
     /\ UNCHANGED <<owner, recFolder, task, fetching, active, lane, oldB, undone, wrongDelete,
                    ownersGone, late>>
+    /\ UNCHANGED refVars /\ UNCHANGED finVars
+
+LeavesOut(t) ==
+    /\ OwnerLeavesOut /\ t \notin gone
+    /\ gone' = gone \cup {t}
+    /\ sent' = sent \ {t}
+    /\ owed' = IF OwesOnTheWay /\ t \in sent THEN owed \cup {t} ELSE owed
+    /\ asked' = asked \ {t}
+    /\ again' = again \ {t}
+    /\ UNCHANGED <<owner, recorded, recFolder, task, fetching, deleted, active, lane, oldB,
+                   filesDeleted, undone, wrongDelete, ownersGone, late, named>>
+    /\ UNCHANGED refVars /\ UNCHANGED finVars
+
+Redownload(t) ==
+    /\ Redownloads /\ lane = "free"
+    /\ recorded[t] \/ t \in sent
+    /\ t \notin gone /\ ~deleted[owner[t]]
+    /\ AsksBeforeOwing => On(owner[t])
+    /\ recorded' = [recorded EXCEPT ![t] = FALSE]
+    /\ sent' = sent \ {t}
+    /\ owed' = owed \cup {t}
+    /\ asked' = asked \ {t}
+    /\ again' = again \cup {t}
+    /\ UNCHANGED <<owner, recFolder, task, fetching, deleted, active, lane, oldB,
+                   filesDeleted, undone, wrongDelete, ownersGone, late, named, gone>>
     /\ UNCHANGED refVars /\ UNCHANGED finVars
 
 TickTakes ==
@@ -337,7 +418,7 @@ RemovalDeletes ==
                  /\ UNCHANGED <<finRows, lane>> /\ UNCHANGED refVars
             ELSE FinishEnds
     /\ UNCHANGED <<owner, recorded, sent, recFolder, fetching, deleted, active,
-                   owed, oldB, filesDeleted, undone, asked>>
+                   owed, oldB, filesDeleted, undone, asked, again>>
 
 LateLands(t) ==
     /\ t \in late
@@ -346,17 +427,18 @@ LateLands(t) ==
     /\ wrongDelete' = (wrongDelete \/ (t \in asked /\ task[t] # NoFolder))
     /\ ownersGone' = (ownersGone \/ task[t] = Mine)
     /\ UNCHANGED <<owner, recorded, sent, recFolder, fetching, deleted, active, lane,
-                   owed, oldB, filesDeleted, undone, asked>>
+                   owed, oldB, filesDeleted, undone, asked, again>>
     /\ UNCHANGED refVars /\ UNCHANGED finVars
 
 RemovalDrops ==
     /\ fin = "deleted"
-    /\ owed' = owed \ (IF lane = "refresh" THEN finRows ELSE finDone)
+    /\ owed' = owed \ (IF lane = "refresh" /\ ~OwedUntilMarked THEN finRows ELSE finDone)
     /\ fin' = "idle" /\ finRows' = {} /\ finDone' = {}
-    /\ lane' = IF lane = "refresh" THEN lane ELSE "free"
+    /\ IF lane = "refresh" THEN Step("cleared")
+       ELSE lane' = "free" /\ UNCHANGED refVars
     /\ UNCHANGED <<owner, recorded, sent, recFolder, task, fetching, deleted, active,
                    oldB, filesDeleted, undone>>
-    /\ UNCHANGED refVars /\ UNCHANGED history
+    /\ UNCHANGED history
 
 RemovalStops ==
     /\ fin # "idle"
@@ -391,9 +473,10 @@ OldStops ==
 DisableKeepingFiles(b) ==
     /\ ~deleted[b]
     /\ deleted' = [deleted EXCEPT ![b] = TRUE]
+    /\ again' = again \ Of(b)
     /\ UNCHANGED <<owner, recorded, sent, recFolder, task, fetching, active, lane,
-                   owed, oldB, filesDeleted, undone>>
-    /\ UNCHANGED refVars /\ UNCHANGED finVars /\ UNCHANGED history
+                   owed, oldB, filesDeleted, undone, asked, wrongDelete, ownersGone, late>>
+    /\ UNCHANGED refVars /\ UNCHANGED finVars
 
 Enable(b) ==
     /\ ~On(b)
@@ -413,25 +496,30 @@ Undo ==
     /\ \E wasDisabled \in BOOLEAN : deleted' = [deleted EXCEPT ![Loser] = wasDisabled]
     /\ active' = [active EXCEPT ![Loser] = TRUE]
     /\ undone' = TRUE
-    /\ UNCHANGED <<recorded, sent, recFolder, task, fetching, lane, owed, oldB, filesDeleted>>
-    /\ UNCHANGED refVars /\ UNCHANGED finVars /\ UNCHANGED history
+    /\ again' = {}
+    /\ UNCHANGED <<recorded, sent, recFolder, task, fetching, lane, owed, oldB, filesDeleted,
+                   asked, wrongDelete, ownersGone, late>>
+    /\ UNCHANGED refVars /\ UNCHANGED finVars
 
 Next ==
-    \/ \E t \in Rows : RefreshPicks(t) \/ FetchLands(t) \/ FetchFails(t) \/ Confirm(t)
-                       \/ OwnerAdds(t) \/ LateLands(t)
-    \/ RefreshLocks \/ RefreshReads \/ RefreshRemovesFirst \/ RefreshStops
-    \/ RefreshChecks \/ RefreshMarks \/ RefreshSubmits \/ RefreshRecords
-    \/ TickTakes \/ RemovalDeletes \/ RemovalDrops \/ RemovalStops
-    \/ OldCommits \/ OldStops
-    \/ \E b \in Bangumi :
-         Decide(b) \/ OldDeletes(b) \/ DisableKeepingFiles(b) \/ Enable(b)
-    \/ Undo
+    \/ \E t \in Rows : RefreshNames(t) \/ LeavesOut(t) \/ Redownload(t)
+    \/ /\ UNCHANGED rowVars
+       /\ \/ \E t \in Rows : RefreshPicks(t) \/ FetchLands(t) \/ FetchFails(t) \/ Confirm(t)
+                             \/ OwnerAdds(t) \/ LateLands(t)
+          \/ RefreshLocks \/ RefreshReads \/ RefreshRemovesFirst \/ RefreshStops
+          \/ RefreshChecks \/ RefreshMarks \/ RefreshSubmits \/ RefreshRecords
+          \/ TickTakes \/ RemovalDeletes \/ RemovalDrops \/ RemovalStops
+          \/ OldCommits \/ OldStops
+          \/ \E b \in Bangumi :
+               Decide(b) \/ OldDeletes(b) \/ DisableKeepingFiles(b) \/ Enable(b)
+          \/ Undo
 
 TypeOK ==
     /\ owner \in [Rows -> Bangumi]
     /\ task \in [Rows -> Bangumi \cup {NoFolder, Mine}]
     /\ fetching \in [Rows -> Bangumi \cup {NoFolder}]
     /\ sent \subseteq Rows /\ late \subseteq Rows
+    /\ named \subseteq Rows /\ gone \subseteq Rows /\ again \subseteq Rows
     /\ lane \in {"free", "refresh", "removal", "user"}
     /\ owed \subseteq Rows /\ finRows \subseteq Rows /\ finDone \subseteq finRows
     /\ fin \in {"idle", "taken", "deleted"}
@@ -443,7 +531,7 @@ TypeOK ==
 \* one that shows up late is never forgotten. The owner's own torrent of it is
 \* no business of AutoBangumi's.
 RemovedOrStillOwed ==
-    \A t \in Rows :
+    \A t \in Rows \ gone :
         (filesDeleted[owner[t]] /\ deleted[owner[t]] /\ t \notin owed)
             => task[t] \in {NoFolder, Mine} /\ fetching[t] = NoFolder
 
@@ -464,8 +552,25 @@ RemovalSparesNewDownload == ~wrongDelete
 \* status look for the files there. The settle moves one the owner added
 \* there first (not here).
 TaskRecordedWhereItIs ==
-    \A t \in Rows : (task[t] \notin {NoFolder, Mine} /\ (NamesFolderFirst \/ ~InFlight(t)))
+    \A t \in Rows \ gone : (task[t] \notin {NoFolder, Mine} /\ (NamesFolderFirst \/ ~InFlight(t)))
         => Known(t) = task[t]
+
+\* A release the owner left out, or whose card they deleted, stays that way,
+\* and qBittorrent keeps nothing of it but what was downloaded before: a
+\* torrent that was on its way is removed, or still owed.
+LeftOutStaysOut ==
+    \A t \in gone :
+        /\ t \notin sent
+        /\ (~recorded[t] /\ t \notin owed) => task[t] \in {NoFolder, Mine} /\ fetching[t] = NoFolder
+
+\* The old files of a torrent the owner downloads again go only when the
+\* refresh sends it again.
+RedownloadIsSentAgain == \A t \in again : On(owner[t])
+
+\* Witnesses: a row is left out while its add runs; one downloaded again is
+\* sent again.
+NeverLeftOutOnItsWay == ~\E t \in gone : ref \in {"marked", "markedLate"} /\ refRow = t
+NeverSentAfterRedownload == ~\E t \in again : t \in asked
 
 \* Witness: a card is enabled again while its old torrent is still owed.
 NeverEnabledWhileOwed == ~\E t \in owed : On(owner[t])

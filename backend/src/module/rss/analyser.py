@@ -5,7 +5,7 @@ from module.domain.parser.season import season_from_title
 from module.domain.parser.title_parser import TitleParser
 from module.domain.value_objects import BangumiParsingError, ResponseModel
 from module.models import BangumiCandidate, RSSItem, Torrent
-from module.network import RequestContent
+from module.network import FeedUnread, RequestContent
 
 logger = logging.getLogger(__name__)
 
@@ -103,7 +103,7 @@ class RSSAnalyser(TitleParser):
 
     @staticmethod
     def get_rss_torrents(rss_link: str, full_parse: bool = True, apply_filter: bool = True) -> list[Torrent]:
-        """Get torrents from RSS feed.
+        """Get torrents from RSS feed; none when it cannot be read.
         
         Args:
             rss_link: The RSS URL to fetch torrents from.
@@ -112,14 +112,15 @@ class RSSAnalyser(TitleParser):
                          If False, fetch all torrents unfiltered (for aggregate RSS pending review).
         """
         with RequestContent() as req:
-            if full_parse:
-                # For aggregate RSS with pending review, we need unfiltered torrents
-                # Pass empty string to bypass global filter
-                filter_arg = None if apply_filter else ""
-                rss_torrents = req.get_torrents(rss_link, _filter=filter_arg)
-            else:
-                rss_torrents = req.get_torrents(rss_link, "\\d+-\\d+")
-        return rss_torrents
+            try:
+                if full_parse:
+                    # For aggregate RSS with pending review, we need unfiltered torrents
+                    # Pass empty string to bypass global filter
+                    filter_arg = None if apply_filter else ""
+                    return req.get_torrents(rss_link, _filter=filter_arg)
+                return req.get_torrents(rss_link, "\\d+-\\d+")
+            except FeedUnread:
+                return []
 
     def torrents_to_data(
         self, torrents: list[Torrent], rss: RSSItem, full_parse: bool = True

@@ -1,0 +1,7 @@
+# The code before: only the request knew that the new cards' own feed was still
+# to be read. A restart, or a feed that gave no answer, left cards with no
+# episodes that nothing went on with, and answered failure though the cards had
+# been replaced.
+TypeOK pass
+FirstReadNotForgotten fail
+FailedMeansUnchanged fail

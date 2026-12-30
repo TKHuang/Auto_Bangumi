@@ -20,6 +20,7 @@ const labels = {
   RefreshCreates: "RSS 更新找到這部番",
   UserCreates: "你加入這部番（加 RSS、訂閱或手動解析）",
   ActivatePending: "你在待審核清單按啟用",
+  FirstRead: "讀到它自己的訂閱源",
   Disable: "你停用它",
   SubscribeCheck: "你訂閱這部番（排隊中，決定要復活哪張或新增）",
   SubscribeWrite: "訂閱寫入",

@@ -154,6 +154,14 @@ describe('ab-edit-rule and a move of the files', () => {
     ).toBe(true);
   });
 
+  it('says when its own feed was not read yet, and only then', () => {
+    const shown = (read_owed?: boolean) =>
+      mountWith({ rule: { ...ruleTemplate, id: 5, read_owed } })
+        .find('[data-testid="rule-read-owed"]')
+        .exists();
+    expect([shown(true), shown()]).toEqual([true, false]);
+  });
+
   it('shows a legacy_unbound refusal with a way to the episode versions', async () => {
     const wrapper = mountWith({
       refusal: { code: 'legacy_unbound', message: 'Confirm the old videos.' },

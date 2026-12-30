@@ -5,6 +5,16 @@
    again, disables or enables its card, or excludes it or filters it out,
    and the ledger finishes the attempt or the cloud refuses the send.
 
+   After a switch from qBittorrent to PikPak the row may still be on its way
+   to the qBittorrent used before (qbSent, state DOWNLOADING), which no
+   listing takes:
+     Unsends     download_submit.py confirm_sent, which every refresh runs
+                 before it lists: with PikPak such a row waits again. One
+                 queue turn, never in the lane: a refresh that waited for a
+                 send in flight there would list the row after its refusal
+     PassesOver  before (UnsendsFirst = FALSE) the refresh listed without
+                 that, and never sent the row
+
    A dispatch d (the refresh, or wake_inbox_dispatch's _send_woken):
      List(d)     _submit_to_inbox lists the row (get_downloadable, and the
                  row's newest attempt: Listed, kept as mark[d]) and reads it
@@ -110,6 +120,8 @@ CONSTANTS
     HoldsRefusedPack,    \* a refused send of a collection the owner asked for waits for them
     RemovesFiles,        \* the owner may disable the card with its files
     WaitsForOld,         \* no new attempt while one taken off the row goes on
+    FromQb,              \* the row may have been sent to the qBittorrent used before
+    UnsendsFirst,        \* the refresh lets such a row wait again before it lists
     MaxSends, MaxGen     \* state bounds
 
 VARIABLES downloaded, enabled, kept, attempt, gen, lane, pc, mark, stale, rpc,
@@ -117,19 +129,20 @@ VARIABLES downloaded, enabled, kept, attempt, gen, lane, pc, mark, stale, rpc,
           refusedWaits, retried, recoverySends,
           queued, queuedAt, bornAt, phantom,
           asked, held, unasked,
-          old, removed
+          old, removed, qbSent, passedOver
 vars == <<downloaded, enabled, kept, attempt, gen, lane, pc, mark, stale, rpc,
           sends, unwantedSends, duplicates, refusalResends, withdrawals, wrongWithdrawals,
           refusedWaits, retried, recoverySends,
           queued, queuedAt, bornAt, phantom,
-          asked, held, unasked, old, removed>>
+          asked, held, unasked, old, removed, qbSent, passedOver>>
 oldVars == <<old, removed>>
+qbVars == <<qbSent, passedOver>>
 qVars == <<queued, queuedAt, bornAt, phantom>>
 aVars == <<asked, held, unasked>>
 
 Live == {"preparing", "stuck", "sending", "live"}
 OwnerWants == enabled /\ kept
-Eligible == ~downloaded /\ OwnerWants
+Eligible == ~downloaded /\ OwnerWants /\ ~qbSent
 Asked == IsPack /\ asked
 Holds == HoldsRefusedPack /\ Asked
 SendRead == IF ReadAtSend = "owner" THEN OwnerWants
@@ -151,12 +164,15 @@ TypeOK ==
     /\ queued \in BOOLEAN /\ queuedAt \in Nat /\ bornAt \in Nat /\ phantom \in BOOLEAN
     /\ asked \in BOOLEAN /\ held \in BOOLEAN /\ unasked \in Nat
     /\ old \in {"none", "stuck", "sending", "live"} /\ removed \in BOOLEAN
+    /\ qbSent \in BOOLEAN /\ passedOver \in BOOLEAN
 
 Init ==
     /\ downloaded = FALSE
     /\ enabled = TRUE
     /\ kept = TRUE
     /\ attempt \in {"none", "complete", "failed"}
+    /\ qbSent \in IF FromQb /\ attempt = "none" THEN BOOLEAN ELSE {FALSE}
+    /\ passedOver = FALSE
     /\ gen = 0
     /\ lane = "free"
     /\ pc = [d \in Dispatchers |-> "idle"]
@@ -180,6 +196,22 @@ RecoveryRequeued == IF RecoveryRequeues THEN FALSE ELSE downloaded
 \* Every dispatch that listed the row before a refusal and has not created
 \* its attempt yet overlaps that intent.
 StaleAfterRefusal(by) == [e \in Dispatchers |-> stale[e] \/ (e # by /\ pc[e] = "listed")]
+
+RowVars == <<downloaded, enabled, kept, attempt, gen, lane, pc, mark, stale, rpc>>
+
+Unsends ==
+    /\ UnsendsFirst /\ qbSent
+    /\ qbSent' = FALSE
+    /\ UNCHANGED passedOver
+    /\ UNCHANGED RowVars /\ UNCHANGED Counters /\ UNCHANGED aVars
+    /\ UNCHANGED qVars /\ UNCHANGED oldVars
+
+PassesOver ==
+    /\ ~UnsendsFirst /\ qbSent /\ ~downloaded /\ OwnerWants /\ pc["refresh"] = "idle"
+    /\ passedOver' = TRUE
+    /\ UNCHANGED qbSent
+    /\ UNCHANGED RowVars /\ UNCHANGED Counters /\ UNCHANGED aVars
+    /\ UNCHANGED qVars /\ UNCHANGED oldVars
 
 List(d) ==
     /\ pc[d] = "idle"
@@ -364,9 +396,10 @@ RecoverAnswer ==
 \* A collection's row can be asked for while it waits, too (Download on a
 \* refused row).
 Queue ==
-    /\ enabled /\ kept /\ (downloaded \/ IsPack)
+    /\ enabled /\ kept /\ (downloaded \/ IsPack \/ qbSent)
     /\ QueueRefusesLive => attempt \notin Live
     /\ downloaded' = FALSE
+    /\ qbSent' = FALSE /\ UNCHANGED passedOver
     /\ queued' = TRUE
     /\ queuedAt' = gen
     /\ asked' = IsPack
@@ -434,17 +467,19 @@ OldAbandoned ==
     /\ UNCHANGED Counters /\ UNCHANGED aVars
 
 Next ==
-    \/ \E d \in Dispatchers : Create(d)
-    \/ (\E d \in Dispatchers : Record(d)) /\ UNCHANGED oldVars
+    \/ (\E d \in Dispatchers : Create(d)) /\ UNCHANGED qbVars
+    \/ (\E d \in Dispatchers : Record(d)) /\ UNCHANGED oldVars /\ UNCHANGED qbVars
     \/ /\ \/ \E d \in Dispatchers : \/ List(d) \/ Prepare(d) \/ PrepareFails(d)
                                      \/ FindsAbandoned(d) \/ Send(d) \/ Answer(d)
           \/ RecoverPrepare \/ RecoverFindsAbandoned \/ RecoverSend \/ RecoverAnswer
           \/ Disable \/ Enable \/ Drop \/ Keep
-       /\ UNCHANGED qVars /\ UNCHANGED oldVars
+       /\ UNCHANGED qVars /\ UNCHANGED oldVars /\ UNCHANGED qbVars
     \/ /\ \/ \E d \in Dispatchers : AnswerOld(d)
           \/ RecoverAnswerOld \/ RemoveWithFiles \/ OldEnds \/ OldAbandoned
-       /\ UNCHANGED qVars
-    \/ (Queue \/ Complete) /\ UNCHANGED oldVars
+       /\ UNCHANGED qVars /\ UNCHANGED qbVars
+    \/ Queue /\ UNCHANGED oldVars
+    \/ Complete /\ UNCHANGED oldVars /\ UNCHANGED qbVars
+    \/ Unsends \/ PassesOver
 
 Bound == sends <= MaxSends /\ gen <= MaxGen
 
@@ -487,6 +522,13 @@ NewDownloadIsItsOwn == ~(attempt \in {"sending", "live"} /\ old # "none")
 \* marks it downloaded before something was sent for it, so enabling the card
 \* brings the show back.
 RemovedRowWaits == removed => ~downloaded
+
+\* A row the qBittorrent used before was sent is not left behind: no refresh
+\* passes over it while the owner wants it and it is not downloaded.
+SwitchedRowIsSent == ~passedOver
+
+\* Witness: a row is still on its way to the qBittorrent used before.
+NeverLeftByQb == ~qbSent
 
 \* Witnesses: a download is taken off the row while it runs; the row is sent
 \* again after its files were removed.

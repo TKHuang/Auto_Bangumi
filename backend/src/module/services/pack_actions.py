@@ -62,7 +62,7 @@ from module.domain.models.ledger import CloudFile, DownloadAttempt
 from module.domain.models.torrent import Torrent, TorrentState
 from module.repositories.batching import in_chunks
 from module.repositories.ledger import LedgerRepository, LedgerWriteLost
-from module.services.bangumi_download import wait_for_inbox
+from module.services.bangumi_download import queue_for_owner
 from module.services.download_removal import finish_ops
 from module.services.downloader.cloud_drive import DriveError
 from module.services.inbox_leftovers import Outcome, outcome
@@ -409,7 +409,7 @@ class PackActions:
             bangumi = await self.session.get(Bangumi, pack.bangumi.id, populate_existing=True)
             if torrent is None or bangumi is None:
                 raise _Refused(Result.CONFLICT, "changed")
-            refused = await wait_for_inbox(self.session, torrent, bangumi)
+            refused = await queue_for_owner(self.session, torrent, bangumi)
             if refused is not None:
                 raise _Refused(Result.REFUSED, refused)
         wake_inbox_dispatch([item.torrent_id])

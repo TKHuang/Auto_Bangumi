@@ -30,7 +30,7 @@ from module.services.mikan_errors import ServiceError
 from module.services.pending_enrichment import PendingEnrichmentService
 from module.services.pending_resolve import resolve_with_mikan_url
 from module.services.pipeline.rss_pipeline import RssPipeline, feed_item
-from module.services.rss_engine import RSSEngine
+from module.services.rss_engine import BackfillResult, RSSEngine
 from module.services.rss_feeds import update_feed
 from tests.shown_helpers import (
     mikan_shown,
@@ -439,14 +439,19 @@ async def test_g7_a_redownload_never_deletes_a_task_another_card_shares(db_sessi
 
 
 async def test_g7_a_recreate_the_downloader_refused_deletes_the_old_files_later(db_session, downloader):
-    from module.services.collector import SeasonCollectorService
+    from module.models import BangumiCandidate
+    from module.services.collector import SeasonCollectorService, SubscribeItem
 
     await _feed(db_session, 1, SINGLE, aggregate=False)
     await _rule(db_session, 1, rss_id=1)
     await db_session.commit()
     downloader.torrents_delete.side_effect = lambda files: Deleted(held=frozenset(files))
 
-    done = await SeasonCollectorService.subscribe(db_session, downloader, 1, [], partial=True, delete_files=True, expect=await page_choice(db_session, 1))
+    item = SubscribeItem(BangumiCandidate(official_title="New", season=1, rss_link=SINGLE))
+    with patch.object(RSSEngine, "first_read", return_value=BackfillResult(ok=True, message="ok")):
+        done = await SeasonCollectorService.subscribe(
+            db_session, downloader, 1, [item], partial=True, delete_files=True,
+            expect=await page_choice(db_session, 1))
 
     assert done.left.torrents == 1
     assert await _bangumi(db_session, 1) is None

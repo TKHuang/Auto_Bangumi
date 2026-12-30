@@ -29,7 +29,7 @@ from tests.test_migrations.test_0021_member_kept_current import _tables, _versio
 
 BEFORE = "0026_jellyfin_titles"
 HEAD = "0027_owed_outside"
-ADDED = {"unwanted", "scope", "picked"}
+ADDED = {"unwanted", "scope", "picked", "read_owed"}
 DROPPED = {"old_subtitles_retired"}
 
 
@@ -81,6 +81,7 @@ def test_0027_up_changes_no_row_and_down_puts_0026_back(tmp_path):
     assert set(_triggers(db)) == set(triggers)
     with closing(_connect(db)) as con:
         assert con.execute("SELECT DISTINCT unwanted FROM download_attempt").fetchall() == [(0,)]
+        assert con.execute("SELECT DISTINCT read_owed FROM bangumi").fetchall() == [(None,)]
 
     _alembic(tmp_path, "downgrade", BEFORE)
 
@@ -174,6 +175,7 @@ def test_0027_freezes_the_scope_of_a_step_with_its_plan(tmp_path):
                              " VALUES ('" + "a" * 40 + "', 'Show - 01', '[]', '[\"/lib/x.mkv\"]', '2026-12-30')"),
     ("Mikan commands", "INSERT INTO mikan_command(login_id, mikan_bangumi_id, wanted, local)"
                        " VALUES ('login', 3519, 'unsubscribed', '{}')"),
+    ("first reads of a card's feed", "UPDATE bangumi SET read_owed = 'subscribed'"),
 ])
 def test_0027_down_refuses_while_something_is_owed(tmp_path, owed, sql):
     db, _ = _seeded(tmp_path)

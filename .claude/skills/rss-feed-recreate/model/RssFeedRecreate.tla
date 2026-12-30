@@ -15,19 +15,28 @@
                      qBittorrent that is a version swap past requested too
                      (held_answer, swap_in_flight), files kept or not
      SubReplaces     _replace_cards, one turn: the old cards go, the new
-                     ones are inserted and, with "delete the files", what the
-                     old ones downloaded is owed (download_removal.py
-                     decide_removal); no status is written
+                     ones are inserted, each owing the first read of its own
+                     feed (Bangumi.read_owed, OwesFirstRead) and, with "delete
+                     the files", what the old ones downloaded is owed
+                     (download_removal.py decide_removal); no status is
+                     written
      RemovalRuns     finish_removal right after that turn, a ledger or
                      rename tick, or the submit of the same torrent: the
                      files go, the debt is paid; a file no delete takes is
                      listed for the owner ("left"; KeepCurrent.tla)
      SwapStarts / SwapEnds  a version swap of an episode of these cards goes
                      past requested, and ends (services/version_swap.py)
-     SubFinish       set_status("Success"), commit, release the lock
-     SubFail         except -> _mark_rss ("Error"), release the lock; the
-                     cards and torrent rows already stored stay, and a later
-                     refresh sends what still waits
+     SubReads        RSSEngine.first_read: the new cards' feed was read; the
+                     turn that stores what it lists pays the read
+     SubReadFails    it gave no answer (FeedUnread, a timeout): the read stays
+                     owed
+     SubFinish       _mark_rss, release the lock; the answer says the show is
+                     subscribed. "Success", or "Error" with READ_OWED as its
+                     reason ("Unread" here) while a read is owed
+     SubFail         an error of the turn: _mark_rss ("Error"), release the
+                     lock; nothing was replaced. Before (OwesFirstRead =
+                     FALSE) a feed that could not be read ended here too, its
+                     cards already replaced
      FilesFirst      the code before (OneTurn = FALSE): the old files were
                      deleted, then a later turn replaced the cards, and was
                      refused when they had changed meanwhile
@@ -38,6 +47,13 @@
                         (skipped_locked, no status write), else process
      RefreshPipelineDone  run_for_feed adds torrents, commits, releases
      RefreshDone        update_status("Success"), commit
+     RefreshTakesOwed   _finish_first_reads, whether the feed is enabled or
+                        not: try_acquire of the feed lock (held -> skip) for
+                        a card that owes its first read
+     RefreshPays        its feed was read: the turn that stores what it lists
+                        pays the read and clears an "Unread" status
+                        (first_reads_paid)
+     RefreshStillUnread it was not: the read stays owed
    Restart: the process stops; an uncommitted transaction rolls back and the
    lock is gone. Migration 0013 cleared any "Recreating" an older version
    stored, so no state starts with it. *)
@@ -50,15 +66,18 @@ CONSTANTS
                              \* one turn; FALSE: the files went before it
     WaitsForSwap,            \* refused while a swap changes files of the
                              \* cards; FALSE: the code before
-    SwapsInScope             \* FALSE: leave the swaps out (chart scope only)
+    SwapsInScope,            \* FALSE: leave the swaps out (chart scope only)
+    OwesFirstRead            \* a new card owes the first read of its feed
+                             \* until it was read; FALSE: only the request knew
 
 VARIABLES status, sub, ref, feedLock, lastSub, refreshedSinceSub, restarts,
-          cards, files, swap
+          cards, files, swap, owes, read, replaced
 vars == <<status, sub, ref, feedLock, lastSub, refreshedSinceSub, restarts,
-          cards, files, swap>>
-rowVars == <<cards, files, swap>>
+          cards, files, swap, owes, read, replaced>>
+readVars == <<owes, read, replaced>>
+rowVars == <<cards, files, swap, readVars>>
 
-Statuses == {"none", "Success", "Error", "Recreating"}
+Statuses == {"none", "Success", "Error", "Unread", "Recreating"}
 
 Init ==
     /\ status \in {"none", "Success", "Error"}
@@ -71,6 +90,9 @@ Init ==
     /\ cards = "old"      \* the cards the feed has: the old ones or the new
     /\ files = "there"    \* the old cards' files: there, owed, gone or left
     /\ swap = "idle"
+    /\ owes = FALSE       \* a card of the feed owes its first read
+    /\ read = TRUE        \* the feed of the cards it has was ever read
+    /\ replaced = FALSE   \* the last re-subscribe replaced the cards
 
 SubStart ==
     /\ sub = "idle" /\ feedLock = "free"
@@ -78,7 +100,8 @@ SubStart ==
     /\ feedLock' = "sub"
     /\ lastSub' = "none"
     /\ refreshedSinceSub' = FALSE
-    /\ UNCHANGED <<status, ref, restarts>> /\ UNCHANGED rowVars
+    /\ replaced' = FALSE
+    /\ UNCHANGED <<status, ref, restarts, cards, files, swap, owes, read>>
 
 SubRefused ==
     /\ sub = "inTx"
@@ -90,6 +113,7 @@ FilesFirst ==
     /\ ~OneTurn /\ sub = "inTx" /\ files = "there"
     /\ files' = "gone"
     /\ UNCHANGED <<status, sub, ref, feedLock, lastSub, refreshedSinceSub, restarts, cards, swap>>
+    /\ UNCHANGED readVars
 
 SubReplaces ==
     /\ sub = "inTx"
@@ -97,33 +121,49 @@ SubReplaces ==
     /\ sub' = "working"
     /\ cards' = "new"
     /\ files' = IF OneTurn /\ files = "there" THEN "owed" ELSE files
+    /\ owes' = OwesFirstRead /\ read' = FALSE /\ replaced' = TRUE
     /\ UNCHANGED <<status, ref, feedLock, lastSub, refreshedSinceSub, restarts, swap>>
 
 RemovalRuns ==
     /\ files = "owed"
     /\ files' \in {"gone", "left"}
     /\ UNCHANGED <<status, sub, ref, feedLock, lastSub, refreshedSinceSub, restarts, cards, swap>>
+    /\ UNCHANGED readVars
 
 SwapStarts ==
     /\ SwapsInScope /\ swap = "idle" /\ cards = "old" /\ files = "there"
     /\ swap' = "running"
     /\ UNCHANGED <<status, sub, ref, feedLock, lastSub, refreshedSinceSub, restarts, cards, files>>
+    /\ UNCHANGED readVars
 
 SwapEnds ==
     /\ swap = "running"
     /\ swap' = "idle"
     /\ UNCHANGED <<status, sub, ref, feedLock, lastSub, refreshedSinceSub, restarts, cards, files>>
+    /\ UNCHANGED readVars
+
+SubReads ==
+    /\ sub = "working"
+    /\ sub' = "told"
+    /\ owes' = FALSE /\ read' = TRUE
+    /\ status' = IF status = "Unread" THEN "Success" ELSE status
+    /\ UNCHANGED <<ref, feedLock, lastSub, refreshedSinceSub, restarts, cards, files, swap, replaced>>
+
+SubReadFails ==
+    /\ OwesFirstRead /\ sub = "working"
+    /\ sub' = "told"
+    /\ UNCHANGED <<status, ref, feedLock, lastSub, refreshedSinceSub, restarts>> /\ UNCHANGED rowVars
 
 SubFinish ==
-    /\ sub = "working"
+    /\ sub = "told"
     /\ sub' = "idle"
     /\ feedLock' = "free"
-    /\ status' = "Success"
+    /\ status' = IF owes THEN "Unread" ELSE "Success"
     /\ lastSub' = "ok"
     /\ UNCHANGED <<ref, refreshedSinceSub, restarts>> /\ UNCHANGED rowVars
 
 SubFail ==
-    /\ sub \in {"inTx", "working"}
+    /\ sub = "inTx" \/ (~OwesFirstRead /\ sub = "working")
     /\ sub' = "idle"
     /\ feedLock' = "free"
     /\ status' = "Error"
@@ -163,6 +203,27 @@ RefreshDone ==
     /\ refreshedSinceSub' = TRUE
     /\ UNCHANGED <<sub, feedLock, lastSub, restarts>> /\ UNCHANGED rowVars
 
+RefreshTakesOwed ==
+    /\ ref = "idle" /\ owes /\ feedLock = "free"
+    /\ RefreshRacesSubscribe \/ sub = "idle"
+    /\ ref' = "reading"
+    /\ feedLock' = "ref"
+    /\ UNCHANGED <<status, sub, lastSub, refreshedSinceSub, restarts>> /\ UNCHANGED rowVars
+
+RefreshPays ==
+    /\ ref = "reading"
+    /\ ref' = "idle"
+    /\ feedLock' = "free"
+    /\ owes' = FALSE /\ read' = TRUE
+    /\ status' = IF status = "Unread" THEN "Success" ELSE status
+    /\ UNCHANGED <<sub, lastSub, refreshedSinceSub, restarts, cards, files, swap, replaced>>
+
+RefreshStillUnread ==
+    /\ ref = "reading"
+    /\ ref' = "idle"
+    /\ feedLock' = "free"
+    /\ UNCHANGED <<status, sub, lastSub, refreshedSinceSub, restarts>> /\ UNCHANGED rowVars
+
 Restart ==
     /\ sub' = "idle"
     /\ ref' = "idle"
@@ -172,22 +233,24 @@ Restart ==
 
 Next ==
     \/ SubStart \/ SubRefused \/ FilesFirst \/ SubReplaces \/ RemovalRuns
-    \/ SubFinish \/ SubFail
+    \/ SubReads \/ SubReadFails \/ SubFinish \/ SubFail
     \/ RefreshListsFeeds \/ RefreshFetchFails \/ RefreshLocks
     \/ RefreshPipelineDone \/ RefreshDone
     \/ SwapStarts \/ SwapEnds
+    \/ RefreshTakesOwed \/ RefreshPays \/ RefreshStillUnread
     \/ Restart
 
 Bound == restarts <= 1
 
 TypeOK ==
     /\ status \in Statuses
-    /\ sub \in {"idle", "inTx", "working"}
-    /\ ref \in {"idle", "listed", "processing", "writing"}
+    /\ sub \in {"idle", "inTx", "working", "told"}
+    /\ ref \in {"idle", "listed", "processing", "writing", "reading"}
     /\ feedLock \in {"free", "sub", "ref"}
     /\ cards \in {"old", "new"}
     /\ files \in {"there", "owed", "gone", "left"}
     /\ swap \in {"idle", "running"}
+    /\ owes \in BOOLEAN /\ read \in BOOLEAN /\ replaced \in BOOLEAN
 
 (* Rules *)
 
@@ -197,7 +260,17 @@ TypeOK ==
 FeedNotStuck == sub = "idle" => (status # "Recreating" /\ feedLock # "sub")
 
 \* The refresh adds no torrents to a feed while it is being recreated.
-RefreshWaitsForRecreate == ~(ref = "processing" /\ sub # "idle")
+RefreshWaitsForRecreate == ~(ref \in {"processing", "reading"} /\ sub # "idle")
+
+\* A card whose own feed was never read is known to owe that read, so the
+\* refresh gets its episodes whatever stopped the re-subscribe.
+FirstReadNotForgotten == sub = "idle" => read \/ owes
+
+\* A feed says it could not be read only while a card still owes that read.
+UnreadOnlyWhileOwed == sub = "idle" /\ status = "Unread" => owes
+
+\* A re-subscribe that answers failure replaced nothing.
+FailedMeansUnchanged == sub = "idle" /\ lastSub = "failed" => ~replaced
 
 \* A card whose files were deleted is never left in the list as if it still
 \* had them.
@@ -209,6 +282,9 @@ NoFileForgotten == cards = "new" => files # "there"
 \* A swap that has the old file removed and the new one not named yet never
 \* loses its cards and episodes: nothing would name the new file any more.
 SwapKeepsItsCards == swap = "running" => cards = "old"
+
+\* Witness: a refresh pays a read the app that owed it was stopped in.
+NeverPaidAfterRestart == ~(ref = "reading" /\ restarts = 1)
 
 \* Witness: a removal outlives the request and the app that decided it.
 NeverOwedAfterRestart == ~(files = "owed" /\ restarts = 1 /\ sub = "idle")

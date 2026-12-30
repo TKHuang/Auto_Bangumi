@@ -37,6 +37,18 @@
                       tombstone, create, nothing), SubscribeWrite does it
      ActivatePending  services/bangumi_download.py activate_pending ->
                       repositories/bangumi.py activate_pending
+     FirstRead        services/rss_engine.py download_bangumi: the card's own
+                      feed is read and its episodes stored, right after the
+                      subscribe or activation that saved the card
+                      (first_read) or by a refresh (_finish_first_reads). A
+                      subscribe or an activation owes it from the turn that
+                      saves the card (Bangumi.read_owed) until it is done,
+                      whatever happens to the request; one just subscribed
+                      whose filter leaves nothing goes to review. The Mikan
+                      page's subscribe owes none (its episodes come with the
+                      account's feed); here every subscribe does.
+                      OwesFirstRead = FALSE is the code before it: only the
+                      request knew (BangumiLifecycleBeforeOwedRead)
      Disable          services/bangumi_rules.py _disable_rule / _disable_rules
                       (writes deleted=True; "disable" in the WebUI; refuses
                       a pending-review rule)
@@ -137,6 +149,8 @@ CONSTANTS
     RelocateGuard,             \* delete, unsubscribe, merge and undo refuse a card that is moving
     FeedDeleteKeepGuard,       \* a feed delete that keeps the files refuses a moving card too
     Movable,                   \* rules a card edit may move (model size: {} outside the relocate configs)
+    Readable,                  \* rules whose first read is followed (model size: {} outside the read configs)
+    OwesFirstRead,             \* a subscribe or activation owes it until it is done
     MaxMerges                  \* bound on merge history rows (model size only)
 
 None == 0
@@ -144,8 +158,11 @@ None == 0
 \* Mikan identity. Rules are positive ids, so 0 never clashes with one.
 Key(r) == IF r \in SameShow THEN 0 ELSE r
 
-VARIABLES exists, deleted, active, pending, merges, off, on, unsub, inflight, moving
-vars == <<exists, deleted, active, pending, merges, off, on, unsub, inflight, moving>>
+VARIABLES exists, deleted, active, pending, merges, off, on, unsub, inflight, moving,
+          owes, unread
+vars == <<exists, deleted, active, pending, merges, off, on, unsub, inflight, moving,
+          owes, unread>>
+readVars == <<owes, unread>>
 
 \* The card is free of a running RELOCATE or swap (or the guard is off).
 Still(r) == RelocateGuard => r \notin moving
@@ -192,6 +209,25 @@ Init ==
     /\ unsub = {}
     /\ inflight = NoOp
     /\ moving = {}
+    /\ owes = [r \in Rules |-> "nothing"]   \* read_owed: nothing, or by whom
+    /\ unread = {}    \* rules the owner turned on whose feed was not read since
+
+\* The owner's subscribe or activation of r is saved; its feed is still to be
+\* read.
+OwnerTakes(r, by) ==
+    IF r \in Readable
+    THEN /\ unread' = unread \cup {r}
+         /\ owes' = [owes EXCEPT ![r] = IF OwesFirstRead THEN by ELSE @]
+    ELSE UNCHANGED readVars
+
+FirstRead(r) ==
+    /\ Downloads(r) /\ r \in Readable
+    /\ OwesFirstRead => owes[r] # "nothing"
+    /\ unread' = unread \ {r}
+    /\ owes' = [owes EXCEPT ![r] = "nothing"]
+    /\ \E allFiltered \in BOOLEAN :
+         pending' = [pending EXCEPT ![r] = allFiltered /\ owes[r] = "subscribed"]
+    /\ UNCHANGED <<exists, deleted, active, merges, off, on, unsub>>
 
 Create(r) ==
     /\ ~exists[r]
@@ -256,14 +292,15 @@ SubscribeWrite ==
          /\ off' = off \ {Key(r)}
          /\ on' = on \cup {Key(r)}
          /\ IF inflight.op = "revive" /\ exists[s] /\ ~Taken(s)
-            THEN Revive(s)
+            THEN Revive(s) /\ OwnerTakes(s, "subscribed")
             ELSE IF inflight.op = "create" /\ ~exists[r] /\ ~Taken(r)
-            THEN Create(r)
-            ELSE UNCHANGED <<exists, deleted, active, pending, merges, unsub>>
+            THEN Create(r) /\ OwnerTakes(r, "subscribed")
+            ELSE UNCHANGED <<exists, deleted, active, pending, merges, unsub>> /\ UNCHANGED readVars
 
 ActivatePending(r) ==
     /\ exists[r] /\ pending[r]
     /\ pending' = [pending EXCEPT ![r] = FALSE]
+    /\ OwnerTakes(r, "activated")
     /\ UNCHANGED <<exists, deleted, active, merges, off, on, unsub>>
 
 Disable(r) ==
@@ -344,6 +381,8 @@ DeleteRow(r) ==
                     [merges[i] EXCEPT !.w = IF @ = r THEN None ELSE @,
                                       !.l = IF @ = r THEN None ELSE @]]
     /\ unsub' = unsub \ {r}
+    /\ owes' = [owes EXCEPT ![r] = "nothing"]
+    /\ unread' = unread \ {r}
 
 HardDelete(r) ==
     /\ exists[r] /\ Still(r)
@@ -374,7 +413,7 @@ Unsubscribe(r) ==
        THEN /\ deleted' = [deleted EXCEPT ![r] = TRUE]
             /\ active' = [active EXCEPT ![r] = FALSE]
             /\ unsub' = unsub \cup {r}
-            /\ UNCHANGED <<exists, pending, merges>>
+            /\ UNCHANGED <<exists, pending, merges>> /\ UNCHANGED readVars
        ELSE DeleteRow(r)
 
 \* Stop the source and keep the card with its files.
@@ -398,30 +437,27 @@ QueueFree == GlobalQueue => inflight = NoOp
 StartMove(r) ==
     /\ r \in Movable /\ exists[r] /\ ~IsLoser(r) /\ ~Buried(r) /\ r \notin moving
     /\ moving' = moving \cup {r}
-    /\ UNCHANGED Rows
+    /\ UNCHANGED Rows /\ UNCHANGED readVars
 
 FinishMove(r) ==
     /\ r \in moving
     /\ moving' = moving \ {r}
-    /\ UNCHANGED Rows
+    /\ UNCHANGED Rows /\ UNCHANGED readVars
 
 Next ==
     \/ /\ UNCHANGED moving
-       /\ \/ \E r \in Rules : EnableCheck(r)
-          \/ EnableWrite
-          \/ \E r \in Rules : SubscribeCheck(r)
+       /\ \/ (\E r \in Rules : EnableCheck(r) \/ SubscribeCheck(r)) /\ UNCHANGED readVars
+          \/ EnableWrite /\ UNCHANGED readVars
           \/ SubscribeWrite
           \/ /\ QueueFree
              /\ UNCHANGED inflight
-             /\ \/ \E r \in Rules : RefreshCreates(r)
-                \/ \E r \in Rules : ActivatePending(r)
-                \/ \E r \in Rules : Disable(r)
-                \/ \E w, l \in Rules : Merge(w, l)
-                \/ \E i \in 1..MaxMerges : Undo(i)
-                \/ \E r \in Rules : HardDelete(r)
+             /\ \/ /\ \/ \E r \in Rules : RefreshCreates(r) \/ Disable(r) \/ UnsubscribeKeep(r)
+                      \/ \E w, l \in Rules : Merge(w, l)
+                      \/ \E i \in 1..MaxMerges : Undo(i)
+                   /\ UNCHANGED readVars
+                \/ \E r \in Rules : \/ ActivatePending(r) \/ FirstRead(r)
+                                    \/ HardDelete(r) \/ Unsubscribe(r)
                 \/ \E r \in Rules, files \in BOOLEAN : FeedDelete(r, files)
-                \/ \E r \in Rules : Unsubscribe(r)
-                \/ \E r \in Rules : UnsubscribeKeep(r)
     \/ /\ QueueFree
        /\ UNCHANGED inflight
        /\ \E r \in Rules : StartMove(r) \/ FinishMove(r)
@@ -432,6 +468,7 @@ TypeOK ==
     /\ \A r \in Rules : exists[r] \in BOOLEAN /\ deleted[r] \in BOOLEAN
                         /\ active[r] \in BOOLEAN /\ pending[r] \in BOOLEAN
     /\ \A i \in 1..Len(merges) : merges[i].undone \in BOOLEAN
+    /\ owes \in [Rules -> {"nothing", "subscribed", "activated"}] /\ unread \subseteq Rules
 
 (* Rules. Each says what the user sees and relies on. *)
 
@@ -474,6 +511,16 @@ OneCardPerShow ==
 \* A card the user unsubscribed without keeping stays out of every list.
 UnsubscribedCardStaysHidden ==
     \A r \in unsub : exists[r] => ~Listed(r) /\ ~InPendingList(r)
+
+\* A card the owner subscribed or activated gets the episodes its own feed
+\* lists: until that feed was read, the card is known to owe the read, however
+\* often it is disabled, enabled, merged or moved meanwhile.
+OwnerCardIsRead == \A r \in unread : owes[r] # "nothing"
+
+\* Witnesses: a card is on while it owes its first read; one that owes it is
+\* turned off.
+NeverOwesWhileOn == ~\E r \in Rules : owes[r] # "nothing" /\ Downloads(r)
+NeverOwesWhileOff == ~\E r \in Rules : owes[r] # "nothing" /\ deleted[r]
 
 \* A card whose files a RELOCATE or a swap moves keeps its row, its files and its own
 \* history: it is never deleted, buried or merged into another meanwhile.

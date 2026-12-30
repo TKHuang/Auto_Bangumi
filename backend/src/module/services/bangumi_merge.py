@@ -6,7 +6,9 @@ single chokepoint that:
 
   1. Verifies the (winner, loser) pair is not blacklisted (spec §11.4).
   2. Moves every torrent on `loser_id` to `winner_id`, dropping any that
-     would violate the (hash, bangumi_id) UNIQUE on the winner side.
+     would violate the (hash, bangumi_id) UNIQUE on the winner side: the
+     winner's own row takes over the owner's pick
+     (`TorrentRepository.take_over`).
   3. With qBittorrent, has the settle put the files of the moved torrents
      where the winner wants them (``_rehouse``); refused while a version
      swap of either show already changed files.
@@ -71,6 +73,11 @@ def _serialize_torrent(t: Torrent) -> dict:
         "state": t.state.value if t.state is not None else None,
         "picked": t.picked,
     }
+
+
+_KEPT = "kept"
+"""In a dropped torrent's entry: the winner's row that stands for it, and the
+columns of that row the merge changed, each ``[before, after]``."""
 
 
 def _union_groups(winner_json: Optional[str], loser_json: Optional[str]) -> str:
@@ -205,8 +212,7 @@ class BangumiMergeService:
         # --- Compute: snapshot + classify torrents ---
         loser_snapshot = _serialize_bangumi(loser)
 
-        winner_torrents = await self._torrent_repo.get_by_bangumi(winner_id)
-        winner_hashes: set[str] = {t.hash for t in winner_torrents if t.hash is not None}
+        winner_torrents = {t.hash: t for t in await self._torrent_repo.get_by_bangumi(winner_id) if t.hash is not None}
 
         loser_torrents = await self._torrent_repo.get_by_bangumi(loser_id)
 
@@ -215,8 +221,9 @@ class BangumiMergeService:
 
         # --- Execute: move or drop each loser torrent ---
         for t in loser_torrents:
-            if t.hash is not None and t.hash in winner_hashes:
-                dropped.append(_serialize_torrent(t))
+            if t.hash is not None and (kept := winner_torrents.get(t.hash)) is not None:
+                changed = self._torrent_repo.take_over(kept, t)
+                dropped.append(_serialize_torrent(t) | {_KEPT: {"id": kept.id, "changed": changed}})
                 if not ledger_enabled(settings):
                     await self._slots.leave_slots([t.id])
                 await self.session.delete(t)
@@ -332,6 +339,7 @@ class BangumiMergeService:
                 except ValueError:
                     pass  # unknown state — keep default
             self.session.add(new_t)
+            await self._give_back(t_dict.get(_KEPT))
 
         # Mark history row as undone.
         history.undone_at = datetime.now(timezone.utc)
@@ -339,6 +347,17 @@ class BangumiMergeService:
 
         await self.session.flush()
         return history
+
+    async def _give_back(self, kept: Optional[dict]) -> None:
+        """What the winner's row took over from the dropped one goes back,
+        column by column where it is still what the merge wrote. A release
+        sent or downloaded since then stays with the winner as it is."""
+        row = await self._torrent_repo.get_by_id(kept["id"], fresh=True) if kept else None
+        if row is None or row.downloaded or row.state is TorrentState.DOWNLOADING:
+            return
+        for column, (before, after) in kept["changed"].items():
+            if getattr(row, column) == after:
+                setattr(row, column, TorrentState(before) if column == "state" else before)
 
     async def _refuse_taken_show(self, loser: Bangumi) -> None:
         holders = await self._bangumi_repo.cards_of_identity(

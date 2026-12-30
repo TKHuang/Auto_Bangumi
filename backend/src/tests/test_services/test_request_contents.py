@@ -1,8 +1,10 @@
 import xml.etree.ElementTree as ET
 from unittest.mock import MagicMock, patch
 
+import pytest
+
 from module.models import Torrent
-from module.network.request_contents import RequestContent
+from module.network.request_contents import FeedUnread, RequestContent
 
 SAMPLE_RSS_XML = """<?xml version="1.0" encoding="utf-8"?>
 <rss version="2.0">
@@ -155,12 +157,11 @@ class TestGetTorrents:
         assert len(torrents) == 1
         assert torrents[0].hash == "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
 
-    def test_network_failure_returns_empty_list(self):
+    def test_a_feed_that_gives_no_answer_is_not_an_empty_one(self):
         rc = RequestContent.__new__(RequestContent)
         rc.get_url = MagicMock(return_value=None)
-        with patch("module.network.request_contents.settings"):
-            torrents = rc.get_torrents("http://example.com/fail")
-        assert torrents == []
+        with patch("module.network.request_contents.settings"), pytest.raises(FeedUnread):
+            rc.get_torrents("http://example.com/fail")
 
     def test_none_filter_uses_settings(self):
         rc = self._setup_rc(SAMPLE_RSS_XML)

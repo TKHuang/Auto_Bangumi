@@ -209,6 +209,23 @@ async def test_execute_creates_the_downloader_with_its_real_signature(db_session
     assert report["executed"] == 1
 
 
+async def test_a_feed_that_cannot_be_read_is_reported_and_the_others_go_on(db_session):
+    from module.network import FeedUnread
+
+    down, up = [
+        await _seed_bangumi(
+            db_session, title=title, season=1,
+            rss_link=f"https://mikanani.me/RSS/Bangumi?bangumiId={mikan_id}&subgroupid=5")
+        for title, mikan_id in (("Down", 303), ("Up", 304))
+    ]
+    listed = [SimpleNamespace(name="Episode 01", hash="hash-01")]
+    with patch("scripts.audit_source_backfill.fetch_source_torrents", new=AsyncMock(side_effect=[FeedUnread(), listed])):
+        report = await execute_source_backfill(db_session, [down, up], execute=False)
+
+    assert report["unread"] == [down.id]
+    assert [(a["bangumi_id"], a["missing_hashes"]) for a in report["audits"]] == [(up.id, ["hash-01"])]
+
+
 @pytest.mark.integration
 async def test_filter_bangumi_rows_by_requested_ids(db_session):
     first = await _seed_bangumi(
@@ -253,7 +270,7 @@ async def test_main_audits_only_enabled_bangumi(db_session, tmp_path):
 
     async def capture(session, rows, *, execute):
         seen.extend(b.id for b in rows)
-        return {"audits": [], "safe_total": 0, "legacy_total": 0, "executed": []}
+        return {"audits": [], "unread": [], "safe_total": 0, "legacy_total": 0, "executed": 0}
 
     with patch("scripts.audit_source_backfill.execute_source_backfill", capture):
         code = await main(["--db-url", f"sqlite+aiosqlite:///{tmp_path / 'test.db'}"])

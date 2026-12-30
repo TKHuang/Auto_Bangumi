@@ -18,9 +18,27 @@ _Avoid_: Subscription
 The person who runs AutoBangumi and answers what it does not decide by itself.
 _Avoid_: User, admin
 
+**First read**:
+Reading a **Bangumi**'s own feed for the first time after the **Owner** subscribed or activated it, for the episodes it already lists. The **Bangumi** owes it until it is done.
+_Avoid_: Backfill (reading that feed again later), collect
+
 **Pending torrent**:
 A torrent of a feed whose **Series** is not known yet.
 _Avoid_: Unresolved item, enrichment
+
+### Downloads
+
+**Waiting torrent**:
+One that is saved and still to be sent to the downloader.
+_Avoid_: Pending torrent (its **Series** is not known), queued
+
+**Sent torrent**:
+One the downloader was given and was not yet seen holding. It is downloaded only once it is **Held**.
+_Avoid_: Added, submitted, completed
+
+**Held torrent**:
+One the downloader was seen to have.
+_Avoid_: Downloaded (its files may still be arriving)
 
 ### Downloads with PikPak
 

@@ -173,6 +173,15 @@ const boxSize = computed(() => {
       </div>
 
       <div
+        v-if="rule.read_owed"
+        class="relocate-note"
+        role="status"
+        data-testid="rule-read-owed"
+      >
+        {{ $t('homepage.rule.read_owed_note') }}
+      </div>
+
+      <div
         v-if="refusal && !relocating"
         class="relocate-note relocate-note--warn"
         role="alert"

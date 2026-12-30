@@ -23,6 +23,8 @@ half done (``.scratch/decide-then-do/spec.md``):
   arrive there.
 * ``torrent.picked``: the owner chose this very release, so the rule's filter
   does not drop it before it is sent.
+* ``bangumi.read_owed``: the card was subscribed or activated and its own feed
+  was not read since. A card from before owes nothing.
 
 ``torrent.rename_status`` has a new value, ``standby``: another release has the
 episode and nobody is asked about this one. A ``conflict`` over a name whose
@@ -78,6 +80,7 @@ _OWED = {
                                           " AND o.state NOT IN ('committed', 'rolled_back')",
     "qBittorrent removals": "SELECT info_hash FROM downloader_removal",
     "Mikan commands": "SELECT id FROM mikan_command WHERE state <> 'over'",
+    "first reads of a card's feed": "SELECT id FROM bangumi WHERE read_owed IS NOT NULL",
 }
 
 
@@ -110,6 +113,7 @@ def _freeze_edit(scope: str) -> None:
 def upgrade() -> None:
     _atomic()
     op.add_column("torrent", sa.Column("picked", sa.Boolean(), nullable=False, server_default=sa.text("0")))
+    op.add_column("bangumi", sa.Column("read_owed", sa.String(), nullable=True))
     op.add_column("download_attempt", sa.Column("unwanted", sa.Boolean(), nullable=False, server_default=sa.text("0")))
     op.add_column("ledger_step", sa.Column("scope", sa.String(), nullable=True))
     _freeze_edit(" OR NEW.scope IS NOT OLD.scope")
@@ -162,3 +166,4 @@ def downgrade() -> None:
     _freeze_edit("")
     op.execute("ALTER TABLE download_attempt DROP COLUMN unwanted")
     op.execute("ALTER TABLE torrent DROP COLUMN picked")
+    op.execute("ALTER TABLE bangumi DROP COLUMN read_owed")

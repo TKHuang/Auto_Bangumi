@@ -6,6 +6,7 @@ import { describe, expect, it, vi } from 'vitest';
 import AbArManage from './ab-ar-manage.vue';
 import { apiBangumi } from '@/api/bangumi';
 import { apiRSS } from '@/api/rss';
+import { useMessage } from '@/hooks/useMessage';
 import { axios } from '@/utils/axios';
 import { ruleTemplate } from '#/bangumi';
 
@@ -154,6 +155,38 @@ describe('ab-ar-manage torrent preview', () => {
     expect(vi.mocked(apiBangumi.activatePending).mock.calls).toEqual([
       [11, '720', ['h-p1'], ['h-p2']],
     ]);
+    wrapper.unmount();
+  });
+});
+
+describe('ab-ar-manage activation', () => {
+  it('tells apart what is downloading, waits and could not be read', async () => {
+    vi.mocked(axios.get).mockReset();
+    vi.mocked(axios.get).mockResolvedValue(pendingList(11, 12, 13));
+    vi.mocked(apiRSS.getPendingTorrentPreview).mockResolvedValue([]);
+    const said = { msg_en: '', msg_zh: '' };
+    vi.mocked(apiBangumi.activatePending)
+      .mockResolvedValueOnce(said)
+      .mockResolvedValueOnce({ ...said, data: { waiting: 2 } })
+      .mockResolvedValueOnce({ ...said, data: { waiting: 1, unread: 1 } });
+    const message = vi.mocked(useMessage());
+    message.success.mockClear();
+
+    const wrapper = mountManage();
+    await wrapper.setProps({ show: true });
+    await flushPromises();
+    await button(wrapper, 'rss.select_all').trigger('click');
+    await wrapper.findAll('button').at(-1)!.trigger('click');
+    await flushPromises();
+
+    expect(message.success.mock.calls).toEqual([
+      ['rss.activated_success_count'],
+    ]);
+    expect(message.warning.mock.calls).toEqual([
+      ['rss.activated_waiting_count'],
+      ['rss.activated_unread_count'],
+    ]);
+    expect(wrapper.emitted('activated')).toEqual([[3]]);
     wrapper.unmount();
   });
 });

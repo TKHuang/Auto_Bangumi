@@ -423,7 +423,7 @@ class TestDownloadBangumi:
         await async_session.commit()
 
         mock_downloader.add_torrents.assert_awaited_once()
-        assert (result.ok, result.count, result.waiting) == (True, 0, 2)
+        assert (result.ok, result.count, result.open) == (True, 0, {"waiting": 2})
         torrents = await torrent_repo.get_by_bangumi(bangumi.id)
         assert [(t.downloaded, t.state) for t in torrents] == [(False, TorrentState.PENDING)] * 2
         refreshed = await bangumi_repo.get_by_id(bangumi.id)

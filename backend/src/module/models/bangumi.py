@@ -74,12 +74,17 @@ class BangumiRead(_BangumiFields):
     # (``services/relocate.py`` ``progress``). A card no move holds leaves
     # it out, so its JSON is what it was before Wave 2.
     relocating: Optional[dict] = Field(default=None, title="搬移中")
+    # Its own feed was not read since it was subscribed or activated, so its
+    # episodes may still be missing; a refresh reads it. Left out otherwise.
+    read_owed: bool = Field(default=False, title="订阅源待读取")
 
     @model_serializer(mode="wrap")
-    def _leave_out_no_move(self, handler):
+    def _leave_out_nothing_open(self, handler):
         data = handler(self)
-        if isinstance(data, dict) and data.get("relocating") is None:
-            data.pop("relocating", None)
+        if isinstance(data, dict):
+            for key in ("relocating", "read_owed"):
+                if not data.get(key):
+                    data.pop(key, None)
         return data
 
     @classmethod
@@ -108,6 +113,7 @@ class BangumiRead(_BangumiFields):
             deleted=row.deleted,
             pending_review=row.pending_review,
             global_filter_matches=row.global_filter_matches,
+            read_owed=row.read_owed is not None,
             version=row.version,
             series_version=row.series.version,
             custom_save_path=bool(row.path_override),

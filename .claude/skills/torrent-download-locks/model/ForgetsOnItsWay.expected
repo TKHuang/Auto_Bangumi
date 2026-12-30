@@ -1,0 +1,4 @@
+# The code before: leaving out a release, or deleting its card and keeping the
+# files, forgot the add that was running: the torrent stayed with no card.
+TypeOK pass
+LeftOutStaysOut fail

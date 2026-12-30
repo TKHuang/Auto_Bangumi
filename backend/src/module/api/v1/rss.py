@@ -122,10 +122,14 @@ async def add_rss(
                 "rss_id": result.rss_id, "shown": shown.model_dump(mode="json"),
             },
         )
-    return JSONResponse(
-        status_code=200,
-        content={"msg_en": "RSS added successfully.", "msg_zh": "RSS 添加成功。"},
+    answer = ResponseModel(
+        status=True, status_code=200, msg_en="RSS added successfully.", msg_zh="RSS 添加成功。",
     )
+    if (download := result.download) is not None and (download.open or not download.ok):
+        answer.msg_en += f" {download.message}"
+        answer.msg_zh += download.message_zh
+        answer.data = download.open or None
+    return u_response(answer)
 
 
 @router.post(

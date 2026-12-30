@@ -1,0 +1,5 @@
+# The code before: the delete right before a send ended what was owed, also for
+# a torrent qBittorrent was still fetching. A release left out before it was
+# sent again then arrived from that first fetch, with nothing left to remove it.
+TypeOK pass
+LeftOutStaysOut fail

@@ -301,6 +301,8 @@ async function activateSelected() {
   activationStates.value = new Map();
   let successCount = 0;
   let failCount = 0;
+  // Activated, but their feed could not be read yet.
+  let unreadCount = 0;
   // Activated, but their torrents are not with the downloader yet.
   let waitingCount = 0;
   let waitingTorrents = 0;
@@ -327,7 +329,9 @@ async function activateSelected() {
         excluded
       );
       setActivationState(id, 'success');
-      if (data?.waiting) {
+      if (data?.unread) {
+        unreadCount++;
+      } else if (data?.waiting) {
         waitingCount++;
         waitingTorrents += data.waiting;
       } else {
@@ -355,8 +359,12 @@ async function activateSelected() {
       })
     );
   }
-  if (successCount + waitingCount > 0) {
-    emit('activated', successCount + waitingCount);
+  if (unreadCount > 0) {
+    message.warning(t('rss.activated_unread_count', { count: unreadCount }));
+  }
+  const activated = successCount + waitingCount + unreadCount;
+  if (activated > 0) {
+    emit('activated', activated);
   }
 
   if (failCount === 0) {

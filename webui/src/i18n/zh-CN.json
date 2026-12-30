@@ -144,6 +144,7 @@
       "yes_btn": "是",
       "episode_versions": "剧集版本",
       "relocating_note": "后台正在依序把这部番的文件搬到第 {season} 季文件夹（已完成 {done}/{total} 步）。搬完，或在「需要处理」里退回后，才能再改标题、年份、季度和偏移。",
+      "read_owed_note": "还没有读到这部番自己的订阅源，所以可能缺少剧集。只要番剧处于启用状态，RSS 刷新就会去读取。",
       "check_old_videos": "先确认旧视频"
     },
     "relocating": {
@@ -269,7 +270,8 @@
     "activation_done": "完成",
     "activation_error": "失败",
     "activated_success_count": "已激活 {count} 个订阅",
-    "activated_waiting_count": "已激活 {count} 个订阅；{torrents} 个种子还没开始下载，下一次 RSS 刷新会送出",
+    "activated_waiting_count": "已激活 {count} 个订阅；下载器还没有确认 {torrents} 个种子，之后的 RSS 刷新会送出没有到达的种子",
+    "activated_unread_count": "已激活 {count} 个订阅，但暂时读不到它们的订阅源；之后的 RSS 刷新会再读一次",
     "activation_failed": "激活失败",
     "remove_pending": "移除",
     "remove_pending_confirm": "从待审核中移除 {count} 个番剧？",

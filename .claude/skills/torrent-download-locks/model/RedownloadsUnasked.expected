@@ -1,0 +1,5 @@
+# The code before: "download again" owed the removal of the old files before it
+# asked whether the refresh would send the row: for a card that is inactive or
+# waits for review the files went and nothing came.
+TypeOK pass
+RedownloadIsSentAgain fail

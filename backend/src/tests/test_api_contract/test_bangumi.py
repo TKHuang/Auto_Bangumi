@@ -18,6 +18,7 @@ from module.domain.models.torrent import Torrent
 from module.domain.value_objects import ResponseModel
 from module.repositories.torrent import CardEpisodes
 from module.services import card_status
+from module.services.download_removal import NOTHING
 from module.services.downloader.interface import TorrentInfo
 from module.services.rss_engine import BackfillResult
 from tests.fake_qbittorrent import deleted_by, holds
@@ -509,7 +510,7 @@ class TestActivatePendingBangumi:
                     mock_b.get_by_id.return_value = _mock_bangumi_obj()
                     dl = AsyncMock()
                     mock_dl.return_value = dl
-                    mock_engine.download_bangumi = AsyncMock(return_value=BackfillResult(ok=True, message="Downloaded 3 torrents"))
+                    mock_engine.first_read = AsyncMock(return_value=BackfillResult(ok=True, message="Downloaded 3 torrents"))
                     with patch("module.services.bangumi_download.settings"):
                         response = client.post("/api/v1/bangumi/1/activate", json={"filter": "1080p"})
                     assert response.status_code == 200
@@ -533,11 +534,12 @@ class TestActivatePendingBangumi:
 
                         dl = AsyncMock()
                         mock_dl.return_value = dl
-                        mock_engine.download_bangumi = AsyncMock(
+                        mock_engine.first_read = AsyncMock(
                             return_value=BackfillResult(ok=True, message="Downloaded 1 torrents")
                         )
 
-                        with patch("module.services.bangumi_download.settings"):
+                        with patch("module.services.bangumi_download.settings"), \
+                             patch("module.services.bangumi_download.leave_out", AsyncMock()) as leave_out:
                             response = client.post(
                                 "/api/v1/bangumi/1/activate",
                                 json={
@@ -548,17 +550,13 @@ class TestActivatePendingBangumi:
                             )
 
                         assert response.status_code == 200
-                        mock_t.exclude_hashes.assert_awaited_once_with(
-                            ["drop_hash"],
-                            1,
-                            rss_id=12,
-                        )
+                        leave_out.assert_awaited_once_with(ANY, ["drop_hash"], 1, rss_id=12)
                         mock_t.pick.assert_awaited_once_with(
                             ["keep_hash"],
                             1,
                             rss_id=12,
                         )
-                        mock_engine.download_bangumi.assert_awaited_once_with(ANY, dl, 1)
+                        mock_engine.first_read.assert_awaited_once_with(ANY, dl, 1)
 
     @pytest.mark.asyncio
     async def test_activate_not_pending(self, client):

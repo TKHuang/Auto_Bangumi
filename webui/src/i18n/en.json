@@ -144,6 +144,7 @@
       "yes_btn": "Yes",
       "episode_versions": "Episode versions",
       "relocating_note": "Moving this show's files to Season {season} in the background ({done}/{total} steps done). Title, year, season and offset can be edited again once the move finishes or is rolled back under Needs you.",
+      "read_owed_note": "This show's own feed has not been read yet, so episodes may be missing. An RSS refresh reads it while the show is enabled.",
       "check_old_videos": "Confirm the old videos"
     },
     "relocating": {
@@ -269,7 +270,8 @@
     "activation_done": "Done",
     "activation_error": "Failed",
     "activated_success_count": "Activated {count} subscriptions",
-    "activated_waiting_count": "Activated {count} subscriptions; {torrents} torrents are not downloading yet, the next RSS refresh sends them",
+    "activated_waiting_count": "Activated {count} subscriptions; the downloader has not confirmed {torrents} torrents yet, an RSS refresh sends what did not arrive",
+    "activated_unread_count": "Activated {count} subscriptions whose feed could not be read yet; an RSS refresh reads it again",
     "activation_failed": "Activation failed",
     "remove_pending": "Remove",
     "remove_pending_confirm": "Remove {count} bangumi from review?",

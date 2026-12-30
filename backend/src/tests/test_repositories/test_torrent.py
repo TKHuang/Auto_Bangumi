@@ -250,7 +250,7 @@ class TestTorrentRepository:
 
         def torrent(hash_: str | None, bangumi_id: int | None) -> Torrent:
             return Torrent(
-                name=f"{hash_}-{bangumi_id}", url="u", hash=hash_,
+                name=f"{hash_}-{bangumi_id}", url=f"https://x.test/{hash_}".lower(), hash=hash_,
                 bangumi_id=bangumi_id, rss_id=1,
             )
 
@@ -272,13 +272,13 @@ class TestTorrentRepository:
                 torrent(None, 1),
                 torrent(None, 1),
             ])
-            assert inserted == 5
-            assert await _torrent_seq(async_session) == seq + 5
+            assert inserted == 4, "a link with no hash is one release too"
+            assert await _torrent_seq(async_session) == seq + 4
 
         async with async_session.begin():
             seq = await _torrent_seq(async_session)
             assert await repo.add_all_or_ignore([
-                torrent("known", 1), torrent("new", 1), torrent("new-unbound", None),
+                torrent("known", 1), torrent("new", 1), torrent("new-unbound", None), torrent(None, 1),
             ]) == 0
             assert await _torrent_seq(async_session) == seq
 

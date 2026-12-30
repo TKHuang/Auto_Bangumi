@@ -38,6 +38,9 @@ export interface BangumiRule {
   // With the file ledger: the op that moves the show's files to the Season
   // folder its new title, season, year or offset names (null: none).
   relocating?: RelocateProgress | null;
+  // Its own feed was not read since it was subscribed or activated; an RSS
+  // refresh reads it. Left out when nothing is owed.
+  read_owed?: boolean;
 }
 
 /** One Season folder of a show, as a relocate names it. */

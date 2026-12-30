@@ -1,0 +1,5 @@
+# The code before: a link that spells out no info-hash was sent as it is, and
+# "Ok." marked its row downloaded, for no hash could be asked about. A link
+# qBittorrent then failed to fetch left an episode counted as downloaded.
+TypeOK pass
+DownloadedMeansInDownloader fail

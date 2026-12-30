@@ -6,7 +6,7 @@ from sqlalchemy import and_, case, delete, func, or_, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import contains_eager, joinedload
 
-from module.domain.models.bangumi import Bangumi
+from module.domain.models.bangumi import Bangumi, ReadOwed
 from module.domain.models.merge_history import BangumiMergeHistory
 from module.domain.models.series import Series
 from module.repositories.batching import in_chunks
@@ -44,6 +44,7 @@ class BangumiPatch(BaseModel):
     source: Optional[str] = None
     subtitle: Optional[str] = None
     eps_collect: Optional[bool] = None
+    read_owed: Optional[ReadOwed] = None
     offset: Optional[int] = None
     filter: Optional[str] = None
     rss_link: Optional[str] = None
@@ -355,10 +356,21 @@ class BangumiRepository:
             return False, "Bangumi is not pending review"
         bangumi.pending_review = False
         bangumi.global_filter_matches = None
+        bangumi.read_owed = ReadOwed.ACTIVATED
         if filter_value is not None:
             bangumi.filter = filter_value
         await self.session.flush()
         return True, "Bangumi activated successfully"
+
+    async def owing_a_read(self) -> list[tuple[int, Optional[int]]]:
+        """The cards that are on and whose own feed is still to be read for
+        the first time (``read_owed``), each with its feed's ID."""
+        rows = await self.session.execute(
+            select(Bangumi.id, Bangumi.rss_id).where(
+                Bangumi.read_owed.is_not(None), Bangumi.active == True,  # noqa: E712
+                Bangumi.deleted == False, Bangumi.pending_review == False,  # noqa: E712
+            ).order_by(Bangumi.id))
+        return [(card, feed) for card, feed in rows]
 
     async def update_pending_review(self, bangumi_id: int, pending: bool, global_filter_matches: Optional[str] = None) -> bool:
         bangumi = await self.get_by_id(bangumi_id)

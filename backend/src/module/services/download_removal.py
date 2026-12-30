@@ -37,6 +37,10 @@ up or submits the same hash again, first.
 A disable with files queues the torrents whose files go to be downloaded
 again, for the day the card is enabled (``_wanted_back``).
 
+A card or a release that goes and keeps its files (``files=False``) keeps what
+was downloaded. A torrent sent to qBittorrent and not seen there yet is not:
+it is removed too, or it would arrive with no card that has it.
+
 "Keep the current one" in the version center puts one release of an episode
 away the same way (``remove_put_away``).
 """
@@ -221,12 +225,17 @@ async def decide_removal(
     """Inside the turn that takes these rows away or turns their cards off,
     before it does: write what has to go outside; the caller commits and runs
     it with ``finish_removal``. ``card_ids``: the cards that go; a torrent
-    another card has too stays with that card. ``files`` False: only the rows
-    go. ``queue_again``: the rows stay and wait to be downloaded again."""
-    versions = EpisodeVersionRepository(session)
+    another card has too stays with that card. ``files``: False keeps the
+    files, so with qBittorrent only what is on its way goes, by the ticks.
+    ``queue_again``: the rows stay and wait to be downloaded again."""
     shown = [t for t in torrents if not TorrentRepository.is_excluded(t)]
     if not files:
+        versions = EpisodeVersionRepository(session)
         await versions.end_requested_swaps(await versions.member_ids([t.id for t in torrents]))
+        if not ledger_enabled(settings):
+            _, _, members = await _decide_downloader(
+                session, [t for t in torrents if t.state is TorrentState.DOWNLOADING and not t.downloaded], card_ids)
+            await _files_go(session, members)
         return NOTHING
     if ledger_enabled(settings):
         owed, taken, members = await _decide_ledger(session, [t.id for t in torrents], [t.id for t in shown])
@@ -370,10 +379,10 @@ async def remove_to_download_again(session: AsyncSession, torrent: Torrent) -> N
     """Inside a turn, with qBittorrent: the owner downloads this torrent
     again. Its old task and files go before ``send`` sends it. A version of
     it keeps its place in its episode, in use or not, and one that was put
-    away can be picked again."""
+    away can be picked again. The caller queues the row after this: until
+    then the row says whether its torrent is still on its way."""
     if torrent.hash:
         await _owe(session, [torrent])
-    await TorrentRepository(session).queue_again([torrent.id])
     versions = EpisodeVersionRepository(session)
     members = await versions.member_ids([torrent.id])
     await versions.end_requested_swaps(members)
@@ -391,6 +400,19 @@ async def remove_put_away(session: AsyncSession, torrent: Torrent, *, held: bool
     await _files_go(session, members)
     await TorrentRepository(session).nothing_to_settle([torrent.id])
     return owed
+
+
+async def leave_out(
+    session: AsyncSession, hashes: Collection[str], card_id: int, *, rss_id: Optional[int]
+) -> None:
+    """Inside a turn: the owner leaves these releases out of the card. What
+    was downloaded of them stays (``files=False``)."""
+    left_out = set(_normalized(hashes))
+    if not left_out:
+        return
+    rows = [t for t in await _torrents_of(session, [card_id]) if t.hash in left_out]
+    await decide_removal(session, rows, [card_id], files=False)
+    await TorrentRepository(session).exclude_hashes(list(left_out), card_id, rss_id=rss_id)
 
 
 def _normalized(hashes: Iterable[str]) -> list[str]:
@@ -605,16 +627,15 @@ async def finish_downloader_removals(
     downloader: DownloaderProtocol,
     hashes: Optional[Collection[str]] = None,
     *,
-    submitting: bool = False,
     timeout: float = DOWNLOADER_TIMEOUT,
 ) -> dict[str, Fate]:
     """Delete the torrents qBittorrent still has to (of ``hashes`` only, when
     given) with their files, and say what each came to. While one is
-    ``UNCONFIRMED`` nothing may look up or submit it. ``submitting``: these
-    hashes are about to be sent again, so a fetch that brings one late brings
-    what is wanted; otherwise the row of a torrent qBittorrent does not hold
-    stays until a fetch can no longer bring it (``may_arrive_until``). Without
-    ``hashes`` the files that stayed earlier are looked at again too."""
+    ``UNCONFIRMED`` nothing may look up or submit it. The row of a torrent
+    qBittorrent does not hold stays until a fetch can no longer bring it
+    (``may_arrive_until``), or until it is wanted again (``wanted_again``).
+    Without ``hashes`` the files that stayed earlier are looked at again
+    too."""
     if ledger_enabled(settings):
         return {}
     deadline = time.monotonic() + timeout
@@ -628,7 +649,7 @@ async def finish_downloader_removals(
                 stayed = await repo.left() if asked is None else []
                 await session.commit()
             qb = path_downloader(downloader)
-            fates = await _delete_owed(session, qb, owed, submitting, deadline) if owed else {}
+            fates = await _delete_owed(session, qb, owed, deadline) if owed else {}
             if stayed:
                 await _look_again(session, qb, stayed, deadline)
             return fates
@@ -651,8 +672,7 @@ def _put_there(row: Removal, torrent: HeldTorrent) -> bool:
 
 
 async def _delete_owed(
-    session: AsyncSession, downloader: PathDownloaderProtocol, owed: Sequence[Removal], submitting: bool,
-    deadline: float,
+    session: AsyncSession, downloader: PathDownloaderProtocol, owed: Sequence[Removal], deadline: float,
 ) -> dict[str, Fate]:
     """One pass over the rows, in the lane: look, write down which files go,
     delete, look again, and end the rows that are done."""
@@ -682,7 +702,7 @@ async def _delete_owed(
         h, files = row.info_hash, set(row.files or ())
         if h in done.held or h in moving:
             return Fate(Came.UNCONFIRMED)
-        if h not in held and not submitting and row.may_arrive_until and row.may_arrive_until > asked_at:
+        if h not in held and row.may_arrive_until and row.may_arrive_until > asked_at:
             return Fate(Came.ARRIVING)
         if there & files:
             return Fate(Came.STAYED, tuple(sorted(there & files)))
@@ -700,6 +720,25 @@ async def _delete_owed(
         if found.came is not Came.GONE:
             logger.info("[removal] %s (%s): %s %s", rows[h].name, h[:12], found.came.value, list(found.files))
     return fates
+
+
+async def wanted_again(session: AsyncSession, hashes: Collection[str]) -> dict[str, Removal]:
+    """Inside the turn that marks these torrents sent or held for a card, once
+    ``finish_downloader_removals`` ran for them: they owe no removal from here
+    on, for a fetch that brings the old one late brings what is wanted. Files
+    that stayed from before stay listed. What was still owed, for
+    ``owed_again``."""
+    repo = DownloaderRemovalRepository(session)
+    owed = await repo.owed(_normalized(hashes))
+    await repo.save([replace(row, may_arrive_until=None, left_at=_now()) for row in owed if row.files])
+    await repo.close([row.info_hash for row in owed if not row.files])
+    return {row.info_hash: row for row in owed}
+
+
+async def owed_again(session: AsyncSession, owed: Collection[Removal]) -> None:
+    """Inside the turn that takes such a mark back, for the send was refused:
+    what ``wanted_again`` ended is owed as before."""
+    await DownloaderRemovalRepository(session).decide(owed)
 
 
 # Files that stayed

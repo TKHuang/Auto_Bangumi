@@ -6,9 +6,9 @@ are what the owner saw. That holds only when every write of a deciding
 column moves the version, so the database moves it: a trigger per table
 adds 1 when an UPDATE sets one of the columns below and the statement did
 not move the version itself. Status columns the refresh writes on every
-run (``last_update``, ``last_status``, a card's ``added`` or
-``observed_groups``) do not move it, so a page stays current across a
-refresh.
+run (``last_update``, ``last_status``, a card's ``added``,
+``observed_groups`` or ``read_owed``) do not move it, so a page stays current
+across a refresh.
 
 ``create_all`` (tests, a new database) gets the triggers from here;
 migration 0018 creates the same ones on an existing database

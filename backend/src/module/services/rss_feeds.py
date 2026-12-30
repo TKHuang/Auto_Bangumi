@@ -11,11 +11,12 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from module.concurrency.mutation import serialized
 from module.conf import settings
 from module.domain.filters import excludes_by_filter
+from module.domain.models.bangumi import ReadOwed
 from module.domain.value_objects import ResponseModel
 from module.mikan.parser import extract_mikan_ids_from_rss
 from module.models import BangumiCandidate, RSSItem
 from module.network.request_contents import RequestContent
-from module.repositories.bangumi import BangumiRepository
+from module.repositories.bangumi import BangumiPatch, BangumiRepository
 from module.repositories.rss import RSSRepository
 from module.repositories.series import SeriesRepository
 from module.repositories.torrent import TorrentRepository
@@ -35,7 +36,7 @@ from module.services.identity_resolver import (
     find_conflicting_mikan_subscription,
     resolve_series_for_rss,
 )
-from module.services.rss_engine import RSSEngine
+from module.services.rss_engine import BackfillResult, RSSEngine
 from module.services.search_adapter import AsyncRSSAnalyserAdapter
 from module.services.shown import Shown
 
@@ -44,9 +45,11 @@ logger = logging.getLogger(__name__)
 
 @dataclass(frozen=True)
 class FeedAdded:
-    """The feed was saved. ``rss_id`` is set only when the bangumi step was skipped."""
+    """The feed was saved. ``rss_id`` is set only when the bangumi step was
+    skipped, ``download`` when the feed's own bangumi was saved with it."""
 
     rss_id: int | None = None
+    download: BackfillResult | None = None
 
 
 @dataclass(frozen=True)
@@ -89,14 +92,9 @@ async def add_feed(
     if not isinstance(saved, int):
         return saved
 
-    # The new card downloads in its own turns: its feed is read outside the
-    # queue and checked again in it (``download_bangumi``), and a card whose
-    # torrents the filter rejects all of turns pending review in that turn.
-    downloader = create_downloader(settings)
-    await RSSEngine.download_bangumi(
-        session, downloader, saved, pending_filter=data.filter or ""
-    )
-    return FeedAdded()
+    # The new card downloads in its own turns: it owes the first read of its
+    # feed since it was saved (``read_owed``).
+    return FeedAdded(download=await RSSEngine.first_read(session, create_downloader(settings), saved))
 
 
 async def _save_feed(
@@ -216,6 +214,7 @@ async def _save_feed(
         "pending_review": False,
         "active": True,
     })).id
+    await bangumi_repo.update_simple(created_id, BangumiPatch(read_owed=ReadOwed.SUBSCRIBED))
     await session.commit()
     return created_id
 

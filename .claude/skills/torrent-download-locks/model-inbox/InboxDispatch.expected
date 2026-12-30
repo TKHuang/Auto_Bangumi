@@ -9,3 +9,5 @@ NeverRetriedAfterRefusal fail
 NeverWithdrawn fail
 NeverRecoverySent fail
 QueueStartsANewAttempt pass
+SwitchedRowIsSent pass
+NeverLeftByQb fail

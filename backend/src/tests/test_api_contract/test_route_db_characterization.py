@@ -75,21 +75,19 @@ class TestRedownloadTorrent:
         assert row.pikpak_cloud_path == "/dl/Old Show/Season 1"
         assert row.bangumi_id == 1
 
-    async def test_a_torrent_without_a_hash_is_added_and_nothing_deleted(self, db_session):
+    async def test_a_torrent_whose_link_does_not_tell_which_it_is_is_left_alone(self, db_session):
         from module.api.v1 import bangumi as bangumi_api
 
         await _seed(db_session)
         (await db_session.get(Torrent, 1)).hash = None
         await db_session.commit()
         downloader = AsyncMock()
-        downloader.add_torrents.return_value = True
         with ExitStack() as stack:
             _patch_downloader(stack, downloader)
             response = await bangumi_api.download_torrent(torrent_id=1, session=db_session)
 
-        assert response.status_code == 200
-        downloader.torrents_delete.assert_not_called()
-        downloader.add_torrents.assert_awaited_once()
+        assert response.status_code == 502
+        assert downloader.method_calls == []
 
     async def test_matches_bangumi_by_title_when_unlinked(self, db_session):
         from module.api.v1 import bangumi as bangumi_api

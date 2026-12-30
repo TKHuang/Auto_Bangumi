@@ -305,7 +305,7 @@ class TestAPickSurvives:
         feed = listing(unread=True)
         try:
             async with desk.sessions() as session:
-                with checked_entry("api: activate"), pytest.raises(TimeoutError):
+                with checked_entry("api: activate"):
                     await bangumi_download.activate_pending(session, card_id, "720p", [small.hash], None)
         finally:
             feed.stop()
@@ -314,8 +314,7 @@ class TestAPickSurvives:
 
     async def test_a_pick_of_a_release_no_row_holds_yet(self, desk):
         plain, small = self.chosen(desk)
-        with pytest.raises(TimeoutError):
-            await subscribe(desk, plain, small, included=[small.hash], unread=True)
+        await subscribe(desk, plain, small, included=[small.hash], unread=True)
         # The feed is read later, by the refresh.
         card_id = (await desk.one(Bangumi)).id
         feed = listing(plain, small)

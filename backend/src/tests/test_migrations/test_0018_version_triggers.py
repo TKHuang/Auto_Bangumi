@@ -15,7 +15,7 @@ TIMESTAMPS = {"created_at", "updated_at"}
 STATUS_COLUMNS = {
     "bangumi": TIMESTAMPS | {
         "id", "version", "dpi", "source", "subtitle", "eps_collect", "added", "rule_name",
-        "global_filter_matches", "observed_groups",
+        "global_filter_matches", "observed_groups", "read_owed",
     },
     "rssitem": TIMESTAMPS | {"id", "version", "name", "last_update", "last_status", "last_error"},
     "series": TIMESTAMPS | {

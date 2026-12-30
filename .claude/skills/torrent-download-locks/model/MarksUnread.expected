@@ -1,0 +1,5 @@
+# The code before: the turn that marked a row as on its way acted on what it
+# had read before qBittorrent answered. A release left out meanwhile, or whose
+# card was deleted, was sent and stayed with no card.
+TypeOK pass
+LeftOutStaysOut fail

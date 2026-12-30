@@ -10,9 +10,12 @@ Flow per RSS feed:
        - per-RSS concurrency lock (skip-if-held)
        - Mikan enrichment (resolve → create bangumi + torrent)
        - pending queue for unresolvable items
-  4. After all feeds, once, whether any feed was read or not, send every
-     torrent that waits: a re-download the owner queued is sent even while
-     the only feed is disabled or cannot be read.
+  4. After all feeds, once, read the own feed of each card that still owes
+     the first read since it was subscribed or activated
+     (``_finish_first_reads``).
+  5. Then, whether any feed was read or not, send every torrent that waits:
+     a re-download the owner queued is sent even while the only feed is
+     disabled or cannot be read.
      A re-download the owner queues is also sent at once, through the same
      ``_submit_to_inbox`` (``wake_inbox_dispatch``); this pass catches what
      a lost wake left. Each re-download that wake sends (its attempt live
@@ -45,7 +48,7 @@ from ...repositories.bangumi import BangumiRepository
 from ...repositories.ledger import LedgerRepository
 from ...repositories.rss import RSSRepository
 from ...repositories.torrent import TorrentRepository
-from ...services.download_submit import confirm_sent, send
+from ...services.download_submit import confirm_sent, identify, send
 from ...services.downloader import create_downloader
 from ...services.inbox import Listed
 from ...services.ledger_runtime import inbox_service, ledger_enabled
@@ -69,10 +72,13 @@ async def _trigger_downloads(
     session: AsyncSession,
     downloader,
 ) -> None:
-    """Send every torrent ``get_sendable`` returns to the downloader.
+    """Send every torrent that waits (``waiting_rows``) to the downloader.
 
-    First the rows sent before are read back (``confirm_sent``). Then one
-    torrent at a time, each through ``send`` in its own turns of the
+    First the rows whose link did not tell their torrent get its hash
+    (``identify``), and those sent before are read back (``confirm_sent``;
+    with PikPak they wait again: they went to the qBittorrent used before).
+    PikPak's go to the inbox (``_submit_to_inbox``). With qBittorrent it is
+    one torrent at a time, each through ``send`` in its own turns of the
     downloader lane and the queue, committed before the lane moves on. So no
     SQLite write lock is held while the downloader answers, a WebUI edit never
     waits for the downloader, a WebUI change that deletes or moves tasks waits
@@ -81,12 +87,12 @@ async def _trigger_downloads(
     write that fails (``database is locked``) loses only its own row, which
     the next refresh reads back.
     """
-    torrent_repo = TorrentRepository(session)
+    await identify(session)
+    await confirm_sent(session, downloader)
     if ledger_enabled(settings):
         await _submit_to_inbox(session)
         return
-    await confirm_sent(session, downloader)
-    waiting = [torrent.id for torrent in await torrent_repo.get_sendable()]
+    waiting = [torrent.id for torrent in await TorrentRepository(session).waiting_rows() if torrent.hash]
     await session.commit()
     for torrent_id in waiting:
         try:
@@ -316,6 +322,29 @@ async def _run_eps_completion(
             )
 
 
+async def _finish_first_reads(session: AsyncSession, downloader) -> None:
+    """Read the own feed of every card that is on and still owes the first
+    read of it (``Bangumi.read_owed``): the subscribe or activation that saved
+    the card was cut short, or its feed gave no answer. A card whose feed is
+    being subscribed now is left to that. One that cannot be read stays owed
+    for the next refresh."""
+    owing = await BangumiRepository(session).owing_a_read()
+    await session.commit()
+    for card_id, feed_id in owing:
+        reservation = None if feed_id is None else await shared_rss_locks().try_acquire(feed_id)
+        if feed_id is not None and reservation is None:
+            continue
+        try:
+            result = await RSSEngine.download_bangumi(session, downloader, card_id)
+            logger.info("[rss_refresh] first read of bangumi=%s: %s", card_id, result)
+        except Exception as exc:
+            await session.rollback()
+            logger.error("[rss_refresh] first read of bangumi=%s failed: %s", card_id, exc)
+        finally:
+            if reservation is not None:
+                reservation.release()
+
+
 @dataclass(frozen=True)
 class _Feed:
     """The fields of one RSS row the refresh loop reads.
@@ -485,8 +514,9 @@ async def run_refresh_once(rss_id: int | None = None) -> RefreshRunResult:
     Pass ``rss_id`` to scope the pass to a single feed (manual refresh of
     one RSS subscription); ``None`` iterates every enabled feed (cron tick
     or "Refresh all" button). Whatever the feeds do (none is enabled, a fetch
-    fails), the pass then sends every torrent that waits, once: rows that wait
-    are not tied to any feed that is read.
+    fails), the pass then finishes what subscribes and activations left, and
+    sends every torrent that waits, once: neither is tied to any feed that is
+    read.
     """
     try:
         async with AsyncSessionLocal() as session:
@@ -497,6 +527,7 @@ async def run_refresh_once(rss_id: int | None = None) -> RefreshRunResult:
             except Exception as exc:
                 await session.rollback()
                 failed = exc
+            await _finish_first_reads(session, downloader)
             await _trigger_downloads(session, downloader)
             await session.commit()
             if failed is not None:

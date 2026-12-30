@@ -13,14 +13,23 @@ Paths are under `backend/src/module/`. The rules, the lock order and the guard a
 ## Removing downloads
 
 - Never delete a task or trash a file first and write the rows after. The turn that takes the card away or turns it off (`removing`) also writes what has to go outside (`decide_removal`); `finish_removal` and the ticks do it. The rules are in the docstring of `services/download_removal.py`.
-- A new path that sends or looks up a hash in qBittorrent runs `finish_downloader_removals` for that hash first, or it takes over a torrent that is about to be deleted.
+- A new path that sends or looks up a hash in qBittorrent runs `finish_downloader_removals` for that hash first, or it takes over a torrent that is about to be deleted. What was not there and may still arrive stays owed until the turn that marks the row sent or held (`wanted_again`).
 - A hash does not say whose a torrent is: the owner may have added it again for themselves. A removal takes only a torrent in AutoBangumi's category or in a folder its row names (`_put_there`), and the answer says what stayed.
 - With qBittorrent a turn that takes files, torrents, episode slots or swaps away holds the lane (`removing(takes=True)`), also when it keeps the files.
 - A time limit ends the wait for a qBittorrent call, not the call. Every call that changes something goes through `_change` (`services/downloader/qbittorrent.py`), which keeps the lane until the call has ended; without it a late delete takes the download sent after it.
+- A turn that owes the removal of a torrent to download it again also checks that a send would take its row (`queue_for_owner`), and rolls back when none would: "download again" never deletes what nothing replaces. Owe it before the row is queued: the row says whether its torrent is still on its way.
+- A card deleted or a release left out with its files kept still owes the removal of a torrent on its way (`files=False`, `leave_out`): no card would have it when it arrives. A disabled card keeps its download.
+
+## After the turn that decides
+
+- What a committed change still needs from outside is on a row, never only in the request: torrents that wait or were sent, `downloader_removal`, `mikan_command`, and `Bangumi.read_owed` for the first read of a subscribed or activated card's own feed. The refresh or a tick finishes it from there, whatever stopped the request.
+- Once the change is committed, a later failure is part of the answer, not an error: say what is saved and what is still open (`RSSEngine.first_read`).
+- The turn that finishes such work clears its row. A feed that gave no answer (`FeedUnread`) is not an empty feed and clears nothing.
 
 ## A loop of submits
 
 - Take one queue turn per item, so a WebUI change waits for one item at most, never for a whole refresh.
+- The turn that marks a row as sent reads it again, after the downloader said what it holds: a disable that keeps the files, a deselect and an edit of the folder do not wait for the lane.
 - Per item: read the row again, submit, write the row and commit before the next submit (`_trigger_downloads` in `scheduler/jobs/rss_refresh.py`). Do not save the writes for the end: the rest of the loop would miss what the WebUI changed meanwhile, and one failed write would lose every row.
 - Store the torrent rows before anything is sent for them, and never undo a submit: what did not arrive waits and is sent again. With qBittorrent `send` (`services/download_submit.py`) commits the row as on its way before the add, and `confirm_sent` marks it downloaded only once the downloader holds the torrent.
 - A write after an outside call changes a row only when it is still the row it was made for (id, hash and bangumi).

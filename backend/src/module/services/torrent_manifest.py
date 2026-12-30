@@ -33,6 +33,8 @@ from module.domain.ledger_states import ManifestSource
 from module.domain.torrent_manifest import (
     Manifest,
     ManifestError,
+    info_hash_in,
+    info_hash_of,
     normalize_info_hash,
     parse_manifest,
 )
@@ -161,6 +163,24 @@ async def fetch_manifest(
         return None
     logger.info("[manifest] %s: %d files, %d bytes", info_hash[:12], len(manifest.files), manifest.total_size)
     return manifest
+
+
+async def fetch_info_hash(url: str) -> Optional[str]:
+    """The info-hash of the torrent behind ``url``: what the link spells out,
+    else that of the ``.torrent`` it gives; None when neither tells. A
+    network read like ``fetch_manifest``."""
+    if known := info_hash_in(url):
+        return known
+    if mutation_held():
+        raise RuntimeError("fetch_info_hash is a network read: never inside mutation()")
+    if not is_torrent_url(url) or os.getenv(FIXTURE_DIR_ENV):
+        return None  # the fixtures are found by their hash
+    try:
+        async with asyncio.timeout(FETCH_TIMEOUT):
+            return info_hash_of(await http_fetcher(url, ""))
+    except Exception as e:
+        logger.warning("[manifest] no info-hash from a link: %s: %s", type(e).__name__, e)
+        return None
 
 
 async def save_fetched(repo: LedgerRepository, manifest: Manifest) -> bool:

@@ -5,3 +5,7 @@ RemovalSparesNewDownload pass
 OwnersTorrentStays pass
 TaskRecordedWhereItIs pass
 NeverEnabledWhileOwed fail
+LeftOutStaysOut pass
+RedownloadIsSentAgain pass
+NeverLeftOutOnItsWay fail
+NeverSentAfterRedownload fail

@@ -6,6 +6,7 @@ import defusedxml.ElementTree as DefusedET
 
 from module.conf import settings
 from module.domain.filters import bangumi_filter_pattern, global_filter_pattern
+from module.domain.torrent_manifest import info_hash_in
 from module.models import Torrent
 
 from .request_url import RequestURL
@@ -13,6 +14,11 @@ from .site import rss_parser
 from .xml_text import decode_xml
 
 logger = logging.getLogger(__name__)
+
+
+class FeedUnread(Exception):
+    """A feed that gave no answer, or one that is no feed: what it lists is
+    not known. An empty feed lists nothing."""
 
 
 class RequestContent(RequestURL):
@@ -33,6 +39,7 @@ class RequestContent(RequestURL):
         limit: int = None,
         retry: int = 3,
     ) -> list[Torrent]:
+        """What the feed lists. Raises ``FeedUnread`` when it cannot be read."""
         soup = self.get_xml(_url, retry)
         if soup is not None:
             torrent_titles, torrent_urls, torrent_homepage = rss_parser(soup)
@@ -45,21 +52,8 @@ class RequestContent(RequestURL):
             ):
                 # Only apply filter if it's not None
                 if _filter is None or re.search(_filter, _title, re.IGNORECASE) is None:
-                    # Extract hash from URL or magnet
-                    _hash = None
-                    if "Download/" in torrent_url:
-                        # Mikanani URL: /Download/YYYYMMDD/{HASH}.torrent
-                        match = re.search(r"Download/\d+/([A-Fa-f0-9]{40})\.torrent", torrent_url)
-                        if match:
-                            _hash = match.group(1).lower()
-                    elif "magnet:?" in torrent_url:
-                        # Magnet link: magnet:?xt=urn:btih:{HASH}
-                        match = re.search(r"btih:([A-Fa-f0-9]{40})", torrent_url)
-                        if match:
-                            _hash = match.group(1).lower()
-                    
                     torrents.append(
-                        Torrent(name=_title, url=torrent_url, homepage=homepage, hash=_hash)
+                        Torrent(name=_title, url=torrent_url, homepage=homepage, hash=info_hash_in(torrent_url))
                     )
                 if isinstance(limit, int):
                     if len(torrents) >= limit:
@@ -67,7 +61,7 @@ class RequestContent(RequestURL):
             return torrents
         else:
             logger.warning(f"[Network] Failed to get torrents: {_url}")
-            return []
+            raise FeedUnread("The feed gave no answer, or none that is a feed.")
 
     def get_torrents_with_filter(
         self,
@@ -96,21 +90,12 @@ class RequestContent(RequestURL):
                 if _filter and re.search(_filter, _title, re.IGNORECASE):
                     filtered = True
 
-                _hash = None
-                match = re.search(r"Download/\d+/([A-Fa-f0-9]{40})\.torrent", torrent_url)
-                if match:
-                    _hash = match.group(1).lower()
-                else:
-                    match = re.search(r"btih:([A-Fa-f0-9]{40})", torrent_url)
-                    if match:
-                        _hash = match.group(1).lower()
-
                 torrents.append({
                     "name": _title,
                     "url": torrent_url,
                     "homepage": homepage,
                     "filter": filtered,
-                    "hash": _hash,
+                    "hash": info_hash_in(torrent_url),
                 })
             return torrents
         else:

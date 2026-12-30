@@ -16,7 +16,7 @@ from module.mikan.parser import (
     parse_mikan_search_page,
 )
 from module.models import BangumiCandidate
-from module.network import RequestContent
+from module.network import FeedUnread, RequestContent
 from module.rss import RSSAnalyser
 from module.searcher import SearchTorrent
 from module.searcher.provider import search_url
@@ -110,7 +110,10 @@ async def _search_torrents(keywords: list[str], provider: str) -> AsyncIterator[
 
     def fetch():
         with RequestContent() as req:
-            return req.get_torrents(rss_item.url)
+            try:
+                return req.get_torrents(rss_item.url)
+            except FeedUnread:
+                return []
 
     parser = RSSAnalyser()
     seen: set[tuple[str, str]] = set()

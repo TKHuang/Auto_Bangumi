@@ -4,3 +4,7 @@ DownloadedMeansInDownloader pass
 RemovalSparesNewDownload pass
 TaskRecordedWhereItIs pass
 NeverEnabledWhileOwed fail
+LeftOutStaysOut pass
+RedownloadIsSentAgain pass
+NeverLeftOutOnItsWay fail
+NeverSentAfterRedownload fail
