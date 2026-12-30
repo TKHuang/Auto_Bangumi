@@ -7,7 +7,7 @@ description: "Model-check (TLA+) where a torrent's files are, their names and it
 
 This is the qBittorrent path. With PikPak the settle never runs: the file ledger marks a torrent DONE, and the `file-ledger` skill's `LedgerPlace` (`DoneOnlyCommitted`) and `LedgerDone` models check that.
 
-An edit writes what is wanted and takes no lock. The settle moves and names the files and writes `done` only for what it read back, in a turn that finds the show unchanged; `TorrentRename_nocheck.cfg` shows what happens without that check.
+An edit writes what is wanted and takes no lock. The settle moves and names the files and writes `done` only for what it read back, in a turn that finds the show unchanged; `TorrentRename_nocheck.cfg` shows what happens without that check. Whether a file is there is what the disk shows, not its torrent (`TorrentRename_torrentsword.cfg` is the code that believed the torrent).
 
 A release whose episode another one has is written down as `standby`, so a tick with nothing to do asks qBittorrent nothing (`TorrentRename_unrecorded.cfg` is the code that left it `pending`), and it is due again by itself once the episode has no file in use (`TorrentRename_leftbehind.cfg` is a settle that would forget it).
 

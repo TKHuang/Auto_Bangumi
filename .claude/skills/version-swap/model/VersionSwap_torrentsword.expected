@@ -1,0 +1,6 @@
+# Before the fix in qbittorrent.py _presence: a file deleted on the disk
+# counted as there, because its torrent went on saying that it was whole. The
+# old file, the last one of the episode, was deleted for it, and the swap done.
+DownloadBeforeDelete fail
+WritesWhatIsThere fail
+RetiresOnlyTheOld pass

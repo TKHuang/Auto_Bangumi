@@ -110,7 +110,13 @@ const AFTER_THE_DELETE: Partial<Record<SwapErrorCode, true>> = {
  * for sure that the file is gone.
  */
 export function oldFileKey(swap: VersionSwap) {
-  if (swap.retired_file_id === null) return 'versions.failed.safe';
+  if (swap.error_code === 'cannot_see_disk') return 'versions.failed.safe';
+  if (swap.retired_file_id === null) {
+    return swap.error_code === 'source_lost' ||
+      swap.error_code === 'downloader_error'
+      ? 'versions.failed.none_deleted'
+      : 'versions.failed.safe';
+  }
   if (swap.retired_action === 'trash') return 'versions.failed.old_in_trash';
   return swap.error_code !== null && AFTER_THE_DELETE[swap.error_code]
     ? 'versions.failed.old_deleted'

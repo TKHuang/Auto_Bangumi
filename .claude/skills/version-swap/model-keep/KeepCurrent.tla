@@ -7,13 +7,15 @@
    The downloader lane is held from Look to Decide and while fin = "sent".
 
      Look         ask qBittorrent what files A's and B's torrents have, and
-                  whether A's is there whole
+                  whether A's is on the disk, whole. Its torrent alone says so
+                  too of a file somebody deleted there ("told"), and that is
+                  all a qBittorrent before 5.0 (~sees) can say
      LookFails    no answer -> 502 "nothing was changed"
      Decide       one turn on the rows as they are now: refused when B is no
                   longer held, its torrent has the very file A uses, or the
                   look did not see A whole (its card was disabled with its
-                  files, it was removed in qBittorrent, it downloads again):
-                  B may be the only file of the episode; B's
+                  files, it was removed in qBittorrent or on the disk, it
+                  downloads again): B may be the only file of the episode; B's
                   hold goes; unless another card has the torrent too, B is
                   put away and its delete is owed
      Again        pressed once more after that: only runs what is owed
@@ -30,7 +32,8 @@
                   a file of it stays
      Settle       services/renamer.py takes up a torrent with nothing against
                   it, which makes B a version to switch to again
-   Environment: A goes from qBittorrent at any moment (LosesA), a crash
+   Environment: A goes from the disk alone, or from qBittorrent too, at any
+   moment (LosesA), a crash
    anywhere, "keep both" from another tab (KeepBoth, a
    database-only change, so it can land between Look and Decide), B's torrent
    not there yet and coming late or never (Arrives, NeverComes), a file no
@@ -57,18 +60,23 @@ CONSTANTS
     SparesSharedFile, \* the adapter never deletes a file another torrent has
     KeepsFilesInMind, \* what is owed ends only once the file is gone too, or
                       \* is listed; FALSE: once the torrent was gone
-    TellsWhatIsOwed   \* the answer goes by what is still owed; FALSE: a
+    TellsWhatIsOwed,  \* the answer goes by what is still owed; FALSE: a
                       \* torrent not seen at the look was told as "no file
                       \* was deleted", though it could still come
+    ReadsDisk         \* the look sees A only on the disk; FALSE: the code
+                      \* before, which took its torrent's word
 
 VARIABLES pc, fin, hold, member, owed, torrentB, fileA, sameFile, shared,
           answer, calm, ticks, fileB, coming, stuck, left, seen, taken,
-          whole,   \* qBittorrent has A, complete
-          sawA     \* the last look saw it so
+          placeA,  \* A's file: "there" on the disk, "told" by its torrent
+                   \* alone, or "away"
+          sees,    \* qBittorrent can list what is on the disk
+          sawA,    \* the last look saw A whole
+          wasA     \* it was there then
 new == <<fileB, coming, stuck, left, seen, taken>>
 rest == <<pc, fin, hold, member, owed, torrentB, fileA, sameFile, shared,
           answer, calm, ticks, new>>
-inUse == <<whole, sawA>>
+inUse == <<placeA, sees, sawA, wasA>>
 vars == <<rest, inUse>>
 
 Init ==
@@ -77,7 +85,8 @@ Init ==
     /\ torrentB \in BOOLEAN /\ fileA = TRUE
     /\ sameFile \in BOOLEAN /\ shared \in BOOLEAN
     /\ answer = "none" /\ calm = FALSE /\ ticks = 0
-    /\ whole \in BOOLEAN /\ sawA = FALSE
+    /\ placeA \in {"there", "told", "away"} /\ sees \in BOOLEAN
+    /\ sawA = FALSE /\ wasA = FALSE
     /\ coming = ~torrentB
     /\ fileB = (torrentB /\ ~sameFile)     \* a file only B has
     /\ stuck \in BOOLEAN
@@ -89,9 +98,11 @@ Init ==
 
 Look ==
     /\ DecidesFirst /\ pc = "idle" /\ fin = "idle" /\ hold
-    /\ pc' = "looked" /\ answer' = "none" /\ seen' = torrentB /\ sawA' = whole
+    /\ pc' = "looked" /\ answer' = "none" /\ seen' = torrentB
+    /\ sawA' = IF ReadsDisk THEN sees /\ placeA = "there" ELSE placeA # "away"
+    /\ wasA' = (placeA = "there")
     /\ UNCHANGED <<fin, hold, member, owed, torrentB, fileA, sameFile, shared, calm, ticks,
-                   fileB, coming, stuck, left, taken, whole>>
+                   fileB, coming, stuck, left, taken, placeA, sees>>
 
 LookFails ==
     /\ pc = "looked" /\ ~calm
@@ -229,8 +240,9 @@ Calm ==
     /\ UNCHANGED new
 
 LosesA ==
-    /\ whole /\ whole' = FALSE
-    /\ UNCHANGED <<rest, sawA>>
+    /\ \/ placeA = "there" /\ placeA' \in {"told", "away"}
+       \/ placeA = "told" /\ placeA' = "away"
+    /\ UNCHANGED <<rest, sees, sawA, wasA>>
 
 Others ==
     \/ LookFails \/ Decide \/ Again \/ Answer
@@ -246,7 +258,8 @@ Next == Look \/ LosesA \/ (Others /\ UNCHANGED inUse)
 TypeOK ==
     /\ pc \in {"idle", "looked", "decided", "deleting"} /\ fin \in {"idle", "sent"}
     /\ member \in {"ready", "trashed"}
-    /\ {hold, owed, torrentB, fileA, sameFile, shared, calm, whole, sawA} \subseteq BOOLEAN
+    /\ {hold, owed, torrentB, fileA, sameFile, shared, calm, sees, sawA, wasA} \subseteq BOOLEAN
+    /\ placeA \in {"there", "told", "away"}
     /\ {fileB, coming, stuck, left, seen, taken} \subseteq BOOLEAN
     /\ answer \in {"none", "unchanged", "refused", "shared", "pending", "absent", "stays", "done"}
     /\ ticks \in 0..2
@@ -272,8 +285,8 @@ NoFileForgotten ==
 \* The episode in use stays.
 KeepsTheOneInUse == fileA
 
-\* B goes only while the owner has the one it was put away for.
-NeverTheOnlyFile == taken => sawA
+\* B goes only when the owner had the one it was put away for.
+NeverTheOnlyFile == taken => wasA
 
 \* A torrent another card has too stays.
 KeepsSharedTorrent == shared => ~taken

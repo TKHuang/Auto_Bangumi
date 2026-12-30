@@ -61,6 +61,7 @@ export type SwapErrorCode =
   | 'retire_refused'
   | 'name_taken'
   | 'downloader_error'
+  | 'cannot_see_disk'
   | 'unsupported'
   | 'rule_disabled';
 
@@ -209,8 +210,8 @@ export interface RenameConflict {
   status: 'conflict' | 'error';
   /**
    * Why (backend `RenameError`). A `conflict` has one only when no other file
-   * has the name of its video: `not_held`, `shared`, or `subtitle` (the video
-   * is in place).
+   * has the name of its video: `not_held`, `file_gone`, `shared`, or
+   * `subtitle` (the video is in place).
    */
   error: string | null;
 }

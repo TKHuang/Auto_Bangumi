@@ -2,9 +2,11 @@ TypeOK pass
 DoneInTheFolder pass
 DoneNamedForTheRule pass
 WatchableStays pass
+DoneOfAFileThere pass
 DecidedOnce pass
 StandbyTakesOver pass
 NeverStandsBy fail
 NeverDone fail
 NeverDoneAfterTwoEdits fail
 NeverDoneWithoutTheTorrent fail
+NeverDoneThenLost fail

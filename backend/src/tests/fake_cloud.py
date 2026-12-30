@@ -18,9 +18,11 @@ from module.conf import settings
 from module.domain.value_objects import folder_below, folder_key
 from module.services.downloader.interface import (
     DownloaderCapabilities,
+    DownloaderRefused,
     FileIdentity,
     HeldFile,
     HeldTorrent,
+    Presence,
     RenameOutcome,
     RetireOutcome,
     TorrentFile,
@@ -43,6 +45,10 @@ class CloudFile:
     """What the ``.torrent`` calls it."""
     state: str = "live"
     complete: bool = True
+
+    @property
+    def presence(self) -> Presence:
+        return Presence.THERE if self.complete else Presence.COMING
 
 
 class FakeCloud:
@@ -111,7 +117,7 @@ class FakeCloud:
                 found[torrent_hash] = HeldTorrent(
                     hash=torrent_hash, folder=files[0].folder, complete=all(f.complete for f in files),
                     moving=False,
-                    files=tuple(HeldFile(i, f.name, f.size) for i, f in enumerate(files)),
+                    files=tuple(HeldFile(i, f.name, f.size, f.presence) for i, f in enumerate(files)),
                 )
         return found
 
@@ -154,13 +160,13 @@ class FakeCloud:
         return [
             FileIdentity(
                 folder=folder, name=f.name, file_id=f.file_id, size=f.size,
-                owner_hash=f.torrent_hash, complete=f.complete,
+                owner_hash=f.torrent_hash, presence=f.presence,
             )
             for f in self.live(folder).values()
         ]
 
     @downloader_change
-    async def retire_file(self, torrent, target, action):
+    async def retire_file(self, torrent, target, action, instead):
         if not folder_below(settings.downloader.path, target.folder):
             return RetireOutcome.REFUSED, None
         match = self.live(target.folder).get(target.name)
@@ -179,6 +185,9 @@ class FakeCloud:
         release = [match, *(f for f in self._of(match.torrent_hash) if f is not match)]
         if sum(f.name.endswith((".mp4", ".mkv")) for f in release) != 1:
             return RetireOutcome.UNSUPPORTED, None
+        new = self.live(instead.folder).get(instead.name)
+        if new is None or not new.complete:
+            raise DownloaderRefused(f"{instead.name} is not there")
         for file in release:
             file.state = "trashed"
             self.retired.append((file.file_id, file.name))

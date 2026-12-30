@@ -1,4 +1,5 @@
 const place = (v) => {
+  if (v.lost) return "檔案不在硬碟上";
   if (v.moving !== 0) return "搬移中";
   if (v.folder !== v.title) return "還在舊資料夾";
   if (v.file[1] === 0) return "原始檔名";
@@ -24,6 +25,7 @@ const labels = {
   RenameAgain: "你按重新命名",
   RetryConflict: "你按重試",
   Forgotten: "種子從 qBittorrent 消失",
+  DiskLoses: "檔案從硬碟上消失",
   OtherPlaced: "別的版本放進這一集",
   OtherGone: "這一集沒有使用中的檔案了",
   Completes: "下載完成",

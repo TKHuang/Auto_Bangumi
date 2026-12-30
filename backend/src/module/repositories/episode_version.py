@@ -396,6 +396,17 @@ class EpisodeVersionRepository:
             .execution_options(synchronize_session=False)
         )
 
+    async def lose_file(self, member_id: int, state: MemberFileState = MemberFileState.MISSING) -> None:
+        """This release was looked for and has no file any more. So it is not
+        in use and no pin waits for it: the next complete release takes the
+        episode."""
+        await self.set_file_state(member_id, state)
+        for column in ("active_member_id", "pinned_member_id"):
+            await self.session.execute(
+                update(EpisodeSlot).where(getattr(EpisodeSlot, column) == member_id)
+                .values(**{column: None}, version=EpisodeSlot.version + 1, updated_at=datetime.now(timezone.utc))
+                .execution_options(synchronize_session=False))
+
     async def _update_member(self, member_id: int, expected_version: int, **values) -> bool:
         result = await self.session.execute(
             update(SlotMember)

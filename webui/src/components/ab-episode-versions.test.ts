@@ -475,6 +475,7 @@ describe('switching a version', () => {
     ['source_lost', 'missing', '重新下载任一个版本', false],
     ['in_use_not_held', 'ready', '请先重新下载使用中的版本', true],
     ['in_use_not_in_place', 'ready', '「未改名的文件」', true],
+    ['cannot_see_disk', 'ready', '升级到 5.0', true],
   ] as const)(
     'says what the owner can do after %s',
     async (error_code, file_state, text, retries) => {

@@ -19,3 +19,7 @@ NeverFilledAfterFailure fail
 DeletedCardLeavesTheEpisode pass
 NoSwapOfAGoneCard pass
 NoneInUseWent pass
+WritesWhatIsThere pass
+NoPinOnTheLost pass
+NeverRefusedUnseen fail
+NeverLostInPlace fail

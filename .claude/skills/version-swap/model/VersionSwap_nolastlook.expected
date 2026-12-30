@@ -1,0 +1,4 @@
+# Before the fix in _old_retired and _placed: in use was written once
+# place_file had answered, and done without a look, of a file that had gone.
+WritesWhatIsThere fail
+DownloadBeforeDelete pass

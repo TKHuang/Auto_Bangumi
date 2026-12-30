@@ -72,7 +72,7 @@ from module.domain.models.episode_version import (
     VersionSwap,
 )
 from module.domain.models.torrent import RenameError, RenameStatus, Torrent
-from module.domain.show_layout import is_video, same_folder
+from module.domain.show_layout import same_folder
 from module.domain.value_objects import EpisodeFile, ResponseModel
 from module.repositories.bangumi import BangumiRepository
 from module.repositories.batching import in_chunks
@@ -86,7 +86,7 @@ from module.services.download_removal import (
     finish_removal,
     remove_put_away,
 )
-from module.services.downloader.interface import HeldTorrent
+from module.services.downloader.interface import HeldTorrent, Presence
 
 logger = logging.getLogger(__name__)
 
@@ -1040,15 +1040,24 @@ def _nothing_changed(en: str, zh: str) -> ResponseModel:
 def _in_use_is_not_there(
     slot: EpisodeSlot, seen: _Pair, held: dict[str, HeldTorrent]
 ) -> Optional[ResponseModel]:
-    """The refusal unless the look saw the file in use whole in qBittorrent:
+    """The refusal unless the look saw the file in use whole on the disk:
     without it, the release put away may be the only one the episode has."""
     if slot.active_member_id is None:
         return _nothing_changed("This episode has no version in use to keep", "这一集没有使用中的版本可以保留")
     in_use = held.get(seen.in_use) if seen.in_use else None
     if in_use is None:
         return _nothing_changed("qBittorrent does not have the version in use", "qBittorrent 里没有使用中的版本")
-    if not in_use.complete:
+    there = {file.presence for file in in_use.videos} or {Presence.GONE}
+    if Presence.GONE in there:
+        return _nothing_changed("The file of the version in use is no longer on the disk",
+                                "使用中的版本，文件已经不在硬盘上")
+    if Presence.COMING in there:
         return _nothing_changed("The version in use is not completely downloaded", "使用中的版本还没有下载完整")
+    if Presence.UNSEEN in there:
+        return _nothing_changed(
+            "This qBittorrent cannot show whether the file of the version in use is still on the disk "
+            "(version 5.0 and later can)",
+            "这个版本的 qBittorrent 看不到使用中的版本是否还在硬盘上（5.0 以上才可以）")
     return None
 
 
@@ -1063,7 +1072,7 @@ async def _not_its_own(
                       f"AutoBangumi 不知道 {torrent.name} 是哪个种子")
     release, in_use = held.get(seen.away), held.get(seen.in_use)
     names = {f.name for f in release.files} if release is not None else set()
-    videos = [name for name in names if is_video(name)]
+    videos = [file.name for file in release.videos] if release is not None else []
     official = release is not None and same_folder(release.folder, season_folder) and any(
         posixpath.splitext(name)[0] == slot.official_name for name in videos)
     one_file = release is not None and in_use is not None and same_folder(release.folder, in_use.folder) and (
@@ -1116,13 +1125,13 @@ async def not_renamed(session: AsyncSession, bangumi_id: Optional[int] = None) -
 
 
 #: What nothing puts in place any more, whatever the owner does to the file.
-_LOST_TO_THE_EPISODE = (RenameError.NOT_HELD.value, RenameError.SHARED.value)
+_LOST_TO_THE_EPISODE = (RenameError.NOT_HELD.value, RenameError.FILE_GONE.value, RenameError.SHARED.value)
 
 
 @_one_change
 async def let_go(session: AsyncSession, torrent_id: int) -> ResponseModel:
-    """The owner gives up a file qBittorrent no longer has, or one another
-    show's card names: the episode has no file in use any more and takes the
+    """The owner gives up a file qBittorrent no longer has, one that is gone
+    from the disk, or one another show's card names: the episode takes the
     next complete release. No file is touched, and the torrent can still be
     downloaded again."""
     refused = _ledger_owns_versions()
@@ -1141,12 +1150,7 @@ async def let_go(session: AsyncSession, torrent_id: int) -> ResponseModel:
     if members and await repo.swap_changed_files({slot.series_id for slot in slots.values()}):
         return _in_flight()
     for member in members:
-        await repo.set_file_state(member.id, MemberFileState.MISSING)
-        slot = await repo.get_slot(member.slot_id, fresh=True)
-        if slot.pinned_member_id == member.id:
-            await repo.set_pinned(slot.id, None, slot.version)
-        if slot.active_member_id == member.id:
-            await repo.clear_active(slot.id)
+        await repo.lose_file(member.id)
     await torrents.nothing_to_settle([torrent_id])
     await session.commit()
     _wake()

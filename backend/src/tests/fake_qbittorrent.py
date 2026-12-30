@@ -15,6 +15,8 @@ so the fake cannot drift from them unseen. What tests must know:
   on after the torrent lists the new name. ``settle`` lands all of it;
 * from 5.2 on a delete within ``RENAME_COOLS`` of a rename leaves that file;
 * deleting a torrent with its files takes a file another torrent names too;
+* a file that goes from the disk (``lose``) changes nothing in what its
+  torrent says: it stays listed, and complete;
 * a folder is listed only by its absolute path, an add into a relative one
   goes below ``default_folder``, and on ``windows`` every folder is answered
   with backslashes.
@@ -202,6 +204,11 @@ class FakeClient:
             served.hash, served.data, folder, names, [size for _, size in served.files], category, progress)
         self.disk.update((f"{folder}/{name}", served.hash) for name in names)
         return served.hash
+
+    def lose(self, path: str) -> None:
+        """Somebody deletes this file on the disk, and not in qBittorrent."""
+        self.settle()
+        del self.disk[self._folder(path)]
 
     def settle(self) -> None:
         """Every delete and rename answered so far is on disk."""

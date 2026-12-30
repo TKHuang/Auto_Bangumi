@@ -245,9 +245,10 @@ async def list_rename_conflicts(
     another file has.
 
     The ways out: move the file that has the name away, then
-    ``POST /bangumi/rename-conflicts/{torrent_id}/retry``; for ``not_held``
-    and ``shared``, ``POST .../{torrent_id}/let-go``, or for ``not_held``
-    ``POST /bangumi/torrent/download``. ``subtitle`` stops nothing.
+    ``POST /bangumi/rename-conflicts/{torrent_id}/retry``; for ``not_held``,
+    ``file_gone`` and ``shared``, ``POST .../{torrent_id}/let-go``, or for
+    the first two ``POST /bangumi/torrent/download``. ``subtitle`` stops
+    nothing.
     """
     bangumi_repo = BangumiRepository(session)
     rows = await version_center.not_renamed(session, bangumi_id)

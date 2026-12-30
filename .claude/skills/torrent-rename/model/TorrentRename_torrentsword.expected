@@ -1,0 +1,4 @@
+# Before the fix in _judge_named: a file deleted on the disk was marked done,
+# because its torrent went on listing it as whole.
+DoneOfAFileThere fail
+DoneNamedForTheRule pass

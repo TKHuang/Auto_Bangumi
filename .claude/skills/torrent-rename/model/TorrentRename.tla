@@ -23,7 +23,12 @@
                  A release whose episode another one has (taken) keeps its
                  name and stands by
      StepLooks   held() again: _judge_named, _judge_gone, _judge_refused say
-                 what is there, never what was asked for
+                 what is there, never what was asked for. A file somebody
+                 deleted on the disk is told as gone, a conflict, although
+                 its torrent stays and says that it is whole (DiskLoses). A
+                 qBittorrent before 5.0 cannot show that: there the torrent's
+                 word is taken (ReadsDisk = FALSE), since nothing is deleted
+                 for it
      StepWrites  _record: one turn that finds the versions as StepReads read
                  them, or writes nothing (ChecksVersions)
      Crash       the app stops after any call; nothing was written
@@ -48,8 +53,10 @@ CONSTANTS
     RecordsStandby,  \* what the settle decided of a release that stands by is
                      \* written down (FALSE: the code before, which left it
                      \* pending)
-    WakesStandby     \* one that stands by is due once its episode has no
+    WakesStandby,    \* one that stands by is due once its episode has no
                      \* file in use (FALSE: only an edit asks again)
+    ReadsDisk        \* the disk says whether the file is there (FALSE: the
+                     \* code before, which took its torrent's word)
 
 Raw == <<0, 0>>
 Names == {Raw} \cup (Titles \X Offsets)
@@ -60,10 +67,13 @@ VARIABLES title, offset, version, special,   \* what is wanted, of what
           stood,                             \* a step saw it stand by, and
                                              \* nothing asked again since
           held, complete, folder, moving, file,  \* qBittorrent and the disk
+          lost,                              \* no file on the disk any more
+          blind,                             \* a look called it done then
           step, want, seen, out              \* the settle step under way
 wanted == <<title, offset, version, special, taken>>
 row == <<status, renamedAt, wasDone, stood>>
-disk == <<held, complete, folder, moving, file>>
+files == <<held, complete, folder, moving, file>>
+disk == <<files, lost, blind>>
 settle == <<step, want, seen, out>>
 vars == <<wanted, row, disk, settle>>
 
@@ -79,6 +89,7 @@ Init ==
     /\ status = "pending" /\ renamedAt = FALSE /\ wasDone = FALSE /\ stood = FALSE
     /\ held = TRUE /\ complete \in BOOLEAN
     /\ folder = title /\ moving = 0 /\ file = Raw
+    /\ lost = FALSE /\ blind = FALSE
     /\ NoStep
 
 (* ---- the owner ---- *)
@@ -100,7 +111,12 @@ RetryConflict ==
 \* The torrent leaves qBittorrent, its files stay on the disk.
 Forgotten ==
     /\ held /\ complete /\ held' = FALSE /\ moving' = 0
-    /\ UNCHANGED <<wanted, row, complete, folder, file, settle>>
+    /\ UNCHANGED <<wanted, row, complete, folder, file, lost, blind, settle>>
+
+\* The file leaves the disk, its torrent stays in qBittorrent.
+DiskLoses ==
+    /\ held /\ complete /\ ~lost /\ lost' = TRUE
+    /\ UNCHANGED <<wanted, row, files, blind, settle>>
 
 (* ---- the other releases of the episode ---- *)
 
@@ -117,15 +133,16 @@ OtherGone ==
 
 Completes ==
     /\ held /\ ~complete /\ complete' = TRUE
-    /\ UNCHANGED <<wanted, row, held, folder, moving, file, settle>>
+    /\ UNCHANGED <<wanted, row, held, folder, moving, file, lost, blind, settle>>
 
 MoveLands ==
     /\ moving # 0 /\ folder' = moving /\ moving' = 0
-    /\ UNCHANGED <<wanted, row, held, complete, file, settle>>
+    /\ UNCHANGED <<wanted, row, held, complete, file, lost, blind, settle>>
 
 (* ---- one settle step ---- *)
 
 InPlace == folder = want[1] /\ moving = 0
+SeenGone == ReadsDisk /\ held /\ complete /\ moving = 0 /\ lost
 
 \* What a tick asks qBittorrent about: with nothing due it asks nothing.
 Due ==
@@ -143,11 +160,13 @@ StepMoves ==
     /\ IF held /\ folder # want[1] /\ moving = 0
        THEN moving' \in {0, want[1]}
        ELSE UNCHANGED moving
-    /\ UNCHANGED <<wanted, row, held, complete, folder, file, want, seen, out>>
+    /\ UNCHANGED <<wanted, row, held, complete, folder, file, lost, blind, want, seen, out>>
 
 StepNames ==
     /\ step = "moved" /\ step' = "named"
-    /\ IF held /\ InPlace /\ complete /\ taken
+    /\ IF SeenGone
+       THEN UNCHANGED file /\ out' = "conflict"
+       ELSE IF held /\ InPlace /\ complete /\ taken
        THEN UNCHANGED file /\ out' = "standby"
        ELSE IF held /\ InPlace /\ complete /\ file # want
        THEN \/ file' = want /\ out' = "none"
@@ -156,16 +175,18 @@ StepNames ==
             /\ IF held /\ moving = 0 /\ folder # want[1]
                THEN out' \in {"conflict", "error"}
                ELSE out' = "none"
-    /\ UNCHANGED <<wanted, row, held, complete, folder, moving, want, seen>>
+    /\ UNCHANGED <<wanted, row, held, complete, folder, moving, lost, blind, want, seen>>
 
 StepLooks ==
     /\ step = "named" /\ step' = "looked"
     /\ out' = CASE out # "none" -> out
+                [] SeenGone -> "conflict"
                 [] held /\ InPlace /\ complete /\ file = want -> "done"
                 [] ~held /\ renamedAt ->
-                       IF folder = want[1] /\ file = want THEN "done" ELSE "conflict"
+                       IF folder = want[1] /\ file = want /\ ~lost THEN "done" ELSE "conflict"
                 [] OTHER -> "none"
-    /\ UNCHANGED <<wanted, row, disk, want, seen>>
+    /\ blind' = (blind \/ (out' = "done" /\ lost))
+    /\ UNCHANGED <<wanted, row, files, lost, want, seen>>
 
 StepEnds == step' = "idle" /\ want' = Raw /\ seen' = 0 /\ out' = "none"
 
@@ -185,7 +206,7 @@ Crash ==
 
 Next ==
     \/ \E t \in Titles, o \in Offsets : EditSaves(t, o)
-    \/ RenameAgain \/ RetryConflict \/ Forgotten
+    \/ RenameAgain \/ RetryConflict \/ Forgotten \/ DiskLoses
     \/ OtherPlaced \/ OtherGone
     \/ Completes \/ MoveLands
     \/ StepReads \/ StepMoves \/ StepNames \/ StepLooks \/ StepWrites \/ Crash
@@ -199,6 +220,7 @@ TypeOK ==
     /\ folder \in Titles /\ moving \in {0} \cup Titles /\ file \in Names
     /\ step \in {"idle", "read", "moved", "named", "looked"}
     /\ want \in Names /\ out \in {"none", "done", "standby", "conflict", "error"}
+    /\ lost \in BOOLEAN /\ blind \in BOOLEAN
 
 \* A torrent marked done has its files in the show's folder ...
 DoneInTheFolder ==
@@ -208,6 +230,9 @@ DoneInTheFolder ==
 \* give, at every moment.
 DoneNamedForTheRule ==
     status = "done" => file = <<title, Number>>
+
+\* ... and was there at the look that said so.
+DoneOfAFileThere == ~blind
 
 \* An episode that could be watched never loses the time it first could.
 WatchableStays == wasDone => renamedAt
@@ -223,4 +248,5 @@ NeverDone == status # "done"
 NeverDoneAfterTwoEdits == ~(status = "done" /\ wasDone /\ version = 2)
 NeverDoneWithoutTheTorrent == ~(status = "done" /\ ~held /\ version > 0)
 NeverStandsBy == status # "standby"
+NeverDoneThenLost == ~(status = "conflict" /\ wasDone /\ lost /\ held)
 =============================================================================

@@ -45,7 +45,9 @@ class Died(BaseException):
 
 class Unsteady:
     """The adapter, whose ``nth`` call from now on is done and then raises
-    ``error`` instead of answering (``lost``: raises without doing it)."""
+    ``error`` instead of answering (``lost``: raises without doing it).
+    ``meanwhile`` runs once after the next call of a name, ``after`` after a
+    call of that number (and before a due error)."""
 
     def __init__(self, inner: QBittorrentDownloader):
         self.inner = inner
@@ -54,6 +56,7 @@ class Unsteady:
         self.error: BaseException = TimeoutError()
         self.lost = False
         self.meanwhile: dict[str, Callable[[], Awaitable[None]]] = {}
+        self.after: dict[int, Callable[[], Awaitable[None]]] = {}
 
     def fail_at(self, nth: int | None, error: BaseException = TimeoutError(), *, lost: bool = False) -> None:
         self.calls, self.nth, self.error, self.lost = [], nth, error, lost
@@ -65,12 +68,13 @@ class Unsteady:
 
         async def call(*args, **kwargs):
             self.calls.append(name)
-            due = self.nth == len(self.calls)
-            if due and self.lost:
-                raise self.error
-            answer = await attr(*args, **kwargs)
+            number = len(self.calls)
+            due = self.nth == number
+            answer = None if due and self.lost else await attr(*args, **kwargs)
             if name in self.meanwhile:
                 await self.meanwhile.pop(name)()
+            if number in self.after:
+                await self.after.pop(number)()
             if due:
                 raise self.error
             return answer
@@ -181,6 +185,16 @@ class ShowRig:
 
     def put(self, folder: str, name: str) -> None:
         self.client.disk[f"{folder}/{name}"] = FOREIGN
+
+    async def lose(self, torrent_id: int, end: str = "") -> None:
+        """The files of a release (those that end in ``end``) are deleted on
+        the disk; qBittorrent goes on listing them as whole."""
+        info_hash = (await self.torrent(torrent_id)).hash
+        self.client.settle()
+        paths = [path for path, owner in self.client.disk.items() if owner == info_hash and path.endswith(end)]
+        assert paths, "it has no such file on the disk"
+        for path in paths:
+            self.client.lose(path)
 
     def disk(self) -> dict[str, str]:
         self.client.settle()

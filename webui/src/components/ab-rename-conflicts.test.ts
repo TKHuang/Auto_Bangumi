@@ -49,6 +49,7 @@ describe('files not renamed', () => {
 
   it.each([
     ['not_held', '下载器里已经没有这个种子'],
+    ['file_gone', '硬盘上已经没有它的视频文件'],
     ['shared', '另一部番的卡片也有同一个种子'],
   ])('says why a %s file waits, and speaks of no taken name', (error, text) => {
     const wrapper = mountList([
@@ -60,7 +61,7 @@ describe('files not renamed', () => {
     expect(wrapper.findAll('.rc-group__why')).toHaveLength(0);
   });
 
-  it.each(['not_held', 'shared'])(
+  it.each(['not_held', 'file_gone', 'shared'])(
     'offers to let a %s file go',
     async (error) => {
       const wrapper = mountList([

@@ -9,6 +9,7 @@ from dataclasses import dataclass, field
 from enum import Enum
 from typing import Literal, Optional, Protocol
 
+from module.domain.show_layout import is_video
 from module.domain.value_objects import TrackedTorrent
 
 RetireAction = Literal["trash", "delete"]
@@ -18,8 +19,8 @@ CATEGORY = "Bangumi"
 
 
 class DownloaderRefused(RuntimeError):
-    """A retire did not happen, or not all of it (the file may be gone). The
-    caller keeps its rows and tries again."""
+    """A change did not happen, or not all of it (of a retire, the file may be
+    gone). The caller keeps its rows and tries again."""
 
 
 class RenameOutcome(str, Enum):
@@ -72,6 +73,26 @@ class TorrentInfo:
         return self.task_id or self.hash.lower()
 
 
+class Presence(str, Enum):
+    """Whether a file is there. The disk says that; its torrent says only
+    whose it is and whether it is complete: qBittorrent goes on listing a file
+    it lost as complete.
+
+    * ``THERE``  on the disk, and complete.
+    * ``COMING`` its torrent still downloads it (or again after a recheck), or
+                 moves it: nothing is said of the disk.
+    * ``GONE``   complete for its torrent, and not on the disk.
+    * ``UNSEEN`` complete for its torrent, and the downloader cannot list a
+                 folder (qBittorrent before 5.0). Good enough to move or name
+                 the file; never enough to delete another one for it.
+    """
+
+    THERE = "there"
+    COMING = "coming"
+    GONE = "gone"
+    UNSEEN = "unseen"
+
+
 @dataclass(frozen=True)
 class HeldFile:
     """One file of a torrent the downloader holds: its place in the
@@ -81,6 +102,7 @@ class HeldFile:
     index: int
     name: str
     size: int
+    presence: Presence
 
 
 @dataclass(frozen=True)
@@ -90,6 +112,8 @@ class HeldTorrent:
     hash: str
     folder: str
     complete: bool
+    """It downloaded all it was to. Whether a file is still there is that
+    file's ``presence``."""
     moving: bool
     """A move was accepted and has not landed: ``folder`` is still the old
     one."""
@@ -101,6 +125,10 @@ class HeldTorrent:
     def paths(self) -> tuple[str, ...]:
         """The full path of each file."""
         return tuple(f"{self.folder}/{file.name}" for file in self.files)
+
+    @property
+    def videos(self) -> tuple[HeldFile, ...]:
+        return tuple(file for file in self.files if is_video(file.name))
 
 
 @dataclass(frozen=True)
@@ -124,9 +152,8 @@ class FileIdentity:
     acts on the file only when the file at ``folder/name`` still matches them.
     ``owner_hash`` is the torrent whose download this file is, when the
     downloader can tell (``list_folder`` sets it); None when it cannot.
-    ``complete`` is False while the file is still downloading (or being
-    downloaded again after a recheck): its size is then only what the
-    torrent announced, not what is on disk.
+    While ``presence`` is ``COMING`` the size is only what the torrent
+    announced, not what is on disk.
     """
 
     folder: str
@@ -134,7 +161,7 @@ class FileIdentity:
     file_id: Optional[str] = None
     size: Optional[int] = None
     owner_hash: Optional[str] = field(default=None, compare=False)
-    complete: bool = field(default=True, compare=False)
+    presence: Presence = field(default=Presence.UNSEEN, compare=False)
 
 
 @dataclass(frozen=True)
@@ -254,8 +281,8 @@ class PathDownloaderProtocol(DownloaderProtocol, Protocol):
 
     async def held(self, hashes: Sequence[str]) -> dict[str, HeldTorrent]:
         """Those of ``hashes`` the downloader holds, in any state or
-        category, by lowercase hash, each with its files. Raises when the
-        downloader cannot answer.
+        category, by lowercase hash, each with its files and whether each is
+        there. Raises when the downloader cannot answer.
         """
         ...
 
@@ -290,7 +317,8 @@ class PathDownloaderProtocol(DownloaderProtocol, Protocol):
             ``RenameOutcome.OK`` on success (or no-op when already named),
             ``RenameOutcome.CONFLICT`` when ``new_path`` is already taken by
             another file in the destination folder, or ``RenameOutcome.ERROR``
-            for any other failure.
+            for any other failure, a file that is gone included. A name only
+            a file that is gone still has in its torrent is free.
         """
         ...
 
@@ -322,8 +350,9 @@ class PathDownloaderProtocol(DownloaderProtocol, Protocol):
     async def list_folder(self, folder: str) -> list[FileIdentity]:
         """Every file directly in ``folder``, downloads in progress included,
         each with the torrent it belongs to when the downloader knows it. A
-        file of no torrent has no ``file_id`` and no ``size``; qBittorrent
-        lists those from 5.0 on.
+        file that is gone from the disk is not listed, whatever its torrent
+        says (``held`` tells it as ``GONE``). A file of no torrent has no
+        ``file_id`` and no ``size``; qBittorrent lists those from 5.0 on.
 
         Empty when the folder does not exist. Raises when the downloader
         cannot answer.
@@ -331,11 +360,12 @@ class PathDownloaderProtocol(DownloaderProtocol, Protocol):
         ...
 
     async def retire_file(
-        self, torrent: TrackedTorrent, target: FileIdentity, action: RetireAction
+        self, torrent: TrackedTorrent, target: FileIdentity, action: RetireAction, instead: FileIdentity
     ) -> tuple[RetireOutcome, Optional[str]]:
         """Move the release whose video ``target`` names, that video and the
         other files of its torrent, to the recycle bin (``action="trash"``)
-        or delete it for good (``"delete"``).
+        or delete it for good (``"delete"``), while ``instead``, the video
+        that takes its place, is ``THERE``: looked at right before.
 
         Acts only when ``target.folder`` is strictly below the base path and
         ``torrent``'s only video is there under ``target.name``, with
@@ -343,8 +373,9 @@ class PathDownloaderProtocol(DownloaderProtocol, Protocol):
         deletes ``torrent``'s download task with it. ``UNSUPPORTED`` for a
         torrent with several videos or none, and for an ``action`` outside
         ``capabilities``. Returns the outcome and the id of the file it
-        removed. Raises when the downloader cannot answer; a rerun converges
-        from wherever the last one stopped.
+        removed. Raises when the downloader cannot answer, and
+        ``DownloaderRefused`` when ``instead`` is not there; a rerun
+        converges from wherever the last one stopped.
         """
         ...
 

@@ -1,0 +1,5 @@
+# Before the fix in qbittorrent.py held: the file in use had been deleted on
+# the disk, its torrent still said that it was whole, and the held release
+# that was put away was the only file the episode had.
+NeverTheOnlyFile fail
+KeepsTheOneInUse pass

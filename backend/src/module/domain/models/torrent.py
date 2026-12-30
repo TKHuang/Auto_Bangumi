@@ -86,8 +86,9 @@ class RenameStatus(str, enum.Enum):
                        the duplicates, rename with a quality suffix, etc.).
                        It is not tried again by itself; the user must act.
                        With a ``rename_error`` it is not the name of the
-                       video that is in the way: ``NOT_HELD``, ``SHARED``,
-                       or ``SUBTITLE`` (the video is in place).
+                       video that is in the way: ``NOT_HELD``,
+                       ``FILE_GONE``, ``SHARED``, or ``SUBTITLE`` (the video
+                       is in place).
       * ``ERROR``    — the rename failed for another reason; ``rename_error``
                        holds why (``RenameError``). The renamer retries it
                        on every tick, and the WebUI lists it with the
@@ -110,6 +111,7 @@ class RenameError(str, enum.Enum):
     MOVE = "move"  # the downloader did not move it to the show's folder
     SUBTITLE = "subtitle"  # the video is in place, a subtitle beside it has not got its name
     NOT_HELD = "not_held"  # the downloader has the torrent no more: its file stays where it was
+    FILE_GONE = "file_gone"  # the downloader has the torrent, and a video of it is not on the disk any more
     SHARED = "shared"  # a card of another show has this very torrent and names its files
 
 

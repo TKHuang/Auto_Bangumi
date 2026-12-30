@@ -254,8 +254,9 @@ async def test_a_name_taken_after_the_old_file_went_is_free_again_once_the_owner
 
 
 async def test_an_old_file_set_aside_gets_its_name_back(rig):
-    """A qBittorrent 4.x renames the old file to ``<hash>.old`` before it
-    deletes it. The delete never happened and v2 is gone."""
+    """With a qBittorrent 4.x an older AutoBangumi renamed the old file to
+    ``<hash>.old`` before it deleted it. The delete never happened and v2 is
+    gone."""
     cards, v1 = await first_version(rig)
     v2 = await rig.release(cards[0], V2, minutes=60, label="v2")
     retire = rig.downloader.inner.retire_file

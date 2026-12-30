@@ -27,7 +27,12 @@ from module.domain.models.owed import DownloaderRemoval
 from module.domain.models.series import Series
 from module.domain.models.torrent import RenameStatus, Torrent
 from module.scheduler.jobs.cloud_status import cloud_status_job
-from module.services.downloader.interface import Deleted, HeldFile, HeldTorrent
+from module.services.downloader.interface import (
+    Deleted,
+    HeldFile,
+    HeldTorrent,
+    Presence,
+)
 
 T0 = datetime(2026, 11, 9, 2, 23)
 SEASON = "Bangumi/Show/Season 1"
@@ -117,7 +122,7 @@ def holds(mock_dl, info_hash: str, name: str, folder: str = SEASON) -> None:
     beside v1, whose file is the one in use."""
     videos = {info_hash: name, "1" * 40: "Show S01E06.mp4"}
     mock_dl.held.return_value = {
-        held: HeldTorrent(held, folder, True, False, (HeldFile(index=0, name=video, size=900),))
+        held: HeldTorrent(held, folder, True, False, (HeldFile(0, video, 900, Presence.THERE),))
         for held, video in videos.items()}
     mock_dl.held_hashes.return_value = {info_hash}
 

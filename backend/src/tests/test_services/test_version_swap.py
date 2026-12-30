@@ -237,13 +237,13 @@ async def assert_nothing_changed_for_the_user(world: World, swap_id: int, code: 
     assert swap.retired_file_id is None
 
 
-async def test_a_switch_back_to_a_release_gone_from_the_season_folder_fails_unsupported(world):
+async def test_a_switch_back_to_a_release_gone_from_the_season_folder_fails_source_dead(world):
     swap_id = await pin_back_to_v1(world)
     world.cloud.retired.clear()
 
     await world.service().drive(swap_id)
 
-    await assert_nothing_changed_for_the_user(world, swap_id, SwapError.UNSUPPORTED)
+    await assert_nothing_changed_for_the_user(world, swap_id, SwapError.SOURCE_DEAD)
 
 
 async def test_a_row_left_fetching_fails_unsupported(world):
@@ -294,7 +294,7 @@ async def test_a_refused_retire_fails_and_keeps_the_file_in_use(world, monkeypat
     swap_id = await world.start("v2")
     original = world.cloud.retire_file
 
-    async def refuse(torrent, target, action):
+    async def refuse(torrent, target, action, instead):
         from module.services.downloader.interface import RetireOutcome
 
         return RetireOutcome.REFUSED, None
@@ -314,8 +314,8 @@ async def test_a_name_taken_after_the_retire_is_the_one_failure_with_a_file_in_t
     swap_id = await world.start("v2")
     original = world.cloud.retire_file
 
-    async def retire_then_intruder(torrent, target, action):
-        result = await original(torrent, target, action)
+    async def retire_then_intruder(torrent, target, action, instead):
+        result = await original(torrent, target, action, instead)
         if target.name.endswith(".mp4"):
             world.cloud.put(SEASON, f"{OFFICIAL}.mp4", "9" * 40)
         return result
@@ -382,8 +382,8 @@ async def test_a_retry_after_name_taken_never_retires_the_file_that_took_the_nam
     original = world.cloud.retire_file
     intruder = {}
 
-    async def retire_then_intruder(torrent, target, action):
-        result = await original(torrent, target, action)
+    async def retire_then_intruder(torrent, target, action, instead):
+        result = await original(torrent, target, action, instead)
         if target.name.endswith(".mp4") and not intruder:
             intruder["id"] = world.cloud.put(SEASON, f"{OFFICIAL}.mp4", "9" * 40)
         return result
@@ -788,8 +788,8 @@ def keep_listing_the_retired_file(world: World, monkeypatch, listings: int, extr
     retire, list_folder = world.cloud.retire_file, world.cloud.list_folder
     ghosts: list[FileIdentity] = []
 
-    async def retire_file(torrent, target, action):
-        outcome, file_id = await retire(torrent, target, action)
+    async def retire_file(torrent, target, action, instead):
+        outcome, file_id = await retire(torrent, target, action, instead)
         if outcome == RetireOutcome.RETIRED and target.name == f"{OFFICIAL}.mp4":
             ghosts.extend([FileIdentity(SEASON, target.name, file_id, 1000, V1_HASH)] * listings)
         return outcome, file_id

@@ -9,7 +9,9 @@ Only qBittorrent runs swaps. It switches only to a release whose file is in the 
 
 Past `requested` a swap locks its show, so `AlwaysEnds` says it can always go on or end; a new wait past `requested` needs its own end there. What the downloader cannot do at all is an answer, not a wait (`VersionSwap_unsupported.cfg`). `InUseIsThere` says an episode never calls a deleted file the one in use.
 
-`model-keep/` (`KeepCurrent.tla`) is the owner's "keep the current one": the turn that puts the other release away and writes its delete, then the finisher. `OldKeep.cfg` is the code that deleted first, `Blind.cfg` the code that did not ask whether the file in use is there.
+Whether the new file is there is what the disk shows: qBittorrent goes on listing one it lost as whole. `VersionSwap_torrentsword.cfg` is the code that believed it and deleted the last copy, `VersionSwap_unseen.cfg` what believing a qBittorrent that cannot list a folder would do, and `VersionSwap_nolastlook.cfg` the code that wrote in use without a look after the rename.
+
+`model-keep/` (`KeepCurrent.tla`) is the owner's "keep the current one": the turn that puts the other release away and writes its delete, then the finisher. `OldKeep.cfg` is the code that deleted first, `Blind.cfg` the code that did not ask whether the file in use is there, `TorrentsWord.cfg` the code that asked its torrent and not the disk.
 
 ## Keeping the model true
 
@@ -25,5 +27,6 @@ Past `requested` a swap locks its show, so `AlwaysEnds` says it can always go on
 - A qBittorrent that does not answer: it ends no swap (`test_swap_ends.py`).
 - What an episode uses after its card went with the files, and a card that comes back: `test_removal_identity.py`.
 - Which files are a release's subtitles: those of its torrent (`release_subtitles`, `test_swap_ends.py`). Here a release has some or none, and the owner has one or none.
+- A file in use that is gone from the disk before the swap retires it: `test_lost_on_disk.py`. So is the moment between the adapter's last look and the delete it sends, which nothing can close.
 - Covered by `test_version_swap.py` instead: a release gone from the Season folder before the swap starts, rows left `fetching` or `staged` outside the Season folder, a disabled rule of either release, and a file of another extension under the official name.
 - Covered by `test_qbittorrent_single_files.py` instead: the delete-for-good branch of `retire_file`.

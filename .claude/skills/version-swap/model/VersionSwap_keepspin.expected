@@ -1,0 +1,4 @@
+# Before the fix in _requested and _end: the release the owner had switched to
+# was gone, and its pin kept every later version out.
+NoPinOnTheLost fail
+AlwaysEnds pass

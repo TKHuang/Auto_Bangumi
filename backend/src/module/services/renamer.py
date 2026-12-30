@@ -19,6 +19,11 @@ An edit only writes what is wanted and marks the show's rows ``pending``
    as in 1. After an edit in between nothing is written: its rows are
    ``pending`` and the next step settles them.
 
+What is there is what the disk shows (``Presence``): a video that is gone from
+it is told as ``file_gone``, whatever its torrent says. Its release is missing
+and not in use from that turn on, so another one takes the episode; the other
+files of a pack are settled as usual.
+
 So a step may stop anywhere: what a lost answer did is what the next one
 observes. What is left to do is told by ``rename_status``
 (``TorrentRepository.to_settle``); ``renamed_at`` is when the episode was first
@@ -78,6 +83,7 @@ from module.repositories.torrent import TorrentRepository
 from module.services.downloader.interface import (
     FileIdentity,
     HeldTorrent,
+    Presence,
     RenameOutcome,
     TorrentInfo,
 )
@@ -389,15 +395,15 @@ class RenamerService:
             if same_folder(torrent.folder, unit.card.folder) and not torrent.moving:
                 folder.there.append((unit, torrent))
                 if not torrent.complete:
-                    folder.landing.update(f.name for f in torrent.files)
+                    folder.landing.update(_to_land(torrent))
                 continue
-            folder.landing.update(f.name for f in torrent.files)
+            folder.landing.update(_to_land(torrent))
             if not torrent.moving:
                 folder.refused.append((unit, torrent))
         for info_hash, path in wanted.blocked.items():
             torrent = held.get(info_hash)
             if torrent is not None and path in folders and not same_folder(torrent.folder, path):
-                folders[path].landing.update(f.name for f in torrent.files)
+                folders[path].landing.update(_to_land(torrent))
         for row in wanted.going:
             files = {*(row.files or ()), *(held[row.info_hash].paths if row.info_hash in held else ())}
             for where, name in map(posixpath.split, files):
@@ -448,6 +454,8 @@ class RenamerService:
                     continue
                 [index] = got.videos
                 now = next(f for f in torrent.files if f.index == index)
+                if now.presence is Presence.GONE:
+                    continue
                 facts = release_facts_of(row, card, _original_names[unit.hash][index], now.size,
                                          torrent_name=row.name or posixpath.splitext(now.name)[0])
                 if facts is None:
@@ -483,10 +491,13 @@ class RenamerService:
         videos: set[FileRef] = set()
         for unit, torrent, got in to_name.values():
             for file in torrent.files:
+                if file.presence is Presence.GONE:
+                    continue
                 if file.index in got.names:
                     current[(unit.hash, file.index)] = file.name
                     wanted[(unit.hash, file.index)] = got.names[file.index]
-            videos.update((unit.hash, index) for index in got.videos)
+                if file.index in got.videos:
+                    videos.add((unit.hash, file.index))
         ours = {(ref[0], name) for ref, name in current.items()}
         kept = {f.name for f in folder.files if (f.owner_hash, f.name) not in ours} - folder.landing
         plan = plan_names(current, wanted, videos=videos, kept=kept, later=folder.landing)
@@ -551,6 +562,9 @@ class RenamerService:
                     result = None
             if result is None:
                 continue
+            if result.error is RenameError.FILE_GONE and not result.in_place:
+                for member in await self.slots.members_of_torrent(unit.release):
+                    await self.slots.lose_file(member.id)
             plan = step.plans.get(unit.release)
             if plan is None:
                 continue
@@ -586,6 +600,11 @@ def _video_sizes(files: Iterable[FileIdentity]) -> dict[str, int]:
     return {info_hash: sizes[0] for info_hash, sizes in found.items() if len(sizes) == 1}
 
 
+def _to_land(torrent: HeldTorrent) -> set[str]:
+    """The names its files still bring along; one that is gone brings none."""
+    return {file.name for file in torrent.files if file.presence is not Presence.GONE}
+
+
 def _judge_gone(unit: _Unit, folders: Mapping[str, _Folder], step: _Step) -> None:
     """The downloader does not have the torrent. One never named may still be
     on its way there. The file of one named before is where it was: under
@@ -605,9 +624,11 @@ def _judge_gone(unit: _Unit, folders: Mapping[str, _Folder], step: _Step) -> Non
 def _judge_refused(
     unit: _Unit, torrent: HeldTorrent, files: Iterable[FileIdentity], leaving: set[str]
 ) -> Optional[_Result]:
-    """Why a torrent is neither moving nor in its folder: another file has
-    one of its names there, or the downloader did not move it. None when that
-    file has just got another name."""
+    """Why a torrent is neither moving nor in its folder: its video is gone,
+    another file has one of its names there, or the downloader did not move
+    it. None when that file has just got another name."""
+    if torrent.videos and all(file.presence is Presence.GONE for file in torrent.videos):
+        return _told(RenameError.FILE_GONE)
     taken = {file.name for file in files if file.owner_hash != unit.hash}
     in_the_way = next((file.name for file in torrent.files if file.name in taken), None)
     if in_the_way is None:
@@ -620,22 +641,31 @@ def _judge_named(
     conflicts: Mapping[FileRef, str], failed: Mapping[FileRef, _Result],
 ) -> Optional[_Result]:
     """What a torrent in place is after the renames; None when it is not
-    settled yet."""
+    settled yet. A downloader that cannot see the disk (``UNSEEN``) is taken
+    at its torrent's word: nothing is deleted because of it."""
+    settled = (torrent is not None and torrent.complete and not torrent.moving
+               and same_folder(torrent.folder, path))
+    now = {f.index: f.name for f in torrent.files if f.presence is not Presence.GONE} if settled else {}
+    there = [index for index in names.videos if index in now]
+    if settled and names.videos and not there:
+        return _told(RenameError.FILE_GONE)
     stopped = {ref[1]: _conflict(name) for ref, name in conflicts.items() if ref[0] == info_hash}
     stopped |= {ref[1]: result for ref, result in failed.items() if ref[0] == info_hash}
     for index in names.videos:
         if index in stopped:
             return stopped[index]
-    if torrent is None or torrent.moving or not torrent.complete or not same_folder(torrent.folder, path):
+    if not settled:
         return None
-    now = {file.index: file.name for file in torrent.files}
-    left = {index for index, name in names.names.items() if now.get(index) != name}
+    left = {index for index, name in names.names.items() if index in now and now[index] != name}
     if left & set(names.videos):
         return None
     if names.error not in (None, RenameError.SUBTITLE):
         return _failed(names.error)
     if left - stopped.keys():
         return None
+    if len(there) < len(names.videos):
+        named = sum(index in names.names for index in there) or len(there)
+        return _Result(RenameStatus.CONFLICT, error=RenameError.FILE_GONE, count=named, in_place=True)
     subtitles = [stopped[index] for index in sorted(left)]
     if any(result.status is RenameStatus.ERROR for result in subtitles):
         return _Result(RenameStatus.ERROR, error=RenameError.SUBTITLE, count=names.count, in_place=True)

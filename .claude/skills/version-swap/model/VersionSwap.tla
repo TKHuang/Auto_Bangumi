@@ -15,6 +15,7 @@
                  ReqUnsettled the settle gave up on A (qBittorrent does not
                               have it, or its name is taken) -> failed
                               in_use_not_held / in_use_not_in_place
+                 ReqLost      B is gone -> failed source_dead
                  ReqInSeason  B, in the Season folder, is verified -> staged,
                               in the turn that finds the show as it was
                               checked: an edit meanwhile waits again
@@ -28,8 +29,11 @@
                  StNotOwner   the file holding the name is not A's download
                               -> failed retire_refused, nothing retired
                  StShared     another card has A's torrent too -> the same
+                 StBlind      the downloader cannot show whether B is on the
+                              disk -> failed cannot_see_disk, nothing retired
                  StRecord     write the id of the file holding the name
-                 StRetire     retire_file on that id (cloud only)
+                 StRetire     retire_file on that id (cloud only), which
+                              looks at B right before the delete
                  StRefused    retire_file answers REFUSED -> failed
                  StGivesUp    qBittorrent accepted the delete and still has
                               A past the time limit -> failed
@@ -41,25 +45,35 @@
                               while the retired file is still listed
                               (ghost) it waits, and place_file answers
                               CONFLICT
-                 OrRecord     B holds the name -> placed, active := B
+                 OrRecord     a look after that shows B there under the name
+                              -> placed, active := B
                  OrTaken      another file holds the name, or the retired
                               file is still listed past the settle time ->
                               failed name_taken
                  OrLost       B is gone -> failed source_lost
+                 NewTimeout   B is downloading again past the time limit, here
+                              or in placed -> failed timeout
                  OrGivesUp    qBittorrent refused the rename past the time
                               limit -> failed downloader_error
                  OrCannot     the downloader cannot rename at all -> failed
                               unsupported
-     placed      Finish       B's own subtitles take the official name ->
-                              done; a downloader that cannot leaves them
+     placed      Finish       B's own subtitles take the official name (a
+                              downloader that cannot leaves them), and a look
+                              after that shows B still there -> done
+                 PlLost       B is gone -> failed source_lost
      failed      SettlePlaces the episode has no file in use and B is there:
                               the settle puts it in place
    A failure that finds A gone says so in its own write (_end): active none.
+   One that finds B gone leaves no pin on it.
+   Whether B is there is what the disk shows. When its file is deleted there
+   its torrent goes on saying that it is whole (told); a downloader that
+   cannot list a folder (~sees, qBittorrent before 5.0) knows only that word.
    Environment: B is rechecked and downloads again (Recheck), that download
    finishes or dies, the time limit passes, the user cancels (requested), the
-   user pins the slot (API: only with no swap in flight, else 409), another
-   file takes a free name (Intrude), the verified B vanishes at any moment
-   until it is recorded (Vanish), the owner moves A aside and puts a file of
+   user pins the slot (API: only with no swap in flight, else 409) or switches
+   to B, which pins B (ManualStart), another file takes a free name (Intrude),
+   B vanishes at any moment until the swap ends, from qBittorrent or from the
+   disk alone (Vanish), the owner moves A aside and puts a file of
    their own, Y, under the name (Usurp), the listing stops showing the file
    the retire moved to the recycle bin (GhostFades: PikPak keeps listing it
    for a moment), the time limit from the record, and again from the retire,
@@ -122,16 +136,32 @@ CONSTANTS
                            \* retire a torrent of more than one file)
     OnlyItsSubtitles,      \* placed names the subtitles of B's torrent alone
                            \* (FALSE: the code before, any with a fitting name)
-    EndsUnsupported        \* what the downloader cannot do ends the swap
+    EndsUnsupported,       \* what the downloader cannot do ends the swap
                            \* (FALSE: the code before, which tried for ever)
+    ReadsDisk,             \* the disk says whether B is there (FALSE: the
+                           \* code before, which took its torrent's word)
+    RefusesUnseen,         \* nothing is retired for a B that cannot be looked
+                           \* for (FALSE: the torrent's word is enough there)
+    LooksAfterChange,      \* in use and done are written from a look after the
+                           \* last change (FALSE: the code before, which wrote
+                           \* them once place_file had answered OK)
+    LetsGoOfTheLost        \* whatever step finds B gone leaves no pin on it
+                           \* (FALSE: the code before, requested and staged
+                           \* did not)
 
 Inflight == {"requested", "staged", "old_retired", "placed"}
 
 VARIABLES step, err, active, recorded, oldFile, newFile, name,
           retires, intruded, timeUp, verifyBad, refuse, shared, pinned, trigger,
           victim, usurped, strangerTrashed, retiredWith, ghost, settleUp,
-          stubborn, subs, cardGone, went
-quirks == <<stubborn, subs>>
+          stubborn, subs, cardGone, went,
+          told,    \* B's torrent still says that it is whole
+          sees,    \* the downloader can list what is on the disk
+          answered,\* place_file said that B has the name
+          blind,   \* in use or done was written while B was not there
+          pinB     \* the owner chose B
+looks == <<told, sees, answered, blind>>
+quirks == <<stubborn, subs, looks, pinB>>
 vars == <<step, err, active, recorded, oldFile, newFile, name,
           retires, intruded, timeUp, verifyBad, refuse, shared, pinned, trigger,
           victim, usurped, strangerTrashed, retiredWith, ghost, settleUp, quirks,
@@ -151,6 +181,12 @@ Init ==
     /\ subs \in {"none", "own", "owners"}
     /\ cardGone = FALSE
     /\ went = {}               \* the releases that went with the card's files
+    /\ told = TRUE /\ sees \in BOOLEAN
+    /\ answered = FALSE /\ blind = FALSE /\ pinB = FALSE
+
+\* B's file is gone, and all there is to go by says that it is whole.
+WordOnly == newFile = "lost" /\ told /\ ~(ReadsDisk /\ sees)
+Gone == newFile = "lost" /\ ~WordOnly
 
 (* ---- starting a swap ---- *)
 
@@ -163,20 +199,40 @@ AutoStart ==
                    retires, intruded, timeUp, verifyBad, refuse, shared, pinned>>
     /\ UNCHANGED others
 
+\* POST /episodes/{slot}/switch to B: the slot is pinned to it.
+ManualStart ==
+    /\ step = "none"
+    /\ step' = "requested" /\ trigger' = "manual" /\ pinB' = TRUE /\ pinned' = FALSE
+    /\ UNCHANGED <<err, active, recorded, oldFile, newFile, name,
+                   retires, intruded, timeUp, verifyBad, refuse, shared>>
+    /\ UNCHANGED <<victim, usurped, strangerTrashed, retiredWith, ghost, settleUp,
+                   stubborn, subs, looks>>
+
 \* POST /episodes/{slot}/switch keeping the active member: 409 while a swap
 \* is in flight.
 Pin ==
     /\ step \notin Inflight /\ ~pinned
-    /\ pinned' = TRUE
+    /\ pinned' = TRUE /\ pinB' = FALSE
     /\ UNCHANGED <<step, err, active, recorded, oldFile, newFile, name,
                    retires, intruded, timeUp, verifyBad, refuse, shared, trigger>>
-    /\ UNCHANGED others
+    /\ UNCHANGED <<victim, usurped, strangerTrashed, retiredWith, ghost, settleUp,
+                   stubborn, subs, looks>>
 
 (* ---- requested ---- *)
 
+ReqLost ==
+    /\ step = "requested" /\ Gone
+    /\ WaitsForSettle => oldFile \notin {"stale", "unsettled"}
+    /\ step' = "failed" /\ err' = IF LetsGoOfTheLost THEN "source_dead" ELSE "unsupported"
+    /\ pinB' = (pinB /\ ~LetsGoOfTheLost)
+    /\ UNCHANGED <<active, recorded, oldFile, newFile, name,
+                   retires, intruded, timeUp, verifyBad, refuse, shared, pinned, trigger>>
+    /\ UNCHANGED <<victim, usurped, strangerTrashed, retiredWith, ghost, settleUp,
+                   stubborn, subs, looks>>
+
 ReqInSeason ==
-    /\ step = "requested"
-    /\ ChecksComplete => newFile = "ready"
+    /\ step = "requested" /\ ~Gone
+    /\ ChecksComplete => newFile = "ready" \/ WordOnly
     /\ WaitsForSettle => oldFile \notin {"stale", "unsettled"}
     /\ IF verifyBad
        THEN step' = "failed" /\ err' = "verify"
@@ -198,10 +254,10 @@ ReqUnsettled ==
 \* without the check any file there (Y, the owner's own file).
 Holders == IF ChecksBeforeRetire THEN {"A"} ELSE {"A", "Y"}
 \* B is still a verified file, whole on disk (without the checks: not looked
-\* at, or a file downloading again taken as there).
+\* at, or a file downloading again, or its torrent's word, taken as there).
 NewThere ==
     ChecksBeforeRetire =>
-        \/ newFile = "ready"
+        \/ newFile = "ready" \/ WordOnly
         \/ ~ChecksComplete /\ newFile = "downloading"
 
 \* A was retired: its id stays recorded and the name no longer holds it.
@@ -212,15 +268,16 @@ Unused(gone) == active' = IF gone /\ SaysNothingInUse THEN "none" ELSE active
 
 StLost ==
     /\ ChecksBeforeRetire
-    /\ step = "staged" /\ newFile = "lost"
+    /\ step = "staged" /\ Gone
     /\ step' = "failed" /\ err' = (IF SeesAGone THEN "source_lost" ELSE "source_dead")
     /\ Unused(SeesAGone)
+    /\ pinB' = (pinB /\ ~LetsGoOfTheLost /\ ~SeesAGone)
     /\ IF LostKeepsRecordedId \/ SeesAGone
        THEN UNCHANGED <<recorded, victim>>
        ELSE recorded' = FALSE /\ victim' = "none"
     /\ UNCHANGED <<oldFile, newFile, name, retires, intruded,
                    timeUp, verifyBad, refuse, shared, pinned, trigger, usurped, strangerTrashed,
-                   retiredWith, ghost, settleUp, quirks>>
+                   retiredWith, ghost, settleUp, stubborn, subs, looks>>
 
 StTimeout ==
     /\ ChecksComplete /\ newFile \in {"downloading", "dead"}
@@ -247,8 +304,17 @@ StShared ==
     /\ UNCHANGED <<active, recorded, oldFile, newFile, name, retires, intruded,
                    timeUp, verifyBad, refuse, shared, pinned, trigger, others>>
 
+StBlind ==
+    /\ RefusesUnseen /\ ~sees
+    /\ ChecksSharers => ~shared
+    /\ step = "staged" /\ ~recorded /\ name \in Holders /\ NewThere
+    /\ step' = "failed" /\ err' = "cannot_see"
+    /\ UNCHANGED <<active, recorded, oldFile, newFile, name, retires, intruded,
+                   timeUp, verifyBad, refuse, shared, pinned, trigger, others>>
+
 StRecord ==
     /\ ChecksSharers => ~shared
+    /\ RefusesUnseen => sees
     /\ step = "staged" /\ ~recorded /\ name \in Holders /\ NewThere
     /\ recorded' = TRUE /\ victim' = name
     /\ UNCHANGED <<step, err, active, oldFile, newFile, name,
@@ -271,7 +337,7 @@ StRetire ==
                    settleUp, quirks>>
 
 StRefused ==
-    /\ step = "staged" /\ recorded /\ name = victim /\ Refuses
+    /\ step = "staged" /\ recorded /\ name = victim /\ Refuses /\ NewThere
     /\ step' = "failed" /\ err' = "refused" /\ recorded' = FALSE /\ victim' = "none"
     /\ UNCHANGED <<active, oldFile, newFile, name, retires, intruded,
                    timeUp, verifyBad, refuse, shared, pinned, trigger, usurped, strangerTrashed,
@@ -315,26 +381,37 @@ StRerunRefused ==
 
 (* ---- old_retired: place B, then record it ---- *)
 
+Whole == newFile \in {"ready", "official"} \/ WordOnly
+InItsPlace == name = "B" /\ (newFile = "official" \/ WordOnly)
+\* What is written now is written of a B that is not there.
+Writes == blind' = (blind \/ newFile # "official")
+
 OrPlace ==
-    /\ step = "old_retired" /\ name = "free" /\ ~ghost /\ newFile = "ready"
+    /\ step = "old_retired" /\ name = "free" /\ ~ghost
+    /\ Whole \/ (~LooksAfterChange /\ newFile = "downloading")
     /\ stubborn \notin {"place", "cannot_place"}
-    /\ name' = "B" /\ newFile' = "official"
+    /\ name' = "B" /\ newFile' = IF newFile = "ready" THEN "official" ELSE newFile
+    /\ answered' = TRUE
     /\ UNCHANGED <<step, err, active, recorded, oldFile, retires,
                    intruded, timeUp, verifyBad, refuse, shared, pinned, trigger>>
-    /\ UNCHANGED others
+    /\ UNCHANGED <<victim, usurped, strangerTrashed, retiredWith, ghost, settleUp,
+                   stubborn, subs, told, sees, blind, pinB>>
 
 OrRecord ==
-    /\ step = "old_retired" /\ name = "B"
-    /\ step' = "placed" /\ active' = "B"
+    /\ step = "old_retired"
+    /\ IF LooksAfterChange THEN InItsPlace ELSE name = "B" \/ answered
+    /\ step' = "placed" /\ active' = "B" /\ Writes
     /\ UNCHANGED <<err, recorded, oldFile, newFile, name, retires,
                    intruded, timeUp, verifyBad, refuse, shared, pinned, trigger>>
-    /\ UNCHANGED others
+    /\ UNCHANGED <<victim, usurped, strangerTrashed, retiredWith, ghost, settleUp,
+                   stubborn, subs, told, sees, answered, pinB>>
 
 \* Another file under the name fails at once. A name held only by the retired
 \* file still listed fails only past the settle time (before the fix: at once).
 OrTaken ==
     /\ step = "old_retired"
-    /\ SeesItsSource => newFile # "lost"
+    /\ SeesItsSource => ~Gone
+    /\ LooksAfterChange => newFile \notin {"downloading", "dead"}
     /\ \/ name = "X"
        \/ ghost /\ (settleUp \/ ~WaitsOutGhost)
     /\ step' = "failed" /\ err' = "name_taken"
@@ -343,9 +420,22 @@ OrTaken ==
                    retires, intruded, timeUp, verifyBad, refuse, shared, pinned, trigger>>
     /\ UNCHANGED others
 
-OrLost ==
-    /\ SeesItsSource /\ step = "old_retired" /\ newFile = "lost"
+Lost ==
+    /\ Gone
     /\ step' = "failed" /\ err' = "source_lost"
+    /\ Unused(TRUE) /\ pinB' = FALSE
+    /\ UNCHANGED <<recorded, oldFile, newFile, name,
+                   retires, intruded, timeUp, verifyBad, refuse, shared, pinned, trigger>>
+    /\ UNCHANGED <<victim, usurped, strangerTrashed, retiredWith, ghost, settleUp,
+                   stubborn, subs, looks>>
+
+OrLost == SeesItsSource /\ step = "old_retired" /\ Lost
+PlLost == LooksAfterChange /\ step = "placed" /\ Lost
+
+NewTimeout ==
+    /\ LooksAfterChange /\ step \in {"old_retired", "placed"}
+    /\ newFile \in {"downloading", "dead"} /\ settleUp
+    /\ step' = "failed" /\ err' = "timeout"
     /\ Unused(TRUE)
     /\ UNCHANGED <<recorded, oldFile, newFile, name,
                    retires, intruded, timeUp, verifyBad, refuse, shared, pinned, trigger>>
@@ -353,7 +443,7 @@ OrLost ==
 
 OrGivesUp ==
     /\ LimitsRefusals /\ step = "old_retired" /\ stubborn = "place" /\ settleUp
-    /\ name = "free" /\ ~ghost /\ newFile = "ready"
+    /\ name = "free" /\ ~ghost /\ Whole
     /\ step' = "failed" /\ err' = "downloader"
     /\ Unused(TRUE)
     /\ UNCHANGED <<recorded, oldFile, newFile, name,
@@ -362,7 +452,7 @@ OrGivesUp ==
 
 OrCannot ==
     /\ EndsUnsupported /\ step = "old_retired" /\ stubborn = "cannot_place"
-    /\ name = "free" /\ ~ghost /\ newFile = "ready"
+    /\ name = "free" /\ ~ghost /\ Whole
     /\ step' = "failed" /\ err' = "unsupported"
     /\ Unused(recorded)
     /\ UNCHANGED <<recorded, oldFile, newFile, name,
@@ -371,25 +461,28 @@ OrCannot ==
 
 \* The settle fills an episode that has no file in use, once it can.
 SettlePlaces ==
-    /\ step = "failed" /\ active = "none" /\ name = "free" /\ ~ghost
-    /\ newFile = "ready"
+    /\ step = "failed" /\ active = "none" /\ ~ghost
+    /\ \/ name = "free" /\ newFile = "ready"
+       \/ name = "B" /\ newFile = "official"
     /\ name' = "B" /\ newFile' = "official" /\ active' = "B"
     /\ UNCHANGED <<step, err, recorded, oldFile, retires,
                    intruded, timeUp, verifyBad, refuse, shared, pinned, trigger>>
     /\ UNCHANGED others
 
 Finish ==
-    /\ step = "placed" /\ step' = "done"
+    /\ step = "placed" /\ step' = "done" /\ Writes
+    /\ LooksAfterChange => InItsPlace
     /\ stubborn = "cannot_name" => EndsUnsupported
     /\ subs' = IF subs = "owners" /\ ~OnlyItsSubtitles THEN "renamed" ELSE subs
     /\ UNCHANGED <<err, active, recorded, oldFile, newFile, name,
                    retires, intruded, timeUp, verifyBad, refuse, shared, pinned, trigger,
-                   victim, usurped, strangerTrashed, retiredWith, ghost, settleUp, stubborn>>
+                   victim, usurped, strangerTrashed, retiredWith, ghost, settleUp, stubborn,
+                   told, sees, answered, pinB>>
 
 (* ---- environment ---- *)
 
 DownloadDone ==
-    /\ newFile = "downloading" /\ newFile' = "ready"
+    /\ newFile = "downloading" /\ newFile' = IF name = "B" THEN "official" ELSE "ready"
     /\ UNCHANGED <<step, err, active, recorded, oldFile, name,
                    retires, intruded, timeUp, verifyBad, refuse, shared, pinned, trigger>>
     /\ UNCHANGED others
@@ -419,17 +512,21 @@ Intrude ==
                    retires, timeUp, verifyBad, refuse, shared, pinned, trigger>>
     /\ UNCHANGED others
 
+\* A torrent that stays says that B is whole, and that B has its name: for
+\* who believes it.
 Vanish ==
-    /\ \/ step = "staged" /\ newFile \in {"ready", "downloading"}
-       \/ step = "old_retired" /\ newFile \in {"ready", "official"}
+    /\ step \in Inflight /\ newFile \in {"ready", "official", "downloading"}
     /\ newFile' = "lost"
-    /\ name' = IF name = "B" THEN "free" ELSE name
+    /\ told' \in IF newFile = "downloading" THEN {FALSE} ELSE BOOLEAN
+    /\ name' = IF name = "B" /\ ~(told' /\ ~(ReadsDisk /\ sees)) THEN "free" ELSE name
     /\ UNCHANGED <<step, err, active, recorded, oldFile,
-                   retires, intruded, timeUp, verifyBad, refuse, shared, pinned, trigger, others>>
+                   retires, intruded, timeUp, verifyBad, refuse, shared, pinned, trigger,
+                   victim, usurped, strangerTrashed, retiredWith, ghost, settleUp,
+                   stubborn, subs, sees, answered, blind, pinB>>
 
 \* A qBittorrent recheck: B in the Season folder downloads again.
 Recheck ==
-    /\ step \in {"requested", "staged"} /\ newFile = "ready"
+    /\ step \in Inflight /\ newFile \in {"ready", "official"}
     /\ newFile' = "downloading"
     /\ UNCHANGED <<step, err, active, recorded, oldFile, name,
                    retires, intruded, timeUp, verifyBad, refuse, shared, pinned, trigger>>
@@ -443,7 +540,7 @@ GhostFades ==
                    victim, usurped, strangerTrashed, retiredWith, settleUp, quirks>>
 
 SettlePasses ==
-    /\ step = "old_retired" \/ (step = "staged" /\ recorded)
+    /\ step \in {"old_retired", "placed"} \/ (step = "staged" /\ recorded)
     /\ ~settleUp /\ settleUp' = TRUE
     /\ UNCHANGED <<step, err, active, recorded, oldFile, newFile, name,
                    retires, intruded, timeUp, verifyBad, refuse, shared, pinned, trigger,
@@ -491,17 +588,18 @@ CardGoes ==
     /\ UNCHANGED others
 
 Steps ==
-    \/ ReqInSeason \/ ReqUnsettled
-    \/ StLost \/ StTimeout \/ StNotOwner \/ StShared \/ StRecord \/ StRetire \/ StRefused \/ StGivesUp
-    \/ StCannot \/ StDone \/ StRerunRefused
-    \/ OrPlace \/ OrRecord \/ OrTaken \/ OrLost \/ OrGivesUp \/ OrCannot \/ Finish
+    \/ ReqInSeason \/ ReqUnsettled \/ ReqLost
+    \/ StLost \/ StTimeout \/ StNotOwner \/ StShared \/ StBlind \/ StRecord \/ StRetire \/ StRefused
+    \/ StGivesUp \/ StCannot \/ StDone \/ StRerunRefused
+    \/ OrPlace \/ OrRecord \/ OrTaken \/ OrLost \/ OrGivesUp \/ OrCannot
+    \/ NewTimeout \/ Finish \/ PlLost
 Time == TimePasses \/ GhostFades \/ SettlePasses
 
 Next ==
     /\ ~cardGone
     /\ \/ CardGoes
        \/ /\ UNCHANGED <<cardGone, went>>
-          /\ \/ AutoStart \/ Pin \/ Edit \/ Settles \/ SettleGivesUp \/ SettlePlaces
+          /\ \/ AutoStart \/ ManualStart \/ Pin \/ Edit \/ Settles \/ SettleGivesUp \/ SettlePlaces
              \/ Steps \/ Time
              \/ DownloadDone \/ DownloadDies \/ Cancel \/ Intrude \/ Vanish \/ Recheck
              \/ Usurp
@@ -519,6 +617,7 @@ TypeOK ==
     /\ ghost \in BOOLEAN /\ settleUp \in BOOLEAN /\ cardGone \in BOOLEAN
     /\ stubborn \in {"no", "retire", "place", "cannot_retire", "cannot_place", "cannot_name"}
     /\ subs \in {"none", "own", "owners", "renamed"}
+    /\ {told, sees, answered, blind, pinB} \subseteq BOOLEAN
 
 \* A swap ended in staged on a listing that still showed the retired A: it
 \* cannot know better, keeps A active with its id, and asks the settle to look
@@ -546,6 +645,15 @@ AlwaysEnds ==
 \* disk.
 DownloadBeforeDelete ==
     oldFile = "trash" => retiredWith = "ready"
+
+\* In use and done are said of a B that is there, by any downloader that can
+\* show it.
+WritesWhatIsThere == sees => ~blind
+
+\* A swap that ends because B is gone leaves no pin on it: the next version
+\* would never be used.
+NoPinOnTheLost ==
+    (sees /\ step = "failed" /\ newFile = "lost" /\ err # "in_use") => ~pinB
 
 \* I6: an automatic swap never runs on a pinned slot.
 PinnedNeverAuto ==
@@ -600,4 +708,6 @@ NeverDone == step # "done"
 NeverNameTaken == err # "name_taken"
 NeverLostAfterRetire == err # "source_lost"
 NeverFilledAfterFailure == ~(step = "failed" /\ active = "B")
+NeverRefusedUnseen == err # "cannot_see"
+NeverLostInPlace == ~(step = "failed" /\ err = "source_lost" /\ answered)
 =============================================================================

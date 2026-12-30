@@ -1,0 +1,4 @@
+# With a qBittorrent that cannot list a folder (before 5.0), and the torrent's
+# word taken there: the same loss. So such a switch ends as cannot_see_disk.
+DownloadBeforeDelete fail
+WritesWhatIsThere pass
