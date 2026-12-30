@@ -160,6 +160,68 @@ describe('a stopped deletion of a card’s files', () => {
   );
 });
 
+/** A reject of a waiting release PikPak did not carry out. */
+function stoppedReject(error_code: string): WaitingOp {
+  const op = stoppedDeletion(error_code);
+  return {
+    ...op,
+    op_id: 71,
+    purpose: 'reject',
+    attempt_id: 40,
+    slots: [4],
+    steps: op.steps.map((step) => ({
+      ...step,
+      from_parent_id: 'DOWNLOAD',
+      file: makeFile({
+        name: 'Show - 03 [2160p].mkv',
+        source_rel_path: '',
+        placement: 'inbox',
+        seen_parent_id: 'DOWNLOAD',
+      }),
+    })),
+  };
+}
+
+describe('a stopped reject of a version', () => {
+  it.each(['write_refused', 'write_unconfirmed'])(
+    'can be given up (%s), and the version stays rejected',
+    async (code) => {
+      const page = await opened({ ops: [stoppedReject(code)] });
+      expect(page.at('op-discard').text()).toBe('放弃删除，留下剩余文件');
+      expect(page.at('op-give-up').text()).toContain('归你自己处理');
+      expect(page.at('op-71').text()).not.toMatch(/这一集先停住|请让这些文件/);
+
+      await page.press('op-discard');
+      await page.press('ledger-batch-apply');
+      expect(page.wrapper.text()).toContain('这个版本仍算不要的，不会再问你');
+      answers({
+        action: 'discard',
+        op_id: 71,
+        left: [
+          {
+            name: 'Show - 03 [2160p].mkv',
+            folder: '/inbox/a/40',
+            read: true,
+            may_go: code === 'write_unconfirmed',
+          },
+        ],
+      });
+      api.attention.mockResolvedValue(makeAttention());
+      await page.press('ledger-confirm-send');
+
+      expect(api.answer).toHaveBeenCalledWith([
+        { kind: 'op', id: 71, action: 'discard' },
+      ]);
+      const said = page.at('ledger-results').text();
+      expect(said).toContain('放弃删除，留下剩余文件');
+      expect(said).toContain('Show - 03 [2160p].mkv：在 /inbox/a/40。');
+      expect(said.includes('之后仍可能把它丢进回收站')).toBe(
+        code === 'write_unconfirmed'
+      );
+    }
+  );
+});
+
 /** A download without a file list whose card was deleted, ended in PikPak. */
 function unproven(): WaitingAttempt {
   return {
@@ -232,6 +294,50 @@ describe('a removed download whose files nothing proves its own', () => {
       expect(page.at('ledger-results').text()).toContain(why);
     }
   );
+});
+
+it('says that giving a download up did not trash a file the owner moved', async () => {
+  const page = await opened({ attempts: [unproven()] });
+  answers({ action: 'abandon', result: 'needs_owner', code: 'not_trashed' });
+  await page.press('attempt-abandon');
+  await page.press('ledger-batch-apply');
+  await page.press('ledger-confirm-send');
+
+  expect(page.at('ledger-results').text()).toContain(
+    '不是每个文件都丢进了回收站'
+  );
+});
+
+it('never says an inbox file it did not trash is gone', async () => {
+  const page = await opened(
+    {},
+    [
+      {
+        attempt_id: 40,
+        file_id: 'L1',
+        name: 'E03.mkv',
+        size: 1200,
+        folder: '/inbox/a/40',
+        show: 'Show',
+        season: null,
+        release: 'Show - 03',
+        episode: null,
+        seen_at: null,
+        held: false,
+        yours: false,
+        given_up: false,
+        can_trash: true,
+      },
+    ],
+    'shelf'
+  );
+  answers({ action: 'trash', result: 'needs_owner', code: 'not_trashed' });
+  await page.press('leftover-trash');
+  await page.press('leftover-confirm-send');
+
+  const said = page.at('leftover-40').text();
+  expect(said).toContain('不是每个文件都丢进了回收站');
+  expect(said).not.toContain('没有丢任何文件');
 });
 
 it('lists an inbox file whose deletion was given up as the owner’s', async () => {

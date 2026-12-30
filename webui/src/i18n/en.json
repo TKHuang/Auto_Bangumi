@@ -1039,6 +1039,7 @@
       "discard_take_back": "Stop taking it back",
       "discard_legacy_restore": "Stop restoring it",
       "discard_purge": "Stop deleting, keep what is left",
+      "discard_reject": "Stop deleting, keep what is left",
       "retry_subtitles": "Retry the subtitles",
       "pack_drop": "Drop the pack",
       "pack_replace": "Replace with the pack",
@@ -1064,7 +1065,8 @@
       "rollback_relocate": "Move the files back to the old folder and names. The rule keeps its old title (and its season, year and offset).",
       "discard_take_back": "Stop taking back {target}: no file is moved. What is still in the trash stays there, what is already back in the inbox stays in the inbox, and the episode on the shelf does not change.",
       "discard_legacy_restore": "Stop restoring {target}: no file is moved and it stays in the trash. You can restore it again later.",
-      "discard_purge": "Stop this file deletion ({target}): files that are not in the trash yet stay where they are and are yours from then on; AutoBangumi no longer moves or deletes them. The result lists where they are."
+      "discard_purge": "Stop this file deletion ({target}): files that are not in the trash yet stay where they are and are yours from then on; AutoBangumi no longer moves or deletes them. The result lists where they are.",
+      "discard_reject": "Stop deleting {target}: files that are not in the trash yet stay where they are and are yours from then on; AutoBangumi no longer moves or deletes them. The version stays rejected and you are not asked about it again. The result lists where the files are."
     },
     "state": {
       "busy": "In progress",
@@ -1430,7 +1432,7 @@
       "give_up": {
         "take_back": "If it cannot come back, press Stop taking it back to end this operation: the release stays in the trash and stays listed under Shelf → Rejected.",
         "restore": "If you no longer want it back, press Stop restoring it to end this operation: the old video stays in the trash, and you can restore it again later.",
-        "purge": "If PikPak does not delete them, press Stop deleting, keep what is left to end this operation: files that are not in the trash yet stay where they are and are yours. Until it ends, a card whose files these are cannot be changed."
+        "purge": "If PikPak does not delete them, press Stop deleting, keep what is left to end this operation: files that are not in the trash yet stay where they are and are yours. Until it ends, the card these files belong to cannot be changed."
       },
       "take_back": {
         "trash": "Last read: this release is still in the trash.",
@@ -1800,7 +1802,7 @@
         "pack_busy": "AutoBangumi is still moving files of this pack, so nothing was changed. Try again once that is done; if it waits under Needs you, answer it there first.",
         "file_unlisted": "PikPak's listing leaves out a file seen here before, and where it is cannot be confirmed yet, so nothing was trashed and the pack was not dropped. Press again later, or untick the trash to leave the files where they are.",
         "task_unlisted": "PikPak's task list does not show this download, and whether it stopped cannot be confirmed yet, so nothing was trashed and the pack was not dropped. Press again in half an hour, or untick the trash to leave the files where they are.",
-        "not_trashed": "The rest is done, but not every file the confirmation counted went to the trash. The others were left where they are (named in the diagnostics).",
+        "not_trashed": "The rest is done, but not every file the confirmation counted went to the trash: some stay where they are, or had been moved elsewhere in PikPak (named in the diagnostics).",
         "files_left": "The pack is dropped and will not be fetched again. Files in the inbox that the confirmation did not count, or that could not be proven part of this download, were left alone. The Shelf lists them under “Left in the inbox”.",
         "partial": "Some episodes did not finish; each is listed below.",
         "not_bound": "The old video is not bound, so this episode was skipped.",
@@ -1819,7 +1821,7 @@
     },
     "leftover": {
       "title": "Left in the inbox",
-      "note": "Files of downloads that were given up or whose card was deleted. AutoBangumi trashes none of them by itself. This is how it last saw them; you may have changed them in PikPak since.",
+      "note": "Files of downloads that were given up or whose card was deleted, and files you stopped deleting. AutoBangumi trashes none of them by itself. This is how it last saw them; you may have changed them in PikPak since.",
       "seen": "last seen {time}",
       "held": "May be the only copy",
       "yours": "Not proven part of this download, so it is left to you in PikPak.",
@@ -1835,7 +1837,7 @@
       "done": {
         "trashed": "Files moved to the trash: {n}.",
         "leaving": "Files still on their way to the trash: {n}. AutoBangumi goes on until they are there.",
-        "left": "Nothing was trashed: it had already left the inbox."
+        "left": "Nothing was trashed: it is no longer in PikPak."
       },
       "code": {
         "changed": "This is no longer left over: it is in use, waits for a decision or its download goes on. Nothing was trashed.",
@@ -1843,6 +1845,7 @@
         "folder_untouchable": "The download's folder was renamed or moved, or its task still runs, so nothing was trashed.",
         "not_found": "This account has no such download, so nothing was trashed.",
         "not_ours": "This file is not proven part of the download, so AutoBangumi does not trash it. Remove it in PikPak if you do not want it.",
+        "not_trashed": "Not every file went to the trash: some stay where they are, or had been moved elsewhere in PikPak (named in the diagnostics).",
         "op_in_flight": "Another operation still holds this file or its episode, so nothing was trashed. Try again once it is done.",
         "task_unlisted": "PikPak's task list does not show this download, and whether it stopped cannot be confirmed yet, so nothing was trashed. Try again in half an hour.",
         "trash_stopped": "PikPak did not put {n} file(s) in the trash. Decide about them under Needs you."

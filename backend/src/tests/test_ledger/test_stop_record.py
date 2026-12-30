@@ -352,11 +352,6 @@ PLACE = {
     "rolling_back": (ONLY_RETRY, "already_rolling_back", "already_rolling_back"),
 }
 TRASHING = {
-    **{left: (ONLY_RETRY, "cannot_roll_back", "cannot_discard")
-       for left in ("failed", "pending", "placed", "sent", "may_land")},
-    "rolling_back": (ONLY_RETRY, "already_rolling_back", "already_rolling_back"),
-}
-PURGE = {
     **{left: (["retry", "discard"], "cannot_roll_back", None)
        for left in ("failed", "pending", "placed", "sent", "may_land")},
     "rolling_back": (ONLY_RETRY, "already_rolling_back", "already_rolling_back"),
@@ -373,7 +368,7 @@ ANSWERS = {
     OpKind.SWITCH: SWAP,
     OpKind.RESTORE: PLACE,
     OpKind.REJECT: TRASHING,
-    OpKind.PURGE: PURGE,
+    OpKind.PURGE: TRASHING,
     OpKind.RELOCATE: RELOCATE,
 }
 
@@ -458,7 +453,7 @@ class Stopped:
             await self.ow.session.commit()
             assert listed[op_id]["actions"] == offered
             method, how = ("retry", {}) if verb == "retry" else ("rollback", {"discard": verb == "discard"})
-            if verb == "discard" and kind is OpKind.PURGE:
+            if verb == "discard" and kind in (OpKind.REJECT, OpKind.PURGE):
                 method, how = "give_up", {}
             try:
                 await self.ow.run(self.ow.executor, method, op_id, **how)

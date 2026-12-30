@@ -342,7 +342,8 @@ export function wordsKey(line: BatchLine): string {
     action === 'discard' &&
     (purpose === 'take_back' ||
       purpose === 'legacy_restore' ||
-      purpose === 'purge')
+      purpose === 'purge' ||
+      purpose === 'reject')
   ) {
     return `discard_${purpose}`;
   }
@@ -846,14 +847,18 @@ export function isUnconfirmed(op: { error_code: string | null }) {
   return op.error_code === 'write_unconfirmed';
 }
 
+/** An op that only puts files in the trash: a card's, or a rejected version's. */
+export function isDeletion(op: WaitingOp) {
+  return op.purpose === 'purge' || op.purpose === 'reject';
+}
+
 /**
  * Whether a stopped op can be given up now. A file deletion can even while a
  * request may still run: it asks for each file once and moves none again.
  */
 export function canGiveUp(op: WaitingOp) {
   return (
-    op.actions.includes('discard') &&
-    (!isUnconfirmed(op) || op.purpose === 'purge')
+    op.actions.includes('discard') && (!isUnconfirmed(op) || isDeletion(op))
   );
 }
 
@@ -1014,6 +1019,7 @@ const LEFTOVER_CODES: Readonly<Record<string, true>> = {
   folder_untouchable: true,
   not_found: true,
   not_ours: true,
+  not_trashed: true,
   op_in_flight: true,
   task_unlisted: true,
   trash_stopped: true,
@@ -1056,7 +1062,7 @@ function explainTrash(reply: LedgerDecision, t: Translate): string {
   return said.join(' ') || t('ledger.leftover.done.left');
 }
 
-/** The files a given-up file deletion left to the owner, each with its place. */
+/** The files a given-up deletion left to the owner, each with its place. */
 export function leftLines(reply: LedgerDecision, t: Translate): string[] {
   return (reply.left ?? []).map((file) => {
     const place = !file.folder ? 'nowhere' : file.read ? 'read' : 'last_seen';
@@ -1082,6 +1088,7 @@ export function explainDecision(
 ): string {
   if (
     reply.action === 'trash' ||
+    reply.code === 'not_trashed' ||
     reply.trashed ||
     reply.leaving ||
     reply.stopped

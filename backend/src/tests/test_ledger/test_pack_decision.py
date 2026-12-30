@@ -206,7 +206,7 @@ async def test_a_slow_cloud_is_said_and_a_tick_finishes(ow, api):
     ow.drive.on_call = hide
 
     reply = await _answer(api, kind="pack", id=pack.torrent.id, attempt_id=pack.attempt.id, action="pack_drop",
-                          files=[f.id for f in pack.inbox])
+                          files=[f.file_id for f in pack.inbox])
 
     assert (reply["result"], reply["trashed"], reply["leaving"]) == ("done", 1, 1)
     shown = await _versions(api)
@@ -572,7 +572,8 @@ async def test_a_file_given_up_before_it_was_recorded_is_proven_first(ow, api, m
 
     assert (reply["result"], reply["code"]) == answer
     assert ow.drive.nodes[kept["file_id"]].trashed is (why is None)
-    assert list((await _left(api)).values()) == ([] if why is None else [kept])
+    still = [f | {"seen_at": None} for f in (await _left(api)).values()]
+    assert still == ([] if why is None else [kept])
 
 
 async def test_the_file_of_one_episode_given_up_is_listed_too(ow, api):
@@ -588,8 +589,9 @@ async def test_the_file_of_one_episode_given_up_is_listed_too(ow, api):
     assert (await _left(api))[name]["episode"] == "第 2 集"
 
 
-@pytest.mark.parametrize("how", ["trashed", "deleted", "moved"])
-async def test_a_left_file_the_owner_took_leaves_the_list_and_stays_theirs(ow, api, how):
+@pytest.mark.parametrize("how, answer", [
+    ("trashed", ("done", None)), ("deleted", ("done", None)), ("moved", ("needs_owner", "not_trashed"))])
+async def test_a_left_file_the_owner_took_leaves_the_list_and_stays_theirs(ow, api, how, answer):
     kept = await _one_left(ow, api)
     if how == "trashed":
         ow.drive.nodes[kept["file_id"]].trashed = True
@@ -600,7 +602,7 @@ async def test_a_left_file_the_owner_took_leaves_the_list_and_stays_theirs(ow, a
 
     reply = await _trash(api, kept)
 
-    assert reply["result"] == "done"
+    assert (reply["result"], reply["code"]) == answer
     assert await _left(api) == {}
     if how == "moved":
         assert reply.get("trashed", 0) == 0

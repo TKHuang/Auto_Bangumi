@@ -111,7 +111,7 @@ A **Collection**'s file that may be of an episode whose **Standing** is lost, al
 _Avoid_: Protected file, kept file (one the **Owner** chose to keep)
 
 **Inbox leftover**:
-A file that stays in the **Inbox** after its **Download attempt** was given up, its card was deleted or its **Removal** was given up, listed as it was last seen until it is trashed. A **Waiting release** shown with its episode is not one.
+A file that stays in the **Inbox** after its **Download attempt** was given up, its card was deleted, or the **Owner** gave up trashing it, listed as it was last seen until it is trashed. A **Waiting release** shown with its episode is not one.
 _Avoid_: Kept file (one the **Owner** chose to keep), orphan
 
 ### The file ledger
@@ -157,5 +157,5 @@ A file of a **Removal** that is still on the disk although qBittorrent has let i
 _Avoid_: Orphan, leftover
 
 **Discard**:
-The **Owner** ending a **Stopped op** instead of finishing it, for example a download given up in favour of the file already under the **Official name**, or a **Removal** whose remaining files stay where they are.
+The **Owner** ending a **Stopped op** instead of finishing it, for example a download given up in favour of the file already under the **Official name**, or a **Removal** or a reject whose remaining files stay where they are.
 _Avoid_: Reject (sending a **Waiting release** to the trash), abandon (giving up a **Download attempt**)

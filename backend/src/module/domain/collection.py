@@ -44,13 +44,6 @@ def pack_videos(files: Sequence[AttemptFile], title: str, season: Optional[int])
     return found if len(set(found.values())) >= 2 else {}
 
 
-def hash_named(name: str, size: Optional[int], info_hash: str, sizes: Sequence[Optional[int]]) -> bool:
-    """A file PikPak named by the download's info-hash whose size is that of
-    exactly one manifest entry (``sizes``): proof enough that the download
-    made it, though no path names it."""
-    return name.lower() == info_hash.lower() and bool(size) and list(sizes).count(size) == 1
-
-
 def guess_by_size(missing: Mapping[int, Optional[int]], unmatched: Sequence[Optional[int]]) -> set[int]:
     """The missing manifest videos (``{file_ref: size}``) that a file whose
     name matches nothing could be: its size is that of exactly one of them.

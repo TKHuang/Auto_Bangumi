@@ -4,7 +4,7 @@ ConfirmedTrashedOrSaid pass
 DoneMeansTrashed fail
 OneLiveAttempt pass
 TrashIsRecorded pass
-LeftIsListed fail
+LeftIsListed pass
 OwedGoesOn pass
 NeverStuck pass
 UsedIsWanted pass

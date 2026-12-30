@@ -31,8 +31,21 @@
    Left out: a trash PikPak refuses, which stops its op for the owner
    (LedgerSwap); what a task writes beside a file an op already took by its ID;
    a card deleted with its files kept, whose files are listed like those of an
-   abandoned download (test_pack_decision.py).
+   abandoned download (test_pack_decision.py); a listing PikPak calls complete
+   that leaves out a file nothing ever saw; what the owner moves away between
+   the turn that decides and the end of its op, which the answer names too
+   (test_one_ownership.py).
 
+   A download may be given up before its folder was read in full, or write on
+   after it: the tick looks at the folder until one look read all of it after
+   the task stopped (InboxLeftovers.look_over).
+
+   ONE_RULE: only the one file of a manifest entry under the task's root is the
+   download's (own_files; 1e85c133 took each file whose name and size fit, a
+   second one and one beside the root too). LOOKS: the tick's look (1e85c133
+   had none). NAMES_MOVED: the answer names a counted file the owner moved away
+   since (1e85c133 said done). OWN_FOLDER: a folder the owner renamed is theirs
+   (1e85c133 trashed what the ledger had recorded in it).
    DECIDE_FIRST: the turn that decides comes before any trash (f580ef1b
    trashed file by file, and wrote what it did only at the end: C9). LISTS: the
    page lists what a given-up download left (f580ef1b did not: C13).
@@ -55,20 +68,23 @@
 EXTENDS Naturals, FiniteSets
 
 CONSTANTS DECIDE_FIRST, LISTS, READ_BACK, CONFIRMED_ONLY, BY_FILE, REPORTS, ROOT_CHECKED, TAKES, VERIFY, VERIFY_TASK,
-          ONE_TURN, USE_LIFTS
+          ONE_TURN, USE_LIFTS, ONE_RULE, LOOKS, NAMES_MOVED, OWN_FOLDER
 
 Attempts == {1, 2}
 
 VARIABLES att,        \* att[a]: "none", "inventorying", "complete" or "abandoned"
-          root,       \* root[a]: the download's file is "here" in folder a, "trashed" by us, or "no" longer there
-          ledger,     \* ledger[a]: "none", "unseen" (nothing ever saw it), "noted" (seen, not recorded), "inbox",
-                      \*   "trash" (by us) or "out" (gone, moved out or in the library)
+          root,       \* root[a]: the download's file is "here" in folder a, "trashed" by us, or "no" longer there;
+                      \*   "away": the owner moved it out while a confirmation counts it
+          ledger,     \* ledger[a]: "none", "unseen" (nothing ever saw it), "late" (it came after the tick's last
+                      \*   look), "noted" (seen, not recorded), "inbox", "trash" (by us) or "out" (gone, moved out
+                      \*   or in the library)
           owed,       \* the attempts whose file an op of the ledger takes away
           unlisted,   \* unlisted[a]: no listing and no read shows it now
           stray,      \* stray[a]: a file of the owner's under the task's root: "none", "listed" or "hidden"
           owner,      \* owner[a]: a file of the owner's is in folder a, beside the root
           moved,      \* moved[a]: folder a was renamed or left the inbox
           runs,       \* runs[a]: the task of a still writes
+          again,      \* again[a]: it was read as stopped before, and resumed
           hidden,     \* the task list leaves out the newest attempt's running task
           used,       \* used[a]: a video of a is in the library
           kept,       \* kept[a]: the owner set the videos of a aside
@@ -88,7 +104,7 @@ VARIABLES att,        \* att[a]: "none", "inventorying", "complete" or "abandone
 
 row == <<excluded, downloaded>>
 folders == <<stray, owner, moved>>
-tasks == <<runs, hidden>>
+tasks == <<runs, again, hidden>>
 page == <<asked, shown, shownCopy>>
 answer == <<plan, trashing, queueing>>
 seen == <<bad, beyond, falseDone, silent>>
@@ -111,11 +127,14 @@ Takes(a) ==
        /\ \/ Here(a) /\ (Listed(a) \/ ledger[a] = "inbox") /\ Counted(a)
           \/ TAKES = "root" /\ stray[a] = "listed"
           \/ ~ROOT_CHECKED
-TakesStray(a) == a \in Unfinished /\ (TAKES = "root" \/ (TAKES = "root_if_proven" /\ stray[a] = "hidden"))
+TakesStray(a) ==
+  a \in Unfinished /\ \/ TAKES = "root"
+                      \/ TAKES = "root_if_proven" /\ stray[a] = "hidden"
+                      \/ ~ONE_RULE /\ stray[a] = "listed"
 \* What may be there though nothing shows it, and nothing tells which file it is.
 Unsure ==
   \/ VERIFY /\ \E a \in Unfinished :
-       Here(a) /\ unlisted[a] /\ (ledger[a] = "unseen" \/ (ledger[a] = "noted" /\ Counted(a)))
+       Here(a) /\ unlisted[a] /\ (ledger[a] \in {"unseen", "late"} \/ (ledger[a] = "noted" /\ Counted(a)))
   \/ VERIFY_TASK /\ hidden
 Stopped == ~excluded /\ att[Newest] = "inventorying" /\ (~runs[Newest] \/ hidden)
 Waiting == ~excluded /\ att[Newest] = "complete" /\ ~kept[Newest] /\ ~used[Newest]
@@ -139,7 +158,7 @@ Init ==
   /\ owed = {}
   /\ unlisted = [a \in Attempts |-> FALSE] /\ stray = [a \in Attempts |-> "none"]
   /\ owner = [a \in Attempts |-> FALSE] /\ moved = [a \in Attempts |-> FALSE]
-  /\ runs = [a \in Attempts |-> FALSE] /\ hidden = FALSE
+  /\ runs = [a \in Attempts |-> FALSE] /\ again = [a \in Attempts |-> FALSE] /\ hidden = FALSE
   /\ used = [a \in Attempts |-> FALSE] /\ kept = [a \in Attempts |-> FALSE]
   /\ filled \in {FALSE, att[1] = "complete"} /\ copy = "none"
   /\ excluded = FALSE /\ downloaded = TRUE
@@ -173,15 +192,18 @@ Judge(P, copyGoes) ==
   /\ bad' = (bad \/ \E a \in P :
        \/ used[a] \/ runs[a] \/ (asked = "replace" /\ kept[a])
        \/ (~ROOT_CHECKED /\ a \in Unfinished /\ (owner[a] \/ moved[a] \/ stray[a] # "none"))
+       \/ (~ONE_RULE /\ a \in Unfinished /\ owner[a])
        \/ (stray[a] # "none" /\ TakesStray(a)))
   /\ beyond' = (beyond \/ \E a \in P : root[a] = "here" /\ a \notin shown)
-  /\ LET countedStays == (\E a \in shown \ P : Here(a)) \/ (shownCopy /\ copy # "none" /\ ~copyGoes)
+  /\ LET stays == (\E a \in shown \ P : Here(a)) \/ (shownCopy /\ copy # "none" /\ ~copyGoes)
+         movedAway == \E a \in shown \ P : root[a] = "away"
+         countedStays == stays \/ movedAway
          folderSaid == ROOT_CHECKED /\ \E a \in Unfinished :
            \/ moved[a] /\ (Here(a) \/ owner[a] \/ stray[a] = "listed")
            \/ runs[a] /\ ~hidden
            \/ owner[a] \/ (stray[a] = "listed" /\ TAKES # "root")
            \/ (Listed(a) \/ (VERIFY /\ Here(a) /\ Known(a))) /\ a \notin P
-         left == (REPORTS /\ countedStays) \/ (asked = "drop" /\ folderSaid)
+         left == (REPORTS /\ (stays \/ (NAMES_MOVED /\ movedAway))) \/ (asked = "drop" /\ folderSaid)
      IN /\ silent' = (silent \/ (~left /\ countedStays))
         /\ falseDone' = (falseDone \/ (asked = "drop" /\ ~left
                                        /\ \E a \in Unfinished : (Here(a) /\ a \notin P) \/ runs[a]))
@@ -250,24 +272,35 @@ ReplaceDecides ==
   /\ NoPage
   /\ UNCHANGED <<att, root, ledger, unlisted, folders, tasks, kept, filled, row, answer>>
 
-\* The owner trashes what a given-up download left, from the page's list. One
-\* the ledger did not record is read and proven first.
+\* The tick reads the folder of a download given up; the ledger and the note
+\* take in what it shows. It looks no more once one look read all of it after
+\* the task stopped, so never at what comes "late"; and what the ledger has in
+\* the trash it never takes back into the inbox.
+LookOver(a) ==
+  /\ LOOKS /\ Idle /\ att[a] = "abandoned" /\ ledger[a] \notin {"late", "trash"} /\ TakenIn[a] # ledger[a]
+  /\ ledger' = [ledger EXCEPT ![a] = TakenIn[a]]
+  /\ UNCHANGED <<att, root, owed, unlisted, folders, tasks, used, kept, filled, copy, row, page, answer, seen>>
+
+\* The owner trashes what a given-up download left, from the page's list. The
+\* folder is read first, and one the ledger did not record is proven.
 TrashLeftover(a) ==
   /\ LISTS /\ Idle /\ asked = "no"
-  /\ att[a] = "abandoned" /\ a \notin owed
-  /\ ledger[a] = "inbox" \/ (ledger[a] = "noted" /\ Listed(a) /\ Provable(a))
+  /\ att[a] = "abandoned" /\ a \notin owed /\ Provable(a)
+  /\ ledger[a] = "inbox" \/ (ledger[a] = "noted" /\ Listed(a))
   /\ owed' = owed \cup {a} /\ ledger' = [ledger EXCEPT ![a] = "inbox"]
   /\ UNCHANGED <<att, root, unlisted, folders, tasks, used, kept, filled, copy, row, page, answer, seen>>
 
 \* The op trashes the file by its ID once a read shows it in its folder; its
 \* answer may be lost, and the next pass reads it again.
 OpTrashes(a) ==
-  /\ a \in owed /\ root[a] = "here" /\ ~unlisted[a] /\ ~moved[a]
+  /\ a \in owed /\ root[a] = "here" /\ ~unlisted[a] /\ (~moved[a] \/ ~OWN_FOLDER)
+  /\ bad' = (bad \/ moved[a])
   /\ IF READ_BACK
        THEN root' = [root EXCEPT ![a] = "trashed"] /\ UNCHANGED <<owed, ledger>>
        ELSE /\ root' \in {root, [root EXCEPT ![a] = "no"]}
             /\ owed' = owed \ {a} /\ ledger' = [ledger EXCEPT ![a] = "trash"]
-  /\ UNCHANGED <<att, unlisted, folders, tasks, used, kept, filled, copy, row, page, answer, seen>>
+  /\ UNCHANGED <<att, unlisted, folders, tasks, used, kept, filled, copy, row, page, answer, beyond, falseDone,
+                 silent>>
 
 OpReadsItGone(a) ==
   /\ a \in owed /\ root[a] # "here"
@@ -275,7 +308,7 @@ OpReadsItGone(a) ==
   /\ root' = [root EXCEPT ![a] = "no"] /\ owed' = owed \ {a}
   /\ UNCHANGED <<att, unlisted, folders, tasks, used, kept, filled, copy, row, page, answer, seen>>
 
-\* The owner took the folder out of the inbox: the file is theirs.
+\* The owner renamed the folder or took it out of the inbox: the file is theirs.
 OpLetsGo(a) ==
   /\ a \in owed /\ root[a] = "here" /\ moved[a]
   /\ ledger' = [ledger EXCEPT ![a] = "out"] /\ owed' = owed \ {a}
@@ -316,20 +349,23 @@ Dispatch ==
   /\ runs' = [runs EXCEPT ![2] = TRUE]
   /\ downloaded' = TRUE
   /\ NoPage
-  /\ UNCHANGED <<root, ledger, owed, unlisted, folders, hidden, used, kept, filled, copy, excluded, answer, seen>>
+  /\ UNCHANGED <<root, ledger, owed, unlisted, folders, again, hidden, used, kept, filled, copy, excluded, answer,
+                 seen>>
 
 \* PikPak ends a task: part of the pack, or (inventoried) all of it. The
-\* inventory records the file, or cannot (a name the manifest does not have);
-\* nothing looks at what an abandoned download still brings.
+\* inventory records the file, or cannot (a name the manifest does not have),
+\* or its listing leaves it out. What an abandoned download still brings comes
+\* before the tick's last look, but for a task that resumed.
 TaskEnds(a) ==
   /\ runs[a]
-  /\ runs' = [runs EXCEPT ![a] = FALSE]
+  /\ runs' = [runs EXCEPT ![a] = FALSE] /\ again' = [again EXCEPT ![a] = FALSE]
   /\ hidden' = IF a = Newest THEN FALSE ELSE hidden
   /\ root' = [root EXCEPT ![a] = "here"]
-  /\ \/ /\ att[a] = "inventorying" /\ ledger' \in {[ledger EXCEPT ![a] = l] : l \in {"noted", "inbox"}}
+  /\ \/ /\ att[a] = "inventorying" /\ ledger' \in {[ledger EXCEPT ![a] = l] : l \in {"unseen", "noted", "inbox"}}
         /\ UNCHANGED <<att, copy>>
      \/ /\ att[a] = "abandoned"
-        /\ ledger' = [ledger EXCEPT ![a] = IF root[a] = "here" THEN ledger[a] ELSE "unseen"]
+        /\ ledger' \in {[ledger EXCEPT ![a] = l] : l \in IF root[a] = "here" THEN {ledger[a]}
+                                                        ELSE IF again[a] THEN {"unseen", "late"} ELSE {"unseen"}}
         /\ UNCHANGED <<att, copy>>
      \/ /\ att[a] = "inventorying" /\ Idle /\ asked = "no" /\ att' = [att EXCEPT ![a] = "complete"]
         /\ ledger' = [ledger EXCEPT ![a] = "inbox"]
@@ -342,7 +378,7 @@ TaskEnds(a) ==
 \* PikPak lists an abandoned download's task as running again.
 TaskResumes(a) ==
   /\ att[a] = "abandoned" /\ ~runs[a] /\ a \notin owed /\ Idle
-  /\ runs' = [runs EXCEPT ![a] = TRUE]
+  /\ runs' = [runs EXCEPT ![a] = TRUE] /\ again' = [again EXCEPT ![a] = TRUE]
   /\ UNCHANGED <<att, root, ledger, owed, unlisted, folders, hidden, used, kept, filled, copy, row, page, answer, seen>>
 
 \* The task list leaves out a task that still writes, for less than
@@ -350,7 +386,8 @@ TaskResumes(a) ==
 TaskHides ==
   /\ att[Newest] = "inventorying" /\ runs[Newest] /\ Idle
   /\ hidden' = ~hidden
-  /\ UNCHANGED <<att, root, ledger, owed, unlisted, folders, runs, used, kept, filled, copy, row, page, answer, seen>>
+  /\ UNCHANGED <<att, root, ledger, owed, unlisted, folders, runs, again, used, kept, filled, copy, row, page, answer,
+                 seen>>
 
 \* Only in an unfinished download's folder: of a complete one the answers name
 \* the ledger's files alone and never look at what else is there. One file of
@@ -368,10 +405,12 @@ OwnerDropsUnderRoot(a) ==
   /\ UNCHANGED <<att, root, ledger, owed, unlisted, owner, moved, tasks, used, kept, filled, copy, row, page, answer,
                  seen>>
 
-\* The owner deletes or moves the download's file out of its folder.
+\* The owner deletes the download's file or moves it out of its folder: told
+\* apart only where an answer has to say so.
 OwnerTakes(a) ==
   /\ att[a] # "none" /\ root[a] = "here" /\ ~runs[a]
-  /\ root' = [root EXCEPT ![a] = "no"] /\ unlisted' = [unlisted EXCEPT ![a] = FALSE]
+  /\ root' \in {[root EXCEPT ![a] = r] : r \in IF a \in shown THEN {"no", "away"} ELSE {"no"}}
+  /\ unlisted' = [unlisted EXCEPT ![a] = FALSE]
   /\ UNCHANGED <<att, ledger, owed, folders, tasks, used, kept, filled, copy, row, page, answer, seen>>
 
 \* In another tab the owner sets the copy aside.
@@ -408,7 +447,7 @@ Next ==
   /\ \/ AskDrop \/ AskReplace \/ Cancel \/ DropDecides \/ DropTrashes \/ DropCommits \/ KeepFiles \/ ReplaceDecides
      \/ Redownload \/ RedownloadListed \/ QueueAfterAbandon \/ Crash \/ Dispatch \/ TaskHides \/ OwnerKeepsCopy
      \/ \E a \in Attempts :
-          \/ TrashTaken(a) \/ TrashLeftover(a) \/ OpTrashes(a) \/ OpReadsItGone(a) \/ OpLetsGo(a)
+          \/ TrashTaken(a) \/ LookOver(a) \/ TrashLeftover(a) \/ OpTrashes(a) \/ OpReadsItGone(a) \/ OpLetsGo(a)
           \/ TaskEnds(a) \/ TaskResumes(a)
           \/ OwnerDrops(a) \/ OwnerDropsUnderRoot(a) \/ OwnerTakes(a) \/ Omits(a) \/ OwnerMoves(a) \/ OwnerUses(a)
 
@@ -421,10 +460,12 @@ OneLiveAttempt == Cardinality({a \in Attempts : att[a] = "inventorying"}) <= 1
 \* What AutoBangumi trashed the ledger knows, or an op of it still finds out:
 \* no crash leaves a trashed file "in the inbox" for good (C9).
 TrashIsRecorded == Idle => \A a \in Attempts : root[a] = "trashed" /\ a \notin owed => ~Known(a)
-\* What a given-up download left is on the page (C13), but for a file nothing
-\* ever saw and one whose folder the owner took.
+\* What a given-up download left is on the page (C13), or the tick finds it
+\* once a listing shows it; but for one that came after its last look, and one
+\* whose folder the owner took.
 LeftIsListed ==
-  Idle => \A a \in Attempts : att[a] = "abandoned" /\ Here(a) /\ ~moved[a] /\ ledger[a] # "unseen" => LISTS /\ Known(a)
+  Idle => \A a \in Attempts : att[a] = "abandoned" /\ Here(a) /\ ~moved[a] /\ ledger[a] # "late" =>
+    LISTS /\ (Known(a) \/ unlisted[a] \/ ENABLED LookOver(a))
 \* An op is never at an end with its file not decided about.
 OwedGoesOn ==
   \A a \in owed : unlisted[a] \/ ENABLED OpTrashes(a) \/ ENABLED OpReadsItGone(a) \/ ENABLED OpLetsGo(a)
@@ -444,6 +485,10 @@ NeverDroppedAfterRedownload == ~(excluded /\ att[2] = "abandoned")
 NeverWaited == ~(Idle /\ asked = "drop" /\ Unsure)
 \* A recorded file goes though nothing shows it when the drop is decided.
 NeverOwedUnseen == ~(\E a \in owed : unlisted[a])
+\* A file nothing saw before its download was given up, and the tick finds.
+NeverFoundByALook == ~(\E a \in Attempts : ledger[a] = "unseen" /\ ENABLED LookOver(a))
+\* An answer is given about a counted file the owner moved away since.
+NeverMovedAway == ~(asked = "drop" /\ \E a \in shown : root[a] = "away")
 \* What the first download left goes from the list while the second one runs.
 NeverTrashedFromList == ~(att[2] = "inventorying" /\ ledger[1] = "inbox" /\ 1 \in owed /\ ~excluded /\ runs[2])
 \* A drop that took the download's file and kept the owner's under the root.

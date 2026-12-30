@@ -26,6 +26,13 @@
    owner (download_folder_gone). A file untrashed into a trashed folder
    still reads trashed.
 
+   GIVE A REJECT UP: a reject the drive does not carry out holds the release
+   and its episode, so the owner may always end it, also while its trash may
+   still land (LedgerExecutor.give_up): "kept". Nothing more is sent for the
+   file, it is theirs, the version stays rejected, and the answer says when the
+   trash may still land. Nothing is taken back then. What the answer names and
+   where the file is listed: test_one_ownership.py.
+
    The page sent the slot version it showed; a slot changed since is a
    conflict and nothing runs (stale-view).
 
@@ -93,12 +100,13 @@ CONSTANTS TRASH_OLD,          \* bug: the old official video goes to the trash (
           CLEANS_TAKEABLE,    \* bug: the cleanup trashes the folder of a rejection that can be taken back
           OFFERS_GONE_FOLDER, \* bug: a take-back is offered when its folder was already cleaned
           WAITS_ON_GONE_FOLDER, \* bug: a take-back whose folder is trashed waits, running, for ever
-          GIVES_UP_BLIND      \* bug: the owner gives a take-back up while its untrash may still land
+          GIVES_UP_BLIND,     \* bug: the owner gives a take-back up while its untrash may still land
+          HOLDS_REJECT        \* bug: a stopped reject can only be tried again (1e85c133)
 
 Files == {"Old", "New", "Stranger"}
 Ours == {"Old", "New"}
 Kinds == {"replace", "switch", "reject"}
-Terminal == {"committed", "rolled_back", "taken_back", "given_up", "needs_owner", "conflict", "stranded"}
+Terminal == {"committed", "rolled_back", "taken_back", "given_up", "kept", "needs_owner", "conflict", "stranded"}
 Ended == {"committed", "rolled_back", "taken_back", "given_up"}
 \* Accepted writes of one file and step at most in flight; only a resend
 \* while one is open (RESENDS_WHILE_OPEN) reaches 2.
@@ -395,6 +403,14 @@ OwnerGivesUp ==
   /\ UNCHANGED <<kind, loc, nm, inflight, calling, open, st, slot, done, version, stale, allRefused, clean,
                  proof, recorded, folder>>
 
+\* LedgerExecutor.give_up of a stopped reject: the op ends, the file is where
+\* it is; mayLand stays, it is what the answer says of the trash.
+OwnerEndsReject ==
+  /\ ~HOLDS_REJECT /\ pc = "needs_owner" /\ stoppedAt = "trash" /\ calling["New"] = "none"
+  /\ pc' = "kept"
+  /\ UNCHANGED <<kind, loc, nm, inflight, calling, open, st, slot, done, version, stale, refused, allRefused, clean,
+                 mayLand, stoppedAt, proof, recorded, folder>>
+
 \* The tick's cleanup of the empty folder, and what a build before the
 \* kept-folder rule had already done.
 Cleanup ==
@@ -431,7 +447,7 @@ Writes == /\ \/ Act /\ UNCHANGED recorded
                          ELSE proof[f]]
           /\ UNCHANGED folder
 
-Next == Writes \/ TakeBack \/ OwnerGivesUp \/ Cleanup \/ OwnerFolder
+Next == Writes \/ TakeBack \/ OwnerGivesUp \/ OwnerEndsReject \/ Cleanup \/ OwnerFolder
 
 Spec == Init /\ [][Next]_vars
 
@@ -488,6 +504,13 @@ NeverTakenBackIntoAGoneFolder == (pc = "untrash" \/ stoppedAt = "untrash") => fo
 \* A finished take-back has the release in the inbox and left the shelf alone.
 TakenBackIsInTheInbox == pc = "taken_back" => loc["New"] = "inbox"
 TakeBackKeepsTheShelf == (pc = "taken_back" \/ stoppedAt = "untrash") => loc["Old"] = "season" /\ slot = "Old"
+\* The owner can end a stopped reject at any time: it never holds an episode
+\* for good.
+RejectCanAlwaysEnd == pc = "needs_owner" /\ stoppedAt = "trash" /\ calling["New"] = "none" => ENABLED OwnerEndsReject
+\* Ended so, it leaves what plays alone and sends nothing more, and a trash
+\* that lands later was said.
+KeptIsLeftAlone == pc = "kept" => /\ loc["Old"] = "season" /\ slot = "Old" /\ calling["New"] = "none"
+                                  /\ InFlight("New") # {} => mayLand
 
 NeverCommitted == ~(pc = "committed" /\ kind # "reject")
 NeverRejected == ~(pc = "committed" /\ kind = "reject")
@@ -501,6 +524,8 @@ NeverCommitsAfterAStop == ~(pc = "committed" /\ stoppedAt # "none")
 NeverTakenBack == pc # "taken_back"
 NeverStopsATakeBack == ~(pc = "needs_owner" /\ stoppedAt = "untrash")
 NeverGivesUp == pc # "given_up"
+NeverKept == pc # "kept"
+NeverTrashedAfterItWasKept == ~(pc = "kept" /\ loc["New"] = "trash" /\ mayLand)
 NeverCleanedBefore == folder # "cleaned_before"
 NeverStopsOnAGoneFolder == ~(pc = "needs_owner" /\ stoppedAt = "untrash" /\ folder # "live" /\ open["New"] = "none")
 =============================================================================

@@ -11,12 +11,12 @@ Each model directory holds one `.tla`. Its header names the code behind each act
 |---|---|
 | `model/` | one download attempt, from its submit to a complete inventory and the cleanup of its folder, also when the owner takes its torrent away with its files |
 | `model-place/` | one PLACE or `shelve`, the owner's discard, and the file kept under the name after it |
-| `model-swap/` | one REPLACE, SWITCH or REJECT, and the take-back of a rejected release with the inbox cleanup |
+| `model-swap/` | one REPLACE, SWITCH or REJECT, a stopped REJECT the owner ends, and the take-back of a rejected release with the inbox cleanup |
 | `model-fill/` | one `legacy-fill` and its retries |
 | `model-orphan/` | an episode whose torrent is deleted, with or without its files (a PURGE that stops and is given up, too), and its next release |
 | `model-relocate/` | one RELOCATE and the cleanup of the old Season folder |
 | `model-done/` | when the torrent of a download with several episodes is marked renamed |
-| `model-pack/` | the owner's drop, replace and download again of a collection, and the trash of what a given-up download left in the inbox |
+| `model-pack/` | the owner's drop, replace and download again of a collection, and what a given-up download left in the inbox: the tick's look and the owner's trash |
 
 ## Run
 
@@ -37,7 +37,7 @@ scripts/formal/check.sh .claude/skills/file-ledger/model-place       # one
 ## Accepted findings
 
 - `OwnerTasks.cfg`, `OneAttemptOneTask`: a send began, then the owner adds a download into the attempt's own `a/<id>/` before recovery runs. The task list cannot tell the two apart, so recovery records the owner's task. Nothing outside the manifest is recorded.
-- An owner's file put inside the task's root with the right name and size is taken for the download.
+- An owner's file put inside the task's root with the right name and size is taken for the download while the ledger never recorded a file of that entry and no look saw another that fits.
 - `LastMoment.cfg`: Season folder A may change between a fill's last check and the landing of its move. PikPak has no atomic move. Nothing is overwritten or deleted.
 - `LateUnseen.cfg` of `model-relocate/`, `CleanOnlyEmpty`: a file the owner drops into a folder after the first look at it, and that the second listing leaves out, goes to the trash with the folder. So does one dropped between that listing and the trash, or while a trash without an answer is on its way. This holds for an inbox folder and for a moved show's old folders (`services/empty_folder.py`). No read can show such a file, and PikPak has no conditional trash; the trash is reversible.
 - `LedgerSwap` assumes that, before the op stops, nobody moves a file to exactly where its open write goes. The code cannot check this and takes such a move for the landing.
@@ -73,6 +73,7 @@ What a `.tla` header already says it leaves out is not repeated here. Test files
 - The step into `prepared/` is only its last move; its hop and rename follow the same write rule in the code.
 - Subtitles, the plan B shelf copy, PURGE, and an official video with no file ID (`test_rc01_rc14_u5a.py`, `test_u5a_fix1.py`, `test_u5a_fix3.py`).
 - A take-back of several files, and the purpose an op is shown with (`test_take_back.py`).
+- What the answer to a given-up REJECT says of each file, its reject of a shelved version, its subtitles and a crash on the way (`test_one_ownership.py`).
 - Swaps from before the ledger (`test_u5a_legacy_swaps.py`, `test_item25_needs_you.py`).
 - The writes the header leaves out (`test_u5a_fix5.py`, `test_lost_ledger_writes.py`).
 - No model holds an `owner_confirmed` video, so none checks the season-scope guard (`test_u6_fix1_season_scope.py`, `test_u6_fix2_resume_scope.py`, `test_u6_fix3_rollback_scope.py`).
@@ -104,5 +105,5 @@ What a `.tla` header already says it leaves out is not repeated here. Test files
 `model-pack/`:
 
 - A file held for an episode whose old video is not found: no answer to the pack trashes it, even one that counted it (`Pack.trashes` in `services/pack_view.py`, `test_pack_actions.py`); the owner may trash it from the list of leftovers (`test_pack_decision.py`). The model counts and trashes every file alike.
-- Which files a read proves the download's own, by hash, name and size (`services/inbox_survey.py`, `test_pack_decision.py`): the model takes it for told, or for not told yet.
+- Which entry a file is of, by hash, name and size (`own_files` in `domain/file_classify.py`, `test_one_ownership.py`, `test_attempt_note.py`): the model has one file of the download and tells it from the owner's.
 - An op of another kind that holds a file or an episode of the pack, which refuses the whole answer (`test_pack_decision.py`).

@@ -7,6 +7,15 @@ size and folder depth alone: a file no path names is reported in
 ``unmatched_files`` for the owner, and so are two different files listed
 under one path.
 
+``own_files`` is the one rule for whose an unrecorded file is: the
+download's own when it is under the task's root and is the one file of a
+manifest entry the ledger holds no file of yet (``entries_of``: its path
+names the entry, or its name is the info-hash and its size that of no other
+entry); with no manifest, the one file the task names as its root. Every
+other file is the owner's. What a page lists, what it counts, what an answer
+trashes and what the ledger records all ask it
+(``services/attempt_note.py`` ``unrecorded_own``).
+
 ``classify_attempt`` gives a video an episode only when every source that
 names one agrees: its file name, every folder above it and the torrent's
 title, on the episode and on the season wherever one is written out
@@ -47,7 +56,7 @@ import posixpath
 import re
 import unicodedata
 from collections import defaultdict
-from collections.abc import Callable, Iterable, Mapping, Sequence
+from collections.abc import Callable, Collection, Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from typing import Optional, Union
 
@@ -202,6 +211,40 @@ def match_manifest(manifest: Manifest, seen: Iterable[SeenFile]) -> ManifestMatc
         missing_required=tuple(e for e in missing if e.kind in REQUIRED_KINDS),
         missing_optional=tuple(e for e in missing if e.kind not in REQUIRED_KINDS),
     )
+
+
+def entries_of(manifest: Manifest, info_hash: str, files: Iterable[SeenFile]) -> dict[str, ManifestFile]:
+    """By cloud file ID: the manifest entry each of ``files`` is. Its path
+    names it (``match_manifest``); else its name is the info-hash (how PikPak
+    names a file it has no cached copy of) and its size that of exactly one
+    entry, which no path and no other such file takes."""
+    known = {f.file_id: f for f in files if f.file_id is not None}
+    by_path = {f.rel_path: file_id for file_id, f in known.items()}
+    found = {by_path[path]: entry for path, entry in match_manifest(manifest, known.values()).matched}
+    named = {entry.index for entry in found.values()}
+    of_size: dict[int, list[str]] = defaultdict(list)
+    for file_id, f in known.items():
+        if file_id not in found and f.size and posixpath.basename(f.rel_path).lower() == info_hash.lower():
+            of_size[f.size].append(file_id)
+    for size, claimed in of_size.items():
+        entries = [entry for entry in manifest.files if entry.size == size]
+        if len(claimed) == len(entries) == 1 and entries[0].index not in named:
+            found[claimed[0]] = entries[0]
+    return found
+
+
+def own_files(manifest: Optional[Manifest], info_hash: str, files: Iterable[SeenFile], *, taken: Collection[int],
+              root_id: Optional[str]) -> dict[str, Optional[ManifestFile]]:
+    """By cloud file ID: which of the unrecorded ``files`` are the
+    download's own, each with its manifest entry. ``files``: every one a look
+    read under the task's root ``root_id``, those that left it since too, so
+    another file never takes the place of one that is gone; ``taken``: the
+    entries the ledger ever recorded a file of. With no manifest nothing names
+    an entry, and only the root itself, a file the task made, is proven."""
+    if manifest is None:
+        return {f.file_id: None for f in files if root_id is not None and f.file_id == root_id}
+    return {file_id: entry for file_id, entry in entries_of(manifest, info_hash, files).items()
+            if entry.index not in taken}
 
 
 @dataclass(frozen=True)

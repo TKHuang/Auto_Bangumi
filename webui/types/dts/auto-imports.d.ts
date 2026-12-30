@@ -104,6 +104,7 @@ declare global {
   const indexEpisodes: typeof import('../../src/utils/ledger').indexEpisodes
   const inject: typeof import('vue').inject
   const isCancellableStep: typeof import('../../src/utils/episode-versions').isCancellableStep
+  const isDeletion: typeof import('../../src/utils/ledger').isDeletion
   const isFollowed: typeof import('../../src/utils/mikan').isFollowed
   const isOffered: typeof import('../../src/utils/conflict-batch').isOffered
   const isProxy: typeof import('vue').isProxy

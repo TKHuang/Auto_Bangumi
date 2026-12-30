@@ -226,8 +226,8 @@ a message of a failure before the send); any other, an empty ``submit`` of an
 older note included, is never cleaned. It marks ``folder_trashed_at`` before
 the trash and reads the folder back trashed or gone before the note says
 ``folder_cleanup``; until then a pass only reads it again. A folder the
-owner already trashed or deleted, or moved out of ``<inbox>/a``, ends the
-cleanup too, untouched. Each attempt's progress (``folder_empty_at``,
+owner already trashed or deleted, renamed, or moved out of ``<inbox>/a``,
+ends the cleanup too, untouched. Each attempt's progress (``folder_empty_at``,
 ``folder_check_at``) is in its note, so a folder is looked at again only
 when due.
 
@@ -344,6 +344,7 @@ IN_INBOX = "in_inbox"
 PLACE_UNKNOWN = "place_unknown"
 FOLDER_GONE = "inbox_folder_gone"
 FOLDER_RELOCATED = "inbox_folder_relocated"
+FOLDER_RENAMED = "inbox_folder_renamed"
 TRASHED = "trashed"
 SEND_UNKNOWN = "send_outcome_unknown"
 """A failed or abandoned attempt with no task whose note does not prove it
@@ -351,7 +352,7 @@ was never sent (``InventoryNote.never_sent``): a task PikPak may still run
 could write into its folder, so it is never cleaned."""
 TASK_NOT_VISIBLE = "task_not_visible"
 TASK_WRITES = "task_running"
-CLEANUP_ENDS = frozenset({TRASHED, FOLDER_GONE, FOLDER_RELOCATED, SEND_UNKNOWN})
+CLEANUP_ENDS = frozenset({TRASHED, FOLDER_GONE, FOLDER_RELOCATED, FOLDER_RENAMED, SEND_UNKNOWN})
 CLEANUP_WAITS = frozenset({PLACE_UNKNOWN, LISTING_INCOMPLETE, FILE_NOT_VISIBLE, TASK_NOT_VISIBLE})
 """Reasons that say nothing of the folder: look again in ``CLEANUP_RETRY``,
 keeping the first empty listing."""
@@ -368,11 +369,14 @@ def _now() -> datetime:
     return datetime.now(timezone.utc)
 
 
-async def folder_place(drive: CloudDrive, inbox: str, folder_id: str) -> str:
+async def folder_place(drive: CloudDrive, inbox: str, folder_id: str, attempt_id: Optional[int] = None) -> str:
     """Where an attempt's folder is, out of the queue: ``in_inbox`` when it
     and every folder above it read live and the chain is ``<inbox>/a``;
     ``place_unknown`` when a read said nothing; else ``inbox_folder_gone``
-    or ``inbox_folder_relocated`` (the owner moved it out of the inbox)."""
+    or ``inbox_folder_relocated`` (the owner moved it out of the inbox).
+    ``attempt_id``, asked before anything of the folder is trashed: one in
+    the inbox under another name than AutoBangumi gave it is the owner's now
+    (``inbox_folder_renamed``)."""
     found = await drive.stat(folder_id)
     if found.seen is Seen.NOT_VISIBLE:
         return PLACE_UNKNOWN
@@ -390,7 +394,9 @@ async def folder_place(drive: CloudDrive, inbox: str, folder_id: str) -> str:
         if above.entry.name != name:
             return FOLDER_RELOCATED
         parent = above.entry.parent_id
-    return IN_INBOX if parent in DRIVE_ROOT_IDS else FOLDER_RELOCATED
+    if parent not in DRIVE_ROOT_IDS:
+        return FOLDER_RELOCATED
+    return IN_INBOX if attempt_id is None or found.entry.name == str(attempt_id) else FOLDER_RENAMED
 
 
 @dataclass(frozen=True)
@@ -665,7 +671,7 @@ class InboxService:
         old = InventoryNote.read(current.problem_detail)
         note = InventoryNote(message=message, confirmed=old.confirmed, root_verified=not drop_task and old.root_verified,
                              submit=old.submit, sent_at=old.sent_at, foreign_ids=old.foreign_ids,
-                             foreign_sizes=old.foreign_sizes,
+                             foreign_sizes=old.foreign_sizes, in_root=old.in_root, left_root=old.left_root,
                              task_ended=old.task_ended or problem in (AttemptProblem.TASK_ERROR, AttemptProblem.TASK_GONE)
                              or message.startswith(COMPLETED_TASK))
         values = {}
@@ -726,18 +732,20 @@ class InboxService:
         """Whether the attempt's task may still write into its folder, before
         an answer or a cleanup that takes files or the folder away
         (``InventoryNote.task_stopped``); None while nothing proves it stopped.
-        An attempt with no task has nothing that writes. A ``DriveError`` of
-        the task list is raised."""
+        A task the attempt let go of (``dropped_task``) may write there too. An
+        attempt with no task has nothing that writes. A ``DriveError`` of the
+        task list is raised."""
         attempt = await self._read(attempt_id)
-        return False if attempt is None else await self._writes(attempt, attempt.pikpak_task_id)
+        return False if attempt is None else await self._writes(attempt)
 
-    async def _writes(self, attempt: _Attempt, task_id: Optional[str]) -> Optional[bool]:
-        """``task_writes`` of one of the attempt's tasks. What the read said is
-        kept in the note: it starts and ends the missing task's clock."""
+    async def _writes(self, attempt: _Attempt) -> Optional[bool]:
+        """``task_writes``. What the read said is kept in the note: it starts
+        and ends the missing task's clock."""
+        note = InventoryNote.read(attempt.problem_detail)
+        task_id = attempt.pikpak_task_id or note.dropped_task
         if not task_id:
             return False
         phase, now = _phase(await self.drive.task(task_id)), self._now()
-        note = InventoryNote.read(attempt.problem_detail)
         if note.saw_task(phase, now):
             await self._note(attempt.id, attempt.state, attempt.problem, note)
         stopped = note.task_stopped(phase, now)
@@ -1201,7 +1209,9 @@ class InboxService:
             attempt = await self._check_download(attempt)
         if attempt is None or attempt.state is not AttemptState.INVENTORYING:
             return None if attempt is None else attempt.state
-        if not force and attempt.next_check_at is None and attempt.problem is AttemptProblem.UNMATCHED_FILES:
+        if (not force and attempt.next_check_at is None and attempt.problem is AttemptProblem.UNMATCHED_FILES
+                # Else its note is from before it said which files are the download's: one more inventory tells.
+                and InventoryNote.read(attempt.problem_detail).in_root is not None):
             return attempt.state
         if not force and attempt.next_check_at is not None and self._now() < attempt.next_check_at:
             return attempt.state
@@ -1210,7 +1220,7 @@ class InboxService:
             return state
         waiting = await self._read(attempt_id)
         offer = confirm_offer(waiting) if waiting is not None and waiting.unwanted else None
-        if offer is not None and proven_offer(offer, waiting.root_file_id):
+        if offer is not None and proven_offer(waiting, offer):
             await self.confirm_seen_files(attempt_id, offer.fingerprint)
             waiting = await self._read(attempt_id)
         return _state(waiting)
@@ -1693,6 +1703,8 @@ class InboxService:
             unnamed = set(note.foreign)
             note.foreign_ids |= {e.file_id: path for path, e in listing.files() if path in unnamed}
             note.foreign_ids = {i: path for i, path in note.foreign_ids.items() if i not in mine}
+            if root.ok is True:
+                note.saw_root({e.file_id: e for _, e in listing.files()}, root.scope)
             note.downloading = downloading
             note.lost = [f"{f.source_rel_path} ({f.file_id}: {'moved' if seen is Seen.LIVE else seen.value})"
                          for f, seen, _ in lost]
@@ -2011,7 +2023,7 @@ class InboxService:
                                        first_empty_at: Optional[datetime] = None) -> EmptyInboxCheck:
         """Whether the attempt's folder may be cleaned: the attempt is
         finished, no file of it is still ``inbox`` or held by an op, its
-        folder is still in ``<inbox>/a``, no release of it the owner rejected
+        folder is still ``<inbox>/a/<id>``, no release of it the owner rejected
         can still be taken back (``keeps_a_rejection``), its task, kept or
         dropped, writes no more (``_writes``, read once the folder may go: one
         nothing proves stopped waits, ``task_not_visible``) and it is empty
@@ -2042,14 +2054,14 @@ class InboxService:
         if any(op_id is not None for _, _, op_id in files):
             return EmptyInboxCheck(False, None, "op_in_flight")
         folder_id = attempt.inbox_folder_id
-        place = await self._folder_place(folder_id)
+        place = await folder_place(self.drive, self.inbox, folder_id, attempt_id)
         if place != IN_INBOX:
             return EmptyInboxCheck(False, None, place)
         # After the folder's place: one the owner trashed still ends the cleanup, so the page stops offering.
         if can_come_back:
             return EmptyInboxCheck(False, None, "rejection_can_come_back")
         first, now = utc(first_empty_at), self._now()
-        if gap_over(first, now) and (writes := await self._writes(attempt, task_id)) is not False:
+        if gap_over(first, now) and (writes := await self._writes(attempt)) is not False:
             return EmptyInboxCheck(False, None, TASK_NOT_VISIBLE if writes is None else TASK_WRITES)
         found = await look(self.drive, folder_id, [*(file_id for _, file_id, _ in files), *note.foreign_ids],
                            first_empty_at=first, now=now)

@@ -81,10 +81,12 @@ where the op found it (a file the owner moved elsewhere stops
 that takes the card away, so what it may touch of each file is frozen on its
 step (``PurgeScope``) and never read again from the file's place, slot or
 rules, which may be gone by then. Its commit lets go of each file it
-skipped (``_let_go``): such a file is in no episode. A PURGE that stopped
-holds its files and their episodes, which blocks every later change of the
-card, so the owner may always end it (``give_up``): what it did not trash is
-skipped and stays where it is. An untrash step (the owner taking a rejected release
+skipped (``_let_go``): such a file is in no episode. A PURGE or a REJECT that
+stopped holds its files and their episodes, which blocks every later change of
+the card, so the owner may always end it (``give_up``): what it did not trash is
+skipped and stays where it is. A download's folder in the inbox under another
+name than ``<inbox>/a/<id>`` is the owner's now, so nothing in it is trashed: its
+file reads moved away too. An untrash step (the owner taking a rejected release
 back) is verified only when the file reads live at the step's folder and
 name; a name another file holds there stops it ``name_taken`` before it is
 sent, and an inbox folder read trashed or gone ``download_folder_gone``.
@@ -296,7 +298,12 @@ from module.services.downloader.cloud_drive import (
     WriteOutcomeUnknown,
     WriteUnauthorized,
 )
-from module.services.inbox import IN_INBOX, PLACE_UNKNOWN, folder_place
+from module.services.inbox import (
+    FOLDER_RENAMED,
+    IN_INBOX,
+    PLACE_UNKNOWN,
+    folder_place,
+)
 from module.services.legacy_scope import (
     approved_scope,
     chain_of_file,
@@ -417,6 +424,7 @@ class _File:
     id: int
     file_id: str
     kind: FileKind
+    attempt_id: Optional[int] = None
     inbox_folder_id: Optional[str] = None
     """The attempt's inbox folder, while the file is ``inbox``."""
     op_folders: frozenset[str] = frozenset()
@@ -443,7 +451,7 @@ Prepare = Callable[[LedgerRepository, int], Awaitable[bool]]
 
 @dataclass(frozen=True)
 class LeftFile:
-    """A file a PURGE the owner gave up did not put in the trash."""
+    """A file a PURGE or a REJECT the owner gave up did not put in the trash."""
 
     name: str
     folder: Optional[str]
@@ -477,7 +485,7 @@ def owner_refusals(op: LedgerOp, steps: Collection[LedgerStep],
     ``retry``: any op that waits. ``rollback``: where the op's kind allows it
     (``KindRules.rollback_refusal``), with no rollback begun and no write
     that may still land (``writes_may_land``). ``discard`` (``rollback`` with
-    ``discard``, ``give_up`` for a PURGE): where the kind allows it
+    ``discard``, ``give_up`` for a PURGE or a REJECT): where the kind allows it
     (``KindRules.discards``), the video not official yet, no rollback begun
     and no write that may still land, but where giving up leaves the files as
     they are (``discard_skips``)."""
@@ -778,8 +786,8 @@ class LedgerExecutor:
 
     async def give_up(self, op_id: int) -> tuple[Optional[OpState], list[LeftFile]]:
         """The owner ends a stopped op of a kind that leaves its files where
-        they are (``KindRules.discard_skips``: a PURGE): each file it did not
-        put in the trash is skipped and theirs from then on; the op's state
+        they are (``KindRules.discard_skips``: a PURGE, a REJECT): each file it
+        did not put in the trash is skipped and theirs from then on; the op's state
         after and those files, but one that now reads trashed or gone. Each is
         read first; one no read shows stays noted where it was last seen. The
         skips and the op's way on are one turn, so a crash, or a write the
@@ -908,7 +916,7 @@ class LedgerExecutor:
     async def _file(self, f: CloudFile, scope: Optional[PurgeScope]) -> _File:
         placement = Placement(f.placement) if scope is None else scope.placement
         in_inbox = placement is Placement.INBOX
-        return _File(f.id, f.file_id, FileKind(f.kind), await self._inbox_of(f) if in_inbox else None,
+        return _File(f.id, f.file_id, FileKind(f.kind), f.attempt_id, await self._inbox_of(f) if in_inbox else None,
                      await self._op_folders(f) if in_inbox else frozenset(), placement,
                      CloudOrigin(f.origin) is CloudOrigin.OWNER_CONFIRMED, scope)
 
@@ -986,23 +994,25 @@ class LedgerExecutor:
             rules = rules_of(op)
             if not await self.repo.advance(op_id, state, OpState.COMMITTED):
                 return OpState((await self.repo.get_op(op_id)).state)
+            if rules.releases_skipped:
+                # First: the torrent below waits for no file the op let go of.
+                await self._let_go(op_id, rules.trashed_member)
             if rules.projects_at_commit is not None and attempt_id is not None:
                 await self._project_torrent(attempt_id, placed_by_op=rules.projects_at_commit)
             if rules.restores_legacy_swap and legacy_swap_id is not None:
                 await self._restored_by_owner(op_id, legacy_swap_id)
             if rules.settles_relocation:
                 await self._relocated(op, commit_relocation)
-            if rules.releases_skipped:
-                await self._let_go(op_id)
         logger.info("[ledger] op %s committed", op_id)
         return OpState.COMMITTED
 
-    async def _let_go(self, op_id: int) -> None:
-        """Inside the turn that commits a PURGE: each file it left to the
-        owner is AutoBangumi's no longer, whatever its torrent says of the
-        download: a skip means the owner took the file out of the place the
-        ledger knew it in, or gave the PURGE up. The version of an episode
-        that had it lost its file: the episode is free for the next one."""
+    async def _let_go(self, op_id: int, disposition: MemberDisposition) -> None:
+        """Inside the turn that commits a PURGE or a REJECT: each file it left
+        to the owner is AutoBangumi's no longer, whatever its torrent says of
+        the download: a skip means the owner took the file out of the place the
+        ledger knew it in, or gave the op up. The version of an episode that
+        had it lost its file and is ``disposition``, decided: the episode is
+        free for the next one."""
         for step in await self.repo.steps(op_id):
             if StepState(step.state) is not StepState.SKIPPED:
                 continue
@@ -1010,7 +1020,7 @@ class LedgerExecutor:
                 select(SlotMember).where(SlotMember.file_ref == step.file_ref))).scalar_one_or_none()
             await self.repo.let_go_of_file(step.file_ref)
             if member is not None:
-                await self._member_lost(member, MemberDisposition.RETIRED, MemberFileState.MISSING)
+                await self._member_lost(member, disposition, MemberFileState.MISSING)
 
     async def _restored_by_owner(self, op_id: int, swap_id: int) -> None:
         steps = [Step.of(s) for s in await self.repo.steps(op_id)]
@@ -1451,17 +1461,19 @@ class LedgerExecutor:
                           rules: KindRules) -> Optional[_Outcome]:
         """Out of the queue: None while the file is still under its
         attempt's inbox folder and that folder in ``<inbox>/a``; a file the
-        owner's folder move took out of either stops ``moved_elsewhere``; a
-        place a read cannot tell waits."""
+        owner's folder move took out of either stops ``moved_elsewhere``, and
+        so does a trash in a folder the owner renamed; a place a read cannot
+        tell waits."""
         place = self._places.get(f.inbox_folder_id)
         if place is None:
-            place = await folder_place(self.drive, self.inbox, f.inbox_folder_id)
+            place = await folder_place(self.drive, self.inbox, f.inbox_folder_id, f.attempt_id)
             if place == PLACE_UNKNOWN:
                 return _Outcome.WAIT
             self._places[f.inbox_folder_id] = place
-        if place != IN_INBOX:
+        if place != IN_INBOX and (place != FOLDER_RENAMED or step.action is StepAction.TRASH):
             return await self._elsewhere(op_id, rules, step, _Stop(
-                MOVED_ELSEWHERE, f"its attempt's folder {f.inbox_folder_id} left {self.inbox}/a ({place})", found))
+                MOVED_ELSEWHERE, f"its attempt's folder {f.inbox_folder_id} is no longer "
+                                 f"{self.inbox}/a/{f.attempt_id} ({place})", found))
         if found.position[0] == f.inbox_folder_id or found.position[0] in f.op_folders:
             return None
         under = await self.drive.is_under(f.file_id, f.inbox_folder_id)

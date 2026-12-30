@@ -88,7 +88,7 @@ class Packs(Librarian):
         """The files the confirm dialog counts for the trash, of those the
         page is sent (``webui/src/utils/ledger-pack.ts`` ``trashFiles``)."""
         picked = {p.slot_id for p in episodes}
-        return frozenset(f.id for f in pack.inbox
+        return frozenset(f.file_id for f in pack.inbox
                          if not f.held and (action == "drop" or (f.spare and f.slot_id not in picked)))
 
     def picks(self, pack: Pack, numbers, *, bind: bool = True) -> list[EpisodePick]:

@@ -11,18 +11,19 @@ from __future__ import annotations
 
 import hashlib
 import json
-from collections.abc import Collection
+from collections.abc import Collection, Iterable, Mapping
 from dataclasses import asdict, dataclass, field, fields
 from datetime import datetime, timedelta, timezone
 from typing import Optional, Protocol
 
+from module.domain.file_classify import SeenFile, own_files
 from module.domain.ledger_states import (
     LIVE_ATTEMPT_STATES,
     AttemptProblem,
     AttemptState,
     FileKind,
 )
-from module.domain.models.ledger import DownloadAttempt
+from module.domain.models.ledger import CloudFile, DownloadAttempt
 from module.domain.torrent_manifest import Manifest, ManifestFile
 from module.services.downloader.cloud_drive import CloudEntry
 
@@ -142,6 +143,13 @@ class InventoryNote:
     """By cloud file ID: the path of every file any run found ``foreign``. A
     later listing that leaves one out does not forget it: only a read by its
     ID says it left (``inbox_foreign``)."""
+    in_root: Optional[dict[str, int]] = None
+    """By cloud file ID: the size of every complete ``foreign_ids`` file any
+    look read under the task's root, those that left it since too. None: a
+    note from before it was kept, which proves nothing (``unrecorded_own``)."""
+    left_root: list[str] = field(default_factory=list)
+    """The ``in_root`` IDs the last look that showed them read elsewhere in
+    the folder."""
     downloading: list[str] = field(default_factory=list)
     lost: list[str] = field(default_factory=list)
     """Recorded files this run found gone, trashed or out of the root."""
@@ -178,8 +186,15 @@ class InventoryNote:
     """When the task list first could not be read, since it last listed the
     task: it proves nothing of the task."""
     left_inbox: list[str] = field(default_factory=list)
-    """``foreign`` paths a later look found no longer in the inbox
-    (``services/inbox_survey.py``)."""
+    """The cloud file IDs of the ``foreign`` files a later look found no
+    longer in the inbox (``services/inbox_survey.py``); their paths in a note
+    from before IDs were kept."""
+    looked_over: bool = False
+    """Of a download given up: a look read its folder in full once its task
+    had stopped, or found the folder gone (``InboxLeftovers.look_over``):
+    nothing more comes, and everything in it is known."""
+    look_at: Optional[str] = None
+    """Of a download given up: when its folder is looked at again (ISO, UTC)."""
     task_ended: bool = False
     """The last read that listed the task showed it complete, or failed: a
     list that leaves it out later does not make it unknown."""
@@ -201,7 +216,8 @@ class InventoryNote:
     """Of a finished attempt: when the cleanup may look at its folder again."""
     folder_cleanup: str = ""
     """How the cleanup ended: ``trashed`` (read back trashed or gone), the
-    folder already ``inbox_folder_gone`` or ``inbox_folder_relocated``, or
+    folder already ``inbox_folder_gone``, or moved or renamed by the owner
+    (``inbox_folder_relocated``, ``inbox_folder_renamed``), or
     ``send_outcome_unknown`` (kept); empty while it goes on."""
     folder_trashed_at: Optional[str] = None
     """When the cleanup trashed the folder and has not yet read it back
@@ -280,25 +296,48 @@ class InventoryNote:
         that no manifest entry names, or outside the task's root."""
         return [(path, self.foreign_sizes.get(path)) for path in self.foreign]
 
-    def let_go_foreign(self, paths: Collection[str]) -> None:
-        """These ``foreign`` paths are no longer in the inbox."""
-        self.left_inbox = sorted(set(self.left_inbox) | set(paths))
+    def let_go_foreign(self, files: Collection[str]) -> None:
+        """These ``foreign`` files (cloud IDs, or paths known alone) are no
+        longer in the inbox."""
+        self.left_inbox = sorted(set(self.left_inbox) | set(files))
 
-    def saw_foreign(self, path: str, file_id: str, size: Optional[int]) -> None:
+    def saw_foreign(self, path: str, entry: CloudEntry) -> None:
         """A look at the folder after the last inventory found this file, which
         the ledger does not hold. ``foreign`` stays what the inventory saw: a
         download's files are counted by it."""
-        self.foreign_ids[file_id] = path
-        if size is not None:
-            self.foreign_sizes[path] = size
-        self.left_inbox = [p for p in self.left_inbox if p != path]
+        self.foreign_ids[entry.file_id] = path
+        if entry.size is not None:
+            self.foreign_sizes[path] = entry.size
+        self.left_inbox = [f for f in self.left_inbox if f not in (path, entry.file_id)]
 
-    def now_recorded(self, path: str, file_id: str) -> None:
+    def saw_root(self, files: Mapping[str, CloudEntry], under: Collection[str]) -> None:
+        """One look at the folder showed ``files`` (by cloud ID), those of
+        ``under`` in the task's root. Of the ones in ``foreign_ids``, keep
+        which they are. A file a note from before this was kept knows, and
+        this look does not show, may have been in the root."""
+        if self.in_root is None:
+            root = {i: self.foreign_sizes[path] for i, path in self.foreign_ids.items()
+                    if i not in files and path in self.foreign_sizes}
+            left = set(root)
+        else:
+            root, left = dict(self.in_root), set(self.left_root)
+        for file_id, entry in files.items():
+            if file_id not in under:
+                left |= {file_id} & root.keys()
+            elif entry.complete and entry.size:
+                root[file_id] = entry.size
+                left.discard(file_id)
+        self.in_root = {i: size for i, size in root.items() if i in self.foreign_ids}
+        self.left_root = sorted(left & self.in_root.keys())
+
+    def now_recorded(self, file_id: str) -> None:
         """A ``foreign`` file proven the download's own is in the ledger now."""
+        path = self.foreign_ids.pop(file_id, None)
         self.foreign = [p for p in self.foreign if p != path]
-        self.foreign_ids.pop(file_id, None)
         if path not in self.foreign_ids.values():
             self.foreign_sizes.pop(path, None)
+        if self.in_root is not None:
+            self.in_root.pop(file_id, None)
 
     def drop_unproven(self, task_id: Optional[str], root_id: Optional[str]) -> bool:
         """Let go of a task never proven the attempt's own: it and its root
@@ -345,8 +384,8 @@ class InventoryNote:
                 fits = True
             elif isinstance(default, list):
                 fits = _is_text_list(value)
-            elif isinstance(default, dict):
-                value_type = int if spec.name == "foreign_sizes" else str
+            elif isinstance(default, dict) or spec.name == "in_root":
+                value_type = int if spec.name in ("foreign_sizes", "in_root") else str
                 fits = isinstance(value, dict) and all(
                     isinstance(k, str) and type(v) is value_type for k, v in value.items())
             elif isinstance(default, bool):
@@ -427,6 +466,16 @@ class _Waiting(Protocol):
     def next_check_at(self) -> Optional[datetime]: ...
 
 
+class _Rooted(Protocol):
+    """What an attempt row, or the inbox's copy of one, says of its task."""
+
+    @property
+    def info_hash(self) -> str: ...
+
+    @property
+    def root_file_id(self) -> Optional[str]: ...
+
+
 def surely_unsent(attempt: _Waiting) -> bool:
     """Whether no task of a ``submitting`` attempt can exist: no send began
     (``next_check_at`` is set in the turn that begins one), or the drive said
@@ -453,7 +502,7 @@ def unwanted_needs_owner(attempt: DownloadAttempt, now: datetime) -> bool:
     if attempt.problem not in (None, AttemptProblem.WAITING_LISTING, AttemptProblem.MANIFEST_MISSING):
         return True
     offer = confirm_offer(attempt)
-    if offer is not None and not proven_offer(offer, attempt.root_file_id):
+    if offer is not None and not proven_offer(attempt, offer):
         return True
     return now - utc(attempt.created_at) > UNWANTED_PATIENCE
 
@@ -498,12 +547,38 @@ def confirm_offer(attempt: _Waiting) -> Optional[Offer]:
     return listing_offer(attempt)
 
 
-def proven_offer(offer: Offer, root_file_id: Optional[str]) -> bool:
-    """Whether the task itself proves the offered files the download's: it is
-    one file, the very one the task names as its root, by ID. Of a folder the
-    task names the folder alone, and a file someone put in it reads the same
-    as one the task wrote; the sizes adding up proves nothing of it."""
-    return offer.file_ids == (root_file_id,)
+def proven_offer(attempt: _Rooted, offer: Offer) -> bool:
+    """Whether every offered file is the download's own by the one rule with
+    no manifest (``own_files``): it is one file, the very one the task names
+    as its root, by ID. Of a folder the task names the folder alone, and a
+    file someone put in it reads the same as one the task wrote; the sizes
+    adding up proves nothing of it."""
+    files = [SeenFile(path, size, file_id) for (path, size), file_id in zip(offer.files, offer.file_ids)]
+    own = own_files(None, attempt.info_hash, files, taken=(), root_id=attempt.root_file_id)
+    return own.keys() == set(offer.file_ids)
+
+
+def unrecorded_own(attempt: DownloadAttempt, recorded: Iterable[CloudFile],
+                   manifest: Optional[Manifest]) -> dict[str, Optional[ManifestFile]]:
+    """The one answer to whose an unrecorded file in the attempt's folder is
+    (``own_files``), for every page and every answer: by cloud ID, each one
+    that is the download's own and was last seen under the task's root, with
+    its manifest entry. ``recorded``: every file the ledger ever recorded of
+    the attempt, wherever it is now; ``manifest``: the hash's, which the one
+    the owner confirmed for the attempt goes before (a malformed one proves
+    nothing)."""
+    note = InventoryNote.read(attempt.problem_detail)
+    if not note.root_verified or not note.in_root:
+        return {}
+    confirmed, theirs = owner_manifest(note, attempt.info_hash)
+    if confirmed and theirs is None:
+        return {}
+    files = [SeenFile(note.foreign_ids[i], size, i) for i, size in note.in_root.items() if i in note.foreign_ids]
+    own = own_files(theirs if confirmed else manifest, attempt.info_hash, files,
+                    taken={f.manifest_index for f in recorded if f.manifest_index is not None},
+                    root_id=attempt.root_file_id)
+    elsewhere = {*note.left_root, *note.left_inbox}
+    return {file_id: entry for file_id, entry in own.items() if file_id not in elsewhere}
 
 
 def name_in_folder(attempt: DownloadAttempt) -> str:
@@ -515,30 +590,21 @@ def name_in_folder(attempt: DownloadAttempt) -> str:
 
 def inbox_foreign(attempt: DownloadAttempt) -> list[tuple[str, Optional[int], Optional[str]]]:
     """``(path, size, cloud file ID)`` of each foreign file any inventory saw
-    and no later look found gone (``left_inbox``), by path. A single
-    file PikPak named by the info-hash is the task's root, when that was read
-    in the folder; else the ID is None where a note from before
-    ``foreign_ids`` holds the path alone."""
+    and no later look found gone (``left_inbox``), by path. The ID is None
+    where a note from before ``foreign_ids`` holds the path alone: nothing can
+    be read of such a file, so it is the owner's until a look lists it."""
     note = InventoryNote.read(attempt.problem_detail)
-    with_id = set(note.foreign_ids.values())
-    seen = [(path, file_id) for file_id, path in note.foreign_ids.items()]
-    seen += [(path, None) for path in note.foreign if path not in with_id]
-    found = []
-    for path, file_id in sorted((f for f in seen if f[0] not in note.left_inbox), key=lambda f: f[0]):
-        if file_id is None and note.root_verified and path.lower() == attempt.info_hash.lower():
-            file_id = attempt.root_file_id
-        found.append((path, note.foreign_sizes.get(path), file_id))
-    return found
-
-
-def root_seen(attempt: DownloadAttempt) -> bool:
-    """Whether the task's root was read in the attempt's folder."""
-    return InventoryNote.read(attempt.problem_detail).root_verified
+    with_id, sizes = set(note.foreign_ids.values()), note.in_root or {}
+    seen = [(path, sizes.get(file_id, note.foreign_sizes.get(path)), file_id)
+            for file_id, path in note.foreign_ids.items()]
+    seen += [(path, note.foreign_sizes.get(path), None) for path in note.foreign if path not in with_id]
+    return sorted((f for f in seen if not {f[0], f[2]} & set(note.left_inbox)), key=lambda f: f[0])
 
 
 def proven_own(attempt: DownloadAttempt) -> bool:
     """An attempt whose task was proven its own: complete (its root was
-    walked in its folder), or its root was read there (``root_seen``). The
-    task list is never proof: it lags 1–2 minutes and names no folder, so a
-    task missing from it may still be My Pack's or the owner's."""
-    return AttemptState(attempt.state) is AttemptState.COMPLETE or root_seen(attempt)
+    walked in its folder), or its root was read there (``root_verified``).
+    The task list is never proof: it lags 1–2 minutes and names no folder, so
+    a task missing from it may still be My Pack's or the owner's."""
+    return (AttemptState(attempt.state) is AttemptState.COMPLETE
+            or InventoryNote.read(attempt.problem_detail).root_verified)

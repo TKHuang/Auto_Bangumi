@@ -70,12 +70,13 @@ async def hash_named(td, name: str, size: int, mime: str = "video/mp4", *, saved
     return torrent, attempt
 
 
-async def stuck(td, attempt, *, stopped: bool = False) -> None:
+async def stuck(td, attempt, *, stopped: bool = False, in_root: dict[str, int] | None = None) -> None:
     """The state production left 1014 and 1015 in before the upgrade:
     inventorying, ``unmatched_files`` and the hash file foreign, checked
-    about 160 times."""
+    about 160 times. ``in_root``: as this build notes it."""
     root = td.drive.nodes[attempt.root_file_id]
-    note = InventoryNote(since=(td.clock.at - timedelta(days=2)).isoformat(), tries=160, foreign=[root.name])
+    note = InventoryNote(since=(td.clock.at - timedelta(days=2)).isoformat(), tries=160, foreign=[root.name],
+                         in_root=in_root)
     await td.session.execute(update(DownloadAttempt).where(DownloadAttempt.id == attempt.id).values(
         state=AttemptState.INVENTORYING, problem=AttemptProblem.UNMATCHED_FILES, problem_detail=note.text(),
         next_check_at=None if stopped else td.clock.at - timedelta(minutes=1)))
@@ -100,9 +101,15 @@ class TestTheStuckAttemptsRecover:
         assert row.placement is Placement.OFFICIAL
         assert td.names(SEASON) == ["Show S01E05.mp4"]
 
-    async def test_attempt_1015_an_mkv_whose_checks_stopped_completes_when_the_owner_checks_again(self, td):
-        torrent, attempt = await hash_named(td, EP6, SIZE_1015, "video/x-matroska")
+    async def test_attempt_1015_whose_checks_an_older_build_stopped_is_checked_once_more_by_itself(self, td):
+        _, attempt = await hash_named(td, EP6, SIZE_1015, "video/x-matroska")
         await stuck(td, attempt, stopped=True)
+        await tick(td)
+        assert (await td.attempt(attempt.id)).state is AttemptState.COMPLETE
+
+    async def test_an_mkv_whose_checks_stopped_completes_when_the_owner_checks_again(self, td):
+        _, attempt = await hash_named(td, EP6, SIZE_1015, "video/x-matroska")
+        await stuck(td, attempt, stopped=True, in_root={})
         await tick(td)
         assert (await td.attempt(attempt.id)).state is AttemptState.INVENTORYING
         actions = AttemptActions(td.session, td.service, td.tidy)

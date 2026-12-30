@@ -7,8 +7,9 @@ import json
 
 import pytest
 
-from module.domain.ledger_states import AttemptProblem, AttemptState
-from module.domain.models.ledger import DownloadAttempt
+from module.domain.ledger_states import AttemptProblem, AttemptState, FileKind
+from module.domain.models.ledger import CloudFile, DownloadAttempt
+from module.domain.torrent_manifest import Manifest, ManifestFile
 from module.services.attempt_note import (
     InventoryNote,
     Offer,
@@ -17,8 +18,8 @@ from module.services.attempt_note import (
     listing_offer,
     proven_own,
     refusal,
-    root_seen,
     still_running,
+    unrecorded_own,
 )
 
 HASH = "ab" * 20
@@ -116,16 +117,15 @@ def test_what_the_owner_may_confirm(state, problem, changes, listing, confirm):
     assert (listing_offer(attempt), confirm_offer(attempt)) == (listing, confirm)
 
 
-@pytest.mark.parametrize("state, detail, read, own", [
-    (AttemptState.COMPLETE, None, False, True),
-    (AttemptState.FAILED, {"root_verified": True}, True, True),
-    (AttemptState.DOWNLOADING, {"root_verified": False}, False, False),
-    (AttemptState.FAILED, {"root_verified": "true"}, False, False),
-    (AttemptState.FAILED, NOT_JSON, False, False),
+@pytest.mark.parametrize("state, detail, own", [
+    (AttemptState.COMPLETE, None, True),
+    (AttemptState.FAILED, {"root_verified": True}, True),
+    (AttemptState.DOWNLOADING, {"root_verified": False}, False),
+    (AttemptState.FAILED, {"root_verified": "true"}, False),
+    (AttemptState.FAILED, NOT_JSON, False),
 ])
-def test_a_task_is_proven_by_a_complete_attempt_or_its_root_read(state, detail, read, own):
-    attempt = row(state, detail)
-    assert (root_seen(attempt), proven_own(attempt)) == (read, own)
+def test_a_task_is_proven_by_a_complete_attempt_or_its_root_read(state, detail, own):
+    assert proven_own(row(state, detail)) is own
 
 
 @pytest.mark.parametrize("verified, task, root, dropped", [
@@ -141,17 +141,60 @@ def test_only_an_unproven_task_is_let_go(verified, task, root, dropped):
     assert (note.dropped_task, note.dropped_root) == ((task, root) if dropped else (None, None))
 
 
-@pytest.mark.parametrize("verified, hash_named_id", [(True, "ROOT"), (False, None)])
-def test_the_foreign_files_still_in_the_inbox(verified, hash_named_id):
+@pytest.mark.parametrize("left, shown", [
+    # By its path, as an older note has it, and by its ID: another file may have the path since.
+    (["gone.mkv"], []),
+    (["F3"], [("gone.mkv", 7, "F4")]),
+])
+def test_the_foreign_files_still_in_the_inbox(left, shown):
     attempt = row(detail={
-        "foreign": ["b.mkv", HASH.upper(), "gone.mkv"],
-        "foreign_ids": {"F1": "b.mkv", "F2": "seen before.mkv", "F3": "gone.mkv"},
-        "foreign_sizes": {"b.mkv": 5, HASH.upper(): 9},
-        "left_inbox": ["gone.mkv"],
-        "root_verified": verified,
-    }, root_file_id="ROOT")
+        "foreign": ["b.mkv", "path alone.mkv", "gone.mkv"],
+        "foreign_ids": {"F1": "b.mkv", "F2": "seen before.mkv", "F3": "gone.mkv", "F4": "gone.mkv"},
+        "foreign_sizes": {"b.mkv": 5, "path alone.mkv": 9, "gone.mkv": 6},
+        "in_root": {"F4": 7},
+        "left_inbox": left,
+    })
     assert inbox_foreign(attempt) == [
-        (HASH.upper(), 9, hash_named_id), ("b.mkv", 5, "F1"), ("seen before.mkv", None, "F2")]
+        ("b.mkv", 5, "F1"), *shown, ("path alone.mkv", 9, None), ("seen before.mkv", None, "F2")]
+
+
+VIDEOS = Manifest(HASH, "Show", tuple(ManifestFile(i, f"Show/{i}.mkv", size, FileKind.VIDEO)
+                                      for i, size in enumerate((700, 800, 900, 900))))
+BY_HASH = {"foreign_ids": {"A": f"Show/{HASH}"}, "in_root": {"A": 800}}
+TWO = {"foreign_ids": {"A": f"Show/{HASH}", "B": f"Show/more/{HASH.upper()}"}, "in_root": {"A": 800, "B": 800}}
+MALFORMED = "{}"
+CONFIRMED = json.dumps({"root": "", "files": [[0, f"Show/{HASH}", 800, "video"]]})
+
+
+@pytest.mark.parametrize("detail, recorded, manifest, own", [
+    (BY_HASH, [], VIDEOS, {"A": 1}),
+    ({"foreign_ids": {"A": "Show/0.mkv"}, "in_root": {"A": 700}}, [], VIDEOS, {"A": 0}),
+    # The entry has a file, wherever that one is now.
+    (BY_HASH, [1], VIDEOS, {}),
+    # Not under the root, never seen there, or no longer in the folder.
+    (BY_HASH | {"left_root": ["A"]}, [], VIDEOS, {}),
+    (BY_HASH | {"in_root": {}}, [], VIDEOS, {}),
+    (BY_HASH | {"in_root": None}, [], VIDEOS, {}),
+    (BY_HASH | {"left_inbox": ["A"]}, [], VIDEOS, {}),
+    (BY_HASH | {"root_verified": False}, [], VIDEOS, {}),
+    # Two of one entry prove nothing, also once one of them left.
+    (TWO, [], VIDEOS, {}),
+    (TWO | {"left_inbox": ["A"]}, [], VIDEOS, {}),
+    # One size, two entries.
+    (BY_HASH | {"in_root": {"A": 900}}, [], VIDEOS, {}),
+    # A path goes before a size.
+    ({"foreign_ids": {"A": f"Show/{HASH}", "B": "Show/1.mkv"}, "in_root": {"A": 800, "B": 800}}, [], VIDEOS, {"B": 1}),
+    # No manifest: the root itself, no other file.
+    ({"foreign_ids": {"ROOT": "x.mkv", "A": "y.mkv"}, "in_root": {"ROOT": 5, "A": 5}}, [], None, {"ROOT": None}),
+    (BY_HASH, [], None, {}),
+    # The manifest the owner confirmed goes before the hash's; a malformed one proves nothing.
+    (BY_HASH | {"confirmed": CONFIRMED}, [], VIDEOS, {"A": 0}),
+    (BY_HASH | {"confirmed": MALFORMED}, [], VIDEOS, {}),
+])
+def test_whose_an_unrecorded_file_is(detail, recorded, manifest, own):
+    attempt = row(AttemptState.ABANDONED, {"root_verified": True} | detail, root_file_id="ROOT")
+    found = unrecorded_own(attempt, [CloudFile(manifest_index=i) for i in recorded], manifest)
+    assert {file_id: entry and entry.index for file_id, entry in found.items()} == own
 
 
 @pytest.mark.parametrize("message, duplicate", [

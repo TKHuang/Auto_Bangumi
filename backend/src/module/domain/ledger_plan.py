@@ -598,14 +598,16 @@ def plan_switch(
 @_refusing
 def plan_reject(files: Sequence[LedgerFile]) -> PlanResult:
     """The owner does not want a release still in the inbox: its ledger
-    files go to the trash. Nothing in a Season folder is touched."""
+    files go to the trash. Nothing in a Season folder is touched. Every step
+    is required, a subtitle too, as in a PURGE: one the drive refused stops
+    the op, else no page would name it."""
     authorized = _authorize(files)
     attempts = {f.attempt_id for f in authorized.values()}
     _require(len(attempts) == 1 and None not in attempts, "one_attempt_only")
     b = _Builder(authorized)
     for f in authorized.values():
         _require(f.placement is Placement.INBOX, "not_in_inbox", f"{f.id} is {f.placement.value}")
-        b.step(f.id, StepAction.TRASH, None, None, Placement.TRASH, required=f.kind is FileKind.VIDEO)
+        b.step(f.id, StepAction.TRASH, None, None, Placement.TRASH, required=True)
     return b.plan(OpKind.REJECT, OpTrigger.OWNER, attempts.pop())
 
 
@@ -635,8 +637,9 @@ def plan_purge(files: Sequence[LedgerFile]) -> PlanResult:
 @_refusing
 def plan_reject_shelved(target: SlotTarget, video: LedgerFile, subtitles: Sequence[LedgerFile] = ()) -> PlanResult:
     """The owner does not want a version kept on the shelf (``.versions/``):
-    it goes to the trash with its shelved subtitles (those named after it).
-    Never the official video, never a file of another episode."""
+    it goes to the trash with its shelved subtitles (those named after it),
+    every step required (``plan_reject``). Never the official video, never a
+    file of another episode."""
     authorized = _authorize([video, *subtitles])
     _require(video.kind is FileKind.VIDEO and video.placement is Placement.SHELF
              and video.slot_id == target.slot_id, "not_a_shelved_video", str(video.id))
@@ -647,7 +650,7 @@ def plan_reject_shelved(target: SlotTarget, video: LedgerFile, subtitles: Sequen
     b = _Builder(authorized)
     b.step(video.id, StepAction.TRASH, None, None, Placement.TRASH, required=True)
     for s in subtitles:
-        b.step(s.id, StepAction.TRASH, None, None, Placement.TRASH, required=False)
+        b.step(s.id, StepAction.TRASH, None, None, Placement.TRASH, required=True)
     return b.plan(OpKind.REJECT, OpTrigger.OWNER, None, frozenset({target.slot_id}))
 
 

@@ -16,6 +16,8 @@ NeverCleansUnderATakeBack pass
 NeverTakenBackIntoAGoneFolder pass
 TakenBackIsInTheInbox pass
 TakeBackKeepsTheShelf pass
+RejectCanAlwaysEnd pass
+KeptIsLeftAlone pass
 NeverCommitted fail
 NeverRejected fail
 NeverRolledBack fail
@@ -28,5 +30,7 @@ NeverStopsUnrecorded fail
 NeverTakenBack fail
 NeverStopsATakeBack fail
 NeverGivesUp fail
+NeverKept fail
+NeverTrashedAfterItWasKept fail
 NeverCleanedBefore fail
 NeverStopsOnAGoneFolder fail

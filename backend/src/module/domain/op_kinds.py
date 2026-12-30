@@ -135,7 +135,8 @@ class KindRules:
     kind writes a file once, so no later write of it can cross that one."""
     releases_skipped = False
     """The commit lets go of each file the op skipped and left to the owner:
-    it holds no episode any more."""
+    it holds no episode any more, and a video's member becomes
+    ``trashed_member`` as if the op had trashed it."""
 
     def purpose(self, op: LedgerOp) -> OpPurpose:
         return OpPurpose(self.kind.value)
@@ -193,6 +194,12 @@ class KindRules:
         found it, is skipped, the file the owner's from then on, instead of
         stopping the op."""
         return False
+
+    def trashed_from(self, op: LedgerOp, scope: Optional[PurgeScope]) -> Optional[Placement]:
+        """Where the ledger had the file of a trash step of the op when it
+        opened; ``scope``: what the step froze. None for a kind that trashes
+        nothing, or where nothing tells."""
+        return None
 
     def unused_names(self, steps: Sequence[Step], kinds: Mapping[int, FileKind]) -> list[Step]:
         """The steps whose reserved official name a rolled back op never
@@ -296,9 +303,25 @@ class _Restore(KindRules):
 
 
 class _Reject(KindRules):
+    """The owner does not want a version: its files go to the trash. Given up,
+    what was not trashed is theirs, and the version is rejected all the same."""
+
     kind = OpKind.REJECT
     trashed_member = MemberDisposition.REJECTED
     projects_at_commit = False
+    discard_skips = True
+    releases_skipped = True
+
+    def discards(self, steps: Sequence[Step], kinds: Mapping[int, FileKind]) -> bool:
+        """The episode and its card wait for its end: the owner may always
+        end it."""
+        return True
+
+    def trashed_from(self, op: LedgerOp, scope: Optional[PurgeScope]) -> Optional[Placement]:
+        """A release that waited in the inbox is of one attempt
+        (``plan_reject``); the reject of a shelved one names none
+        (``plan_reject_shelved``)."""
+        return Placement.SHELF if op.attempt_id is None else Placement.INBOX
 
 
 class _Purge(KindRules):
@@ -314,6 +337,9 @@ class _Purge(KindRules):
 
     def leaves_to_owner(self, step: Step) -> bool:
         return step.action is StepAction.TRASH
+
+    def trashed_from(self, op: LedgerOp, scope: Optional[PurgeScope]) -> Optional[Placement]:
+        return None if scope is None else scope.placement
 
 
 class _Relocate(KindRules):

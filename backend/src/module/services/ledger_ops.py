@@ -39,8 +39,9 @@ Every decision is one ledger op (``domain/ledger_plan.py`` plans it,
   as downloaded and its next release waits for the owner. ``discard`` of a
   stopped take-back, or of the restore of an old swap, only ends it: what
   did not come back stays in the trash and may be asked for again.
-  ``discard`` of a stopped PURGE ends it too: a file it did not trash stays
-  where it is, the owner's from then on (``LedgerExecutor.give_up``).
+  ``discard`` of a stopped PURGE or REJECT ends it too: a file it did not
+  trash stays where it is, the owner's from then on
+  (``LedgerExecutor.give_up``), and a rejected version stays rejected.
 * ``place``: a release waiting for an episode that has no official video
   at all (its official video's release was deleted, or trashed with a card)
   goes back to the tidy, which places it the safe way: a PLACE that stops
@@ -207,7 +208,7 @@ class Decision:
     stopped: int = 0
     """How many of them PikPak did not trash: their op waits for the owner."""
     left: list[LeftFile] = field(default_factory=list)
-    """The files a PURGE the owner gave up did not trash."""
+    """The files a PURGE or a REJECT the owner gave up did not trash."""
 
     def json(self) -> dict[str, Any]:
         found = {
@@ -919,8 +920,8 @@ class LedgerOps:
         ``done`` only once both finished; a rollback that stopped answers as
         it stopped, and its files stay waiting in New, never placed again. A
         take-back or the restore of an old swap just ends, nothing moved. A
-        PURGE ends too: what it did not trash stays, and the answer names it
-        (``left``)."""
+        PURGE or a REJECT ends too: what it did not trash stays, and the answer
+        names it (``left``)."""
         action = "discard"
         async with downloader_lane():
             async with self._turn():

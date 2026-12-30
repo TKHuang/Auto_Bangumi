@@ -61,11 +61,13 @@ async def ledger_tick(session: AsyncSession, config: Config, drive: CloudDrive |
     interrupted submits and move downloads on (``InboxService.run_once``),
     run ops a crash left (``recover_running_ops``), tidy complete attempts,
     take a few files the owner kept over a discarded download as their
-    episodes' official videos (``NameHolders.run_once``), then trash a few
-    empty inbox folders of finished attempts (``clean_inbox_folders``) and
+    episodes' official videos (``NameHolders.run_once``), read what a few
+    downloads given up left behind (``InboxLeftovers.look_over``), then trash a
+    few empty inbox folders of finished attempts (``clean_inbox_folders``) and
     the empty Season folders relocates left (``clean_old_folders``). Each
     part runs even when one before it failed. The owner is told last what
     this pass left waiting for them (``HoldNotices``)."""
+    from module.services.inbox_leftovers import InboxLeftovers
     from module.services.ledger_holds import HoldNotices
     from module.services.name_holder import NameHolders
     from module.services.relocate import clean_old_folders
@@ -74,11 +76,12 @@ async def ledger_tick(session: AsyncSession, config: Config, drive: CloudDrive |
     inbox = inbox_service(session, config, drive)
     tidy = tidy_service(session, config, drive)
     holders = NameHolders(session, drive, library_path=tidy.executor.library)
+    leftovers = InboxLeftovers(session, tidy.ops, inbox)
     notices = HoldNotices(session, config, drive.account_key)
     for name, step in (("waiting items", notices.remember),
                        ("inbox", inbox.run_once), ("recovery", tidy.executor.recover_running_ops),
                        ("tidy", tidy.run_once), ("kept files", holders.run_once),
-                       ("cleanup", inbox.clean_inbox_folders),
+                       ("leftovers", leftovers.look_over), ("cleanup", inbox.clean_inbox_folders),
                        ("old folders", lambda: clean_old_folders(session, drive,
                                                                  library_path=config.downloader.path)),
                        ("notices", notices.send_new)):

@@ -53,6 +53,7 @@ Rules: the module docstring of `backend/src/module/services/inbox.py`. Model: `f
 
 - A folder holds what `take_back` returns: the cleanup keeps it while `LedgerRepository.keeps_a_rejection`, and a take-back is neither offered nor run once `inbox.folder_gone`. One that stopped holds its files, which blocks a change or delete of the card, so the owner can always end it (`discard`) unless its request may still run.
 - Read an attempt's manifest with `InboxService.manifest_for_attempt`, never with `LedgerRepository.manifest(info_hash)` alone: a manifest the owner confirmed may number the same files differently.
+- Whose a file in a download's folder is has one rule, `own_files` in `backend/src/module/domain/file_classify.py`, asked through `unrecorded_own` in `backend/src/module/services/attempt_note.py`: the download's own is under the task's root and is the one file of an entry of the torrent that the ledger never recorded a file of. Every other file, and a folder the owner renamed, is the owner's: never recorded, counted or trashed. Add no second check to a page or an answer.
 - Before anything is trashed or ended because a task stopped, ask `InventoryNote.task_stopped` (`InboxService.task_writes` reads the task for it). A task missing from one read of the list may still write.
 - Before a folder is trashed because it is empty, ask `look` in `backend/src/module/services/empty_folder.py`. One listing PikPak calls complete may leave a file out.
 
@@ -69,14 +70,15 @@ Rules: the module docstrings of `backend/src/module/services/tidy.py` and `backe
 
 Rules: the module docstrings of `backend/src/module/services/ledger_ops.py`, `backend/src/module/services/ledger_center.py`, `backend/src/module/services/legacy_swaps.py`, `backend/src/module/services/name_holder.py` and `backend/src/module/api/v1/ledger.py`. Models: `file-ledger` (`LedgerSwap`, `LedgerOrphan`).
 
-- A stopped PURGE holds its files and their episodes, which blocks a change of the card, so the owner can always end it (`discard`), also while its request may still run. The files it did not trash stay where they are, and AutoBangumi sends nothing for them again.
+- A stopped PURGE or REJECT holds its files and their episodes, which blocks a change of the card, so the owner can always end it (`discard`), also while its request may still run. The files it did not trash stay where they are, and AutoBangumi sends nothing for them again. A rejected version stays rejected.
 - Accepted gap: deleting a card with its files leaves in PikPak a file the owner kept over a discarded download (no torrent of the card brought it). The ledger lets go of it with the slot.
 
 ## Collections (packs)
 
 Rules: the module docstrings of `backend/src/module/services/pack_view.py`, `backend/src/module/services/pack_actions.py` and, for what a given-up download left in the inbox, `backend/src/module/services/inbox_leftovers.py`; and `webui/src/utils/ledger-pack.ts`. Model: `file-ledger` (`LedgerPack`). Offline drive: `.claude/skills/verify/features/collections.md`.
 
-- Accepted gap: a task PikPak resumes after it was read as stopped can still write into its folder. A file that arrives after the last look at the folder stays in the inbox and is not listed as an inbox leftover, which come from the database alone.
+- The inbox leftovers come from the database alone. The tick looks at the folder of each download given up until one look read all of it after its task stopped (`InboxLeftovers.look_over`).
+- Accepted gap: what comes after that look is on no page: a task PikPak resumes after it was read as stopped can still write into its folder. Nor is a file that a listing PikPak calls complete leaves out, when no earlier look saw it.
 
 ## Moving a show's files: RELOCATE
 

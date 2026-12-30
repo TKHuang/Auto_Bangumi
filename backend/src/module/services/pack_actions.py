@@ -2,9 +2,9 @@
 own; ``api/v1/ledger.py`` sends them as ``/answers`` items of kind ``pack``.
 
 An answer that trashes names the files its confirmation counted (``files``:
-the ``id`` of ``Pack.inbox`` entries; None leaves every file where it is).
+the cloud ID of ``Pack.inbox`` entries; None leaves every file where it is).
 Only those go (``Pack.trashes``, which leaves out a held one), each by its own
-cloud ID, never a download's folder: a folder may hold what no listing showed.
+ID, never a download's folder: a folder may hold what no listing showed.
 An empty folder may stay behind.
 
 * ``pack_drop`` (keep what plays, not this pack) and ``pack_redownload`` (give
@@ -26,9 +26,9 @@ An empty folder may stay behind.
 
   The answer says what the turn decided: how many files are in the trash, how
   many are on their way (``leaving``) and how many PikPak refused
-  (``stopped``, ``trash_stopped``). A counted file that stays where it is is
-  named (``not_trashed``), and so is what else the folder holds
-  (``files_left``). Whatever stays is an inbox leftover
+  (``stopped``, ``trash_stopped``). A counted file that was not trashed, one the
+  owner had moved away included, is named (``not_trashed``), and so is what else
+  the folder holds (``files_left``). Whatever stays is an inbox leftover
   (``services/inbox_leftovers.py``) once no episode shows it.
 
 * ``pack_replace``: each picked episode's version is replaced by the pack's, its
@@ -56,7 +56,7 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from module.concurrency.mutation import downloader_lane, serialized
-from module.domain.ledger_states import AttemptState, OpKind, Placement, Seen
+from module.domain.ledger_states import AttemptState, OpKind, Placement
 from module.domain.models.bangumi import Bangumi
 from module.domain.models.ledger import CloudFile, DownloadAttempt
 from module.domain.models.torrent import Torrent, TorrentState
@@ -65,7 +65,7 @@ from module.repositories.ledger import LedgerRepository, LedgerWriteLost
 from module.services.bangumi_download import queue_for_owner
 from module.services.download_removal import finish_ops
 from module.services.downloader.cloud_drive import DriveError
-from module.services.inbox_leftovers import Outcome, outcome
+from module.services.inbox_leftovers import Outcome, in_folder, outcome
 from module.services.inbox_survey import Survey, Unsure, survey, take_in
 from module.services.ledger_center import AttemptActions
 from module.services.ledger_ops import Decision, LedgerOps, Result
@@ -111,8 +111,8 @@ class PackItem:
     attempt_id: int
     action: PackAction
     files: Optional[frozenset[str]] = None
-    """The ``PackFile.id`` of each file the confirmation counted for the
-    trash (empty: it counted none); None: the owner keeps them all."""
+    """The cloud ID of each file the confirmation counted for the trash
+    (empty: it counted none); None: the owner keeps them all."""
     episodes: tuple[EpisodePick, ...] = ()
 
 
@@ -210,7 +210,7 @@ class PackActions:
     async def _taken_in(self, item: PackItem, pack: Pack, surveys: Sequence[Survey]) -> Pack:
         """Inside the turn that decides: the pack as the reads just showed it."""
         for found in surveys:
-            await take_in(self.session, found, pack.manifest)
+            await take_in(self.session, found)
         return await self._pack(item)
 
     async def _abandon(self, pack: Pack) -> None:
@@ -230,8 +230,8 @@ class PackActions:
         if pack.status == "unwanted":
             # Dropped before, in another tab: what that drop kept stays.
             async with self._turn():
-                told = await self._outcome(counted, {f.id: f.path for f in pack.inbox})
-            return _reply(item, *_result(told), _named(told), told=told)
+                told = await self._outcome(counted, await self._unrecorded(item))
+            return _reply(item, *told.result, told.named, told=told)
         if PackAction.DROP not in pack.answers:
             raise _Refused(Result.REFUSED, "still_downloading")
         for attempt in self._mine(pack):
@@ -244,9 +244,9 @@ class PackActions:
             if PackAction.DROP not in pack.answers:
                 raise _Refused(Result.CONFLICT, "changed", f"the pack is {pack.status} now")
             await self._none_moving(pack)
-            chosen = counted | _by_path(surveys, counted)
             untouchable = {s.attempt_id for s in surveys if s.untouchable}
-            files = [f for f in pack.trashes(chosen) if f.attempt_id not in untouchable]
+            files = [f for f in pack.trashes(counted) if f.attempt_id not in untouchable]
+            unrecorded = await self._unrecorded(item)
             await self._abandon(pack)
             decisions = await self._put_away(_by_slot(pack), files)
             if refused := next((d for d in decisions if d.op_id is None and d.result not in _FINE), None):
@@ -258,15 +258,12 @@ class PackActions:
         logger.info("[pack] drop of torrent %s decided: ops %s", item.torrent_id, op_ids)
         await finish_ops(self.session, self.ops.executor, op_ids)
         async with self._turn():
-            told = await self._outcome(chosen, {f.id: f.path for f in pack.inbox})
-        # Trashed by the owner before the ledger ever held them.
-        told.trashed += sum(read.seen is Seen.TRASHED and f.file_id in told.unknown
-                            for s in surveys for f, read in s.left)
+            told = await self._outcome(counted, unrecorded)
         left = [] if item.files is None else _left(surveys, {f.file_id for f in files})
-        result, code = _result(told)
+        result, code = told.result
         if left and not told.stopped:
             result, code = Result.NEEDS_OWNER, "files_left"
-        return _reply(item, result, code, "; ".join(filter(None, [*left, _named(told)])), told=told)
+        return _reply(item, result, code, "; ".join(filter(None, [*left, told.named])), told=told)
 
     async def _runs(self, attempt: DownloadAttempt, item: PackItem) -> bool:
         """Whether the task list shows the attempt's task still running. A
@@ -319,11 +316,19 @@ class PackActions:
         except LedgerWriteLost as e:
             raise _Refused(Result.CONFLICT, "op_in_flight", str(e)) from e
 
-    async def _outcome(self, counted: Collection[str], inbox: Mapping[str, str]) -> Outcome:
+    async def _unrecorded(self, item: PackItem) -> dict[str, str]:
+        """Inside a turn: ``in_folder`` of every download of the pack, whatever
+        the page still shows of it."""
+        return in_folder((await self.session.execute(
+            select(DownloadAttempt).where(DownloadAttempt.torrent_id == item.torrent_id,
+                                          DownloadAttempt.account_key == self.drive.account_key)
+            .execution_options(populate_existing=True))).scalars())
+
+    async def _outcome(self, counted: Collection[str], unrecorded: Mapping[str, str]) -> Outcome:
         """Inside a turn: what became of the files the confirmation counted;
-        ``inbox``: the path of each file known there, by ``PackFile.id``."""
+        ``unrecorded``: the paths of those the ledger may not hold."""
         told = await outcome(self.session, self.drive.account_key, counted)
-        told.stays |= {i: inbox[i] for i in told.unknown if i in inbox}
+        told.stays |= {i: unrecorded[i] for i in told.unknown if i in unrecorded}
         return told
 
     async def _exclude_unused(self, pack: Pack) -> None:
@@ -351,18 +356,19 @@ class PackActions:
         async with self._turn():
             now = await self._find(item)
             others: list[Decision] = []
+            unrecorded = await self._unrecorded(item)
             if now is not None and now.attempt.id == item.attempt_id:
                 others = await self._put_away(
                     {slot_id: e for slot_id, e in _by_slot(now).items() if slot_id not in picks},
                     now.trashes(item.files or (), picks))
         await finish_ops(self.session, self.ops.executor, [d.op_id for d in others if d.op_id is not None])
         async with self._turn():
-            told = await self._outcome(item.files or (), {})
+            told = await self._outcome(item.files or (), unrecorded)
         results += [d for d in others if d.op_id is None and d.result not in _FINE]
         result, code = _summary(results)
         if result is Result.DONE:
-            result, code = _result(told)
-        return _reply(item, result, code, _named(told), results, told)
+            result, code = told.result
+        return _reply(item, result, code, told.named, results, told)
 
     async def _replace_one(self, episode: PackEpisode, pick: EpisodePick) -> Decision:
         slot_id = pick.slot_id
@@ -427,13 +433,6 @@ def _by_slot(pack: Pack) -> dict[int, PackEpisode]:
     return {e.slot.id: e for e in pack.episodes if e.slot is not None}
 
 
-def _by_path(surveys: Sequence[Survey], counted: Collection[str]) -> set[str]:
-    """The cloud ID of each file the confirmation counted by its path alone,
-    as a note from before IDs were kept has it."""
-    return {file_id for s in surveys for file_id, (path, entry) in s.files.items()
-            if PackFile(s.attempt_id, path, entry.size, None).id in counted}
-
-
 def _left(surveys: Sequence[Survey], going: Collection[Optional[str]]) -> list[str]:
     """Of each download's folder, in words, what stays there and why."""
     said = []
@@ -446,19 +445,6 @@ def _left(surveys: Sequence[Survey], going: Collection[Optional[str]]) -> list[s
             said.append(f"a/{s.attempt_id}: kept {', '.join(kept)}: not counted in the confirmation, of an episode "
                         "whose old video is not found, or not proven to be part of the download")
     return said
-
-
-def _named(told: Outcome) -> str:
-    """In words, each counted file that stays; "" when none does."""
-    named = ", ".join(sorted(told.stays.values()))
-    return f"counted in the confirmation but not trashed: {named}" if named else ""
-
-
-def _result(told: Outcome) -> tuple[Result, Optional[str]]:
-    """The answer of a pack with nothing else to say."""
-    if told.stopped:
-        return Result.NEEDS_OWNER, "trash_stopped"
-    return (Result.NEEDS_OWNER, "not_trashed") if told.stays else (Result.DONE, None)
 
 
 def _summary(decisions: Sequence[Decision]) -> tuple[Result, Optional[str]]:

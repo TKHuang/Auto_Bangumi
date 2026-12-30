@@ -293,7 +293,7 @@ def test_reject_trashes_only_inbox_files(placement):
     result = plan_reject([video(1), subtitle(2, placement=placement)])
     if placement is Placement.INBOX:
         assert [(s.file_ref, s.action, s.to_placement, s.required) for s in result.steps] == [
-            (1, StepAction.TRASH, Placement.TRASH, True), (2, StepAction.TRASH, Placement.TRASH, False)]
+            (1, StepAction.TRASH, Placement.TRASH, True), (2, StepAction.TRASH, Placement.TRASH, True)]
     else:
         assert result.reason == "not_in_inbox"
 

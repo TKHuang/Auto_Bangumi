@@ -8,6 +8,7 @@ import {
   canPutBack,
   codeText,
   currentStep,
+  isDeletion,
   isUnconfirmed,
   isUnlocated,
   isWriteLost,
@@ -47,7 +48,7 @@ const seasons = computed(() => seasonFoldersOf(props.entry?.show));
 const oldHeld = computed(() => oldIsHeld(props.op, seasons.value));
 const historical = computed(() => props.op.purpose === 'legacy_restore');
 const takingBack = computed(() => props.op.purpose === 'take_back');
-const deleting = computed(() => props.op.purpose === 'purge');
+const deleting = computed(() => isDeletion(props.op));
 /** The words of the ops that put nothing in an episode's place. */
 const ownWords = computed(() => {
   if (takingBack.value) return 'take_back';
@@ -264,7 +265,7 @@ const files = computed(() => {
           }}
         </dd>
       </div>
-      <div v-if="!deleting" data-testid="op-playable">
+      <div v-if="op.purpose !== 'purge'" data-testid="op-playable">
         <dt>{{ $t('ledger.facts.playable') }}</dt>
         <dd>{{ playableText }}</dd>
       </div>

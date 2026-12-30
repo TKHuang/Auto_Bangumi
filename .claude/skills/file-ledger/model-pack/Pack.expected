@@ -14,6 +14,8 @@ NeverRequeued fail
 NeverDroppedAfterRedownload fail
 NeverWaited fail
 NeverOwedUnseen fail
+NeverFoundByALook fail
+NeverMovedAway fail
 NeverTrashedFromList fail
 NeverKeptUnderRoot fail
 NeverSparedKept fail
